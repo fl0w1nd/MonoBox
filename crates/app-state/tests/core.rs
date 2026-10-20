@@ -2,7 +2,7 @@
 //! `SING_BOX_BIN`); skipped when it is missing. URL tests hit a local HTTP server, so no network.
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -50,10 +50,11 @@ impl Drop for Running {
     }
 }
 
-fn start_core(binary: &PathBuf, api_port: u16, test_port: u16) -> Running {
+fn start_core(binary: &PathBuf, api_port: u16, mixed_port: u16, test_port: u16) -> Running {
     let dir = tempfile::tempdir().unwrap();
     let config = json!({
-        "log": {"level": "warn"},
+        "log": {"level": "info"},
+        "inbounds": [{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": mixed_port}],
         "outbounds": [
             {"type": "selector", "tag": "proxy", "outbounds": ["a", "b", "auto"], "default": "a"},
             {"type": "urltest", "tag": "auto", "outbounds": ["a", "b"],
@@ -95,6 +96,19 @@ async fn wait(rx: &mut watch::Receiver<Snapshot>, what: &str, want: impl Fn(&Sna
     found.unwrap_or_else(|_| panic!("timed out waiting for {what}; last snapshot: {:#?}", *rx.borrow()))
 }
 
+/// Waits until `find` returns something; for the channels too large to print.
+async fn wait_for<T, R>(rx: &mut watch::Receiver<T>, what: &str, find: impl Fn(&T) -> Option<R>) -> R {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(found) = find(&rx.borrow_and_update()) {
+            return found;
+        }
+        if tokio::time::timeout_at(deadline, rx.changed()).await.is_err() {
+            panic!("timed out waiting for {what}");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn follows_a_real_core() {
     let Some(binary) = binary() else {
@@ -103,8 +117,8 @@ async fn follows_a_real_core() {
     };
     // The test URL refuses connections until later, so the urltest group's check at startup
     // fails and every delay that shows up comes from a test this client asked for.
-    let (api_port, test_port) = (free_port(), free_port());
-    let _core = start_core(&binary, api_port, test_port);
+    let (api_port, mixed_port, test_port) = (free_port(), free_port(), free_port());
+    let _core = start_core(&binary, api_port, mixed_port, test_port);
 
     let (connection_tx, connection) = watch::channel(Connection::Connecting);
     let core = Core::spawn(&tokio::runtime::Handle::current(), connection);
@@ -149,8 +163,44 @@ async fn follows_a_real_core() {
     assert!(s.groups.iter().find(|g| g.tag == "auto").unwrap().expanded, "a push collapsed the group: {s:#?}");
     assert!(s.testing.is_empty());
 
+    // A request through the core shows up as a connection, then closes.
+    let mut connections = core.connections();
+    let mut stream = TcpStream::connect(("127.0.0.1", mixed_port)).unwrap();
+    write!(stream, "GET http://127.0.0.1:{test_port}/ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 204"), "{response}");
+    let destination = format!("127.0.0.1:{test_port}");
+    let id = wait_for(&mut connections, "closed connection", |t| {
+        t.iter().find(|c| c.destination == destination && !c.is_active()).map(|c| c.id.clone())
+    })
+    .await;
+    let c = connections.borrow().get(&id).cloned().unwrap();
+    assert_eq!((c.network.as_str(), c.inbound.as_str(), c.outbound.as_str()), ("tcp", "mixed-in", "a"), "{c:#?}");
+    assert!(c.down_total > 0 && c.created_at > 0, "{c:#?}");
+
+    // A tunnel that stays open, closed from here.
+    let held = TcpListener::bind("127.0.0.1:0").unwrap();
+    let held_port = held.local_addr().unwrap().port();
+    let mut tunnel = TcpStream::connect(("127.0.0.1", mixed_port)).unwrap();
+    write!(tunnel, "CONNECT 127.0.0.1:{held_port} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+    let _server_side = held.accept().unwrap();
+    let held_destination = format!("127.0.0.1:{held_port}");
+    wait_for(&mut connections, "open tunnel", |t| t.iter().find(|c| c.destination == held_destination && c.is_active()).map(drop)).await;
+    core.close_all_connections().await.unwrap();
+    wait_for(&mut connections, "tunnel closed", |t| t.iter().find(|c| c.destination == held_destination && !c.is_active()).map(drop)).await;
+
+    // The log has the core's lines; clearing empties it here and in the core.
+    let mut logs = core.logs();
+    wait_for(&mut logs, "log lines", |l| l.lines().iter().any(|l| l.message.contains("inbound/mixed[mixed-in]")).then_some(())).await;
+    core.clear_logs().await.unwrap();
+    wait_for(&mut logs, "cleared log", |l| l.lines().is_empty().then_some(())).await;
+
+    assert!(!snapshot.borrow().history.is_empty());
+
     // The core goes away: everything clears.
     connection_tx.send_replace(connected(CoreState::Stopped, 1, None));
     wait(&mut snapshot, "cleared", |s| *s == Snapshot::default()).await;
+    wait_for(&mut connections, "no connections", |t| t.is_empty().then_some(())).await;
     assert!(core.url_test("auto".into()).await.is_err());
 }

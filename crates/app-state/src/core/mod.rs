@@ -1,9 +1,15 @@
 //! Runtime data from the running core, read straight from its API (`daemon.StartedService`):
-//! traffic, outbound groups with URL test delays, and the clash mode. Follows helperd's status:
-//! every new core process (new generation, port and secret) gets a fresh session, and the data
-//! is cleared while no core runs.
+//! traffic, outbound groups with URL test delays, the clash mode, connections and the log.
+//! Follows helperd's status: every new core process (new generation, port and secret) gets a
+//! fresh session, and the data is cleared while no core runs.
+//!
+//! The small, view-sized data is one [`Snapshot`]; connections and log lines have their own
+//! channels, which views borrow rather than copy.
 
-use std::collections::{BTreeMap, BTreeSet};
+pub mod connections;
+pub mod logs;
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,16 +22,24 @@ use tokio::task::JoinHandle;
 use tokio_stream::StreamExt;
 
 use crate::helper::Connection;
+pub use connections::Connections;
+pub use logs::Logs;
 
 const RETRY: Duration = Duration::from_secs(1);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Traffic samples; the core reports bytes per interval, so one second gives bytes per second.
 const STATUS_INTERVAL: Duration = Duration::from_secs(1);
+/// Per-connection traffic is sampled at the same pace.
+const CONNECTIONS_INTERVAL: Duration = Duration::from_secs(1);
+/// Traffic samples kept for the graph: two minutes.
+pub const HISTORY: usize = 120;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
     /// `None` until the first sample arrives.
     pub traffic: Option<Traffic>,
+    /// Recent samples, oldest first, at most [`HISTORY`].
+    pub history: VecDeque<Rate>,
     pub groups: Vec<Group>,
     /// `None` when the profile defines fewer than two modes (no `clash_mode` rules).
     pub modes: Option<Modes>,
@@ -42,6 +56,13 @@ pub struct Traffic {
     pub down_total: u64,
     pub connections: u32,
     pub memory: u64,
+}
+
+/// Bytes per second.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rate {
+    pub up: u64,
+    pub down: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +100,8 @@ struct Local {
 
 struct Shared {
     snapshot: watch::Sender<Snapshot>,
+    connections: watch::Sender<Connections>,
+    logs: watch::Sender<Logs>,
     local: std::sync::Mutex<Local>,
 }
 
@@ -117,7 +140,12 @@ pub struct Core {
 impl Core {
     /// Follows `connection` (helperd's status) and talks to whichever core it reports running.
     pub fn spawn(runtime: &Handle, connection: watch::Receiver<Connection>) -> Self {
-        let shared = Arc::new(Shared { snapshot: watch::channel(Snapshot::default()).0, local: Default::default() });
+        let shared = Arc::new(Shared {
+            snapshot: watch::channel(Snapshot::default()).0,
+            connections: watch::channel(Connections::default()).0,
+            logs: watch::channel(Logs::default()).0,
+            local: Default::default(),
+        });
         let (client_tx, client) = watch::channel(None);
         runtime.spawn(follow(connection, shared.clone(), client_tx));
         Self { shared, client, runtime: runtime.clone() }
@@ -125,6 +153,32 @@ impl Core {
 
     pub fn snapshot(&self) -> watch::Receiver<Snapshot> {
         self.shared.snapshot.subscribe()
+    }
+
+    /// Borrow, don't clone: it can hold a thousand connections and changes every second.
+    pub fn connections(&self) -> watch::Receiver<Connections> {
+        self.shared.connections.subscribe()
+    }
+
+    /// Borrow, don't clone: up to [`logs::MAX_LINES`] lines.
+    pub fn logs(&self) -> watch::Receiver<Logs> {
+        self.shared.logs.subscribe()
+    }
+
+    pub fn close_connection(&self, id: String) -> impl Future<Output = Result<(), String>> + 'static {
+        let call = self.call(move |mut c| async move { c.close_connection(proto::CloseConnectionRequest { id }).await });
+        async move { call.await.map(drop) }
+    }
+
+    pub fn close_all_connections(&self) -> impl Future<Output = Result<(), String>> + 'static {
+        let call = self.call(|mut c| async move { c.close_all_connections(()).await });
+        async move { call.await.map(drop) }
+    }
+
+    /// Empties the core's log buffer too, so it stays empty after a reconnect.
+    pub fn clear_logs(&self) -> impl Future<Output = Result<(), String>> + 'static {
+        let call = self.call(|mut c| async move { c.clear_logs(()).await });
+        async move { call.await.map(drop) }
     }
 
     pub fn select(&self, group: String, item: String) -> impl Future<Output = Result<(), String>> + 'static {
@@ -224,6 +278,8 @@ async fn follow(
             }
             client.send_replace(None);
             shared.snapshot.send_replace(Snapshot::default());
+            shared.connections.send_modify(Connections::clear);
+            shared.logs.send_modify(Logs::clear);
             if let Some(target) = &next {
                 session = Some(tokio::spawn(run_session(target.clone(), shared.clone(), client.clone())));
             }
@@ -255,16 +311,23 @@ async fn run_session(target: Target, shared: Arc<Shared>, client_tx: Arc<watch::
         resubscribe("status", || traffic(client.clone(), &shared)),
         resubscribe("groups", || groups(client.clone(), &shared)),
         resubscribe("clash mode", || modes(client.clone(), &shared)),
+        resubscribe("connections", || connections(client.clone(), &shared)),
+        resubscribe("log", || log(client.clone(), &shared)),
     );
 }
 
-/// Runs a subscription again whenever it ends with an error, until it ends cleanly.
+/// Runs a subscription again whenever it ends with an error, until it ends cleanly or the core
+/// says it does not offer it.
 async fn resubscribe<F, Fut>(name: &str, subscribe: F)
 where
     F: Fn() -> Fut,
     Fut: Future<Output = Result<(), tonic::Status>>,
 {
     while let Err(status) = subscribe().await {
+        if status.code() == tonic::Code::Unimplemented {
+            tracing::info!(message = status.message(), "{name} not available");
+            return;
+        }
         tracing::warn!(code = ?status.code(), message = status.message(), "{name} subscription");
         tokio::time::sleep(RETRY).await;
     }
@@ -283,7 +346,13 @@ async fn traffic(mut client: core_client::Client, shared: &Shared) -> Result<(),
             connections: status.connections_in.max(0) as u32,
             memory: status.memory,
         };
-        shared.snapshot.send_modify(|s| s.traffic = Some(traffic));
+        shared.snapshot.send_modify(|s| {
+            s.traffic = Some(traffic);
+            if s.history.len() == HISTORY {
+                s.history.pop_front();
+            }
+            s.history.push_back(Rate { up: traffic.up, down: traffic.down });
+        });
     }
     Ok(())
 }
@@ -314,6 +383,25 @@ async fn modes(mut client: core_client::Client, shared: &Shared) -> Result<(), t
         if !mode.is_empty() {
             shared.snapshot.send_modify(|s| s.modes = Some(Modes { list: list.clone(), current: mode }));
         }
+    }
+    Ok(())
+}
+
+async fn connections(mut client: core_client::Client, shared: &Shared) -> Result<(), tonic::Status> {
+    let request = proto::SubscribeConnectionsRequest { interval: CONNECTIONS_INTERVAL.as_nanos() as i64 };
+    let mut stream = client.subscribe_connections(request).await?.into_inner();
+    while let Some(events) = stream.next().await {
+        let events = events?;
+        shared.connections.send_modify(|c| c.apply(events));
+    }
+    Ok(())
+}
+
+async fn log(mut client: core_client::Client, shared: &Shared) -> Result<(), tonic::Status> {
+    let mut stream = client.subscribe_log(()).await?.into_inner();
+    while let Some(log) = stream.next().await {
+        let log = log?;
+        shared.logs.send_modify(|l| l.apply(log));
     }
     Ok(())
 }
