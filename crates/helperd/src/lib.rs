@@ -1,3 +1,3 @@
-//! helperd: the privileged lifecycle daemon (docs/research/macos-lifecycle.md).
-
 pub mod core;
+#[cfg(target_os = "macos")]
+pub mod macos;

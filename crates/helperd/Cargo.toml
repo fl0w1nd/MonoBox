@@ -11,6 +11,11 @@ lifecycle = { path = "../lifecycle" }
 tokio = { workspace = true, features = ["fs", "io-util", "process"] }
 tracing.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+core-foundation-sys = "0.8"
+serde_json.workspace = true
+
 [dev-dependencies]
 serde_json.workspace = true
 singbox-config = { path = "../singbox-config" }
