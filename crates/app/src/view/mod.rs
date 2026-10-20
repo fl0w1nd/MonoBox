@@ -346,14 +346,19 @@ impl MainView {
             .gap_2()
             .child(div().flex_1().min_w_0().text_2xl().font_weight(FontWeight::BOLD).child(self.page.title()))
             .children(m.runtime.modes.as_ref().filter(|_| m.running()).map(|modes| mode_switch(&self.model, modes, theme)))
-            .child(proxy_pill)
+            // The switch means nothing until the core runs: no proxy to point at.
+            .children(m.running().then_some(proxy_pill))
             .children(self.power_button(m, theme))
     }
 
-    /// Start while stopped, Stop while running.
+    /// Start while stopped (except on the overview, which has its own), Stop while running.
     fn power_button(&self, m: &Model, theme: &Theme) -> Option<impl IntoElement> {
         let state = m.core_state()?;
         let running = m.running();
+        // The stopped overview has its own Start, with the profile beside it.
+        if !running && self.page == Page::Overview {
+            return None;
+        }
         let busy = m.busy || matches!(state, CoreState::Stopping | CoreState::Checking | CoreState::Starting | CoreState::Replacing);
         let enabled = !busy && (running || m.settings.selected.is_some());
         let label = match (running, busy) {
