@@ -109,7 +109,7 @@ pub fn pill(label: impl Into<SharedString>, dot: Hsla, theme: &Theme) -> Div {
         .gap_1p5()
         .pl_2()
         .pr_2p5()
-        .h(px(26.))
+        .h(px(28.))
         .rounded_full()
         .border_1()
         .border_color(theme.border.opacity(0.7))
@@ -132,11 +132,6 @@ pub fn tag(text: impl Into<SharedString>, color: Hsla) -> Div {
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
         .child(text.into())
-}
-
-/// A thin horizontal rule.
-pub fn divider(theme: &Theme) -> Div {
-    div().h(px(1.)).w_full().bg(theme.border.opacity(0.7))
 }
 
 /// A horizontal bar `fraction` full, on a rounded track.

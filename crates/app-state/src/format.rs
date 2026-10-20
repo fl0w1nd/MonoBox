@@ -47,6 +47,17 @@ pub fn duration(ms: i64) -> String {
     }
 }
 
+/// How long something has been running, as a clock: `04:05`, `1:02:03`, `3 天 02:10`.
+pub fn uptime(ms: i64) -> String {
+    let s = ms.max(0) / 1000;
+    let (days, h, m, s) = (s / 86_400, s / 3600 % 24, s / 60 % 60, s % 60);
+    match (days, h) {
+        (0, 0) => format!("{m:02}:{s:02}"),
+        (0, _) => format!("{h}:{m:02}:{s:02}"),
+        _ => format!("{days} 天 {h:02}:{m:02}"),
+    }
+}
+
 /// Milliseconds since the Unix epoch.
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
@@ -55,6 +66,14 @@ pub fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uptimes() {
+        assert_eq!(uptime(0), "00:00");
+        assert_eq!(uptime(245_000), "04:05");
+        assert_eq!(uptime(3_723_000), "1:02:03");
+        assert_eq!(uptime(3 * 86_400_000 + 2 * 3_600_000 + 10 * 60_000), "3 天 02:10");
+    }
 
     #[test]
     fn units() {

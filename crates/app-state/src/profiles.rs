@@ -47,6 +47,9 @@ pub struct Settings {
     /// The user's system proxy switch; the GUI holds a lease while it is on.
     #[serde(default)]
     pub system_proxy: bool,
+    /// The proxy group shown on the overview, per profile.
+    #[serde(default)]
+    pub pinned_groups: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,7 +233,11 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(data.path()).unwrap();
         assert_eq!(profiles.settings(), Settings::default());
-        let settings = Settings { selected: Some("home".into()), system_proxy: true };
+        let settings = Settings {
+            selected: Some("home".into()),
+            system_proxy: true,
+            pinned_groups: [("home".into(), "proxy".into())].into(),
+        };
         profiles.save_settings(&settings).unwrap();
         assert_eq!(Profiles::open(data.path()).unwrap().settings(), settings);
     }

@@ -9,11 +9,11 @@ mod proxies;
 mod picker;
 mod widgets;
 
+use app_state::core::Modes;
 use app_state::core::connections::TopBy;
 use app_state::helper::Connection;
 use app_state::profiles::DEFAULT as DEFAULT_PROFILE;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Disableable, IconName, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
@@ -169,12 +169,50 @@ pub(crate) fn endpoint_chip(
     )
 }
 
-/// Short core state for the pill and the sidebar, with its color.
+/// The routing modes the profile defines, as one capsule of segments; the current one on the
+/// accent tint.
+fn mode_switch(model: &Entity<Model>, modes: &Modes, theme: &Theme) -> impl IntoElement {
+    h_flex()
+        .id("mode")
+        .role(Role::RadioGroup)
+        .aria_label("出站模式")
+        .h(px(28.))
+        .p(px(3.))
+        .gap(px(2.))
+        .rounded_full()
+        .border_1()
+        .border_color(theme.border.opacity(0.7))
+        .bg(theme.background)
+        .shadow_xs()
+        .children(modes.list.iter().map(|mode| {
+            let current = *mode == modes.current;
+            let (model, value) = (model.clone(), mode.clone());
+            h_flex()
+                .id(SharedString::from(format!("mode-{mode}")))
+                .role(Role::RadioButton)
+                .aria_label(SharedString::from(mode.clone()))
+                .h_full()
+                .px_2p5()
+                .rounded_full()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .when(current, |el| el.bg(theme.primary.opacity(0.12)).text_color(theme.primary))
+                .when(!current, |el| {
+                    el.text_color(theme.muted_foreground)
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(theme.foreground))
+                        .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_mode(&value, cx)))
+                })
+                .child(mode.clone())
+        }))
+}
+
+/// Short core state for the footer and the sidebar, with its color.
 fn core_badge(connection: &Connection, theme: &Theme) -> (String, Hsla) {
     match connection {
-        Connection::Connecting => ("正在连接 helperd".into(), theme.muted_foreground),
-        Connection::NotInstalled => ("helperd 未安装".into(), theme.danger),
-        Connection::Unreachable(_) => ("helperd 连不上".into(), theme.danger),
+        Connection::Connecting => ("正在连接 Helper".into(), theme.muted_foreground),
+        Connection::NotInstalled => ("Helper 未安装".into(), theme.danger),
+        Connection::Unreachable(_) => ("Helper 连不上".into(), theme.danger),
         Connection::Connected { status, .. } => {
             let color = match status.state() {
                 CoreState::Started => theme.success,
@@ -247,87 +285,45 @@ impl MainView {
             )
             .children(nav)
             .child(div().flex_1())
-            .child(self.core_controls(m, theme))
+            .child(self.status_footer(m, theme))
     }
 
-    /// The selected profile, the core's state and start / restart / stop.
-    fn core_controls(&self, m: &Model, theme: &Theme) -> impl IntoElement {
+    /// The core's state, how long it has been running, and its version.
+    fn status_footer(&self, m: &Model, theme: &Theme) -> impl IntoElement {
+        let muted = theme.muted_foreground;
         let (state, color) = core_badge(&m.connection, theme);
-        let can_act = m.connected() && !m.busy;
-        let running = m.running();
-        let (start_model, restart_model, stop_model) = (self.model.clone(), self.model.clone(), self.model.clone());
-        let buttons = if running {
-            h_flex()
-                .gap_1()
-                .child(
-                    Button::new("restart")
-                        .small()
-                        .flex_1()
-                        .icon(IconName::RotateCw)
-                        .label("重启")
-                        .disabled(!can_act)
-                        .on_click(move |_, _, cx| restart_model.update(cx, |m, cx| m.restart(cx))),
-                )
-                .child(
-                    Button::new("stop")
-                        .small()
-                        .flex_1()
-                        .danger()
-                        .icon(IconName::Square)
-                        .label("停止")
-                        .loading(m.busy)
-                        .disabled(!can_act)
-                        .on_click(move |_, _, cx| stop_model.update(cx, |m, cx| m.stop(cx))),
-                )
-        } else {
-            h_flex().child(
-                Button::new("start")
-                    .small()
-                    .flex_1()
-                    .primary()
-                    .icon(IconName::Play)
-                    .label("启动")
-                    .loading(m.busy)
-                    .disabled(!can_act || m.settings.selected.is_none())
-                    .on_click(move |_, _, cx| start_model.update(cx, |m, cx| m.start(cx))),
-            )
+        let uptime = m
+            .runtime
+            .started_at
+            .filter(|_| m.core_state() == Some(CoreState::Started))
+            .map(|at| app_state::format::uptime(app_state::format::now_ms() - at));
+        let version = match &m.connection {
+            Connection::Connected { status, .. } if !status.core_version.is_empty() => {
+                Some(format!("sing-box {}", status.core_version))
+            }
+            _ => None,
         };
         v_flex()
-            .id("core-controls")
-            .role(Role::Group)
-            .aria_label("核心")
-            .p_3()
-            .gap_2()
-            .rounded_lg()
-            .border_1()
+            .id("core-status")
+            .role(Role::Status)
+            .aria_label(SharedString::from(state.clone()))
+            .px_2()
+            .pt_3()
+            .gap_1()
+            .border_t_1()
             .border_color(theme.sidebar_border)
-            .bg(theme.background)
             .child(
                 h_flex()
                     .gap_2()
-                    .child(widgets::dot(color))
-                    .child(
-                        div()
-                            .id("core-state")
-                            .role(Role::Label)
-                            .aria_label(SharedString::from(state.clone()))
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate()
-                            .child(state),
-                    ),
+                    .child(widgets::halo_dot(color))
+                    .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(state))
+                    .children(uptime.map(|t| div().text_xs().text_color(muted).child(t))),
             )
-            .child(profile_picker("sidebar-profile", &self.model, m, px(232.)))
-            .children(endpoint_chip("sidebar-endpoint", true, &self.model, m, theme))
-            .child(buttons)
+            .children(version.map(|v| div().pl(px(20.)).text_xs().text_color(muted).child(v)))
     }
 
-    /// Page title and the core and system proxy pills.
+    /// Page title, and on the right the routing mode, the system proxy and Start / Stop.
     fn header(&self, m: &Model, theme: &Theme) -> impl IntoElement {
-        let (state, color) = core_badge(&m.connection, theme);
-
         let on = m.settings.system_proxy;
         let applied = m.proxy.as_ref().is_some_and(|p| !p.applied.is_empty() && p.error.is_empty());
         let failed = m.proxy.as_ref().is_some_and(|p| !p.error.is_empty());
@@ -347,10 +343,59 @@ impl MainView {
             .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_system_proxy(!on, cx)));
 
         h_flex()
-            .gap_3()
+            .gap_2()
             .child(div().flex_1().min_w_0().text_2xl().font_weight(FontWeight::BOLD).child(self.page.title()))
-            .child(pill(state, color, theme).id("core-pill").role(Role::Status).aria_label("核心状态"))
+            .children(m.runtime.modes.as_ref().filter(|_| m.running()).map(|modes| mode_switch(&self.model, modes, theme)))
             .child(proxy_pill)
+            .children(self.power_button(m, theme))
+    }
+
+    /// Start while stopped, Stop while running.
+    fn power_button(&self, m: &Model, theme: &Theme) -> Option<impl IntoElement> {
+        let state = m.core_state()?;
+        let running = m.running();
+        let busy = m.busy || matches!(state, CoreState::Stopping | CoreState::Checking | CoreState::Starting | CoreState::Replacing);
+        let enabled = !busy && (running || m.settings.selected.is_some());
+        let label = match (running, busy) {
+            (true, true) => "停止中…",
+            (true, false) => "停止",
+            (false, true) => "启动中…",
+            (false, false) => "启动",
+        };
+        let model = self.model.clone();
+        let button = h_flex()
+            .id("power")
+            .role(Role::Button)
+            .aria_label(label)
+            .h(px(28.))
+            .px_3()
+            .gap_1p5()
+            .rounded_full()
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .shadow_xs()
+            .when(enabled, |el| {
+                el.cursor_pointer().on_click(move |_, _, cx| {
+                    model.update(cx, |m, cx| if running { m.stop(cx) } else { m.start(cx) })
+                })
+            })
+            .when(!enabled, |el| el.opacity(0.6));
+        Some(if running {
+            button
+                .border_1()
+                .border_color(theme.border.opacity(0.7))
+                .bg(theme.background)
+                .when(enabled, |el| el.hover(|s| s.bg(theme.list_hover)))
+                .child(div().text_color(theme.danger).child(Icon::new(IconName::Square).size(px(11.))))
+                .child(label)
+        } else {
+            button
+                .bg(theme.primary)
+                .text_color(theme.primary_foreground)
+                .when(enabled, |el| el.hover(|s| s.bg(theme.primary_hover)))
+                .child(Icon::new(IconName::Play).size(px(11.)))
+                .child(label)
+        })
     }
 
     /// The last action's result, and what is wrong with the system proxy.

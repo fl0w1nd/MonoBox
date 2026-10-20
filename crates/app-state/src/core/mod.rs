@@ -45,6 +45,8 @@ pub struct Snapshot {
     pub modes: Option<Modes>,
     /// Groups with a URL test request in flight.
     pub testing: BTreeSet<String>,
+    /// When the core started, in Unix milliseconds.
+    pub started_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -90,11 +92,11 @@ pub struct Modes {
     pub current: String,
 }
 
-/// Where traffic leaves by default: the first selector, followed through the groups it selects
+/// Where traffic sent to a group leaves: its selection, followed through the groups it selects
 /// down to a real outbound.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outlet {
-    /// The groups passed through, starting with the first selector.
+    /// The groups passed through, starting with the one asked about.
     pub groups: Vec<String>,
     pub node: String,
     /// The node's outbound type (`direct`, `shadowsocks`…).
@@ -104,8 +106,9 @@ pub struct Outlet {
 }
 
 impl Snapshot {
-    pub fn outlet(&self) -> Option<Outlet> {
-        let first = self.groups.iter().find(|g| g.selectable)?;
+    /// Where traffic sent to `group` leaves.
+    pub fn outlet(&self, group: &str) -> Option<Outlet> {
+        let first = self.groups.iter().find(|g| g.tag == group)?;
         let mut groups = vec![first.tag.clone()];
         let mut group = first;
         // Profiles can nest groups but not in cycles; the bound only guards a malformed push.
@@ -348,6 +351,7 @@ async fn run_session(target: Target, shared: Arc<Shared>, client_tx: Arc<watch::
     tracing::info!(generation = target.generation, port = target.port, "connected to core API");
     client_tx.send_replace(Some(client.clone()));
     tokio::join!(
+        started_at(client.clone(), &shared),
         resubscribe("status", || traffic(client.clone(), &shared)),
         resubscribe("groups", || groups(client.clone(), &shared)),
         resubscribe("clash mode", || modes(client.clone(), &shared)),
@@ -370,6 +374,17 @@ where
         }
         tracing::warn!(code = ?status.code(), message = status.message(), "{name} subscription");
         tokio::time::sleep(RETRY).await;
+    }
+}
+
+async fn started_at(mut client: core_client::Client, shared: &Shared) {
+    match client.get_started_at(()).await {
+        // Zero time (not started) comes out far below zero.
+        Ok(at) => {
+            let at = at.into_inner().started_at;
+            shared.snapshot.send_modify(|s| s.started_at = (at > 0).then_some(at));
+        }
+        Err(status) => tracing::warn!(code = ?status.code(), message = status.message(), "started at"),
     }
 }
 
@@ -470,19 +485,19 @@ mod tests {
             ],
             ..Default::default()
         };
-        let outlet = s.outlet().unwrap();
+        let outlet = s.outlet("proxy").unwrap();
         assert_eq!(outlet.groups, ["proxy", "auto"]);
         assert_eq!((outlet.node.as_str(), outlet.kind.as_str(), outlet.delay), ("a", "direct", Some(92)));
 
         s.groups[1].selected = "c".into();
-        let outlet = s.outlet().unwrap();
+        let outlet = s.outlet("proxy").unwrap();
         assert_eq!((outlet.groups.len(), outlet.node.as_str(), outlet.delay), (1, "c", None));
 
         // A cycle stops where it would repeat.
         s.groups[1].selected = "auto".into();
         s.groups[0].selected = "proxy".into();
-        assert_eq!(s.outlet().unwrap().node, "proxy");
+        assert_eq!(s.outlet("proxy").unwrap().node, "proxy");
 
-        assert_eq!(Snapshot::default().outlet(), None);
+        assert_eq!(Snapshot::default().outlet("proxy"), None);
     }
 }

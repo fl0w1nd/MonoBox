@@ -58,7 +58,6 @@ pub struct Picker {
     items: Vec<PickerItem>,
     selected: Option<SharedString>,
     width: Pixels,
-    anchor: Anchor,
     title: Option<SharedString>,
     trigger: Trigger,
     on_pick: OnPick,
@@ -76,7 +75,6 @@ impl Picker {
             items: Vec::new(),
             selected: None,
             width: px(240.),
-            anchor: Anchor::TopLeft,
             title: None,
             trigger: Box::new(trigger),
             on_pick: Rc::new(on_pick),
@@ -95,12 +93,6 @@ impl Picker {
 
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = width;
-        self
-    }
-
-    /// Which corner of the trigger the list hangs from.
-    pub fn anchor(mut self, anchor: Anchor) -> Self {
-        self.anchor = anchor;
         self
     }
 
@@ -123,10 +115,10 @@ fn shadow(ring: Hsla, strength: f32) -> Vec<BoxShadow> {
 
 impl RenderOnce for Picker {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let Picker { id, items, selected, width, anchor, title, trigger, on_pick } = self;
+        let Picker { id, items, selected, width, title, trigger, on_pick } = self;
         let surface_id = ElementId::from(SharedString::from(format!("{id:?}-surface")));
         Popover::new(id)
-            .anchor(anchor)
+            .anchor(Anchor::TopLeft)
             .offset(px(6.))
             .trigger_with(move |open, _, cx| trigger(open, cx))
             .content(move |_, _, cx| {

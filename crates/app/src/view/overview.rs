@@ -1,36 +1,35 @@
-//! The overview page (design: docs/design/overview.md): live speed and the current outlet up
+//! The overview page (design: docs/design/overview.md): live speed and a pinned proxy group up
 //! top, three small facts below, the traffic ranking last. While the core is stopped, one card
-//! that says so and starts it.
+//! with the profile it will start and the button.
 
 use app_state::core::connections::TopBy;
-use app_state::core::{Modes, Outlet};
+use app_state::core::Group;
 use app_state::format;
 use app_state::helper::Connection;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{Disableable, IconName, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+    AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
 use helper_api::proto::CoreState;
 
 use super::widgets::{
-    amber_color, avatar, badge, bar, big_button, card, card_title, divider, down_color, metric, sky_color, tag, teal_color,
+    amber_color, avatar, badge, bar, big_button, card, card_title, down_color, metric, sky_color, tag, teal_color,
     traffic_chart, up_color,
 };
+use super::picker::{Picker, PickerItem};
 use super::{MainView, endpoint_chip, profile_picker, state_text};
 use crate::model::Model;
 
 const TOP_BY: [(TopBy, &str); 3] = [(TopBy::Host, "域名"), (TopBy::Outbound, "出站"), (TopBy::Process, "进程")];
 const TOP_ROWS: usize = 8;
-/// The outlet card's width; the speed card takes the rest.
+/// The pinned group's width; the speed card takes the rest.
 const SIDE_WIDTH: f32 = 280.;
 /// The stopped state's panel of profile, address and Start.
 const PANEL_WIDTH: f32 = 340.;
-/// Dots shown for the outlet group's members; enough for two rows.
-const MEMBER_DOTS: usize = 30;
 
 pub fn overview(model: &Entity<Model>, m: &Model, top_by: TopBy, theme: &Theme, cx: &Context<MainView>) -> AnyElement {
     let mut page = v_flex().flex_1().gap_4();
@@ -48,7 +47,13 @@ pub fn overview(model: &Entity<Model>, m: &Model, top_by: TopBy, theme: &Theme, 
         (table.active().max(t.connections as usize), table.len() - table.active())
     };
 
-    page.child(h_flex().gap_4().items_stretch().child(speed(m, t, theme)).child(outlet(model, m, theme)))
+    page.child(
+        h_flex()
+            .gap_4()
+            .items_stretch()
+            .child(speed(m, t, theme))
+            .children(m.pinned_group().map(|group| pinned(model, m, group, theme, cx))),
+    )
         .child(
             h_flex()
                 .gap_4()
@@ -105,119 +110,126 @@ fn delay_grade(delay: u32, theme: &Theme) -> (Hsla, &'static str) {
     }
 }
 
-/// The node traffic leaves through by default, its delay, and the routing mode.
-fn outlet(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
+/// A proxy group pinned to the overview: switch the group shown from its title, switch its
+/// node from the big block, test it. Its delay is the only number.
+fn pinned(model: &Entity<Model>, m: &Model, group: &Group, theme: &Theme, cx: &App) -> impl IntoElement {
     let muted = theme.muted_foreground;
-    let outlet = m.runtime.outlet();
-    let test_group = outlet.as_ref().and_then(|o| o.groups.last().cloned());
-    let testing = test_group.as_ref().is_some_and(|g| m.runtime.testing.contains(g));
-    let model_ = model.clone();
-    let header = h_flex()
-        .gap_2()
-        .child(badge(IconName::Globe, sky_color(), 22.))
-        .child(card_title("当前出口", theme))
-        .child(div().flex_1())
-        .children(test_group.map(|group| {
-            Button::new("outlet-test")
-                .ghost()
-                .xsmall()
-                .icon(IconName::RefreshCw)
-                .label("测速")
-                .loading(testing)
-                .disabled(testing)
-                .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.url_test(&group, cx)))
-        }));
+    let outlet = m.runtime.outlet(&group.tag);
+    let testing = m.runtime.testing.contains(&group.tag);
 
-    let body = match &outlet {
-        Some(Outlet { groups, node, kind, delay }) => {
-            let path = if kind.is_empty() { groups.join(" → ") } else { format!("{} · {kind}", groups.join(" → ")) };
-            let delay = match delay {
-                Some(d) => {
-                    let (color, word) = delay_grade(*d, theme);
-                    h_flex().gap_2().items_center().child(metric(&format!("{d} ms"), 22., color, theme)).child(tag(word, color))
+    let model_ = model.clone();
+    let group_title = group.tag.clone();
+    let group_picker = Picker::new(
+        "pinned-group",
+        move |open, cx| {
+            let theme = cx.theme();
+            h_flex()
+                .gap_1()
+                .px_1p5()
+                .py_0p5()
+                .rounded_md()
+                .cursor_pointer()
+                .when(open, |el| el.bg(theme.list_hover))
+                .hover(|s| s.bg(theme.list_hover))
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(group_title))
+                .child(div().text_color(theme.muted_foreground).child(Icon::new(IconName::ChevronDown).size(px(12.))))
+                .into_any_element()
+        },
+        move |tag, _, cx| model_.update(cx, |m, cx| m.pin_group(tag, cx)),
+    )
+    .title("固定的策略组")
+    .selected(Some(group.tag.clone()))
+    .items(m.runtime.groups.iter().map(|g| PickerItem::new(g.tag.clone()).detail(g.kind.clone())));
+
+    let model_ = model.clone();
+    let group_tag = group.tag.clone();
+    let test = Button::new("pinned-test")
+        .ghost()
+        .xsmall()
+        .icon(IconName::RefreshCw)
+        .tooltip("测速")
+        .loading(testing)
+        .disabled(testing)
+        .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.url_test(&group_tag, cx)));
+
+    let header = h_flex()
+        .gap_1p5()
+        .child(badge(IconName::Globe, sky_color(), 22.))
+        .child(div().flex_1().min_w_0().child(group_picker))
+        .child(test);
+
+    let node = outlet.as_ref().map_or_else(|| group.selected.clone(), |o| o.node.clone());
+    let kind = outlet.as_ref().map(|o| o.kind.clone()).unwrap_or_default();
+    // The group picked something that is itself a group: say which.
+    let via = outlet.as_ref().and_then(|o| o.groups.get(1).cloned());
+    let selectable = group.selectable;
+    let block = move |open: bool, cx: &App| {
+        let theme = cx.theme();
+        h_flex()
+            .w_full()
+            .p_3()
+            .gap_3()
+            .rounded_xl()
+            .border_1()
+            .border_color(if open { theme.ring } else { theme.border.opacity(0.7) })
+            .bg(theme.secondary.opacity(0.35))
+            .when(selectable, |el| el.cursor_pointer().hover(|s| s.bg(theme.secondary.opacity(0.7))))
+            .child(avatar(&node, 36.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).truncate().child(node.clone()))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .when(!kind.is_empty(), |el| el.child(tag(kind.clone(), theme.muted_foreground)))
+                            .children(via.clone().map(|g| tag(format!("经 {g}"), sky_color()))),
+                    ),
+            )
+            .when(selectable, |el| {
+                el.child(div().text_color(theme.muted_foreground).child(Icon::new(IconName::ChevronsUpDown).size(px(14.))))
+            })
+            .into_any_element()
+    };
+    let node_block = if selectable {
+        let model_ = model.clone();
+        let group_tag = group.tag.clone();
+        Picker::new("pinned-node", block, move |item, _, cx| model_.update(cx, |m, cx| m.select_outbound(&group_tag, item, cx)))
+            .title(group.tag.clone())
+            .width(px(SIDE_WIDTH - 40.))
+            .selected(Some(group.selected.clone()))
+            .items(group.items.iter().map(|i| {
+                let item = PickerItem::new(i.tag.clone()).detail(i.kind.clone());
+                match i.delay {
+                    Some(d) => item.trailing(format!("{d} ms"), delay_grade(d, theme).0),
+                    None => item,
                 }
-                None => h_flex().child(div().text_sm().text_color(muted).child("还没有测速结果")),
-            };
-            v_flex()
-                .gap_3()
-                .child(
-                    v_flex()
-                        .gap_0p5()
-                        .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).truncate().child(node.clone()))
-                        .child(div().text_xs().text_color(muted).truncate().child(path)),
-                )
-                .child(delay)
-                .children(members(m, groups.last(), node, theme))
-        }
-        None => v_flex().child(div().text_sm().text_color(muted).child("这个配置没有可手选的策略组，流量按路由规则直接出站。")),
+            }))
+            .into_any_element()
+    } else {
+        block(false, cx)
+    };
+
+    let delay = match outlet.as_ref().and_then(|o| o.delay) {
+        Some(d) => metric(&format!("{d} ms"), 20., delay_grade(d, theme).0, theme).into_any_element(),
+        None => div().text_sm().text_color(muted).child("未测速").into_any_element(),
     };
 
     card(theme)
-        .id("outlet")
+        .id("pinned")
         .role(Role::Group)
-        .aria_label("当前出口")
+        .aria_label("固定的策略组")
         .w(px(SIDE_WIDTH))
         .flex_shrink_0()
         .p_5()
         .gap_4()
         .child(header)
-        .child(body)
         .child(div().flex_1())
-        .children(m.runtime.modes.as_ref().map(|modes| {
-            v_flex()
-                .gap_3()
-                .child(divider(theme))
-                .child(
-                    h_flex()
-                        .gap_3()
-                        .child(div().text_xs().text_color(muted).child("出站模式"))
-                        .child(div().flex_1())
-                        .child(mode_picker(model, modes)),
-                )
-        }))
-}
-
-/// Every node of the outlet's group as a dot colored by its delay, the outlet ringed, and the
-/// fastest one named: whether switching would help, at a glance.
-fn members(m: &Model, group: Option<&String>, node: &str, theme: &Theme) -> Option<impl IntoElement> {
-    let group = m.runtime.groups.iter().find(|g| Some(&g.tag) == group)?;
-    if group.items.len() < 2 {
-        return None;
-    }
-    let muted = theme.muted_foreground;
-    let fastest = group.items.iter().filter_map(|i| Some((i.delay?, i))).min_by_key(|(d, _)| *d);
-    let summary = match fastest {
-        Some((d, i)) if i.tag != node => format!("组内 {} 个节点 · 最快 {} {d} ms", group.items.len(), i.tag),
-        Some(_) => format!("组内 {} 个节点 · 当前最快", group.items.len()),
-        None => format!("组内 {} 个节点 · 未测速", group.items.len()),
-    };
-    let dots = group.items.iter().take(MEMBER_DOTS).map(|i| {
-        let color = i.delay.map_or(theme.border, |d| delay_grade(d, theme).0);
-        let dot = div().size(px(8.)).rounded_full().bg(color);
-        let ring = div().size(px(14.)).rounded_full().flex().items_center().justify_center();
-        if i.tag == node { ring.border_1().border_color(color).child(dot) } else { ring.child(dot) }
-    });
-    Some(
-        v_flex()
-            .gap_1p5()
-            .child(h_flex().flex_wrap().gap_0p5().children(dots))
-            .child(div().text_xs().text_color(muted).truncate().child(summary)),
-    )
-}
-
-fn mode_picker(model: &Entity<Model>, modes: &Modes) -> impl IntoElement {
-    let list = modes.list.clone();
-    let model = model.clone();
-    TabBar::new("mode")
-        .segmented()
-        .xsmall()
-        .selected_index(modes.list.iter().position(|m| *m == modes.current).unwrap_or(0))
-        .children(modes.list.iter().map(|mode| Tab::new().label(mode.clone())))
-        .on_click(move |index, _, cx| {
-            if let Some(mode) = list.get(*index) {
-                model.update(cx, |m, cx| m.set_mode(mode, cx));
-            }
-        })
+        .child(node_block)
+        .child(div().flex_1())
+        .child(h_flex().items_baseline().child(div().flex_1().text_xs().text_color(muted).child("延迟")).child(delay))
 }
 
 /// The session's traffic: the total, how it splits into download and upload as one two-colored
