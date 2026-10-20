@@ -113,6 +113,16 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
         (accent.into(), pressed.into(), pressed.into(), white.into(), accent.into());
     (tokens.button_primary, tokens.button_primary_hover, tokens.button_primary_active, tokens.button_primary_foreground) =
         (accent.into(), pressed.into(), pressed.into(), white.into());
+    // Destructive buttons (uninstall) solid red with white text, not the theme's pale tint.
+    let danger = theme.danger;
+    let danger_pressed = danger.blend(gpui_kit::black().opacity(0.12));
+    theme.button_danger = danger;
+    theme.button_danger_hover = danger_pressed;
+    theme.button_danger_active = danger_pressed;
+    theme.button_danger_foreground = white;
+    let tokens = &mut theme.tokens;
+    (tokens.button_danger, tokens.button_danger_hover, tokens.button_danger_active) =
+        (danger.into(), danger_pressed.into(), danger_pressed.into());
 }
 
 pub(crate) fn state_text(status: &proto::Status) -> String {
@@ -307,12 +317,7 @@ impl MainView {
             .started_at
             .filter(|_| m.core_state() == Some(CoreState::Started))
             .map(|at| app_state::format::uptime(app_state::format::now_ms() - at));
-        let version = match &m.connection {
-            Connection::Connected { status, .. } if !status.core_version.is_empty() => {
-                Some(format!("sing-box {}", status.core_version))
-            }
-            _ => None,
-        };
+        let version = m.core_version().map(|v| format!("sing-box {v}"));
         v_flex()
             .id("core-status")
             .role(Role::Status)

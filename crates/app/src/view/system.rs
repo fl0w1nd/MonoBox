@@ -41,10 +41,11 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
         Connection::Unreachable(_) => ("连不上", theme.danger),
         Connection::Connected { .. } => ("运行中", theme.success),
     };
-    let (version, core_version) = match &m.connection {
-        Connection::Connected { version, status } => (Some(version.clone()), Some(status.core_version.clone()).filter(|v| !v.is_empty())),
-        _ => (None, None),
+    let version = match &m.connection {
+        Connection::Connected { version, .. } => Some(version.clone()),
+        _ => None,
     };
+    let core_version = m.core_version();
     let installed = version.is_some();
     let outdated = if installed { m.outdated } else { Default::default() };
 
@@ -107,7 +108,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
     let model_ = model.clone();
     let uninstall = Button::new("helper-uninstall")
         .small()
-        .ghost()
+        .danger()
         .label("卸载…")
         .disabled(busy)
         .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.uninstall_helper(cx)));

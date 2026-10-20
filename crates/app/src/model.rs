@@ -100,6 +100,16 @@ impl Model {
         }
     }
 
+    /// The installed sing-box's version: what the helper reports once it has run a core, else
+    /// the bundled one when the installed binary is the same file.
+    pub fn core_version(&self) -> Option<String> {
+        match &self.connection {
+            Connection::Connected { status, .. } if !status.core_version.is_empty() => Some(status.core_version.clone()),
+            Connection::Connected { .. } if !self.outdated.core => self.bundled_core.clone(),
+            _ => None,
+        }
+    }
+
     pub fn connected(&self) -> bool {
         matches!(self.connection, Connection::Connected { .. })
     }
