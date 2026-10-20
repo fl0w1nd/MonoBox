@@ -2,3 +2,4 @@
 
 pub mod proxy;
 pub mod state_file;
+pub mod supervisor;

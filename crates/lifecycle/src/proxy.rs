@@ -420,7 +420,6 @@ mod tests {
         assert_eq!(report.restored, ["Ethernet", "Wi-Fi"]);
         assert!(report.conflicts.is_empty());
         assert_eq!(proxy.status().unwrap(), ProxyStatus::Off);
-        drop(proxy);
         // Keys we added (HTTPSProxy, SOCKSPort, ...) are removed again, not left behind as "off".
         assert_eq!((store.dict("wifi"), store.dict("eth")), before);
     }
@@ -483,7 +482,6 @@ mod tests {
         let report = proxy.restore().unwrap();
         assert!(report.restored.is_empty() && report.conflicts.is_empty());
         assert_eq!(proxy.status().unwrap(), ProxyStatus::Off);
-        drop(proxy);
         assert_eq!(store.dict("eth"), before);
         assert_eq!(store.writes, 0);
     }
@@ -500,7 +498,6 @@ mod tests {
         assert_eq!(proxy.status().unwrap(), ProxyStatus::Conflicted { services: vec!["Wi-Fi".into()] });
         let report = proxy.restore().unwrap();
         assert_eq!(report.conflicts, [("Wi-Fi".to_string(), vec!["SOCKSEnable".to_string()])]);
-        drop(proxy);
         let wifi = store.dict("wifi");
         assert_eq!(wifi["SOCKSProxy"], "10.0.0.1");
         assert_eq!(wifi["SOCKSEnable"], 1);
@@ -540,7 +537,6 @@ mod tests {
         assert_eq!(proxy.cover_new_services().unwrap(), ["USB LAN"]);
         assert!(proxy.cover_new_services().unwrap().is_empty());
         proxy.restore().unwrap();
-        drop(proxy);
         assert_eq!(store.dict("usb"), json!({}));
     }
 
@@ -552,7 +548,6 @@ mod tests {
         let mut proxy = ProxyController::new(&mut store, &mut journal);
         assert!(matches!(proxy.enable(&spec()), Err(Error::NotApplied { services }) if services == ["Ethernet"]));
         assert_eq!(proxy.status().unwrap(), ProxyStatus::Off);
-        drop(proxy);
         assert_eq!(store.dict("wifi"), json!({"ExceptionsList": [""]}));
     }
 
