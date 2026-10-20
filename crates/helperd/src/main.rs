@@ -18,7 +18,8 @@ use lifecycle::supervisor::{Policy, Supervisor};
 use lifecycle::system_proxy::SystemProxy;
 use tokio::signal::unix::{SignalKind, signal};
 
-const USAGE: &str = "usage: helperd --owner-uid <uid> [--socket <path>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>]";
+const USAGE: &str = "usage: helperd --owner-uid <uid> [--socket <path>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>]
+       helperd ping [<socket>]";
 
 struct Args {
     owner_uid: u32,
@@ -61,6 +62,9 @@ impl Args {
 }
 
 fn main() -> ExitCode {
+    if std::env::args().nth(1).as_deref() == Some("ping") {
+        return ping();
+    }
     let args = match Args::parse() {
         Ok(args) => args,
         Err(error) => {
@@ -85,6 +89,36 @@ fn main() -> ExitCode {
         Err(error) => {
             tracing::error!(%error, "helperd failed");
             eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Handshake for the install script: GetInfo on the socket, retried for a few seconds.
+fn ping() -> ExitCode {
+    let socket = std::env::args().nth(2).unwrap_or_else(|| helper_api::SOCKET_PATH.into());
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
+    let result = runtime.block_on(async {
+        let mut last = String::new();
+        for _ in 0..50 {
+            match helper_api::connect(socket.clone()).await {
+                Ok(mut client) => match client.get_info(helper_api::proto::Empty {}).await {
+                    Ok(info) => return Ok(info.into_inner()),
+                    Err(status) => last = status.to_string(),
+                },
+                Err(error) => last = error.to_string(),
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+        Err(last)
+    });
+    match result {
+        Ok(info) => {
+            println!("helperd {} (pid {}) on {socket}", info.version, info.pid);
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("no answer on {socket}: {error}");
             ExitCode::FAILURE
         }
     }

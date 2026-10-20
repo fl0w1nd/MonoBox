@@ -311,6 +311,7 @@ dependencies = [
  "hyper-util",
  "prost",
  "tokio",
+ "tokio-stream",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
