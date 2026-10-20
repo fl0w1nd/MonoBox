@@ -1,6 +1,8 @@
 //! Everything the GUI shows and does, without the GUI: imported profiles, the connection to
-//! helperd, and installing it. The `app` crate only renders this.
+//! helperd, installing it, and the running core's data. The `app` crate only renders this.
 
+pub mod core;
+pub mod format;
 pub mod helper;
 pub mod installer;
 pub mod profiles;

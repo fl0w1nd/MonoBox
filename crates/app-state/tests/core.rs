@@ -1,0 +1,156 @@
+//! `Core` against a real sing-box with its API service. Needs `.cache/bin/sing-box` (or
+//! `SING_BOX_BIN`); skipped when it is missing. URL tests hit a local HTTP server, so no network.
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use app_state::core::{Core, Snapshot};
+use app_state::helper::Connection;
+use helper_api::proto::{self, ApiEndpoint, CoreState};
+use serde_json::json;
+use tokio::sync::watch;
+
+fn binary() -> Option<PathBuf> {
+    let path = std::env::var_os("SING_BOX_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.cache/bin/sing-box"));
+    path.exists().then_some(path)
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// Answers every request with 204, like the usual generate_204 test URL. Waits a little first:
+/// the core reports delays in whole milliseconds and 0 means "no result".
+fn http_204(port: u16) {
+    let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0; 1024];
+            let _ = stream.read(&mut buf);
+            std::thread::sleep(Duration::from_millis(20));
+            let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        }
+    });
+}
+
+struct Running {
+    child: Child,
+    _dir: tempfile::TempDir,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn start_core(binary: &PathBuf, api_port: u16, test_port: u16) -> Running {
+    let dir = tempfile::tempdir().unwrap();
+    let config = json!({
+        "log": {"level": "warn"},
+        "outbounds": [
+            {"type": "selector", "tag": "proxy", "outbounds": ["a", "b", "auto"], "default": "a"},
+            {"type": "urltest", "tag": "auto", "outbounds": ["a", "b"],
+             "url": format!("http://127.0.0.1:{test_port}/"), "interval": "10m"},
+            {"type": "direct", "tag": "a"},
+            {"type": "direct", "tag": "b"}
+        ],
+        "route": {
+            "rules": [{"clash_mode": "Direct", "outbound": "a"}, {"clash_mode": "Global", "outbound": "proxy"}],
+            "final": "proxy"
+        },
+        "services": [{"type": "api", "tag": "api", "listen": "127.0.0.1", "listen_port": api_port, "secret": "s3cret"}]
+    });
+    let path = dir.path().join("config.json");
+    std::fs::write(&path, config.to_string()).unwrap();
+    let child = Command::new(binary)
+        .args(["run", "-c"])
+        .arg(&path)
+        .current_dir(dir.path())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    Running { child, _dir: dir }
+}
+
+fn connected(state: CoreState, generation: u64, api: Option<(u16, &str)>) -> Connection {
+    let mut status = proto::Status {
+        generation,
+        api: api.map(|(port, secret)| ApiEndpoint { port: port.into(), secret: secret.into() }),
+        ..Default::default()
+    };
+    status.set_state(state);
+    Connection::Connected { version: "test".into(), status }
+}
+
+async fn wait(rx: &mut watch::Receiver<Snapshot>, what: &str, want: impl Fn(&Snapshot) -> bool) -> Snapshot {
+    let found = tokio::time::timeout(Duration::from_secs(15), rx.wait_for(|s| want(s))).await.map(|s| s.unwrap().clone());
+    found.unwrap_or_else(|_| panic!("timed out waiting for {what}; last snapshot: {:#?}", *rx.borrow()))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn follows_a_real_core() {
+    let Some(binary) = binary() else {
+        eprintln!("skipped: no sing-box binary at .cache/bin/sing-box");
+        return;
+    };
+    // The test URL refuses connections until later, so the urltest group's check at startup
+    // fails and every delay that shows up comes from a test this client asked for.
+    let (api_port, test_port) = (free_port(), free_port());
+    let _core = start_core(&binary, api_port, test_port);
+
+    let (connection_tx, connection) = watch::channel(Connection::Connecting);
+    let core = Core::spawn(&tokio::runtime::Handle::current(), connection);
+    let mut snapshot = core.snapshot();
+
+    // Not started yet: nothing, and commands say so.
+    assert_eq!(*snapshot.borrow(), Snapshot::default());
+    assert_eq!(core.set_mode("Global".into()).await, Err("核心没有运行".into()));
+
+    connection_tx.send_replace(connected(CoreState::Started, 1, Some((api_port, "s3cret"))));
+    let s = wait(&mut snapshot, "groups", |s| s.groups.len() == 2).await;
+    let proxy = s.groups.iter().find(|g| g.tag == "proxy").unwrap();
+    assert!(proxy.selectable);
+    assert_eq!(proxy.selected, "a");
+    assert_eq!(proxy.items.iter().map(|i| i.tag.as_str()).collect::<Vec<_>>(), ["a", "b", "auto"]);
+    let auto = s.groups.iter().find(|g| g.tag == "auto").unwrap();
+    assert!(!auto.selectable);
+    assert_eq!(auto.kind, "urltest");
+    assert!(auto.items.iter().all(|i| i.delay.is_none()), "{auto:#?}");
+
+    let s = wait(&mut snapshot, "modes and traffic", |s| s.modes.is_some() && s.traffic.is_some()).await;
+    let modes = s.modes.unwrap();
+    // The core adds "Rule", the default, to the modes the rules name.
+    assert_eq!(modes.list, ["Rule", "Global", "Direct"]);
+    assert_eq!(modes.current, "Rule");
+
+    core.select("proxy".into(), "b".into()).await.unwrap();
+    wait(&mut snapshot, "selection", |s| s.groups.iter().any(|g| g.tag == "proxy" && g.selected == "b")).await;
+    assert!(core.select("proxy".into(), "nope".into()).await.is_err());
+
+    core.set_mode("Direct".into()).await.unwrap();
+    wait(&mut snapshot, "mode", |s| s.modes.as_ref().is_some_and(|m| m.current == "Direct")).await;
+
+    // Expansion sticks although this profile has no cache_file to keep it in.
+    core.set_expanded("auto".into(), true).await.unwrap();
+    http_204(test_port);
+    core.url_test("auto".into()).await.unwrap();
+    let s = wait(&mut snapshot, "delays", |s| {
+        s.groups.iter().any(|g| g.tag == "auto" && g.items.iter().all(|i| i.delay.is_some()))
+    })
+    .await;
+    assert!(s.groups.iter().find(|g| g.tag == "auto").unwrap().expanded, "a push collapsed the group: {s:#?}");
+    assert!(s.testing.is_empty());
+
+    // The core goes away: everything clears.
+    connection_tx.send_replace(connected(CoreState::Stopped, 1, None));
+    wait(&mut snapshot, "cleared", |s| *s == Snapshot::default()).await;
+    assert!(core.url_test("auto".into()).await.is_err());
+}

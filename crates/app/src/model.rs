@@ -3,6 +3,7 @@
 
 use std::future::Future;
 
+use app_state::core::{Core, Snapshot};
 use app_state::helper::{Connection, Helper};
 use app_state::installer::{self, Bundled};
 use app_state::profiles::{Profile, Profiles, Settings};
@@ -12,12 +13,15 @@ use tokio::sync::watch;
 
 pub struct Model {
     helper: Helper,
+    core: Core,
     profiles: Profiles,
     pub settings: Settings,
     pub list: Vec<Profile>,
     pub connection: Connection,
     /// `None` while the switch is off.
     pub proxy: Option<SystemProxyState>,
+    /// Traffic, groups and mode of the running core; empty while none runs.
+    pub runtime: Snapshot,
     /// A command is running; buttons are disabled.
     pub busy: bool,
     /// Result of the last action, shown under the controls.
@@ -37,7 +41,7 @@ pub struct Message {
 }
 
 impl Model {
-    pub fn new(helper: Helper, profiles: Profiles, cx: &mut Context<Self>) -> Self {
+    pub fn new(helper: Helper, core: Core, profiles: Profiles, cx: &mut Context<Self>) -> Self {
         mirror(helper.connection(), cx, |m, c, cx| {
             let reconnected = matches!(c, Connection::Connected { .. }) && !m.connected();
             m.connection = c;
@@ -46,11 +50,14 @@ impl Model {
             }
         });
         mirror(helper.system_proxy(), cx, |m, p, _| m.proxy = p);
+        mirror(core.snapshot(), cx, |m, s, _| m.runtime = s);
         let settings = profiles.settings();
         let mut model = Self {
             connection: helper.connection().borrow().clone(),
             proxy: None,
+            runtime: Snapshot::default(),
             helper,
+            core,
             profiles,
             settings,
             list: Vec::new(),
@@ -191,6 +198,41 @@ impl Model {
         self.save_settings();
         self.helper.set_system_proxy(on);
         cx.notify();
+    }
+
+    pub fn select_outbound(&mut self, group: &str, item: &str, cx: &mut Context<Self>) {
+        let call = self.core.select(group.to_owned(), item.to_owned());
+        self.report(call, cx);
+    }
+
+    pub fn url_test(&mut self, tag: &str, cx: &mut Context<Self>) {
+        let call = self.core.url_test(tag.to_owned());
+        self.report(call, cx);
+    }
+
+    pub fn toggle_group(&mut self, group: &str, cx: &mut Context<Self>) {
+        let expanded = self.runtime.groups.iter().any(|g| g.tag == group && g.expanded);
+        let call = self.core.set_expanded(group.to_owned(), !expanded);
+        self.report(call, cx);
+    }
+
+    pub fn set_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
+        let call = self.core.set_mode(mode.to_owned());
+        self.report(call, cx);
+    }
+
+    /// Runs a quick core command; only a failure is worth a message.
+    fn report(&mut self, call: impl Future<Output = Result<(), String>> + 'static, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = call.await {
+                this.update(cx, |m, cx| {
+                    m.fail(error);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     fn check_outdated(&mut self, cx: &mut Context<Self>) {

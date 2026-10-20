@@ -1,0 +1,319 @@
+//! Runtime data from the running core, read straight from its API (`daemon.StartedService`):
+//! traffic, outbound groups with URL test delays, and the clash mode. Follows helperd's status:
+//! every new core process (new generation, port and secret) gets a fresh session, and the data
+//! is cleared while no core runs.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use core_client::proto;
+use helper_api::proto::CoreState;
+use tokio::runtime::Handle;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use tokio_stream::StreamExt;
+
+use crate::helper::Connection;
+
+const RETRY: Duration = Duration::from_secs(1);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+/// Traffic samples; the core reports bytes per interval, so one second gives bytes per second.
+const STATUS_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Snapshot {
+    /// `None` until the first sample arrives.
+    pub traffic: Option<Traffic>,
+    pub groups: Vec<Group>,
+    /// `None` when the profile defines fewer than two modes (no `clash_mode` rules).
+    pub modes: Option<Modes>,
+    /// Groups with a URL test request in flight.
+    pub testing: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Traffic {
+    /// Bytes per second.
+    pub up: u64,
+    pub down: u64,
+    pub up_total: u64,
+    pub down_total: u64,
+    pub connections: u32,
+    pub memory: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    pub tag: String,
+    pub kind: String,
+    /// A selector; the others (urltest) pick on their own.
+    pub selectable: bool,
+    pub selected: String,
+    pub expanded: bool,
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    pub tag: String,
+    pub kind: String,
+    /// Last URL test in milliseconds; `None` when untested or failed.
+    pub delay: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Modes {
+    pub list: Vec<String>,
+    pub current: String,
+}
+
+/// What the session knows beyond what the core pushes.
+#[derive(Default)]
+struct Local {
+    /// Expansion the user chose. The core keeps it only when the profile enables cache_file;
+    /// without one every push would collapse the groups again.
+    expanded: BTreeMap<String, bool>,
+}
+
+struct Shared {
+    snapshot: watch::Sender<Snapshot>,
+    local: std::sync::Mutex<Local>,
+}
+
+impl Shared {
+    fn set_groups(&self, groups: Vec<proto::Group>) {
+        let local = self.local.lock().unwrap();
+        let groups = groups
+            .into_iter()
+            .map(|g| Group {
+                expanded: local.expanded.get(&g.tag).copied().unwrap_or(g.is_expand),
+                tag: g.tag,
+                kind: g.r#type,
+                selectable: g.selectable,
+                selected: g.selected,
+                items: g
+                    .items
+                    .into_iter()
+                    .map(|i| Item {
+                        tag: i.tag,
+                        kind: i.r#type,
+                        delay: (i.url_test_delay > 0).then_some(i.url_test_delay as u32),
+                    })
+                    .collect(),
+            })
+            .collect();
+        self.snapshot.send_modify(|s| s.groups = groups);
+    }
+}
+
+pub struct Core {
+    shared: Arc<Shared>,
+    client: watch::Receiver<Option<core_client::Client>>,
+    runtime: Handle,
+}
+
+impl Core {
+    /// Follows `connection` (helperd's status) and talks to whichever core it reports running.
+    pub fn spawn(runtime: &Handle, connection: watch::Receiver<Connection>) -> Self {
+        let shared = Arc::new(Shared { snapshot: watch::channel(Snapshot::default()).0, local: Default::default() });
+        let (client_tx, client) = watch::channel(None);
+        runtime.spawn(follow(connection, shared.clone(), client_tx));
+        Self { shared, client, runtime: runtime.clone() }
+    }
+
+    pub fn snapshot(&self) -> watch::Receiver<Snapshot> {
+        self.shared.snapshot.subscribe()
+    }
+
+    pub fn select(&self, group: String, item: String) -> impl Future<Output = Result<(), String>> + 'static {
+        let shared = self.shared.clone();
+        let request = proto::SelectOutboundRequest { group_tag: group.clone(), outbound_tag: item.clone() };
+        let call = self.call(move |mut c| async move { c.select_outbound(request).await });
+        async move {
+            call.await?;
+            // The core pushes the change too; this only saves a frame of the old selection.
+            shared.snapshot.send_modify(|s| {
+                if let Some(g) = s.groups.iter_mut().find(|g| g.tag == group) {
+                    g.selected = item;
+                }
+            });
+            Ok(())
+        }
+    }
+
+    /// Tests a group's members (or a single outbound). Returns once the core has started the
+    /// test; delays arrive with the group updates.
+    pub fn url_test(&self, tag: String) -> impl Future<Output = Result<(), String>> + 'static {
+        let shared = self.shared.clone();
+        shared.snapshot.send_modify(|s| {
+            s.testing.insert(tag.clone());
+        });
+        let request = proto::UrlTestRequest { outbound_tag: tag.clone() };
+        let call = self.call(move |mut c| async move { c.url_test(request).await });
+        async move {
+            let result = call.await;
+            shared.snapshot.send_modify(|s| {
+                s.testing.remove(&tag);
+            });
+            result.map(drop)
+        }
+    }
+
+    pub fn set_expanded(&self, group: String, expanded: bool) -> impl Future<Output = Result<(), String>> + 'static {
+        self.shared.local.lock().unwrap().expanded.insert(group.clone(), expanded);
+        self.shared.snapshot.send_modify(|s| {
+            if let Some(g) = s.groups.iter_mut().find(|g| g.tag == group) {
+                g.expanded = expanded;
+            }
+        });
+        let request = proto::SetGroupExpandRequest { group_tag: group, is_expand: expanded };
+        let call = self.call(move |mut c| async move { c.set_group_expand(request).await });
+        async move { call.await.map(drop) }
+    }
+
+    pub fn set_mode(&self, mode: String) -> impl Future<Output = Result<(), String>> + 'static {
+        let request = proto::ClashMode { mode };
+        let call = self.call(move |mut c| async move { c.set_clash_mode(request).await });
+        async move { call.await.map(drop) }
+    }
+
+    fn call<T, F, Fut>(&self, call: F) -> impl Future<Output = Result<T, String>> + 'static
+    where
+        T: Send + 'static,
+        F: FnOnce(core_client::Client) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<tonic::Response<T>, tonic::Status>> + Send,
+    {
+        let client = self.client.borrow().clone();
+        let task = self.runtime.spawn(async move {
+            let client = client.ok_or_else(|| "核心没有运行".to_owned())?;
+            call(client).await.map(tonic::Response::into_inner).map_err(|status| status.message().to_owned())
+        });
+        async move { task.await.map_err(|e| e.to_string())? }
+    }
+}
+
+/// The API of the core helperd reports as started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Target {
+    generation: u64,
+    port: u16,
+    secret: String,
+}
+
+fn target(connection: &Connection) -> Option<Target> {
+    let Connection::Connected { status, .. } = connection else { return None };
+    let api = status.api.as_ref().filter(|_| status.state() == CoreState::Started)?;
+    Some(Target { generation: status.generation, port: api.port as u16, secret: api.secret.clone() })
+}
+
+async fn follow(
+    mut connection: watch::Receiver<Connection>,
+    shared: Arc<Shared>,
+    client: watch::Sender<Option<core_client::Client>>,
+) {
+    let client = Arc::new(client);
+    let mut current: Option<Target> = None;
+    let mut session: Option<JoinHandle<()>> = None;
+    loop {
+        let next = target(&connection.borrow_and_update());
+        if next != current {
+            if let Some(session) = session.take() {
+                session.abort();
+            }
+            client.send_replace(None);
+            shared.snapshot.send_replace(Snapshot::default());
+            if let Some(target) = &next {
+                session = Some(tokio::spawn(run_session(target.clone(), shared.clone(), client.clone())));
+            }
+            current = next;
+        }
+        if connection.changed().await.is_err() {
+            if let Some(session) = session {
+                session.abort();
+            }
+            return;
+        }
+    }
+}
+
+/// Connects and keeps the three subscriptions alive until aborted (the core went away).
+async fn run_session(target: Target, shared: Arc<Shared>, client_tx: Arc<watch::Sender<Option<core_client::Client>>>) {
+    let client = loop {
+        match core_client::connect(target.port, &target.secret, CONNECT_TIMEOUT).await {
+            Ok(client) => break client,
+            Err(error) => {
+                tracing::warn!(%error, port = target.port, "core API");
+                tokio::time::sleep(RETRY).await;
+            }
+        }
+    };
+    tracing::info!(generation = target.generation, port = target.port, "connected to core API");
+    client_tx.send_replace(Some(client.clone()));
+    tokio::join!(
+        resubscribe("status", || traffic(client.clone(), &shared)),
+        resubscribe("groups", || groups(client.clone(), &shared)),
+        resubscribe("clash mode", || modes(client.clone(), &shared)),
+    );
+}
+
+/// Runs a subscription again whenever it ends with an error, until it ends cleanly.
+async fn resubscribe<F, Fut>(name: &str, subscribe: F)
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<(), tonic::Status>>,
+{
+    while let Err(status) = subscribe().await {
+        tracing::warn!(code = ?status.code(), message = status.message(), "{name} subscription");
+        tokio::time::sleep(RETRY).await;
+    }
+}
+
+async fn traffic(mut client: core_client::Client, shared: &Shared) -> Result<(), tonic::Status> {
+    let request = proto::SubscribeStatusRequest { interval: STATUS_INTERVAL.as_nanos() as i64 };
+    let mut stream = client.subscribe_status(request).await?.into_inner();
+    while let Some(status) = stream.next().await {
+        let status = status?;
+        let traffic = Traffic {
+            up: status.uplink.max(0) as u64,
+            down: status.downlink.max(0) as u64,
+            up_total: status.uplink_total.max(0) as u64,
+            down_total: status.downlink_total.max(0) as u64,
+            connections: status.connections_in.max(0) as u32,
+            memory: status.memory,
+        };
+        shared.snapshot.send_modify(|s| s.traffic = Some(traffic));
+    }
+    Ok(())
+}
+
+async fn groups(mut client: core_client::Client, shared: &Shared) -> Result<(), tonic::Status> {
+    let mut stream = client.subscribe_groups(()).await?.into_inner();
+    while let Some(groups) = stream.next().await {
+        shared.set_groups(groups?.group);
+    }
+    Ok(())
+}
+
+async fn modes(mut client: core_client::Client, shared: &Shared) -> Result<(), tonic::Status> {
+    let status = match client.get_clash_mode_status(()).await {
+        Ok(status) => status.into_inner(),
+        Err(status) if status.code() == tonic::Code::NotFound => return Ok(()),
+        Err(status) => return Err(status),
+    };
+    if status.mode_list.len() < 2 {
+        return Ok(());
+    }
+    let list = status.mode_list;
+    shared.snapshot.send_modify(|s| s.modes = Some(Modes { list: list.clone(), current: status.current_mode }));
+    let mut stream = client.subscribe_clash_mode(()).await?.into_inner();
+    while let Some(mode) = stream.next().await {
+        let mode = mode?.mode;
+        // An empty mode is sent while the core is not started.
+        if !mode.is_empty() {
+            shared.snapshot.send_modify(|s| s.modes = Some(Modes { list: list.clone(), current: mode }));
+        }
+    }
+    Ok(())
+}

@@ -36,19 +36,25 @@ impl Interceptor for Bearer {
 
 pub type Client = StartedServiceClient<InterceptedService<Channel, Bearer>>;
 
-/// Connects to the core's API on `127.0.0.1:<port>`.
-pub async fn connect(port: u16, secret: &str, timeout: Duration) -> Result<Client, Error> {
-    let bearer = format!("Bearer {secret}").parse().map_err(|_| Error::Secret)?;
-    let channel = Endpoint::from_shared(format!("http://127.0.0.1:{port}"))?
-        .connect_timeout(timeout)
-        .timeout(timeout)
-        .connect()
-        .await?;
-    Ok(StartedServiceClient::with_interceptor(channel, Bearer(bearer)))
+/// Connects to the core's API on `127.0.0.1:<port>`. Requests have no deadline, since the
+/// subscriptions are streams that last as long as the core.
+pub async fn connect(port: u16, secret: &str, connect_timeout: Duration) -> Result<Client, Error> {
+    let endpoint = endpoint(port)?.connect_timeout(connect_timeout);
+    client(endpoint, secret).await
 }
 
 /// Core version and API version, the readiness check helperd runs after spawning the core.
 pub async fn version(port: u16, secret: &str, timeout: Duration) -> Result<proto::Version, Error> {
-    let mut client = connect(port, secret, timeout).await?;
+    let endpoint = endpoint(port)?.connect_timeout(timeout).timeout(timeout);
+    let mut client = client(endpoint, secret).await?;
     Ok(client.get_version(()).await?.into_inner())
+}
+
+fn endpoint(port: u16) -> Result<Endpoint, Error> {
+    Ok(Endpoint::from_shared(format!("http://127.0.0.1:{port}"))?)
+}
+
+async fn client(endpoint: Endpoint, secret: &str) -> Result<Client, Error> {
+    let bearer = format!("Bearer {secret}").parse().map_err(|_| Error::Secret)?;
+    Ok(StartedServiceClient::with_interceptor(endpoint.connect().await?, Bearer(bearer)))
 }

@@ -6,6 +6,7 @@ mod view;
 
 use std::path::PathBuf;
 
+use app_state::core::Core;
 use app_state::helper::Helper;
 use app_state::profiles::Profiles;
 use gpui_kit::{
@@ -118,6 +119,7 @@ fn main() {
     let profiles = Profiles::open(&data_dir).expect("profile directory");
     let socket = std::env::var_os("GPUI_BOX_SOCKET").map(PathBuf::from).unwrap_or_else(|| helper_api::SOCKET_PATH.into());
     let helper = Helper::spawn(runtime.handle(), socket, profiles.settings().system_proxy);
+    let core = Core::spawn(runtime.handle(), helper.connection());
 
     let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
     // Dock icon clicked while the window is closed.
@@ -131,7 +133,7 @@ fn main() {
         // Closing the window leaves the app in the menu bar; Quit is explicit.
         cx.set_quit_mode(QuitMode::Explicit);
         install_menus(cx);
-        let model = cx.new(|cx| Model::new(helper, profiles, cx));
+        let model = cx.new(|cx| Model::new(helper, core, profiles, cx));
         let tray = tray::install(model.clone(), cx);
         cx.set_global(AppModel(model.clone(), tray));
         show_window(model, cx);
