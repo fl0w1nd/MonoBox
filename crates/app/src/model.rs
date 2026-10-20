@@ -4,6 +4,7 @@
 use std::future::Future;
 
 use app_state::helper::{Connection, Helper};
+use app_state::installer::{self, Bundled};
 use app_state::profiles::{Profile, Profiles, Settings};
 use gpui_kit::{Context, PathPromptOptions, SharedString};
 use helper_api::proto::{CoreState, SystemProxyState};
@@ -21,6 +22,12 @@ pub struct Model {
     pub busy: bool,
     /// Result of the last action, shown under the controls.
     pub message: Option<Message>,
+    /// helperd, sing-box and the install script inside the app bundle.
+    pub bundled: Option<Bundled>,
+    /// The installed helperd or sing-box differs from the bundled one.
+    pub outdated: bool,
+    /// The administrator dialog or the install script is running.
+    pub installing: bool,
 }
 
 #[derive(Clone)]
@@ -31,8 +38,14 @@ pub struct Message {
 
 impl Model {
     pub fn new(helper: Helper, profiles: Profiles, cx: &mut Context<Self>) -> Self {
-        mirror(helper.connection(), cx, |m, c| m.connection = c);
-        mirror(helper.system_proxy(), cx, |m, p| m.proxy = p);
+        mirror(helper.connection(), cx, |m, c, cx| {
+            let reconnected = matches!(c, Connection::Connected { .. }) && !m.connected();
+            m.connection = c;
+            if reconnected {
+                m.check_outdated(cx);
+            }
+        });
+        mirror(helper.system_proxy(), cx, |m, p, _| m.proxy = p);
         let settings = profiles.settings();
         let mut model = Self {
             connection: helper.connection().borrow().clone(),
@@ -43,8 +56,12 @@ impl Model {
             list: Vec::new(),
             busy: false,
             message: None,
+            bundled: Bundled::locate(),
+            outdated: false,
+            installing: false,
         };
         model.reload();
+        model.check_outdated(cx);
         model
     }
 
@@ -176,6 +193,75 @@ impl Model {
         cx.notify();
     }
 
+    fn check_outdated(&mut self, cx: &mut Context<Self>) {
+        let Some(bundled) = self.bundled.clone() else { return };
+        let differs = blocking(move || bundled.differs_from(installer::INSTALLED_BIN.as_ref()));
+        cx.spawn(async move |this, cx| {
+            let outdated = match differs.await {
+                Ok(differs) => differs,
+                Err(error) => {
+                    tracing::warn!(%error, "comparing installed helperd");
+                    false
+                }
+            };
+            this.update(cx, |m, cx| {
+                m.outdated = outdated;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Installs or updates helperd from the bundle (administrator dialog).
+    pub fn install_helper(&mut self, cx: &mut Context<Self>) {
+        let Some(bundled) = &self.bundled else {
+            self.fail("要从 gpui-box.app 运行才能安装 helperd（scripts/macos/bundle.sh）");
+            cx.notify();
+            return;
+        };
+        let command = bundled.install_command(installer::current_uid());
+        self.admin(command, "gpui-box 要安装特权服务 helperd，用来启停 sing-box 和设置系统代理。", "helperd 已安装", cx);
+    }
+
+    pub fn uninstall_helper(&mut self, cx: &mut Context<Self>) {
+        let Some(bundled) = &self.bundled else {
+            self.fail("要从 gpui-box.app 运行才能卸载 helperd");
+            cx.notify();
+            return;
+        };
+        let command = bundled.uninstall_command(false);
+        self.admin(command, "gpui-box 要卸载特权服务 helperd，核心会停止，系统代理会还原。", "helperd 已卸载", cx);
+    }
+
+    fn admin(&mut self, command: String, prompt: &'static str, done: &'static str, cx: &mut Context<Self>) {
+        if self.installing {
+            return;
+        }
+        self.installing = true;
+        self.message = None;
+        cx.notify();
+        let result = blocking(move || installer::run_as_admin(&command, prompt));
+        cx.spawn(async move |this, cx| {
+            let result = result.await;
+            this.update(cx, |m, cx| {
+                m.installing = false;
+                match result {
+                    Ok(output) => {
+                        tracing::info!(output, "{done}");
+                        m.say(done);
+                    }
+                    Err(installer::Error::Cancelled) => {}
+                    Err(error) => m.fail(error.to_string()),
+                }
+                m.check_outdated(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn run<T: 'static>(
         &mut self,
         call: impl Future<Output = Result<T, String>> + 'static,
@@ -201,17 +287,27 @@ impl Model {
     }
 }
 
+/// Runs `f` on its own thread (it may wait on a dialog for minutes); the result is awaitable
+/// from any executor.
+fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> impl Future<Output = T> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    async move { rx.await.expect("blocking task panicked") }
+}
+
 /// Copies every value of `rx` into the model and re-renders.
 fn mirror<T: Clone + Send + Sync + 'static>(
     mut rx: watch::Receiver<T>,
     cx: &mut Context<Model>,
-    set: impl Fn(&mut Model, T) + 'static,
+    set: impl Fn(&mut Model, T, &mut Context<Model>) + 'static,
 ) {
     cx.spawn(async move |this, cx| {
         loop {
             let value = rx.borrow_and_update().clone();
             let alive = this.update(cx, |m, cx| {
-                set(m, value);
+                set(m, value, cx);
                 cx.notify();
             });
             if alive.is_err() || rx.changed().await.is_err() {

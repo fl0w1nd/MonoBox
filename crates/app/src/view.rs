@@ -41,7 +41,7 @@ fn state_text(status: &proto::Status) -> String {
 fn connection_text(connection: &Connection) -> String {
     match connection {
         Connection::Connecting => "正在连接 helperd…".into(),
-        Connection::NotInstalled => "helperd 未安装（sudo scripts/macos/helperd.sh install …）".into(),
+        Connection::NotInstalled => "helperd 未安装".into(),
         Connection::Unreachable(error) => format!("连不上 helperd：{error}"),
         Connection::Connected { version, .. } => format!("helperd {version}"),
     }
@@ -57,6 +57,40 @@ impl Render for MainView {
             Connection::Connected { status, .. } => Some(status.clone()),
             _ => None,
         };
+
+        // helperd missing, unreachable or older than the bundle.
+        let helper_notice: Option<(&str, &str)> = match &m.connection {
+            Connection::NotInstalled => {
+                Some(("需要先安装 helperd：它以 root 运行，负责启停 sing-box 和设置系统代理。", "安装 helperd"))
+            }
+            Connection::Unreachable(_) => Some(("连不上 helperd，可以重新安装试试。", "重新安装 helperd")),
+            Connection::Connected { .. } if m.outdated => {
+                Some(("已安装的 helperd 或 sing-box 与本 app 内置的不同。", "更新 helperd"))
+            }
+            _ => None,
+        };
+        let helper_notice = helper_notice.map(|(text, action)| {
+            let model = self.model.clone();
+            h_flex()
+                .id("helper-notice")
+                .role(Role::Group)
+                .aria_label("helperd")
+                .gap_3()
+                .p_3()
+                .rounded_md()
+                .bg(theme.secondary)
+                .child(div().flex_1().min_w_0().text_sm().child(text))
+                .child(
+                    Button::new("install-helper")
+                        .flex_shrink_0()
+                        .primary()
+                        .small()
+                        .label(action)
+                        .loading(m.installing)
+                        .disabled(m.installing || m.bundled.is_none())
+                        .on_click(move |_, _, cx| model.update(cx, |m, cx| m.install_helper(cx))),
+                )
+        });
 
         // Core status.
         let mut core = v_flex().gap_1().id("core").role(Role::Group).aria_label("核心状态");
@@ -214,6 +248,7 @@ impl Render for MainView {
                     .child(div().text_xl().font_weight(FontWeight::BOLD).child("gpui-box"))
                     .child(div().text_sm().text_color(muted).child(connection_text(&m.connection))),
             )
+            .children(helper_notice)
             .child(core)
             .child(h_flex().gap_2().child(start).child(restart).child(stop))
             .child(proxy)
