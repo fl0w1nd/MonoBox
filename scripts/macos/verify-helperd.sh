@@ -91,7 +91,7 @@ wait_for 20 sh -c "[ -n \"\$($CTL status 2>/dev/null | grep '^Started')\" ]"
 new_helperd=$(helperd_pid) new_core=$(core_pid)
 ok=0
 [ $restored = 0 ] && [ -n "$new_core" ] && [ "$new_helperd" != "$old_helperd" ] && ! alive "$old_core" && ok=1
-step helperd-killed-recovers $ok "$t" "helperd $old_helperd→$new_helperd core $old_core→$new_core old_core_alive=$(alive "$old_core" && echo yes || echo no) restored=$((restored == 0))"
+step helperd-killed-recovers $ok "$t" "helperd ${old_helperd}->${new_helperd} core ${old_core}->${new_core} old_core_alive=$(alive "$old_core" && echo yes || echo no) restored=$((restored == 0))"
 
 start_hold
 wait_for 10 proxy_is "$PORT"
