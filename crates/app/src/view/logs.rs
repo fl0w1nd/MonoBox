@@ -7,6 +7,7 @@ use app_state::core::logs::{Level, Line};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AppContext, ClipboardItem, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render, Role,
@@ -14,6 +15,7 @@ use gpui_kit::{
     uniform_list,
 };
 
+use super::widgets;
 use crate::model::Model;
 
 /// Minimum level shown.
@@ -147,18 +149,28 @@ impl Render for LogsView {
             )
             .track_scroll(&self.scroll)
             .size_full();
-            div().id("log-list").role(Role::List).aria_label("日志").flex_1().min_h_0().child(list).into_any_element()
-        };
-
-        v_flex().size_full().gap_2().child(toolbar).child(summary).child(
-            v_flex()
+            div()
+                .id("log-list")
+                .role(Role::List)
+                .aria_label("日志")
+                .relative()
                 .flex_1()
                 .min_h_0()
-                .border_1()
-                .border_color(theme.border)
-                .rounded_md()
+                .py_1()
+                .child(list)
+                .vertical_scrollbar(&self.scroll)
+                .into_any_element()
+        };
+
+        v_flex().size_full().gap_3().child(toolbar).child(
+            widgets::card(&theme)
+                .p_0()
+                .gap_0()
+                .flex_1()
+                .min_h_0()
                 .overflow_hidden()
-                .child(list),
+                .child(list)
+                .child(div().px_3().py_1p5().flex_shrink_0().border_t_1().border_color(theme.border).child(summary)),
         )
     }
 }

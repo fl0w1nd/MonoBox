@@ -10,8 +10,8 @@ use app_state::core::Core;
 use app_state::helper::Helper;
 use app_state::profiles::Profiles;
 use gpui_kit::{
-    App, AppContext, Bounds, Entity, Global, KeyBinding, Menu, MenuItem, QuitMode, SystemMenuType, WindowBounds,
-    WindowOptions, px, size,
+    App, AppContext, Bounds, Entity, Global, KeyBinding, Menu, MenuItem, QuitMode, SystemMenuType, TitlebarOptions,
+    WindowBounds, WindowOptions, point, px, size,
 };
 
 use crate::model::Model;
@@ -103,8 +103,18 @@ pub fn show_window(model: Entity<Model>, cx: &mut App) {
     if let Some(window) = cx.windows().first() {
         let _ = window.update(cx, |_, window, _| window.activate_window());
     } else {
-        let bounds = Bounds::centered(None, size(px(760.), px(680.)), cx);
-        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+        let bounds = Bounds::centered(None, size(px(1080.), px(720.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(860.), px(560.))),
+            // The sidebar runs up under the traffic lights; macOS still drags the window by the top.
+            titlebar: Some(TitlebarOptions {
+                title: Some("gpui-box".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(16.), px(18.))),
+            }),
+            ..Default::default()
+        };
         gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainView::new(model, window, cx))).expect("open window");
     }
     cx.activate(true);

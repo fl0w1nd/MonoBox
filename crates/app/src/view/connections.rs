@@ -8,6 +8,7 @@ use app_state::format;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -15,6 +16,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 
+use super::widgets;
 use crate::model::Model;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -23,6 +25,12 @@ enum Filter {
     Closed,
     All,
 }
+
+const ROW_HEIGHT: f32 = 32.;
+
+/// Column titles and widths; the first (host) takes the rest.
+const COLUMNS: [(&str, f32); 6] =
+    [("主机", 0.), ("出站", 180.), ("协议", 72.), ("上传", 76.), ("下载", 76.), ("时长", 64.)];
 
 const FILTERS: [(Filter, &str); 3] = [(Filter::Active, "活跃"), (Filter::Closed, "已关闭"), (Filter::All, "全部")];
 
@@ -84,8 +92,9 @@ impl ConnectionsView {
 
     fn row(&self, ix: usize, c: &Connection, now: i64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.selected.as_deref() == Some(c.id.as_str());
+        let active = c.is_active();
         let id = c.id.clone();
-        let close = c.is_active().then(|| {
+        let close = active.then(|| {
             let (model, id) = (self.model.clone(), c.id.clone());
             Button::new(("close", ix))
                 .ghost()
@@ -97,51 +106,54 @@ impl ConnectionsView {
                     model.update(cx, |m, cx| m.close_connection(&id, cx));
                 })
         });
-        let traffic = if c.is_active() {
-            format!("↑ {}  ↓ {}", format::rate(c.up), format::rate(c.down))
+        let (up, down) = if active {
+            (format::rate(c.up), format::rate(c.down))
         } else {
-            format!("↑ {}  ↓ {}", format::bytes(c.up_total), format::bytes(c.down_total))
+            (format::bytes(c.up_total), format::bytes(c.down_total))
         };
-        let age = format::duration(c.closed_at.unwrap_or(now) - c.created_at);
-        let mut detail = vec![protocol(c), route(c)];
-        if let Some(process) = c.process.as_deref() {
-            detail.push(process.rsplit(['/', '\\']).next().unwrap_or(process).to_owned());
-        }
-        detail.push(format!("{} · {age}", format::clock(c.created_at)));
+        let muted = theme.muted_foreground;
+        let process = c.process_name().map(|p| div().text_xs().text_color(muted).flex_shrink_0().child(p.to_owned()));
 
         h_flex()
             .id(("connection", ix))
             .role(Role::ListItem)
             .aria_label(SharedString::from(c.host().to_owned()))
             .w_full()
-            .h(px(48.))
+            .h(px(ROW_HEIGHT))
             .px_3()
-            .gap_2()
-            .border_b_1()
-            .border_color(theme.border)
+            .gap_3()
+            .text_sm()
             .cursor_pointer()
+            .when(ix % 2 == 1, |el| el.bg(theme.secondary.opacity(0.4)))
             .when(selected, |el| el.bg(theme.list_active))
             .when(!selected, |el| el.hover(|s| s.bg(theme.list_hover)))
+            .when(!active, |el| el.text_color(muted))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.selected = if this.selected.as_ref() == Some(&id) { None } else { Some(id.clone()) };
                 cx.notify();
             }))
+            .child(widgets::dot(if active { theme.success } else { theme.border }))
             .child(
-                v_flex()
+                h_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate()
-                            .when(!c.is_active(), |el| el.text_color(theme.muted_foreground))
-                            .child(c.host().to_owned()),
-                    )
-                    .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(detail.join(" · "))),
+                    .gap_2()
+                    .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(c.host().to_owned()))
+                    .children(process),
             )
-            .child(div().flex_shrink_0().text_xs().text_color(theme.muted_foreground).child(traffic))
-            .child(div().flex_shrink_0().w(px(24.)).children(close))
+            .child(div().w(px(COLUMNS[1].1)).flex_shrink_0().truncate().child(route(c)))
+            .child(div().w(px(COLUMNS[2].1)).flex_shrink_0().truncate().text_xs().child(protocol(c)))
+            .child(div().w(px(COLUMNS[3].1)).flex_shrink_0().text_right().text_xs().child(up))
+            .child(div().w(px(COLUMNS[4].1)).flex_shrink_0().text_right().text_xs().child(down))
+            .child(
+                div()
+                    .w(px(COLUMNS[5].1))
+                    .flex_shrink_0()
+                    .text_right()
+                    .text_xs()
+                    .child(format::duration(c.closed_at.unwrap_or(now) - c.created_at)),
+            )
+            .child(div().w(px(24.)).flex_shrink_0().children(close))
             .into_any_element()
     }
 }
@@ -196,7 +208,7 @@ fn details(c: &Connection, now: i64, theme: &Theme) -> AnyElement {
         .gap_1()
         .border_t_1()
         .border_color(theme.border)
-        .bg(theme.secondary)
+        .bg(theme.secondary.opacity(0.6))
         .children(fields.into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| {
             h_flex()
                 .gap_3()
@@ -268,24 +280,54 @@ impl Render for ConnectionsView {
             )
             .track_scroll(&self.scroll)
             .size_full();
+            let list = div().relative().size_full().child(list).vertical_scrollbar(&self.scroll);
             div().id("connection-list").role(Role::List).aria_label("连接列表").flex_1().min_h_0().child(list).into_any_element()
         };
 
+        let header = h_flex()
+            .h(px(28.))
+            .px_3()
+            .gap_3()
+            .flex_shrink_0()
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.muted_foreground)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().w(px(8.)))
+            .children(COLUMNS.iter().enumerate().map(|(i, (title, width))| {
+                let cell = div().child(*title);
+                match i {
+                    0 => cell.flex_1(),
+                    1 | 2 => cell.w(px(*width)).flex_shrink_0(),
+                    _ => cell.w(px(*width)).flex_shrink_0().text_right(),
+                }
+            }))
+            .child(div().w(px(24.)));
+
         v_flex()
             .size_full()
-            .gap_2()
+            .gap_3()
             .child(toolbar)
-            .child(summary)
             .child(
-                v_flex()
+                widgets::card(&theme)
+                    .p_0()
+                    .gap_0()
                     .flex_1()
                     .min_h_0()
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded_md()
                     .overflow_hidden()
+                    .child(header)
                     .child(list)
-                    .children(selected.map(|c| details(&c, now, &theme))),
+                    .children(selected.map(|c| details(&c, now, &theme)))
+                    .child(
+                        div()
+                            .px_3()
+                            .py_1p5()
+                            .flex_shrink_0()
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .child(summary),
+                    ),
             )
     }
 }

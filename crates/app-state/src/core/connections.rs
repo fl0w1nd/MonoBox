@@ -70,6 +70,51 @@ impl Connection {
     pub fn is_active(&self) -> bool {
         self.closed_at.is_none()
     }
+
+    /// The domain, or the destination address without its port.
+    pub fn host_name(&self) -> &str {
+        if !self.domain.is_empty() {
+            return &self.domain;
+        }
+        let d = self.destination.as_str();
+        if let Some(rest) = d.strip_prefix('[') {
+            return rest.split(']').next().unwrap_or(rest);
+        }
+        match d.rsplit_once(':') {
+            Some((host, port)) if !host.contains(':') && port.bytes().all(|b| b.is_ascii_digit()) => host,
+            _ => d,
+        }
+    }
+
+    /// The executable's file name.
+    pub fn process_name(&self) -> Option<&str> {
+        let path = self.process.as_deref()?;
+        Some(path.rsplit(['/', '\\']).next().unwrap_or(path))
+    }
+}
+
+/// What [`Connections::top`] groups by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TopBy {
+    Host,
+    /// The outbound that carried the connection.
+    Outbound,
+    Process,
+}
+
+/// One row of [`Connections::top`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Usage {
+    pub name: String,
+    pub up: u64,
+    pub down: u64,
+    pub connections: usize,
+}
+
+impl Usage {
+    pub fn total(&self) -> u64 {
+        self.up + self.down
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -101,6 +146,30 @@ impl Connections {
 
     pub fn active(&self) -> usize {
         self.by_id.values().filter(|c| c.is_active()).count()
+    }
+
+    /// Traffic of the kept connections (active and recently closed) grouped by `by`, most first;
+    /// connections without a process are left out of [`TopBy::Process`].
+    pub fn top(&self, by: TopBy, n: usize) -> Vec<Usage> {
+        let mut groups: HashMap<&str, Usage> = HashMap::new();
+        for c in self.by_id.values() {
+            let name = match by {
+                TopBy::Host => c.host_name(),
+                TopBy::Outbound => c.outbound.as_str(),
+                TopBy::Process => match c.process_name() {
+                    Some(name) => name,
+                    None => continue,
+                },
+            };
+            let usage = groups.entry(name).or_insert_with(|| Usage { name: name.to_owned(), up: 0, down: 0, connections: 0 });
+            usage.up += c.up_total;
+            usage.down += c.down_total;
+            usage.connections += 1;
+        }
+        let mut top: Vec<Usage> = groups.into_values().collect();
+        top.sort_by(|a, b| b.total().cmp(&a.total()).then_with(|| a.name.cmp(&b.name)));
+        top.truncate(n);
+        top
     }
 
     pub fn apply(&mut self, events: proto::ConnectionEvents) {
@@ -255,6 +324,45 @@ mod tests {
         // A reset replaces everything.
         t.apply(batch(true, vec![new("c", 40)]));
         assert_eq!(ids(&t), ["c"]);
+    }
+
+    #[test]
+    fn host_names() {
+        let with = |domain: &str, destination: &str| {
+            let mut c = Connection::from_proto(conn("x", 0));
+            (c.domain, c.destination) = (domain.into(), destination.into());
+            c.host_name().to_owned()
+        };
+        assert_eq!(with("example.com", "1.2.3.4:443"), "example.com");
+        assert_eq!(with("", "speed.cloudflare.com:443"), "speed.cloudflare.com");
+        assert_eq!(with("", "1.2.3.4:53"), "1.2.3.4");
+        assert_eq!(with("", "[2001:db8::1]:443"), "2001:db8::1");
+        assert_eq!(with("", "2001:db8::1"), "2001:db8::1");
+    }
+
+    #[test]
+    fn top_usage() {
+        let mut t = Connections::default();
+        let mk = |id: &str, domain: &str, outbound: &str, process: Option<&str>, up: i64, down: i64| {
+            let mut c = conn(id, 0);
+            (c.domain, c.outbound, c.uplink_total, c.downlink_total) = (domain.into(), outbound.into(), up, down);
+            c.process_info = process.map(|p| proto::ProcessInfo { process_path: p.into(), ..Default::default() });
+            proto::ConnectionEvent { connection: Some(c), ..event(ConnectionEventType::ConnectionEventNew, id) }
+        };
+        t.apply(batch(
+            true,
+            vec![
+                mk("1", "a.com", "proxy", Some("/Applications/Safari.app/Contents/MacOS/Safari"), 10, 100),
+                mk("2", "a.com", "direct", None, 0, 50),
+                mk("3", "b.com", "proxy", Some("/usr/bin/curl"), 5, 500),
+            ],
+        ));
+        let hosts: Vec<_> = t.top(TopBy::Host, 10).into_iter().map(|u| (u.total(), u.connections, u.name)).map(|(t, n, name)| (name, t, n)).collect();
+        assert_eq!(hosts, [("b.com".into(), 505, 1), ("a.com".into(), 160, 2)]);
+        let outbounds: Vec<_> = t.top(TopBy::Outbound, 1).into_iter().map(|u| (u.total(), u.name)).map(|(t, name)| (name, t)).collect();
+        assert_eq!(outbounds, [("proxy".to_owned(), 615)]);
+        let processes: Vec<_> = t.top(TopBy::Process, 10).into_iter().map(|u| u.name).collect();
+        assert_eq!(processes, ["curl", "Safari"]);
     }
 
     #[test]

@@ -117,8 +117,21 @@ impl Model {
         }
     }
 
-    fn say(&mut self, text: impl Into<SharedString>) {
-        self.message = Some(Message { text: text.into(), error: false });
+    /// Shows a success message for a few seconds.
+    fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let text = text.into();
+        self.message = Some(Message { text: text.clone(), error: false });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
+            this.update(cx, |m, cx| {
+                if m.message.as_ref().is_some_and(|msg| !msg.error && msg.text == text) {
+                    m.message = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn fail(&mut self, text: impl Into<SharedString>) {
@@ -153,7 +166,7 @@ impl Model {
                 if let Some(first) = imported.first() {
                     m.settings.selected = Some(first.clone());
                     m.save_settings();
-                    m.say(format!("已导入 {}", imported.join("、")));
+                    m.say(format!("已导入 {}", imported.join("、")), cx);
                 }
                 m.reload();
                 cx.notify();
@@ -165,7 +178,7 @@ impl Model {
 
     pub fn remove(&mut self, name: &str, cx: &mut Context<Self>) {
         match self.profiles.remove(name) {
-            Ok(()) => self.say(format!("已删除 {name}")),
+            Ok(()) => self.say(format!("已删除 {name}"), cx),
             Err(error) => self.fail(error.to_string()),
         }
         self.reload();
@@ -314,7 +327,7 @@ impl Model {
                 match result {
                     Ok(output) => {
                         tracing::info!(output, "{done}");
-                        m.say(done);
+                        m.say(done, cx);
                     }
                     Err(installer::Error::Cancelled) => {}
                     Err(error) => m.fail(error.to_string()),
@@ -341,7 +354,7 @@ impl Model {
             this.update(cx, |m, cx| {
                 m.busy = false;
                 match result {
-                    Ok(_) => m.say(done),
+                    Ok(_) => m.say(done, cx),
                     Err(error) => m.fail(error),
                 }
                 cx.notify();
