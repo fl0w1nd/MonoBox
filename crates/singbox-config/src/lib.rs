@@ -115,6 +115,20 @@ pub enum Rewrite {
     MovedCacheFile { from: Option<String> },
 }
 
+impl std::fmt::Display for Rewrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let tag = |tag: &Option<String>| tag.as_deref().map(|t| format!(" \"{t}\"")).unwrap_or_default();
+        match self {
+            Self::RemovedApiService { tag: t } => write!(f, "removed api service{}: the app runs its own", tag(t)),
+            Self::DisabledSetSystemProxy { inbound } => {
+                write!(f, "turned off set_system_proxy on inbound{}: the system proxy is switched in the app", tag(inbound))
+            }
+            Self::RemovedLogOutput { output } => write!(f, "ignored log.output \"{output}\": the app collects the log"),
+            Self::MovedCacheFile { from } => write!(f, "moved cache_file{} into the app's data directory", tag(from)),
+        }
+    }
+}
+
 impl Config {
     /// Parses a profile. Comments are accepted, as sing-box itself accepts them.
     pub fn parse(text: &str) -> Result<Self, Error> {

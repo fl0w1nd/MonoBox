@@ -1,0 +1,84 @@
+// GUI ↔ helperd control plane, over a Unix socket only the installing user (and root) may use.
+// A subset of what sing-box's Windows service (boxdd) offers: lifecycle, config replacement, the
+// system proxy and crash info. Runtime data (groups, traffic, logs) comes from the core's own
+// StartedService API, reached with the endpoint in Status.
+
+syntax = "proto3";
+
+package gpuibox.helper.v1;
+
+service Helper {
+  rpc GetInfo(Empty) returns (Info);
+  // The current status, then every change.
+  rpc WatchStatus(Empty) returns (stream Status);
+  // Starts the profile (sing-box JSON), replacing the running one; resolves once the core is up.
+  // A profile that fails `sing-box check` leaves the running core alone; one that passes but
+  // fails to start rolls back to the last good profile.
+  rpc Start(StartRequest) returns (Status);
+  // Restarts the last good profile with fresh API credentials.
+  rpc Restart(Empty) returns (Status);
+  rpc Stop(Empty) returns (Status);
+  // Keeps the system proxy on while this call is open (and the core is running); closing it,
+  // or the GUI process dying, restores the previous settings. Streams the proxy state.
+  rpc HoldSystemProxy(Empty) returns (stream SystemProxyState);
+}
+
+message Empty {}
+
+message Info {
+  string version = 1;
+  uint32 pid = 2;
+}
+
+message StartRequest {
+  string profile = 1;
+}
+
+enum CoreState {
+  CORE_STATE_STOPPED = 0;
+  CORE_STATE_CHECKING = 1;
+  CORE_STATE_STARTING = 2;
+  CORE_STATE_STARTED = 3;
+  CORE_STATE_REPLACING = 4;
+  CORE_STATE_STOPPING = 5;
+  // Waiting to restart after a crash.
+  CORE_STATE_BACKOFF = 6;
+  // Gave up; needs Start or Restart.
+  CORE_STATE_FATAL = 7;
+}
+
+message Status {
+  CoreState state = 1;
+  // Increases with every core process; the API endpoint changes with it.
+  uint64 generation = 2;
+  // Set while started.
+  optional ApiEndpoint api = 3;
+  string core_version = 4;
+  uint32 pid = 5;
+  // Why the running config differs from the profile.
+  repeated string rewrites = 6;
+  optional ExitInfo last_exit = 7;
+  string last_error = 8;
+  uint32 backoff_attempt = 9;
+  uint64 retry_in_ms = 10;
+  // Whether the profile has an inbound the system proxy can point at.
+  bool system_proxy_available = 11;
+}
+
+message ApiEndpoint {
+  uint32 port = 1;
+  string secret = 2;
+}
+
+message ExitInfo {
+  optional int32 code = 1;
+  optional int32 signal = 2;
+  string stderr_tail = 3;
+}
+
+message SystemProxyState {
+  bool requested = 1;
+  // Network services our settings are on.
+  repeated string applied = 2;
+  string error = 3;
+}
