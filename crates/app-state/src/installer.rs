@@ -1,6 +1,7 @@
-//! Installs, updates and uninstalls helperd from the app bundle. The bundle carries helperd,
-//! sing-box and `helperd.sh` under `Contents/Resources/helperd/`; the script runs as root through
-//! macOS's administrator password dialog (`osascript … with administrator privileges`).
+//! Installs, updates and uninstalls GPUI-Box Helper (helperd) from the app bundle. The bundle
+//! carries `gpui-box-helper`, sing-box and `helper.sh` under `Contents/Resources/helper/`; the
+//! script runs as root through macOS's administrator password dialog (`osascript … with
+//! administrator privileges`).
 //!
 //! "Outdated" means the installed binaries differ from the bundled ones, byte for byte: during
 //! development every build is 0.1.0, so a version string would not notice a rebuilt helperd.
@@ -9,10 +10,28 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Where `helperd.sh install` puts the binaries.
+/// Where `helper.sh install` puts the binaries.
 pub const INSTALLED_BIN: &str = "/Library/Application Support/gpui-box/bin";
+/// The helper's and the core's logs (the app's own are in the user's `~/Library/Logs/gpui-box`).
+pub const INSTALLED_LOGS: &str = "/Library/Logs/gpui-box";
 
-const FILES: [&str; 3] = ["helperd", "sing-box", "helperd.sh"];
+const HELPER: &str = "gpui-box-helper";
+const CORE: &str = "sing-box";
+const SCRIPT: &str = "helper.sh";
+const FILES: [&str; 3] = [HELPER, CORE, SCRIPT];
+
+/// Which installed binaries differ from the bundled ones.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Outdated {
+    pub helper: bool,
+    pub core: bool,
+}
+
+impl Outdated {
+    pub fn any(self) -> bool {
+        self.helper || self.core
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bundled {
@@ -20,11 +39,11 @@ pub struct Bundled {
 }
 
 impl Bundled {
-    /// The bundle's helperd directory, if this executable runs from a complete bundle.
+    /// The bundle's helper directory, if this executable runs from a complete bundle.
     pub fn locate() -> Option<Self> {
         let exe = std::env::current_exe().ok()?;
-        // Contents/MacOS/gpui-box -> Contents/Resources/helperd
-        Self::at(exe.parent()?.parent()?.join("Resources/helperd"))
+        // Contents/MacOS/gpui-box -> Contents/Resources/helper
+        Self::at(exe.parent()?.parent()?.join("Resources/helper"))
     }
 
     pub fn at(dir: PathBuf) -> Option<Self> {
@@ -35,30 +54,36 @@ impl Bundled {
         &self.dir
     }
 
-    /// Whether the installed helperd or sing-box differs from the bundled one. A missing
-    /// installed file counts as different.
-    pub fn differs_from(&self, installed_bin: &Path) -> io::Result<bool> {
-        for name in ["helperd", "sing-box"] {
+    /// Which installed binaries differ from the bundled ones. A missing installed file counts as
+    /// different.
+    pub fn compare(&self, installed_bin: &Path) -> io::Result<Outdated> {
+        let differs = |name: &str| -> io::Result<bool> {
             let bundled = std::fs::read(self.dir.join(name))?;
             match std::fs::read(installed_bin.join(name)) {
-                Ok(installed) if installed == bundled => {}
-                Ok(_) => return Ok(true),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
-                Err(e) => return Err(e),
+                Ok(installed) => Ok(installed != bundled),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+                Err(e) => Err(e),
             }
-        }
-        Ok(false)
+        };
+        Ok(Outdated { helper: differs(HELPER)?, core: differs(CORE)? })
     }
 
-    /// The root shell command installing (or replacing) helperd for `owner_uid`.
+    /// The bundled sing-box's version (`1.14.3`). Runs it.
+    pub fn core_version(&self) -> io::Result<String> {
+        let output = Command::new(self.dir.join(CORE)).arg("version").output()?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        parse_core_version(&text).ok_or_else(|| io::Error::other(format!("unexpected sing-box version output: {text}")))
+    }
+
+    /// The root shell command installing (or replacing) the helper for `owner_uid`.
     pub fn install_command(&self, owner_uid: u32) -> String {
         let file = |name| sh_quote(&self.dir.join(name).to_string_lossy());
-        format!("/bin/bash {} install {} {} {owner_uid}", file("helperd.sh"), file("helperd"), file("sing-box"))
+        format!("/bin/bash {} install {} {} {owner_uid}", file(SCRIPT), file(HELPER), file(CORE))
     }
 
-    /// The root shell command uninstalling helperd; state and logs stay unless `purge`.
+    /// The root shell command uninstalling the helper; state and logs stay unless `purge`.
     pub fn uninstall_command(&self, purge: bool) -> String {
-        let script = sh_quote(&self.dir.join("helperd.sh").to_string_lossy());
+        let script = sh_quote(&self.dir.join(SCRIPT).to_string_lossy());
         if purge { format!("/bin/bash {script} uninstall --purge") } else { format!("/bin/bash {script} uninstall") }
     }
 }
@@ -112,6 +137,12 @@ pub fn current_uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
+/// `sing-box version 1.14.3\n\nEnvironment: …` -> `1.14.3`.
+fn parse_core_version(output: &str) -> Option<String> {
+    let version = output.lines().next()?.strip_prefix("sing-box version ")?.trim();
+    (!version.is_empty()).then(|| version.to_owned())
+}
+
 fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
@@ -132,14 +163,14 @@ mod tests {
 
     #[test]
     fn commands_quote_paths_with_spaces() {
-        let b = Bundled { dir: "/Apps/gpui box.app/Contents/Resources/helperd".into() };
+        let b = Bundled { dir: "/Apps/gpui box.app/Contents/Resources/helper".into() };
         assert_eq!(
             b.install_command(501),
-            "/bin/bash '/Apps/gpui box.app/Contents/Resources/helperd/helperd.sh' install \
-             '/Apps/gpui box.app/Contents/Resources/helperd/helperd' \
-             '/Apps/gpui box.app/Contents/Resources/helperd/sing-box' 501"
+            "/bin/bash '/Apps/gpui box.app/Contents/Resources/helper/helper.sh' install \
+             '/Apps/gpui box.app/Contents/Resources/helper/gpui-box-helper' \
+             '/Apps/gpui box.app/Contents/Resources/helper/sing-box' 501"
         );
-        assert!(b.uninstall_command(true).ends_with("helperd.sh' uninstall --purge"));
+        assert!(b.uninstall_command(true).ends_with("helper.sh' uninstall --purge"));
     }
 
     #[test]
@@ -157,19 +188,26 @@ mod tests {
         let (bundle, installed) = (tmp.path().join("bundle"), tmp.path().join("bin"));
         std::fs::create_dir_all(&bundle).unwrap();
         std::fs::create_dir_all(&installed).unwrap();
-        for f in ["helperd", "sing-box"] {
+        for f in [HELPER, CORE] {
             std::fs::write(bundle.join(f), f).unwrap();
         }
-        assert_eq!(Bundled::at(bundle.clone()), None, "helperd.sh missing");
-        std::fs::write(bundle.join("helperd.sh"), "").unwrap();
+        assert_eq!(Bundled::at(bundle.clone()), None, "helper.sh missing");
+        std::fs::write(bundle.join(SCRIPT), "").unwrap();
         let b = Bundled::at(bundle).unwrap();
 
-        assert!(b.differs_from(&installed).unwrap(), "nothing installed");
-        std::fs::write(installed.join("helperd"), "helperd").unwrap();
-        std::fs::write(installed.join("sing-box"), "old").unwrap();
-        assert!(b.differs_from(&installed).unwrap());
-        std::fs::write(installed.join("sing-box"), "sing-box").unwrap();
-        assert!(!b.differs_from(&installed).unwrap());
+        assert_eq!(b.compare(&installed).unwrap(), Outdated { helper: true, core: true }, "nothing installed");
+        std::fs::write(installed.join(HELPER), HELPER).unwrap();
+        std::fs::write(installed.join(CORE), "old").unwrap();
+        assert_eq!(b.compare(&installed).unwrap(), Outdated { helper: false, core: true });
+        std::fs::write(installed.join(CORE), CORE).unwrap();
+        assert!(!b.compare(&installed).unwrap().any());
+    }
+
+    #[test]
+    fn core_versions() {
+        let output = "sing-box version 1.14.3\n\nEnvironment: go1.25.1 darwin/arm64\nTags: with_gvisor\n";
+        assert_eq!(parse_core_version(output).as_deref(), Some("1.14.3"));
+        assert_eq!(parse_core_version("sing-box: command not found"), None);
     }
 
     /// Runs the real dialog; cancel it to check the mapping.

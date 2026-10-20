@@ -1,7 +1,7 @@
 #!/bin/bash
 # Installs helperd and checks it on the real system. Run as yourself; it asks for sudo once.
 #
-#   scripts/macos/verify-helperd.sh
+#   scripts/macos/verify-helper.sh
 #
 # Steps: build → install → start a core → the GUI lease turns the system proxy on → the lease
 # holder is SIGKILLed → proxy restored → helperd is SIGKILLed while the proxy is on → launchd
@@ -9,12 +9,12 @@
 # proxy on → restored → root round trip of the SCPreferences store. Every service's Proxies
 # dictionary must end up byte-identical to the snapshot taken at the start.
 # The test profile only has a direct outbound, so traffic keeps flowing while the proxy is on.
-# helperd stays installed with the core stopped; remove it with scripts/macos/helperd.sh uninstall.
+# helperd stays installed with the core stopped; remove it with scripts/macos/helper.sh uninstall.
 set -u
 . "$(dirname "$0")/experiments/lib.sh"
 cd "$EXP_ROOT"
 
-LABEL=dev.gpuibox.helperd
+LABEL=dev.gpuibox.helper
 [ "$(id -u)" != 0 ] || { echo "run as yourself, not with sudo" >&2; exit 2; }
 exp_init helperd-verify
 CTL=target/release/examples/ctl
@@ -49,9 +49,9 @@ echo "$BEFORE" >"$EXP_DIR/proxies-before.json"
 note "system proxy before: $(scutil --proxy | tr -s ' \n' ' ')"
 
 t=$(now_ms)
-sudo scripts/macos/helperd.sh install target/release/helperd "$SB" "$(id -u)" >"$EXP_DIR/install.log" 2>&1
+sudo scripts/macos/helper.sh install target/release/gpui-box-helper "$SB" "$(id -u)" >"$EXP_DIR/install.log" 2>&1
 ok=$?
-step install $((ok == 0)) "$t" "$(tr '\n' ' ' <"$EXP_DIR/install.log") quarantine=[$(xattr -p com.apple.quarantine "/Library/Application Support/gpui-box/bin/helperd" 2>&1)]"
+step install $((ok == 0)) "$t" "$(tr '\n' ' ' <"$EXP_DIR/install.log") quarantine=[$(xattr -p com.apple.quarantine "/Library/Application Support/gpui-box/bin/gpui-box-helper" 2>&1)]"
 [ $ok = 0 ] || exit 1
 
 PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
@@ -101,7 +101,7 @@ sudo launchctl kill SIGTERM "system/$LABEL"
 wait $HOLD 2>/dev/null
 wait_for 20 proxy_restored
 restored=$?
-log=$(sudo grep -h -E "core going down|system proxy restored|shutting down|bye" /Library/Logs/gpui-box/helperd.*log | tail -4 | tr '\n' ' ')
+log=$(sudo grep -h -E "core going down|system proxy restored|shutting down|bye" /Library/Logs/gpui-box/helper.*log | tail -4 | tr '\n' ' ')
 step sigterm-restores $((restored == 0)) "$t" "pid $old_helperd log: $log"
 
 wait_for 20 sh -c "[ -n \"\$($CTL status 2>/dev/null | grep '^Started')\" ]"
@@ -117,6 +117,6 @@ AFTER=$(snapshot)
 echo "$AFTER" >"$EXP_DIR/proxies-after.json"
 t=$(now_ms)
 step proxies-identical $([ "$AFTER" = "$BEFORE" ] && echo 1 || echo 0) "$t" "$(diff <(echo "$BEFORE" | python3 -m json.tool) <(echo "$AFTER" | python3 -m json.tool) | head -20 | tr '\n' ' ')"
-sudo cp /Library/Logs/gpui-box/helperd.*log "$EXP_DIR/" 2>/dev/null
-sudo chown "$(id -u)" "$EXP_DIR"/helperd.*log 2>/dev/null
+sudo cp /Library/Logs/gpui-box/helper.*log "$EXP_DIR/" 2>/dev/null
+sudo chown "$(id -u)" "$EXP_DIR"/helper.*log 2>/dev/null
 echo "log: $EXP_LOG"

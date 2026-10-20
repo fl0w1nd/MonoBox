@@ -15,11 +15,11 @@ fn binary() -> Option<PathBuf> {
 }
 
 fn spawn_helperd(dir: &Path, core: &Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_helperd"))
+    Command::new(env!("CARGO_BIN_EXE_gpui-box-helper"))
         .arg("--owner-uid")
         .arg(unsafe { libc::getuid() }.to_string())
         .arg("--socket")
-        .arg(dir.join("run/helperd.sock"))
+        .arg(dir.join("run/helper.sock"))
         .arg("--state-dir")
         .arg(dir.join("state"))
         .arg("--log-dir")
@@ -33,7 +33,7 @@ fn spawn_helperd(dir: &Path, core: &Path) -> Child {
 
 async fn connect(dir: &Path) -> helper_api::HelperClient<tonic::transport::Channel> {
     for _ in 0..100 {
-        if let Ok(client) = helper_api::connect(dir.join("run/helperd.sock")).await {
+        if let Ok(client) = helper_api::connect(dir.join("run/helper.sock")).await {
             return client;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -98,7 +98,7 @@ async fn sigterm_stops_the_core_and_the_next_start_resumes_it() {
     let exit = terminate(helperd).await;
     assert!(exit.success(), "{exit:?}");
     assert!(!alive(first_core), "core stopped with helperd");
-    assert!(!dir.path().join("run/helperd.sock").exists());
+    assert!(!dir.path().join("run/helper.sock").exists());
     let log = std::fs::read_dir(dir.path().join("logs")).unwrap().next().unwrap().unwrap().path();
     let log = std::fs::read_to_string(log).unwrap();
     assert!(log.contains("helperd starting") && log.contains("bye"), "{log}");

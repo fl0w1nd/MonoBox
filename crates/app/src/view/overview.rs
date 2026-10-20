@@ -7,9 +7,8 @@ use app_state::core::Group;
 use app_state::format;
 use app_state::helper::Connection;
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, div, px,
@@ -17,7 +16,7 @@ use gpui_kit::{
 use helper_api::proto::CoreState;
 
 use super::widgets::{
-    amber_color, avatar, badge, bar, big_button, card, card_title, down_color, metric, sky_color, teal_color,
+    AnyIcon, amber_color, avatar, badge, bar, big_button, card, card_title, down_color, metric, sky_color, teal_color,
     traffic_chart, up_color,
 };
 use super::picker::{Picker, PickerItem};
@@ -35,8 +34,8 @@ const PANEL_WIDTH: f32 = 340.;
 
 pub fn overview(model: &Entity<Model>, m: &Model, top_by: TopBy, theme: &Theme, cx: &Context<MainView>) -> AnyElement {
     let mut page = v_flex().flex_1().gap_4();
-    if let Some(notice) = helper_notice(model, m, theme) {
-        page = page.child(notice);
+    if matches!(m.connection, Connection::NotInstalled | Connection::Unreachable(_)) {
+        return page.child(onboarding(model, m, theme)).into_any_element();
     }
     let Some(t) = m.runtime.traffic else {
         return page.children(stopped(model, m, theme)).into_any_element();
@@ -400,27 +399,93 @@ fn banner(color: Hsla, text: impl Into<SharedString>, theme: &Theme) -> gpui_kit
         .child(div().flex_1().min_w_0().text_sm().text_color(theme.foreground).child(text.into()))
 }
 
-/// helperd missing, unreachable or different from the bundled one.
-fn helper_notice(model: &Entity<Model>, m: &Model, theme: &Theme) -> Option<impl IntoElement> {
-    let (text, action) = match &m.connection {
-        Connection::NotInstalled => ("需要先安装 helperd：它以 root 运行，负责启停 sing-box 和设置系统代理。", "安装 helperd"),
-        Connection::Unreachable(_) => ("连不上 helperd，可以重新安装试试。", "重新安装 helperd"),
-        Connection::Connected { .. } if m.outdated => ("已安装的 helperd 或 sing-box 与本 app 内置的不同。", "更新 helperd"),
-        _ => return None,
+/// GPUI-Box Helper is not installed (first run, or after uninstalling) or does not answer: what
+/// it is for, and the one button that installs it.
+fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
+    let muted = theme.muted_foreground;
+    let unreachable = match &m.connection {
+        Connection::Unreachable(error) => Some(error.clone()),
+        _ => None,
     };
+    let (icon, color, title, action) = match unreachable {
+        Some(_) => (AnyIcon::TriangleAlert, theme.warning, "连不上 GPUI-Box Helper", "重新安装"),
+        None => (AnyIcon::ShieldCheck, sky_color(), "安装 GPUI-Box Helper", "安装"),
+    };
+    let label = if m.installing { "安装中…" } else { action };
+    let can_install = !m.installing && m.bundled.is_some();
     let model = model.clone();
-    Some(
-        banner(theme.warning, text, theme).id("helper-notice").role(Role::Group).aria_label("helperd").child(
-            Button::new("install-helper")
-                .flex_shrink_0()
-                .primary()
-                .small()
-                .label(action)
-                .loading(m.installing)
-                .disabled(m.installing || m.bundled.is_none())
-                .on_click(move |_, _, cx| model.update(cx, |m, cx| m.install_helper(cx))),
-        ),
-    )
+    let install = big_button(AnyIcon::Download, label, can_install)
+        .id("install-helper")
+        .role(Role::Button)
+        .aria_label(label)
+        .when(can_install, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.install_helper(cx))));
+
+    let point = |icon: IconName, text: &'static str| {
+        h_flex()
+            .gap_2p5()
+            .text_sm()
+            .child(div().flex_shrink_0().text_color(sky_color()).child(Icon::new(icon).size(px(15.))))
+            .child(text)
+    };
+    let panel = v_flex()
+        .w(px(PANEL_WIDTH))
+        .p_4()
+        .gap_3()
+        .rounded_xl()
+        .border_1()
+        .border_color(theme.border.opacity(0.7))
+        .bg(theme.secondary.opacity(0.35))
+        .child(
+            v_flex()
+                .gap_2()
+                .px_1()
+                .pb_1()
+                .child(point(IconName::Play, "启动、停止和切换 sing-box"))
+                .child(point(IconName::Globe, "设置系统代理，退出时原样还原"))
+                .child(point(IconName::Settings, "只需授权一次，可在「系统」页卸载")),
+        )
+        .child(install)
+        .when(m.bundled.is_none(), |el| {
+            el.child(div().text_xs().text_color(theme.danger).child("要从 gpui-box.app 运行才能安装（scripts/macos/bundle.sh）"))
+        });
+
+    card(theme)
+        .id("onboarding")
+        .role(Role::Group)
+        .aria_label(title)
+        .flex_1()
+        .min_h(px(400.))
+        .items_center()
+        .justify_center()
+        .py_12()
+        .gap_5()
+        .child(
+            v_flex()
+                .items_center()
+                .gap_3()
+                .child(badge(icon, color, 56.).rounded_full())
+                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(
+                    div()
+                        .max_w(px(400.))
+                        .text_sm()
+                        .text_color(muted)
+                        .text_center()
+                        .child("Helper 以管理员权限在后台运行，负责内核和系统代理。"),
+                ),
+        )
+        .children(unreachable.map(|error| {
+            div()
+                .max_w(px(560.))
+                .p_3()
+                .rounded_lg()
+                .bg(theme.secondary)
+                .text_xs()
+                .font_family("Menlo")
+                .text_color(muted)
+                .child(error)
+        }))
+        .child(panel)
 }
 
 /// The running core works around something: errors it recovered from, profile rewrites.

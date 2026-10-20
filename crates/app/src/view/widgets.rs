@@ -61,8 +61,11 @@ pub fn card_title(text: impl Into<SharedString>, theme: &Theme) -> Div {
     div().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(text.into())
 }
 
+/// Any icon: the component set or the app's extra Lucide icons.
+pub type AnyIcon = gpui_kit::assets::IconName;
+
 /// An icon on a square tinted with its color: the color anchor of a card.
-pub fn badge(icon: IconName, color: Hsla, size: f32) -> Div {
+pub fn badge(icon: impl Into<AnyIcon>, color: Hsla, size: f32) -> Div {
     div()
         .flex_shrink_0()
         .size(px(size))
@@ -72,7 +75,7 @@ pub fn badge(icon: IconName, color: Hsla, size: f32) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .child(Icon::new(icon).size(px((size * 0.55).round())))
+        .child(Icon::new(icon.into()).size(px((size * 0.55).round())))
 }
 
 /// A number with its unit set smaller and quieter, on one baseline.
@@ -244,7 +247,7 @@ pub fn endpoint(inbound: &ProxyInbound, compact: bool, theme: &Theme) -> Div {
 }
 
 /// The one big call to action of a screen: full width, in the accent color.
-pub fn big_button(icon: IconName, label: impl Into<SharedString>, enabled: bool) -> Div {
+pub fn big_button(icon: impl Into<AnyIcon>, label: impl Into<SharedString>, enabled: bool) -> Div {
     let accent = sky_color();
     h_flex()
         .w_full()
@@ -257,7 +260,7 @@ pub fn big_button(icon: IconName, label: impl Into<SharedString>, enabled: bool)
         .font_weight(FontWeight::SEMIBOLD)
         .shadow_xs()
         .when(enabled, |el| el.cursor_pointer().hover(|s| s.bg(sky_pressed())))
-        .child(Icon::new(icon).size(px(15.)))
+        .child(Icon::new(icon.into()).size(px(15.)))
         .child(label.into())
 }
 

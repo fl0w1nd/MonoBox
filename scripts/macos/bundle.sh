@@ -1,7 +1,7 @@
 #!/bin/bash
-# Builds gpui-box and helperd and wraps them in a minimal .app bundle (dev use: a bundle id for
-# notifications, the Dock, and UI automation; ad-hoc signed, run it locally only). The app
-# installs helperd from Contents/Resources/helperd/ (helperd, sing-box, helperd.sh).
+# Builds gpui-box and GPUI-Box Helper and wraps them in a minimal .app bundle (dev use: a bundle
+# id for notifications, the Dock, and UI automation; ad-hoc signed, run it locally only). The app
+# installs the helper from Contents/Resources/helper/ (gpui-box-helper, sing-box, helper.sh).
 #
 #   scripts/macos/bundle.sh [debug|release]   -> target/<profile>/gpui-box.app
 #
@@ -21,9 +21,9 @@ flags=()
 cargo build --manifest-path "$root/Cargo.toml" -p app -p helperd ${flags[@]+"${flags[@]}"} >&2
 
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/helperd"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/helper"
 cp "$out/gpui-box" "$app/Contents/MacOS/gpui-box"
-cp "$out/helperd" "$singbox" "$root/scripts/macos/helperd.sh" "$app/Contents/Resources/helperd/"
+cp "$out/gpui-box-helper" "$singbox" "$root/scripts/macos/helper.sh" "$app/Contents/Resources/helper/"
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

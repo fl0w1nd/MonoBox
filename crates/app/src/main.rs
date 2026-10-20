@@ -1,4 +1,4 @@
-//! gpui-box GUI. Runs as the user; everything privileged goes through helperd.
+//! gpui-box GUI. Runs as the user; everything privileged goes through GPUI-Box Helper (helperd).
 
 mod assets;
 mod model;
@@ -46,7 +46,7 @@ fn init_logging() {
     }));
 }
 
-gpui_kit::actions!(gpui_box, [Hide, HideOthers, ShowAll, CloseWindow, Quit, InstallHelper, UninstallHelper]);
+gpui_kit::actions!(gpui_box, [Hide, HideOthers, ShowAll, CloseWindow, Quit]);
 
 /// The app menu and its shortcuts; GPUI starts with an empty one (no Quit, no Cmd-W).
 fn install_menus(cx: &mut App) {
@@ -63,8 +63,6 @@ fn install_menus(cx: &mut App) {
         }
     });
     cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.on_action(|_: &InstallHelper, cx| with_model(cx, |m, cx| m.install_helper(cx)));
-    cx.on_action(|_: &UninstallHelper, cx| with_model(cx, |m, cx| m.uninstall_helper(cx)));
     cx.bind_keys([
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
@@ -73,9 +71,6 @@ fn install_menus(cx: &mut App) {
     ]);
     cx.set_menus([
         Menu::new("gpui-box").items([
-            MenuItem::action("重新安装 helperd…", InstallHelper),
-            MenuItem::action("卸载 helperd…", UninstallHelper),
-            MenuItem::separator(),
             MenuItem::os_submenu("服务", SystemMenuType::Services),
             MenuItem::separator(),
             MenuItem::action("隐藏 gpui-box", Hide),
@@ -86,12 +81,6 @@ fn install_menus(cx: &mut App) {
         ]),
         Menu::new("窗口").items([MenuItem::action("关闭窗口", CloseWindow)]),
     ]);
-}
-
-fn with_model(cx: &mut App, f: impl FnOnce(&mut Model, &mut gpui_kit::Context<Model>)) {
-    if let Some(model) = cx.try_global::<AppModel>().map(|m| m.0.clone()) {
-        model.update(cx, f);
-    }
 }
 
 /// App-lifetime entities: the model (for reopening the window) and the tray icon.

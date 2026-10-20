@@ -12,7 +12,7 @@ pub mod proto {
 pub use proto::helper_client::HelperClient;
 
 /// Where the installed helperd listens.
-pub const SOCKET_PATH: &str = "/var/run/gpui-box/helperd.sock";
+pub const SOCKET_PATH: &str = "/var/run/gpui-box/helper.sock";
 
 /// Connects to helperd. The URI is a placeholder; every connection goes to `socket`.
 pub async fn connect(socket: impl Into<PathBuf>) -> Result<HelperClient<Channel>, tonic::transport::Error> {

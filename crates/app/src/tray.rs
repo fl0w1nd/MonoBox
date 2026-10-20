@@ -91,7 +91,7 @@ pub struct TrayView {
 impl Model {
     fn clone_view(&self) -> TrayView {
         let status = match self.core_state() {
-            None => "helperd 未连接".to_owned(),
+            None => "Helper 未连接".to_owned(),
             Some(CoreState::Started) => format!("运行中 · {}", self.settings.selected.as_deref().unwrap_or("")),
             Some(CoreState::Stopped) => "已停止".into(),
             Some(CoreState::Fatal) => "核心已失败".into(),

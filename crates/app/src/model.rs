@@ -1,11 +1,11 @@
-//! The app's state as a GPUI entity: app-state's profiles and helperd connection, mirrored into
+//! The app's state as a GPUI entity: app-state's profiles and helper connection, mirrored into
 //! fields the window and the tray render, and the actions both trigger.
 
 use std::future::Future;
 
 use app_state::core::{Connections, Core, Logs, Snapshot};
 use app_state::helper::{Connection, Helper};
-use app_state::installer::{self, Bundled};
+use app_state::installer::{self, Bundled, Outdated};
 use app_state::profiles::{Profile, Profiles, Settings};
 use gpui_kit::{Context, PathPromptOptions, SharedString};
 use helper_api::proto::{CoreState, SystemProxyState};
@@ -30,10 +30,12 @@ pub struct Model {
     pub busy: bool,
     /// Result of the last action, shown as a toast.
     pub message: Option<Message>,
-    /// helperd, sing-box and the install script inside the app bundle.
+    /// The helper, sing-box and the install script inside the app bundle.
     pub bundled: Option<Bundled>,
-    /// The installed helperd or sing-box differs from the bundled one.
-    pub outdated: bool,
+    /// The bundled sing-box's version, once known.
+    pub bundled_core: Option<String>,
+    /// Which installed binaries differ from the bundled ones.
+    pub outdated: Outdated,
     /// The administrator dialog or the install script is running.
     pub installing: bool,
 }
@@ -81,11 +83,13 @@ impl Model {
             busy: false,
             message: None,
             bundled: Bundled::locate(),
-            outdated: false,
+            bundled_core: None,
+            outdated: Outdated::default(),
             installing: false,
         };
         model.reload();
         model.check_outdated(cx);
+        model.read_bundled_core(cx);
         model
     }
 
@@ -322,15 +326,12 @@ impl Model {
 
     fn check_outdated(&mut self, cx: &mut Context<Self>) {
         let Some(bundled) = self.bundled.clone() else { return };
-        let differs = blocking(move || bundled.differs_from(installer::INSTALLED_BIN.as_ref()));
+        let compared = blocking(move || bundled.compare(installer::INSTALLED_BIN.as_ref()));
         cx.spawn(async move |this, cx| {
-            let outdated = match differs.await {
-                Ok(differs) => differs,
-                Err(error) => {
-                    tracing::warn!(%error, "comparing installed helperd");
-                    false
-                }
-            };
+            let outdated = compared.await.unwrap_or_else(|error| {
+                tracing::warn!(%error, "comparing the installed helper");
+                Outdated::default()
+            });
             this.update(cx, |m, cx| {
                 m.outdated = outdated;
                 cx.notify();
@@ -340,25 +341,57 @@ impl Model {
         .detach();
     }
 
-    /// Installs or updates helperd from the bundle (administrator dialog).
+    fn read_bundled_core(&mut self, cx: &mut Context<Self>) {
+        let Some(bundled) = self.bundled.clone() else { return };
+        let version = blocking(move || bundled.core_version());
+        cx.spawn(async move |this, cx| match version.await {
+            Ok(version) => this
+                .update(cx, |m, cx| {
+                    m.bundled_core = Some(version);
+                    cx.notify();
+                })
+                .ok(),
+            Err(error) => {
+                tracing::warn!(%error, "reading the bundled sing-box's version");
+                None
+            }
+        })
+        .detach();
+    }
+
+    /// Installs or updates the helper (and the core with it) from the bundle (administrator
+    /// dialog).
     pub fn install_helper(&mut self, cx: &mut Context<Self>) {
         let Some(bundled) = &self.bundled else {
-            self.fail("要从 gpui-box.app 运行才能安装 helperd（scripts/macos/bundle.sh）");
+            self.fail("要从 gpui-box.app 运行才能安装 Helper（scripts/macos/bundle.sh）");
             cx.notify();
             return;
         };
         let command = bundled.install_command(installer::current_uid());
-        self.admin(command, "gpui-box 要安装特权服务 helperd，用来启停 sing-box 和设置系统代理。", "helperd 已安装", cx);
+        let done = if self.connected() { "GPUI-Box Helper 已更新" } else { "GPUI-Box Helper 已安装" };
+        self.admin(command, "gpui-box 要安装 GPUI-Box Helper，用来启停 sing-box 和设置系统代理。", done, cx);
     }
 
     pub fn uninstall_helper(&mut self, cx: &mut Context<Self>) {
         let Some(bundled) = &self.bundled else {
-            self.fail("要从 gpui-box.app 运行才能卸载 helperd");
+            self.fail("要从 gpui-box.app 运行才能卸载 Helper");
             cx.notify();
             return;
         };
         let command = bundled.uninstall_command(false);
-        self.admin(command, "gpui-box 要卸载特权服务 helperd，核心会停止，系统代理会还原。", "helperd 已卸载", cx);
+        self.admin(command, "gpui-box 要卸载 GPUI-Box Helper，核心会停止，系统代理会还原。", "GPUI-Box Helper 已卸载", cx);
+    }
+
+    /// Shows a log directory in Finder.
+    pub fn reveal(&mut self, dir: std::path::PathBuf, cx: &mut Context<Self>) {
+        match std::process::Command::new("/usr/bin/open").arg(&dir).spawn() {
+            // Reaped off the UI thread; `open` returns once Finder has the request.
+            Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+            Err(error) => {
+                self.fail(format!("打不开 {}：{error}", dir.display()));
+                cx.notify();
+            }
+        }
     }
 
     fn admin(&mut self, command: String, prompt: &'static str, done: &'static str, cx: &mut Context<Self>) {

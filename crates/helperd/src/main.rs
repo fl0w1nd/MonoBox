@@ -18,8 +18,8 @@ use lifecycle::supervisor::{Policy, Supervisor};
 use lifecycle::system_proxy::SystemProxy;
 use tokio::signal::unix::{SignalKind, signal};
 
-const USAGE: &str = "usage: helperd --owner-uid <uid> [--socket <path>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>]
-       helperd ping [<socket>]";
+const USAGE: &str = "usage: gpui-box-helper --owner-uid <uid> [--socket <path>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>]
+       gpui-box-helper ping [<socket>]";
 
 struct Args {
     owner_uid: u32,
@@ -41,7 +41,7 @@ impl Args {
         let mut iter = std::env::args().skip(1);
         while let Some(flag) = iter.next() {
             if flag == "--version" {
-                println!("helperd {}", env!("CARGO_PKG_VERSION"));
+                println!("gpui-box-helper {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
             let value = iter.next().ok_or(format!("{flag} needs a value"))?;
@@ -128,7 +128,7 @@ fn init_logging(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>>
     std::fs::create_dir_all(dir)?;
     let appender = tracing_appender::rolling::Builder::new()
         .rotation(tracing_appender::rolling::Rotation::DAILY)
-        .filename_prefix("helperd")
+        .filename_prefix("helper")
         .filename_suffix("log")
         .max_log_files(7)
         .build(dir)?;

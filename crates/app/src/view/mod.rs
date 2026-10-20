@@ -7,6 +7,7 @@ mod overview;
 mod profiles;
 mod proxies;
 mod picker;
+mod system;
 mod widgets;
 
 use std::time::Duration;
@@ -36,6 +37,7 @@ pub(crate) enum Page {
     Logs,
     Proxies,
     Profiles,
+    System,
 }
 
 impl Page {
@@ -46,6 +48,7 @@ impl Page {
             Page::Logs => "日志",
             Page::Proxies => "策略组",
             Page::Profiles => "配置",
+            Page::System => "系统",
         }
     }
 
@@ -56,6 +59,7 @@ impl Page {
             Page::Logs => IconName::SquareTerminal,
             Page::Proxies => IconName::Globe,
             Page::Profiles => IconName::FileText,
+            Page::System => IconName::Settings,
         }
     }
 }
@@ -64,7 +68,7 @@ impl Page {
 const NAV: [(&str, &[Page]); 3] = [
     ("活动", &[Page::Overview, Page::Connections, Page::Logs]),
     ("代理", &[Page::Proxies]),
-    ("设置", &[Page::Profiles]),
+    ("设置", &[Page::Profiles, Page::System]),
 ];
 
 pub struct MainView {
@@ -213,7 +217,7 @@ fn mode_switch(model: &Entity<Model>, modes: &Modes, theme: &Theme) -> impl Into
 fn core_badge(connection: &Connection, theme: &Theme) -> (String, Hsla) {
     match connection {
         Connection::Connecting => ("正在连接 Helper".into(), theme.muted_foreground),
-        Connection::NotInstalled => ("Helper 未安装".into(), theme.danger),
+        Connection::NotInstalled => ("Helper 未安装".into(), theme.muted_foreground),
         Connection::Unreachable(_) => ("Helper 连不上".into(), theme.danger),
         Connection::Connected { status, .. } => {
             let color = match status.state() {
@@ -258,7 +262,11 @@ impl MainView {
                             cx.notify();
                         }))
                         .child(div().text_color(if active { theme.sidebar_accent_foreground } else { theme.muted_foreground }).child(page.icon()))
-                        .child(page.title())
+                        .child(div().flex_1().child(page.title()))
+                        // The installed helper or core differs from the bundled one.
+                        .when(page == Page::System && m.connected() && m.outdated.any(), |el| {
+                            el.child(div().size(px(7.)).mr_1().rounded_full().bg(theme.primary))
+                        })
                 }))
         });
 
@@ -497,6 +505,7 @@ impl Render for MainView {
             Page::Logs => self.logs.clone().into_any_element(),
             Page::Proxies => scrolling(proxies::groups(&self.model, &m.runtime, theme)),
             Page::Profiles => scrolling(profiles::profiles(&self.model, m, theme)),
+            Page::System => scrolling(system::system(&self.model, m, theme)),
         };
 
         h_flex()
