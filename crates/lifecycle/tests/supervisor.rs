@@ -1,5 +1,6 @@
 //! Supervisor behavior against a fake sing-box. A profile picks the fake's behavior through the
-//! tag of its first outbound: "ok", "bad-check", "dies-on-start", "never-ready", "ignores-sigterm".
+//! tag of its first outbound: "ok", "bad-check", "dies-on-start", "never-ready", "slow-ready"
+//! (answers 2 s after spawning), "ignores-sigterm".
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -26,6 +27,7 @@ struct World {
 struct Proc {
     pid: u32,
     behavior: String,
+    spawned: tokio::time::Instant,
     exit: Arc<watch::Sender<Option<ExitInfo>>>,
 }
 
@@ -84,7 +86,12 @@ impl CoreLauncher for Fake {
         let mut world = self.world();
         world.next_pid += 1;
         let (tx, rx) = watch::channel(None);
-        let proc = Proc { pid: 1000 + world.next_pid, behavior: behavior(runtime_config), exit: Arc::new(tx) };
+        let proc = Proc {
+            pid: 1000 + world.next_pid,
+            behavior: behavior(runtime_config),
+            spawned: tokio::time::Instant::now(),
+            exit: Arc::new(tx),
+        };
         if proc.behavior == "dies-on-start" {
             proc.exit(Some(1), None, "FATAL[0000] start service: listen tcp 127.0.0.1:2080: bind: address already in use");
         }
@@ -95,6 +102,7 @@ impl CoreLauncher for Fake {
     async fn probe(&self, endpoint: &ApiEndpoint) -> Result<String, String> {
         assert_eq!(endpoint.secret.len(), 48);
         match self.world().by_port.get(&endpoint.port) {
+            Some(p) if p.behavior == "slow-ready" && p.spawned.elapsed() < Duration::from_secs(2) => Err("connection refused".into()),
             Some(p) if p.exit.borrow().is_none() && p.behavior != "never-ready" => Ok("1.14.0-fake".into()),
             _ => Err("connection refused".into()),
         }
@@ -336,11 +344,52 @@ async fn stop_during_start_aborts_it() {
         tokio::spawn(async move { handle.start(profile("never-ready")).await })
     };
     h.wait_state(|s| *s == CoreState::Starting).await;
-    assert!(matches!(h.handle.start(profile("ok")).await, Err(Error::Busy)));
     h.handle.stop().await.unwrap();
     assert_eq!(starting.await.unwrap(), Err(Error::Aborted));
     assert_eq!(h.status().state, CoreState::Stopped);
     assert!(!h.intent().running);
+}
+
+#[tokio::test(start_paused = true)]
+async fn start_during_start_supersedes_it() {
+    let h = Harness::new();
+    let starting = {
+        let handle = h.handle.clone();
+        tokio::spawn(async move { handle.start(profile("never-ready")).await })
+    };
+    let first = h.wait_status(|s| s.state == CoreState::Starting && s.pid.is_some()).await;
+    let status = h.handle.start(profile("ok")).await.unwrap();
+    assert_eq!(starting.await.unwrap(), Err(Error::Superseded));
+    assert_eq!(status.state, CoreState::Started);
+    assert!(!h.fake.live(first.pid.unwrap()), "superseded process terminated");
+    assert_eq!(h.intent().last_good, Some(profile("ok")));
+}
+
+/// The case found on the real system: right after install, helperd is still resuming the last
+/// good config when the GUI sends a new one.
+#[tokio::test(start_paused = true)]
+async fn gui_start_during_resume_wins_and_a_failing_one_falls_back() {
+    let dir = tempfile::tempdir().unwrap();
+    JsonFile::new(dir.path().join("intent.json"))
+        .save(&Intent { running: true, last_good: Some(profile("slow-ready")) })
+        .unwrap();
+    let h = Harness::in_dir(dir);
+    h.wait_state(|s| *s == CoreState::Starting).await;
+    let status = h.handle.start(profile("ok")).await.unwrap();
+    assert_eq!(status.state, CoreState::Started);
+    assert_eq!(h.intent().last_good, Some(profile("ok")));
+
+    // Same race, but the new profile cannot start: the last good one comes back.
+    h.handle.shutdown().await;
+    JsonFile::new(h.dir.path().join("intent.json"))
+        .save(&Intent { running: true, last_good: Some(profile("slow-ready")) })
+        .unwrap();
+    let h = Harness::in_dir(h.dir);
+    h.wait_state(|s| *s == CoreState::Starting).await;
+    assert!(matches!(h.handle.start(profile("dies-on-start")).await, Err(Error::Start(_))));
+    let status = h.status();
+    assert_eq!(status.state, CoreState::Started, "fell back to the last good config");
+    assert_eq!(h.intent().last_good, Some(profile("slow-ready")));
 }
 
 #[tokio::test(start_paused = true)]

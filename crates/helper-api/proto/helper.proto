@@ -12,6 +12,7 @@ service Helper {
   // The current status, then every change.
   rpc WatchStatus(Empty) returns (stream Status);
   // Starts the profile (sing-box JSON), replacing the running one; resolves once the core is up.
+  // Supersedes a start in progress (e.g. helperd resuming after install), which fails with ABORTED.
   // A profile that fails `sing-box check` leaves the running core alone; one that passes but
   // fails to start rolls back to the last good profile.
   rpc Start(StartRequest) returns (Status);
@@ -49,7 +50,8 @@ enum CoreState {
 
 message Status {
   CoreState state = 1;
-  // Increases with every core process; the API endpoint changes with it.
+  // Increases with every core process within one helperd run (it restarts at 1 when helperd
+  // does, which also ends WatchStatus); the API endpoint changes with it.
   uint64 generation = 2;
   // Set while started.
   optional ApiEndpoint api = 3;

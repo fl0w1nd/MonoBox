@@ -131,8 +131,8 @@ fn to_status(error: supervisor::Error) -> Status {
     match error {
         E::Config(_) | E::Check(_) => Status::invalid_argument(message),
         E::Start(_) => Status::unavailable(message),
-        E::Aborted => Status::aborted(message),
-        E::Busy | E::NoConfig => Status::failed_precondition(message),
+        E::Aborted | E::Superseded => Status::aborted(message),
+        E::NoConfig => Status::failed_precondition(message),
         E::State(_) | E::Gone => Status::internal(message),
     }
 }

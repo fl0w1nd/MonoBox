@@ -1,7 +1,8 @@
 //! Core lifecycle owned by helperd (docs/research/macos-lifecycle.md §2).
 //!
 //! One actor task owns the sing-box child. Commands are handled one at a time; a Stop that
-//! arrives during a start aborts it. Every process start gets a fresh API port, secret and
+//! arrives during a start aborts it, a Start or Restart supersedes it (the newest request wins,
+//! e.g. the GUI's Start while helperd is still resuming the last good config). Every process start gets a fresh API port, secret and
 //! generation. Replacing a running config checks the candidate first, and if the new process
 //! fails to come up, the last good config is started once more. An unexpected exit restarts the
 //! last good config with backoff until the retry budget runs out.
@@ -128,8 +129,8 @@ pub enum Error {
     Start(String),
     #[error("stopped while starting")]
     Aborted,
-    #[error("another operation is in progress")]
-    Busy,
+    #[error("superseded by a newer start")]
+    Superseded,
     #[error("no config to start")]
     NoConfig,
     #[error("state: {0}")]
@@ -206,6 +207,8 @@ pub struct Supervisor<L: CoreLauncher, H> {
     status: watch::Sender<Status>,
     running: Option<Running<L::Process>>,
     attempt: usize,
+    /// A Start or Restart that superseded an in-progress start; handled next.
+    pending: Option<Command>,
 }
 
 impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
@@ -233,6 +236,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             status,
             running: None,
             attempt: 0,
+            pending: None,
         };
         tokio::spawn(supervisor.run());
         Handle { tx, status: status_rx }
@@ -241,6 +245,10 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
     async fn run(mut self) {
         self.resume().await;
         loop {
+            if let Some(command) = self.pending.take() {
+                self.handle(command).await;
+                continue;
+            }
             let retry_at = match self.status.borrow().state {
                 CoreState::Backoff { retry_at, .. } => Some(retry_at),
                 _ => None,
@@ -322,6 +330,9 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         }
 
         let replacing = self.running.is_some();
+        // A failed start falls back to the last good config if the core was meant to be running
+        // (replacing, resuming, restarting after a crash), not after an explicit Stop.
+        let was_running = replacing || self.load_intent().running;
         if replacing {
             self.set(|s| s.state = CoreState::Replacing);
             self.stop_core(DownReason::Replace).await;
@@ -337,7 +348,8 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             }
             Err(error) => {
                 let last_good = self.load_intent().last_good.filter(|good| *good != profile);
-                if let (true, Some(good)) = (replacing && error != Error::Aborted, last_good) {
+                let fall_back = was_running && !matches!(error, Error::Aborted | Error::Superseded);
+                if let (true, Some(good)) = (fall_back, last_good) {
                     tracing::warn!(%error, "new config failed, rolling back to the last good one");
                     if let Ok(runtime) = self.prepare(&good) {
                         let _ = self.launch(runtime).await;
@@ -354,9 +366,12 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             self.set(|s| s.state = CoreState::Fatal);
             return;
         };
-        if let Err(error) = self.start(profile).await {
-            tracing::warn!(%error, attempt = self.attempt, "restart failed");
-            self.schedule_retry();
+        match self.start(profile).await {
+            Ok(()) | Err(Error::Superseded) => {}
+            Err(error) => {
+                tracing::warn!(%error, attempt = self.attempt, "restart failed");
+                self.schedule_retry();
+            }
         }
     }
 
@@ -409,7 +424,14 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                         let _ = reply.send(());
                         return Err(Error::Aborted);
                     }
-                    Some(Command::Start { reply, .. } | Command::Restart { reply }) => { let _ = reply.send(Err(Error::Busy)); }
+                    Some(command @ (Command::Start { .. } | Command::Restart { .. })) => {
+                        tracing::info!("start superseded by a newer request");
+                        self.down(DownReason::Replace);
+                        terminate(&mut process, self.policy.stop_timeout).await;
+                        self.set(|s| s.pid = None);
+                        self.pending = Some(command);
+                        return Err(Error::Superseded);
+                    }
                     None => {}
                 },
                 result = self.launcher.probe(&runtime.endpoint) => match result {
