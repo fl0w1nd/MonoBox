@@ -58,6 +58,38 @@ pub fn uptime(ms: i64) -> String {
     }
 }
 
+/// An outbound type as the official clients print it: `vless` → `VLESS`, `urltest` → `URLTest`.
+pub fn outbound_kind(kind: &str) -> String {
+    let name = match kind {
+        "direct" => "Direct",
+        "block" => "Block",
+        "dns" => "DNS",
+        "selector" => "Selector",
+        "urltest" => "URLTest",
+        "socks" => "SOCKS",
+        "http" => "HTTP",
+        "shadowsocks" => "Shadowsocks",
+        "vmess" => "VMess",
+        "vless" => "VLESS",
+        "trojan" => "Trojan",
+        "naive" => "Naive",
+        "hysteria" => "Hysteria",
+        "hysteria2" => "Hysteria2",
+        "shadowtls" => "ShadowTLS",
+        "tuic" => "TUIC",
+        "anytls" => "AnyTLS",
+        "wireguard" => "WireGuard",
+        "ssh" => "SSH",
+        "tor" => "Tor",
+        "tailscale" => "Tailscale",
+        other => {
+            let mut chars = other.chars();
+            return chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
+        }
+    };
+    name.into()
+}
+
 /// Milliseconds since the Unix epoch.
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
@@ -66,6 +98,14 @@ pub fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outbound_kinds() {
+        assert_eq!(outbound_kind("vless"), "VLESS");
+        assert_eq!(outbound_kind("urltest"), "URLTest");
+        assert_eq!(outbound_kind("someday"), "Someday");
+        assert_eq!(outbound_kind(""), "");
+    }
 
     #[test]
     fn uptimes() {

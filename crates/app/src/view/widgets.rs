@@ -178,7 +178,7 @@ fn axis_rate(v: f64) -> String {
 }
 
 /// Download and upload over the last [`core_state::HISTORY`] seconds.
-pub fn traffic_chart(history: &VecDeque<Rate>, height: f32) -> impl IntoElement {
+pub fn traffic_chart(history: &VecDeque<Rate>) -> impl IntoElement {
     let (up, down) = (up_color(), down_color());
     let peak = history.iter().map(|r| r.up.max(r.down)).max().unwrap_or(0);
     let chart = AreaChart::new(padded(history, core_state::HISTORY))
@@ -206,7 +206,7 @@ pub fn traffic_chart(history: &VecDeque<Rate>, height: f32) -> impl IntoElement 
         .y_tick_format(|v| if v <= 0.0 { String::new() } else { axis_rate(v) })
         .tooltip_title(|(ago, _)| SharedString::from(if *ago == 0 { "现在".into() } else { format!("{ago} 秒前") }))
         .tooltip_value(|_, _, v| SharedString::from(format::rate(v.max(0.0) as u64)));
-    div().h(px(height)).child(chart)
+    div().size_full().child(chart)
 }
 
 /// A local proxy endpoint as a two-part capsule: the protocol in capitals on a tint, then the

@@ -2,8 +2,8 @@
 //!
 //! gpui-component's Select is a form control: a stiff box and a plain list. This one is built on
 //! the bare popover of gpui-base so the trigger can be anything (a field, a title, a big node
-//! name) and the list can carry what a pick needs: a check on the current item, a quiet second
-//! line, a colored value on the right (a delay). The surface fades in while sliding the last few
+//! name) and the list can carry what a pick needs: a check on the current item and a quiet second
+//! line. The surface fades in while sliding the last few
 //! pixels down out of the trigger, and its shadow comes in with it.
 
 use std::rc::Rc;
@@ -28,23 +28,16 @@ pub struct PickerItem {
     pub label: SharedString,
     /// A quiet second line.
     pub detail: Option<SharedString>,
-    /// A short value at the right edge, in its own color.
-    pub trailing: Option<(SharedString, Hsla)>,
 }
 
 impl PickerItem {
     pub fn new(value: impl Into<SharedString>) -> Self {
         let value = value.into();
-        Self { label: value.clone(), value, detail: None, trailing: None }
+        Self { label: value.clone(), value, detail: None }
     }
 
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
-        self
-    }
-
-    pub fn trailing(mut self, text: impl Into<SharedString>, color: Hsla) -> Self {
-        self.trailing = Some((text.into(), color));
         self
     }
 }
@@ -165,9 +158,6 @@ impl RenderOnce for Picker {
                                     div().text_xs().text_color(theme.muted_foreground).truncate().child(d)
                                 })),
                         )
-                        .children(item.trailing.map(|(text, color)| {
-                            div().flex_shrink_0().text_xs().font_weight(FontWeight::MEDIUM).text_color(color).child(text)
-                        }))
                 });
                 v_flex()
                     .id("picker-surface")

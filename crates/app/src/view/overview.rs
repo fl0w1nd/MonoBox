@@ -11,13 +11,13 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+    AnyElement, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
 use helper_api::proto::CoreState;
 
 use super::widgets::{
-    amber_color, avatar, badge, bar, big_button, card, card_title, down_color, metric, sky_color, tag, teal_color,
+    amber_color, avatar, badge, bar, big_button, card, card_title, down_color, metric, sky_color, teal_color,
     traffic_chart, up_color,
 };
 use super::picker::{Picker, PickerItem};
@@ -28,6 +28,8 @@ const TOP_BY: [(TopBy, &str); 3] = [(TopBy::Host, "域名"), (TopBy::Outbound, "
 const TOP_ROWS: usize = 8;
 /// The pinned group's width; the speed card takes the rest.
 const SIDE_WIDTH: f32 = 280.;
+/// The speed card and the pinned group.
+const MAIN_HEIGHT: f32 = 300.;
 /// The stopped state's panel of profile, address and Start.
 const PANEL_WIDTH: f32 = 340.;
 
@@ -48,11 +50,13 @@ pub fn overview(model: &Entity<Model>, m: &Model, top_by: TopBy, theme: &Theme, 
     };
 
     page.child(
+        // A fixed height: the pinned group's list scrolls inside instead of stretching the row.
         h_flex()
+            .h(px(MAIN_HEIGHT))
             .gap_4()
             .items_stretch()
             .child(speed(m, t, theme))
-            .children(m.pinned_group().map(|group| pinned(model, m, group, theme, cx))),
+            .children(m.pinned_group().map(|group| pinned(model, m, group, theme))),
     )
         .child(
             h_flex()
@@ -98,23 +102,23 @@ fn speed(m: &Model, t: app_state::core::Traffic, theme: &Theme) -> impl IntoElem
                 .child(div().flex_1())
                 .child(div().text_xs().text_color(theme.muted_foreground).child("最近 2 分钟")),
         )
-        .child(traffic_chart(&m.runtime.history, 150.))
+        .child(div().flex_1().min_h_0().child(traffic_chart(&m.runtime.history)))
 }
 
-/// Delay thresholds of the official clients, with a word for each.
-fn delay_grade(delay: u32, theme: &Theme) -> (Hsla, &'static str) {
+/// Delay thresholds of the official clients.
+fn delay_color(delay: u32, theme: &Theme) -> Hsla {
     match delay {
-        0..800 => (theme.success, "良好"),
-        800..1500 => (theme.warning, "一般"),
-        _ => (theme.danger, "较差"),
+        0..800 => theme.success,
+        800..1500 => theme.warning,
+        _ => theme.danger,
     }
 }
 
-/// A proxy group pinned to the overview: switch the group shown from its title, switch its
-/// node from the big block, test it. Its delay is the only number.
-fn pinned(model: &Entity<Model>, m: &Model, group: &Group, theme: &Theme, cx: &App) -> impl IntoElement {
+/// A proxy group pinned to the overview, laid out like the official clients' group: its name
+/// (which switches the group shown), type, member count and ⚡ test, then every member as a tile
+/// with its type and delay, scrolling inside the card. A click on a tile selects it.
+fn pinned(model: &Entity<Model>, m: &Model, group: &Group, theme: &Theme) -> impl IntoElement {
     let muted = theme.muted_foreground;
-    let outlet = m.runtime.outlet(&group.tag);
     let testing = m.runtime.testing.contains(&group.tag);
 
     let model_ = model.clone();
@@ -125,13 +129,13 @@ fn pinned(model: &Entity<Model>, m: &Model, group: &Group, theme: &Theme, cx: &A
             let theme = cx.theme();
             h_flex()
                 .gap_1()
-                .px_1p5()
-                .py_0p5()
+                .px_1()
+                .ml(px(-4.))
                 .rounded_md()
                 .cursor_pointer()
                 .when(open, |el| el.bg(theme.list_hover))
                 .hover(|s| s.bg(theme.list_hover))
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(group_title))
+                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).truncate().child(group_title))
                 .child(div().text_color(theme.muted_foreground).child(Icon::new(IconName::ChevronDown).size(px(12.))))
                 .into_any_element()
         },
@@ -139,83 +143,74 @@ fn pinned(model: &Entity<Model>, m: &Model, group: &Group, theme: &Theme, cx: &A
     )
     .title("固定的策略组")
     .selected(Some(group.tag.clone()))
-    .items(m.runtime.groups.iter().map(|g| PickerItem::new(g.tag.clone()).detail(g.kind.clone())));
+    .items(m.runtime.groups.iter().map(|g| PickerItem::new(g.tag.clone()).detail(format::outbound_kind(&g.kind))));
 
     let model_ = model.clone();
     let group_tag = group.tag.clone();
-    let test = Button::new("pinned-test")
-        .ghost()
-        .xsmall()
-        .icon(IconName::RefreshCw)
-        .tooltip("测速")
-        .loading(testing)
-        .disabled(testing)
-        .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.url_test(&group_tag, cx)));
+    let test = div()
+        .id("pinned-test")
+        .role(Role::Button)
+        .aria_label("测速")
+        .flex_shrink_0()
+        .p_1()
+        .rounded_md()
+        .text_color(theme.primary)
+        .child(Icon::new(gpui_kit::assets::IconName::Zap).size(px(16.)))
+        .when(testing, |el| el.opacity(0.35))
+        .when(!testing, |el| {
+            el.cursor_pointer()
+                .hover(|s| s.bg(theme.list_hover))
+                .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.url_test(&group_tag, cx)))
+        });
 
     let header = h_flex()
-        .gap_1p5()
-        .child(badge(IconName::Globe, sky_color(), 22.))
-        .child(div().flex_1().min_w_0().child(group_picker))
+        .gap_2()
+        .child(div().min_w_0().child(group_picker))
+        .child(div().flex_shrink_0().text_sm().text_color(muted).child(format::outbound_kind(&group.kind)))
+        .child(div().flex_1())
+        .child(
+            div()
+                .flex_shrink_0()
+                .px_2()
+                .rounded_full()
+                .bg(theme.secondary)
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(muted)
+                .child(group.items.len().to_string()),
+        )
         .child(test);
 
-    let node = outlet.as_ref().map_or_else(|| group.selected.clone(), |o| o.node.clone());
-    let kind = outlet.as_ref().map(|o| o.kind.clone()).unwrap_or_default();
-    // The group picked something that is itself a group: say which.
-    let via = outlet.as_ref().and_then(|o| o.groups.get(1).cloned());
-    let selectable = group.selectable;
-    let block = move |open: bool, cx: &App| {
-        let theme = cx.theme();
-        h_flex()
-            .w_full()
-            .p_3()
-            .gap_3()
-            .rounded_xl()
+    let tiles = group.items.iter().enumerate().map(|(i, item)| {
+        let current = item.tag == group.selected;
+        let (model, group_tag, item_tag) = (model.clone(), group.tag.clone(), item.tag.clone());
+        v_flex()
+            .id(("pinned-node", i))
+            .role(Role::RadioButton)
+            .aria_label(SharedString::from(item.tag.clone()))
+            .flex_shrink_0()
+            .px_3()
+            .py_2()
+            .gap_0p5()
+            .rounded_lg()
             .border_1()
-            .border_color(if open { theme.ring } else { theme.border.opacity(0.7) })
-            .bg(theme.secondary.opacity(0.35))
-            .when(selectable, |el| el.cursor_pointer().hover(|s| s.bg(theme.secondary.opacity(0.7))))
-            .child(avatar(&node, 36.))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).truncate().child(node.clone()))
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .when(!kind.is_empty(), |el| el.child(tag(kind.clone(), theme.muted_foreground)))
-                            .children(via.clone().map(|g| tag(format!("经 {g}"), sky_color()))),
-                    ),
-            )
-            .when(selectable, |el| {
-                el.child(div().text_color(theme.muted_foreground).child(Icon::new(IconName::ChevronsUpDown).size(px(14.))))
+            .when(current, |el| el.border_color(theme.primary).bg(theme.primary.opacity(0.06)))
+            .when(!current, |el| el.border_color(theme.border.opacity(0.7)).bg(theme.secondary.opacity(0.45)))
+            .when(group.selectable && !current, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(theme.secondary))
+                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.select_outbound(&group_tag, &item_tag, cx)))
             })
-            .into_any_element()
-    };
-    let node_block = if selectable {
-        let model_ = model.clone();
-        let group_tag = group.tag.clone();
-        Picker::new("pinned-node", block, move |item, _, cx| model_.update(cx, |m, cx| m.select_outbound(&group_tag, item, cx)))
-            .title(group.tag.clone())
-            .width(px(SIDE_WIDTH - 40.))
-            .selected(Some(group.selected.clone()))
-            .items(group.items.iter().map(|i| {
-                let item = PickerItem::new(i.tag.clone()).detail(i.kind.clone());
-                match i.delay {
-                    Some(d) => item.trailing(format!("{d} ms"), delay_grade(d, theme).0),
-                    None => item,
-                }
-            }))
-            .into_any_element()
-    } else {
-        block(false, cx)
-    };
-
-    let delay = match outlet.as_ref().and_then(|o| o.delay) {
-        Some(d) => metric(&format!("{d} ms"), 20., delay_grade(d, theme).0, theme).into_any_element(),
-        None => div().text_sm().text_color(muted).child("未测速").into_any_element(),
-    };
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(item.tag.clone()))
+            .child(
+                h_flex()
+                    .text_xs()
+                    .child(div().flex_1().text_color(sky_color().opacity(0.75)).child(format::outbound_kind(&item.kind)))
+                    .children(item.delay.map(|d| {
+                        div().font_weight(FontWeight::MEDIUM).text_color(delay_color(d, theme)).child(format!("{d}ms"))
+                    })),
+            )
+    });
 
     card(theme)
         .id("pinned")
@@ -223,13 +218,20 @@ fn pinned(model: &Entity<Model>, m: &Model, group: &Group, theme: &Theme, cx: &A
         .aria_label("固定的策略组")
         .w(px(SIDE_WIDTH))
         .flex_shrink_0()
-        .p_5()
-        .gap_4()
+        .p_4()
+        .gap_3()
         .child(header)
-        .child(div().flex_1())
-        .child(node_block)
-        .child(div().flex_1())
-        .child(h_flex().items_baseline().child(div().flex_1().text_xs().text_color(muted).child("延迟")).child(delay))
+        .child(
+            v_flex()
+                .id("pinned-nodes")
+                .role(Role::RadioGroup)
+                .aria_label(SharedString::from(group.tag.clone()))
+                .flex_1()
+                .min_h_0()
+                .gap_2()
+                .overflow_y_scroll()
+                .children(tiles),
+        )
 }
 
 /// The session's traffic: the total, how it splits into download and upload as one two-colored

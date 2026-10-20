@@ -28,7 +28,7 @@ pub struct Model {
     pub logs: watch::Receiver<Logs>,
     /// A command is running; buttons are disabled.
     pub busy: bool,
-    /// Result of the last action, shown under the controls.
+    /// Result of the last action, shown as a toast.
     pub message: Option<Message>,
     /// helperd, sing-box and the install script inside the app bundle.
     pub bundled: Option<Bundled>,
@@ -42,6 +42,15 @@ pub struct Model {
 pub struct Message {
     pub text: SharedString,
     pub error: bool,
+    /// Tells a message from an earlier one with the same text, so the toast enters again.
+    pub id: u64,
+}
+
+impl Message {
+    fn new(text: SharedString, error: bool) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self { text, error, id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
+    }
 }
 
 impl Model {
@@ -119,12 +128,13 @@ impl Model {
 
     /// Shows a success message for a few seconds.
     fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        let text = text.into();
-        self.message = Some(Message { text: text.clone(), error: false });
+        let message = Message::new(text.into(), false);
+        let id = message.id;
+        self.message = Some(message);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
             this.update(cx, |m, cx| {
-                if m.message.as_ref().is_some_and(|msg| !msg.error && msg.text == text) {
+                if m.message.as_ref().is_some_and(|msg| msg.id == id) {
                     m.message = None;
                     cx.notify();
                 }
@@ -137,7 +147,13 @@ impl Model {
     fn fail(&mut self, text: impl Into<SharedString>) {
         let text = text.into();
         tracing::warn!(%text, "action failed");
-        self.message = Some(Message { text, error: true });
+        self.message = Some(Message::new(text, true));
+    }
+
+    /// Closes the toast.
+    pub fn dismiss_message(&mut self, cx: &mut Context<Self>) {
+        self.message = None;
+        cx.notify();
     }
 
     pub fn select(&mut self, name: &str, cx: &mut Context<Self>) {

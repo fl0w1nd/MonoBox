@@ -9,6 +9,8 @@ mod proxies;
 mod picker;
 mod widgets;
 
+use std::time::Duration;
+
 use app_state::core::Modes;
 use app_state::core::connections::TopBy;
 use app_state::helper::Connection;
@@ -16,7 +18,7 @@ use app_state::profiles::DEFAULT as DEFAULT_PROFILE;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
+    Animation, AnimationExt, AnyElement, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
     Role, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use helper_api::proto::{self, CoreState};
@@ -355,17 +357,17 @@ impl MainView {
     fn power_button(&self, m: &Model, theme: &Theme) -> Option<impl IntoElement> {
         let state = m.core_state()?;
         let running = m.running();
-        // The stopped overview has its own Start, with the profile beside it.
-        if !running && self.page == Page::Overview {
+        // Until the core reports traffic the overview shows its own Start, with the profile beside it.
+        if self.page == Page::Overview && m.runtime.traffic.is_none() {
             return None;
         }
         let busy = m.busy || matches!(state, CoreState::Stopping | CoreState::Checking | CoreState::Starting | CoreState::Replacing);
         let enabled = !busy && (running || m.settings.selected.is_some());
-        let label = match (running, busy) {
-            (true, true) => "停止中…",
-            (true, false) => "停止",
-            (false, true) => "启动中…",
-            (false, false) => "启动",
+        let label = match state {
+            CoreState::Stopping => "停止中…",
+            CoreState::Checking | CoreState::Starting | CoreState::Replacing => "启动中…",
+            _ if running => "停止",
+            _ => "启动",
         };
         let model = self.model.clone();
         let button = h_flex()
@@ -403,37 +405,75 @@ impl MainView {
         })
     }
 
-    /// The last action's result, and what is wrong with the system proxy.
-    fn notices(&self, m: &Model, theme: &Theme) -> Vec<AnyElement> {
-        let mut notices = Vec::new();
-        if let Some(msg) = &m.message {
-            notices.push(
-                div()
-                    .id("message")
-                    .text_sm()
-                    .text_color(if msg.error { theme.danger } else { theme.muted_foreground })
-                    .role(Role::Status)
-                    .aria_label(msg.text.clone())
-                    .child(msg.text.clone())
-                    .into_any_element(),
-            );
-        }
+    /// The last action's result, and what is wrong with the system proxy, floating at the bottom
+    /// right of the page. A success goes away by itself; an error stays until closed.
+    fn toasts(&self, m: &Model, theme: &Theme) -> Option<impl IntoElement> {
         let proxy = match (m.settings.system_proxy, &m.proxy) {
-            (true, Some(state)) if !state.error.is_empty() => Some((format!("系统代理：{}", state.error), true)),
-            (true, Some(state)) if !state.applied.is_empty() => None,
-            (true, _) if m.running() => Some(("系统代理等待核心就绪…".into(), false)),
+            (true, Some(state)) if !state.error.is_empty() => Some(format!("系统代理：{}", state.error)),
             _ => None,
         };
-        if let Some((text, error)) = proxy {
-            notices.push(
-                div()
-                    .text_sm()
-                    .text_color(if error { theme.danger } else { theme.muted_foreground })
-                    .child(text)
-                    .into_any_element(),
-            );
+        if m.message.is_none() && proxy.is_none() {
+            return None;
         }
-        notices
+        let toast = |id: SharedString, text: SharedString, error: bool, close: Option<AnyElement>| {
+            let (icon, color) = if error { (IconName::CircleX, theme.danger) } else { (IconName::CircleCheck, theme.success) };
+            h_flex()
+                .id(id.clone())
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .relative()
+                .max_w(px(420.))
+                .min_h(px(40.))
+                .pl_3()
+                .pr_3()
+                .py_2()
+                .gap_2()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme.border.opacity(0.7))
+                .bg(theme.popover)
+                .shadow_lg()
+                .text_sm()
+                .child(div().flex_shrink_0().text_color(color).child(Icon::new(icon).size(px(16.))))
+                .child(div().min_w_0().child(text))
+                .children(close)
+                .with_animation(
+                    id,
+                    Animation::new(Duration::from_millis(180)).with_easing(|t: f32| 1. - (1. - t).powi(3)),
+                    |toast, delta| toast.top(px(8. * (1. - delta))).opacity(delta),
+                )
+        };
+        let message = m.message.as_ref().map(|msg| {
+            let close = msg.error.then(|| {
+                let model = self.model.clone();
+                div()
+                    .id("toast-close")
+                    .role(Role::Button)
+                    .aria_label("关闭")
+                    .flex_shrink_0()
+                    .ml_1()
+                    .p_0p5()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .text_color(theme.muted_foreground)
+                    .hover(|s| s.bg(theme.list_hover))
+                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.dismiss_message(cx)))
+                    .child(Icon::new(IconName::Close).size(px(14.)))
+                    .into_any_element()
+            });
+            toast(SharedString::from(format!("toast-{}", msg.id)), msg.text.clone(), msg.error, close)
+        });
+        Some(
+            v_flex()
+                .absolute()
+                // Inside the page's corner, clear of the cards' edges.
+                .right_10()
+                .bottom_10()
+                .items_end()
+                .gap_2()
+                .children(proxy.map(|text| toast("toast-proxy".into(), text.into(), true, None)))
+                .children(message),
+        )
     }
 }
 
@@ -469,6 +509,7 @@ impl Render for MainView {
             .child(self.sidebar(m, theme, cx))
             .child(
                 v_flex()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -477,8 +518,8 @@ impl Render for MainView {
                     .gap_4()
                     .bg(theme.secondary.opacity(0.4))
                     .child(self.header(m, theme))
-                    .children(self.notices(m, theme))
-                    .child(div().flex_1().min_h_0().when(matches!(self.page, Page::Connections | Page::Logs), |el| el.pb_5()).child(content)),
+                    .child(div().flex_1().min_h_0().when(matches!(self.page, Page::Connections | Page::Logs), |el| el.pb_5()).child(content))
+                    .children(self.toasts(m, theme)),
             )
     }
 }

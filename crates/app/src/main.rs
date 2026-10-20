@@ -1,5 +1,6 @@
 //! gpui-box GUI. Runs as the user; everything privileged goes through helperd.
 
+mod assets;
 mod model;
 mod tray;
 mod view;
@@ -131,7 +132,7 @@ fn main() {
     let helper = Helper::spawn(runtime.handle(), socket, profiles.settings().system_proxy);
     let core = Core::spawn(runtime.handle(), helper.connection());
 
-    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    let app = gpui_kit::application().with_assets(assets::AppAssets);
     // Dock icon clicked while the window is closed.
     app.on_reopen(|cx| {
         if let Some(model) = cx.try_global::<AppModel>().map(|m| m.0.clone()) {
