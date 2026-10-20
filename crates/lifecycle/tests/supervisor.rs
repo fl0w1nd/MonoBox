@@ -127,16 +127,19 @@ impl CoreProcess for FakeProcess {
 }
 
 #[derive(Clone, Default)]
-struct Downs(Arc<Mutex<Vec<DownReason>>>);
+struct Downs(Arc<Mutex<Vec<(DownReason, u64)>>>);
 
 impl Hooks for Downs {
-    fn core_going_down(&mut self, reason: DownReason) {
-        self.0.lock().unwrap().push(reason);
+    fn core_going_down(&mut self, reason: DownReason, generation: u64) {
+        self.0.lock().unwrap().push((reason, generation));
     }
 }
 
 impl Downs {
     fn take(&self) -> Vec<DownReason> {
+        self.take_with_generations().into_iter().map(|(reason, _)| reason).collect()
+    }
+    fn take_with_generations(&self) -> Vec<(DownReason, u64)> {
         std::mem::take(&mut self.0.lock().unwrap())
     }
 }
@@ -239,7 +242,8 @@ async fn replacement_that_fails_rolls_back_to_the_last_good_config() {
     assert_ne!(status.pid, old.pid);
     assert!(status.last_error.unwrap().contains("address already in use"));
     assert_eq!(h.intent().last_good, Some(profile("ok")));
-    assert_eq!(h.downs.take(), [DownReason::Replace, DownReason::Exited]);
+    // The old core (1) is replaced, the new one (2) fails, the rollback is 3.
+    assert_eq!(h.downs.take_with_generations(), [(DownReason::Replace, 1), (DownReason::Exited, 2)]);
 }
 
 #[tokio::test(start_paused = true)]

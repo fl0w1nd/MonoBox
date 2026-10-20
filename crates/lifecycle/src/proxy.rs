@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use singbox_config::{ProxyInbound, ProxyKind};
 
 /// A network service's raw `Proxies` dictionary (SystemConfiguration keys such as `HTTPEnable`).
 /// An empty map means the service has no proxy settings at all.
@@ -54,6 +55,18 @@ pub struct ProxySpec {
     pub socks: Option<Endpoint>,
     /// Replaces the bypass list when set; the original list is kept otherwise.
     pub exceptions: Option<Vec<String>>,
+}
+
+impl From<&ProxyInbound> for ProxySpec {
+    fn from(inbound: &ProxyInbound) -> Self {
+        let endpoint = Endpoint { host: inbound.host.clone(), port: inbound.port };
+        let (http, socks) = match inbound.kind {
+            ProxyKind::Mixed => (Some(endpoint.clone()), Some(endpoint)),
+            ProxyKind::Http => (Some(endpoint), None),
+            ProxyKind::Socks => (None, Some(endpoint)),
+        };
+        Self { http, socks, exceptions: None }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -21,7 +21,7 @@ fn binary() -> Option<PathBuf> {
 struct Downs(Arc<Mutex<Vec<DownReason>>>);
 
 impl Hooks for Downs {
-    fn core_going_down(&mut self, reason: DownReason) {
+    fn core_going_down(&mut self, reason: DownReason, _generation: u64) {
         self.0.lock().unwrap().push(reason);
     }
 }

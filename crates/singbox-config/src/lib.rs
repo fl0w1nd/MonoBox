@@ -81,6 +81,22 @@ pub struct CacheFile {
     pub rest: Map<String, Value>,
 }
 
+/// A local inbound the system proxy can point at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyInbound {
+    pub kind: ProxyKind,
+    /// Wildcard listen addresses become loopback.
+    pub host: String,
+    pub port: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyKind {
+    Mixed,
+    Http,
+    Socks,
+}
+
 /// What helperd decides per process start.
 #[derive(Debug, Clone)]
 pub struct Runtime<'a> {
@@ -107,6 +123,28 @@ impl Config {
 
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).expect("config serializes")
+    }
+
+    /// The inbound the system proxy points at: the one the profile marked `set_system_proxy`,
+    /// else the first mixed, http or socks inbound with a port.
+    pub fn proxy_inbound(&self) -> Option<ProxyInbound> {
+        let candidates = self.inbounds.iter().filter_map(|inbound| {
+            let kind = match inbound.kind.as_str() {
+                "mixed" => ProxyKind::Mixed,
+                "http" => ProxyKind::Http,
+                "socks" => ProxyKind::Socks,
+                _ => return None,
+            };
+            let port = inbound.rest.get("listen_port")?.as_u64()?.try_into().ok()?;
+            let host = match inbound.rest.get("listen").and_then(Value::as_str) {
+                None | Some("" | "0.0.0.0" | "::") => "127.0.0.1".to_owned(),
+                Some(listen) => listen.to_owned(),
+            };
+            Some((inbound.set_system_proxy == Some(true), ProxyInbound { kind, host, port }))
+        });
+        let candidates: Vec<_> = candidates.collect();
+        let marked = candidates.iter().find(|(marked, _)| *marked);
+        marked.or(candidates.first()).map(|(_, inbound)| inbound.clone())
     }
 
     /// Applies the rewrites helperd needs and returns what it changed.
@@ -247,6 +285,25 @@ mod tests {
         let (out, rewrites) = rewrite(r#"{"experimental": {"cache_file": {"enabled": true}}}"#);
         assert_eq!(out["experimental"]["cache_file"]["path"], "/Library/Application Support/gpui-box/core/cache.db");
         assert_eq!(rewrites, [Rewrite::MovedCacheFile { from: None }]);
+    }
+
+    #[test]
+    fn proxy_inbound_prefers_the_marked_one_and_maps_wildcards_to_loopback() {
+        let config = Config::parse(
+            r#"{"inbounds": [
+                {"type": "tun", "tag": "tun-in"},
+                {"type": "socks", "tag": "s", "listen": "::", "listen_port": 1080},
+                {"type": "mixed", "tag": "m", "listen": "127.0.0.2", "listen_port": 7890, "set_system_proxy": true}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(config.proxy_inbound(), Some(ProxyInbound { kind: ProxyKind::Mixed, host: "127.0.0.2".into(), port: 7890 }));
+
+        let config = Config::parse(r#"{"inbounds": [{"type": "http"}, {"type": "socks", "listen_port": 1080}]}"#).unwrap();
+        assert_eq!(config.proxy_inbound(), Some(ProxyInbound { kind: ProxyKind::Socks, host: "127.0.0.1".into(), port: 1080 }));
+
+        let config = Config::parse(r#"{"inbounds": [{"type": "tun"}]}"#).unwrap();
+        assert_eq!(config.proxy_inbound(), None);
     }
 
     #[test]

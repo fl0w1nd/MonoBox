@@ -15,6 +15,7 @@ use singbox_config::{Config, Rewrite, Runtime};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep, sleep_until};
 
+use crate::proxy::ProxySpec;
 use crate::state_file::JsonFile;
 
 /// How a core process ended.
@@ -51,9 +52,10 @@ pub trait CoreProcess: Send + 'static {
 }
 
 /// Called before the core goes away and after it went away unexpectedly, so helperd restores the
-/// system proxy while the proxy port is still served when possible.
+/// system proxy while the proxy port is still served when possible. `generation` is the process
+/// going down; a later start always has a higher one.
 pub trait Hooks: Send + 'static {
-    fn core_going_down(&mut self, reason: DownReason);
+    fn core_going_down(&mut self, reason: DownReason, generation: u64);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +112,8 @@ pub struct Status {
     pub core_version: Option<String>,
     pub pid: Option<u32>,
     pub rewrites: Vec<Rewrite>,
+    /// Where the system proxy points for the current config (its proxy inbound), if anywhere.
+    pub system_proxy: Option<ProxySpec>,
     pub last_exit: Option<ExitInfo>,
     pub last_error: Option<String>,
 }
@@ -215,6 +219,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             core_version: None,
             pid: None,
             rewrites: Vec::new(),
+            system_proxy: None,
             last_exit: None,
             last_error: None,
         });
@@ -358,9 +363,10 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
     fn prepare(&mut self, profile: &str) -> Result<Prepared, Error> {
         let config = Config::parse(profile).map_err(|e| Error::Config(e.to_string()))?;
         let endpoint = ApiEndpoint { port: free_port()?, secret: random_secret()? };
+        let system_proxy = config.proxy_inbound().map(|inbound| ProxySpec::from(&inbound));
         let (config, rewrites) =
             config.into_runtime(&Runtime { api_port: endpoint.port, api_secret: &endpoint.secret, cache_file: &self.cache_file });
-        Ok(Prepared { config: config.to_json(), endpoint, rewrites })
+        Ok(Prepared { config: config.to_json(), endpoint, rewrites, system_proxy })
     }
 
     /// Spawns and waits for readiness. A Stop arriving meanwhile aborts the start.
@@ -373,6 +379,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             s.core_version = None;
             s.pid = None;
             s.rewrites = runtime.rewrites.clone();
+            s.system_proxy = runtime.system_proxy.clone();
         });
         let mut process = match self.launcher.spawn(&runtime.config).await {
             Ok(process) => process,
@@ -427,7 +434,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
     }
 
     fn fail(&mut self, error: Error) -> Error {
-        self.hooks.core_going_down(DownReason::Exited);
+        self.down(DownReason::Exited);
         self.set(|s| {
             s.state = CoreState::Fatal;
             s.pid = None;
@@ -439,7 +446,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
     /// The running core exited on its own.
     fn exited(&mut self, exit: ExitInfo) {
         let ran_for = self.running.take().map(|r| r.started_at.elapsed()).unwrap_or_default();
-        self.hooks.core_going_down(DownReason::Exited);
+        self.down(DownReason::Exited);
         tracing::warn!(?exit, "core exited");
         if ran_for >= self.policy.healthy_after {
             self.attempt = 0;
@@ -466,7 +473,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
 
     async fn stop_core(&mut self, reason: DownReason) {
         let Some(mut running) = self.running.take() else { return };
-        self.hooks.core_going_down(reason);
+        self.down(reason);
         if reason != DownReason::Replace {
             self.set(|s| s.state = CoreState::Stopping);
         }
@@ -476,6 +483,11 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             s.pid = None;
             s.last_exit = Some(exit);
         });
+    }
+
+    fn down(&mut self, reason: DownReason) {
+        let generation = self.status.borrow().generation;
+        self.hooks.core_going_down(reason, generation);
     }
 
     fn load_intent(&self) -> Intent {
@@ -500,6 +512,7 @@ struct Prepared {
     config: String,
     endpoint: ApiEndpoint,
     rewrites: Vec<Rewrite>,
+    system_proxy: Option<ProxySpec>,
 }
 
 async fn wait_for<P: CoreProcess>(running: &mut Option<Running<P>>) -> ExitInfo {
