@@ -8,7 +8,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, div, px,
 };
 
-use super::widgets::{card, card_title};
+use super::widgets::{card, card_title, endpoint, tag};
 use crate::model::Model;
 
 pub fn profiles(model: &Entity<Model>, m: &Model, theme: &Theme) -> AnyElement {
@@ -39,8 +39,8 @@ pub fn profiles(model: &Entity<Model>, m: &Model, theme: &Theme) -> AnyElement {
             let is_selected = selected.as_deref() == Some(profile.name.as_str());
             let name: SharedString = profile.name.clone().into();
             let subtitle = match &profile.proxy_inbound {
-                Some(inbound) => format!("系统代理入站：{inbound}"),
-                None => "没有 mixed/http/socks 入站，不能设系统代理".into(),
+                Some(inbound) => endpoint(inbound, false, theme).into_any_element(),
+                None => div().text_xs().text_color(muted).child("没有 mixed/http/socks 入站，不能设系统代理").into_any_element(),
             };
             let (select_model, remove_model) = (model.clone(), model.clone());
             let (select_name, remove_name) = (name.clone(), name.clone());
@@ -61,10 +61,16 @@ pub fn profiles(model: &Entity<Model>, m: &Model, theme: &Theme) -> AnyElement {
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .child(div().font_weight(FontWeight::MEDIUM).truncate().child(name))
-                        .child(div().text_xs().text_color(muted).truncate().child(subtitle)),
+                        .gap_1()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(div().font_weight(FontWeight::MEDIUM).truncate().child(name))
+                                .when(profile.builtin, |el| el.child(tag("内置", muted))),
+                        )
+                        .child(h_flex().child(subtitle)),
                 )
-                .child(
+                .when(!profile.builtin, |el| el.child(
                     Button::new(("remove", i))
                         .ghost()
                         .xsmall()
@@ -73,7 +79,7 @@ pub fn profiles(model: &Entity<Model>, m: &Model, theme: &Theme) -> AnyElement {
                             cx.stop_propagation();
                             remove_model.update(cx, |m, cx| m.remove(&remove_name, cx))
                         }),
-                )
+                ))
                 .into_any_element()
         })
         .collect();

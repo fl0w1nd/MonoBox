@@ -7,7 +7,6 @@ use app_state::core::logs::{Level, Line};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AppContext, ClipboardItem, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render, Role,
@@ -158,7 +157,6 @@ impl Render for LogsView {
                 .min_h_0()
                 .py_1()
                 .child(list)
-                .vertical_scrollbar(&self.scroll)
                 .into_any_element()
         };
 

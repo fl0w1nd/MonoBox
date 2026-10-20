@@ -1,11 +1,26 @@
 //! Imported sing-box profiles, kept as files in the user's data directory, plus the few settings
-//! the GUI remembers. helperd never reads these (it runs as root and must stay out of the user's
+//! the GUI remembers. One built-in profile, [`DEFAULT`], is always there: it lives in the code, not
+//! in a file, so it can be neither edited nor removed. helperd never reads these (it runs as root and must stay out of the user's
 //! files, TCC); the GUI sends the content.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use singbox_config::{Config, ProxyInbound, ProxyKind};
+pub use singbox_config::{ProxyInbound, ProxyKind};
+use singbox_config::Config;
+
+/// The built-in profile's name.
+pub const DEFAULT: &str = "默认配置";
+
+/// The built-in profile: a local mixed proxy straight to the internet. It starts without anything
+/// imported and is what remains when every imported profile is gone.
+const DEFAULT_CONFIG: &str = r#"{
+  "log": { "level": "info" },
+  "inbounds": [{ "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 7890 }],
+  "outbounds": [{ "type": "direct", "tag": "direct" }],
+  "route": { "final": "direct" }
+}
+"#;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -15,6 +30,8 @@ pub enum Error {
     Invalid(#[from] singbox_config::Error),
     #[error("no profile named {0}")]
     NotFound(String),
+    #[error("{0} is built in and cannot be removed")]
+    BuiltIn(String),
     #[error("settings: {0}")]
     Settings(serde_json::Error),
 }
@@ -35,9 +52,18 @@ pub struct Settings {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
     pub name: String,
-    /// Where the system proxy would point, e.g. "mixed 127.0.0.1:7890".
-    pub proxy_inbound: Option<String>,
-    pub inbounds: usize,
+    /// [`DEFAULT`]: read-only, always listed first.
+    pub builtin: bool,
+    /// Where the system proxy would point.
+    pub proxy_inbound: Option<ProxyInbound>,
+}
+
+impl Profile {
+    fn new(name: String, builtin: bool, text: Option<&str>) -> Self {
+        // A file edited into something invalid still shows up; Start reports why.
+        let config = text.and_then(|text| Config::parse(text).ok());
+        Self { name, builtin, proxy_inbound: config.as_ref().and_then(Config::proxy_inbound) }
+    }
 }
 
 pub struct Profiles {
@@ -52,22 +78,20 @@ impl Profiles {
         Ok(Self { dir })
     }
 
+    /// The built-in profile first, then the imported ones by name.
     pub fn list(&self) -> Result<Vec<Profile>, Error> {
         let mut profiles = Vec::new();
         for entry in std::fs::read_dir(&self.dir).map_err(io(&self.dir))? {
             let path = entry.map_err(io(&self.dir))?.path();
             if path.extension().is_some_and(|e| e == "json") {
                 let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-                // A file edited into something invalid still shows up; Start reports why.
-                let summary = std::fs::read_to_string(&path).ok().and_then(|text| Config::parse(&text).ok());
-                profiles.push(Profile {
-                    proxy_inbound: summary.as_ref().and_then(Config::proxy_inbound).map(|p| describe(&p)),
-                    inbounds: summary.map_or(0, |c| c.inbounds.len()),
-                    name,
-                });
+                if name != DEFAULT {
+                    profiles.push(Profile::new(name, false, std::fs::read_to_string(&path).ok().as_deref()));
+                }
             }
         }
         profiles.sort_by_key(|p| p.name.to_lowercase());
+        profiles.insert(0, Profile::new(DEFAULT.into(), true, Some(DEFAULT_CONFIG)));
         Ok(profiles)
     }
 
@@ -80,7 +104,7 @@ impl Profiles {
         let stem = sanitize(&stem);
         let mut name = stem.clone();
         let mut n = 1;
-        while self.path(&name).exists() {
+        while name == DEFAULT || self.path(&name).exists() {
             n += 1;
             name = format!("{stem} {n}");
         }
@@ -90,6 +114,9 @@ impl Profiles {
     }
 
     pub fn read(&self, name: &str) -> Result<String, Error> {
+        if name == DEFAULT {
+            return Ok(DEFAULT_CONFIG.into());
+        }
         let path = self.path(name);
         std::fs::read_to_string(&path).map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => Error::NotFound(name.to_owned()),
@@ -98,6 +125,9 @@ impl Profiles {
     }
 
     pub fn remove(&self, name: &str) -> Result<(), Error> {
+        if name == DEFAULT {
+            return Err(Error::BuiltIn(name.into()));
+        }
         let path = self.path(name);
         std::fs::remove_file(&path).map_err(io(&path))
     }
@@ -136,15 +166,6 @@ fn sanitize(name: &str) -> String {
     if cleaned.is_empty() { "profile".into() } else { cleaned }
 }
 
-fn describe(inbound: &ProxyInbound) -> String {
-    let kind = match inbound.kind {
-        ProxyKind::Mixed => "mixed",
-        ProxyKind::Http => "http",
-        ProxyKind::Socks => "socks",
-    };
-    format!("{kind} {}:{}", inbound.host, inbound.port)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,12 +196,33 @@ mod tests {
         assert!(matches!(profiles.import(&bad), Err(Error::Invalid(_))));
 
         let list = profiles.list().unwrap();
-        assert_eq!(list.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["home", "home 2"]);
-        assert_eq!(list[0].proxy_inbound.as_deref(), Some("mixed 127.0.0.1:7890"));
+        assert_eq!(list.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), [DEFAULT, "home", "home 2"]);
+        let inbound = list[1].proxy_inbound.as_ref().unwrap();
+        assert_eq!((inbound.kind, inbound.host.as_str(), inbound.port), (ProxyKind::Mixed, "127.0.0.1", 7890));
         assert!(profiles.read("home").unwrap().contains("comments are fine"));
 
         profiles.remove("home 2").unwrap();
         assert!(matches!(profiles.read("home 2"), Err(Error::NotFound(_))));
+    }
+
+    #[test]
+    fn default_profile_is_built_in() {
+        let data = tempfile::tempdir().unwrap();
+        let src = tempfile::tempdir().unwrap();
+        let profiles = Profiles::open(data.path()).unwrap();
+        let list = profiles.list().unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(list[0].builtin && list[0].name == DEFAULT);
+        assert_eq!(list[0].proxy_inbound.as_ref().map(|p| p.port), Some(7890));
+        Config::parse(&profiles.read(DEFAULT).unwrap()).unwrap();
+        assert!(matches!(profiles.remove(DEFAULT), Err(Error::BuiltIn(_))));
+
+        // A file can neither take its name nor replace it.
+        let same = write(src.path(), &format!("{DEFAULT}.json"), r#"{"outbounds": []}"#);
+        assert_eq!(profiles.import(&same).unwrap(), format!("{DEFAULT} 2"));
+        std::fs::copy(&same, data.path().join("profiles").join(format!("{DEFAULT}.json"))).unwrap();
+        assert_eq!(profiles.read(DEFAULT).unwrap(), DEFAULT_CONFIG);
+        assert_eq!(profiles.list().unwrap().iter().filter(|p| p.name == DEFAULT).count(), 1);
     }
 
     #[test]

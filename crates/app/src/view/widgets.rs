@@ -4,11 +4,13 @@ use std::collections::VecDeque;
 
 use app_state::core::{self as core_state, Rate};
 use app_state::format;
+use app_state::profiles::{ProxyInbound, ProxyKind};
 use gpui_kit::component::chart::AreaChart;
 use gpui_kit::component::plot::AxisLabelPlacement;
 use gpui_kit::component::{Icon, IconName, Theme, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Div, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div, hsla, linear_color_stop,
+    Div, InteractiveElement, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div, hsla, linear_color_stop,
     linear_gradient, px,
 };
 
@@ -25,6 +27,11 @@ pub fn up_color() -> Hsla {
 /// The outlet and starting the core.
 pub fn sky_color() -> Hsla {
     hsla(199. / 360., 0.89, 0.48, 1.)
+}
+
+/// The accent under the pointer or pressed.
+pub fn sky_pressed() -> Hsla {
+    hsla(199. / 360., 0.89, 0.43, 1.)
 }
 
 /// Connection counts.
@@ -205,6 +212,58 @@ pub fn traffic_chart(history: &VecDeque<Rate>, height: f32) -> impl IntoElement 
         .tooltip_title(|(ago, _)| SharedString::from(if *ago == 0 { "现在".into() } else { format!("{ago} 秒前") }))
         .tooltip_value(|_, _, v| SharedString::from(format::rate(v.max(0.0) as u64)));
     div().h(px(height)).child(chart)
+}
+
+/// A local proxy endpoint as a two-part capsule: the protocol in capitals on a tint, then the
+/// address in a monospace face, then (unless `compact`) a copy glyph. The caller makes it clickable.
+pub fn endpoint(inbound: &ProxyInbound, compact: bool, theme: &Theme) -> Div {
+    let kind = match inbound.kind {
+        ProxyKind::Mixed => "MIXED",
+        ProxyKind::Http => "HTTP",
+        ProxyKind::Socks => "SOCKS",
+    };
+    let accent = sky_color();
+    h_flex()
+        .h(px(24.))
+        .rounded_md()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.background)
+        .overflow_hidden()
+        .text_xs()
+        .child(
+            div()
+                .h_full()
+                .px_1p5()
+                .flex()
+                .items_center()
+                .bg(accent.opacity(0.12))
+                .text_color(accent)
+                .text_size(px(10.))
+                .font_weight(FontWeight::BOLD)
+                .child(kind),
+        )
+        .child(div().pl_2().pr_1p5().font_family("Menlo").child(format!("{}:{}", inbound.host, inbound.port)))
+        .when(compact, |el| el.pr_1())
+        .when(!compact, |el| el.child(div().pr_1p5().text_color(theme.muted_foreground).child(Icon::new(IconName::Copy).size(px(11.)))))
+}
+
+/// The one big call to action of a screen: full width, in the accent color.
+pub fn big_button(icon: IconName, label: impl Into<SharedString>, enabled: bool) -> Div {
+    let accent = sky_color();
+    h_flex()
+        .w_full()
+        .h(px(40.))
+        .gap_2()
+        .justify_center()
+        .rounded_lg()
+        .bg(if enabled { accent } else { accent.opacity(0.4) })
+        .text_color(gpui_kit::white())
+        .font_weight(FontWeight::SEMIBOLD)
+        .shadow_xs()
+        .when(enabled, |el| el.cursor_pointer().hover(|s| s.bg(sky_pressed())))
+        .child(Icon::new(icon).size(px(15.)))
+        .child(label.into())
 }
 
 /// A stable color for a name, for letter avatars.

@@ -6,12 +6,13 @@ mod logs;
 mod overview;
 mod profiles;
 mod proxies;
+mod picker;
 mod widgets;
 
 use app_state::core::connections::TopBy;
 use app_state::helper::Connection;
+use app_state::profiles::DEFAULT as DEFAULT_PROFILE;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -22,6 +23,7 @@ use helper_api::proto::{self, CoreState};
 
 use self::connections::ConnectionsView;
 use self::logs::LogsView;
+use self::picker::{Picker, PickerItem};
 use self::widgets::pill;
 use crate::model::Model;
 
@@ -75,12 +77,36 @@ impl MainView {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
         // Light or dark with the system.
-        Theme::sync_system_appearance(Some(window), cx);
-        cx.observe_window_appearance(window, |_, window, cx| Theme::sync_system_appearance(Some(window), cx)).detach();
+        sync_theme(window, cx);
+        cx.observe_window_appearance(window, |_, window, cx| sync_theme(window, cx)).detach();
         let connections = cx.new(|cx| ConnectionsView::new(model.clone(), window, cx));
         let logs = cx.new(|cx| LogsView::new(model.clone(), window, cx));
         Self { model, page: Page::Overview, top_by: TopBy::Host, connections, logs }
     }
+}
+
+/// Light or dark with the system, with the app's accent in place of the theme's near-black
+/// primary: primary buttons, checks and focus rings all take it.
+fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
+    Theme::sync_system_appearance(Some(window), cx);
+    let theme = Theme::global_mut(cx);
+    let accent = widgets::sky_color();
+    let (pressed, white) = (widgets::sky_pressed(), gpui_kit::white());
+    theme.primary = accent;
+    theme.primary_hover = pressed;
+    theme.primary_active = pressed;
+    theme.primary_foreground = white;
+    theme.ring = accent;
+    // Buttons read their own token table, which only a theme file would otherwise rebuild.
+    theme.button_primary = accent;
+    theme.button_primary_hover = pressed;
+    theme.button_primary_active = pressed;
+    theme.button_primary_foreground = white;
+    let tokens = &mut theme.tokens;
+    (tokens.primary, tokens.primary_hover, tokens.primary_active, tokens.primary_foreground, tokens.ring) =
+        (accent.into(), pressed.into(), pressed.into(), white.into(), accent.into());
+    (tokens.button_primary, tokens.button_primary_hover, tokens.button_primary_active, tokens.button_primary_foreground) =
+        (accent.into(), pressed.into(), pressed.into(), white.into());
 }
 
 pub(crate) fn state_text(status: &proto::Status) -> String {
@@ -96,6 +122,51 @@ pub(crate) fn state_text(status: &proto::Status) -> String {
         }
         CoreState::Fatal => "已失败".into(),
     }
+}
+
+/// The profile Start uses, as a field that opens the list of profiles. Picking one while the
+/// core runs switches to it.
+pub(crate) fn profile_picker(id: &'static str, model: &Entity<Model>, m: &Model, width: gpui_kit::Pixels) -> Picker {
+    let current = m.settings.selected.clone().unwrap_or_else(|| DEFAULT_PROFILE.into());
+    let model = model.clone();
+    Picker::new(
+        id,
+        move |open, cx| picker::field(IconName::FileText, current, open, cx).into_any_element(),
+        move |name, _, cx| model.update(cx, |m, cx| m.pick_profile(name, cx)),
+    )
+    .title("配置")
+    .width(width)
+    .selected(m.settings.selected.clone())
+    .items(m.list.iter().map(|p| {
+        let item = PickerItem::new(p.name.clone());
+        if p.builtin { item.detail("内置，只读") } else { item }
+    }))
+}
+
+/// The selected profile's local proxy address; a click copies it.
+pub(crate) fn endpoint_chip(
+    id: &'static str,
+    compact: bool,
+    model: &Entity<Model>,
+    m: &Model,
+    theme: &Theme,
+) -> Option<impl IntoElement> {
+    let selected = m.settings.selected.as_deref()?;
+    let inbound = m.list.iter().find(|p| p.name == selected)?.proxy_inbound.clone()?;
+    let address = format!("{}:{}", inbound.host, inbound.port);
+    let model = model.clone();
+    Some(
+        widgets::endpoint(&inbound, compact, theme)
+            .id(id)
+            .role(Role::Button)
+            .aria_label(SharedString::from(format!("复制代理地址 {address}")))
+            .cursor_pointer()
+            .hover(|s| s.border_color(theme.ring))
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(address.clone()));
+                model.update(cx, |m, cx| m.copied(&address, cx));
+            }),
+    )
 }
 
 /// Short core state for the pill and the sidebar, with its color.
@@ -221,7 +292,6 @@ impl MainView {
                     .on_click(move |_, _, cx| start_model.update(cx, |m, cx| m.start(cx))),
             )
         };
-        let profile = m.settings.selected.clone().unwrap_or_else(|| "未选择配置".into());
         v_flex()
             .id("core-controls")
             .role(Role::Group)
@@ -249,20 +319,14 @@ impl MainView {
                             .child(state),
                     ),
             )
-            .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(profile))
+            .child(profile_picker("sidebar-profile", &self.model, m, px(232.)))
+            .children(endpoint_chip("sidebar-endpoint", true, &self.model, m, theme))
             .child(buttons)
     }
 
-    /// Page title, its subtitle, and the core and system proxy pills.
+    /// Page title and the core and system proxy pills.
     fn header(&self, m: &Model, theme: &Theme) -> impl IntoElement {
         let (state, color) = core_badge(&m.connection, theme);
-        let subtitle = match &m.connection {
-            Connection::Connected { version, status } if status.state() == CoreState::Started => {
-                format!("{} · sing-box {} · helperd {version}", m.settings.selected.as_deref().unwrap_or("—"), status.core_version)
-            }
-            Connection::Connected { version, .. } => format!("helperd {version}"),
-            _ => String::new(),
-        };
 
         let on = m.settings.system_proxy;
         let applied = m.proxy.as_ref().is_some_and(|p| !p.applied.is_empty() && p.error.is_empty());
@@ -284,14 +348,7 @@ impl MainView {
 
         h_flex()
             .gap_3()
-            .items_end()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().text_2xl().font_weight(FontWeight::BOLD).child(self.page.title()))
-                    .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(subtitle)),
-            )
+            .child(div().flex_1().min_w_0().text_2xl().font_weight(FontWeight::BOLD).child(self.page.title()))
             .child(pill(state, color, theme).id("core-pill").role(Role::Status).aria_label("核心状态"))
             .child(proxy_pill)
     }
@@ -340,7 +397,7 @@ impl Render for MainView {
             div()
                 .id("content")
                 .size_full()
-                .overflow_y_scrollbar()
+                .overflow_y_scroll()
                 .child(v_flex().min_h_full().pb_5().child(content))
                 .into_any_element()
         };

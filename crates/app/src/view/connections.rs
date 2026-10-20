@@ -8,7 +8,6 @@ use app_state::format;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -280,8 +279,7 @@ impl Render for ConnectionsView {
             )
             .track_scroll(&self.scroll)
             .size_full();
-            let list = div().relative().size_full().child(list).vertical_scrollbar(&self.scroll);
-            div().id("connection-list").role(Role::List).aria_label("连接列表").flex_1().min_h_0().child(list).into_any_element()
+                        div().id("connection-list").role(Role::List).aria_label("连接列表").flex_1().min_h_0().child(list).into_any_element()
         };
 
         let header = h_flex()

@@ -146,6 +146,22 @@ impl Model {
         cx.notify();
     }
 
+    pub fn copied(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.say(format!("已复制 {text}"), cx);
+        cx.notify();
+    }
+
+    /// Picks the profile Start uses; a running core switches to it at once.
+    pub fn pick_profile(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.settings.selected.as_deref() == Some(name) {
+            return;
+        }
+        self.select(name, cx);
+        if self.running() {
+            self.start(cx);
+        }
+    }
+
     pub fn import(&mut self, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,

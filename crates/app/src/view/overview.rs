@@ -6,6 +6,7 @@ use app_state::core::connections::TopBy;
 use app_state::core::{Modes, Outlet};
 use app_state::format;
 use app_state::helper::Connection;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable, IconName, Sizable, Theme, h_flex, v_flex};
@@ -16,16 +17,18 @@ use gpui_kit::{
 use helper_api::proto::CoreState;
 
 use super::widgets::{
-    amber_color, avatar, badge, bar, card, card_title, divider, down_color, metric, sky_color, tag, teal_color,
+    amber_color, avatar, badge, bar, big_button, card, card_title, divider, down_color, metric, sky_color, tag, teal_color,
     traffic_chart, up_color,
 };
-use super::{MainView, Page, state_text};
+use super::{MainView, endpoint_chip, profile_picker, state_text};
 use crate::model::Model;
 
 const TOP_BY: [(TopBy, &str); 3] = [(TopBy::Host, "域名"), (TopBy::Outbound, "出站"), (TopBy::Process, "进程")];
 const TOP_ROWS: usize = 8;
 /// The outlet card's width; the speed card takes the rest.
 const SIDE_WIDTH: f32 = 280.;
+/// The stopped state's panel of profile, address and Start.
+const PANEL_WIDTH: f32 = 340.;
 /// Dots shown for the outlet group's members; enough for two rows.
 const MEMBER_DOTS: usize = 30;
 
@@ -35,7 +38,7 @@ pub fn overview(model: &Entity<Model>, m: &Model, top_by: TopBy, theme: &Theme, 
         page = page.child(notice);
     }
     let Some(t) = m.runtime.traffic else {
-        return page.children(stopped(model, m, theme, cx)).into_any_element();
+        return page.children(stopped(model, m, theme)).into_any_element();
     };
     if let Some(notice) = core_notice(m, theme) {
         page = page.child(notice);
@@ -58,14 +61,7 @@ pub fn overview(model: &Entity<Model>, m: &Model, top_by: TopBy, theme: &Theme, 
                     Some(div().text_xs().text_color(theme.muted_foreground).child(format!("已关闭 {closed}")).into_any_element()),
                     theme,
                 ))
-                .child(fact_tile(
-                    IconName::ChartPie,
-                    down_color(),
-                    "本次流量",
-                    format::bytes(t.up_total + t.down_total),
-                    Some(split(t.down_total, t.up_total, theme).into_any_element()),
-                    theme,
-                ))
+                .child(traffic_tile(t.down_total, t.up_total, theme))
                 .child(fact_tile(IconName::Cpu, amber_color(), "核心内存", format::bytes(t.memory), None, theme)),
         )
         .child(top(m, top_by, theme, cx))
@@ -74,12 +70,11 @@ pub fn overview(model: &Entity<Model>, m: &Model, top_by: TopBy, theme: &Theme, 
 
 /// Live download and upload over the curve of the last two minutes.
 fn speed(m: &Model, t: app_state::core::Traffic, theme: &Theme) -> impl IntoElement {
-    let readout = |icon: IconName, color: Hsla, label: &'static str, rate: u64, total: u64| {
+    let readout = |icon: IconName, color: Hsla, label: &'static str, rate: u64| {
         v_flex()
             .gap_1()
             .child(h_flex().gap_2().child(badge(icon, color, 22.)).child(card_title(label, theme)))
             .child(metric(&format::rate(rate), 28., theme.foreground, theme))
-            .child(div().text_xs().text_color(theme.muted_foreground).child(format!("本次 {}", format::bytes(total))))
     };
     card(theme)
         .id("speed")
@@ -93,8 +88,8 @@ fn speed(m: &Model, t: app_state::core::Traffic, theme: &Theme) -> impl IntoElem
             h_flex()
                 .items_start()
                 .gap_10()
-                .child(readout(IconName::ArrowDown, down_color(), "下载", t.down, t.down_total))
-                .child(readout(IconName::ArrowUp, up_color(), "上传", t.up, t.up_total))
+                .child(readout(IconName::ArrowDown, down_color(), "下载", t.down))
+                .child(readout(IconName::ArrowUp, up_color(), "上传", t.up))
                 .child(div().flex_1())
                 .child(div().text_xs().text_color(theme.muted_foreground).child("最近 2 分钟")),
         )
@@ -225,25 +220,55 @@ fn mode_picker(model: &Entity<Model>, modes: &Modes) -> impl IntoElement {
         })
 }
 
-/// How the session's traffic splits into download and upload, as one two-colored bar. The
-/// per-direction numbers are on the speed card already.
-fn split(down: u64, up: u64, theme: &Theme) -> impl IntoElement {
-    let total = (down + up).max(1) as f32;
-    let track = h_flex().w(px(56.)).h(px(6.)).gap(px(2.)).rounded_full().overflow_hidden();
-    let track = if down + up == 0 {
+/// The session's traffic: the total, how it splits into download and upload as one two-colored
+/// bar, and each side's amount at its end of the bar.
+fn traffic_tile(down: u64, up: u64, theme: &Theme) -> impl IntoElement {
+    let muted = theme.muted_foreground;
+    let total = down + up;
+    let track = h_flex().w_full().h(px(6.)).gap(px(2.)).rounded_full().overflow_hidden();
+    let track = if total == 0 {
         track.bg(theme.secondary)
     } else {
+        // Each side keeps a sliver, so a one-sided session still shows both colors.
+        let share = (down as f32 / total as f32).clamp(0.03, 0.97);
         track
-            .child(div().h_full().rounded_full().bg(down_color()).w(gpui_kit::relative(down as f32 / total)))
+            .child(div().h_full().rounded_full().bg(down_color()).w(gpui_kit::relative(share)))
             .child(div().h_full().rounded_full().bg(up_color()).flex_1())
     };
-    h_flex()
-        .gap_1p5()
-        .text_xs()
-        .text_color(theme.muted_foreground)
-        // Text first: the row aligns to the value on the first child's baseline.
-        .child(format!("下行 {:.0}%", down as f32 / total * 100.))
-        .child(track)
+    let side = |arrow: &'static str, color: Hsla, amount: u64| {
+        h_flex().gap_1().child(div().text_color(color).child(arrow)).child(format::bytes(amount))
+    };
+    card(theme)
+        .id("traffic")
+        .role(Role::Group)
+        .aria_label("本次流量")
+        .flex_1()
+        .min_w_0()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .child(badge(IconName::ChartPie, down_color(), 36.))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1p5()
+                .child(
+                    h_flex()
+                        .items_baseline()
+                        .child(div().flex_1().text_xs().text_color(muted).child("本次流量"))
+                        .child(metric(&format::bytes(total), 18., theme.foreground, theme)),
+                )
+                .child(track)
+                .child(
+                    h_flex()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(side("↓", down_color(), down))
+                        .child(div().flex_1())
+                        .child(side("↑", up_color(), up)),
+                ),
+        )
 }
 
 /// A compact card: tinted icon, label, value and an optional quiet detail.
@@ -285,7 +310,6 @@ fn top(m: &Model, top_by: TopBy, theme: &Theme, cx: &Context<MainView>) -> impl 
     let header = h_flex()
         .gap_3()
         .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("流量排行"))
-        .child(div().text_xs().text_color(muted).child("统计连接页保留的连接"))
         .child(div().flex_1())
         .child(
             TabBar::new("top-by")
@@ -400,8 +424,8 @@ fn core_notice(m: &Model, theme: &Theme) -> Option<impl IntoElement> {
     Some(banner(color, lines.join("\n"), theme).id("core-notice").role(Role::Group).aria_label("核心提示"))
 }
 
-/// The core is not running: what will start, why it stopped, and the button.
-fn stopped(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView>) -> Option<impl IntoElement> {
+/// The core is not running: why it stopped, which profile it will start with, and the button.
+fn stopped(model: &Entity<Model>, m: &Model, theme: &Theme) -> Option<impl IntoElement> {
     let Connection::Connected { status, .. } = &m.connection else { return None };
     let muted = theme.muted_foreground;
     let failed = matches!(status.state(), CoreState::Fatal | CoreState::Backoff) || !status.last_error.is_empty();
@@ -412,10 +436,6 @@ fn stopped(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainVie
         (state_text(status), theme.warning)
     } else {
         ("核心未运行".into(), sky_color())
-    };
-    let subtitle = match m.settings.selected.as_deref() {
-        Some(profile) => format!("启动后将使用配置“{profile}”"),
-        None => "还没有配置，先导入一个 sing-box 配置".into(),
     };
 
     let mut details = v_flex().gap_2().w_full().max_w(px(560.));
@@ -436,18 +456,29 @@ fn stopped(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainVie
         );
     }
 
+    let can_start = m.connected() && !m.busy && !busy && m.settings.selected.is_some();
+    let label = if m.busy || busy { "启动中…" } else if failed { "重新启动" } else { "启动" };
     let model_ = model.clone();
-    let start = Button::new("start-core")
-        .primary()
-        .icon(IconName::Play)
-        .label(if failed { "重新启动" } else { "启动" })
-        .loading(m.busy || busy)
-        .disabled(!m.connected() || m.busy || busy || m.settings.selected.is_none())
-        .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.start(cx)));
-    let choose = Button::new("choose-profile").ghost().label("选择配置").on_click(cx.listener(|this, _, _, cx| {
-        this.page = Page::Profiles;
-        cx.notify();
-    }));
+    let start = big_button(IconName::Play, label, can_start)
+        .id("start-core")
+        .role(Role::Button)
+        .aria_label(label)
+        .when(can_start, |el| el.on_click(move |_, _, cx| model_.update(cx, |m, cx| m.start(cx))));
+
+    // What will start, set apart on its own panel: the profile, where it listens, the button.
+    let panel = v_flex()
+        .w(px(PANEL_WIDTH))
+        .p_4()
+        .gap_3()
+        .rounded_xl()
+        .border_1()
+        .border_color(theme.border.opacity(0.7))
+        .bg(theme.secondary.opacity(0.35))
+        .child(profile_picker("stopped-profile", model, m, px(PANEL_WIDTH - 32.)))
+        .children(endpoint_chip("stopped-endpoint", false, model, m, theme).map(|chip| {
+            h_flex().gap_2().child(div().flex_1().text_xs().text_color(muted).child("本地代理")).child(chip)
+        }))
+        .child(start);
 
     Some(
         card(theme)
@@ -456,20 +487,19 @@ fn stopped(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainVie
             .aria_label("核心状态")
             // Over the whole pane: an empty state, not a card that ran out of content.
             .flex_1()
-            .min_h(px(360.))
+            .min_h(px(400.))
             .items_center()
             .justify_center()
             .py_12()
-            .gap_4()
-            .child(badge(if failed { IconName::TriangleAlert } else { IconName::Play }, color, 56.).rounded_full())
+            .gap_5()
             .child(
                 v_flex()
                     .items_center()
-                    .gap_1()
-                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(div().text_sm().text_color(muted).child(subtitle)),
+                    .gap_3()
+                    .child(badge(if failed { IconName::TriangleAlert } else { IconName::Globe }, color, 56.).rounded_full())
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title)),
             )
             .child(details)
-            .child(h_flex().gap_2().child(start).child(choose)),
+            .child(panel),
     )
 }
