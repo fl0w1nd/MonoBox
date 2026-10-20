@@ -9,10 +9,12 @@ core-client = { path = "../core-client" }
 helper-api = { path = "../helper-api" }
 libc = "0.2"
 lifecycle = { path = "../lifecycle" }
-tokio = { workspace = true, features = ["fs", "io-util", "net", "process"] }
+tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "rt-multi-thread", "signal"] }
 tokio-stream = { version = "0.1", features = ["net", "sync"] }
 tonic = { version = "0.14", default-features = false, features = ["codegen", "router", "server"] }
 tracing.workspace = true
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"

@@ -1,0 +1,122 @@
+//! The helperd binary as launchd runs it, minus root: own socket and directories in a temp dir.
+//! Needs `.cache/bin/sing-box`; skipped otherwise.
+
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use helper_api::proto::{self, CoreState};
+use tokio::process::{Child, Command};
+use tokio_stream::StreamExt;
+
+fn binary() -> Option<PathBuf> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.cache/bin/sing-box");
+    path.exists().then_some(path)
+}
+
+fn spawn_helperd(dir: &Path, core: &Path) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_helperd"))
+        .arg("--owner-uid")
+        .arg(unsafe { libc::getuid() }.to_string())
+        .arg("--socket")
+        .arg(dir.join("run/helperd.sock"))
+        .arg("--state-dir")
+        .arg(dir.join("state"))
+        .arg("--log-dir")
+        .arg(dir.join("logs"))
+        .arg("--core")
+        .arg(core)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap()
+}
+
+async fn connect(dir: &Path) -> helper_api::HelperClient<tonic::transport::Channel> {
+    for _ in 0..100 {
+        if let Ok(client) = helper_api::connect(dir.join("run/helperd.sock")).await {
+            return client;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("helperd did not come up");
+}
+
+async fn wait_started(client: &mut helper_api::HelperClient<tonic::transport::Channel>) -> proto::Status {
+    let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
+    let wait = async {
+        loop {
+            let status = statuses.next().await.unwrap().unwrap();
+            if status.state() == CoreState::Started {
+                return status;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), wait).await.expect("core started")
+}
+
+fn alive(pid: u32) -> bool {
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
+
+async fn terminate(mut helperd: Child) -> std::process::ExitStatus {
+    unsafe { libc::kill(helperd.id().unwrap() as libc::pid_t, libc::SIGTERM) };
+    tokio::time::timeout(Duration::from_secs(15), helperd.wait()).await.expect("exits on SIGTERM").unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sigterm_stops_the_core_and_the_next_start_resumes_it() {
+    let Some(core) = binary() else {
+        eprintln!("skipped: no sing-box binary");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let helperd = spawn_helperd(dir.path(), &core);
+    let mut client = connect(dir.path()).await;
+
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let profile = serde_json::json!({
+        "inbounds": [{"type": "mixed", "listen": "127.0.0.1", "listen_port": port}],
+        "outbounds": [{"type": "direct"}]
+    });
+    let status = client.start(proto::StartRequest { profile: profile.to_string() }).await.unwrap().into_inner();
+    assert_eq!(status.state(), CoreState::Started);
+    let first_core = status.pid;
+
+    // Without root the settings cannot be written: the lease reports why, nothing is left over.
+    if unsafe { libc::geteuid() } != 0 {
+        let mut hold = client.hold_system_proxy(proto::Empty {}).await.unwrap().into_inner();
+        let state = loop {
+            let state = hold.next().await.unwrap().unwrap();
+            if !state.error.is_empty() {
+                break state;
+            }
+        };
+        assert!(state.error.contains("SCPreferencesLock"), "{state:?}");
+        assert!(!dir.path().join("state/proxy-journal.json").exists());
+    }
+
+    let exit = terminate(helperd).await;
+    assert!(exit.success(), "{exit:?}");
+    assert!(!alive(first_core), "core stopped with helperd");
+    assert!(!dir.path().join("run/helperd.sock").exists());
+    let log = std::fs::read_dir(dir.path().join("logs")).unwrap().next().unwrap().unwrap().path();
+    let log = std::fs::read_to_string(log).unwrap();
+    assert!(log.contains("helperd starting") && log.contains("bye"), "{log}");
+
+    // launchd restarts helperd (KeepAlive, reboot): the core comes back without a GUI.
+    let helperd = spawn_helperd(dir.path(), &core);
+    let mut client = connect(dir.path()).await;
+    let resumed = wait_started(&mut client).await;
+    assert_ne!(resumed.pid, first_core);
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+
+    // An explicit Stop is remembered: the next helperd start stays stopped.
+    client.stop(proto::Empty {}).await.unwrap();
+    assert!(terminate(helperd).await.success());
+    let helperd = spawn_helperd(dir.path(), &core);
+    let mut client = connect(dir.path()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
+    assert_eq!(statuses.next().await.unwrap().unwrap().state(), CoreState::Stopped);
+    assert!(terminate(helperd).await.success());
+}
