@@ -1,33 +1,43 @@
-//! The main window, in three tabs: overview (helperd and core status, start/stop, the system
-//! proxy switch, traffic and mode), proxy groups, and profiles.
+//! The main window, in tabs: overview (helperd and core status, start/stop, the system proxy
+//! switch, mode and traffic), proxy groups, connections, log, and profiles.
 
-use app_state::core::{Group, Item, Snapshot};
+mod connections;
+mod logs;
+
+use app_state::core::{self as core_state, Group, Item, Rate, Snapshot};
 use app_state::format;
 use app_state::helper::Connection;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::chart::AreaChart;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, Disableable, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render, Role,
+    AnyElement, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render, Role,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use helper_api::proto::{self, CoreState};
 
+use self::connections::ConnectionsView;
+use self::logs::LogsView;
 use crate::model::Model;
 
-const TABS: [&str; 3] = ["概览", "代理", "配置"];
+const TABS: [&str; 5] = ["概览", "代理", "连接", "日志", "配置"];
 
 pub struct MainView {
     model: Entity<Model>,
     tab: usize,
+    connections: Entity<ConnectionsView>,
+    logs: Entity<LogsView>,
 }
 
 impl MainView {
-    pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
-        Self { model, tab: 0 }
+        let connections = cx.new(|cx| ConnectionsView::new(model.clone(), window, cx));
+        let logs = cx.new(|cx| LogsView::new(model.clone(), window, cx));
+        Self { model, tab: 0, connections, logs }
     }
 }
 
@@ -68,10 +78,14 @@ impl Render for MainView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
         let theme = cx.theme();
+        // The lists scroll themselves; the other tabs scroll as a whole.
+        let scrolling = |content: AnyElement| div().id("content").size_full().overflow_y_scroll().child(content).into_any_element();
         let content = match self.tab {
-            0 => overview(&self.model, m, theme),
-            1 => groups(&self.model, &m.runtime, theme),
-            _ => profiles(&self.model, m, theme),
+            0 => scrolling(overview(&self.model, m, theme)),
+            1 => scrolling(groups(&self.model, &m.runtime, theme)),
+            2 => self.connections.clone().into_any_element(),
+            3 => self.logs.clone().into_any_element(),
+            _ => scrolling(profiles(&self.model, m, theme)),
         };
         let message = m.message.clone().map(|msg| {
             div()
@@ -109,7 +123,7 @@ impl Render for MainView {
                     })),
             )
             .children(message)
-            .child(div().id("content").flex_1().min_h_0().overflow_y_scroll().child(content))
+            .child(div().flex_1().min_h_0().child(content))
     }
 }
 
@@ -243,6 +257,7 @@ fn overview(model: &Entity<Model>, m: &Model, theme: &Theme) -> AnyElement {
         .child(proxy)
         .children(m.runtime.modes.as_ref().map(|modes| mode_picker(model, modes, theme)))
         .children(m.runtime.traffic.map(|t| traffic(t, theme)))
+        .when(m.runtime.traffic.is_some(), |el| el.child(traffic_chart(&m.runtime, theme)))
         .into_any_element()
 }
 
@@ -286,6 +301,49 @@ fn traffic(t: app_state::core::Traffic, theme: &Theme) -> impl IntoElement {
         .child(stat("上传", format::rate(t.up), Some(format!("共 {}", format::bytes(t.up_total)))))
         .child(stat("下载", format::rate(t.down), Some(format!("共 {}", format::bytes(t.down_total)))))
         .child(stat("连接", t.connections.to_string(), Some(format!("内存 {}", format::bytes(t.memory)))))
+}
+
+/// Upload and download over the last [`core_state::HISTORY`] seconds, newest on the right.
+fn traffic_chart(runtime: &Snapshot, theme: &Theme) -> impl IntoElement {
+    // Zeros before the history starts, so the newest point is always on the right.
+    let padding = core_state::HISTORY.saturating_sub(runtime.history.len());
+    let rates = std::iter::repeat_n(Rate::default(), padding).chain(runtime.history.iter().copied());
+    let points: Vec<(usize, Rate)> = rates.enumerate().map(|(i, r)| (core_state::HISTORY - 1 - i, r)).collect();
+    let (up, down) = (theme.chart_2, theme.chart_1);
+    let chart = AreaChart::new(points)
+        .id("traffic-chart")
+        .appear(false)
+        .x(|(ago, _)| SharedString::from(format!("{ago}")))
+        .x_axis(false)
+        .y(|(_, r)| r.down as f64)
+        .stroke(down)
+        .fill(down.opacity(0.15))
+        .name("下载")
+        .y(|(_, r)| r.up as f64)
+        .stroke(up)
+        .fill(up.opacity(0.15))
+        .name("上传")
+        .linear()
+        .y_axis(true)
+        .y_tick_count(3)
+        .y_tick_format(|v| format::rate(v.max(0.0) as u64))
+        .tooltip_title(|(ago, _)| SharedString::from(if *ago == 0 { "现在".into() } else { format!("{ago} 秒前") }))
+        .tooltip_value(|_, _, v| SharedString::from(format::rate(v.max(0.0) as u64)));
+    v_flex()
+        .id("traffic-history")
+        .role(Role::Group)
+        .aria_label("流量曲线")
+        .gap_1()
+        .child(
+            h_flex()
+                .gap_3()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format!("最近 {} 秒", core_state::HISTORY))
+                .child(h_flex().gap_1().child(div().size(px(8.)).rounded_full().bg(down)).child("下载"))
+                .child(h_flex().gap_1().child(div().size(px(8.)).rounded_full().bg(up)).child("上传")),
+        )
+        .child(div().h(px(140.)).child(chart))
 }
 
 fn groups(model: &Entity<Model>, runtime: &Snapshot, theme: &Theme) -> AnyElement {

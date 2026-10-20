@@ -103,9 +103,9 @@ pub fn show_window(model: Entity<Model>, cx: &mut App) {
     if let Some(window) = cx.windows().first() {
         let _ = window.update(cx, |_, window, _| window.activate_window());
     } else {
-        let bounds = Bounds::centered(None, size(px(560.), px(640.)), cx);
+        let bounds = Bounds::centered(None, size(px(760.), px(680.)), cx);
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| MainView::new(model, cx))).expect("open window");
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainView::new(model, window, cx))).expect("open window");
     }
     cx.activate(true);
 }

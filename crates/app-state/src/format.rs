@@ -1,4 +1,4 @@
-//! Display text for sizes and rates.
+//! Display text for sizes, rates and times.
 
 /// `1023 B`, `1.0 KB`, `12.3 MB`, `1.50 GB`: three significant digits, binary units.
 pub fn bytes(n: u64) -> String {
@@ -26,6 +26,32 @@ pub fn rate(bytes_per_second: u64) -> String {
     format!("{}/s", bytes(bytes_per_second))
 }
 
+/// Local wall-clock time of a Unix millisecond timestamp: `14:03:22`.
+pub fn clock(unix_ms: i64) -> String {
+    use chrono::{Local, TimeZone};
+    match Local.timestamp_millis_opt(unix_ms) {
+        chrono::LocalResult::Single(t) | chrono::LocalResult::Ambiguous(t, _) => t.format("%H:%M:%S").to_string(),
+        chrono::LocalResult::None => "—".into(),
+    }
+}
+
+/// `850ms`, `12.4s`, `3m 05s`, `2h 07m`.
+pub fn duration(ms: i64) -> String {
+    let ms = ms.max(0);
+    let s = ms / 1000;
+    match ms {
+        0..1000 => format!("{ms}ms"),
+        1000..60_000 => format!("{:.1}s", ms as f64 / 1000.0),
+        60_000..3_600_000 => format!("{}m {:02}s", s / 60, s % 60),
+        _ => format!("{}h {:02}m", s / 3600, s / 60 % 60),
+    }
+}
+
+/// Milliseconds since the Unix epoch.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -41,5 +67,15 @@ mod tests {
         assert_eq!(bytes(5 * 1024 * 1024 * 1024), "5.00 GB");
         assert_eq!(bytes(u64::MAX), "16384 PB");
         assert_eq!(rate(2048), "2.00 KB/s");
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(duration(-5), "0ms");
+        assert_eq!(duration(850), "850ms");
+        assert_eq!(duration(12_449), "12.4s");
+        assert_eq!(duration(185_000), "3m 05s");
+        assert_eq!(duration(7_620_000), "2h 07m");
+        assert_eq!(clock(0).len(), 8);
     }
 }

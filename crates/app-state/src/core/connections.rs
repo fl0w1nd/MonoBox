@@ -25,7 +25,8 @@ pub struct Connection {
     pub inbound: String,
     pub outbound: String,
     pub outbound_type: String,
-    /// Outbound chain from the first group to the real outbound.
+    /// Outbound chain from the first group to the real outbound (the core sends it the other way
+    /// round).
     pub chain: Vec<String>,
     pub rule: String,
     /// Executable path, when the profile has `route.find_process`.
@@ -51,7 +52,7 @@ impl Connection {
             inbound: c.inbound,
             outbound: c.outbound,
             outbound_type: c.outbound_type,
-            chain: c.chain_list,
+            chain: c.chain_list.into_iter().rev().collect(),
             rule: c.rule,
             process: c.process_info.map(|p| p.process_path).filter(|p| !p.is_empty()),
             up_total: c.uplink_total.max(0) as u64,

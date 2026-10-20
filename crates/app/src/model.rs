@@ -3,7 +3,7 @@
 
 use std::future::Future;
 
-use app_state::core::{Core, Snapshot};
+use app_state::core::{Connections, Core, Logs, Snapshot};
 use app_state::helper::{Connection, Helper};
 use app_state::installer::{self, Bundled};
 use app_state::profiles::{Profile, Profiles, Settings};
@@ -22,6 +22,10 @@ pub struct Model {
     pub proxy: Option<SystemProxyState>,
     /// Traffic, groups and mode of the running core; empty while none runs.
     pub runtime: Snapshot,
+    /// The core's connection table and log, borrowed when rendering (too large to copy on every
+    /// change).
+    pub connections: watch::Receiver<Connections>,
+    pub logs: watch::Receiver<Logs>,
     /// A command is running; buttons are disabled.
     pub busy: bool,
     /// Result of the last action, shown under the controls.
@@ -51,11 +55,15 @@ impl Model {
         });
         mirror(helper.system_proxy(), cx, |m, p, _| m.proxy = p);
         mirror(core.snapshot(), cx, |m, s, _| m.runtime = s);
+        watch_changes(core.connections(), cx);
+        watch_changes(core.logs(), cx);
         let settings = profiles.settings();
         let mut model = Self {
             connection: helper.connection().borrow().clone(),
             proxy: None,
             runtime: Snapshot::default(),
+            connections: core.connections(),
+            logs: core.logs(),
             helper,
             core,
             profiles,
@@ -221,6 +229,21 @@ impl Model {
         self.report(call, cx);
     }
 
+    pub fn close_connection(&mut self, id: &str, cx: &mut Context<Self>) {
+        let call = self.core.close_connection(id.to_owned());
+        self.report(call, cx);
+    }
+
+    pub fn close_all_connections(&mut self, cx: &mut Context<Self>) {
+        let call = self.core.close_all_connections();
+        self.report(call, cx);
+    }
+
+    pub fn clear_logs(&mut self, cx: &mut Context<Self>) {
+        let call = self.core.clear_logs();
+        self.report(call, cx);
+    }
+
     /// Runs a quick core command; only a failure is worth a message.
     fn report(&mut self, call: impl Future<Output = Result<(), String>> + 'static, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
@@ -353,6 +376,18 @@ fn mirror<T: Clone + Send + Sync + 'static>(
                 cx.notify();
             });
             if alive.is_err() || rx.changed().await.is_err() {
+                return;
+            }
+        }
+    })
+    .detach();
+}
+
+/// Re-renders whenever `rx` changes; the view borrows the value itself.
+fn watch_changes<T: Send + Sync + 'static>(mut rx: watch::Receiver<T>, cx: &mut Context<Model>) {
+    cx.spawn(async move |this, cx| {
+        while rx.changed().await.is_ok() {
+            if this.update(cx, |_, cx| cx.notify()).is_err() {
                 return;
             }
         }

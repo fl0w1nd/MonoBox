@@ -72,7 +72,7 @@ impl Logs {
             self.lines.push_back(Line {
                 seq: self.next_seq,
                 level: Level::from_proto(message.level()),
-                message: strip_ansi(&message.message),
+                message: strip_level(&strip_ansi(&message.message)).to_owned(),
             });
             self.next_seq += 1;
         }
@@ -85,6 +85,13 @@ impl Logs {
         self.lines.clear();
         self.version += 1;
     }
+}
+
+/// Drops the level the core writes in front of each line (`INFO[0012] …` → `[0012] …`); the
+/// level is shown from the message's own field.
+fn strip_level(s: &str) -> &str {
+    let word = s.bytes().take_while(u8::is_ascii_uppercase).count();
+    if word > 0 && s[word..].starts_with('[') { &s[word..] } else { s }
 }
 
 /// Drops terminal color sequences (`ESC [ … m`), in case the profile left colors on.
@@ -128,9 +135,9 @@ mod tests {
     fn reset_append_and_cap() {
         let mut logs = Logs::default();
         logs.apply(log(true, &[(proto::LogLevel::Info, "kept 1"), (proto::LogLevel::Warn, "kept 2")]));
-        logs.apply(log(false, &[(proto::LogLevel::Panic, "\x1b[31mboom\x1b[0m")]));
+        logs.apply(log(false, &[(proto::LogLevel::Panic, "\x1b[31mPANIC\x1b[0m[0003] boom")]));
         let got: Vec<_> = logs.lines().iter().map(|l| (l.seq, l.level, l.message.as_str())).collect();
-        assert_eq!(got, [(0, Level::Info, "kept 1"), (1, Level::Warn, "kept 2"), (2, Level::Fatal, "boom")]);
+        assert_eq!(got, [(0, Level::Info, "kept 1"), (1, Level::Warn, "kept 2"), (2, Level::Fatal, "[0003] boom")]);
 
         // Cleared by the core: an empty reset.
         logs.apply(log(true, &[]));
