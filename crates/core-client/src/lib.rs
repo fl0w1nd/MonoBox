@@ -1,0 +1,54 @@
+//! Client for the core's built-in API service (`daemon.StartedService`, sing-box ≥ 1.14):
+//! native gRPC over h2c on 127.0.0.1, authenticated with `authorization: Bearer <secret>`.
+
+use std::time::Duration;
+
+use tonic::metadata::AsciiMetadataValue;
+use tonic::service::Interceptor;
+use tonic::service::interceptor::InterceptedService;
+use tonic::transport::{Channel, Endpoint};
+
+pub mod proto {
+    tonic::include_proto!("daemon");
+}
+
+use proto::started_service_client::StartedServiceClient;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("connect: {0}")]
+    Connect(#[from] tonic::transport::Error),
+    #[error("{}: {}", .0.code(), .0.message())]
+    Status(#[from] tonic::Status),
+    #[error("secret is not a valid header value")]
+    Secret,
+}
+
+#[derive(Clone)]
+pub struct Bearer(AsciiMetadataValue);
+
+impl Interceptor for Bearer {
+    fn call(&mut self, mut request: tonic::Request<()>) -> Result<tonic::Request<()>, tonic::Status> {
+        request.metadata_mut().insert("authorization", self.0.clone());
+        Ok(request)
+    }
+}
+
+pub type Client = StartedServiceClient<InterceptedService<Channel, Bearer>>;
+
+/// Connects to the core's API on `127.0.0.1:<port>`.
+pub async fn connect(port: u16, secret: &str, timeout: Duration) -> Result<Client, Error> {
+    let bearer = format!("Bearer {secret}").parse().map_err(|_| Error::Secret)?;
+    let channel = Endpoint::from_shared(format!("http://127.0.0.1:{port}"))?
+        .connect_timeout(timeout)
+        .timeout(timeout)
+        .connect()
+        .await?;
+    Ok(StartedServiceClient::with_interceptor(channel, Bearer(bearer)))
+}
+
+/// Core version and API version, the readiness check helperd runs after spawning the core.
+pub async fn version(port: u16, secret: &str, timeout: Duration) -> Result<proto::Version, Error> {
+    let mut client = connect(port, secret, timeout).await?;
+    Ok(client.get_version(()).await?.into_inner())
+}

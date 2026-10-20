@@ -1,0 +1,123 @@
+//! The supervisor driving a real sing-box. Needs the binary at `.cache/bin/sing-box` (or
+//! `SING_BOX_BIN`); skipped when it is missing.
+
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use helperd::core::SingBox;
+use lifecycle::supervisor::{CoreState, DownReason, Error, Hooks, Policy, Status, Supervisor};
+use serde_json::json;
+
+fn binary() -> Option<PathBuf> {
+    let path = std::env::var_os("SING_BOX_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.cache/bin/sing-box"));
+    path.exists().then_some(path)
+}
+
+#[derive(Clone, Default)]
+struct Downs(Arc<Mutex<Vec<DownReason>>>);
+
+impl Hooks for Downs {
+    fn core_going_down(&mut self, reason: DownReason) {
+        self.0.lock().unwrap().push(reason);
+    }
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+fn profile(mixed_port: u16, outbound_type: &str) -> String {
+    json!({
+        "log": {"level": "info", "output": "box.log"},
+        "inbounds": [{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": mixed_port}],
+        "outbounds": [{"type": outbound_type, "tag": "out"}]
+    })
+    .to_string()
+}
+
+fn serving(port: u16) -> bool {
+    TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(300)).is_ok()
+}
+
+fn pid_alive(pid: u32) -> bool {
+    // SAFETY: signal 0 only checks for existence.
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
+
+async fn wait(handle: &lifecycle::supervisor::Handle, want: impl Fn(&Status) -> bool) -> Status {
+    let mut rx = handle.status();
+    tokio::time::timeout(Duration::from_secs(30), rx.wait_for(|s| want(s))).await.expect("state reached").unwrap().clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_against_real_sing_box() {
+    let Some(binary) = binary() else {
+        eprintln!("skipped: no sing-box binary at .cache/bin/sing-box");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let downs = Downs::default();
+    let policy = Policy { backoff: vec![Duration::from_millis(500)], ..Policy::default() };
+    let handle = Supervisor::spawn(
+        SingBox { binary, work_dir: dir.path().to_owned() },
+        downs.clone(),
+        policy,
+        dir.path(),
+        dir.path().join("cache.db"),
+    );
+
+    // Start: API answers with the injected secret only, the profile's inbound is served.
+    let port = free_port();
+    let status = handle.start(profile(port, "direct")).await.unwrap();
+    assert_eq!(status.state, CoreState::Started);
+    assert_eq!(status.core_version.as_deref(), Some("1.14.3"));
+    assert!(status.rewrites.iter().any(|r| matches!(r, singbox_config::Rewrite::RemovedLogOutput { .. })));
+    let endpoint = status.endpoint.clone().unwrap();
+    let version = core_client::version(endpoint.port, &endpoint.secret, Duration::from_secs(1)).await.unwrap();
+    assert_eq!(version.version, "1.14.3");
+    let wrong = core_client::version(endpoint.port, "wrong", Duration::from_secs(1)).await.unwrap_err();
+    assert!(matches!(&wrong, core_client::Error::Status(s) if s.code() == tonic::Code::Unauthenticated), "{wrong}");
+    assert!(serving(port));
+    assert!(!dir.path().join("box.log").exists(), "log.output was dropped");
+
+    // A config sing-box rejects: the running core is untouched.
+    let error = handle.start(profile(port, "no-such-type")).await.unwrap_err();
+    assert!(matches!(&error, Error::Check(m) if m.contains("no-such-type")), "{error}");
+    assert_eq!(handle.status().borrow().pid, status.pid);
+
+    // Passes check but cannot bind: rollback to the last good config.
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken_port = taken.local_addr().unwrap().port();
+    let error = handle.start(profile(taken_port, "direct")).await.unwrap_err();
+    assert!(matches!(&error, Error::Start(m) if m.contains("address already in use")), "{error}");
+    let rolled_back = handle.status().borrow().clone();
+    assert_eq!(rolled_back.state, CoreState::Started);
+    assert_eq!(rolled_back.generation, 3);
+    assert!(!pid_alive(status.pid.unwrap()), "old core is gone");
+    assert!(serving(port), "last good config is served again");
+    drop(taken);
+
+    // Crash: SIGKILL the core, the supervisor restarts it with new credentials.
+    let pid = rolled_back.pid.unwrap();
+    unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+    let restarted = wait(&handle, |s| s.state == CoreState::Started && s.generation > 3).await;
+    assert_ne!(restarted.endpoint, rolled_back.endpoint);
+    assert_eq!(restarted.last_exit.as_ref().unwrap().signal, Some(9));
+    assert!(serving(port));
+
+    // Stop: SIGTERM, reaped, port released.
+    handle.stop().await.unwrap();
+    assert_eq!(handle.status().borrow().state, CoreState::Stopped);
+    assert!(!pid_alive(restarted.pid.unwrap()));
+    assert!(!serving(port));
+    assert_eq!(handle.status().borrow().last_exit.as_ref().unwrap().code, Some(0));
+
+    assert_eq!(
+        *downs.0.lock().unwrap(),
+        [DownReason::Replace, DownReason::Exited, DownReason::Exited, DownReason::Stop]
+    );
+}
