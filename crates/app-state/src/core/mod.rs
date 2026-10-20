@@ -90,6 +90,46 @@ pub struct Modes {
     pub current: String,
 }
 
+/// Where traffic leaves by default: the first selector, followed through the groups it selects
+/// down to a real outbound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outlet {
+    /// The groups passed through, starting with the first selector.
+    pub groups: Vec<String>,
+    pub node: String,
+    /// The node's outbound type (`direct`, `shadowsocks`…).
+    pub kind: String,
+    /// The node's delay as measured in the last group.
+    pub delay: Option<u32>,
+}
+
+impl Snapshot {
+    pub fn outlet(&self) -> Option<Outlet> {
+        let first = self.groups.iter().find(|g| g.selectable)?;
+        let mut groups = vec![first.tag.clone()];
+        let mut group = first;
+        // Profiles can nest groups but not in cycles; the bound only guards a malformed push.
+        for _ in 0..16 {
+            let item = group.items.iter().find(|i| i.tag == group.selected);
+            match self.groups.iter().find(|g| g.tag == group.selected) {
+                Some(next) if !groups.contains(&next.tag) => {
+                    groups.push(next.tag.clone());
+                    group = next;
+                }
+                _ => {
+                    return Some(Outlet {
+                        groups,
+                        node: group.selected.clone(),
+                        kind: item.map(|i| i.kind.clone()).unwrap_or_default(),
+                        delay: item.and_then(|i| i.delay),
+                    });
+                }
+            }
+        }
+        None
+    }
+}
+
 /// What the session knows beyond what the core pushes.
 #[derive(Default)]
 struct Local {
@@ -404,4 +444,45 @@ async fn log(mut client: core_client::Client, shared: &Shared) -> Result<(), ton
         shared.logs.send_modify(|l| l.apply(log));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group(tag: &str, selectable: bool, selected: &str, items: &[(&str, &str, Option<u32>)]) -> Group {
+        Group {
+            tag: tag.into(),
+            kind: if selectable { "selector" } else { "urltest" }.into(),
+            selectable,
+            selected: selected.into(),
+            expanded: false,
+            items: items.iter().map(|(t, k, d)| Item { tag: (*t).into(), kind: (*k).into(), delay: *d }).collect(),
+        }
+    }
+
+    #[test]
+    fn outlet_follows_nested_groups() {
+        let mut s = Snapshot {
+            groups: vec![
+                group("auto", false, "a", &[("a", "direct", Some(92)), ("b", "direct", Some(90))]),
+                group("proxy", true, "auto", &[("auto", "urltest", Some(92)), ("c", "socks", None)]),
+            ],
+            ..Default::default()
+        };
+        let outlet = s.outlet().unwrap();
+        assert_eq!(outlet.groups, ["proxy", "auto"]);
+        assert_eq!((outlet.node.as_str(), outlet.kind.as_str(), outlet.delay), ("a", "direct", Some(92)));
+
+        s.groups[1].selected = "c".into();
+        let outlet = s.outlet().unwrap();
+        assert_eq!((outlet.groups.len(), outlet.node.as_str(), outlet.delay), (1, "c", None));
+
+        // A cycle stops where it would repeat.
+        s.groups[1].selected = "auto".into();
+        s.groups[0].selected = "proxy".into();
+        assert_eq!(s.outlet().unwrap().node, "proxy");
+
+        assert_eq!(Snapshot::default().outlet(), None);
+    }
 }

@@ -26,7 +26,7 @@ use self::widgets::pill;
 use crate::model::Model;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Page {
+pub(crate) enum Page {
     Overview,
     Connections,
     Logs,
@@ -65,8 +65,8 @@ const NAV: [(&str, &[Page]); 3] = [
 
 pub struct MainView {
     model: Entity<Model>,
-    page: Page,
-    top_by: TopBy,
+    pub(crate) page: Page,
+    pub(crate) top_by: TopBy,
     connections: Entity<ConnectionsView>,
     logs: Entity<LogsView>,
 }
@@ -336,7 +336,13 @@ impl Render for MainView {
         let theme = cx.theme();
         // The lists scroll themselves; the other pages scroll as a whole.
         let scrolling = |content: AnyElement| {
-            div().id("content").size_full().overflow_y_scrollbar().child(div().pb_5().child(content)).into_any_element()
+            // At least as tall as the pane, so a page can stretch a card over the space left.
+            div()
+                .id("content")
+                .size_full()
+                .overflow_y_scrollbar()
+                .child(v_flex().min_h_full().pb_5().child(content))
+                .into_any_element()
         };
         let content = match self.page {
             Page::Overview => scrolling(overview::overview(&self.model, m, self.top_by, theme, cx)),
