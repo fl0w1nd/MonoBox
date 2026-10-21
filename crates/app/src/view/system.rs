@@ -17,8 +17,8 @@ use gpui_kit::{
 use super::widgets::{AnyIcon, badge, card, card_title, halo_dot, sky_color, tag};
 use crate::model::Model;
 
-pub fn system(model: &Entity<Model>, m: &Model, theme: &Theme) -> AnyElement {
-    v_flex().gap_4().child(helper(model, m, theme)).child(logs(model, theme)).into_any_element()
+pub fn system(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> AnyElement {
+    v_flex().gap_4().child(helper(model, m, theme)).child(logs(model, theme, cx)).into_any_element()
 }
 
 /// A label on the left, its value on the right, over a hairline.
@@ -153,7 +153,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
         .child(actions)
 }
 
-fn logs(model: &Entity<Model>, theme: &Theme) -> impl IntoElement {
+fn logs(model: &Entity<Model>, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let entries = [
         ("app-logs", "应用", "~/Library/Logs/gpui-box", home.join("Library/Logs/gpui-box")),
@@ -168,9 +168,8 @@ fn logs(model: &Entity<Model>, theme: &Theme) -> impl IntoElement {
                     .gap_3()
                     .child(div().text_xs().font_family("Menlo").text_color(theme.muted_foreground).child(shown))
                     .child(
-                        Button::new(id)
+                        super::widgets::quiet_button(id, cx)
                             .xsmall()
-                            .ghost()
                             .icon(Icon::new(IconName::FolderOpen))
                             .label("显示")
                             .on_click(move |_, _, cx| model.update(cx, |m, cx| m.reveal(dir.clone(), cx))),

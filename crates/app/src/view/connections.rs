@@ -5,9 +5,7 @@ use std::rc::Rc;
 
 use app_state::core::connections::Connection;
 use app_state::format;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, Disableable, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -95,8 +93,7 @@ impl ConnectionsView {
         let id = c.id.clone();
         let close = active.then(|| {
             let (model, id) = (self.model.clone(), c.id.clone());
-            Button::new(("close", ix))
-                .ghost()
+            widgets::quiet_button(("close", ix), cx)
                 .xsmall()
                 .icon(IconName::Close)
                 .tooltip("断开")
@@ -235,20 +232,16 @@ impl Render for ConnectionsView {
         let toolbar = h_flex()
             .gap_2()
             .child(
-                TabBar::new("connection-filter")
-                    .segmented()
-                    .small()
-                    .selected_index(FILTERS.iter().position(|(f, _)| *f == self.filter).unwrap_or(0))
-                    .children(FILTERS.map(|(_, label)| Tab::new().label(label)))
-                    .on_click(cx.listener(|this, index: &usize, _, cx| {
+                widgets::Segmented::new("connection-filter", FILTERS.map(|(_, label)| label),
+                    FILTERS.iter().position(|(f, _)| *f == self.filter).unwrap_or(0),
+                    cx.listener(|this, index: &usize, _, cx| {
                         this.filter = FILTERS[*index].0;
                         cx.notify();
                     })),
             )
             .child(div().flex_1().min_w_0().child(Input::new(&self.search).small().cleanable(true)))
             .child(
-                Button::new("close-all")
-                    .small()
+                widgets::quiet_button("close-all", cx)
                     .label("全部断开")
                     .disabled(!running || active == 0)
                     .on_click(move |_, _, cx| model.update(cx, |m, cx| m.close_all_connections(cx))),

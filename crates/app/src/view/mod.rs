@@ -20,7 +20,7 @@ use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
-    Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use helper_api::proto::{self, CoreState};
 
@@ -79,6 +79,9 @@ pub struct MainView {
     logs: Entity<LogsView>,
     pinned_scroll: ScrollHandle,
     pinned_selection: Option<(Option<String>, String, usize)>,
+    page_scroll: [ScrollHandle; 6],
+    visible_pages: Vec<Page>,
+    page_transition: Option<Task<()>>,
 }
 
 impl MainView {
@@ -92,7 +95,26 @@ impl MainView {
         Self {
             model, page: Page::Overview, top_by: TopBy::Host, connections, logs,
             pinned_scroll: ScrollHandle::new(), pinned_selection: None,
+            page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
+            visible_pages: vec![Page::Overview], page_transition: None,
         }
+    }
+
+    fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == page { return; }
+        window.blur(cx);
+        self.page = page;
+        self.visible_pages.retain(|&p| p != page);
+        self.visible_pages.push(page);
+        self.page_transition = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(500)).await;
+            this.update(cx, |this, cx| {
+                this.visible_pages.retain(|&p| p == this.page);
+                this.page_transition = None;
+                cx.notify();
+            }).ok();
+        }));
+        cx.notify();
     }
 }
 
@@ -103,21 +125,22 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
     let theme = Theme::global_mut(cx);
     let accent = widgets::sky_color();
     let (pressed, white) = (widgets::sky_pressed(), gpui_kit::white());
+    let active = pressed.blend(gpui_kit::black().opacity(0.08));
     theme.primary = accent;
     theme.primary_hover = pressed;
-    theme.primary_active = pressed;
+    theme.primary_active = active;
     theme.primary_foreground = white;
     theme.ring = accent;
     // Buttons read their own token table, which only a theme file would otherwise rebuild.
     theme.button_primary = accent;
     theme.button_primary_hover = pressed;
-    theme.button_primary_active = pressed;
+    theme.button_primary_active = active;
     theme.button_primary_foreground = white;
     let tokens = &mut theme.tokens;
     (tokens.primary, tokens.primary_hover, tokens.primary_active, tokens.primary_foreground, tokens.ring) =
-        (accent.into(), pressed.into(), pressed.into(), white.into(), accent.into());
+        (accent.into(), pressed.into(), active.into(), white.into(), accent.into());
     (tokens.button_primary, tokens.button_primary_hover, tokens.button_primary_active, tokens.button_primary_foreground) =
-        (accent.into(), pressed.into(), pressed.into(), white.into());
+        (accent.into(), pressed.into(), active.into(), white.into());
     // Destructive buttons (uninstall) solid red with white text, not the theme's pale tint.
     let danger = theme.danger;
     let danger_pressed = danger.blend(gpui_kit::black().opacity(0.12));
@@ -167,7 +190,6 @@ pub(crate) fn profile_picker(id: &'static str, model: &Entity<Model>, m: &Model,
 /// The selected profile's local proxy address; a click copies it.
 pub(crate) fn endpoint_chip(
     id: &'static str,
-    compact: bool,
     model: &Entity<Model>,
     m: &Model,
     theme: &Theme,
@@ -177,12 +199,17 @@ pub(crate) fn endpoint_chip(
     let address = format!("{}:{}", inbound.host, inbound.port);
     let model = model.clone();
     Some(
-        widgets::endpoint(&inbound, compact, theme)
+        h_flex()
             .id(id)
             .role(Role::Button)
-            .aria_label(SharedString::from(format!("复制代理地址 {address}")))
-            .cursor_pointer()
-            .hover(|s| s.border_color(theme.ring))
+            .aria_label(SharedString::from(format!("复制本地代理地址 {address}")))
+            .gap_2().px_2().py_1().rounded_md()
+            .text_xs().text_color(theme.muted_foreground).cursor_pointer()
+            .hover(|s| s.bg(theme.foreground.opacity(0.04)).text_color(theme.foreground))
+            .active(|s| s.bg(theme.foreground.opacity(0.08)))
+            .child("本地代理")
+            .child(div().font_family("Menlo").child(address.clone()))
+            .child(gpui_kit::component::Icon::new(IconName::Copy).size(px(11.)))
             .on_click(move |_, _, cx| {
                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(address.clone()));
                 model.update(cx, |m, cx| m.copied(&address, cx));
@@ -192,40 +219,14 @@ pub(crate) fn endpoint_chip(
 
 /// The routing modes the profile defines, as one capsule of segments; the current one on the
 /// accent tint.
-fn mode_switch(model: &Entity<Model>, modes: &Modes, theme: &Theme) -> impl IntoElement {
-    h_flex()
-        .id("mode")
-        .role(Role::RadioGroup)
-        .aria_label("出站模式")
-        .h(px(28.))
-        .p(px(3.))
-        .gap(px(2.))
-        .rounded_full()
-        .border_1()
-        .border_color(theme.border.opacity(0.7))
-        .bg(theme.background)
-        .shadow_xs()
-        .children(modes.list.iter().map(|mode| {
-            let current = *mode == modes.current;
-            let (model, value) = (model.clone(), mode.clone());
-            h_flex()
-                .id(SharedString::from(format!("mode-{mode}")))
-                .role(Role::RadioButton)
-                .aria_label(SharedString::from(mode.clone()))
-                .h_full()
-                .px_2p5()
-                .rounded_full()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .when(current, |el| el.bg(theme.primary.opacity(0.12)).text_color(theme.primary))
-                .when(!current, |el| {
-                    el.text_color(theme.muted_foreground)
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(theme.foreground))
-                        .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_mode(&value, cx)))
-                })
-                .child(mode.clone())
-        }))
+fn mode_switch(model: &Entity<Model>, modes: &Modes) -> impl IntoElement {
+    let model = model.clone();
+    let labels = modes.list.clone();
+    let values = labels.clone();
+    let selected = labels.iter().position(|mode| *mode == modes.current).unwrap_or(0);
+    widgets::Segmented::new("mode", labels, selected, move |index, _, cx| {
+        model.update(cx, |m, cx| m.set_mode(&values[*index], cx));
+    })
 }
 
 /// Short core state for the footer and the sidebar, with its color.
@@ -262,21 +263,25 @@ impl MainView {
                         .id(page.title())
                         .role(Role::Tab)
                         .aria_label(page.title())
+                        .aria_selected(active)
+                        .relative()
                         .h(px(30.))
                         .px_2()
                         .gap_2()
-                        .rounded_md()
+                        .rounded(px(8.))
                         .text_sm()
                         .cursor_pointer()
-                        .when(active, |el| {
-                            el.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground).font_weight(FontWeight::MEDIUM)
-                        })
+                        .child(
+                            div().absolute().inset_0().rounded(px(8.))
+                                .bg(theme.primary.opacity(if theme.is_dark() { 0.22 } else { 0.1 }))
+                                .child(widgets::selection_rim(theme))
+                                .with_spring("selection", SpringAnimation::new(widgets::ui_spring()).to(if active { 1.0_f32 } else { 0. }),
+                                    |el, value| el.opacity(value.clamp(0., 1.))),
+                        )
                         .when(!active, |el| el.hover(|s| s.bg(theme.sidebar_accent.opacity(0.5))))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.page = page;
-                            cx.notify();
-                        }))
-                        .child(div().text_color(if active { theme.sidebar_accent_foreground } else { theme.muted_foreground }).child(page.icon()))
+                        .active(|s| s.bg(theme.foreground.opacity(0.08)))
+                        .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
+                        .child(div().text_color(theme.muted_foreground).child(page.icon()))
                         .child(div().flex_1().child(page.title()))
                         // The installed helper or core differs from the bundled one.
                         .when(page == Page::System && m.connected() && m.outdated.any(), |el| {
@@ -343,7 +348,7 @@ impl MainView {
     }
 
     /// Page title, and on the right the routing mode, the system proxy and Start / Stop.
-    fn header(&self, m: &Model, theme: &Theme) -> impl IntoElement {
+    fn page_header(&self, page: Page, m: &Model, theme: &Theme) -> impl IntoElement {
         let on = m.settings.system_proxy;
         let applied = m.proxy.as_ref().is_some_and(|p| !p.applied.is_empty() && p.error.is_empty());
         let failed = m.proxy.as_ref().is_some_and(|p| !p.error.is_empty());
@@ -360,23 +365,24 @@ impl MainView {
             .aria_label("系统代理")
             .cursor_pointer()
             .hover(|s| s.bg(theme.list_hover))
+            .active(|s| s.bg(theme.foreground.opacity(0.13)))
             .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_system_proxy(!on, cx)));
 
         h_flex()
             .gap_2()
-            .child(div().flex_1().min_w_0().text_2xl().font_weight(FontWeight::BOLD).child(self.page.title()))
-            .children(m.runtime.modes.as_ref().filter(|_| m.running()).map(|modes| mode_switch(&self.model, modes, theme)))
+            .child(div().flex_1().min_w_0().text_2xl().font_weight(FontWeight::BOLD).child(page.title()))
+            .children(m.runtime.modes.as_ref().filter(|_| m.running()).map(|modes| mode_switch(&self.model, modes)))
             // The switch means nothing until the core runs: no proxy to point at.
             .children(m.running().then_some(proxy_pill))
-            .children(self.power_button(m, theme))
+            .children(self.power_button(page, m, theme))
     }
 
     /// Start while stopped (except on the overview, which has its own), Stop while running.
-    fn power_button(&self, m: &Model, theme: &Theme) -> Option<impl IntoElement> {
+    fn power_button(&self, page: Page, m: &Model, theme: &Theme) -> Option<impl IntoElement> {
         let state = m.core_state()?;
         let running = m.running();
         // Until the core reports traffic the overview shows its own Start, with the profile beside it.
-        if self.page == Page::Overview && m.runtime.traffic.is_none() {
+        if page == Page::Overview && m.runtime.traffic.is_none() {
             return None;
         }
         let busy = m.busy || matches!(state, CoreState::Stopping | CoreState::Checking | CoreState::Starting | CoreState::Replacing);
@@ -404,20 +410,20 @@ impl MainView {
                     model.update(cx, |m, cx| if running { m.stop(cx) } else { m.start(cx) })
                 })
             })
-            .when(!enabled, |el| el.opacity(0.6));
+            .when(!enabled, |el| el.opacity(0.45));
         Some(if running {
             button
                 .border_1()
                 .border_color(theme.border.opacity(0.7))
                 .bg(theme.background)
-                .when(enabled, |el| el.hover(|s| s.bg(theme.list_hover)))
+                .when(enabled, |el| el.hover(|s| s.bg(theme.foreground.opacity(0.08))).active(|s| s.bg(theme.foreground.opacity(0.13))))
                 .child(div().text_color(theme.danger).child(Icon::new(IconName::Square).size(px(11.))))
                 .child(label)
         } else {
             button
                 .bg(theme.primary)
                 .text_color(theme.primary_foreground)
-                .when(enabled, |el| el.hover(|s| s.bg(theme.primary_hover)))
+                .when(enabled, |el| el.hover(|s| s.bg(theme.primary_hover)).active(|s| s.bg(theme.primary.blend(gpui_kit::black().opacity(0.15)))))
                 .child(Icon::new(IconName::Play).size(px(11.)))
                 .child(label)
         })
@@ -514,23 +520,42 @@ impl Render for MainView {
             self.pinned_selection = pinned_selection;
         }
         // The lists scroll themselves; the other pages scroll as a whole.
-        let scrolling = |content: AnyElement| {
+        let scrolling = |page: Page, content: AnyElement| {
             // At least as tall as the pane, so a page can stretch a card over the space left.
             div()
                 .id("content")
                 .size_full()
                 .overflow_y_scroll()
+                .track_scroll(&self.page_scroll[page as usize])
                 .child(v_flex().min_h_full().pb_5().child(content))
                 .into_any_element()
         };
-        let content = match self.page {
-            Page::Overview => scrolling(overview::overview(&self.model, m, self.top_by, &self.pinned_scroll, theme, cx)),
-            Page::Connections => self.connections.clone().into_any_element(),
-            Page::Logs => self.logs.clone().into_any_element(),
-            Page::Proxies => scrolling(proxies::groups(&self.model, &m.runtime, theme)),
-            Page::Profiles => scrolling(profiles::profiles(&self.model, m, theme)),
-            Page::System => scrolling(system::system(&self.model, m, theme)),
-        };
+        let pages = self.visible_pages.iter().map(|&page| {
+            let active = page == self.page;
+            let content = match page {
+                Page::Overview => scrolling(page, overview::overview(&self.model, m, self.top_by, &self.pinned_scroll, theme, cx)),
+                Page::Connections => self.connections.clone().into_any_element(),
+                Page::Logs => self.logs.clone().into_any_element(),
+                Page::Proxies => scrolling(page, proxies::groups(&self.model, &m.runtime, theme)),
+                Page::Profiles => scrolling(page, profiles::profiles(&self.model, m, theme, cx)),
+                Page::System => scrolling(page, system::system(&self.model, m, theme, cx)),
+            };
+            v_flex()
+                .id(page.title())
+                .absolute().inset_0().gap_4()
+                .when(active, |el| el.occlude())
+                .when(!active, |el| el.capture_key_down(|_, window, cx| {
+                    window.blur(cx);
+                    cx.stop_propagation();
+                }))
+                .child(self.page_header(page, m, theme))
+                .child(div().flex_1().min_h_0().when(matches!(page, Page::Connections | Page::Logs), |el| el.pb_5()).child(content))
+                .with_spring(("page-fade", page as usize), SpringAnimation::new(widgets::ui_spring())
+                    .to(if active { 1.0_f32 } else { 0. })
+                    .from(if self.page_transition.is_some() { 0. } else { 1. }),
+                    |el, value| el.opacity(value.clamp(0., 1.)).when(value <= 0.001, |el| el.invisible()))
+                .into_any_element()
+        }).collect::<Vec<_>>();
 
         h_flex()
             .id("main")
@@ -550,8 +575,7 @@ impl Render for MainView {
                     .px_6()
                     .gap_4()
                     .bg(theme.secondary.opacity(0.4))
-                    .child(self.header(m, theme))
-                    .child(div().flex_1().min_h_0().when(matches!(self.page, Page::Connections | Page::Logs), |el| el.pb_5()).child(content))
+                    .child(div().relative().flex_1().min_h_0().children(pages))
                     .children(self.toasts(m, theme)),
             )
     }

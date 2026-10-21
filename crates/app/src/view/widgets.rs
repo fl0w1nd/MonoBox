@@ -1,18 +1,149 @@
 //! Building blocks shared by the pages: cards, badges, metrics, status pills, charts.
 
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 use app_state::core::{self as core_state, Rate};
 use app_state::format;
 use app_state::profiles::{ProxyInbound, ProxyKind};
 use gpui_kit::component::chart::AreaChart;
 use gpui_kit::component::plot::AxisLabelPlacement;
-use gpui_kit::component::{Icon, IconName, Theme, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Div, InteractiveElement, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div, hsla, linear_color_stop,
-    linear_gradient, px,
+    App, BoxShadow, ElementId, RenderOnce, Role, StatefulInteractiveElement, SpringAnimation, SpringConfig, TextRun, Window,
+    AnimationExt, PathBuilder, canvas, linear_gradient, point, px,
 };
+
+/// A quick spring with a little give, shared by navigation and selection.
+pub fn ui_spring() -> SpringConfig {
+    let frequency = std::f32::consts::TAU / 0.32;
+    SpringConfig::new(frequency * frequency, 2. * 0.86 * frequency, 1.)
+}
+
+/// Small secondary actions share the same ink and pointer feedback.
+pub fn quiet_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    let theme = gpui_kit::component::ActiveTheme::theme(cx);
+    Button::new(id)
+        .small()
+        .rounded(px(6.))
+        .custom(ButtonCustomVariant::new(cx)
+            .foreground(theme.muted_foreground)
+            .hover(theme.foreground.opacity(0.08))
+            .active(theme.foreground.opacity(0.13)))
+}
+
+type SegmentHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
+
+/// A compact segmented picker with a shared sliding selection surface.
+#[derive(IntoElement)]
+pub struct Segmented {
+    id: ElementId,
+    labels: Vec<SharedString>,
+    selected: usize,
+    on_select: SegmentHandler,
+}
+
+impl Segmented {
+    pub fn new(
+        id: impl Into<ElementId>,
+        labels: impl IntoIterator<Item = impl Into<SharedString>>,
+        selected: usize,
+        on_select: impl Fn(&usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self { id: id.into(), labels: labels.into_iter().map(Into::into).collect(), selected, on_select: Rc::new(on_select) }
+    }
+}
+
+impl RenderOnce for Segmented {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use gpui_kit::component::ActiveTheme;
+        let theme = cx.theme().clone();
+        let font = window.text_style().font();
+        let widths = self.labels.iter().map(|label| {
+            window.text_system().shape_line(label.clone(), px(12.), &[TextRun {
+                len: label.len(), font: font.clone(), color: theme.foreground,
+                background_color: None, underline: None, strikethrough: None,
+            }], None).width + px(24.)
+        }).collect::<Vec<_>>();
+        let count = self.labels.len();
+        let selected = self.selected.min(count.saturating_sub(1));
+        let mut offset = px(0.);
+        let positions = widths.iter().map(|&width| {
+            let x = offset;
+            offset += width;
+            x
+        }).collect::<Vec<_>>();
+        let pill_widths = widths.clone();
+        let focus_state = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
+            (0..count).map(|_| cx.focus_handle()).collect::<Vec<_>>()
+        });
+        let focus = focus_state.update(cx, |handles, cx| {
+            handles.resize_with(count, || cx.focus_handle());
+            handles.clone()
+        });
+        h_flex()
+            .id(self.id)
+            .role(Role::TabList)
+            .relative()
+            .flex_shrink_0()
+            .h(px(28.))
+            .p(px(3.))
+            .rounded_full()
+            .bg(theme.foreground.opacity(0.045))
+            .children((count > 0).then(|| {
+                div().absolute().top(px(3.)).h(px(22.)).rounded_full()
+                    .bg(theme.background).shadow_xs()
+                    .with_spring("segment-pill", SpringAnimation::new(ui_spring()).to(selected as f32), move |el, value| {
+                        let value = value.clamp(0., (count - 1) as f32);
+                        let left = value.floor() as usize;
+                        let right = value.ceil() as usize;
+                        let phase = value.fract();
+                        el.left(px(3.) + positions[left] + (positions[right] - positions[left]) * phase)
+                            .w(pill_widths[left] + (pill_widths[right] - pill_widths[left]) * phase)
+                    })
+            }))
+            .children(self.labels.into_iter().enumerate().map(|(index, label)| {
+                let on_click = self.on_select.clone();
+                let on_key = self.on_select.clone();
+                let clicked_focus = focus[index].clone();
+                let key_focus = focus.clone();
+                h_flex()
+                    .id(index)
+                    .role(Role::Tab)
+                    .aria_label(label.clone())
+                    .aria_selected(index == selected)
+                    .track_focus(&focus[index])
+                    .w(widths[index]).h_full().justify_center().rounded_full()
+                    .text_size(px(12.))
+                    .text_color(if index == selected { theme.foreground } else { theme.muted_foreground })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.foreground.opacity(0.04)).text_color(theme.foreground))
+                    .active(|s| s.bg(theme.foreground.opacity(0.1)))
+                    .focus_visible(|s| s.border_1().border_color(theme.ring))
+                    .on_click(move |_, window, cx| {
+                        window.focus(&clicked_focus, cx);
+                        on_click(&index, window, cx);
+                    })
+                    .on_key_down(move |event, window, cx| {
+                        let next = match event.keystroke.key.as_str() {
+                            "left" => (index + count - 1) % count,
+                            "right" => (index + 1) % count,
+                            "home" => 0,
+                            "end" => count - 1,
+                            "enter" | "space" => index,
+                            _ => return,
+                        };
+                        window.focus(&key_focus[next], cx);
+                        on_key(&next, window, cx);
+                        cx.stop_propagation();
+                    })
+                    .child(label)
+            }))
+    }
+}
 
 /// Download everywhere: readouts, curves, bars.
 pub fn down_color() -> Hsla {
@@ -46,6 +177,41 @@ pub fn amber_color() -> Hsla {
 
 pub fn node_background(theme: &Theme) -> Hsla {
     if theme.is_dark() { theme.secondary.opacity(0.5) } else { gpui_kit::rgb(0xf3f2f8).into() }
+}
+
+/// A one-point rounded rim, lit from above and tinted by the accent below.
+pub fn selection_rim(theme: &Theme) -> impl IntoElement {
+    let top = gpui_kit::white().opacity(if theme.is_dark() { 0.2 } else { 0.85 });
+    let bottom = theme.primary.opacity(if theme.is_dark() { 0.4 } else { 0.25 });
+    canvas(
+        |bounds, _, _| {
+            let left = bounds.left() + px(0.5);
+            let top = bounds.top() + px(0.5);
+            let right = bounds.right() - px(0.5);
+            let bottom = bounds.bottom() - px(0.5);
+            let radius = px(7.5);
+            let radii = point(radius, radius);
+            let mut path = PathBuilder::stroke(px(1.));
+            path.move_to(point(left + radius, top));
+            path.line_to(point(right - radius, top));
+            path.arc_to(radii, px(0.), false, true, point(right, top + radius));
+            path.line_to(point(right, bottom - radius));
+            path.arc_to(radii, px(0.), false, true, point(right - radius, bottom));
+            path.line_to(point(left + radius, bottom));
+            path.arc_to(radii, px(0.), false, true, point(left, bottom - radius));
+            path.line_to(point(left, top + radius));
+            path.arc_to(radii, px(0.), false, true, point(left + radius, top));
+            path.close();
+            path.build()
+        },
+        move |_, path, window, _| {
+            if let Ok(path) = path {
+                window.paint_path(path, linear_gradient(180., linear_color_stop(top, 0.), linear_color_stop(bottom, 1.)));
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// A white panel on the grey page: low-contrast border, faint shadow.
@@ -250,21 +416,27 @@ pub fn endpoint(inbound: &ProxyInbound, compact: bool, theme: &Theme) -> Div {
         .when(!compact, |el| el.child(div().pr_1p5().text_color(theme.muted_foreground).child(Icon::new(IconName::Copy).size(px(11.)))))
 }
 
-/// The one big call to action of a screen: full width, in the accent color.
+/// A compact primary action with a restrained highlight and shadow.
 pub fn big_button(icon: impl Into<AnyIcon>, label: impl Into<SharedString>, enabled: bool) -> Div {
-    let accent = sky_color();
+    let accent = sky_color().blend(gpui_kit::black().opacity(0.12));
     h_flex()
-        .w_full()
-        .h(px(40.))
-        .gap_2()
+        .min_w(px(104.))
+        .h(px(32.))
+        .px_4()
+        .gap_1p5()
         .justify_center()
-        .rounded_lg()
-        .bg(if enabled { accent } else { accent.opacity(0.4) })
+        .rounded(px(7.))
+        .bg(linear_gradient(180., linear_color_stop(accent.blend(gpui_kit::white().opacity(0.035)), 0.), linear_color_stop(accent, 1.)))
         .text_color(gpui_kit::white())
-        .font_weight(FontWeight::SEMIBOLD)
-        .shadow_xs()
-        .when(enabled, |el| el.cursor_pointer().hover(|s| s.bg(sky_pressed())))
-        .child(Icon::new(icon.into()).size(px(15.)))
+        .text_sm()
+        .font_weight(FontWeight::MEDIUM)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(1.), gpui_kit::white().opacity(0.18)).inset(),
+            BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.1)).blur_radius(px(2.)),
+        ])
+        .when(!enabled, |el| el.opacity(0.45))
+        .when(enabled, |el| el.cursor_pointer().hover(|s| s.bg(accent.blend(gpui_kit::black().opacity(0.06)))))
+        .child(Icon::new(icon.into()).size(px(13.)))
         .child(label.into())
 }
 

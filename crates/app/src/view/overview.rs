@@ -7,8 +7,7 @@ use app_state::core::Group;
 use app_state::format;
 use app_state::helper::Connection;
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     ScrollHandle, StatefulInteractiveElement, Styled, div, px,
@@ -327,12 +326,9 @@ fn top(m: &Model, top_by: TopBy, theme: &Theme, cx: &Context<MainView>) -> impl 
         .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("流量排行"))
         .child(div().flex_1())
         .child(
-            TabBar::new("top-by")
-                .segmented()
-                .xsmall()
-                .selected_index(TOP_BY.iter().position(|(b, _)| *b == top_by).unwrap_or(0))
-                .children(TOP_BY.map(|(_, label)| Tab::new().label(label)))
-                .on_click(cx.listener(|this, index: &usize, _, cx| {
+            super::widgets::Segmented::new("top-by", TOP_BY.map(|(_, label)| label),
+                TOP_BY.iter().position(|(b, _)| *b == top_by).unwrap_or(0),
+                cx.listener(|this, index: &usize, _, cx| {
                     this.top_by = TOP_BY[*index].0;
                     cx.notify();
                 })),
@@ -420,6 +416,7 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         .id("install-helper")
         .role(Role::Button)
         .aria_label(label)
+        .when(can_install, |el| el.active(|s| s.bg(super::widgets::sky_pressed().blend(gpui_kit::black().opacity(0.08)))))
         .when(can_install, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.install_helper(cx))));
 
     let point = |icon: IconName, text: &'static str| {
@@ -516,7 +513,7 @@ fn stopped(model: &Entity<Model>, m: &Model, theme: &Theme) -> Option<impl IntoE
     } else if busy {
         (state_text(status), theme.warning)
     } else {
-        ("核心未运行".into(), sky_color())
+        ("核心未运行".into(), muted)
     };
 
     let mut details = v_flex().gap_2().w_full().max_w(px(560.));
@@ -544,22 +541,16 @@ fn stopped(model: &Entity<Model>, m: &Model, theme: &Theme) -> Option<impl IntoE
         .id("start-core")
         .role(Role::Button)
         .aria_label(label)
+        .when(can_start, |el| el.active(|s| s.bg(super::widgets::sky_pressed().blend(gpui_kit::black().opacity(0.08)))))
         .when(can_start, |el| el.on_click(move |_, _, cx| model_.update(cx, |m, cx| m.start(cx))));
 
-    // What will start, set apart on its own panel: the profile, where it listens, the button.
+    // Configuration, address and action share one centered column.
     let panel = v_flex()
-        .w(px(PANEL_WIDTH))
-        .p_4()
-        .gap_3()
-        .rounded_xl()
-        .border_1()
-        .border_color(theme.border.opacity(0.7))
-        .bg(theme.secondary.opacity(0.35))
-        .child(profile_picker("stopped-profile", model, m, px(PANEL_WIDTH - 32.)))
-        .children(endpoint_chip("stopped-endpoint", false, model, m, theme).map(|chip| {
-            h_flex().gap_2().child(div().flex_1().text_xs().text_color(muted).child("本地代理")).child(chip)
-        }))
-        .child(start);
+        .w(px(280.))
+        .gap_2()
+        .child(profile_picker("stopped-profile", model, m, px(280.)))
+        .children(endpoint_chip("stopped-endpoint", model, m, theme).map(|line| h_flex().justify_center().child(line)))
+        .child(h_flex().justify_center().pt_4().child(start));
 
     Some(
         card(theme)
@@ -577,10 +568,16 @@ fn stopped(model: &Entity<Model>, m: &Model, theme: &Theme) -> Option<impl IntoE
                 v_flex()
                     .items_center()
                     .gap_3()
-                    .child(badge(if failed { IconName::TriangleAlert } else { IconName::Globe }, color, 56.).rounded_full())
+                    .child(
+                        div().size(px(44.)).rounded_xl()
+                            .flex().items_center().justify_center()
+                            .bg(color.opacity(if failed { 0.08 } else { 0.055 }))
+                            .text_color(color)
+                            .child(Icon::new(if failed { AnyIcon::TriangleAlert } else { AnyIcon::Power }).size(px(23.))),
+                    )
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title)),
             )
-            .child(details)
+            .when(!status.last_error.is_empty() || status.last_exit.as_ref().is_some_and(|exit| failed && !exit.stderr_tail.is_empty()), |el| el.child(details))
             .child(panel),
     )
 }

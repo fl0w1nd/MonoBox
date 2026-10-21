@@ -11,14 +11,13 @@ use gpui_kit::{
 use super::widgets::{card, card_title, endpoint, tag};
 use crate::model::Model;
 
-pub fn profiles(model: &Entity<Model>, m: &Model, theme: &Theme) -> AnyElement {
+pub fn profiles(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> AnyElement {
     let muted = theme.muted_foreground;
     let selected = m.settings.selected.clone();
     let running = m.running();
 
     let model_ = model.clone();
-    let import = Button::new("import")
-        .small()
+    let import = super::widgets::quiet_button("import", cx)
         .icon(IconName::Plus)
         .label("导入…")
         .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.import(cx)));
@@ -71,8 +70,7 @@ pub fn profiles(model: &Entity<Model>, m: &Model, theme: &Theme) -> AnyElement {
                         .child(h_flex().child(subtitle)),
                 )
                 .when(!profile.builtin, |el| el.child(
-                    Button::new(("remove", i))
-                        .ghost()
+                    super::widgets::quiet_button(("remove", i), cx)
                         .xsmall()
                         .label("删除")
                         .on_click(move |_, _, cx| {

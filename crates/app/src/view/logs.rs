@@ -4,9 +4,7 @@
 use std::rc::Rc;
 
 use app_state::core::logs::{Level, Line};
-use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AppContext, ClipboardItem, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render, Role,
@@ -111,20 +109,16 @@ impl Render for LogsView {
         let toolbar = h_flex()
             .gap_2()
             .child(
-                TabBar::new("log-level")
-                    .segmented()
-                    .small()
-                    .selected_index(LEVELS.iter().position(|(l, _)| *l == self.level).unwrap_or(0))
-                    .children(LEVELS.map(|(_, label)| Tab::new().label(label)))
-                    .on_click(cx.listener(|this, index: &usize, _, cx| {
+                widgets::Segmented::new("log-level", LEVELS.map(|(_, label)| label),
+                    LEVELS.iter().position(|(l, _)| *l == self.level).unwrap_or(0),
+                    cx.listener(|this, index: &usize, _, cx| {
                         this.level = LEVELS[*index].0;
                         cx.notify();
                     })),
             )
             .child(div().flex_1().min_w_0().child(Input::new(&self.search).small().cleanable(true)))
             .child(
-                Button::new("clear-logs")
-                    .small()
+                widgets::quiet_button("clear-logs", cx)
                     .label("清空")
                     .disabled(!running || total == 0)
                     .on_click(move |_, _, cx| model.update(cx, |m, cx| m.clear_logs(cx))),
