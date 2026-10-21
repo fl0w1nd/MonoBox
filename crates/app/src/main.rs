@@ -97,7 +97,7 @@ pub fn show_window(model: Entity<Model>, cx: &mut App) {
         let bounds = Bounds::centered(None, size(px(1080.), px(720.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(860.), px(560.))),
+            window_min_size: Some(size(px(860.), px(640.))),
             // The sidebar runs up under the traffic lights; macOS still drags the window by the top.
             titlebar: Some(TitlebarOptions {
                 title: Some("gpui-box".into()),

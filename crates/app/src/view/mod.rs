@@ -262,7 +262,7 @@ impl MainView {
                         .aria_label(page.title())
                         .aria_selected(active)
                         .relative()
-                        .h(px(30.))
+                        .h(px(36.))
                         .px_2()
                         .gap_2()
                         .rounded(px(8.))
@@ -270,8 +270,7 @@ impl MainView {
                         .cursor_pointer()
                         .child(
                             div().absolute().inset_0().rounded(px(8.))
-                                .bg(theme.primary.opacity(if theme.is_dark() { 0.22 } else { 0.1 }))
-                                .child(widgets::selection_rim(theme))
+                                .bg(widgets::sidebar_selection(theme))
                                 .with_spring("selection", SpringAnimation::new(widgets::ui_spring()).to(if active { 1.0_f32 } else { 0. }),
                                     |el, value| el.opacity(value.clamp(0., 1.))),
                         )
@@ -298,9 +297,6 @@ impl MainView {
             .px_3()
             .pb_3()
             .gap_5()
-            .bg(widgets::sidebar_background(theme))
-            .border_r_1()
-            .border_color(theme.sidebar_border)
             .text_color(theme.sidebar_foreground)
             .children(nav)
             .child(div().flex_1())
@@ -552,8 +548,10 @@ impl Render for MainView {
             .role(Role::Application)
             .aria_label("gpui-box")
             .size_full()
-            .bg(theme.background)
+            .relative()
+            .bg(widgets::window_background(theme))
             .text_color(theme.foreground)
+            .children(widgets::window_glow(theme).map(|glow| div().absolute().inset_0().bg(glow)))
             .child(self.sidebar(m, theme, cx))
             .child(
                 v_flex()
@@ -564,7 +562,6 @@ impl Render for MainView {
                     .pt(px(36.))
                     .px_6()
                     .gap_4()
-                    .bg(widgets::page_background(theme))
                     .child(div().relative().flex_1().min_h_0().children(pages))
                     .children(self.toasts(m, theme)),
             )

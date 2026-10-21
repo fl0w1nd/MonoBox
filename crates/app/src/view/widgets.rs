@@ -15,7 +15,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Div, InteractiveElement, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div, hsla, linear_color_stop,
     App, BoxShadow, ElementId, RenderOnce, Role, StatefulInteractiveElement, SpringAnimation, SpringConfig, TextRun, Window,
-    AnimationExt, PathBuilder, Pixels, canvas, linear_gradient, point, px,
+    AnimationExt, Pixels, canvas, linear_gradient, px,
 };
 
 /// A quick spring with a little give, shared by navigation and selection.
@@ -176,54 +176,30 @@ pub fn amber_color() -> Hsla {
     hsla(32. / 360., 0.95, 0.50, 1.)
 }
 
-/// The sidebar is chrome: in light mode a step darker than the page, so the page and its white
-/// cards read as the brighter, foreground side, as in the system's own windows.
-pub fn sidebar_background(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.sidebar } else { gpui_kit::rgb(0xebebeb).into() }
+/// The window under the cards, sidebar included: one surface, so the sidebar is not a separate
+/// panel. In light mode a cool grey drifting from blue at the top left to lavender at the bottom
+/// right, with [`window_glow`] warming the top right corner.
+pub fn window_background(theme: &Theme) -> gpui_kit::Background {
+    if theme.is_dark() {
+        theme.background.blend(theme.secondary.opacity(0.4)).into()
+    } else {
+        linear_gradient(135., linear_color_stop(gpui_kit::rgb(0xe9eff5), 0.), linear_color_stop(gpui_kit::rgb(0xe7e6f3), 1.))
+    }
 }
 
-/// The page under the cards.
-pub fn page_background(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.background.blend(theme.secondary.opacity(0.4)) } else { gpui_kit::rgb(0xf5f5f5).into() }
+/// A warm wash fading out from the window's top right corner, over [`window_background`].
+pub fn window_glow(theme: &Theme) -> Option<gpui_kit::Background> {
+    let warm = Hsla::from(gpui_kit::rgb(0xf3efec));
+    (!theme.is_dark()).then(|| linear_gradient(225., linear_color_stop(warm, 0.), linear_color_stop(warm.opacity(0.), 0.55)))
+}
+
+/// The current sidebar entry: a step darker than the window, in the same hue.
+pub fn sidebar_selection(theme: &Theme) -> Hsla {
+    if theme.is_dark() { theme.foreground.opacity(0.1) } else { gpui_kit::rgb(0xdce3ea).into() }
 }
 
 pub fn node_background(theme: &Theme) -> Hsla {
     if theme.is_dark() { theme.secondary.opacity(0.5) } else { gpui_kit::rgb(0xf3f2f8).into() }
-}
-
-/// A one-point rounded rim, lit from above and tinted by the accent below.
-pub fn selection_rim(theme: &Theme) -> impl IntoElement {
-    let top = gpui_kit::white().opacity(if theme.is_dark() { 0.2 } else { 0.85 });
-    let bottom = theme.primary.opacity(if theme.is_dark() { 0.4 } else { 0.25 });
-    canvas(
-        |bounds, _, _| {
-            let left = bounds.left() + px(0.5);
-            let top = bounds.top() + px(0.5);
-            let right = bounds.right() - px(0.5);
-            let bottom = bounds.bottom() - px(0.5);
-            let radius = px(7.5);
-            let radii = point(radius, radius);
-            let mut path = PathBuilder::stroke(px(1.));
-            path.move_to(point(left + radius, top));
-            path.line_to(point(right - radius, top));
-            path.arc_to(radii, px(0.), false, true, point(right, top + radius));
-            path.line_to(point(right, bottom - radius));
-            path.arc_to(radii, px(0.), false, true, point(right - radius, bottom));
-            path.line_to(point(left + radius, bottom));
-            path.arc_to(radii, px(0.), false, true, point(left, bottom - radius));
-            path.line_to(point(left, top + radius));
-            path.arc_to(radii, px(0.), false, true, point(left + radius, top));
-            path.close();
-            path.build()
-        },
-        move |_, path, window, _| {
-            if let Ok(path) = path {
-                window.paint_path(path, linear_gradient(180., linear_color_stop(top, 0.), linear_color_stop(bottom, 1.)));
-            }
-        },
-    )
-    .absolute()
-    .inset_0()
 }
 
 /// A white panel on the grey page: low-contrast border, faint shadow.
