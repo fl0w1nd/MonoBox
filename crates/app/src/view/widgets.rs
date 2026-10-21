@@ -248,6 +248,25 @@ pub fn badge(icon: impl Into<AnyIcon>, color: Hsla, size: f32) -> Div {
         .child(Icon::new(icon.into()).size(px((size * 0.55).round())))
 }
 
+/// A white glyph on a solid rounded square of its color, lit from above, like the rows of the
+/// system's settings: the label of a setting rather than the color anchor of a card.
+pub fn tile_icon(icon: impl Into<AnyIcon>, color: Hsla, size: f32) -> Div {
+    div()
+        .flex_shrink_0()
+        .size(px(size))
+        .rounded(px((size * 0.26).round()))
+        .bg(linear_gradient(180., linear_color_stop(color.blend(gpui_kit::white().opacity(0.14)), 0.), linear_color_stop(color, 1.)))
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(0.5), gpui_kit::white().opacity(0.3)).inset(),
+            BoxShadow::new(px(0.), px(0.5), gpui_kit::black().opacity(0.12)).blur_radius(px(1.)),
+        ])
+        .text_color(gpui_kit::white())
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(Icon::new(icon.into()).size(px((size * 0.58).round())))
+}
+
 /// A number with its unit set smaller and quieter, on one baseline.
 pub fn metric(text: &str, size: f32, color: Hsla, theme: &Theme) -> Div {
     let (value, unit) = text.split_once(' ').unwrap_or((text, ""));

@@ -1,11 +1,12 @@
 //! The overview page (design: docs/design/overview.md): live speed and a pinned proxy group up
-//! top, three small facts below, the traffic ranking last. While the core is stopped, one card
-//! with the profile it will start and the button.
+//! top, three small facts below, the traffic ranking last. While the core is stopped, what Start
+//! will use: the profile and its proxy inbound.
 
 use app_state::core::connections::TopBy;
 use app_state::core::Group;
 use app_state::format;
 use app_state::helper::Connection;
+use app_state::profiles::ProxyKind;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::{
@@ -15,11 +16,11 @@ use gpui_kit::{
 use helper_api::proto::CoreState;
 
 use super::widgets::{
-    AnyIcon, amber_color, avatar, badge, bar, big_button, card, card_title, down_color, metric, node_background, sky_color, teal_color,
-    traffic_chart, up_color,
+    AnyIcon, amber_color, avatar, badge, bar, big_button, card, card_title, down_color, metric, node_background, sky_color,
+    tag, teal_color, tile_icon, traffic_chart, up_color,
 };
 use super::picker::{Picker, PickerItem};
-use super::{MainView, endpoint_chip, profile_picker, state_text};
+use super::{MainView, profile_picker, state_text};
 use crate::model::Model;
 
 const TOP_BY: [(TopBy, &str); 3] = [(TopBy::Host, "域名"), (TopBy::Outbound, "出站"), (TopBy::Process, "进程")];
@@ -28,8 +29,12 @@ const TOP_ROWS: usize = 8;
 const SIDE_WIDTH: f32 = 280.;
 /// The speed card and the pinned group.
 const MAIN_HEIGHT: f32 = 300.;
-/// The stopped state's panel of profile, address and Start.
+/// The onboarding panel of what the helper does and Install.
 const PANEL_WIDTH: f32 = 340.;
+/// The icons of the stopped state's rows.
+const ROW_ICON: f32 = 28.;
+/// The controls at the end of those rows.
+const CONTROL_WIDTH: f32 = 240.;
 
 pub fn overview(model: &Entity<Model>, m: &Model, top_by: TopBy, pinned_scroll: &ScrollHandle, theme: &Theme, cx: &Context<MainView>) -> AnyElement {
     let mut page = v_flex().flex_1().gap_4();
@@ -101,6 +106,11 @@ fn speed(m: &Model, t: app_state::core::Traffic, theme: &Theme) -> impl IntoElem
                 .child(div().text_xs().text_color(theme.muted_foreground).child("最近 2 分钟")),
         )
         .child(div().flex_1().min_h_0().child(traffic_chart(&m.runtime.history)))
+}
+
+/// The local proxy inbound.
+fn inbound_color() -> Hsla {
+    gpui_kit::hsla(145. / 360., 0.58, 0.42, 1.)
 }
 
 /// Delay thresholds of the official clients.
@@ -502,82 +512,128 @@ fn core_notice(m: &Model, theme: &Theme) -> Option<impl IntoElement> {
     Some(banner(color, lines.join("\n"), theme).id("core-notice").role(Role::Group).aria_label("核心提示"))
 }
 
-/// The core is not running: why it stopped, which profile it will start with, and the button.
+/// The core is not running: why, if it failed, then what Start will use. Start itself is in the
+/// page header, as on every other page.
 fn stopped(model: &Entity<Model>, m: &Model, theme: &Theme) -> Option<impl IntoElement> {
     let Connection::Connected { status, .. } = &m.connection else { return None };
-    let muted = theme.muted_foreground;
+    Some(v_flex().gap_4().children(failure(status, theme)).child(launch(model, m, theme)))
+}
+
+/// What went wrong with the last start or run: the state, the error and the core's last words.
+fn failure(status: &helper_api::proto::Status, theme: &Theme) -> Option<impl IntoElement> {
     let failed = matches!(status.state(), CoreState::Fatal | CoreState::Backoff) || !status.last_error.is_empty();
-    let busy = !matches!(status.state(), CoreState::Stopped | CoreState::Fatal);
-    let (title, color) = if failed {
-        (state_text(status), theme.danger)
-    } else if busy {
-        (state_text(status), theme.warning)
-    } else {
-        ("核心未运行".into(), muted)
-    };
-
-    let mut details = v_flex().gap_2().w_full().max_w(px(560.));
-    if !status.last_error.is_empty() {
-        details = details.child(div().text_sm().text_color(theme.danger).child(status.last_error.clone()));
+    if !failed {
+        return None;
     }
-    if let Some(exit) = status.last_exit.as_ref().filter(|e| failed && !e.stderr_tail.is_empty()) {
-        details = details.child(
-            div()
-                .p_3()
-                .rounded_lg()
-                .bg(theme.secondary)
-                .text_xs()
-                .font_family("Menlo")
-                .text_color(muted)
-                .whitespace_normal()
-                .child(exit.stderr_tail.clone()),
-        );
-    }
-
-    let can_start = m.connected() && !m.busy && !busy && m.settings.selected.is_some();
-    let label = if m.busy || busy { "启动中…" } else if failed { "重新启动" } else { "启动" };
-    let model_ = model.clone();
-    let start = big_button(IconName::Play, label, can_start)
-        .id("start-core")
-        .role(Role::Button)
-        .aria_label(label)
-        .when(can_start, |el| el.active(|s| s.bg(super::widgets::sky_pressed().blend(gpui_kit::black().opacity(0.08)))))
-        .when(can_start, |el| el.on_click(move |_, _, cx| model_.update(cx, |m, cx| m.start(cx))));
-
-    // Configuration, address and action share one centered column.
-    let panel = v_flex()
-        .w(px(280.))
-        .gap_2()
-        .child(profile_picker("stopped-profile", model, m, px(280.)))
-        .children(endpoint_chip("stopped-endpoint", model, m, theme).map(|line| h_flex().justify_center().child(line)))
-        .child(h_flex().justify_center().pt_4().child(start));
-
+    let danger = theme.danger;
+    let stderr = status.last_exit.as_ref().map(|e| e.stderr_tail.clone()).filter(|tail| !tail.is_empty());
     Some(
-        card(theme)
-            .id("core")
+        v_flex()
+            .id("core-failure")
             .role(Role::Group)
-            .aria_label("核心状态")
-            // Over the whole pane: an empty state, not a card that ran out of content.
-            .flex_1()
-            .min_h(px(400.))
-            .items_center()
-            .justify_center()
-            .py_12()
-            .gap_5()
+            .aria_label("核心错误")
+            .p_4()
+            .gap_2()
+            .rounded_xl()
+            .border_1()
+            .border_color(danger.opacity(0.3))
+            .bg(danger.opacity(0.05))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().text_color(danger).child(Icon::new(AnyIcon::TriangleAlert).size(px(15.))))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(state_text(status))),
+            )
+            .when(!status.last_error.is_empty(), |el| {
+                el.child(div().pl(px(23.)).text_sm().text_color(theme.foreground).child(status.last_error.clone()))
+            })
+            .children(stderr.map(|tail| {
+                div()
+                    .ml(px(23.))
+                    .p_3()
+                    .rounded_lg()
+                    .bg(theme.background.opacity(0.7))
+                    .border_1()
+                    .border_color(danger.opacity(0.12))
+                    .text_xs()
+                    .font_family("Menlo")
+                    .text_color(theme.muted_foreground)
+                    .whitespace_normal()
+                    .child(tail)
+            })),
+    )
+}
+
+/// What Start will use, as rows of a settings group: the profile, and the inbound its local
+/// proxy listens on (a click copies the address).
+fn launch(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
+    let muted = theme.muted_foreground;
+    let row = |icon: AnyIcon, color: Hsla, title: &'static str, detail: &'static str, control: AnyElement| {
+        h_flex()
+            .min_h(px(64.))
+            .px_4()
+            .py_3()
+            .gap_3()
+            .child(tile_icon(icon, color, ROW_ICON))
             .child(
                 v_flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div().size(px(44.)).rounded_xl()
-                            .flex().items_center().justify_center()
-                            .bg(color.opacity(if failed { 0.08 } else { 0.055 }))
-                            .text_color(color)
-                            .child(Icon::new(if failed { AnyIcon::TriangleAlert } else { AnyIcon::Power }).size(px(23.))),
-                    )
-                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title)),
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
+                    .child(div().text_xs().text_color(muted).truncate().child(detail)),
             )
-            .when(!status.last_error.is_empty() || status.last_exit.as_ref().is_some_and(|exit| failed && !exit.stderr_tail.is_empty()), |el| el.child(details))
-            .child(panel),
-    )
+            .child(div().flex_shrink_0().child(control))
+    };
+
+    let profile = div().w(px(CONTROL_WIDTH)).child(profile_picker("stopped-profile", model, m, px(CONTROL_WIDTH))).into_any_element();
+    let inbound = m.settings.selected.as_deref().and_then(|name| m.list.iter().find(|p| p.name == name)?.proxy_inbound.clone());
+    let (detail, address) = match inbound {
+        Some(inbound) => {
+            let address = format!("{}:{}", inbound.host, inbound.port);
+            let model = model.clone();
+            let kind = match inbound.kind {
+                ProxyKind::Mixed => "MIXED",
+                ProxyKind::Http => "HTTP",
+                ProxyKind::Socks => "SOCKS",
+            };
+            // The same field as the profile's above it, so the two controls line up.
+            let chip = h_flex()
+                .id("stopped-endpoint")
+                .role(Role::Button)
+                .aria_label(SharedString::from(format!("复制本地代理地址 {address}")))
+                .w(px(CONTROL_WIDTH))
+                .h(px(34.))
+                .pl_1p5()
+                .pr_2p5()
+                .gap_2()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme.foreground.opacity(0.08))
+                .bg(theme.foreground.opacity(0.035))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.secondary.opacity(0.6)))
+                .active(|s| s.bg(theme.foreground.opacity(0.08)))
+                .child(tag(kind, sky_color()).text_size(px(10.)).font_weight(FontWeight::BOLD))
+                .child(div().flex_1().min_w_0().text_sm().font_family("Menlo").truncate().child(address.clone()))
+                .child(div().flex_shrink_0().text_color(muted).child(Icon::new(IconName::Copy).size(px(13.))))
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(address.clone()));
+                    model.update(cx, |m, cx| m.copied(&address, cx));
+                });
+            ("系统代理默认入站", chip.into_any_element())
+        }
+        None => ("配置里没有 mixed、http 或 socks 入站", div().text_sm().text_color(muted).child("无").into_any_element()),
+    };
+
+    card(theme)
+        .id("launch")
+        .role(Role::Group)
+        .aria_label("启动设置")
+        .p_0()
+        .gap_0()
+        .child(row(AnyIcon::FileText, sky_color(), "当前配置", "启动核心时使用", profile))
+        // Inset to the text, as the system's grouped lists do.
+        .child(div().h(px(1.)).ml(px(16. + ROW_ICON + 12.)).bg(theme.border.opacity(0.6)))
+        .child(row(AnyIcon::EthernetPort, inbound_color(), "代理入站", detail, address))
 }

@@ -187,36 +187,6 @@ pub(crate) fn profile_picker(id: &'static str, model: &Entity<Model>, m: &Model,
     }))
 }
 
-/// The selected profile's local proxy address; a click copies it.
-pub(crate) fn endpoint_chip(
-    id: &'static str,
-    model: &Entity<Model>,
-    m: &Model,
-    theme: &Theme,
-) -> Option<impl IntoElement> {
-    let selected = m.settings.selected.as_deref()?;
-    let inbound = m.list.iter().find(|p| p.name == selected)?.proxy_inbound.clone()?;
-    let address = format!("{}:{}", inbound.host, inbound.port);
-    let model = model.clone();
-    Some(
-        h_flex()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(SharedString::from(format!("复制本地代理地址 {address}")))
-            .gap_2().px_2().py_1().rounded_md()
-            .text_xs().text_color(theme.muted_foreground).cursor_pointer()
-            .hover(|s| s.bg(theme.foreground.opacity(0.04)).text_color(theme.foreground))
-            .active(|s| s.bg(theme.foreground.opacity(0.08)))
-            .child("本地代理")
-            .child(div().font_family("Menlo").child(address.clone()))
-            .child(gpui_kit::component::Icon::new(IconName::Copy).size(px(11.)))
-            .on_click(move |_, _, cx| {
-                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(address.clone()));
-                model.update(cx, |m, cx| m.copied(&address, cx));
-            }),
-    )
-}
-
 /// The routing modes the profile defines, as one capsule of segments; the current one on the
 /// accent tint.
 fn mode_switch(model: &Entity<Model>, modes: &Modes) -> impl IntoElement {
@@ -305,14 +275,6 @@ impl MainView {
             .border_r_1()
             .border_color(theme.sidebar_border)
             .text_color(theme.sidebar_foreground)
-            .child(
-                h_flex()
-                    .px_2()
-                    .gap_2()
-                    .items_baseline()
-                    .child(div().text_lg().font_weight(FontWeight::BOLD).child("gpui-box"))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(env!("CARGO_PKG_VERSION"))),
-            )
             .children(nav)
             .child(div().flex_1())
             .child(self.status_footer(m, theme))
@@ -374,23 +336,20 @@ impl MainView {
             .children(m.runtime.modes.as_ref().filter(|_| m.running()).map(|modes| mode_switch(&self.model, modes)))
             // The switch means nothing until the core runs: no proxy to point at.
             .children(m.running().then_some(proxy_pill))
-            .children(self.power_button(page, m, theme))
+            .children(self.power_button(m, theme))
     }
 
-    /// Start while stopped (except on the overview, which has its own), Stop while running.
-    fn power_button(&self, page: Page, m: &Model, theme: &Theme) -> Option<impl IntoElement> {
+    /// Start while stopped, Stop while running.
+    fn power_button(&self, m: &Model, theme: &Theme) -> Option<impl IntoElement> {
         let state = m.core_state()?;
         let running = m.running();
-        // Until the core reports traffic the overview shows its own Start, with the profile beside it.
-        if page == Page::Overview && m.runtime.traffic.is_none() {
-            return None;
-        }
         let busy = m.busy || matches!(state, CoreState::Stopping | CoreState::Checking | CoreState::Starting | CoreState::Replacing);
         let enabled = !busy && (running || m.settings.selected.is_some());
         let label = match state {
             CoreState::Stopping => "停止中…",
             CoreState::Checking | CoreState::Starting | CoreState::Replacing => "启动中…",
             _ if running => "停止",
+            CoreState::Fatal => "重新启动",
             _ => "启动",
         };
         let model = self.model.clone();
