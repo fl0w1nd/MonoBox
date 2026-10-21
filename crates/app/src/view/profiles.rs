@@ -14,6 +14,7 @@ use gpui_kit::{
 
 use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
 use super::widgets::{AnyIcon, card, endpoint, quiet_button, sky_color, tag, teal_color, tile_icon};
+use crate::assets::AppIcon;
 use crate::model::Model;
 
 const ROW_ICON: f32 = 30.;
@@ -88,9 +89,9 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, index: usize, count:
     let updating = m.updating.contains(&id);
     let failure = m.update_errors.get(&id);
     let name: SharedString = profile.name.clone().into();
-    let (icon, color): (AnyIcon, Hsla) = match profile.remote() {
-        Some(_) => (AnyIcon::Cloud, sky_color()),
-        None => (AnyIcon::FileText, teal_color()),
+    let (icon, color): (Icon, Hsla) = match profile.remote() {
+        Some(_) => (Icon::new(AnyIcon::Cloud), sky_color()),
+        None => (Icon::new(AppIcon::LocalProfile), teal_color()),
     };
 
     // Second line: what it is, how it updates, where its proxy listens.
@@ -219,23 +220,23 @@ fn menu(model: &Entity<Model>, profile: &Profile, index: usize, count: usize, cx
         .icon(Icon::new(IconName::Ellipsis))
         .tooltip("更多")
         .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
-            let action = |label: &'static str, icon: AnyIcon, f: fn(&Entity<Model>, ProfileId, &mut Window, &mut App)| {
+            let action = |label: &'static str, icon: Icon, f: fn(&Entity<Model>, ProfileId, &mut Window, &mut App)| {
                 let model = model.clone();
-                PopupMenuItem::new(label).icon(Icon::new(icon)).on_click(move |_, window, cx| f(&model, id, window, cx))
+                PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| f(&model, id, window, cx))
             };
             menu.min_w(px(180.))
                 .when(remote, |menu| {
-                    menu.item(action("复制订阅链接", AnyIcon::Link, |m, id, _, cx| m.update(cx, |m, cx| m.copy_url(id, cx)))).separator()
+                    menu.item(action("复制订阅链接", Icon::new(AnyIcon::Link), |m, id, _, cx| m.update(cx, |m, cx| m.copy_url(id, cx)))).separator()
                 })
-                .item(action("复制为新配置", AnyIcon::CopyPlus, |m, id, _, cx| m.update(cx, |m, cx| m.duplicate(id, cx))))
-                .item(action("导出 JSON…", AnyIcon::FileDown, |m, id, _, cx| m.update(cx, |m, cx| m.export(id, cx))))
+                .item(action("复制为新配置", Icon::new(AnyIcon::CopyPlus), |m, id, _, cx| m.update(cx, |m, cx| m.duplicate(id, cx))))
+                .item(action("导出 JSON…", Icon::new(AppIcon::Export), |m, id, _, cx| m.update(cx, |m, cx| m.export(id, cx))))
                 .when(!builtin, |menu| {
-                    menu.item(action("在 Finder 中显示", AnyIcon::FolderOpen, |m, id, _, cx| m.update(cx, |m, cx| m.reveal_profile(id, cx))))
+                    menu.item(action("在 Finder 中显示", Icon::new(AnyIcon::FolderOpen), |m, id, _, cx| m.update(cx, |m, cx| m.reveal_profile(id, cx))))
                         .separator()
-                        .item(action("上移", AnyIcon::ArrowUp, |m, id, _, cx| m.update(cx, |m, cx| m.shift(id, -1, cx))).disabled(index <= 1))
-                        .item(action("下移", AnyIcon::ArrowDown, |m, id, _, cx| m.update(cx, |m, cx| m.shift(id, 1, cx))).disabled(index + 1 >= count))
+                        .item(action("上移", Icon::new(AnyIcon::ArrowUp), |m, id, _, cx| m.update(cx, |m, cx| m.shift(id, -1, cx))).disabled(index <= 1))
+                        .item(action("下移", Icon::new(AnyIcon::ArrowDown), |m, id, _, cx| m.update(cx, |m, cx| m.shift(id, 1, cx))).disabled(index + 1 >= count))
                         .separator()
-                        .item(action("删除…", AnyIcon::Trash, |m, id, w, cx| confirm_remove(m.clone(), id, w, cx)))
+                        .item(action("删除…", Icon::new(AnyIcon::Trash), |m, id, w, cx| confirm_remove(m.clone(), id, w, cx)))
                 })
         })
 }

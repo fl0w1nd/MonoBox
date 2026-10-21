@@ -32,6 +32,7 @@ use tokio::sync::watch;
 
 use super::picker::{Picker, PickerItem};
 use super::widgets::{self, AnyIcon};
+use crate::assets::AppIcon;
 use crate::model::Model;
 
 gpui_kit::actions!(logs, [CopySelection, SelectAll, Deselect, FocusSearch]);
@@ -476,7 +477,7 @@ impl LogsView {
             .disabled(!has_rows)
             .on_click(cx.listener(|this, _, _, cx| this.copy(cx)));
         let export = widgets::quiet_button("log-export", cx)
-            .icon(Icon::new(AnyIcon::FileDown))
+            .icon(Icon::new(AppIcon::Export))
             .tooltip("导出全部日志到文件")
             .disabled(self.source.is_empty())
             .on_click(cx.listener(|this, _, _, cx| this.export(cx)));

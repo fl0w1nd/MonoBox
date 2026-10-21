@@ -17,6 +17,7 @@ use gpui_kit::{
 };
 
 use super::widgets::{ALERT_HEIGHT, AnyIcon, DIALOG_CHROME, Segmented, centered_top, measure};
+use crate::assets::AppIcon;
 use crate::model::{Model, NewKind, NewProfile};
 
 const LABEL_WIDTH: f32 = 76.;
@@ -286,7 +287,7 @@ impl ProfileForm {
             let choose = Button::new("choose-file")
                 .small()
                 .outline()
-                .icon(Icon::new(IconName::FolderOpen))
+                .icon(Icon::new(AppIcon::ChooseFile))
                 .label(if file_name.is_some() { "更换…" } else { "选择文件…" })
                 .on_click(move |_, window, cx| this.update(cx, |form, cx| form.choose_file(window, cx)));
             let control = h_flex()

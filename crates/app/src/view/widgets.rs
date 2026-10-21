@@ -287,7 +287,7 @@ pub fn card_title(text: impl Into<SharedString>, theme: &Theme) -> Div {
 pub type AnyIcon = gpui_kit::assets::IconName;
 
 /// An icon on a square tinted with its color: the color anchor of a card.
-pub fn badge(icon: impl Into<AnyIcon>, color: Hsla, size: f32) -> Div {
+pub fn badge(icon: impl Into<Icon>, color: Hsla, size: f32) -> Div {
     div()
         .flex_shrink_0()
         .size(px(size))
@@ -297,12 +297,12 @@ pub fn badge(icon: impl Into<AnyIcon>, color: Hsla, size: f32) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .child(Icon::new(icon.into()).size(px((size * 0.55).round())))
+        .child(Icon::new(icon).size(px((size * 0.55).round())))
 }
 
 /// A white glyph on a solid rounded square of its color, lit from above, like the rows of the
 /// system's settings: the label of a setting rather than the color anchor of a card.
-pub fn tile_icon(icon: impl Into<AnyIcon>, color: Hsla, size: f32) -> Div {
+pub fn tile_icon(icon: impl Into<Icon>, color: Hsla, size: f32) -> Div {
     div()
         .flex_shrink_0()
         .size(px(size))
@@ -316,7 +316,7 @@ pub fn tile_icon(icon: impl Into<AnyIcon>, color: Hsla, size: f32) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .child(Icon::new(icon.into()).size(px((size * 0.58).round())))
+        .child(Icon::new(icon).size(px((size * 0.58).round())))
 }
 
 /// A number with its unit set smaller and quieter, on one baseline.

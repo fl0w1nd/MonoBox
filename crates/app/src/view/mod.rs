@@ -194,7 +194,7 @@ pub(crate) fn profile_picker(id: &'static str, model: &Entity<Model>, m: &Model,
     let model = model.clone();
     Picker::new(
         id,
-        move |open, cx| picker::field(IconName::FileText, current, open, cx).into_any_element(),
+        move |open, cx| picker::field(AppIcon::LocalProfile, current, open, cx).into_any_element(),
         move |value, _, cx| {
             if let Ok(id) = value.parse() {
                 model.update(cx, |m, cx| m.pick_profile(id, cx))

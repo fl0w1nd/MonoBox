@@ -33,6 +33,12 @@ app_icons! {
     Core => "core",
     System => "system",
     About => "about",
+    Download => "download",
+    Upload => "upload",
+    Authorize => "authorize",
+    LocalProfile => "local-profile",
+    Export => "export",
+    ChooseFile => "choose-file",
 }
 
 impl IconNamed for AppIcon {

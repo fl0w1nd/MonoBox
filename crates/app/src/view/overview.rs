@@ -21,6 +21,7 @@ use super::widgets::{
 };
 use super::picker::{Picker, PickerItem};
 use super::{MainView, profile_picker, state_text};
+use crate::assets::AppIcon;
 use crate::model::Model;
 
 const TOP_BY: [(TopBy, &str); 3] = [(TopBy::Host, "域名"), (TopBy::Outbound, "出站"), (TopBy::Process, "进程")];
@@ -82,7 +83,7 @@ pub fn overview(model: &Entity<Model>, m: &Model, top_by: TopBy, pinned_scroll: 
 
 /// Live download and upload over the curve of the last two minutes.
 fn speed(m: &Model, t: app_state::core::Traffic, theme: &Theme) -> impl IntoElement {
-    let readout = |icon: IconName, color: Hsla, label: &'static str, rate: u64| {
+    let readout = |icon: Icon, color: Hsla, label: &'static str, rate: u64| {
         v_flex()
             .gap_1()
             .child(h_flex().gap_2().child(badge(icon, color, 22.)).child(card_title(label, theme)))
@@ -100,8 +101,8 @@ fn speed(m: &Model, t: app_state::core::Traffic, theme: &Theme) -> impl IntoElem
             h_flex()
                 .items_start()
                 .gap_10()
-                .child(readout(IconName::ArrowDown, down_color(), "下载", t.down))
-                .child(readout(IconName::ArrowUp, up_color(), "上传", t.up))
+                .child(readout(Icon::new(AppIcon::Download), down_color(), "下载", t.down))
+                .child(readout(Icon::new(AppIcon::Upload), up_color(), "上传", t.up))
                 .child(div().flex_1())
                 .child(div().text_xs().text_color(theme.muted_foreground).child("最近 2 分钟")),
         )
@@ -429,11 +430,11 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         .when(can_install, |el| el.active(|s| s.bg(super::widgets::sky_pressed().blend(gpui_kit::black().opacity(0.08)))))
         .when(can_install, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.install_helper(cx))));
 
-    let point = |icon: IconName, text: &'static str| {
+    let point = |icon: Icon, text: &'static str| {
         h_flex()
             .gap_2p5()
             .text_sm()
-            .child(div().flex_shrink_0().text_color(sky_color()).child(Icon::new(icon).size(px(15.))))
+            .child(div().flex_shrink_0().text_color(sky_color()).child(icon.size(px(15.))))
             .child(text)
     };
     let panel = v_flex()
@@ -449,9 +450,9 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
                 .gap_2()
                 .px_1()
                 .pb_1()
-                .child(point(IconName::Play, "启动、停止和切换 sing-box"))
-                .child(point(IconName::Globe, "设置系统代理，退出时原样还原"))
-                .child(point(IconName::Settings, "只需授权一次，可在「系统」页卸载")),
+                .child(point(Icon::new(IconName::Play), "启动、停止和切换 sing-box"))
+                .child(point(Icon::new(IconName::Globe), "设置系统代理，退出时原样还原"))
+                .child(point(Icon::new(AppIcon::Authorize), "只需授权一次，可在「系统」页卸载")),
         )
         .child(install)
         .when(m.bundled.is_none(), |el| {
@@ -568,7 +569,7 @@ fn failure(status: &helper_api::proto::Status, theme: &Theme) -> Option<impl Int
 /// proxy listens on (a click copies the address).
 fn launch(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
     let muted = theme.muted_foreground;
-    let row = |icon: AnyIcon, color: Hsla, title: &'static str, detail: &'static str, control: AnyElement| {
+    let row = |icon: Icon, color: Hsla, title: &'static str, detail: &'static str, control: AnyElement| {
         h_flex()
             .min_h(px(64.))
             .px_4()
@@ -632,8 +633,8 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
         .aria_label("启动设置")
         .p_0()
         .gap_0()
-        .child(row(AnyIcon::FileText, sky_color(), "当前配置", "启动核心时使用", profile))
+        .child(row(Icon::new(AppIcon::LocalProfile), sky_color(), "当前配置", "启动核心时使用", profile))
         // Inset to the text, as the system's grouped lists do.
         .child(div().h(px(1.)).ml(px(16. + ROW_ICON + 12.)).bg(theme.border.opacity(0.6)))
-        .child(row(AnyIcon::EthernetPort, inbound_color(), "代理入站", detail, address))
+        .child(row(Icon::new(AnyIcon::EthernetPort), inbound_color(), "代理入站", detail, address))
 }
