@@ -176,6 +176,17 @@ pub fn amber_color() -> Hsla {
     hsla(32. / 360., 0.95, 0.50, 1.)
 }
 
+/// The sidebar is chrome: in light mode a step darker than the page, so the page and its white
+/// cards read as the brighter, foreground side, as in the system's own windows.
+pub fn sidebar_background(theme: &Theme) -> Hsla {
+    if theme.is_dark() { theme.sidebar } else { gpui_kit::rgb(0xebebeb).into() }
+}
+
+/// The page under the cards.
+pub fn page_background(theme: &Theme) -> Hsla {
+    if theme.is_dark() { theme.background.blend(theme.secondary.opacity(0.4)) } else { gpui_kit::rgb(0xf5f5f5).into() }
+}
+
 pub fn node_background(theme: &Theme) -> Hsla {
     if theme.is_dark() { theme.secondary.opacity(0.5) } else { gpui_kit::rgb(0xf3f2f8).into() }
 }

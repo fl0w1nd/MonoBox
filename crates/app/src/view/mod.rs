@@ -274,7 +274,7 @@ impl MainView {
                                 .with_spring("selection", SpringAnimation::new(widgets::ui_spring()).to(if active { 1.0_f32 } else { 0. }),
                                     |el, value| el.opacity(value.clamp(0., 1.))),
                         )
-                        .when(!active, |el| el.hover(|s| s.bg(theme.sidebar_accent.opacity(0.5))))
+                        .when(!active, |el| el.hover(|s| s.bg(theme.foreground.opacity(0.05))))
                         .active(|s| s.bg(theme.foreground.opacity(0.08)))
                         .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
                         .child(div().text_color(theme.muted_foreground).child(page.icon()))
@@ -297,7 +297,7 @@ impl MainView {
             .px_3()
             .pb_3()
             .gap_5()
-            .bg(theme.sidebar)
+            .bg(widgets::sidebar_background(theme))
             .border_r_1()
             .border_color(theme.sidebar_border)
             .text_color(theme.sidebar_foreground)
@@ -563,7 +563,7 @@ impl Render for MainView {
                     .pt(px(36.))
                     .px_6()
                     .gap_4()
-                    .bg(theme.secondary.opacity(0.4))
+                    .bg(widgets::page_background(theme))
                     .child(div().relative().flex_1().min_h_0().children(pages))
                     .children(self.toasts(m, theme)),
             )
