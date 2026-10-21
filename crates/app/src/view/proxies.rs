@@ -9,7 +9,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, div, px,
 };
 
-use super::widgets::card;
+use super::widgets::{card, node_background};
 use crate::model::Model;
 
 /// The official clients' thresholds: under 800 ms good, under 1500 ms medium.
@@ -113,7 +113,7 @@ fn group_item(model: &Entity<Model>, id: (usize, usize), g: &Group, item: &Item,
         .rounded_lg()
         .border_1()
         .border_color(if selected { theme.primary } else { theme.border })
-        .bg(if selected { theme.list_active } else { theme.secondary.opacity(0.5) })
+        .bg(if selected { theme.list_active } else { node_background(theme) })
         .when(clickable, |el| {
             el.cursor_pointer()
                 .hover(|s| s.bg(theme.list_hover))

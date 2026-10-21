@@ -11,12 +11,12 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    ScrollHandle, StatefulInteractiveElement, Styled, div, px,
 };
 use helper_api::proto::CoreState;
 
 use super::widgets::{
-    AnyIcon, amber_color, avatar, badge, bar, big_button, card, card_title, down_color, metric, sky_color, teal_color,
+    AnyIcon, amber_color, avatar, badge, bar, big_button, card, card_title, down_color, metric, node_background, sky_color, teal_color,
     traffic_chart, up_color,
 };
 use super::picker::{Picker, PickerItem};
@@ -32,7 +32,7 @@ const MAIN_HEIGHT: f32 = 300.;
 /// The stopped state's panel of profile, address and Start.
 const PANEL_WIDTH: f32 = 340.;
 
-pub fn overview(model: &Entity<Model>, m: &Model, top_by: TopBy, theme: &Theme, cx: &Context<MainView>) -> AnyElement {
+pub fn overview(model: &Entity<Model>, m: &Model, top_by: TopBy, pinned_scroll: &ScrollHandle, theme: &Theme, cx: &Context<MainView>) -> AnyElement {
     let mut page = v_flex().flex_1().gap_4();
     if matches!(m.connection, Connection::NotInstalled | Connection::Unreachable(_)) {
         return page.child(onboarding(model, m, theme)).into_any_element();
@@ -55,7 +55,7 @@ pub fn overview(model: &Entity<Model>, m: &Model, top_by: TopBy, theme: &Theme, 
             .gap_4()
             .items_stretch()
             .child(speed(m, t, theme))
-            .children(m.pinned_group().map(|group| pinned(model, m, group, theme))),
+            .children(m.pinned_group().map(|group| pinned(model, m, group, pinned_scroll, theme))),
     )
         .child(
             h_flex()
@@ -116,7 +116,7 @@ fn delay_color(delay: u32, theme: &Theme) -> Hsla {
 /// A proxy group pinned to the overview, laid out like the official clients' group: its name
 /// (which switches the group shown), type, member count and ⚡ test, then every member as a tile
 /// with its type and delay, scrolling inside the card. A click on a tile selects it.
-fn pinned(model: &Entity<Model>, m: &Model, group: &Group, theme: &Theme) -> impl IntoElement {
+fn pinned(model: &Entity<Model>, m: &Model, group: &Group, scroll: &ScrollHandle, theme: &Theme) -> impl IntoElement {
     let muted = theme.muted_foreground;
     let testing = m.runtime.testing.contains(&group.tag);
 
@@ -194,7 +194,7 @@ fn pinned(model: &Entity<Model>, m: &Model, group: &Group, theme: &Theme) -> imp
             .rounded_lg()
             .border_1()
             .when(current, |el| el.border_color(theme.primary).bg(theme.primary.opacity(0.06)))
-            .when(!current, |el| el.border_color(theme.border.opacity(0.7)).bg(theme.secondary.opacity(0.45)))
+            .when(!current, |el| el.border_color(theme.border.opacity(0.7)).bg(node_background(theme)))
             .when(group.selectable && !current, |el| {
                 el.cursor_pointer()
                     .hover(|s| s.bg(theme.secondary))
@@ -229,6 +229,8 @@ fn pinned(model: &Entity<Model>, m: &Model, group: &Group, theme: &Theme) -> imp
                 .min_h_0()
                 .gap_2()
                 .overflow_y_scroll()
+                .track_scroll(scroll)
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                 .children(tiles),
         )
 }

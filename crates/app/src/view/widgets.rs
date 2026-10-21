@@ -44,6 +44,10 @@ pub fn amber_color() -> Hsla {
     hsla(32. / 360., 0.95, 0.50, 1.)
 }
 
+pub fn node_background(theme: &Theme) -> Hsla {
+    if theme.is_dark() { theme.secondary.opacity(0.5) } else { gpui_kit::rgb(0xf3f2f8).into() }
+}
+
 /// A white panel on the grey page: low-contrast border, faint shadow.
 pub fn card(theme: &Theme) -> Div {
     v_flex()

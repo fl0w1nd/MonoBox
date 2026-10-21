@@ -20,7 +20,7 @@ use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
-    Role, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use helper_api::proto::{self, CoreState};
 
@@ -77,6 +77,8 @@ pub struct MainView {
     pub(crate) top_by: TopBy,
     connections: Entity<ConnectionsView>,
     logs: Entity<LogsView>,
+    pinned_scroll: ScrollHandle,
+    pinned_selection: Option<(Option<String>, String, usize)>,
 }
 
 impl MainView {
@@ -87,7 +89,10 @@ impl MainView {
         cx.observe_window_appearance(window, |_, window, cx| sync_theme(window, cx)).detach();
         let connections = cx.new(|cx| ConnectionsView::new(model.clone(), window, cx));
         let logs = cx.new(|cx| LogsView::new(model.clone(), window, cx));
-        Self { model, page: Page::Overview, top_by: TopBy::Host, connections, logs }
+        Self {
+            model, page: Page::Overview, top_by: TopBy::Host, connections, logs,
+            pinned_scroll: ScrollHandle::new(), pinned_selection: None,
+        }
     }
 }
 
@@ -494,6 +499,20 @@ impl Render for MainView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
         let theme = cx.theme();
+        let pinned_selection = (self.page == Page::Overview)
+            .then(|| m.pinned_group())
+            .flatten()
+            .and_then(|group| {
+                group.items.iter().position(|item| item.tag == group.selected)
+                    .map(|index| (m.settings.selected.clone(), group.tag.clone(), index))
+            });
+        // Reveal on selection/group/page changes; ordinary refreshes preserve manual scrolling.
+        if pinned_selection != self.pinned_selection {
+            if let Some((_, _, index)) = &pinned_selection {
+                self.pinned_scroll.scroll_to_item(*index);
+            }
+            self.pinned_selection = pinned_selection;
+        }
         // The lists scroll themselves; the other pages scroll as a whole.
         let scrolling = |content: AnyElement| {
             // At least as tall as the pane, so a page can stretch a card over the space left.
@@ -505,7 +524,7 @@ impl Render for MainView {
                 .into_any_element()
         };
         let content = match self.page {
-            Page::Overview => scrolling(overview::overview(&self.model, m, self.top_by, theme, cx)),
+            Page::Overview => scrolling(overview::overview(&self.model, m, self.top_by, &self.pinned_scroll, theme, cx)),
             Page::Connections => self.connections.clone().into_any_element(),
             Page::Logs => self.logs.clone().into_any_element(),
             Page::Proxies => scrolling(proxies::groups(&self.model, &m.runtime, theme)),
