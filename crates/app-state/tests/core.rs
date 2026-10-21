@@ -192,7 +192,11 @@ async fn follows_a_real_core() {
 
     // The log has the core's lines; clearing empties it here and in the core.
     let mut logs = core.logs();
-    wait_for(&mut logs, "log lines", |l| l.lines().iter().any(|l| l.message.contains("inbound/mixed[mixed-in]")).then_some(())).await;
+    let line = wait_for(&mut logs, "log lines", |l| l.lines().iter().find(|l| l.text.contains("inbound connection")).cloned()).await;
+    assert!(line.elapsed.is_some() && line.conn.is_some(), "{line:#?}");
+    assert_eq!(&line.text[line.tag.clone().unwrap()], "inbound/mixed[mixed-in]", "{line:#?}");
+    // Every level comes through the API; the profile's level is what to show by default.
+    assert_eq!(logs.borrow().default_level, Some(app_state::core::logs::Level::Info));
     core.clear_logs().await.unwrap();
     wait_for(&mut logs, "cleared log", |l| l.lines().is_empty().then_some(())).await;
 

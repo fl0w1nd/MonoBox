@@ -23,7 +23,8 @@ pub struct Model {
     /// Traffic, groups and mode of the running core; empty while none runs.
     pub runtime: Snapshot,
     /// The core's connection table and log, borrowed when rendering (too large to copy on every
-    /// change).
+    /// change). The log does not notify the model: it changes many times a second, and only the
+    /// log page, which watches it itself, needs to redraw.
     pub connections: watch::Receiver<Connections>,
     pub logs: watch::Receiver<Logs>,
     /// A command is running; buttons are disabled.
@@ -67,7 +68,6 @@ impl Model {
         mirror(helper.system_proxy(), cx, |m, p, _| m.proxy = p);
         mirror(core.snapshot(), cx, |m, s, _| m.runtime = s);
         watch_changes(core.connections(), cx);
-        watch_changes(core.logs(), cx);
         let settings = profiles.settings();
         let mut model = Self {
             connection: helper.connection().borrow().clone(),
@@ -141,7 +141,7 @@ impl Model {
     }
 
     /// Shows a success message for a few seconds.
-    fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         let message = Message::new(text.into(), false);
         let id = message.id;
         self.message = Some(message);
@@ -162,6 +162,12 @@ impl Model {
         let text = text.into();
         tracing::warn!(%text, "action failed");
         self.message = Some(Message::new(text, true));
+    }
+
+    /// Shows an error until it is closed.
+    pub fn show_error(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.fail(text);
+        cx.notify();
     }
 
     /// Closes the toast.

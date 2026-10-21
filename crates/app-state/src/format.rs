@@ -35,6 +35,15 @@ pub fn clock(unix_ms: i64) -> String {
     }
 }
 
+/// Local time for a file name: `2026-10-21-140322`.
+pub fn file_stamp(unix_ms: i64) -> String {
+    use chrono::{Local, TimeZone};
+    match Local.timestamp_millis_opt(unix_ms) {
+        chrono::LocalResult::Single(t) | chrono::LocalResult::Ambiguous(t, _) => t.format("%Y-%m-%d-%H%M%S").to_string(),
+        chrono::LocalResult::None => unix_ms.to_string(),
+    }
+}
+
 /// `850ms`, `12.4s`, `3m 05s`, `2h 07m`.
 pub fn duration(ms: i64) -> String {
     let ms = ms.max(0);

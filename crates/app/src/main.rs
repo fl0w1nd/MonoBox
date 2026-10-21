@@ -133,6 +133,7 @@ fn main() {
         // Closing the window leaves the app in the menu bar; Quit is explicit.
         cx.set_quit_mode(QuitMode::Explicit);
         install_menus(cx);
+        view::init(cx);
         let model = cx.new(|cx| Model::new(helper, core, profiles, cx));
         let tray = tray::install(model.clone(), cx);
         cx.set_global(AppModel(model.clone(), tray));

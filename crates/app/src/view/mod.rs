@@ -31,6 +31,11 @@ use self::picker::{Picker, PickerItem};
 use self::widgets::pill;
 use crate::model::Model;
 
+/// Key bindings of the pages.
+pub(crate) fn init(cx: &mut gpui_kit::App) {
+    logs::init(cx);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Page {
     Overview,

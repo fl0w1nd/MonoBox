@@ -177,8 +177,10 @@ impl Core {
         async move { call.await.map(drop) }
     }
 
-    /// Empties the core's log buffer too, so it stays empty after a reconnect.
+    /// Empties the core's log buffer too, so it stays empty after a reconnect. The lines go at
+    /// once, without waiting for the core's reset.
     pub fn clear_logs(&self) -> impl Future<Output = Result<(), String>> + 'static {
+        self.shared.logs.send_modify(Logs::clear);
         let call = self.call(|mut c| async move { c.clear_logs(()).await });
         async move { call.await.map(drop) }
     }
@@ -281,7 +283,7 @@ async fn follow(
             client.send_replace(None);
             shared.snapshot.send_replace(Snapshot::default());
             shared.connections.send_modify(Connections::clear);
-            shared.logs.send_modify(Logs::clear);
+            shared.logs.send_modify(Logs::reset);
             if let Some(target) = &next {
                 session = Some(tokio::spawn(run_session(target.clone(), shared.clone(), client.clone())));
             }
@@ -311,6 +313,7 @@ async fn run_session(target: Target, shared: Arc<Shared>, client_tx: Arc<watch::
     client_tx.send_replace(Some(client.clone()));
     tokio::join!(
         started_at(client.clone(), &shared),
+        default_log_level(client.clone(), &shared),
         resubscribe("status", || traffic(client.clone(), &shared)),
         resubscribe("groups", || groups(client.clone(), &shared)),
         resubscribe("clash mode", || modes(client.clone(), &shared)),
@@ -344,6 +347,14 @@ async fn started_at(mut client: core_client::Client, shared: &Shared) {
             shared.snapshot.send_modify(|s| s.started_at = (at > 0).then_some(at));
         }
         Err(status) => tracing::warn!(code = ?status.code(), message = status.message(), "started at"),
+    }
+}
+
+/// The profile's `log.level`, which the log view filters by unless told otherwise.
+async fn default_log_level(mut client: core_client::Client, shared: &Shared) {
+    match client.get_default_log_level(()).await {
+        Ok(level) => shared.logs.send_modify(|l| l.set_default_level(logs::Level::from_proto(level.into_inner().level()))),
+        Err(status) => tracing::warn!(code = ?status.code(), message = status.message(), "default log level"),
     }
 }
 
