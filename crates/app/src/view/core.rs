@@ -1,10 +1,8 @@
-//! The core page, after sing-box for Apple's (Settings → Core): the sing-box version, its
-//! working directory, and whether to warn about deprecated features after starting. Later also
-//! where another core is picked.
+//! The core page, after sing-box for Apple's (Settings → Core): the sing-box version and its
+//! working directory.
 
 use app_state::{format, installer};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Sizable, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Window, div};
@@ -16,7 +14,6 @@ pub fn core(model: &Entity<Model>, m: &Model, theme: &Theme) -> AnyElement {
     v_flex()
         .gap_4()
         .child(info(m, theme))
-        .child(warnings(model, m, theme))
         .child(work_dir(model, m, theme))
         .into_any_element()
 }
@@ -58,29 +55,6 @@ fn info(m: &Model, theme: &Theme) -> impl IntoElement {
         .when(m.connected() && m.outdated.core, |el| {
             el.child(div().pb_2().text_xs().text_color(theme.muted_foreground).child("内核随 Helper 一起更新，在「系统」页"))
         })
-}
-
-fn warnings(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
-    let model = model.clone();
-    let disabled = m.settings.disable_deprecated_warnings;
-    card(theme).id("core-warnings").role(Role::Group).aria_label("警告").gap_2().child(card_title("警告", theme)).child(
-        h_flex()
-            .gap_4()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_0p5()
-                    .child(div().text_sm().child("关闭弃用警告"))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child("启动后不再提示配置里用到的已弃用功能")),
-            )
-            .child(
-                Switch::new("disable-deprecated-warnings")
-                    .checked(disabled)
-                    .accessibility_label("关闭弃用警告")
-                    .on_click(move |on, _, cx| model.update(cx, |m, cx| m.set_disable_deprecated_warnings(*on, cx))),
-            ),
-    )
 }
 
 fn work_dir(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {

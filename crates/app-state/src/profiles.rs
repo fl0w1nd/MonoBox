@@ -66,9 +66,6 @@ pub struct Settings {
     /// The proxy group shown on the overview, per profile.
     #[serde(default)]
     pub pinned_groups: BTreeMap<ProfileId, String>,
-    /// No alerts about deprecated features after starting (core page).
-    #[serde(default)]
-    pub disable_deprecated_warnings: bool,
 }
 
 /// Where a profile's content comes from.
@@ -561,7 +558,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(data.path()).unwrap();
         assert_eq!(profiles.settings(), Settings::default());
-        let settings = Settings { selected: Some(3), system_proxy: true, pinned_groups: [(3, "proxy".into())].into(), disable_deprecated_warnings: true };
+        let settings = Settings { selected: Some(3), system_proxy: true, pinned_groups: [(3, "proxy".into())].into() };
         profiles.save_settings(&settings).unwrap();
         assert_eq!(Profiles::open(data.path()).unwrap().settings(), settings);
     }

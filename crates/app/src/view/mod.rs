@@ -19,7 +19,7 @@ use std::time::Duration;
 use app_state::core::Modes;
 use app_state::core::connections::TopBy;
 use app_state::helper::Connection;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
@@ -101,11 +101,7 @@ pub struct MainView {
 
 impl MainView {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe_in(&model, window, |this, _, window, cx| {
-            this.show_deprecated(window, cx);
-            cx.notify();
-        })
-        .detach();
+        cx.observe(&model, |_, _, cx| cx.notify()).detach();
         // Light or dark with the system.
         sync_theme(window, cx);
         cx.observe_window_appearance(window, |_, window, cx| sync_theme(window, cx)).detach();
@@ -117,47 +113,6 @@ impl MainView {
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             visible_pages: vec![Page::Overview], page_transition: None,
         }
-    }
-
-    /// The running profile's deprecated features, one alert after another, as sing-box for Apple
-    /// shows them after connecting: Documentation opens the migration guide.
-    fn show_deprecated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.has_active_dialog(cx) {
-            return;
-        }
-        let Some(note) = self.model.update(cx, |m, _| m.take_deprecated()) else { return };
-        let view = cx.entity().downgrade();
-        // The next one once this one has gone, as the official client waits a moment too.
-        let next = move |window: &mut Window, cx: &mut gpui_kit::App| {
-            let view = view.clone();
-            window
-                .spawn(cx, async move |cx| {
-                    cx.background_executor().timer(Duration::from_millis(300)).await;
-                    view.update_in(cx, |this, window, cx| this.show_deprecated(window, cx)).ok();
-                })
-                .detach();
-        };
-        let link = note.migration_link.clone();
-        let description = if note.impending { format!("{}下个版本就会移除，届时配置将无法启动。", note.message()) } else { note.message() };
-        window.open_alert_dialog(cx, move |alert, window, _| {
-            let alert = alert
-                .margin_top(widgets::centered_top(window, widgets::ALERT_HEIGHT))
-                .title("弃用警告")
-                .description(description.clone())
-                .on_close({
-                    let next = next.clone();
-                    move |_, window, cx| next(window, cx)
-                });
-            if link.is_empty() {
-                alert.ok_text("好")
-            } else {
-                let link = link.clone();
-                alert.confirm().ok_text("查看文档").cancel_text("好").on_ok(move |_, _, cx| {
-                    cx.open_url(&link);
-                    true
-                })
-            }
-        });
     }
 
     fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {

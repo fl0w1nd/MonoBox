@@ -1,12 +1,12 @@
 //! The app's state as a GPUI entity: app-state's profiles and helper connection, mirrored into
 //! fields the window and the tray render, and the actions both trigger.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use app_state::core::{Connections, Core, Deprecated, Logs, Snapshot};
+use app_state::core::{Connections, Core, Logs, Snapshot};
 use app_state::helper::{Connection, Helper};
 use app_state::installer::{self, Bundled, Outdated};
 use app_state::format;
@@ -49,10 +49,6 @@ pub struct Model {
     pub updating: HashSet<ProfileId>,
     /// Why a remote profile's last update failed, and when; cleared by a successful one.
     pub update_errors: HashMap<ProfileId, UpdateError>,
-    /// Deprecated features of the running profile still to be shown, one alert at a time.
-    pub deprecated: VecDeque<Deprecated>,
-    /// The core process (generation) whose deprecated features were looked at.
-    deprecated_seen: Option<u64>,
     /// The core's working directory, once asked (core page).
     pub work_dir: Option<Result<WorkingDirectory, String>>,
 }
@@ -103,10 +99,7 @@ impl Model {
             }
         });
         mirror(helper.system_proxy(), cx, |m, p, _| m.proxy = p);
-        mirror(core.snapshot(), cx, |m, s, _| {
-            m.queue_deprecated(&s);
-            m.runtime = s;
-        });
+        mirror(core.snapshot(), cx, |m, s, _| m.runtime = s);
         watch_changes(core.connections(), cx);
         let settings = profiles.settings();
         let mut model = Self {
@@ -129,8 +122,6 @@ impl Model {
             installing: false,
             updating: HashSet::new(),
             update_errors: HashMap::new(),
-            deprecated: VecDeque::new(),
-            deprecated_seen: None,
             work_dir: None,
         };
         model.reload();
@@ -155,32 +146,6 @@ impl Model {
             Connection::Connected { .. } if !self.outdated.core => self.bundled_core.clone(),
             _ => None,
         }
-    }
-
-    /// Once per core process, as sing-box for Apple does after connecting: its deprecated
-    /// features, unless turned off.
-    fn queue_deprecated(&mut self, snapshot: &Snapshot) {
-        let (Some(list), Connection::Connected { status, .. }) = (&snapshot.deprecated, &self.connection) else { return };
-        if self.deprecated_seen.replace(status.generation) == Some(status.generation) {
-            return;
-        }
-        if !self.settings.disable_deprecated_warnings {
-            self.deprecated.extend(list.iter().cloned());
-        }
-    }
-
-    /// The deprecated feature to show next.
-    pub fn take_deprecated(&mut self) -> Option<Deprecated> {
-        self.deprecated.pop_front()
-    }
-
-    pub fn set_disable_deprecated_warnings(&mut self, disable: bool, cx: &mut Context<Self>) {
-        self.settings.disable_deprecated_warnings = disable;
-        if disable {
-            self.deprecated.clear();
-        }
-        self.save_settings();
-        cx.notify();
     }
 
     /// Asks the helper how big the core's working directory is.
