@@ -31,6 +31,7 @@ use self::connections::ConnectionsView;
 use self::logs::LogsView;
 use self::picker::{Picker, PickerItem};
 use self::widgets::pill;
+use crate::assets::AppIcon;
 use crate::model::Model;
 
 /// Key bindings of the pages.
@@ -65,16 +66,16 @@ impl Page {
     }
 
     fn icon(self) -> Icon {
-        match self {
-            Page::Overview => Icon::new(IconName::LayoutDashboard),
-            Page::Connections => Icon::new(IconName::Network),
-            Page::Logs => Icon::new(IconName::SquareTerminal),
-            Page::Proxies => Icon::new(IconName::Globe),
-            Page::Profiles => Icon::new(IconName::FileText),
-            Page::Core => Icon::new(widgets::AnyIcon::Cpu),
-            Page::System => Icon::new(IconName::Settings),
-            Page::About => Icon::new(IconName::Info),
-        }
+        Icon::new(match self {
+            Page::Overview => AppIcon::Overview,
+            Page::Connections => AppIcon::Connections,
+            Page::Logs => AppIcon::Logs,
+            Page::Proxies => AppIcon::Proxies,
+            Page::Profiles => AppIcon::Profiles,
+            Page::Core => AppIcon::Core,
+            Page::System => AppIcon::System,
+            Page::About => AppIcon::About,
+        })
     }
 }
 
@@ -277,7 +278,7 @@ impl MainView {
                         .when(!active, |el| el.hover(|s| s.bg(theme.foreground.opacity(0.05))))
                         .active(|s| s.bg(theme.foreground.opacity(0.08)))
                         .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
-                        .child(div().text_color(theme.muted_foreground).child(page.icon()))
+                        .child(div().text_color(theme.muted_foreground).child(page.icon().size(px(16.))))
                         .child(div().flex_1().child(page.title()))
                         // The installed helper or core differs from the bundled one.
                         .when(page == Page::System && m.connected() && m.outdated.any(), |el| {

@@ -1,8 +1,45 @@
-//! The default component assets plus the few Lucide icons the app uses beyond them.
+//! The default component assets, the few Lucide icons the app uses beyond them, and the app's
+//! own icons, drawn for it (`assets/icons/<name>.svg`).
 
 use std::borrow::Cow;
 
+use gpui_kit::assets::IconNamed;
 use gpui_kit::{AssetSource, SharedString};
+
+/// The app's own icons: a 16-unit grid, a 1.5 stroke, round caps and joins.
+macro_rules! app_icons {
+    ($($icon:ident => $file:literal,)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum AppIcon {
+            $($icon,)*
+        }
+
+        impl AppIcon {
+            const ALL: &[(&str, &[u8])] = &[$((concat!("icons/app/", $file, ".svg"), include_bytes!(concat!("../assets/icons/", $file, ".svg"))),)*];
+
+            fn asset(self) -> (&'static str, &'static [u8]) {
+                Self::ALL[self as usize]
+            }
+        }
+    };
+}
+
+app_icons! {
+    Overview => "overview",
+    Connections => "connections",
+    Logs => "logs",
+    Proxies => "proxies",
+    Profiles => "profiles",
+    Core => "core",
+    System => "system",
+    About => "about",
+}
+
+impl IconNamed for AppIcon {
+    fn path(self) -> SharedString {
+        self.asset().0.into()
+    }
+}
 
 gpui_kit::assets::icon_assets!(ExtraIcons, [Zap, ChevronsDownUp, ShieldCheck, Download, Power, EthernetPort, Box, ArrowDownWideNarrow, Trash, TextWrap, FileDown, ListFilter, Cloud, Pencil, Link, FileCode, CopyPlus, Braces, FilePlus, Cpu]);
 
@@ -10,6 +47,9 @@ pub struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+        if let Some((_, bytes)) = AppIcon::ALL.iter().find(|(p, _)| *p == path) {
+            return Ok(Some(Cow::Borrowed(bytes)));
+        }
         if let Some(bytes) = ExtraIcons.load(path)? {
             return Ok(Some(bytes));
         }
@@ -19,6 +59,7 @@ impl AssetSource for AppAssets {
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
         let mut paths = gpui_kit::assets::Assets.list(path)?;
         paths.extend(ExtraIcons.list(path)?);
+        paths.extend(AppIcon::ALL.iter().map(|(p, _)| *p).filter(|p| p.starts_with(path)).map(SharedString::from));
         paths.sort();
         paths.dedup();
         Ok(paths)
