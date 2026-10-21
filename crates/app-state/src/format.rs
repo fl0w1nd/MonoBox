@@ -47,6 +47,23 @@ pub fn duration(ms: i64) -> String {
     }
 }
 
+/// Whole seconds of something still going, for a display that steps once a second: `0s`, `36s`,
+/// `1m 05s`, `2h 07m`.
+pub fn elapsed(seconds: i64) -> String {
+    let s = seconds.max(0);
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m {:02}s", s / 60, s % 60),
+        _ => format!("{}h {:02}m", s / 3600, s / 60 % 60),
+    }
+}
+
+/// Whole wall-clock seconds from `start_ms` to `now_ms`. Counting whole seconds of the clock
+/// rather than of the span makes every running timer step at the same instant.
+pub fn elapsed_seconds(start_ms: i64, now_ms: i64) -> i64 {
+    (now_ms.div_euclid(1000) - start_ms.div_euclid(1000)).max(0)
+}
+
 /// How long something has been running, as a clock: `04:05`, `1:02:03`, `3 天 02:10`.
 pub fn uptime(ms: i64) -> String {
     let s = ms.max(0) / 1000;
@@ -82,6 +99,8 @@ pub fn outbound_kind(kind: &str) -> String {
         "ssh" => "SSH",
         "tor" => "Tor",
         "tailscale" => "Tailscale",
+        "tun" => "TUN",
+        "tproxy" => "TProxy",
         other => {
             let mut chars = other.chars();
             return chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
@@ -126,6 +145,18 @@ mod tests {
         assert_eq!(bytes(5 * 1024 * 1024 * 1024), "5.00 GB");
         assert_eq!(bytes(u64::MAX), "16384 PB");
         assert_eq!(rate(2048), "2.00 KB/s");
+    }
+
+    #[test]
+    fn elapsed_steps() {
+        assert_eq!(elapsed(-1), "0s");
+        assert_eq!(elapsed(36), "36s");
+        assert_eq!(elapsed(65), "1m 05s");
+        assert_eq!(elapsed(7_620), "2h 07m");
+        // 0.9 s after a start at x.8 s is already a whole second on the clock.
+        assert_eq!(elapsed_seconds(10_800, 11_700), 1);
+        assert_eq!(elapsed_seconds(10_800, 10_999), 0);
+        assert_eq!(elapsed_seconds(10_800, 9_000), 0);
     }
 
     #[test]

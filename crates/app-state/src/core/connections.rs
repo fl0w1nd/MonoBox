@@ -16,6 +16,8 @@ pub struct Connection {
     pub closed_at: Option<i64>,
     /// `tcp` or `udp`.
     pub network: String,
+    /// 4 or 6; 0 when the core did not say.
+    pub ip_version: u8,
     pub source: String,
     pub destination: String,
     /// Sniffed or requested domain; empty for plain IP destinations.
@@ -23,19 +25,53 @@ pub struct Connection {
     /// Sniffed protocol (`tls`, `http`, `quic`, `dns`…).
     pub protocol: String,
     pub inbound: String,
+    pub inbound_type: String,
+    /// Authenticated inbound user, if any.
+    pub user: String,
+    /// The outbound the connection came through before being routed again (a detour); usually
+    /// empty.
+    pub from_outbound: String,
     pub outbound: String,
     pub outbound_type: String,
     /// Outbound chain from the first group to the real outbound (the core sends it the other way
     /// round).
     pub chain: Vec<String>,
+    /// The matched rule's conditions; empty when the connection fell through to `route.final`.
     pub rule: String,
-    /// Executable path, when the profile has `route.find_process`.
-    pub process: Option<String>,
+    /// The owning process, when the profile has `route.find_process` and the core found it.
+    pub process: Option<Process>,
     pub up_total: u64,
     pub down_total: u64,
     /// Bytes per second over the last interval.
     pub up: u64,
     pub down: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Process {
+    pub pid: u32,
+    pub uid: i32,
+    pub user_name: String,
+    /// Executable path; may be empty when only the package is known.
+    pub path: String,
+    /// Android packages.
+    pub packages: Vec<String>,
+}
+
+impl Process {
+    fn from_proto(p: proto::ProcessInfo) -> Option<Self> {
+        let p = Self { pid: p.process_id, uid: p.user_id, user_name: p.user_name, path: p.process_path, packages: p.package_names };
+        (p.pid != 0 || !p.path.is_empty() || !p.packages.is_empty()).then_some(p)
+    }
+
+    /// The executable's file name, else the first package.
+    pub fn name(&self) -> Option<&str> {
+        if !self.path.is_empty() {
+            let path = self.path.trim_end_matches(['/', '\\']);
+            return Some(path.rsplit(['/', '\\']).next().unwrap_or(path));
+        }
+        self.packages.first().map(String::as_str)
+    }
 }
 
 impl Connection {
@@ -45,16 +81,20 @@ impl Connection {
             id: c.id,
             created_at: c.created_at,
             network: c.network,
+            ip_version: c.ip_version.clamp(0, 255) as u8,
             source: c.source,
             destination: c.destination,
             domain: c.domain,
             protocol: c.protocol,
             inbound: c.inbound,
+            inbound_type: c.inbound_type,
+            user: c.user,
+            from_outbound: c.from_outbound,
             outbound: c.outbound,
             outbound_type: c.outbound_type,
             chain: c.chain_list.into_iter().rev().collect(),
             rule: c.rule,
-            process: c.process_info.map(|p| p.process_path).filter(|p| !p.is_empty()),
+            process: c.process_info.and_then(Process::from_proto),
             up_total: c.uplink_total.max(0) as u64,
             down_total: c.downlink_total.max(0) as u64,
             up: 0,
@@ -86,10 +126,44 @@ impl Connection {
         }
     }
 
-    /// The executable's file name.
+    /// The destination's port, if it has one.
+    pub fn port(&self) -> Option<&str> {
+        let (host, port) = self.destination.rsplit_once(':')?;
+        // A bare IPv6 address has colons but no port.
+        let bare_v6 = host.contains(':') && !host.starts_with('[');
+        (!bare_v6 && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())).then_some(port)
+    }
+
+    /// The owning process's name.
     pub fn process_name(&self) -> Option<&str> {
-        let path = self.process.as_deref()?;
-        Some(path.rsplit(['/', '\\']).next().unwrap_or(path))
+        self.process.as_ref()?.name()
+    }
+
+    /// Carrying data in the last interval.
+    pub fn is_transferring(&self) -> bool {
+        self.up > 0 || self.down > 0
+    }
+}
+
+/// How the connection list is ordered, as the official clients offer it. Ties stay newest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortBy {
+    /// Newest first.
+    #[default]
+    Date,
+    /// Fastest over the last interval first.
+    Rate,
+    /// Most bytes so far first.
+    Total,
+}
+
+/// Orders `rows`, which come newest first, by `by`.
+pub fn sort(rows: &mut [Connection], by: SortBy) {
+    // A stable sort keeps the newest-first order among equals.
+    match by {
+        SortBy::Date => {}
+        SortBy::Rate => rows.sort_by_key(|c| std::cmp::Reverse(c.up + c.down)),
+        SortBy::Total => rows.sort_by_key(|c| std::cmp::Reverse(c.up_total + c.down_total)),
     }
 }
 
@@ -338,6 +412,62 @@ mod tests {
         assert_eq!(with("", "1.2.3.4:53"), "1.2.3.4");
         assert_eq!(with("", "[2001:db8::1]:443"), "2001:db8::1");
         assert_eq!(with("", "2001:db8::1"), "2001:db8::1");
+    }
+
+    #[test]
+    fn ports_and_processes() {
+        let with = |destination: &str| {
+            let mut c = Connection::from_proto(conn("x", 0));
+            c.destination = destination.into();
+            c.port().map(str::to_owned)
+        };
+        assert_eq!(with("example.com:443").as_deref(), Some("443"));
+        assert_eq!(with("[2001:db8::1]:53").as_deref(), Some("53"));
+        assert_eq!(with("2001:db8::1"), None);
+        assert_eq!(with("example.com"), None);
+
+        let mut c = conn("x", 0);
+        (c.ip_version, c.inbound_type, c.user, c.from_outbound) = (6, "mixed".into(), "alice".into(), "relay".into());
+        c.process_info = Some(proto::ProcessInfo {
+            process_id: 762,
+            user_id: 501,
+            user_name: "me".into(),
+            process_path: "/Applications/Spark.app/Contents/MacOS/Spark".into(),
+            ..Default::default()
+        });
+        let c = Connection::from_proto(c);
+        assert_eq!((c.ip_version, c.inbound_type.as_str(), c.user.as_str(), c.from_outbound.as_str()), (6, "mixed", "alice", "relay"));
+        assert_eq!(c.process_name(), Some("Spark"));
+        assert_eq!(c.process.as_ref().map(|p| (p.pid, p.uid)), Some((762, 501)));
+
+        // Android: only the package is known.
+        let p = Process { packages: vec!["com.example.app".into()], ..Default::default() };
+        assert_eq!(p.name(), Some("com.example.app"));
+        // An empty record is no process at all.
+        assert_eq!(Process::from_proto(proto::ProcessInfo::default()), None);
+    }
+
+    #[test]
+    fn sorting() {
+        let mut t = Connections::default();
+        let mk = |id: &str, created_at: i64, total: i64| {
+            let mut c = conn(id, created_at);
+            (c.uplink_total, c.downlink_total) = (0, total);
+            proto::ConnectionEvent { connection: Some(c), ..event(ConnectionEventType::ConnectionEventNew, id) }
+        };
+        t.apply(batch(true, vec![mk("old-big", 1, 900), mk("mid", 2, 100), mk("new", 3, 100)]));
+        let rate = |id: &str, delta: i64| proto::ConnectionEvent { downlink_delta: delta, ..event(ConnectionEventType::ConnectionEventUpdate, id) };
+        t.apply(batch(false, vec![rate("mid", 50), rate("old-big", 0), rate("new", 0)]));
+        let order = |by: SortBy| {
+            let mut rows: Vec<Connection> = t.iter().cloned().collect();
+            sort(&mut rows, by);
+            rows.into_iter().map(|c| c.id).collect::<Vec<_>>()
+        };
+        assert_eq!(order(SortBy::Date), ["new", "mid", "old-big"]);
+        // Only "mid" moves data; the idle two stay newest first.
+        assert_eq!(order(SortBy::Rate), ["mid", "new", "old-big"]);
+        // 900, then 150 (100 plus the 50 just counted), then 100.
+        assert_eq!(order(SortBy::Total), ["old-big", "mid", "new"]);
     }
 
     #[test]

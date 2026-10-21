@@ -1,19 +1,25 @@
 //! The connections tab: the core's connection table, filtered and searchable, with a detail pane
-//! for the selected connection.
+//! for the selected connection. Layout and reasoning in `docs/design/connections.md`.
 
+use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
-use app_state::core::connections::Connection;
+use app_state::core::connections::{self as table, Connection, SortBy};
 use app_state::format;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, Disableable, IconName, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, px, uniform_list,
+    Animation, AnimationExt, AnyElement, HighlightStyle, StyledText, AppContext, Context, Div, ElementId, Entity, FocusHandle, FontFeatures, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollStrategy, SharedString, SpringAnimation,
+    StatefulInteractiveElement, Styled, Task, UniformListScrollHandle, Window, canvas, div, point, px, uniform_list,
 };
 
-use super::widgets;
+use super::picker::{Picker, PickerItem};
+use super::widgets::{self, AnyIcon};
 use crate::model::Model;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -23,23 +29,56 @@ enum Filter {
     All,
 }
 
+const FILTERS: [(Filter, &str); 3] = [(Filter::Active, "活跃"), (Filter::Closed, "已关闭"), (Filter::All, "全部")];
+
+/// Orders, their names and what each puts first.
+const SORTS: [(SortBy, &str, &str); 3] = [
+    (SortBy::Date, "时间", "最新的在前"),
+    (SortBy::Rate, "速率", "此刻传得最快的在前"),
+    (SortBy::Total, "总流量", "累计流量最多的在前"),
+];
+
 const ROW_HEIGHT: f32 = 32.;
 
 /// Column titles and widths; the first (host) takes the rest.
 const COLUMNS: [(&str, f32); 6] =
-    [("主机", 0.), ("出站", 180.), ("协议", 72.), ("上传", 76.), ("下载", 76.), ("时长", 64.)];
+    [("主机", 0.), ("出站", 184.), ("协议", 68.), ("上传", 64.), ("下载", 64.), ("时长", 60.)];
 
-const FILTERS: [(Filter, &str); 3] = [(Filter::Active, "活跃"), (Filter::Closed, "已关闭"), (Filter::All, "全部")];
+/// Room for the status dot and the close button at the row's ends.
+const DOT_WIDTH: f32 = 12.;
+const CLOSE_WIDTH: f32 = 20.;
+
+/// The detail pane grows to its content up to this height, then scrolls.
+const DETAILS_MAX_HEIGHT: f32 = 360.;
+
+/// Rows newer than this fade in.
+const FRESH_MS: i64 = 1500;
+
+/// Figures of equal width, so counting numbers keep still.
+fn tabular() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
+}
 
 pub struct ConnectionsView {
     model: Entity<Model>,
     filter: Filter,
+    sort: SortBy,
     search: Entity<InputState>,
     scroll: UniformListScrollHandle,
+    focus: FocusHandle,
     selected: Option<String>,
-    /// The filtered rows and what they were built from: (table version, filter, query).
+    /// The connection the detail pane last showed, kept so it can fold away with its content
+    /// after the selection is cleared or the connection is pruned.
+    shown: Option<Connection>,
+    /// The filtered rows and what they were built from: (table version, filter, order, query).
     rows: Rc<Vec<Connection>>,
-    rows_key: Option<(u64, Filter, SharedString)>,
+    rows_key: Option<(u64, Filter, SortBy, SharedString)>,
+    /// The detail content's natural height, measured as it is laid out; the pane springs to it.
+    details_height: Rc<Cell<f32>>,
+    /// Drops [`Self::shown`] once the pane has folded away.
+    fold: Option<Task<()>>,
+    /// Redraws on every whole second of the clock, so running durations step together.
+    _tick: Task<()>,
 }
 
 impl ConnectionsView {
@@ -52,14 +91,35 @@ impl ConnectionsView {
             }
         })
         .detach();
+        let tick = cx.spawn(async move |this, cx| {
+            loop {
+                // A few milliseconds past the boundary, so the new second has surely begun.
+                let wait = 1000 - format::now_ms().rem_euclid(1000) + 5;
+                cx.background_executor().timer(Duration::from_millis(wait as u64)).await;
+                let alive = this.update(cx, |this, cx| {
+                    if this.rows.iter().any(Connection::is_active) {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
         Self {
             model,
             filter: Filter::Active,
+            sort: SortBy::Date,
             search,
             scroll: UniformListScrollHandle::new(),
+            focus: cx.focus_handle(),
             selected: None,
+            shown: None,
             rows: Rc::default(),
             rows_key: None,
+            details_height: Rc::default(),
+            fold: None,
+            _tick: tick,
         }
     }
 
@@ -67,33 +127,123 @@ impl ConnectionsView {
     fn refresh_rows(&mut self, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value();
         let table = self.model.read(cx).connections.borrow();
-        let key = (table.version, self.filter, query.clone());
+        let key = (table.version, self.filter, self.sort, query.clone());
         if self.rows_key.as_ref() == Some(&key) {
             return;
         }
-        let query = query.trim().to_lowercase();
-        let rows: Vec<Connection> = table
+        let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        let mut rows: Vec<Connection> = table
             .iter()
             .filter(|c| match self.filter {
                 Filter::Active => c.is_active(),
                 Filter::Closed => !c.is_active(),
                 Filter::All => true,
             })
-            .filter(|c| query.is_empty() || matches(c, &query))
+            .filter(|c| terms.iter().all(|t| matches(c, t)))
             .cloned()
             .collect();
         drop(table);
+        table::sort(&mut rows, self.sort);
+        // Only newest first adds rows above the ones in view; the other orders move rows
+        // anyway, and chasing one of them would scroll on its own.
+        let same_view = self.rows_key.as_ref().is_some_and(|(_, filter, sort, q)| *filter == self.filter && *sort == self.sort && *q == query);
+        if same_view && self.sort == SortBy::Date {
+            self.keep_anchor(&rows);
+        }
         self.rows = Rc::new(rows);
         self.rows_key = Some(key);
+    }
+
+    /// New connections go on top. Scrolled away from the top, shift the offset by the rows that
+    /// came in above, so the rows in view stay put.
+    fn keep_anchor(&self, rows: &[Connection]) {
+        let state = self.scroll.0.borrow();
+        let offset = state.base_handle.offset();
+        if offset.y >= px(0.) {
+            return;
+        }
+        let top = (-offset.y / px(ROW_HEIGHT)).floor() as usize;
+        let Some(anchor) = self.rows.get(top) else { return };
+        let Some(now) = rows.iter().position(|c| c.id == anchor.id) else { return };
+        if now != top {
+            let shift = (now as f32 - top as f32) * ROW_HEIGHT;
+            state.base_handle.set_offset(point(offset.x, offset.y - px(shift)));
+        }
+    }
+
+    /// The order, as a quiet capsule that opens the list of orders.
+    fn sort_picker(&self, cx: &mut Context<Self>) -> Picker {
+        let current = SORTS.iter().find(|(s, ..)| *s == self.sort).map_or("时间", |(_, name, _)| *name);
+        let view = cx.entity().downgrade();
+        Picker::new(
+            "connection-sort",
+            move |open, cx| sort_trigger(current, open, cx).into_any_element(),
+            move |name, _, cx| {
+                let Some(&(sort, ..)) = SORTS.iter().find(|(_, n, _)| *n == name.as_ref()) else { return };
+                view.update(cx, |this, cx| {
+                    this.sort = sort;
+                    cx.notify();
+                })
+                .ok();
+            },
+        )
+        .title("排序")
+        .width(px(200.))
+        .selected(Some(current))
+        .items(SORTS.iter().map(|(_, name, detail)| PickerItem::new(*name).detail(*detail)))
+    }
+
+    fn select(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.fold = None;
+        if id.is_none() {
+            self.fold_later(cx);
+        }
+        self.selected = id;
+        cx.notify();
+    }
+
+    /// After the folding spring settles, forget the folded pane's connection, so its controls
+    /// leave the tree too.
+    fn fold_later(&mut self, cx: &mut Context<Self>) {
+        self.fold = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(600)).await;
+            this.update(cx, |this, cx| {
+                if this.selected.is_none() {
+                    this.shown = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// ↑ ↓ move the selection, Esc folds the details.
+    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let current = self.selected.as_ref().and_then(|id| self.rows.iter().position(|c| &c.id == id));
+        let next = match (event.keystroke.key.as_str(), current) {
+            ("escape", Some(_)) => {
+                self.select(None, cx);
+                cx.stop_propagation();
+                return;
+            }
+            ("down", Some(ix)) => (ix + 1).min(self.rows.len().saturating_sub(1)),
+            ("up", Some(ix)) => ix.saturating_sub(1),
+            ("down" | "up", None) if !self.rows.is_empty() => 0,
+            _ => return,
+        };
+        self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+        self.select(Some(self.rows[next].id.clone()), cx);
+        cx.stop_propagation();
     }
 
     fn row(&self, ix: usize, c: &Connection, now: i64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.selected.as_deref() == Some(c.id.as_str());
         let active = c.is_active();
+        let muted = theme.muted_foreground;
         let id = c.id.clone();
         let close = active.then(|| {
             let (model, id) = (self.model.clone(), c.id.clone());
-            widgets::quiet_button(("close", ix), cx)
+            widgets::quiet_button("close", cx)
                 .xsmall()
                 .icon(IconName::Close)
                 .tooltip("断开")
@@ -102,18 +252,22 @@ impl ConnectionsView {
                     model.update(cx, |m, cx| m.close_connection(&id, cx));
                 })
         });
-        let (up, down) = if active {
-            (format::rate(c.up), format::rate(c.down))
-        } else {
-            (format::bytes(c.up_total), format::bytes(c.down_total))
+        let status = match (active, c.is_transferring()) {
+            (true, true) => widgets::halo_dot(theme.success),
+            (true, false) => widgets::dot(theme.success),
+            (false, _) => widgets::dot(theme.border),
         };
-        let muted = theme.muted_foreground;
-        let process = c.process_name().map(|p| div().text_xs().text_color(muted).flex_shrink_0().child(p.to_owned()));
+        // The host keeps its width; the process takes what is left.
+        let process = c.process_name().map(|p| div().flex_1().min_w_0().pl_2().truncate().text_xs().text_color(muted).child(p.to_owned()));
+        let fresh = active && now - c.created_at < FRESH_MS;
+        let selection = theme.primary.opacity(if theme.is_dark() { 0.22 } else { 0.1 });
 
         h_flex()
-            .id(("connection", ix))
+            .id(ElementId::Name(c.id.clone().into()))
             .role(Role::ListItem)
             .aria_label(SharedString::from(c.host().to_owned()))
+            .aria_selected(selected)
+            .relative()
             .w_full()
             .h(px(ROW_HEIGHT))
             .px_3()
@@ -121,36 +275,223 @@ impl ConnectionsView {
             .text_sm()
             .cursor_pointer()
             .when(ix % 2 == 1, |el| el.bg(theme.secondary.opacity(0.4)))
-            .when(selected, |el| el.bg(theme.list_active))
             .when(!selected, |el| el.hover(|s| s.bg(theme.list_hover)))
             .when(!active, |el| el.text_color(muted))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.selected = if this.selected.as_ref() == Some(&id) { None } else { Some(id.clone()) };
-                cx.notify();
+            .on_click(cx.listener(move |this, _, window, cx| {
+                window.focus(&this.focus, cx);
+                let again = this.selected.as_ref() == Some(&id);
+                this.select((!again).then(|| id.clone()), cx);
             }))
-            .child(widgets::dot(if active { theme.success } else { theme.border }))
+            // The selection tint, eased in and out like the sidebar's.
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(selection)
+                    .with_spring("selection", SpringAnimation::new(widgets::ui_spring()).to(if selected { 1.0_f32 } else { 0. }), |el, v| {
+                        el.opacity(v.clamp(0., 1.))
+                    }),
+            )
+            .child(h_flex().w(px(DOT_WIDTH)).flex_shrink_0().justify_center().child(status))
             .child(
                 h_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap_2()
-                    .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(c.host().to_owned()))
+                    .overflow_hidden()
+                    .child(host_label(c, theme).flex_shrink_0().max_w_full())
                     .children(process),
             )
             .child(div().w(px(COLUMNS[1].1)).flex_shrink_0().truncate().child(route(c)))
             .child(div().w(px(COLUMNS[2].1)).flex_shrink_0().truncate().text_xs().child(protocol(c)))
-            .child(div().w(px(COLUMNS[3].1)).flex_shrink_0().text_right().text_xs().child(up))
-            .child(div().w(px(COLUMNS[4].1)).flex_shrink_0().text_right().text_xs().child(down))
-            .child(
-                div()
-                    .w(px(COLUMNS[5].1))
-                    .flex_shrink_0()
-                    .text_right()
-                    .text_xs()
-                    .child(format::duration(c.closed_at.unwrap_or(now) - c.created_at)),
+            .child(number(COLUMNS[3].1).child(format::bytes(c.up_total)))
+            .child(number(COLUMNS[4].1).child(format::bytes(c.down_total)))
+            .child(number(COLUMNS[5].1).child(age(c, now)))
+            .child(div().w(px(CLOSE_WIDTH)).flex_shrink_0().children(close))
+            .with_animation(
+                "enter",
+                Animation::new(Duration::from_millis(220)).with_easing(|t: f32| 1. - (1. - t).powi(3)),
+                move |el, t| if fresh { el.opacity(t) } else { el },
             )
-            .child(div().w(px(24.)).flex_shrink_0().children(close))
             .into_any_element()
+    }
+
+    fn details(&self, c: &Connection, now: i64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let muted = theme.muted_foreground;
+        let active = c.is_active();
+        let model = self.model.clone();
+        let id = c.id.clone();
+
+        let subtitle = [c.process_name().unwrap_or_default(), c.inbound.as_str(), c.source.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let header = h_flex()
+            .gap_3()
+            .child(widgets::avatar(c.process_name().unwrap_or(c.host_name()), 32.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(host_label(c, theme).text_base())
+                    .child(div().text_xs().text_color(muted).truncate().child(subtitle)),
+            )
+            .child(if active { widgets::tag("活跃", theme.success) } else { widgets::tag("已关闭", muted) })
+            .when(active, |el| {
+                el.child(Button::new("details-close-connection").small().danger().label("断开").on_click(move |_, _, cx| {
+                    model.update(cx, |m, cx| m.close_connection(&id, cx));
+                }))
+            })
+            .child(
+                widgets::quiet_button("details-hide", cx)
+                    .icon(IconName::ChevronDown)
+                    .tooltip("收起")
+                    .on_click(cx.listener(|this, _, _, cx| this.select(None, cx))),
+            );
+
+        let span = match c.closed_at {
+            Some(closed) => format!("{} – {}", format::clock(c.created_at), format::clock(closed)),
+            None => format!("{} 起", format::clock(c.created_at)),
+        };
+        let tiles = h_flex()
+            .gap_2()
+            .child(tile("上传", theme).child(widgets::metric(&format::bytes(c.up_total), 16., widgets::up_color(), theme)))
+            .child(tile("下载", theme).child(widgets::metric(&format::bytes(c.down_total), 16., widgets::down_color(), theme)))
+            .when(active, |el| {
+                el.child(
+                    tile("速率", theme).child(
+                        h_flex()
+                            .gap_3()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .font_features(tabular())
+                            .child(div().text_color(widgets::up_color()).child(format!("↑ {}", format::rate(c.up))))
+                            .child(div().text_color(widgets::down_color()).child(format!("↓ {}", format::rate(c.down)))),
+                    ),
+                )
+            })
+            .child(
+                tile("时长", theme).child(
+                    h_flex()
+                        .items_baseline()
+                        .gap_2()
+                        .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).font_features(tabular()).child(age(c, now)))
+                        .child(div().text_xs().text_color(muted).font_features(tabular()).child(span)),
+                ),
+            );
+
+        let routing = section("路由", [
+            ("规则", if c.rule.is_empty() { "Final".into() } else { c.rule.clone() }),
+            ("出站", labelled(&c.outbound, &c.outbound_type)),
+            ("链路", if c.chain.len() > 1 { c.chain.join(" → ") } else { String::new() }),
+            ("来自", c.from_outbound.clone()),
+        ], theme);
+        let target = section("目标", [
+            ("域名", c.domain.clone()),
+            ("地址", c.destination.clone()),
+            ("协议", protocol_long(c)),
+        ], theme);
+        let process = c.process.as_ref();
+        let source = section("来源", [
+            ("入站", labelled(&c.inbound, &c.inbound_type)),
+            ("地址", c.source.clone()),
+            ("用户", c.user.clone()),
+            ("进程", process.map(|p| {
+                let name = p.name().unwrap_or_default();
+                if p.pid > 0 { format!("{name} · PID {}", p.pid) } else { name.to_owned() }
+            }).unwrap_or_default()),
+            ("账户", process.filter(|p| !p.user_name.is_empty()).map(|p| format!("{}（{}）", p.user_name, p.uid)).unwrap_or_default()),
+        ], theme);
+        // Paths are long: a line of their own across the pane rather than a narrow column.
+        let wide = [
+            ("路径", process.map(|p| p.path.clone()).unwrap_or_default()),
+            ("包名", process.map(|p| p.packages.join(", ")).unwrap_or_default()),
+        ]
+        .into_iter()
+        .filter(|(_, v)| !v.is_empty())
+        .map(|(k, v)| field(k, v, theme))
+        .collect::<Vec<_>>();
+        let measured = self.details_height.clone();
+
+        v_flex()
+            .id("connection-details-content")
+            .relative()
+            .w_full()
+            .px_4()
+            .py_3()
+            .gap_3()
+            .child(header)
+            .child(tiles)
+            .child(h_flex().items_start().gap_4().child(routing).child(target).child(source))
+            .when(!wide.is_empty(), |el| el.child(v_flex().gap_1().children(wide)))
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        let height = f32::from(bounds.size.height);
+                        if (measured.get() - height).abs() > 0.5 {
+                            measured.set(height);
+                            window.refresh();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .with_animation(
+                ElementId::Name(format!("details-{}", c.id).into()),
+                Animation::new(Duration::from_millis(180)).with_easing(|t: f32| 1. - (1. - t).powi(3)),
+                |el, t| el.opacity(t).top(px(4. * (1. - t))),
+            )
+            .into_any_element()
+    }
+}
+
+/// The host in medium weight with its port quieter: `imap.gmail.com:993`. One text run, so it
+/// truncates as a whole.
+fn host_label(c: &Connection, theme: &Theme) -> Div {
+    let host = c.host_name();
+    let text = match c.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    };
+    let host_style = HighlightStyle { font_weight: Some(FontWeight::MEDIUM), ..Default::default() };
+    let port_style = HighlightStyle { color: Some(theme.muted_foreground), ..Default::default() };
+    let styled = StyledText::new(text.clone()).with_highlights([(0..host.len(), host_style), (host.len()..text.len(), port_style)]);
+    div().min_w_0().truncate().child(styled)
+}
+
+/// The sort picker's face: the same capsule as the filter beside it, with the order's name.
+fn sort_trigger(name: &'static str, open: bool, cx: &gpui_kit::App) -> impl IntoElement {
+    let theme = cx.theme();
+    // No id or role of its own: the popover around it takes the press.
+    h_flex()
+        .flex_shrink_0()
+        .h(px(28.))
+        .pl_2p5()
+        .pr_2()
+        .gap_1p5()
+        .rounded_full()
+        .bg(theme.foreground.opacity(if open { 0.09 } else { 0.045 }))
+        .text_size(px(12.))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+        .child(div().text_color(theme.muted_foreground).child(Icon::new(AnyIcon::ArrowDownWideNarrow).size(px(13.))))
+        .child(name)
+        .child(div().text_color(theme.muted_foreground).child(Icon::new(IconName::ChevronDown).size(px(12.))))
+}
+
+/// A right-aligned figure column.
+fn number(width: f32) -> Div {
+    div().w(px(width)).flex_shrink_0().text_right().text_xs().font_features(tabular())
+}
+
+/// How long it has been open: whole seconds while it runs, the real span once closed.
+fn age(c: &Connection, now: i64) -> String {
+    match c.closed_at {
+        Some(closed) => format::duration(closed - c.created_at),
+        None => format::elapsed(format::elapsed_seconds(c.created_at, now)),
     }
 }
 
@@ -164,55 +505,73 @@ fn protocol(c: &Connection) -> String {
     s
 }
 
+/// `TCP · TLS · IPv4`.
+fn protocol_long(c: &Connection) -> String {
+    let ip = (c.ip_version > 0).then(|| format!("IPv{}", c.ip_version));
+    [Some(c.network.to_uppercase()), Some(c.protocol.to_uppercase()), ip]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// A tag with its type as the official clients print it: `香港 01 · VLESS`.
+fn labelled(tag: &str, kind: &str) -> String {
+    match (tag.is_empty(), kind.is_empty()) {
+        (true, _) => String::new(),
+        (false, true) => tag.to_owned(),
+        (false, false) => format!("{tag} · {}", format::outbound_kind(kind)),
+    }
+}
+
 /// The outbound chain (`节点选择 → 自动 → 香港 01`), or the outbound alone.
 fn route(c: &Connection) -> String {
     if c.chain.is_empty() { c.outbound.clone() } else { c.chain.join(" → ") }
 }
 
-fn matches(c: &Connection, query: &str) -> bool {
-    let fields = [&c.domain, &c.destination, &c.source, &c.outbound, &c.rule, &c.inbound, &c.protocol];
-    fields.iter().any(|f| f.to_lowercase().contains(query))
-        || c.chain.iter().any(|f| f.to_lowercase().contains(query))
-        || c.process.as_ref().is_some_and(|p| p.to_lowercase().contains(query))
+/// Any field contains `term` (lowercase).
+fn matches(c: &Connection, term: &str) -> bool {
+    let has = |f: &str| f.to_lowercase().contains(term);
+    let fields = [
+        &c.domain, &c.destination, &c.source, &c.inbound, &c.inbound_type, &c.outbound, &c.outbound_type, &c.rule, &c.network,
+        &c.protocol, &c.user, &c.from_outbound,
+    ];
+    fields.iter().any(|f| has(f))
+        || c.chain.iter().any(|f| has(f))
+        || c.process.as_ref().is_some_and(|p| has(&p.path) || p.packages.iter().any(|n| has(n)) || p.pid.to_string() == term)
 }
 
-fn details(c: &Connection, now: i64, theme: &Theme) -> AnyElement {
-    let mut fields: Vec<(&str, String)> = vec![
-        ("目标", c.destination.clone()),
-        ("域名", c.domain.clone()),
-        ("来源", c.source.clone()),
-        ("协议", protocol(c)),
-        ("入站", c.inbound.clone()),
-        ("规则", c.rule.clone()),
-        ("出站", format!("{} ({})", route(c), c.outbound_type)),
-        ("进程", c.process.clone().unwrap_or_default()),
-        ("流量", format!("↑ {}  ↓ {}", format::bytes(c.up_total), format::bytes(c.down_total))),
-        ("开始", format::clock(c.created_at)),
-    ];
-    match c.closed_at {
-        Some(closed) => fields.push(("关闭", format!("{}（持续 {}）", format::clock(closed), format::duration(closed - c.created_at)))),
-        None => fields.push(("持续", format::duration(now - c.created_at))),
-    }
+/// A figure block of the detail pane: a small quiet label over its value.
+fn tile(label: &'static str, theme: &Theme) -> Div {
     v_flex()
-        .id("connection-details")
-        .role(Role::Group)
-        .aria_label("连接详情")
-        .flex_shrink_0()
-        .max_h(px(220.))
-        .overflow_y_scroll()
-        .p_3()
+        .min_w(px(112.))
+        .px_3()
+        .py_2()
+        .gap_0p5()
+        .rounded_lg()
+        .bg(widgets::node_background(theme))
+        .child(div().text_xs().text_color(theme.muted_foreground).child(label))
+}
+
+/// A titled column of label / value lines; empty values are left out.
+fn section<const N: usize>(title: &'static str, fields: [(&'static str, String); N], theme: &Theme) -> Div {
+    v_flex()
+        .flex_1()
+        .min_w_0()
         .gap_1()
-        .border_t_1()
-        .border_color(theme.border)
-        .bg(theme.secondary.opacity(0.6))
-        .children(fields.into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| {
-            h_flex()
-                .gap_3()
-                .text_xs()
-                .child(div().w(px(36.)).flex_shrink_0().text_color(theme.muted_foreground).child(k))
-                .child(div().flex_1().min_w_0().whitespace_normal().child(v))
-        }))
-        .into_any_element()
+        .child(div().pb_0p5().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(title))
+        .children(fields.into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| field(k, v, theme)))
+}
+
+/// A quiet label and its value, wrapping under itself.
+fn field(label: &'static str, value: String, theme: &Theme) -> Div {
+    h_flex()
+        .items_start()
+        .gap_2()
+        .text_xs()
+        .child(div().w(px(26.)).flex_shrink_0().text_color(theme.muted_foreground).child(label))
+        .child(div().flex_1().min_w_0().whitespace_normal().child(value))
 }
 
 impl Render for ConnectionsView {
@@ -221,35 +580,66 @@ impl Render for ConnectionsView {
         let now = format::now_ms();
         let m = self.model.read(cx);
         let running = m.runtime.traffic.is_some();
+        let rate = m.runtime.traffic.map(|t| (t.up, t.down));
         let (total, active) = {
             let table = m.connections.borrow();
             (table.len(), table.active())
         };
-        let selected = self.selected.as_ref().and_then(|id| m.connections.borrow().get(id).cloned());
+        let current = self.selected.as_ref().and_then(|id| m.connections.borrow().get(id).cloned());
+        if current.is_some() {
+            self.shown = current.clone();
+        } else if self.selected.take().is_some() {
+            // Pruned, or the table was cleared when the core stopped.
+            self.fold_later(cx);
+        }
+        let open = current.is_some();
         let theme = cx.theme().clone();
 
         let model = self.model.clone();
         let toolbar = h_flex()
             .gap_2()
-            .child(
-                widgets::Segmented::new("connection-filter", FILTERS.map(|(_, label)| label),
-                    FILTERS.iter().position(|(f, _)| *f == self.filter).unwrap_or(0),
-                    cx.listener(|this, index: &usize, _, cx| {
-                        this.filter = FILTERS[*index].0;
-                        cx.notify();
-                    })),
-            )
+            .child(widgets::Segmented::new(
+                "connection-filter",
+                FILTERS.map(|(_, label)| label),
+                FILTERS.iter().position(|(f, _)| *f == self.filter).unwrap_or(0),
+                cx.listener(|this, index: &usize, _, cx| {
+                    this.filter = FILTERS[*index].0;
+                    cx.notify();
+                }),
+            ))
+            .child(self.sort_picker(cx))
             .child(div().flex_1().min_w_0().child(Input::new(&self.search).small().cleanable(true)))
             .child(
-                widgets::quiet_button("close-all", cx)
+                Button::new("close-all")
+                    .small()
+                    .danger()
                     .label("全部断开")
                     .disabled(!running || active == 0)
                     .on_click(move |_, _, cx| model.update(cx, |m, cx| m.close_all_connections(cx))),
             );
-        let summary = div()
+
+        let searching = !self.search.read(cx).value().trim().is_empty();
+        let mut counts = format!("活跃 {active} · 已关闭 {}", total - active);
+        if searching {
+            counts.push_str(&format!(" · 显示 {}", self.rows.len()));
+        }
+        let footer = h_flex()
+            .px_3()
+            .py_1p5()
+            .gap_3()
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(theme.border)
             .text_xs()
             .text_color(theme.muted_foreground)
-            .child(format!("活跃 {active} · 已关闭 {} · 显示 {}", total - active, self.rows.len()));
+            .font_features(tabular())
+            .child(div().flex_1().child(counts))
+            .children(rate.map(|(up, down)| {
+                h_flex()
+                    .gap_3()
+                    .child(div().text_color(widgets::up_color()).child(format!("↑ {}", format::rate(up))))
+                    .child(div().text_color(widgets::down_color()).child(format!("↓ {}", format::rate(down))))
+            }));
 
         let list = if self.rows.is_empty() {
             let text = if !running {
@@ -272,7 +662,7 @@ impl Render for ConnectionsView {
             )
             .track_scroll(&self.scroll)
             .size_full();
-                        div().id("connection-list").role(Role::List).aria_label("连接列表").flex_1().min_h_0().child(list).into_any_element()
+            div().id("connection-list").role(Role::List).aria_label("连接列表").flex_1().min_h_0().child(list).into_any_element()
         };
 
         let header = h_flex()
@@ -285,7 +675,7 @@ impl Render for ConnectionsView {
             .text_color(theme.muted_foreground)
             .border_b_1()
             .border_color(theme.border)
-            .child(div().w(px(8.)))
+            .child(div().w(px(DOT_WIDTH)).flex_shrink_0())
             .children(COLUMNS.iter().enumerate().map(|(i, (title, width))| {
                 let cell = div().child(*title);
                 match i {
@@ -294,7 +684,32 @@ impl Render for ConnectionsView {
                     _ => cell.w(px(*width)).flex_shrink_0().text_right(),
                 }
             }))
-            .child(div().w(px(24.)));
+            .child(div().w(px(CLOSE_WIDTH)).flex_shrink_0());
+
+        // Unfolds from the table's foot; keeps the last connection while it folds away.
+        let height = self.details_height.get().min(DETAILS_MAX_HEIGHT);
+        let details = self.shown.clone().map(|c| {
+            div()
+                .id("connection-details")
+                .overflow_y_scroll()
+                .role(Role::Group)
+                .aria_label("连接详情")
+                .flex_shrink_0()
+                .overflow_hidden()
+                .border_t_1()
+                .border_color(theme.border)
+                .bg(theme.secondary.opacity(0.35))
+                .child(self.details(&c, now, &theme, cx))
+                .with_spring(
+                    "details-open",
+                    SpringAnimation::new(widgets::ui_spring()).to(if open { height } else { 0. }).from(0.).with_epsilon(0.5),
+                    // No overshoot past the content: a pane that bulges and snaps back reads as a glitch.
+                    move |el, v| {
+                        let v = v.clamp(0., height.max(0.));
+                        el.h(px(v)).when(v <= 0.5, |el| el.invisible().border_t_0())
+                    },
+                )
+        });
 
         v_flex()
             .size_full()
@@ -302,6 +717,11 @@ impl Render for ConnectionsView {
             .child(toolbar)
             .child(
                 widgets::card(&theme)
+                    .id("connections-card")
+                    .role(Role::Group)
+                    .aria_label("连接")
+                    .track_focus(&self.focus)
+                    .on_key_down(cx.listener(Self::on_key))
                     .p_0()
                     .gap_0()
                     .flex_1()
@@ -309,16 +729,8 @@ impl Render for ConnectionsView {
                     .overflow_hidden()
                     .child(header)
                     .child(list)
-                    .children(selected.map(|c| details(&c, now, &theme)))
-                    .child(
-                        div()
-                            .px_3()
-                            .py_1p5()
-                            .flex_shrink_0()
-                            .border_t_1()
-                            .border_color(theme.border)
-                            .child(summary),
-                    ),
+                    .children(details)
+                    .child(footer),
             )
     }
 }
