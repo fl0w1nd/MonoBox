@@ -1,16 +1,37 @@
-//! The proxy groups page: one card per group, its members as tiles with their delay.
+//! The proxy groups page, after the official Apple client: each group is a section with its
+//! name, kind, member count, a speed test and a disclosure arrow; expanded, its members are a grid
+//! of cards, collapsed a row of dots colored by delay. See `docs/design/proxies.md`.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 use app_state::core::{Group, Item, Snapshot};
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Disableable, IconName, Sizable, Theme, h_flex, v_flex};
+use app_state::format;
+use gpui_kit::component::{Disableable, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    AnimationExt, AnyElement, App, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Role, SharedString,
+    SpringAnimation, StatefulInteractiveElement, Styled, canvas, div, px, radians,
 };
 
-use super::widgets::{card, node_background};
+use super::widgets::{AnyIcon, card, quiet_button, ui_spring};
 use crate::model::Model;
+
+/// The narrowest a node card gets before the grid drops a column.
+const CARD_MIN_WIDTH: f32 = 176.;
+const CARD_GAP: f32 = 10.;
+
+/// The natural heights of a group's two bodies, measured as they are laid out, for the fold to
+/// spring between.
+#[derive(Clone, Copy, Default)]
+pub struct Measured {
+    dots: f32,
+    grid: f32,
+}
+
+/// Per group tag; kept by the main view across frames.
+pub type Heights = Rc<RefCell<HashMap<String, Measured>>>;
 
 /// The official clients' thresholds: under 800 ms good, under 1500 ms medium.
 fn delay_color(delay: u32, theme: &Theme) -> Hsla {
@@ -21,111 +42,255 @@ fn delay_color(delay: u32, theme: &Theme) -> Hsla {
     }
 }
 
-pub fn groups(model: &Entity<Model>, runtime: &Snapshot, theme: &Theme) -> AnyElement {
+/// `width` is the content width the page gets, for the number of columns.
+pub fn groups(model: &Entity<Model>, runtime: &Snapshot, heights: &Heights, width: Pixels, theme: &Theme, cx: &App) -> AnyElement {
     if runtime.groups.is_empty() {
         let text = if runtime.traffic.is_some() { "这个配置没有代理组。" } else { "核心运行后显示代理组。" };
         return card(theme).child(div().text_sm().text_color(theme.muted_foreground).child(text)).into_any_element();
     }
+    let columns = ((f32::from(width) + CARD_GAP) / (CARD_MIN_WIDTH + CARD_GAP)).floor().max(1.) as u16;
     v_flex()
-        .id("groups")
-        .role(Role::List)
-        .aria_label("代理组")
-        .gap_4()
-        .children(runtime.groups.iter().enumerate().map(|(i, g)| group(model, i, g, runtime, theme)))
+        .gap_6()
+        .child(toolbar(model, runtime, theme, cx))
+        .child(
+            v_flex()
+                .id("groups")
+                .role(Role::List)
+                .aria_label("代理组")
+                .gap_6()
+                .children(runtime.groups.iter().enumerate().map(|(i, g)| group(model, i, g, runtime, heights, columns, theme))),
+        )
         .into_any_element()
 }
 
-fn group(model: &Entity<Model>, i: usize, g: &Group, runtime: &Snapshot, theme: &Theme) -> impl IntoElement {
+/// How many groups and nodes there are, and expanding or collapsing them all at once.
+fn toolbar(model: &Entity<Model>, runtime: &Snapshot, theme: &Theme, cx: &App) -> impl IntoElement {
+    let nodes: usize = runtime.groups.iter().map(|g| g.items.len()).sum();
+    let all_expanded = runtime.groups.iter().all(|g| g.expanded);
+    let all_collapsed = runtime.groups.iter().all(|g| !g.expanded);
+    let (expand_model, collapse_model) = (model.clone(), model.clone());
+    h_flex()
+        .gap_1()
+        .child(
+            div()
+                .flex_1()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(format!("{} 个策略组 · {nodes} 个节点", runtime.groups.len())),
+        )
+        .child(
+            quiet_button("expand-all", cx)
+                .icon(Icon::new(AnyIcon::ChevronsUpDown))
+                .label("全部展开")
+                .disabled(all_expanded)
+                .on_click(move |_, _, cx| expand_model.update(cx, |m, cx| m.set_all_expanded(true, cx))),
+        )
+        .child(
+            quiet_button("collapse-all", cx)
+                .icon(Icon::new(AnyIcon::ChevronsDownUp))
+                .label("全部收起")
+                .disabled(all_collapsed)
+                .on_click(move |_, _, cx| collapse_model.update(cx, |m, cx| m.set_all_expanded(false, cx))),
+        )
+}
+
+fn group(
+    model: &Entity<Model>,
+    i: usize,
+    g: &Group,
+    runtime: &Snapshot,
+    heights: &Heights,
+    columns: u16,
+    theme: &Theme,
+) -> impl IntoElement {
+    let muted = theme.muted_foreground;
+    // 0 folded, 1 unfolded; the header and the body share one motion.
+    let fold = || SpringAnimation::new(ui_spring()).to(if g.expanded { 1.0_f32 } else { 0. });
+    let spring_id = |part: &str| SharedString::from(format!("{part}-{}", g.tag));
     let testing = runtime.testing.contains(&g.tag);
     let (toggle_model, test_model) = (model.clone(), model.clone());
     let (toggle_tag, test_tag) = (g.tag.clone(), g.tag.clone());
-    let selected_delay = g.items.iter().find(|item| item.tag == g.selected).and_then(|item| item.delay);
+
+    let test = div()
+        .id(("url-test", i))
+        .role(Role::Button)
+        .aria_label(SharedString::from(format!("测速 {}", g.tag)))
+        .flex_shrink_0()
+        .p_1()
+        .rounded_md()
+        .text_color(theme.primary)
+        .child(Icon::new(AnyIcon::Zap).size(px(16.)))
+        .when(testing, |el| el.opacity(0.35))
+        .when(!testing, |el| {
+            el.cursor_pointer().hover(|s| s.bg(theme.list_hover)).on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                test_model.update(cx, |m, cx| m.url_test(&test_tag, cx))
+            })
+        });
+
     let header = h_flex()
         .id(("group-header", i))
         .role(Role::Button)
         .aria_label(SharedString::from(format!("{} {}", if g.expanded { "收起" } else { "展开" }, g.tag)))
+        .aria_expanded(g.expanded)
         .gap_2()
         .cursor_pointer()
         .on_click(move |_, _, cx| toggle_model.update(cx, |m, cx| m.toggle_group(&toggle_tag, cx)))
-        .child(div().text_color(theme.muted_foreground).child(if g.expanded {
-            IconName::ChevronDown
-        } else {
-            IconName::ChevronRight
-        }))
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(g.tag.clone()))
+        .child(div().min_w_0().truncate().text_base().font_weight(FontWeight::SEMIBOLD).child(g.tag.clone()))
+        .child(div().flex_shrink_0().text_sm().text_color(muted).child(format::outbound_kind(&g.kind)))
+        .child(div().flex_1())
+        // Collapsed, the dots alone do not say which node is in use.
         .child(
             div()
-                .px_1p5()
-                .rounded_sm()
-                .bg(theme.secondary)
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(g.kind.clone()),
-        )
-        .child(div().text_xs().text_color(theme.muted_foreground).child(format!("{} 个", g.items.len())))
-        .child(div().flex_1())
-        .child(div().max_w(px(220.)).truncate().text_sm().child(g.selected.clone()))
-        .children(selected_delay.map(|d| delay_text(d, theme)))
-        .child(
-            Button::new(("url-test", i))
-                .ghost()
-                .xsmall()
-                .icon(IconName::RefreshCw)
-                .label("测速")
-                .loading(testing)
-                .disabled(testing)
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    test_model.update(cx, |m, cx| m.url_test(&test_tag, cx))
+                .max_w(px(220.))
+                .truncate()
+                .text_sm()
+                .text_color(muted)
+                .child(g.selected.clone())
+                .with_spring(spring_id("fold-selected"), fold(), |el, v| {
+                    let shown = (1. - v).clamp(0., 1.);
+                    el.opacity(shown).when(shown <= 0.001, |el| el.invisible())
                 }),
-        );
-    card(theme)
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .min_w(px(24.))
+                .px_2()
+                .rounded_full()
+                .bg(theme.foreground.opacity(0.06))
+                .text_xs()
+                .text_center()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(muted)
+                .child(g.items.len().to_string()),
+        )
+        .child(test)
+        .child(div().flex_shrink_0().p_1().text_color(muted).with_spring(spring_id("fold-chevron"), fold(), |el, v| {
+            el.child(Icon::new(IconName::ChevronDown).size(px(16.)).rotate(radians(std::f32::consts::PI * v.clamp(0., 1.))))
+        }));
+
+    // Both bodies stay laid out, stacked, so each keeps a measured height; the box between them
+    // springs from one height to the other and clips, the grid fading in as the dots fade out.
+    let grid = div()
+        .id(("nodes", i))
+        .role(Role::RadioGroup)
+        .aria_label(SharedString::from(g.tag.clone()))
+        .grid()
+        .grid_cols(columns)
+        .gap(px(CARD_GAP))
+        .children(g.items.iter().enumerate().map(|(j, item)| node(model, (i, j), g, item, theme)));
+    let dots = h_flex()
+        .flex_wrap()
+        .gap(px(5.))
+        .children(g.items.iter().map(|item| node_dot(item, item.tag == g.selected, theme)));
+    let measured = heights.borrow().get(&g.tag).copied().unwrap_or_default();
+    let (grid_heights, dots_heights) = (heights.clone(), heights.clone());
+    let (grid_tag, dots_tag) = (g.tag.clone(), g.tag.clone());
+    let body = div().relative().overflow_hidden().with_spring(spring_id("fold"), fold(), move |el, v| {
+        // No overshoot past the content: a box that bulges and snaps back reads as a glitch.
+        let open: f32 = v.clamp(0., 1.);
+        // The dots are gone by the first third of the unfold and back in the last third of the fold.
+        let dots_shown = (1. - open * 3.).max(0.);
+        el.h(px(measured.dots + (measured.grid - measured.dots) * open))
+            .child(layer(grid, open, move |h| &mut h.grid, grid_heights, grid_tag))
+            .child(layer(dots, dots_shown, move |h| &mut h.dots, dots_heights, dots_tag))
+    });
+
+    v_flex()
         .id(("group", i))
         .role(Role::ListItem)
         .aria_label(SharedString::from(g.tag.clone()))
+        .gap_3()
         .child(header)
-        .when(g.expanded, |el| {
-            el.child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .children(g.items.iter().enumerate().map(|(j, item)| group_item(model, (i, j), g, item, theme))),
+        .child(body)
+}
+
+/// One of a group's bodies at the top of the folding box, faded to `shown`, its natural height
+/// written to `slot` of the group's [`Measured`]. A body faded out is hidden, so its cards take
+/// no clicks; it stays laid out and measured.
+fn layer(
+    body: impl IntoElement,
+    shown: f32,
+    slot: impl Fn(&mut Measured) -> &mut f32 + 'static,
+    heights: Heights,
+    tag: String,
+) -> impl IntoElement {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .child(div().opacity(shown).when(shown <= 0.001, |el| el.invisible()).child(body))
+        .child(
+            canvas(
+                move |bounds, window, _| {
+                    let height = f32::from(bounds.size.height);
+                    let mut heights = heights.borrow_mut();
+                    let value = slot(heights.entry(tag).or_default());
+                    if (*value - height).abs() > 0.5 {
+                        *value = height;
+                        window.refresh();
+                    }
+                },
+                |_, _, _, _| {},
             )
-        })
+            .absolute()
+            .inset_0(),
+        )
 }
 
 fn delay_text(delay: u32, theme: &Theme) -> impl IntoElement {
-    div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(delay_color(delay, theme)).child(format!("{delay} ms"))
+    div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(delay_color(delay, theme)).child(format!("{delay}ms"))
 }
 
-fn group_item(model: &Entity<Model>, id: (usize, usize), g: &Group, item: &Item, theme: &Theme) -> impl IntoElement {
+/// A member of an expanded group: its name, then its kind and delay.
+fn node(model: &Entity<Model>, id: (usize, usize), g: &Group, item: &Item, theme: &Theme) -> impl IntoElement {
     let selected = item.tag == g.selected;
     let clickable = g.selectable && !selected;
     let (model, group_tag, item_tag) = (model.clone(), g.tag.clone(), item.tag.clone());
+    let surface = theme.background;
     v_flex()
-        .id(SharedString::from(format!("item-{}-{}", id.0, id.1)))
-        .role(Role::Button)
+        .id(SharedString::from(format!("node-{}-{}", id.0, id.1)))
+        .role(Role::RadioButton)
         .aria_label(SharedString::from(item.tag.clone()))
-        .w(px(168.))
-        .gap_1()
+        .aria_selected(selected)
+        .min_w_0()
         .px_3()
-        .py_2()
-        .rounded_lg()
+        .py_2p5()
+        .gap_1()
+        .rounded_xl()
         .border_1()
-        .border_color(if selected { theme.primary } else { theme.border })
-        .bg(if selected { theme.list_active } else { node_background(theme) })
+        .shadow_xs()
+        .when(selected, |el| el.border_color(theme.primary).bg(surface.blend(theme.primary.opacity(0.07))))
+        .when(!selected, |el| el.border_color(theme.border.opacity(0.7)).bg(surface))
         .when(clickable, |el| {
             el.cursor_pointer()
-                .hover(|s| s.bg(theme.list_hover))
+                .hover(|s| s.bg(surface.blend(theme.foreground.opacity(0.03))).border_color(theme.foreground.opacity(0.15)))
+                .active(|s| s.bg(surface.blend(theme.foreground.opacity(0.06))))
                 .on_click(move |_, _, cx: &mut App| model.update(cx, |m, cx| m.select_outbound(&group_tag, &item_tag, cx)))
         })
-        .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(item.tag.clone()))
+        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(item.tag.clone()))
         .child(
             h_flex()
-                .justify_between()
+                .gap_2()
                 .text_xs()
-                .child(div().text_color(theme.muted_foreground).child(item.kind.clone()))
+                .child(div().flex_1().min_w_0().truncate().text_color(theme.muted_foreground).child(format::outbound_kind(&item.kind)))
                 .children(item.delay.map(|d| delay_text(d, theme))),
         )
 }
 
+/// A member of a collapsed group: a dot colored by its delay, grey untested; the selected one
+/// has a white center.
+fn node_dot(item: &Item, selected: bool, theme: &Theme) -> impl IntoElement {
+    let color = item.delay.map_or(theme.muted_foreground.opacity(0.55), |d| delay_color(d, theme));
+    div()
+        .flex_shrink_0()
+        .size(px(10.))
+        .rounded(px(3.))
+        .bg(color)
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(selected, |el| el.child(div().size(px(4.)).rounded_full().bg(gpui_kit::white())))
+}

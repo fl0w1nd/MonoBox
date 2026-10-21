@@ -306,6 +306,14 @@ impl Model {
         self.report(call, cx);
     }
 
+    pub fn set_all_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
+        let tags: Vec<_> = self.runtime.groups.iter().filter(|g| g.expanded != expanded).map(|g| g.tag.clone()).collect();
+        for tag in tags {
+            let call = self.core.set_expanded(tag, expanded);
+            self.report(call, cx);
+        }
+    }
+
     pub fn set_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
         let call = self.core.set_mode(mode.to_owned());
         self.report(call, cx);

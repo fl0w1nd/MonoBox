@@ -88,6 +88,7 @@ pub struct MainView {
     logs: Entity<LogsView>,
     pinned_scroll: ScrollHandle,
     pinned_selection: Option<(Option<String>, String, usize)>,
+    group_heights: proxies::Heights,
     page_scroll: [ScrollHandle; 7],
     visible_pages: Vec<Page>,
     page_transition: Option<Task<()>>,
@@ -103,7 +104,7 @@ impl MainView {
         let logs = cx.new(|cx| LogsView::new(model.clone(), window, cx));
         Self {
             model, page: Page::Overview, top_by: TopBy::Host, connections, logs,
-            pinned_scroll: ScrollHandle::new(), pinned_selection: None,
+            pinned_scroll: ScrollHandle::new(), pinned_selection: None, group_heights: Default::default(),
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             visible_pages: vec![Page::Overview], page_transition: None,
         }
@@ -470,7 +471,9 @@ impl MainView {
 }
 
 impl Render for MainView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The page's width: the window less the sidebar and the page's side padding.
+        let content_width = window.viewport_size().width - px(208. + 2. * 24.);
         let m = self.model.read(cx);
         let theme = cx.theme();
         let pinned_selection = (self.page == Page::Overview)
@@ -504,7 +507,7 @@ impl Render for MainView {
                 Page::Overview => scrolling(page, overview::overview(&self.model, m, self.top_by, &self.pinned_scroll, theme, cx)),
                 Page::Connections => self.connections.clone().into_any_element(),
                 Page::Logs => self.logs.clone().into_any_element(),
-                Page::Proxies => scrolling(page, proxies::groups(&self.model, &m.runtime, theme)),
+                Page::Proxies => scrolling(page, proxies::groups(&self.model, &m.runtime, &self.group_heights, content_width, theme, cx)),
                 Page::Profiles => scrolling(page, profiles::profiles(&self.model, m, theme, cx)),
                 Page::System => scrolling(page, system::system(&self.model, m, theme, cx)),
                 Page::About => scrolling(page, about::about(m, theme)),
