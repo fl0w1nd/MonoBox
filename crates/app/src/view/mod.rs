@@ -1,6 +1,7 @@
-//! The main window: a sidebar of pages (overview, connections, log, proxy groups, profiles) with
-//! the core's controls at its foot, and the page under a header with status pills.
+//! The main window: a sidebar of pages (overview, connections, log, proxy groups, profiles, system, about)
+//! with the core's controls at its foot, and the page under a header with status pills.
 
+mod about;
 mod connections;
 mod logs;
 mod overview;
@@ -38,6 +39,7 @@ pub(crate) enum Page {
     Proxies,
     Profiles,
     System,
+    About,
 }
 
 impl Page {
@@ -49,6 +51,7 @@ impl Page {
             Page::Proxies => "策略组",
             Page::Profiles => "配置",
             Page::System => "系统",
+            Page::About => "关于",
         }
     }
 
@@ -60,6 +63,7 @@ impl Page {
             Page::Proxies => IconName::Globe,
             Page::Profiles => IconName::FileText,
             Page::System => IconName::Settings,
+            Page::About => IconName::Info,
         }
     }
 }
@@ -68,7 +72,7 @@ impl Page {
 const NAV: [(&str, &[Page]); 3] = [
     ("活动", &[Page::Overview, Page::Connections, Page::Logs]),
     ("代理", &[Page::Proxies]),
-    ("设置", &[Page::Profiles, Page::System]),
+    ("设置", &[Page::Profiles, Page::System, Page::About]),
 ];
 
 pub struct MainView {
@@ -79,7 +83,7 @@ pub struct MainView {
     logs: Entity<LogsView>,
     pinned_scroll: ScrollHandle,
     pinned_selection: Option<(Option<String>, String, usize)>,
-    page_scroll: [ScrollHandle; 6],
+    page_scroll: [ScrollHandle; 7],
     visible_pages: Vec<Page>,
     page_transition: Option<Task<()>>,
 }
@@ -498,6 +502,7 @@ impl Render for MainView {
                 Page::Proxies => scrolling(page, proxies::groups(&self.model, &m.runtime, theme)),
                 Page::Profiles => scrolling(page, profiles::profiles(&self.model, m, theme, cx)),
                 Page::System => scrolling(page, system::system(&self.model, m, theme, cx)),
+                Page::About => scrolling(page, about::about(m, theme)),
             };
             v_flex()
                 .id(page.title())
