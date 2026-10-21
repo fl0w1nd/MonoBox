@@ -36,6 +36,12 @@ impl PickerItem {
         Self { label: value.clone(), value, detail: None }
     }
 
+    /// Shown in place of the value.
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = label.into();
+        self
+    }
+
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
         self

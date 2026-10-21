@@ -1,20 +1,26 @@
 //! The app's state as a GPUI entity: app-state's profiles and helper connection, mirrored into
 //! fields the window and the tray render, and the actions both trigger.
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
+use std::path::PathBuf;
+use std::time::Duration;
 
-use app_state::core::{Connections, Core, Logs, Snapshot};
+use app_state::core::{Connections, Core, Deprecated, Logs, Snapshot};
 use app_state::helper::{Connection, Helper};
 use app_state::installer::{self, Bundled, Outdated};
-use app_state::profiles::{Profile, Profiles, Settings};
-use gpui_kit::{Context, PathPromptOptions, SharedString};
-use helper_api::proto::{CoreState, SystemProxyState};
+use app_state::format;
+use app_state::profiles::{DEFAULT_ID, Profile, ProfileId, Profiles, ProxyKind, Remote, Settings, Source};
+use app_state::remote::{self, Downloader};
+use gpui_kit::{ClipboardItem, Context, PathPromptOptions, SharedString, Task};
+use helper_api::proto::{CoreState, SystemProxyState, WorkingDirectory};
 use tokio::sync::watch;
 
 pub struct Model {
     helper: Helper,
     core: Core,
     profiles: Profiles,
+    downloader: Downloader,
     pub settings: Settings,
     pub list: Vec<Profile>,
     pub connection: Connection,
@@ -39,6 +45,36 @@ pub struct Model {
     pub outdated: Outdated,
     /// The administrator dialog or the install script is running.
     pub installing: bool,
+    /// Remote profiles being downloaded.
+    pub updating: HashSet<ProfileId>,
+    /// Why a remote profile's last update failed, and when; cleared by a successful one.
+    pub update_errors: HashMap<ProfileId, UpdateError>,
+    /// Deprecated features of the running profile still to be shown, one alert at a time.
+    pub deprecated: VecDeque<Deprecated>,
+    /// The core process (generation) whose deprecated features were looked at.
+    deprecated_seen: Option<u64>,
+    /// The core's working directory, once asked (core page).
+    pub work_dir: Option<Result<WorkingDirectory, String>>,
+}
+
+#[derive(Clone)]
+pub struct UpdateError {
+    pub at: i64,
+    pub text: SharedString,
+}
+
+/// What the new-profile dialog asks for.
+pub struct NewProfile {
+    /// Empty: named after the file or the URL's host.
+    pub name: String,
+    pub kind: NewKind,
+}
+
+pub enum NewKind {
+    /// Local, starting from the built-in profile.
+    Blank,
+    File(PathBuf),
+    Remote { url: String, auto_update: bool, interval_minutes: u32 },
 }
 
 #[derive(Clone)]
@@ -57,16 +93,20 @@ impl Message {
 }
 
 impl Model {
-    pub fn new(helper: Helper, core: Core, profiles: Profiles, cx: &mut Context<Self>) -> Self {
+    pub fn new(helper: Helper, core: Core, profiles: Profiles, downloader: Downloader, cx: &mut Context<Self>) -> Self {
         mirror(helper.connection(), cx, |m, c, cx| {
             let reconnected = matches!(c, Connection::Connected { .. }) && !m.connected();
             m.connection = c;
             if reconnected {
                 m.check_outdated(cx);
+                m.refresh_work_dir(cx);
             }
         });
         mirror(helper.system_proxy(), cx, |m, p, _| m.proxy = p);
-        mirror(core.snapshot(), cx, |m, s, _| m.runtime = s);
+        mirror(core.snapshot(), cx, |m, s, _| {
+            m.queue_deprecated(&s);
+            m.runtime = s;
+        });
         watch_changes(core.connections(), cx);
         let settings = profiles.settings();
         let mut model = Self {
@@ -78,6 +118,7 @@ impl Model {
             helper,
             core,
             profiles,
+            downloader,
             settings,
             list: Vec::new(),
             busy: false,
@@ -86,10 +127,16 @@ impl Model {
             bundled_core: None,
             outdated: Outdated::default(),
             installing: false,
+            updating: HashSet::new(),
+            update_errors: HashMap::new(),
+            deprecated: VecDeque::new(),
+            deprecated_seen: None,
+            work_dir: None,
         };
         model.reload();
         model.check_outdated(cx);
         model.read_bundled_core(cx);
+        model.schedule_updates(cx);
         model
     }
 
@@ -110,6 +157,81 @@ impl Model {
         }
     }
 
+    /// Once per core process, as sing-box for Apple does after connecting: its deprecated
+    /// features, unless turned off.
+    fn queue_deprecated(&mut self, snapshot: &Snapshot) {
+        let (Some(list), Connection::Connected { status, .. }) = (&snapshot.deprecated, &self.connection) else { return };
+        if self.deprecated_seen.replace(status.generation) == Some(status.generation) {
+            return;
+        }
+        if !self.settings.disable_deprecated_warnings {
+            self.deprecated.extend(list.iter().cloned());
+        }
+    }
+
+    /// The deprecated feature to show next.
+    pub fn take_deprecated(&mut self) -> Option<Deprecated> {
+        self.deprecated.pop_front()
+    }
+
+    pub fn set_disable_deprecated_warnings(&mut self, disable: bool, cx: &mut Context<Self>) {
+        self.settings.disable_deprecated_warnings = disable;
+        if disable {
+            self.deprecated.clear();
+        }
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Asks the helper how big the core's working directory is.
+    pub fn refresh_work_dir(&mut self, cx: &mut Context<Self>) {
+        if !self.connected() {
+            self.work_dir = None;
+            return;
+        }
+        let call = self.helper.working_directory();
+        cx.spawn(async move |this, cx| {
+            let result = call.await;
+            this.update(cx, |m, cx| {
+                m.work_dir = Some(result);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Empties the core's working directory (cache file, downloaded rule sets…), stopping the
+    /// core first when `stop`.
+    pub fn clean_work_dir(&mut self, stop: bool, cx: &mut Context<Self>) {
+        let stopping = stop.then(|| self.helper.stop());
+        let clean = self.helper.clean_working_directory();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = async {
+                if let Some(stopping) = stopping {
+                    stopping.await?;
+                }
+                clean.await
+            }
+            .await;
+            this.update(cx, |m, cx| {
+                m.busy = false;
+                match result {
+                    Ok(dir) => {
+                        m.work_dir = Some(Ok(dir));
+                        m.say("已清空工作目录", cx);
+                    }
+                    Err(error) => m.fail(error),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub fn connected(&self) -> bool {
         matches!(self.connection, Connection::Connected { .. })
     }
@@ -123,15 +245,23 @@ impl Model {
     }
 
     fn reload(&mut self) {
-        match self.profiles.list() {
-            Ok(list) => self.list = list,
-            Err(error) => self.fail(error.to_string()),
-        }
-        let selected_exists = self.settings.selected.as_ref().is_some_and(|s| self.list.iter().any(|p| &p.name == s));
+        self.list = self.profiles.list();
+        let selected_exists = self.settings.selected.is_some_and(|id| self.list.iter().any(|p| p.id == id));
         if !selected_exists {
-            self.settings.selected = self.list.first().map(|p| p.name.clone());
+            self.settings.selected = self.list.first().map(|p| p.id);
             self.save_settings();
         }
+        self.updating.retain(|id| self.list.iter().any(|p| p.id == *id));
+        self.update_errors.retain(|id, _| self.list.iter().any(|p| p.id == *id));
+    }
+
+    pub fn profile(&self, id: ProfileId) -> Option<&Profile> {
+        self.list.iter().find(|p| p.id == id)
+    }
+
+    /// The profile Start uses.
+    pub fn selected_profile(&self) -> Option<&Profile> {
+        self.settings.selected.and_then(|id| self.profile(id))
     }
 
     fn save_settings(&mut self) {
@@ -176,8 +306,8 @@ impl Model {
         cx.notify();
     }
 
-    pub fn select(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.settings.selected = Some(name.to_owned());
+    pub fn select(&mut self, id: ProfileId, cx: &mut Context<Self>) {
+        self.settings.selected = Some(id);
         self.save_settings();
         cx.notify();
     }
@@ -187,17 +317,19 @@ impl Model {
         cx.notify();
     }
 
-    /// Picks the profile Start uses; a running core switches to it at once.
-    pub fn pick_profile(&mut self, name: &str, cx: &mut Context<Self>) {
-        if self.settings.selected.as_deref() == Some(name) {
+    /// Picks the profile Start uses; a running core switches to it at once (as the official
+    /// clients reload the service).
+    pub fn pick_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) {
+        if self.settings.selected == Some(id) {
             return;
         }
-        self.select(name, cx);
+        self.select(id, cx);
         if self.running() {
             self.start(cx);
         }
     }
 
+    /// Asks for JSON files and imports each as a local profile.
     pub fn import(&mut self, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -207,20 +339,199 @@ impl Model {
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
+            this.update(cx, |m, cx| m.import_paths(paths, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Imports files (picked, or dropped on the window) as local profiles; the first becomes the
+    /// selected one.
+    pub fn import_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let mut imported = Vec::new();
+        for path in paths {
+            match self.profiles.import(&path, None) {
+                Ok(id) => imported.push(id),
+                Err(error) => self.fail(format!("{} 导入失败：{error}", path.display())),
+            }
+        }
+        self.reload();
+        if let Some(&first) = imported.first() {
+            let names: Vec<_> = imported.iter().filter_map(|id| self.profile(*id)).map(|p| p.name.clone()).collect();
+            self.settings.selected = Some(first);
+            self.save_settings();
+            self.say(format!("已导入 {}", names.join("、")), cx);
+        }
+        cx.notify();
+    }
+
+    /// Creates a profile; a remote one is downloaded first and not created if that fails. The new
+    /// profile becomes the selected one (switched to if the core runs, like picking it). Resolves
+    /// with what went wrong, for the dialog to show.
+    pub fn create(&mut self, request: NewProfile, cx: &mut Context<Self>) -> Task<Result<ProfileId, String>> {
+        let name = request.name.trim().to_owned();
+        let check = self.checker();
+        let content = match request.kind {
+            NewKind::Blank => {
+                let name = if name.is_empty() { "新配置".to_owned() } else { name };
+                let result = self.profiles.create(&name, Source::Local, app_state::profiles::DEFAULT_CONFIG).map_err(|e| e.to_string());
+                return Task::ready(self.created(result, cx));
+            }
+            NewKind::File(path) => {
+                let result = self.profiles.import(&path, Some(&name)).map_err(|e| e.to_string());
+                return Task::ready(self.created(result, cx));
+            }
+            NewKind::Remote { url, auto_update, interval_minutes } => {
+                if let Err(error) = remote::check_url(&url) {
+                    return Task::ready(Err(error));
+                }
+                let url = url.trim().to_owned();
+                let name = if name.is_empty() { remote::name_from_url(&url).unwrap_or_else(|| "远程配置".into()) } else { name };
+                let fetch = self.downloader.fetch(url.clone(), self.download_proxy(), self.core_version());
+                let source = Source::Remote(Remote::new(url, auto_update, interval_minutes));
+                (name, source, fetch)
+            }
+        };
+        let (name, source, fetch) = content;
+        cx.spawn(async move |this, cx| {
+            let text = fetch.await?;
+            let text = blocking(move || check(&text).map(|()| text)).await?;
             this.update(cx, |m, cx| {
-                let mut imported = Vec::new();
-                for path in paths {
-                    match m.profiles.import(&path) {
-                        Ok(name) => imported.push(name),
-                        Err(error) => m.fail(format!("{} 导入失败：{error}", path.display())),
+                let result = m.profiles.create(&name, source, &text).and_then(|id| {
+                    m.profiles.store_download(id, &text, format::now_ms())?;
+                    Ok(id)
+                });
+                m.created(result.map_err(|e| e.to_string()), cx)
+            })
+            .map_err(|e| e.to_string())?
+        })
+    }
+
+    fn created(&mut self, result: Result<ProfileId, String>, cx: &mut Context<Self>) -> Result<ProfileId, String> {
+        let id = result?;
+        self.reload();
+        let name = self.profile(id).map(|p| p.name.clone()).unwrap_or_default();
+        self.say(format!("已创建 {name}"), cx);
+        self.pick_profile(id, cx);
+        cx.notify();
+        Ok(id)
+    }
+
+    /// Renames a profile and changes its remote settings.
+    pub fn edit(&mut self, id: ProfileId, name: &str, source: Source, cx: &mut Context<Self>) -> Result<(), String> {
+        if let Source::Remote(remote) = &source {
+            remote::check_url(&remote.url)?;
+        }
+        let url_changed = matches!((self.profile(id).and_then(Profile::remote), &source), (Some(old), Source::Remote(new)) if old.url.trim() != new.url.trim());
+        let source = match source {
+            Source::Remote(remote) => Source::Remote(Remote { url: remote.url.trim().to_owned(), ..remote }),
+            local => local,
+        };
+        let name = self.profiles.edit(id, name, source).map_err(|e| e.to_string())?;
+        self.reload();
+        self.say(format!("已保存 {name}"), cx);
+        // The content no longer matches the URL.
+        if url_changed {
+            self.update_errors.remove(&id);
+            self.update_remote(id, true, cx);
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn read_profile(&self, id: ProfileId) -> Result<String, String> {
+        self.profiles.read(id).map_err(|e| e.to_string())
+    }
+
+    /// Checks and saves a local profile's content; the running core reloads if it is the
+    /// selected one.
+    pub fn save_content(&mut self, id: ProfileId, content: String, cx: &mut Context<Self>) -> Task<Result<(), String>> {
+        let check = self.checker();
+        cx.spawn(async move |this, cx| {
+            let content = blocking(move || check(&content).map(|()| content)).await?;
+            this.update(cx, |m, cx| {
+                m.profiles.write(id, &content).map_err(|e| e.to_string())?;
+                m.reload();
+                let name = m.profile(id).map(|p| p.name.clone()).unwrap_or_default();
+                m.say(format!("已保存 {name}"), cx);
+                m.reload_if_running(id, cx);
+                cx.notify();
+                Ok(())
+            })
+            .map_err(|e| e.to_string())?
+        })
+    }
+
+    /// Checks a profile's content the way Start would: it parses, and the bundled sing-box (when
+    /// there is one) accepts it.
+    fn checker(&self) -> impl FnOnce(&str) -> Result<(), String> + Send + 'static {
+        let bundled = self.bundled.clone();
+        move |content| {
+            if !content.trim_start().starts_with('{') {
+                return Err("不是 sing-box 配置（JSON）。订阅链接要能直接返回 sing-box 格式".into());
+            }
+            app_state::profiles::validate(content).map_err(|e| e.to_string())?;
+            match bundled {
+                Some(bundled) => bundled.check_config(content),
+                None => Ok(()),
+            }
+        }
+    }
+
+    /// The running core's own proxy, for downloads while it runs (the official app's downloads go
+    /// through its tunnel); the downloader falls back to a direct connection.
+    fn download_proxy(&self) -> Option<String> {
+        if self.core_state() != Some(CoreState::Started) {
+            return None;
+        }
+        let inbound = self.selected_profile()?.proxy_inbound.clone()?;
+        let host = if inbound.host.contains(':') { format!("[{}]", inbound.host) } else { inbound.host };
+        let scheme = match inbound.kind {
+            ProxyKind::Mixed | ProxyKind::Http => "http",
+            ProxyKind::Socks => "socks5h",
+        };
+        Some(format!("{scheme}://{host}:{}", inbound.port))
+    }
+
+    /// Downloads a remote profile again. `manual` reports the result as a toast; an automatic
+    /// update only records a failure, shown on its row.
+    pub fn update_remote(&mut self, id: ProfileId, manual: bool, cx: &mut Context<Self>) {
+        let Some(remote) = self.profile(id).and_then(Profile::remote).cloned() else { return };
+        if !self.updating.insert(id) {
+            return;
+        }
+        cx.notify();
+        let fetch = self.downloader.fetch(remote.url, self.download_proxy(), self.core_version());
+        let check = self.checker();
+        cx.spawn(async move |this, cx| {
+            let result = async {
+                let text = fetch.await?;
+                blocking(move || check(&text).map(|()| text)).await
+            }
+            .await;
+            this.update(cx, |m, cx| {
+                m.updating.remove(&id);
+                let result = result.and_then(|text| m.profiles.store_download(id, &text, format::now_ms()).map_err(|e| e.to_string()));
+                m.reload();
+                let name = m.profile(id).map(|p| p.name.clone()).unwrap_or_default();
+                match result {
+                    Ok(changed) => {
+                        m.update_errors.remove(&id);
+                        tracing::info!(name, changed, "updated remote profile");
+                        if manual {
+                            m.say(if changed { format!("已更新 {name}") } else { format!("{name} 没有变化") }, cx);
+                        }
+                        if changed {
+                            m.reload_if_running(id, cx);
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(name, %error, "updating remote profile");
+                        m.update_errors.insert(id, UpdateError { at: format::now_ms(), text: error.clone().into() });
+                        if manual {
+                            m.fail(format!("{name} 更新失败：{error}"));
+                        }
                     }
                 }
-                if let Some(first) = imported.first() {
-                    m.settings.selected = Some(first.clone());
-                    m.save_settings();
-                    m.say(format!("已导入 {}", imported.join("、")), cx);
-                }
-                m.reload();
                 cx.notify();
             })
             .ok();
@@ -228,10 +539,77 @@ impl Model {
         .detach();
     }
 
-    pub fn remove(&mut self, name: &str, cx: &mut Context<Self>) {
-        match self.profiles.remove(name) {
+    /// Updates every remote profile.
+    pub fn update_all(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<_> = self.list.iter().filter(|p| p.remote().is_some()).map(|p| p.id).collect();
+        for id in ids {
+            self.update_remote(id, true, cx);
+        }
+    }
+
+    /// Every minute, the remote profiles whose interval has passed update themselves.
+    fn schedule_updates(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            // Give the helper connection a moment, so a download can use the running core.
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+            loop {
+                let alive = this.update(cx, |m, cx| {
+                    let now = format::now_ms();
+                    let due: Vec<_> = m
+                        .list
+                        .iter()
+                        .filter(|p| p.remote().is_some_and(|r| r.due(now, m.update_errors.get(&p.id).map(|e| e.at))))
+                        .map(|p| p.id)
+                        .collect();
+                    for id in due {
+                        m.update_remote(id, false, cx);
+                    }
+                    // "3 分钟前" moves on.
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_secs(60)).await;
+            }
+        })
+        .detach();
+    }
+
+    /// After a profile's content changed: the core reloads it if it is the one running.
+    fn reload_if_running(&mut self, id: ProfileId, cx: &mut Context<Self>) {
+        if self.settings.selected == Some(id) && self.running() {
+            let name = self.profile(id).map(|p| p.name.clone()).unwrap_or_default();
+            self.start_with(format!("已重新加载 {name}"), cx);
+        }
+    }
+
+    /// Copies a profile into a new local one, right after it.
+    pub fn duplicate(&mut self, id: ProfileId, cx: &mut Context<Self>) {
+        match self.profiles.duplicate(id) {
+            Ok(copy) => {
+                self.reload();
+                let name = self.profile(copy).map(|p| p.name.clone()).unwrap_or_default();
+                self.say(format!("已创建 {name}"), cx);
+            }
+            Err(error) => self.fail(error.to_string()),
+        }
+        cx.notify();
+    }
+
+    pub fn shift(&mut self, id: ProfileId, delta: isize, cx: &mut Context<Self>) {
+        if let Err(error) = self.profiles.shift(id, delta) {
+            self.fail(error.to_string());
+        }
+        self.reload();
+        cx.notify();
+    }
+
+    pub fn remove(&mut self, id: ProfileId, cx: &mut Context<Self>) {
+        let name = self.profile(id).map(|p| p.name.clone()).unwrap_or_default();
+        match self.profiles.remove(id) {
             Ok(()) => {
-                self.settings.pinned_groups.remove(name);
+                self.settings.pinned_groups.remove(&id);
                 self.save_settings();
                 self.say(format!("已删除 {name}"), cx)
             }
@@ -241,17 +619,64 @@ impl Model {
         cx.notify();
     }
 
+    /// Saves a profile's content to a file the user picks.
+    pub fn export(&mut self, id: ProfileId, cx: &mut Context<Self>) {
+        let (Some(profile), Ok(content)) = (self.profile(id), self.profiles.read(id)) else { return };
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let path = cx.prompt_for_new_path(&home.join("Downloads"), Some(&format!("{}.json", profile.name)));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = path.await else { return };
+            let result = std::fs::write(&path, content);
+            this.update(cx, |m, cx| {
+                match result {
+                    Ok(()) => m.say(format!("已导出到 {}", path.display()), cx),
+                    Err(error) => m.fail(format!("导出失败：{error}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Shows a profile's file in Finder.
+    pub fn reveal_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) {
+        if id == DEFAULT_ID {
+            return;
+        }
+        let path = self.profiles.content_path(id);
+        match std::process::Command::new("/usr/bin/open").arg("-R").arg(&path).spawn() {
+            Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+            Err(error) => {
+                self.fail(format!("打不开 {}：{error}", path.display()));
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn copy_url(&mut self, id: ProfileId, cx: &mut Context<Self>) {
+        let Some(url) = self.profile(id).and_then(Profile::remote).map(|r| r.url.clone()) else { return };
+        cx.write_to_clipboard(ClipboardItem::new_string(url));
+        self.say("已复制订阅链接", cx);
+        cx.notify();
+    }
+
     /// Starts (or replaces with) the selected profile.
     pub fn start(&mut self, cx: &mut Context<Self>) {
-        let Some(name) = self.settings.selected.clone() else {
-            self.fail("先导入一个配置");
+        let name = self.selected_profile().map(|p| p.name.clone()).unwrap_or_default();
+        self.start_with(format!("已启动 {name}"), cx);
+    }
+
+    fn start_with(&mut self, done: String, cx: &mut Context<Self>) {
+        let Some(id) = self.settings.selected else {
+            self.fail("先选择一个配置");
             cx.notify();
             return;
         };
-        match self.profiles.read(&name) {
+        match self.profiles.read(id) {
             Ok(profile) => {
                 let call = self.helper.start(profile);
-                self.run(call, format!("已启动 {name}"), cx);
+                self.run(call, done, cx);
             }
             Err(error) => {
                 self.fail(error.to_string());
@@ -264,7 +689,7 @@ impl Model {
     /// can switch, else the first.
     pub fn pinned_group(&self) -> Option<&app_state::core::Group> {
         let groups = &self.runtime.groups;
-        let pinned = self.settings.selected.as_ref().and_then(|p| self.settings.pinned_groups.get(p));
+        let pinned = self.settings.selected.and_then(|p| self.settings.pinned_groups.get(&p));
         pinned
             .and_then(|tag| groups.iter().find(|g| &g.tag == tag))
             .or_else(|| groups.iter().find(|g| g.selectable))
@@ -272,7 +697,7 @@ impl Model {
     }
 
     pub fn pin_group(&mut self, group: &str, cx: &mut Context<Self>) {
-        let Some(profile) = self.settings.selected.clone() else { return };
+        let Some(profile) = self.settings.selected else { return };
         self.settings.pinned_groups.insert(profile, group.to_owned());
         self.save_settings();
         cx.notify();
@@ -513,3 +938,4 @@ fn watch_changes<T: Send + Sync + 'static>(mut rx: watch::Receiver<T>, cx: &mut 
     })
     .detach();
 }
+

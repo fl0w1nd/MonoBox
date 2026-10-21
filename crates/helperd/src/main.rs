@@ -160,7 +160,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         proxy.hooks(),
         Policy::default(),
         &args.state_dir,
-        work_dir.join("cache.db"),
+        work_dir.clone(),
     );
     proxy.spawn(core.status());
 

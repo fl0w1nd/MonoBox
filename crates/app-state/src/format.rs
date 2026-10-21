@@ -44,6 +44,26 @@ pub fn file_stamp(unix_ms: i64) -> String {
     }
 }
 
+/// Local date and time: `2026-10-21 14:03`.
+pub fn date_time(unix_ms: i64) -> String {
+    use chrono::{Local, TimeZone};
+    match Local.timestamp_millis_opt(unix_ms) {
+        chrono::LocalResult::Single(t) | chrono::LocalResult::Ambiguous(t, _) => t.format("%Y-%m-%d %H:%M").to_string(),
+        chrono::LocalResult::None => "—".into(),
+    }
+}
+
+/// How long ago, roughly: `刚刚`, `3 分钟前`, `2 小时前`, `5 天前`.
+pub fn ago(ms: i64) -> String {
+    let minutes = ms.max(0) / 60_000;
+    match minutes {
+        0 => "刚刚".into(),
+        1..60 => format!("{minutes} 分钟前"),
+        60..1440 => format!("{} 小时前", minutes / 60),
+        _ => format!("{} 天前", minutes / 1440),
+    }
+}
+
 /// `850ms`, `12.4s`, `3m 05s`, `2h 07m`.
 pub fn duration(ms: i64) -> String {
     let ms = ms.max(0);
@@ -176,5 +196,15 @@ mod tests {
         assert_eq!(duration(185_000), "3m 05s");
         assert_eq!(duration(7_620_000), "2h 07m");
         assert_eq!(clock(0).len(), 8);
+        assert_eq!(date_time(0).len(), 16);
+    }
+
+    #[test]
+    fn ago_steps() {
+        assert_eq!(ago(-5), "刚刚");
+        assert_eq!(ago(59_999), "刚刚");
+        assert_eq!(ago(3 * 60_000), "3 分钟前");
+        assert_eq!(ago(2 * 3_600_000 + 5), "2 小时前");
+        assert_eq!(ago(5 * 86_400_000), "5 天前");
     }
 }

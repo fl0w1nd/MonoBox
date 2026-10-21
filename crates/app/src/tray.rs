@@ -92,7 +92,7 @@ impl Model {
     fn clone_view(&self) -> TrayView {
         let status = match self.core_state() {
             None => "Helper 未连接".to_owned(),
-            Some(CoreState::Started) => format!("运行中 · {}", self.settings.selected.as_deref().unwrap_or("")),
+            Some(CoreState::Started) => format!("运行中 · {}", self.selected_profile().map_or("", |p| p.name.as_str())),
             Some(CoreState::Stopped) => "已停止".into(),
             Some(CoreState::Fatal) => "核心已失败".into(),
             Some(CoreState::Backoff) => "核心崩溃，等待重启".into(),

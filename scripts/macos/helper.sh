@@ -9,16 +9,13 @@
 # The owner defaults to the user running sudo; only that user (and root) may use the socket.
 # install replaces a running helper: bootout sends SIGTERM, the helper restores the system proxy
 # and stops the core, launchd waits up to ExitTimeOut. The running intent survives, so the core
-# comes back after bootstrap. It also removes the helper's earlier name (dev.gpuibox.helperd),
-# whose state it shares. --purge also deletes state (last good profile, journal) and logs.
+# comes back after bootstrap. --purge also deletes state (last good profile, journal) and logs.
 set -euo pipefail
 
 LABEL=dev.gpuibox.helper
 PLIST=/Library/LaunchDaemons/$LABEL.plist
 EXE=gpui-box-helper
 SOCKET=helper.sock
-# Before the rename: same state directory, other label, binary and socket.
-OLD_LABEL=dev.gpuibox.helperd
 PREFIX="/Library/Application Support/gpui-box"
 BIN="$PREFIX/bin"
 STATE="$PREFIX/state"
@@ -90,23 +87,16 @@ PL
 	mv -f "$tmp" "$PLIST"
 }
 
-# Unloads the job $1 (default $LABEL), waiting for it to stop the core and restore the proxy.
+# Unloads the helper, waiting for it to stop the core and restore the proxy.
 bootout() {
-	local label=${1:-$LABEL}
-	if launchctl print "system/$label" >/dev/null 2>&1; then
-		launchctl bootout "system/$label" || true
+	if launchctl print "system/$LABEL" >/dev/null 2>&1; then
+		launchctl bootout "system/$LABEL" || true
 		for _ in $(seq 1 60); do
-			launchctl print "system/$label" >/dev/null 2>&1 || return 0
+			launchctl print "system/$LABEL" >/dev/null 2>&1 || return 0
 			sleep 0.5
 		done
-		die "$label did not unload"
+		die "$LABEL did not unload"
 	fi
-}
-
-# Removes the helper installed under its earlier name; its state stays for the new one.
-remove_old() {
-	bootout "$OLD_LABEL"
-	rm -f "/Library/LaunchDaemons/$OLD_LABEL.plist" "$BIN/helperd" "$RUN/helperd.sock" "$LOGS/helperd.stderr.log"
 }
 
 case "${1:-}" in
@@ -119,7 +109,6 @@ install)
 	"$singbox" version >/dev/null || die "$singbox does not run"
 
 	bootout
-	remove_old
 	install -d -o root -g wheel -m 755 "$PREFIX" "$BIN" "$LOGS"
 	install -d -o root -g wheel -m 700 "$STATE"
 	place "$helper" "$EXE"
@@ -133,7 +122,6 @@ install)
 uninstall)
 	need_root
 	bootout
-	remove_old
 	rm -f "$PLIST"
 	rm -rf "$BIN" "$RUN"
 	if [ "${2:-}" = --purge ]; then

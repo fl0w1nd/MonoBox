@@ -587,7 +587,7 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
     };
 
     let profile = div().w(px(CONTROL_WIDTH)).child(profile_picker("stopped-profile", model, m, px(CONTROL_WIDTH))).into_any_element();
-    let inbound = m.settings.selected.as_deref().and_then(|name| m.list.iter().find(|p| p.name == name)?.proxy_inbound.clone());
+    let inbound = m.selected_profile().and_then(|p| p.proxy_inbound.clone());
     let (detail, address) = match inbound {
         Some(inbound) => {
             let address = format!("{}:{}", inbound.host, inbound.port);

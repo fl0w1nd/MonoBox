@@ -67,7 +67,7 @@ fn serve(dir: &Path, socket: &Path, owner: u32, binary: PathBuf) -> Store {
         proxy.hooks(),
         Policy::default(),
         dir,
-        dir.join("cache.db"),
+        dir.join("core"),
     );
     proxy.spawn(core.status());
     let listener = listen(socket, owner).unwrap();

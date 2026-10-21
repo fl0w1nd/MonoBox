@@ -17,8 +17,18 @@ pub const API_SERVICE_TAG: &str = "gpui-box-api";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("invalid sing-box config: {0}")]
+    #[error("{}", describe(.0))]
     Json(#[from] serde_json::Error),
+}
+
+/// `trailing characters at line 21 column 2` -> `第 21 行第 2 列：trailing characters`.
+fn describe(e: &serde_json::Error) -> String {
+    let text = e.to_string();
+    if e.line() == 0 {
+        return format!("配置有误：{text}");
+    }
+    let message = text.strip_suffix(&format!(" at line {} column {}", e.line(), e.column())).unwrap_or(&text);
+    format!("第 {} 行第 {} 列：{message}", e.line(), e.column())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -139,6 +149,12 @@ impl Config {
         serde_json::to_string_pretty(self).expect("config serializes")
     }
 
+    /// `text` re-indented, keys in their order; comments are dropped.
+    pub fn pretty(text: &str) -> Result<String, Error> {
+        let value: Value = serde_json::from_reader(json_comments::StripComments::new(text.as_bytes()))?;
+        Ok(serde_json::to_string_pretty(&value).expect("value serializes") + "\n")
+    }
+
     /// The inbound the system proxy points at: the one the profile marked `set_system_proxy`,
     /// else the first mixed, http or socks inbound with a port.
     pub fn proxy_inbound(&self) -> Option<ProxyInbound> {
@@ -215,6 +231,12 @@ mod tests {
             api_secret: "s3cret",
             cache_file: Path::new("/Library/Application Support/gpui-box/core/cache.db"),
         }
+    }
+
+    #[test]
+    fn errors_name_the_place() {
+        let e = Config::parse("{\n  \"log\": {}\n},").unwrap_err();
+        assert_eq!(e.to_string(), "第 3 行第 2 列：trailing characters");
     }
 
     fn rewrite(profile: &str) -> (Value, Vec<Rewrite>) {

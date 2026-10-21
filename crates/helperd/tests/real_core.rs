@@ -17,6 +17,13 @@ fn binary() -> Option<PathBuf> {
     path.exists().then_some(path)
 }
 
+/// `sing-box version 1.15.0-alpha.8-6b67ed2f4\n…` -> `1.15.0-alpha.8-6b67ed2f4`.
+fn version_of(binary: &std::path::Path) -> String {
+    let output = std::process::Command::new(binary).arg("version").output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    text.lines().next().and_then(|l| l.strip_prefix("sing-box version ")).unwrap().to_owned()
+}
+
 #[derive(Clone, Default)]
 struct Downs(Arc<Mutex<Vec<DownReason>>>);
 
@@ -62,23 +69,24 @@ async fn lifecycle_against_real_sing_box() {
     let dir = tempfile::tempdir().unwrap();
     let downs = Downs::default();
     let policy = Policy { backoff: vec![Duration::from_millis(500)], ..Policy::default() };
+    let expected = version_of(&binary);
     let handle = Supervisor::spawn(
         SingBox { binary, work_dir: dir.path().to_owned() },
         downs.clone(),
         policy,
         dir.path(),
-        dir.path().join("cache.db"),
+        dir.path().join("core"),
     );
 
     // Start: API answers with the injected secret only, the profile's inbound is served.
     let port = free_port();
     let status = handle.start(profile(port, "direct")).await.unwrap();
     assert_eq!(status.state, CoreState::Started);
-    assert_eq!(status.core_version.as_deref(), Some("1.14.3"));
+    assert_eq!(status.core_version.as_deref(), Some(expected.as_str()));
     assert!(status.rewrites.iter().any(|r| matches!(r, singbox_config::Rewrite::RemovedLogOutput { .. })));
     let endpoint = status.endpoint.clone().unwrap();
     let version = core_client::version(endpoint.port, &endpoint.secret, Duration::from_secs(1)).await.unwrap();
-    assert_eq!(version.version, "1.14.3");
+    assert_eq!(version.version, expected);
     let wrong = core_client::version(endpoint.port, "wrong", Duration::from_secs(1)).await.unwrap_err();
     assert!(matches!(&wrong, core_client::Error::Status(s) if s.code() == tonic::Code::Unauthenticated), "{wrong}");
     assert!(serving(port));

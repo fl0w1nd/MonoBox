@@ -22,6 +22,10 @@ service Helper {
   // Keeps the system proxy on while this call is open (and the core is running); closing it,
   // or the GUI process dying, restores the previous settings. Streams the proxy state.
   rpc HoldSystemProxy(Empty) returns (stream SystemProxyState);
+  // The core's working directory (its cache file and the like), which only root can read.
+  rpc GetWorkingDirectory(Empty) returns (WorkingDirectory);
+  // Empties it; FAILED_PRECONDITION unless the core is stopped.
+  rpc CleanWorkingDirectory(Empty) returns (WorkingDirectory);
 }
 
 message Empty {}
@@ -83,4 +87,9 @@ message SystemProxyState {
   // Network services our settings are on.
   repeated string applied = 2;
   string error = 3;
+}
+
+message WorkingDirectory {
+  string path = 1;
+  uint64 size = 2;
 }

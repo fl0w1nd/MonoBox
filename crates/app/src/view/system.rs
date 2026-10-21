@@ -1,5 +1,5 @@
-//! The system page: GPUI-Box Helper and the sing-box it installs (state, versions, update,
-//! reinstall, uninstall), and where the logs are.
+//! The system page: GPUI-Box Helper (state, version, update, reinstall, uninstall; it installs
+//! sing-box too, whose version the core page shows), and where the logs are.
 
 use std::path::PathBuf;
 
@@ -11,26 +11,14 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled,
-    div, px,
+    div,
 };
 
-use super::widgets::{AnyIcon, badge, card, card_title, halo_dot, sky_color, tag};
+use super::widgets::{AnyIcon, badge, card, card_title, halo_dot, setting_row, sky_color, tag};
 use crate::model::Model;
 
 pub fn system(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> AnyElement {
     v_flex().gap_4().child(helper(model, m, theme)).child(logs(model, theme, cx)).into_any_element()
-}
-
-/// A label on the left, its value on the right, over a hairline.
-fn row(label: &'static str, value: impl IntoElement, theme: &Theme) -> gpui_kit::Div {
-    h_flex()
-        .min_h(px(40.))
-        .py_2()
-        .gap_4()
-        .border_t_1()
-        .border_color(theme.border.opacity(0.6))
-        .child(div().flex_1().text_sm().child(label))
-        .child(value)
 }
 
 fn helper(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
@@ -45,7 +33,6 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
         Connection::Connected { version, .. } => Some(version.clone()),
         _ => None,
     };
-    let core_version = m.core_version();
     let installed = version.is_some();
     let outdated = if installed { m.outdated } else { Default::default() };
 
@@ -61,12 +48,6 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
                     .child(text.unwrap_or_else(|| "—".into())),
             )
     };
-    let core_update = outdated.core.then(|| match &m.bundled_core {
-        Some(v) if core_version.as_deref() != Some(v.as_str()) => format!("可更新到 {v}"),
-        _ => "可更新".into(),
-    });
-    // Before the first install the version that will be installed is what there is to show.
-    let core_text = core_version.clone().or_else(|| m.bundled_core.clone().filter(|_| !installed).map(|v| format!("{v}（内置）")));
 
     let header = h_flex()
         .gap_3()
@@ -134,9 +115,8 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
         .aria_label("GPUI-Box Helper")
         .gap_0()
         .child(header)
-        .child(row("Helper 版本", value(version, outdated.helper.then(|| "可更新".into())), theme))
-        .child(row("sing-box 内核", value(core_text, core_update), theme))
-        .child(row(
+        .child(setting_row("Helper 版本", value(version, outdated.helper.then(|| "可更新".into())), theme))
+        .child(setting_row(
             "安装位置",
             div().text_xs().font_family("Menlo").text_color(muted).child(installer::INSTALLED_BIN),
             theme,
@@ -162,7 +142,7 @@ fn logs(model: &Entity<Model>, theme: &Theme, cx: &gpui_kit::App) -> impl IntoEl
     card(theme).id("logs").role(Role::Group).aria_label("日志").gap_0().child(div().pb_3().child(card_title("日志", theme))).children(
         entries.into_iter().map(|(id, label, shown, dir)| {
             let model = model.clone();
-            row(
+            setting_row(
                 label,
                 h_flex()
                     .gap_3()

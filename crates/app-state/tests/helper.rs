@@ -53,6 +53,12 @@ impl HelperRpc for Mock {
     async fn stop(&self, _: Request<Empty>) -> Result<Response<proto::Status>, Status> {
         Ok(Response::new(proto::Status::default()))
     }
+    async fn get_working_directory(&self, _: Request<Empty>) -> Result<Response<proto::WorkingDirectory>, Status> {
+        Ok(Response::new(proto::WorkingDirectory { path: "/work".into(), size: 4096 }))
+    }
+    async fn clean_working_directory(&self, _: Request<Empty>) -> Result<Response<proto::WorkingDirectory>, Status> {
+        Err(Status::failed_precondition("stop the core first"))
+    }
     type HoldSystemProxyStream = Stream_<proto::SystemProxyState>;
     async fn hold_system_proxy(&self, _: Request<Empty>) -> Result<Response<Self::HoldSystemProxyStream>, Status> {
         let leases = self.seen.leases.clone();
@@ -139,6 +145,10 @@ async fn reconnects_and_keeps_the_lease_while_the_switch_is_on() {
     assert_eq!(status.state(), proto::CoreState::Started);
     assert_eq!(*seen.started.lock().unwrap(), ["profile text"]);
     assert_eq!(helper.start("bad".into()).await.unwrap_err(), "config check failed: nope");
+    assert_eq!(helper.working_directory().await.unwrap().size, 4096);
+    assert_eq!(helper.clean_working_directory().await.unwrap_err(), "stop the core first");
+    // A call the installed helper predates.
+    assert_eq!(helper.restart().await.unwrap_err(), "Helper 版本较旧，更新后才能用");
 
     // The switch takes and releases the lease.
     assert_eq!(seen.leases.load(Ordering::SeqCst), 0);

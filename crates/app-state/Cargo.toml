@@ -9,6 +9,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 core-client = { path = "../core-client" }
 helper-api = { path = "../helper-api" }
 libc = "0.2"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "http2", "charset"] }
 serde.workspace = true
 serde_json.workspace = true
 singbox-config = { path = "../singbox-config" }
@@ -20,6 +21,6 @@ tracing.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "net"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util"] }
 tokio-stream = { version = "0.1", features = ["net"] }
 tonic = { version = "0.14", default-features = false, features = ["codegen", "router", "server"] }

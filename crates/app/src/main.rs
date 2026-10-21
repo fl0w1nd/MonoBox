@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use app_state::core::Core;
 use app_state::helper::Helper;
 use app_state::profiles::Profiles;
+use app_state::remote::Downloader;
 use gpui_kit::{
     App, AppContext, Bounds, Entity, Global, KeyBinding, Menu, MenuItem, QuitMode, SystemMenuType, TitlebarOptions,
     WindowBounds, WindowOptions, point, px, size,
@@ -115,11 +116,14 @@ fn main() {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "gpui-box starting");
     // tonic needs tokio; GPUI awaits its results through channels and join handles.
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio");
-    let data_dir = home().join("Library/Application Support/gpui-box");
+    let data_dir = std::env::var_os("GPUI_BOX_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join("Library/Application Support/gpui-box"));
     let profiles = Profiles::open(&data_dir).expect("profile directory");
     let socket = std::env::var_os("GPUI_BOX_SOCKET").map(PathBuf::from).unwrap_or_else(|| helper_api::SOCKET_PATH.into());
     let helper = Helper::spawn(runtime.handle(), socket, profiles.settings().system_proxy);
     let core = Core::spawn(runtime.handle(), helper.connection());
+    let downloader = Downloader::new(runtime.handle());
 
     let app = gpui_kit::application().with_assets(assets::AppAssets);
     // Dock icon clicked while the window is closed.
@@ -134,7 +138,7 @@ fn main() {
         cx.set_quit_mode(QuitMode::Explicit);
         install_menus(cx);
         view::init(cx);
-        let model = cx.new(|cx| Model::new(helper, core, profiles, cx));
+        let model = cx.new(|cx| Model::new(helper, core, profiles, downloader, cx));
         let tray = tray::install(model.clone(), cx);
         cx.set_global(AppModel(model.clone(), tray));
         show_window(model, cx);

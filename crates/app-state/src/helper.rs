@@ -72,6 +72,15 @@ impl Helper {
         self.call(|mut c| async move { c.stop(Empty {}).await })
     }
 
+    pub fn working_directory(&self) -> impl Future<Output = Result<proto::WorkingDirectory, String>> + 'static {
+        self.call(|mut c| async move { c.get_working_directory(Empty {}).await })
+    }
+
+    /// Refused unless the core is stopped.
+    pub fn clean_working_directory(&self) -> impl Future<Output = Result<proto::WorkingDirectory, String>> + 'static {
+        self.call(|mut c| async move { c.clean_working_directory(Empty {}).await })
+    }
+
     fn call<T, F, Fut>(&self, call: F) -> impl Future<Output = Result<T, String>> + 'static
     where
         T: Send + 'static,
@@ -81,7 +90,11 @@ impl Helper {
         let client = self.client.borrow().clone();
         let task = self.runtime.spawn(async move {
             let client = client.ok_or_else(|| "helperd is not connected".to_owned())?;
-            call(client).await.map(tonic::Response::into_inner).map_err(|status| status.message().to_owned())
+            call(client).await.map(tonic::Response::into_inner).map_err(|status| match status.code() {
+                // A helper installed before the call existed; the system page updates it.
+                tonic::Code::Unimplemented => "Helper 版本较旧，更新后才能用".to_owned(),
+                _ => status.message().to_owned(),
+            })
         });
         async move { task.await.map_err(|e| e.to_string())? }
     }

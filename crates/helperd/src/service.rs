@@ -59,6 +59,16 @@ where
         Ok(Response::new(to_proto(&self.core.status().borrow())))
     }
 
+    async fn get_working_directory(&self, _: Request<proto::Empty>) -> Result<Response<proto::WorkingDirectory>, Status> {
+        let size = self.core.work_dir_size().await.map_err(to_status)?;
+        Ok(Response::new(proto::WorkingDirectory { path: self.core.work_dir().display().to_string(), size }))
+    }
+
+    async fn clean_working_directory(&self, _: Request<proto::Empty>) -> Result<Response<proto::WorkingDirectory>, Status> {
+        self.core.clean_work_dir().await.map_err(to_status)?;
+        self.get_working_directory(Request::new(proto::Empty {})).await
+    }
+
     type HoldSystemProxyStream = Stream_<proto::SystemProxyState>;
 
     async fn hold_system_proxy(&self, _: Request<proto::Empty>) -> Result<Response<Self::HoldSystemProxyStream>, Status> {
@@ -132,8 +142,8 @@ fn to_status(error: supervisor::Error) -> Status {
         E::Config(_) | E::Check(_) => Status::invalid_argument(message),
         E::Start(_) => Status::unavailable(message),
         E::Aborted | E::Superseded => Status::aborted(message),
-        E::NoConfig => Status::failed_precondition(message),
-        E::State(_) | E::Gone => Status::internal(message),
+        E::NoConfig | E::Running => Status::failed_precondition(message),
+        E::State(_) | E::WorkDir(_) | E::Gone => Status::internal(message),
     }
 }
 

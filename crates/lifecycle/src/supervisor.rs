@@ -133,6 +133,10 @@ pub enum Error {
     Superseded,
     #[error("no config to start")]
     NoConfig,
+    #[error("stop the core first")]
+    Running,
+    #[error("working directory: {0}")]
+    WorkDir(String),
     #[error("state: {0}")]
     State(String),
     #[error("supervisor is gone")]
@@ -153,12 +157,15 @@ enum Command {
     Restart { reply: oneshot::Sender<Result<Status, Error>> },
     Stop { reply: oneshot::Sender<Result<(), Error>> },
     Shutdown { reply: oneshot::Sender<()> },
+    /// The working directory's size, or with `clean` emptying it first.
+    WorkDir { clean: bool, reply: oneshot::Sender<Result<u64, Error>> },
 }
 
 #[derive(Clone)]
 pub struct Handle {
     tx: mpsc::Sender<Command>,
     status: watch::Receiver<Status>,
+    work_dir: std::path::PathBuf,
 }
 
 impl Handle {
@@ -176,6 +183,16 @@ impl Handle {
         self.call(|reply| Command::Stop { reply }).await?
     }
 
+    /// The bytes in the core's working directory (its cache file and whatever else it keeps).
+    pub async fn work_dir_size(&self) -> Result<u64, Error> {
+        self.call(|reply| Command::WorkDir { clean: false, reply }).await?
+    }
+
+    /// Empties the core's working directory. Refused unless the core is stopped.
+    pub async fn clean_work_dir(&self) -> Result<(), Error> {
+        self.call(|reply| Command::WorkDir { clean: true, reply }).await?.map(drop)
+    }
+
     /// Stops the core but keeps the running intent (helperd exiting).
     pub async fn shutdown(&self) {
         let _ = self.call(|reply| Command::Shutdown { reply }).await;
@@ -183,6 +200,10 @@ impl Handle {
 
     pub fn status(&self) -> watch::Receiver<Status> {
         self.status.clone()
+    }
+
+    pub fn work_dir(&self) -> &std::path::Path {
+        &self.work_dir
     }
 
     async fn call<T>(&self, command: impl FnOnce(oneshot::Sender<T>) -> Command) -> Result<T, Error> {
@@ -202,7 +223,8 @@ pub struct Supervisor<L: CoreLauncher, H> {
     hooks: H,
     policy: Policy,
     intent: JsonFile<Intent>,
-    cache_file: std::path::PathBuf,
+    /// The core's working directory; its cache file is pinned in it.
+    work_dir: std::path::PathBuf,
     rx: mpsc::Receiver<Command>,
     status: watch::Sender<Status>,
     running: Option<Running<L::Process>>,
@@ -212,8 +234,8 @@ pub struct Supervisor<L: CoreLauncher, H> {
 }
 
 impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
-    /// `state_dir` holds `intent.json`; `cache_file` is where the core's cache file is pinned.
-    pub fn spawn(launcher: L, hooks: H, policy: Policy, state_dir: &std::path::Path, cache_file: std::path::PathBuf) -> Handle {
+    /// `state_dir` holds `intent.json`; `work_dir` is the core's, where its cache file is pinned.
+    pub fn spawn(launcher: L, hooks: H, policy: Policy, state_dir: &std::path::Path, work_dir: std::path::PathBuf) -> Handle {
         let (tx, rx) = mpsc::channel(16);
         let (status, status_rx) = watch::channel(Status {
             state: CoreState::Stopped,
@@ -226,12 +248,13 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             last_exit: None,
             last_error: None,
         });
+        let handle = Handle { tx, status: status_rx, work_dir: work_dir.clone() };
         let supervisor = Self {
             launcher,
             hooks,
             policy,
             intent: JsonFile::new(state_dir.join("intent.json")),
-            cache_file,
+            work_dir,
             rx,
             status,
             running: None,
@@ -239,7 +262,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             pending: None,
         };
         tokio::spawn(supervisor.run());
-        Handle { tx, status: status_rx }
+        handle
     }
 
     async fn run(mut self) {
@@ -310,8 +333,23 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 self.set(|s| s.state = CoreState::Stopped);
                 let _ = reply.send(result);
             }
+            Command::WorkDir { clean, reply } => {
+                let _ = reply.send(self.work_dir(clean));
+            }
             Command::Shutdown { .. } => unreachable!("handled in run"),
         }
+    }
+
+    fn work_dir(&self, clean: bool) -> Result<u64, Error> {
+        let error = |e: std::io::Error| Error::WorkDir(e.to_string());
+        if clean {
+            if !matches!(self.status.borrow().state, CoreState::Stopped | CoreState::Fatal) {
+                return Err(Error::Running);
+            }
+            empty_dir(&self.work_dir).map_err(error)?;
+            tracing::info!("working directory cleaned");
+        }
+        dir_size(&self.work_dir).map_err(error)
     }
 
     /// Check → (stop old) → spawn → wait until the API answers. On failure after the old core
@@ -380,7 +418,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         let endpoint = ApiEndpoint { port: free_port()?, secret: random_secret()? };
         let system_proxy = config.proxy_inbound().map(|inbound| ProxySpec::from(&inbound));
         let (config, rewrites) =
-            config.into_runtime(&Runtime { api_port: endpoint.port, api_secret: &endpoint.secret, cache_file: &self.cache_file });
+            config.into_runtime(&Runtime { api_port: endpoint.port, api_secret: &endpoint.secret, cache_file: &self.work_dir.join("cache.db") });
         Ok(Prepared { config: config.to_json(), endpoint, rewrites, system_proxy })
     }
 
@@ -431,6 +469,9 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                         self.set(|s| s.pid = None);
                         self.pending = Some(command);
                         return Err(Error::Superseded);
+                    }
+                    Some(Command::WorkDir { clean, reply }) => {
+                        let _ = reply.send(self.work_dir(clean));
                     }
                     None => {}
                 },
@@ -582,4 +623,35 @@ fn random_secret() -> Result<String, Error> {
     let mut bytes = [0u8; 24];
     getrandom::fill(&mut bytes).map_err(|e| Error::Start(format!("no randomness: {e}")))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The bytes of the files under `dir`; none if it does not exist.
+fn dir_size(dir: &std::path::Path) -> std::io::Result<u64> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let mut size = 0;
+    for entry in entries {
+        let entry = entry?;
+        // Not following links: only what is in the directory itself counts.
+        size += if entry.file_type()?.is_dir() { dir_size(&entry.path())? } else { entry.metadata()?.len() };
+    }
+    Ok(size)
+}
+
+/// Removes everything in `dir`, keeping `dir` itself (and its permissions).
+fn empty_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let entry = entry?;
+        // A link goes, not what it points at.
+        if entry.file_type()?.is_dir() { std::fs::remove_dir_all(entry.path())? } else { std::fs::remove_file(entry.path())? }
+    }
+    Ok(())
 }

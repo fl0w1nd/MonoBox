@@ -139,6 +139,10 @@ async fn follows_a_real_core() {
     assert_eq!(auto.kind, "urltest");
     assert!(auto.items.iter().all(|i| i.delay.is_none()), "{auto:#?}");
 
+    // The CLI core logs deprecations to stderr instead of collecting them: the list is empty.
+    let s = wait(&mut snapshot, "deprecated warnings", |s| s.deprecated.is_some()).await;
+    assert_eq!(s.deprecated, Some(vec![]));
+
     let s = wait(&mut snapshot, "modes and traffic", |s| s.modes.is_some() && s.traffic.is_some()).await;
     let modes = s.modes.unwrap();
     // The core adds "Rule", the default, to the modes the rules name.

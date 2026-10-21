@@ -1,5 +1,6 @@
 //! Building blocks shared by the pages: cards, badges, metrics, status pills, charts.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -14,7 +15,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Div, InteractiveElement, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div, hsla, linear_color_stop,
     App, BoxShadow, ElementId, RenderOnce, Role, StatefulInteractiveElement, SpringAnimation, SpringConfig, TextRun, Window,
-    AnimationExt, PathBuilder, canvas, linear_gradient, point, px,
+    AnimationExt, PathBuilder, Pixels, canvas, linear_gradient, point, px,
 };
 
 /// A quick spring with a little give, shared by navigation and selection.
@@ -224,6 +225,46 @@ pub fn card(theme: &Theme) -> Div {
         .border_color(theme.border.opacity(0.7))
         .bg(theme.background)
         .shadow_xs()
+}
+
+/// The title row and paddings around a dialog's body.
+pub const DIALOG_CHROME: f32 = 56.;
+/// An alert: a title, a line or two and its buttons.
+pub const ALERT_HEIGHT: f32 = 120.;
+
+/// The top margin that centers a dialog `height` tall, as macOS centers its alerts;
+/// gpui-component puts every dialog a tenth of the window down.
+pub fn centered_top(window: &Window, height: f32) -> Pixels {
+    ((window.viewport_size().height - px(height)) / 2.).max(px(16.))
+}
+
+/// Records the height of the element it is laid over (absolutely), so a dialog can center
+/// itself on its body; a change redraws once more.
+pub fn measure(height: Rc<Cell<f32>>) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            let measured = f32::from(bounds.size.height);
+            if (height.get() - measured).abs() > 0.5 {
+                height.set(measured);
+                window.refresh();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// A label on the left, its value on the right, over a hairline.
+pub fn setting_row(label: &'static str, value: impl IntoElement, theme: &Theme) -> Div {
+    h_flex()
+        .min_h(px(40.))
+        .py_2()
+        .gap_4()
+        .border_t_1()
+        .border_color(theme.border.opacity(0.6))
+        .child(div().flex_1().text_sm().child(label))
+        .child(value)
 }
 
 /// A card's heading.

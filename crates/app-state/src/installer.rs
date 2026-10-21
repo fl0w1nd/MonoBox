@@ -12,6 +12,8 @@ use std::process::Command;
 
 /// Where `helper.sh install` puts the binaries.
 pub const INSTALLED_BIN: &str = "/Library/Application Support/gpui-box/bin";
+/// The core's working directory under helperd's state (`helper.sh` passes `state`).
+pub const INSTALLED_CORE_DIR: &str = "/Library/Application Support/gpui-box/state/core";
 /// The helper's and the core's logs (the app's own are in the user's `~/Library/Logs/gpui-box`).
 pub const INSTALLED_LOGS: &str = "/Library/Logs/gpui-box";
 
@@ -73,6 +75,38 @@ impl Bundled {
         let output = Command::new(self.dir.join(CORE)).arg("version").output()?;
         let text = String::from_utf8_lossy(&output.stdout);
         parse_core_version(&text).ok_or_else(|| io::Error::other(format!("unexpected sing-box version output: {text}")))
+    }
+
+    /// Runs the bundled sing-box's `check` on a profile, as helperd does before starting one, so
+    /// a downloaded or edited profile the core would refuse is caught before it is saved.
+    /// Blocks; returns the core's complaint.
+    pub fn check_config(&self, content: &str) -> Result<(), String> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("gpui-box-check-{}-{n}", std::process::id()));
+        let path = dir.join("config.json");
+        let run = || -> io::Result<std::process::Output> {
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(&path, content)?;
+            Command::new(self.dir.join(CORE))
+                .arg("check")
+                .arg("-c")
+                .arg(&path)
+                .arg("-D")
+                .arg(&dir)
+                .arg("--disable-color")
+                .current_dir(&dir)
+                .stdin(std::process::Stdio::null())
+                .output()
+        };
+        let output = run();
+        let _ = std::fs::remove_dir_all(&dir);
+        let output = output.map_err(|e| format!("运行 sing-box check：{e}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        Err(if stderr.is_empty() { String::from_utf8_lossy(&output.stdout).trim().to_owned() } else { stderr })
     }
 
     /// The root shell command installing (or replacing) the helper for `owner_uid`.

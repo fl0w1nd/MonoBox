@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use gpui_kit::{AssetSource, SharedString};
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [Zap, ChevronsDownUp, ShieldCheck, Download, Power, EthernetPort, Box, ArrowDownWideNarrow, Trash, TextWrap, FileDown, ListFilter]);
+gpui_kit::assets::icon_assets!(ExtraIcons, [Zap, ChevronsDownUp, ShieldCheck, Download, Power, EthernetPort, Box, ArrowDownWideNarrow, Trash, TextWrap, FileDown, ListFilter, Cloud, Pencil, Link, FileCode, CopyPlus, Braces, FilePlus, Cpu]);
 
 pub struct AppAssets;
 

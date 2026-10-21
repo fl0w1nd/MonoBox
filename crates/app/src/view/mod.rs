@@ -1,10 +1,13 @@
-//! The main window: a sidebar of pages (overview, connections, log, proxy groups, profiles, system, about)
-//! with the core's controls at its foot, and the page under a header with status pills.
+//! The main window: a sidebar of pages (overview, connections, log, proxy groups, profiles, core,
+//! system, about) with the core's controls at its foot, and the page under a header with status
+//! pills.
 
 mod about;
 mod connections;
+mod core;
 mod logs;
 mod overview;
+mod profile_dialogs;
 mod profiles;
 mod proxies;
 mod picker;
@@ -16,8 +19,7 @@ use std::time::Duration;
 use app_state::core::Modes;
 use app_state::core::connections::TopBy;
 use app_state::helper::Connection;
-use app_state::profiles::DEFAULT as DEFAULT_PROFILE;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
@@ -43,6 +45,7 @@ pub(crate) enum Page {
     Logs,
     Proxies,
     Profiles,
+    Core,
     System,
     About,
 }
@@ -55,20 +58,22 @@ impl Page {
             Page::Logs => "日志",
             Page::Proxies => "策略组",
             Page::Profiles => "配置",
+            Page::Core => "核心",
             Page::System => "系统",
             Page::About => "关于",
         }
     }
 
-    fn icon(self) -> IconName {
+    fn icon(self) -> Icon {
         match self {
-            Page::Overview => IconName::LayoutDashboard,
-            Page::Connections => IconName::Network,
-            Page::Logs => IconName::SquareTerminal,
-            Page::Proxies => IconName::Globe,
-            Page::Profiles => IconName::FileText,
-            Page::System => IconName::Settings,
-            Page::About => IconName::Info,
+            Page::Overview => Icon::new(IconName::LayoutDashboard),
+            Page::Connections => Icon::new(IconName::Network),
+            Page::Logs => Icon::new(IconName::SquareTerminal),
+            Page::Proxies => Icon::new(IconName::Globe),
+            Page::Profiles => Icon::new(IconName::FileText),
+            Page::Core => Icon::new(widgets::AnyIcon::Cpu),
+            Page::System => Icon::new(IconName::Settings),
+            Page::About => Icon::new(IconName::Info),
         }
     }
 }
@@ -76,8 +81,8 @@ impl Page {
 /// The sidebar's sections.
 const NAV: [(&str, &[Page]); 3] = [
     ("活动", &[Page::Overview, Page::Connections, Page::Logs]),
-    ("代理", &[Page::Proxies]),
-    ("设置", &[Page::Profiles, Page::System, Page::About]),
+    ("代理", &[Page::Proxies, Page::Profiles]),
+    ("设置", &[Page::Core, Page::System, Page::About]),
 ];
 
 pub struct MainView {
@@ -87,16 +92,20 @@ pub struct MainView {
     connections: Entity<ConnectionsView>,
     logs: Entity<LogsView>,
     pinned_scroll: ScrollHandle,
-    pinned_selection: Option<(Option<String>, String, usize)>,
+    pinned_selection: Option<(Option<app_state::profiles::ProfileId>, String, usize)>,
     group_heights: proxies::Heights,
-    page_scroll: [ScrollHandle; 7],
+    page_scroll: [ScrollHandle; 8],
     visible_pages: Vec<Page>,
     page_transition: Option<Task<()>>,
 }
 
 impl MainView {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe(&model, |_, _, cx| cx.notify()).detach();
+        cx.observe_in(&model, window, |this, _, window, cx| {
+            this.show_deprecated(window, cx);
+            cx.notify();
+        })
+        .detach();
         // Light or dark with the system.
         sync_theme(window, cx);
         cx.observe_window_appearance(window, |_, window, cx| sync_theme(window, cx)).detach();
@@ -110,8 +119,52 @@ impl MainView {
         }
     }
 
+    /// The running profile's deprecated features, one alert after another, as sing-box for Apple
+    /// shows them after connecting: Documentation opens the migration guide.
+    fn show_deprecated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let Some(note) = self.model.update(cx, |m, _| m.take_deprecated()) else { return };
+        let view = cx.entity().downgrade();
+        // The next one once this one has gone, as the official client waits a moment too.
+        let next = move |window: &mut Window, cx: &mut gpui_kit::App| {
+            let view = view.clone();
+            window
+                .spawn(cx, async move |cx| {
+                    cx.background_executor().timer(Duration::from_millis(300)).await;
+                    view.update_in(cx, |this, window, cx| this.show_deprecated(window, cx)).ok();
+                })
+                .detach();
+        };
+        let link = note.migration_link.clone();
+        let description = if note.impending { format!("{}下个版本就会移除，届时配置将无法启动。", note.message()) } else { note.message() };
+        window.open_alert_dialog(cx, move |alert, window, _| {
+            let alert = alert
+                .margin_top(widgets::centered_top(window, widgets::ALERT_HEIGHT))
+                .title("弃用警告")
+                .description(description.clone())
+                .on_close({
+                    let next = next.clone();
+                    move |_, window, cx| next(window, cx)
+                });
+            if link.is_empty() {
+                alert.ok_text("好")
+            } else {
+                let link = link.clone();
+                alert.confirm().ok_text("查看文档").cancel_text("好").on_ok(move |_, _, cx| {
+                    cx.open_url(&link);
+                    true
+                })
+            }
+        });
+    }
+
     fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.page == page { return; }
+        if page == Page::Core {
+            self.model.update(cx, |m, cx| m.refresh_work_dir(cx));
+        }
         window.blur(cx);
         self.page = page;
         self.visible_pages.retain(|&p| p != page);
@@ -181,19 +234,27 @@ pub(crate) fn state_text(status: &proto::Status) -> String {
 /// The profile Start uses, as a field that opens the list of profiles. Picking one while the
 /// core runs switches to it.
 pub(crate) fn profile_picker(id: &'static str, model: &Entity<Model>, m: &Model, width: gpui_kit::Pixels) -> Picker {
-    let current = m.settings.selected.clone().unwrap_or_else(|| DEFAULT_PROFILE.into());
+    let current = m.selected_profile().map(|p| p.name.clone()).unwrap_or_default();
     let model = model.clone();
     Picker::new(
         id,
         move |open, cx| picker::field(IconName::FileText, current, open, cx).into_any_element(),
-        move |name, _, cx| model.update(cx, |m, cx| m.pick_profile(name, cx)),
+        move |value, _, cx| {
+            if let Ok(id) = value.parse() {
+                model.update(cx, |m, cx| m.pick_profile(id, cx))
+            }
+        },
     )
     .title("配置")
     .width(width)
-    .selected(m.settings.selected.clone())
+    .selected(m.settings.selected.map(|id| id.to_string()))
     .items(m.list.iter().map(|p| {
-        let item = PickerItem::new(p.name.clone());
-        if p.builtin { item.detail("内置，只读") } else { item }
+        let item = PickerItem::new(p.id.to_string()).label(p.name.clone());
+        match p.remote() {
+            _ if p.builtin => item.detail("内置，只读"),
+            Some(_) => item.detail("远程"),
+            None => item,
+        }
     }))
 }
 
@@ -481,7 +542,7 @@ impl Render for MainView {
             .flatten()
             .and_then(|group| {
                 group.items.iter().position(|item| item.tag == group.selected)
-                    .map(|index| (m.settings.selected.clone(), group.tag.clone(), index))
+                    .map(|index| (m.settings.selected, group.tag.clone(), index))
             });
         // Reveal on selection/group/page changes; ordinary refreshes preserve manual scrolling.
         if pinned_selection != self.pinned_selection {
@@ -509,8 +570,9 @@ impl Render for MainView {
                 Page::Logs => self.logs.clone().into_any_element(),
                 Page::Proxies => scrolling(page, proxies::groups(&self.model, &m.runtime, &self.group_heights, content_width, theme, cx)),
                 Page::Profiles => scrolling(page, profiles::profiles(&self.model, m, theme, cx)),
+                Page::Core => scrolling(page, core::core(&self.model, m, theme)),
                 Page::System => scrolling(page, system::system(&self.model, m, theme, cx)),
-                Page::About => scrolling(page, about::about(m, theme)),
+                Page::About => scrolling(page, about::about(theme)),
             };
             v_flex()
                 .id(page.title())

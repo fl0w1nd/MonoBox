@@ -179,7 +179,7 @@ impl Harness {
     }
     fn in_dir(dir: tempfile::TempDir) -> Self {
         let (fake, downs) = (Fake::default(), Downs::default());
-        let handle = Supervisor::spawn(fake.clone(), downs.clone(), policy(), dir.path(), dir.path().join("cache.db"));
+        let handle = Supervisor::spawn(fake.clone(), downs.clone(), policy(), dir.path(), dir.path().join("core"));
         Self { fake, downs, handle, dir }
     }
     fn status(&self) -> Status {
@@ -418,4 +418,24 @@ async fn invalid_profile_is_rejected_before_anything_runs() {
     assert!(matches!(h.handle.start("{not json".into()).await, Err(Error::Config(_))));
     assert_eq!(h.fake.world().checks, 0);
     assert_eq!(h.status().state, CoreState::Stopped);
+}
+
+#[tokio::test(start_paused = true)]
+async fn cleans_the_working_directory_only_while_stopped() {
+    let h = Harness::new();
+    let work = h.dir.path().join("core");
+    std::fs::create_dir_all(work.join("sub")).unwrap();
+    std::fs::write(work.join("cache.db"), [0u8; 100]).unwrap();
+    std::fs::write(work.join("sub/rule-set.srs"), [0u8; 20]).unwrap();
+    assert_eq!(h.handle.work_dir_size().await.unwrap(), 120);
+
+    h.handle.start(profile("ok")).await.unwrap();
+    assert!(matches!(h.handle.clean_work_dir().await, Err(Error::Running)));
+    assert_eq!(h.handle.work_dir_size().await.unwrap(), 120, "untouched while running");
+
+    h.handle.stop().await.unwrap();
+    h.handle.clean_work_dir().await.unwrap();
+    assert_eq!(h.handle.work_dir_size().await.unwrap(), 0);
+    assert!(work.is_dir(), "the directory itself stays");
+    assert!(h.dir.path().join("intent.json").exists(), "state outside it stays");
 }

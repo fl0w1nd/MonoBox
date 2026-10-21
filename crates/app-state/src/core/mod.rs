@@ -49,6 +49,29 @@ pub struct Snapshot {
     pub testing: BTreeSet<String>,
     /// When the core started, in Unix milliseconds.
     pub started_at: Option<i64>,
+    /// The deprecated features the profile uses; `None` until the core answered.
+    pub deprecated: Option<Vec<Deprecated>>,
+}
+
+/// A deprecated feature in use (`DeprecatedWarning`), as sing-box for Apple shows after starting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deprecated {
+    /// e.g. "legacy DNS servers".
+    pub description: String,
+    pub deprecated_version: String,
+    pub scheduled_version: String,
+    /// Removed in the next version.
+    pub impending: bool,
+    pub migration_link: String,
+}
+
+impl Deprecated {
+    pub fn message(&self) -> String {
+        format!(
+            "{} 已在 sing-box {} 中弃用，将在 {} 中移除。",
+            self.description, self.deprecated_version, self.scheduled_version
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -329,6 +352,7 @@ async fn run_session(target: Target, shared: Arc<Shared>, client_tx: Arc<watch::
     client_tx.send_replace(Some(client.clone()));
     tokio::join!(
         started_at(client.clone(), &shared),
+        deprecated(client.clone(), &shared),
         default_log_level(client.clone(), &shared),
         resubscribe("status", || traffic(client.clone(), &shared)),
         resubscribe("groups", || groups(client.clone(), &shared)),
@@ -363,6 +387,27 @@ async fn started_at(mut client: core_client::Client, shared: &Shared) {
             shared.snapshot.send_modify(|s| s.started_at = (at > 0).then_some(at));
         }
         Err(status) => tracing::warn!(code = ?status.code(), message = status.message(), "started at"),
+    }
+}
+
+async fn deprecated(mut client: core_client::Client, shared: &Shared) {
+    match client.get_deprecated_warnings(()).await {
+        Ok(warnings) => {
+            let list = warnings
+                .into_inner()
+                .warnings
+                .into_iter()
+                .map(|w| Deprecated {
+                    description: w.description,
+                    deprecated_version: w.deprecated_version,
+                    scheduled_version: w.scheduled_version,
+                    impending: w.impending,
+                    migration_link: w.migration_link,
+                })
+                .collect();
+            shared.snapshot.send_modify(|s| s.deprecated = Some(list));
+        }
+        Err(status) => tracing::warn!(code = ?status.code(), message = status.message(), "deprecated warnings"),
     }
 }
 
