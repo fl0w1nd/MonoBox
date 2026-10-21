@@ -156,8 +156,17 @@ async fn gui_drives_the_core_and_the_proxy_follows_its_lease() {
     let stopped = client.stop(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(stopped.state(), CoreState::Stopped);
     assert_eq!(store.http_port(), None, "restored before the core went away");
-    let state = hold.next().await.unwrap().unwrap();
-    assert!(state.requested && state.applied.is_empty(), "{state:?}");
+    // The stream starts with the state at subscribe time, which may predate this lease.
+    let state = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let state = hold.next().await.unwrap().unwrap();
+            if state.requested && state.applied.is_empty() {
+                break state;
+            }
+        }
+    })
+    .await;
+    assert!(state.is_ok(), "the lease outlived the core: still requested, nothing applied");
 }
 
 /// Run by the test above as a separate process; does nothing on its own.
