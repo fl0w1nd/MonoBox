@@ -7,6 +7,7 @@
 //! channels, which views borrow rather than copy.
 
 pub mod connections;
+mod delays;
 pub mod logs;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -23,6 +24,7 @@ use tokio_stream::StreamExt;
 
 use crate::helper::Connection;
 pub use connections::Connections;
+use delays::Delays;
 pub use logs::Logs;
 
 const RETRY: Duration = Duration::from_secs(1);
@@ -98,6 +100,8 @@ struct Local {
     /// Expansion the user chose. The core keeps it only when the profile enables cache_file;
     /// without one every push would collapse the groups again.
     expanded: BTreeMap<String, bool>,
+    /// For this core process only.
+    delays: Delays,
 }
 
 struct Shared {
@@ -109,7 +113,8 @@ struct Shared {
 
 impl Shared {
     fn set_groups(&self, groups: Vec<proto::Group>) {
-        let local = self.local.lock().unwrap();
+        let mut local = self.local.lock().unwrap();
+        let local = &mut *local;
         let groups = groups
             .into_iter()
             .map(|g| Group {
@@ -122,9 +127,9 @@ impl Shared {
                     .items
                     .into_iter()
                     .map(|i| Item {
+                        delay: local.delays.observe(&i.tag, i.url_test_delay, i.url_test_time),
                         tag: i.tag,
                         kind: i.r#type,
-                        delay: (i.url_test_delay > 0).then_some(i.url_test_delay as u32),
                     })
                     .collect(),
             })
@@ -205,8 +210,18 @@ impl Core {
     /// test; delays arrive with the group updates.
     pub fn url_test(&self, tag: String) -> impl Future<Output = Result<(), String>> + 'static {
         let shared = self.shared.clone();
+        // A group's test covers its members, and the group's own delay is its pick's.
+        let mut tested = BTreeSet::from([tag.clone()]);
+        if let Some(group) = shared.snapshot.borrow().groups.iter().find(|g| g.tag == tag) {
+            tested.extend(group.items.iter().map(|i| i.tag.clone()));
+        }
+        let now = crate::format::now_ms() / 1000;
+        shared.local.lock().unwrap().delays.retest(tested.iter().cloned(), now);
         shared.snapshot.send_modify(|s| {
             s.testing.insert(tag.clone());
+            for item in s.groups.iter_mut().flat_map(|g| g.items.iter_mut()).filter(|i| tested.contains(&i.tag)) {
+                item.delay = None;
+            }
         });
         let request = proto::UrlTestRequest { outbound_tag: tag.clone() };
         let call = self.call(move |mut c| async move { c.url_test(request).await });
@@ -284,6 +299,7 @@ async fn follow(
             shared.snapshot.send_replace(Snapshot::default());
             shared.connections.send_modify(Connections::clear);
             shared.logs.send_modify(Logs::reset);
+            shared.local.lock().unwrap().delays = Delays::default();
             if let Some(target) = &next {
                 session = Some(tokio::spawn(run_session(target.clone(), shared.clone(), client.clone())));
             }
