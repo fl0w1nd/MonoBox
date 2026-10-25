@@ -5,6 +5,7 @@
 mod about;
 mod connections;
 mod core;
+mod events;
 mod logs;
 mod overview;
 mod profile_dialogs;
@@ -566,6 +567,8 @@ impl Render for MainView {
                     .px_6()
                     .gap_4()
                     .child(div().relative().flex_1().min_h_0().children(pages))
+                    // In the title bar, over the page title's left edge.
+                    .child(div().absolute().top(px(7.)).left_6().child(events::capsule(&self.model, &m.events)))
                     .children(self.toasts(m, theme)),
             )
     }

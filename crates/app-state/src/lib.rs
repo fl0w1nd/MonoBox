@@ -2,6 +2,7 @@
 //! helperd, installing it, and the running core's data. The `app` crate only renders this.
 
 pub mod core;
+pub mod events;
 pub mod format;
 pub mod helper;
 pub mod installer;

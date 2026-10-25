@@ -47,16 +47,13 @@ pub fn overview(
     theme: &Theme,
     cx: &Context<MainView>,
 ) -> AnyElement {
-    let mut page = v_flex().flex_1().gap_4();
+    let page = v_flex().flex_1().gap_4();
     if matches!(m.connection, Connection::NotInstalled | Connection::Unreachable(_)) {
         return page.child(onboarding(model, m, theme)).into_any_element();
     }
     let Some(t) = m.runtime.traffic else {
         return page.children(stopped(model, m, preview, theme, cx)).into_any_element();
     };
-    if let Some(notice) = core_notice(m, theme) {
-        page = page.child(notice);
-    }
     let (active, closed) = {
         let table = m.connections.borrow();
         (table.active().max(t.connections as usize), table.len() - table.active())
@@ -403,20 +400,6 @@ fn top(m: &Model, top_by: TopBy, theme: &Theme, cx: &Context<MainView>) -> impl 
     card(theme).id("top").role(Role::Group).aria_label("流量排行").p_5().child(header).child(body)
 }
 
-/// A strip tinted with `color`: icon, text, and an optional action.
-fn banner(color: Hsla, text: impl Into<SharedString>, theme: &Theme) -> gpui_kit::Div {
-    h_flex()
-        .gap_3()
-        .px_4()
-        .py_3()
-        .rounded_xl()
-        .border_1()
-        .border_color(color.opacity(0.35))
-        .bg(color.opacity(0.08))
-        .child(div().flex_shrink_0().text_color(color).child(IconName::TriangleAlert))
-        .child(div().flex_1().min_w_0().text_sm().text_color(theme.foreground).child(text.into()))
-}
-
 /// GPUI-Box Helper is not installed (first run, or after uninstalling) or does not answer: what
 /// it is for, and the one button that installs it.
 fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
@@ -481,21 +464,6 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
                 .child(error)
         }))
         .child(panel)
-}
-
-/// The running core works around something: errors it recovered from, profile rewrites.
-fn core_notice(m: &Model, theme: &Theme) -> Option<impl IntoElement> {
-    let Connection::Connected { status, .. } = &m.connection else { return None };
-    let mut lines: Vec<String> = Vec::new();
-    if !status.last_error.is_empty() {
-        lines.push(status.last_error.clone());
-    }
-    lines.extend(status.rewrites.iter().map(|r| format!("配置改写：{r}")));
-    if lines.is_empty() {
-        return None;
-    }
-    let color = if status.last_error.is_empty() { theme.muted_foreground } else { theme.warning };
-    Some(banner(color, lines.join("\n"), theme).id("core-notice").role(Role::Group).aria_label("核心提示"))
 }
 
 /// The core is not running: why, if it failed, then what Start will use. Start itself is in the

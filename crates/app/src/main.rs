@@ -23,6 +23,11 @@ fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).expect("HOME")
 }
 
+/// Where the panic hook leaves the panic for the next run's event list.
+fn panic_file() -> PathBuf {
+    home().join("Library/Logs/gpui-box/last-panic.txt")
+}
+
 fn init_logging() {
     let dir = home().join("Library/Logs/gpui-box");
     let appender = std::fs::create_dir_all(&dir).ok().and_then(|()| {
@@ -44,6 +49,7 @@ fn init_logging() {
         let backtrace = std::backtrace::Backtrace::force_capture();
         tracing::error!(%info, %backtrace, "panic");
         eprintln!("{info}\n{backtrace}");
+        let _ = std::fs::write(panic_file(), format!("{}\n{info}\n", app_state::format::now_ms()));
     }));
 }
 
@@ -112,6 +118,8 @@ pub fn show_window(model: Entity<Model>, cx: &mut App) {
 }
 
 fn main() {
+    let last_panic = std::fs::read_to_string(panic_file()).ok();
+    let _ = std::fs::remove_file(panic_file());
     init_logging();
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "gpui-box starting");
     // tonic needs tokio; GPUI awaits its results through channels and join handles.
@@ -138,7 +146,7 @@ fn main() {
         cx.set_quit_mode(QuitMode::Explicit);
         install_menus(cx);
         view::init(cx);
-        let model = cx.new(|cx| Model::new(helper, core, profiles, downloader, cx));
+        let model = cx.new(|cx| Model::new(helper, core, profiles, downloader, last_panic.as_deref(), cx));
         let tray = tray::install(model.clone(), cx);
         cx.set_global(AppModel(model.clone(), tray));
         show_window(model, cx);

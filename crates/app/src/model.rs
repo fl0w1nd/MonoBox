@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use app_state::core::{Connections, Core, Logs, Snapshot};
+use app_state::events::{self, Event};
 use app_state::helper::{Connection, Helper};
 use app_state::installer::{self, Bundled, Outdated};
 use app_state::outline::{Outline, Schema};
@@ -57,6 +58,9 @@ pub struct Model {
     schema: Option<Arc<Schema>>,
     /// The selected profile laid out by that schema, and whether the core accepts it.
     pub preview: Option<Preview>,
+    /// What went wrong, newest first (the event capsule).
+    pub events: Vec<Event>,
+    next_event: u64,
 }
 
 pub struct Preview {
@@ -110,8 +114,12 @@ impl Message {
 }
 
 impl Model {
-    pub fn new(helper: Helper, core: Core, profiles: Profiles, downloader: Downloader, cx: &mut Context<Self>) -> Self {
+    /// `last_panic`: what the panic hook left from the last run.
+    pub fn new(helper: Helper, core: Core, profiles: Profiles, downloader: Downloader, last_panic: Option<&str>, cx: &mut Context<Self>) -> Self {
         mirror(helper.connection(), cx, |m, c, cx| {
+            if let Some((title, detail)) = events::crash(&m.connection, &c, m.installing) {
+                m.record(format::now_ms(), title, detail);
+            }
             let reconnected = matches!(c, Connection::Connected { .. }) && !m.connected();
             m.connection = c;
             if reconnected {
@@ -151,7 +159,12 @@ impl Model {
             work_dir: None,
             schema: None,
             preview: None,
+            events: Vec::new(),
+            next_event: 0,
         };
+        if let Some((at, panic)) = last_panic.and_then(events::last_panic) {
+            model.record(at, "gpui-box 上次运行时崩溃", panic);
+        }
         if new_secret {
             model.save_settings();
         }
@@ -161,6 +174,22 @@ impl Model {
         model.load_schema(cx);
         model.schedule_updates(cx);
         model
+    }
+
+    fn record(&mut self, at: i64, title: &str, detail: String) {
+        tracing::warn!(title, detail, "event");
+        self.events.insert(0, Event { id: self.next_event, at, title: title.to_owned(), detail });
+        self.next_event += 1;
+    }
+
+    pub fn dismiss_event(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.events.retain(|e| e.id != id);
+        cx.notify();
+    }
+
+    pub fn clear_events(&mut self, cx: &mut Context<Self>) {
+        self.events.clear();
+        cx.notify();
     }
 
     pub fn core_state(&self) -> Option<CoreState> {
