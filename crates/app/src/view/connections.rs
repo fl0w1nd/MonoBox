@@ -3,7 +3,6 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
 use app_state::core::connections::{self as table, Connection, SortBy};
@@ -13,7 +12,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, HighlightStyle, StyledText, AppContext, Context, Div, ElementId, Entity, FocusHandle, FontFeatures, FontWeight,
+    Animation, AnimationExt, AnyElement, HighlightStyle, StyledText, AppContext, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollStrategy, SharedString, SpringAnimation,
     StatefulInteractiveElement, Styled, Task, UniformListScrollHandle, Window, canvas, div, point, px, uniform_list,
 };
@@ -53,11 +52,6 @@ const DETAILS_MAX_HEIGHT: f32 = 360.;
 
 /// Rows newer than this fade in.
 const FRESH_MS: i64 = 1500;
-
-/// Figures of equal width, so counting numbers keep still.
-fn tabular() -> FontFeatures {
-    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
-}
 
 pub struct ConnectionsView {
     model: Entity<Model>,
@@ -365,7 +359,7 @@ impl ConnectionsView {
                             .gap_3()
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
-                            .font_features(tabular())
+                            .font_features(widgets::tabular())
                             .child(div().text_color(widgets::up_color()).child(format!("↑ {}", format::rate(c.up))))
                             .child(div().text_color(widgets::down_color()).child(format!("↓ {}", format::rate(c.down)))),
                     ),
@@ -376,8 +370,8 @@ impl ConnectionsView {
                     h_flex()
                         .items_baseline()
                         .gap_2()
-                        .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).font_features(tabular()).child(age(c, now)))
-                        .child(div().text_xs().text_color(muted).font_features(tabular()).child(span)),
+                        .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).font_features(widgets::tabular()).child(age(c, now)))
+                        .child(div().text_xs().text_color(muted).font_features(widgets::tabular()).child(span)),
                 ),
             );
 
@@ -484,7 +478,7 @@ fn sort_trigger(name: &'static str, open: bool, cx: &gpui_kit::App) -> impl Into
 
 /// A right-aligned figure column.
 fn number(width: f32) -> Div {
-    div().w(px(width)).flex_shrink_0().text_right().text_xs().font_features(tabular())
+    div().w(px(width)).flex_shrink_0().text_right().text_xs().font_features(widgets::tabular())
 }
 
 /// How long it has been open: whole seconds while it runs, the real span once closed.
@@ -632,7 +626,7 @@ impl Render for ConnectionsView {
             .border_color(theme.border)
             .text_xs()
             .text_color(theme.muted_foreground)
-            .font_features(tabular())
+            .font_features(widgets::tabular())
             .child(div().flex_1().child(counts))
             .children(rate.map(|(up, down)| {
                 h_flex()

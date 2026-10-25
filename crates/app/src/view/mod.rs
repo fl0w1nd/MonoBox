@@ -226,25 +226,22 @@ fn mode_switch(model: &Entity<Model>, modes: &Modes) -> impl IntoElement {
     })
 }
 
-/// Short core state for the footer and the sidebar, with its color.
-fn core_badge(connection: &Connection, theme: &Theme) -> (String, Hsla) {
+/// The sidebar's one-line status: text, dot color, and the page that fixes it when the helper
+/// needs attention.
+fn core_badge(connection: &Connection, theme: &Theme) -> (&'static str, Hsla, Option<Page>) {
+    let idle = theme.muted_foreground.opacity(0.5);
     match connection {
-        Connection::Connecting => ("正在连接 Helper".into(), theme.muted_foreground),
-        Connection::NotInstalled => ("Helper 未安装".into(), theme.muted_foreground),
-        Connection::Unreachable(_) => ("Helper 连不上".into(), theme.danger),
-        Connection::Connected { status, .. } => {
-            let color = match status.state() {
-                CoreState::Started => theme.success,
-                CoreState::Stopped => theme.muted_foreground,
-                CoreState::Fatal | CoreState::Backoff => theme.danger,
-                _ => theme.warning,
-            };
-            let text = match status.state() {
-                CoreState::Backoff => "已崩溃，等待重启".into(),
-                _ => state_text(status),
-            };
-            (text, color)
-        }
+        Connection::NotInstalled => ("Helper 未安装", idle, Some(Page::System)),
+        Connection::Unreachable(_) => ("Helper 未连接", theme.danger, Some(Page::System)),
+        Connection::Connected { status, .. } => match status.state() {
+            CoreState::Started => ("运行中", theme.success, None),
+            CoreState::Fatal | CoreState::Backoff => ("启动异常", theme.danger, None),
+            CoreState::Checking | CoreState::Starting | CoreState::Replacing => ("启动中…", idle, None),
+            // The header's button says "停止中…"; a transient blink here only adds noise.
+            CoreState::Stopped | CoreState::Stopping => ("未运行", idle, None),
+        },
+        // Only for a moment after launch.
+        Connection::Connecting => ("未运行", idle, None),
     }
 }
 
@@ -300,36 +297,37 @@ impl MainView {
             .text_color(theme.sidebar_foreground)
             .children(nav)
             .child(div().flex_1())
-            .child(self.status_footer(m, theme))
+            .child(self.status_footer(m, theme, cx))
     }
 
-    /// The core's state, how long it has been running, and its version.
-    fn status_footer(&self, m: &Model, theme: &Theme) -> impl IntoElement {
-        let muted = theme.muted_foreground;
-        let (state, color) = core_badge(&m.connection, theme);
+    /// The core's state in one line, laid on the nav items' grid: the dot in the icon column, the
+    /// text on the label edge, and the uptime on the right while running.
+    fn status_footer(&self, m: &Model, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
+        let (state, color, link) = core_badge(&m.connection, theme);
         let uptime = m
             .runtime
             .started_at
             .filter(|_| m.core_state() == Some(CoreState::Started))
             .map(|at| app_state::format::uptime(app_state::format::now_ms() - at));
-        let version = m.core_version().map(|v| format!("sing-box {v}"));
-        v_flex()
+        h_flex()
             .id("core-status")
             .role(Role::Status)
-            .aria_label(SharedString::from(state.clone()))
+            .aria_label(state)
+            .h(px(32.))
             .px_2()
-            .pt_3()
-            .gap_1()
-            .border_t_1()
-            .border_color(theme.sidebar_border)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(widgets::halo_dot(color))
-                    .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(state))
-                    .children(uptime.map(|t| div().text_xs().text_color(muted).child(t))),
-            )
-            .children(version.map(|v| div().pl(px(20.)).text_xs().text_color(muted).child(v)))
+            .gap_2()
+            .rounded(px(8.))
+            .text_sm()
+            .child(h_flex().w(px(16.)).justify_center().child(widgets::dot(color).size(px(7.))))
+            .child(div().flex_1().min_w_0().truncate().child(state))
+            .children(uptime.map(|t| div().text_xs().text_color(theme.muted_foreground).font_features(widgets::tabular()).child(t)))
+            .when_some(link, |el, page| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(theme.foreground.opacity(0.05)))
+                    .active(|s| s.bg(theme.foreground.opacity(0.08)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
+                    .child(Icon::new(IconName::ChevronRight).size(px(14.)).text_color(theme.muted_foreground))
+            })
     }
 
     /// Page title, and on the right the routing mode, the system proxy and Start / Stop.

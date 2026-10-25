@@ -23,7 +23,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnimationExt, AnyElement, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, FollowMode, FontFeatures, FontWeight, HighlightStyle,
+    AnimationExt, AnyElement, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, FollowMode, FontWeight, HighlightStyle,
     Hsla, InteractiveElement, IntoElement, KeyBinding, ListAlignment, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
     ParentElement, Render, Rgba, Role, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, StyledText, Task,
     WeakEntity, Window, div, list, px,
@@ -562,7 +562,7 @@ impl LogsView {
             .border_color(theme.border)
             .text_xs()
             .text_color(muted)
-            .font_features(tabular())
+            .font_features(widgets::tabular())
             .children(state)
             .child(div().flex_1().truncate().child(counts))
             .children(warn_chip)
@@ -893,11 +893,6 @@ fn readable(color: Rgba, background: Hsla) -> Hsla {
 fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
     let (a, b) = (Rgba::from(a), Rgba::from(b));
     Rgba { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: 1. }.into()
-}
-
-/// Figures of equal width, so counts keep still.
-fn tabular() -> FontFeatures {
-    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }
 
 /// `12,345`.

@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use app_state::core::{self as core_state, Rate};
 use app_state::format;
@@ -13,7 +14,7 @@ use gpui_kit::component::{Icon, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Div, InteractiveElement, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div, hsla, linear_color_stop,
+    Div, FontFeatures, InteractiveElement, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div, hsla, linear_color_stop,
     App, BoxShadow, ElementId, RenderOnce, Role, StatefulInteractiveElement, SpringAnimation, SpringConfig, TextRun, Window,
     AnimationExt, Pixels, canvas, linear_gradient, px,
 };
@@ -316,6 +317,11 @@ pub fn halo_dot(color: Hsla) -> Div {
         .items_center()
         .justify_center()
         .child(div().size(px(6.)).rounded_full().bg(color))
+}
+
+/// Figures of equal width, so counting numbers keep still.
+pub fn tabular() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }
 
 /// A plain colored dot, for legends.
