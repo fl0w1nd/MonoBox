@@ -1,21 +1,245 @@
-//! The core page, after sing-box for Apple's (Settings → Core): the sing-box version and its
-//! working directory.
+//! The core page, after sing-box for Apple's (Settings → Core): the sing-box version, what every
+//! start sets in the profile (the local proxy and the API), and the working directory.
 
+use app_state::profiles::{self, Overrides};
 use app_state::{format, installer};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
-use gpui_kit::component::{Disableable, Sizable, Theme, WindowExt, h_flex, v_flex};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{Disableable, Icon, IconName, Sizable, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::{AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Window, div};
+use gpui_kit::{
+    AnyElement, App, AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
+    StatefulInteractiveElement, Styled, Window, div, px,
+};
 
+use super::MainView;
 use super::widgets::{ALERT_HEIGHT, card, card_title, centered_top, setting_row, sky_color, tag};
-use crate::model::Model;
+use crate::model::{Model, lan_ip};
 
-pub fn core(model: &Entity<Model>, m: &Model, theme: &Theme) -> AnyElement {
+const FIELD_WIDTH: f32 = 220.;
+
+pub fn core(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme) -> AnyElement {
     v_flex()
         .gap_4()
         .child(info(m, theme))
+        .child(local_proxy(model, m, inputs, theme))
+        .child(api(model, m, inputs, theme))
         .child(work_dir(model, m, theme))
         .into_any_element()
+}
+
+/// The text fields of the settings below. Saved as they are typed (they apply at the next
+/// start); left invalid, they go back.
+pub struct Inputs {
+    proxy_port: Entity<InputState>,
+    api_port: Entity<InputState>,
+    api_secret: Entity<InputState>,
+    api_origin: Entity<InputState>,
+}
+
+impl Inputs {
+    pub fn new(model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>) -> Self {
+        let digits = |text: &str| text.len() <= 5 && text.chars().all(|c| c.is_ascii_digit());
+        Self {
+            proxy_port: field(model, window, cx, |m| m.preferred_proxy_port().to_string(), digits, |text, o| {
+                port(text).map(|p| o.proxy_port = p).is_some()
+            }),
+            api_port: field(model, window, cx, |m| m.preferred_api_port().to_string(), digits, |text, o| {
+                port(text).map(|p| o.api.port = p).is_some()
+            }),
+            api_secret: field(model, window, cx, |m| m.overrides().api.secret.clone(), |_| true, |text, o| {
+                let secret = text.trim();
+                !secret.is_empty() && {
+                    o.api.secret = secret.to_owned();
+                    true
+                }
+            }),
+            api_origin: field(model, window, cx, |m| m.overrides().api.allow_origin.join(", "), |_| true, |text, o| {
+                o.api.allow_origin = text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect();
+                true
+            }),
+        }
+    }
+}
+
+fn port(text: &str) -> Option<u16> {
+    text.parse::<u16>().ok().filter(|&p| p != 0)
+}
+
+/// A text field over one of the overrides: `read` shows it, `commit` sets it from the text and says
+/// whether the text was valid.
+fn field(
+    model: &Entity<Model>,
+    window: &mut Window,
+    cx: &mut Context<MainView>,
+    read: fn(&Model) -> String,
+    validate: fn(&str) -> bool,
+    commit: fn(&str, &mut Overrides) -> bool,
+) -> Entity<InputState> {
+    let value = read(model.read(cx));
+    let state = cx.new(|cx| InputState::new(window, cx).default_value(value).validate(move |text, _| validate(text)));
+    cx.subscribe_in(&state, window, move |this, state, event: &InputEvent, window, cx| match event {
+        InputEvent::Change => {
+            let text = state.read(cx).value().to_string();
+            this.model.update(cx, |m, cx| {
+                m.set_overrides(
+                    |o| {
+                        let mut changed = o.clone();
+                        if commit(&text, &mut changed) {
+                            *o = changed;
+                        }
+                    },
+                    cx,
+                )
+            });
+        }
+        InputEvent::Blur | InputEvent::PressEnter { .. } => {
+            let value = read(this.model.read(cx));
+            if state.read(cx).value() != value {
+                state.update(cx, |s, cx| s.set_value(value, window, cx));
+            }
+        }
+        InputEvent::Focus => {}
+    })
+    .detach();
+    state
+}
+
+/// A setting with what the running core uses, when that is not it.
+fn setting(label: &'static str, control: impl IntoElement, running: Option<String>, theme: &Theme) -> gpui_kit::Div {
+    let control = h_flex()
+        .gap_3()
+        .children(running.map(|r| div().text_xs().text_color(theme.muted_foreground).child(format!("运行中：{r}"))))
+        .child(control);
+    setting_row(label, control, theme)
+}
+
+fn on_off(on: bool) -> String {
+    if on { "开".into() } else { "关".into() }
+}
+
+fn copy_button(id: &'static str, text: String, model: &Entity<Model>) -> Button {
+    let model = model.clone();
+    Button::new(id).small().ghost().icon(Icon::new(IconName::Copy)).on_click(move |_, _, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        model.update(cx, |m, cx| m.copied(&text, cx));
+    })
+}
+
+/// `127.0.0.1:port`, and the LAN address when it listens there too, each with a copy button.
+fn addresses(id: &'static str, scheme: &str, port: u16, lan: bool, model: &Entity<Model>, theme: &Theme) -> impl IntoElement {
+    let mut list = vec![format!("{scheme}127.0.0.1:{port}")];
+    if let (true, Some(ip)) = (lan, lan_ip()) {
+        list.push(format!("{scheme}{ip}:{port}"));
+    }
+    v_flex().items_end().children(list.into_iter().enumerate().map(|(i, address)| {
+        h_flex()
+            .id((id, i))
+            .gap_1()
+            .child(div().text_sm().font_family("Menlo").text_color(theme.foreground).child(address.clone()))
+            .child(copy_button(if i == 0 { "copy-local" } else { "copy-lan" }, address, model))
+    }))
+}
+
+fn switch(id: &'static str, label: &'static str, on: bool, model: &Entity<Model>, set: fn(&mut Overrides, bool)) -> Switch {
+    let model = model.clone();
+    Switch::new(id).checked(on).accessibility_label(label).on_click(move |on: &bool, _, cx| {
+        let on = *on;
+        model.update(cx, |m, cx| m.set_overrides(|o| set(o, on), cx));
+    })
+}
+
+fn local_proxy(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme) -> impl IntoElement {
+    let o = m.overrides();
+    let running = m.running_overrides();
+    let port = m.proxy_port();
+    let lan = running.map_or(o.proxy_lan, |r| r.proxy_lan);
+    card(theme)
+        .id("local-proxy")
+        .role(Role::Group)
+        .aria_label("系统代理")
+        .gap_0()
+        .child(div().pb_3().child(card_title("系统代理", theme)))
+        .child(setting_row("地址", addresses("proxy-address", "", port, lan, model, theme), theme))
+        .child(setting(
+            "端口",
+            div().w(px(FIELD_WIDTH)).child(Input::new(&inputs.proxy_port).small()),
+            running.filter(|r| r.proxy_port as u16 != m.preferred_proxy_port()).map(|r| r.proxy_port.to_string()),
+            theme,
+        ))
+        .child(setting(
+            "允许局域网连接",
+            switch("proxy-lan", "系统代理允许局域网连接", o.proxy_lan, model, |o, on| o.proxy_lan = on),
+            running.filter(|r| r.proxy_lan != o.proxy_lan).map(|r| on_off(r.proxy_lan)),
+            theme,
+        ))
+}
+
+fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme) -> impl IntoElement {
+    let o = m.overrides();
+    let running = m.running_overrides();
+    let port = running.map_or_else(|| m.preferred_api_port(), |r| r.api_port as u16);
+    let lan = running.map_or(o.api.lan, |r| r.api_lan);
+    let regenerate = {
+        let (model, secret) = (model.clone(), inputs.api_secret.clone());
+        Button::new("new-secret").small().ghost().label("重新生成").on_click(move |_, window, cx| {
+            let new = profiles::new_secret();
+            model.update(cx, |m, cx| m.set_overrides(|o| o.api.secret = new.clone(), cx));
+            secret.update(cx, |s, cx| s.set_value(new.clone(), window, cx));
+        })
+    };
+    let secret = h_flex()
+        .gap_1()
+        .child(div().w(px(FIELD_WIDTH)).child(Input::new(&inputs.api_secret).small().mask_toggle()))
+        .child(copy_button("copy-secret", o.api.secret.clone(), model))
+        .child(regenerate);
+    let origins = |list: &[String]| if list.is_empty() { "无".to_owned() } else { list.join(", ") };
+    card(theme)
+        .id("api")
+        .role(Role::Group)
+        .aria_label("API")
+        .gap_0()
+        .child(div().pb_3().child(card_title("API", theme)))
+        .child(setting_row("地址", addresses("api-address", "http://", port, lan, model, theme), theme))
+        .child(setting(
+            "端口",
+            div().w(px(FIELD_WIDTH)).child(Input::new(&inputs.api_port).small()),
+            running.filter(|r| r.api_port as u16 != m.preferred_api_port()).map(|r| r.api_port.to_string()),
+            theme,
+        ))
+        .child(setting(
+            "密钥",
+            secret,
+            running.filter(|r| r.api_secret != o.api.secret).map(|r| format!("…{}", tail(&r.api_secret))),
+            theme,
+        ))
+        .child(setting(
+            "允许局域网连接",
+            switch("api-lan", "API 允许局域网连接", o.api.lan, model, |o, on| o.api.lan = on),
+            running.filter(|r| r.api_lan != o.api.lan).map(|r| on_off(r.api_lan)),
+            theme,
+        ))
+        .child(setting(
+            "允许的来源",
+            div().w(px(FIELD_WIDTH)).child(Input::new(&inputs.api_origin).small()),
+            running.filter(|r| r.api_allow_origin != o.api.allow_origin).map(|r| origins(&r.api_allow_origin)),
+            theme,
+        ))
+        .child(setting(
+            "允许私有网络访问",
+            switch("api-private-network", "API 允许私有网络访问", o.api.allow_private_network, model, |o, on| {
+                o.api.allow_private_network = on
+            }),
+            running.filter(|r| r.api_allow_private_network != o.api.allow_private_network).map(|r| on_off(r.api_allow_private_network)),
+            theme,
+        ))
+}
+
+/// The last four characters.
+fn tail(secret: &str) -> &str {
+    let start = secret.char_indices().rev().nth(3).map_or(0, |(i, _)| i);
+    &secret[start..]
 }
 
 fn value(text: impl Into<gpui_kit::SharedString>, muted: bool, theme: &Theme) -> gpui_kit::Div {

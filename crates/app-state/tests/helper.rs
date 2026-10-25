@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app_state::helper::{Connection, Helper};
+use app_state::profiles::Overrides;
 use helper_api::proto::helper_server::{Helper as HelperRpc, HelperServer};
 use helper_api::proto::{self, Empty};
 use tokio::sync::watch;
@@ -51,7 +52,7 @@ impl HelperRpc for Mock {
         if request.profile == "bad" {
             return Err(Status::invalid_argument("配置校验失败：nope"));
         }
-        self.seen.started.lock().unwrap().push((request.profile, request.proxy_port));
+        self.seen.started.lock().unwrap().push((request.profile, request.overrides.unwrap_or_default().proxy_port));
         Ok(Response::new(proto::Status { state: proto::CoreState::Started.into(), ..Default::default() }))
     }
     async fn restart(&self, _: Request<Empty>) -> Result<Response<proto::Status>, Status> {
@@ -144,17 +145,17 @@ async fn reconnects_and_follows_the_switch_helperd_keeps() {
     let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket.clone());
 
     until("not installed", || *helper.connection().borrow() == Connection::NotInstalled).await;
-    assert!(helper.start("{}".into(), 7890).await.unwrap_err().contains("Helper 未连接"));
+    assert!(helper.start("{}".into(), &Overrides::default()).await.unwrap_err().contains("Helper 未连接"));
     assert_eq!(proxy_state(&helper), None);
 
     let helperd = MockHelperd::start(&socket, &seen, "1");
     until("connected", || connected_version(&helper).as_deref() == Some("1")).await;
 
     // Commands go through; helperd's errors come back as their message.
-    let status = helper.start("profile text".into(), 2080).await.unwrap();
+    let status = helper.start("profile text".into(), &Overrides { proxy_port: 2080, ..Default::default() }).await.unwrap();
     assert_eq!(status.state(), proto::CoreState::Started);
     assert_eq!(*seen.started.lock().unwrap(), [("profile text".to_owned(), 2080)]);
-    assert_eq!(helper.start("bad".into(), 7890).await.unwrap_err(), "配置校验失败：nope");
+    assert_eq!(helper.start("bad".into(), &Overrides::default()).await.unwrap_err(), "配置校验失败：nope");
     assert_eq!(helper.working_directory().await.unwrap().size, 4096);
     assert_eq!(helper.clean_working_directory().await.unwrap_err(), "核心仍在运行");
     // A call the installed helper predates.

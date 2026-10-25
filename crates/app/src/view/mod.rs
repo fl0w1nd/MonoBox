@@ -20,7 +20,6 @@ use std::time::Duration;
 use app_state::core::Modes;
 use app_state::core::connections::TopBy;
 use app_state::helper::Connection;
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -96,7 +95,7 @@ pub struct MainView {
     connections: Entity<ConnectionsView>,
     logs: Entity<LogsView>,
     /// The local proxy's preferred port, on the overview while stopped.
-    proxy_port: Entity<InputState>,
+    core_inputs: core::Inputs,
     /// The selected profile's contents, on the overview while stopped.
     preview: Entity<PreviewView>,
     pinned_scroll: ScrollHandle,
@@ -115,31 +114,10 @@ impl MainView {
         cx.observe_window_appearance(window, |_, window, cx| sync_theme(window, cx)).detach();
         let connections = cx.new(|cx| ConnectionsView::new(model.clone(), window, cx));
         let logs = cx.new(|cx| LogsView::new(model.clone(), window, cx));
-        let port = model.read(cx).preferred_proxy_port().to_string();
-        let proxy_port = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(port)
-                .validate(|text, _| text.len() <= 5 && text.chars().all(|c| c.is_ascii_digit()))
-        });
-        // Saved as it is typed (it applies at the next start); left invalid, it goes back.
-        cx.subscribe_in(&proxy_port, window, |this, state, event: &InputEvent, window, cx| match event {
-            InputEvent::Change => {
-                if let Ok(port @ 1..) = state.read(cx).value().parse::<u16>() {
-                    this.model.update(cx, |m, cx| m.set_proxy_port(port, cx));
-                }
-            }
-            InputEvent::Blur | InputEvent::PressEnter { .. } => {
-                let port = this.model.read(cx).preferred_proxy_port().to_string();
-                if state.read(cx).value() != port {
-                    state.update(cx, |s, cx| s.set_value(port, window, cx));
-                }
-            }
-            InputEvent::Focus => {}
-        })
-        .detach();
+        let core_inputs = core::Inputs::new(&model, window, cx);
         let preview = cx.new(|cx| PreviewView::new(model.clone(), window, cx));
         Self {
-            model, page: Page::Overview, top_by: TopBy::Host, connections, logs, proxy_port, preview,
+            model, page: Page::Overview, top_by: TopBy::Host, connections, logs, core_inputs, preview,
             pinned_scroll: ScrollHandle::new(), pinned_selection: None, group_heights: Default::default(),
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             visible_pages: vec![Page::Overview], page_transition: None,
@@ -542,12 +520,12 @@ impl Render for MainView {
         let pages = self.visible_pages.iter().map(|&page| {
             let active = page == self.page;
             let content = match page {
-                Page::Overview => scrolling(page, overview::overview(&self.model, m, self.top_by, &self.pinned_scroll, &self.proxy_port, &self.preview, theme, cx)),
+                Page::Overview => scrolling(page, overview::overview(&self.model, m, self.top_by, &self.pinned_scroll, &self.preview, theme, cx)),
                 Page::Connections => self.connections.clone().into_any_element(),
                 Page::Logs => self.logs.clone().into_any_element(),
                 Page::Proxies => scrolling(page, proxies::groups(&self.model, &m.runtime, &self.group_heights, content_width, theme, cx)),
                 Page::Profiles => scrolling(page, profiles::profiles(&self.model, m, theme, cx)),
-                Page::Core => scrolling(page, core::core(&self.model, m, theme)),
+                Page::Core => scrolling(page, core::core(&self.model, m, &self.core_inputs, theme)),
                 Page::System => scrolling(page, system::system(&self.model, m, theme, cx)),
                 Page::About => scrolling(page, about::about(theme)),
             };

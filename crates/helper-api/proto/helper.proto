@@ -16,7 +16,7 @@ service Helper {
   // A profile that fails `sing-box check` leaves the running core alone; one that passes but
   // fails to start rolls back to the last good profile.
   rpc Start(StartRequest) returns (Status);
-  // Restarts the last good profile with fresh API credentials.
+  // Restarts the last good profile with the last overrides.
   rpc Restart(Empty) returns (Status);
   rpc Stop(Empty) returns (Status);
   // The system proxy switch, kept by helperd across its restarts. While on, the system proxy
@@ -40,9 +40,23 @@ message Info {
 
 message StartRequest {
   string profile = 1;
-  // Preferred port of the system proxy inbound helperd adds on 127.0.0.1; another one is used
-  // when it is taken. 0 means helperd's default.
-  uint32 proxy_port = 2;
+  reserved 2;
+  Overrides overrides = 3;
+}
+
+// What the GUI sets in every profile it starts: the system proxy inbound helperd adds, and the
+// settings that go over the profile's first `api` service (or a new one). Ports are preferred (0:
+// helperd's default); when one is taken, the next free port up is used.
+message Overrides {
+  uint32 proxy_port = 1;
+  // Listen on every interface instead of 127.0.0.1.
+  bool proxy_lan = 2;
+  uint32 api_port = 3;
+  // Empty: helperd makes one up.
+  string api_secret = 4;
+  bool api_lan = 5;
+  repeated string api_allow_origin = 6;
+  bool api_allow_private_network = 7;
 }
 
 message SetSystemProxyRequest {
@@ -74,9 +88,9 @@ message Status {
   repeated string rewrites = 6;
   optional ExitInfo last_exit = 7;
   string last_error = 8;
-  reserved 9, 10;
-  // Port of the system proxy inbound on 127.0.0.1 (0 before the first start).
-  uint32 proxy_port = 11;
+  reserved 9, 10, 11;
+  // The overrides of the current process, ports as bound (unset before the first start).
+  optional Overrides overrides = 12;
 }
 
 message ApiEndpoint {

@@ -13,7 +13,7 @@ fn print(status: &proto::Status) {
         status.generation,
         status.pid,
         status.core_version,
-        status.proxy_port,
+        status.overrides.as_ref().map_or(0, |o| o.proxy_port),
         status.last_error
     );
     for rewrite in &status.rewrites {
@@ -58,7 +58,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let path = args.get(1).ok_or("start needs a profile path")?;
             let profile = tokio::fs::read_to_string(path).await?;
             let proxy_port = args.get(2).map(|p| p.parse()).transpose()?.unwrap_or(0);
-            print(&client.start(StartRequest { profile, proxy_port }).await?.into_inner());
+            let overrides = proto::Overrides { proxy_port, ..Default::default() };
+            print(&client.start(StartRequest { profile, overrides: Some(overrides) }).await?.into_inner());
         }
         Some("restart") => print(&client.restart(empty).await?.into_inner()),
         Some("stop") => print(&client.stop(empty).await?.into_inner()),

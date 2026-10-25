@@ -207,6 +207,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "core-client",
+ "getrandom 0.3.4",
  "helper-api",
  "libc",
  "reqwest",

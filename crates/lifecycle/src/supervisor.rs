@@ -2,21 +2,22 @@
 //!
 //! One actor task owns the sing-box child. Commands are handled one at a time; a Stop that
 //! arrives during a start aborts it, a Start or Restart supersedes it (the newest request wins,
-//! e.g. the GUI's Start while helperd is still resuming the last good config). Every process start gets a fresh API port, secret and
-//! generation. Replacing a running config checks the candidate first, and if the new process
+//! e.g. the GUI's Start while helperd is still resuming the last good config). Every process start
+//! gets a new generation. Replacing a running config checks the candidate first, and if the new process
 //! fails to come up, the last good config is started once more. An unexpected exit is final: the
 //! core stays down (Fatal) and the running intent is cleared, so nothing brings it back on its own.
 //!
-//! Every config also gets the system proxy inbound (see `singbox_config`): on the port the GUI
-//! prefers, unless something else holds it, then on the port the replaced core used, then on any
-//! free one. The port in use is in the status.
+//! Every config also gets the GUI's overrides (see `singbox_config`): the system proxy inbound and
+//! the `api` service, each on the port the GUI prefers or the next free one up (a port the
+//! replaced core holds counts as free: it lets go before the new one binds). The ports in use are
+//! in the status.
 
 use std::future::Future;
 use std::net::TcpListener;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-pub use singbox_config::DEFAULT_PROXY_PORT;
+pub use singbox_config::{ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, Overrides};
 use singbox_config::{Config, Rewrite, Runtime};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep};
@@ -110,11 +111,17 @@ pub struct Status {
     pub core_version: Option<String>,
     pub pid: Option<u32>,
     pub rewrites: Vec<Rewrite>,
-    /// Port of the system proxy inbound on 127.0.0.1, from the start of a process until it is
-    /// replaced.
-    pub proxy_port: Option<u16>,
+    /// The overrides with the ports bound, from the start of a process until it is replaced.
+    pub overrides: Option<Overrides>,
     pub last_exit: Option<ExitInfo>,
     pub last_error: Option<String>,
+}
+
+impl Status {
+    /// Port of the system proxy inbound.
+    pub fn proxy_port(&self) -> Option<u16> {
+        self.overrides.as_ref().map(|o| o.proxy_port)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -148,13 +155,13 @@ pub struct Intent {
     pub running: bool,
     /// The last profile that came up successfully.
     pub last_good: Option<String>,
-    /// Preferred port of the system proxy inbound, from the last Start.
+    /// The overrides of the last Start, ports as preferred.
     #[serde(default)]
-    pub proxy_port: Option<u16>,
+    pub overrides: Option<Overrides>,
 }
 
 enum Command {
-    Start { profile: String, proxy_port: u16, reply: oneshot::Sender<Result<Status, Error>> },
+    Start { profile: String, overrides: Overrides, reply: oneshot::Sender<Result<Status, Error>> },
     Restart { reply: oneshot::Sender<Result<Status, Error>> },
     Stop { reply: oneshot::Sender<Result<(), Error>> },
     Shutdown { reply: oneshot::Sender<()> },
@@ -170,13 +177,13 @@ pub struct Handle {
 }
 
 impl Handle {
-    /// Starts `profile`, replacing the running config if any, with the system proxy inbound on
-    /// `proxy_port` if it is free. Resolves once the core is up.
-    pub async fn start(&self, profile: String, proxy_port: u16) -> Result<Status, Error> {
-        self.call(|reply| Command::Start { profile, proxy_port, reply }).await?
+    /// Starts `profile` with `overrides`, replacing the running config if any. Resolves once the
+    /// core is up.
+    pub async fn start(&self, profile: String, overrides: Overrides) -> Result<Status, Error> {
+        self.call(|reply| Command::Start { profile, overrides, reply }).await?
     }
 
-    /// Restarts the last good config with fresh credentials.
+    /// Restarts the last good config with the last overrides.
     pub async fn restart(&self) -> Result<Status, Error> {
         self.call(|reply| Command::Restart { reply }).await?
     }
@@ -240,7 +247,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             core_version: None,
             pid: None,
             rewrites: Vec::new(),
-            proxy_port: None,
+            overrides: None,
             last_exit: None,
             last_error: None,
         });
@@ -288,7 +295,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         let intent = self.load_intent();
         if let (true, Some(profile)) = (intent.running, intent.last_good) {
             tracing::info!("resuming the last good config");
-            if let Err(error) = self.start(profile, intent.proxy_port).await {
+            if let Err(error) = self.start(profile, intent.overrides.unwrap_or_default()).await {
                 tracing::warn!(%error, "resume failed");
             }
         }
@@ -302,14 +309,14 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
 
     async fn handle(&mut self, command: Command) {
         match command {
-            Command::Start { profile, proxy_port, reply } => {
-                let result = self.start(profile, Some(proxy_port)).await;
+            Command::Start { profile, overrides, reply } => {
+                let result = self.start(profile, overrides).await;
                 let _ = reply.send(result.map(|()| self.status.borrow().clone()));
             }
             Command::Restart { reply } => {
                 let intent = self.load_intent();
                 let result = match intent.last_good {
-                    Some(profile) => self.start(profile, intent.proxy_port).await,
+                    Some(profile) => self.start(profile, intent.overrides.unwrap_or_default()).await,
                     None => Err(Error::NoConfig),
                 };
                 let _ = reply.send(result.map(|()| self.status.borrow().clone()));
@@ -341,9 +348,8 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
 
     /// Check → (stop old) → spawn → wait until the API answers. On failure after the old core
     /// was stopped, the last good config is started once more.
-    async fn start(&mut self, profile: String, proxy_port: Option<u16>) -> Result<(), Error> {
-        let proxy_port = proxy_port.filter(|&port| port != 0).unwrap_or(DEFAULT_PROXY_PORT);
-        let runtime = self.prepare(&profile, proxy_port)?;
+    async fn start(&mut self, profile: String, overrides: Overrides) -> Result<(), Error> {
+        let runtime = self.prepare(&profile, &overrides)?;
         let previous = self.status.borrow().state.clone();
         self.set(|s| s.state = CoreState::Checking);
         if let Err(message) = self.launcher.check(&runtime.config).await {
@@ -369,7 +375,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 self.save_intent(|i| {
                     i.running = true;
                     i.last_good = Some(profile);
-                    i.proxy_port = Some(proxy_port);
+                    i.overrides = Some(overrides);
                 })?;
                 Ok(())
             }
@@ -378,8 +384,8 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 let fall_back = was_running && !matches!(error, Error::Aborted | Error::Superseded);
                 if let (true, Some(good)) = (fall_back, last_good) {
                     tracing::warn!(%error, "new config failed, rolling back to the last good one");
-                    let preferred = self.load_intent().proxy_port.unwrap_or(DEFAULT_PROXY_PORT);
-                    if let Ok(runtime) = self.prepare(&good, preferred) {
+                    let preferred = self.load_intent().overrides.unwrap_or_default();
+                    if let Ok(runtime) = self.prepare(&good, &preferred) {
                         let _ = self.launch(runtime).await;
                     }
                     self.set(|s| s.last_error = Some(error.to_string()));
@@ -389,31 +395,25 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         }
     }
 
-    fn prepare(&mut self, profile: &str, preferred_port: u16) -> Result<Prepared, Error> {
+    /// The runtime config: `preferred` with its ports bound and a secret if it has none.
+    fn prepare(&mut self, profile: &str, preferred: &Overrides) -> Result<Prepared, Error> {
         let config = Config::parse(profile).map_err(|e| Error::Config(e.to_string()))?;
         let mut taken: Vec<u16> = config.listen_ports().collect();
-        // The core being replaced still holds its port, and gives it up before the new one binds.
-        let replaced = self.running.as_ref().and(self.status.borrow().proxy_port);
-        let proxy_port = match [Some(preferred_port), replaced]
-            .into_iter()
-            .flatten()
-            .find(|&port| !taken.contains(&port) && (Some(port) == replaced || port_is_free(port)))
-        {
-            Some(port) => port,
-            None => free_port(&taken)?,
+        // The core being replaced holds its ports, and gives them up before the new one binds.
+        let held: Vec<u16> = match (&self.running, &self.status.borrow().overrides) {
+            (Some(_), Some(o)) => vec![o.proxy_port, o.api.port],
+            _ => Vec::new(),
         };
-        if proxy_port != preferred_port {
-            tracing::info!(preferred_port, proxy_port, "preferred proxy port is taken");
+        let mut overrides = preferred.clone();
+        overrides.proxy_port = next_free(or(preferred.proxy_port, DEFAULT_PROXY_PORT), preferred.proxy_lan, &taken, &held)?;
+        taken.push(overrides.proxy_port);
+        overrides.api.port = next_free(or(preferred.api.port, DEFAULT_API_PORT), preferred.api.lan, &taken, &held)?;
+        if overrides.api.secret.is_empty() {
+            overrides.api.secret = random_secret()?;
         }
-        taken.push(proxy_port);
-        let endpoint = ApiEndpoint { port: free_port(&taken)?, secret: random_secret()? };
-        let (config, rewrites) = config.into_runtime(&Runtime {
-            api_port: endpoint.port,
-            api_secret: &endpoint.secret,
-            proxy_port,
-            cache_file: &self.work_dir.join("cache.db"),
-        });
-        Ok(Prepared { config: config.to_json(), endpoint, rewrites, proxy_port })
+        let endpoint = ApiEndpoint { port: overrides.api.port, secret: overrides.api.secret.clone() };
+        let (config, rewrites) = config.into_runtime(&Runtime { overrides: &overrides, cache_file: &self.work_dir.join("cache.db") });
+        Ok(Prepared { config: config.to_json(), endpoint, rewrites, overrides })
     }
 
     /// Spawns and waits for readiness. A Stop arriving meanwhile aborts the start.
@@ -426,7 +426,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             s.core_version = None;
             s.pid = None;
             s.rewrites = runtime.rewrites.clone();
-            s.proxy_port = Some(runtime.proxy_port);
+            s.overrides = Some(runtime.overrides.clone());
         });
         let mut process = match self.launcher.spawn(&runtime.config).await {
             Ok(process) => process,
@@ -558,7 +558,7 @@ struct Prepared {
     config: String,
     endpoint: ApiEndpoint,
     rewrites: Vec<Rewrite>,
-    proxy_port: u16,
+    overrides: Overrides,
 }
 
 async fn wait_for<P: CoreProcess>(running: &mut Option<P>) -> ExitInfo {
@@ -593,23 +593,26 @@ fn exit_message(exit: &ExitInfo) -> String {
     }
 }
 
-/// Whether `port` on 127.0.0.1 could be bound a moment ago.
-fn port_is_free(port: u16) -> bool {
-    TcpListener::bind(("127.0.0.1", port)).is_ok()
+fn or(port: u16, default: u16) -> u16 {
+    if port == 0 { default } else { port }
 }
 
-/// A port that was free a moment ago and is not in `taken`. The core may still lose the race to
-/// bind it; that shows up as a start failure, and the next start picks another port.
-fn free_port(taken: &[u16]) -> Result<u16, Error> {
-    loop {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .and_then(|listener| listener.local_addr())
-            .map(|addr| addr.port())
-            .map_err(|e| Error::Start(format!("端口分配失败：{e}")))?;
-        if !taken.contains(&port) {
-            return Ok(port);
-        }
+/// `preferred`, or the first port above it that is not `taken` and is `held` by the replaced core
+/// or was free a moment ago. The core may still lose the race to bind it; that shows up as a start
+/// failure.
+fn next_free(preferred: u16, lan: bool, taken: &[u16], held: &[u16]) -> Result<u16, Error> {
+    let port = (preferred..=u16::MAX)
+        .find(|port| !taken.contains(port) && (held.contains(port) || port_is_free(*port, lan)))
+        .ok_or_else(|| Error::Start(format!("{preferred} 以上没有空闲端口")))?;
+    if port != preferred {
+        tracing::info!(preferred, port, "preferred port is taken");
     }
+    Ok(port)
+}
+
+/// Whether `port` could be bound a moment ago, on every interface or on 127.0.0.1.
+fn port_is_free(port: u16, lan: bool) -> bool {
+    TcpListener::bind((if lan { "0.0.0.0" } else { "127.0.0.1" }, port)).is_ok()
 }
 
 fn random_secret() -> Result<String, Error> {

@@ -12,7 +12,7 @@ use app_state::helper::{Connection, Helper};
 use app_state::installer::{self, Bundled, Outdated};
 use app_state::outline::{Outline, Schema};
 use app_state::format;
-use app_state::profiles::{DEFAULT_ID, DEFAULT_PROXY_PORT, Profile, ProfileId, Profiles, Remote, Settings, Source};
+use app_state::profiles::{self as profiles, DEFAULT_API_PORT, DEFAULT_ID, DEFAULT_PROXY_PORT, Overrides, Profile, ProfileId, Profiles, Remote, Settings, Source};
 use app_state::remote::{self, Downloader};
 use gpui_kit::{ClipboardItem, Context, PathPromptOptions, SharedString, Task};
 use helper_api::proto::{CoreState, SystemProxyState, WorkingDirectory};
@@ -122,7 +122,12 @@ impl Model {
         mirror(helper.system_proxy(), cx, |m, p, _| m.proxy = p);
         mirror(core.snapshot(), cx, |m, s, _| m.runtime = s);
         watch_changes(core.connections(), cx);
-        let settings = profiles.settings();
+        let mut settings = profiles.settings();
+        // Kept from the first launch on, so a dashboard keeps working across starts.
+        let new_secret = settings.overrides.api.secret.is_empty();
+        if new_secret {
+            settings.overrides.api.secret = profiles::new_secret();
+        }
         let mut model = Self {
             connection: helper.connection().borrow().clone(),
             proxy: None,
@@ -147,6 +152,9 @@ impl Model {
             schema: None,
             preview: None,
         };
+        if new_secret {
+            model.save_settings();
+        }
         model.reload(cx);
         model.check_outdated(cx);
         model.read_bundled_core(cx);
@@ -230,17 +238,31 @@ impl Model {
         self.proxy.as_ref().is_some_and(|p| p.requested)
     }
 
+    /// What the next Start sets, ports as preferred.
+    pub fn overrides(&self) -> &Overrides {
+        &self.settings.overrides
+    }
+
     /// The port the next Start asks for.
     pub fn preferred_proxy_port(&self) -> u16 {
-        self.settings.proxy_port.unwrap_or(DEFAULT_PROXY_PORT)
+        or(self.settings.overrides.proxy_port, DEFAULT_PROXY_PORT)
+    }
+
+    pub fn preferred_api_port(&self) -> u16 {
+        or(self.settings.overrides.api.port, DEFAULT_API_PORT)
+    }
+
+    /// What the running core was started with, ports as bound.
+    pub fn running_overrides(&self) -> Option<&helper_api::proto::Overrides> {
+        match &self.connection {
+            Connection::Connected { status, .. } if self.running() => status.overrides.as_ref(),
+            _ => None,
+        }
     }
 
     /// Where the local proxy listens: the running core's port, else the preferred one.
     pub fn proxy_port(&self) -> u16 {
-        match &self.connection {
-            Connection::Connected { status, .. } if self.running() && status.proxy_port != 0 => status.proxy_port as u16,
-            _ => self.preferred_proxy_port(),
-        }
+        self.running_overrides().map_or_else(|| self.preferred_proxy_port(), |o| o.proxy_port as u16)
     }
 
     /// The core is up or on its way.
@@ -730,7 +752,7 @@ impl Model {
         };
         match self.profiles.read(id) {
             Ok(profile) => {
-                let call = self.helper.start(profile, self.preferred_proxy_port());
+                let call = self.helper.start(profile, &self.settings.overrides);
                 self.run(call, done, cx);
             }
             Err(error) => {
@@ -769,10 +791,13 @@ impl Model {
     }
 
     /// Takes effect at the next start.
-    pub fn set_proxy_port(&mut self, port: u16, cx: &mut Context<Self>) {
-        self.settings.proxy_port = (port != DEFAULT_PROXY_PORT).then_some(port);
-        self.save_settings();
-        cx.notify();
+    pub fn set_overrides(&mut self, change: impl FnOnce(&mut Overrides), cx: &mut Context<Self>) {
+        let before = self.settings.overrides.clone();
+        change(&mut self.settings.overrides);
+        if self.settings.overrides != before {
+            self.save_settings();
+            cx.notify();
+        }
     }
 
     pub fn select_outbound(&mut self, group: &str, item: &str, cx: &mut Context<Self>) {
@@ -1018,3 +1043,15 @@ fn watch_changes<T: Send + Sync + 'static>(mut rx: watch::Receiver<T>, cx: &mut 
     .detach();
 }
 
+/// `port`, or `default` for 0.
+fn or(port: u16, default: u16) -> u16 {
+    if port == 0 { default } else { port }
+}
+
+/// This Mac's address on the network the default route goes through. Connecting a UDP socket
+/// sends nothing; it only picks the interface.
+pub fn lan_ip() -> Option<std::net::IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    Some(socket.local_addr().ok()?.ip()).filter(|ip| !ip.is_unspecified())
+}

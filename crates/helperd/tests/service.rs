@@ -118,10 +118,11 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     // Start: the endpoint in the status reaches the core's API, and the proxy inbound helperd
     // added listens on the preferred port, next to the profile's own inbound.
     let (own, preferred) = (free_port(), free_port());
-    let start = proto::StartRequest { profile: profile(own), proxy_port: preferred.into() };
+    let overrides = proto::Overrides { proxy_port: preferred.into(), ..Default::default() };
+    let start = proto::StartRequest { profile: profile(own), overrides: Some(overrides) };
     let status = client.start(start).await.unwrap().into_inner();
     assert_eq!(status.state(), CoreState::Started);
-    assert_eq!(status.proxy_port, u32::from(preferred));
+    assert_eq!(status.overrides.as_ref().unwrap().proxy_port, u32::from(preferred));
     assert!(TcpListener::bind(("127.0.0.1", preferred)).is_err(), "the core listens on the proxy port");
     assert!(status.rewrites.iter().any(|r| r.contains("set_system_proxy")), "{:?}", status.rewrites);
     let api = status.api.clone().unwrap();
@@ -129,7 +130,7 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     assert_eq!(version.version, status.core_version);
 
     // A rejected profile comes back as InvalidArgument and the core keeps running.
-    let error = client.start(proto::StartRequest { profile: "{".into(), proxy_port: 0 }).await.unwrap_err();
+    let error = client.start(proto::StartRequest { profile: "{".into(), overrides: None }).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
 
     // The switch points the proxy at the injected inbound and is saved.

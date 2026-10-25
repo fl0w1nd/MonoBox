@@ -139,7 +139,7 @@ impl<S: ProxyStore + Send + 'static, J: JournalStore + Send + 'static> SystemPro
         let alive = status.state == CoreState::Started && inner.dead.is_none_or(|dead| generation > dead);
         inner.state.send_if_modified(|state| std::mem::replace(&mut state.requested, on) != on);
 
-        let spec = status.proxy_port.map(ProxySpec::mixed);
+        let spec = status.proxy_port().map(ProxySpec::mixed);
         let (true, true, Some(spec)) = (on, alive, spec) else {
             if inner.applied.is_some() {
                 inner.restore();
@@ -275,7 +275,7 @@ mod tests {
             core_version: None,
             pid: None,
             rewrites: Vec::new(),
-            proxy_port: port,
+            overrides: port.map(|proxy_port| crate::supervisor::Overrides { proxy_port, ..Default::default() }),
             last_exit: None,
             last_error: None,
         }

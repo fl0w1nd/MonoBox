@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use helper_api::HelperClient;
 use helper_api::proto::{self, Empty, SetSystemProxyRequest, StartRequest, SystemProxyState};
+use singbox_config::Overrides;
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 use tokio_stream::StreamExt;
@@ -57,9 +58,18 @@ impl Helper {
         self.call(move |mut c| async move { c.set_system_proxy(SetSystemProxyRequest { enabled }).await })
     }
 
-    /// Starts `profile` with the local proxy preferably on `proxy_port`.
-    pub fn start(&self, profile: String, proxy_port: u16) -> impl Future<Output = Result<proto::Status, String>> + 'static {
-        self.call(move |mut c| async move { c.start(StartRequest { profile, proxy_port: proxy_port.into() }).await })
+    /// Starts `profile` with `overrides`.
+    pub fn start(&self, profile: String, overrides: &Overrides) -> impl Future<Output = Result<proto::Status, String>> + 'static {
+        let overrides = proto::Overrides {
+            proxy_port: overrides.proxy_port.into(),
+            proxy_lan: overrides.proxy_lan,
+            api_port: overrides.api.port.into(),
+            api_secret: overrides.api.secret.clone(),
+            api_lan: overrides.api.lan,
+            api_allow_origin: overrides.api.allow_origin.clone(),
+            api_allow_private_network: overrides.api.allow_private_network,
+        };
+        self.call(move |mut c| async move { c.start(StartRequest { profile, overrides: Some(overrides) }).await })
     }
 
     pub fn restart(&self) -> impl Future<Output = Result<proto::Status, String>> + 'static {

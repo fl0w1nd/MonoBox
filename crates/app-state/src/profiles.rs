@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-pub use singbox_config::DEFAULT_PROXY_PORT;
+pub use singbox_config::{ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, Overrides};
 use singbox_config::Config;
 
 pub type ProfileId = u64;
@@ -60,13 +60,20 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
 pub struct Settings {
     /// Profile started by Start.
     pub selected: Option<ProfileId>,
-    /// Preferred port of the local proxy (the inbound helperd adds for the system proxy);
-    /// [`DEFAULT_PROXY_PORT`] when unset.
+    /// The local proxy (the inbound helperd adds for the system proxy) and the `api` service, as
+    /// every Start sets them. Ports 0: the defaults.
     #[serde(default)]
-    pub proxy_port: Option<u16>,
+    pub overrides: Overrides,
     /// The proxy group shown on the overview, per profile.
     #[serde(default)]
     pub pinned_groups: BTreeMap<ProfileId, String>,
+}
+
+/// A secret for the `api` service: 16 random bytes in hex.
+pub fn new_secret() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("system randomness");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Where a profile's content comes from.
@@ -564,7 +571,8 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(data.path()).unwrap();
         assert_eq!(profiles.settings(), Settings::default());
-        let settings = Settings { selected: Some(3), proxy_port: Some(2080), pinned_groups: [(3, "proxy".into())].into() };
+        let overrides = Overrides { proxy_port: 2080, proxy_lan: true, api: ApiOverrides { secret: new_secret(), ..Default::default() } };
+        let settings = Settings { selected: Some(3), overrides, pinned_groups: [(3, "proxy".into())].into() };
         profiles.save_settings(&settings).unwrap();
         assert_eq!(Profiles::open(data.path()).unwrap().settings(), settings);
     }

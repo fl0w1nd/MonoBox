@@ -8,8 +8,7 @@ use app_state::format;
 use app_state::helper::Connection;
 use app_state::profiles::Profile;
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     ScrollHandle, StatefulInteractiveElement, Styled, div, px,
@@ -22,7 +21,7 @@ use super::widgets::{
 };
 use super::picker::{Picker, PickerItem};
 use super::preview::PreviewView;
-use super::{MainView, profile_picker, state_text};
+use super::{MainView, Page, profile_picker, state_text};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -44,7 +43,6 @@ pub fn overview(
     m: &Model,
     top_by: TopBy,
     pinned_scroll: &ScrollHandle,
-    proxy_port: &Entity<InputState>,
     preview: &Entity<PreviewView>,
     theme: &Theme,
     cx: &Context<MainView>,
@@ -54,7 +52,7 @@ pub fn overview(
         return page.child(onboarding(model, m, theme)).into_any_element();
     }
     let Some(t) = m.runtime.traffic else {
-        return page.children(stopped(model, m, proxy_port, preview, theme)).into_any_element();
+        return page.children(stopped(model, m, preview, theme, cx)).into_any_element();
     };
     if let Some(notice) = core_notice(m, theme) {
         page = page.child(notice);
@@ -505,14 +503,14 @@ fn core_notice(m: &Model, theme: &Theme) -> Option<impl IntoElement> {
 fn stopped(
     model: &Entity<Model>,
     m: &Model,
-    proxy_port: &Entity<InputState>,
     preview: &Entity<PreviewView>,
     theme: &Theme,
+    cx: &Context<MainView>,
 ) -> Option<impl IntoElement> {
     let Connection::Connected { status, .. } = &m.connection else { return None };
     // Not a cached view: the page fades in, and a cached view would replay its first, faded frame.
     let preview = m.preview.is_some().then(|| preview.clone());
-    Some(v_flex().flex_1().gap_4().children(failure(status, theme)).child(launch(model, m, proxy_port, theme)).children(preview))
+    Some(v_flex().flex_1().gap_4().children(failure(status, theme)).child(launch(model, m, theme, cx)).children(preview))
 }
 
 /// What went wrong with the last start or run: the state, the error and the core's last words.
@@ -560,9 +558,10 @@ fn failure(status: &helper_api::proto::Status, theme: &Theme) -> Option<impl Int
     )
 }
 
-/// What Start will use, as rows of a settings group: the profile, and the port of the local
-/// proxy the system proxy points at (editable; a click on the icon copies the address).
-fn launch(model: &Entity<Model>, m: &Model, proxy_port: &Entity<InputState>, theme: &Theme) -> impl IntoElement {
+/// What Start will use, as rows of a settings group: the profile, and the address of the local
+/// proxy the system proxy points at (a click on the icon copies it; the row leads to its settings
+/// on the core page).
+fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView>) -> impl IntoElement {
     let muted = theme.muted_foreground;
     let row = |icon: Icon, color: Hsla, title: &'static str, detail: SharedString, control: AnyElement| {
         h_flex()
@@ -586,12 +585,17 @@ fn launch(model: &Entity<Model>, m: &Model, proxy_port: &Entity<InputState>, the
     let summary = m.selected_profile().map(summary).unwrap_or_default();
 
     let address = format!("127.0.0.1:{}", m.preferred_proxy_port());
+    let detail: SharedString = match (m.overrides().proxy_lan, crate::model::lan_ip()) {
+        (true, Some(ip)) => format!("HTTP · SOCKS5 · 局域网 {ip}:{}", m.preferred_proxy_port()).into(),
+        (true, None) => "HTTP · SOCKS5 · 局域网".into(),
+        (false, _) => "HTTP · SOCKS5".into(),
+    };
     let copy = {
         let (model, address) = (model.clone(), address.clone());
         div()
             .id("copy-proxy-address")
             .role(Role::Button)
-            .aria_label(SharedString::from(format!("复制本地代理地址 {address}")))
+            .aria_label(SharedString::from(format!("复制系统代理地址 {address}")))
             .flex_shrink_0()
             .p_1()
             .rounded_sm()
@@ -599,6 +603,7 @@ fn launch(model: &Entity<Model>, m: &Model, proxy_port: &Entity<InputState>, the
             .text_color(muted)
             .hover(|s| s.bg(theme.foreground.opacity(0.06)))
             .on_click(move |_, _, cx| {
+                cx.stop_propagation();
                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(address.clone()));
                 model.update(cx, |m, cx| m.copied(&address, cx));
             })
@@ -616,10 +621,17 @@ fn launch(model: &Entity<Model>, m: &Model, proxy_port: &Entity<InputState>, the
         .bg(theme.foreground.opacity(0.035))
         .text_sm()
         .font_family("Menlo")
-        .child(div().text_color(muted).child("127.0.0.1:"))
-        .child(div().flex_1().min_w_0().child(Input::new(proxy_port).small().appearance(false)))
+        .child(div().flex_1().min_w_0().truncate().child(address))
         .child(copy)
         .into_any_element();
+    let proxy = row(Icon::new(AnyIcon::EthernetPort), inbound_color(), "系统代理", detail, port)
+        .id("local-proxy")
+        .role(Role::Button)
+        .aria_label("系统代理设置")
+        .cursor_pointer()
+        .rounded_b(px(12.))
+        .hover(|s| s.bg(theme.foreground.opacity(0.025)))
+        .on_click(cx.listener(|this, _, window, cx| this.show_page(Page::Core, window, cx)));
 
     card(theme)
         .id("launch")
@@ -630,7 +642,7 @@ fn launch(model: &Entity<Model>, m: &Model, proxy_port: &Entity<InputState>, the
         .child(row(Icon::new(AppIcon::LocalProfile), sky_color(), "当前配置", summary, profile))
         // Inset to the text, as the system's grouped lists do.
         .child(div().h(px(1.)).ml(px(16. + ROW_ICON + 12.)).bg(theme.border.opacity(0.6)))
-        .child(row(Icon::new(AnyIcon::EthernetPort), inbound_color(), "本地代理", "HTTP · SOCKS5".into(), port))
+        .child(proxy)
 }
 
 /// Where a profile comes from and, for a remote one, how fresh.

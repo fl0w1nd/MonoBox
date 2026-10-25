@@ -48,8 +48,8 @@ where
 
     async fn start(&self, request: Request<proto::StartRequest>) -> Result<Response<proto::Status>, Status> {
         let request = request.into_inner();
-        let proxy_port = u16::try_from(request.proxy_port).map_err(|_| Status::invalid_argument("代理端口超出范围"))?;
-        let status = self.core.start(request.profile, proxy_port).await.map_err(to_status)?;
+        let overrides = from_proto(request.overrides.unwrap_or_default())?;
+        let status = self.core.start(request.profile, overrides).await.map_err(to_status)?;
         Ok(Response::new(to_proto(&status)))
     }
 
@@ -115,7 +115,34 @@ pub fn to_proto(status: &supervisor::Status) -> proto::Status {
             stderr_tail: e.stderr_tail.clone(),
         }),
         last_error: status.last_error.clone().unwrap_or_default(),
-        proxy_port: status.proxy_port.unwrap_or_default().into(),
+        overrides: status.overrides.as_ref().map(overrides_to_proto),
+    }
+}
+
+fn from_proto(o: proto::Overrides) -> Result<supervisor::Overrides, Status> {
+    let port = |port: u32| u16::try_from(port).map_err(|_| Status::invalid_argument(format!("端口 {port} 超出范围")));
+    Ok(supervisor::Overrides {
+        proxy_port: port(o.proxy_port)?,
+        proxy_lan: o.proxy_lan,
+        api: supervisor::ApiOverrides {
+            port: port(o.api_port)?,
+            secret: o.api_secret,
+            lan: o.api_lan,
+            allow_origin: o.api_allow_origin,
+            allow_private_network: o.api_allow_private_network,
+        },
+    })
+}
+
+fn overrides_to_proto(o: &supervisor::Overrides) -> proto::Overrides {
+    proto::Overrides {
+        proxy_port: o.proxy_port.into(),
+        proxy_lan: o.proxy_lan,
+        api_port: o.api.port.into(),
+        api_secret: o.api.secret.clone(),
+        api_lan: o.api.lan,
+        api_allow_origin: o.api.allow_origin.clone(),
+        api_allow_private_network: o.api.allow_private_network,
     }
 }
 

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use helperd::core::SingBox;
-use lifecycle::supervisor::{CoreState, DownReason, Error, Hooks, Policy, Status, Supervisor};
+use lifecycle::supervisor::{ApiOverrides, CoreState, DownReason, Error, Hooks, Overrides, Policy, Status, Supervisor};
 use serde_json::json;
 
 fn binary() -> Option<PathBuf> {
@@ -35,6 +35,12 @@ impl Hooks for Downs {
 
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// The proxy inbound on `proxy`; the API on helperd's default port or the next free one, with a
+/// secret helperd makes up.
+fn prefer(proxy: u16) -> Overrides {
+    Overrides { proxy_port: proxy, ..Default::default() }
 }
 
 fn profile(mixed_port: u16, outbound_type: &str) -> String {
@@ -80,7 +86,7 @@ async fn lifecycle_against_real_sing_box() {
 
     // Start: API answers with the injected secret only, the profile's inbound is served.
     let (port, proxy) = (free_port(), free_port());
-    let status = handle.start(profile(port, "direct"), proxy).await.unwrap();
+    let status = handle.start(profile(port, "direct"), prefer(proxy)).await.unwrap();
     assert_eq!(status.state, CoreState::Started);
     assert_eq!(status.core_version.as_deref(), Some(expected.as_str()));
     assert!(status.rewrites.iter().any(|r| matches!(r, singbox_config::Rewrite::RemovedLogOutput { .. })));
@@ -90,19 +96,19 @@ async fn lifecycle_against_real_sing_box() {
     let wrong = core_client::version(endpoint.port, "wrong", Duration::from_secs(1)).await.unwrap_err();
     assert!(matches!(&wrong, core_client::Error::Status(s) if s.code() == tonic::Code::Unauthenticated), "{wrong}");
     assert!(serving(port));
-    assert_eq!(status.proxy_port, Some(proxy));
+    assert_eq!(status.proxy_port(), Some(proxy));
     assert!(serving(proxy), "the injected proxy inbound is served");
     assert!(!dir.path().join("box.log").exists(), "log.output was dropped");
 
     // A config sing-box rejects: the running core is untouched.
-    let error = handle.start(profile(port, "no-such-type"), proxy).await.unwrap_err();
+    let error = handle.start(profile(port, "no-such-type"), prefer(proxy)).await.unwrap_err();
     assert!(matches!(&error, Error::Check(m) if m.contains("no-such-type")), "{error}");
     assert_eq!(handle.status().borrow().pid, status.pid);
 
     // Passes check but cannot bind: rollback to the last good config.
     let taken = TcpListener::bind("127.0.0.1:0").unwrap();
     let taken_port = taken.local_addr().unwrap().port();
-    let error = handle.start(profile(taken_port, "direct"), proxy).await.unwrap_err();
+    let error = handle.start(profile(taken_port, "direct"), prefer(proxy)).await.unwrap_err();
     assert!(matches!(&error, Error::Start(m) if m.contains("address already in use")), "{error}");
     let rolled_back = handle.status().borrow().clone();
     assert_eq!(rolled_back.state, CoreState::Started);
@@ -121,7 +127,7 @@ async fn lifecycle_against_real_sing_box() {
     let intent: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join("intent.json")).unwrap()).unwrap();
     assert_eq!(intent["running"], false);
 
-    // Restart brings the last good config back with new credentials.
+    // Restart brings the last good config back; no secret was set, so it gets a new one.
     let restarted = handle.restart().await.unwrap();
     assert_eq!(restarted.state, CoreState::Started);
     assert_ne!(restarted.endpoint, rolled_back.endpoint);
@@ -138,4 +144,36 @@ async fn lifecycle_against_real_sing_box() {
         *downs.0.lock().unwrap(),
         [DownReason::Replace, DownReason::Exited, DownReason::Exited, DownReason::Stop]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn api_settings_go_over_the_profiles_api_service() {
+    let Some(binary) = binary() else {
+        eprintln!("skipped: no sing-box binary at .cache/bin/sing-box");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let handle = Supervisor::spawn(
+        SingBox { binary, work_dir: dir.path().to_owned() },
+        Downs::default(),
+        Policy::default(),
+        dir.path(),
+        dir.path().join("core"),
+    );
+    let (own, api) = (free_port(), free_port());
+    let profile = json!({
+        "services": [{"type": "api", "tag": "remote", "listen": "127.0.0.1", "listen_port": own, "secret": "mine"}],
+        "outbounds": [{"type": "direct", "tag": "out"}]
+    });
+    let overrides = Overrides {
+        proxy_port: free_port(),
+        api: ApiOverrides { port: api, secret: "s3cret".into(), ..Default::default() },
+        ..Default::default()
+    };
+    let status = handle.start(profile.to_string(), overrides).await.unwrap();
+    let endpoint = status.endpoint.clone().unwrap();
+    assert_eq!((endpoint.port, endpoint.secret.as_str()), (api, "s3cret"));
+    core_client::version(api, "s3cret", Duration::from_secs(1)).await.unwrap();
+    assert!(!serving(own), "the profile's own port is replaced");
+    handle.stop().await.unwrap();
 }
