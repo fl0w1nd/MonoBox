@@ -45,7 +45,7 @@ fn delay_color(delay: u32, theme: &Theme) -> Hsla {
 /// `width` is the content width the page gets, for the number of columns.
 pub fn groups(model: &Entity<Model>, runtime: &Snapshot, heights: &Heights, width: Pixels, theme: &Theme, cx: &App) -> AnyElement {
     if runtime.groups.is_empty() {
-        let text = if runtime.traffic.is_some() { "这个配置没有代理组。" } else { "核心运行后显示代理组。" };
+        let text = if runtime.traffic.is_some() { "当前配置无代理组" } else { "核心未运行" };
         return card(theme).child(div().text_sm().text_color(theme.muted_foreground).child(text)).into_any_element();
     }
     let columns = ((f32::from(width) + CARD_GAP) / (CARD_MIN_WIDTH + CARD_GAP)).floor().max(1.) as u16;

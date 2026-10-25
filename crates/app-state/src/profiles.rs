@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-pub use singbox_config::{ProxyInbound, ProxyKind};
+pub use singbox_config::DEFAULT_PROXY_PORT;
 use singbox_config::Config;
 
 pub type ProfileId = u64;
@@ -25,12 +25,10 @@ pub const DEFAULT_ID: ProfileId = 0;
 pub const MIN_INTERVAL_MINUTES: u32 = 15;
 pub const DEFAULT_INTERVAL_MINUTES: u32 = 60;
 
-/// The built-in profile: a local mixed proxy straight to the internet. It starts without anything
-/// imported, is what remains when every other profile is gone, and is what a new local profile
-/// starts from.
+/// The built-in profile: straight to the internet. It starts without anything imported, is what
+/// remains when every other profile is gone, and is what a new local profile starts from.
 pub const DEFAULT_CONFIG: &str = r#"{
   "log": { "level": "info" },
-  "inbounds": [{ "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 7890 }],
   "outbounds": [{ "type": "direct", "tag": "direct" }],
   "route": { "final": "direct" }
 }
@@ -42,12 +40,14 @@ pub enum Error {
     Io { path: PathBuf, source: std::io::Error },
     #[error("{0}")]
     Invalid(#[from] singbox_config::Error),
-    #[error("找不到这个配置")]
+    #[error("配置不存在")]
     NotFound(ProfileId),
-    #[error("内置配置不能修改或删除")]
+    #[error("配置只读")]
     BuiltIn,
-    #[error("名称不能为空")]
+    #[error("名称为空")]
     EmptyName,
+    #[error("缺少新 URL 的配置内容")]
+    MissingDownload,
     #[error("{0}: {1}")]
     Index(PathBuf, serde_json::Error),
 }
@@ -60,9 +60,10 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
 pub struct Settings {
     /// Profile started by Start.
     pub selected: Option<ProfileId>,
-    /// The user's system proxy switch; the GUI holds a lease while it is on.
+    /// Preferred port of the local proxy (the inbound helperd adds for the system proxy);
+    /// [`DEFAULT_PROXY_PORT`] when unset.
     #[serde(default)]
-    pub system_proxy: bool,
+    pub proxy_port: Option<u16>,
     /// The proxy group shown on the overview, per profile.
     #[serde(default)]
     pub pinned_groups: BTreeMap<ProfileId, String>,
@@ -83,14 +84,13 @@ pub struct Remote {
     /// Minutes between automatic updates; 0 means [`DEFAULT_INTERVAL_MINUTES`].
     #[serde(default)]
     pub interval_minutes: u32,
-    /// Unix ms of the last successful download.
-    #[serde(default)]
-    pub last_updated: Option<i64>,
+    /// Unix ms of the last successful download. A remote profile only exists once downloaded.
+    pub last_updated: i64,
 }
 
 impl Remote {
-    pub fn new(url: impl Into<String>, auto_update: bool, interval_minutes: u32) -> Self {
-        Self { url: url.into(), auto_update, interval_minutes, last_updated: None }
+    pub fn new(url: impl Into<String>, auto_update: bool, interval_minutes: u32, last_updated: i64) -> Self {
+        Self { url: url.into(), auto_update, interval_minutes, last_updated }
     }
 
     /// The interval automatic updates actually use, in minutes.
@@ -107,8 +107,8 @@ impl Remote {
         if !self.auto_update {
             return false;
         }
-        let since = self.last_updated.into_iter().chain(last_failure_ms).max();
-        since.is_none_or(|at| now_ms - at >= i64::from(self.interval()) * 60_000)
+        let since = last_failure_ms.map_or(self.last_updated, |failed| failed.max(self.last_updated));
+        now_ms - since >= i64::from(self.interval()) * 60_000
     }
 }
 
@@ -119,8 +119,6 @@ pub struct Profile {
     /// [`DEFAULT`]: read-only, always listed first.
     pub builtin: bool,
     pub source: Source,
-    /// Where the system proxy would point.
-    pub proxy_inbound: Option<ProxyInbound>,
 }
 
 impl Profile {
@@ -185,15 +183,12 @@ impl Profiles {
             name: DEFAULT.into(),
             builtin: true,
             source: Source::Local,
-            proxy_inbound: proxy_inbound(DEFAULT_CONFIG),
         };
         let others = self.index.profiles.iter().map(|entry| Profile {
             id: entry.id,
             name: entry.name.clone(),
             builtin: false,
             source: entry.source.clone(),
-            // A file edited into something invalid still shows up; Start reports why.
-            proxy_inbound: std::fs::read_to_string(self.content_path(entry.id)).ok().and_then(|t| proxy_inbound(&t)),
         });
         std::iter::once(builtin).chain(others).collect()
     }
@@ -247,23 +242,39 @@ impl Profiles {
         write_atomic(&self.content_path(id), content.as_bytes())
     }
 
-    /// Renames a profile and changes its source settings. The type cannot change; a remote
-    /// profile keeps its last update time. Returns the name it got.
-    pub fn edit(&mut self, id: ProfileId, name: &str, source: Source) -> Result<String, Error> {
+    /// Renames a profile and changes its source settings. The type cannot change. A new URL
+    /// comes with `download`, its content (checked to parse), and `source` carries the download's
+    /// time; otherwise a remote profile keeps its content and last update time. Returns the name
+    /// it got.
+    pub fn edit(&mut self, id: ProfileId, name: &str, source: Source, download: Option<&str>) -> Result<String, Error> {
         let name = self.unique_name(name, Some(id))?;
-        let entry = self.entry_mut(id)?;
-        let source = match (&entry.source, source) {
-            (Source::Local, _) => Source::Local,
-            (Source::Remote(old), Source::Remote(new)) => {
-                // A new URL means the content is no longer what it points at.
-                let last_updated = if old.url == new.url { old.last_updated } else { None };
-                Source::Remote(Remote { last_updated, ..new })
+        let (source, download) = match (&self.entry(id)?.source, source) {
+            (Source::Local, _) => (Source::Local, None),
+            (Source::Remote(old), Source::Remote(new)) if old.url == new.url => (Source::Remote(Remote { last_updated: old.last_updated, ..new }), None),
+            (Source::Remote(_), Source::Remote(new)) => {
+                let content = download.ok_or(Error::MissingDownload)?;
+                Config::parse(content)?;
+                (Source::Remote(new), Some(content))
             }
-            (Source::Remote(old), Source::Local) => Source::Remote(old.clone()),
+            (Source::Remote(old), Source::Local) => (Source::Remote(old.clone()), None),
         };
+        // The new URL's content goes in with the index, or not at all.
+        let path = self.content_path(id);
+        let replaced = match download {
+            Some(content) => {
+                let old = std::fs::read(&path).map_err(io(&path))?;
+                write_atomic(&path, content.as_bytes())?;
+                Some(old)
+            }
+            None => None,
+        };
+        let entry = self.entry_mut(id)?;
         let previous = std::mem::replace(entry, Entry { id, name: name.clone(), source });
         if let Err(error) = self.save_index() {
             *self.entry_mut(id)? = previous;
+            if let Some(old) = replaced {
+                let _ = write_atomic(&path, &old);
+            }
             return Err(error);
         }
         Ok(name)
@@ -282,7 +293,7 @@ impl Profiles {
             write_atomic(&path, content.as_bytes())?;
         }
         if let Source::Remote(remote) = &mut self.entry_mut(id)?.source {
-            remote.last_updated = Some(now_ms);
+            remote.last_updated = now_ms;
         }
         self.save_index()?;
         Ok(changed)
@@ -409,10 +420,6 @@ pub fn pretty(text: &str) -> Result<String, Error> {
     Config::pretty(text).map_err(Error::from)
 }
 
-fn proxy_inbound(text: &str) -> Option<ProxyInbound> {
-    Config::parse(text).ok().as_ref().and_then(Config::proxy_inbound)
-}
-
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, bytes).map_err(io(&tmp))?;
@@ -453,9 +460,6 @@ mod tests {
         assert!(matches!(profiles.import(&bad, None), Err(Error::Invalid(_))));
         assert_eq!(names(&profiles), [DEFAULT, "home", "home 2"]);
 
-        let list = profiles.list();
-        let inbound = list[1].proxy_inbound.as_ref().unwrap();
-        assert_eq!((inbound.kind, inbound.host.as_str(), inbound.port), (ProxyKind::Mixed, "127.0.0.1", 7890));
         assert!(profiles.read(home).unwrap().contains("comments are fine"));
 
         profiles.remove(home2).unwrap();
@@ -472,11 +476,10 @@ mod tests {
         let list = profiles.list();
         assert_eq!(list.len(), 1);
         assert!(list[0].builtin && list[0].name == DEFAULT && list[0].id == DEFAULT_ID && !list[0].editable());
-        assert_eq!(list[0].proxy_inbound.as_ref().map(|p| p.port), Some(7890));
         Config::parse(&profiles.read(DEFAULT_ID).unwrap()).unwrap();
         assert!(matches!(profiles.remove(DEFAULT_ID), Err(Error::BuiltIn)));
         assert!(matches!(profiles.write(DEFAULT_ID, "{}"), Err(Error::BuiltIn)));
-        assert!(matches!(profiles.edit(DEFAULT_ID, "x", Source::Local), Err(Error::BuiltIn)));
+        assert!(matches!(profiles.edit(DEFAULT_ID, "x", Source::Local, None), Err(Error::BuiltIn)));
 
         // Its name is never given away, and it can be copied.
         let copy = profiles.create(DEFAULT, Source::Local, "{}").unwrap();
@@ -494,30 +497,35 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let mut profiles = Profiles::open(data.path()).unwrap();
         let a = profiles.create("a", Source::Local, "{}").unwrap();
-        let remote = Source::Remote(Remote::new("https://example.com/sub", true, 60));
+        let remote = Source::Remote(Remote::new("https://example.com/sub", true, 60, 500));
         let b = profiles.create("b", remote, "{}").unwrap();
 
-        assert!(matches!(profiles.edit(a, "  ", Source::Local), Err(Error::EmptyName)));
-        assert_eq!(profiles.edit(a, "b", Source::Local).unwrap(), "b 2");
+        assert!(matches!(profiles.edit(a, "  ", Source::Local, None), Err(Error::EmptyName)));
+        assert_eq!(profiles.edit(a, "b", Source::Local, None).unwrap(), "b 2");
         // Keeping its own name is not a clash.
-        assert_eq!(profiles.edit(a, "b 2", Source::Local).unwrap(), "b 2");
+        assert_eq!(profiles.edit(a, "b 2", Source::Local, None).unwrap(), "b 2");
         // A local profile stays local.
-        profiles.edit(a, "b 2", Source::Remote(Remote::new("https://x", true, 0))).unwrap();
+        profiles.edit(a, "b 2", Source::Remote(Remote::new("https://x", true, 0, 0)), None).unwrap();
         assert_eq!(profiles.get(a).unwrap().source, Source::Local);
 
         assert!(profiles.store_download(b, "{\"outbounds\": []}", 1_000).unwrap());
         assert!(!profiles.store_download(b, "{\"outbounds\": []}", 2_000).unwrap());
         assert!(matches!(profiles.store_download(b, "not json", 3_000), Err(Error::Invalid(_))));
         assert!(matches!(profiles.store_download(a, "{}", 3_000), Err(Error::BuiltIn)));
-        assert_eq!(profiles.get(b).unwrap().remote().unwrap().last_updated, Some(2_000));
+        assert_eq!(profiles.get(b).unwrap().remote().unwrap().last_updated, 2_000);
         assert!(matches!(profiles.write(b, "{}"), Err(Error::BuiltIn)));
 
-        // Same URL keeps the update time; a new URL clears it.
-        profiles.edit(b, "b", Source::Remote(Remote::new("https://example.com/sub", false, 30))).unwrap();
+        // Same URL keeps the content and update time; a new URL only comes with its content.
+        profiles.edit(b, "b", Source::Remote(Remote::new("https://example.com/sub", false, 30, 9_000)), None).unwrap();
         let r = profiles.get(b).unwrap().remote().cloned().unwrap();
-        assert_eq!((r.auto_update, r.interval_minutes, r.last_updated), (false, 30, Some(2_000)));
-        profiles.edit(b, "b", Source::Remote(Remote::new("https://example.com/other", true, 30))).unwrap();
-        assert_eq!(profiles.get(b).unwrap().remote().unwrap().last_updated, None);
+        assert_eq!((r.auto_update, r.interval_minutes, r.last_updated), (false, 30, 2_000));
+        let other = Source::Remote(Remote::new("https://example.com/other", true, 30, 3_000));
+        assert!(matches!(profiles.edit(b, "b", other.clone(), None), Err(Error::MissingDownload)));
+        assert!(matches!(profiles.edit(b, "b", other.clone(), Some("not json")), Err(Error::Invalid(_))));
+        assert_eq!(profiles.get(b).unwrap().remote().unwrap().url, "https://example.com/sub");
+        profiles.edit(b, "b", other.clone(), Some("{\"outbounds\": [{\"type\": \"direct\"}]}")).unwrap();
+        assert_eq!(profiles.get(b).unwrap().source, other);
+        assert!(profiles.read(b).unwrap().contains("direct"));
         assert_eq!(Profiles::open(data.path()).unwrap().list(), profiles.list());
     }
 
@@ -539,9 +547,7 @@ mod tests {
     #[test]
     fn auto_update_due() {
         let minute = 60_000;
-        let mut remote = Remote::new("https://x", true, 0);
-        assert!(remote.due(0, None), "never downloaded");
-        remote.last_updated = Some(0);
+        let mut remote = Remote::new("https://x", true, 0, 0);
         assert!(!remote.due(59 * minute, None));
         assert!(remote.due(60 * minute, None), "default interval");
         remote.interval_minutes = 5;
@@ -558,7 +564,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(data.path()).unwrap();
         assert_eq!(profiles.settings(), Settings::default());
-        let settings = Settings { selected: Some(3), system_proxy: true, pinned_groups: [(3, "proxy".into())].into() };
+        let settings = Settings { selected: Some(3), proxy_port: Some(2080), pinned_groups: [(3, "proxy".into())].into() };
         profiles.save_settings(&settings).unwrap();
         assert_eq!(Profiles::open(data.path()).unwrap().settings(), settings);
     }

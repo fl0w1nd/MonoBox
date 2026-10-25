@@ -53,11 +53,11 @@ pub fn init(cx: &mut App) {
 /// The level menu: what is shown at and above each choice. `None` follows the profile.
 const LEVELS: [(Option<Level>, &str, &str); 6] = [
     (None, "默认", ""),
-    (Some(Level::Error), "错误", "只看错误"),
+    (Some(Level::Error), "错误", "仅错误"),
     (Some(Level::Warn), "警告", "警告和错误"),
     (Some(Level::Info), "信息", "信息及以上"),
     (Some(Level::Debug), "调试", "调试及以上"),
-    (Some(Level::Trace), "跟踪", "全部，包括跟踪"),
+    (Some(Level::Trace), "跟踪", "全部级别"),
 ];
 
 const FONT_SIZE: f32 = 12.;
@@ -433,7 +433,7 @@ impl LogsView {
             h_flex()
                 .id("log-conn")
                 .role(Role::Button)
-                .aria_label(SharedString::from(format!("取消只看连接 {id}")))
+                .aria_label(SharedString::from(format!("取消筛选连接 {id}")))
                 .flex_shrink_0()
                 .h(px(28.))
                 .pl_2p5()
@@ -457,7 +457,7 @@ impl LogsView {
         } else {
             widgets::quiet_button("log-pause", cx).icon(IconName::Pause).label("暂停")
         }
-        .tooltip(if self.paused { "回到最新的日志并继续滚动" } else { "停住画面，新日志在后台继续接收" })
+        .tooltip(if self.paused { "继续跟随" } else { "暂停跟随" })
         .disabled(!running)
         .on_click(cx.listener(|this, _, _, cx| this.set_paused(!this.paused, cx)));
         let wrap = widgets::quiet_button("log-wrap", cx)
@@ -606,7 +606,7 @@ impl LogsView {
                 }
                 if let Some(id) = conn.filter(|_| !filtering) {
                     let this = this.downgrade();
-                    menu = menu.item(PopupMenuItem::new(format!("只看连接 {id}")).icon(IconName::Network).on_click(move |_, _, cx| {
+                    menu = menu.item(PopupMenuItem::new(format!("筛选连接 {id}")).icon(IconName::Network).on_click(move |_, _, cx| {
                         this.update(cx, |this, cx| {
                             this.conn = Some(id);
                             cx.notify();
@@ -950,9 +950,9 @@ impl Render for LogsView {
         let body = if self.rows.is_empty() {
             let filtered = !self.source.is_empty();
             let text = if !running {
-                "核心运行后显示日志。"
+                "核心未运行"
             } else if !filtered {
-                "还没有日志。"
+                "暂无日志"
             } else {
                 "没有符合条件的日志。"
             };

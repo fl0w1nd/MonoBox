@@ -1,6 +1,5 @@
-//! The GUI's connection to helperd. Reconnects on its own (helperd restarts with launchd), holds
-//! the system proxy lease while the user's switch is on (again after every reconnect), and runs
-//! commands. All of it lives on a tokio runtime; the GUI only reads the watch channels and awaits
+//! The GUI's connection to helperd. Reconnects on its own (helperd restarts with launchd), follows
+//! the core status and the system proxy state, and runs commands. All of it lives on a tokio runtime; the GUI only reads the watch channels and awaits
 //! the command futures, which work from any executor.
 
 use std::future::Future;
@@ -8,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use helper_api::HelperClient;
-use helper_api::proto::{self, Empty, StartRequest, SystemProxyState};
+use helper_api::proto::{self, Empty, SetSystemProxyRequest, StartRequest, SystemProxyState};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 use tokio_stream::StreamExt;
@@ -31,37 +30,36 @@ pub struct Helper {
     connection: watch::Receiver<Connection>,
     proxy: watch::Receiver<Option<SystemProxyState>>,
     client: watch::Receiver<Option<Client>>,
-    want_proxy: watch::Sender<bool>,
     runtime: Handle,
 }
 
 impl Helper {
-    /// Starts connecting to `socket`; `system_proxy` is the saved switch position.
-    pub fn spawn(runtime: &Handle, socket: PathBuf, system_proxy: bool) -> Self {
+    /// Starts connecting to `socket`.
+    pub fn spawn(runtime: &Handle, socket: PathBuf) -> Self {
         let (connection_tx, connection) = watch::channel(Connection::Connecting);
         let (client_tx, client) = watch::channel(None);
         let (proxy_tx, proxy) = watch::channel(None);
-        let (want_proxy, want_rx) = watch::channel(system_proxy);
         runtime.spawn(connect_loop(socket, connection_tx, client_tx));
-        runtime.spawn(lease_loop(want_rx, client.clone(), proxy_tx));
-        Self { connection, proxy, client, want_proxy, runtime: runtime.clone() }
+        runtime.spawn(proxy_loop(client.clone(), proxy_tx));
+        Self { connection, proxy, client, runtime: runtime.clone() }
     }
 
     pub fn connection(&self) -> watch::Receiver<Connection> {
         self.connection.clone()
     }
 
-    /// `None` while the switch is off.
+    /// The switch (kept by helperd) and what it did; `None` until connected.
     pub fn system_proxy(&self) -> watch::Receiver<Option<SystemProxyState>> {
         self.proxy.clone()
     }
 
-    pub fn set_system_proxy(&self, on: bool) {
-        self.want_proxy.send_if_modified(|want| std::mem::replace(want, on) != on);
+    pub fn set_system_proxy(&self, enabled: bool) -> impl Future<Output = Result<SystemProxyState, String>> + 'static {
+        self.call(move |mut c| async move { c.set_system_proxy(SetSystemProxyRequest { enabled }).await })
     }
 
-    pub fn start(&self, profile: String) -> impl Future<Output = Result<proto::Status, String>> + 'static {
-        self.call(move |mut c| async move { c.start(StartRequest { profile }).await })
+    /// Starts `profile` with the local proxy preferably on `proxy_port`.
+    pub fn start(&self, profile: String, proxy_port: u16) -> impl Future<Output = Result<proto::Status, String>> + 'static {
+        self.call(move |mut c| async move { c.start(StartRequest { profile, proxy_port: proxy_port.into() }).await })
     }
 
     pub fn restart(&self) -> impl Future<Output = Result<proto::Status, String>> + 'static {
@@ -89,10 +87,10 @@ impl Helper {
     {
         let client = self.client.borrow().clone();
         let task = self.runtime.spawn(async move {
-            let client = client.ok_or_else(|| "helperd is not connected".to_owned())?;
+            let client = client.ok_or_else(|| "Helper 未连接".to_owned())?;
             call(client).await.map(tonic::Response::into_inner).map_err(|status| match status.code() {
                 // A helper installed before the call existed; the system page updates it.
-                tonic::Code::Unimplemented => "Helper 版本较旧，更新后才能用".to_owned(),
+                tonic::Code::Unimplemented => "Helper 版本过旧".to_owned(),
                 _ => status.message().to_owned(),
             })
         });
@@ -117,7 +115,7 @@ async fn connect_loop(socket: PathBuf, connection: watch::Sender<Connection>, cl
             while let Some(Ok(status)) = statuses.next().await {
                 connection.send_replace(Connection::Connected { version: info.version.clone(), status });
             }
-            Err("helperd went away".to_owned())
+            Err("Helper 连接已断开".to_owned())
         }
         .await;
         client_tx.send_replace(None);
@@ -129,55 +127,33 @@ async fn connect_loop(socket: PathBuf, connection: watch::Sender<Connection>, cl
     }
 }
 
-/// Holds the system proxy lease while wanted and connected. Dropping the stream releases it.
-async fn lease_loop(
-    mut want: watch::Receiver<bool>,
-    mut client: watch::Receiver<Option<Client>>,
-    proxy: watch::Sender<Option<SystemProxyState>>,
-) {
+/// Follows WatchSystemProxy while connected.
+async fn proxy_loop(mut client: watch::Receiver<Option<Client>>, proxy: watch::Sender<Option<SystemProxyState>>) {
     loop {
-        let mut current = loop {
-            let wanted = *want.borrow_and_update();
-            if !wanted {
-                proxy.send_replace(None);
-            } else if let Some(client) = client.borrow_and_update().clone() {
-                break client;
-            }
-            tokio::select! {
-                changed = want.changed() => if changed.is_err() { return },
-                changed = client.changed() => if changed.is_err() { return },
-            }
-        };
-        match current.hold_system_proxy(Empty {}).await {
-            Ok(response) => {
-                let mut states = response.into_inner();
-                loop {
-                    tokio::select! {
-                        state = states.next() => match state {
-                            Some(Ok(state)) => { proxy.send_replace(Some(state)); }
-                            _ => break,
-                        },
-                        changed = want.changed() => {
-                            if changed.is_err() { return }
-                            if !*want.borrow() {
-                                drop(states);
-                                proxy.send_replace(None);
-                                break;
-                            }
-                        }
+        let current = client.borrow_and_update().clone();
+        let mut reconnected = false;
+        if let Some(mut current) = current
+            && let Ok(response) = current.watch_system_proxy(Empty {}).await
+        {
+            let mut states = response.into_inner();
+            loop {
+                tokio::select! {
+                    state = states.next() => match state {
+                        Some(Ok(state)) => { proxy.send_replace(Some(state)); }
+                        _ => break,
+                    },
+                    changed = client.changed() => {
+                        if changed.is_err() { return }
+                        reconnected = true;
+                        break;
                     }
                 }
             }
-            Err(status) => {
-                proxy.send_replace(Some(SystemProxyState {
-                    requested: true,
-                    applied: Vec::new(),
-                    error: status.message().to_owned(),
-                }));
-            }
         }
-        // The stream also ends when helperd goes away; wait for the reconnect rather than spin.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        proxy.send_replace(None);
+        if !reconnected && client.changed().await.is_err() {
+            return;
+        }
     }
 }
 

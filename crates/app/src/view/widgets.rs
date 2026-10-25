@@ -7,10 +7,9 @@ use std::sync::Arc;
 
 use app_state::core::{self as core_state, Rate};
 use app_state::format;
-use app_state::profiles::{ProxyInbound, ProxyKind};
 use gpui_kit::component::chart::AreaChart;
 use gpui_kit::component::plot::AxisLabelPlacement;
-use gpui_kit::component::{Icon, IconName, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -433,40 +432,6 @@ pub fn traffic_chart(history: &VecDeque<Rate>) -> impl IntoElement {
         .tooltip_title(|(ago, _)| SharedString::from(if *ago == 0 { "现在".into() } else { format!("{ago} 秒前") }))
         .tooltip_value(|_, _, v| SharedString::from(format::rate(v.max(0.0) as u64)));
     div().size_full().child(chart)
-}
-
-/// A local proxy endpoint as a two-part capsule: the protocol in capitals on a tint, then the
-/// address in a monospace face, then (unless `compact`) a copy glyph. The caller makes it clickable.
-pub fn endpoint(inbound: &ProxyInbound, compact: bool, theme: &Theme) -> Div {
-    let kind = match inbound.kind {
-        ProxyKind::Mixed => "MIXED",
-        ProxyKind::Http => "HTTP",
-        ProxyKind::Socks => "SOCKS",
-    };
-    let accent = sky_color();
-    h_flex()
-        .h(px(24.))
-        .rounded_md()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        .overflow_hidden()
-        .text_xs()
-        .child(
-            div()
-                .h_full()
-                .px_1p5()
-                .flex()
-                .items_center()
-                .bg(accent.opacity(0.12))
-                .text_color(accent)
-                .text_size(px(10.))
-                .font_weight(FontWeight::BOLD)
-                .child(kind),
-        )
-        .child(div().pl_2().pr_1p5().font_family("Menlo").child(format!("{}:{}", inbound.host, inbound.port)))
-        .when(compact, |el| el.pr_1())
-        .when(!compact, |el| el.child(div().pr_1p5().text_color(theme.muted_foreground).child(Icon::new(IconName::Copy).size(px(11.)))))
 }
 
 /// A compact primary action with a restrained highlight and shadow.

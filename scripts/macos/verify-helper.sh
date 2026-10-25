@@ -3,11 +3,12 @@
 #
 #   scripts/macos/verify-helper.sh
 #
-# Steps: build → install → start a core → the GUI lease turns the system proxy on → the lease
-# holder is SIGKILLed → proxy restored → helperd is SIGKILLed while the proxy is on → launchd
-# restarts it, the startup recovery restores the proxy and the core resumes → SIGTERM with the
-# proxy on → restored → root round trip of the SCPreferences store. Every service's Proxies
-# dictionary must end up byte-identical to the snapshot taken at the start.
+# Steps: build → install → start a core with the proxy inbound on a chosen port → the switch
+# turns the system proxy on → it stays on with no GUI attached → switched off, restored → on
+# again, helperd is SIGKILLed → launchd restarts it, the startup recovery restores, the core
+# resumes and the saved switch points the proxy at it again → SIGTERM with the proxy on →
+# restored → switch off, core stopped → root round trip of the SCPreferences store. Every
+# service's Proxies dictionary must end up byte-identical to the snapshot taken at the start.
 # The test profile only has a direct outbound, so traffic keeps flowing while the proxy is on.
 # helperd stays installed with the core stopped; remove it with scripts/macos/helper.sh uninstall.
 set -u
@@ -34,11 +35,6 @@ proxy_restored() { [ "$(snapshot)" = "$BEFORE" ]; }
 helperd_pid() { launchctl print "system/$LABEL" 2>/dev/null | sed -n 's/^[[:space:]]*pid = //p'; }
 core_pid() { $CTL status 2>/dev/null | sed -n 's/^Started .* pid=\([0-9]*\) .*/\1/p'; }
 
-start_hold() {
-	$CTL hold-proxy >>"$EXP_DIR/hold.log" 2>&1 &
-	HOLD=$!
-}
-
 t=$(now_ms)
 cargo build -q --release -p helperd -p helper-api --examples 2>"$EXP_DIR/build.log" &&
 	TEST_BIN=$(cargo test -p helperd --test macos_proxy_store --no-run 2>&1 | sed -n 's/.*(\(target\/[^)]*\)).*/\1/p' | tail -1)
@@ -58,53 +54,55 @@ PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0));
 cat >"$EXP_DIR/profile.json" <<EOF
 {
   "log": {"level": "info"},
-  "inbounds": [{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": $PORT}],
   "outbounds": [{"type": "direct", "tag": "direct"}]
 }
 EOF
 t=$(now_ms)
-out=$($CTL start "$EXP_DIR/profile.json" 2>&1)
-step core-start $([[ "$out" == Started* ]] && echo 1 || echo 0) "$t" "$out"
+out=$($CTL start "$EXP_DIR/profile.json" "$PORT" 2>&1)
+step core-start $([[ "$out" == Started* && "$out" == *"proxy_port=$PORT "* ]] && echo 1 || echo 0) "$t" "$out"
 
 t=$(now_ms)
-start_hold
+out=$($CTL proxy on 2>&1)
 wait_for 10 proxy_is "$PORT"
 ok=$?
 code=$(curl -s -o /dev/null -w '%{http_code}' -m 10 -x "http://127.0.0.1:$PORT" http://captive.apple.com/)
-step proxy-on-with-lease $((ok == 0)) "$t" "scutil HTTPPort=$(proxy_port) curl via core=$code $(tail -1 "$EXP_DIR/hold.log")"
+step proxy-on $((ok == 0)) "$t" "scutil HTTPPort=$(proxy_port) curl via core=$code $out"
+
+# ctl has exited: no client is attached, and the proxy stays on, as in the official clients.
+t=$(now_ms)
+sleep 2
+proxy_is "$PORT"
+step stays-on-without-gui $(($? == 0)) "$t" "scutil HTTPPort=$(proxy_port)"
 
 t=$(now_ms)
-kill -9 $HOLD
-wait $HOLD 2>/dev/null
+$CTL proxy off >/dev/null 2>&1
 wait_for 10 proxy_restored
-step gui-killed-restores $(($? == 0)) "$t" "scutil HTTPPort=$(proxy_port)"
+step switch-off-restores $(($? == 0)) "$t" "scutil HTTPPort=$(proxy_port)"
 
-start_hold
+$CTL proxy on >/dev/null 2>&1
 wait_for 10 proxy_is "$PORT"
 old_helperd=$(helperd_pid) old_core=$(core_pid)
 t=$(now_ms)
 sudo kill -9 "$old_helperd"
-wait $HOLD 2>/dev/null
-wait_for 20 proxy_restored
-restored=$?
 wait_for 20 sh -c "[ -n \"\$($CTL status 2>/dev/null | grep '^Started')\" ]"
+wait_for 10 proxy_is "$PORT"
+reapplied=$?
 new_helperd=$(helperd_pid) new_core=$(core_pid)
 ok=0
-[ $restored = 0 ] && [ -n "$new_core" ] && [ "$new_helperd" != "$old_helperd" ] && ! alive "$old_core" && ok=1
-step helperd-killed-recovers $ok "$t" "helperd ${old_helperd}->${new_helperd} core ${old_core}->${new_core} old_core_alive=$(alive "$old_core" && echo yes || echo no) restored=$((restored == 0))"
+[ $reapplied = 0 ] && [ -n "$new_core" ] && [ "$new_helperd" != "$old_helperd" ] && ! alive "$old_core" && ok=1
+step helperd-killed-recovers $ok "$t" "helperd ${old_helperd}->${new_helperd} core ${old_core}->${new_core} old_core_alive=$(alive "$old_core" && echo yes || echo no) reapplied=$((reapplied == 0))"
 
-start_hold
-wait_for 10 proxy_is "$PORT"
 old_helperd=$(helperd_pid)
 t=$(now_ms)
 sudo launchctl kill SIGTERM "system/$LABEL"
-wait $HOLD 2>/dev/null
+# Restored before helperd exits; launchd brings it back later, and with it the proxy.
 wait_for 20 proxy_restored
 restored=$?
 log=$(sudo grep -h -E "core going down|system proxy restored|shutting down|bye" /Library/Logs/gpui-box/helper.*log | tail -4 | tr '\n' ' ')
 step sigterm-restores $((restored == 0)) "$t" "pid $old_helperd log: $log"
 
 wait_for 20 sh -c "[ -n \"\$($CTL status 2>/dev/null | grep '^Started')\" ]"
+$CTL proxy off >/dev/null 2>&1
 t=$(now_ms)
 out=$($CTL stop 2>&1)
 step core-stop $([[ "$out" == Stopped* ]] && echo 1 || echo 0) "$t" "$out"

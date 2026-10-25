@@ -10,7 +10,6 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use singbox_config::{ProxyInbound, ProxyKind};
 
 /// A network service's raw `Proxies` dictionary (SystemConfiguration keys such as `HTTPEnable`).
 /// An empty map means the service has no proxy settings at all.
@@ -57,15 +56,11 @@ pub struct ProxySpec {
     pub exceptions: Option<Vec<String>>,
 }
 
-impl From<&ProxyInbound> for ProxySpec {
-    fn from(inbound: &ProxyInbound) -> Self {
-        let endpoint = Endpoint { host: inbound.host.clone(), port: inbound.port };
-        let (http, socks) = match inbound.kind {
-            ProxyKind::Mixed => (Some(endpoint.clone()), Some(endpoint)),
-            ProxyKind::Http => (Some(endpoint), None),
-            ProxyKind::Socks => (None, Some(endpoint)),
-        };
-        Self { http, socks, exceptions: None }
+impl ProxySpec {
+    /// HTTP, HTTPS and SOCKS all on the mixed inbound at 127.0.0.1:`port`.
+    pub fn mixed(port: u16) -> Self {
+        let endpoint = Endpoint { host: "127.0.0.1".into(), port };
+        Self { http: Some(endpoint.clone()), socks: Some(endpoint), exceptions: None }
     }
 }
 
@@ -98,13 +93,13 @@ const GROUPS: &[&[&str]] = &[
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("a previous proxy change has not been restored yet")]
+    #[error("系统代理未恢复完成")]
     RecoveryPending,
-    #[error("proxy settings: {0}")]
+    #[error("系统代理设置错误：{0}")]
     Store(StoreError),
-    #[error("proxy journal: {0}")]
+    #[error("系统代理恢复记录错误：{0}")]
     Journal(StoreError),
-    #[error("settings did not take effect on {services:?}; restored")]
+    #[error("系统代理未生效：{services:?}，已还原")]
     NotApplied { services: Vec<String> },
 }
 
@@ -268,7 +263,7 @@ impl<S: ProxyStore, J: JournalStore> ProxyController<S, J> {
                 let current = self.store.read(id).map_err(Error::Store)?;
                 if current.as_ref().is_some_and(|c| c != expected) {
                     // Keep the journal: the next restore retries with the same originals.
-                    return Err(Error::Store(format!("restore of {id} did not read back").into()));
+                    return Err(Error::Store(format!("系统代理恢复校验失败：{id}").into()));
                 }
             }
         }

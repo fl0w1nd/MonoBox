@@ -52,7 +52,7 @@ pub fn user_agent(core_version: Option<&str>) -> String {
 pub fn check_url(url: &str) -> Result<(), String> {
     let parsed = reqwest::Url::parse(url.trim()).map_err(|e| format!("URL 无效：{e}"))?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none_or(str::is_empty) {
-        return Err("URL 要以 http:// 或 https:// 开头".into());
+        return Err("URL 无效".into());
     }
     Ok(())
 }

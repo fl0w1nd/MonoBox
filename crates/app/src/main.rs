@@ -121,7 +121,7 @@ fn main() {
         .unwrap_or_else(|| home().join("Library/Application Support/gpui-box"));
     let profiles = Profiles::open(&data_dir).expect("profile directory");
     let socket = std::env::var_os("GPUI_BOX_SOCKET").map(PathBuf::from).unwrap_or_else(|| helper_api::SOCKET_PATH.into());
-    let helper = Helper::spawn(runtime.handle(), socket, profiles.settings().system_proxy);
+    let helper = Helper::spawn(runtime.handle(), socket);
     let core = Core::spawn(runtime.handle(), helper.connection());
     let downloader = Downloader::new(runtime.handle());
 

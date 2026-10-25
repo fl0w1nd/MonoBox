@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,8 +16,6 @@ use lifecycle::supervisor::{Policy, Supervisor};
 use lifecycle::system_proxy::SystemProxy;
 use serde_json::json;
 use tokio_stream::StreamExt;
-
-const HOLD_SOCKET_ENV: &str = "HELPERD_TEST_HOLD_SOCKET";
 
 fn binary() -> Option<PathBuf> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.cache/bin/sing-box");
@@ -61,7 +58,7 @@ fn serve(dir: &Path, socket: &Path, owner: u32, binary: PathBuf) -> Store {
     let store = Store::default();
     store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
     let journal = JsonFile::new(dir.join("proxy-journal.json"));
-    let proxy = SystemProxy::new(ProxyController::new(store.clone(), journal));
+    let proxy = SystemProxy::new(ProxyController::new(store.clone(), journal), false);
     let core = Supervisor::spawn(
         SingBox { binary, work_dir: dir.to_owned() },
         proxy.hooks(),
@@ -71,7 +68,8 @@ fn serve(dir: &Path, socket: &Path, owner: u32, binary: PathBuf) -> Store {
     );
     proxy.spawn(core.status());
     let listener = listen(socket, owner).unwrap();
-    let service = HelperServer::new(HelperService { core, proxy });
+    let switch = JsonFile::new(dir.join("system-proxy.json"));
+    let service = HelperServer::new(HelperService { core, proxy, switch });
     tokio::spawn(tonic::transport::Server::builder().add_service(service).serve_with_incoming(incoming(listener, owner)));
     store
 }
@@ -94,8 +92,12 @@ fn profile(port: u16) -> String {
     .to_string()
 }
 
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn gui_drives_the_core_and_the_proxy_follows_its_lease() {
+async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     let Some(binary) = binary() else {
         eprintln!("skipped: no sing-box binary");
         return;
@@ -113,69 +115,51 @@ async fn gui_drives_the_core_and_the_proxy_follows_its_lease() {
     let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(statuses.next().await.unwrap().unwrap().state(), CoreState::Stopped);
 
-    // Start: the endpoint in the status reaches the core's API.
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let status = client.start(proto::StartRequest { profile: profile(port) }).await.unwrap().into_inner();
+    // Start: the endpoint in the status reaches the core's API, and the proxy inbound helperd
+    // added listens on the preferred port, next to the profile's own inbound.
+    let (own, preferred) = (free_port(), free_port());
+    let start = proto::StartRequest { profile: profile(own), proxy_port: preferred.into() };
+    let status = client.start(start).await.unwrap().into_inner();
     assert_eq!(status.state(), CoreState::Started);
-    assert!(status.system_proxy_available);
+    assert_eq!(status.proxy_port, u32::from(preferred));
+    assert!(TcpListener::bind(("127.0.0.1", preferred)).is_err(), "the core listens on the proxy port");
     assert!(status.rewrites.iter().any(|r| r.contains("set_system_proxy")), "{:?}", status.rewrites);
     let api = status.api.clone().unwrap();
     let version = core_client::version(api.port as u16, &api.secret, Duration::from_secs(1)).await.unwrap();
     assert_eq!(version.version, status.core_version);
 
     // A rejected profile comes back as InvalidArgument and the core keeps running.
-    let error = client.start(proto::StartRequest { profile: "{".into() }).await.unwrap_err();
+    let error = client.start(proto::StartRequest { profile: "{".into(), proxy_port: 0 }).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
 
-    // Lease held by this process: closing the call restores the proxy.
-    let mut hold = client.hold_system_proxy(proto::Empty {}).await.unwrap().into_inner();
-    let mut state = hold.next().await.unwrap().unwrap();
-    while state.applied.is_empty() {
-        state = hold.next().await.unwrap().unwrap();
-    }
-    assert!(state.requested && state.error.is_empty(), "{state:?}");
-    assert_eq!(store.http_port(), Some(port.into()));
-    drop(hold);
-    eventually("restore after the call closed", || store.http_port().is_none()).await;
+    // The switch points the proxy at the injected inbound and is saved.
+    let on = proto::SetSystemProxyRequest { enabled: true };
+    client.set_system_proxy(on).await.unwrap();
+    eventually("proxy applied", || store.http_port() == Some(preferred.into())).await;
+    assert_eq!(JsonFile::<bool>::new(dir.path().join("system-proxy.json")).load().unwrap(), Some(true));
+    let mut states = client.watch_system_proxy(proto::Empty {}).await.unwrap().into_inner();
+    let state = states.next().await.unwrap().unwrap();
+    assert!(state.requested && !state.applied.is_empty() && state.error.is_empty(), "{state:?}");
 
-    // Lease held by another process that gets SIGKILLed: the kernel closes its socket.
-    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
-        .args(["lease_holder_child", "--exact", "--nocapture"])
-        .env(HOLD_SOCKET_ENV, &socket)
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    eventually("the child's lease", || store.http_port() == Some(port.into())).await;
-    child.start_kill().unwrap();
-    child.wait().await.unwrap();
-    eventually("restore after the GUI died", || store.http_port().is_none()).await;
+    // The GUI going away leaves it on, as in the official clients.
+    drop((client, statuses, states));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(store.http_port(), Some(preferred.into()));
+    let mut client = helper_api::connect(&socket).await.unwrap();
 
-    // Stopping the core restores the proxy even while a lease is held.
-    let mut hold = client.hold_system_proxy(proto::Empty {}).await.unwrap().into_inner();
-    eventually("lease applied", || store.http_port().is_some()).await;
+    // Switching off restores it.
+    client.set_system_proxy(proto::SetSystemProxyRequest { enabled: false }).await.unwrap();
+    eventually("restore after switching off", || store.http_port().is_none()).await;
+
+    // Stopping the core restores it while the switch stays on.
+    client.set_system_proxy(proto::SetSystemProxyRequest { enabled: true }).await.unwrap();
+    eventually("proxy applied again", || store.http_port().is_some()).await;
     let stopped = client.stop(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(stopped.state(), CoreState::Stopped);
     assert_eq!(store.http_port(), None, "restored before the core went away");
-    // The stream starts with the state at subscribe time, which may predate this lease.
-    let state = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let state = hold.next().await.unwrap().unwrap();
-            if state.requested && state.applied.is_empty() {
-                break state;
-            }
-        }
-    })
-    .await;
-    assert!(state.is_ok(), "the lease outlived the core: still requested, nothing applied");
-}
-
-/// Run by the test above as a separate process; does nothing on its own.
-#[tokio::test(flavor = "multi_thread")]
-async fn lease_holder_child() {
-    let Some(socket) = std::env::var_os(HOLD_SOCKET_ENV) else { return };
-    let mut client = helper_api::connect(PathBuf::from(socket)).await.unwrap();
-    let mut hold = client.hold_system_proxy(proto::Empty {}).await.unwrap().into_inner();
-    while hold.next().await.is_some() {}
+    let mut states = client.watch_system_proxy(proto::Empty {}).await.unwrap().into_inner();
+    let state = states.next().await.unwrap().unwrap();
+    assert!(state.requested && state.applied.is_empty(), "{state:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

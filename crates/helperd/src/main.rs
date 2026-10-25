@@ -148,9 +148,15 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     create_private_dir(&args.state_dir)?;
     create_private_dir(&work_dir)?;
 
-    // Crash recovery comes first: nothing of ours may stay in the system settings while no GUI
-    // holds a lease, and enabling refuses to journal over a pending change.
-    let proxy = SystemProxy::new(ProxyController::new(proxy_store(), JsonFile::new(args.state_dir.join("proxy-journal.json"))));
+    // Crash recovery comes first: nothing of ours may stay in the system settings while no core
+    // runs, and enabling refuses to journal over a pending change.
+    let switch = JsonFile::<bool>::new(args.state_dir.join("system-proxy.json"));
+    let enabled = switch.load().unwrap_or_else(|error| {
+        tracing::error!(%error, "unreadable system proxy switch, treating as off");
+        None
+    });
+    let journal = JsonFile::new(args.state_dir.join("proxy-journal.json"));
+    let proxy = SystemProxy::new(ProxyController::new(proxy_store(), journal), enabled.unwrap_or(false));
     if let Some(problem) = proxy.restore() {
         tracing::warn!(problem, "startup proxy recovery");
     }
@@ -169,7 +175,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
     }
     let listener = listen(&args.socket, args.owner_uid)?;
-    let service = HelperService { core: core.clone(), proxy: proxy.clone() };
+    let service = HelperService { core: core.clone(), proxy: proxy.clone(), switch };
     let server = tonic::transport::Server::builder()
         .add_service(HelperServer::new(service))
         .serve_with_incoming(incoming(listener, args.owner_uid));

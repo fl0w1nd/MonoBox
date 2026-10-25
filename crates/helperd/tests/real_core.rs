@@ -68,7 +68,7 @@ async fn lifecycle_against_real_sing_box() {
     };
     let dir = tempfile::tempdir().unwrap();
     let downs = Downs::default();
-    let policy = Policy { backoff: vec![Duration::from_millis(500)], ..Policy::default() };
+    let policy = Policy::default();
     let expected = version_of(&binary);
     let handle = Supervisor::spawn(
         SingBox { binary, work_dir: dir.path().to_owned() },
@@ -79,8 +79,8 @@ async fn lifecycle_against_real_sing_box() {
     );
 
     // Start: API answers with the injected secret only, the profile's inbound is served.
-    let port = free_port();
-    let status = handle.start(profile(port, "direct")).await.unwrap();
+    let (port, proxy) = (free_port(), free_port());
+    let status = handle.start(profile(port, "direct"), proxy).await.unwrap();
     assert_eq!(status.state, CoreState::Started);
     assert_eq!(status.core_version.as_deref(), Some(expected.as_str()));
     assert!(status.rewrites.iter().any(|r| matches!(r, singbox_config::Rewrite::RemovedLogOutput { .. })));
@@ -90,17 +90,19 @@ async fn lifecycle_against_real_sing_box() {
     let wrong = core_client::version(endpoint.port, "wrong", Duration::from_secs(1)).await.unwrap_err();
     assert!(matches!(&wrong, core_client::Error::Status(s) if s.code() == tonic::Code::Unauthenticated), "{wrong}");
     assert!(serving(port));
+    assert_eq!(status.proxy_port, Some(proxy));
+    assert!(serving(proxy), "the injected proxy inbound is served");
     assert!(!dir.path().join("box.log").exists(), "log.output was dropped");
 
     // A config sing-box rejects: the running core is untouched.
-    let error = handle.start(profile(port, "no-such-type")).await.unwrap_err();
+    let error = handle.start(profile(port, "no-such-type"), proxy).await.unwrap_err();
     assert!(matches!(&error, Error::Check(m) if m.contains("no-such-type")), "{error}");
     assert_eq!(handle.status().borrow().pid, status.pid);
 
     // Passes check but cannot bind: rollback to the last good config.
     let taken = TcpListener::bind("127.0.0.1:0").unwrap();
     let taken_port = taken.local_addr().unwrap().port();
-    let error = handle.start(profile(taken_port, "direct")).await.unwrap_err();
+    let error = handle.start(profile(taken_port, "direct"), proxy).await.unwrap_err();
     assert!(matches!(&error, Error::Start(m) if m.contains("address already in use")), "{error}");
     let rolled_back = handle.status().borrow().clone();
     assert_eq!(rolled_back.state, CoreState::Started);
@@ -109,12 +111,20 @@ async fn lifecycle_against_real_sing_box() {
     assert!(serving(port), "last good config is served again");
     drop(taken);
 
-    // Crash: SIGKILL the core, the supervisor restarts it with new credentials.
+    // Crash: SIGKILL the core; it stays down and the running intent is gone.
     let pid = rolled_back.pid.unwrap();
     unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
-    let restarted = wait(&handle, |s| s.state == CoreState::Started && s.generation > 3).await;
+    let crashed = wait(&handle, |s| s.state == CoreState::Fatal).await;
+    assert_eq!(crashed.last_exit.as_ref().unwrap().signal, Some(9));
+    assert!(crashed.endpoint.is_none());
+    assert!(!serving(port));
+    let intent: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join("intent.json")).unwrap()).unwrap();
+    assert_eq!(intent["running"], false);
+
+    // Restart brings the last good config back with new credentials.
+    let restarted = handle.restart().await.unwrap();
+    assert_eq!(restarted.state, CoreState::Started);
     assert_ne!(restarted.endpoint, rolled_back.endpoint);
-    assert_eq!(restarted.last_exit.as_ref().unwrap().signal, Some(9));
     assert!(serving(port));
 
     // Stop: SIGTERM, reaped, port released.

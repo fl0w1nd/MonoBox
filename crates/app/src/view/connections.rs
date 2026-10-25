@@ -32,9 +32,9 @@ const FILTERS: [(Filter, &str); 3] = [(Filter::Active, "活跃"), (Filter::Close
 
 /// Orders, their names and what each puts first.
 const SORTS: [(SortBy, &str, &str); 3] = [
-    (SortBy::Date, "时间", "最新的在前"),
-    (SortBy::Rate, "速率", "此刻传得最快的在前"),
-    (SortBy::Total, "总流量", "累计流量最多的在前"),
+    (SortBy::Date, "时间", "时间降序"),
+    (SortBy::Rate, "速率", "实时速率降序"),
+    (SortBy::Total, "总流量", "累计流量降序"),
 ];
 
 const ROW_HEIGHT: f32 = 32.;
@@ -637,9 +637,9 @@ impl Render for ConnectionsView {
 
         let list = if self.rows.is_empty() {
             let text = if !running {
-                "核心运行后显示连接。"
+                "核心未运行"
             } else if total == 0 {
-                "还没有连接。"
+                "暂无连接"
             } else {
                 "没有符合条件的连接。"
             };

@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
-use super::widgets::{AnyIcon, card, endpoint, quiet_button, sky_color, tag, teal_color, tile_icon};
+use super::widgets::{AnyIcon, card, quiet_button, sky_color, tag, teal_color, tile_icon};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -94,31 +94,26 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, index: usize, count:
         None => (Icon::new(AppIcon::LocalProfile), teal_color()),
     };
 
-    // Second line: what it is, how it updates, where its proxy listens.
+    // Second line: what it is and how it updates.
     let kind = match profile.remote() {
-        Some(r) if r.auto_update => format!("远程 · 每 {} 分钟自动更新", r.interval()),
+        Some(r) if r.auto_update => format!("远程 · 每 {} 分钟更新", r.interval()),
         Some(_) => "远程 · 手动更新".into(),
-        None if profile.builtin => "本地 · 直连".into(),
+        None if profile.builtin => "内置".into(),
         None => "本地".into(),
     };
-    let inbound = match &profile.proxy_inbound {
-        Some(inbound) => endpoint(inbound, true, theme).h(px(20.)).into_any_element(),
-        None => div().text_color(muted).child("无代理入站").into_any_element(),
-    };
-    let detail = h_flex().gap_2().text_xs().child(div().text_color(muted).child(kind)).child(inbound);
+    let detail = div().text_xs().text_color(muted).child(kind);
 
     // Right side of a remote profile: when it last updated, or that it failed, and Update.
     let status = profile.remote().map(|remote| {
-        let (text, color): (String, Hsla) = match (updating, failure, remote.last_updated) {
-            (true, _, _) => ("更新中…".into(), muted),
-            (false, Some(_), _) => ("更新失败".into(), theme.danger),
-            (false, None, Some(at)) => (format!("{}更新", format::ago(format::now_ms() - at)), muted),
-            (false, None, None) => ("未下载".into(), muted),
+        let at = remote.last_updated;
+        let (text, color): (String, Hsla) = match (updating, failure) {
+            (true, _) => ("更新中…".into(), muted),
+            (false, Some(_)) => ("更新失败".into(), theme.danger),
+            (false, None) => (format!("{}更新", format::ago(format::now_ms() - at)), muted),
         };
-        let tooltip: SharedString = match (failure, remote.last_updated) {
-            (Some(failure), _) => failure.text.clone(),
-            (None, Some(at)) => format!("上次更新：{}", format::date_time(at)).into(),
-            (None, None) => "还没有下载过".into(),
+        let tooltip: SharedString = match failure {
+            Some(failure) => failure.text.clone(),
+            None => format!("上次更新：{}", format::date_time(at)).into(),
         };
         let model = model.clone();
         h_flex()

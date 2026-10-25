@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use app_state::format;
-use app_state::profiles::{self, DEFAULT_INTERVAL_MINUTES, MIN_INTERVAL_MINUTES, ProfileId, Remote, Source};
+use app_state::profiles::{self, DEFAULT_INTERVAL_MINUTES, MIN_INTERVAL_MINUTES, ProfileId};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
@@ -18,7 +18,7 @@ use gpui_kit::{
 
 use super::widgets::{ALERT_HEIGHT, AnyIcon, DIALOG_CHROME, Segmented, centered_top, measure};
 use crate::assets::AppIcon;
-use crate::model::{Model, NewKind, NewProfile};
+use crate::model::{Model, NewKind, NewProfile, RemoteSettings};
 
 const LABEL_WIDTH: f32 = 76.;
 
@@ -139,7 +139,7 @@ impl ProfileForm {
         let profile = editing.and_then(|id| model.read(cx).profile(id).cloned());
         let remote = profile.as_ref().and_then(|p| p.remote().cloned());
         let name_value = profile.as_ref().map(|p| p.name.clone()).unwrap_or_default();
-        let placeholder = if editing.is_some() { "必填" } else { "留空则用文件名或域名" };
+        let placeholder = if editing.is_some() { "必填" } else { "名称（可选）" };
         let name = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(name_value));
         let url_value = remote.as_ref().map(|r| r.url.clone()).unwrap_or_default();
         let url = cx.new(|cx| InputState::new(window, cx).placeholder("https://…").default_value(url_value));
@@ -191,7 +191,7 @@ impl ProfileForm {
         if text.trim().is_empty() {
             return Ok(DEFAULT_INTERVAL_MINUTES);
         }
-        let minutes: u32 = text.trim().parse().map_err(|_| SharedString::from("更新间隔要填分钟数"))?;
+        let minutes: u32 = text.trim().parse().map_err(|_| SharedString::from("更新间隔无效"))?;
         Ok(minutes.max(MIN_INTERVAL_MINUTES))
     }
 
@@ -207,29 +207,23 @@ impl ProfileForm {
             Err(_) => DEFAULT_INTERVAL_MINUTES,
         };
         if self.remote && url.is_empty() {
-            return self.show_error("填写 URL".into(), cx);
+            return self.show_error("URL 为空".into(), cx);
         }
 
-        if let Some(id) = self.editing {
-            let source = if self.remote {
-                Source::Remote(Remote::new(url, self.auto_update, interval))
-            } else {
-                Source::Local
+        let settings = RemoteSettings { url, auto_update: self.auto_update, interval_minutes: interval };
+        let task = if let Some(id) = self.editing {
+            let remote = self.remote.then_some(settings);
+            self.model.update(cx, |m, cx| m.edit(id, name, remote, cx))
+        } else {
+            let kind = match (self.remote, self.from_file, self.file.clone()) {
+                (true, _, _) => NewKind::Remote(settings),
+                (false, true, Some(path)) => NewKind::File(path),
+                (false, true, None) => return self.show_error("未选择文件".into(), cx),
+                (false, false, _) => NewKind::Blank,
             };
-            match self.model.update(cx, |m, cx| m.edit(id, &name, source, cx)) {
-                Ok(()) => window.close_dialog(cx),
-                Err(error) => self.show_error(error.into(), cx),
-            }
-            return;
-        }
-
-        let kind = match (self.remote, self.from_file, self.file.clone()) {
-            (true, _, _) => NewKind::Remote { url, auto_update: self.auto_update, interval_minutes: interval },
-            (false, true, Some(path)) => NewKind::File(path),
-            (false, true, None) => return self.show_error("选择一个 JSON 文件".into(), cx),
-            (false, false, _) => NewKind::Blank,
+            let task = self.model.update(cx, |m, cx| m.create(NewProfile { name, kind }, cx));
+            cx.spawn(async move |_, _| task.await.map(|_| ()))
         };
-        let task = self.model.update(cx, |m, cx| m.create(NewProfile { name, kind }, cx));
         self.busy = true;
         self.error = None;
         cx.notify();
@@ -295,8 +289,6 @@ impl ProfileForm {
                 .child(choose)
                 .children(file_name.map(|n| div().flex_1().min_w_0().truncate().text_sm().font_family("Menlo").child(n)));
             fields.push(field("文件", control, cx).into_any_element());
-        } else {
-            fields.push(hint("从默认配置开始，创建后在“编辑内容”里修改", cx));
         }
         fields
     }
@@ -324,21 +316,16 @@ impl ProfileForm {
         ];
         let status = self.editing.and_then(|id| {
             let m = self.model.read(cx);
-            let last = m.profile(id)?.remote()?.last_updated;
-            Some((last, m.update_errors.get(&id).cloned()))
+            let at = m.profile(id)?.remote()?.last_updated;
+            Some((at, m.update_errors.get(&id).cloned()))
         });
-        if let Some((last, failure)) = status {
-            let text = match last {
-                Some(at) => format!("{}（{}）", format::ago(format::now_ms() - at), format::date_time(at)),
-                None => "还没有下载过".into(),
-            };
+        if let Some((at, failure)) = status {
+            let text = format!("{}（{}）", format::ago(format::now_ms() - at), format::date_time(at));
             fields.push(field("上次更新", div().text_sm().child(text), cx).into_any_element());
             if let Some(failure) = failure {
                 let text = format!("{} 更新失败：{}", format::date_time(failure.at), failure.text);
                 fields.push(field("", div().text_xs().text_color(cx.theme().danger).child(text), cx).into_any_element());
             }
-        } else {
-            fields.push(hint("创建时会立刻下载一次；下载失败或不是 sing-box 配置就不创建", cx));
         }
         fields
     }
@@ -368,13 +355,6 @@ impl ProfileForm {
         });
         h_flex().pt_2().gap_2().children(content).child(div().flex_1()).child(cancel).child(save)
     }
-}
-
-fn hint(text: &'static str, cx: &App) -> AnyElement {
-    h_flex()
-        .child(div().w(px(LABEL_WIDTH)).flex_shrink_0())
-        .child(div().pl_3().flex_1().text_xs().text_color(cx.theme().muted_foreground).child(text))
-        .into_any_element()
 }
 
 impl Render for ProfileForm {
@@ -485,7 +465,7 @@ impl Render for ContentEditor {
         let (status_icon, status_color, status): (IconName, _, SharedString) = match (&self.error, &self.problem) {
             (Some(error), _) => (IconName::CircleX, theme.danger, error.clone()),
             (None, Some(problem)) => (IconName::TriangleAlert, theme.danger, problem.clone()),
-            (None, None) if self.readonly => (IconName::Info, theme.muted_foreground, "远程配置的内容来自订阅链接，更新时会被覆盖".into()),
+            (None, None) if self.readonly => (IconName::Info, theme.muted_foreground, "远程配置 · 只读".into()),
             (None, None) => (IconName::CircleCheck, theme.success, if changed { "格式正确，尚未保存".into() } else { "格式正确".into() }),
         };
         let this = cx.entity();
@@ -495,7 +475,7 @@ impl Render for ContentEditor {
                 .small()
                 .ghost()
                 .label("格式化")
-                .tooltip("重新缩进，会去掉注释")
+                .tooltip("格式化，不保留注释")
                 .disabled(self.problem.is_some())
                 .on_click(move |_, window, cx| this.update(cx, |e, cx| e.format(window, cx)))
         });

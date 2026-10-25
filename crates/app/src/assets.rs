@@ -35,7 +35,6 @@ app_icons! {
     About => "about",
     Download => "download",
     Upload => "upload",
-    Authorize => "authorize",
     LocalProfile => "local-profile",
     Export => "export",
     ChooseFile => "choose-file",

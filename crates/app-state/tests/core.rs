@@ -126,7 +126,7 @@ async fn follows_a_real_core() {
 
     // Not started yet: nothing, and commands say so.
     assert_eq!(*snapshot.borrow(), Snapshot::default());
-    assert_eq!(core.set_mode("Global".into()).await, Err("核心没有运行".into()));
+    assert_eq!(core.set_mode("Global".into()).await, Err("核心未运行".into()));
 
     connection_tx.send_replace(connected(CoreState::Started, 1, Some((api_port, "s3cret"))));
     let s = wait(&mut snapshot, "groups", |s| s.groups.len() == 2).await;

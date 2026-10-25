@@ -10,7 +10,7 @@ use app_state::core::{Connections, Core, Logs, Snapshot};
 use app_state::helper::{Connection, Helper};
 use app_state::installer::{self, Bundled, Outdated};
 use app_state::format;
-use app_state::profiles::{DEFAULT_ID, Profile, ProfileId, Profiles, ProxyKind, Remote, Settings, Source};
+use app_state::profiles::{DEFAULT_ID, DEFAULT_PROXY_PORT, Profile, ProfileId, Profiles, Remote, Settings, Source};
 use app_state::remote::{self, Downloader};
 use gpui_kit::{ClipboardItem, Context, PathPromptOptions, SharedString, Task};
 use helper_api::proto::{CoreState, SystemProxyState, WorkingDirectory};
@@ -70,7 +70,14 @@ pub enum NewKind {
     /// Local, starting from the built-in profile.
     Blank,
     File(PathBuf),
-    Remote { url: String, auto_update: bool, interval_minutes: u32 },
+    Remote(RemoteSettings),
+}
+
+/// A remote profile's settings, as the dialogs edit them.
+pub struct RemoteSettings {
+    pub url: String,
+    pub auto_update: bool,
+    pub interval_minutes: u32,
 }
 
 #[derive(Clone)]
@@ -201,11 +208,29 @@ impl Model {
         matches!(self.connection, Connection::Connected { .. })
     }
 
+    /// The system proxy switch, as helperd keeps it.
+    pub fn system_proxy_on(&self) -> bool {
+        self.proxy.as_ref().is_some_and(|p| p.requested)
+    }
+
+    /// The port the next Start asks for.
+    pub fn preferred_proxy_port(&self) -> u16 {
+        self.settings.proxy_port.unwrap_or(DEFAULT_PROXY_PORT)
+    }
+
+    /// Where the local proxy listens: the running core's port, else the preferred one.
+    pub fn proxy_port(&self) -> u16 {
+        match &self.connection {
+            Connection::Connected { status, .. } if self.running() && status.proxy_port != 0 => status.proxy_port as u16,
+            _ => self.preferred_proxy_port(),
+        }
+    }
+
     /// The core is up or on its way.
     pub fn running(&self) -> bool {
         matches!(
             self.core_state(),
-            Some(CoreState::Started | CoreState::Starting | CoreState::Checking | CoreState::Replacing | CoreState::Backoff)
+            Some(CoreState::Started | CoreState::Starting | CoreState::Checking | CoreState::Replacing)
         )
     }
 
@@ -345,26 +370,23 @@ impl Model {
                 let result = self.profiles.import(&path, Some(&name)).map_err(|e| e.to_string());
                 return Task::ready(self.created(result, cx));
             }
-            NewKind::Remote { url, auto_update, interval_minutes } => {
-                if let Err(error) = remote::check_url(&url) {
+            NewKind::Remote(settings) => {
+                if let Err(error) = remote::check_url(&settings.url) {
                     return Task::ready(Err(error));
                 }
-                let url = url.trim().to_owned();
+                let url = settings.url.trim().to_owned();
                 let name = if name.is_empty() { remote::name_from_url(&url).unwrap_or_else(|| "远程配置".into()) } else { name };
                 let fetch = self.downloader.fetch(url.clone(), self.download_proxy(), self.core_version());
-                let source = Source::Remote(Remote::new(url, auto_update, interval_minutes));
-                (name, source, fetch)
+                (name, RemoteSettings { url, ..settings }, fetch)
             }
         };
-        let (name, source, fetch) = content;
+        let (name, settings, fetch) = content;
         cx.spawn(async move |this, cx| {
             let text = fetch.await?;
             let text = blocking(move || check(&text).map(|()| text)).await?;
             this.update(cx, |m, cx| {
-                let result = m.profiles.create(&name, source, &text).and_then(|id| {
-                    m.profiles.store_download(id, &text, format::now_ms())?;
-                    Ok(id)
-                });
+                let source = Source::Remote(Remote::new(settings.url, settings.auto_update, settings.interval_minutes, format::now_ms()));
+                let result = m.profiles.create(&name, source, &text);
                 m.created(result.map_err(|e| e.to_string()), cx)
             })
             .map_err(|e| e.to_string())?
@@ -381,24 +403,41 @@ impl Model {
         Ok(id)
     }
 
-    /// Renames a profile and changes its remote settings.
-    pub fn edit(&mut self, id: ProfileId, name: &str, source: Source, cx: &mut Context<Self>) -> Result<(), String> {
-        if let Source::Remote(remote) = &source {
-            remote::check_url(&remote.url)?;
-        }
-        let url_changed = matches!((self.profile(id).and_then(Profile::remote), &source), (Some(old), Source::Remote(new)) if old.url.trim() != new.url.trim());
-        let source = match source {
-            Source::Remote(remote) => Source::Remote(Remote { url: remote.url.trim().to_owned(), ..remote }),
-            local => local,
+    /// Renames a profile and changes its remote settings. A new URL is downloaded first and
+    /// nothing changes if that fails. Resolves with what went wrong, for the dialog to show.
+    pub fn edit(&mut self, id: ProfileId, name: String, remote: Option<RemoteSettings>, cx: &mut Context<Self>) -> Task<Result<(), String>> {
+        let old = self.profile(id).and_then(Profile::remote).cloned();
+        let (Some(old), Some(settings)) = (old, remote) else {
+            return Task::ready(self.edited(id, &name, Source::Local, None, cx));
         };
-        let name = self.profiles.edit(id, name, source).map_err(|e| e.to_string())?;
+        if let Err(error) = remote::check_url(&settings.url) {
+            return Task::ready(Err(error));
+        }
+        let url = settings.url.trim().to_owned();
+        let changed = url != old.url;
+        let fetch = changed.then(|| self.downloader.fetch(url.clone(), self.download_proxy(), self.core_version()));
+        let source = move |last_updated| Source::Remote(Remote::new(url.clone(), settings.auto_update, settings.interval_minutes, last_updated));
+        let Some(fetch) = fetch else {
+            return Task::ready(self.edited(id, &name, source(old.last_updated), None, cx));
+        };
+        let check = self.checker();
+        cx.spawn(async move |this, cx| {
+            let text = fetch.await?;
+            let text = blocking(move || check(&text).map(|()| text)).await?;
+            this.update(cx, |m, cx| {
+                m.update_errors.remove(&id);
+                m.edited(id, &name, source(format::now_ms()), Some(&text), cx)?;
+                m.reload_if_running(id, cx);
+                Ok(())
+            })
+            .map_err(|e| e.to_string())?
+        })
+    }
+
+    fn edited(&mut self, id: ProfileId, name: &str, source: Source, download: Option<&str>, cx: &mut Context<Self>) -> Result<(), String> {
+        let name = self.profiles.edit(id, name, source, download).map_err(|e| e.to_string())?;
         self.reload();
         self.say(format!("已保存 {name}"), cx);
-        // The content no longer matches the URL.
-        if url_changed {
-            self.update_errors.remove(&id);
-            self.update_remote(id, true, cx);
-        }
         cx.notify();
         Ok(())
     }
@@ -432,7 +471,7 @@ impl Model {
         let bundled = self.bundled.clone();
         move |content| {
             if !content.trim_start().starts_with('{') {
-                return Err("不是 sing-box 配置（JSON）。订阅链接要能直接返回 sing-box 格式".into());
+                return Err("不是 sing-box 配置".into());
             }
             app_state::profiles::validate(content).map_err(|e| e.to_string())?;
             match bundled {
@@ -448,13 +487,7 @@ impl Model {
         if self.core_state() != Some(CoreState::Started) {
             return None;
         }
-        let inbound = self.selected_profile()?.proxy_inbound.clone()?;
-        let host = if inbound.host.contains(':') { format!("[{}]", inbound.host) } else { inbound.host };
-        let scheme = match inbound.kind {
-            ProxyKind::Mixed | ProxyKind::Http => "http",
-            ProxyKind::Socks => "socks5h",
-        };
-        Some(format!("{scheme}://{host}:{}", inbound.port))
+        Some(format!("http://127.0.0.1:{}", self.proxy_port()))
     }
 
     /// Downloads a remote profile again. `manual` reports the result as a toast; an automatic
@@ -483,7 +516,7 @@ impl Model {
                         m.update_errors.remove(&id);
                         tracing::info!(name, changed, "updated remote profile");
                         if manual {
-                            m.say(if changed { format!("已更新 {name}") } else { format!("{name} 没有变化") }, cx);
+                            m.say(if changed { format!("已更新 {name}") } else { format!("{name} 未变更") }, cx);
                         }
                         if changed {
                             m.reload_if_running(id, cx);
@@ -613,7 +646,7 @@ impl Model {
         match std::process::Command::new("/usr/bin/open").arg("-R").arg(&path).spawn() {
             Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
             Err(error) => {
-                self.fail(format!("打不开 {}：{error}", path.display()));
+                self.fail(format!("打开失败：{}：{error}", path.display()));
                 cx.notify();
             }
         }
@@ -634,13 +667,13 @@ impl Model {
 
     fn start_with(&mut self, done: String, cx: &mut Context<Self>) {
         let Some(id) = self.settings.selected else {
-            self.fail("先选择一个配置");
+            self.fail("未选择配置");
             cx.notify();
             return;
         };
         match self.profiles.read(id) {
             Ok(profile) => {
-                let call = self.helper.start(profile);
+                let call = self.helper.start(profile, self.preferred_proxy_port());
                 self.run(call, done, cx);
             }
             Err(error) => {
@@ -674,9 +707,14 @@ impl Model {
     }
 
     pub fn set_system_proxy(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.settings.system_proxy = on;
+        let call = self.helper.set_system_proxy(on);
+        self.report(async move { call.await.map(drop) }, cx);
+    }
+
+    /// Takes effect at the next start.
+    pub fn set_proxy_port(&mut self, port: u16, cx: &mut Context<Self>) {
+        self.settings.proxy_port = (port != DEFAULT_PROXY_PORT).then_some(port);
         self.save_settings();
-        self.helper.set_system_proxy(on);
         cx.notify();
     }
 
@@ -777,23 +815,23 @@ impl Model {
     /// dialog).
     pub fn install_helper(&mut self, cx: &mut Context<Self>) {
         let Some(bundled) = &self.bundled else {
-            self.fail("要从 gpui-box.app 运行才能安装 Helper（scripts/macos/bundle.sh）");
+            self.fail("未从 gpui-box.app 启动");
             cx.notify();
             return;
         };
         let command = bundled.install_command(installer::current_uid());
         let done = if self.connected() { "GPUI-Box Helper 已更新" } else { "GPUI-Box Helper 已安装" };
-        self.admin(command, "gpui-box 要安装 GPUI-Box Helper，用来启停 sing-box 和设置系统代理。", done, cx);
+        self.admin(command, "安装 GPUI-Box Helper", done, cx);
     }
 
     pub fn uninstall_helper(&mut self, cx: &mut Context<Self>) {
         let Some(bundled) = &self.bundled else {
-            self.fail("要从 gpui-box.app 运行才能卸载 Helper");
+            self.fail("未从 gpui-box.app 启动");
             cx.notify();
             return;
         };
         let command = bundled.uninstall_command(false);
-        self.admin(command, "gpui-box 要卸载 GPUI-Box Helper，核心会停止，系统代理会还原。", "GPUI-Box Helper 已卸载", cx);
+        self.admin(command, "卸载 GPUI-Box Helper", "GPUI-Box Helper 已卸载", cx);
     }
 
     /// Shows a log directory in Finder.
@@ -802,7 +840,7 @@ impl Model {
             // Reaped off the UI thread; `open` returns once Finder has the request.
             Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
             Err(error) => {
-                self.fail(format!("打不开 {}：{error}", dir.display()));
+                self.fail(format!("打开失败：{}：{error}", dir.display()));
                 cx.notify();
             }
         }

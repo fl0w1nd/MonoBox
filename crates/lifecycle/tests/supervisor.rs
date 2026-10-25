@@ -152,6 +152,9 @@ impl Downs {
     }
 }
 
+/// Preferred system proxy port; whether it is free on this machine does not matter to most tests.
+const PORT: u16 = 7890;
+
 fn profile(behavior: &str) -> String {
     format!(r#"{{"outbounds": [{{"type": "direct", "tag": "{behavior}"}}]}}"#)
 }
@@ -161,8 +164,6 @@ fn policy() -> Policy {
         ready_timeout: Duration::from_secs(5),
         probe_interval: Duration::from_millis(100),
         stop_timeout: Duration::from_secs(3),
-        backoff: vec![Duration::from_secs(1), Duration::from_secs(2)],
-        healthy_after: Duration::from_secs(30),
     }
 }
 
@@ -191,10 +192,6 @@ impl Harness {
     async fn wait_state(&self, want: impl Fn(&CoreState) -> bool) -> Status {
         self.wait_status(|s| want(&s.state)).await
     }
-    /// Started with a generation newer than `generation` (a restart, not the old process).
-    async fn wait_restarted(&self, generation: u64) -> Status {
-        self.wait_status(|s| s.state == CoreState::Started && s.generation > generation).await
-    }
     async fn wait_status(&self, want: impl Fn(&Status) -> bool) -> Status {
         let mut rx = self.handle.status();
         tokio::time::timeout(Duration::from_secs(120), rx.wait_for(|s| want(s)))
@@ -208,13 +205,13 @@ impl Harness {
 #[tokio::test(start_paused = true)]
 async fn start_brings_the_core_up_with_fresh_credentials() {
     let h = Harness::new();
-    let status = h.handle.start(profile("ok")).await.unwrap();
+    let status = h.handle.start(profile("ok"), PORT).await.unwrap();
     assert_eq!(status.state, CoreState::Started);
     assert_eq!(status.generation, 1);
     assert_eq!(status.core_version.as_deref(), Some("1.14.0-fake"));
     let first = status.endpoint.clone().unwrap();
     assert!(h.fake.live(status.pid.unwrap()));
-    assert_eq!(h.intent(), Intent { running: true, last_good: Some(profile("ok")) });
+    assert_eq!(h.intent(), Intent { running: true, last_good: Some(profile("ok")), proxy_port: Some(PORT) });
 
     let again = h.handle.restart().await.unwrap();
     assert_eq!(again.generation, 2);
@@ -227,8 +224,8 @@ async fn start_brings_the_core_up_with_fresh_credentials() {
 #[tokio::test(start_paused = true)]
 async fn failed_check_leaves_the_running_core_alone() {
     let h = Harness::new();
-    let running = h.handle.start(profile("ok")).await.unwrap();
-    assert!(matches!(h.handle.start(profile("bad-check")).await, Err(Error::Check(_))));
+    let running = h.handle.start(profile("ok"), PORT).await.unwrap();
+    assert!(matches!(h.handle.start(profile("bad-check"), PORT).await, Err(Error::Check(_))));
     let status = h.status();
     assert_eq!(status.state, CoreState::Started);
     assert_eq!(status.pid, running.pid);
@@ -240,8 +237,8 @@ async fn failed_check_leaves_the_running_core_alone() {
 #[tokio::test(start_paused = true)]
 async fn replacement_that_fails_rolls_back_to_the_last_good_config() {
     let h = Harness::new();
-    let old = h.handle.start(profile("ok")).await.unwrap();
-    let error = h.handle.start(profile("dies-on-start")).await.unwrap_err();
+    let old = h.handle.start(profile("ok"), PORT).await.unwrap();
+    let error = h.handle.start(profile("dies-on-start"), PORT).await.unwrap_err();
     assert!(matches!(&error, Error::Start(m) if m.contains("address already in use")), "{error}");
 
     let status = h.status();
@@ -257,7 +254,7 @@ async fn replacement_that_fails_rolls_back_to_the_last_good_config() {
 #[tokio::test(start_paused = true)]
 async fn first_start_failure_is_fatal_with_stderr() {
     let h = Harness::new();
-    assert!(h.handle.start(profile("dies-on-start")).await.is_err());
+    assert!(h.handle.start(profile("dies-on-start"), PORT).await.is_err());
     let status = h.status();
     assert_eq!(status.state, CoreState::Fatal);
     assert!(status.last_exit.unwrap().stderr_tail.contains("bind"));
@@ -265,45 +262,30 @@ async fn first_start_failure_is_fatal_with_stderr() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn crash_restarts_with_backoff_then_gives_up() {
+async fn a_crash_is_final_and_clears_the_running_intent() {
     let h = Harness::new();
-    let first = h.handle.start(profile("ok")).await.unwrap();
+    let first = h.handle.start(profile("ok"), PORT).await.unwrap();
 
     h.fake.crash(first.pid.unwrap());
-    let backoff = h.wait_state(|s| matches!(s, CoreState::Backoff { attempt: 1, .. })).await;
-    assert!(backoff.last_error.unwrap().contains("panic: boom"));
+    let crashed = h.wait_state(|s| *s == CoreState::Fatal).await;
+    assert!(crashed.last_error.unwrap().contains("panic: boom"));
+    assert!(crashed.endpoint.is_none());
     assert_eq!(h.downs.take(), [DownReason::Exited]);
+    assert!(!h.intent().running, "a later helperd start does not bring it back");
+    assert_eq!(h.intent().last_good, Some(profile("ok")), "Restart still can");
 
-    let second = h.wait_restarted(1).await;
-    assert_eq!(second.generation, 2);
-    assert_ne!(second.endpoint, first.endpoint);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(h.status().state, CoreState::Fatal);
+    assert_eq!(h.status().generation, 1, "nothing was started on its own");
 
-    h.fake.crash(second.pid.unwrap());
-    let third = h.wait_restarted(2).await;
-    assert_eq!(third.generation, 3);
-
-    // Budget is two retries; quick crashes do not reset it.
-    h.fake.crash(third.pid.unwrap());
-    h.wait_state(|s| *s == CoreState::Fatal).await;
-    assert!(h.intent().running, "a later helperd start may still resume it");
-}
-
-#[tokio::test(start_paused = true)]
-async fn long_healthy_run_resets_the_retry_budget() {
-    let h = Harness::new();
-    let mut status = h.handle.start(profile("ok")).await.unwrap();
-    for generation in 2..=5 {
-        tokio::time::sleep(Duration::from_secs(31)).await;
-        h.fake.crash(status.pid.unwrap());
-        status = h.wait_restarted(status.generation).await;
-        assert_eq!(status.generation, generation);
-    }
+    let restarted = h.handle.restart().await.unwrap();
+    assert_eq!((restarted.state, restarted.generation), (CoreState::Started, 2));
 }
 
 #[tokio::test(start_paused = true)]
 async fn stop_terminates_and_records_the_intent() {
     let h = Harness::new();
-    let status = h.handle.start(profile("ok")).await.unwrap();
+    let status = h.handle.start(profile("ok"), PORT).await.unwrap();
     h.downs.take();
     h.handle.stop().await.unwrap();
     assert_eq!(h.status().state, CoreState::Stopped);
@@ -317,7 +299,7 @@ async fn stop_terminates_and_records_the_intent() {
 #[tokio::test(start_paused = true)]
 async fn core_ignoring_sigterm_is_killed_after_the_timeout() {
     let h = Harness::new();
-    let status = h.handle.start(profile("ignores-sigterm")).await.unwrap();
+    let status = h.handle.start(profile("ignores-sigterm"), PORT).await.unwrap();
     let pid = status.pid.unwrap();
     let started = tokio::time::Instant::now();
     h.handle.stop().await.unwrap();
@@ -329,8 +311,8 @@ async fn core_ignoring_sigterm_is_killed_after_the_timeout() {
 #[tokio::test(start_paused = true)]
 async fn core_that_never_answers_is_killed_and_fatal() {
     let h = Harness::new();
-    let error = h.handle.start(profile("never-ready")).await.unwrap_err();
-    assert!(matches!(error, Error::Start(m) if m.contains("did not answer")));
+    let error = h.handle.start(profile("never-ready"), PORT).await.unwrap_err();
+    assert!(matches!(error, Error::Start(m) if m.contains("API 就绪超时")));
     assert_eq!(h.status().state, CoreState::Fatal);
     let world = h.fake.world();
     assert_eq!(world.signals.iter().map(|s| s.1).collect::<Vec<_>>(), ["TERM"]);
@@ -341,7 +323,7 @@ async fn stop_during_start_aborts_it() {
     let h = Harness::new();
     let starting = {
         let handle = h.handle.clone();
-        tokio::spawn(async move { handle.start(profile("never-ready")).await })
+        tokio::spawn(async move { handle.start(profile("never-ready"), PORT).await })
     };
     h.wait_state(|s| *s == CoreState::Starting).await;
     h.handle.stop().await.unwrap();
@@ -355,10 +337,10 @@ async fn start_during_start_supersedes_it() {
     let h = Harness::new();
     let starting = {
         let handle = h.handle.clone();
-        tokio::spawn(async move { handle.start(profile("never-ready")).await })
+        tokio::spawn(async move { handle.start(profile("never-ready"), PORT).await })
     };
     let first = h.wait_status(|s| s.state == CoreState::Starting && s.pid.is_some()).await;
-    let status = h.handle.start(profile("ok")).await.unwrap();
+    let status = h.handle.start(profile("ok"), PORT).await.unwrap();
     assert_eq!(starting.await.unwrap(), Err(Error::Superseded));
     assert_eq!(status.state, CoreState::Started);
     assert!(!h.fake.live(first.pid.unwrap()), "superseded process terminated");
@@ -371,22 +353,22 @@ async fn start_during_start_supersedes_it() {
 async fn gui_start_during_resume_wins_and_a_failing_one_falls_back() {
     let dir = tempfile::tempdir().unwrap();
     JsonFile::new(dir.path().join("intent.json"))
-        .save(&Intent { running: true, last_good: Some(profile("slow-ready")) })
+        .save(&Intent { running: true, last_good: Some(profile("slow-ready")), proxy_port: None })
         .unwrap();
     let h = Harness::in_dir(dir);
     h.wait_state(|s| *s == CoreState::Starting).await;
-    let status = h.handle.start(profile("ok")).await.unwrap();
+    let status = h.handle.start(profile("ok"), PORT).await.unwrap();
     assert_eq!(status.state, CoreState::Started);
     assert_eq!(h.intent().last_good, Some(profile("ok")));
 
     // Same race, but the new profile cannot start: the last good one comes back.
     h.handle.shutdown().await;
     JsonFile::new(h.dir.path().join("intent.json"))
-        .save(&Intent { running: true, last_good: Some(profile("slow-ready")) })
+        .save(&Intent { running: true, last_good: Some(profile("slow-ready")), proxy_port: None })
         .unwrap();
     let h = Harness::in_dir(h.dir);
     h.wait_state(|s| *s == CoreState::Starting).await;
-    assert!(matches!(h.handle.start(profile("dies-on-start")).await, Err(Error::Start(_))));
+    assert!(matches!(h.handle.start(profile("dies-on-start"), PORT).await, Err(Error::Start(_))));
     let status = h.status();
     assert_eq!(status.state, CoreState::Started, "fell back to the last good config");
     assert_eq!(h.intent().last_good, Some(profile("slow-ready")));
@@ -395,7 +377,7 @@ async fn gui_start_during_resume_wins_and_a_failing_one_falls_back() {
 #[tokio::test(start_paused = true)]
 async fn helperd_restart_resumes_only_what_was_running() {
     let h = Harness::new();
-    h.handle.start(profile("ok")).await.unwrap();
+    h.handle.start(profile("ok"), PORT).await.unwrap();
     h.handle.shutdown().await;
     assert_eq!(h.downs.take(), [DownReason::Shutdown]);
     assert!(h.intent().running, "shutdown keeps the intent");
@@ -415,7 +397,7 @@ async fn helperd_restart_resumes_only_what_was_running() {
 #[tokio::test(start_paused = true)]
 async fn invalid_profile_is_rejected_before_anything_runs() {
     let h = Harness::new();
-    assert!(matches!(h.handle.start("{not json".into()).await, Err(Error::Config(_))));
+    assert!(matches!(h.handle.start("{not json".into(), PORT).await, Err(Error::Config(_))));
     assert_eq!(h.fake.world().checks, 0);
     assert_eq!(h.status().state, CoreState::Stopped);
 }
@@ -429,7 +411,7 @@ async fn cleans_the_working_directory_only_while_stopped() {
     std::fs::write(work.join("sub/rule-set.srs"), [0u8; 20]).unwrap();
     assert_eq!(h.handle.work_dir_size().await.unwrap(), 120);
 
-    h.handle.start(profile("ok")).await.unwrap();
+    h.handle.start(profile("ok"), PORT).await.unwrap();
     assert!(matches!(h.handle.clean_work_dir().await, Err(Error::Running)));
     assert_eq!(h.handle.work_dir_size().await.unwrap(), 120, "untouched while running");
 
@@ -438,4 +420,43 @@ async fn cleans_the_working_directory_only_while_stopped() {
     assert_eq!(h.handle.work_dir_size().await.unwrap(), 0);
     assert!(work.is_dir(), "the directory itself stays");
     assert!(h.dir.path().join("intent.json").exists(), "state outside it stays");
+}
+
+/// A port something else is listening on for as long as the listener lives.
+fn occupied() -> (std::net::TcpListener, u16) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    (listener, port)
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_proxy_inbound_gets_the_preferred_port_when_free() {
+    let h = Harness::new();
+    let (listener, port) = occupied();
+    drop(listener);
+    let status = h.handle.start(profile("ok"), port).await.unwrap();
+    assert_eq!(status.proxy_port, Some(port));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_taken_preferred_port_falls_back_and_replacing_keeps_the_fallback() {
+    let h = Harness::new();
+    let (_listener, port) = occupied();
+    let first = h.handle.start(profile("ok"), port).await.unwrap();
+    let fallback = first.proxy_port.unwrap();
+    assert_ne!(fallback, port);
+
+    let second = h.handle.start(profile("ok"), port).await.unwrap();
+    assert!(second.generation > first.generation);
+    assert_eq!(second.proxy_port, Some(fallback), "the port the replaced core gave up");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_preferred_port_the_profile_uses_itself_falls_back() {
+    let h = Harness::new();
+    let (listener, port) = occupied();
+    drop(listener);
+    let own = format!(r#"{{"inbounds": [{{"type": "mixed", "listen_port": {port}}}], "outbounds": [{{"type": "direct", "tag": "ok"}}]}}"#);
+    let status = h.handle.start(own, port).await.unwrap();
+    assert_ne!(status.proxy_port, Some(port));
 }

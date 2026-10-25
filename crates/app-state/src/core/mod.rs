@@ -260,7 +260,7 @@ impl Core {
     {
         let client = self.client.borrow().clone();
         let task = self.runtime.spawn(async move {
-            let client = client.ok_or_else(|| "核心没有运行".to_owned())?;
+            let client = client.ok_or_else(|| "核心未运行".to_owned())?;
             call(client).await.map(tonic::Response::into_inner).map_err(|status| status.message().to_owned())
         });
         async move { task.await.map_err(|e| e.to_string())? }

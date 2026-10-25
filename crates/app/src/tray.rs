@@ -1,5 +1,6 @@
 //! The menu bar icon: status, show window, start/stop, the system proxy switch, quit. The app
-//! keeps running here after its window is closed; quitting releases the proxy lease.
+//! keeps running here after its window is closed; quitting leaves the core and the system proxy
+//! as they are, as in the official clients.
 
 use gpui_kit::{App, AppContext, Context, Entity};
 use helper_api::proto::CoreState;
@@ -67,7 +68,7 @@ pub fn install(model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
                     model.update(cx, |m, cx| if m.running() { m.stop(cx) } else { m.start(cx) });
                 } else if id == *tray.proxy.id() {
                     model.update(cx, |m, cx| {
-                        let on = !m.settings.system_proxy;
+                        let on = !m.system_proxy_on();
                         m.set_system_proxy(on, cx)
                     });
                 } else if id == *tray.quit.id() {
@@ -95,14 +96,13 @@ impl Model {
             Some(CoreState::Started) => format!("运行中 · {}", self.selected_profile().map_or("", |p| p.name.as_str())),
             Some(CoreState::Stopped) => "已停止".into(),
             Some(CoreState::Fatal) => "核心已失败".into(),
-            Some(CoreState::Backoff) => "核心崩溃，等待重启".into(),
             Some(_) => "处理中…".into(),
         };
         TrayView {
             status,
             running: self.running(),
             can_toggle: self.connected() && !self.busy && (self.running() || self.settings.selected.is_some()),
-            system_proxy: self.settings.system_proxy,
+            system_proxy: self.system_proxy_on(),
         }
     }
 }

@@ -31,10 +31,10 @@ impl SingBox {
         let path = self.work_dir.join(name);
         let mut options = tokio::fs::OpenOptions::new();
         options.write(true).create(true).truncate(true).mode(0o600);
-        let mut file = options.open(&path).await.map_err(|e| format!("write {}: {e}", path.display()))?;
+        let mut file = options.open(&path).await.map_err(|e| format!("写入失败：{}：{e}", path.display()))?;
         tokio::io::AsyncWriteExt::write_all(&mut file, config.as_bytes())
             .await
-            .map_err(|e| format!("write {}: {e}", path.display()))?;
+            .map_err(|e| format!("写入失败：{}：{e}", path.display()))?;
         Ok(path)
     }
 
@@ -62,8 +62,8 @@ impl CoreLauncher for SingBox {
         let output = self.command("check", &path).stdout(Stdio::piped()).stderr(Stdio::piped()).output();
         let output = tokio::time::timeout(CHECK_TIMEOUT, output)
             .await
-            .map_err(|_| "sing-box check timed out".to_owned())?
-            .map_err(|e| format!("run {}: {e}", self.binary.display()))?;
+            .map_err(|_| "配置校验超时".to_owned())?
+            .map_err(|e| format!("执行失败：{}：{e}", self.binary.display()))?;
         let _ = tokio::fs::remove_file(&path).await;
         if output.status.success() {
             return Ok(());
@@ -82,8 +82,8 @@ impl CoreLauncher for SingBox {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("spawn {}: {e}", self.binary.display()))?;
-        let pid = child.id().ok_or("child exited immediately")?;
+            .map_err(|e| format!("启动失败：{}：{e}", self.binary.display()))?;
+        let pid = child.id().ok_or("核心已退出")?;
         let tail = Arc::new(Mutex::new(VecDeque::new()));
         let readers = [
             child.stdout.take().map(|out| tokio::spawn(read_lines(out, pid, tail.clone()))),
@@ -143,7 +143,7 @@ impl CoreProcess for SingBoxProcess {
                 use std::os::unix::process::ExitStatusExt;
                 ExitInfo { code: status.code(), signal: status.signal(), stderr_tail: tail }
             }
-            Err(e) => ExitInfo { code: None, signal: None, stderr_tail: format!("wait failed: {e}\n{tail}") },
+            Err(e) => ExitInfo { code: None, signal: None, stderr_tail: format!("核心退出状态获取失败：{e}\n{tail}") },
         };
         tracing::info!(pid = self.pid, ?exit.code, ?exit.signal, "core exited");
         self.exit = Some(exit.clone());

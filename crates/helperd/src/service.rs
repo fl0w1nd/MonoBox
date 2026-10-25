@@ -10,11 +10,11 @@ use std::pin::Pin;
 
 use helper_api::proto::{self, helper_server::Helper};
 use lifecycle::proxy::{JournalStore, ProxyStore};
+use lifecycle::state_file::JsonFile;
 use lifecycle::supervisor::{self, CoreState, Handle};
 use lifecycle::system_proxy::{ProxyState, SystemProxy};
 use tokio::net::UnixListener;
-use tokio::sync::mpsc;
-use tokio_stream::wrappers::{ReceiverStream, UnixListenerStream, WatchStream};
+use tokio_stream::wrappers::{UnixListenerStream, WatchStream};
 use tokio_stream::{Stream, StreamExt};
 use tonic::{Request, Response, Status};
 
@@ -23,6 +23,8 @@ pub use helper_api::proto::helper_server::HelperServer;
 pub struct HelperService<S, J> {
     pub core: Handle,
     pub proxy: SystemProxy<S, J>,
+    /// The system proxy switch, saved so a helperd restart (or reboot) keeps it.
+    pub switch: JsonFile<bool>,
 }
 
 type Stream_<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
@@ -45,7 +47,9 @@ where
     }
 
     async fn start(&self, request: Request<proto::StartRequest>) -> Result<Response<proto::Status>, Status> {
-        let status = self.core.start(request.into_inner().profile).await.map_err(to_status)?;
+        let request = request.into_inner();
+        let proxy_port = u16::try_from(request.proxy_port).map_err(|_| Status::invalid_argument("代理端口超出范围"))?;
+        let status = self.core.start(request.profile, proxy_port).await.map_err(to_status)?;
         Ok(Response::new(to_proto(&status)))
     }
 
@@ -69,44 +73,34 @@ where
         self.get_working_directory(Request::new(proto::Empty {})).await
     }
 
-    type HoldSystemProxyStream = Stream_<proto::SystemProxyState>;
-
-    async fn hold_system_proxy(&self, _: Request<proto::Empty>) -> Result<Response<Self::HoldSystemProxyStream>, Status> {
-        let lease = self.proxy.hold();
+    async fn set_system_proxy(&self, request: Request<proto::SetSystemProxyRequest>) -> Result<Response<proto::SystemProxyState>, Status> {
+        let enabled = request.into_inner().enabled;
+        self.switch.save(&enabled).map_err(|e| Status::internal(format!("系统代理开关保存失败：{e}")))?;
+        self.proxy.set_enabled(enabled);
         let mut state = self.proxy.state();
-        let (tx, rx) = mpsc::channel(4);
-        tokio::spawn(async move {
-            // Released when the GUI closes the call or its connection goes away.
-            let _lease = lease;
-            loop {
-                let current = proxy_to_proto(&state.borrow_and_update());
-                if tx.send(Ok(current)).await.is_err() {
-                    return;
-                }
-                tokio::select! {
-                    changed = state.changed() => if changed.is_err() { return },
-                    () = tx.closed() => return,
-                }
-            }
-        });
-        Ok(Response::new(Box::pin(ReceiverStream::new(rx))))
+        // The reconcile loop picks the switch up right away; answer with what it did.
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), state.wait_for(|s| s.requested == enabled)).await;
+        Ok(Response::new(proxy_to_proto(&state.borrow())))
+    }
+
+    type WatchSystemProxyStream = Stream_<proto::SystemProxyState>;
+
+    async fn watch_system_proxy(&self, _: Request<proto::Empty>) -> Result<Response<Self::WatchSystemProxyStream>, Status> {
+        let stream = WatchStream::new(self.proxy.state()).map(|state| Ok(proxy_to_proto(&state)));
+        Ok(Response::new(Box::pin(stream)))
     }
 }
 
 pub fn to_proto(status: &supervisor::Status) -> proto::Status {
     use proto::CoreState as P;
-    let (state, backoff_attempt, retry_in_ms) = match &status.state {
-        CoreState::Stopped => (P::Stopped, 0, 0),
-        CoreState::Checking => (P::Checking, 0, 0),
-        CoreState::Starting => (P::Starting, 0, 0),
-        CoreState::Started => (P::Started, 0, 0),
-        CoreState::Replacing => (P::Replacing, 0, 0),
-        CoreState::Stopping => (P::Stopping, 0, 0),
-        CoreState::Backoff { attempt, retry_at } => {
-            let wait = retry_at.saturating_duration_since(tokio::time::Instant::now());
-            (P::Backoff, *attempt as u32, wait.as_millis() as u64)
-        }
-        CoreState::Fatal => (P::Fatal, 0, 0),
+    let state = match &status.state {
+        CoreState::Stopped => P::Stopped,
+        CoreState::Checking => P::Checking,
+        CoreState::Starting => P::Starting,
+        CoreState::Started => P::Started,
+        CoreState::Replacing => P::Replacing,
+        CoreState::Stopping => P::Stopping,
+        CoreState::Fatal => P::Fatal,
     };
     proto::Status {
         state: state.into(),
@@ -121,9 +115,7 @@ pub fn to_proto(status: &supervisor::Status) -> proto::Status {
             stderr_tail: e.stderr_tail.clone(),
         }),
         last_error: status.last_error.clone().unwrap_or_default(),
-        backoff_attempt,
-        retry_in_ms,
-        system_proxy_available: status.system_proxy.is_some(),
+        proxy_port: status.proxy_port.unwrap_or_default().into(),
     }
 }
 

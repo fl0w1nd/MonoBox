@@ -1,10 +1,10 @@
-//! The system proxy follows the GUI's lease (docs/research/macos-lifecycle.md §4).
+//! The system proxy follows the core (docs/research/macos-lifecycle.md §4).
 //!
-//! It is on while at least one GUI holds a [`Lease`] and the core is `Started` with a proxy
-//! inbound, and restored as soon as either goes away: the lease is dropped when the GUI's
-//! connection closes, so a GUI that crashes or quits releases it immediately. The supervisor
-//! hook restores before the core is stopped, and the generation it reports keeps the reconcile
-//! loop from pointing the proxy back at a core that is on its way down.
+//! It is on while the switch is on and the core is `Started`, pointing at the inbound helperd
+//! injected, and restored as soon as either goes away. The GUI quitting or crashing changes
+//! neither, as in the official clients. The supervisor hook restores before the core is stopped,
+//! and the generation it reports keeps the reconcile loop from pointing the proxy back at a core
+//! that is on its way down.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,7 +12,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use crate::proxy::{Error, JournalStore, ProxyController, ProxyStore, RestoreReport};
+use crate::proxy::{Error, JournalStore, ProxyController, ProxySpec, ProxyStore, RestoreReport};
 use crate::supervisor::{CoreState, DownReason, Hooks, Status};
 
 /// How often services that appeared while the proxy is on get covered.
@@ -20,7 +20,7 @@ pub const COVER_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProxyState {
-    /// Some GUI holds a lease.
+    /// The switch is on.
     pub requested: bool,
     /// Services our settings are on.
     pub applied: Vec<String>,
@@ -34,7 +34,7 @@ struct Inner<S, J> {
     applied: Option<u64>,
     /// Highest generation that went down; never applied again.
     dead: Option<u64>,
-    /// Enabling failed for this (generation, lease epoch); not retried until either changes.
+    /// Enabling failed for this (generation, switch epoch); not retried until either changes.
     failed: Option<(u64, u64)>,
     state: watch::Sender<ProxyState>,
 }
@@ -61,7 +61,7 @@ fn restore_problem(result: &Result<RestoreReport, Error>) -> Option<String> {
         Ok(report) => {
             let services: Vec<_> = report.conflicts.iter().map(|(name, _)| name.as_str()).collect();
             tracing::warn!(conflicts = ?report.conflicts, "proxy settings changed by another program were left alone");
-            Some(format!("left proxy settings another program changed on {}", services.join(", ")))
+            Some(format!("{} 的代理设置已被其他程序修改，未还原", services.join(", ")))
         }
         Err(error) => {
             tracing::error!(%error, "restoring the system proxy failed");
@@ -72,21 +72,22 @@ fn restore_problem(result: &Result<RestoreReport, Error>) -> Option<String> {
 
 pub struct SystemProxy<S, J> {
     inner: Arc<Mutex<Inner<S, J>>>,
-    /// Number of leases held and an epoch that changes with every hold and release.
-    leases: Arc<watch::Sender<(usize, u64)>>,
+    /// The switch and an epoch that changes every time it is set.
+    switch: Arc<watch::Sender<(bool, u64)>>,
 }
 
 impl<S, J> Clone for SystemProxy<S, J> {
     fn clone(&self) -> Self {
-        Self { inner: self.inner.clone(), leases: self.leases.clone() }
+        Self { inner: self.inner.clone(), switch: self.switch.clone() }
     }
 }
 
 impl<S: ProxyStore + Send + 'static, J: JournalStore + Send + 'static> SystemProxy<S, J> {
-    pub fn new(controller: ProxyController<S, J>) -> Self {
-        let (state, _) = watch::channel(ProxyState::default());
+    /// `enabled` is the switch as helperd last saved it.
+    pub fn new(controller: ProxyController<S, J>, enabled: bool) -> Self {
+        let (state, _) = watch::channel(ProxyState { requested: enabled, ..ProxyState::default() });
         let inner = Inner { controller, applied: None, dead: None, failed: None, state };
-        Self { inner: Arc::new(Mutex::new(inner)), leases: Arc::new(watch::channel((0, 0)).0) }
+        Self { inner: Arc::new(Mutex::new(inner)), switch: Arc::new(watch::channel((enabled, 0)).0) }
     }
 
     /// Restores whatever an earlier helperd left in place (crash recovery, shutdown).
@@ -105,55 +106,47 @@ impl<S: ProxyStore + Send + 'static, J: JournalStore + Send + 'static> SystemPro
         self.inner.lock().unwrap().state.subscribe()
     }
 
-    /// Asks for the proxy to be on until the lease is dropped.
-    pub fn hold(&self) -> Lease {
-        self.leases.send_modify(|(count, epoch)| {
-            *count += 1;
+    /// Turns the switch on or off; setting it again retries a failed enable.
+    pub fn set_enabled(&self, on: bool) {
+        self.switch.send_modify(|(enabled, epoch)| {
+            *enabled = on;
             *epoch += 1;
         });
-        Lease { leases: self.leases.clone() }
     }
 
-    /// Reconciles on every status or lease change, and periodically to cover new services.
+    /// Reconciles on every status or switch change, and periodically to cover new services.
     pub fn spawn(&self, mut status: watch::Receiver<Status>) -> JoinHandle<()> {
         let this = self.clone();
-        let mut leases = self.leases.subscribe();
+        let mut switch = self.switch.subscribe();
         tokio::spawn(async move {
             let mut cover = tokio::time::interval(COVER_INTERVAL);
             loop {
                 let current = status.borrow_and_update().clone();
-                let held = *leases.borrow_and_update();
-                this.reconcile(&current, held);
+                let on = *switch.borrow_and_update();
+                this.reconcile(&current, on);
                 tokio::select! {
                     changed = status.changed() => if changed.is_err() { return },
-                    _ = leases.changed() => {}
+                    _ = switch.changed() => {}
                     _ = cover.tick() => {}
                 }
             }
         })
     }
 
-    fn reconcile(&self, status: &Status, (leases, epoch): (usize, u64)) {
+    fn reconcile(&self, status: &Status, (on, epoch): (bool, u64)) {
         let mut inner = self.inner.lock().unwrap();
         let generation = status.generation;
         let alive = status.state == CoreState::Started && inner.dead.is_none_or(|dead| generation > dead);
-        inner.state.send_if_modified(|state| std::mem::replace(&mut state.requested, leases > 0) != (leases > 0));
+        inner.state.send_if_modified(|state| std::mem::replace(&mut state.requested, on) != on);
 
-        if leases == 0 || !alive {
+        let spec = status.proxy_port.map(ProxySpec::mixed);
+        let (true, true, Some(spec)) = (on, alive, spec) else {
             if inner.applied.is_some() {
                 inner.restore();
             }
-            if leases == 0 {
+            if !on {
                 inner.state.send_if_modified(|state| state.error.take().is_some());
             }
-            return;
-        }
-        let Some(spec) = status.system_proxy.clone() else {
-            if inner.applied.is_some() {
-                inner.restore();
-            }
-            let error = Some("the profile has no mixed, http or socks inbound to point the system proxy at".to_owned());
-            inner.state.send_if_modified(|state| std::mem::replace(&mut state.error, error.clone()) != error);
             return;
         };
 
@@ -219,20 +212,6 @@ impl<S: ProxyStore + Send + 'static, J: JournalStore + Send + 'static> Hooks for
     }
 }
 
-/// Keeps the system proxy requested while alive.
-pub struct Lease {
-    leases: Arc<watch::Sender<(usize, u64)>>,
-}
-
-impl Drop for Lease {
-    fn drop(&mut self) {
-        self.leases.send_modify(|(count, epoch)| {
-            *count -= 1;
-            *epoch += 1;
-        });
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -240,7 +219,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::proxy::{Endpoint, Journal, NetworkService, ProxyDict, ProxySpec, StoreError};
+    use crate::proxy::{Journal, NetworkService, ProxyDict, StoreError};
 
     #[derive(Clone, Default)]
     struct Store(Arc<Mutex<BTreeMap<String, ProxyDict>>>);
@@ -288,10 +267,6 @@ mod tests {
         }
     }
 
-    fn spec(port: u16) -> ProxySpec {
-        ProxySpec { http: Some(Endpoint { host: "127.0.0.1".into(), port }), socks: None, exceptions: None }
-    }
-
     fn status(state: CoreState, generation: u64, port: Option<u16>) -> Status {
         Status {
             state,
@@ -300,7 +275,7 @@ mod tests {
             core_version: None,
             pid: None,
             rewrites: Vec::new(),
-            system_proxy: port.map(spec),
+            proxy_port: port,
             last_exit: None,
             last_error: None,
         }
@@ -318,7 +293,7 @@ mod tests {
         let store = Store::default();
         store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
         let journal = MemJournal::default();
-        let proxy = SystemProxy::new(ProxyController::new(store.clone(), journal.clone()));
+        let proxy = SystemProxy::new(ProxyController::new(store.clone(), journal.clone()), false);
         let (status, rx) = watch::channel(status(CoreState::Stopped, 0, None));
         proxy.spawn(rx);
         let state = proxy.state();
@@ -332,17 +307,17 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn on_while_leased_and_started_off_when_the_lease_drops() {
+    async fn on_while_switched_on_and_started_off_when_switched_off() {
         let mut f = fixture();
         f.status.send_replace(status(CoreState::Started, 1, Some(7890)));
         settle().await;
-        assert_eq!(f.store.http_port("wifi"), None, "no lease, no proxy");
+        assert_eq!(f.store.http_port("wifi"), None, "switched off, no proxy");
 
-        let lease = f.proxy.hold();
+        f.proxy.set_enabled(true);
         f.state.wait_for(|s| !s.applied.is_empty()).await.unwrap();
         assert_eq!(f.store.http_port("wifi"), Some(json!(7890)));
 
-        drop(lease);
+        f.proxy.set_enabled(false);
         f.state.wait_for(|s| !s.requested && s.applied.is_empty()).await.unwrap();
         assert_eq!(f.store.http_port("wifi"), None);
         assert!(f.journal.0.lock().unwrap().is_none());
@@ -351,7 +326,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn going_down_restores_and_only_a_newer_core_brings_it_back() {
         let mut f = fixture();
-        let _lease = f.proxy.hold();
+        f.proxy.set_enabled(true);
         f.status.send_replace(status(CoreState::Started, 1, Some(7890)));
         f.state.wait_for(|s| !s.applied.is_empty()).await.unwrap();
 
@@ -368,14 +343,14 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_crashed_core_is_restored_and_its_restart_reapplied() {
+    async fn a_crashed_core_is_restored_and_a_new_start_reapplied() {
         let mut f = fixture();
-        let _lease = f.proxy.hold();
+        f.proxy.set_enabled(true);
         f.status.send_replace(status(CoreState::Started, 1, Some(7890)));
         f.state.wait_for(|s| !s.applied.is_empty()).await.unwrap();
 
         f.proxy.hooks().core_going_down(DownReason::Exited, 1);
-        f.status.send_replace(status(CoreState::Backoff { attempt: 1, retry_at: tokio::time::Instant::now() }, 1, Some(7890)));
+        f.status.send_replace(status(CoreState::Fatal, 1, Some(7890)));
         settle().await;
         assert_eq!(f.store.http_port("wifi"), None);
 
@@ -385,13 +360,21 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn profile_without_proxy_inbound_is_reported() {
-        let mut f = fixture();
-        let _lease = f.proxy.hold();
-        f.status.send_replace(status(CoreState::Started, 1, None));
-        let state = f.state.wait_for(|s| s.error.is_some()).await.unwrap().clone();
-        assert!(state.requested && state.applied.is_empty());
-        assert!(state.error.unwrap().contains("no mixed"));
+    async fn a_saved_switch_applies_once_the_core_starts() {
+        let store = Store::default();
+        store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
+        let proxy = SystemProxy::new(ProxyController::new(store.clone(), MemJournal::default()), true);
+        let (status_tx, rx) = watch::channel(status(CoreState::Starting, 1, Some(7890)));
+        proxy.spawn(rx);
+        let mut state = proxy.state();
+        settle().await;
+        assert_eq!(store.http_port("wifi"), None, "not before the core is up");
+
+        status_tx.send_replace(status(CoreState::Started, 1, Some(7890)));
+        state.wait_for(|s| s.requested && !s.applied.is_empty()).await.unwrap();
+        // Both the HTTP and SOCKS settings point at the mixed inbound.
+        let dict = store.0.lock().unwrap()["wifi"].clone();
+        assert_eq!((dict["SOCKSEnable"].clone(), dict["SOCKSPort"].clone()), (json!(1), json!(7890)));
     }
 
     #[tokio::test(start_paused = true)]
@@ -399,9 +382,9 @@ mod tests {
         let mut f = fixture();
         // A previous helperd died with the proxy on at port 1111.
         let mut stale = ProxyController::new(f.store.clone(), f.journal.clone());
-        stale.enable(&spec(1111)).unwrap();
+        stale.enable(&ProxySpec::mixed(1111)).unwrap();
 
-        let _lease = f.proxy.hold();
+        f.proxy.set_enabled(true);
         f.status.send_replace(status(CoreState::Started, 1, Some(7890)));
         f.state.wait_for(|s| !s.applied.is_empty()).await.unwrap();
         assert_eq!(f.store.http_port("wifi"), Some(json!(7890)));
@@ -413,7 +396,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn new_services_get_covered() {
         let mut f = fixture();
-        let _lease = f.proxy.hold();
+        f.proxy.set_enabled(true);
         f.status.send_replace(status(CoreState::Started, 1, Some(7890)));
         f.state.wait_for(|s| !s.applied.is_empty()).await.unwrap();
 

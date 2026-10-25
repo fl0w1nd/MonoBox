@@ -78,15 +78,16 @@ async fn sigterm_stops_the_core_and_the_next_start_resumes_it() {
         "inbounds": [{"type": "mixed", "listen": "127.0.0.1", "listen_port": port}],
         "outbounds": [{"type": "direct"}]
     });
-    let status = client.start(proto::StartRequest { profile: profile.to_string() }).await.unwrap().into_inner();
+    let status = client.start(proto::StartRequest { profile: profile.to_string(), proxy_port: 0 }).await.unwrap().into_inner();
     assert_eq!(status.state(), CoreState::Started);
     let first_core = status.pid;
 
-    // Without root the settings cannot be written: the lease reports why, nothing is left over.
+    // Without root the settings cannot be written: the state reports why, nothing is left over.
     if unsafe { libc::geteuid() } != 0 {
-        let mut hold = client.hold_system_proxy(proto::Empty {}).await.unwrap().into_inner();
+        client.set_system_proxy(proto::SetSystemProxyRequest { enabled: true }).await.unwrap();
+        let mut states = client.watch_system_proxy(proto::Empty {}).await.unwrap().into_inner();
         let state = loop {
-            let state = hold.next().await.unwrap().unwrap();
+            let state = states.next().await.unwrap().unwrap();
             if !state.error.is_empty() {
                 break state;
             }

@@ -1,14 +1,15 @@
 //! The overview page (design: docs/design/overview.md): live speed and a pinned proxy group up
 //! top, three small facts below, the traffic ranking last. While the core is stopped, what Start
-//! will use: the profile and its proxy inbound.
+//! will use: the profile and the local proxy's port.
 
 use app_state::core::connections::TopBy;
 use app_state::core::Group;
 use app_state::format;
 use app_state::helper::Connection;
-use app_state::profiles::ProxyKind;
+use app_state::profiles::Profile;
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     ScrollHandle, StatefulInteractiveElement, Styled, div, px,
@@ -17,7 +18,7 @@ use helper_api::proto::CoreState;
 
 use super::widgets::{
     AnyIcon, amber_color, avatar, badge, bar, big_button, card, card_title, down_color, metric, node_background, sky_color,
-    tag, teal_color, tile_icon, traffic_chart, up_color,
+    teal_color, tile_icon, traffic_chart, up_color,
 };
 use super::picker::{Picker, PickerItem};
 use super::{MainView, profile_picker, state_text};
@@ -37,13 +38,21 @@ const ROW_ICON: f32 = 28.;
 /// The controls at the end of those rows.
 const CONTROL_WIDTH: f32 = 240.;
 
-pub fn overview(model: &Entity<Model>, m: &Model, top_by: TopBy, pinned_scroll: &ScrollHandle, theme: &Theme, cx: &Context<MainView>) -> AnyElement {
+pub fn overview(
+    model: &Entity<Model>,
+    m: &Model,
+    top_by: TopBy,
+    pinned_scroll: &ScrollHandle,
+    proxy_port: &Entity<InputState>,
+    theme: &Theme,
+    cx: &Context<MainView>,
+) -> AnyElement {
     let mut page = v_flex().flex_1().gap_4();
     if matches!(m.connection, Connection::NotInstalled | Connection::Unreachable(_)) {
         return page.child(onboarding(model, m, theme)).into_any_element();
     }
     let Some(t) = m.runtime.traffic else {
-        return page.children(stopped(model, m, theme)).into_any_element();
+        return page.children(stopped(model, m, proxy_port, theme)).into_any_element();
     };
     if let Some(notice) = core_notice(m, theme) {
         page = page.child(notice);
@@ -109,7 +118,7 @@ fn speed(m: &Model, t: app_state::core::Traffic, theme: &Theme) -> impl IntoElem
         .child(div().flex_1().min_h_0().child(traffic_chart(&m.runtime.history)))
 }
 
-/// The local proxy inbound.
+/// The local proxy.
 fn inbound_color() -> Hsla {
     gpui_kit::hsla(145. / 360., 0.58, 0.42, 1.)
 }
@@ -346,9 +355,9 @@ fn top(m: &Model, top_by: TopBy, theme: &Theme, cx: &Context<MainView>) -> impl 
         );
     let body = if rows.is_empty() {
         let text = if top_by == TopBy::Process {
-            "没有进程信息：配置的 route 里开启 find_process 后才有。"
+            "暂无进程信息"
         } else {
-            "还没有连接。"
+            "暂无连接"
         };
         div().py_4().text_sm().text_color(muted).child(text).into_any_element()
     } else {
@@ -417,7 +426,7 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         _ => None,
     };
     let (icon, color, title, action) = match unreachable {
-        Some(_) => (AnyIcon::TriangleAlert, theme.warning, "连不上 GPUI-Box Helper", "重新安装"),
+        Some(_) => (AnyIcon::TriangleAlert, theme.warning, "GPUI-Box Helper 未连接", "重新安装"),
         None => (AnyIcon::ShieldCheck, sky_color(), "安装 GPUI-Box Helper", "安装"),
     };
     let label = if m.installing { "安装中…" } else { action };
@@ -430,13 +439,6 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         .when(can_install, |el| el.active(|s| s.bg(super::widgets::sky_pressed().blend(gpui_kit::black().opacity(0.08)))))
         .when(can_install, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.install_helper(cx))));
 
-    let point = |icon: Icon, text: &'static str| {
-        h_flex()
-            .gap_2p5()
-            .text_sm()
-            .child(div().flex_shrink_0().text_color(sky_color()).child(icon.size(px(15.))))
-            .child(text)
-    };
     let panel = v_flex()
         .w(px(PANEL_WIDTH))
         .p_4()
@@ -445,18 +447,9 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         .border_1()
         .border_color(theme.border.opacity(0.7))
         .bg(theme.secondary.opacity(0.35))
-        .child(
-            v_flex()
-                .gap_2()
-                .px_1()
-                .pb_1()
-                .child(point(Icon::new(IconName::Play), "启动、停止和切换 sing-box"))
-                .child(point(Icon::new(IconName::Globe), "设置系统代理，退出时原样还原"))
-                .child(point(Icon::new(AppIcon::Authorize), "只需授权一次，可在「系统」页卸载")),
-        )
         .child(install)
         .when(m.bundled.is_none(), |el| {
-            el.child(div().text_xs().text_color(theme.danger).child("要从 gpui-box.app 运行才能安装（scripts/macos/bundle.sh）"))
+            el.child(div().text_xs().text_color(theme.danger).child("未从 gpui-box.app 启动"))
         });
 
     card(theme)
@@ -474,15 +467,7 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
                 .items_center()
                 .gap_3()
                 .child(badge(icon, color, 56.).rounded_full())
-                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(
-                    div()
-                        .max_w(px(400.))
-                        .text_sm()
-                        .text_color(muted)
-                        .text_center()
-                        .child("Helper 以管理员权限在后台运行，负责内核和系统代理。"),
-                ),
+                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title)),
         )
         .children(unreachable.map(|error| {
             div()
@@ -515,14 +500,14 @@ fn core_notice(m: &Model, theme: &Theme) -> Option<impl IntoElement> {
 
 /// The core is not running: why, if it failed, then what Start will use. Start itself is in the
 /// page header, as on every other page.
-fn stopped(model: &Entity<Model>, m: &Model, theme: &Theme) -> Option<impl IntoElement> {
+fn stopped(model: &Entity<Model>, m: &Model, proxy_port: &Entity<InputState>, theme: &Theme) -> Option<impl IntoElement> {
     let Connection::Connected { status, .. } = &m.connection else { return None };
-    Some(v_flex().gap_4().children(failure(status, theme)).child(launch(model, m, theme)))
+    Some(v_flex().gap_4().children(failure(status, theme)).child(launch(model, m, proxy_port, theme)))
 }
 
 /// What went wrong with the last start or run: the state, the error and the core's last words.
 fn failure(status: &helper_api::proto::Status, theme: &Theme) -> Option<impl IntoElement> {
-    let failed = matches!(status.state(), CoreState::Fatal | CoreState::Backoff) || !status.last_error.is_empty();
+    let failed = status.state() == CoreState::Fatal || !status.last_error.is_empty();
     if !failed {
         return None;
     }
@@ -565,11 +550,11 @@ fn failure(status: &helper_api::proto::Status, theme: &Theme) -> Option<impl Int
     )
 }
 
-/// What Start will use, as rows of a settings group: the profile, and the inbound its local
-/// proxy listens on (a click copies the address).
-fn launch(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
+/// What Start will use, as rows of a settings group: the profile, and the port of the local
+/// proxy the system proxy points at (editable; a click on the icon copies the address).
+fn launch(model: &Entity<Model>, m: &Model, proxy_port: &Entity<InputState>, theme: &Theme) -> impl IntoElement {
     let muted = theme.muted_foreground;
-    let row = |icon: Icon, color: Hsla, title: &'static str, detail: &'static str, control: AnyElement| {
+    let row = |icon: Icon, color: Hsla, title: &'static str, detail: SharedString, control: AnyElement| {
         h_flex()
             .min_h(px(64.))
             .px_4()
@@ -588,44 +573,43 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
     };
 
     let profile = div().w(px(CONTROL_WIDTH)).child(profile_picker("stopped-profile", model, m, px(CONTROL_WIDTH))).into_any_element();
-    let inbound = m.selected_profile().and_then(|p| p.proxy_inbound.clone());
-    let (detail, address) = match inbound {
-        Some(inbound) => {
-            let address = format!("{}:{}", inbound.host, inbound.port);
-            let model = model.clone();
-            let kind = match inbound.kind {
-                ProxyKind::Mixed => "MIXED",
-                ProxyKind::Http => "HTTP",
-                ProxyKind::Socks => "SOCKS",
-            };
-            // The same field as the profile's above it, so the two controls line up.
-            let chip = h_flex()
-                .id("stopped-endpoint")
-                .role(Role::Button)
-                .aria_label(SharedString::from(format!("复制本地代理地址 {address}")))
-                .w(px(CONTROL_WIDTH))
-                .h(px(34.))
-                .pl_1p5()
-                .pr_2p5()
-                .gap_2()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme.foreground.opacity(0.08))
-                .bg(theme.foreground.opacity(0.035))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.secondary.opacity(0.6)))
-                .active(|s| s.bg(theme.foreground.opacity(0.08)))
-                .child(tag(kind, sky_color()).text_size(px(10.)).font_weight(FontWeight::BOLD))
-                .child(div().flex_1().min_w_0().text_sm().font_family("Menlo").truncate().child(address.clone()))
-                .child(div().flex_shrink_0().text_color(muted).child(Icon::new(IconName::Copy).size(px(13.))))
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(address.clone()));
-                    model.update(cx, |m, cx| m.copied(&address, cx));
-                });
-            ("系统代理默认入站", chip.into_any_element())
-        }
-        None => ("配置里没有 mixed、http 或 socks 入站", div().text_sm().text_color(muted).child("无").into_any_element()),
+    let summary = m.selected_profile().map(summary).unwrap_or_default();
+
+    let address = format!("127.0.0.1:{}", m.preferred_proxy_port());
+    let copy = {
+        let (model, address) = (model.clone(), address.clone());
+        div()
+            .id("copy-proxy-address")
+            .role(Role::Button)
+            .aria_label(SharedString::from(format!("复制本地代理地址 {address}")))
+            .flex_shrink_0()
+            .p_1()
+            .rounded_sm()
+            .cursor_pointer()
+            .text_color(muted)
+            .hover(|s| s.bg(theme.foreground.opacity(0.06)))
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(address.clone()));
+                model.update(cx, |m, cx| m.copied(&address, cx));
+            })
+            .child(Icon::new(IconName::Copy).size(px(13.)))
     };
+    // The same field as the profile's above it, so the two controls line up.
+    let port = h_flex()
+        .w(px(CONTROL_WIDTH))
+        .h(px(34.))
+        .pl_3()
+        .pr_1p5()
+        .rounded_lg()
+        .border_1()
+        .border_color(theme.foreground.opacity(0.08))
+        .bg(theme.foreground.opacity(0.035))
+        .text_sm()
+        .font_family("Menlo")
+        .child(div().text_color(muted).child("127.0.0.1:"))
+        .child(div().flex_1().min_w_0().child(Input::new(proxy_port).small().appearance(false)))
+        .child(copy)
+        .into_any_element();
 
     card(theme)
         .id("launch")
@@ -633,8 +617,17 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
         .aria_label("启动设置")
         .p_0()
         .gap_0()
-        .child(row(Icon::new(AppIcon::LocalProfile), sky_color(), "当前配置", "启动核心时使用", profile))
+        .child(row(Icon::new(AppIcon::LocalProfile), sky_color(), "当前配置", summary, profile))
         // Inset to the text, as the system's grouped lists do.
         .child(div().h(px(1.)).ml(px(16. + ROW_ICON + 12.)).bg(theme.border.opacity(0.6)))
-        .child(row(Icon::new(AnyIcon::EthernetPort), inbound_color(), "代理入站", detail, address))
+        .child(row(Icon::new(AnyIcon::EthernetPort), inbound_color(), "本地代理", "HTTP · SOCKS5".into(), port))
+}
+
+/// Where a profile comes from and, for a remote one, how fresh.
+fn summary(profile: &Profile) -> SharedString {
+    match profile.remote() {
+        Some(remote) => format!("远程 · {}更新", format::ago(format::now_ms() - remote.last_updated)).into(),
+        None if profile.builtin => "内置".into(),
+        None => "本地".into(),
+    }
 }

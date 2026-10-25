@@ -4,19 +4,23 @@
 //! arrives during a start aborts it, a Start or Restart supersedes it (the newest request wins,
 //! e.g. the GUI's Start while helperd is still resuming the last good config). Every process start gets a fresh API port, secret and
 //! generation. Replacing a running config checks the candidate first, and if the new process
-//! fails to come up, the last good config is started once more. An unexpected exit restarts the
-//! last good config with backoff until the retry budget runs out.
+//! fails to come up, the last good config is started once more. An unexpected exit is final: the
+//! core stays down (Fatal) and the running intent is cleared, so nothing brings it back on its own.
+//!
+//! Every config also gets the system proxy inbound (see `singbox_config`): on the port the GUI
+//! prefers, unless something else holds it, then on the port the replaced core used, then on any
+//! free one. The port in use is in the status.
 
 use std::future::Future;
 use std::net::TcpListener;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+pub use singbox_config::DEFAULT_PROXY_PORT;
 use singbox_config::{Config, Rewrite, Runtime};
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::time::{Instant, sleep};
 
-use crate::proxy::ProxySpec;
 use crate::state_file::JsonFile;
 
 /// How a core process ended.
@@ -73,10 +77,6 @@ pub struct Policy {
     pub probe_interval: Duration,
     /// SIGTERM → SIGKILL. sing-box's own close watchdog is 10 s.
     pub stop_timeout: Duration,
-    /// Delay before each automatic restart; its length is the retry budget.
-    pub backoff: Vec<Duration>,
-    /// Running this long resets the retry budget.
-    pub healthy_after: Duration,
 }
 
 impl Default for Policy {
@@ -85,8 +85,6 @@ impl Default for Policy {
             ready_timeout: Duration::from_secs(15),
             probe_interval: Duration::from_millis(200),
             stop_timeout: Duration::from_secs(12),
-            backoff: vec![Duration::from_secs(1), Duration::from_secs(5), Duration::from_secs(15)],
-            healthy_after: Duration::from_secs(60),
         }
     }
 }
@@ -99,7 +97,6 @@ pub enum CoreState {
     Started,
     Replacing,
     Stopping,
-    Backoff { attempt: usize, retry_at: Instant },
     Fatal,
 }
 
@@ -113,47 +110,51 @@ pub struct Status {
     pub core_version: Option<String>,
     pub pid: Option<u32>,
     pub rewrites: Vec<Rewrite>,
-    /// Where the system proxy points for the current config (its proxy inbound), if anywhere.
-    pub system_proxy: Option<ProxySpec>,
+    /// Port of the system proxy inbound on 127.0.0.1, from the start of a process until it is
+    /// replaced.
+    pub proxy_port: Option<u16>,
     pub last_exit: Option<ExitInfo>,
     pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
-    #[error("invalid config: {0}")]
+    #[error("配置无效：{0}")]
     Config(String),
-    #[error("config check failed: {0}")]
+    #[error("配置校验失败：{0}")]
     Check(String),
-    #[error("core failed to start: {0}")]
+    #[error("核心启动失败：{0}")]
     Start(String),
-    #[error("stopped while starting")]
+    #[error("启动已取消")]
     Aborted,
-    #[error("superseded by a newer start")]
+    #[error("启动请求已被替换")]
     Superseded,
-    #[error("no config to start")]
+    #[error("无可用配置")]
     NoConfig,
-    #[error("stop the core first")]
+    #[error("核心仍在运行")]
     Running,
-    #[error("working directory: {0}")]
+    #[error("工作目录错误：{0}")]
     WorkDir(String),
-    #[error("state: {0}")]
+    #[error("状态保存失败：{0}")]
     State(String),
-    #[error("supervisor is gone")]
+    #[error("核心管理服务不可用")]
     Gone,
 }
 
 /// Desired state, persisted so helperd restarts (launchd KeepAlive, reboot) resume it.
-/// Only an explicit Stop clears `running`; shutdown keeps it.
+/// An explicit Stop and a crash clear `running`; shutdown keeps it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Intent {
     pub running: bool,
     /// The last profile that came up successfully.
     pub last_good: Option<String>,
+    /// Preferred port of the system proxy inbound, from the last Start.
+    #[serde(default)]
+    pub proxy_port: Option<u16>,
 }
 
 enum Command {
-    Start { profile: String, reply: oneshot::Sender<Result<Status, Error>> },
+    Start { profile: String, proxy_port: u16, reply: oneshot::Sender<Result<Status, Error>> },
     Restart { reply: oneshot::Sender<Result<Status, Error>> },
     Stop { reply: oneshot::Sender<Result<(), Error>> },
     Shutdown { reply: oneshot::Sender<()> },
@@ -169,9 +170,10 @@ pub struct Handle {
 }
 
 impl Handle {
-    /// Starts `profile`, replacing the running config if any. Resolves once the core is up.
-    pub async fn start(&self, profile: String) -> Result<Status, Error> {
-        self.call(|reply| Command::Start { profile, reply }).await?
+    /// Starts `profile`, replacing the running config if any, with the system proxy inbound on
+    /// `proxy_port` if it is free. Resolves once the core is up.
+    pub async fn start(&self, profile: String, proxy_port: u16) -> Result<Status, Error> {
+        self.call(|reply| Command::Start { profile, proxy_port, reply }).await?
     }
 
     /// Restarts the last good config with fresh credentials.
@@ -213,11 +215,6 @@ impl Handle {
     }
 }
 
-struct Running<P> {
-    process: P,
-    started_at: Instant,
-}
-
 pub struct Supervisor<L: CoreLauncher, H> {
     launcher: L,
     hooks: H,
@@ -227,8 +224,7 @@ pub struct Supervisor<L: CoreLauncher, H> {
     work_dir: std::path::PathBuf,
     rx: mpsc::Receiver<Command>,
     status: watch::Sender<Status>,
-    running: Option<Running<L::Process>>,
-    attempt: usize,
+    running: Option<L::Process>,
     /// A Start or Restart that superseded an in-progress start; handled next.
     pending: Option<Command>,
 }
@@ -244,7 +240,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             core_version: None,
             pid: None,
             rewrites: Vec::new(),
-            system_proxy: None,
+            proxy_port: None,
             last_exit: None,
             last_error: None,
         });
@@ -258,7 +254,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             rx,
             status,
             running: None,
-            attempt: 0,
             pending: None,
         };
         tokio::spawn(supervisor.run());
@@ -272,10 +267,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 self.handle(command).await;
                 continue;
             }
-            let retry_at = match self.status.borrow().state {
-                CoreState::Backoff { retry_at, .. } => Some(retry_at),
-                _ => None,
-            };
             tokio::select! {
                 command = self.rx.recv() => match command {
                     Some(Command::Shutdown { reply }) => {
@@ -288,9 +279,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                     Some(command) => self.handle(command).await,
                 },
                 exit = wait_for(&mut self.running) => self.exited(exit),
-                () = sleep_until(retry_at.unwrap_or_else(Instant::now)), if retry_at.is_some() => {
-                    self.retry().await;
-                }
             }
         }
     }
@@ -300,7 +288,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         let intent = self.load_intent();
         if let (true, Some(profile)) = (intent.running, intent.last_good) {
             tracing::info!("resuming the last good config");
-            if let Err(error) = self.start(profile).await {
+            if let Err(error) = self.start(profile, intent.proxy_port).await {
                 tracing::warn!(%error, "resume failed");
             }
         }
@@ -314,15 +302,14 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
 
     async fn handle(&mut self, command: Command) {
         match command {
-            Command::Start { profile, reply } => {
-                self.attempt = 0;
-                let result = self.start(profile).await;
+            Command::Start { profile, proxy_port, reply } => {
+                let result = self.start(profile, Some(proxy_port)).await;
                 let _ = reply.send(result.map(|()| self.status.borrow().clone()));
             }
             Command::Restart { reply } => {
-                self.attempt = 0;
-                let result = match self.load_intent().last_good {
-                    Some(profile) => self.start(profile).await,
+                let intent = self.load_intent();
+                let result = match intent.last_good {
+                    Some(profile) => self.start(profile, intent.proxy_port).await,
                     None => Err(Error::NoConfig),
                 };
                 let _ = reply.send(result.map(|()| self.status.borrow().clone()));
@@ -354,22 +341,23 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
 
     /// Check → (stop old) → spawn → wait until the API answers. On failure after the old core
     /// was stopped, the last good config is started once more.
-    async fn start(&mut self, profile: String) -> Result<(), Error> {
-        let runtime = self.prepare(&profile)?;
+    async fn start(&mut self, profile: String, proxy_port: Option<u16>) -> Result<(), Error> {
+        let proxy_port = proxy_port.filter(|&port| port != 0).unwrap_or(DEFAULT_PROXY_PORT);
+        let runtime = self.prepare(&profile, proxy_port)?;
         let previous = self.status.borrow().state.clone();
         self.set(|s| s.state = CoreState::Checking);
         if let Err(message) = self.launcher.check(&runtime.config).await {
             // The running core, if any, is untouched.
             self.set(|s| {
                 s.state = previous;
-                s.last_error = Some(format!("check: {message}"));
+                s.last_error = Some(format!("配置校验失败：{message}"));
             });
             return Err(Error::Check(message));
         }
 
         let replacing = self.running.is_some();
         // A failed start falls back to the last good config if the core was meant to be running
-        // (replacing, resuming, restarting after a crash), not after an explicit Stop.
+        // (replacing, resuming), not after an explicit Stop or a crash.
         let was_running = replacing || self.load_intent().running;
         if replacing {
             self.set(|s| s.state = CoreState::Replacing);
@@ -381,6 +369,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 self.save_intent(|i| {
                     i.running = true;
                     i.last_good = Some(profile);
+                    i.proxy_port = Some(proxy_port);
                 })?;
                 Ok(())
             }
@@ -389,7 +378,8 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 let fall_back = was_running && !matches!(error, Error::Aborted | Error::Superseded);
                 if let (true, Some(good)) = (fall_back, last_good) {
                     tracing::warn!(%error, "new config failed, rolling back to the last good one");
-                    if let Ok(runtime) = self.prepare(&good) {
+                    let preferred = self.load_intent().proxy_port.unwrap_or(DEFAULT_PROXY_PORT);
+                    if let Ok(runtime) = self.prepare(&good, preferred) {
                         let _ = self.launch(runtime).await;
                     }
                     self.set(|s| s.last_error = Some(error.to_string()));
@@ -399,27 +389,31 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         }
     }
 
-    async fn retry(&mut self) {
-        let Some(profile) = self.load_intent().last_good else {
-            self.set(|s| s.state = CoreState::Fatal);
-            return;
-        };
-        match self.start(profile).await {
-            Ok(()) | Err(Error::Superseded) => {}
-            Err(error) => {
-                tracing::warn!(%error, attempt = self.attempt, "restart failed");
-                self.schedule_retry();
-            }
-        }
-    }
-
-    fn prepare(&mut self, profile: &str) -> Result<Prepared, Error> {
+    fn prepare(&mut self, profile: &str, preferred_port: u16) -> Result<Prepared, Error> {
         let config = Config::parse(profile).map_err(|e| Error::Config(e.to_string()))?;
-        let endpoint = ApiEndpoint { port: free_port()?, secret: random_secret()? };
-        let system_proxy = config.proxy_inbound().map(|inbound| ProxySpec::from(&inbound));
-        let (config, rewrites) =
-            config.into_runtime(&Runtime { api_port: endpoint.port, api_secret: &endpoint.secret, cache_file: &self.work_dir.join("cache.db") });
-        Ok(Prepared { config: config.to_json(), endpoint, rewrites, system_proxy })
+        let mut taken: Vec<u16> = config.listen_ports().collect();
+        // The core being replaced still holds its port, and gives it up before the new one binds.
+        let replaced = self.running.as_ref().and(self.status.borrow().proxy_port);
+        let proxy_port = match [Some(preferred_port), replaced]
+            .into_iter()
+            .flatten()
+            .find(|&port| !taken.contains(&port) && (Some(port) == replaced || port_is_free(port)))
+        {
+            Some(port) => port,
+            None => free_port(&taken)?,
+        };
+        if proxy_port != preferred_port {
+            tracing::info!(preferred_port, proxy_port, "preferred proxy port is taken");
+        }
+        taken.push(proxy_port);
+        let endpoint = ApiEndpoint { port: free_port(&taken)?, secret: random_secret()? };
+        let (config, rewrites) = config.into_runtime(&Runtime {
+            api_port: endpoint.port,
+            api_secret: &endpoint.secret,
+            proxy_port,
+            cache_file: &self.work_dir.join("cache.db"),
+        });
+        Ok(Prepared { config: config.to_json(), endpoint, rewrites, proxy_port })
     }
 
     /// Spawns and waits for readiness. A Stop arriving meanwhile aborts the start.
@@ -432,7 +426,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             s.core_version = None;
             s.pid = None;
             s.rewrites = runtime.rewrites.clone();
-            s.system_proxy = runtime.system_proxy.clone();
+            s.proxy_port = Some(runtime.proxy_port);
         });
         let mut process = match self.launcher.spawn(&runtime.config).await {
             Ok(process) => process,
@@ -479,14 +473,14 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                     Ok(version) => break version,
                     Err(_) if Instant::now() >= deadline => {
                         terminate(&mut process, self.policy.stop_timeout).await;
-                        return Err(self.fail(Error::Start("the API did not answer in time".into())));
+                        return Err(self.fail(Error::Start("核心 API 就绪超时".into())));
                     }
                     Err(_) => sleep(self.policy.probe_interval).await,
                 },
             }
         };
 
-        self.running = Some(Running { process, started_at: Instant::now() });
+        self.running = Some(process);
         self.set(|s| {
             s.state = CoreState::Started;
             s.endpoint = Some(runtime.endpoint);
@@ -506,32 +500,21 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         error
     }
 
-    /// The running core exited on its own.
+    /// The running core exited on its own: it stays down, and is not resumed later either.
     fn exited(&mut self, exit: ExitInfo) {
-        let ran_for = self.running.take().map(|r| r.started_at.elapsed()).unwrap_or_default();
+        self.running.take();
         self.down(DownReason::Exited);
         tracing::warn!(?exit, "core exited");
-        if ran_for >= self.policy.healthy_after {
-            self.attempt = 0;
+        if let Err(error) = self.save_intent(|i| i.running = false) {
+            tracing::warn!(%error, "clearing the running intent");
         }
         self.set(|s| {
+            s.state = CoreState::Fatal;
             s.endpoint = None;
             s.pid = None;
             s.last_error = Some(exit_message(&exit));
             s.last_exit = Some(exit);
         });
-        self.schedule_retry();
-    }
-
-    fn schedule_retry(&mut self) {
-        match self.policy.backoff.get(self.attempt) {
-            Some(delay) => {
-                self.attempt += 1;
-                let (attempt, retry_at) = (self.attempt, Instant::now() + *delay);
-                self.set(|s| s.state = CoreState::Backoff { attempt, retry_at });
-            }
-            None => self.set(|s| s.state = CoreState::Fatal),
-        }
     }
 
     async fn stop_core(&mut self, reason: DownReason) {
@@ -540,7 +523,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         if reason != DownReason::Replace {
             self.set(|s| s.state = CoreState::Stopping);
         }
-        let exit = terminate(&mut running.process, self.policy.stop_timeout).await;
+        let exit = terminate(&mut running, self.policy.stop_timeout).await;
         self.set(|s| {
             s.endpoint = None;
             s.pid = None;
@@ -575,12 +558,12 @@ struct Prepared {
     config: String,
     endpoint: ApiEndpoint,
     rewrites: Vec<Rewrite>,
-    system_proxy: Option<ProxySpec>,
+    proxy_port: u16,
 }
 
-async fn wait_for<P: CoreProcess>(running: &mut Option<Running<P>>) -> ExitInfo {
+async fn wait_for<P: CoreProcess>(running: &mut Option<P>) -> ExitInfo {
     match running {
-        Some(running) => running.process.wait().await,
+        Some(process) => process.wait().await,
         None => std::future::pending().await,
     }
 }
@@ -600,9 +583,9 @@ async fn terminate<P: CoreProcess>(process: &mut P, timeout: Duration) -> ExitIn
 
 fn exit_message(exit: &ExitInfo) -> String {
     let how = match (exit.code, exit.signal) {
-        (_, Some(signal)) => format!("killed by signal {signal}"),
-        (Some(code), None) => format!("exited with code {code}"),
-        (None, None) => "exited".to_owned(),
+        (_, Some(signal)) => format!("核心被信号 {signal} 终止"),
+        (Some(code), None) => format!("核心已退出，退出码 {code}"),
+        (None, None) => "核心已退出".to_owned(),
     };
     match exit.stderr_tail.trim() {
         "" => how,
@@ -610,18 +593,28 @@ fn exit_message(exit: &ExitInfo) -> String {
     }
 }
 
-/// A port that was free a moment ago. The core may still lose the race to bind it; that shows
-/// up as a start failure, and the next start picks another port.
-fn free_port() -> Result<u16, Error> {
-    TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .map(|addr| addr.port())
-        .map_err(|e| Error::Start(format!("no free port: {e}")))
+/// Whether `port` on 127.0.0.1 could be bound a moment ago.
+fn port_is_free(port: u16) -> bool {
+    TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+/// A port that was free a moment ago and is not in `taken`. The core may still lose the race to
+/// bind it; that shows up as a start failure, and the next start picks another port.
+fn free_port(taken: &[u16]) -> Result<u16, Error> {
+    loop {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .map(|addr| addr.port())
+            .map_err(|e| Error::Start(format!("端口分配失败：{e}")))?;
+        if !taken.contains(&port) {
+            return Ok(port);
+        }
+    }
 }
 
 fn random_secret() -> Result<String, Error> {
     let mut bytes = [0u8; 24];
-    getrandom::fill(&mut bytes).map_err(|e| Error::Start(format!("no randomness: {e}")))?;
+    getrandom::fill(&mut bytes).map_err(|e| Error::Start(format!("随机数生成失败：{e}")))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 

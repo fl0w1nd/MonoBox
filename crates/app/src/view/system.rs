@@ -26,7 +26,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
     let (state, color): (&str, Hsla) = match &m.connection {
         Connection::Connecting => ("连接中…", theme.muted_foreground),
         Connection::NotInstalled => ("未安装", theme.muted_foreground),
-        Connection::Unreachable(_) => ("连不上", theme.danger),
+        Connection::Unreachable(_) => ("未连接", theme.danger),
         Connection::Connected { .. } => ("运行中", theme.success),
     };
     let version = match &m.connection {
@@ -54,11 +54,11 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
         .pb_3()
         .child(badge(AnyIcon::ShieldCheck, sky_color(), 36.))
         .child(
-            v_flex()
+            div()
                 .flex_1()
                 .min_w_0()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("GPUI-Box Helper"))
-                .child(div().text_xs().text_color(muted).child("以管理员权限在后台运行，管理内核和系统代理")),
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("GPUI-Box Helper"),
         )
         .child(
             h_flex()
@@ -98,13 +98,6 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
         .gap_2()
         .border_t_1()
         .border_color(theme.border.opacity(0.6))
-        .child(
-            div()
-                .flex_1()
-                .text_xs()
-                .text_color(muted)
-                .child(if installed { "卸载会停止内核并还原系统代理" } else { "安装时会请求一次管理员密码" }),
-        )
         // Uninstalling also clears a stuck or half-installed helper.
         .when(!matches!(m.connection, Connection::NotInstalled), |el| el.child(uninstall))
         .child(install);
@@ -127,7 +120,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
                     .pb_3()
                     .text_xs()
                     .text_color(theme.danger)
-                    .child("要从 gpui-box.app 运行才能安装或卸载（scripts/macos/bundle.sh）"),
+                    .child("未从 gpui-box.app 启动"),
             )
         })
         .child(actions)

@@ -19,6 +19,7 @@ use std::time::Duration;
 use app_state::core::Modes;
 use app_state::core::connections::TopBy;
 use app_state::helper::Connection;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -92,6 +93,8 @@ pub struct MainView {
     pub(crate) top_by: TopBy,
     connections: Entity<ConnectionsView>,
     logs: Entity<LogsView>,
+    /// The local proxy's preferred port, on the overview while stopped.
+    proxy_port: Entity<InputState>,
     pinned_scroll: ScrollHandle,
     pinned_selection: Option<(Option<app_state::profiles::ProfileId>, String, usize)>,
     group_heights: proxies::Heights,
@@ -108,8 +111,30 @@ impl MainView {
         cx.observe_window_appearance(window, |_, window, cx| sync_theme(window, cx)).detach();
         let connections = cx.new(|cx| ConnectionsView::new(model.clone(), window, cx));
         let logs = cx.new(|cx| LogsView::new(model.clone(), window, cx));
+        let port = model.read(cx).preferred_proxy_port().to_string();
+        let proxy_port = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(port)
+                .validate(|text, _| text.len() <= 5 && text.chars().all(|c| c.is_ascii_digit()))
+        });
+        // Saved as it is typed (it applies at the next start); left invalid, it goes back.
+        cx.subscribe_in(&proxy_port, window, |this, state, event: &InputEvent, window, cx| match event {
+            InputEvent::Change => {
+                if let Ok(port @ 1..) = state.read(cx).value().parse::<u16>() {
+                    this.model.update(cx, |m, cx| m.set_proxy_port(port, cx));
+                }
+            }
+            InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                let port = this.model.read(cx).preferred_proxy_port().to_string();
+                if state.read(cx).value() != port {
+                    state.update(cx, |s, cx| s.set_value(port, window, cx));
+                }
+            }
+            InputEvent::Focus => {}
+        })
+        .detach();
         Self {
-            model, page: Page::Overview, top_by: TopBy::Host, connections, logs,
+            model, page: Page::Overview, top_by: TopBy::Host, connections, logs, proxy_port,
             pinned_scroll: ScrollHandle::new(), pinned_selection: None, group_heights: Default::default(),
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             visible_pages: vec![Page::Overview], page_transition: None,
@@ -180,9 +205,6 @@ pub(crate) fn state_text(status: &proto::Status) -> String {
         CoreState::Started => "运行中".into(),
         CoreState::Replacing => "切换配置…".into(),
         CoreState::Stopping => "停止中…".into(),
-        CoreState::Backoff => {
-            format!("已崩溃，{} 秒后第 {} 次重启", status.retry_in_ms.div_ceil(1000), status.backoff_attempt)
-        }
         CoreState::Fatal => "已失败".into(),
     }
 }
@@ -235,7 +257,7 @@ fn core_badge(connection: &Connection, theme: &Theme) -> (&'static str, Hsla, Op
         Connection::Unreachable(_) => ("Helper 未连接", theme.danger, Some(Page::System)),
         Connection::Connected { status, .. } => match status.state() {
             CoreState::Started => ("运行中", theme.success, None),
-            CoreState::Fatal | CoreState::Backoff => ("启动异常", theme.danger, None),
+            CoreState::Fatal => ("启动异常", theme.danger, None),
             CoreState::Checking | CoreState::Starting | CoreState::Replacing => ("启动中…", idle, None),
             // The header's button says "停止中…"; a transient blink here only adds noise.
             CoreState::Stopped | CoreState::Stopping => ("未运行", idle, None),
@@ -332,7 +354,7 @@ impl MainView {
 
     /// Page title, and on the right the routing mode, the system proxy and Start / Stop.
     fn page_header(&self, page: Page, m: &Model, theme: &Theme) -> impl IntoElement {
-        let on = m.settings.system_proxy;
+        let on = m.system_proxy_on();
         let applied = m.proxy.as_ref().is_some_and(|p| !p.applied.is_empty() && p.error.is_empty());
         let failed = m.proxy.as_ref().is_some_and(|p| !p.error.is_empty());
         let proxy_color = match (on, applied, failed) {
@@ -412,7 +434,7 @@ impl MainView {
     /// The last action's result, and what is wrong with the system proxy, floating at the bottom
     /// right of the page. A success goes away by itself; an error stays until closed.
     fn toasts(&self, m: &Model, theme: &Theme) -> Option<impl IntoElement> {
-        let proxy = match (m.settings.system_proxy, &m.proxy) {
+        let proxy = match (m.system_proxy_on(), &m.proxy) {
             (true, Some(state)) if !state.error.is_empty() => Some(format!("系统代理：{}", state.error)),
             _ => None,
         };
@@ -515,7 +537,7 @@ impl Render for MainView {
         let pages = self.visible_pages.iter().map(|&page| {
             let active = page == self.page;
             let content = match page {
-                Page::Overview => scrolling(page, overview::overview(&self.model, m, self.top_by, &self.pinned_scroll, theme, cx)),
+                Page::Overview => scrolling(page, overview::overview(&self.model, m, self.top_by, &self.pinned_scroll, &self.proxy_port, theme, cx)),
                 Page::Connections => self.connections.clone().into_any_element(),
                 Page::Logs => self.logs.clone().into_any_element(),
                 Page::Proxies => scrolling(page, proxies::groups(&self.model, &m.runtime, &self.group_heights, content_width, theme, cx)),

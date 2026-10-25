@@ -1,21 +1,19 @@
 //! Drives the installed helperd as the GUI would, for development:
 //!
-//!     cargo run -p helper-api --example ctl -- status|watch|start <profile.json>|restart|stop|hold-proxy [--socket <path>]
-//!
-//! `hold-proxy` keeps the system proxy on until Ctrl-C (or until the process is killed).
+//!     cargo run -p helper-api --example ctl -- status|watch|start <profile.json> [<proxy port>]|restart|stop|proxy on|off|watch-proxy [--socket <path>]
 
-use helper_api::proto::{self, StartRequest};
+use helper_api::proto::{self, SetSystemProxyRequest, StartRequest};
 use tokio_stream::StreamExt;
 
 fn print(status: &proto::Status) {
     let api = status.api.as_ref().map(|a| format!("127.0.0.1:{} secret={}", a.port, a.secret)).unwrap_or_default();
     println!(
-        "{:?} gen={} pid={} core={} api={api} proxy_inbound={} error={:?}",
+        "{:?} gen={} pid={} core={} api={api} proxy_port={} error={:?}",
         status.state(),
         status.generation,
         status.pid,
         status.core_version,
-        status.system_proxy_available,
+        status.proxy_port,
         status.last_error
     );
     for rewrite in &status.rewrites {
@@ -24,6 +22,10 @@ fn print(status: &proto::Status) {
     if let Some(exit) = &status.last_exit {
         println!("  last exit: code={:?} signal={:?}\n{}", exit.code, exit.signal, exit.stderr_tail);
     }
+}
+
+fn print_proxy(state: &proto::SystemProxyState) {
+    println!("requested={} applied={:?} error={:?}", state.requested, state.applied, state.error);
 }
 
 #[tokio::main]
@@ -55,26 +57,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("start") => {
             let path = args.get(1).ok_or("start needs a profile path")?;
             let profile = tokio::fs::read_to_string(path).await?;
-            print(&client.start(StartRequest { profile }).await?.into_inner());
+            let proxy_port = args.get(2).map(|p| p.parse()).transpose()?.unwrap_or(0);
+            print(&client.start(StartRequest { profile, proxy_port }).await?.into_inner());
         }
         Some("restart") => print(&client.restart(empty).await?.into_inner()),
         Some("stop") => print(&client.stop(empty).await?.into_inner()),
-        Some("hold-proxy") => {
-            let mut states = client.hold_system_proxy(empty).await?.into_inner();
-            loop {
-                tokio::select! {
-                    state = states.next() => match state {
-                        Some(state) => {
-                            let state = state?;
-                            println!("requested={} applied={:?} error={:?}", state.requested, state.applied, state.error);
-                        }
-                        None => break,
-                    },
-                    _ = tokio::signal::ctrl_c() => break,
-                }
+        Some("proxy") => {
+            let enabled = match args.get(1).map(String::as_str) {
+                Some("on") => true,
+                Some("off") => false,
+                _ => return Err("proxy needs on or off".into()),
+            };
+            print_proxy(&client.set_system_proxy(SetSystemProxyRequest { enabled }).await?.into_inner());
+        }
+        Some("watch-proxy") => {
+            let mut states = client.watch_system_proxy(empty).await?.into_inner();
+            while let Some(state) = states.next().await {
+                print_proxy(&state?);
             }
         }
-        _ => return Err("usage: ctl status|watch|start <profile.json>|restart|stop|hold-proxy [--socket <path>]".into()),
+        _ => return Err("usage: ctl status|watch|start <profile.json> [<proxy port>]|restart|stop|proxy on|off|watch-proxy [--socket <path>]".into()),
     }
     Ok(())
 }

@@ -42,7 +42,7 @@ fn info(m: &Model, theme: &Theme) -> impl IntoElement {
         Some(Ok(dir)) => value(format::bytes(dir.size), false, theme),
         Some(Err(error)) => div().text_xs().text_color(theme.danger).child(error.clone()),
         None if m.connected() => value("…", true, theme),
-        None => value("需要 Helper", true, theme),
+        None => value("Helper 未连接", true, theme),
     };
     card(theme)
         .id("core-info")
@@ -52,9 +52,6 @@ fn info(m: &Model, theme: &Theme) -> impl IntoElement {
         .py_1()
         .child(setting_row("版本", h_flex().gap_2().children(update).child(version), theme).border_t_0())
         .child(setting_row("数据大小", size, theme))
-        .when(m.connected() && m.outdated.core, |el| {
-            el.child(div().pb_2().text_xs().text_color(theme.muted_foreground).child("内核随 Helper 一起更新，在「系统」页"))
-        })
 }
 
 fn work_dir(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
@@ -77,17 +74,14 @@ fn work_dir(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement
             h_flex()
                 .gap_4()
                 .child(
-                    v_flex()
+                    div()
                         .flex_1()
                         .min_w_0()
-                        .gap_0p5()
-                        .child(div().text_xs().font_family("Menlo").text_color(theme.muted_foreground).truncate().child(path))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child("缓存文件（节点选择、规则集等）放在这里，只有 Helper 能读写"),
-                        ),
+                        .text_xs()
+                        .font_family("Menlo")
+                        .text_color(theme.muted_foreground)
+                        .truncate()
+                        .child(path),
                 )
                 .child(clean),
         )
@@ -102,11 +96,7 @@ fn confirm_clean(model: Entity<Model>, window: &mut Window, cx: &mut App) {
             .confirm()
             .margin_top(centered_top(window, ALERT_HEIGHT))
             .title(if running { "核心正在运行" } else { "清空工作目录？" })
-            .description(if running {
-                "要先停止核心才能清空工作目录。缓存的节点选择、规则集等会被删除。"
-            } else {
-                "缓存的节点选择、规则集等会被删除，不能撤销。"
-            })
+            .description("清空节点选择、规则集等缓存，不可撤销")
             .ok_text(if running { "停止并清空" } else { "清空" })
             .ok_variant(ButtonVariant::Danger)
             .cancel_text("取消")
