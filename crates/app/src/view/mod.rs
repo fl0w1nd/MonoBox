@@ -11,6 +11,7 @@ mod profile_dialogs;
 mod profiles;
 mod proxies;
 mod picker;
+mod preview;
 mod system;
 mod widgets;
 
@@ -31,6 +32,7 @@ use helper_api::proto::{self, CoreState};
 use self::connections::ConnectionsView;
 use self::logs::LogsView;
 use self::picker::{Picker, PickerItem};
+use self::preview::PreviewView;
 use self::widgets::pill;
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -95,6 +97,8 @@ pub struct MainView {
     logs: Entity<LogsView>,
     /// The local proxy's preferred port, on the overview while stopped.
     proxy_port: Entity<InputState>,
+    /// The selected profile's contents, on the overview while stopped.
+    preview: Entity<PreviewView>,
     pinned_scroll: ScrollHandle,
     pinned_selection: Option<(Option<app_state::profiles::ProfileId>, String, usize)>,
     group_heights: proxies::Heights,
@@ -133,8 +137,9 @@ impl MainView {
             InputEvent::Focus => {}
         })
         .detach();
+        let preview = cx.new(|cx| PreviewView::new(model.clone(), window, cx));
         Self {
-            model, page: Page::Overview, top_by: TopBy::Host, connections, logs, proxy_port,
+            model, page: Page::Overview, top_by: TopBy::Host, connections, logs, proxy_port, preview,
             pinned_scroll: ScrollHandle::new(), pinned_selection: None, group_heights: Default::default(),
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             visible_pages: vec![Page::Overview], page_transition: None,
@@ -537,7 +542,7 @@ impl Render for MainView {
         let pages = self.visible_pages.iter().map(|&page| {
             let active = page == self.page;
             let content = match page {
-                Page::Overview => scrolling(page, overview::overview(&self.model, m, self.top_by, &self.pinned_scroll, &self.proxy_port, theme, cx)),
+                Page::Overview => scrolling(page, overview::overview(&self.model, m, self.top_by, &self.pinned_scroll, &self.proxy_port, &self.preview, theme, cx)),
                 Page::Connections => self.connections.clone().into_any_element(),
                 Page::Logs => self.logs.clone().into_any_element(),
                 Page::Proxies => scrolling(page, proxies::groups(&self.model, &m.runtime, &self.group_heights, content_width, theme, cx)),

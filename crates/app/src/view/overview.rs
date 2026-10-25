@@ -1,6 +1,6 @@
 //! The overview page (design: docs/design/overview.md): live speed and a pinned proxy group up
 //! top, three small facts below, the traffic ranking last. While the core is stopped, what Start
-//! will use: the profile and the local proxy's port.
+//! will use: the profile and the local proxy's port, then what the profile holds.
 
 use app_state::core::connections::TopBy;
 use app_state::core::Group;
@@ -21,6 +21,7 @@ use super::widgets::{
     teal_color, tile_icon, traffic_chart, up_color,
 };
 use super::picker::{Picker, PickerItem};
+use super::preview::PreviewView;
 use super::{MainView, profile_picker, state_text};
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -44,6 +45,7 @@ pub fn overview(
     top_by: TopBy,
     pinned_scroll: &ScrollHandle,
     proxy_port: &Entity<InputState>,
+    preview: &Entity<PreviewView>,
     theme: &Theme,
     cx: &Context<MainView>,
 ) -> AnyElement {
@@ -52,7 +54,7 @@ pub fn overview(
         return page.child(onboarding(model, m, theme)).into_any_element();
     }
     let Some(t) = m.runtime.traffic else {
-        return page.children(stopped(model, m, proxy_port, theme)).into_any_element();
+        return page.children(stopped(model, m, proxy_port, preview, theme)).into_any_element();
     };
     if let Some(notice) = core_notice(m, theme) {
         page = page.child(notice);
@@ -500,9 +502,17 @@ fn core_notice(m: &Model, theme: &Theme) -> Option<impl IntoElement> {
 
 /// The core is not running: why, if it failed, then what Start will use. Start itself is in the
 /// page header, as on every other page.
-fn stopped(model: &Entity<Model>, m: &Model, proxy_port: &Entity<InputState>, theme: &Theme) -> Option<impl IntoElement> {
+fn stopped(
+    model: &Entity<Model>,
+    m: &Model,
+    proxy_port: &Entity<InputState>,
+    preview: &Entity<PreviewView>,
+    theme: &Theme,
+) -> Option<impl IntoElement> {
     let Connection::Connected { status, .. } = &m.connection else { return None };
-    Some(v_flex().gap_4().children(failure(status, theme)).child(launch(model, m, proxy_port, theme)))
+    // Not a cached view: the page fades in, and a cached view would replay its first, faded frame.
+    let preview = m.preview.is_some().then(|| preview.clone());
+    Some(v_flex().flex_1().gap_4().children(failure(status, theme)).child(launch(model, m, proxy_port, theme)).children(preview))
 }
 
 /// What went wrong with the last start or run: the state, the error and the core's last words.

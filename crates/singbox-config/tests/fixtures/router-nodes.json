@@ -1,0 +1,1868 @@
+{
+  "log": {
+    "level": "info",
+    "timestamp": true
+  },
+  "http_clients": [
+    {
+      "tag": "http_proxy",
+      "detour": "节点选择"
+    },
+    {
+      "tag": "http-direct",
+      "domain_resolver": {
+        "server": "alidns"
+      }
+    }
+  ],
+  "services": [
+    {
+      "type": "api",
+      "listen": "0.0.0.0",
+      "listen_port": 7990,
+      "secret": "fixture-secret",
+      "access_control_allow_private_network": true,
+      "access_control_allow_origin": [
+        "*"
+      ],
+      "dashboard": {
+        "enabled": true,
+        "path": "/etc/sing-box/dashboard",
+        "http_client": "http_proxy",
+        "update_interval": "1d"
+      }
+    }
+  ],
+  "experimental": {
+    "cache_file": {
+      "enabled": true,
+      "path": "cache.db",
+      "store_dns": false
+    }
+  },
+  "dns": {
+    "servers": [
+      {
+        "tag": "dns-ai",
+        "type": "https",
+        "server": "dns.google",
+        "server_port": 443,
+        "path": "/dns-query",
+        "detour": "AI服务"
+      },
+      {
+        "tag": "dns-cn",
+        "type": "udp",
+        "server": "127.0.0.1",
+        "server_port": 6053
+      },
+      {
+        "tag": "alidns",
+        "type": "udp",
+        "server": "223.5.5.5",
+        "server_port": 53
+      },
+      {
+        "tag": "远程-doh",
+        "type": "udp",
+        "server": "127.0.0.1",
+        "server_port": 6553
+      },
+      {
+        "tag": "dns-cloudflare",
+        "type": "https",
+        "server": "1.1.1.1",
+        "server_port": 443,
+        "path": "/dns-query",
+        "detour": "smartdns"
+      }
+    ],
+    "rules": [
+      {
+        "query_type": [
+          "HTTPS",
+          "SVCB"
+        ],
+        "action": "predefined",
+        "rcode": "NOERROR"
+      },
+      {
+        "rule_set": [
+          "geosite-cn",
+          "personal-direct",
+          "private",
+          "apple-non-ip",
+          "apple-cdn",
+          "google-cn",
+          "steam-cn-non-ip",
+          "bing-non-ip",
+          "microsoft-non-ip",
+          "microsoft-cdn-non-ip",
+          "sony-non-ip",
+          "epic-non-ip",
+          "origin-non-ip",
+          "nintendo-non-ip",
+          "china-domain-non-ip",
+          "geosite-geolocation-noncn-attr-cn"
+        ],
+        "server": "dns-cn"
+      },
+      {
+        "rule_set": "aiservice-non-ip",
+        "server": "dns-ai"
+      },
+      {
+        "action": "evaluate",
+        "server": "远程-doh",
+        "tag": "google-response"
+      },
+      {
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "type": "logical",
+            "mode": "or",
+            "rules": [
+              {
+                "rule_set": [
+                  "aiservice-non-ip",
+                  "e-hentai",
+                  "common-use-non-ip",
+                  "twitter-non-ip",
+                  "telegram-non-ip",
+                  "netflix-non-ip",
+                  "proxy-media-non-ip",
+                  "google-fcm-non-ip",
+                  "google-non-ip",
+                  "proxy-gfwlist",
+                  "global",
+                  "geosite-geolocation-noncn",
+                  "fish",
+                  "nikke",
+                  "bd2",
+                  "steam-community-non-ip",
+                  "onedrive-non-ip"
+                ]
+              },
+              {
+                "domain": [
+                  "onedrive.live.com"
+                ]
+              }
+            ],
+            "invert": true
+          },
+          {
+            "match_response": "google-response",
+            "rule_set": [
+              "twitter",
+              "common-use",
+              "telegram",
+              "netflix",
+              "proxy-media",
+              "google-fcm",
+              "google",
+              "aiservice"
+            ],
+            "invert": true
+          },
+          {
+            "match_response": "google-response",
+            "rule_set": "geoip-cn",
+            "response_rcode": "NOERROR"
+          }
+        ],
+        "action": "route",
+        "server": "dns-cn",
+        "race": true
+      },
+      {
+        "match_response": "google-response",
+        "response_rcode": "NOERROR",
+        "action": "respond",
+        "race": true
+      },
+      {
+        "match_response": "google-response",
+        "response_rcode": "NXDOMAIN",
+        "action": "respond",
+        "race": true
+      },
+      {
+        "action": "evaluate",
+        "server": "dns-cloudflare",
+        "tag": "cloudflare-response",
+        "speculative": true
+      },
+      {
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "type": "logical",
+            "mode": "or",
+            "rules": [
+              {
+                "rule_set": [
+                  "aiservice-non-ip",
+                  "e-hentai",
+                  "common-use-non-ip",
+                  "twitter-non-ip",
+                  "telegram-non-ip",
+                  "netflix-non-ip",
+                  "proxy-media-non-ip",
+                  "google-fcm-non-ip",
+                  "google-non-ip",
+                  "proxy-gfwlist",
+                  "global",
+                  "geosite-geolocation-noncn",
+                  "fish",
+                  "nikke",
+                  "bd2",
+                  "steam-community-non-ip",
+                  "onedrive-non-ip"
+                ]
+              },
+              {
+                "domain": [
+                  "onedrive.live.com"
+                ]
+              }
+            ],
+            "invert": true
+          },
+          {
+            "match_response": "cloudflare-response",
+            "rule_set": [
+              "twitter",
+              "common-use",
+              "telegram",
+              "netflix",
+              "proxy-media",
+              "google-fcm",
+              "google",
+              "aiservice"
+            ],
+            "invert": true
+          },
+          {
+            "match_response": "cloudflare-response",
+            "rule_set": "geoip-cn",
+            "response_rcode": "NOERROR"
+          }
+        ],
+        "action": "route",
+        "server": "dns-cn",
+        "race": true
+      },
+      {
+        "match_response": "cloudflare-response",
+        "response_rcode": "NOERROR",
+        "action": "respond",
+        "race": true
+      },
+      {
+        "match_response": "cloudflare-response",
+        "response_rcode": "NXDOMAIN",
+        "action": "respond",
+        "race": true
+      },
+      {
+        "action": "predefined",
+        "rcode": "SERVFAIL"
+      }
+    ],
+    "strategy": "ipv4_only",
+    "disable_cache": true,
+    "reverse_mapping": true,
+    "final": "远程-doh"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "sing0",
+      "address": [
+        "172.19.0.1/30"
+      ],
+      "route_exclude_address": [
+        "192.168.8.0/24"
+      ],
+      "auto_route": true,
+      "strict_route": false,
+      "dns_mode": "native",
+      "mtu": 1450
+    },
+    {
+      "type": "direct",
+      "tag": "dns-in",
+      "listen": "127.0.0.1",
+      "listen_port": 5354
+    },
+    {
+      "type": "mixed",
+      "tag": "mixed-in",
+      "listen": "0.0.0.0",
+      "listen_port": 2080
+    },
+    {
+      "type": "mixed",
+      "tag": "mixed-proxy-in",
+      "listen": "0.0.0.0",
+      "listen_port": 2081
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "direct"
+    },
+    {
+      "type": "direct",
+      "tag": "direct-lan",
+      "bind_interface": "br-lan"
+    },
+    {
+      "type": "block",
+      "tag": "block"
+    },
+    {
+      "type": "selector",
+      "tag": "手动切换",
+      "outbounds": [
+        "香港 01 SS",
+        "香港 02 VMess",
+        "香港 03 Trojan",
+        "香港 04 Reality",
+        "香港 05 Hy2",
+        "香港 06 TUIC",
+        "日本 01 SS",
+        "日本 02 VMess",
+        "日本 03 Trojan",
+        "日本 04 Reality",
+        "日本 05 Hy2",
+        "日本 06 TUIC",
+        "新加坡 01 SS",
+        "新加坡 02 VMess",
+        "新加坡 03 Trojan",
+        "新加坡 04 Reality",
+        "新加坡 05 Hy2",
+        "新加坡 06 TUIC",
+        "美国 01 SS",
+        "美国 02 VMess",
+        "美国 03 Trojan",
+        "美国 04 Reality",
+        "美国 05 Hy2",
+        "美国 06 TUIC",
+        "台湾 01 SS",
+        "台湾 02 VMess",
+        "台湾 03 Trojan",
+        "台湾 04 Reality",
+        "台湾 05 Hy2",
+        "台湾 06 TUIC"
+      ],
+      "default": "香港 01 SS",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "urltest",
+      "tag": "香港自动",
+      "outbounds": [
+        "香港 01 SS",
+        "香港 02 VMess",
+        "香港 03 Trojan",
+        "香港 04 Reality",
+        "香港 05 Hy2",
+        "香港 06 TUIC"
+      ],
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": "5m",
+      "tolerance": 50
+    },
+    {
+      "type": "urltest",
+      "tag": "日本自动",
+      "outbounds": [
+        "日本 01 SS",
+        "日本 02 VMess",
+        "日本 03 Trojan",
+        "日本 04 Reality",
+        "日本 05 Hy2",
+        "日本 06 TUIC"
+      ],
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": "5m",
+      "tolerance": 50
+    },
+    {
+      "type": "urltest",
+      "tag": "新加坡自动",
+      "outbounds": [
+        "新加坡 01 SS",
+        "新加坡 02 VMess",
+        "新加坡 03 Trojan",
+        "新加坡 04 Reality",
+        "新加坡 05 Hy2",
+        "新加坡 06 TUIC"
+      ],
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": "5m",
+      "tolerance": 50
+    },
+    {
+      "type": "urltest",
+      "tag": "美国自动",
+      "outbounds": [
+        "美国 01 SS",
+        "美国 02 VMess",
+        "美国 03 Trojan",
+        "美国 04 Reality",
+        "美国 05 Hy2",
+        "美国 06 TUIC"
+      ],
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": "5m",
+      "tolerance": 50
+    },
+    {
+      "type": "urltest",
+      "tag": "台湾自动",
+      "outbounds": [
+        "台湾 01 SS",
+        "台湾 02 VMess",
+        "台湾 03 Trojan",
+        "台湾 04 Reality",
+        "台湾 05 Hy2",
+        "台湾 06 TUIC"
+      ],
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": "5m",
+      "tolerance": 50
+    },
+    {
+      "type": "selector",
+      "tag": "节点选择",
+      "outbounds": [
+        "香港自动",
+        "日本自动",
+        "新加坡自动",
+        "美国自动",
+        "台湾自动",
+        "手动切换"
+      ],
+      "default": "手动切换",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "selector",
+      "tag": "mixed-proxy",
+      "outbounds": [
+        "节点选择",
+        "手动切换"
+      ],
+      "default": "节点选择",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "urltest",
+      "tag": "smartdns",
+      "outbounds": [
+        "节点选择"
+      ],
+      "tolerance": 50,
+      "interrupt_exist_connections": false
+    },
+    {
+      "type": "selector",
+      "tag": "STM登录",
+      "outbounds": [
+        "direct",
+        "节点选择",
+        "手动切换"
+      ],
+      "default": "direct",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "selector",
+      "tag": "STM社区",
+      "outbounds": [
+        "direct",
+        "节点选择",
+        "手动切换"
+      ],
+      "default": "direct",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "selector",
+      "tag": "自定义直连",
+      "outbounds": [
+        "direct",
+        "节点选择",
+        "手动切换"
+      ],
+      "default": "direct",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "selector",
+      "tag": "国外手游",
+      "outbounds": [
+        "direct",
+        "节点选择",
+        "手动切换"
+      ],
+      "default": "direct",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "selector",
+      "tag": "AI服务",
+      "outbounds": [
+        "节点选择",
+        "手动切换"
+      ],
+      "default": "节点选择",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "selector",
+      "tag": "常用网站",
+      "outbounds": [
+        "节点选择",
+        "手动切换"
+      ],
+      "default": "节点选择",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "selector",
+      "tag": "Twitter",
+      "outbounds": [
+        "节点选择",
+        "手动切换"
+      ],
+      "default": "节点选择",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "selector",
+      "tag": "E站",
+      "outbounds": [
+        "节点选择",
+        "手动切换"
+      ],
+      "default": "节点选择",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "selector",
+      "tag": "微软服务",
+      "outbounds": [
+        "direct",
+        "节点选择",
+        "手动切换"
+      ],
+      "default": "direct",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "selector",
+      "tag": "苹果服务",
+      "outbounds": [
+        "direct",
+        "节点选择",
+        "手动切换"
+      ],
+      "default": "direct",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "selector",
+      "tag": "电报消息",
+      "outbounds": [
+        "节点选择",
+        "手动切换"
+      ],
+      "default": "节点选择",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "selector",
+      "tag": "奈飞视频",
+      "outbounds": [
+        "节点选择",
+        "手动切换"
+      ],
+      "default": "节点选择",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "selector",
+      "tag": "国外媒体",
+      "outbounds": [
+        "节点选择",
+        "手动切换"
+      ],
+      "default": "节点选择",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "selector",
+      "tag": "谷歌服务",
+      "outbounds": [
+        "节点选择",
+        "手动切换"
+      ],
+      "default": "节点选择",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "selector",
+      "tag": "游戏平台",
+      "outbounds": [
+        "direct",
+        "节点选择",
+        "手动切换"
+      ],
+      "default": "direct",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "selector",
+      "tag": "漏网之鱼",
+      "outbounds": [
+        "direct",
+        "节点选择",
+        "手动切换"
+      ],
+      "default": "节点选择",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "selector",
+      "tag": "STUN 服务",
+      "outbounds": [
+        "节点选择",
+        "direct",
+        "手动切换"
+      ],
+      "default": "节点选择",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "selector",
+      "tag": "全球直连",
+      "outbounds": [
+        "direct",
+        "节点选择",
+        "手动切换"
+      ],
+      "default": "direct",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "shadowsocks",
+      "tag": "香港 01 SS",
+      "server": "hk1.example.com",
+      "server_port": 8388,
+      "method": "2022-blake3-aes-128-gcm",
+      "password": "AAAAAAAAAAAAAAAAAAAAAA=="
+    },
+    {
+      "type": "vmess",
+      "tag": "香港 02 VMess",
+      "server": "hk2.example.com",
+      "server_port": 443,
+      "uuid": "00000000-0000-0000-0000-000000000002",
+      "security": "auto",
+      "tls": {
+        "enabled": true,
+        "server_name": "hk2.example.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      },
+      "transport": {
+        "type": "ws",
+        "path": "/ray",
+        "headers": {
+          "Host": "hk2.example.com"
+        }
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "香港 03 Trojan",
+      "server": "hk3.example.com",
+      "server_port": 443,
+      "password": "fixture",
+      "tls": {
+        "enabled": true,
+        "server_name": "hk3.example.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "香港 04 Reality",
+      "server": "hk4.example.com",
+      "server_port": 443,
+      "uuid": "00000000-0000-0000-0000-000000000004",
+      "flow": "xtls-rprx-vision",
+      "tls": {
+        "enabled": true,
+        "server_name": "www.microsoft.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0",
+          "short_id": "0123abcd"
+        }
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "香港 05 Hy2",
+      "server": "hk5.example.com",
+      "server_port": 8443,
+      "password": "fixture",
+      "up_mbps": 50,
+      "down_mbps": 200,
+      "tls": {
+        "enabled": true,
+        "server_name": "hk5.example.com",
+        "alpn": [
+          "h3"
+        ]
+      }
+    },
+    {
+      "type": "tuic",
+      "tag": "香港 06 TUIC",
+      "server": "hk6.example.com",
+      "server_port": 8443,
+      "uuid": "00000000-0000-0000-0000-000000000006",
+      "password": "fixture",
+      "congestion_control": "bbr",
+      "tls": {
+        "enabled": true,
+        "server_name": "hk6.example.com",
+        "alpn": [
+          "h3"
+        ]
+      }
+    },
+    {
+      "type": "shadowsocks",
+      "tag": "日本 01 SS",
+      "server": "jp1.example.com",
+      "server_port": 8388,
+      "method": "2022-blake3-aes-128-gcm",
+      "password": "AAAAAAAAAAAAAAAAAAAAAA=="
+    },
+    {
+      "type": "vmess",
+      "tag": "日本 02 VMess",
+      "server": "jp2.example.com",
+      "server_port": 443,
+      "uuid": "00000000-0000-0000-0000-000000000008",
+      "security": "auto",
+      "tls": {
+        "enabled": true,
+        "server_name": "jp2.example.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      },
+      "transport": {
+        "type": "ws",
+        "path": "/ray",
+        "headers": {
+          "Host": "jp2.example.com"
+        }
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "日本 03 Trojan",
+      "server": "jp3.example.com",
+      "server_port": 443,
+      "password": "fixture",
+      "tls": {
+        "enabled": true,
+        "server_name": "jp3.example.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "日本 04 Reality",
+      "server": "jp4.example.com",
+      "server_port": 443,
+      "uuid": "00000000-0000-0000-0000-00000000000a",
+      "flow": "xtls-rprx-vision",
+      "tls": {
+        "enabled": true,
+        "server_name": "www.microsoft.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0",
+          "short_id": "0123abcd"
+        }
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "日本 05 Hy2",
+      "server": "jp5.example.com",
+      "server_port": 8443,
+      "password": "fixture",
+      "up_mbps": 50,
+      "down_mbps": 200,
+      "tls": {
+        "enabled": true,
+        "server_name": "jp5.example.com",
+        "alpn": [
+          "h3"
+        ]
+      }
+    },
+    {
+      "type": "tuic",
+      "tag": "日本 06 TUIC",
+      "server": "jp6.example.com",
+      "server_port": 8443,
+      "uuid": "00000000-0000-0000-0000-00000000000c",
+      "password": "fixture",
+      "congestion_control": "bbr",
+      "tls": {
+        "enabled": true,
+        "server_name": "jp6.example.com",
+        "alpn": [
+          "h3"
+        ]
+      }
+    },
+    {
+      "type": "shadowsocks",
+      "tag": "新加坡 01 SS",
+      "server": "sg1.example.com",
+      "server_port": 8388,
+      "method": "2022-blake3-aes-128-gcm",
+      "password": "AAAAAAAAAAAAAAAAAAAAAA=="
+    },
+    {
+      "type": "vmess",
+      "tag": "新加坡 02 VMess",
+      "server": "sg2.example.com",
+      "server_port": 443,
+      "uuid": "00000000-0000-0000-0000-00000000000e",
+      "security": "auto",
+      "tls": {
+        "enabled": true,
+        "server_name": "sg2.example.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      },
+      "transport": {
+        "type": "ws",
+        "path": "/ray",
+        "headers": {
+          "Host": "sg2.example.com"
+        }
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "新加坡 03 Trojan",
+      "server": "sg3.example.com",
+      "server_port": 443,
+      "password": "fixture",
+      "tls": {
+        "enabled": true,
+        "server_name": "sg3.example.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "新加坡 04 Reality",
+      "server": "sg4.example.com",
+      "server_port": 443,
+      "uuid": "00000000-0000-0000-0000-000000000010",
+      "flow": "xtls-rprx-vision",
+      "tls": {
+        "enabled": true,
+        "server_name": "www.microsoft.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0",
+          "short_id": "0123abcd"
+        }
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "新加坡 05 Hy2",
+      "server": "sg5.example.com",
+      "server_port": 8443,
+      "password": "fixture",
+      "up_mbps": 50,
+      "down_mbps": 200,
+      "tls": {
+        "enabled": true,
+        "server_name": "sg5.example.com",
+        "alpn": [
+          "h3"
+        ]
+      }
+    },
+    {
+      "type": "tuic",
+      "tag": "新加坡 06 TUIC",
+      "server": "sg6.example.com",
+      "server_port": 8443,
+      "uuid": "00000000-0000-0000-0000-000000000012",
+      "password": "fixture",
+      "congestion_control": "bbr",
+      "tls": {
+        "enabled": true,
+        "server_name": "sg6.example.com",
+        "alpn": [
+          "h3"
+        ]
+      }
+    },
+    {
+      "type": "shadowsocks",
+      "tag": "美国 01 SS",
+      "server": "us1.example.com",
+      "server_port": 8388,
+      "method": "2022-blake3-aes-128-gcm",
+      "password": "AAAAAAAAAAAAAAAAAAAAAA=="
+    },
+    {
+      "type": "vmess",
+      "tag": "美国 02 VMess",
+      "server": "us2.example.com",
+      "server_port": 443,
+      "uuid": "00000000-0000-0000-0000-000000000014",
+      "security": "auto",
+      "tls": {
+        "enabled": true,
+        "server_name": "us2.example.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      },
+      "transport": {
+        "type": "ws",
+        "path": "/ray",
+        "headers": {
+          "Host": "us2.example.com"
+        }
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "美国 03 Trojan",
+      "server": "us3.example.com",
+      "server_port": 443,
+      "password": "fixture",
+      "tls": {
+        "enabled": true,
+        "server_name": "us3.example.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "美国 04 Reality",
+      "server": "us4.example.com",
+      "server_port": 443,
+      "uuid": "00000000-0000-0000-0000-000000000016",
+      "flow": "xtls-rprx-vision",
+      "tls": {
+        "enabled": true,
+        "server_name": "www.microsoft.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0",
+          "short_id": "0123abcd"
+        }
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "美国 05 Hy2",
+      "server": "us5.example.com",
+      "server_port": 8443,
+      "password": "fixture",
+      "up_mbps": 50,
+      "down_mbps": 200,
+      "tls": {
+        "enabled": true,
+        "server_name": "us5.example.com",
+        "alpn": [
+          "h3"
+        ]
+      }
+    },
+    {
+      "type": "tuic",
+      "tag": "美国 06 TUIC",
+      "server": "us6.example.com",
+      "server_port": 8443,
+      "uuid": "00000000-0000-0000-0000-000000000018",
+      "password": "fixture",
+      "congestion_control": "bbr",
+      "tls": {
+        "enabled": true,
+        "server_name": "us6.example.com",
+        "alpn": [
+          "h3"
+        ]
+      }
+    },
+    {
+      "type": "shadowsocks",
+      "tag": "台湾 01 SS",
+      "server": "tw1.example.com",
+      "server_port": 8388,
+      "method": "2022-blake3-aes-128-gcm",
+      "password": "AAAAAAAAAAAAAAAAAAAAAA=="
+    },
+    {
+      "type": "vmess",
+      "tag": "台湾 02 VMess",
+      "server": "tw2.example.com",
+      "server_port": 443,
+      "uuid": "00000000-0000-0000-0000-00000000001a",
+      "security": "auto",
+      "tls": {
+        "enabled": true,
+        "server_name": "tw2.example.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      },
+      "transport": {
+        "type": "ws",
+        "path": "/ray",
+        "headers": {
+          "Host": "tw2.example.com"
+        }
+      }
+    },
+    {
+      "type": "trojan",
+      "tag": "台湾 03 Trojan",
+      "server": "tw3.example.com",
+      "server_port": 443,
+      "password": "fixture",
+      "tls": {
+        "enabled": true,
+        "server_name": "tw3.example.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "台湾 04 Reality",
+      "server": "tw4.example.com",
+      "server_port": 443,
+      "uuid": "00000000-0000-0000-0000-00000000001c",
+      "flow": "xtls-rprx-vision",
+      "tls": {
+        "enabled": true,
+        "server_name": "www.microsoft.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0",
+          "short_id": "0123abcd"
+        }
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "台湾 05 Hy2",
+      "server": "tw5.example.com",
+      "server_port": 8443,
+      "password": "fixture",
+      "up_mbps": 50,
+      "down_mbps": 200,
+      "tls": {
+        "enabled": true,
+        "server_name": "tw5.example.com",
+        "alpn": [
+          "h3"
+        ]
+      }
+    },
+    {
+      "type": "tuic",
+      "tag": "台湾 06 TUIC",
+      "server": "tw6.example.com",
+      "server_port": 8443,
+      "uuid": "00000000-0000-0000-0000-00000000001e",
+      "password": "fixture",
+      "congestion_control": "bbr",
+      "tls": {
+        "enabled": true,
+        "server_name": "tw6.example.com",
+        "alpn": [
+          "h3"
+        ]
+      }
+    }
+  ],
+  "endpoints": [
+    {
+      "type": "tailscale",
+      "tag": "ts-ep",
+      "state_directory": "tailscale",
+      "hostname": "gl-mt3600be",
+      "accept_routes": true,
+      "advertise_routes": [
+        "192.168.8.0/24"
+      ],
+      "udp_timeout": "5m"
+    }
+  ],
+  "route": {
+    "auto_detect_interface": true,
+    "default_domain_resolver": "远程-doh",
+    "default_http_client": "http-direct",
+    "rules": [
+      {
+        "inbound": "dns-in",
+        "action": "hijack-dns"
+      },
+      {
+        "action": "sniff",
+        "override_destination": true
+      },
+      {
+        "inbound": "mixed-proxy-in",
+        "outbound": "mixed-proxy"
+      },
+      {
+        "inbound": "mixed-in",
+        "outbound": "smartdns"
+      },
+      {
+        "ip_cidr": "100.64.0.0/10",
+        "outbound": "ts-ep"
+      },
+      {
+        "protocol": "stun",
+        "action": "resolve",
+        "strategy": "ipv4_only"
+      },
+      {
+        "protocol": "stun",
+        "rule_set": "geoip-cn",
+        "outbound": "direct",
+        "udp_timeout": "5m"
+      },
+      {
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "protocol": "stun"
+          },
+          {
+            "ip_is_private": true,
+            "invert": true
+          }
+        ],
+        "outbound": "STUN 服务",
+        "udp_timeout": "5m"
+      },
+      {
+        "network": "udp",
+        "port": 41641,
+        "outbound": "direct"
+      },
+      {
+        "domain_suffix": [
+          "tailscale.com",
+          "tailscale.io",
+          "ts.net"
+        ],
+        "outbound": "direct"
+      },
+      {
+        "protocol": "quic",
+        "action": "resolve",
+        "strategy": "ipv4_only"
+      },
+      {
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "protocol": "quic"
+          },
+          {
+            "rule_set": "geoip-cn",
+            "invert": true
+          }
+        ],
+        "action": "reject"
+      },
+      {
+        "rule_set": "personal-direct",
+        "outbound": "自定义直连"
+      },
+      {
+        "rule_set": "aiservice",
+        "outbound": "AI服务"
+      },
+      {
+        "rule_set": "e-hentai",
+        "outbound": "E站"
+      },
+      {
+        "rule_set": "common-use",
+        "outbound": "常用网站"
+      },
+      {
+        "rule_set": [
+          "apple",
+          "apple-cdn"
+        ],
+        "outbound": "苹果服务"
+      },
+      {
+        "rule_set": "bing",
+        "outbound": "微软服务"
+      },
+      {
+        "domain": [
+          "onedrive.live.com"
+        ],
+        "outbound": "节点选择"
+      },
+      {
+        "rule_set": [
+          "onedrive",
+          "microsoft",
+          "microsoft-cdn"
+        ],
+        "outbound": "微软服务"
+      },
+      {
+        "rule_set": "steam-community",
+        "outbound": "STM社区"
+      },
+      {
+        "rule_set": "steam-cn",
+        "outbound": "STM登录"
+      },
+      {
+        "rule_set": [
+          "sony",
+          "epic",
+          "origin",
+          "nintendo"
+        ],
+        "outbound": "游戏平台"
+      },
+      {
+        "rule_set": "geosite-geolocation-noncn-attr-cn",
+        "outbound": "全球直连"
+      },
+      {
+        "rule_set": "google-cn",
+        "action": "resolve",
+        "strategy": "ipv4_only"
+      },
+      {
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "rule_set": "google-cn"
+          },
+          {
+            "rule_set": "geoip-cn"
+          }
+        ],
+        "outbound": "全球直连"
+      },
+      {
+        "rule_set": [
+          "nikke",
+          "bd2"
+        ],
+        "outbound": "国外手游"
+      },
+      {
+        "rule_set": [
+          "google-cn",
+          "google-fcm",
+          "google"
+        ],
+        "outbound": "谷歌服务"
+      },
+      {
+        "rule_set": "twitter",
+        "outbound": "Twitter"
+      },
+      {
+        "rule_set": "telegram",
+        "outbound": "电报消息"
+      },
+      {
+        "rule_set": "netflix",
+        "outbound": "奈飞视频"
+      },
+      {
+        "rule_set": "proxy-media",
+        "outbound": "国外媒体"
+      },
+      {
+        "rule_set": [
+          "proxy-gfwlist",
+          "global",
+          "geosite-geolocation-noncn",
+          "fish"
+        ],
+        "outbound": "节点选择"
+      },
+      {
+        "action": "resolve",
+        "strategy": "ipv4_only"
+      },
+      {
+        "rule_set": [
+          "china-domain",
+          "geosite-cn",
+          "china-company-ip",
+          "download",
+          "bt",
+          "geoip-cn"
+        ],
+        "outbound": "全球直连"
+      },
+      {
+        "ip_cidr": "192.168.8.0/24",
+        "outbound": "direct-lan"
+      },
+      {
+        "rule_set": "local-area-network",
+        "outbound": "direct"
+      },
+      {
+        "port": 80,
+        "outbound": "漏网之鱼"
+      },
+      {
+        "network": "udp",
+        "port": 53,
+        "action": "resolve",
+        "strategy": "ipv4_only"
+      },
+      {
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "network": "udp"
+          },
+          {
+            "port": 53
+          },
+          {
+            "rule_set": "geoip-cn",
+            "invert": true
+          }
+        ],
+        "outbound": "节点选择"
+      },
+      {
+        "port": 443,
+        "outbound": "漏网之鱼"
+      },
+      {
+        "type": "logical",
+        "mode": "or",
+        "rules": [
+          {
+            "port": 25
+          },
+          {
+            "port": 143
+          },
+          {
+            "port": 465
+          },
+          {
+            "port": 587
+          },
+          {
+            "port": 993
+          },
+          {
+            "port": 995
+          }
+        ],
+        "outbound": "漏网之鱼"
+      }
+    ],
+    "rule_set": [
+      {
+        "type": "remote",
+        "tag": "geosite-cn",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/geosite/v2fly/cn.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "private",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/geosite/v2fly/private.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "personal-direct",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/personal-direct.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "aiservice",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/aiservice.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "aiservice-non-ip",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box-non-ip/aiservice.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "google-fcm",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/GoogleFCM.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "google-fcm-non-ip",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box-non-ip/GoogleFCM.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "google",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/Google.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "google-non-ip",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box-non-ip/Google.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "steam-community",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/SteamCommunity.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "steam-community-non-ip",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box-non-ip/SteamCommunity.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "bing",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/Bing.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "bing-non-ip",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box-non-ip/Bing.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "onedrive",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/OneDrive.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "onedrive-non-ip",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box-non-ip/OneDrive.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "microsoft",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/Microsoft.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "microsoft-non-ip",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box-non-ip/Microsoft.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "microsoft-cdn",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/MicrosoftCDN.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "microsoft-cdn-non-ip",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box-non-ip/MicrosoftCDN.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "apple",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/Apple.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "apple-non-ip",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box-non-ip/Apple.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "apple-cdn",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/AppleCDN.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "telegram",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/Telegram.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "telegram-non-ip",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box-non-ip/Telegram.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "netflix",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/Netflix.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "netflix-non-ip",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box-non-ip/Netflix.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "proxy-media",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/ProxyMedia.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "proxy-media-non-ip",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box-non-ip/ProxyMedia.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "steam-cn",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/SteamCN.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "steam-cn-non-ip",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box-non-ip/SteamCN.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "epic",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/Epic.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "epic-non-ip",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box-non-ip/Epic.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "origin",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/Origin.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "origin-non-ip",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box-non-ip/Origin.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "nintendo",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/Nintendo.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "nintendo-non-ip",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box-non-ip/Nintendo.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "sony",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/Sony.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "sony-non-ip",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box-non-ip/Sony.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "proxy-gfwlist",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/ProxyGFWlist.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "common-use",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/common-use.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "common-use-non-ip",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box-non-ip/common-use.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "global",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/Global.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "google-cn",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/GoogleCN.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "china-domain",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/ChinaDomain.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "china-domain-non-ip",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box-non-ip/ChinaDomain.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "china-company-ip",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/ChinaCompanyIp.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "download",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/Download.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "local-area-network",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/LocalAreaNetwork.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "bt",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/BT.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "twitter",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/Twitter.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "twitter-non-ip",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box-non-ip/Twitter.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "e-hentai",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/E-hentai.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "fish",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/fish.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "nikke",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/nikke.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "bd2",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/browndust2.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "geosite-geolocation-noncn-attr-cn",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/geosite/v2fly/geolocation-!cn%40cn.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "geosite-geolocation-noncn",
+        "format": "source",
+        "url": "https://ruleset.zcsouls.com/Rules/sing-box/geosite/v2fly/geolocation-!cn.json",
+        "update_interval": "1d"
+      },
+      {
+        "type": "remote",
+        "tag": "geoip-cn",
+        "format": "binary",
+        "url": "https://ruleset.zcsouls.com/rules/sing-box-binary/geoip/v2fly/cn.srs",
+        "update_interval": "1d"
+      }
+    ],
+    "final": "direct"
+  }
+}

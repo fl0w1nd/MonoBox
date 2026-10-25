@@ -7,3 +7,5 @@ pub mod helper;
 pub mod installer;
 pub mod profiles;
 pub mod remote;
+
+pub use singbox_config::outline;

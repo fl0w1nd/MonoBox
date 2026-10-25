@@ -77,6 +77,15 @@ impl Bundled {
         parse_core_version(&text).ok_or_else(|| io::Error::other(format!("unexpected sing-box version output: {text}")))
     }
 
+    /// The configuration schema of the bundled sing-box's build (`sing-box schema`). Runs it.
+    pub fn schema(&self) -> Result<singbox_config::outline::Schema, String> {
+        let output = Command::new(self.dir.join(CORE)).arg("schema").output().map_err(|e| format!("生成配置 schema 失败：{e}"))?;
+        if !output.status.success() {
+            return Err(format!("生成配置 schema 失败：{}", String::from_utf8_lossy(&output.stderr).trim()));
+        }
+        singbox_config::outline::Schema::parse(&String::from_utf8_lossy(&output.stdout)).map_err(|e| format!("配置 schema 无效：{e}"))
+    }
+
     /// Runs the bundled sing-box's `check` on a profile, as helperd does before starting one, so
     /// a downloaded or edited profile the core would refuse is caught before it is saved.
     /// Blocks; returns the core's complaint.

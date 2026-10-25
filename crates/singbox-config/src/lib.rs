@@ -10,6 +10,8 @@
 //! - drop `log.output`: the core logs to stderr, which helperd captures,
 //! - pin `experimental.cache_file.path` into helperd's data directory.
 
+pub mod outline;
+
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};

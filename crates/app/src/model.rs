@@ -4,11 +4,13 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use app_state::core::{Connections, Core, Logs, Snapshot};
 use app_state::helper::{Connection, Helper};
 use app_state::installer::{self, Bundled, Outdated};
+use app_state::outline::{Outline, Schema};
 use app_state::format;
 use app_state::profiles::{DEFAULT_ID, DEFAULT_PROXY_PORT, Profile, ProfileId, Profiles, Remote, Settings, Source};
 use app_state::remote::{self, Downloader};
@@ -51,6 +53,18 @@ pub struct Model {
     pub update_errors: HashMap<ProfileId, UpdateError>,
     /// The core's working directory, once asked (core page).
     pub work_dir: Option<Result<WorkingDirectory, String>>,
+    /// The bundled core's configuration schema, once generated.
+    schema: Option<Arc<Schema>>,
+    /// The selected profile laid out by that schema, and whether the core accepts it.
+    pub preview: Option<Preview>,
+}
+
+pub struct Preview {
+    pub id: ProfileId,
+    content: String,
+    pub outline: Result<Arc<Outline>, String>,
+    /// `None` while `sing-box check` runs.
+    pub check: Option<Result<(), String>>,
 }
 
 #[derive(Clone)]
@@ -130,10 +144,13 @@ impl Model {
             updating: HashSet::new(),
             update_errors: HashMap::new(),
             work_dir: None,
+            schema: None,
+            preview: None,
         };
-        model.reload();
+        model.reload(cx);
         model.check_outdated(cx);
         model.read_bundled_core(cx);
+        model.load_schema(cx);
         model.schedule_updates(cx);
         model
     }
@@ -234,7 +251,7 @@ impl Model {
         )
     }
 
-    fn reload(&mut self) {
+    fn reload(&mut self, cx: &mut Context<Self>) {
         self.list = self.profiles.list();
         let selected_exists = self.settings.selected.is_some_and(|id| self.list.iter().any(|p| p.id == id));
         if !selected_exists {
@@ -243,6 +260,45 @@ impl Model {
         }
         self.updating.retain(|id| self.list.iter().any(|p| p.id == *id));
         self.update_errors.retain(|id, _| self.list.iter().any(|p| p.id == *id));
+        self.refresh_preview(cx);
+    }
+
+    /// Lays out the selected profile again if it or its content changed, then has the bundled
+    /// core check it.
+    fn refresh_preview(&mut self, cx: &mut Context<Self>) {
+        let (Some(schema), Some(id)) = (self.schema.clone(), self.settings.selected) else {
+            self.preview = None;
+            return;
+        };
+        let content = match self.profiles.read(id) {
+            Ok(content) => content,
+            Err(error) => {
+                self.preview = Some(Preview { id, content: String::new(), outline: Err(error.to_string()), check: None });
+                return;
+            }
+        };
+        if self.preview.as_ref().is_some_and(|p| p.id == id && p.content == content) {
+            return;
+        }
+        let outline = schema.outline(&content).map(Arc::new).map_err(|e| e.to_string());
+        let parsed = outline.is_ok();
+        self.preview = Some(Preview { id, content: content.clone(), outline, check: None });
+        if !parsed {
+            return;
+        }
+        let check = self.checker();
+        cx.spawn(async move |this, cx| {
+            let checked = content.clone();
+            let result = blocking(move || check(&checked)).await;
+            this.update(cx, |m, cx| {
+                if let Some(preview) = m.preview.as_mut().filter(|p| p.id == id && p.content == content) {
+                    preview.check = Some(result);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn profile(&self, id: ProfileId) -> Option<&Profile> {
@@ -299,6 +355,7 @@ impl Model {
     pub fn select(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         self.settings.selected = Some(id);
         self.save_settings();
+        self.refresh_preview(cx);
         cx.notify();
     }
 
@@ -344,7 +401,7 @@ impl Model {
                 Err(error) => self.fail(format!("{} 导入失败：{error}", path.display())),
             }
         }
-        self.reload();
+        self.reload(cx);
         if let Some(&first) = imported.first() {
             let names: Vec<_> = imported.iter().filter_map(|id| self.profile(*id)).map(|p| p.name.clone()).collect();
             self.settings.selected = Some(first);
@@ -395,7 +452,7 @@ impl Model {
 
     fn created(&mut self, result: Result<ProfileId, String>, cx: &mut Context<Self>) -> Result<ProfileId, String> {
         let id = result?;
-        self.reload();
+        self.reload(cx);
         let name = self.profile(id).map(|p| p.name.clone()).unwrap_or_default();
         self.say(format!("已创建 {name}"), cx);
         self.pick_profile(id, cx);
@@ -436,7 +493,7 @@ impl Model {
 
     fn edited(&mut self, id: ProfileId, name: &str, source: Source, download: Option<&str>, cx: &mut Context<Self>) -> Result<(), String> {
         let name = self.profiles.edit(id, name, source, download).map_err(|e| e.to_string())?;
-        self.reload();
+        self.reload(cx);
         self.say(format!("已保存 {name}"), cx);
         cx.notify();
         Ok(())
@@ -454,7 +511,7 @@ impl Model {
             let content = blocking(move || check(&content).map(|()| content)).await?;
             this.update(cx, |m, cx| {
                 m.profiles.write(id, &content).map_err(|e| e.to_string())?;
-                m.reload();
+                m.reload(cx);
                 let name = m.profile(id).map(|p| p.name.clone()).unwrap_or_default();
                 m.say(format!("已保存 {name}"), cx);
                 m.reload_if_running(id, cx);
@@ -509,7 +566,7 @@ impl Model {
             this.update(cx, |m, cx| {
                 m.updating.remove(&id);
                 let result = result.and_then(|text| m.profiles.store_download(id, &text, format::now_ms()).map_err(|e| e.to_string()));
-                m.reload();
+                m.reload(cx);
                 let name = m.profile(id).map(|p| p.name.clone()).unwrap_or_default();
                 match result {
                     Ok(changed) => {
@@ -586,7 +643,7 @@ impl Model {
     pub fn duplicate(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         match self.profiles.duplicate(id) {
             Ok(copy) => {
-                self.reload();
+                self.reload(cx);
                 let name = self.profile(copy).map(|p| p.name.clone()).unwrap_or_default();
                 self.say(format!("已创建 {name}"), cx);
             }
@@ -599,7 +656,7 @@ impl Model {
         if let Err(error) = self.profiles.shift(id, delta) {
             self.fail(error.to_string());
         }
-        self.reload();
+        self.reload(cx);
         cx.notify();
     }
 
@@ -613,7 +670,7 @@ impl Model {
             }
             Err(error) => self.fail(error.to_string()),
         }
-        self.reload();
+        self.reload(cx);
         cx.notify();
     }
 
@@ -789,6 +846,25 @@ impl Model {
                 cx.notify();
             })
             .ok();
+        })
+        .detach();
+    }
+
+    fn load_schema(&mut self, cx: &mut Context<Self>) {
+        let Some(bundled) = self.bundled.clone() else { return };
+        let schema = blocking(move || bundled.schema());
+        cx.spawn(async move |this, cx| match schema.await {
+            Ok(schema) => this
+                .update(cx, |m, cx| {
+                    m.schema = Some(Arc::new(schema));
+                    m.refresh_preview(cx);
+                    cx.notify();
+                })
+                .ok(),
+            Err(error) => {
+                tracing::warn!(%error, "generating the bundled sing-box's schema");
+                None
+            }
         })
         .detach();
     }
