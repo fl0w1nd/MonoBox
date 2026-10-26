@@ -7,14 +7,13 @@ use std::rc::Rc;
 
 use app_state::events::Logs;
 use app_state::installer;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
 use gpui_kit::{
     App, ClipboardItem, Entity, InteractiveElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::widgets::{DIALOG_CHROME, centered_top, measure};
+use super::widgets::{DIALOG_CHROME, action_button, centered_top, measure, primary_button};
 use crate::model::Model;
 
 /// The footer's buttons and the gap above them.
@@ -63,17 +62,15 @@ pub fn open(model: Entity<Model>, details: Details, window: &mut Window, cx: &mu
                     .child(log)
             }));
         let copy = details.log.clone().map(|log| {
-            Button::new("details-copy").small().outline().label("复制日志").on_click(move |_, _, cx| {
+            action_button("details-copy", cx).label("复制日志").on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(log.to_string()));
             })
         });
         let (model, logs) = (model.clone(), details.logs);
-        let reveal = Button::new("details-logs")
-            .small()
-            .ghost()
+        let reveal = action_button("details-logs", cx)
             .label("打开日志目录")
             .on_click(move |_, _, cx| model.update(cx, |m, cx| m.reveal(log_dir(logs), cx)));
-        let close = Button::new("details-close").small().primary().label("关闭").on_click(|_, window, cx| window.close_dialog(cx));
+        let close = primary_button("details-close").label("关闭").on_click(|_, window, cx| window.close_dialog(cx));
         let footer = h_flex().gap_2().child(reveal).child(div().flex_1()).children(copy).child(close);
         let top = centered_top(window, height.get() + DIALOG_CHROME + FOOTER);
         dialog.title(details.title.clone()).w(px(560.)).margin_top(top).child(body).footer(footer)

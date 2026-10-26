@@ -7,16 +7,19 @@ use std::rc::Rc;
 
 use app_state::format;
 use app_state::profiles::{self, DEFAULT_INTERVAL_MINUTES, MIN_INTERVAL_MINUTES, ProfileId};
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
-use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
+use gpui_kit::component::button::ButtonVariant;
+use gpui_kit::component::input::{Editor, EditorState, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, WindowExt, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, IntoElement, ParentElement, PathPromptOptions, Render,
     SharedString, Styled, Task, Window, div, px,
 };
 
-use super::widgets::{ALERT_HEIGHT, AnyIcon, DIALOG_CHROME, Segmented, centered_top, measure};
+use super::widgets::{
+    ALERT_HEIGHT, AnyIcon, DIALOG_CHROME, Segmented, action_button, centered_top, measure, primary_button,
+    text_input,
+};
 use crate::assets::AppIcon;
 use crate::model::{Model, NewKind, NewProfile, RemoteSettings};
 
@@ -278,9 +281,7 @@ impl ProfileForm {
         if self.from_file {
             let this = cx.entity();
             let file_name = self.file.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
-            let choose = Button::new("choose-file")
-                .small()
-                .outline()
+            let choose = action_button("choose-file", cx)
                 .icon(Icon::new(AppIcon::ChooseFile))
                 .label(if file_name.is_some() { "更换…" } else { "选择文件…" })
                 .on_click(move |_, window, cx| this.update(cx, |form, cx| form.choose_file(window, cx)));
@@ -307,10 +308,10 @@ impl ProfileForm {
         let muted = cx.theme().muted_foreground;
         let interval = h_flex()
             .gap_2()
-            .child(div().w(px(84.)).child(Input::new(&self.interval).small().disabled(!self.auto_update)))
+            .child(div().w(px(84.)).child(text_input(&self.interval, cx).disabled(!self.auto_update)))
             .child(div().text_sm().text_color(muted).child(format!("分钟（最少 {MIN_INTERVAL_MINUTES}）")));
         let mut fields = vec![
-            field("URL", Input::new(&self.url).small(), cx).into_any_element(),
+            field("URL", text_input(&self.url, cx), cx).into_any_element(),
             field("自动更新", h_flex().child(switch), cx).into_any_element(),
             field("更新间隔", interval, cx).into_any_element(),
         ];
@@ -332,9 +333,7 @@ impl ProfileForm {
 
     fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
-        let save = Button::new("profile-save")
-            .small()
-            .primary()
+        let save = primary_button("profile-save")
             .label(match (self.editing, self.busy) {
                 (Some(_), _) => "保存",
                 (None, true) => "下载中…",
@@ -343,12 +342,10 @@ impl ProfileForm {
             .loading(self.busy)
             .disabled(self.busy)
             .on_click(move |_, window, cx| this.update(cx, |form, cx| form.submit(window, cx)));
-        let cancel = Button::new("profile-cancel").small().outline().label("取消").on_click(|_, window, cx| window.close_dialog(cx));
+        let cancel = action_button("profile-cancel", cx).label("取消").on_click(|_, window, cx| window.close_dialog(cx));
         let content = self.editing.map(|id| {
             let model = self.model.clone();
-            Button::new("profile-content")
-                .small()
-                .ghost()
+            action_button("profile-content", cx)
                 .icon(Icon::new(AnyIcon::Braces))
                 .label(if self.remote { "查看内容…" } else { "编辑内容…" })
                 .on_click(move |_, window, cx| open_content(model.clone(), id, window, cx))
@@ -376,7 +373,7 @@ impl Render for ProfileForm {
             .relative()
             .gap_3()
             .child(measure(self.height.clone()))
-            .child(field("名称", Input::new(&self.name).small(), cx))
+            .child(field("名称", text_input(&self.name, cx), cx))
             .child(self.type_field(cx))
             .children(specific)
             .children(error)
@@ -471,9 +468,7 @@ impl Render for ContentEditor {
         let this = cx.entity();
         let format_button = (!self.readonly).then(|| {
             let this = this.clone();
-            Button::new("content-format")
-                .small()
-                .ghost()
+            action_button("content-format", cx)
                 .label("格式化")
                 .tooltip("格式化，不保留注释")
                 .disabled(self.problem.is_some())
@@ -481,17 +476,13 @@ impl Render for ContentEditor {
         });
         let save = (!self.readonly).then(|| {
             let this = this.clone();
-            Button::new("content-save")
-                .small()
-                .primary()
+            primary_button("content-save")
                 .label("保存")
                 .loading(self.busy)
                 .disabled(self.busy || !changed || self.problem.is_some())
                 .on_click(move |_, window, cx| this.update(cx, |e, cx| e.save(window, cx)))
         });
-        let close = Button::new("content-close")
-            .small()
-            .outline()
+        let close = action_button("content-close", cx)
             .label(if self.readonly { "关闭" } else { "取消" })
             .on_click(|_, window, cx| window.close_dialog(cx));
         v_flex()

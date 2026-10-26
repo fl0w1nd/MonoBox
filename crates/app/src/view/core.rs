@@ -3,8 +3,8 @@
 
 use app_state::profiles::{self, Overrides};
 use app_state::{format, installer};
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::button::{Button, ButtonVariant};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -14,17 +14,22 @@ use gpui_kit::{
 };
 
 use super::MainView;
-use super::widgets::{ALERT_HEIGHT, card, card_title, centered_top, setting_row, sky_color, tag};
+use super::widgets::{
+    ALERT_HEIGHT, AnyIcon, action_button, amber_color, centered_top, danger_button, inbound_color,
+    quiet_button, section_header, setting_card, setting_row, sky_color, tag, text_input, up_color,
+};
+use crate::assets::AppIcon;
 use crate::model::{Model, lan_ip};
 
 const FIELD_WIDTH: f32 = 220.;
+const SECRET_WIDTH: f32 = 280.;
 
-pub fn core(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme) -> AnyElement {
+pub fn core(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &App) -> AnyElement {
     v_flex()
         .gap_4()
         .child(info(m, theme))
-        .child(local_proxy(model, m, inputs, theme))
-        .child(api(model, m, inputs, theme))
+        .child(local_proxy(model, m, inputs, theme, cx))
+        .child(api(model, m, inputs, theme, cx))
         .child(work_dir(model, m, theme))
         .into_any_element()
 }
@@ -119,26 +124,33 @@ fn on_off(on: bool) -> String {
     if on { "开".into() } else { "关".into() }
 }
 
-fn copy_button(id: &'static str, text: String, model: &Entity<Model>) -> Button {
+fn copy_button(id: &'static str, text: String, model: &Entity<Model>, cx: &App) -> Button {
     let model = model.clone();
-    Button::new(id).small().ghost().icon(Icon::new(IconName::Copy)).on_click(move |_, _, cx| {
+    quiet_button(id, cx).xsmall().icon(Icon::new(IconName::Copy)).on_click(move |_, _, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         model.update(cx, |m, cx| m.copied(&text, cx));
     })
 }
 
-/// `127.0.0.1:port`, and the LAN address when it listens there too, each with a copy button.
-fn addresses(id: &'static str, scheme: &str, port: u16, lan: bool, model: &Entity<Model>, theme: &Theme) -> impl IntoElement {
+/// `127.0.0.1:port`, and the LAN address when it listens there too, each in a recessed slot with a copy button.
+fn addresses(id: &'static str, scheme: &str, port: u16, lan: bool, model: &Entity<Model>, theme: &Theme, cx: &App) -> impl IntoElement {
     let mut list = vec![format!("{scheme}127.0.0.1:{port}")];
     if let (true, Some(ip)) = (lan, lan_ip()) {
         list.push(format!("{scheme}{ip}:{port}"));
     }
-    v_flex().items_end().children(list.into_iter().enumerate().map(|(i, address)| {
+    v_flex().items_end().gap_1p5().children(list.into_iter().enumerate().map(|(i, address)| {
         h_flex()
             .id((id, i))
-            .gap_1()
-            .child(div().text_sm().font_family("Menlo").text_color(theme.foreground).child(address.clone()))
-            .child(copy_button(if i == 0 { "copy-local" } else { "copy-lan" }, address, model))
+            .h(px(28.))
+            .pl_2p5()
+            .pr_1()
+            .gap_1p5()
+            .rounded(px(7.))
+            .border_1()
+            .border_color(theme.border.opacity(0.65))
+            .bg(theme.foreground.opacity(0.035))
+            .child(div().text_xs().font_family("Menlo").text_color(theme.foreground).child(address.clone()))
+            .child(copy_button(if i == 0 { "copy-local" } else { "copy-lan" }, address, model, cx))
     }))
 }
 
@@ -150,21 +162,20 @@ fn switch(id: &'static str, label: &'static str, on: bool, model: &Entity<Model>
     })
 }
 
-fn local_proxy(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme) -> impl IntoElement {
+fn local_proxy(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &App) -> impl IntoElement {
     let o = m.overrides();
     let running = m.running_overrides();
     let port = m.proxy_port();
     let lan = running.map_or(o.proxy_lan, |r| r.proxy_lan);
-    card(theme)
+    setting_card(theme)
         .id("local-proxy")
         .role(Role::Group)
         .aria_label("系统代理")
-        .gap_0()
-        .child(div().pb_3().child(card_title("系统代理", theme)))
-        .child(setting_row("地址", addresses("proxy-address", "", port, lan, model, theme), theme))
+        .child(section_header(AnyIcon::EthernetPort, inbound_color(), "系统代理", None))
+        .child(setting_row("地址", addresses("proxy-address", "", port, lan, model, theme, cx), theme))
         .child(setting(
             "端口",
-            div().w(px(FIELD_WIDTH)).child(Input::new(&inputs.proxy_port).small()),
+            div().w(px(FIELD_WIDTH)).child(text_input(&inputs.proxy_port, cx)),
             running.filter(|r| r.proxy_port as u16 != m.preferred_proxy_port()).map(|r| r.proxy_port.to_string()),
             theme,
         ))
@@ -176,35 +187,58 @@ fn local_proxy(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme)
         ))
 }
 
-fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme) -> impl IntoElement {
+fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &App) -> impl IntoElement {
     let o = m.overrides();
     let running = m.running_overrides();
     let port = running.map_or_else(|| m.preferred_api_port(), |r| r.api_port as u16);
     let lan = running.map_or(o.api.lan, |r| r.api_lan);
     let regenerate = {
         let (model, secret) = (model.clone(), inputs.api_secret.clone());
-        Button::new("new-secret").small().ghost().label("重新生成").on_click(move |_, window, cx| {
-            let new = profiles::new_secret();
-            model.update(cx, |m, cx| m.set_overrides(|o| o.api.secret = new.clone(), cx));
-            secret.update(cx, |s, cx| s.set_value(new.clone(), window, cx));
-        })
+        action_button("new-secret", cx)
+            .icon(Icon::new(IconName::RefreshCw))
+            .label("重新生成")
+            .on_click(move |_, window, cx| {
+                let new = profiles::new_secret();
+                model.update(cx, |m, cx| m.set_overrides(|o| o.api.secret = new.clone(), cx));
+                secret.update(cx, |s, cx| s.set_value(new.clone(), window, cx));
+            })
     };
     let secret = h_flex()
-        .gap_1()
-        .child(div().w(px(FIELD_WIDTH)).child(Input::new(&inputs.api_secret).small().mask_toggle()))
-        .child(copy_button("copy-secret", o.api.secret.clone(), model))
+        .gap_1p5()
+        .child(
+            div().w(px(SECRET_WIDTH)).child(
+                text_input(&inputs.api_secret, cx)
+                    .font_family("Menlo")
+                    .text_xs()
+                    .mask_toggle(),
+            ),
+        )
+        .child(
+            action_button("copy-secret", cx)
+                .w(px(28.))
+                .px_0()
+                .icon(Icon::new(IconName::Copy))
+                .tooltip("复制密钥")
+                .on_click({
+                    let model = model.clone();
+                    let text = o.api.secret.clone();
+                    move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        model.update(cx, |m, cx| m.copied(&text, cx));
+                    }
+                }),
+        )
         .child(regenerate);
     let origins = |list: &[String]| if list.is_empty() { "无".to_owned() } else { list.join(", ") };
-    card(theme)
+    setting_card(theme)
         .id("api")
         .role(Role::Group)
         .aria_label("API")
-        .gap_0()
-        .child(div().pb_3().child(card_title("API", theme)))
-        .child(setting_row("地址", addresses("api-address", "http://", port, lan, model, theme), theme))
+        .child(section_header(AnyIcon::Globe, up_color(), "API", None))
+        .child(setting_row("地址", addresses("api-address", "http://", port, lan, model, theme, cx), theme))
         .child(setting(
             "端口",
-            div().w(px(FIELD_WIDTH)).child(Input::new(&inputs.api_port).small()),
+            div().w(px(FIELD_WIDTH)).child(text_input(&inputs.api_port, cx)),
             running.filter(|r| r.api_port as u16 != m.preferred_api_port()).map(|r| r.api_port.to_string()),
             theme,
         ))
@@ -222,7 +256,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme) -> impl
         ))
         .child(setting(
             "允许的来源",
-            div().w(px(FIELD_WIDTH)).child(Input::new(&inputs.api_origin).small()),
+            div().w(px(FIELD_WIDTH)).child(text_input(&inputs.api_origin, cx)),
             running.filter(|r| r.api_allow_origin != o.api.allow_origin).map(|r| origins(&r.api_allow_origin)),
             theme,
         ))
@@ -268,13 +302,12 @@ fn info(m: &Model, theme: &Theme) -> impl IntoElement {
         None if m.connected() => value("…", true, theme),
         None => value("Helper 未连接", true, theme),
     };
-    card(theme)
+    setting_card(theme)
         .id("core-info")
         .role(Role::Group)
         .aria_label("sing-box")
-        .gap_0()
-        .py_1()
-        .child(setting_row("版本", h_flex().gap_2().children(update).child(version), theme).border_t_0())
+        .child(section_header(AppIcon::Core, sky_color(), "sing-box", None))
+        .child(setting_row("版本", h_flex().gap_2().children(update).child(version), theme))
         .child(setting_row("数据大小", size, theme))
 }
 
@@ -282,21 +315,23 @@ fn work_dir(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement
     let known = m.work_dir.as_ref().and_then(|d| d.as_ref().ok());
     let path = known.map_or_else(|| installer::INSTALLED_CORE_DIR.to_owned(), |d| d.path.clone());
     let model_ = model.clone();
-    let clean = Button::new("clean-work-dir")
-        .small()
-        .danger()
+    let clean = danger_button("clean-work-dir")
+        .icon(Icon::new(AnyIcon::Trash))
         .label("清空…")
         .disabled(known.is_none() || m.busy)
         .on_click(move |_, window, cx| confirm_clean(model_.clone(), window, cx));
-    card(theme)
+    setting_card(theme)
         .id("core-work-dir")
         .role(Role::Group)
         .aria_label("工作目录")
-        .gap_2()
-        .child(card_title("工作目录", theme))
+        .child(section_header(AnyIcon::FolderOpen, amber_color(), "工作目录", None))
         .child(
             h_flex()
+                .min_h(px(42.))
+                .py_2()
                 .gap_4()
+                .border_t_1()
+                .border_color(theme.border.opacity(0.6))
                 .child(
                     div()
                         .flex_1()

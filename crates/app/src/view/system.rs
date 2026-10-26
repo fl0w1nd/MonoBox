@@ -5,24 +5,27 @@
 use app_state::helper::Connection;
 use app_state::events::Logs;
 use app_state::installer;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Disableable, Icon, IconName, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled,
-    div,
+    div, px,
 };
 
 use super::details::log_dir;
-use super::widgets::{AnyIcon, badge, card, card_title, halo_dot, setting_row, sky_color, tag};
+use super::widgets::{
+    AnyIcon, action_button, danger_button, halo_dot, primary_button, section_header, setting_card,
+    setting_row, sky_color, tag, teal_color,
+};
+use crate::assets::AppIcon;
 use crate::model::Model;
 
 pub fn system(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> AnyElement {
-    v_flex().gap_4().child(helper(model, m, theme)).child(logs(model, theme, cx)).into_any_element()
+    v_flex().gap_4().child(helper(model, m, theme, cx)).child(logs(model, theme, cx)).into_any_element()
 }
 
-fn helper(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
+fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {
     let muted = theme.muted_foreground;
     let (state, color): (&str, Hsla) = match &m.connection {
         Connection::Connecting => ("连接中…", theme.muted_foreground),
@@ -44,71 +47,70 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
             .child(
                 div()
                     .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_family("Menlo")
                     .when(text.is_none(), |el| el.text_color(muted))
                     .child(text.unwrap_or_else(|| "—".into())),
             )
     };
 
-    let header = h_flex()
-        .gap_3()
-        .pb_3()
-        .child(badge(AnyIcon::ShieldCheck, sky_color(), 36.))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("GPUI-Box Helper"),
-        )
-        .child(
-            h_flex()
-                .id("helper-state")
-                .role(Role::Status)
-                .aria_label(SharedString::from(format!("Helper {state}")))
-                .gap_1p5()
-                .text_sm()
-                .font_weight(FontWeight::MEDIUM)
-                .child(halo_dot(color))
-                .child(state),
-        );
+    let status_pill = h_flex()
+        .id("helper-state")
+        .role(Role::Status)
+        .aria_label(SharedString::from(format!("Helper {state}")))
+        .h(px(24.))
+        .px_2p5()
+        .gap_1p5()
+        .rounded_full()
+        .bg(color.opacity(0.1))
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(if matches!(m.connection, Connection::Connected { .. } | Connection::Unreachable(_)) {
+            color
+        } else {
+            theme.muted_foreground
+        })
+        .child(halo_dot(color))
+        .child(state)
+        .into_any_element();
 
     let busy = m.installing || m.bundled.is_none();
     let model_ = model.clone();
-    let install = Button::new("helper-install")
-        .small()
-        .when(!installed || outdated.any(), |b| b.primary())
-        .when(installed && !outdated.any(), |b| b.outline())
-        .label(match (installed, outdated.any()) {
-            (false, _) => "安装",
-            (true, true) => "更新",
-            (true, false) => "重新安装",
-        })
-        .loading(m.installing)
-        .disabled(busy)
-        .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.install_helper(cx)));
+    let needs_primary = !installed || outdated.any();
+    let install = if needs_primary {
+        primary_button("helper-install")
+    } else {
+        action_button("helper-install", cx).icon(Icon::new(IconName::RefreshCw))
+    }
+    .label(match (installed, outdated.any()) {
+        (false, _) => "安装",
+        (true, true) => "更新",
+        (true, false) => "重新安装",
+    })
+    .loading(m.installing)
+    .disabled(busy)
+    .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.install_helper(cx)));
+
     let model_ = model.clone();
-    let uninstall = Button::new("helper-uninstall")
-        .small()
-        .danger()
+    let uninstall = danger_button("helper-uninstall")
+        .icon(Icon::new(AnyIcon::Trash))
         .label("卸载…")
         .disabled(busy)
         .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.uninstall_helper(cx)));
     let actions = h_flex()
-        .pt_3()
+        .pt_2p5()
+        .pb_1()
         .gap_2()
         .border_t_1()
         .border_color(theme.border.opacity(0.6))
+        .child(install)
         // Uninstalling also clears a stuck or half-installed helper.
-        .when(!matches!(m.connection, Connection::NotInstalled), |el| el.child(uninstall))
-        .child(install);
+        .when(!matches!(m.connection, Connection::NotInstalled), |el| el.child(uninstall));
 
-    card(theme)
+    setting_card(theme)
         .id("helper")
         .role(Role::Group)
         .aria_label("GPUI-Box Helper")
-        .gap_0()
-        .child(header)
+        .child(section_header(AnyIcon::ShieldCheck, sky_color(), "GPUI-Box Helper", Some(status_pill)))
         .child(setting_row("Helper 版本", value(version, outdated.helper.then(|| "可更新".into())), theme))
         .child(setting_row(
             "安装位置",
@@ -118,7 +120,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
         .when(m.bundled.is_none(), |el| {
             el.child(
                 div()
-                    .pb_3()
+                    .pb_2()
                     .text_xs()
                     .text_color(theme.danger)
                     .child("未从 gpui-box.app 启动"),
@@ -132,8 +134,12 @@ fn logs(model: &Entity<Model>, theme: &Theme, cx: &gpui_kit::App) -> impl IntoEl
         ("app-logs", "应用", "~/Library/Logs/gpui-box", log_dir(Logs::App)),
         ("helper-logs", "Helper 与内核", installer::INSTALLED_LOGS, log_dir(Logs::Helper)),
     ];
-    card(theme).id("logs").role(Role::Group).aria_label("日志").gap_0().child(div().pb_3().child(card_title("日志", theme))).children(
-        entries.into_iter().map(|(id, label, shown, dir)| {
+    setting_card(theme)
+        .id("logs")
+        .role(Role::Group)
+        .aria_label("日志")
+        .child(section_header(AppIcon::Logs, teal_color(), "日志", None))
+        .children(entries.into_iter().map(|(id, label, shown, dir)| {
             let model = model.clone();
             setting_row(
                 label,
@@ -141,14 +147,14 @@ fn logs(model: &Entity<Model>, theme: &Theme, cx: &gpui_kit::App) -> impl IntoEl
                     .gap_3()
                     .child(div().text_xs().font_family("Menlo").text_color(theme.muted_foreground).child(shown))
                     .child(
-                        super::widgets::quiet_button(id, cx)
-                            .xsmall()
+                        action_button(id, cx)
+                            .h(px(26.))
+                            .px_2()
                             .icon(Icon::new(IconName::FolderOpen))
                             .label("显示")
                             .on_click(move |_, _, cx| model.update(cx, |m, cx| m.reveal(dir.clone(), cx))),
                     ),
                 theme,
             )
-        }),
-    )
+        }))
 }

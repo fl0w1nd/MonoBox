@@ -7,8 +7,7 @@ use std::time::Duration;
 
 use app_state::core::connections::{self as table, Connection, SortBy};
 use app_state::format;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -333,7 +332,7 @@ impl ConnectionsView {
             )
             .child(if active { widgets::tag("活跃", theme.success) } else { widgets::tag("已关闭", muted) })
             .when(active, |el| {
-                el.child(Button::new("details-close-connection").small().danger().label("断开").on_click(move |_, _, cx| {
+                el.child(widgets::danger_button("details-close-connection").label("断开").on_click(move |_, _, cx| {
                     model.update(cx, |m, cx| m.close_connection(&id, cx));
                 }))
             })
@@ -456,7 +455,7 @@ fn host_label(c: &Connection, theme: &Theme) -> Div {
     div().min_w_0().truncate().child(styled)
 }
 
-/// The sort picker's face: the same capsule as the filter beside it, with the order's name.
+/// The sort picker's face: a tactile white pill matching the toolbar search field.
 fn sort_trigger(name: &'static str, open: bool, cx: &gpui_kit::App) -> impl IntoElement {
     let theme = cx.theme();
     // No id or role of its own: the popover around it takes the press.
@@ -467,10 +466,13 @@ fn sort_trigger(name: &'static str, open: bool, cx: &gpui_kit::App) -> impl Into
         .pr_2()
         .gap_1p5()
         .rounded_full()
-        .bg(theme.foreground.opacity(if open { 0.09 } else { 0.045 }))
+        .border_1()
+        .border_color(if open { theme.primary.opacity(0.6) } else { theme.border.opacity(0.7) })
+        .bg(theme.background)
+        .shadow_xs()
         .text_size(px(12.))
         .cursor_pointer()
-        .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+        .hover(|s| s.border_color(theme.border))
         .child(div().text_color(theme.muted_foreground).child(Icon::new(AnyIcon::ArrowDownWideNarrow).size(px(13.))))
         .child(name)
         .child(div().text_color(theme.muted_foreground).child(Icon::new(IconName::ChevronDown).size(px(12.))))
@@ -602,11 +604,11 @@ impl Render for ConnectionsView {
                 }),
             ))
             .child(self.sort_picker(cx))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.search).small().cleanable(true)))
+            .child(div().flex_1().min_w_0().child(widgets::toolbar_search(&self.search, cx)))
             .child(
-                Button::new("close-all")
-                    .small()
-                    .danger()
+                widgets::danger_button("close-all")
+                    .rounded_full()
+                    .px_3()
                     .label("全部断开")
                     .disabled(!running || active == 0)
                     .on_click(move |_, _, cx| model.update(cx, |m, cx| m.close_all_connections(cx))),

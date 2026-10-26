@@ -170,16 +170,23 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
         (accent.into(), pressed.into(), active.into(), white.into(), accent.into());
     (tokens.button_primary, tokens.button_primary_hover, tokens.button_primary_active, tokens.button_primary_foreground) =
         (accent.into(), pressed.into(), active.into(), white.into());
-    // Destructive buttons (uninstall) solid red with white text, not the theme's pale tint.
+    // Destructive buttons in alert dialogs stay solid red with white text.
     let danger = theme.danger;
     let danger_pressed = danger.blend(gpui_kit::black().opacity(0.12));
     theme.button_danger = danger;
     theme.button_danger_hover = danger_pressed;
     theme.button_danger_active = danger_pressed;
     theme.button_danger_foreground = white;
+    let switch_track: Hsla = if theme.is_dark() {
+        gpui_kit::rgb(0x3a3f4b).into()
+    } else {
+        gpui_kit::rgb(0xcfd6e0).into()
+    };
+    theme.switch = switch_track;
     let tokens = &mut theme.tokens;
     (tokens.button_danger, tokens.button_danger_hover, tokens.button_danger_active) =
         (danger.into(), danger_pressed.into(), danger_pressed.into());
+    tokens.switch = switch_track.into();
 }
 
 pub(crate) fn fatal_text(status: &proto::Status) -> &'static str {
@@ -289,8 +296,18 @@ impl MainView {
                         .when(!active, |el| el.hover(|s| s.bg(theme.foreground.opacity(0.05))))
                         .active(|s| s.bg(theme.foreground.opacity(0.08)))
                         .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
-                        .child(div().text_color(theme.muted_foreground).child(page.icon().size(px(16.))))
-                        .child(div().flex_1().child(page.title()))
+                        .child(
+                            div()
+                                .text_color(if active { theme.foreground } else { theme.muted_foreground })
+                                .child(page.icon().size(px(16.))),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .when(active, |el| el.font_weight(FontWeight::MEDIUM).text_color(theme.foreground))
+                                .when(!active, |el| el.text_color(theme.sidebar_foreground.opacity(0.88)))
+                                .child(page.title()),
+                        )
                         // The installed helper or core differs from the bundled one.
                         .when(page == Page::System && m.connected() && m.outdated.any(), |el| {
                             el.child(div().size(px(7.)).mr_1().rounded_full().bg(theme.primary))
@@ -414,10 +431,19 @@ impl MainView {
                 .child(div().text_color(theme.danger).child(Icon::new(IconName::Square).size(px(11.))))
                 .child(label)
         } else {
+            let top = theme.primary.blend(gpui_kit::white().opacity(0.08));
             button
-                .bg(theme.primary)
+                .bg(gpui_kit::linear_gradient(
+                    180.,
+                    gpui_kit::linear_color_stop(top, 0.),
+                    gpui_kit::linear_color_stop(theme.primary, 1.),
+                ))
                 .text_color(theme.primary_foreground)
-                .when(enabled, |el| el.hover(|s| s.bg(theme.primary_hover)).active(|s| s.bg(theme.primary.blend(gpui_kit::black().opacity(0.15)))))
+                .shadow(vec![
+                    gpui_kit::BoxShadow::new(px(0.), px(1.), gpui_kit::white().opacity(0.22)).inset(),
+                    gpui_kit::BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.10)).blur_radius(px(2.)),
+                ])
+                .when(enabled, |el| el.hover(|s| s.bg(theme.primary_hover)).active(|s| s.bg(theme.primary_active)))
                 .child(Icon::new(IconName::Play).size(px(11.)))
                 .child(label)
         })
@@ -529,12 +555,19 @@ impl Render for MainView {
         let pages = self.visible_pages.iter().map(|&page| {
             let active = page == self.page;
             let content = match page {
-                Page::Overview => scrolling(page, overview::overview(&self.model, m, self.top_by, &self.pinned_scroll, &self.preview, theme, cx)),
+                Page::Overview => {
+                    let content = overview::overview(&self.model, m, self.top_by, &self.pinned_scroll, &self.preview, theme, cx);
+                    if m.connected() && m.runtime.traffic.is_none() {
+                        v_flex().h_full().min_h_0().pb_5().child(content).into_any_element()
+                    } else {
+                        scrolling(page, content)
+                    }
+                },
                 Page::Connections => self.connections.clone().into_any_element(),
                 Page::Logs => self.logs.clone().into_any_element(),
                 Page::Proxies => scrolling(page, proxies::groups(&self.model, &m.runtime, &self.group_heights, content_width, theme, cx)),
                 Page::Profiles => scrolling(page, profiles::profiles(&self.model, m, theme, cx)),
-                Page::Core => scrolling(page, core::core(&self.model, m, &self.core_inputs, theme)),
+                Page::Core => scrolling(page, core::core(&self.model, m, &self.core_inputs, theme, cx)),
                 Page::System => scrolling(page, system::system(&self.model, m, theme, cx)),
                 Page::About => scrolling(page, about::about(theme)),
             };

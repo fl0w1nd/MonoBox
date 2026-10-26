@@ -8,16 +8,15 @@ use app_state::format;
 use app_state::helper::Connection;
 use app_state::profiles::Profile;
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     ScrollHandle, StatefulInteractiveElement, Styled, div, px,
 };
 
 use super::widgets::{
-    AnyIcon, amber_color, avatar, badge, bar, big_button, card, card_title, down_color, metric, node_background, sky_color,
-    teal_color, tile_icon, traffic_chart, up_color,
+    AnyIcon, amber_color, avatar, badge, bar, big_button, card, card_title, down_color, inbound_color, metric, node_background,
+    sky_color, teal_color, tile_icon, traffic_chart, up_color,
 };
 use super::picker::{Picker, PickerItem};
 use super::preview::PreviewView;
@@ -47,7 +46,7 @@ pub fn overview(
     theme: &Theme,
     cx: &Context<MainView>,
 ) -> AnyElement {
-    let page = v_flex().flex_1().gap_4();
+    let page = v_flex().flex_1().min_h_0().gap_4();
     if matches!(m.connection, Connection::NotInstalled | Connection::Unreachable(_)) {
         return page.child(onboarding(model, m, theme)).into_any_element();
     }
@@ -113,11 +112,6 @@ fn speed(m: &Model, t: app_state::core::Traffic, theme: &Theme) -> impl IntoElem
                 .child(div().text_xs().text_color(theme.muted_foreground).child("最近 2 分钟")),
         )
         .child(div().flex_1().min_h_0().child(traffic_chart(&m.runtime.history)))
-}
-
-/// The local proxy.
-fn inbound_color() -> Hsla {
-    gpui_kit::hsla(145. / 360., 0.58, 0.42, 1.)
 }
 
 /// Delay thresholds of the official clients.
@@ -478,11 +472,14 @@ fn stopped(
     let Connection::Connected { status, .. } = &m.connection else { return None };
     // Not a cached view: the page fades in, and a cached view would replay its first, faded frame.
     let preview = m.preview.is_some().then(|| preview.clone());
-    Some(v_flex().flex_1().gap_4().children(failure(model, status, theme)).child(launch(model, m, theme, cx)).children(preview))
+    Some(v_flex().flex_1().min_h_0().gap_4()
+        .children(failure(model, status, theme, cx).map(|failure| div().flex_shrink_0().child(failure)))
+        .child(div().flex_shrink_0().child(launch(model, m, theme, cx)))
+        .children(preview))
 }
 
 /// What went wrong with the last start or run, on one line; the details open in a dialog.
-fn failure(model: &Entity<Model>, status: &helper_api::proto::Status, theme: &Theme) -> Option<impl IntoElement> {
+fn failure(model: &Entity<Model>, status: &helper_api::proto::Status, theme: &Theme, cx: &Context<MainView>) -> Option<impl IntoElement> {
     let details = super::failure(status)?;
     let danger = theme.danger;
     let model = model.clone();
@@ -512,9 +509,7 @@ fn failure(model: &Entity<Model>, status: &helper_api::proto::Status, theme: &Th
                     }),
             )
             .child(
-                Button::new("core-failure-details")
-                    .small()
-                    .outline()
+                super::widgets::action_button("core-failure-details", cx)
                     .label("详情")
                     .on_click(move |_, window, cx| details::open(model.clone(), open.clone(), window, cx)),
             ),
@@ -572,7 +567,7 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
             })
             .child(Icon::new(IconName::Copy).size(px(13.)))
     };
-    // The same field as the profile's above it, so the two controls line up.
+    // Same width and height as the profile trigger above it, recessed to read as a value slot.
     let port = h_flex()
         .w(px(CONTROL_WIDTH))
         .h(px(34.))
@@ -580,10 +575,11 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
         .pr_1p5()
         .rounded_lg()
         .border_1()
-        .border_color(theme.foreground.opacity(0.08))
-        .bg(theme.foreground.opacity(0.035))
+        .border_color(theme.border.opacity(0.6))
+        .bg(theme.foreground.opacity(0.03))
         .text_sm()
         .font_family("Menlo")
+        .text_color(theme.foreground.opacity(0.9))
         .child(div().flex_1().min_w_0().truncate().child(address))
         .child(copy)
         .into_any_element();
@@ -603,8 +599,7 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
         .p_0()
         .gap_0()
         .child(row(Icon::new(AppIcon::LocalProfile), sky_color(), "当前配置", summary, profile))
-        // Inset to the text, as the system's grouped lists do.
-        .child(div().h(px(1.)).ml(px(16. + ROW_ICON + 12.)).bg(theme.border.opacity(0.6)))
+        .child(div().h(px(1.)).bg(theme.border.opacity(0.55)))
         .child(proxy)
 }
 

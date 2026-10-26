@@ -8,12 +8,13 @@ use std::sync::Arc;
 use app_state::core::{self as core_state, Rate};
 use app_state::format;
 use gpui_kit::component::chart::AreaChart;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::plot::AxisLabelPlacement;
 use gpui_kit::component::{Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Div, FontFeatures, InteractiveElement, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div, hsla, linear_color_stop,
+    Div, Entity, FontFeatures, InteractiveElement, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div, hsla, linear_color_stop,
     App, BoxShadow, ElementId, RenderOnce, Role, StatefulInteractiveElement, SpringAnimation, SpringConfig, TextRun, Window,
     AnimationExt, Pixels, canvas, linear_gradient, px,
 };
@@ -29,11 +30,78 @@ pub fn quiet_button(id: impl Into<ElementId>, cx: &App) -> Button {
     let theme = gpui_kit::component::ActiveTheme::theme(cx);
     Button::new(id)
         .small()
-        .rounded(px(6.))
+        .rounded(px(7.))
         .custom(ButtonCustomVariant::new(cx)
             .foreground(theme.muted_foreground)
             .hover(theme.foreground.opacity(0.08))
             .active(theme.foreground.opacity(0.13)))
+}
+
+/// A raised, bordered push button for secondary actions in cards and dialogs.
+pub fn action_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    let theme = gpui_kit::component::ActiveTheme::theme(cx);
+    Button::new(id)
+        .small()
+        .outline()
+        .h(px(28.))
+        .px_2p5()
+        .rounded(px(7.))
+        .border_color(theme.border.opacity(0.85))
+        .shadow_xs()
+}
+
+/// A primary filled button with matching height, rounding, and subtle elevation.
+pub fn primary_button(id: impl Into<ElementId>) -> Button {
+    Button::new(id)
+        .small()
+        .primary()
+        .h(px(28.))
+        .px_3()
+        .rounded(px(7.))
+        .shadow_xs()
+}
+
+/// A restrained destructive button for in-page actions: soft red fill, red border, red ink.
+pub fn danger_button(id: impl Into<ElementId>) -> Button {
+    Button::new(id)
+        .small()
+        .danger()
+        .outline()
+        .h(px(28.))
+        .px_2p5()
+        .rounded(px(7.))
+}
+
+/// A recessed 28px text field for settings cards and dialogs.
+///
+/// Note: `Input::h()` in `gpui-component` only applies to multi-line inputs, so single-line
+/// height must be set through `Styled::style().size.height`.
+pub fn text_input(state: &Entity<InputState>, cx: &App) -> Input {
+    let theme = gpui_kit::component::ActiveTheme::theme(cx);
+    let mut input = Input::new(state)
+        .small()
+        .px_2p5()
+        .rounded(px(7.))
+        .bg(theme.foreground.opacity(0.035))
+        .border_color(theme.border.opacity(0.75));
+    input.style().size.height = Some(px(28.).into());
+    input
+}
+
+/// A 28px search field that lines up with segmented controls and capsules in page toolbars.
+pub fn toolbar_search(state: &Entity<InputState>, cx: &App) -> Input {
+    let theme = gpui_kit::component::ActiveTheme::theme(cx);
+    let mut input = Input::new(state)
+        .small()
+        .cleanable(true)
+        .prefix(Icon::new(AnyIcon::Search).size(px(13.)).text_color(theme.muted_foreground))
+        .px_2p5()
+        .rounded_full()
+        .bg(theme.background)
+        .border_color(theme.border.opacity(0.7))
+        .shadow_xs();
+    input.style().size.height = Some(px(28.).into());
+    input
 }
 
 type SegmentHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
@@ -43,6 +111,7 @@ type SegmentHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 pub struct Segmented {
     id: ElementId,
     labels: Vec<SharedString>,
+    counts: Vec<Option<usize>>,
     selected: usize,
     on_select: SegmentHandler,
 }
@@ -54,7 +123,18 @@ impl Segmented {
         selected: usize,
         on_select: impl Fn(&usize, &mut Window, &mut App) + 'static,
     ) -> Self {
-        Self { id: id.into(), labels: labels.into_iter().map(Into::into).collect(), selected, on_select: Rc::new(on_select) }
+        Self {
+            id: id.into(),
+            labels: labels.into_iter().map(Into::into).collect(),
+            counts: Vec::new(),
+            selected,
+            on_select: Rc::new(on_select),
+        }
+    }
+
+    pub fn counts(mut self, counts: impl IntoIterator<Item = Option<usize>>) -> Self {
+        self.counts = counts.into_iter().collect();
+        self
     }
 }
 
@@ -63,11 +143,21 @@ impl RenderOnce for Segmented {
         use gpui_kit::component::ActiveTheme;
         let theme = cx.theme().clone();
         let font = window.text_style().font();
-        let widths = self.labels.iter().map(|label| {
-            window.text_system().shape_line(label.clone(), px(12.), &[TextRun {
-                len: label.len(), font: font.clone(), color: theme.foreground,
+        let mut medium_font = font.clone();
+        medium_font.weight = FontWeight::MEDIUM;
+        let widths = self.labels.iter().enumerate().map(|(i, label)| {
+            let label_w = window.text_system().shape_line(label.clone(), px(12.), &[TextRun {
+                len: label.len(), font: medium_font.clone(), color: theme.foreground,
                 background_color: None, underline: None, strikethrough: None,
-            }], None).width + px(24.)
+            }], None).width;
+            let count_w = self.counts.get(i).copied().flatten().map_or(px(0.), |n| {
+                let s = SharedString::from(n.to_string());
+                px(5.) + window.text_system().shape_line(s.clone(), px(11.), &[TextRun {
+                    len: s.len(), font: font.clone(), color: theme.muted_foreground,
+                    background_color: None, underline: None, strikethrough: None,
+                }], None).width
+            });
+            label_w + count_w + px(24.)
         }).collect::<Vec<_>>();
         let count = self.labels.len();
         let selected = self.selected.min(count.saturating_sub(1));
@@ -85,6 +175,7 @@ impl RenderOnce for Segmented {
             handles.resize_with(count, || cx.focus_handle());
             handles.clone()
         });
+        let counts = self.counts;
         h_flex()
             .id(self.id)
             .role(Role::TabList)
@@ -93,10 +184,14 @@ impl RenderOnce for Segmented {
             .h(px(28.))
             .p(px(3.))
             .rounded_full()
-            .bg(theme.foreground.opacity(0.045))
+            .bg(theme.foreground.opacity(0.055))
             .children((count > 0).then(|| {
                 div().absolute().top(px(3.)).h(px(22.)).rounded_full()
-                    .bg(theme.background).shadow_xs()
+                    .bg(theme.background)
+                    .shadow(vec![
+                        BoxShadow::new(px(0.), px(0.), theme.foreground.opacity(0.06)).spread_radius(px(0.5)),
+                        BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.08)).blur_radius(px(2.)),
+                    ])
                     .with_spring("segment-pill", SpringAnimation::new(ui_spring()).to(selected as f32), move |el, value| {
                         let value = value.clamp(0., (count - 1) as f32);
                         let left = value.floor() as usize;
@@ -111,18 +206,26 @@ impl RenderOnce for Segmented {
                 let on_key = self.on_select.clone();
                 let clicked_focus = focus[index].clone();
                 let key_focus = focus.clone();
+                let is_selected = index == selected;
+                let item_count = counts.get(index).copied().flatten();
+                let aria = match item_count {
+                    Some(n) => SharedString::from(format!("{label} {n}")),
+                    None => label.clone(),
+                };
                 h_flex()
                     .id(index)
                     .role(Role::Tab)
-                    .aria_label(label.clone())
-                    .aria_selected(index == selected)
+                    .aria_label(aria)
+                    .aria_selected(is_selected)
                     .track_focus(&focus[index])
-                    .w(widths[index]).h_full().justify_center().rounded_full()
+                    .w(widths[index]).h_full().justify_center().gap(px(5.)).rounded_full()
                     .text_size(px(12.))
-                    .text_color(if index == selected { theme.foreground } else { theme.muted_foreground })
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.foreground.opacity(0.04)).text_color(theme.foreground))
-                    .active(|s| s.bg(theme.foreground.opacity(0.1)))
+                    .when(is_selected, |el| el.font_weight(FontWeight::MEDIUM).text_color(theme.foreground))
+                    .when(!is_selected, |el| {
+                        el.text_color(theme.muted_foreground)
+                            .hover(|s| s.bg(theme.foreground.opacity(0.04)).text_color(theme.foreground))
+                    })
+                    .active(|s| s.bg(theme.foreground.opacity(0.08)))
                     .focus_visible(|s| s.border_1().border_color(theme.ring))
                     .on_click(move |_, window, cx| {
                         window.focus(&clicked_focus, cx);
@@ -142,6 +245,14 @@ impl RenderOnce for Segmented {
                         cx.stop_propagation();
                     })
                     .child(label)
+                    .children(item_count.map(|n| {
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::NORMAL)
+                            .font_features(tabular())
+                            .text_color(if is_selected { theme.muted_foreground } else { theme.muted_foreground.opacity(0.7) })
+                            .child(n.to_string())
+                    }))
             }))
     }
 }
@@ -176,6 +287,11 @@ pub fn amber_color() -> Hsla {
     hsla(32. / 360., 0.95, 0.50, 1.)
 }
 
+/// The local proxy.
+pub fn inbound_color() -> Hsla {
+    hsla(145. / 360., 0.58, 0.42, 1.)
+}
+
 /// The window under the cards, sidebar included: one surface, so the sidebar is not a separate
 /// panel. In light mode a cool grey drifting from blue at the top left to lavender at the bottom
 /// right, with [`window_glow`] warming the top right corner.
@@ -199,7 +315,7 @@ pub fn sidebar_selection(theme: &Theme) -> Hsla {
 }
 
 pub fn node_background(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.secondary.opacity(0.5) } else { gpui_kit::rgb(0xf3f2f8).into() }
+    if theme.is_dark() { theme.secondary.opacity(0.5) } else { gpui_kit::rgb(0xf6f7fa).into() }
 }
 
 /// A white panel on the grey page: low-contrast border, faint shadow.
@@ -245,13 +361,33 @@ pub fn measure(height: Rc<Cell<f32>>) -> impl IntoElement {
 /// A label on the left, its value on the right, over a hairline.
 pub fn setting_row(label: &'static str, value: impl IntoElement, theme: &Theme) -> Div {
     h_flex()
-        .min_h(px(40.))
+        .min_h(px(42.))
         .py_2()
         .gap_4()
         .border_t_1()
         .border_color(theme.border.opacity(0.6))
         .child(div().flex_1().text_sm().child(label))
         .child(value)
+}
+
+/// A settings card whose top and bottom padding balance its header and last `setting_row`.
+pub fn setting_card(theme: &Theme) -> Div {
+    card(theme).px_4().pt_3p5().pb_1p5().gap_0()
+}
+
+/// A card header with a lit `tile_icon`, title, and optional trailing status or action.
+pub fn section_header(
+    icon: impl Into<Icon>,
+    color: Hsla,
+    title: impl Into<SharedString>,
+    trailing: Option<gpui_kit::AnyElement>,
+) -> Div {
+    h_flex()
+        .gap_2p5()
+        .pb_3()
+        .child(tile_icon(icon, color, 26.))
+        .child(div().flex_1().min_w_0().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title.into()))
+        .children(trailing)
 }
 
 /// A card's heading.

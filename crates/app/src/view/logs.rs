@@ -16,11 +16,10 @@ use app_state::core::Logs;
 use app_state::core::logs::{Level, Line, Query};
 use app_state::format;
 use gpui_kit::base::ScrollBounce;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Selectable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnimationExt, AnyElement, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, FollowMode, FontWeight, HighlightStyle,
@@ -453,9 +452,9 @@ impl LogsView {
                 .child(div().text_color(theme.muted_foreground).child(Icon::new(IconName::Close).size(px(12.))))
         });
         let pause = if self.paused {
-            Button::new("log-pause").small().primary().icon(IconName::Play).label("继续")
+            widgets::primary_button("log-pause").rounded_full().icon(IconName::Play).label("继续")
         } else {
-            widgets::quiet_button("log-pause", cx).icon(IconName::Pause).label("暂停")
+            widgets::action_button("log-pause", cx).rounded_full().icon(IconName::Pause).label("暂停")
         }
         .tooltip(if self.paused { "继续跟随" } else { "暂停跟随" })
         .disabled(!running)
@@ -494,7 +493,7 @@ impl LogsView {
         h_flex()
             .gap_2()
             .child(self.level_picker(default, cx))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.search).small().cleanable(true)))
+            .child(div().flex_1().min_w_0().child(widgets::toolbar_search(&self.search, cx)))
             .children(conn)
             .child(pause)
             .child(h_flex().gap_0p5().child(wrap).child(copy).child(export).child(clear))
@@ -914,7 +913,7 @@ fn downloads() -> PathBuf {
     if downloads.is_dir() { downloads } else { home }
 }
 
-/// A quiet capsule that opens a menu: the same as the connection page's sort picker.
+/// A tactile capsule that opens a menu: matches the connection page's sort picker.
 fn capsule(icon: AnyIcon, label: String, open: bool, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     h_flex()
@@ -924,10 +923,13 @@ fn capsule(icon: AnyIcon, label: String, open: bool, cx: &App) -> impl IntoEleme
         .pr_2()
         .gap_1p5()
         .rounded_full()
-        .bg(theme.foreground.opacity(if open { 0.09 } else { 0.045 }))
+        .border_1()
+        .border_color(if open { theme.primary.opacity(0.6) } else { theme.border.opacity(0.7) })
+        .bg(theme.background)
+        .shadow_xs()
         .text_size(px(12.))
         .cursor_pointer()
-        .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+        .hover(|s| s.border_color(theme.border))
         .child(div().text_color(theme.muted_foreground).child(Icon::new(icon).size(px(13.))))
         .child(label)
         .child(div().text_color(theme.muted_foreground).child(Icon::new(IconName::ChevronDown).size(px(12.))))

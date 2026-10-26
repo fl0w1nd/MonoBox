@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use super::details::{self, Details};
-use super::widgets::{AnyIcon, halo_dot};
+use super::widgets::{AnyIcon, dot, halo_dot};
 use crate::model::Model;
 
 const WIDTH: f32 = 400.;
@@ -33,9 +33,19 @@ pub fn capsule(model: &Entity<Model>, events: &[Event]) -> impl IntoElement {
 
 fn trigger(count: usize, open: bool, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
-    let (label, color): (SharedString, _) = match count {
-        0 => ("无事件".into(), theme.muted_foreground),
-        n => (format!("{n} 个事件").into(), theme.danger),
+    let (label, indicator, bg, text_color): (SharedString, AnyElement, _, _) = match count {
+        0 => (
+            "无事件".into(),
+            dot(theme.muted_foreground.opacity(0.55)).size(px(5.)).into_any_element(),
+            theme.foreground.opacity(if open { 0.08 } else { 0.04 }),
+            theme.muted_foreground.opacity(0.85),
+        ),
+        n => (
+            format!("{n} 个事件").into(),
+            halo_dot(theme.danger).into_any_element(),
+            theme.danger.opacity(if open { 0.14 } else { 0.09 }),
+            theme.foreground,
+        ),
     };
     h_flex()
         .id("events-capsule")
@@ -46,13 +56,13 @@ fn trigger(count: usize, open: bool, cx: &App) -> impl IntoElement {
         .pr_2p5()
         .gap_1p5()
         .rounded_full()
-        .bg(theme.foreground.opacity(if open { 0.1 } else { 0.06 }))
+        .bg(bg)
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
-        .text_color(if count == 0 { theme.muted_foreground } else { theme.foreground })
+        .text_color(text_color)
         .cursor_pointer()
-        .hover(|s| s.bg(theme.foreground.opacity(0.1)))
-        .child(halo_dot(color))
+        .hover(|s| s.bg(if count == 0 { theme.foreground.opacity(0.08) } else { theme.danger.opacity(0.14) }))
+        .child(indicator)
         .child(label)
 }
 

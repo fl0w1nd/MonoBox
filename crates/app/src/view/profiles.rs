@@ -3,7 +3,6 @@
 
 use app_state::format;
 use app_state::profiles::{Profile, ProfileId};
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -13,7 +12,7 @@ use gpui_kit::{
 };
 
 use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
-use super::widgets::{AnyIcon, card, quiet_button, sky_color, tag, teal_color, tile_icon};
+use super::widgets::{AnyIcon, card, primary_button, quiet_button, sky_color, tag, teal_color, tile_icon};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -27,6 +26,8 @@ pub fn profiles(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &App) -> An
     let model_ = model.clone();
     let update_all = any_remote.then(|| {
         quiet_button("update-all", cx)
+            .h(px(28.))
+            .px_2p5()
             .icon(Icon::new(IconName::RefreshCw))
             .label("全部更新")
             .disabled(m.list.iter().filter(|p| p.remote().is_some()).all(|p| m.updating.contains(&p.id)))
@@ -34,21 +35,20 @@ pub fn profiles(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &App) -> An
     });
     let model_ = model.clone();
     let import = quiet_button("import", cx)
+        .h(px(28.))
+        .px_2p5()
         .icon(Icon::new(AnyIcon::FileDown))
         .label("导入文件…")
         .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.import(cx)));
     let model_ = model.clone();
-    let new = Button::new("new-profile")
-        .small()
-        .primary()
+    let new = primary_button("new-profile")
         .icon(IconName::Plus)
         .label("新建配置")
         .on_click(move |_, window, cx| open_new(model_.clone(), window, cx));
 
     let count = m.list.len();
     let rows = m.list.iter().enumerate().flat_map(|(i, profile)| {
-        // Inset to the text, as the system's grouped lists do.
-        let separator = (i > 0).then(|| div().h(px(1.)).ml(px(16. + CHECK + 10. + ROW_ICON + 12.)).bg(theme.border.opacity(0.6)).into_any_element());
+        let separator = (i > 0).then(|| div().h(px(1.)).bg(theme.border.opacity(0.55)).into_any_element());
         separator.into_iter().chain(std::iter::once(row(model, m, profile, i, count, theme, cx)))
     });
 

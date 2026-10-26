@@ -11,13 +11,13 @@ use std::time::Duration;
 use app_state::format;
 use app_state::outline::{Entries, Field, Item, Location, Outline, Rule, Shown};
 use app_state::profiles::ProfileId;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ListAlignment,
-    ListOffset, ListState, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, hsla,
+    ListOffset, ListSizingBehavior, ListState, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, hsla,
     list, px, relative,
 };
 
@@ -34,8 +34,6 @@ const ROW_VALUES: usize = 4;
 const TILE_MIN: f32 = 140.;
 /// Where a row's text starts in its group: past the avatar or the number. Dividers start here.
 const TEXT_INSET: f32 = 12. + 28. + 12.;
-/// The card's height when the window is short; otherwise it takes the space left.
-const MIN_HEIGHT: f32 = 360.;
 
 /// Pages after the summary: id, title, the top-level keys on it. The rest go to "其他".
 const PAGES: &[(&str, &str, &[&str])] = &[
@@ -223,7 +221,6 @@ fn part_count(outline: &Outline, part: Part, query: &str) -> (usize, usize) {
 
 /// One line of a page's list. Numbers index the outline: section, list, entry.
 enum Row {
-    Summary,
     /// A section's heading, or a list's.
     Heading(usize, Option<usize>),
     /// A section's own settings.
@@ -403,12 +400,12 @@ impl PreviewView {
             return;
         }
         self.rows = Rc::new(if self.page == "summary" {
-            vec![Row::Summary, Row::End]
+            Vec::new()
         } else {
             let (_, shown, tabbed) = self.shown(outline);
             rows(outline, &shown, !tabbed, self.kind.as_deref(), &self.query)
         });
-        self.list.reset(self.rows.len());
+        self.list.reset_with_uniform_height(self.rows.len(), px(52.));
         self.built = Some(key);
     }
 
@@ -524,7 +521,7 @@ impl PreviewView {
                     }))
                 }))
         });
-        (tabs.is_some() || chips.is_some()).then(|| v_flex().px_4().pt_3().pb_3().gap_2p5().children(tabs).children(chips).into_any_element())
+        (tabs.is_some() || chips.is_some()).then(|| v_flex().flex_shrink_0().px_4().pt_3().pb_3().gap_2p5().children(tabs).children(chips).into_any_element())
     }
 }
 
@@ -552,15 +549,11 @@ impl Render for PreviewView {
         };
         let pages = pages(&outline);
         let selected = pages.iter().position(|p| p.id == self.page).unwrap_or(0);
-        let labels: Vec<SharedString> = pages
-            .iter()
-            .map(|p| match p.count(&outline) {
-                0 => p.title.into(),
-                n => format!("{} {n}", p.title).into(),
-            })
-            .collect();
+        let labels: Vec<SharedString> = pages.iter().map(|p| SharedString::from(p.title)).collect();
+        let counts: Vec<Option<usize>> = pages.iter().map(|p| Some(p.count(&outline)).filter(|&n| n > 0)).collect();
         let ids: Vec<&'static str> = pages.iter().map(|p| p.id).collect();
-        let tabs = Segmented::new("preview-pages", labels, selected, cx.listener(move |this, index: &usize, _, cx| this.show(ids[*index], cx)));
+        let tabs = Segmented::new("preview-pages", labels, selected, cx.listener(move |this, index: &usize, _, cx| this.show(ids[*index], cx)))
+            .counts(counts);
 
         let status = match &check {
             None => capsule(Icon::new(AnyIcon::Clock), "校验中", grey_color()),
@@ -570,32 +563,46 @@ impl Render for PreviewView {
         self.page = pages[selected].id;
         self.build(&outline, cx);
         let toolbar = self.toolbar(&outline, &theme, cx);
-        let view = cx.entity().downgrade();
-        let rows = list(self.list.clone(), move |ix, _, cx| {
-            view.update(cx, |this, cx| this.render_row(ix, cx)).unwrap_or_else(|_| div().into_any_element())
-        })
-        .size_full();
+        let body = if self.page == "summary" {
+            div().id("preview-summary").min_h_0().overflow_y_scroll()
+                .child(self.summary(&outline, &theme, cx)).into_any_element()
+        } else {
+            let view = cx.entity().downgrade();
+            let rows = list(self.list.clone(), move |ix, _, cx| {
+                view.update(cx, |this, cx| this.render_row(ix, cx)).unwrap_or_else(|_| div().into_any_element())
+            })
+            .with_sizing_behavior(ListSizingBehavior::Infer)
+            .w_full()
+            .min_h_0();
+            v_flex().id("preview-rows").min_h_0().overflow_hidden()
+                .child(rows).vertical_scrollbar(&self.list).into_any_element()
+        };
         // The summary has nothing to search.
         let search = (self.page != "summary").then(|| {
-            div().w(px(200.)).child(Input::new(&self.search).small().cleanable(true).prefix(Icon::new(AnyIcon::Search).small()))
+            div().w(px(200.)).child(
+                super::widgets::text_input(&self.search, cx)
+                    .h(px(28.))
+                    .cleanable(true)
+                    .prefix(Icon::new(AnyIcon::Search).size(px(13.)).text_color(theme.muted_foreground)),
+            )
         });
 
         card(&theme)
             .id("preview")
             .role(Role::Group)
             .aria_label("配置内容")
-            .flex_1()
-            .min_h(px(MIN_HEIGHT))
+            .min_h_0()
+            .max_h_full()
             .p_0()
             .gap_0()
-            .child(h_flex().px_4().py_3().gap_3().child(tabs).child(div().flex_1()).children(search).child(status))
+            .child(h_flex().flex_shrink_0().px_4().py_3().gap_3().child(tabs).child(div().flex_1()).children(search).child(status))
             .children(match check {
                 Some(Err(error)) => Some(problem("sing-box check", &error, &theme)),
                 _ => None,
             })
-            .child(div().h(px(1.)).bg(theme.border.opacity(0.6)))
+            .child(div().flex_shrink_0().h(px(1.)).bg(theme.border.opacity(0.6)))
             .children(toolbar)
-            .child(div().id("preview-rows").flex_1().min_h_0().child(rows).vertical_scrollbar(&self.list))
+            .child(body)
             .into_any_element()
     }
 }
@@ -611,7 +618,6 @@ impl PreviewView {
         let theme = cx.theme().clone();
         let theme = &theme;
         match *row {
-            Row::Summary => self.summary(&outline, theme, cx),
             Row::Heading(s, l) => {
                 let section = &outline.sections[s];
                 let (name, icon, color, count) = match l {
@@ -685,8 +691,10 @@ impl PreviewView {
         }
         if let Some(n) = count("route", "rules") {
             let (icon, color) = style("route", Some("rules"));
-            let sets = count("route", "rule_set").map(|n| format!("规则集 {n}")).unwrap_or_default();
-            tiles.push(self.tile("route", icon, color, "路由", format!("{n} 条规则"), foot(sets, theme), theme, cx));
+            let detail = count("route", "rule_set")
+                .map(|n| format!("规则集 {n}"))
+                .unwrap_or_default();
+            tiles.push(self.tile("route", icon, color, "路由", format!("{n} 条规则"), foot(detail, theme), theme, cx));
         }
         if let Some(n) = count("dns", "rules") {
             let (icon, color) = style("dns", Some("rules"));
@@ -694,26 +702,9 @@ impl PreviewView {
             tiles.push(self.tile("dns", icon, color, "DNS", format!("{n} 条规则"), foot(servers, theme), theme, cx));
         }
 
-        let field = |section: &str, key: &str| outline.section(section)?.fields.iter().find(|f| f.key == key).cloned();
-        let facts: Vec<_> = [
-            ("默认出站", field("route", "final")),
-            ("默认 DNS", field("dns", "final")),
-            ("DNS 策略", field("dns", "strategy")),
-            ("日志级别", field("log", "level")),
-        ]
-        .into_iter()
-        .filter_map(|(label, field)| {
-            let field = field?;
-            let label = div().text_xs().text_color(theme.muted_foreground).child(label);
-            Some((label.into_any_element(), self.value(&field, ROW_REFS, outline, theme, cx)))
-        })
-        .collect();
-
         v_flex()
             .p_4()
-            .gap_4()
             .child(h_flex().flex_wrap().gap_3().children(tiles))
-            .when(!facts.is_empty(), |el| el.child(fact_strip(facts, theme)))
             .into_any_element()
     }
 
@@ -741,9 +732,11 @@ impl PreviewView {
             .p_3p5()
             .gap_2p5()
             .rounded(px(10.))
+            .border_1()
+            .border_color(theme.border.opacity(0.55))
             .bg(background)
             .cursor_pointer()
-            .hover(|s| s.bg(background.blend(theme.foreground.opacity(0.035))))
+            .hover(|s| s.bg(background.blend(theme.foreground.opacity(0.03))).border_color(theme.border.opacity(0.85)))
             .on_click(cx.listener(move |this, _, _, cx| this.show(page, cx)))
             .child(
                 h_flex()
@@ -1014,7 +1007,7 @@ fn fact_strip(facts: Vec<(AnyElement, AnyElement)>, theme: &Theme) -> AnyElement
                 .gap_1()
                 .when(i > 0, |el| el.border_l_1().border_color(theme.border.opacity(0.6)))
                 .child(label)
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).min_w_0().truncate().child(value))
+                .child(h_flex().min_h(px(22.)).items_center().text_sm().font_weight(FontWeight::MEDIUM).min_w_0().truncate().child(value))
         }))
         .into_any_element()
 }
@@ -1026,11 +1019,13 @@ fn composition(kinds: &[(String, usize)], theme: &Theme) -> AnyElement {
         .gap_1p5()
         .child(
             h_flex()
-                .h(px(4.))
-                .gap(px(1.5))
-                .rounded_full()
-                .overflow_hidden()
-                .children(kinds.iter().map(|(kind, n)| div().h_full().w(relative(*n as f32 / total as f32)).bg(name_color(kind)))),
+                .h(px(5.))
+                .gap(px(2.))
+                .children(
+                    kinds
+                        .iter()
+                        .map(|(kind, n)| div().h_full().min_w(px(6.)).rounded_full().w(relative(*n as f32 / total as f32)).bg(name_color(kind))),
+                ),
         )
         .child(
             h_flex()
@@ -1053,7 +1048,7 @@ fn composition(kinds: &[(String, usize)], theme: &Theme) -> AnyElement {
 /// A tile's last line, as tall as a composition, so tiles in a row end level.
 fn foot(text: String, theme: &Theme) -> AnyElement {
     div()
-        .h(px(4. + 6. + 16.))
+        .h(px(5. + 6. + 16.))
         .flex()
         .items_end()
         .child(div().min_w_0().text_xs().text_color(theme.muted_foreground).truncate().child(text))
