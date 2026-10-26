@@ -86,11 +86,15 @@ message Status {
   uint32 pid = 5;
   // Why the running config differs from the profile.
   repeated string rewrites = 6;
+  // How this generation's process ended; unset again when the next one starts.
   optional ExitInfo last_exit = 7;
   string last_error = 8;
   reserved 9, 10, 11;
   // The overrides of the current process, ports as bound (unset before the first start).
   optional Overrides overrides = 12;
+  // FATAL because the running core exited on its own, not because a start failed. Its stderr is
+  // in last_exit; last_error is only how it ended.
+  bool crashed = 13;
 }
 
 message ApiEndpoint {

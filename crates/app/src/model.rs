@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use app_state::core::{Connections, Core, Logs, Snapshot};
-use app_state::events::{self, Event};
+use app_state::events::{self, Event, Report};
 use app_state::helper::{Connection, Helper};
 use app_state::installer::{self, Bundled, Outdated};
 use app_state::outline::{Outline, Schema};
@@ -117,8 +117,8 @@ impl Model {
     /// `last_panic`: what the panic hook left from the last run.
     pub fn new(helper: Helper, core: Core, profiles: Profiles, downloader: Downloader, last_panic: Option<&str>, cx: &mut Context<Self>) -> Self {
         mirror(helper.connection(), cx, |m, c, cx| {
-            if let Some((title, detail)) = events::crash(&m.connection, &c, m.installing) {
-                m.record(format::now_ms(), title, detail);
+            if let Some(report) = events::crash(&m.connection, &c, m.installing) {
+                m.record(format::now_ms(), report);
             }
             let reconnected = matches!(c, Connection::Connected { .. }) && !m.connected();
             m.connection = c;
@@ -162,8 +162,8 @@ impl Model {
             events: Vec::new(),
             next_event: 0,
         };
-        if let Some((at, panic)) = last_panic.and_then(events::last_panic) {
-            model.record(at, "gpui-box 上次运行时崩溃", panic);
+        if let Some((at, report)) = last_panic.and_then(events::last_panic) {
+            model.record(at, report);
         }
         if new_secret {
             model.save_settings();
@@ -176,9 +176,10 @@ impl Model {
         model
     }
 
-    fn record(&mut self, at: i64, title: &str, detail: String) {
-        tracing::warn!(title, detail, "event");
-        self.events.insert(0, Event { id: self.next_event, at, title: title.to_owned(), detail });
+    fn record(&mut self, at: i64, report: Report) {
+        tracing::warn!(title = report.title, detail = report.detail, "event");
+        let Report { title, detail, log, logs } = report;
+        self.events.insert(0, Event { id: self.next_event, at, title: title.to_owned(), detail, log, logs });
         self.next_event += 1;
     }
 

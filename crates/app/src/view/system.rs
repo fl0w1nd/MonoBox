@@ -1,9 +1,9 @@
 //! The system page: GPUI-Box Helper (state, version, update, reinstall, uninstall; it installs
 //! sing-box too, whose version the core page shows), and where the logs are.
 
-use std::path::PathBuf;
 
 use app_state::helper::Connection;
+use app_state::events::Logs;
 use app_state::installer;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable, Theme, h_flex, v_flex};
@@ -14,6 +14,7 @@ use gpui_kit::{
     div,
 };
 
+use super::details::log_dir;
 use super::widgets::{AnyIcon, badge, card, card_title, halo_dot, setting_row, sky_color, tag};
 use crate::model::Model;
 
@@ -127,10 +128,9 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
 }
 
 fn logs(model: &Entity<Model>, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let entries = [
-        ("app-logs", "应用", "~/Library/Logs/gpui-box", home.join("Library/Logs/gpui-box")),
-        ("helper-logs", "Helper 与内核", installer::INSTALLED_LOGS, PathBuf::from(installer::INSTALLED_LOGS)),
+        ("app-logs", "应用", "~/Library/Logs/gpui-box", log_dir(Logs::App)),
+        ("helper-logs", "Helper 与内核", installer::INSTALLED_LOGS, log_dir(Logs::Helper)),
     ];
     card(theme).id("logs").role(Role::Group).aria_label("日志").gap_0().child(div().pb_3().child(card_title("日志", theme))).children(
         entries.into_iter().map(|(id, label, shown, dir)| {

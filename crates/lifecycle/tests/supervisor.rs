@@ -262,6 +262,8 @@ async fn first_start_failure_is_fatal_with_stderr() {
     let status = h.status();
     assert_eq!(status.state, CoreState::Fatal);
     assert!(status.last_exit.unwrap().stderr_tail.contains("bind"));
+    assert!(!status.crashed, "a failed start, not a crash");
+    assert!(status.last_error.unwrap().contains("address already in use"), "its last line names the cause");
     assert_eq!(h.intent(), Intent::default(), "nothing became last good");
 }
 
@@ -272,7 +274,9 @@ async fn a_crash_is_final_and_clears_the_running_intent() {
 
     h.fake.crash(first.pid.unwrap());
     let crashed = h.wait_state(|s| *s == CoreState::Fatal).await;
-    assert!(crashed.last_error.unwrap().contains("panic: boom"));
+    assert_eq!(crashed.last_error.as_deref(), Some("核心已退出，退出码 2"), "the reason only");
+    assert!(crashed.last_exit.as_ref().unwrap().stderr_tail.contains("panic: boom"));
+    assert!(crashed.crashed);
     assert!(crashed.endpoint.is_none());
     assert_eq!(h.downs.take(), [DownReason::Exited]);
     assert!(!h.intent().running, "a later helperd start does not bring it back");

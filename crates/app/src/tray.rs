@@ -3,6 +3,7 @@
 //! as they are, as in the official clients.
 
 use gpui_kit::{App, AppContext, Context, Entity};
+use app_state::helper::Connection;
 use helper_api::proto::CoreState;
 use tokio::sync::mpsc;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
@@ -91,12 +92,14 @@ pub struct TrayView {
 
 impl Model {
     fn clone_view(&self) -> TrayView {
-        let status = match self.core_state() {
-            None => "Helper 未连接".to_owned(),
-            Some(CoreState::Started) => format!("运行中 · {}", self.selected_profile().map_or("", |p| p.name.as_str())),
-            Some(CoreState::Stopped) => "已停止".into(),
-            Some(CoreState::Fatal) => "核心已失败".into(),
-            Some(_) => "处理中…".into(),
+        let status = match &self.connection {
+            Connection::Connected { status, .. } => match status.state() {
+                CoreState::Started => format!("运行中 · {}", self.selected_profile().map_or("", |p| p.name.as_str())),
+                CoreState::Stopped => "已停止".into(),
+                CoreState::Fatal => crate::view::fatal_text(status).into(),
+                _ => "处理中…".into(),
+            },
+            _ => "Helper 未连接".to_owned(),
         };
         TrayView {
             status,

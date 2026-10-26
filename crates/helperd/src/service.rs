@@ -116,6 +116,7 @@ pub fn to_proto(status: &supervisor::Status) -> proto::Status {
         }),
         last_error: status.last_error.clone().unwrap_or_default(),
         overrides: status.overrides.as_ref().map(overrides_to_proto),
+        crashed: status.crashed,
     }
 }
 

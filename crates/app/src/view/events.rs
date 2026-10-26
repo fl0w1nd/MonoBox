@@ -1,16 +1,17 @@
 //! The event capsule in the title bar, after Surge's: how many things went wrong, and a click
-//! lists them, newest first.
+//! lists them, newest first. An event with a log opens its details.
 
 use app_state::events::Event;
 use app_state::format;
-use gpui_kit::base::Popover;
+use gpui_kit::base::{Popover, PopoverState};
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Anchor, AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+    Anchor, AnyElement, App, Entity, WeakEntity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
 
+use super::details::{self, Details};
 use super::widgets::{AnyIcon, halo_dot};
 use crate::model::Model;
 
@@ -24,7 +25,10 @@ pub fn capsule(model: &Entity<Model>, events: &[Event]) -> impl IntoElement {
         .anchor(Anchor::TopLeft)
         .offset(px(6.))
         .trigger_with(move |open, _, cx| trigger(count, open, cx).into_any_element())
-        .content(move |_, _, cx| list(&model, &events, cx.theme()))
+        .content(move |_, _, cx| {
+            let popover = cx.entity().downgrade();
+            list(&model, &popover, &events, cx.theme())
+        })
 }
 
 fn trigger(count: usize, open: bool, cx: &App) -> impl IntoElement {
@@ -52,7 +56,7 @@ fn trigger(count: usize, open: bool, cx: &App) -> impl IntoElement {
         .child(label)
 }
 
-fn list(model: &Entity<Model>, events: &[Event], theme: &Theme) -> AnyElement {
+fn list(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, events: &[Event], theme: &Theme) -> AnyElement {
     let header = h_flex()
         .px_3()
         .pt_2p5()
@@ -75,7 +79,7 @@ fn list(model: &Entity<Model>, events: &[Event], theme: &Theme) -> AnyElement {
                     .child("全部清除"),
             )
         });
-    let rows = events.iter().map(|event| row(model, event, theme));
+    let rows = events.iter().map(|event| row(model, popover, event, theme));
     v_flex()
         .id("events-surface")
         .role(Role::List)
@@ -98,8 +102,14 @@ fn list(model: &Entity<Model>, events: &[Event], theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-fn row(model: &Entity<Model>, event: &Event, theme: &Theme) -> impl IntoElement {
-    let (model, id) = (model.clone(), event.id);
+fn row(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, event: &Event, theme: &Theme) -> impl IntoElement {
+    let (dismiss, id) = (model.clone(), event.id);
+    let details = event.log.clone().map(|log| Details {
+        title: event.title.clone().into(),
+        reason: event.detail.clone().into(),
+        log: Some(log.into()),
+        logs: event.logs,
+    });
     // A crash from an earlier run may be from another day.
     let today = format::date_time(event.at).get(..10) == format::date_time(format::now_ms()).get(..10);
     let at = if today { format::clock(event.at) } else { format::date_time(event.at) };
@@ -113,6 +123,14 @@ fn row(model: &Entity<Model>, event: &Event, theme: &Theme) -> impl IntoElement 
         .gap_2p5()
         .rounded_md()
         .hover(|s| s.bg(theme.list_hover))
+        .when_some(details, |el, details| {
+            let (model, popover) = (model.clone(), popover.clone());
+            el.cursor_pointer().on_click(move |_, window, cx| {
+                // The list would stay over the dialog.
+                let _ = popover.update(cx, |p, cx| p.dismiss(window, cx));
+                details::open(model.clone(), details.clone(), window, cx);
+            })
+        })
         .child(div().pt(px(2.)).flex_shrink_0().text_color(theme.danger).child(Icon::new(AnyIcon::TriangleAlert).size(px(14.))))
         .child(
             v_flex()
@@ -147,7 +165,10 @@ fn row(model: &Entity<Model>, event: &Event, theme: &Theme) -> impl IntoElement 
                 .cursor_pointer()
                 .text_color(theme.muted_foreground)
                 .hover(|s| s.bg(theme.foreground.opacity(0.08)))
-                .on_click(move |_, _, cx| model.update(cx, |m, cx| m.dismiss_event(id, cx)))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    dismiss.update(cx, |m, cx| m.dismiss_event(id, cx));
+                })
                 .child(Icon::new(IconName::Close).size(px(13.))),
         )
 }

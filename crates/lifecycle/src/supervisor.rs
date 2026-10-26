@@ -113,8 +113,11 @@ pub struct Status {
     pub rewrites: Vec<Rewrite>,
     /// The overrides with the ports bound, from the start of a process until it is replaced.
     pub overrides: Option<Overrides>,
+    /// How the current generation's process ended; cleared when the next one starts.
     pub last_exit: Option<ExitInfo>,
     pub last_error: Option<String>,
+    /// `Fatal` because the running core exited on its own, not because a start failed.
+    pub crashed: bool,
 }
 
 impl Status {
@@ -250,6 +253,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             overrides: None,
             last_exit: None,
             last_error: None,
+            crashed: false,
         });
         let handle = Handle { tx, status: status_rx, work_dir: work_dir.clone() };
         let supervisor = Self {
@@ -427,6 +431,8 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             s.pid = None;
             s.rewrites = runtime.rewrites.clone();
             s.overrides = Some(runtime.overrides.clone());
+            s.last_exit = None;
+            s.crashed = false;
         });
         let mut process = match self.launcher.spawn(&runtime.config).await {
             Ok(process) => process,
@@ -440,7 +446,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             tokio::select! {
                 exit = process.wait() => {
                     self.set(|s| s.last_exit = Some(exit.clone()));
-                    return Err(self.fail(Error::Start(exit_message(&exit))));
+                    return Err(self.fail(Error::Start(start_error(&exit))));
                 }
                 command = self.rx.recv() => match command {
                     Some(Command::Stop { reply }) => {
@@ -512,8 +518,9 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             s.state = CoreState::Fatal;
             s.endpoint = None;
             s.pid = None;
-            s.last_error = Some(exit_message(&exit));
+            s.last_error = Some(exit_reason(&exit));
             s.last_exit = Some(exit);
+            s.crashed = true;
         });
     }
 
@@ -581,15 +588,22 @@ async fn terminate<P: CoreProcess>(process: &mut P, timeout: Duration) -> ExitIn
     }
 }
 
-fn exit_message(exit: &ExitInfo) -> String {
-    let how = match (exit.code, exit.signal) {
+/// How the core ended. Its stderr stays in [`ExitInfo`]; after a crash it is mostly ordinary log.
+fn exit_reason(exit: &ExitInfo) -> String {
+    match (exit.code, exit.signal) {
         (_, Some(signal)) => format!("核心被信号 {signal} 终止"),
         (Some(code), None) => format!("核心已退出，退出码 {code}"),
         (None, None) => "核心已退出".to_owned(),
-    };
-    match exit.stderr_tail.trim() {
-        "" => how,
-        tail => format!("{how}: {tail}"),
+    }
+}
+
+/// A core that died while starting: how, and its last words, which name the cause
+/// (`FATAL[0000] start service: … address already in use`).
+fn start_error(exit: &ExitInfo) -> String {
+    let how = exit_reason(exit);
+    match exit.stderr_tail.lines().map(str::trim).rfind(|line| !line.is_empty()) {
+        Some(last) => format!("{how}: {last}"),
+        None => how,
     }
 }
 

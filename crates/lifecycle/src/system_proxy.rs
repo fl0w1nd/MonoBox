@@ -278,6 +278,7 @@ mod tests {
             overrides: port.map(|proxy_port| crate::supervisor::Overrides { proxy_port, ..Default::default() }),
             last_exit: None,
             last_error: None,
+            crashed: false,
         }
     }
 

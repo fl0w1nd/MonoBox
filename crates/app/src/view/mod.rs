@@ -5,6 +5,7 @@
 mod about;
 mod connections;
 mod core;
+mod details;
 mod events;
 mod logs;
 mod overview;
@@ -181,16 +182,24 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
         (danger.into(), danger_pressed.into(), danger_pressed.into());
 }
 
-pub(crate) fn state_text(status: &proto::Status) -> String {
-    match status.state() {
-        CoreState::Stopped => "已停止".into(),
-        CoreState::Checking => "检查配置…".into(),
-        CoreState::Starting => "启动中…".into(),
-        CoreState::Started => "运行中".into(),
-        CoreState::Replacing => "切换配置…".into(),
-        CoreState::Stopping => "停止中…".into(),
-        CoreState::Fatal => "已失败".into(),
+pub(crate) fn fatal_text(status: &proto::Status) -> &'static str {
+    if status.crashed { "核心崩溃" } else { "启动失败" }
+}
+
+/// What went wrong last, if anything: a crash, a failed start, a config that failed the check.
+pub(crate) fn failure(status: &proto::Status) -> Option<details::Details> {
+    let fatal = status.state() == CoreState::Fatal;
+    if !fatal && status.last_error.is_empty() {
+        return None;
     }
+    // Only a failure of this generation's process has its stderr there.
+    let log = status.last_exit.as_ref().filter(|_| fatal).map(|e| e.stderr_tail.trim()).filter(|tail| !tail.is_empty());
+    Some(details::Details {
+        title: fatal_text(status).into(),
+        reason: status.last_error.clone().into(),
+        log: log.map(|tail| tail.to_owned().into()),
+        logs: app_state::events::Logs::Helper,
+    })
 }
 
 /// The profile Start uses, as a field that opens the list of profiles. Picking one while the
@@ -241,7 +250,7 @@ fn core_badge(connection: &Connection, theme: &Theme) -> (&'static str, Hsla, Op
         Connection::Unreachable(_) => ("Helper 未连接", theme.danger, Some(Page::System)),
         Connection::Connected { status, .. } => match status.state() {
             CoreState::Started => ("运行中", theme.success, None),
-            CoreState::Fatal => ("启动异常", theme.danger, None),
+            CoreState::Fatal => (fatal_text(status), theme.danger, None),
             CoreState::Checking | CoreState::Starting | CoreState::Replacing => ("启动中…", idle, None),
             // The header's button says "停止中…"; a transient blink here only adds noise.
             CoreState::Stopped | CoreState::Stopping => ("未运行", idle, None),
@@ -376,7 +385,6 @@ impl MainView {
             CoreState::Stopping => "停止中…",
             CoreState::Checking | CoreState::Starting | CoreState::Replacing => "启动中…",
             _ if running => "停止",
-            CoreState::Fatal => "重新启动",
             _ => "启动",
         };
         let model = self.model.clone();

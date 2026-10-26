@@ -8,12 +8,12 @@ use app_state::format;
 use app_state::helper::Connection;
 use app_state::profiles::Profile;
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     ScrollHandle, StatefulInteractiveElement, Styled, div, px,
 };
-use helper_api::proto::CoreState;
 
 use super::widgets::{
     AnyIcon, amber_color, avatar, badge, bar, big_button, card, card_title, down_color, metric, node_background, sky_color,
@@ -21,7 +21,7 @@ use super::widgets::{
 };
 use super::picker::{Picker, PickerItem};
 use super::preview::PreviewView;
-use super::{MainView, Page, profile_picker, state_text};
+use super::{MainView, Page, details, profile_picker};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -478,51 +478,46 @@ fn stopped(
     let Connection::Connected { status, .. } = &m.connection else { return None };
     // Not a cached view: the page fades in, and a cached view would replay its first, faded frame.
     let preview = m.preview.is_some().then(|| preview.clone());
-    Some(v_flex().flex_1().gap_4().children(failure(status, theme)).child(launch(model, m, theme, cx)).children(preview))
+    Some(v_flex().flex_1().gap_4().children(failure(model, status, theme)).child(launch(model, m, theme, cx)).children(preview))
 }
 
-/// What went wrong with the last start or run: the state, the error and the core's last words.
-fn failure(status: &helper_api::proto::Status, theme: &Theme) -> Option<impl IntoElement> {
-    let failed = status.state() == CoreState::Fatal || !status.last_error.is_empty();
-    if !failed {
-        return None;
-    }
+/// What went wrong with the last start or run, on one line; the details open in a dialog.
+fn failure(model: &Entity<Model>, status: &helper_api::proto::Status, theme: &Theme) -> Option<impl IntoElement> {
+    let details = super::failure(status)?;
     let danger = theme.danger;
-    let stderr = status.last_exit.as_ref().map(|e| e.stderr_tail.clone()).filter(|tail| !tail.is_empty());
+    let model = model.clone();
+    let open = details.clone();
     Some(
-        v_flex()
+        h_flex()
             .id("core-failure")
             .role(Role::Group)
-            .aria_label("核心错误")
-            .p_4()
-            .gap_2()
+            .aria_label(details.title.clone())
+            .px_4()
+            .py_3()
+            .gap_3()
             .rounded_xl()
             .border_1()
             .border_color(danger.opacity(0.3))
             .bg(danger.opacity(0.05))
+            .child(div().flex_shrink_0().text_color(danger).child(Icon::new(AnyIcon::TriangleAlert).size(px(16.))))
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().text_color(danger).child(Icon::new(AnyIcon::TriangleAlert).size(px(15.))))
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(state_text(status))),
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(details.title.clone()))
+                    .when(!details.reason.is_empty(), |el| {
+                        let line = details.reason.lines().next().unwrap_or_default().to_owned();
+                        el.child(div().text_xs().text_color(theme.muted_foreground).truncate().child(line))
+                    }),
             )
-            .when(!status.last_error.is_empty(), |el| {
-                el.child(div().pl(px(23.)).text_sm().text_color(theme.foreground).child(status.last_error.clone()))
-            })
-            .children(stderr.map(|tail| {
-                div()
-                    .ml(px(23.))
-                    .p_3()
-                    .rounded_lg()
-                    .bg(theme.background.opacity(0.7))
-                    .border_1()
-                    .border_color(danger.opacity(0.12))
-                    .text_xs()
-                    .font_family("Menlo")
-                    .text_color(theme.muted_foreground)
-                    .whitespace_normal()
-                    .child(tail)
-            })),
+            .child(
+                Button::new("core-failure-details")
+                    .small()
+                    .outline()
+                    .label("详情")
+                    .on_click(move |_, window, cx| details::open(model.clone(), open.clone(), window, cx)),
+            ),
     )
 }
 
