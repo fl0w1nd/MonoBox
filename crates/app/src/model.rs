@@ -11,9 +11,9 @@ use app_state::core::{Connections, Core, Logs, Snapshot};
 use app_state::events::{self, Event, Report};
 use app_state::helper::{Connection, Helper};
 use app_state::installer::{self, Bundled, Outdated};
-use app_state::outline::{Outline, Schema};
+use app_state::outline::{Outline, Schema, Summary};
 use app_state::format;
-use app_state::profiles::{self as profiles, DEFAULT_API_PORT, DEFAULT_ID, DEFAULT_PROXY_PORT, Overrides, Profile, ProfileId, Profiles, Remote, Settings, Source};
+use app_state::profiles::{self as profiles, DEFAULT_API_PORT, DEFAULT_ID, DEFAULT_PROXY_PORT, Overrides, Place, Profile, ProfileId, Profiles, Remote, Settings, Source};
 use app_state::remote::{self, Downloader};
 use gpui_kit::{ClipboardItem, Context, PathPromptOptions, SharedString, Task};
 use helper_api::proto::{CoreState, SystemProxyState, WorkingDirectory};
@@ -58,6 +58,10 @@ pub struct Model {
     schema: Option<Arc<Schema>>,
     /// The selected profile laid out by that schema, and whether the core accepts it.
     pub preview: Option<Preview>,
+    /// What each profile holds, by that schema.
+    pub digests: HashMap<ProfileId, Digest>,
+    /// The last `sing-box check` of each profile, by content hash.
+    checks: HashMap<ProfileId, (u64, Result<(), String>)>,
     /// What went wrong, newest first (the event capsule).
     pub events: Vec<Event>,
     next_event: u64,
@@ -69,6 +73,12 @@ pub struct Preview {
     pub outline: Result<Arc<Outline>, String>,
     /// `None` while `sing-box check` runs.
     pub check: Option<Result<(), String>>,
+}
+
+pub struct Digest {
+    /// Of the content it was made from.
+    hash: u64,
+    pub summary: Result<Summary, String>,
 }
 
 #[derive(Clone)]
@@ -159,6 +169,8 @@ impl Model {
             work_dir: None,
             schema: None,
             preview: None,
+            digests: HashMap::new(),
+            checks: HashMap::new(),
             events: Vec::new(),
             next_event: 0,
         };
@@ -312,12 +324,19 @@ impl Model {
         }
         self.updating.retain(|id| self.list.iter().any(|p| p.id == *id));
         self.update_errors.retain(|id, _| self.list.iter().any(|p| p.id == *id));
+        self.checks.retain(|id, _| self.list.iter().any(|p| p.id == *id));
+        self.digests.retain(|id, _| self.list.iter().any(|p| p.id == *id));
         self.refresh_preview(cx);
     }
 
-    /// Lays out the selected profile again if it or its content changed, then has the bundled
-    /// core check it.
+    /// Lays out the selected profile again if it or its content changed, has the bundled core
+    /// check it, then summarizes the other profiles that changed.
     fn refresh_preview(&mut self, cx: &mut Context<Self>) {
+        self.lay_out_selected(cx);
+        self.refresh_digests(cx);
+    }
+
+    fn lay_out_selected(&mut self, cx: &mut Context<Self>) {
         let (Some(schema), Some(id)) = (self.schema.clone(), self.settings.selected) else {
             self.preview = None;
             return;
@@ -334,8 +353,11 @@ impl Model {
         }
         let outline = schema.outline(&content).map(Arc::new).map_err(|e| e.to_string());
         let parsed = outline.is_ok();
-        self.preview = Some(Preview { id, content: content.clone(), outline, check: None });
-        if !parsed {
+        let hash = hash(&content);
+        let checked = self.checks.get(&id).filter(|(h, _)| *h == hash).map(|(_, result)| result.clone());
+        let cached = checked.is_some();
+        self.preview = Some(Preview { id, content: content.clone(), outline, check: checked });
+        if !parsed || cached {
             return;
         }
         let check = self.checker();
@@ -343,10 +365,61 @@ impl Model {
             let checked = content.clone();
             let result = blocking(move || check(&checked)).await;
             this.update(cx, |m, cx| {
+                m.checks.insert(id, (hash, result.clone()));
                 if let Some(preview) = m.preview.as_mut().filter(|p| p.id == id && p.content == content) {
                     preview.check = Some(result);
                     cx.notify();
                 }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Summarizes the profiles whose content changed: the selected one from its preview, the
+    /// others on a background thread.
+    fn refresh_digests(&mut self, cx: &mut Context<Self>) {
+        let Some(schema) = self.schema.clone() else { return };
+        let mut stale = Vec::new();
+        for profile in &self.list {
+            let id = profile.id;
+            let content = match self.profiles.read(id) {
+                Ok(content) => content,
+                Err(error) => {
+                    self.digests.insert(id, Digest { hash: 0, summary: Err(error.to_string()) });
+                    continue;
+                }
+            };
+            let hash = hash(&content);
+            if self.digests.get(&id).is_some_and(|d| d.hash == hash) {
+                continue;
+            }
+            match self.preview.as_ref().filter(|p| p.id == id && p.content == content) {
+                Some(preview) => {
+                    let summary = preview.outline.as_ref().map(|o| o.summary()).map_err(Clone::clone);
+                    self.digests.insert(id, Digest { hash, summary });
+                }
+                None => stale.push((id, hash, content)),
+            }
+        }
+        if stale.is_empty() {
+            return;
+        }
+        let summarized = blocking(move || {
+            stale
+                .into_iter()
+                .map(|(id, hash, content)| (id, Digest { hash, summary: schema.outline(&content).map(|o| o.summary()).map_err(|e| e.to_string()) }))
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let digests = summarized.await;
+            this.update(cx, |m, cx| {
+                for (id, digest) in digests {
+                    if m.list.iter().any(|p| p.id == id) {
+                        m.digests.insert(id, digest);
+                    }
+                }
+                cx.notify();
             })
             .ok();
         })
@@ -704,8 +777,8 @@ impl Model {
         cx.notify();
     }
 
-    pub fn shift(&mut self, id: ProfileId, delta: isize, cx: &mut Context<Self>) {
-        if let Err(error) = self.profiles.shift(id, delta) {
+    pub fn place(&mut self, id: ProfileId, place: Place, cx: &mut Context<Self>) {
+        if let Err(error) = self.profiles.place(id, place) {
             self.fail(error.to_string());
         }
         self.reload(cx);
@@ -1032,6 +1105,13 @@ impl Model {
 
 /// Runs `f` on its own thread (it may wait on a dialog for minutes); the result is awaitable
 /// from any executor.
+fn hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
 fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> impl Future<Output = T> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {

@@ -139,6 +139,15 @@ pub fn outbound_kind(kind: &str) -> String {
 }
 
 /// Milliseconds since the Unix epoch.
+/// Where a profile comes from; each place adds its own facts after it.
+pub fn profile_kind(profile: &crate::profiles::Profile) -> &'static str {
+    match profile.remote() {
+        _ if profile.builtin => "内置",
+        Some(_) => "远程",
+        None => "本地",
+    }
+}
+
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
@@ -146,6 +155,15 @@ pub fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_kinds() {
+        use crate::profiles::{DEFAULT_ID, Profile, Remote, Source};
+        let profile = |id, source| Profile { id, name: "p".into(), builtin: id == DEFAULT_ID, source };
+        assert_eq!(profile_kind(&profile(DEFAULT_ID, Source::Local)), "内置");
+        assert_eq!(profile_kind(&profile(7, Source::Local)), "本地");
+        assert_eq!(profile_kind(&profile(7, Source::Remote(Remote::new("https://example.com", true, 60, 0)))), "远程");
+    }
 
     #[test]
     fn outbound_kinds() {

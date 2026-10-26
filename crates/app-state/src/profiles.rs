@@ -119,6 +119,13 @@ impl Remote {
     }
 }
 
+/// Where [`Profiles::place`] puts a profile: next to another one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Before(ProfileId),
+    After(ProfileId),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
     pub id: ProfileId,
@@ -318,16 +325,29 @@ impl Profiles {
         Ok(copy)
     }
 
-    /// Moves a profile `delta` places up (negative) or down; the built-in one stays first.
-    pub fn shift(&mut self, id: ProfileId, delta: isize) -> Result<(), Error> {
+    /// Moves a profile next to another; the built-in one stays first.
+    pub fn place(&mut self, id: ProfileId, place: Place) -> Result<(), Error> {
         let from = self.position(id)?;
-        let to = from.saturating_add_signed(delta).min(self.index.profiles.len() - 1);
-        if from == to {
+        let (Place::Before(target) | Place::After(target)) = place;
+        if target == id {
             return Ok(());
         }
         let entry = self.index.profiles.remove(from);
-        self.index.profiles.insert(to, entry);
-        self.save_index()
+        let to = match place {
+            _ if target == DEFAULT_ID => Ok(0),
+            Place::Before(target) => self.position(target),
+            Place::After(target) => self.position(target).map(|at| at + 1),
+        };
+        match to {
+            Ok(to) => {
+                self.index.profiles.insert(to, entry);
+                self.save_index()
+            }
+            Err(error) => {
+                self.index.profiles.insert(from, entry);
+                Err(error)
+            }
+        }
     }
 
     pub fn remove(&mut self, id: ProfileId) -> Result<(), Error> {
@@ -537,18 +557,28 @@ mod tests {
     }
 
     #[test]
-    fn shift_reorders_after_the_built_in_one() {
+    fn place_next_to_another_after_the_built_in_one() {
         let data = tempfile::tempdir().unwrap();
         let mut profiles = Profiles::open(data.path()).unwrap();
         let [a, b, c] = ["a", "b", "c"].map(|n| profiles.create(n, Source::Local, "{}").unwrap());
-        profiles.shift(c, -1).unwrap();
+        profiles.place(c, Place::Before(b)).unwrap();
         assert_eq!(names(&profiles), [DEFAULT, "a", "c", "b"]);
-        profiles.shift(a, -5).unwrap();
-        profiles.shift(b, 5).unwrap();
-        assert_eq!(names(&profiles), [DEFAULT, "a", "c", "b"]);
-        profiles.shift(a, 2).unwrap();
+        profiles.place(a, Place::After(b)).unwrap();
         assert_eq!(names(&profiles), [DEFAULT, "c", "b", "a"]);
-        assert!(matches!(profiles.shift(DEFAULT_ID, 1), Err(Error::BuiltIn)));
+        // Past one in between, as when the selected one is not listed.
+        profiles.place(a, Place::Before(c)).unwrap();
+        assert_eq!(names(&profiles), [DEFAULT, "a", "c", "b"]);
+        // Before or after the built-in one: first after it.
+        profiles.place(b, Place::Before(DEFAULT_ID)).unwrap();
+        assert_eq!(names(&profiles), [DEFAULT, "b", "a", "c"]);
+        profiles.place(c, Place::After(DEFAULT_ID)).unwrap();
+        assert_eq!(names(&profiles), [DEFAULT, "c", "b", "a"]);
+        profiles.place(c, Place::After(c)).unwrap();
+        assert_eq!(names(&profiles), [DEFAULT, "c", "b", "a"]);
+        assert_eq!(Profiles::open(data.path()).unwrap().list(), profiles.list());
+        assert!(matches!(profiles.place(DEFAULT_ID, Place::After(a)), Err(Error::BuiltIn)));
+        assert!(matches!(profiles.place(a, Place::After(999)), Err(Error::NotFound(999))));
+        assert_eq!(names(&profiles), [DEFAULT, "c", "b", "a"]);
     }
 
     #[test]

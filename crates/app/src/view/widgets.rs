@@ -111,7 +111,6 @@ type SegmentHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 pub struct Segmented {
     id: ElementId,
     labels: Vec<SharedString>,
-    counts: Vec<Option<usize>>,
     selected: usize,
     on_select: SegmentHandler,
 }
@@ -126,15 +125,9 @@ impl Segmented {
         Self {
             id: id.into(),
             labels: labels.into_iter().map(Into::into).collect(),
-            counts: Vec::new(),
             selected,
             on_select: Rc::new(on_select),
         }
-    }
-
-    pub fn counts(mut self, counts: impl IntoIterator<Item = Option<usize>>) -> Self {
-        self.counts = counts.into_iter().collect();
-        self
     }
 }
 
@@ -145,19 +138,12 @@ impl RenderOnce for Segmented {
         let font = window.text_style().font();
         let mut medium_font = font.clone();
         medium_font.weight = FontWeight::MEDIUM;
-        let widths = self.labels.iter().enumerate().map(|(i, label)| {
+        let widths = self.labels.iter().map(|label| {
             let label_w = window.text_system().shape_line(label.clone(), px(12.), &[TextRun {
                 len: label.len(), font: medium_font.clone(), color: theme.foreground,
                 background_color: None, underline: None, strikethrough: None,
             }], None).width;
-            let count_w = self.counts.get(i).copied().flatten().map_or(px(0.), |n| {
-                let s = SharedString::from(n.to_string());
-                px(5.) + window.text_system().shape_line(s.clone(), px(11.), &[TextRun {
-                    len: s.len(), font: font.clone(), color: theme.muted_foreground,
-                    background_color: None, underline: None, strikethrough: None,
-                }], None).width
-            });
-            label_w + count_w + px(24.)
+            label_w + px(24.)
         }).collect::<Vec<_>>();
         let count = self.labels.len();
         let selected = self.selected.min(count.saturating_sub(1));
@@ -175,7 +161,6 @@ impl RenderOnce for Segmented {
             handles.resize_with(count, || cx.focus_handle());
             handles.clone()
         });
-        let counts = self.counts;
         h_flex()
             .id(self.id)
             .role(Role::TabList)
@@ -207,15 +192,10 @@ impl RenderOnce for Segmented {
                 let clicked_focus = focus[index].clone();
                 let key_focus = focus.clone();
                 let is_selected = index == selected;
-                let item_count = counts.get(index).copied().flatten();
-                let aria = match item_count {
-                    Some(n) => SharedString::from(format!("{label} {n}")),
-                    None => label.clone(),
-                };
                 h_flex()
                     .id(index)
                     .role(Role::Tab)
-                    .aria_label(aria)
+                    .aria_label(label.clone())
                     .aria_selected(is_selected)
                     .track_focus(&focus[index])
                     .w(widths[index]).h_full().justify_center().gap(px(5.)).rounded_full()
@@ -245,14 +225,6 @@ impl RenderOnce for Segmented {
                         cx.stop_propagation();
                     })
                     .child(label)
-                    .children(item_count.map(|n| {
-                        div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::NORMAL)
-                            .font_features(tabular())
-                            .text_color(if is_selected { theme.muted_foreground } else { theme.muted_foreground.opacity(0.7) })
-                            .child(n.to_string())
-                    }))
             }))
     }
 }

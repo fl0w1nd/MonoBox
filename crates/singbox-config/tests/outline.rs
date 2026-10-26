@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use singbox_config::outline::{Entries, Location, Outline, Schema, Shown};
+use singbox_config::outline::{Entries, Location, Outline, Schema, Shown, Summary};
 
 fn schema() -> Option<Schema> {
     let binary = std::env::var_os("SING_BOX_BIN")
@@ -105,4 +105,26 @@ fn concrete_nodes_by_their_branches() {
     let reality = outbounds.iter().find(|i| i.tag.as_deref() == Some("日本 04 Reality")).unwrap();
     assert_eq!(reality.kind.as_deref(), Some("vless"));
     assert!(reality.fields.iter().any(|f| f.key == "tls.reality.public_key"));
+}
+
+#[test]
+fn summary_counts_by_section() {
+    let Some(schema) = schema() else { return };
+    let outline = schema.outline(&fixture("router-provider.json")).unwrap();
+    let len = |section: &str, list: &str| outline.list(section, list).unwrap().entries.len();
+    let summary = outline.summary();
+    assert_eq!(summary.outbounds, Some(len("outbounds", "outbounds") + len("endpoints", "endpoints")));
+    assert_eq!(summary.providers, Some(len("providers", "providers")));
+    assert_eq!(summary.inbounds, Some(len("inbounds", "inbounds")));
+    assert_eq!(summary.route, Some(len("route", "rules")));
+    assert_eq!(summary.dns, Some(len("dns", "rules")));
+    // log, http_clients, services, experimental.
+    assert_eq!(summary.other, 4);
+
+    // A section without rules counts none; a missing one is not there.
+    let outline = schema.outline(r#"{"log": {}, "outbounds": [{"type": "direct", "tag": "d"}], "route": {"final": "d"}}"#).unwrap();
+    assert_eq!(
+        outline.summary(),
+        Summary { outbounds: Some(1), providers: None, inbounds: None, route: Some(0), dns: None, other: 1 }
+    );
 }

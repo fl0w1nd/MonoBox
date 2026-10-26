@@ -14,12 +14,14 @@ mod profiles;
 mod proxies;
 mod picker;
 mod preview;
+mod summary;
 mod system;
 mod widgets;
 
 use std::time::Duration;
 
 use app_state::core::Modes;
+use app_state::format;
 use app_state::core::connections::TopBy;
 use app_state::helper::Connection;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
@@ -33,7 +35,7 @@ use helper_api::proto::{self, CoreState};
 use self::connections::ConnectionsView;
 use self::logs::LogsView;
 use self::picker::{Picker, PickerItem};
-use self::preview::PreviewView;
+use self::preview::{Host, PreviewView};
 use self::widgets::pill;
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -98,8 +100,9 @@ pub struct MainView {
     logs: Entity<LogsView>,
     /// The local proxy's preferred port, on the overview while stopped.
     core_inputs: core::Inputs,
-    /// The selected profile's contents, on the overview while stopped.
+    /// The selected profile's contents, on the overview while stopped and on the profiles page.
     preview: Entity<PreviewView>,
+    profile_preview: Entity<PreviewView>,
     pinned_scroll: ScrollHandle,
     pinned_selection: Option<(Option<app_state::profiles::ProfileId>, String, usize)>,
     group_heights: proxies::Heights,
@@ -117,9 +120,10 @@ impl MainView {
         let connections = cx.new(|cx| ConnectionsView::new(model.clone(), window, cx));
         let logs = cx.new(|cx| LogsView::new(model.clone(), window, cx));
         let core_inputs = core::Inputs::new(&model, window, cx);
-        let preview = cx.new(|cx| PreviewView::new(model.clone(), window, cx));
+        let preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Overview, window, cx));
+        let profile_preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Profiles, window, cx));
         Self {
-            model, page: Page::Overview, top_by: TopBy::Host, connections, logs, core_inputs, preview,
+            model, page: Page::Overview, top_by: TopBy::Host, connections, logs, core_inputs, preview, profile_preview,
             pinned_scroll: ScrollHandle::new(), pinned_selection: None, group_heights: Default::default(),
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             visible_pages: vec![Page::Overview], page_transition: None,
@@ -227,12 +231,8 @@ pub(crate) fn profile_picker(id: &'static str, model: &Entity<Model>, m: &Model,
     .width(width)
     .selected(m.settings.selected.map(|id| id.to_string()))
     .items(m.list.iter().map(|p| {
-        let item = PickerItem::new(p.id.to_string()).label(p.name.clone());
-        match p.remote() {
-            _ if p.builtin => item.detail("内置，只读"),
-            Some(_) => item.detail("远程"),
-            None => item,
-        }
+        let kind = format::profile_kind(p);
+        PickerItem::new(p.id.to_string()).label(p.name.clone()).detail(if p.builtin { format!("{kind} · 只读") } else { kind.to_owned() })
     }))
 }
 
@@ -566,7 +566,15 @@ impl Render for MainView {
                 Page::Connections => self.connections.clone().into_any_element(),
                 Page::Logs => self.logs.clone().into_any_element(),
                 Page::Proxies => scrolling(page, proxies::groups(&self.model, &m.runtime, &self.group_heights, content_width, theme, cx)),
-                Page::Profiles => scrolling(page, profiles::profiles(&self.model, m, theme, cx)),
+                Page::Profiles => {
+                    let content = profiles::profiles(&self.model, m, &self.profile_preview, theme, cx);
+                    // An open page scrolls itself.
+                    if self.profile_preview.read(cx).is_open() {
+                        v_flex().h_full().min_h_0().pb_5().child(content).into_any_element()
+                    } else {
+                        scrolling(page, content)
+                    }
+                }
                 Page::Core => scrolling(page, core::core(&self.model, m, &self.core_inputs, theme, cx)),
                 Page::System => scrolling(page, system::system(&self.model, m, theme, cx)),
                 Page::About => scrolling(page, about::about(theme)),

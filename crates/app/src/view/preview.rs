@@ -1,7 +1,8 @@
-//! The selected profile laid out by the bundled core's schema, on the overview while stopped
-//! (design: docs/design/preview.md): a summary first, then one page per kind of content, items
-//! grouped by type. References jump to what they name. A page is a flat list of rows, laid out
-//! only where visible.
+//! The selected profile laid out by the bundled core's schema (design: docs/design/preview.md):
+//! the summary strip, and under it the page of the tile picked, items grouped by type. References
+//! jump to what they name. A page is a flat list of rows, laid out only where visible. The
+//! overview's card holds the strip and the page; on the profiles page the strip is in the current
+//! profile's card and the page takes the list's place.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -16,12 +17,13 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ListAlignment,
-    ListOffset, ListSizingBehavior, ListState, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, hsla,
-    list, px, relative,
+    Animation, AnimationExt, AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListSizingBehavior, ListState, ParentElement, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, hsla, list, px, relative,
 };
 
-use super::widgets::{AnyIcon, Segmented, amber_color, avatar, badge, card, dot, metric, name_color, node_background, sky_color, tabular, teal_color, up_color};
+use super::summary::{Tile, strip};
+use super::widgets::{AnyIcon, amber_color, avatar, badge, card, dot, name_color, quiet_button, sky_color, tabular, teal_color, up_color};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -30,24 +32,24 @@ const MONO: &str = "Menlo";
 const ROW_REFS: usize = 3;
 /// Values on an item's second line.
 const ROW_VALUES: usize = 4;
-/// The narrowest a summary tile or a fact gets before the row wraps.
+/// The narrowest a fact gets before the row wraps.
 const TILE_MIN: f32 = 140.;
 /// Where a row's text starts in its group: past the avatar or the number. Dividers start here.
 const TEXT_INSET: f32 = 12. + 28. + 12.;
 
-/// Pages after the summary: id, title, the top-level keys on it. The rest go to "其他".
-const PAGES: &[(&str, &str, &[&str])] = &[
-    ("outbound", "出站", &["outbounds", "endpoints", "providers"]),
-    ("route", "路由", &["route"]),
-    ("dns", "DNS", &["dns"]),
-    ("inbound", "入站", &["inbounds"]),
+/// Pages: id and the top-level keys on it. The rest go to "other".
+const PAGES: &[(&str, &[&str])] = &[
+    ("outbound", &["outbounds", "endpoints", "providers"]),
+    ("route", &["route"]),
+    ("dns", &["dns"]),
+    ("inbound", &["inbounds"]),
 ];
 
-fn green_color() -> Hsla {
+pub(super) fn green_color() -> Hsla {
     hsla(145. / 360., 0.63, 0.42, 1.)
 }
 
-fn grey_color() -> Hsla {
+pub(super) fn grey_color() -> Hsla {
     hsla(220. / 360., 0.09, 0.55, 1.)
 }
 
@@ -99,37 +101,30 @@ fn style(section: &str, list: Option<&str>) -> (Icon, Hsla) {
 
 struct Page {
     id: &'static str,
-    title: &'static str,
     /// Indexes into the outline's sections.
     sections: Vec<usize>,
 }
 
-impl Page {
-    fn count(&self, outline: &Outline) -> usize {
-        self.sections.iter().flat_map(|&s| &outline.sections[s].lists).map(|l| l.entries.len()).sum()
-    }
-}
-
 fn pages(outline: &Outline) -> Vec<Page> {
     let index = |key: &str| outline.sections.iter().position(|s| s.key == key);
-    let mut pages = vec![Page { id: "summary", title: "概要", sections: Vec::new() }];
-    for (id, title, keys) in PAGES {
+    let mut pages = Vec::new();
+    for (id, keys) in PAGES {
         let sections: Vec<_> = keys.iter().filter_map(|k| index(k)).collect();
         if !sections.is_empty() {
-            pages.push(Page { id, title, sections });
+            pages.push(Page { id, sections });
         }
     }
     let rest: Vec<_> = (0..outline.sections.len())
-        .filter(|&s| !PAGES.iter().any(|(_, _, keys)| keys.contains(&outline.sections[s].key.as_str())))
+        .filter(|&s| !PAGES.iter().any(|(_, keys)| keys.contains(&outline.sections[s].key.as_str())))
         .collect();
     if !rest.is_empty() {
-        pages.push(Page { id: "other", title: "其他", sections: rest });
+        pages.push(Page { id: "other", sections: rest });
     }
     pages
 }
 
 fn page_of(section: &str) -> &'static str {
-    PAGES.iter().find(|(_, _, keys)| keys.contains(&section)).map_or("other", |(id, _, _)| id)
+    PAGES.iter().find(|(_, keys)| keys.contains(&section)).map_or("other", |(id, _)| id)
 }
 
 /// Where a row sits in its rounded group.
@@ -318,12 +313,21 @@ fn seen(model: &Model) -> Seen {
 }
 
 /// What the rows were built from: the outline, the page, its tab, the kind and the query.
-type Built = (usize, &'static str, usize, Option<String>, String);
+type Built = (usize, Option<&'static str>, usize, Option<String>, String);
+
+/// Where a preview is shown.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Host {
+    Overview,
+    Profiles,
+}
 
 pub struct PreviewView {
     model: Entity<Model>,
+    host: Host,
     seen: Seen,
-    page: &'static str,
+    /// The page of the tile picked; `None`: only the strip.
+    page: Option<&'static str>,
     /// Each tabbed page's tab.
     tab: HashMap<&'static str, usize>,
     /// Only items of this kind, on the current tab.
@@ -341,14 +345,19 @@ pub struct PreviewView {
     rows: Rc<Vec<Row>>,
     built: Option<Built>,
     list: ListState,
+    /// The list's width when last laid out; rows are given it (see `render_row`).
+    row_width: gpui_kit::Pixels,
+    /// Takes Esc, which closes the page.
+    focus: FocusHandle,
 }
 
 impl PreviewView {
-    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Entity<Model>, host: Host, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |this, model, cx| {
             let now = seen(model.read(cx));
             if now != this.seen {
                 this.seen = now;
+                this.sync(cx);
                 cx.notify();
             }
         })
@@ -361,10 +370,11 @@ impl PreviewView {
         })
         .detach();
         let seen = seen(model.read(cx));
-        Self {
+        let mut this = Self {
             model,
+            host,
             seen,
-            page: "summary",
+            page: None,
             tab: HashMap::new(),
             kind: None,
             search,
@@ -376,30 +386,119 @@ impl PreviewView {
             rows: Rc::default(),
             built: None,
             list: ListState::new(0, ListAlignment::Top, px(400.)),
+            row_width: px(0.),
+            focus: cx.focus_handle(),
+        };
+        this.sync(cx);
+        this
+    }
+
+    /// Follows the model's preview: another profile starts on its first tabs, with nothing open;
+    /// a page it does not have closes.
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let m = self.model.read(cx);
+        let Some(preview) = &m.preview else {
+            self.outline = None;
+            return;
+        };
+        let (id, outline) = (preview.id, preview.outline.as_ref().ok().cloned());
+        if self.profile != Some(id) {
+            self.profile = Some(id);
+            self.tab.clear();
+            self.kind = None;
+            self.open.clear();
+            self.flash = None;
+        }
+        self.outline = outline;
+        if let Some(page) = self.page
+            && !self.outline.as_ref().is_some_and(|outline| pages(outline).iter().any(|p| p.id == page))
+        {
+            self.page = None;
+        }
+    }
+
+    /// A page is open, in place of what is under the strip.
+    pub fn is_open(&self) -> bool {
+        self.page.is_some() && self.outline.is_some()
+    }
+
+    /// The tile of the open page: on the outbound page, the providers' when it shows them.
+    pub fn tile(&self) -> Option<Tile> {
+        let outline = self.outline.as_ref()?;
+        Some(match self.page? {
+            "outbound" => {
+                let (_, shown, _) = self.shown(outline);
+                match shown.as_slice() {
+                    [Part::List(s, _)] if outline.sections[*s].key == "providers" => Tile::Providers,
+                    _ => Tile::Outbounds,
+                }
+            }
+            "inbound" => Tile::Inbounds,
+            "route" => Tile::Route,
+            "dns" => Tile::Dns,
+            _ => Tile::Other,
+        })
+    }
+
+    /// Opens a tile's page, or closes it if it is the one open.
+    pub fn toggle(&mut self, tile: Tile, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tile() == Some(tile) {
+            self.close(cx);
+            return;
+        }
+        let page = tile.page();
+        self.page = Some(page);
+        self.kind = None;
+        // Outbounds and providers share a page: each opens on its own tab.
+        if let Some(outline) = self.outline.clone()
+            && let Some(page) = pages(&outline).into_iter().find(|p| p.id == page)
+        {
+            let parts = parts(&outline, &page);
+            let providers = |part: &Part| matches!(*part, Part::List(s, _) if outline.sections[s].key == "providers");
+            let at = match tile {
+                Tile::Providers => parts.iter().position(providers),
+                Tile::Outbounds => parts.iter().position(|p| !providers(p)),
+                _ => None,
+            };
+            if let Some(at) = at {
+                self.tab.insert(page.id, at);
+            }
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.page = None;
+        self.kind = None;
+        cx.notify();
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // In the search field, Esc clears it.
+        if event.keystroke.key == "escape" && !self.search.focus_handle(cx).is_focused(window) {
+            self.close(cx);
         }
     }
 
     /// The page's parts, the ones shown, and whether they are under tabs.
     fn shown(&self, outline: &Outline) -> (Vec<Part>, Vec<Part>, bool) {
-        let Some(page) = pages(outline).into_iter().find(|p| p.id == self.page) else { return Default::default() };
-        if page.id == "summary" {
-            return Default::default();
-        }
+        let Some(page) = self.page.and_then(|id| pages(outline).into_iter().find(|p| p.id == id)) else { return Default::default() };
         let parts = parts(outline, &page);
         let tabbed = tabbed(&page, &parts);
-        let shown = if tabbed { vec![parts[self.tab.get(self.page).copied().unwrap_or(0).min(parts.len() - 1)]] } else { parts.clone() };
+        let shown = if tabbed { vec![parts[self.tab.get(page.id).copied().unwrap_or(0).min(parts.len() - 1)]] } else { parts.clone() };
         (parts, shown, tabbed)
     }
 
     /// Builds the rows again if what they show changed; the list starts from the top.
     fn build(&mut self, outline: &Arc<Outline>, cx: &App) {
         self.query = self.search.read(cx).value().trim().to_lowercase();
-        let tab = self.tab.get(self.page).copied().unwrap_or(0);
+        let tab = self.page.and_then(|page| self.tab.get(page)).copied().unwrap_or(0);
         let key = (Arc::as_ptr(outline) as usize, self.page, tab, self.kind.clone(), self.query.clone());
         if self.built.as_ref() == Some(&key) {
             return;
         }
-        self.rows = Rc::new(if self.page == "summary" {
+        self.rows = Rc::new(if self.page.is_none() {
             Vec::new()
         } else {
             let (_, shown, tabbed) = self.shown(outline);
@@ -409,17 +508,12 @@ impl PreviewView {
         self.built = Some(key);
     }
 
-    fn show(&mut self, page: &'static str, cx: &mut Context<Self>) {
-        self.page = page;
-        self.kind = None;
-        cx.notify();
-    }
-
     fn jump(&mut self, to: Location, window: &mut Window, cx: &mut Context<Self>) {
         let Some(outline) = self.outline.clone() else { return };
         // The search could hide what it jumps to.
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
-        self.page = page_of(&to.section);
+        let page = page_of(&to.section);
+        self.page = Some(page);
         self.kind = None;
         let (parts, _, tabbed) = self.shown(&outline);
         if tabbed
@@ -428,7 +522,7 @@ impl PreviewView {
                 Part::Settings(_) => false,
             })
         {
-            self.tab.insert(self.page, tab);
+            self.tab.insert(page, tab);
         }
         self.build(&outline, cx);
         let ix = self.rows.iter().position(|row| match *row {
@@ -444,7 +538,7 @@ impl PreviewView {
         cx.notify();
     }
 
-    fn toggle(&mut self, at: Location, ix: usize, cx: &mut Context<Self>) {
+    fn expand(&mut self, at: Location, ix: usize, cx: &mut Context<Self>) {
         if !self.open.remove(&at) {
             self.open.insert(at);
         }
@@ -452,17 +546,17 @@ impl PreviewView {
         cx.notify();
     }
 
-    /// The page's own tabs and the current list's kinds, above the rows.
-    fn toolbar(&self, outline: &Outline, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (parts, shown, tabbed) = self.shown(outline);
-        let current = self.tab.get(self.page).copied().unwrap_or(0).min(parts.len().saturating_sub(1));
+    /// The page's own tabs, the search and the close button, above the kinds.
+    fn header(&self, outline: &Outline, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let (parts, _, tabbed) = self.shown(outline);
+        let Some(page) = self.page else { return div() };
+        let current = self.tab.get(page).copied().unwrap_or(0).min(parts.len().saturating_sub(1));
         let tabs = tabbed.then(|| {
             h_flex().gap_1().children(parts.iter().enumerate().map(|(i, &part)| {
                 let (name, icon, color) = part_style(outline, part);
                 let (kept, total) = part_count(outline, part, &self.query);
                 let count = if self.query.is_empty() { total.to_string() } else { format!("{kept}/{total}") };
                 let selected = i == current;
-                let page = self.page;
                 h_flex()
                     .id(("part", i))
                     .h(px(28.))
@@ -483,6 +577,22 @@ impl PreviewView {
                     .child(div().text_xs().font_features(tabular()).text_color(theme.muted_foreground).child(count))
             }))
         });
+        let search = div().w(px(200.)).child(
+            super::widgets::text_input(&self.search, cx)
+                .h(px(28.))
+                .cleanable(true)
+                .prefix(Icon::new(AnyIcon::Search).size(px(13.)).text_color(theme.muted_foreground)),
+        );
+        let close = quiet_button("preview-close", cx)
+            .icon(Icon::new(IconName::Close))
+            .tooltip("收起")
+            .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
+        h_flex().flex_shrink_0().gap_3().child(div().flex_1().min_w_0().children(tabs)).child(search).child(close)
+    }
+
+    /// The current list's kinds, above its rows.
+    fn kinds(&self, outline: &Outline, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (_, shown, _) = self.shown(outline);
         // The kinds stay put while searching; their counts follow the query.
         let kinds: Vec<(String, usize)> = match shown.as_slice() {
             [Part::List(s, l)] => match &outline.sections[*s].lists[*l].entries {
@@ -508,8 +618,7 @@ impl PreviewView {
                     cx.notify();
                 }));
             h_flex()
-                .id("kinds")
-                .overflow_x_scroll()
+                .flex_wrap()
                 .gap_1p5()
                 .child(all)
                 .children(kinds.into_iter().enumerate().map(|(i, (kind, n))| {
@@ -521,7 +630,19 @@ impl PreviewView {
                     }))
                 }))
         });
-        (tabs.is_some() || chips.is_some()).then(|| v_flex().flex_shrink_0().px_4().pt_3().pb_3().gap_2p5().children(tabs).children(chips).into_any_element())
+        chips.map(IntoElement::into_any_element)
+    }
+
+    /// The open page's rows, in a list that lays out only what is visible.
+    fn rows(&self, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity().downgrade();
+        let rows = list(self.list.clone(), move |ix, _, cx| {
+            view.update(cx, |this, cx| this.render_row(ix, cx)).unwrap_or_else(|_| div().into_any_element())
+        })
+        .with_sizing_behavior(ListSizingBehavior::Infer)
+        .w_full()
+        .min_h_0();
+        v_flex().id("preview-rows").min_h_0().overflow_hidden().child(rows).vertical_scrollbar(&self.list).into_any_element()
     }
 }
 
@@ -530,87 +651,85 @@ impl Render for PreviewView {
         let theme = cx.theme().clone();
         let m = self.model.read(cx);
         let Some(preview) = &m.preview else { return div().into_any_element() };
-        let (id, outline, check) = (preview.id, preview.outline.clone(), preview.check.clone());
-        if self.profile != Some(id) {
-            self.profile = Some(id);
-            self.page = "summary";
-            self.tab.clear();
-            self.kind = None;
-            self.open.clear();
-            self.flash = None;
+        let (error, check) = (preview.outline.as_ref().err().cloned(), preview.check.clone());
+        if let Some(outline) = self.outline.clone() {
+            self.build(&outline, cx);
         }
-        self.outline = outline.as_ref().ok().cloned();
+        self.row_width = self.list.viewport_bounds().size.width;
+        let open = self.is_open().then(|| self.outline.clone()).flatten();
+        let root = |el: gpui_kit::Stateful<Div>, cx: &mut Context<Self>| el.track_focus(&self.focus).on_key_down(cx.listener(Self::on_key));
 
-        let outline = match outline {
-            Ok(outline) => outline,
-            Err(error) => {
-                return card(&theme).p_0().pt_3().gap_0().child(problem("无法解析", &error, &theme)).into_any_element();
+        match self.host {
+            // The strip, what the check says if it failed, and the open page, in one card.
+            Host::Overview => {
+                let card = card(&theme).id("preview").role(Role::Group).aria_label("配置内容").min_h_0().max_h_full().p_0().gap_0().overflow_hidden();
+                if let Some(error) = error {
+                    return card.pt_3().child(problem("无法解析", &error, &theme)).into_any_element();
+                }
+                let Some(outline) = self.outline.clone() else { return div().into_any_element() };
+                let strip = strip(&outline.summary(), self.tile(), &cx.entity(), &theme);
+                let failed = match check {
+                    Some(Err(error)) => Some(div().flex_shrink_0().pt_3().child(problem("sing-box check", &error, &theme))),
+                    _ => None,
+                };
+                let page = open.map(|outline| {
+                    v_flex()
+                        .min_h_0()
+                        .child(div().flex_shrink_0().h(px(1.)).bg(theme.border.opacity(0.6)))
+                        .child(
+                            v_flex()
+                                .flex_shrink_0()
+                                .px_4()
+                                .pt_3()
+                                .gap_2p5()
+                                .child(self.header(&outline, &theme, cx))
+                                .children(self.kinds(&outline, &theme, cx)),
+                        )
+                        .child(self.rows(cx))
+                });
+                root(card.child(div().flex_shrink_0().child(strip)).children(failed).children(page), cx).into_any_element()
             }
-        };
-        let pages = pages(&outline);
-        let selected = pages.iter().position(|p| p.id == self.page).unwrap_or(0);
-        let labels: Vec<SharedString> = pages.iter().map(|p| SharedString::from(p.title)).collect();
-        let counts: Vec<Option<usize>> = pages.iter().map(|p| Some(p.count(&outline)).filter(|&n| n > 0)).collect();
-        let ids: Vec<&'static str> = pages.iter().map(|p| p.id).collect();
-        let tabs = Segmented::new("preview-pages", labels, selected, cx.listener(move |this, index: &usize, _, cx| this.show(ids[*index], cx)))
-            .counts(counts);
-
-        let status = match &check {
-            None => capsule(Icon::new(AnyIcon::Clock), "校验中", grey_color()),
-            Some(Ok(())) => capsule(Icon::new(IconName::CircleCheck), "校验通过", green_color()),
-            Some(Err(_)) => capsule(Icon::new(IconName::CircleX), "校验失败", theme.danger),
-        };
-        self.page = pages[selected].id;
-        self.build(&outline, cx);
-        let toolbar = self.toolbar(&outline, &theme, cx);
-        let body = if self.page == "summary" {
-            div().id("preview-summary").min_h_0().overflow_y_scroll()
-                .child(self.summary(&outline, &theme, cx)).into_any_element()
-        } else {
-            let view = cx.entity().downgrade();
-            let rows = list(self.list.clone(), move |ix, _, cx| {
-                view.update(cx, |this, cx| this.render_row(ix, cx)).unwrap_or_else(|_| div().into_any_element())
-            })
-            .with_sizing_behavior(ListSizingBehavior::Infer)
-            .w_full()
-            .min_h_0();
-            v_flex().id("preview-rows").min_h_0().overflow_hidden()
-                .child(rows).vertical_scrollbar(&self.list).into_any_element()
-        };
-        // The summary has nothing to search.
-        let search = (self.page != "summary").then(|| {
-            div().w(px(200.)).child(
-                super::widgets::text_input(&self.search, cx)
-                    .h(px(28.))
-                    .cleanable(true)
-                    .prefix(Icon::new(AnyIcon::Search).size(px(13.)).text_color(theme.muted_foreground)),
-            )
-        });
-
-        card(&theme)
-            .id("preview")
-            .role(Role::Group)
-            .aria_label("配置内容")
-            .min_h_0()
-            .max_h_full()
-            .p_0()
-            .gap_0()
-            .child(h_flex().flex_shrink_0().px_4().py_3().gap_3().child(tabs).child(div().flex_1()).children(search).child(status))
-            .children(match check {
-                Some(Err(error)) => Some(problem("sing-box check", &error, &theme)),
-                _ => None,
-            })
-            .child(div().flex_shrink_0().h(px(1.)).bg(theme.border.opacity(0.6)))
-            .children(toolbar)
-            .child(body)
-            .into_any_element()
+            // The page alone: the strip is in the current profile's card above it.
+            Host::Profiles => {
+                let Some(outline) = open else { return div().into_any_element() };
+                let kinds = self.kinds(&outline, &theme, cx).map(|kinds| div().flex_shrink_0().px_4().pt_4().child(kinds));
+                let page = card(&theme)
+                    .id("preview")
+                    .role(Role::Group)
+                    .aria_label("配置内容")
+                    .min_h_0()
+                    .max_h_full()
+                    .p_0()
+                    .gap_0()
+                    .overflow_hidden()
+                    .children(kinds)
+                    .child(self.rows(cx));
+                root(
+                    v_flex().id("preview-page").size_full().min_h_0().gap_3().child(self.header(&outline, &theme, cx)).child(page),
+                    cx,
+                )
+                .into_any_element()
+            }
+        }
     }
 }
 
 impl PreviewView {
     fn render_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        // The list lays a row out at its content's width unless told otherwise.
-        v_flex().w_full().child(self.row_content(ix, cx)).into_any_element()
+        // The first row starts as far below what is above it whatever it is; headings and kinds
+        // bring their own space.
+        let spaced = matches!(self.rows.get(ix), Some(Row::Heading(..) | Row::Kind(..)));
+        // A list sized by its rows measures them once without a width before laying them out at
+        // its own, and pulls the scroll back to where those heights end. An open row wraps by
+        // width, so without a width it measures short and the list cannot reach its bottom.
+        // Rows get the list's width from the frame before; the first frame has none yet.
+        let width = self.row_width;
+        v_flex()
+            .when(width > px(0.), |el| el.w(width))
+            .when(width <= px(0.), |el| el.w_full())
+            .when(ix == 0 && !spaced, |el| el.pt_4())
+            .child(self.row_content(ix, cx))
+            .into_any_element()
     }
 
     fn row_content(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -630,7 +749,7 @@ impl PreviewView {
                         (name, icon, color, Some(part_count(&outline, Part::List(s, l), &self.query).0))
                     }
                 };
-                heading(icon, color, name, count, theme)
+                heading(icon, color, name, count, ix == 0, theme)
             }
             Row::Facts(s) => {
                 let facts = outline.sections[s]
@@ -665,95 +784,6 @@ impl PreviewView {
             Row::Empty => div().py_10().flex().justify_center().text_sm().text_color(theme.muted_foreground).child("没有匹配的条目").into_any_element(),
             Row::End => div().h(px(16.)).into_any_element(),
         }
-    }
-
-    fn summary(&self, outline: &Outline, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let items = |section: &str| match outline.list(section, section).map(|l| &l.entries) {
-            Some(Entries::Items(items)) => items.as_slice(),
-            _ => &[],
-        };
-        let count = |section: &str, list: &str| outline.list(section, list).map(|l| l.entries.len());
-        let mut tiles = Vec::new();
-        let outbounds: Vec<&Item> = items("outbounds").iter().chain(items("endpoints")).collect();
-        if !outbounds.is_empty() {
-            let (icon, color) = style("outbounds", None);
-            let n = outbounds.len().to_string();
-            tiles.push(self.tile("outbound", icon, color, "出站", n, composition(&distribution(outbounds), theme), theme, cx));
-        }
-        if let Some(n) = count("providers", "providers") {
-            let (icon, color) = style("providers", None);
-            let tags = items("providers").iter().filter_map(|i| i.tag.clone()).collect::<Vec<_>>().join(" · ");
-            tiles.push(self.tile("outbound", icon, color, "订阅源", n.to_string(), foot(tags, theme), theme, cx));
-        }
-        if let Some(n) = count("inbounds", "inbounds") {
-            let (icon, color) = style("inbounds", None);
-            tiles.push(self.tile("inbound", icon, color, "入站", n.to_string(), composition(&distribution(items("inbounds")), theme), theme, cx));
-        }
-        if let Some(n) = count("route", "rules") {
-            let (icon, color) = style("route", Some("rules"));
-            let detail = count("route", "rule_set")
-                .map(|n| format!("规则集 {n}"))
-                .unwrap_or_default();
-            tiles.push(self.tile("route", icon, color, "路由", format!("{n} 条规则"), foot(detail, theme), theme, cx));
-        }
-        if let Some(n) = count("dns", "rules") {
-            let (icon, color) = style("dns", Some("rules"));
-            let servers = count("dns", "servers").map(|n| format!("服务器 {n}")).unwrap_or_default();
-            tiles.push(self.tile("dns", icon, color, "DNS", format!("{n} 条规则"), foot(servers, theme), theme, cx));
-        }
-
-        v_flex()
-            .p_4()
-            .child(h_flex().flex_wrap().gap_3().children(tiles))
-            .into_any_element()
-    }
-
-    /// A count with its color anchor; opens its page.
-    #[allow(clippy::too_many_arguments)]
-    fn tile(
-        &self,
-        page: &'static str,
-        icon: Icon,
-        color: Hsla,
-        label: &'static str,
-        count: String,
-        foot: AnyElement,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let group = SharedString::from(format!("tile-{label}"));
-        let background = node_background(theme);
-        v_flex()
-            .id(group.clone())
-            .group(group.clone())
-            .flex_1()
-            .flex_basis(px(TILE_MIN))
-            .min_w(px(TILE_MIN))
-            .p_3p5()
-            .gap_2p5()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(theme.border.opacity(0.55))
-            .bg(background)
-            .cursor_pointer()
-            .hover(|s| s.bg(background.blend(theme.foreground.opacity(0.03))).border_color(theme.border.opacity(0.85)))
-            .on_click(cx.listener(move |this, _, _, cx| this.show(page, cx)))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(badge(icon, color, 26.))
-                    .child(div().flex_1().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(label))
-                    .child(
-                        div()
-                            .opacity(0.)
-                            .group_hover(group, |s| s.opacity(1.))
-                            .text_color(theme.muted_foreground)
-                            .child(Icon::new(IconName::ChevronRight).size(px(13.))),
-                    ),
-            )
-            .child(metric(&count, 26., theme.foreground, theme).font_features(tabular()))
-            .child(foot)
-            .into_any_element()
     }
 
     fn item(&self, item: &Item, at: Location, ix: usize, edge: Edge, outline: &Outline, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -858,7 +888,7 @@ impl PreviewView {
             .when(openable, |el| {
                 el.cursor_pointer()
                     .hover(|s| s.bg(theme.foreground.opacity(0.03)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle.clone(), ix, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.expand(toggle.clone(), ix, cx)))
             })
             .child(
                 Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
@@ -966,10 +996,12 @@ fn text(field: &Field) -> String {
 }
 
 /// A section's or a list's heading: its icon, its name, how many.
-fn heading(icon: Icon, color: Hsla, name: SharedString, count: Option<usize>, theme: &Theme) -> AnyElement {
+/// `first`: at the top of the page, as far below what is above it as any first row.
+fn heading(icon: Icon, color: Hsla, name: SharedString, count: Option<usize>, first: bool, theme: &Theme) -> AnyElement {
     h_flex()
         .px_4()
-        .pt_5()
+        .when(first, |el| el.pt_4())
+        .when(!first, |el| el.pt_5())
         .pb_2p5()
         .gap_2p5()
         .child(badge(icon, color, 24.))
@@ -1012,49 +1044,6 @@ fn fact_strip(facts: Vec<(AnyElement, AnyElement)>, theme: &Theme) -> AnyElement
         .into_any_element()
 }
 
-/// How a count splits by kind: a segmented bar and the top two.
-fn composition(kinds: &[(String, usize)], theme: &Theme) -> AnyElement {
-    let total: usize = kinds.iter().map(|(_, n)| n).sum::<usize>().max(1);
-    v_flex()
-        .gap_1p5()
-        .child(
-            h_flex()
-                .h(px(5.))
-                .gap(px(2.))
-                .children(
-                    kinds
-                        .iter()
-                        .map(|(kind, n)| div().h_full().min_w(px(6.)).rounded_full().w(relative(*n as f32 / total as f32)).bg(name_color(kind))),
-                ),
-        )
-        .child(
-            h_flex()
-                .gap_2p5()
-                .overflow_hidden()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .children(kinds.iter().take(2).map(|(kind, n)| {
-                    h_flex()
-                        .flex_shrink_0()
-                        .gap_1()
-                        .child(dot(name_color(kind)).size(px(6.)))
-                        .child(format::outbound_kind(kind))
-                        .child(div().font_features(tabular()).child(n.to_string()))
-                })),
-        )
-        .into_any_element()
-}
-
-/// A tile's last line, as tall as a composition, so tiles in a row end level.
-fn foot(text: String, theme: &Theme) -> AnyElement {
-    div()
-        .h(px(5. + 6. + 16.))
-        .flex()
-        .items_end()
-        .child(div().min_w_0().text_xs().text_color(theme.muted_foreground).truncate().child(text))
-        .into_any_element()
-}
-
 /// A field name on grey, before its value.
 fn key_label(key: String, theme: &Theme) -> Div {
     div().flex_shrink_0().px_1().rounded_sm().bg(theme.foreground.opacity(0.06)).font_family(MONO).text_color(theme.muted_foreground).child(key)
@@ -1080,24 +1069,8 @@ fn chip(id: impl Into<gpui_kit::ElementId>, color: Option<Hsla>, name: SharedStr
         .child(div().font_features(tabular()).text_color(if selected { sky } else { theme.muted_foreground }).child(count.to_string()))
 }
 
-/// A state on a tint of its color, with its icon.
-fn capsule(icon: Icon, label: &'static str, color: Hsla) -> AnyElement {
-    h_flex()
-        .h(px(24.))
-        .px_2p5()
-        .gap_1p5()
-        .rounded_full()
-        .bg(color.opacity(0.1))
-        .text_color(color)
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .child(icon.size(px(13.)))
-        .child(label)
-        .into_any_element()
-}
-
-/// What went wrong, under the tabs.
-fn problem(label: &'static str, text: &str, theme: &Theme) -> AnyElement {
+/// What went wrong, under the strip.
+pub(super) fn problem(label: &'static str, text: &str, theme: &Theme) -> AnyElement {
     let danger: Hsla = theme.danger;
     v_flex()
         .mx_4()

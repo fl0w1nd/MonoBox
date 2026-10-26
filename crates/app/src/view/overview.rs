@@ -539,7 +539,12 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
             .child(div().flex_shrink_0().child(control))
     };
 
-    let profile = div().w(px(CONTROL_WIDTH)).child(profile_picker("stopped-profile", model, m, px(CONTROL_WIDTH))).into_any_element();
+    let check = m.preview.as_ref().filter(|p| p.outline.is_ok()).map(|p| super::summary::check_capsule(p.check.as_ref(), theme));
+    let profile = h_flex()
+        .gap_3()
+        .children(check)
+        .child(div().w(px(CONTROL_WIDTH)).child(profile_picker("stopped-profile", model, m, px(CONTROL_WIDTH))))
+        .into_any_element();
     let summary = m.selected_profile().map(summary).unwrap_or_default();
 
     let address = format!("127.0.0.1:{}", m.preferred_proxy_port());
@@ -605,9 +610,9 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
 
 /// Where a profile comes from and, for a remote one, how fresh.
 fn summary(profile: &Profile) -> SharedString {
+    let kind = format::profile_kind(profile);
     match profile.remote() {
-        Some(remote) => format!("远程 · {}更新", format::ago(format::now_ms() - remote.last_updated)).into(),
-        None if profile.builtin => "内置".into(),
-        None => "本地".into(),
+        Some(remote) => format!("{kind} · {}更新", format::ago(format::now_ms() - remote.last_updated)).into(),
+        None => kind.into(),
     }
 }

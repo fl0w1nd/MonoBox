@@ -113,6 +113,25 @@ pub struct Reference {
     pub tags: Vec<String>,
 }
 
+/// How much a profile holds, as the summary strip counts it. `None`: the profile has no such
+/// section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Summary {
+    /// Outbounds and endpoints.
+    pub outbounds: Option<usize>,
+    pub providers: Option<usize>,
+    pub inbounds: Option<usize>,
+    /// Route rules.
+    pub route: Option<usize>,
+    /// DNS rules.
+    pub dns: Option<usize>,
+    /// Sections not counted above.
+    pub other: usize,
+}
+
+/// Sections the summary counts on their own.
+const COUNTED: &[&str] = &["outbounds", "endpoints", "providers", "inbounds", "route", "dns"];
+
 /// Where an item is: section, list and index.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Location {
@@ -328,6 +347,23 @@ impl Outline {
 
     pub fn list(&self, section: &str, list: &str) -> Option<&List> {
         self.section(section)?.lists.iter().find(|l| l.key == list)
+    }
+
+    pub fn summary(&self) -> Summary {
+        let len = |section: &str, list: &str| self.list(section, list).map(|l| l.entries.len());
+        let rules = |section: &str| self.section(section).map(|_| len(section, "rules").unwrap_or(0));
+        let outbounds = match (len("outbounds", "outbounds"), len("endpoints", "endpoints")) {
+            (None, None) => None,
+            (a, b) => Some(a.unwrap_or(0) + b.unwrap_or(0)),
+        };
+        Summary {
+            outbounds,
+            providers: len("providers", "providers"),
+            inbounds: len("inbounds", "inbounds"),
+            route: rules("route"),
+            dns: rules("dns"),
+            other: self.sections.iter().filter(|s| !COUNTED.contains(&s.key.as_str())).count(),
+        }
     }
 
     /// The item a reference names.
