@@ -61,6 +61,9 @@ impl HelperRpc for Mock {
     async fn stop(&self, _: Request<Empty>) -> Result<Response<proto::Status>, Status> {
         Ok(Response::new(proto::Status::default()))
     }
+    async fn clear_error(&self, _: Request<Empty>) -> Result<Response<proto::Status>, Status> {
+        Err(Status::unimplemented("mock"))
+    }
     async fn get_working_directory(&self, _: Request<Empty>) -> Result<Response<proto::WorkingDirectory>, Status> {
         Ok(Response::new(proto::WorkingDirectory { path: "/work".into(), size: 4096 }))
     }
@@ -160,6 +163,7 @@ async fn reconnects_and_follows_the_switch_helperd_keeps() {
     assert_eq!(helper.clean_working_directory().await.unwrap_err(), "核心仍在运行");
     // A call the installed helper predates.
     assert_eq!(helper.restart().await.unwrap_err(), "Helper 版本过旧");
+    assert_eq!(helper.clear_error().await.unwrap_err(), "Helper 版本过旧");
 
     // The switch is helperd's; the state follows it.
     until("proxy state", || proxy_state(&helper) == Some((false, 0))).await;

@@ -291,6 +291,50 @@ async fn a_crash_is_final_and_clears_the_running_intent() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn acknowledging_a_crash_clears_it_for_new_observers_and_keeps_restart_available() {
+    let h = Harness::new();
+    let running = h.handle.start(profile("ok"), prefer(PORT)).await.unwrap();
+    h.fake.crash(running.pid.unwrap());
+    h.wait_state(|s| *s == CoreState::Fatal).await;
+    let intent = h.intent();
+
+    let cleared = h.handle.clear_error().await.unwrap();
+    assert_eq!(cleared.state, CoreState::Stopped);
+    assert!(cleared.last_error.is_none() && cleared.last_exit.is_none() && !cleared.crashed);
+    assert_eq!(*h.handle.status().borrow(), cleared, "a new observer receives the cleared state");
+    assert_eq!(h.intent(), intent);
+
+    let restarted = h.handle.restart().await.unwrap();
+    h.fake.crash(restarted.pid.unwrap());
+    let next = h.wait_state(|s| *s == CoreState::Fatal).await;
+    assert!(next.crashed && next.last_error.is_some() && next.last_exit.is_some());
+    h.handle.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn acknowledging_a_check_error_preserves_the_core_and_running_intent() {
+    for running in [false, true] {
+        let h = Harness::new();
+        if running {
+            h.handle.start(profile("ok"), prefer(PORT)).await.unwrap();
+        }
+        let before = h.status();
+        let intent = h.intent();
+        assert!(matches!(h.handle.start(profile("bad-check"), prefer(PORT)).await, Err(Error::Check(_))));
+        assert!(h.status().last_error.is_some());
+
+        let cleared = h.handle.clear_error().await.unwrap();
+        assert_eq!(cleared, before);
+        assert_eq!(h.intent(), intent);
+        if let Some(pid) = before.pid {
+            assert!(h.fake.live(pid));
+        }
+        assert!(h.fake.world().signals.is_empty());
+        h.handle.shutdown().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn stop_terminates_and_records_the_intent() {
     let h = Harness::new();
     let status = h.handle.start(profile("ok"), prefer(PORT)).await.unwrap();

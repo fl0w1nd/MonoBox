@@ -19,6 +19,8 @@ service Helper {
   // Restarts the last good profile with the last overrides.
   rpc Restart(Empty) returns (Status);
   rpc Stop(Empty) returns (Status);
+  // Acknowledges the current failure; FATAL becomes STOPPED. Does not stop a running core.
+  rpc ClearError(Empty) returns (Status);
   // The system proxy switch, kept by helperd across its restarts. While on, the system proxy
   // points at the running core's proxy inbound; it is restored when the core stops or the switch
   // goes off, not when the GUI quits.
@@ -71,7 +73,7 @@ enum CoreState {
   CORE_STATE_REPLACING = 4;
   CORE_STATE_STOPPING = 5;
   reserved 6;
-  // Failed to start, or crashed; stays down until Start or Restart.
+  // Failed to start, or crashed; ClearError acknowledges it, Start or Restart tries again.
   CORE_STATE_FATAL = 7;
 }
 
@@ -86,7 +88,7 @@ message Status {
   uint32 pid = 5;
   // Why the running config differs from the profile.
   repeated string rewrites = 6;
-  // How this generation's process ended; unset again when the next one starts.
+  // How this generation's process ended; unset when acknowledged or the next one starts.
   optional ExitInfo last_exit = 7;
   string last_error = 8;
   reserved 9, 10, 11;

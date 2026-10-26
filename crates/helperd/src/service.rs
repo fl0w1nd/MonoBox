@@ -63,6 +63,11 @@ where
         Ok(Response::new(to_proto(&self.core.status().borrow())))
     }
 
+    async fn clear_error(&self, _: Request<proto::Empty>) -> Result<Response<proto::Status>, Status> {
+        let status = self.core.clear_error().await.map_err(to_status)?;
+        Ok(Response::new(to_proto(&status)))
+    }
+
     async fn get_working_directory(&self, _: Request<proto::Empty>) -> Result<Response<proto::WorkingDirectory>, Status> {
         let size = self.core.work_dir_size().await.map_err(to_status)?;
         Ok(Response::new(proto::WorkingDirectory { path: self.core.work_dir().display().to_string(), size }))

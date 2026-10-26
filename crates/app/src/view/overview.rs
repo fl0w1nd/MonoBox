@@ -482,6 +482,7 @@ fn stopped(
 fn failure(model: &Entity<Model>, status: &helper_api::proto::Status, theme: &Theme, cx: &Context<MainView>) -> Option<impl IntoElement> {
     let details = super::failure(status)?;
     let danger = theme.danger;
+    let dismiss = model.clone();
     let model = model.clone();
     let open = details.clone();
     Some(
@@ -512,6 +513,20 @@ fn failure(model: &Entity<Model>, status: &helper_api::proto::Status, theme: &Th
                 super::widgets::action_button("core-failure-details", cx)
                     .label("详情")
                     .on_click(move |_, window, cx| details::open(model.clone(), open.clone(), window, cx)),
+            )
+            .child(
+                div()
+                    .id("core-failure-close")
+                    .role(Role::Button)
+                    .aria_label("关闭")
+                    .flex_shrink_0()
+                    .p_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .text_color(theme.muted_foreground)
+                    .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+                    .on_click(move |_, _, cx| dismiss.update(cx, |m, cx| m.dismiss_failure(cx)))
+                    .child(Icon::new(IconName::Close).size(px(14.))),
             ),
     )
 }

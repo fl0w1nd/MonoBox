@@ -80,6 +80,10 @@ impl Helper {
         self.call(|mut c| async move { c.stop(Empty {}).await })
     }
 
+    pub fn clear_error(&self) -> impl Future<Output = Result<proto::Status, String>> + 'static {
+        self.call(|mut c| async move { c.clear_error(Empty {}).await })
+    }
+
     pub fn working_directory(&self) -> impl Future<Output = Result<proto::WorkingDirectory, String>> + 'static {
         self.call(|mut c| async move { c.get_working_directory(Empty {}).await })
     }

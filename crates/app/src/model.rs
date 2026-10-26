@@ -477,6 +477,11 @@ impl Model {
         cx.notify();
     }
 
+    pub fn dismiss_failure(&mut self, cx: &mut Context<Self>) {
+        let call = self.helper.clear_error();
+        self.report(async move { call.await.map(drop) }, cx);
+    }
+
     pub fn select(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         self.settings.selected = Some(id);
         self.save_settings();

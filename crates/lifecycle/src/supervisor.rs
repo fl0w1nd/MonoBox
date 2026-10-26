@@ -113,7 +113,7 @@ pub struct Status {
     pub rewrites: Vec<Rewrite>,
     /// The overrides with the ports bound, from the start of a process until it is replaced.
     pub overrides: Option<Overrides>,
-    /// How the current generation's process ended; cleared when the next one starts.
+    /// How the current generation's process ended; cleared when acknowledged or the next one starts.
     pub last_exit: Option<ExitInfo>,
     pub last_error: Option<String>,
     /// `Fatal` because the running core exited on its own, not because a start failed.
@@ -167,6 +167,7 @@ enum Command {
     Start { profile: String, overrides: Overrides, reply: oneshot::Sender<Result<Status, Error>> },
     Restart { reply: oneshot::Sender<Result<Status, Error>> },
     Stop { reply: oneshot::Sender<Result<(), Error>> },
+    ClearError { reply: oneshot::Sender<Status> },
     Shutdown { reply: oneshot::Sender<()> },
     /// The working directory's size, or with `clean` emptying it first.
     WorkDir { clean: bool, reply: oneshot::Sender<Result<u64, Error>> },
@@ -193,6 +194,11 @@ impl Handle {
 
     pub async fn stop(&self) -> Result<(), Error> {
         self.call(|reply| Command::Stop { reply }).await?
+    }
+
+    /// Acknowledges the failure without changing the running core or its saved intent.
+    pub async fn clear_error(&self) -> Result<Status, Error> {
+        self.call(|reply| Command::ClearError { reply }).await
     }
 
     /// The bytes in the core's working directory (its cache file and whatever else it keeps).
@@ -334,8 +340,23 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             Command::WorkDir { clean, reply } => {
                 let _ = reply.send(self.work_dir(clean));
             }
+            Command::ClearError { reply } => {
+                let _ = reply.send(self.clear_error());
+            }
             Command::Shutdown { .. } => unreachable!("handled in run"),
         }
+    }
+
+    fn clear_error(&self) -> Status {
+        self.set(|s| {
+            s.last_error = None;
+            s.last_exit = None;
+            s.crashed = false;
+            if s.state == CoreState::Fatal {
+                s.state = CoreState::Stopped;
+            }
+        });
+        self.status.borrow().clone()
     }
 
     fn work_dir(&self, clean: bool) -> Result<u64, Error> {
@@ -472,6 +493,9 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                     }
                     Some(Command::WorkDir { clean, reply }) => {
                         let _ = reply.send(self.work_dir(clean));
+                    }
+                    Some(Command::ClearError { reply }) => {
+                        let _ = reply.send(self.clear_error());
                     }
                     None => {}
                 },
