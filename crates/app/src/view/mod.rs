@@ -120,8 +120,8 @@ impl MainView {
         let connections = cx.new(|cx| ConnectionsView::new(model.clone(), window, cx));
         let logs = cx.new(|cx| LogsView::new(model.clone(), window, cx));
         let core_inputs = core::Inputs::new(&model, window, cx);
-        let preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Overview, window, cx));
-        let profile_preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Profiles, window, cx));
+        let preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Overview, cx));
+        let profile_preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Profiles, cx));
         Self {
             model, page: Page::Overview, top_by: TopBy::Host, connections, logs, core_inputs, preview, profile_preview,
             pinned_scroll: ScrollHandle::new(), pinned_selection: None, group_heights: Default::default(),
@@ -568,9 +568,10 @@ impl Render for MainView {
                 Page::Proxies => scrolling(page, proxies::groups(&self.model, &m.runtime, &self.group_heights, content_width, theme, cx)),
                 Page::Profiles => {
                     let content = profiles::profiles(&self.model, m, &self.profile_preview, theme, cx);
-                    // An open page scrolls itself.
+                    // An open page scrolls itself. It takes the scroller's id: element state is keyed by
+                    // the ids above it, and without the same path the card's fade-in restarts on every swap.
                     if self.profile_preview.read(cx).is_open() {
-                        v_flex().h_full().min_h_0().pb_5().child(content).into_any_element()
+                        v_flex().id("content").h_full().min_h_0().pb_5().child(content).into_any_element()
                     } else {
                         scrolling(page, content)
                     }

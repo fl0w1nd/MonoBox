@@ -15,7 +15,7 @@ use gpui_kit::{
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, hsla, px,
 };
 
-use super::preview::{PreviewView, green_color, problem};
+use super::preview::{PreviewView, green_color, measure_height, problem};
 use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
 use super::summary::{check_capsule, strip};
 use super::widgets::{AnyIcon, action_button, card, quiet_button, sky_color, teal_color, tile_icon};
@@ -71,18 +71,19 @@ impl Render for DragPreview {
 
 pub fn profiles(model: &Entity<Model>, m: &Model, preview: &Entity<PreviewView>, theme: &Theme, cx: &App) -> AnyElement {
     let open = preview.read(cx).is_open();
-    let current = m.selected_profile().map(|profile| current(model, m, profile, preview, theme, cx));
-    let below = if open {
-        div().flex_1().min_h_0().child(preview.clone()).into_any_element()
-    } else {
-        others(model, m, theme, cx)
-    };
-    v_flex().when(open, |el| el.flex_1().min_h_0()).gap_5().children(current).child(below).into_any_element()
+    let current = m.selected_profile().map(|profile| current(model, m, profile, preview, open, theme, cx));
+    let (available, _) = preview.read(cx).measures();
+    v_flex()
+        .when(open, |el| el.relative().flex_1().min_h_0().overflow_hidden().child(measure_height(available)))
+        .gap_5()
+        .children(current)
+        .child(div().flex_shrink_0().child(others(model, m, theme, cx)))
+        .into_any_element()
 }
 
 /// The current profile: who it is, whether the core accepts it, where it comes from, and its
 /// summary strip.
-fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &Entity<PreviewView>, theme: &Theme, cx: &App) -> AnyElement {
+fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &Entity<PreviewView>, open: bool, theme: &Theme, cx: &App) -> AnyElement {
     let id = profile.id;
     let name: SharedString = profile.name.clone().into();
     let (icon, color) = kind_icon(profile);
@@ -201,12 +202,17 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
             model_.update(cx, |m, cx| m.import_paths(paths, cx));
         })
         .drag_over::<ExternalPaths>(|style, _, _, _| style.border_color(sky_color()))
+        .when(open, |el| el.flex_shrink_0().max_h_full())
         .child(
             v_flex()
+                .relative()
+                .flex_shrink_0()
                 .child(header)
                 .children(body)
+                .child(measure_height(preview_view.read(cx).measures().1))
                 .with_animation(("current-profile", id as usize), Animation::new(Duration::from_millis(150)), |el, t| el.opacity(t)),
         )
+        .when(open, |el| el.child(preview_view.clone()))
         .into_any_element()
 }
 

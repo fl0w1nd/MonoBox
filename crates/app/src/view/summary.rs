@@ -5,11 +5,12 @@ use app_state::outline::Summary;
 use gpui_kit::component::{Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, div, px,
+    AnimationExt, AnyElement, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString, SpringAnimation,
+    StatefulInteractiveElement, Styled, div, px,
 };
 
 use super::preview::{PreviewView, green_color, grey_color};
-use super::widgets::{AnyIcon, amber_color, metric, sky_color, tabular, teal_color, up_color};
+use super::widgets::{AnyIcon, amber_color, metric, sky_color, tabular, teal_color, ui_spring, up_color};
 
 /// The narrowest a tile gets before the strip wraps.
 const TILE_MIN: f32 = 112.;
@@ -70,7 +71,6 @@ pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<Preview
             .border_t_1()
             .border_color(line)
             .cursor_pointer()
-            .when(selected, |el| el.bg(color.opacity(0.08)))
             .when(!selected, |el| el.hover(|s| s.bg(theme.foreground.opacity(0.03))))
             .on_click(move |_, window, cx| preview.update(cx, |p, cx| p.toggle(tile, window, cx)))
             .child(
@@ -86,6 +86,9 @@ pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<Preview
                     ),
             )
             .child(metric(&value, 22., theme.foreground, theme).font_features(tabular()))
+            .with_spring(("summary-selection", tile as usize), SpringAnimation::new(ui_spring()).to(if selected { 1_f32 } else { 0. }), move |el, v| {
+                el.bg(color.opacity(0.08 * v.clamp(0., 1.)))
+            })
     });
     div().overflow_hidden().child(h_flex().flex_wrap().ml(px(-1.)).mt(px(-1.)).children(tiles)).into_any_element()
 }
