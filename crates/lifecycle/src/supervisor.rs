@@ -18,7 +18,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 pub use singbox_config::{ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, Overrides};
-use singbox_config::{Config, Rewrite, Runtime};
+use singbox_config::rewrite::{self, Context};
+use singbox_config::{Config, Rewrite};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep};
 
@@ -437,8 +438,8 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             overrides.api.secret = random_secret()?;
         }
         let endpoint = ApiEndpoint { port: overrides.api.port, secret: overrides.api.secret.clone() };
-        let (config, rewrites) = config.into_runtime(&Runtime { overrides: &overrides, cache_file: &self.work_dir.join("cache.db") });
-        Ok(Prepared { config: config.to_json(), endpoint, rewrites, overrides })
+        let output = rewrite::apply(config, &Context { overrides: &overrides, cache_file: &self.work_dir.join("cache.db") });
+        Ok(Prepared { config: output.config.to_json(), endpoint, rewrites: output.report.rewrites, overrides })
     }
 
     /// Spawns and waits for readiness. A Stop arriving meanwhile aborts the start.
