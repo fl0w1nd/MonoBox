@@ -1,4 +1,4 @@
-//! The event capsule in the title bar, after Surge's: how many things went wrong, and a click
+//! The event capsule in the title bar: how many things went wrong, and a click
 //! lists them, newest first. An event with a log opens its details.
 
 use app_state::events::Event;

@@ -1,4 +1,4 @@
-//! The overview page (design: docs/design/overview.md): live speed and a pinned proxy group up
+//! The overview page: live speed and a pinned proxy group up
 //! top, three small facts below, the traffic ranking last. While the core is stopped, what Start
 //! will use: the profile and the local proxy's port, then what the profile holds.
 
@@ -114,7 +114,7 @@ fn speed(m: &Model, t: app_state::core::Traffic, theme: &Theme) -> impl IntoElem
         .child(div().flex_1().min_h_0().child(traffic_chart(&m.runtime.history)))
 }
 
-/// Delay thresholds of the official clients.
+/// Under 800 ms good, under 1500 ms medium, otherwise bad.
 fn delay_color(delay: u32, theme: &Theme) -> Hsla {
     match delay {
         0..800 => theme.success,
@@ -123,7 +123,7 @@ fn delay_color(delay: u32, theme: &Theme) -> Hsla {
     }
 }
 
-/// A proxy group pinned to the overview, laid out like the official clients' group: its name
+/// A proxy group pinned to the overview: its name
 /// (which switches the group shown), type, member count and ⚡ test, then every member as a tile
 /// with its type and delay, scrolling inside the card. A click on a tile selects it.
 fn pinned(model: &Entity<Model>, m: &Model, group: &Group, scroll: &ScrollHandle, theme: &Theme) -> impl IntoElement {

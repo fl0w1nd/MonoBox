@@ -1,4 +1,4 @@
-//! Core lifecycle owned by helperd (docs/research/macos-lifecycle.md §2).
+//! Core lifecycle owned by helperd.
 //!
 //! One actor task owns the sing-box child. Commands are handled one at a time; a Stop that
 //! arrives during a start aborts it, a Start or Restart supersedes it (the newest request wins,

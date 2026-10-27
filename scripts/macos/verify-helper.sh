@@ -68,7 +68,7 @@ ok=$?
 code=$(curl -s -o /dev/null -w '%{http_code}' -m 10 -x "http://127.0.0.1:$PORT" http://captive.apple.com/)
 step proxy-on $((ok == 0)) "$t" "scutil HTTPPort=$(proxy_port) curl via core=$code $out"
 
-# ctl has exited: no client is attached, and the proxy stays on, as in the official clients.
+# ctl has exited: no client is attached, and the proxy stays on.
 t=$(now_ms)
 sleep 2
 proxy_is "$PORT"

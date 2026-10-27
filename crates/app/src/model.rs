@@ -494,8 +494,7 @@ impl Model {
         cx.notify();
     }
 
-    /// Picks the profile Start uses; a running core switches to it at once (as the official
-    /// clients reload the service).
+    /// Picks the profile Start uses; a running core switches to it at once.
     pub fn pick_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         if self.settings.selected == Some(id) {
             return;
@@ -668,8 +667,8 @@ impl Model {
         }
     }
 
-    /// The running core's own proxy, for downloads while it runs (the official app's downloads go
-    /// through its tunnel); the downloader falls back to a direct connection.
+    /// The running core's own proxy, for downloads while it runs; otherwise the downloader
+    /// connects directly.
     fn download_proxy(&self) -> Option<String> {
         if self.core_state() != Some(CoreState::Started) {
             return None;

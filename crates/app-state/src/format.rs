@@ -104,7 +104,7 @@ pub fn uptime(ms: i64) -> String {
     }
 }
 
-/// An outbound type as the official clients print it: `vless` → `VLESS`, `urltest` → `URLTest`.
+/// An outbound type for display: `vless` → `VLESS`, `urltest` → `URLTest`.
 pub fn outbound_kind(kind: &str) -> String {
     let name = match kind {
         "direct" => "Direct",

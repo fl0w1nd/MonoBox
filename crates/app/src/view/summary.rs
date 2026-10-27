@@ -1,5 +1,5 @@
 //! The summary strip: how much the current profile holds, by kind. A tile opens that kind's page
-//! of the preview, a second click closes it (design: docs/design/preview.md).
+//! of the preview, a second click closes it.
 
 use app_state::outline::Summary;
 use gpui_kit::component::{Icon, IconName, Theme, h_flex, v_flex};

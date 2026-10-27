@@ -1,4 +1,4 @@
-//! The selected profile laid out by the bundled core's schema (design: docs/design/preview.md):
+//! The selected profile laid out by the bundled core's schema:
 //! the summary strip, and under it the page of the tile picked, items grouped by type. References
 //! jump to what they name. A page is a flat list of rows, laid out only where visible. The
 //! overview's card holds the strip and the page; on the profiles page the strip is in the current

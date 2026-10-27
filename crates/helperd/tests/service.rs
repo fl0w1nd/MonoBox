@@ -142,7 +142,7 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     let state = states.next().await.unwrap().unwrap();
     assert!(state.requested && !state.applied.is_empty() && state.error.is_empty(), "{state:?}");
 
-    // The GUI going away leaves it on, as in the official clients.
+    // The GUI going away leaves it on.
     drop((client, statuses, states));
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(store.http_port(), Some(preferred.into()));

@@ -1,6 +1,5 @@
 // GUI ↔ helperd control plane, over a Unix socket only the installing user (and root) may use.
-// A subset of what sing-box's Windows service (boxdd) offers: lifecycle, config replacement, the
-// system proxy and crash info. Runtime data (groups, traffic, logs) comes from the core's own
+// Lifecycle, config replacement, the system proxy and crash info. Runtime data (groups, traffic, logs) comes from the core's own
 // StartedService API, reached with the endpoint in Status.
 
 syntax = "proto3";

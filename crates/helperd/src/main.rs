@@ -1,4 +1,4 @@
-//! helperd: the privileged lifecycle daemon (docs/research/macos-lifecycle.md).
+//! helperd: the privileged lifecycle daemon.
 //!
 //! Runs as a root LaunchDaemon with KeepAlive. Owns the sing-box child and the system proxy,
 //! and serves the GUI of one user (the owner given at install) on a Unix socket.

@@ -1,5 +1,5 @@
 //! The log tab: the core's log as it streams in, filtered by level, text and connection, with
-//! pause, selection, copy, export and clear. Layout and reasoning in `docs/design/logs.md`.
+//! pause, selection, copy, export and clear.
 //!
 //! The rows are a GPUI `list`: only the rows in view are laid out, new lines are spliced onto the
 //! end and lines the core dropped are spliced off the front, and the list follows the end while
@@ -864,8 +864,7 @@ fn xterm(index: u8) -> Rgba {
     gpui_kit::rgb(rgb)
 }
 
-/// The color, lightened or darkened just enough to read on `background` (WCAG 4.5:1), as the
-/// official clients do with the core's colors.
+/// The color, lightened or darkened just enough to read on `background` (WCAG 4.5:1).
 fn readable(color: Rgba, background: Hsla) -> Hsla {
     let background = Rgba::from(background);
     let luminance = |c: Rgba| {

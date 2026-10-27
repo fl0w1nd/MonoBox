@@ -1,8 +1,8 @@
-//! The system proxy follows the core (docs/research/macos-lifecycle.md §4).
+//! The system proxy follows the core.
 //!
 //! It is on while the switch is on and the core is `Started`, pointing at the inbound helperd
 //! injected, and restored as soon as either goes away. The GUI quitting or crashing changes
-//! neither, as in the official clients. The supervisor hook restores before the core is stopped,
+//! neither. The supervisor hook restores before the core is stopped,
 //! and the generation it reports keeps the reconcile loop from pointing the proxy back at a core
 //! that is on its way down.
 

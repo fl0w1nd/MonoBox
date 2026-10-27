@@ -346,7 +346,7 @@ fn work_dir(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement
         )
 }
 
-/// Like the official client: a running core has to stop first, which the alert offers.
+/// A running core has to stop first, which the alert offers.
 fn confirm_clean(model: Entity<Model>, window: &mut Window, cx: &mut App) {
     let running = model.read(cx).running();
     window.open_alert_dialog(cx, move |alert, window, _| {

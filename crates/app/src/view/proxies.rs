@@ -1,6 +1,6 @@
-//! The proxy groups page, after the official Apple client: each group is a section with its
+//! The proxy groups page: each group is a section with its
 //! name, kind, member count, a speed test and a disclosure arrow; expanded, its members are a grid
-//! of cards, collapsed a row of dots colored by delay. See `docs/design/proxies.md`.
+//! of cards, collapsed a row of dots colored by delay.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -33,7 +33,7 @@ pub struct Measured {
 /// Per group tag; kept by the main view across frames.
 pub type Heights = Rc<RefCell<HashMap<String, Measured>>>;
 
-/// The official clients' thresholds: under 800 ms good, under 1500 ms medium.
+/// Under 800 ms good, under 1500 ms medium, otherwise bad.
 fn delay_color(delay: u32, theme: &Theme) -> Hsla {
     match delay {
         0..800 => theme.success,

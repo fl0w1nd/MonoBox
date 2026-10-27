@@ -1,5 +1,5 @@
 //! The connections tab: the core's connection table, filtered and searchable, with a detail pane
-//! for the selected connection. Layout and reasoning in `docs/design/connections.md`.
+//! for the selected connection.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -536,7 +536,7 @@ fn protocol_long(c: &Connection) -> String {
         .join(" · ")
 }
 
-/// A tag with its type as the official clients print it: `香港 01 · VLESS`.
+/// A tag with its type: `香港 01 · VLESS`.
 fn labelled(tag: &str, kind: &str) -> String {
     match (tag.is_empty(), kind.is_empty()) {
         (true, _) => String::new(),

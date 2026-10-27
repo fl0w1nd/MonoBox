@@ -384,8 +384,8 @@ pub fn badge(icon: impl Into<Icon>, color: Hsla, size: f32) -> Div {
         .child(Icon::new(icon).size(px((size * 0.55).round())))
 }
 
-/// A white glyph on a solid rounded square of its color, lit from above, like the rows of the
-/// system's settings: the label of a setting rather than the color anchor of a card.
+/// A white glyph on a solid rounded square of its color, lit from above: the label of a setting
+/// rather than the color anchor of a card.
 pub fn tile_icon(icon: impl Into<Icon>, color: Hsla, size: f32) -> Div {
     div()
         .flex_shrink_0()

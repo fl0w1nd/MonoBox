@@ -1,6 +1,5 @@
 #!/bin/bash
-# Installs GPUI-Box Helper (helperd, the privileged lifecycle daemon) as a root LaunchDaemon
-# (docs/research/macos-lifecycle.md §6).
+# Installs GPUI-Box Helper (helperd, the privileged lifecycle daemon) as a root LaunchDaemon.
 #
 #   sudo scripts/macos/helper.sh install <gpui-box-helper> <sing-box> [owner-uid]
 #   sudo scripts/macos/helper.sh uninstall [--purge]
@@ -32,7 +31,7 @@ need_root() {
 }
 
 # Copies $1 to $BIN/$2 atomically, root-owned, without quarantine (a quarantined ad-hoc binary
-# hangs behind a Gatekeeper dialog under launchd, docs/research/macos-experiments.md §4).
+# hangs behind a Gatekeeper dialog under launchd).
 place() {
 	local src=$1 name=$2
 	[ -x "$src" ] || die "$src is not an executable"

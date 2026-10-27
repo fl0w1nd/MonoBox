@@ -1,4 +1,4 @@
-//! System proxy ownership with a write-ahead journal (docs/research/macos-lifecycle.md §4).
+//! System proxy ownership with a write-ahead journal.
 //!
 //! Before changing any network service, the original `Proxies` dictionary is journaled. Restore
 //! compares each settings group three ways: still equal to what we applied → put the original

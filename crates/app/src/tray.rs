@@ -1,6 +1,6 @@
 //! The menu bar icon: status, show window, start/stop, the system proxy switch, quit. The app
 //! keeps running here after its window is closed; quitting leaves the core and the system proxy
-//! as they are, as in the official clients.
+//! as they are.
 
 use gpui_kit::{App, AppContext, Context, Entity};
 use app_state::helper::Connection;

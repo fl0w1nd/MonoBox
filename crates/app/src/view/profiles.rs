@@ -1,4 +1,4 @@
-//! The profiles page (design: docs/design/profiles.md): the current profile in a card of
+//! The profiles page: the current profile in a card of
 //! its own, with its summary strip; under it the other profiles, or the page of the tile picked.
 
 use std::time::Duration;

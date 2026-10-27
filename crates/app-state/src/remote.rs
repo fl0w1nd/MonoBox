@@ -42,7 +42,7 @@ impl Downloader {
     }
 }
 
-/// `gpui-box/0.1.0 (sing-box 1.14.3)`, like the official `SFM (sing-box 1.14.3; …)`.
+/// `gpui-box/0.1.0 (sing-box 1.14.3)`; without a core version, `gpui-box/0.1.0 (sing-box)`.
 pub fn user_agent(core_version: Option<&str>) -> String {
     let core = core_version.map(|v| format!("sing-box {v}")).unwrap_or_else(|| "sing-box".into());
     format!("gpui-box/{} ({core})", env!("CARGO_PKG_VERSION"))

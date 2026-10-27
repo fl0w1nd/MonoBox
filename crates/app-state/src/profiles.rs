@@ -20,8 +20,7 @@ pub type ProfileId = u64;
 pub const DEFAULT: &str = "默认配置";
 pub const DEFAULT_ID: ProfileId = 0;
 
-/// Remote profiles update at most this often, and this often when no interval is set
-/// (`ProfileUpdateTask` in the official client).
+/// Remote profiles update at most this often, and this often when no interval is set.
 pub const MIN_INTERVAL_MINUTES: u32 = 15;
 pub const DEFAULT_INTERVAL_MINUTES: u32 = 60;
 

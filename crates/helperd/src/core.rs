@@ -1,7 +1,7 @@
 //! The real core: the pinned sing-box binary as a child of helperd.
 //!
 //! The child stays in helperd's process group (no setsid / process_group), so launchd kills it
-//! together with helperd (docs/research/macos-experiments.md §3). Its stderr is kept as a short
+//! together with helperd. Its stderr is kept as a short
 //! tail for exit reports; the full log goes through `tracing` and, once running, the API.
 
 use std::collections::VecDeque;

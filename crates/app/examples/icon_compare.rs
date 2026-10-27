@@ -1,10 +1,9 @@
-//! The numbered icons of `docs/design/icons.md` as GPUI renders them, the Lucide icon in use now
-//! beside the hand-drawn A and B, on the app's grey and on a white card.
+//! The icons in `ICONS` as GPUI renders them: the Lucide icon in use beside the hand-drawn
+//! variants A and B, on the app's grey and on a white card.
 //!
 //!   cargo run -p app --example icon_compare
 //!
-//! It reads `.cache/icon-compare/`: `custom` links to `crates/app/assets/icons` (candidates sit
-//! there while they are judged) and `lucide-all` to the icons of the `gpui-kit-assets` crate in
+//! It reads `.cache/icon-compare/`: `custom` links to `crates/app/assets/icons` and `lucide-all` to the icons of the `gpui-kit-assets` crate in
 //! the cargo registry.
 
 use std::borrow::Cow;

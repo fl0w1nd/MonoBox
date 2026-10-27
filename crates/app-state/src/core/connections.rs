@@ -145,7 +145,7 @@ impl Connection {
     }
 }
 
-/// How the connection list is ordered, as the official clients offer it. Ties stay newest first.
+/// How the connection list is ordered. Ties stay newest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SortBy {
     /// Newest first.

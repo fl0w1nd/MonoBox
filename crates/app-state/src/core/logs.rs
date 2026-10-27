@@ -2,8 +2,7 @@
 //! new lines; an empty reset when the log is cleared.
 //!
 //! The attached API service gets every level, whatever `log.level` says (that only filters the
-//! console); [`Logs::default_level`] is what the profile asked for, and what the official clients
-//! show by default.
+//! console); [`Logs::default_level`] is the profile's `log.level`, the level shown by default.
 
 use std::collections::VecDeque;
 use std::ops::Range;

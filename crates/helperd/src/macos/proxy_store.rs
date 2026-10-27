@@ -1,7 +1,6 @@
 //! System proxy settings through SCPreferences (`/Library/Preferences/SystemConfiguration`).
 //!
-//! Reading works for any user; writing needs root (SCPreferencesLock fails with 1003 otherwise,
-//! docs/research/macos-experiments.md §1). Unlike `networksetup`, writing the whole `Proxies`
+//! Reading works for any user; writing needs root (SCPreferencesLock fails with 1003 otherwise). Unlike `networksetup`, writing the whole `Proxies`
 //! dictionary gives back exactly what was there, including keys networksetup leaves behind.
 //!
 //! Every call opens a fresh session: SCPreferences caches the plist, and a stale session cannot
