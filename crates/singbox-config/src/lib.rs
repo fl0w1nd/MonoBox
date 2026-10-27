@@ -1,11 +1,12 @@
 //! The parts of a sing-box config that helperd must rewrite before running it, modeled as serde
 //! structs. Everything this crate does not model passes through unchanged in the `rest` maps.
 //!
-//! Rewrites (see docs/research/macos-lifecycle.md §3.2):
+//! Rewrites:
 //! - the GUI's API settings over the profile's first `api` service (its other keys, such as
 //!   `dashboard`, stay; `tls` goes, the GUI talks plain HTTP/2), or a new `api` service with them,
 //! - inject the inbound the system proxy points at (a mixed inbound on the port the GUI prefers,
 //!   or the next free one up), so every profile has one,
+//! - drop every `tun` inbound,
 //! - force `set_system_proxy` off: the core's listener would set the system proxy itself, and
 //!   helperd owns it and its journal,
 //! - drop `log.output`: the core logs to stderr, which helperd captures,
@@ -159,25 +160,29 @@ pub struct Runtime<'a> {
 }
 
 /// One change made by [`Config::into_runtime`], reported to the GUI so the user knows why the
-/// running config differs from the profile.
+/// running config differs from the profile. Indices are the profile's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rewrite {
-    RemovedApiTls { service: Option<String> },
-    DisabledSetSystemProxy { inbound: Option<String> },
+    RemovedApiTls { service: usize },
+    RemovedTun { inbound: usize },
+    DisabledSetSystemProxy { inbound: usize },
     RemovedLogOutput { output: String },
-    MovedCacheFile { from: Option<String> },
+    MovedCacheFile { from: Option<String>, to: String },
 }
 
+/// One JSON Patch (RFC 6902) operation per change, at a JSON Pointer into the profile:
+/// `remove /inbounds/0`, `replace /experimental/cache_file/path "/…/cache.db"`.
 impl std::fmt::Display for Rewrite {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let tag = |tag: &Option<String>| tag.as_deref().map(|t| format!(" \"{t}\"")).unwrap_or_default();
         match self {
-            Self::RemovedApiTls { service } => write!(f, "api 服务{}：已去掉 tls", tag(service)),
-            Self::DisabledSetSystemProxy { inbound } => {
-                write!(f, "入站{}：已关闭 set_system_proxy", tag(inbound))
+            Self::RemovedApiTls { service } => write!(f, "remove /services/{service}/tls"),
+            Self::RemovedTun { inbound } => write!(f, "remove /inbounds/{inbound}"),
+            Self::DisabledSetSystemProxy { inbound } => write!(f, "remove /inbounds/{inbound}/set_system_proxy"),
+            Self::RemovedLogOutput { .. } => write!(f, "remove /log/output"),
+            Self::MovedCacheFile { from, to } => {
+                let op = if from.is_some() { "replace" } else { "add" };
+                write!(f, "{op} /experimental/cache_file/path {}", Value::from(to.as_str()))
             }
-            Self::RemovedLogOutput { output } => write!(f, "已忽略 log.output \"{output}\""),
-            Self::MovedCacheFile { from } => write!(f, "cache_file{} 已改到应用数据目录", tag(from)),
         }
     }
 }
@@ -211,13 +216,13 @@ impl Config {
         let mut rewrites = Vec::new();
 
         let api = runtime.overrides.api.keys();
-        match self.services.iter_mut().find(|service| service.kind == "api") {
-            Some(service) => {
+        match self.services.iter_mut().enumerate().find(|(_, service)| service.kind == "api") {
+            Some((index, service)) => {
                 for key in API_KEYS {
                     service.rest.remove(key);
                 }
                 if service.rest.remove("tls").is_some() {
-                    rewrites.push(Rewrite::RemovedApiTls { service: service.tag.clone() });
+                    rewrites.push(Rewrite::RemovedApiTls { service: index });
                 }
                 service.rest.extend(api);
             }
@@ -227,11 +232,14 @@ impl Config {
             }
         }
 
-        for inbound in &mut self.inbounds {
-            if inbound.set_system_proxy.take() == Some(true) {
-                rewrites.push(Rewrite::DisabledSetSystemProxy { inbound: inbound.tag.clone() });
+        for (index, inbound) in self.inbounds.iter_mut().enumerate() {
+            if inbound.kind == "tun" {
+                rewrites.push(Rewrite::RemovedTun { inbound: index });
+            } else if inbound.set_system_proxy.take() == Some(true) {
+                rewrites.push(Rewrite::DisabledSetSystemProxy { inbound: index });
             }
         }
+        self.inbounds.retain(|inbound| inbound.kind != "tun");
         let inbound = proxy_inbound(&self.inbounds, runtime.overrides);
         self.inbounds.push(inbound);
 
@@ -242,7 +250,7 @@ impl Config {
         if let Some(cache_file) = self.experimental.as_mut().and_then(|e| e.cache_file.as_mut()) {
             let pinned = runtime.cache_file.to_string_lossy().into_owned();
             if cache_file.path.as_deref() != Some(pinned.as_str()) {
-                rewrites.push(Rewrite::MovedCacheFile { from: cache_file.path.take() });
+                rewrites.push(Rewrite::MovedCacheFile { from: cache_file.path.take(), to: pinned.clone() });
                 cache_file.path = Some(pinned);
             }
         }
@@ -321,7 +329,8 @@ mod tests {
                 {"type": "api", "tag": "second", "listen_port": 7991}
             ])
         );
-        assert_eq!(rewrites, [Rewrite::RemovedApiTls { service: Some("remote".into()) }]);
+        assert_eq!(rewrites, [Rewrite::RemovedApiTls { service: 1 }]);
+        assert_eq!(rewrites[0].to_string(), "remove /services/1/tls");
     }
 
     #[test]
@@ -345,8 +354,7 @@ mod tests {
         let (out, rewrites) = rewrite(
             r#"{"inbounds": [
                 {"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 2080, "set_system_proxy": true},
-                {"type": "http", "set_system_proxy": false},
-                {"type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"]}
+                {"type": "http", "set_system_proxy": false}
             ]}"#,
         );
         assert_eq!(
@@ -354,11 +362,33 @@ mod tests {
             json!([
                 {"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 2080},
                 {"type": "http"},
-                {"type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"]},
                 {"type": "mixed", "tag": "system-proxy", "listen": "127.0.0.1", "listen_port": 7890}
             ])
         );
-        assert_eq!(rewrites, [Rewrite::DisabledSetSystemProxy { inbound: Some("mixed-in".into()) }]);
+        assert_eq!(rewrites, [Rewrite::DisabledSetSystemProxy { inbound: 0 }]);
+        assert_eq!(rewrites[0].to_string(), "remove /inbounds/0/set_system_proxy");
+    }
+
+    #[test]
+    fn drops_every_tun_inbound_while_tun_is_off() {
+        let (out, rewrites) = rewrite(
+            r#"{"inbounds": [
+                {"type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "auto_route": true},
+                {"type": "mixed", "tag": "mixed-in", "listen_port": 2080},
+                {"type": "tun", "address": ["172.20.0.1/30"]}
+            ],
+            "route": {"rules": [{"inbound": ["tun-in"], "action": "hijack-dns"}]}}"#,
+        );
+        assert_eq!(
+            out["inbounds"],
+            json!([
+                {"type": "mixed", "tag": "mixed-in", "listen_port": 2080},
+                {"type": "mixed", "tag": "system-proxy", "listen": "127.0.0.1", "listen_port": 7890}
+            ])
+        );
+        assert_eq!(out["route"], json!({"rules": [{"inbound": ["tun-in"], "action": "hijack-dns"}]}));
+        assert_eq!(rewrites, [Rewrite::RemovedTun { inbound: 0 }, Rewrite::RemovedTun { inbound: 2 }]);
+        assert_eq!(rewrites.iter().map(ToString::to_string).collect::<Vec<_>>(), ["remove /inbounds/0", "remove /inbounds/2"]);
     }
 
     #[test]
@@ -381,8 +411,12 @@ mod tests {
             rewrites,
             [
                 Rewrite::RemovedLogOutput { output: "box.log".into() },
-                Rewrite::MovedCacheFile { from: Some("~/cache.db".into()) },
+                Rewrite::MovedCacheFile { from: Some("~/cache.db".into()), to: "/Library/Application Support/gpui-box/core/cache.db".into() },
             ]
+        );
+        assert_eq!(
+            rewrites.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            ["remove /log/output", "replace /experimental/cache_file/path \"/Library/Application Support/gpui-box/core/cache.db\""]
         );
     }
 
@@ -390,7 +424,8 @@ mod tests {
     fn cache_file_without_path_is_pinned_too() {
         let (out, rewrites) = rewrite(r#"{"experimental": {"cache_file": {"enabled": true}}}"#);
         assert_eq!(out["experimental"]["cache_file"]["path"], "/Library/Application Support/gpui-box/core/cache.db");
-        assert_eq!(rewrites, [Rewrite::MovedCacheFile { from: None }]);
+        assert_eq!(rewrites, [Rewrite::MovedCacheFile { from: None, to: "/Library/Application Support/gpui-box/core/cache.db".into() }]);
+        assert_eq!(rewrites[0].to_string(), "add /experimental/cache_file/path \"/Library/Application Support/gpui-box/core/cache.db\"");
     }
 
     #[test]
