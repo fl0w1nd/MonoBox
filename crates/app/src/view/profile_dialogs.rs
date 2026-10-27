@@ -285,10 +285,11 @@ impl ProfileForm {
                 .icon(Icon::new(AppIcon::ChooseFile))
                 .label(if file_name.is_some() { "更换…" } else { "选择文件…" })
                 .on_click(move |_, window, cx| this.update(cx, |form, cx| form.choose_file(window, cx)));
+            let mono = cx.theme().mono_font_family.clone();
             let control = h_flex()
                 .gap_2()
                 .child(choose)
-                .children(file_name.map(|n| div().flex_1().min_w_0().truncate().text_sm().font_family("Menlo").child(n)));
+                .children(file_name.map(|n| div().flex_1().min_w_0().truncate().text_sm().font_family(mono).child(n)));
             fields.push(field("文件", control, cx).into_any_element());
         }
         fields

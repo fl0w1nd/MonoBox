@@ -157,7 +157,7 @@ fn row(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, event: &Event,
                     el.child(
                         div()
                             .text_xs()
-                            .font_family("Menlo")
+                            .font_family(theme.mono_font_family.clone())
                             .text_color(theme.muted_foreground)
                             .whitespace_normal()
                             .child(event.detail.clone()),

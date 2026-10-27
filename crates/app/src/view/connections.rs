@@ -38,13 +38,36 @@ const SORTS: [(SortBy, &str, &str); 3] = [
 
 const ROW_HEIGHT: f32 = 32.;
 
-/// Column titles and widths; the first (host) takes the rest.
+/// Column titles and widths. The host takes the rest; the outbound narrows first when room runs out.
 const COLUMNS: [(&str, f32); 6] =
     [("主机", 0.), ("出站", 184.), ("协议", 68.), ("上传", 64.), ("下载", 64.), ("时长", 60.)];
+const PROTOCOL: usize = 2;
+const HOST_MIN_WIDTH: f32 = 160.;
+const OUTBOUND_MIN_WIDTH: f32 = 120.;
 
 /// Room for the status dot and the close button at the row's ends.
 const DOT_WIDTH: f32 = 12.;
 const CLOSE_WIDTH: f32 = 20.;
+/// A row's side padding and the gap between its cells.
+const ROW_PADDING: f32 = 12.;
+const ROW_GAP: f32 = 12.;
+
+/// The card's narrowest width that keeps the protocol column with host and outbound at their minimum.
+fn fits_protocol(card_width: f32) -> bool {
+    let fixed: f32 = COLUMNS[PROTOCOL..].iter().map(|(_, width)| width).sum();
+    // The dot, six columns and the close button.
+    let gaps = 7. * ROW_GAP;
+    card_width >= 2. * ROW_PADDING + DOT_WIDTH + HOST_MIN_WIDTH + OUTBOUND_MIN_WIDTH + fixed + CLOSE_WIDTH + gaps
+}
+
+/// Sizes a header or row cell to its column.
+fn column(cell: Div, index: usize) -> Div {
+    match index {
+        0 => cell.flex_1().min_w(px(HOST_MIN_WIDTH)),
+        1 => cell.flex_basis(px(COLUMNS[1].1)).flex_shrink(1.).min_w(px(OUTBOUND_MIN_WIDTH)),
+        _ => cell.w(px(COLUMNS[index].1)).flex_shrink_0(),
+    }
+}
 
 /// The detail pane grows to its content up to this height, then scrolls.
 const DETAILS_MAX_HEIGHT: f32 = 360.;
@@ -68,6 +91,8 @@ pub struct ConnectionsView {
     rows_key: Option<(u64, Filter, SortBy, SharedString)>,
     /// The detail content's natural height, measured as it is laid out; the pane springs to it.
     details_height: Rc<Cell<f32>>,
+    /// The card is wide enough for the protocol column.
+    show_protocol: bool,
     /// Drops [`Self::shown`] once the pane has folded away.
     fold: Option<Task<()>>,
     /// Redraws on every whole second of the clock, so running durations step together.
@@ -111,6 +136,7 @@ impl ConnectionsView {
             rows: Rc::default(),
             rows_key: None,
             details_height: Rc::default(),
+            show_protocol: true,
             fold: None,
             _tick: tick,
         }
@@ -263,8 +289,8 @@ impl ConnectionsView {
             .relative()
             .w_full()
             .h(px(ROW_HEIGHT))
-            .px_3()
-            .gap_3()
+            .px(px(ROW_PADDING))
+            .gap(px(ROW_GAP))
             .text_sm()
             .cursor_pointer()
             .when(ix % 2 == 1, |el| el.bg(theme.secondary.opacity(0.4)))
@@ -287,18 +313,16 @@ impl ConnectionsView {
             )
             .child(h_flex().w(px(DOT_WIDTH)).flex_shrink_0().justify_center().child(status))
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
+                column(h_flex(), 0)
                     .overflow_hidden()
                     .child(host_label(c, theme).flex_shrink_0().max_w_full())
                     .children(process),
             )
-            .child(div().w(px(COLUMNS[1].1)).flex_shrink_0().truncate().child(route(c)))
-            .child(div().w(px(COLUMNS[2].1)).flex_shrink_0().truncate().text_xs().child(protocol(c)))
-            .child(number(COLUMNS[3].1).child(format::bytes(c.up_total)))
-            .child(number(COLUMNS[4].1).child(format::bytes(c.down_total)))
-            .child(number(COLUMNS[5].1).child(age(c, now)))
+            .child(column(div(), 1).truncate().child(route(c)))
+            .when(self.show_protocol, |el| el.child(column(div(), PROTOCOL).truncate().text_xs().child(protocol(c))))
+            .child(number(3).child(format::bytes(c.up_total)))
+            .child(number(4).child(format::bytes(c.down_total)))
+            .child(number(5).child(age(c, now)))
             .child(div().w(px(CLOSE_WIDTH)).flex_shrink_0().children(close))
             .with_animation(
                 "enter",
@@ -479,8 +503,8 @@ fn sort_trigger(name: &'static str, open: bool, cx: &gpui_kit::App) -> impl Into
 }
 
 /// A right-aligned figure column.
-fn number(width: f32) -> Div {
-    div().w(px(width)).flex_shrink_0().text_right().text_xs().font_features(widgets::tabular())
+fn number(index: usize) -> Div {
+    column(div(), index).text_right().text_xs().font_features(widgets::tabular())
 }
 
 /// How long it has been open: whole seconds while it runs, the real span once closed.
@@ -571,8 +595,10 @@ fn field(label: &'static str, value: String, theme: &Theme) -> Div {
 }
 
 impl Render for ConnectionsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_rows(cx);
+        // The card's border takes a pixel each side.
+        self.show_protocol = fits_protocol(f32::from(super::content_width(window)) - 2.);
         let now = format::now_ms();
         let m = self.model.read(cx);
         let running = m.runtime.traffic.is_some();
@@ -663,8 +689,8 @@ impl Render for ConnectionsView {
 
         let header = h_flex()
             .h(px(28.))
-            .px_3()
-            .gap_3()
+            .px(px(ROW_PADDING))
+            .gap(px(ROW_GAP))
             .flex_shrink_0()
             .text_xs()
             .font_weight(FontWeight::MEDIUM)
@@ -672,13 +698,8 @@ impl Render for ConnectionsView {
             .border_b_1()
             .border_color(theme.border)
             .child(div().w(px(DOT_WIDTH)).flex_shrink_0())
-            .children(COLUMNS.iter().enumerate().map(|(i, (title, width))| {
-                let cell = div().child(*title);
-                match i {
-                    0 => cell.flex_1(),
-                    1 | 2 => cell.w(px(*width)).flex_shrink_0(),
-                    _ => cell.w(px(*width)).flex_shrink_0().text_right(),
-                }
+            .children(COLUMNS.iter().enumerate().filter(|&(i, _)| i != PROTOCOL || self.show_protocol).map(|(i, (title, _))| {
+                column(div(), i).when(i > PROTOCOL, |el| el.text_right()).child(*title)
             }))
             .child(div().w(px(CLOSE_WIDTH)).flex_shrink_0());
 
@@ -691,7 +712,7 @@ impl Render for ConnectionsView {
                 .role(Role::Group)
                 .aria_label("连接详情")
                 .flex_shrink_0()
-                .overflow_hidden()
+                .overflow_x_hidden()
                 .border_t_1()
                 .border_color(theme.border)
                 .bg(theme.secondary.opacity(0.35))

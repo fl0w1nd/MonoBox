@@ -511,7 +511,11 @@ impl LogsView {
             } else {
                 (widgets::dot(theme.border), "已停止跟随".to_owned())
             };
-            h_flex().gap_2().child(dot).child(div().text_color(theme.foreground).child(text))
+            // A fixed slot: the live dot's halo is wider than the others.
+            h_flex()
+                .gap_2()
+                .child(h_flex().w(px(12.)).flex_shrink_0().justify_center().child(dot))
+                .child(div().text_color(theme.foreground).child(text))
         });
         let total = self.source.len();
         let mut counts = if self.rows.len() == total { format!("{} 行", count(total)) } else { format!("显示 {} / {} 行", count(self.rows.len()), count(total)) };

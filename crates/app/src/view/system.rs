@@ -47,7 +47,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
             .child(
                 div()
                     .text_sm()
-                    .font_family("Menlo")
+                    .font_family(theme.mono_font_family.clone())
                     .when(text.is_none(), |el| el.text_color(muted))
                     .child(text.unwrap_or_else(|| "—".into())),
             )
@@ -114,7 +114,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .child(setting_row("Helper 版本", value(version, outdated.helper.then(|| "可更新".into())), theme))
         .child(setting_row(
             "安装位置",
-            div().text_xs().font_family("Menlo").text_color(muted).child(installer::INSTALLED_BIN),
+            div().text_xs().font_family(theme.mono_font_family.clone()).text_color(muted).child(installer::INSTALLED_BIN),
             theme,
         ))
         .when(m.bundled.is_none(), |el| {
@@ -145,7 +145,7 @@ fn logs(model: &Entity<Model>, theme: &Theme, cx: &gpui_kit::App) -> impl IntoEl
                 label,
                 h_flex()
                     .gap_3()
-                    .child(div().text_xs().font_family("Menlo").text_color(theme.muted_foreground).child(shown))
+                    .child(div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground).child(shown))
                     .child(
                         action_button(id, cx)
                             .h(px(26.))

@@ -28,7 +28,6 @@ use super::widgets::{AnyIcon, amber_color, avatar, badge, card, dot, name_color,
 use crate::assets::AppIcon;
 use crate::model::Model;
 
-const MONO: &str = "Menlo";
 /// References shown in a row before "+N".
 const ROW_REFS: usize = 3;
 /// Values on an item's second line.
@@ -769,7 +768,7 @@ impl PreviewView {
                     .fields
                     .iter()
                     .map(|f| {
-                        let label = div().text_xs().font_family(MONO).text_color(theme.muted_foreground).truncate().child(f.key.clone());
+                        let label = div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground).truncate().child(f.key.clone());
                         (label.into_any_element(), self.value(f, ROW_REFS, &outline, theme, cx))
                     });
                 div().px_4().child(fact_strip(facts.collect(), theme)).into_any_element()
@@ -861,7 +860,7 @@ impl PreviewView {
                     .w(px(28.))
                     .flex_shrink_0()
                     .text_xs()
-                    .font_family(MONO)
+                    .font_family(theme.mono_font_family.clone())
                     .text_color(theme.muted_foreground.opacity(0.7))
                     .child((at.index + 1).to_string()),
             )
@@ -871,7 +870,7 @@ impl PreviewView {
                     .flex_shrink_0()
                     .gap_2()
                     .text_xs()
-                    .child(div().text_color(action).font_family(MONO).font_weight(FontWeight::MEDIUM).child(rule.action.clone()))
+                    .child(div().text_color(action).font_family(theme.mono_font_family.clone()).font_weight(FontWeight::MEDIUM).child(rule.action.clone()))
                     .when(!targets.is_empty(), |el| el.child(div().text_color(theme.muted_foreground.opacity(0.6)).child("→")))
                     .children(targets),
             );
@@ -943,7 +942,7 @@ impl PreviewView {
                                 .py_1p5()
                                 .pr_4()
                                 .gap_0p5()
-                                .child(div().text_xs().font_family(MONO).text_color(theme.muted_foreground).child(f.key.clone()))
+                                .child(div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground).child(f.key.clone()))
                                 .child(div().text_xs().whitespace_normal().child(self.value(f, usize::MAX, outline, theme, cx)))
                         }))
                         .opacity(progress)
@@ -1062,7 +1061,7 @@ fn fact_strip(facts: Vec<(AnyElement, AnyElement)>, theme: &Theme) -> AnyElement
 
 /// A field name on grey, before its value.
 fn key_label(key: String, theme: &Theme) -> Div {
-    div().flex_shrink_0().px_1().rounded_sm().bg(theme.foreground.opacity(0.06)).font_family(MONO).text_color(theme.muted_foreground).child(key)
+    div().flex_shrink_0().px_1().rounded_sm().bg(theme.foreground.opacity(0.06)).font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground).child(key)
 }
 
 /// A kind to filter by: its dot, its name, how many; the selected one tinted.
@@ -1098,6 +1097,6 @@ pub(super) fn problem(label: &'static str, text: &str, theme: &Theme) -> AnyElem
         .border_1()
         .border_color(danger.opacity(0.15))
         .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(danger).child(label))
-        .child(div().text_xs().font_family(MONO).text_color(theme.foreground.opacity(0.8)).whitespace_normal().child(text.to_owned()))
+        .child(div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.foreground.opacity(0.8)).whitespace_normal().child(text.to_owned()))
         .into_any_element()
 }

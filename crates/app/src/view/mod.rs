@@ -27,7 +27,7 @@ use app_state::helper::Connection;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
+    Animation, AnimationExt, AnyElement, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
     Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use helper_api::proto::{self, CoreState};
@@ -39,6 +39,14 @@ use self::preview::{Host, PreviewView};
 use self::widgets::pill;
 use crate::assets::AppIcon;
 use crate::model::Model;
+
+const SIDEBAR_WIDTH: f32 = 208.;
+const PAGE_PADDING: f32 = 24.;
+
+/// The page's width: the window less the sidebar and the page's side padding.
+pub(crate) fn content_width(window: &Window) -> Pixels {
+    window.viewport_size().width - px(SIDEBAR_WIDTH + 2. * PAGE_PADDING)
+}
 
 /// Key bindings of the pages.
 pub(crate) fn init(cx: &mut gpui_kit::App) {
@@ -319,7 +327,7 @@ impl MainView {
             .id("sidebar")
             .role(Role::Navigation)
             .aria_label("导航")
-            .w(px(208.))
+            .w(px(SIDEBAR_WIDTH))
             .flex_shrink_0()
             .h_full()
             .pt(px(52.))
@@ -523,8 +531,7 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The page's width: the window less the sidebar and the page's side padding.
-        let content_width = window.viewport_size().width - px(208. + 2. * 24.);
+        let content_width = content_width(window);
         let m = self.model.read(cx);
         let theme = cx.theme();
         let pinned_selection = (self.page == Page::Overview)
@@ -614,11 +621,11 @@ impl Render for MainView {
                     .min_w_0()
                     .h_full()
                     .pt(px(36.))
-                    .px_6()
+                    .px(px(PAGE_PADDING))
                     .gap_4()
                     .child(div().relative().flex_1().min_h_0().children(pages))
                     // In the title bar, over the page title's left edge.
-                    .child(div().absolute().top(px(7.)).left_6().child(events::capsule(&self.model, &m.events)))
+                    .child(div().absolute().top(px(7.)).left(px(PAGE_PADDING)).child(events::capsule(&self.model, &m.events)))
                     .children(self.toasts(m, theme)),
             )
     }

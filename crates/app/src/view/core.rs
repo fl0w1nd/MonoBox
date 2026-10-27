@@ -149,7 +149,7 @@ fn addresses(id: &'static str, scheme: &str, port: u16, lan: bool, model: &Entit
             .border_1()
             .border_color(theme.border.opacity(0.65))
             .bg(theme.foreground.opacity(0.035))
-            .child(div().text_xs().font_family("Menlo").text_color(theme.foreground).child(address.clone()))
+            .child(div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(address.clone()))
             .child(copy_button(if i == 0 { "copy-local" } else { "copy-lan" }, address, model, cx))
     }))
 }
@@ -208,7 +208,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         .child(
             div().w(px(SECRET_WIDTH)).child(
                 text_input(&inputs.api_secret, cx)
-                    .font_family("Menlo")
+                    .font_family(theme.mono_font_family.clone())
                     .text_xs()
                     .mask_toggle(),
             ),
@@ -279,7 +279,7 @@ fn tail(secret: &str) -> &str {
 fn value(text: impl Into<gpui_kit::SharedString>, muted: bool, theme: &Theme) -> gpui_kit::Div {
     div()
         .text_sm()
-        .font_family("Menlo")
+        .font_family(theme.mono_font_family.clone())
         .when(muted, |el| el.text_color(theme.muted_foreground))
         .child(text.into())
 }
@@ -337,7 +337,7 @@ fn work_dir(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement
                         .flex_1()
                         .min_w_0()
                         .text_xs()
-                        .font_family("Menlo")
+                        .font_family(theme.mono_font_family.clone())
                         .text_color(theme.muted_foreground)
                         .truncate()
                         .child(path),

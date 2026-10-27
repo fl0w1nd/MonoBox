@@ -56,7 +56,7 @@ pub fn open(model: Entity<Model>, details: Details, window: &mut Window, cx: &mu
                     .border_1()
                     .border_color(theme.border.opacity(0.7))
                     .text_xs()
-                    .font_family("Menlo")
+                    .font_family(theme.mono_font_family.clone())
                     .text_color(theme.muted_foreground)
                     .whitespace_normal()
                     .child(log)
