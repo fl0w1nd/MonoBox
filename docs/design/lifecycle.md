@@ -1,0 +1,136 @@
+# 核心生命周期
+
+实现：`crates/lifecycle/src/supervisor.rs`（状态机）、`crates/helperd/src/main.rs`（进程启停）、`crates/helperd/src/core.rs`（`SingBox` 启动器）。
+
+## 模型
+
+- 一个 actor 任务持有核心子进程，命令串行处理。
+- 核心以 `sing-box run -c <工作目录>/running.json -D <工作目录> --disable-color` 启动，`stdin` 为 null，与 helperd 同进程组；helperd 退出时 launchd 回收整组。
+- `api` 服务是附着式的：只在核心运行时存在，不报告启动前的失败。停止、启动失败、退出信息由 helperd 的 `Status` 提供。
+
+## 状态
+
+| `CoreState` | 含义 |
+|---|---|
+| `Stopped` | 无核心进程 |
+| `Checking` | 对候选运行配置执行 `sing-box check` |
+| `Starting` | 进程已创建，等待 `GetVersion` 成功 |
+| `Started` | `GetVersion` 成功；`Status.api` 有值 |
+| `Replacing` | 运行中收到 `Start`，正在停止旧进程 |
+| `Stopping` | 正在停止进程（`Stop`、helperd 退出） |
+| `Fatal` | 启动失败，或核心在 `Started` 中自行退出（不自动重启）；`ClearError` 置为 `Stopped` |
+
+`Status` 字段：
+
+| 字段 | 设置 | 清除 |
+|---|---|---|
+| `generation` | 每次创建进程（含回滚）加 1；helperd 重启后从 1 开始 | — |
+| `api` | 进入 `Started` | 进程停止、退出 |
+| `pid` | 进程创建 | 进程停止、退出 |
+| `core_version` | 进入 `Started`（`GetVersion` 返回值） | 下一次创建进程 |
+| `rewrites` | 创建进程时，为该运行配置的改写记录 | 下一次创建进程 |
+| `overrides` | 创建进程时，为分配后的实际值 | 下一次创建进程 |
+| `last_exit` | 进程结束（退出码、信号、stderr 末 20 行） | 下一次创建进程；`ClearError` |
+| `last_error` | 校验失败、启动失败、回滚；核心自行退出时为 `核心被信号 <n> 终止` 或 `核心已退出，退出码 <n>` | 进入 `Started`；`ClearError` |
+| `crashed` | 核心在 `Started` 中自行退出 | 下一次创建进程；`ClearError` |
+
+## 意图
+
+`state/intent.json`（`Intent`）：
+
+| 字段 | 写入 |
+|---|---|
+| `running` | `Start`/`Restart` 成功 → true；`Stop`、核心自行退出 → false；helperd 退出不改 |
+| `last_good` | `Start`/`Restart` 成功 → 本次配置内容 |
+| `overrides` | `Start`/`Restart` 成功 → 本次请求的 `Overrides`（首选端口，非实际端口） |
+
+## 命令
+
+### Start(profile, overrides)
+
+1. **准备**。解析配置，失败返回 `INVALID_ARGUMENT`，状态不变。分配端口（见下）；`api.secret` 为空时生成 24 字节随机十六进制串；执行 `Config::into_runtime`（[runtime-config.md](runtime-config.md)）。
+2. **校验**。状态 → `Checking`，写 `check.json`，执行 `sing-box check`（超时 30 s）。失败：状态恢复为校验前的值，`last_error` = `配置校验失败：<输出>`，返回 `INVALID_ARGUMENT`；正在运行的核心不受影响。
+3. **停旧进程**（仅当有运行中的进程）。状态 → `Replacing`；调用 `core_going_down(Replace)`；终止旧进程。
+4. **启动**。`generation` + 1，状态 → `Starting`，写 `running.json`，创建进程。每 200 ms 调一次 `GetVersion`（单次超时 1 s），直到成功或 15 s 超时。
+   - 成功：状态 → `Started`；写意图。
+   - 进程退出：`last_exit` 记录退出信息，状态 → `Fatal`，`last_error` = `核心启动失败：<退出方式>: <stderr 最后一个非空行>`。
+   - 超时：终止进程，状态 → `Fatal`，`last_error` = `核心启动失败：核心 API 就绪超时`。
+5. **回滚**。第 4 步失败，且满足以下全部条件时，用 `last_good` 和意图中的 `overrides` 重新执行准备和启动一次，结果不再回滚：
+   - 第 3 步停过旧进程，或意图 `running = true`；
+   - 失败原因不是 `ABORTED`；
+   - `last_good` 存在且不同于本次配置。
+
+   回滚后 `last_error` 为本次启动的错误；回滚成功时状态为 `Started`。
+
+启动期间（第 4 步等待中）到达的命令：
+
+| 命令 | 处理 |
+|---|---|
+| `Stop` | 写意图 `running = false`，终止进程，状态 → `Stopped`；原 `Start` 返回 `ABORTED` |
+| `Start`、`Restart` | 调用 `core_going_down(Replace)`，终止进程，新命令排到下一个处理；原 `Start` 返回 `ABORTED` |
+| helperd 退出 | 终止进程，状态 → `Stopped` |
+| `ClearError`、工作目录 | 立即处理 |
+
+### 端口分配
+
+依次分配系统代理入站端口和 API 端口：
+
+- 起点：`Overrides` 中的端口，0 取默认值（7890、9090）。
+- 从起点向上取第一个满足条件的端口：不在已占用集合中，并且可以绑定（`proxy_lan`/`api.lan` 为 true 时测 `0.0.0.0`，否则测 `127.0.0.1`）或正被将被替换的核心使用。
+- 已占用集合：配置中入站和服务的 `listen_port`（被覆写的第一个 `api` 服务除外），加上已分配的系统代理端口。
+- 测试与核心绑定之间存在竞争；端口被抢占表现为启动失败。
+
+### Restart
+
+读取意图，以 `last_good` 和 `overrides` 执行 `Start`。无 `last_good` 返回 `FAILED_PRECONDITION`。
+
+### Stop
+
+写意图 `running = false`；有进程时调用 `core_going_down(Stop)`，状态 → `Stopping`，终止进程；状态 → `Stopped`。
+
+### ClearError
+
+清除 `last_error`、`last_exit`、`crashed`；`Fatal` → `Stopped`。不改意图，不影响运行中的核心。
+
+### 工作目录
+
+`GetWorkingDirectory` 返回路径和大小。`CleanWorkingDirectory` 仅在 `Stopped`/`Fatal` 时清空目录内容，否则返回 `FAILED_PRECONDITION`。
+
+## 终止进程
+
+发送 SIGTERM，等待 12 s（核心自身的关闭超时为 10 s），超时发送 SIGKILL，回收一次。
+
+## 钩子
+
+`Hooks::core_going_down(reason, generation)` 在进程停止前（`Stop`、`Replace`、helperd 退出）或退出后（`Exited`）同步调用。系统代理在此恢复，见 [system-proxy.md](system-proxy.md)。
+
+## helperd 进程
+
+启动顺序：
+
+1. 创建 `state/`、`state/core/`（0700）。
+2. 读 `system-proxy.json`；按 journal 恢复系统代理（[system-proxy.md](system-proxy.md#restore)）。
+3. 启动 supervisor；意图 `running = true` 且有 `last_good` 时执行 `Start(last_good, overrides)`。
+4. 启动系统代理对账任务。
+5. 监听 socket，开始处理 GUI 请求。
+
+退出（SIGTERM、SIGINT）：
+
+1. 停止核心（`core_going_down(Shutdown)`），状态 → `Stopped`，意图不变。
+2. 再次恢复系统代理。
+3. 删除 socket。
+
+launchd 任务与安装见 [macos-helper.md](macos-helper.md)。
+
+## GUI 连接（`app-state/src/helper.rs`）
+
+| `Connection` | 条件 |
+|---|---|
+| `Connecting` | 初始 |
+| `NotInstalled` | socket 文件不存在；每 2 s 重查 |
+| `Unreachable(error)` | 连接、`GetInfo` 或 `WatchStatus` 失败，或状态流结束；0.5 s 后重连 |
+| `Connected { version, status }` | `WatchStatus` 每推一次更新 `status` |
+
+`WatchSystemProxy` 在每次连接成功后重新订阅。GUI 退出或崩溃不向 helperd 发送任何命令。
+
+GUI 的「核心运行中」（`Model::running`）：`Connected` 且核心状态为 `Checking`、`Starting`、`Started`、`Replacing` 之一。

@@ -1,0 +1,35 @@
+# 系统页
+
+实现：`crates/app/src/view/system.rs`。两张设置卡片：GPUI-Box Helper（天蓝）、日志（青绿）。安装流程见 [../macos-helper.md](../macos-helper.md)；未安装时的概览安装卡片见 [overview.md](overview.md#安装卡片)。
+
+## GPUI-Box Helper
+
+- 标题右侧状态胶囊：
+
+| `Connection` | 文字 | 颜色 |
+|---|---|---|
+| `Connecting` | 连接中… | 灰 |
+| `NotInstalled` | 未安装 | 灰 |
+| `Unreachable` | 未连接 | 红 |
+| `Connected` | 运行中 | 绿 |
+
+- 行：「Helper 版本」（`GetInfo.version`；已安装的 helperd 与 app 包内不同时附「可更新」）、「安装位置」（`/Library/Application Support/gpui-box/bin`，等宽）。
+- app 包内没有 Helper 文件时显示红字「未从 gpui-box.app 启动」，安装与卸载按钮禁用。
+- 操作行：
+
+| 按钮 | 条件 | 样式 | 动作 |
+|---|---|---|---|
+| 安装 | 未安装 | 主色 | `helper.sh install`（管理员授权） |
+| 更新 | 已安装，helperd 或核心可更新 | 主色 | 同上 |
+| 重新安装 | 已安装，无更新 | 描边 | 同上 |
+| 卸载… | 非 `NotInstalled` | 淡红描边 | `helper.sh uninstall`（保留状态和日志） |
+
+- 执行中按钮为加载态；用户取消授权对话框时无提示；完成后以浮层报告，并重新比较二进制。
+- 核心随 Helper 一起安装和更新，只有一个按钮。
+
+## 日志
+
+| 行 | 路径 | 按钮 |
+|---|---|---|
+| 应用 | `~/Library/Logs/gpui-box` | 显示（Finder 打开） |
+| Helper 与内核 | `/Library/Logs/gpui-box` | 显示 |

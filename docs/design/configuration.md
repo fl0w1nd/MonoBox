@@ -1,0 +1,64 @@
+# 配置库
+
+GUI 管理用户的 sing-box 配置（profile）。实现：`crates/app-state/src/profiles.rs`（存储）、`crates/app-state/src/remote.rs`（下载）、`crates/app/src/model.rs`（校验、摘要、更新调度）。只接受 sing-box 原生 JSON。
+
+## 存储
+
+数据目录：`~/Library/Application Support/gpui-box`（`GPUI_BOX_DATA_DIR` 覆盖）。
+
+| 文件 | 内容 |
+|---|---|
+| `profiles.json` | `Index { next_id, profiles: [Entry { id, name, source }] }`，顺序即列表顺序 |
+| `profiles/<id>.json` | 配置内容 |
+| `settings.json` | `Settings { selected, overrides, pinned_groups }` |
+
+- `source`：`{"type": "local"}` 或 `{"type": "remote", url, auto_update, interval_minutes, last_updated}`。
+- 文件写入为原子替换（`write_atomic`）。
+- 内置配置 `DEFAULT`：id 0，内容在代码中，不可编辑、改名、删除、移动；列表中始终第一。
+- 名称重复时追加 ` 2`、` 3`…。
+- `selected`、`pinned_groups` 以 id 为键。
+
+## 写入路径与校验
+
+两级校验：
+
+- **解析**：`profiles::validate`，JSON（允许注释）可解析为 `Config`。`Profiles` 的所有写入方法都执行。
+- **check**：`Model::checker`：内容以 `{` 开头 → 解析 → 用 app 包内 sing-box 执行 `sing-box check`（无 app 包时跳过）。校验的是用户配置，不是运行配置；运行配置由 helperd 在启动前另行 check。
+
+| 操作 | 方法 | 写入前的校验 |
+|---|---|---|
+| 新建本地（空白） | `create`，内容为 `DEFAULT_CONFIG` | 解析 |
+| 新建本地（从文件）、导入、拖入文件 | `import` | 解析 |
+| 新建远程 | 下载 → `create` | check |
+| 编辑名称、来源设置 | `edit` | URL 改变时下载并 check |
+| 保存内容 | `write` | check |
+| 远程更新 | 下载 → `store_download` | check |
+| 复制为新配置 | `duplicate` | 无 |
+
+远程配置在创建时下载；下载或校验失败则不创建。
+
+## 预览与校验缓存
+
+- 选中配置：用 app 包内 sing-box 的 `sing-box schema` 生成 `Schema`，`Schema::outline` 解析出 `Outline`（[ui/preview.md](ui/preview.md)）；解析成功后异步执行 check。
+- check 结果按配置 id 缓存，键为内容哈希；内容不变不重跑。缓存只在内存中，不含核心版本。
+- 摘要（`Digest { hash, summary }`）：所有配置的 `Outline::summary()`，内容哈希不变则跳过；选中配置取自预览，其余在后台线程计算。摘要不执行 check。
+
+## 远程下载
+
+- 核心状态为 `Started` 时，经 `http://127.0.0.1:<proxy_port>`（helperd 注入的系统代理入站，与系统代理开关无关）下载；失败后直连重试。否则直连。直连不读取系统代理设置。
+- 超时 30 s；非 2xx 为失败。
+- User-Agent：`gpui-box/<GUI 版本> (sing-box <核心版本>)`；核心版本未知时为 `(sing-box)`。
+- URL 必须是 http/https 且有主机名。名称留空时取 URL 的主机名。
+
+## 自动更新
+
+- GUI 启动 5 s 后开始，每 60 s 检查一次。
+- 到期条件：`auto_update` 为 true，且距 `max(last_updated, 上次失败时间)` 不少于间隔。
+- 间隔：`interval_minutes` 为 0 取 60；小于 15 取 15。
+- 内容未变不写文件；`last_updated` 照常更新。
+- 失败记录在内存（时间、原因），在列表行显示；手动更新的结果另以浮层显示。
+- GUI 未运行时不更新。
+
+## 运行中的配置变更
+
+见 [data-flow.md](data-flow.md#触发替换的-gui-事件)。

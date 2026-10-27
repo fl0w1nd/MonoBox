@@ -1,6 +1,6 @@
 # macOS 真机实验
 
-对应 `docs/research/macos-lifecycle.md` §8。每步输出一行 JSON（同 `selftest`），结果写到 `target/experiments/<名字>-<时间>/`。
+每步输出一行 JSON，结果写到 `target/experiments/<名字>-<时间>/`。
 
 | 脚本 | 实验 | 权限 |
 |---|---|---|
