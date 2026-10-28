@@ -1,10 +1,10 @@
-//! The about page: the app's name and version (the core's is on the core page). A placeholder
-//! until there is a real icon, a repository and the rest.
+//! The about page: the app icon, name, and version (the core's is on the core page).
 
 use gpui_kit::component::{Theme, h_flex, v_flex};
-use gpui_kit::{AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, div, px};
+use gpui_kit::{AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, div, img, px};
 
-use super::widgets::{AnyIcon, card, sky_color, tile_icon};
+use super::widgets::card;
+use crate::assets::{LOGO, LOGO_DARK};
 
 pub fn about(theme: &Theme) -> AnyElement {
     let muted = theme.muted_foreground;
@@ -31,7 +31,7 @@ pub fn about(theme: &Theme) -> AnyElement {
                 .gap_1()
                 .pt_4()
                 .pb_6()
-                .child(tile_icon(AnyIcon::Box, sky_color(), 64.).mb_2())
+                .child(img(if theme.is_dark() { LOGO_DARK } else { LOGO }).size(px(72.)).mb_2())
                 .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("GPUI Box"))
                 .child(div().text_sm().text_color(muted).child("sing-box 桌面客户端")),
         )

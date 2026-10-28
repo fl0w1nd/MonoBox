@@ -2,6 +2,7 @@
 # Builds gpui-box and GPUI-Box Helper and wraps them in a minimal .app bundle (dev use: a bundle
 # id for notifications, the Dock, and UI automation; ad-hoc signed, run it locally only). The app
 # installs the helper from Contents/Resources/helper/ (gpui-box-helper, sing-box, helper.sh).
+# The app icon is compiled from crates/app/assets/logo/AppIcon.icon with actool (needs Xcode).
 #
 #   scripts/macos/bundle.sh [debug|release]   -> target/<profile>/gpui-box.app
 #
@@ -24,6 +25,9 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/helper"
 cp "$out/gpui-box" "$app/Contents/MacOS/gpui-box"
 cp "$out/gpui-box-helper" "$singbox" "$root/scripts/macos/helper.sh" "$app/Contents/Resources/helper/"
+xcrun actool "$root/crates/app/assets/logo/AppIcon.icon" --compile "$app/Contents/Resources" \
+  --platform macosx --minimum-deployment-target 13.0 --app-icon AppIcon \
+  --output-partial-info-plist "$out/AppIcon.plist" >/dev/null
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -32,6 +36,8 @@ cat > "$app/Contents/Info.plist" <<EOF
   <key>CFBundleIdentifier</key><string>dev.gpuibox.app</string>
   <key>CFBundleName</key><string>gpui-box</string>
   <key>CFBundleExecutable</key><string>gpui-box</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundleIconName</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>

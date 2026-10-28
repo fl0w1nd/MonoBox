@@ -12,6 +12,7 @@ path = "src/main.rs"
 app-state = { path = "../app-state" }
 gpui-kit = "=0.8.0"
 helper-api = { path = "../helper-api" }
+resvg = { version = "0.46", default-features = false }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing.workspace = true
 tracing-appender = "0.2"

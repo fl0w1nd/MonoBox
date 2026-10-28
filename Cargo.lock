@@ -194,6 +194,7 @@ dependencies = [
  "app-state",
  "gpui-kit",
  "helper-api",
+ "resvg 0.46.0",
  "tokio",
  "tracing",
  "tracing-appender",

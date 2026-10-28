@@ -130,19 +130,53 @@ impl Tray {
     }
 }
 
-/// A template image (black + alpha, recolored by macOS): a ring, filled while the core runs.
+/// A template image (black + alpha, recolored by macOS): the menu bar logo, at 35% opacity unless
+/// the core runs.
 fn icon(running: bool) -> Icon {
-    const SIZE: u32 = 36;
-    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-    let c = (SIZE as f32 - 1.0) / 2.0;
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let d = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt();
-            let ring = (d - 14.0).abs() < 2.2;
-            let dot = running && d < 8.0;
-            let alpha = if ring || dot { 255 } else { 0 };
-            rgba.extend_from_slice(&[0, 0, 0, alpha]);
+    Icon::from_rgba(icon_rgba(running), ICON_SIZE, ICON_SIZE).expect("tray icon image")
+}
+
+/// 36 px, shown at 18 pt. The logo is 13 pt, 2.5 pt in from each edge: its square outline fills
+/// its bounds, so it is drawn smaller than the round and irregular menu bar icons beside it.
+const ICON_SIZE: u32 = 36;
+const ICON_INSET: u32 = 5;
+
+fn icon_rgba(running: bool) -> Vec<u8> {
+    use resvg::{tiny_skia, usvg};
+    let tree = usvg::Tree::from_data(crate::assets::MENU_BAR_LOGO, &usvg::Options::default()).expect("menu bar logo");
+    let mut pixmap = tiny_skia::Pixmap::new(ICON_SIZE, ICON_SIZE).expect("tray icon pixmap");
+    let (inset, side) = (ICON_INSET as f32, (ICON_SIZE - 2 * ICON_INSET) as f32);
+    let scale = side / tree.size().width();
+    resvg::render(&tree, tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, inset, inset), &mut pixmap.as_mut());
+    let opacity = if running { 1.0 } else { 0.35 };
+    pixmap.data().as_chunks::<4>().0.iter().flat_map(|p| [0, 0, 0, (p[3] as f32 * opacity).round() as u8]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn alpha(rgba: &[u8], x: u32, y: u32) -> u8 {
+        rgba[((y * ICON_SIZE + x) * 4 + 3) as usize]
+    }
+
+    #[test]
+    fn icon_is_the_logo_inset_on_every_side() {
+        let rgba = icon_rgba(true);
+        assert_eq!(rgba.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
+        assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[..3] == [0, 0, 0]));
+        let max = |pred: &dyn Fn(u32, u32) -> bool| {
+            (0..ICON_SIZE).flat_map(|y| (0..ICON_SIZE).map(move |x| (x, y))).filter(|&(x, y)| pred(x, y)).map(|(x, y)| alpha(&rgba, x, y)).max().unwrap()
+        };
+        assert_eq!(max(&|x, y| x < ICON_INSET || y < ICON_INSET || x >= ICON_SIZE - ICON_INSET || y >= ICON_SIZE - ICON_INSET), 0);
+        assert_eq!(max(&|_, _| true), 255);
+    }
+
+    #[test]
+    fn stopped_icon_is_the_same_shape_at_35_percent() {
+        let (on, off) = (icon_rgba(true), icon_rgba(false));
+        for (a, b) in on.as_chunks::<4>().0.iter().zip(off.as_chunks::<4>().0) {
+            assert_eq!(b[3], (a[3] as f32 * 0.35).round() as u8);
         }
     }
-    Icon::from_rgba(rgba, SIZE, SIZE).expect("tray icon image")
 }
