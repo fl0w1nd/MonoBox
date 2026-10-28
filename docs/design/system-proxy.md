@@ -21,9 +21,9 @@ helperd 设置和恢复 macOS 网络服务的两种设置：系统代理（`Prox
 | journal | `state/proxy-journal.json` | `state/dns-journal.json` |
 | 写入后 | — | 刷新解析缓存：`dscacheutil -flushcache`、`killall -HUP mDNSResponder`；失败只记日志 |
 
-设置生效 ⇔ 生效条件成立 ∧ 核心 `Started` ∧ 该代核心未进入停止流程。
+设置生效 ⇔ 生效条件成立 ∧ 核心 `Started`（已为当前代应用时含 `Checking`）∧ 该代核心未进入停止流程。
 
-journal 格式：`Journal { version: 1, spec, entries: [{service_id, service_name, original, applied}] }`；存在即表示有未恢复的写入。
+journal 格式：`Journal { version: 1, spec, entries: [{service_id, service_name, original, applied}] }`；存在即表示设置由 helperd 接管（`entries` 可为空，即范围内还没有服务），恢复前不再开启。
 
 ## 写入内容
 
@@ -65,13 +65,14 @@ journal 格式：`Journal { version: 1, spec, entries: [{service_id, service_nam
 ### enable(spec)
 
 1. journal 存在 → 返回 `RecoveryPending`。
-2. 对范围内每个服务读原字典，计算 `applied`，写入 journal（fsync）。
-3. 一次 SCPreferences 事务写入全部服务（加锁、提交、应用）。写入失败 → `restore`，返回错误。
-4. 回读：任一服务的改动组不等于 `applied` → `restore`，返回 `NotApplied`。
+2. 写入空 journal（只有 `spec`）。范围内没有服务时到此为止，之后出现的服务由 `cover_new_services` 接管。
+3. 对范围内每个服务读原字典，计算 `applied`，追加到 journal（fsync）。
+4. 一次 SCPreferences 事务写入全部服务（加锁、提交、应用）。写入失败 → `restore`，返回错误。
+5. 回读：任一服务的改动组不等于 `applied` → `restore`，返回 `NotApplied`。
 
 ### cover_new_services
 
-journal 存在时，对范围内不在 journal 中的服务执行 enable 的第 2–4 步。
+journal 存在时，对范围内不在 journal 中的服务执行 enable 的第 3–5 步。
 
 ### restore
 
@@ -91,14 +92,14 @@ journal 存在时，对范围内不在 journal 中的服务执行 enable 的第 
 
 | 条件 | 动作 |
 |---|---|
-| 核心非 `Started`（已为当前代应用时 `Checking` 视同 `Started`），或该代已停止，或生效条件不成立 | 有已应用的设置则 `restore` |
+| 核心非 `Started`（已为当前代应用时 `Checking` 视同 `Started`），或该代已停止，或生效条件不成立 | journal 存在则 `restore`；失败时下次触发再试 |
 | 已为当前代应用 | `cover_new_services` |
 | 当前（代、`Status.requests`）已失败 3 次（`ATTEMPTS`） | 不重试 |
 | 其他 | `restore`（如有）→ `enable`；`RecoveryPending` 时先 `restore` 再 `enable` |
 
-- 钩子 `core_going_down(reason, generation)` 记录该代为已停止并立即 `restore`。之后只有更高的代才会重新应用，防止对账把设置指回正在停止的核心。两种设置的钩子以元组组合（[lifecycle.md](lifecycle.md#钩子)）。
+- 钩子 `core_going_down(reason, generation)` 记录该代为已停止，journal 存在则立即 `restore`。之后只有更高的代才会重新应用，防止对账把设置指回正在停止的核心。两种设置的钩子以元组组合（[lifecycle.md](lifecycle.md#钩子)）。
 - `Checking` 时旧核心仍在运行；校验新配置期间，已为它应用的设置保留。首次启动的 `Checking` 不应用。
-- 失败按（代、`Status.requests`）计次，每次触发对账时重试，3 次后停止；核心换代或下一次 `Apply`（即使开关不变）后重新计次。生效条件不再成立时清除开启失败的 `error`。
+- 失败按（代、`Status.requests`）计次，每次触发对账时重试，3 次后停止；核心换代或下一次 `Apply`（即使开关不变）后重新计次。生效条件不再成立时清除开启失败的 `error`；恢复失败的 `error` 保留到恢复成功。
 
 ## 恢复时机
 

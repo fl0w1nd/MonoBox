@@ -138,12 +138,13 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
         let wanted = T::want(status);
 
         let (true, Some(spec)) = (alive, wanted.as_ref()) else {
-            if inner.applied.is_some() {
-                inner.restore();
-            }
-            // A failed enable no longer matters once the setting is not wanted.
+            // A failed enable no longer matters once the setting is not wanted; a failed restore
+            // does, and is tried again until the journal is gone.
             if wanted.is_none() && inner.failed.take().is_some() {
                 inner.state.send_modify(|state| state.error = None);
+            }
+            if inner.controller.owning() {
+                inner.restore();
             }
             return;
         };
@@ -167,7 +168,7 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
         if attempts >= ATTEMPTS {
             return;
         }
-        if inner.applied.is_some() {
+        if inner.controller.owning() {
             inner.restore();
         }
         let result = match inner.controller.enable(spec) {
@@ -209,7 +210,7 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
     fn core_going_down(&mut self, reason: DownReason, generation: u64) {
         let mut inner = self.inner.lock().unwrap();
         inner.dead = inner.dead.max(Some(generation));
-        if inner.applied.is_some() {
+        if inner.controller.owning() {
             tracing::info!(setting = T::ENTITY, ?reason, generation, "core going down, restoring");
             inner.restore();
         }
@@ -507,6 +508,42 @@ mod tests {
         f.status.send_replace(on(status(CoreState::Started, 1, Some(7890))));
         f.state.wait_for(|s| s.settled).await.unwrap();
         assert!(f.state.borrow().applied.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn services_that_appear_after_an_enable_on_none_are_covered() {
+        let mut f = fixture();
+        f.store.0.lock().unwrap().clear();
+        f.status.send_replace(on(status(CoreState::Started, 1, Some(7890))));
+        f.state.wait_for(|s| s.settled).await.unwrap();
+
+        f.store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
+        tokio::time::sleep(COVER_INTERVAL).await;
+        f.state.wait_for(|s| s.applied.len() == 1).await.unwrap();
+        assert_eq!(f.store.http_port("wifi"), Some(json!(7890)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_left_journal_is_restored_once_not_wanted_and_its_error_kept_until_then() {
+        let mut f = fixture();
+        // A previous helperd died with the proxy on at port 1111; writes fail for now.
+        let mut stale = Controller::<Proxies, _, _>::new(f.store.clone(), f.journal.clone());
+        stale.enable(&ProxySpec::mixed(1111)).unwrap();
+        f.store.1.store(u32::MAX, Ordering::SeqCst);
+        f.status.send_replace(on(status(CoreState::Started, 1, Some(7890))));
+        f.state.wait_for(|s| s.error.is_some()).await.unwrap();
+
+        f.status.send_modify(|s| s.switches.system_proxy = false);
+        settle().await;
+        assert!(f.state.borrow().error.is_some(), "the restore still failing is reported");
+        assert!(f.journal.0.lock().unwrap().is_some());
+        assert_eq!(f.store.http_port("wifi"), Some(json!(1111)));
+
+        f.store.1.store(0, Ordering::SeqCst);
+        tokio::time::sleep(COVER_INTERVAL).await;
+        f.state.wait_for(|s| s.error.is_none()).await.unwrap();
+        assert_eq!(f.store.http_port("wifi"), None);
+        assert!(f.journal.0.lock().unwrap().is_none());
     }
 
     #[test]

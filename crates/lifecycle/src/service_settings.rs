@@ -151,7 +151,15 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
             return Err(Error::RecoveryPending { label: T::LABEL });
         }
         let mut journal = Journal { version: JOURNAL_VERSION, spec: spec.clone(), entries: Vec::new() };
+        // Owned from here on even with no services yet, so services that appear later are covered.
+        self.journal.save(&journal).map_err(Self::journal_error)?;
         self.add_services(&mut journal)
+    }
+
+    /// A journal is left (or unreadable): settings of ours may be in place, and the next
+    /// [`restore`](Self::restore) has work to do.
+    pub fn owning(&self) -> bool {
+        !matches!(self.journal.load(), Ok(None))
     }
 
     /// While owned, extends the settings to services that appeared since (network changes).
