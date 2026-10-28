@@ -68,4 +68,4 @@ dashboard 不由 GUI 设置；用户在配置的 `api` 服务中写入，helperd
 | 排除网段 | `例如：192.168.0.0/16, 10.0.0.0/8` |
 | 系统代理端口 | `例如：7890` |
 | API 端口 | `例如：9090` |
-| 允许的来源 | `例如：https://example.com, http://localhost:5173` |
+| 允许的来源 | `例如：https://example.com` |

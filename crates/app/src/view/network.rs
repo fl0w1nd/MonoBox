@@ -72,7 +72,7 @@ impl Inputs {
                     o.api.allow_origin = list(text);
                     true
                 },
-                "例如：https://example.com, http://localhost:5173",
+                "例如：https://example.com",
             ),
             tun_ipv4: tun_address(model, window, cx, Family::V4),
             tun_ipv6: tun_address(model, window, cx, Family::V6),
