@@ -134,10 +134,10 @@ impl Model {
             if let Some(report) = events::crash(&m.connection, &c, m.installing) {
                 m.record(format::now_ms(), report);
             }
-            if let Some(report) = events::redundant_tun(&m.connection, &c)
-                && m.tun_warnings.insert(report.detail.clone())
-            {
-                m.record(format::now_ms(), report);
+            for report in [events::redundant_tun(&m.connection, &c), events::local_dns(&m.connection, &c)].into_iter().flatten() {
+                if m.tun_warnings.insert(format!("{}{}", report.title, report.detail)) {
+                    m.record(format::now_ms(), report);
+                }
             }
             let reconnected = matches!(c, Connection::Connected { .. }) && !m.connected();
             m.connection = c;

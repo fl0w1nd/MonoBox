@@ -26,11 +26,14 @@ pub const MIN_INTERVAL_MINUTES: u32 = 15;
 pub const DEFAULT_INTERVAL_MINUTES: u32 = 60;
 
 /// The built-in profile: straight to the internet. It starts without anything imported, is what
-/// remains when every other profile is gone, and is what a new local profile starts from.
+/// remains when every other profile is gone, and is what a new local profile starts from. It
+/// resolves through the servers the network's DHCP server names, not the system DNS, which points
+/// at the tun inbound while that is on.
 pub const DEFAULT_CONFIG: &str = r#"{
   "log": { "level": "info" },
+  "dns": { "servers": [{ "type": "dhcp", "tag": "dhcp" }] },
   "outbounds": [{ "type": "direct", "tag": "direct" }],
-  "route": { "final": "direct" }
+  "route": { "final": "direct", "default_domain_resolver": "dhcp" }
 }
 "#;
 

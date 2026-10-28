@@ -64,6 +64,7 @@ helperd 不直接运行用户的配置（profile），而是运行由它生成�
 
 - `tag`、`address`：运行配置中 tun 入站的值。
 - `removed`：被删除的其余 tun 入站，各为用户配置中的索引和 tag（无 tag 时为空）。
+- `local_dns`：`dns.servers` 中有 `type: local`，或没有 `dns.servers`（核心此时使用 `local`）。`local` 在 macOS 上按默认网卡读取系统 DNS；系统 DNS 被接管（[system-proxy.md](system-proxy.md#系统-dns)）后读到的是 `dns_address`，核心自己的查询从物理网卡发往该地址，得不到应答。运行配置不改写 DNS 服务器。
 - `dns_mode`：运行配置中 tun 入站的 `dns_mode`，未写时为核心默认的 `hijack`。
 - `dns_address`：`dns_mode` 为 `disabled` 时为空；否则为 `address` 中第一个 IPv4 前缀和第一个 IPv6 前缀各自的下一个地址（前缀容纳不下时省略），与核心的取值相同。核心只在这些地址上应答 DNS。
 

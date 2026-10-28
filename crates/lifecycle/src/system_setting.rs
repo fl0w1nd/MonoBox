@@ -436,7 +436,7 @@ mod tests {
         settle().await;
         assert!(store.0.lock().unwrap()["wifi"].is_empty(), "no tun inbound");
 
-        let tun = TunFacts { tag: None, address: vec!["172.19.0.1/30".into()], dns_mode: DnsMode::Hijack, dns_address: vec!["172.19.0.2".into()], removed: Vec::new() };
+        let tun = TunFacts { tag: None, address: vec!["172.19.0.1/30".into()], dns_mode: DnsMode::Hijack, dns_address: vec!["172.19.0.2".into()], removed: Vec::new(), local_dns: false };
         status_tx.send_modify(|s| {
             s.generation = 2;
             s.tun = Some(tun);

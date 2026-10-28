@@ -241,3 +241,27 @@ async fn follows_a_real_core() {
         assert!(logs.borrow().lines().is_empty(), "{end:?}");
     }
 }
+
+#[test]
+fn the_built_in_profile_with_tun_on_passes_check() {
+    use singbox_config::rewrite::{self, Context};
+    use singbox_config::{Config, Overrides};
+
+    let Some(binary) = binary() else {
+        eprintln!("skipped: no sing-box binary at .cache/bin/sing-box");
+        return;
+    };
+    let mut overrides = Overrides { proxy_port: free_port(), ..Default::default() };
+    overrides.api.port = free_port();
+    overrides.api.secret = "s".into();
+    overrides.tun.enabled = true;
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config::parse(app_state::profiles::DEFAULT_CONFIG).unwrap();
+    let output = rewrite::apply(config, &Context { overrides: &overrides, cache_file: &dir.path().join("cache.db") });
+    assert!(!output.report.facts.tun.unwrap().local_dns, "it does not resolve through the system DNS");
+    let path = dir.path().join("config.json");
+    std::fs::write(&path, output.config.to_json()).unwrap();
+    let check = Command::new(binary).arg("check").arg("-c").arg(&path).current_dir(dir.path()).output().unwrap();
+    assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
+    assert!(check.stderr.is_empty(), "no warnings: {}", String::from_utf8_lossy(&check.stderr));
+}

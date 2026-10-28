@@ -144,6 +144,7 @@ pub fn to_proto(status: &supervisor::Status) -> proto::Status {
                 .iter()
                 .map(|inbound| proto::InboundRef { index: inbound.index as u32, tag: inbound.tag.clone().unwrap_or_default() })
                 .collect(),
+            local_dns: tun.local_dns,
         }),
     }
 }

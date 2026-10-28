@@ -134,6 +134,9 @@ message TunStatus {
   repeated string dns_address = 4;
   // The profile's other tun inbounds, which the running config does not have.
   repeated InboundRef removed = 5;
+  // The running config resolves through a `local` DNS server (named, or the core's fallback
+  // without `dns.servers`), which reads the system DNS.
+  bool local_dns = 6;
 }
 
 // An inbound of the profile: its index there, and its tag (empty: none).

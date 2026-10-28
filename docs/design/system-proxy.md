@@ -46,6 +46,8 @@ journal 格式：`Journal { version: 1, spec, entries: [{service_id, service_nam
 
 `ServerAddresses` 设为 `Status.tun.dns_address`。其余键（`SearchDomains` 等）不变。
 
+写入的是服务的设置，物理网卡的 scoped resolver 也随之指向 `dns_address`；配置中读取系统 DNS 的 `local` 服务器因此不可用（[runtime-config.md](runtime-config.md#tun-入站) 的 `local_dns`）。
+
 ## 服务范围
 
 当前网络位置（`CurrentSet`）中满足全部条件的服务：未停用（`__INACTIVE__`）、接口类型 `Ethernet`（Wi-Fi、以太网、雷雳网桥、iPhone USB）、接口未标记 `HiddenConfiguration`。以服务 ID 标识。

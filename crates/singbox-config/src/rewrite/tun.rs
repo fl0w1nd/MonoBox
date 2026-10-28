@@ -52,7 +52,16 @@ pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
         keep
     });
     let inbound = config.inbounds.iter().find(|inbound| inbound.kind == "tun").expect("the kept tun inbound");
-    report.facts.tun = Some(TunFacts { removed, ..facts(inbound) });
+    report.facts.tun = Some(TunFacts { removed, local_dns: local_dns(config), ..facts(inbound) });
+}
+
+/// A `local` server among `dns.servers`, or no servers at all (the core falls back to `local`).
+fn local_dns(config: &Config) -> bool {
+    let servers = config.rest.get("dns").and_then(|dns| dns.get("servers")).and_then(Value::as_array);
+    match servers {
+        Some(servers) if !servers.is_empty() => servers.iter().any(|server| server.get("type").and_then(Value::as_str) == Some("local")),
+        _ => true,
+    }
 }
 
 /// Sets what the kept inbound needs. Returns the changes to values the profile wrote.
@@ -97,7 +106,7 @@ fn facts(inbound: &Inbound) -> TunFacts {
     // Unset, the core runs `hijack`.
     let dns_mode = inbound.rest.get("dns_mode").and_then(Value::as_str).and_then(DnsMode::parse).unwrap_or(DnsMode::Hijack);
     let dns_address = if dns_mode == DnsMode::Disabled { Vec::new() } else { dns_address(&address) };
-    TunFacts { tag: inbound.tag.clone(), address, dns_mode, dns_address, removed: Vec::new() }
+    TunFacts { tag: inbound.tag.clone(), address, dns_mode, dns_address, removed: Vec::new(), local_dns: false }
 }
 
 /// The address after the first IPv4 and after the first IPv6 address, where the prefix has room
@@ -277,6 +286,15 @@ mod tests {
         assert_eq!(output.report.rewrites, [Rewrite::TunField { inbound: 0, change: TunChange::RemovedDnsAddress }]);
         assert_eq!(output.report.rewrites[0].to_string(), "remove /inbounds/0/dns_address");
         assert_eq!(output.report.facts.tun.unwrap().dns_address, ["172.19.0.2", "fdfe:dcba:9876::2"]);
+    }
+
+    #[test]
+    fn notes_a_local_dns_server() {
+        let local = |profile: &str| output(profile, &on()).report.facts.tun.unwrap().local_dns;
+        assert!(local("{}"));
+        assert!(local(r#"{"dns": {"servers": []}}"#));
+        assert!(local(r#"{"dns": {"servers": [{"type": "https", "server": "1.1.1.1"}, {"type": "local"}]}}"#));
+        assert!(!local(r#"{"dns": {"servers": [{"type": "dhcp"}]}}"#));
     }
 
     #[test]
