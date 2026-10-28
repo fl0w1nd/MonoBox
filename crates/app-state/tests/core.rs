@@ -202,9 +202,42 @@ async fn follows_a_real_core() {
 
     assert!(!snapshot.borrow().history.is_empty());
 
+    // Checking a new profile leaves the running core connected.
+    connection_tx.send_replace(connected(CoreState::Checking, 1, Some((api_port, "s3cret"))));
+    core.select("proxy".into(), "a".into()).await.unwrap();
+    // Replacing it: what the old core showed stays, and the new one takes over.
+    connection_tx.send_replace(connected(CoreState::Replacing, 1, None));
+    wait_for(&mut connections, "no connections", |t| t.is_empty().then_some(())).await;
+    connection_tx.send_replace(connected(CoreState::Starting, 2, None));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let kept = snapshot.borrow().clone();
+    assert_eq!((kept.groups.len(), kept.modes.is_some()), (2, true), "{kept:#?}");
+    connection_tx.send_replace(connected(CoreState::Started, 2, Some((api_port, "s3cret"))));
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while core.select("proxy".into(), "b".into()).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the new session connects");
+    wait(&mut snapshot, "the new session's groups", |s| s.groups.iter().any(|g| g.tag == "proxy" && g.selected == "b")).await;
+
     // The core goes away: everything clears.
     connection_tx.send_replace(connected(CoreState::Stopped, 1, None));
     wait(&mut snapshot, "cleared", |s| *s == Snapshot::default()).await;
     wait_for(&mut connections, "no connections", |t| t.is_empty().then_some(())).await;
     assert!(core.url_test("auto".into()).await.is_err());
+
+    // A replace that ends without a core (failed, both switches off, helperd gone) clears too.
+    for end in [connected(CoreState::Fatal, 3, None), connected(CoreState::Stopped, 3, None), Connection::Connecting] {
+        connection_tx.send_replace(connected(CoreState::Started, 2, Some((api_port, "s3cret"))));
+        wait(&mut snapshot, "the session's groups", |s| !s.groups.is_empty()).await;
+        connection_tx.send_replace(connected(CoreState::Replacing, 2, None));
+        connection_tx.send_replace(connected(CoreState::Starting, 3, None));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!snapshot.borrow().groups.is_empty(), "kept while coming up");
+        connection_tx.send_replace(end.clone());
+        wait(&mut snapshot, "cleared after the replace ended", |s| *s == Snapshot::default()).await;
+        assert!(logs.borrow().lines().is_empty(), "{end:?}");
+    }
 }

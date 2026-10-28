@@ -267,7 +267,8 @@ impl Core {
     }
 }
 
-/// The API of the core helperd reports as started.
+/// The API of the core helperd reports as up: started, or still running while a new profile is
+/// being checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Target {
     generation: u64,
@@ -275,10 +276,27 @@ struct Target {
     secret: String,
 }
 
-fn target(connection: &Connection) -> Option<Target> {
-    let Connection::Connected { status, .. } = connection else { return None };
-    let api = status.api.as_ref().filter(|_| status.state() == CoreState::Started)?;
-    Some(Target { generation: status.generation, port: api.port as u16, secret: api.secret.clone() })
+/// What the pages follow, from helperd's status alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Phase {
+    /// A core to connect to.
+    Live(Target),
+    /// helperd is bringing a core up (replacing one, rolling back): what the last core showed
+    /// stays until the new one reports.
+    Keep,
+    /// No core: nothing to show.
+    Empty,
+}
+
+fn phase(connection: &Connection) -> Phase {
+    let Connection::Connected { status, .. } = connection else { return Phase::Empty };
+    match (status.state(), &status.api) {
+        (CoreState::Started | CoreState::Checking, Some(api)) => {
+            Phase::Live(Target { generation: status.generation, port: api.port as u16, secret: api.secret.clone() })
+        }
+        (CoreState::Replacing | CoreState::Starting, _) => Phase::Keep,
+        _ => Phase::Empty,
+    }
 }
 
 async fn follow(
@@ -287,21 +305,28 @@ async fn follow(
     client: watch::Sender<Option<core_client::Client>>,
 ) {
     let client = Arc::new(client);
-    let mut current: Option<Target> = None;
+    let mut current = Phase::Empty;
     let mut session: Option<JoinHandle<()>> = None;
     loop {
-        let next = target(&connection.borrow_and_update());
+        let next = phase(&connection.borrow_and_update());
         if next != current {
             if let Some(session) = session.take() {
                 session.abort();
             }
             client.send_replace(None);
-            shared.snapshot.send_replace(Snapshot::default());
+            // The connections were the old process's.
             shared.connections.send_modify(Connections::clear);
-            shared.logs.send_modify(Logs::reset);
-            shared.local.lock().unwrap().delays = Delays::default();
-            if let Some(target) = &next {
-                session = Some(tokio::spawn(run_session(target.clone(), shared.clone(), client.clone())));
+            match &next {
+                Phase::Empty => {
+                    shared.snapshot.send_replace(Snapshot::default());
+                    shared.logs.send_modify(Logs::reset);
+                    shared.local.lock().unwrap().delays = Delays::default();
+                }
+                Phase::Keep => shared.snapshot.send_modify(|s| s.testing.clear()),
+                Phase::Live(target) => {
+                    shared.snapshot.send_modify(|s| s.testing.clear());
+                    session = Some(tokio::spawn(run_session(target.clone(), shared.clone(), client.clone())));
+                }
             }
             current = next;
         }
@@ -362,7 +387,10 @@ async fn started_at(mut client: core_client::Client, shared: &Shared) {
             let at = at.into_inner().started_at;
             shared.snapshot.send_modify(|s| s.started_at = (at > 0).then_some(at));
         }
-        Err(status) => tracing::warn!(code = ?status.code(), message = status.message(), "started at"),
+        Err(status) => {
+            tracing::warn!(code = ?status.code(), message = status.message(), "started at");
+            shared.snapshot.send_if_modified(|s| s.started_at.take().is_some());
+        }
     }
 }
 
@@ -409,10 +437,15 @@ async fn groups(mut client: core_client::Client, shared: &Shared) -> Result<(), 
 async fn modes(mut client: core_client::Client, shared: &Shared) -> Result<(), tonic::Status> {
     let status = match client.get_clash_mode_status(()).await {
         Ok(status) => status.into_inner(),
-        Err(status) if status.code() == tonic::Code::NotFound => return Ok(()),
+        Err(status) if status.code() == tonic::Code::NotFound => {
+            shared.snapshot.send_if_modified(|s| s.modes.take().is_some());
+            return Ok(());
+        }
         Err(status) => return Err(status),
     };
     if status.mode_list.len() < 2 {
+        // The previous core's modes may still be shown.
+        shared.snapshot.send_if_modified(|s| s.modes.take().is_some());
         return Ok(());
     }
     let list = status.mode_list;

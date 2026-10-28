@@ -10,7 +10,7 @@ use std::net::IpAddr;
 
 use serde_json::{Map, Value};
 
-use super::{Context, Report, Rewrite, TunChange, TunFacts, free_tag};
+use super::{Context, InboundRef, Report, Rewrite, TunChange, TunFacts, free_tag};
 use crate::{APNS_PREFIX, Config, DnsMode, Inbound, TunOverrides};
 
 /// Tag of the tun inbound added to a profile without one; suffixed when the profile uses it.
@@ -19,9 +19,11 @@ pub const TUN_TAG: &str = "tun-in";
 pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
     let tun = &ctx.overrides.tun;
     let first = config.inbounds.iter().position(|inbound| inbound.kind == "tun").filter(|_| tun.enabled);
+    let mut removed = Vec::new();
     for (index, inbound) in config.inbounds.iter().enumerate() {
         if inbound.kind == "tun" && Some(index) != first {
             report.rewrites.push(Rewrite::RemovedTun { inbound: index });
+            removed.push(InboundRef { index, tag: inbound.tag.clone() });
         }
     }
     if !tun.enabled {
@@ -50,7 +52,7 @@ pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
         keep
     });
     let inbound = config.inbounds.iter().find(|inbound| inbound.kind == "tun").expect("the kept tun inbound");
-    report.facts.tun = Some(facts(inbound));
+    report.facts.tun = Some(TunFacts { removed, ..facts(inbound) });
 }
 
 /// Sets what the kept inbound needs. Returns the changes to values the profile wrote.
@@ -95,7 +97,7 @@ fn facts(inbound: &Inbound) -> TunFacts {
     // Unset, the core runs `hijack`.
     let dns_mode = inbound.rest.get("dns_mode").and_then(Value::as_str).and_then(DnsMode::parse).unwrap_or(DnsMode::Hijack);
     let dns_address = if dns_mode == DnsMode::Disabled { Vec::new() } else { dns_address(&address) };
-    TunFacts { tag: inbound.tag.clone(), address, dns_mode, dns_address }
+    TunFacts { tag: inbound.tag.clone(), address, dns_mode, dns_address, removed: Vec::new() }
 }
 
 /// The address after the first IPv4 and after the first IPv6 address, where the prefix has room
@@ -201,6 +203,7 @@ mod tests {
         assert_eq!(output.report.rewrites[3].to_string(), r#"replace /inbounds/1/address ["172.19.0.1/30","fdfe:dcba:9876::1/126"]"#);
         let facts = output.report.facts.tun.unwrap();
         assert_eq!(facts.tag.as_deref(), Some("tun-a"));
+        assert_eq!(facts.removed, [InboundRef { index: 2, tag: Some("tun-b".into()) }, InboundRef { index: 3, tag: Some("tun-c".into()) }]);
         assert_eq!(facts.address, DEFAULT_TUN_ADDRESS);
         assert_eq!(facts.dns_mode, DnsMode::Hijack);
         assert_eq!(facts.dns_address, ["172.19.0.2", "fdfe:dcba:9876::2"]);

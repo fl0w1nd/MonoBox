@@ -102,7 +102,7 @@ mod tests {
     fn wanted_while_the_tun_inbound_handles_dns() {
         let mut status = status(CoreState::Started, 1, Some(7890));
         assert_eq!(Dns::want(&status, true), None, "no tun inbound");
-        let facts = TunFacts { tag: None, address: vec!["172.19.0.1/30".into()], dns_mode: DnsMode::Hijack, dns_address: vec!["172.19.0.2".into()] };
+        let facts = TunFacts { tag: None, address: vec!["172.19.0.1/30".into()], dns_mode: DnsMode::Hijack, dns_address: vec!["172.19.0.2".into()], removed: Vec::new() };
         status.tun = Some(facts.clone());
         assert_eq!(Dns::want(&status, false), Some(DnsSpec { servers: vec!["172.19.0.2".into()] }));
         status.tun = Some(TunFacts { dns_mode: DnsMode::Native, ..facts.clone() });

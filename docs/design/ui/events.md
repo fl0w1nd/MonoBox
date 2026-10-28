@@ -14,9 +14,9 @@
 | Helper 连接中断 | ERROR | `Connected` → `Unreachable(error)`；安装、卸载 Helper 期间除外 | `error` | — | `/Library/Logs/gpui-box` |
 | Helper 连接中断 | ERROR | `Connected` → `NotInstalled`；安装、卸载期间除外 | `<socket 路径> 不存在` | — | `/Library/Logs/gpui-box` |
 | gpui-box 上次运行时崩溃 | ERROR | 启动时存在 `~/Library/Logs/gpui-box/last-panic.txt`（首行时间戳，其后 panic 信息）；读取后删除 | panic 首行 | panic 全文 | `~/Library/Logs/gpui-box` |
-| 配置重写：移除冗余的 tun 配置 | WARNING | 有 tun 入站的进程首次进入 `Started`，且 `Status.rewrites` 中有 `remove /inbounds/<n>`；同一详情在一次 GUI 运行中只记一次 | `保留 "<保留的 tag>"，移除 "<tag>"、…`；tag 取自本次 `Start` 发送的配置，入站无 tag 时为 `/inbounds/<n>` | — | `/Library/Logs/gpui-box` |
+| 配置重写：移除冗余的 tun 配置 | WARNING | 有 tun 入站的进程首次进入 `Started`，且 `Status.tun.removed` 非空；同一详情在一次 GUI 运行中只记一次 | `保留 "<Status.tun.tag>"，移除 "<tag>"、…`；入站无 tag 时为 `/inbounds/<index>`。均为实际运行的配置（回滚后为回滚到的配置） | — | `/Library/Logs/gpui-box` |
 
-「配置重写：移除冗余的 tun 配置」的标题带 tooltip「系统不支持多个 tun 入站」。
+「配置重写：移除冗余的 tun 配置」的标题带 tooltip「只保留第一个 tun 入站」。
 
 不产生事件：启动失败（含替换失败后的回滚），由概览失败卡片（[overview.md](overview.md#停止态)）和浮层显示；上表以外的 `Status.rewrites`。
 

@@ -260,6 +260,7 @@ fn system_dns(m: &Model, theme: &Theme) -> impl IntoElement {
     match &m.dns {
         Some(state) if !state.error.is_empty() => div().text_xs().text_color(theme.danger).child(state.error.clone()),
         Some(state) if !state.applied.is_empty() => div().text_sm().child(state.applied.join(", ")),
+        Some(state) if state.settled => div().text_sm().child("无"),
         _ => div().text_sm().text_color(theme.muted_foreground).child("…"),
     }
 }
@@ -313,8 +314,15 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
                 .map(|mode| mode.as_str().to_owned()),
             theme,
         ));
+    // As the settings make it; unset, the DNS mode is the profile's.
+    let dns_address = if saved.dns_mode == Some(DnsMode::Disabled) { Vec::new() } else { profiles::tun_dns_address(&saved.address) };
+    card = card.child(setting(
+        "DNS 地址",
+        if dns_address.is_empty() { div().text_sm().child("无").into_any_element() } else { facts(&dns_address, theme).into_any_element() },
+        running.filter(|t| t.dns_address != dns_address).map(|t| none_or_joined(&t.dns_address)),
+        theme,
+    ));
     if let Some(tun) = running {
-        card = card.child(setting_row("DNS 地址", facts(&tun.dns_address, theme), theme));
         if tun.dns_mode() != proto::DnsMode::Disabled {
             card = card.child(setting_row("系统 DNS", system_dns(m, theme), theme));
         }

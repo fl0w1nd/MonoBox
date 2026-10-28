@@ -139,6 +139,11 @@ pub fn to_proto(status: &supervisor::Status) -> proto::Status {
             address: tun.address.clone(),
             dns_mode: proto::DnsMode::from(tun.dns_mode).into(),
             dns_address: tun.dns_address.clone(),
+            removed: tun
+                .removed
+                .iter()
+                .map(|inbound| proto::InboundRef { index: inbound.index as u32, tag: inbound.tag.clone().unwrap_or_default() })
+                .collect(),
         }),
     }
 }

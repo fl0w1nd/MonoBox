@@ -132,6 +132,14 @@ message TunStatus {
   DnsMode dns_mode = 3;
   // What the core answers DNS on.
   repeated string dns_address = 4;
+  // The profile's other tun inbounds, which the running config does not have.
+  repeated InboundRef removed = 5;
+}
+
+// An inbound of the profile: its index there, and its tag (empty: none).
+message InboundRef {
+  uint32 index = 1;
+  string tag = 2;
 }
 
 message ApiEndpoint {

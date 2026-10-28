@@ -36,7 +36,7 @@
 | 控件 | 显示条件 | 内容 |
 |---|---|---|
 | 模式切换 | 核心运行中，且配置定义两个以上模式 | 分段控件；切换调用 `SetClashMode` |
-| 虚拟网卡胶囊 | 核心运行中 | 「虚拟网卡 开/关」（`overrides.tun.enabled`）；圆点：关为灰，开且核心 `Started` 且 `Status.tun` 存在为绿，开但尚未满足为黄，`Status.tun` 存在且 `SystemDnsState.error` 非空为红；点击切换开关（`Model::set_tun`），命令执行中不可点 |
+| 虚拟网卡胶囊 | 核心运行中 | 「虚拟网卡 开/关」（`overrides.tun.enabled`）；圆点按序取第一个成立的：关为灰；`Status.tun` 存在且 `SystemDnsState.error` 非空为红；核心 `Started` 且 `Status.tun` 存在为绿；其余为黄。点击切换开关（`Model::set_tun`），命令执行中不可点 |
 | 系统代理胶囊 | 核心运行中 | 「系统代理 开/关」；圆点：关为灰，开且已应用为绿，开但未应用为黄，有错误为红；点击切换开关 |
 | 启停按钮 | 已连接 Helper | `Stopped`/`Fatal`：「启动」（主色渐变）；运行中：「停止」（描边，红色方块图标）；`Checking`/`Starting`/`Replacing`：「启动中…」；`Stopping`：「停止中…」；过渡态、命令执行中、未选配置时禁用 |
 

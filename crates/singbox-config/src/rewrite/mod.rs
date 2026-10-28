@@ -49,6 +49,15 @@ pub struct TunFacts {
     /// What the core answers DNS on: the address after the first IPv4 and the first IPv6 address,
     /// where the prefix has room; none with `dns_mode` `disabled`.
     pub dns_address: Vec<String>,
+    /// The profile's other tun inbounds, which the runtime config does not have.
+    pub removed: Vec<InboundRef>,
+}
+
+/// An inbound of the profile: its index there, and its tag if it has one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboundRef {
+    pub index: usize,
+    pub tag: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

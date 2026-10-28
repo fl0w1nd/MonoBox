@@ -63,6 +63,7 @@ helperd 不直接运行用户的配置（profile），而是运行由它生成�
 运行事实 `TunFacts`（随 `Status.tun` 上报，见 [lifecycle.md](lifecycle.md)）：
 
 - `tag`、`address`：运行配置中 tun 入站的值。
+- `removed`：被删除的其余 tun 入站，各为用户配置中的索引和 tag（无 tag 时为空）。
 - `dns_mode`：运行配置中 tun 入站的 `dns_mode`，未写时为核心默认的 `hijack`。
 - `dns_address`：`dns_mode` 为 `disabled` 时为空；否则为 `address` 中第一个 IPv4 前缀和第一个 IPv6 前缀各自的下一个地址（前缀容纳不下时省略），与核心的取值相同。核心只在这些地址上应答 DNS。
 

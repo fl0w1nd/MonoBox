@@ -33,7 +33,10 @@ helper-api ──▶ app_state::Helper ──watch<Connection>──┬──▶
 ```
 
 - `Helper`、`Core` 运行在 tokio 运行时；视图只读取 watch 通道，或等待命令返回的 future。
-- `Core` 的会话目标为 `(generation, port, secret)`，仅在 `Status` 为 `STARTED` 且 `api` 有值时存在。目标变化时：终止旧会话，清空 `Snapshot`、`Connections`、`Logs`、`Delays`，再建立新会话。连接失败每 1 s 重试（单次超时 3 s）。
+- `Core` 的会话目标为 `(generation, port, secret)`，仅在 `Status` 为 `STARTED` 或 `CHECKING`（旧核心仍在运行）且 `api` 有值时存在。目标变化时：终止旧会话，清空 `Connections`，再建立新会话。
+  - 目标消失且 `Status` 为 `REPLACING`、`STARTING`（换核心、回滚）时，`Snapshot`、`Logs`、`Delays` 保留，新会话的数据到达后逐项替换：策略组、模式（新核心没有模式时置空）、流量、启动时间；日志接在旧行之后。
+  - 其余情况（停止、`FATAL`、Helper 断开）清空 `Snapshot`、`Logs`、`Delays`。
+- 连接失败每 1 s 重试（单次超时 3 s）。
 
 ## 运行数据（`app-state/src/core`）
 

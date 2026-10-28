@@ -3,7 +3,6 @@
 //! own crash in its last run. Warnings: tun inbounds removed from a profile with the tun switch on.
 
 use helper_api::proto::CoreState;
-use singbox_config::Config;
 
 use crate::helper::Connection;
 
@@ -55,30 +54,24 @@ impl Report {
 }
 
 /// The tun inbounds a process just started without, with the tun switch on: all of the profile's
-/// but the first. `profile` is what was started, for the tags; without it the JSON Pointers stand
-/// in. Reported once per process.
-pub fn redundant_tun(before: &Connection, after: &Connection, profile: Option<&str>) -> Option<Report> {
+/// but the first. Reported once per process.
+pub fn redundant_tun(before: &Connection, after: &Connection) -> Option<Report> {
     let Connection::Connected { status: now, .. } = after else { return None };
     let tun = now.tun.as_ref().filter(|_| now.state() == CoreState::Started)?;
     let seen = matches!(before, Connection::Connected { status: was, .. } if was.generation == now.generation && was.state() == CoreState::Started);
-    if seen {
+    if seen || tun.removed.is_empty() {
         return None;
     }
-    let removed: Vec<usize> = now.rewrites.iter().filter_map(|r| r.strip_prefix("remove /inbounds/")?.parse().ok()).collect();
-    if removed.is_empty() {
-        return None;
-    }
-    let config = profile.and_then(|p| Config::parse(p).ok());
-    let name = |index: usize| match config.as_ref().and_then(|c| c.inbounds.get(index)?.tag.clone()) {
-        Some(tag) => format!("\"{tag}\""),
-        None => format!("/inbounds/{index}"),
-    };
     let kept = if tun.tag.is_empty() { "tun".to_owned() } else { format!("\"{}\"", tun.tag) };
-    let removed: Vec<String> = removed.into_iter().map(name).collect();
+    let removed: Vec<String> = tun
+        .removed
+        .iter()
+        .map(|inbound| if inbound.tag.is_empty() { format!("/inbounds/{}", inbound.index) } else { format!("\"{}\"", inbound.tag) })
+        .collect();
     Some(Report {
         level: Level::Warning,
         title: "配置重写：移除冗余的 tun 配置",
-        tooltip: Some("系统不支持多个 tun 入站"),
+        tooltip: Some("只保留第一个 tun 入站"),
         detail: format!("保留 {kept}，移除 {}", removed.join("、")),
         log: None,
         logs: Logs::Helper,
@@ -166,24 +159,22 @@ mod tests {
 
     #[test]
     fn removed_tun_inbounds_are_one_warning_per_process() {
-        let profile = r#"{"inbounds": [{"type": "tun", "tag": "tun-a"}, {"type": "mixed"}, {"type": "tun", "tag": "tun-b"}, {"type": "tun"}]}"#;
-        let started = |generation, rewrites: &[&str]| {
+        let started = |generation, removed: &[(u32, &str)]| {
+            let removed = removed.iter().map(|&(index, tag)| proto::InboundRef { index, tag: tag.into() }).collect();
             let status = proto::Status {
                 state: CoreState::Started.into(),
                 generation,
-                rewrites: rewrites.iter().map(|r| r.to_string()).collect(),
-                tun: Some(proto::TunStatus { tag: "tun-a".into(), ..Default::default() }),
+                tun: Some(proto::TunStatus { tag: "tun-a".into(), removed, ..Default::default() }),
                 ..Default::default()
             };
             Connection::Connected { version: "1".into(), status }
         };
         let starting = connected(CoreState::Starting, 2, "");
-        let up = started(2, &["remove /inbounds/2", "remove /inbounds/3", "remove /log/output"]);
-        let report = redundant_tun(&starting, &up, Some(profile)).unwrap();
-        assert_eq!((report.level, report.title, report.tooltip), (Level::Warning, "配置重写：移除冗余的 tun 配置", Some("系统不支持多个 tun 入站")));
+        let up = started(2, &[(2, "tun-b"), (3, "")]);
+        let report = redundant_tun(&starting, &up).unwrap();
+        assert_eq!((report.level, report.title, report.tooltip), (Level::Warning, "配置重写：移除冗余的 tun 配置", Some("只保留第一个 tun 入站")));
         assert_eq!(report.detail, "保留 \"tun-a\"，移除 \"tun-b\"、/inbounds/3");
-        assert_eq!(redundant_tun(&up, &up, Some(profile)), None, "the same process");
-        assert_eq!(redundant_tun(&starting, &up, None).unwrap().detail, "保留 \"tun-a\"，移除 /inbounds/2、/inbounds/3");
-        assert_eq!(redundant_tun(&starting, &started(3, &["remove /log/output"]), Some(profile)), None, "nothing removed");
+        assert_eq!(redundant_tun(&up, &up), None, "the same process");
+        assert_eq!(redundant_tun(&starting, &started(3, &[])), None, "nothing removed");
     }
 }

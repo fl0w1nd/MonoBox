@@ -67,8 +67,6 @@ pub struct Model {
     /// What went wrong, newest first (the event capsule).
     pub events: Vec<Event>,
     next_event: u64,
-    /// The profile content of the last Start, for the tags events name.
-    started: Option<String>,
     /// Details of the tun warnings shown in this run; each is shown once.
     tun_warnings: HashSet<String>,
 }
@@ -136,7 +134,7 @@ impl Model {
             if let Some(report) = events::crash(&m.connection, &c, m.installing) {
                 m.record(format::now_ms(), report);
             }
-            if let Some(report) = events::redundant_tun(&m.connection, &c, m.started.as_deref())
+            if let Some(report) = events::redundant_tun(&m.connection, &c)
                 && m.tun_warnings.insert(report.detail.clone())
             {
                 m.record(format::now_ms(), report);
@@ -186,7 +184,6 @@ impl Model {
             checks: HashMap::new(),
             events: Vec::new(),
             next_event: 0,
-            started: None,
             tun_warnings: HashSet::new(),
         };
         if let Some((at, report)) = last_panic.and_then(events::last_panic) {
@@ -880,7 +877,6 @@ impl Model {
         };
         match self.profiles.read(id) {
             Ok(profile) => {
-                self.started = Some(profile.clone());
                 let call = self.helper.start(profile, &self.settings.overrides);
                 self.run_or(call, done, failed, cx);
             }
