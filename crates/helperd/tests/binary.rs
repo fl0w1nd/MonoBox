@@ -69,6 +69,10 @@ async fn sigterm_stops_the_core_and_the_next_start_resumes_it() {
         eprintln!("skipped: no sing-box binary");
         return;
     };
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: as root the system proxy switch writes this machine's settings");
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let helperd = spawn_helperd(dir.path(), &core);
     let mut client = connect(dir.path()).await;
@@ -78,23 +82,25 @@ async fn sigterm_stops_the_core_and_the_next_start_resumes_it() {
         "inbounds": [{"type": "mixed", "listen": "127.0.0.1", "listen_port": port}],
         "outbounds": [{"type": "direct"}]
     });
-    let status = client.start(proto::StartRequest { profile: profile.to_string(), overrides: None }).await.unwrap().into_inner();
+    let on = proto::ApplyRequest {
+        switches: Some(proto::Switches { system_proxy: true, tun: false }),
+        profile: Some(profile.to_string()),
+        overrides: None,
+    };
+    let status = client.apply(on).await.unwrap().into_inner();
     assert_eq!(status.state(), CoreState::Started);
     let first_core = status.pid;
 
     // Without root the settings cannot be written: the state reports why, nothing is left over.
-    if unsafe { libc::geteuid() } != 0 {
-        client.set_system_proxy(proto::SetSystemProxyRequest { enabled: true }).await.unwrap();
-        let mut states = client.watch_system_proxy(proto::Empty {}).await.unwrap().into_inner();
-        let state = loop {
-            let state = states.next().await.unwrap().unwrap();
-            if !state.error.is_empty() {
-                break state;
-            }
-        };
-        assert!(state.error.contains("SCPreferencesLock"), "{state:?}");
-        assert!(!dir.path().join("state/proxy-journal.json").exists());
-    }
+    let mut states = client.watch_system_proxy(proto::Empty {}).await.unwrap().into_inner();
+    let state = loop {
+        let state = states.next().await.unwrap().unwrap();
+        if !state.error.is_empty() {
+            break state;
+        }
+    };
+    assert!(state.error.contains("SCPreferencesLock"), "{state:?}");
+    assert!(!dir.path().join("state/proxy-journal.json").exists());
 
     let exit = terminate(helperd).await;
     assert!(exit.success(), "{exit:?}");
@@ -111,8 +117,8 @@ async fn sigterm_stops_the_core_and_the_next_start_resumes_it() {
     assert_ne!(resumed.pid, first_core);
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
 
-    // An explicit Stop is remembered: the next helperd start stays stopped.
-    client.stop(proto::Empty {}).await.unwrap();
+    // Both switches off is remembered: the next helperd start stays stopped.
+    client.apply(proto::ApplyRequest::default()).await.unwrap();
     assert!(terminate(helperd).await.success());
     let helperd = spawn_helperd(dir.path(), &core);
     let mut client = connect(dir.path()).await;

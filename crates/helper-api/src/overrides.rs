@@ -1,4 +1,4 @@
-//! [`Overrides`] in its proto form, both ways: the GUI sends it in a Start, helperd checks it and
+//! [`Overrides`] in its proto form, both ways: the GUI sends it in an Apply, helperd checks it and
 //! reports it back in its status.
 
 use singbox_config::{ApiOverrides, DEFAULT_TUN_ADDRESS, DnsMode, Overrides, TunOverrides, is_prefix};
@@ -16,7 +16,6 @@ impl From<&Overrides> for proto::Overrides {
             api_allow_origin: o.api.allow_origin.clone(),
             api_allow_private_network: o.api.allow_private_network,
             tun: Some(proto::TunOverrides {
-                enabled: o.tun.enabled,
                 address: o.tun.address.clone(),
                 exclude_address: o.tun.exclude_address.clone(),
                 exclude_apns: o.tun.exclude_apns,
@@ -54,7 +53,6 @@ impl TryFrom<proto::Overrides> for Overrides {
                 allow_private_network: o.api_allow_private_network,
             },
             tun: TunOverrides {
-                enabled: tun.enabled,
                 address: if tun.address.is_empty() { DEFAULT_TUN_ADDRESS.map(str::to_owned).to_vec() } else { tun.address },
                 exclude_address: tun.exclude_address,
                 exclude_apns: tun.exclude_apns,
@@ -92,7 +90,6 @@ mod tests {
     fn round_trip() {
         let mut overrides = Overrides { proxy_port: 7890, ..Default::default() };
         overrides.tun = TunOverrides {
-            enabled: true,
             address: vec!["10.10.0.1/30".into()],
             exclude_address: vec!["10.0.0.0/8".into(), "fd00::/8".into()],
             exclude_apns: true,

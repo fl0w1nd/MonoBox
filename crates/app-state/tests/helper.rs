@@ -16,16 +16,18 @@ use tonic::{Request, Response, Status};
 
 #[derive(Clone)]
 struct Seen {
-    /// Profiles and preferred proxy ports.
+    /// Profiles and preferred proxy ports applied with a switch on and a profile.
     started: Arc<Mutex<Vec<(String, u32)>>>,
-    /// The switch helperd keeps, and what it did.
+    /// The status with the switches helperd keeps.
+    status: Arc<watch::Sender<proto::Status>>,
+    /// What it did with the system proxy.
     proxy: Arc<watch::Sender<proto::SystemProxyState>>,
 }
 
 impl Seen {
-    fn new(on: bool) -> Self {
-        let state = proto::SystemProxyState { requested: on, ..Default::default() };
-        Self { started: Default::default(), proxy: Arc::new(watch::channel(state).0) }
+    fn new(switches: proto::Switches) -> Self {
+        let status = proto::Status { generation: 7, switches: Some(switches), ..Default::default() };
+        Self { started: Default::default(), status: Arc::new(watch::channel(status).0), proxy: Arc::new(watch::channel(Default::default()).0) }
     }
 }
 
@@ -43,23 +45,28 @@ impl HelperRpc for Mock {
     }
     type WatchStatusStream = Stream_<proto::Status>;
     async fn watch_status(&self, _: Request<Empty>) -> Result<Response<Self::WatchStatusStream>, Status> {
-        let status = proto::Status { generation: 7, ..Default::default() };
-        let stream = tokio_stream::once(Ok(status)).chain(tokio_stream::pending::<Result<proto::Status, Status>>());
-        Ok(Response::new(Box::pin(stream)))
+        Ok(Response::new(Box::pin(WatchStream::new(self.seen.status.subscribe()).map(Ok))))
     }
-    async fn start(&self, request: Request<proto::StartRequest>) -> Result<Response<proto::Status>, Status> {
+    async fn apply(&self, request: Request<proto::ApplyRequest>) -> Result<Response<proto::Status>, Status> {
         let request = request.into_inner();
-        if request.profile == "bad" {
-            return Err(Status::invalid_argument("配置校验失败：nope"));
+        let switches = request.switches.unwrap_or_default();
+        let on = switches.system_proxy || switches.tun;
+        match request.profile {
+            Some(profile) if profile == "bad" => return Err(Status::invalid_argument("配置校验失败：nope")),
+            Some(profile) if on => self.seen.started.lock().unwrap().push((profile, request.overrides.unwrap_or_default().proxy_port)),
+            None if on && self.seen.status.borrow().state() != proto::CoreState::Started => {
+                return Err(Status::failed_precondition("无可用配置"));
+            }
+            _ => {}
         }
-        self.seen.started.lock().unwrap().push((request.profile, request.overrides.unwrap_or_default().proxy_port));
-        Ok(Response::new(proto::Status { state: proto::CoreState::Started.into(), ..Default::default() }))
-    }
-    async fn restart(&self, _: Request<Empty>) -> Result<Response<proto::Status>, Status> {
-        Err(Status::unimplemented("mock"))
-    }
-    async fn stop(&self, _: Request<Empty>) -> Result<Response<proto::Status>, Status> {
-        Ok(Response::new(proto::Status::default()))
+        let state = if on { proto::CoreState::Started } else { proto::CoreState::Stopped };
+        self.seen.status.send_modify(|status| {
+            status.state = state.into();
+            status.switches = Some(switches);
+        });
+        let applied = if switches.system_proxy { vec!["Wi-Fi".into()] } else { Vec::new() };
+        self.seen.proxy.send_replace(proto::SystemProxyState { settled: switches.system_proxy, applied, ..Default::default() });
+        Ok(Response::new(self.seen.status.borrow().clone()))
     }
     async fn clear_error(&self, _: Request<Empty>) -> Result<Response<proto::Status>, Status> {
         Err(Status::unimplemented("mock"))
@@ -69,13 +76,6 @@ impl HelperRpc for Mock {
     }
     async fn clean_working_directory(&self, _: Request<Empty>) -> Result<Response<proto::WorkingDirectory>, Status> {
         Err(Status::failed_precondition("核心仍在运行"))
-    }
-    async fn set_system_proxy(&self, request: Request<proto::SetSystemProxyRequest>) -> Result<Response<proto::SystemProxyState>, Status> {
-        let requested = request.into_inner().enabled;
-        let applied = if requested { vec!["Wi-Fi".into()] } else { Vec::new() };
-        let state = proto::SystemProxyState { requested, applied, ..Default::default() };
-        self.seen.proxy.send_replace(state.clone());
-        Ok(Response::new(state))
     }
     type WatchSystemProxyStream = Stream_<proto::SystemProxyState>;
     async fn watch_system_proxy(&self, _: Request<Empty>) -> Result<Response<Self::WatchSystemProxyStream>, Status> {
@@ -142,47 +142,58 @@ fn connected_version(helper: &Helper) -> Option<String> {
     }
 }
 
-fn proxy_state(helper: &Helper) -> Option<(bool, usize)> {
-    helper.system_proxy().borrow().as_ref().map(|s| (s.requested, s.applied.len()))
+fn switches(helper: &Helper) -> Option<proto::Switches> {
+    match &*helper.connection().borrow() {
+        Connection::Connected { status, .. } => status.switches,
+        _ => None,
+    }
 }
 
+fn proxy_applied(helper: &Helper) -> Option<usize> {
+    helper.system_proxy().borrow().as_ref().map(|s| s.applied.len())
+}
+
+const OFF: proto::Switches = proto::Switches { system_proxy: false, tun: false };
+const PROXY: proto::Switches = proto::Switches { system_proxy: true, tun: false };
+
 #[tokio::test(flavor = "multi_thread")]
-async fn reconnects_and_follows_the_switch_helperd_keeps() {
+async fn reconnects_and_follows_the_switches_helperd_keeps() {
     let dir = tempfile::tempdir().unwrap();
     let socket: PathBuf = dir.path().join("helperd.sock");
-    let seen = Seen::new(false);
+    let seen = Seen::new(OFF);
     let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket.clone());
 
     until("not installed", || *helper.connection().borrow() == Connection::NotInstalled).await;
-    assert!(helper.start("{}".into(), &Overrides::default()).await.unwrap_err().contains("Helper 未连接"));
-    assert_eq!(proxy_state(&helper), None);
+    assert!(helper.apply(Some("{}".into()), &Overrides::default(), PROXY).await.unwrap_err().contains("Helper 未连接"));
+    assert_eq!(proxy_applied(&helper), None);
 
     let helperd = MockHelperd::start(&socket, &seen, "1");
     until("connected", || connected_version(&helper).as_deref() == Some("1")).await;
+    assert_eq!(switches(&helper), Some(OFF));
 
     // Commands go through; helperd's errors come back as their message.
-    let status = helper.start("profile text".into(), &Overrides { proxy_port: 2080, ..Default::default() }).await.unwrap();
+    assert_eq!(helper.apply(None, &Overrides::default(), PROXY).await.unwrap_err(), "无可用配置");
+    let status = helper.apply(Some("profile text".into()), &Overrides { proxy_port: 2080, ..Default::default() }, PROXY).await.unwrap();
     assert_eq!(status.state(), proto::CoreState::Started);
     assert_eq!(*seen.started.lock().unwrap(), [("profile text".to_owned(), 2080)]);
-    assert_eq!(helper.start("bad".into(), &Overrides::default()).await.unwrap_err(), "配置校验失败：nope");
+    assert_eq!(helper.apply(Some("bad".into()), &Overrides::default(), PROXY).await.unwrap_err(), "配置校验失败：nope");
+    // Without a profile, the running one.
+    helper.apply(None, &Overrides::default(), PROXY).await.unwrap();
+    assert_eq!(seen.started.lock().unwrap().len(), 1);
     assert_eq!(helper.working_directory().await.unwrap().size, 4096);
     assert_eq!(helper.clean_working_directory().await.unwrap_err(), "核心仍在运行");
     // A call the installed helper predates.
-    assert_eq!(helper.restart().await.unwrap_err(), "Helper 版本过旧");
     assert_eq!(helper.clear_error().await.unwrap_err(), "Helper 版本过旧");
 
-    // The switch is helperd's; the state follows it.
-    until("proxy state", || proxy_state(&helper) == Some((false, 0))).await;
-    let state = helper.set_system_proxy(true).await.unwrap();
-    assert!(state.requested);
-    until("switched on", || proxy_state(&helper) == Some((true, 1))).await;
+    // The switches are helperd's; the status and the proxy state follow them.
+    until("switched on", || switches(&helper) == Some(PROXY) && proxy_applied(&helper) == Some(1)).await;
     until("dns state", || helper.system_dns().borrow().as_ref().is_some_and(|d| d.applied == ["Wi-Fi"])).await;
 
-    // helperd dies and comes back (launchd KeepAlive) with the switch it saved.
+    // helperd dies and comes back (launchd KeepAlive) with the switches it saved.
     helperd.kill(&socket);
-    until("noticed", || connected_version(&helper).is_none() && proxy_state(&helper).is_none() && helper.system_dns().borrow().is_none()).await;
-    let after = Seen::new(true);
+    until("noticed", || connected_version(&helper).is_none() && proxy_applied(&helper).is_none() && helper.system_dns().borrow().is_none()).await;
+    let after = Seen::new(PROXY);
     let _helperd = MockHelperd::start(&socket, &after, "2");
     until("reconnected", || connected_version(&helper).as_deref() == Some("2")).await;
-    until("switch read again", || proxy_state(&helper) == Some((true, 0))).await;
+    until("switches read again", || switches(&helper) == Some(PROXY)).await;
 }

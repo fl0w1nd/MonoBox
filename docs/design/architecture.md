@@ -19,7 +19,7 @@ GUI ──UDS gRPC gpuibox.helper.v1.Helper──▶ helperd ──fork/exec，�
 
 | 通道 | 协议 | 认证 | 内容 |
 |---|---|---|---|
-| GUI → helperd | gRPC over UDS，`crates/helper-api/proto/helper.proto` | socket 0600、属主为安装时的 owner UID；每个连接校验 peer UID ∈ {owner, 0} | 启停、替换、状态流、系统代理开关与状态流、系统 DNS 状态流、工作目录 |
+| GUI → helperd | gRPC over UDS，`crates/helper-api/proto/helper.proto` | socket 0600、属主为安装时的 owner UID；每个连接校验 peer UID ∈ {owner, 0} | 两个开关（`Apply`：启动、替换、停止）、状态流、系统代理状态流、系统 DNS 状态流、工作目录 |
 | GUI → 核心 | gRPC over h2c，`crates/core-client/proto/started_service.proto` | `authorization: Bearer <secret>` | 流量、出站组、模式、连接、日志、启动时间 |
 | helperd → 核心 | 同上，仅 `GetVersion` | 同上 | 就绪探测 |
 
@@ -58,11 +58,11 @@ helperd ─┬─▶ lifecycle ──▶ singbox-config
 | `~/Library/Logs/gpui-box/app.*.log` | 用户 | GUI | GUI 日志，按天轮转，保留 7 个 |
 | `~/Library/Logs/gpui-box/last-panic.txt` | 用户 | GUI panic hook | 上次 panic（[ui/events.md](ui/events.md#事件来源)） |
 | `/Library/Application Support/gpui-box/bin/` | root | `helper.sh` | `gpui-box-helper`、`sing-box` |
-| `/Library/Application Support/gpui-box/state/`（0700） | root | helperd | `intent.json`（[lifecycle.md](lifecycle.md#意图)）、`system-proxy.json`、`proxy-journal.json`、`dns-journal.json`（[system-proxy.md](system-proxy.md#设置)） |
+| `/Library/Application Support/gpui-box/state/`（0700） | root | helperd | `intent.json`（[lifecycle.md](lifecycle.md#意图)）、`proxy-journal.json`、`dns-journal.json`（[system-proxy.md](system-proxy.md#设置)） |
 | `/Library/Application Support/gpui-box/state/core/`（0700） | root | helperd、核心 | 核心工作目录：`check.json`、`running.json`（0600）、`cache.db` |
 | `/Library/Logs/gpui-box/helper.*.log` | root | helperd | helperd 日志，按天轮转，保留 7 个 |
 | `/Library/Logs/gpui-box/helper.stderr.log` | root | launchd | helperd 初始化日志之前的 stderr |
 | `/Library/LaunchDaemons/dev.gpuibox.helper.plist` | root | `helper.sh` | launchd 任务（[macos-helper.md](macos-helper.md#plist)） |
 | `/var/run/gpui-box/helper.sock` | owner，0600 | helperd | GUI 控制面 |
 
-`GPUI_BOX_DATA_DIR` 覆盖 GUI 数据目录。helperd 不读用户目录；配置内容由 GUI 读取后放进 `StartRequest.profile`。
+`GPUI_BOX_DATA_DIR` 覆盖 GUI 数据目录。helperd 不读用户目录；配置内容由 GUI 读取后放进 `ApplyRequest.profile`。

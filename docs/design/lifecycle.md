@@ -5,6 +5,7 @@
 ## 模型
 
 - 一个 actor 任务持有核心子进程，命令串行处理。
+- GUI 的两个开关（系统代理、虚拟网卡）是 helperd 追求的目标：任一为开时核心运行，两者皆关时停止。没有单独的启停命令。
 - 核心以 `sing-box run -c <工作目录>/running.json -D <工作目录> --disable-color` 启动，`stdin` 为 null，与 helperd 同进程组；helperd 退出时 launchd 回收整组。
 - `api` 服务是附着式的：只在核心运行时存在，不报告启动前的失败。停止、启动失败、退出信息由 helperd 的 `Status` 提供。
 
@@ -16,16 +17,20 @@
 | `Checking` | 对候选运行配置执行 `sing-box check` |
 | `Starting` | 进程已创建，等待 `GetVersion` 成功 |
 | `Started` | `GetVersion` 成功；`Status.api` 有值 |
-| `Replacing` | 运行中收到 `Start`，正在停止旧进程 |
-| `Stopping` | 正在停止进程（`Stop`、helperd 退出） |
+| `Replacing` | 运行中收到需要新进程的 `Apply`，正在停止旧进程 |
+| `Stopping` | 正在停止进程（两个开关皆关、helperd 退出） |
 | `Fatal` | 启动失败，或核心在 `Started` 中自行退出（不自动重启）；`ClearError` 置为 `Stopped` |
+
+命令处理结束且没有排队的命令时，状态取：有进程为 `Started`；否则最近一次进程启动失败或核心自行退出之后，没有进程启动成功、没有 `ClearError`、没有两个开关皆关的 `Apply` 时为 `Fatal`；其余为 `Stopped`。
 
 `Status` 字段：
 
 | 字段 | 设置 | 清除 |
 |---|---|---|
+| `switches` | 目标开关：每次 `Apply` 收到时为请求的值；启动失败后为仍在运行的进程的开关（见[意图](#意图)），没有进程时皆关；helperd 启动时为意图中的值 | 核心自行退出 |
+| `requests` | 每次 `Apply` 加 1（系统设置据此重试，见 [system-proxy.md](system-proxy.md#对账)） | — |
 | `generation` | 每次创建进程（含回滚）加 1；helperd 重启后从 1 开始 | — |
-| `api` | 进入 `Started` | 进程停止、退出 |
+| `api` | 进入 `Started`；替换的校验期间保留 | 进程停止、退出 |
 | `pid` | 进程创建 | 进程停止、退出 |
 | `core_version` | 进入 `Started`（`GetVersion` 返回值） | 下一次创建进程 |
 | `rewrites` | 创建进程时，为该运行配置的改写记录 | 下一次创建进程 |
@@ -41,35 +46,48 @@
 
 | 字段 | 写入 |
 |---|---|
-| `running` | `Start`/`Restart` 成功 → true；`Stop`、核心自行退出 → false；helperd 退出不改 |
-| `last_good` | `Start`/`Restart` 成功 → 本次配置内容 |
-| `overrides` | `Start`/`Restart` 成功 → 本次请求的 `Overrides`（首选端口，非实际端口） |
+| `switches` | 与 `Status.switches` 同时写入；helperd 退出不改 |
+| `last_good` | 启动成功 → 本次的配置内容、`Overrides`（首选端口，非实际端口）、开关；只改系统代理开关的 `Apply` 更新其开关。有进程运行时即为该进程 |
+
+意图以内存中的值为准，每次修改都写入整个文件。写入失败时内存中的值照常生效，`Apply` 返回 `状态保存失败：<原因>`；下一次修改再次写入整个文件。
 
 ## 命令
 
-### Start(profile, overrides)
+### Apply
 
-1. **准备**。解析配置，失败返回 `INVALID_ARGUMENT`，状态不变。分配端口（见下）；`api.secret` 为空时生成 24 字节随机十六进制串；执行 `rewrite::apply`（[runtime-config.md](runtime-config.md)）。
-2. **校验**。状态 → `Checking`，写 `check.json`，执行 `sing-box check`（超时 30 s）。失败：状态恢复为校验前的值，`last_error` = `配置校验失败：<输出>`，返回 `INVALID_ARGUMENT`；正在运行的核心不受影响。
+`ApplyRequest { switches, profile?, overrides }`。`requests` 加 1，意图和 `Status.switches` 设为 `switches`，然后：
+
+| 情形 | 处理 |
+|---|---|
+| 两个开关皆关 | 有进程时调用 `core_going_down(Stop)`，状态 → `Stopping`，终止进程。`profile`、`overrides` 不使用 |
+| 未带 `profile` | 使用运行中进程的配置内容；没有进程时返回 `FAILED_PRECONDITION`（`无可用配置`） |
+| 有运行中的进程，且配置内容、虚拟网卡开关相同，虚拟网卡开启时 `overrides.tun` 也相同 | 不创建进程；`last_good` 的开关更新为本次的值。其余 `overrides` 在下一次创建进程时生效 |
+| 其余 | 启动（见下） |
+
+失败后，若没有更新的 `Apply` 排队、helperd 未退出：意图和 `Status.switches` 设为仍在运行的进程的开关（`last_good` 的开关），没有进程时皆关。
+
+启动：
+
+1. **准备**。解析配置，失败返回 `INVALID_ARGUMENT`。分配端口（见下）；`api.secret` 为空时生成 24 字节随机十六进制串；执行 `rewrite::apply`，虚拟网卡开关决定是否保留 tun 入站（[runtime-config.md](runtime-config.md)）。
+2. **校验**。状态 → `Checking`，写 `check.json`，执行 `sing-box check`（超时 30 s）。失败：`last_error` = `配置校验失败：<输出>`，返回 `INVALID_ARGUMENT`；正在运行的核心不受影响。
 3. **停旧进程**（仅当有运行中的进程）。状态 → `Replacing`；调用 `core_going_down(Replace)`；终止旧进程。
 4. **启动**。`generation` + 1，状态 → `Starting`，写 `running.json`，创建进程。每 200 ms 调一次 `GetVersion`（单次超时 1 s），直到成功或 15 s 超时。
-   - 成功：状态 → `Started`；写意图。
+   - 成功：状态 → `Started`；`last_good` 写为本次的配置内容、`overrides`、开关。
    - 进程退出：`last_exit` 记录退出信息，状态 → `Fatal`，`last_error` = `核心启动失败：<退出方式>: <stderr 最后一个非空行>`。
    - 超时：终止进程，状态 → `Fatal`，`last_error` = `核心启动失败：核心 API 就绪超时`。
-5. **回滚**。第 4 步失败，且满足以下全部条件时，用 `last_good` 和意图中的 `overrides` 重新执行准备和启动一次，结果不再回滚：
-   - 第 3 步停过旧进程，或意图 `running = true`；
-   - 失败原因不是 `ABORTED`；
-   - `last_good` 存在，且配置内容或 `overrides` 与本次不同。
+5. **回滚**。第 4 步失败，且满足以下全部条件时，用 `last_good` 的配置内容、`overrides`、开关重新执行准备和启动一次，结果不再回滚：
+   - 本次 `Apply` 之前目标开关有一个为开（运行中、正在启动或恢复）；
+   - 启动没有被打断（见下）；
+   - `last_good` 存在，且配置内容、`overrides` 或虚拟网卡开关与本次不同。
 
    回滚后 `last_error` 为本次启动的错误；回滚成功时状态为 `Started`。
 
-启动期间（第 4 步等待中）到达的命令：
+启动期间（第 2 步、第 4 步等待中，含回滚）到达的命令：
 
 | 命令 | 处理 |
 |---|---|
-| `Stop` | 写意图 `running = false`，终止进程，状态 → `Stopped`；原 `Start` 返回 `ABORTED` |
-| `Start`、`Restart` | 调用 `core_going_down(Replace)`，终止进程，新命令排到下一个处理；原 `Start` 返回 `ABORTED` |
-| helperd 退出 | 终止进程，状态 → `Stopped` |
+| `Apply` | 打断启动：第 4 步中调用 `core_going_down`（两个开关皆关为 `Stop`，否则 `Replace`）并终止新进程；第 2 步中结束校验，运行中的核心不受影响。新命令排到下一个处理，未带 `profile` 时使用被打断的启动的配置内容。原 `Apply` 返回 `ABORTED`（两个开关皆关时为 `启动已取消`，否则为 `启动请求已被替换`），开关由新命令决定 |
+| helperd 退出 | 打断启动（第 4 步中为 `core_going_down(Shutdown)`），不再处理其他命令；原 `Apply` 返回 `ABORTED`，意图不变 |
 | `ClearError`、工作目录 | 立即处理 |
 
 ### 端口分配
@@ -80,14 +98,6 @@
 - 从起点向上取第一个满足条件的端口：不在已占用集合中，并且可以绑定（`proxy_lan`/`api.lan` 为 true 时测 `0.0.0.0`，否则测 `127.0.0.1`）或正被将被替换的核心使用。
 - 已占用集合：配置中入站和服务的 `listen_port`（被覆写的第一个 `api` 服务除外），加上已分配的系统代理端口。
 - 测试与核心绑定之间存在竞争；端口被抢占表现为启动失败。
-
-### Restart
-
-读取意图，以 `last_good` 和 `overrides` 执行 `Start`。无 `last_good` 返回 `FAILED_PRECONDITION`。
-
-### Stop
-
-写意图 `running = false`；有进程时调用 `core_going_down(Stop)`，状态 → `Stopping`，终止进程；状态 → `Stopped`。
 
 ### ClearError
 
@@ -103,21 +113,21 @@
 
 ## 钩子
 
-`Hooks::core_going_down(reason, generation)` 在进程停止前（`Stop`、`Replace`、helperd 退出）或退出后（`Exited`）同步调用。系统代理和系统 DNS 在此恢复，见 [system-proxy.md](system-proxy.md)。多个钩子以元组组合，按顺序调用。
+`Hooks::core_going_down(reason, generation)` 在进程停止前（两个开关皆关、`Replace`、helperd 退出）或退出后（`Exited`）同步调用。系统代理和系统 DNS 在此恢复，见 [system-proxy.md](system-proxy.md)。多个钩子以元组组合，按顺序调用。
 
 ## helperd 进程
 
 启动顺序：
 
 1. 创建 `state/`、`state/core/`（0700）。
-2. 读 `system-proxy.json`；按各自的 journal 恢复系统代理和系统 DNS（[system-proxy.md](system-proxy.md#restore)）。
-3. 启动 supervisor；意图 `running = true` 且有 `last_good` 时执行 `Start(last_good, overrides)`。
+2. 按各自的 journal 恢复系统代理和系统 DNS（[system-proxy.md](system-proxy.md#restore)）。
+3. 启动 supervisor；意图中有开关为开且有 `last_good` 时，以 `last_good` 的配置内容、`overrides` 和意图中的开关启动（按上述启动步骤，可回滚）；失败后开关按 `Apply` 的规则设置。意图中有开关为开而没有 `last_good` 时，开关置为皆关。
 4. 启动系统代理和系统 DNS 的对账任务。
 5. 监听 socket，开始处理 GUI 请求。
 
 退出（SIGTERM、SIGINT）：
 
-1. 停止核心（`core_going_down(Shutdown)`），状态 → `Stopped`，意图不变。
+1. 打断进行中的启动（见上），停止核心（`core_going_down(Shutdown)`），意图不变。
 2. 再次恢复系统代理和系统 DNS。
 3. 删除 socket。
 

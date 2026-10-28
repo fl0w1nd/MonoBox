@@ -35,19 +35,18 @@ helperd 不直接运行用户的配置（profile），而是运行由它生成�
 
 ## tun 入站
 
-由 `Overrides.tun` 决定，不由配置决定。
+由虚拟网卡开关（`Switches.tun`，`rewrite::Context.tun`）和 `Overrides.tun` 决定，不由配置决定。
 
 | 字段 | 类型 | 默认 |
 |---|---|---|
-| `enabled` | bool | false |
 | `address` | 前缀列表，至少一项 | `172.19.0.1/30`、`fdfe:dcba:9876::1/126` |
 | `exclude_address` | 前缀列表（`10.0.0.0/8`） | 空 |
 | `exclude_apns` | bool | false |
 | `dns_mode` | `disabled` / `native` / `hijack`，可不设置 | 不设置 |
 
-`enabled` 为 false：删除全部 tun 入站，每个记 `RemovedTun`。
+开关为关：删除全部 tun 入站，每个记 `RemovedTun`。
 
-`enabled` 为 true：
+开关为开：
 
 | 对象 | 规则 | 记录 |
 |---|---|---|

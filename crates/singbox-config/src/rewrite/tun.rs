@@ -18,7 +18,7 @@ pub const TUN_TAG: &str = "tun-in";
 
 pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
     let tun = &ctx.overrides.tun;
-    let first = config.inbounds.iter().position(|inbound| inbound.kind == "tun").filter(|_| tun.enabled);
+    let first = config.inbounds.iter().position(|inbound| inbound.kind == "tun").filter(|_| ctx.tun);
     let mut removed = Vec::new();
     for (index, inbound) in config.inbounds.iter().enumerate() {
         if inbound.kind == "tun" && Some(index) != first {
@@ -26,7 +26,7 @@ pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
             removed.push(InboundRef { index, tag: inbound.tag.clone() });
         }
     }
-    if !tun.enabled {
+    if !ctx.tun {
         config.inbounds.retain(|inbound| inbound.kind != "tun");
         return;
     }
@@ -150,15 +150,9 @@ fn list(value: Option<&Value>) -> Vec<String> {
 mod tests {
     use serde_json::json;
 
-    use super::super::testing::{output, overrides, rewrite, rewrite_with};
+    use super::super::testing::{overrides, rewrite, tun_output as output, tun_rewrite_with as rewrite_with};
     use super::*;
-    use crate::{DEFAULT_TUN_ADDRESS, DnsMode, Overrides};
-
-    fn on() -> Overrides {
-        let mut overrides = overrides();
-        overrides.tun.enabled = true;
-        overrides
-    }
+    use crate::{DEFAULT_TUN_ADDRESS, DnsMode};
 
     #[test]
     fn drops_every_tun_inbound_while_tun_is_off() {
@@ -190,7 +184,7 @@ mod tests {
             {"type": "tun", "tag": "tun-b"},
             {"type": "tun", "tag": "tun-c"}
         ]}"#;
-        let output = output(profile, &on());
+        let output = output(profile, &overrides());
         let out: Value = serde_json::from_str(&output.config.to_json()).unwrap();
         assert_eq!(
             out["inbounds"],
@@ -220,7 +214,7 @@ mod tests {
 
     #[test]
     fn adds_a_tun_inbound_to_a_profile_without_one() {
-        let output = output(r#"{"inbounds": [{"type": "http", "tag": "tun-in"}]}"#, &on());
+        let output = output(r#"{"inbounds": [{"type": "http", "tag": "tun-in"}]}"#, &overrides());
         let out: Value = serde_json::from_str(&output.config.to_json()).unwrap();
         assert_eq!(
             out["inbounds"][2],
@@ -233,7 +227,7 @@ mod tests {
 
     #[test]
     fn records_the_values_of_the_profile_it_replaces() {
-        let mut overrides = on();
+        let mut overrides = overrides();
         overrides.tun.dns_mode = Some(DnsMode::Native);
         overrides.tun.address = vec!["10.10.0.1/30".into()];
         let (out, rewrites) = rewrite_with(
@@ -258,7 +252,7 @@ mod tests {
 
     #[test]
     fn values_the_profile_already_has_are_not_rewrites() {
-        let mut overrides = on();
+        let mut overrides = overrides();
         overrides.tun.dns_mode = Some(DnsMode::Disabled);
         let output = output(
             r#"{"inbounds": [{"type": "tun", "auto_route": true, "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"], "dns_mode": "disabled"}]}"#,
@@ -270,7 +264,7 @@ mod tests {
 
     #[test]
     fn excluded_prefixes_join_the_profiles_own_once() {
-        let mut overrides = on();
+        let mut overrides = overrides();
         overrides.tun.exclude_address = vec!["192.168.0.0/16".into(), "10.0.0.0/8".into()];
         overrides.tun.exclude_apns = true;
         let (out, rewrites) = rewrite_with(r#"{"inbounds": [{"type": "tun", "route_exclude_address": "10.0.0.0/8"}]}"#, &overrides);
@@ -280,7 +274,7 @@ mod tests {
 
     #[test]
     fn the_profiles_dns_address_goes() {
-        let output = output(r#"{"inbounds": [{"type": "tun", "dns_address": ["1.1.1.1"]}]}"#, &on());
+        let output = output(r#"{"inbounds": [{"type": "tun", "dns_address": ["1.1.1.1"]}]}"#, &overrides());
         let out: Value = serde_json::from_str(&output.config.to_json()).unwrap();
         assert_eq!(out["inbounds"][0].get("dns_address"), None);
         assert_eq!(output.report.rewrites, [Rewrite::TunField { inbound: 0, change: TunChange::RemovedDnsAddress }]);
@@ -290,7 +284,7 @@ mod tests {
 
     #[test]
     fn notes_a_local_dns_server() {
-        let local = |profile: &str| output(profile, &on()).report.facts.tun.unwrap().local_dns;
+        let local = |profile: &str| output(profile, &overrides()).report.facts.tun.unwrap().local_dns;
         assert!(local("{}"));
         assert!(local(r#"{"dns": {"servers": []}}"#));
         assert!(local(r#"{"dns": {"servers": [{"type": "https", "server": "1.1.1.1"}, {"type": "local"}]}}"#));
@@ -299,7 +293,7 @@ mod tests {
 
     #[test]
     fn no_dns_address_with_dns_disabled() {
-        let mut overrides = on();
+        let mut overrides = overrides();
         overrides.tun.dns_mode = Some(DnsMode::Disabled);
         let output = output(r#"{"inbounds": [{"type": "tun"}]}"#, &overrides);
         assert!(output.report.facts.tun.unwrap().dns_address.is_empty());

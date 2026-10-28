@@ -16,7 +16,7 @@ use app_state::format;
 use app_state::profiles::{self as profiles, DEFAULT_API_PORT, DEFAULT_ID, DEFAULT_PROXY_PORT, Overrides, Place, Profile, ProfileId, Profiles, Remote, Settings, Source};
 use app_state::remote::{self, Downloader};
 use gpui_kit::{ClipboardItem, Context, PathPromptOptions, SharedString, Task};
-use helper_api::proto::{CoreState, SystemDnsState, SystemProxyState, WorkingDirectory};
+use helper_api::proto::{CoreState, Switches, SystemDnsState, SystemProxyState, WorkingDirectory};
 use tokio::sync::watch;
 
 pub struct Model {
@@ -252,10 +252,10 @@ impl Model {
         .detach();
     }
 
-    /// Empties the core's working directory (cache file, downloaded rule sets…), stopping the
-    /// core first when `stop`.
+    /// Empties the core's working directory (cache file, downloaded rule sets…), turning both
+    /// switches off first when `stop`.
     pub fn clean_work_dir(&mut self, stop: bool, cx: &mut Context<Self>) {
-        let stopping = stop.then(|| self.helper.stop());
+        let stopping = stop.then(|| self.helper.apply(None, &self.settings.overrides, Switches::default()));
         let clean = self.helper.clean_working_directory();
         self.busy = true;
         cx.notify();
@@ -287,17 +287,28 @@ impl Model {
         matches!(self.connection, Connection::Connected { .. })
     }
 
-    /// The system proxy switch, as helperd keeps it.
-    pub fn system_proxy_on(&self) -> bool {
-        self.proxy.as_ref().is_some_and(|p| p.requested)
+    /// The target switches helperd keeps; both off while not connected.
+    pub fn switches(&self) -> Switches {
+        match &self.connection {
+            Connection::Connected { status, .. } => status.switches.unwrap_or_default(),
+            _ => Switches::default(),
+        }
     }
 
-    /// What the next Start sets, ports as preferred.
+    pub fn system_proxy_on(&self) -> bool {
+        self.switches().system_proxy
+    }
+
+    pub fn tun_on(&self) -> bool {
+        self.switches().tun
+    }
+
+    /// What the next start sets, ports as preferred.
     pub fn overrides(&self) -> &Overrides {
         &self.settings.overrides
     }
 
-    /// The port the next Start asks for.
+    /// The port the next start asks for.
     pub fn preferred_proxy_port(&self) -> u16 {
         or(self.settings.overrides.proxy_port, DEFAULT_PROXY_PORT)
     }
@@ -442,7 +453,7 @@ impl Model {
         self.list.iter().find(|p| p.id == id)
     }
 
-    /// The profile Start uses.
+    /// The profile a switch starts the core with.
     pub fn selected_profile(&self) -> Option<&Profile> {
         self.settings.selected.and_then(|id| self.profile(id))
     }
@@ -506,14 +517,15 @@ impl Model {
         cx.notify();
     }
 
-    /// Picks the profile Start uses; a running core switches to it at once.
+    /// Picks the profile a switch runs; a running core switches to it at once.
     pub fn pick_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         if self.settings.selected == Some(id) {
             return;
         }
         self.select(id, cx);
         if self.running() {
-            self.start(cx);
+            let name = self.selected_profile().map(|p| p.name.clone()).unwrap_or_default();
+            self.apply(self.switches(), true, format!("已切换到 {name}"), cx);
         }
     }
 
@@ -663,7 +675,7 @@ impl Model {
         })
     }
 
-    /// Checks a profile's content the way Start would: it parses, and the bundled sing-box (when
+    /// Checks a profile's content the way a start would: it parses, and the bundled sing-box (when
     /// there is one) accepts it.
     fn checker(&self) -> impl FnOnce(&str) -> Result<(), String> + Send + 'static {
         let bundled = self.bundled.clone();
@@ -776,7 +788,7 @@ impl Model {
     fn reload_if_running(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         if self.settings.selected == Some(id) && self.running() {
             let name = self.profile(id).map(|p| p.name.clone()).unwrap_or_default();
-            self.start_with(format!("已重新加载 {name}"), cx);
+            self.apply(self.switches(), true, format!("已重新加载 {name}"), cx);
         }
     }
 
@@ -857,31 +869,24 @@ impl Model {
         cx.notify();
     }
 
-    /// Starts (or replaces with) the selected profile.
-    pub fn start(&mut self, cx: &mut Context<Self>) {
-        let name = self.selected_profile().map(|p| p.name.clone()).unwrap_or_default();
-        self.start_with(format!("已启动 {name}"), cx);
-    }
-
-    fn start_with(&mut self, done: String, cx: &mut Context<Self>) {
-        self.start_or(done, |_| {}, cx);
-    }
-
-    /// Starts the selected profile with the settings; `failed` runs when helperd refuses or the
-    /// start fails.
-    fn start_or(&mut self, done: String, failed: impl FnOnce(&mut Self) + 'static, cx: &mut Context<Self>) {
-        let Some(id) = self.settings.selected else {
-            self.fail("未选择配置");
-            cx.notify();
-            return;
+    /// Sends `switches` with the settings, and with the selected profile when `switch_to` or when no
+    /// core runs or starts; otherwise helperd keeps the profile it runs. helperd starts, replaces or
+    /// stops the core, and keeps the switches.
+    fn apply(&mut self, switches: Switches, switch_to: bool, done: String, cx: &mut Context<Self>) {
+        let profile = if !(switches.system_proxy || switches.tun) || !(switch_to || !self.running()) {
+            Ok(None)
+        } else if let Some(id) = self.settings.selected {
+            self.profiles.read(id).map(Some).map_err(|e| e.to_string())
+        } else {
+            Err("未选择配置".to_owned())
         };
-        match self.profiles.read(id) {
+        match profile {
             Ok(profile) => {
-                let call = self.helper.start(profile, &self.settings.overrides);
-                self.run_or(call, done, failed, cx);
+                let call = self.helper.apply(profile, &self.settings.overrides, switches);
+                self.run(call, done, cx);
             }
             Err(error) => {
-                self.fail(error.to_string());
+                self.fail(error);
                 cx.notify();
             }
         }
@@ -905,45 +910,26 @@ impl Model {
         cx.notify();
     }
 
-    pub fn stop(&mut self, cx: &mut Context<Self>) {
-        let call = self.helper.stop();
-        self.run(call, "已停止", cx);
-    }
-
+    /// The system proxy switch; the core runs while it or the tun switch is on.
     pub fn set_system_proxy(&mut self, on: bool, cx: &mut Context<Self>) {
-        let call = self.helper.set_system_proxy(on);
-        self.report(async move { call.await.map(drop) }, cx);
+        let switches = Switches { system_proxy: on, ..self.switches() };
+        self.apply(switches, false, if on { "已开启系统代理" } else { "已关闭系统代理" }.into(), cx);
     }
 
-    /// The tun switch. A running core is replaced right away, with every setting as it is now; if
-    /// turning it on fails, the switch goes back off. With the core stopped it is only saved.
+    /// The tun switch; a running core is replaced, with the profile it runs and every setting as it
+    /// is now.
     pub fn set_tun(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.set_overrides(|o| o.tun.enabled = on, cx);
-        if self.running() {
-            let done = if on { "已开启虚拟网卡" } else { "已关闭虚拟网卡" };
-            let failed = move |m: &mut Self| {
-                if on {
-                    m.settings.overrides.tun.enabled = false;
-                    m.save_settings();
-                }
-            };
-            self.start_or(done.into(), failed, cx);
-        }
+        let switches = Switches { tun: on, ..self.switches() };
+        self.apply(switches, false, if on { "已开启虚拟网卡" } else { "已关闭虚拟网卡" }.into(), cx);
     }
 
-    /// The tun inbound's other settings: a running core with the switch on is replaced right away.
+    /// The tun inbound's settings: a running core with the tun switch on is replaced right away.
     pub fn set_tun_overrides(&mut self, change: impl FnOnce(&mut app_state::profiles::TunOverrides), cx: &mut Context<Self>) {
         let before = self.settings.overrides.tun.clone();
         self.set_overrides(|o| change(&mut o.tun), cx);
-        let tun = &self.settings.overrides.tun;
-        if *tun != before && tun.enabled && self.running() {
-            self.start_or("已应用虚拟网卡设置".into(), |_| {}, cx);
+        if self.settings.overrides.tun != before && self.tun_on() && self.running() {
+            self.apply(self.switches(), false, "已应用虚拟网卡设置".into(), cx);
         }
-    }
-
-    /// The tun switch as saved; the running core has it when its status has a tun inbound.
-    pub fn tun_on(&self) -> bool {
-        self.settings.overrides.tun.enabled
     }
 
     /// The running core's tun inbound.
@@ -1145,17 +1131,6 @@ impl Model {
         done: impl Into<SharedString> + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.run_or(call, done, |_| {}, cx);
-    }
-
-    /// `run`, with `failed` applied to the model on failure.
-    fn run_or<T: 'static>(
-        &mut self,
-        call: impl Future<Output = Result<T, String>> + 'static,
-        done: impl Into<SharedString> + 'static,
-        failed: impl FnOnce(&mut Self) + 'static,
-        cx: &mut Context<Self>,
-    ) {
         self.busy = true;
         self.message = None;
         cx.notify();
@@ -1165,10 +1140,7 @@ impl Model {
                 m.busy = false;
                 match result {
                     Ok(_) => m.say(done, cx),
-                    Err(error) => {
-                        failed(m);
-                        m.fail(error);
-                    }
+                    Err(error) => m.fail(error),
                 }
                 cx.notify();
             })

@@ -1,6 +1,7 @@
 // GUI ↔ helperd control plane, over a Unix socket only the installing user (and root) may use.
-// Lifecycle, config replacement, the system proxy and crash info. Runtime data (groups, traffic, logs) comes from the core's own
-// StartedService API, reached with the endpoint in Status.
+// The two switches that run the core, config replacement, the system proxy and DNS, crash info.
+// Runtime data (groups, traffic, logs) comes from the core's own StartedService API, reached with
+// the endpoint in Status.
 
 syntax = "proto3";
 
@@ -10,20 +11,20 @@ service Helper {
   rpc GetInfo(Empty) returns (Info);
   // The current status, then every change.
   rpc WatchStatus(Empty) returns (stream Status);
-  // Starts the profile (sing-box JSON), replacing the running one; resolves once the core is up.
-  // Supersedes a start in progress (e.g. helperd resuming after install), which fails with ABORTED.
-  // A profile that fails `sing-box check` leaves the running core alone; one that passes but
-  // fails to start rolls back to the last good profile.
-  rpc Start(StartRequest) returns (Status);
-  // Restarts the last good profile with the last overrides.
-  rpc Restart(Empty) returns (Status);
-  rpc Stop(Empty) returns (Status);
+  // Sets the target switches, which Status.switches has from then on. Both off: the core stops.
+  // Otherwise the profile runs with the overrides: started, or replacing the running core when the
+  // profile, the tun switch or (with tun on) the tun overrides differ from what it runs; a change
+  // of the system proxy switch alone does not restart it. Without a profile, the profile of the
+  // running core or of the start in progress; FAILED_PRECONDITION if there is neither. Resolves once the core is up. Interrupts a
+  // start in progress (e.g. helperd resuming after install), which fails with ABORTED. A profile
+  // that fails `sing-box check` leaves the running core alone; one that passes but fails to start
+  // rolls back to the last good profile. After a failure the target is what runs: the switches of
+  // the core left running, or both off.
+  rpc Apply(ApplyRequest) returns (Status);
   // Acknowledges the current failure; FATAL becomes STOPPED. Does not stop a running core.
   rpc ClearError(Empty) returns (Status);
-  // The system proxy switch, kept by helperd across its restarts. While on, the system proxy
-  // points at the running core's proxy inbound; it is restored when the core stops or the switch
-  // goes off, not when the GUI quits.
-  rpc SetSystemProxy(SetSystemProxyRequest) returns (SystemProxyState);
+  // While the system proxy switch is on, the system proxy points at the running core's proxy
+  // inbound; it is restored when the core stops or the switch goes off, not when the GUI quits.
   // The current proxy state, then every change.
   rpc WatchSystemProxy(Empty) returns (stream SystemProxyState);
   // The system DNS, pointed at the core's tun inbound while that handles DNS (see TunStatus): the
@@ -42,14 +43,24 @@ message Info {
   uint32 pid = 2;
 }
 
-message StartRequest {
-  string profile = 1;
-  reserved 2;
+// The profile and overrides are unused with both switches off.
+message ApplyRequest {
+  Switches switches = 1;
+  // sing-box JSON.
+  optional string profile = 2;
   Overrides overrides = 3;
 }
 
+// The core runs while either is on; helperd keeps them across its restarts.
+message Switches {
+  bool system_proxy = 1;
+  // The running config has a tun inbound.
+  bool tun = 2;
+}
+
 // What the GUI sets in every profile it starts: the system proxy inbound helperd adds, the
-// settings that go over the profile's first `api` service (or a new one), and the tun inbound.
+// settings that go over the profile's first `api` service (or a new one), and the tun inbound
+// (with the tun switch on).
 // Ports are preferred (0: helperd's default); when one is taken, the next free port up is used.
 message Overrides {
   uint32 proxy_port = 1;
@@ -64,9 +75,9 @@ message Overrides {
   TunOverrides tun = 8;
 }
 
+// The profile's first tun inbound, or one helperd adds.
 message TunOverrides {
-  // Off: the running config has no tun inbound. On: the profile's first one, or one helperd adds.
-  bool enabled = 1;
+  reserved 1;
   // The inbound's `address`; empty: helperd's default.
   repeated string address = 5;
   // Prefixes (`10.0.0.0/8`) added to `route_exclude_address`.
@@ -84,10 +95,6 @@ enum DnsMode {
   DNS_MODE_HIJACK = 3;
 }
 
-message SetSystemProxyRequest {
-  bool enabled = 1;
-}
-
 enum CoreState {
   CORE_STATE_STOPPED = 0;
   CORE_STATE_CHECKING = 1;
@@ -96,7 +103,8 @@ enum CoreState {
   CORE_STATE_REPLACING = 4;
   CORE_STATE_STOPPING = 5;
   reserved 6;
-  // Failed to start, or crashed; ClearError acknowledges it, Start or Restart tries again.
+  // Failed to start, or crashed (both switches are off); ClearError acknowledges it, Apply with a
+  // switch on tries again.
   CORE_STATE_FATAL = 7;
 }
 
@@ -105,7 +113,7 @@ message Status {
   // Increases with every core process within one helperd run (it restarts at 1 when helperd
   // does, which also ends WatchStatus); the API endpoint changes with it.
   uint64 generation = 2;
-  // Set while started.
+  // Set while started, including while a replacement is checked.
   optional ApiEndpoint api = 3;
   string core_version = 4;
   uint32 pid = 5;
@@ -122,6 +130,9 @@ message Status {
   bool crashed = 13;
   // The tun inbound of the current process; unset when it has none.
   optional TunStatus tun = 14;
+  // The target: set by every Apply; after a failed start, those of the core left running or both
+  // off; both off after a crash.
+  Switches switches = 15;
 }
 
 message TunStatus {
@@ -156,9 +167,9 @@ message ExitInfo {
   string stderr_tail = 3;
 }
 
+// The switch is Status.switches.system_proxy.
 message SystemProxyState {
-  // The switch.
-  bool requested = 1;
+  reserved 1;
   // Network services our settings are on.
   repeated string applied = 2;
   string error = 3;

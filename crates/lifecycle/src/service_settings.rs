@@ -37,8 +37,8 @@ pub trait Setting: Send + 'static {
 
     /// The dictionary with `spec` applied on top of `original`.
     fn apply(original: &Dict, spec: &Self::Spec) -> Dict;
-    /// What the core of `status` needs in place with the switch at `switch`; `None`: nothing.
-    fn want(status: &Status, switch: bool) -> Option<Self::Spec>;
+    /// What the core of `status` needs in place; `None`: nothing.
+    fn want(status: &Status) -> Option<Self::Spec>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

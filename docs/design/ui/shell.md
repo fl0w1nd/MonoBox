@@ -36,11 +36,10 @@
 | 控件 | 显示条件 | 内容 |
 |---|---|---|
 | 模式切换 | 核心运行中，且配置定义两个以上模式 | 分段控件；切换调用 `SetClashMode` |
-| 虚拟网卡胶囊 | 核心运行中 | 「虚拟网卡 开/关」（`overrides.tun.enabled`）；圆点按序取第一个成立的：关为灰；`Status.tun` 存在且 `SystemDnsState.error` 非空为红；核心 `Started` 且 `Status.tun` 存在为绿；其余为黄。点击切换开关（`Model::set_tun`），命令执行中不可点 |
-| 系统代理胶囊 | 核心运行中 | 「系统代理 开/关」；圆点：关为灰，开且已应用为绿，开但未应用为黄，有错误为红；点击切换开关 |
-| 启停按钮 | 已连接 Helper | `Stopped`/`Fatal`：「启动」（主色渐变）；运行中：「停止」（描边，红色方块图标）；`Checking`/`Starting`/`Replacing`：「启动中…」；`Stopping`：「停止中…」；过渡态、命令执行中、未选配置时禁用 |
+| 虚拟网卡胶囊 | 已连接 Helper | 「虚拟网卡 开/关」（`Status.switches.tun`）；圆点按序取第一个成立的：关为灰；`Status.tun` 存在且 `SystemDnsState.error` 非空为红；核心 `Started` 且 `Status.tun` 存在为绿；其余为黄。点击切换开关（`Model::set_tun`），命令执行中不可点 |
+| 系统代理胶囊 | 已连接 Helper | 「系统代理 开/关」（`Status.switches.system_proxy`）；圆点：关为灰，开且已应用为绿，开但未应用为黄，有错误为红。点击切换开关（`Model::set_system_proxy`），命令执行中不可点 |
 
-「核心运行中」的定义见 [../lifecycle.md](../lifecycle.md#gui-连接app-statesrchelperrs)。
+两个开关任一为开时核心运行，两者皆关时核心停止（[../data-flow.md](../data-flow.md#发送-apply-的-gui-事件)）。开/关为 helperd 的目标开关（[../lifecycle.md](../lifecycle.md#状态)），启动、恢复期间已为「开」；核心是否已运行由圆点和核心状态表示。「核心运行中」的定义见 [../lifecycle.md](../lifecycle.md#gui-连接app-statesrchelperrs)。
 
 ## 浮层
 
@@ -58,9 +57,8 @@
 |---|---|
 | 状态（不可点） | `Started`：「运行中 · <配置名>」；`Stopped`：「已停止」；`Fatal`：「核心崩溃」/「启动失败」；其余状态：「处理中…」；未连接：「Helper 未连接」 |
 | 显示窗口 | |
-| 启动 / 停止 | 未连接、命令执行中、未选配置时禁用 |
-| 系统代理 | 勾选项，同页头胶囊 |
-| 虚拟网卡 | 勾选项，同页头胶囊；核心未运行、命令执行中禁用 |
+| 系统代理 | 勾选项，同页头胶囊；未连接、命令执行中禁用 |
+| 虚拟网卡 | 勾选项，同页头胶囊；未连接、命令执行中禁用 |
 | 退出 gpui-box | 退出 GUI；核心和系统代理不变 |
 
 图标为模板图像：圆环；核心运行中时中心实心。

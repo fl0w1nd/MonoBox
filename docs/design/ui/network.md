@@ -2,11 +2,11 @@
 
 实现：`crates/app/src/view/network.rs`。三张设置卡片（[components.md](components.md)），从上到下：虚拟网卡、系统代理、API。图标色：虚拟网卡绿、系统代理绿、API 紫。
 
-三组设置都写入 `settings.json` 的 `overrides`，随每次 `Start` 发送；改写规则见 [../runtime-config.md](../runtime-config.md)。
+三组设置都写入 `settings.json` 的 `overrides`，随每次 `Apply` 发送；改写规则见 [../runtime-config.md](../runtime-config.md)。
 
 ## 虚拟网卡
 
-GUI 写入 tun 入站的值（[../runtime-config.md](../runtime-config.md#tun-入站)）。开关在页头胶囊和托盘，只在核心运行中出现（[shell.md](shell.md#页头)）。
+GUI 写入 tun 入站的值（[../runtime-config.md](../runtime-config.md#tun-入站)）。开关在页头胶囊和托盘（[shell.md](shell.md#页头)）。
 
 | 行 | 内容 |
 |---|---|
@@ -53,6 +53,6 @@ dashboard 不由 GUI 设置；用户在配置的 `api` 服务中写入，helperd
 
 ## 系统代理与 API 设置的生效
 
-- 下次 `Start` 生效；运行中修改不重启核心。
+- 下次创建核心进程时生效（[../lifecycle.md](../lifecycle.md#apply)）；运行中修改不重启核心。
 - 运行中的实际值（`Status.overrides`）与设置不同时，控件左侧显示「运行中：<值>」；密钥只显示末四位；开关显示「开」/「关」；来源为空时显示「无」。
 - 端口、来源输入框宽 220 px，密钥框宽 280 px，等宽字体。输入时即保存；失焦或回车时非法值还原为已保存的值。

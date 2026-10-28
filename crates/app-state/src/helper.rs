@@ -1,13 +1,14 @@
 //! The GUI's connection to helperd. Reconnects on its own (helperd restarts with launchd), follows
-//! the core status, the system proxy and the system DNS, and runs commands. All of it lives on a tokio runtime; the GUI only reads the watch channels and awaits
-//! the command futures, which work from any executor.
+//! the core status, the system proxy and the system DNS, and runs commands. All of it lives on a
+//! tokio runtime; the GUI only reads the watch channels and awaits the command futures, which work
+//! from any executor.
 
 use std::future::Future;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use helper_api::HelperClient;
-use helper_api::proto::{self, Empty, SetSystemProxyRequest, StartRequest, SystemDnsState, SystemProxyState};
+use helper_api::proto::{self, ApplyRequest, Empty, Switches, SystemDnsState, SystemProxyState};
 use singbox_config::Overrides;
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -52,7 +53,7 @@ impl Helper {
         self.connection.clone()
     }
 
-    /// The switch (kept by helperd) and what it did; `None` until connected.
+    /// What helperd did with the system proxy; `None` until connected.
     pub fn system_proxy(&self) -> watch::Receiver<Option<SystemProxyState>> {
         self.proxy.clone()
     }
@@ -62,22 +63,12 @@ impl Helper {
         self.dns.clone()
     }
 
-    pub fn set_system_proxy(&self, enabled: bool) -> impl Future<Output = Result<SystemProxyState, String>> + 'static {
-        self.call(move |mut c| async move { c.set_system_proxy(SetSystemProxyRequest { enabled }).await })
-    }
-
-    /// Starts `profile` with `overrides`.
-    pub fn start(&self, profile: String, overrides: &Overrides) -> impl Future<Output = Result<proto::Status, String>> + 'static {
-        let overrides = proto::Overrides::from(overrides);
-        self.call(move |mut c| async move { c.start(StartRequest { profile, overrides: Some(overrides) }).await })
-    }
-
-    pub fn restart(&self) -> impl Future<Output = Result<proto::Status, String>> + 'static {
-        self.call(|mut c| async move { c.restart(Empty {}).await })
-    }
-
-    pub fn stop(&self) -> impl Future<Output = Result<proto::Status, String>> + 'static {
-        self.call(|mut c| async move { c.stop(Empty {}).await })
+    /// Sets the target switches (kept by helperd, in `Status.switches`), with the profile and
+    /// overrides to run while either is on; without a profile, helperd keeps the one it runs or is
+    /// starting.
+    pub fn apply(&self, profile: Option<String>, overrides: &Overrides, switches: Switches) -> impl Future<Output = Result<proto::Status, String>> + 'static {
+        let request = ApplyRequest { switches: Some(switches), profile, overrides: Some(proto::Overrides::from(overrides)) };
+        self.call(move |mut c| async move { c.apply(request).await })
     }
 
     pub fn clear_error(&self) -> impl Future<Output = Result<proto::Status, String>> + 'static {

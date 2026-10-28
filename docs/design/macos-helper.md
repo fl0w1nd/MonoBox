@@ -33,7 +33,7 @@ gpui-box-helper --version
 | `ProgramArguments` | `bin/gpui-box-helper --owner-uid <uid>` | 固定路径 |
 | `RunAtLoad`、`KeepAlive` | true | 停止核心通过 RPC，不用 `launchctl stop` |
 | `ThrottleInterval` | 5 | |
-| `ExitTimeOut` | 25 | 大于核心终止上限（12 s）、系统代理与系统 DNS 恢复、DNS 缓存刷新（两个子进程各限 2 s）之和 |
+| `ExitTimeOut` | 25 | 大于核心终止上限（12 s）、系统代理与系统 DNS 恢复、DNS 缓存刷新（两个子进程各限 2 s）之和；进行中的配置校验立即结束 |
 | `ProcessType` | `Interactive` | |
 | `Umask` | 18（022） | |
 | `StandardErrorPath` | `/Library/Logs/gpui-box/helper.stderr.log` | |

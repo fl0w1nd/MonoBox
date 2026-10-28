@@ -1,15 +1,16 @@
 //! Drives the installed helperd as the GUI would, for development:
 //!
-//!     cargo run -p helper-api --example ctl -- status|watch|start <profile.json> [<proxy port>]|restart|stop|proxy on|off|watch-proxy [--socket <path>]
+//!     cargo run -p helper-api --example ctl -- status|watch|apply <profile.json> proxy|tun|both [<proxy port>]|switch proxy|tun|both|off|watch-proxy [--socket <path>]
 
-use helper_api::proto::{self, SetSystemProxyRequest, StartRequest};
+use helper_api::proto::{self, ApplyRequest, Switches};
 use tokio_stream::StreamExt;
 
 fn print(status: &proto::Status) {
     let api = status.api.as_ref().map(|a| format!("127.0.0.1:{} secret={}", a.port, a.secret)).unwrap_or_default();
     println!(
-        "{:?} gen={} pid={} core={} api={api} proxy_port={} error={:?}",
+        "{:?} switches={:?} gen={} pid={} core={} api={api} proxy_port={} error={:?}",
         status.state(),
+        status.switches.unwrap_or_default(),
         status.generation,
         status.pid,
         status.core_version,
@@ -25,7 +26,7 @@ fn print(status: &proto::Status) {
 }
 
 fn print_proxy(state: &proto::SystemProxyState) {
-    println!("requested={} applied={:?} error={:?}", state.requested, state.applied, state.error);
+    println!("settled={} applied={:?} error={:?}", state.settled, state.applied, state.error);
 }
 
 #[tokio::main]
@@ -54,30 +55,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 print(&status?);
             }
         }
-        Some("start") => {
-            let path = args.get(1).ok_or("start needs a profile path")?;
+        Some("apply") => {
+            let path = args.get(1).ok_or("apply needs a profile path")?;
             let profile = tokio::fs::read_to_string(path).await?;
-            let proxy_port = args.get(2).map(|p| p.parse()).transpose()?.unwrap_or(0);
+            let switches = switches(args.get(2))?;
+            let proxy_port = args.get(3).map(|p| p.parse()).transpose()?.unwrap_or(0);
             let overrides = proto::Overrides { proxy_port, ..Default::default() };
-            print(&client.start(StartRequest { profile, overrides: Some(overrides) }).await?.into_inner());
+            let request = ApplyRequest { switches: Some(switches), profile: Some(profile), overrides: Some(overrides) };
+            print(&client.apply(request).await?.into_inner());
         }
-        Some("restart") => print(&client.restart(empty).await?.into_inner()),
-        Some("stop") => print(&client.stop(empty).await?.into_inner()),
-        Some("proxy") => {
-            let enabled = match args.get(1).map(String::as_str) {
-                Some("on") => true,
-                Some("off") => false,
-                _ => return Err("proxy needs on or off".into()),
-            };
-            print_proxy(&client.set_system_proxy(SetSystemProxyRequest { enabled }).await?.into_inner());
+        Some("switch") => {
+            let request = ApplyRequest { switches: Some(switches(args.get(1))?), ..Default::default() };
+            print(&client.apply(request).await?.into_inner());
         }
+        Some("off") => print(&client.apply(ApplyRequest::default()).await?.into_inner()),
         Some("watch-proxy") => {
             let mut states = client.watch_system_proxy(empty).await?.into_inner();
             while let Some(state) = states.next().await {
                 print_proxy(&state?);
             }
         }
-        _ => return Err("usage: ctl status|watch|start <profile.json> [<proxy port>]|restart|stop|proxy on|off|watch-proxy [--socket <path>]".into()),
+        _ => return Err("usage: ctl status|watch|apply <profile.json> proxy|tun|both [<proxy port>]|switch proxy|tun|both|off|watch-proxy [--socket <path>]".into()),
     }
     Ok(())
+}
+
+fn switches(arg: Option<&String>) -> Result<Switches, Box<dyn std::error::Error>> {
+    Ok(match arg.map(String::as_str) {
+        Some("proxy") => Switches { system_proxy: true, tun: false },
+        Some("tun") => Switches { system_proxy: false, tun: true },
+        Some("both") => Switches { system_proxy: true, tun: true },
+        _ => return Err("needs proxy, tun or both".into()),
+    })
 }

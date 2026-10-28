@@ -23,6 +23,8 @@ pub use tun::{TUN_TAG, dns_address as tun_dns_address};
 pub struct Context<'a> {
     /// With the ports bound and the secret set.
     pub overrides: &'a Overrides,
+    /// The tun switch: off, the runtime config has no tun inbound, whatever the profile says.
+    pub tun: bool,
     pub cache_file: &'a Path,
 }
 
@@ -159,11 +161,23 @@ pub(crate) mod testing {
     }
 
     pub fn output(profile: &str, overrides: &Overrides) -> Output {
-        apply(Config::parse(profile).unwrap(), &Context { overrides, cache_file: Path::new(CACHE_FILE) })
+        apply(Config::parse(profile).unwrap(), &Context { overrides, tun: false, cache_file: Path::new(CACHE_FILE) })
+    }
+
+    /// With the tun switch on.
+    pub fn tun_output(profile: &str, overrides: &Overrides) -> Output {
+        apply(Config::parse(profile).unwrap(), &Context { overrides, tun: true, cache_file: Path::new(CACHE_FILE) })
     }
 
     pub fn rewrite_with(profile: &str, overrides: &Overrides) -> (Value, Vec<Rewrite>) {
-        let output = output(profile, overrides);
+        split(output(profile, overrides))
+    }
+
+    pub fn tun_rewrite_with(profile: &str, overrides: &Overrides) -> (Value, Vec<Rewrite>) {
+        split(tun_output(profile, overrides))
+    }
+
+    fn split(output: Output) -> (Value, Vec<Rewrite>) {
         (serde_json::from_str(&output.config.to_json()).unwrap(), output.report.rewrites)
     }
 

@@ -254,10 +254,9 @@ fn the_built_in_profile_with_tun_on_passes_check() {
     let mut overrides = Overrides { proxy_port: free_port(), ..Default::default() };
     overrides.api.port = free_port();
     overrides.api.secret = "s".into();
-    overrides.tun.enabled = true;
     let dir = tempfile::tempdir().unwrap();
     let config = Config::parse(app_state::profiles::DEFAULT_CONFIG).unwrap();
-    let output = rewrite::apply(config, &Context { overrides: &overrides, cache_file: &dir.path().join("cache.db") });
+    let output = rewrite::apply(config, &Context { overrides: &overrides, tun: true, cache_file: &dir.path().join("cache.db") });
     assert!(!output.report.facts.tun.unwrap().local_dns, "it does not resolve through the system DNS");
     let path = dir.path().join("config.json");
     std::fs::write(&path, output.config.to_json()).unwrap();

@@ -61,10 +61,10 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
-    /// Profile started by Start.
+    /// The profile a switch starts the core with.
     pub selected: Option<ProfileId>,
-    /// The local proxy (the inbound helperd adds for the system proxy) and the `api` service, as
-    /// every Start sets them. Ports 0: the defaults.
+    /// The local proxy (the inbound helperd adds for the system proxy), the `api` service and the
+    /// tun inbound, as every start sets them. Ports 0: the defaults.
     #[serde(default)]
     pub overrides: Overrides,
     /// The proxy group shown on the overview, per profile.

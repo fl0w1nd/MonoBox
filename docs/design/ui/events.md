@@ -48,4 +48,4 @@
 
 ## 失败卡片的关闭
 
-概览失败卡片的关闭调用 `ClearError`：清除 `last_error`、`last_exit`、`crashed`，`Fatal` → `Stopped`。不启停核心，不改运行意图；已记录的事件保留。
+概览失败卡片的关闭调用 `ClearError`：清除 `last_error`、`last_exit`、`crashed`，`Fatal` → `Stopped`。不启停核心，不改开关；已记录的事件保留。

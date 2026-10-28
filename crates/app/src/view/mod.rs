@@ -225,7 +225,7 @@ pub(crate) fn failure(status: &proto::Status) -> Option<details::Details> {
     })
 }
 
-/// The profile Start uses, as a field that opens the list of profiles. Picking one while the
+/// The profile a switch starts the core with, as a field that opens the list of profiles. Picking one while the
 /// core runs switches to it.
 pub(crate) fn profile_picker(id: &'static str, model: &Entity<Model>, m: &Model, width: gpui_kit::Pixels) -> Picker {
     let current = m.selected_profile().map(|p| p.name.clone()).unwrap_or_default();
@@ -374,8 +374,7 @@ impl MainView {
             })
     }
 
-    /// Page title, and on the right the routing mode, the tun and system proxy switches and
-    /// Start / Stop.
+    /// Page title, and on the right the routing mode and the tun and system proxy switches.
     fn page_header(&self, page: Page, m: &Model, theme: &Theme) -> impl IntoElement {
         let on = m.system_proxy_on();
         let applied = m.proxy.as_ref().is_some_and(|p| !p.applied.is_empty() && p.error.is_empty());
@@ -387,14 +386,17 @@ impl MainView {
             (true, false, _) => theme.warning,
         };
         let model = self.model.clone();
+        let busy = m.busy;
         let proxy_pill = pill(if on { "系统代理 开" } else { "系统代理 关" }, proxy_color, theme)
             .id("system-proxy")
             .role(Role::Switch)
             .aria_label("系统代理")
-            .cursor_pointer()
-            .hover(|s| s.bg(theme.list_hover))
-            .active(|s| s.bg(theme.foreground.opacity(0.13)))
-            .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_system_proxy(!on, cx)));
+            .when(!busy, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(theme.list_hover))
+                    .active(|s| s.bg(theme.foreground.opacity(0.13)))
+                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_system_proxy(!on, cx)))
+            });
 
         let tun_on = m.tun_on();
         let dns_failed = m.running_tun().is_some() && m.dns.as_ref().is_some_and(|d| !d.error.is_empty());
@@ -406,7 +408,6 @@ impl MainView {
             (true, false, false) => theme.warning,
         };
         let model = self.model.clone();
-        let busy = m.busy;
         let tun_pill = pill(if tun_on { "虚拟网卡 开" } else { "虚拟网卡 关" }, tun_color, theme)
             .id("tun")
             .role(Role::Switch)
@@ -422,67 +423,8 @@ impl MainView {
             .gap_2()
             .child(div().flex_1().min_w_0().text_2xl().font_weight(FontWeight::BOLD).child(page.title()))
             .children(m.runtime.modes.as_ref().filter(|_| m.running()).map(|modes| mode_switch(&self.model, modes)))
-            // The switch means nothing until the core runs: no proxy to point at.
-            .children(m.running().then_some(tun_pill))
-            .children(m.running().then_some(proxy_pill))
-            .children(self.power_button(m, theme))
-    }
-
-    /// Start while stopped, Stop while running.
-    fn power_button(&self, m: &Model, theme: &Theme) -> Option<impl IntoElement> {
-        let state = m.core_state()?;
-        let running = m.running();
-        let busy = m.busy || matches!(state, CoreState::Stopping | CoreState::Checking | CoreState::Starting | CoreState::Replacing);
-        let enabled = !busy && (running || m.settings.selected.is_some());
-        let label = match state {
-            CoreState::Stopping => "停止中…",
-            CoreState::Checking | CoreState::Starting | CoreState::Replacing => "启动中…",
-            _ if running => "停止",
-            _ => "启动",
-        };
-        let model = self.model.clone();
-        let button = h_flex()
-            .id("power")
-            .role(Role::Button)
-            .aria_label(label)
-            .h(px(28.))
-            .px_3()
-            .gap_1p5()
-            .rounded_full()
-            .text_xs()
-            .font_weight(FontWeight::MEDIUM)
-            .shadow_xs()
-            .when(enabled, |el| {
-                el.cursor_pointer().on_click(move |_, _, cx| {
-                    model.update(cx, |m, cx| if running { m.stop(cx) } else { m.start(cx) })
-                })
-            })
-            .when(!enabled, |el| el.opacity(0.45));
-        Some(if running {
-            button
-                .border_1()
-                .border_color(theme.border.opacity(0.7))
-                .bg(theme.background)
-                .when(enabled, |el| el.hover(|s| s.bg(theme.foreground.opacity(0.08))).active(|s| s.bg(theme.foreground.opacity(0.13))))
-                .child(div().text_color(theme.danger).child(Icon::new(IconName::Square).size(px(11.))))
-                .child(label)
-        } else {
-            let top = theme.primary.blend(gpui_kit::white().opacity(0.08));
-            button
-                .bg(gpui_kit::linear_gradient(
-                    180.,
-                    gpui_kit::linear_color_stop(top, 0.),
-                    gpui_kit::linear_color_stop(theme.primary, 1.),
-                ))
-                .text_color(theme.primary_foreground)
-                .shadow(vec![
-                    gpui_kit::BoxShadow::new(px(0.), px(1.), gpui_kit::white().opacity(0.22)).inset(),
-                    gpui_kit::BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.10)).blur_radius(px(2.)),
-                ])
-                .when(enabled, |el| el.hover(|s| s.bg(theme.primary_hover)).active(|s| s.bg(theme.primary_active)))
-                .child(Icon::new(IconName::Play).size(px(11.)))
-                .child(label)
-        })
+            .children(m.connected().then_some(tun_pill))
+            .children(m.connected().then_some(proxy_pill))
     }
 
     /// The last action's result, and what is wrong with the system proxy or the system DNS,

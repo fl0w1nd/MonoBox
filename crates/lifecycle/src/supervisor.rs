@@ -1,11 +1,15 @@
 //! Core lifecycle owned by helperd.
 //!
-//! One actor task owns the sing-box child. Commands are handled one at a time; a Stop that
-//! arrives during a start aborts it, a Start or Restart supersedes it (the newest request wins,
-//! e.g. the GUI's Start while helperd is still resuming the last good config). Every process start
-//! gets a new generation. Replacing a running config checks the candidate first, and if the new process
-//! fails to come up, the last good config is started once more. An unexpected exit is final: the
-//! core stays down (Fatal) and the running intent is cleared, so nothing brings it back on its own.
+//! One actor task owns the sing-box child. The GUI's two switches (system proxy, tun) are the
+//! target helperd pursues: an Apply with both off stops the core, one with either on starts it or,
+//! when the profile or the tun inbound changes, replaces it. Commands are handled one at a time; an
+//! Apply or shutdown that arrives during a start interrupts it, and the Apply is handled next (the
+//! newest request wins, e.g. the GUI's Apply while helperd is still resuming the last good config).
+//! Every process start gets a new generation. Replacing a running config checks the candidate
+//! first, and if the new process fails to come up, the last good config is started once more. When
+//! a start fails, the target becomes the switches of the core left running, or both off. An
+//! unexpected exit is final: the core stays down (Fatal) and both switches go off, so nothing brings
+//! it back on its own.
 //!
 //! Every config also gets the GUI's overrides (see `singbox_config`): the system proxy inbound and
 //! the `api` service, each on the port the GUI prefers or the next free one up (a port the
@@ -14,6 +18,7 @@
 
 use std::future::Future;
 use std::net::TcpListener;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -42,7 +47,7 @@ pub struct ApiEndpoint {
 }
 
 /// Starts sing-box. The real one runs the pinned binary; tests use a fake.
-pub trait CoreLauncher: Send + 'static {
+pub trait CoreLauncher: Send + Sync + 'static {
     type Process: CoreProcess;
     /// `sing-box check` on the runtime config.
     fn check(&self, runtime_config: &str) -> impl Future<Output = Result<(), String>> + Send;
@@ -111,9 +116,30 @@ pub enum CoreState {
     Fatal,
 }
 
+/// The GUI's switches; the core runs while either is on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Switches {
+    pub system_proxy: bool,
+    /// The runtime config has a tun inbound.
+    pub tun: bool,
+}
+
+impl Switches {
+    pub const OFF: Self = Self { system_proxy: false, tun: false };
+
+    pub fn any(self) -> bool {
+        self.system_proxy || self.tun
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
     pub state: CoreState,
+    /// The target: set by every Apply; after a failed start, those of the core left running or
+    /// both off; both off after a crash.
+    pub switches: Switches,
+    /// Increases with every Apply, which also retries settings that failed to apply.
+    pub requests: u64,
     /// Increases with every process start; results tagged with an older one are stale.
     pub generation: u64,
     /// Set only while `Started`.
@@ -163,22 +189,37 @@ pub enum Error {
     Gone,
 }
 
-/// Desired state, persisted so helperd restarts (launchd KeepAlive, reboot) resume it.
-/// An explicit Stop and a crash clear `running`; shutdown keeps it.
+/// A profile and the overrides it runs with, ports as preferred.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Run {
+    pub profile: String,
+    pub overrides: Overrides,
+}
+
+/// The last config that came up, and the switches it runs with. While a core runs, it is that core.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Good {
+    pub run: Run,
+    pub switches: Switches,
+}
+
+impl Good {
+    /// Whether running `run` with the tun switch `tun` takes another process.
+    fn differs(&self, run: &Run, tun: bool) -> bool {
+        self.run.profile != run.profile || self.switches.tun != tun || (tun && self.run.overrides.tun != run.overrides.tun)
+    }
+}
+
+/// What helperd pursues, persisted so helperd restarts (launchd KeepAlive, reboot) resume it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Intent {
-    pub running: bool,
-    /// The last profile that came up successfully.
-    pub last_good: Option<String>,
-    /// The overrides of the last Start, ports as preferred.
-    #[serde(default)]
-    pub overrides: Option<Overrides>,
+    /// The target switches; see [`Status::switches`].
+    pub switches: Switches,
+    pub last_good: Option<Good>,
 }
 
 enum Command {
-    Start { profile: String, overrides: Overrides, reply: oneshot::Sender<Result<Status, Error>> },
-    Restart { reply: oneshot::Sender<Result<Status, Error>> },
-    Stop { reply: oneshot::Sender<Result<(), Error>> },
+    Apply { profile: Option<String>, overrides: Overrides, switches: Switches, reply: oneshot::Sender<Result<Status, Error>> },
     ClearError { reply: oneshot::Sender<Status> },
     Shutdown { reply: oneshot::Sender<()> },
     /// The working directory's size, or with `clean` emptying it first.
@@ -193,22 +234,15 @@ pub struct Handle {
 }
 
 impl Handle {
-    /// Starts `profile` with `overrides`, replacing the running config if any. Resolves once the
-    /// core is up.
-    pub async fn start(&self, profile: String, overrides: Overrides) -> Result<Status, Error> {
-        self.call(|reply| Command::Start { profile, overrides, reply }).await?
+    /// Sets the target switches: both off stops the core; otherwise `profile` runs with
+    /// `overrides`, started or replacing the running core if that differs (see [`Good`]). Without
+    /// `profile`, the profile of the running core or of the start in progress; [`Error::NoConfig`]
+    /// if there is neither. Resolves once the core is up.
+    pub async fn apply(&self, profile: Option<String>, overrides: Overrides, switches: Switches) -> Result<Status, Error> {
+        self.call(|reply| Command::Apply { profile, overrides, switches, reply }).await?
     }
 
-    /// Restarts the last good config with the last overrides.
-    pub async fn restart(&self) -> Result<Status, Error> {
-        self.call(|reply| Command::Restart { reply }).await?
-    }
-
-    pub async fn stop(&self) -> Result<(), Error> {
-        self.call(|reply| Command::Stop { reply }).await?
-    }
-
-    /// Acknowledges the failure without changing the running core or its saved intent.
+    /// Acknowledges the failure without changing the running core or the switches.
     pub async fn clear_error(&self) -> Result<Status, Error> {
         self.call(|reply| Command::ClearError { reply }).await
     }
@@ -223,7 +257,7 @@ impl Handle {
         self.call(|reply| Command::WorkDir { clean: true, reply }).await?.map(drop)
     }
 
-    /// Stops the core but keeps the running intent (helperd exiting).
+    /// Stops the core but keeps the switches (helperd exiting). A start in progress gives way.
     pub async fn shutdown(&self) {
         let _ = self.call(|reply| Command::Shutdown { reply }).await;
     }
@@ -244,25 +278,43 @@ impl Handle {
 }
 
 pub struct Supervisor<L: CoreLauncher, H> {
-    launcher: L,
+    launcher: Arc<L>,
     hooks: H,
     policy: Policy,
-    intent: JsonFile<Intent>,
+    /// Authoritative; every change saves all of it to `intent_file`.
+    intent: Intent,
+    intent_file: JsonFile<Intent>,
+    /// Why the last save failed, until one succeeds.
+    unsaved: Option<String>,
     /// The core's working directory; its cache file is pinned in it.
     work_dir: std::path::PathBuf,
     rx: mpsc::Receiver<Command>,
     status: watch::Sender<Status>,
+    /// Its config is `intent.last_good`.
     running: Option<L::Process>,
-    /// A Start or Restart that superseded an in-progress start; handled next.
+    /// The last start or the running core failed, and nothing has come up or been acknowledged since.
+    fatal: bool,
+    /// An Apply that interrupted a start; handled next.
     pending: Option<Command>,
+    /// Shutdown arrived (or every handle is gone); nothing else is handled.
+    closing: bool,
+    closed: Option<oneshot::Sender<()>>,
 }
 
 impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
     /// `state_dir` holds `intent.json`; `work_dir` is the core's, where its cache file is pinned.
     pub fn spawn(launcher: L, hooks: H, policy: Policy, state_dir: &std::path::Path, work_dir: std::path::PathBuf) -> Handle {
+        let intent_file = JsonFile::new(state_dir.join("intent.json"));
+        let intent = intent_file.load().unwrap_or_else(|error| {
+            tracing::error!(%error, "unreadable intent, treating as stopped");
+            None
+        });
+        let intent: Intent = intent.unwrap_or_default();
         let (tx, rx) = mpsc::channel(16);
         let (status, status_rx) = watch::channel(Status {
             state: CoreState::Stopped,
+            switches: intent.switches,
+            requests: 0,
             generation: 0,
             endpoint: None,
             core_version: None,
@@ -276,15 +328,20 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         });
         let handle = Handle { tx, status: status_rx, work_dir: work_dir.clone() };
         let supervisor = Self {
-            launcher,
+            launcher: Arc::new(launcher),
             hooks,
             policy,
-            intent: JsonFile::new(state_dir.join("intent.json")),
+            intent,
+            intent_file,
+            unsaved: None,
             work_dir,
             rx,
             status,
             running: None,
+            fatal: false,
             pending: None,
+            closing: false,
+            closed: None,
         };
         tokio::spawn(supervisor.run());
         handle
@@ -292,63 +349,56 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
 
     async fn run(mut self) {
         self.resume().await;
-        loop {
+        while !self.closing {
             if let Some(command) = self.pending.take() {
                 self.handle(command).await;
                 continue;
             }
             tokio::select! {
                 command = self.rx.recv() => match command {
-                    Some(Command::Shutdown { reply }) => {
-                        self.shutdown().await;
-                        let _ = reply.send(());
-                        return;
-                    }
+                    Some(Command::Shutdown { reply }) => self.close(Some(reply)),
                     // Every handle dropped: helperd is exiting.
-                    None => return self.shutdown().await,
+                    None => self.close(None),
                     Some(command) => self.handle(command).await,
                 },
                 exit = wait_for(&mut self.running) => self.exited(exit),
             }
         }
-    }
-
-    /// helperd (re)started: bring back what was running before.
-    async fn resume(&mut self) {
-        let intent = self.load_intent();
-        if let (true, Some(profile)) = (intent.running, intent.last_good) {
-            tracing::info!("resuming the last good config");
-            if let Err(error) = self.start(profile, intent.overrides.unwrap_or_default()).await {
-                tracing::warn!(%error, "resume failed");
-            }
+        self.stop_core(DownReason::Shutdown).await;
+        self.settle();
+        if let Some(reply) = self.closed.take() {
+            let _ = reply.send(());
         }
     }
 
-    /// Stops the core but keeps the running intent, so the next helperd start resumes it.
-    async fn shutdown(&mut self) {
-        self.stop_core(DownReason::Shutdown).await;
-        self.set(|s| s.state = CoreState::Stopped);
+    fn close(&mut self, reply: Option<oneshot::Sender<()>>) {
+        self.closing = true;
+        self.closed = reply;
+    }
+
+    /// helperd (re)started: pursue the target switches with the last good config.
+    async fn resume(&mut self) {
+        let Intent { switches, last_good } = self.intent.clone();
+        if !switches.any() {
+            return;
+        }
+        let Some(good) = last_good else {
+            self.commit(|i| i.switches = Switches::OFF);
+            return;
+        };
+        tracing::info!("resuming the last good config");
+        let result = self.start(good.run, switches, true).await;
+        if let Err(error) = &result {
+            tracing::warn!(%error, "resume failed");
+        }
+        self.conclude(result.is_err());
     }
 
     async fn handle(&mut self, command: Command) {
         match command {
-            Command::Start { profile, overrides, reply } => {
-                let result = self.start(profile, overrides).await;
+            Command::Apply { profile, overrides, switches, reply } => {
+                let result = self.apply(profile, overrides, switches).await;
                 let _ = reply.send(result.map(|()| self.status.borrow().clone()));
-            }
-            Command::Restart { reply } => {
-                let intent = self.load_intent();
-                let result = match intent.last_good {
-                    Some(profile) => self.start(profile, intent.overrides.unwrap_or_default()).await,
-                    None => Err(Error::NoConfig),
-                };
-                let _ = reply.send(result.map(|()| self.status.borrow().clone()));
-            }
-            Command::Stop { reply } => {
-                let result = self.save_intent(|i| i.running = false);
-                self.stop_core(DownReason::Stop).await;
-                self.set(|s| s.state = CoreState::Stopped);
-                let _ = reply.send(result);
             }
             Command::WorkDir { clean, reply } => {
                 let _ = reply.send(self.work_dir(clean));
@@ -356,11 +406,12 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             Command::ClearError { reply } => {
                 let _ = reply.send(self.clear_error());
             }
-            Command::Shutdown { .. } => unreachable!("handled in run"),
+            Command::Shutdown { reply } => self.close(Some(reply)),
         }
     }
 
-    fn clear_error(&self) -> Status {
+    fn clear_error(&mut self) -> Status {
+        self.fatal = false;
         self.set(|s| {
             s.last_error = None;
             s.last_exit = None;
@@ -384,60 +435,156 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         dir_size(&self.work_dir).map_err(error)
     }
 
-    /// Check → (stop old) → spawn → wait until the API answers. On failure after the old core
-    /// was stopped, the last good config is started once more.
-    async fn start(&mut self, profile: String, overrides: Overrides) -> Result<(), Error> {
-        let runtime = self.prepare(&profile, &overrides)?;
-        let previous = self.status.borrow().state.clone();
-        self.set(|s| s.state = CoreState::Checking);
-        if let Err(message) = self.launcher.check(&runtime.config).await {
-            // The running core, if any, is untouched.
-            self.set(|s| {
-                s.state = previous;
-                s.last_error = Some(format!("配置校验失败：{message}"));
+    async fn apply(&mut self, profile: Option<String>, overrides: Overrides, switches: Switches) -> Result<(), Error> {
+        self.set(|s| s.requests += 1);
+        let was_on = self.intent.switches.any();
+        self.commit(|i| i.switches = switches);
+        let result = self.pursue(profile, overrides, switches, was_on).await;
+        self.conclude(result.is_err());
+        match (result, self.unsaved.clone()) {
+            (Ok(()), Some(error)) => Err(Error::State(error)),
+            (result, _) => result,
+        }
+    }
+
+    async fn pursue(&mut self, profile: Option<String>, overrides: Overrides, switches: Switches, was_on: bool) -> Result<(), Error> {
+        if !switches.any() {
+            self.fatal = false;
+            self.stop_core(DownReason::Stop).await;
+            return Ok(());
+        }
+        let running = self.running.as_ref().and(self.intent.last_good.as_ref());
+        let Some(profile) = profile.or_else(|| running.map(|good| good.run.profile.clone())) else {
+            return Err(Error::NoConfig);
+        };
+        let run = Run { profile, overrides };
+        if running.is_some_and(|good| !good.differs(&run, switches.tun)) {
+            self.commit(|i| {
+                if let Some(good) = &mut i.last_good {
+                    good.switches = switches;
+                }
             });
+            return Ok(());
+        }
+        self.start(run, switches, was_on).await
+    }
+
+    /// After an Apply or the resume, unless a newer Apply or shutdown takes over: a failure leaves
+    /// the switches of the core still running, or both off, as the target; the state settles.
+    fn conclude(&mut self, failed: bool) {
+        if self.pending.is_some() || self.closing {
+            return;
+        }
+        if failed {
+            let switches = match (&self.running, &self.intent.last_good) {
+                (Some(_), Some(good)) => good.switches,
+                _ => Switches::OFF,
+            };
+            self.commit(|i| i.switches = switches);
+        }
+        self.settle();
+    }
+
+    /// Started with a core, else Fatal after an unacknowledged failure, else Stopped.
+    fn settle(&self) {
+        let state = match (&self.running, self.fatal) {
+            (Some(_), _) => CoreState::Started,
+            (None, true) => CoreState::Fatal,
+            (None, false) => CoreState::Stopped,
+        };
+        self.set(|s| s.state = state);
+    }
+
+    /// Check → (stop old) → spawn → wait until the API answers. If the new process fails after the
+    /// old one was stopped and the target was on before (`fall_back`), the last good config is
+    /// started once more.
+    async fn start(&mut self, run: Run, switches: Switches, fall_back: bool) -> Result<(), Error> {
+        let runtime = self.prepare(&run, switches)?;
+        self.set(|s| s.state = CoreState::Checking);
+        let checked = {
+            let launcher = Arc::clone(&self.launcher);
+            let check = launcher.check(&runtime.config);
+            tokio::pin!(check);
+            loop {
+                tokio::select! {
+                    result = &mut check => break result,
+                    command = self.rx.recv() => if let Some(error) = self.during_start(command, &run) {
+                        // The running core, if any, is untouched.
+                        return Err(error);
+                    },
+                }
+            }
+        };
+        if let Err(message) = checked {
+            self.set(|s| s.last_error = Some(format!("配置校验失败：{message}")));
             return Err(Error::Check(message));
         }
 
-        let replacing = self.running.is_some();
-        // A failed start falls back to the last good config if the core was meant to be running
-        // (replacing, resuming), not after an explicit Stop or a crash.
-        let was_running = replacing || self.load_intent().running;
-        if replacing {
+        if self.running.is_some() {
             self.set(|s| s.state = CoreState::Replacing);
             self.stop_core(DownReason::Replace).await;
         }
 
-        match self.launch(runtime).await {
+        let error = match self.launch(runtime).await {
             Ok(()) => {
-                self.save_intent(|i| {
-                    i.running = true;
-                    i.last_good = Some(profile);
-                    i.overrides = Some(overrides);
-                })?;
-                Ok(())
+                self.commit(|i| i.last_good = Some(Good { run, switches }));
+                return Ok(());
             }
-            Err(error) => {
-                let intent = self.load_intent();
-                let preferred = intent.overrides.unwrap_or_default();
-                // The same profile with other overrides (the tun switch) rolls back too.
-                let last_good = intent.last_good.filter(|good| *good != profile || preferred != overrides);
-                let fall_back = was_running && !matches!(error, Error::Aborted | Error::Superseded);
-                if let (true, Some(good)) = (fall_back, last_good) {
-                    tracing::warn!(%error, "new config failed, rolling back to the last good one");
-                    if let Ok(runtime) = self.prepare(&good, &preferred) {
-                        let _ = self.launch(runtime).await;
+            Err(error) => error,
+        };
+        let interrupted = self.pending.is_some() || self.closing;
+        // The same profile with other overrides or the other tun switch rolls back too.
+        let last_good = self.intent.last_good.clone().filter(|good| good.run != run || good.switches.tun != switches.tun);
+        if let (true, false, Some(good)) = (fall_back, interrupted, last_good) {
+            tracing::warn!(%error, "new config failed, rolling back to the last good one");
+            match self.prepare(&good.run, good.switches) {
+                Ok(runtime) => {
+                    if let Err(error) = self.launch(runtime).await {
+                        tracing::warn!(%error, "rollback failed");
                     }
-                    self.set(|s| s.last_error = Some(error.to_string()));
                 }
-                Err(error)
+                Err(error) => tracing::warn!(%error, "rollback failed"),
+            }
+            self.set(|s| s.last_error = Some(error.to_string()));
+        }
+        Err(error)
+    }
+
+    /// A command that arrived during a start of `run`: answered in place, or, for an Apply or
+    /// shutdown, the error the start gives way with. The Apply is handled next, without a profile
+    /// of its own with `run`'s.
+    fn during_start(&mut self, command: Option<Command>, run: &Run) -> Option<Error> {
+        match command {
+            Some(Command::Apply { profile, overrides, switches, reply }) => {
+                tracing::info!("start interrupted by a newer request");
+                let profile = profile.or_else(|| Some(run.profile.clone()));
+                self.pending = Some(Command::Apply { profile, overrides, switches, reply });
+                Some(if switches.any() { Error::Superseded } else { Error::Aborted })
+            }
+            Some(Command::Shutdown { reply }) => {
+                self.close(Some(reply));
+                Some(Error::Aborted)
+            }
+            None => {
+                self.close(None);
+                Some(Error::Aborted)
+            }
+            Some(Command::WorkDir { clean, reply }) => {
+                let _ = reply.send(self.work_dir(clean));
+                None
+            }
+            Some(Command::ClearError { reply }) => {
+                let _ = reply.send(self.clear_error());
+                None
             }
         }
     }
 
-    /// The runtime config: `preferred` with its ports bound and a secret if it has none.
-    fn prepare(&mut self, profile: &str, preferred: &Overrides) -> Result<Prepared, Error> {
-        let config = Config::parse(profile).map_err(|e| Error::Config(e.to_string()))?;
+    /// The runtime config: `run.overrides` with its ports bound and a secret if it has none, and a
+    /// tun inbound if `switches.tun`.
+    fn prepare(&self, run: &Run, switches: Switches) -> Result<Prepared, Error> {
+        let config = Config::parse(&run.profile).map_err(|e| Error::Config(e.to_string()))?;
+        let preferred = &run.overrides;
         let mut taken: Vec<u16> = config.listen_ports().collect();
         // The core being replaced holds its ports, and gives them up before the new one binds.
         let held: Vec<u16> = match (&self.running, &self.status.borrow().overrides) {
@@ -452,16 +599,23 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             overrides.api.secret = random_secret()?;
         }
         let endpoint = ApiEndpoint { port: overrides.api.port, secret: overrides.api.secret.clone() };
-        let output = rewrite::apply(config, &Context { overrides: &overrides, cache_file: &self.work_dir.join("cache.db") });
+        let output = rewrite::apply(config, &Context { overrides: &overrides, tun: switches.tun, cache_file: &self.work_dir.join("cache.db") });
         let report = output.report;
         // The core does not start (or panics) answering DNS with no address to answer on.
         if report.facts.tun.as_ref().is_some_and(|tun| tun.dns_mode != DnsMode::Disabled && tun.dns_address.is_empty()) {
             return Err(Error::Config("虚拟网卡地址没有可用的 DNS 地址".into()));
         }
-        Ok(Prepared { config: output.config.to_json(), endpoint, rewrites: report.rewrites, tun: report.facts.tun, overrides })
+        Ok(Prepared {
+            config: output.config.to_json(),
+            endpoint,
+            rewrites: report.rewrites,
+            tun: report.facts.tun,
+            overrides,
+            run: run.clone(),
+        })
     }
 
-    /// Spawns and waits for readiness. A Stop arriving meanwhile aborts the start.
+    /// Spawns and waits for readiness; an Apply or shutdown arriving meanwhile interrupts it.
     async fn launch(&mut self, runtime: Prepared) -> Result<(), Error> {
         let generation = self.status.borrow().generation + 1;
         self.set(|s| {
@@ -490,35 +644,16 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                     self.set(|s| s.last_exit = Some(exit.clone()));
                     return Err(self.fail(Error::Start(start_error(&exit))));
                 }
-                command = self.rx.recv() => match command {
-                    Some(Command::Stop { reply }) => {
-                        let intent = self.save_intent(|i| i.running = false);
-                        terminate(&mut process, self.policy.stop_timeout).await;
-                        self.set(|s| { s.state = CoreState::Stopped; s.pid = None; });
-                        let _ = reply.send(intent);
-                        return Err(Error::Aborted);
-                    }
-                    Some(Command::Shutdown { reply }) => {
-                        terminate(&mut process, self.policy.stop_timeout).await;
-                        self.set(|s| { s.state = CoreState::Stopped; s.pid = None; });
-                        let _ = reply.send(());
-                        return Err(Error::Aborted);
-                    }
-                    Some(command @ (Command::Start { .. } | Command::Restart { .. })) => {
-                        tracing::info!("start superseded by a newer request");
-                        self.down(DownReason::Replace);
-                        terminate(&mut process, self.policy.stop_timeout).await;
-                        self.set(|s| s.pid = None);
-                        self.pending = Some(command);
-                        return Err(Error::Superseded);
-                    }
-                    Some(Command::WorkDir { clean, reply }) => {
-                        let _ = reply.send(self.work_dir(clean));
-                    }
-                    Some(Command::ClearError { reply }) => {
-                        let _ = reply.send(self.clear_error());
-                    }
-                    None => {}
+                command = self.rx.recv() => if let Some(error) = self.during_start(command, &runtime.run) {
+                    let reason = match (&error, self.closing) {
+                        (_, true) => DownReason::Shutdown,
+                        (Error::Aborted, false) => DownReason::Stop,
+                        _ => DownReason::Replace,
+                    };
+                    self.down(reason);
+                    terminate(&mut process, self.policy.stop_timeout).await;
+                    self.set(|s| s.pid = None);
+                    return Err(error);
                 },
                 result = self.launcher.probe(&runtime.endpoint) => match result {
                     Ok(version) => break version,
@@ -532,6 +667,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         };
 
         self.running = Some(process);
+        self.fatal = false;
         self.set(|s| {
             s.state = CoreState::Started;
             s.endpoint = Some(runtime.endpoint);
@@ -543,6 +679,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
 
     fn fail(&mut self, error: Error) -> Error {
         self.down(DownReason::Exited);
+        self.fatal = true;
         self.set(|s| {
             s.state = CoreState::Fatal;
             s.pid = None;
@@ -556,9 +693,8 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         self.running.take();
         self.down(DownReason::Exited);
         tracing::warn!(?exit, "core exited");
-        if let Err(error) = self.save_intent(|i| i.running = false) {
-            tracing::warn!(%error, "clearing the running intent");
-        }
+        self.fatal = true;
+        self.commit(|i| i.switches = Switches::OFF);
         self.set(|s| {
             s.state = CoreState::Fatal;
             s.endpoint = None;
@@ -588,17 +724,18 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         self.hooks.core_going_down(reason, generation);
     }
 
-    fn load_intent(&self) -> Intent {
-        self.intent.load().unwrap_or_else(|error| {
-            tracing::error!(%error, "unreadable intent, treating as stopped");
-            None
-        }).unwrap_or_default()
-    }
-
-    fn save_intent(&self, change: impl FnOnce(&mut Intent)) -> Result<(), Error> {
-        let mut intent = self.load_intent();
-        change(&mut intent);
-        self.intent.save(&intent).map_err(|e| Error::State(e.to_string()))
+    /// Changes the intent, mirrors its switches into the status and saves all of it.
+    fn commit(&mut self, change: impl FnOnce(&mut Intent)) {
+        change(&mut self.intent);
+        let switches = self.intent.switches;
+        self.set(|s| s.switches = switches);
+        self.unsaved = match self.intent_file.save(&self.intent) {
+            Ok(()) => None,
+            Err(error) => {
+                tracing::warn!(%error, "saving the intent");
+                Some(error.to_string())
+            }
+        };
     }
 
     fn set(&self, change: impl FnOnce(&mut Status)) {
@@ -612,6 +749,7 @@ struct Prepared {
     rewrites: Vec<Rewrite>,
     tun: Option<TunFacts>,
     overrides: Overrides,
+    run: Run,
 }
 
 async fn wait_for<P: CoreProcess>(running: &mut Option<P>) -> ExitInfo {
@@ -714,12 +852,14 @@ fn empty_dir(dir: &std::path::Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 pub(crate) mod testing {
-    use super::{CoreState, Overrides, Status};
+    use super::{CoreState, Overrides, Status, Switches};
 
     /// A status with the proxy port bound, or none bound yet.
     pub fn status(state: CoreState, generation: u64, port: Option<u16>) -> Status {
         Status {
             state,
+            switches: Switches::OFF,
+            requests: 0,
             generation,
             endpoint: None,
             core_version: None,

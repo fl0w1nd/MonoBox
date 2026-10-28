@@ -31,12 +31,11 @@ pub struct ApiOverrides {
     pub allow_private_network: bool,
 }
 
-/// The tun inbound's settings. `address` replaces the profile's value.
+/// The tun inbound's settings, for a runtime config that has one. `address` replaces the
+/// profile's value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TunOverrides {
-    /// Off: the runtime config has no tun inbound, whatever the profile says.
-    pub enabled: bool,
     /// The inbound's `address`: prefixes, at least one.
     pub address: Vec<String>,
     /// Prefixes added to `route_exclude_address`.
@@ -50,7 +49,6 @@ pub struct TunOverrides {
 impl Default for TunOverrides {
     fn default() -> Self {
         Self {
-            enabled: false,
             address: DEFAULT_TUN_ADDRESS.map(str::to_owned).to_vec(),
             exclude_address: Vec::new(),
             exclude_apns: false,

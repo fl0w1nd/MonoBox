@@ -1,8 +1,8 @@
 //! A network setting that follows the core: the system proxy, the system DNS.
 //!
 //! It is in place while the setting wants it for the running core ([`Setting::want`]: the
-//! switch, the proxy port, the tun inbound) and the core is `Started`, and restored as soon as
-//! that goes away. The GUI quitting or crashing changes neither. The supervisor hook restores
+//! system proxy switch, the proxy port, the tun inbound) and the core is `Started`, and restored
+//! as soon as that goes away. The GUI quitting or crashing changes neither. The supervisor hook restores
 //! before the core is stopped, and the generation it reports keeps the reconcile loop from
 //! applying the setting again for a core that is on its way down.
 
@@ -19,13 +19,11 @@ use crate::supervisor::{CoreState, DownReason, Hooks, Status};
 /// enable is tried again.
 pub const COVER_INTERVAL: Duration = Duration::from_secs(5);
 
-/// Enable attempts per (generation, switch epoch).
+/// Enable attempts per (generation, Apply).
 pub const ATTEMPTS: u32 = 3;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SettingState {
-    /// The switch is on.
-    pub requested: bool,
     /// Services our settings are on.
     pub applied: Vec<String>,
     /// The setting is in place for the running core, on `applied` (which may be none).
@@ -40,8 +38,8 @@ struct Inner<T: Setting, S, J> {
     applied: Option<u64>,
     /// Highest generation that went down; never applied again.
     dead: Option<u64>,
-    /// Enabling failed for this (generation, switch epoch) this many times; after [`ATTEMPTS`]
-    /// not retried until either changes.
+    /// Enabling failed for this (generation, [`Status::requests`]) this many times; after
+    /// [`ATTEMPTS`] not retried until either changes.
     failed: Option<((u64, u64), u32)>,
     state: watch::Sender<SettingState>,
 }
@@ -80,22 +78,19 @@ fn restore_problem<T: Setting>(result: &Result<RestoreReport, Error>) -> Option<
 
 pub struct SystemSetting<T: Setting, S, J> {
     inner: Arc<Mutex<Inner<T, S, J>>>,
-    /// The switch and an epoch that changes every time it is set.
-    switch: Arc<watch::Sender<(bool, u64)>>,
 }
 
 impl<T: Setting, S, J> Clone for SystemSetting<T, S, J> {
     fn clone(&self) -> Self {
-        Self { inner: self.inner.clone(), switch: self.switch.clone() }
+        Self { inner: self.inner.clone() }
     }
 }
 
 impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + Send + 'static> SystemSetting<T, S, J> {
-    /// `enabled` is the switch as helperd last saved it.
-    pub fn new(controller: Controller<T, S, J>, enabled: bool) -> Self {
-        let (state, _) = watch::channel(SettingState { requested: enabled, ..SettingState::default() });
+    pub fn new(controller: Controller<T, S, J>) -> Self {
+        let (state, _) = watch::channel(SettingState::default());
         let inner = Inner { controller, applied: None, dead: None, failed: None, state };
-        Self { inner: Arc::new(Mutex::new(inner)), switch: Arc::new(watch::channel((enabled, 0)).0) }
+        Self { inner: Arc::new(Mutex::new(inner)) }
     }
 
     /// Restores whatever an earlier helperd left in place (crash recovery, shutdown).
@@ -114,34 +109,23 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
         self.inner.lock().unwrap().state.subscribe()
     }
 
-    /// Turns the switch on or off; setting it again retries a failed enable.
-    pub fn set_enabled(&self, on: bool) {
-        self.switch.send_modify(|(enabled, epoch)| {
-            *enabled = on;
-            *epoch += 1;
-        });
-    }
-
-    /// Reconciles on every status or switch change, and periodically to cover new services.
+    /// Reconciles on every status change, and periodically to cover new services.
     pub fn spawn(&self, mut status: watch::Receiver<Status>) -> JoinHandle<()> {
         let this = self.clone();
-        let mut switch = self.switch.subscribe();
         tokio::spawn(async move {
             let mut cover = tokio::time::interval(COVER_INTERVAL);
             loop {
                 let current = status.borrow_and_update().clone();
-                let on = *switch.borrow_and_update();
-                this.reconcile(&current, on);
+                this.reconcile(&current);
                 tokio::select! {
                     changed = status.changed() => if changed.is_err() { return },
-                    _ = switch.changed() => {}
                     _ = cover.tick() => {}
                 }
             }
         })
     }
 
-    fn reconcile(&self, status: &Status, (on, epoch): (bool, u64)) {
+    fn reconcile(&self, status: &Status) {
         let mut inner = self.inner.lock().unwrap();
         let generation = status.generation;
         // A profile being checked leaves the running core, and what is in place for it, alone.
@@ -151,14 +135,15 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
             _ => false,
         };
         let alive = up && inner.dead.is_none_or(|dead| generation > dead);
-        inner.state.send_if_modified(|state| std::mem::replace(&mut state.requested, on) != on);
+        let wanted = T::want(status);
 
-        let (true, Some(spec)) = (alive, T::want(status, on)) else {
+        let (true, Some(spec)) = (alive, wanted.as_ref()) else {
             if inner.applied.is_some() {
                 inner.restore();
             }
-            if !on {
-                inner.state.send_if_modified(|state| state.error.take().is_some());
+            // A failed enable no longer matters once the setting is not wanted.
+            if wanted.is_none() && inner.failed.take().is_some() {
+                inner.state.send_modify(|state| state.error = None);
             }
             return;
         };
@@ -174,8 +159,9 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
             }
             return;
         }
+        let at = (generation, status.requests);
         let attempts = match inner.failed {
-            Some((at, attempts)) if at == (generation, epoch) => attempts,
+            Some((failed_at, attempts)) if failed_at == at => attempts,
             _ => 0,
         };
         if attempts >= ATTEMPTS {
@@ -184,11 +170,11 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
         if inner.applied.is_some() {
             inner.restore();
         }
-        let result = match inner.controller.enable(&spec) {
+        let result = match inner.controller.enable(spec) {
             Err(Error::RecoveryPending { .. }) => {
                 // An earlier change was never restored (crash): put it back, then apply.
                 inner.restore();
-                inner.controller.enable(&spec)
+                inner.controller.enable(spec)
             }
             result => result,
         };
@@ -205,7 +191,7 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
             }
             Err(error) => {
                 tracing::error!(setting = T::ENTITY, %error, attempt = attempts + 1, "applying failed");
-                inner.failed = Some(((generation, epoch), attempts + 1));
+                inner.failed = Some((at, attempts + 1));
                 inner.state.send_modify(|state| {
                     state.applied.clear();
                     state.error = Some(error.to_string());
@@ -312,11 +298,17 @@ mod tests {
         let store = Store::default();
         store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
         let journal = MemJournal::default();
-        let proxy = SystemSetting::new(Controller::new(store.clone(), journal.clone()), false);
+        let proxy = SystemSetting::new(Controller::new(store.clone(), journal.clone()));
         let (status, rx) = watch::channel(status(CoreState::Stopped, 0, None));
         proxy.spawn(rx);
         let state = proxy.state();
         Fixture { store, journal, proxy, status, state }
+    }
+
+    /// With the system proxy switch on.
+    fn on(mut status: Status) -> Status {
+        status.switches.system_proxy = true;
+        status
     }
 
     async fn settle() {
@@ -332,12 +324,12 @@ mod tests {
         settle().await;
         assert_eq!(f.store.http_port("wifi"), None, "switched off, no proxy");
 
-        f.proxy.set_enabled(true);
+        f.status.send_modify(|s| s.switches.system_proxy = true);
         f.state.wait_for(|s| !s.applied.is_empty()).await.unwrap();
         assert_eq!(f.store.http_port("wifi"), Some(json!(7890)));
 
-        f.proxy.set_enabled(false);
-        f.state.wait_for(|s| !s.requested && s.applied.is_empty()).await.unwrap();
+        f.status.send_modify(|s| s.switches.system_proxy = false);
+        f.state.wait_for(|s| s.applied.is_empty()).await.unwrap();
         assert_eq!(f.store.http_port("wifi"), None);
         assert!(f.journal.0.lock().unwrap().is_none());
     }
@@ -345,8 +337,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn going_down_restores_and_only_a_newer_core_brings_it_back() {
         let mut f = fixture();
-        f.proxy.set_enabled(true);
-        f.status.send_replace(status(CoreState::Started, 1, Some(7890)));
+        f.status.send_replace(on(status(CoreState::Started, 1, Some(7890))));
         f.state.wait_for(|s| !s.applied.is_empty()).await.unwrap();
 
         // The hook runs before the supervisor publishes the state change.
@@ -356,7 +347,7 @@ mod tests {
         settle().await;
         assert_eq!(f.store.http_port("wifi"), None, "not re-applied to the dying core");
 
-        f.status.send_replace(status(CoreState::Started, 2, Some(7891)));
+        f.status.send_replace(on(status(CoreState::Started, 2, Some(7891))));
         f.state.wait_for(|s| !s.applied.is_empty()).await.unwrap();
         assert_eq!(f.store.http_port("wifi"), Some(json!(7891)));
     }
@@ -364,8 +355,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_crashed_core_is_restored_and_a_new_start_reapplied() {
         let mut f = fixture();
-        f.proxy.set_enabled(true);
-        f.status.send_replace(status(CoreState::Started, 1, Some(7890)));
+        f.status.send_replace(on(status(CoreState::Started, 1, Some(7890))));
         f.state.wait_for(|s| !s.applied.is_empty()).await.unwrap();
 
         f.proxy.hooks().core_going_down(DownReason::Exited, 1);
@@ -373,24 +363,24 @@ mod tests {
         settle().await;
         assert_eq!(f.store.http_port("wifi"), None);
 
-        f.status.send_replace(status(CoreState::Started, 2, Some(7890)));
+        f.status.send_replace(on(status(CoreState::Started, 2, Some(7890))));
         f.state.wait_for(|s| !s.applied.is_empty()).await.unwrap();
         assert_eq!(f.store.http_port("wifi"), Some(json!(7890)));
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_saved_switch_applies_once_the_core_starts() {
+    async fn applies_once_the_core_starts() {
         let store = Store::default();
         store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
-        let proxy = SystemSetting::<Proxies, _, _>::new(Controller::new(store.clone(), MemJournal::default()), true);
-        let (status_tx, rx) = watch::channel(status(CoreState::Starting, 1, Some(7890)));
+        let proxy = SystemSetting::<Proxies, _, _>::new(Controller::new(store.clone(), MemJournal::default()));
+        let (status_tx, rx) = watch::channel(on(status(CoreState::Starting, 1, Some(7890))));
         proxy.spawn(rx);
         let mut state = proxy.state();
         settle().await;
         assert_eq!(store.http_port("wifi"), None, "not before the core is up");
 
-        status_tx.send_replace(status(CoreState::Started, 1, Some(7890)));
-        state.wait_for(|s| s.requested && !s.applied.is_empty()).await.unwrap();
+        status_tx.send_replace(on(status(CoreState::Started, 1, Some(7890))));
+        state.wait_for(|s| !s.applied.is_empty()).await.unwrap();
         // Both the HTTP and SOCKS settings point at the mixed inbound.
         let dict = store.0.lock().unwrap()["wifi"].clone();
         assert_eq!((dict["SOCKSEnable"].clone(), dict["SOCKSPort"].clone()), (json!(1), json!(7890)));
@@ -403,8 +393,7 @@ mod tests {
         let mut stale = Controller::<Proxies, _, _>::new(f.store.clone(), f.journal.clone());
         stale.enable(&ProxySpec::mixed(1111)).unwrap();
 
-        f.proxy.set_enabled(true);
-        f.status.send_replace(status(CoreState::Started, 1, Some(7890)));
+        f.status.send_replace(on(status(CoreState::Started, 1, Some(7890))));
         f.state.wait_for(|s| !s.applied.is_empty()).await.unwrap();
         assert_eq!(f.store.http_port("wifi"), Some(json!(7890)));
         // The journaled original is the real one, not the stale 1111.
@@ -415,8 +404,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn new_services_get_covered() {
         let mut f = fixture();
-        f.proxy.set_enabled(true);
-        f.status.send_replace(status(CoreState::Started, 1, Some(7890)));
+        f.status.send_replace(on(status(CoreState::Started, 1, Some(7890))));
         f.state.wait_for(|s| !s.applied.is_empty()).await.unwrap();
 
         f.store.0.lock().unwrap().insert("ethernet".into(), ProxyDict::new());
@@ -429,7 +417,7 @@ mod tests {
     async fn dns_follows_the_tun_inbound_without_a_switch() {
         let store = Store::default();
         store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
-        let dns = SystemSetting::<Dns, _, _>::new(Controller::new(store.clone(), MemJournal::<DnsSpec>::default()), true);
+        let dns = SystemSetting::<Dns, _, _>::new(Controller::new(store.clone(), MemJournal::<DnsSpec>::default()));
         let (status_tx, rx) = watch::channel(status(CoreState::Started, 1, Some(7890)));
         dns.spawn(rx);
         let mut state = dns.state();
@@ -457,8 +445,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn checking_a_profile_leaves_the_running_cores_settings_alone() {
         let mut f = fixture();
-        f.proxy.set_enabled(true);
-        f.status.send_replace(status(CoreState::Started, 1, Some(7890)));
+        f.status.send_replace(on(status(CoreState::Started, 1, Some(7890))));
         f.state.wait_for(|s| !s.applied.is_empty()).await.unwrap();
         let journal = f.journal.0.lock().unwrap().clone();
 
@@ -475,8 +462,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_first_check_applies_nothing() {
         let f = fixture();
-        f.proxy.set_enabled(true);
-        f.status.send_replace(status(CoreState::Checking, 0, Some(7890)));
+        f.status.send_replace(on(status(CoreState::Checking, 0, Some(7890))));
         settle().await;
         assert_eq!(f.store.http_port("wifi"), None);
     }
@@ -485,16 +471,15 @@ mod tests {
     async fn a_failed_enable_is_tried_again_a_few_times() {
         let mut f = fixture();
         f.store.1.store(1, Ordering::SeqCst);
-        f.proxy.set_enabled(true);
-        f.status.send_replace(status(CoreState::Started, 1, Some(7890)));
+        f.status.send_replace(on(status(CoreState::Started, 1, Some(7890))));
         f.state.wait_for(|s| s.settled).await.unwrap();
         assert_eq!(f.store.1.load(Ordering::SeqCst), 0, "the first write failed");
         assert_eq!(f.store.http_port("wifi"), Some(json!(7890)));
         assert_eq!(f.state.borrow().error, None);
 
-        // Failing every time: tried a few times, then left until the core or the switch changes.
+        // Failing every time: tried a few times, then left until the core changes or another Apply.
         f.store.1.store(u32::MAX, Ordering::SeqCst);
-        f.status.send_replace(status(CoreState::Started, 2, Some(7891)));
+        f.status.send_replace(on(status(CoreState::Started, 2, Some(7891))));
         let failed_writes = || u32::MAX - f.store.1.load(Ordering::SeqCst);
         for _ in 0..ATTEMPTS + 1 {
             tokio::time::sleep(COVER_INTERVAL).await;
@@ -510,7 +495,7 @@ mod tests {
         assert!(f.state.borrow().error.is_some());
 
         f.store.1.store(0, Ordering::SeqCst);
-        f.proxy.set_enabled(true);
+        f.status.send_modify(|s| s.requests += 1);
         f.state.wait_for(|s| s.settled).await.unwrap();
         assert_eq!(f.store.http_port("wifi"), Some(json!(7891)));
     }
@@ -519,8 +504,7 @@ mod tests {
     async fn settled_on_no_services() {
         let mut f = fixture();
         f.store.0.lock().unwrap().clear();
-        f.proxy.set_enabled(true);
-        f.status.send_replace(status(CoreState::Started, 1, Some(7890)));
+        f.status.send_replace(on(status(CoreState::Started, 1, Some(7890))));
         f.state.wait_for(|s| s.settled).await.unwrap();
         assert!(f.state.borrow().applied.is_empty());
     }

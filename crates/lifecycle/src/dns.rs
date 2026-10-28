@@ -29,7 +29,7 @@ impl Setting for Dns {
     }
 
     /// The core's tun inbound up with a DNS mode other than `disabled`; there is no switch of its own.
-    fn want(status: &Status, _: bool) -> Option<DnsSpec> {
+    fn want(status: &Status) -> Option<DnsSpec> {
         let tun = status.tun.as_ref().filter(|tun| tun.dns_mode != DnsMode::Disabled && !tun.dns_address.is_empty())?;
         Some(DnsSpec { servers: tun.dns_address.clone() })
     }
@@ -101,15 +101,15 @@ mod tests {
     #[test]
     fn wanted_while_the_tun_inbound_handles_dns() {
         let mut status = status(CoreState::Started, 1, Some(7890));
-        assert_eq!(Dns::want(&status, true), None, "no tun inbound");
+        assert_eq!(Dns::want(&status), None, "no tun inbound");
         let facts = TunFacts { tag: None, address: vec!["172.19.0.1/30".into()], dns_mode: DnsMode::Hijack, dns_address: vec!["172.19.0.2".into()], removed: Vec::new(), local_dns: false };
         status.tun = Some(facts.clone());
-        assert_eq!(Dns::want(&status, false), Some(DnsSpec { servers: vec!["172.19.0.2".into()] }));
+        assert_eq!(Dns::want(&status), Some(DnsSpec { servers: vec!["172.19.0.2".into()] }));
         status.tun = Some(TunFacts { dns_mode: DnsMode::Native, ..facts.clone() });
-        assert!(Dns::want(&status, true).is_some());
+        assert!(Dns::want(&status).is_some());
         status.tun = Some(TunFacts { dns_mode: DnsMode::Disabled, ..facts.clone() });
-        assert_eq!(Dns::want(&status, true), None);
+        assert_eq!(Dns::want(&status), None);
         status.tun = Some(TunFacts { dns_address: Vec::new(), ..facts });
-        assert_eq!(Dns::want(&status, true), None);
+        assert_eq!(Dns::want(&status), None);
     }
 }

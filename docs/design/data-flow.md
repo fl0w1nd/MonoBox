@@ -4,19 +4,20 @@
 
 | 名称 | 类型 | 所有者 | 传递 |
 |---|---|---|---|
-| 配置（profile） | sing-box JSON 文本（[configuration.md](configuration.md)） | GUI | `StartRequest.profile` |
-| 首选覆写 | `Overrides`，端口为首选值（0 表示默认），`api.secret` 为 GUI 保存的值 | GUI | `StartRequest.overrides` |
+| 配置（profile） | sing-box JSON 文本（[configuration.md](configuration.md)） | GUI | `ApplyRequest.profile` |
+| 首选覆写 | `Overrides`，端口为首选值（0 表示默认），`api.secret` 为 GUI 保存的值 | GUI | `ApplyRequest.overrides` |
+| 开关 | `Switches { system_proxy, tun }`，目标值 | helperd | `ApplyRequest.switches`；`Status.switches` |
 | 实际覆写 | `Overrides`，端口为分配结果，`api.secret` 非空 | helperd | `Status.overrides` |
 | 运行配置 | `rewrite::apply` 的输出（[runtime-config.md](runtime-config.md)） | helperd | 核心 `-c` 参数 |
 | 改写记录 | `Vec<Rewrite>` | helperd | `Status.rewrites`（[改写记录](runtime-config.md#改写记录)文本） |
 | tun 运行事实 | `TunFacts`（[runtime-config.md](runtime-config.md#tun-入站)） | helperd | `Status.tun` |
-| 运行意图、last-good | `Intent`（[lifecycle.md](lifecycle.md#意图)） | helperd | — |
+| 意图（开关、last-good） | `Intent`（[lifecycle.md](lifecycle.md#意图)） | helperd | — |
 | 核心状态 | `supervisor::Status` | helperd | `WatchStatus` |
-| 系统代理开关、journal | `bool`、`Journal`（[system-proxy.md](system-proxy.md#设置)） | helperd | `SetSystemProxy`；`WatchSystemProxy` |
+| 系统代理 journal | `Journal`（[system-proxy.md](system-proxy.md#设置)） | helperd | `WatchSystemProxy` |
 | 系统 DNS journal | `Journal`（同上） | helperd | `WatchSystemDns` |
 | 运行数据 | 流量、出站组、模式、连接、日志 | 核心 | StartedService |
 
-启动流程见 [lifecycle.md](lifecycle.md#startprofile-overrides)。核心进入 `Started` 后，GUI 以 `Status.api` 建立新会话（见下）。
+启动流程见 [lifecycle.md](lifecycle.md#apply)。核心进入 `Started` 后，GUI 以 `Status.api` 建立新会话（见下）。
 
 ## GUI 内部
 
@@ -49,16 +50,18 @@ helper-api ──▶ app_state::Helper ──watch<Connection>──┬──▶
 | 连接 | `SubscribeConnections` | `CloseConnection`、`CloseAllConnections` | `Connections` |
 | 日志 | `SubscribeLog`、`GetDefaultLogLevel` | `ClearLogs` | `Logs` |
 
-## 触发替换的 GUI 事件
+## 发送 `Apply` 的 GUI 事件
 
-核心运行中（[lifecycle.md](lifecycle.md#gui-连接app-statesrchelperrs)）时，GUI 对以下事件发送 `Start`（以当前选中配置和 `settings.json` 的 `overrides`）：
+GUI 以 `settings.json` 的 `overrides` 和开关发送 `Apply`；开关取 `Status.switches`，只改被切换的一个。带上选中配置的内容（`profile`）的情形见下表；其余情形不带，helperd 沿用运行中或正在启动的配置内容。helperd 据此启动、替换或停止核心（[lifecycle.md](lifecycle.md#apply)）。
 
-| 事件 | 来源 |
-|---|---|
-| 选中另一个配置 | `Model::pick_profile` |
-| 保存选中配置的内容 | `Model::save_content` |
-| 选中的远程配置更新后内容改变 | `Model::update_remote` |
-| 切换虚拟网卡开关 | `Model::set_tun` |
-| 虚拟网卡开关为开时修改地址、排除网段、排除 APNs、DNS 模式 | `Model::set_tun_overrides` |
+| 事件 | 条件 | `profile` | 来源 |
+|---|---|---|---|
+| 切换系统代理开关 | — | 核心未运行时带上 | `Model::set_system_proxy` |
+| 切换虚拟网卡开关 | — | 同上 | `Model::set_tun` |
+| 选中另一个配置 | 核心运行中（[lifecycle.md](lifecycle.md#gui-连接app-statesrchelperrs)） | 带上 | `Model::pick_profile` |
+| 保存选中配置的内容 | 同上 | 带上 | `Model::save_content` |
+| 选中的远程配置更新后内容改变 | 同上 | 带上 | `Model::update_remote` |
+| 修改地址、排除网段、排除 APNs、DNS 模式 | 同上，且虚拟网卡开关为开 | 不带 | `Model::set_tun_overrides` |
+| 清空工作目录（核心运行中） | — | 不带 | `Model::clean_work_dir`，两个开关皆关 |
 
-开启虚拟网卡的替换失败时，GUI 把开关恢复为关并写回 `settings.json`。修改其他 `overrides` 只写 `settings.json`，不发送命令。
+失败后的开关由 helperd 决定（`Status.switches`），GUI 不保存开关。修改其他 `overrides` 只写 `settings.json`，不发送命令。

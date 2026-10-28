@@ -1,6 +1,6 @@
 //! The overview page: live speed and a pinned proxy group up
-//! top, three small facts below, the traffic ranking last. While the core is stopped, what Start
-//! will use: the profile and the local proxy's port, then what the profile holds.
+//! top, three small facts below, the traffic ranking last. While the core is stopped, what a switch
+//! starts it with: the profile and the local proxy's port, then what the profile holds.
 
 use app_state::core::connections::TopBy;
 use app_state::core::Group;
@@ -460,8 +460,8 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         .child(panel)
 }
 
-/// The core is not running: why, if it failed, then what Start will use. Start itself is in the
-/// page header, as on every other page.
+/// The core is not running: why, if it failed, then what a switch starts it with. The switches are
+/// in the page header, as on every other page.
 fn stopped(
     model: &Entity<Model>,
     m: &Model,
@@ -531,7 +531,7 @@ fn failure(model: &Entity<Model>, status: &helper_api::proto::Status, theme: &Th
     )
 }
 
-/// What Start will use, as rows of a settings group: the profile, and the address of the local
+/// What a switch starts the core with, as rows of a settings group: the profile, and the address of the local
 /// proxy the system proxy points at (a click on the icon copies it; the row leads to its settings
 /// on the core page).
 fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView>) -> impl IntoElement {

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use helperd::core::SingBox;
-use lifecycle::supervisor::{ApiOverrides, CoreState, DownReason, Error, Hooks, Overrides, Policy, Status, Supervisor};
+use lifecycle::supervisor::{ApiOverrides, CoreState, DownReason, Error, Hooks, Overrides, Policy, Status, Supervisor, Switches};
 use serde_json::json;
 
 fn binary() -> Option<PathBuf> {
@@ -42,6 +42,9 @@ fn free_port() -> u16 {
 fn prefer(proxy: u16) -> Overrides {
     Overrides { proxy_port: proxy, ..Default::default() }
 }
+
+/// The system proxy switch on; nothing here writes the system settings.
+const ON: Switches = Switches { system_proxy: true, tun: false };
 
 fn profile(mixed_port: u16, outbound_type: &str) -> String {
     json!({
@@ -86,7 +89,7 @@ async fn lifecycle_against_real_sing_box() {
 
     // Start: API answers with the injected secret only, the profile's inbound is served.
     let (port, proxy) = (free_port(), free_port());
-    let status = handle.start(profile(port, "direct"), prefer(proxy)).await.unwrap();
+    let status = handle.apply(Some(profile(port, "direct")), prefer(proxy), ON).await.unwrap();
     assert_eq!(status.state, CoreState::Started);
     assert_eq!(status.core_version.as_deref(), Some(expected.as_str()));
     assert!(status.rewrites.iter().any(|r| matches!(r, singbox_config::Rewrite::RemovedLogOutput { .. })));
@@ -101,14 +104,14 @@ async fn lifecycle_against_real_sing_box() {
     assert!(!dir.path().join("box.log").exists(), "log.output was dropped");
 
     // A config sing-box rejects: the running core is untouched.
-    let error = handle.start(profile(port, "no-such-type"), prefer(proxy)).await.unwrap_err();
+    let error = handle.apply(Some(profile(port, "no-such-type")), prefer(proxy), ON).await.unwrap_err();
     assert!(matches!(&error, Error::Check(m) if m.contains("no-such-type")), "{error}");
     assert_eq!(handle.status().borrow().pid, status.pid);
 
     // Passes check but cannot bind: rollback to the last good config.
     let taken = TcpListener::bind("127.0.0.1:0").unwrap();
     let taken_port = taken.local_addr().unwrap().port();
-    let error = handle.start(profile(taken_port, "direct"), prefer(proxy)).await.unwrap_err();
+    let error = handle.apply(Some(profile(taken_port, "direct")), prefer(proxy), ON).await.unwrap_err();
     assert!(matches!(&error, Error::Start(m) if m.contains("address already in use")), "{error}");
     let rolled_back = handle.status().borrow().clone();
     assert_eq!(rolled_back.state, CoreState::Started);
@@ -117,7 +120,7 @@ async fn lifecycle_against_real_sing_box() {
     assert!(serving(port), "last good config is served again");
     drop(taken);
 
-    // Crash: SIGKILL the core; it stays down and the running intent is gone.
+    // Crash: SIGKILL the core; it stays down and both switches are off.
     let pid = rolled_back.pid.unwrap();
     unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
     let crashed = wait(&handle, |s| s.state == CoreState::Fatal).await;
@@ -125,16 +128,16 @@ async fn lifecycle_against_real_sing_box() {
     assert!(crashed.endpoint.is_none());
     assert!(!serving(port));
     let intent: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join("intent.json")).unwrap()).unwrap();
-    assert_eq!(intent["running"], false);
+    assert_eq!(intent["switches"], json!({"system_proxy": false, "tun": false}));
 
-    // Restart brings the last good config back; no secret was set, so it gets a new one.
-    let restarted = handle.restart().await.unwrap();
+    // A switch on brings the config back; no secret was set, so it gets a new one.
+    let restarted = handle.apply(Some(profile(port, "direct")), prefer(proxy), ON).await.unwrap();
     assert_eq!(restarted.state, CoreState::Started);
     assert_ne!(restarted.endpoint, rolled_back.endpoint);
     assert!(serving(port));
 
-    // Stop: SIGTERM, reaped, port released.
-    handle.stop().await.unwrap();
+    // Both off: SIGTERM, reaped, port released.
+    handle.apply(None, Overrides::default(), Switches::OFF).await.unwrap();
     assert_eq!(handle.status().borrow().state, CoreState::Stopped);
     assert!(!pid_alive(restarted.pid.unwrap()));
     assert!(!serving(port));
@@ -170,12 +173,12 @@ async fn api_settings_go_over_the_profiles_api_service() {
         api: ApiOverrides { port: api, secret: "s3cret".into(), ..Default::default() },
         ..Default::default()
     };
-    let status = handle.start(profile.to_string(), overrides).await.unwrap();
+    let status = handle.apply(Some(profile.to_string()), overrides, ON).await.unwrap();
     let endpoint = status.endpoint.clone().unwrap();
     assert_eq!((endpoint.port, endpoint.secret.as_str()), (api, "s3cret"));
     core_client::version(api, "s3cret", Duration::from_secs(1)).await.unwrap();
     assert!(!serving(own), "the profile's own port is replaced");
-    handle.stop().await.unwrap();
+    handle.apply(None, Overrides::default(), Switches::OFF).await.unwrap();
 }
 
 /// The runtime config of a profile with several tun inbounds, the tun switch on and every tun
@@ -199,12 +202,11 @@ async fn tun_runtime_config_passes_check() {
         "route": {"rules": [{"inbound": ["tun-a", "tun-b"], "action": "sniff"}], "default_interface": "", "auto_detect_interface": false}
     });
     let mut overrides = Overrides { proxy_port: free_port(), api: ApiOverrides { port: free_port(), secret: "s".into(), ..Default::default() }, ..Default::default() };
-    overrides.tun.enabled = true;
     overrides.tun.exclude_address = vec!["192.168.0.0/16".into()];
     overrides.tun.exclude_apns = true;
     overrides.tun.dns_mode = Some(DnsMode::Native);
     let dir = tempfile::tempdir().unwrap();
-    let output = rewrite::apply(Config::parse(&profile.to_string()).unwrap(), &Context { overrides: &overrides, cache_file: &dir.path().join("cache.db") });
+    let output = rewrite::apply(Config::parse(&profile.to_string()).unwrap(), &Context { overrides: &overrides, tun: true, cache_file: &dir.path().join("cache.db") });
     let core = SingBox { binary, work_dir: dir.path().to_owned() };
     core.check(&output.config.to_json()).await.unwrap();
 }

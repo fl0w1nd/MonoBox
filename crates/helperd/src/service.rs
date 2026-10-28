@@ -12,8 +12,7 @@ use helper_api::proto::{self, helper_server::Helper};
 use lifecycle::dns::{Dns, DnsSpec};
 use lifecycle::proxy::{Proxies, ProxySpec};
 use lifecycle::service_settings::{JournalStore, SettingsStore};
-use lifecycle::state_file::JsonFile;
-use lifecycle::supervisor::{self, CoreState, Handle};
+use lifecycle::supervisor::{self, CoreState, Handle, Switches};
 use lifecycle::system_setting::{SettingState, SystemSetting};
 use tokio::net::UnixListener;
 use tokio_stream::wrappers::{UnixListenerStream, WatchStream};
@@ -26,8 +25,6 @@ pub struct HelperService<S, P, D> {
     pub core: Handle,
     pub proxy: SystemSetting<Proxies, S, P>,
     pub dns: SystemSetting<Dns, S, D>,
-    /// The system proxy switch, saved so a helperd restart (or reboot) keeps it.
-    pub switch: JsonFile<bool>,
 }
 
 type Stream_<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
@@ -50,21 +47,13 @@ where
         Ok(Response::new(Box::pin(stream)))
     }
 
-    async fn start(&self, request: Request<proto::StartRequest>) -> Result<Response<proto::Status>, Status> {
+    async fn apply(&self, request: Request<proto::ApplyRequest>) -> Result<Response<proto::Status>, Status> {
         let request = request.into_inner();
+        let switches = request.switches.unwrap_or_default();
+        let switches = Switches { system_proxy: switches.system_proxy, tun: switches.tun };
         let overrides = from_proto(request.overrides.unwrap_or_default())?;
-        let status = self.core.start(request.profile, overrides).await.map_err(to_status)?;
+        let status = self.core.apply(request.profile, overrides, switches).await.map_err(to_status)?;
         Ok(Response::new(to_proto(&status)))
-    }
-
-    async fn restart(&self, _: Request<proto::Empty>) -> Result<Response<proto::Status>, Status> {
-        let status = self.core.restart().await.map_err(to_status)?;
-        Ok(Response::new(to_proto(&status)))
-    }
-
-    async fn stop(&self, _: Request<proto::Empty>) -> Result<Response<proto::Status>, Status> {
-        self.core.stop().await.map_err(to_status)?;
-        Ok(Response::new(to_proto(&self.core.status().borrow())))
     }
 
     async fn clear_error(&self, _: Request<proto::Empty>) -> Result<Response<proto::Status>, Status> {
@@ -80,16 +69,6 @@ where
     async fn clean_working_directory(&self, _: Request<proto::Empty>) -> Result<Response<proto::WorkingDirectory>, Status> {
         self.core.clean_work_dir().await.map_err(to_status)?;
         self.get_working_directory(Request::new(proto::Empty {})).await
-    }
-
-    async fn set_system_proxy(&self, request: Request<proto::SetSystemProxyRequest>) -> Result<Response<proto::SystemProxyState>, Status> {
-        let enabled = request.into_inner().enabled;
-        self.switch.save(&enabled).map_err(|e| Status::internal(format!("系统代理开关保存失败：{e}")))?;
-        self.proxy.set_enabled(enabled);
-        let mut state = self.proxy.state();
-        // The reconcile loop picks the switch up right away; answer with what it did.
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), state.wait_for(|s| s.requested == enabled)).await;
-        Ok(Response::new(proxy_to_proto(&state.borrow())))
     }
 
     type WatchSystemProxyStream = Stream_<proto::SystemProxyState>;
@@ -134,6 +113,7 @@ pub fn to_proto(status: &supervisor::Status) -> proto::Status {
         last_error: status.last_error.clone().unwrap_or_default(),
         overrides: status.overrides.as_ref().map(proto::Overrides::from),
         crashed: status.crashed,
+        switches: Some(proto::Switches { system_proxy: status.switches.system_proxy, tun: status.switches.tun }),
         tun: status.tun.as_ref().map(|tun| proto::TunStatus {
             tag: tun.tag.clone().unwrap_or_default(),
             address: tun.address.clone(),
@@ -155,7 +135,6 @@ fn from_proto(o: proto::Overrides) -> Result<supervisor::Overrides, Status> {
 
 fn proxy_to_proto(state: &SettingState) -> proto::SystemProxyState {
     proto::SystemProxyState {
-        requested: state.requested,
         applied: state.applied.clone(),
         error: state.error.clone().unwrap_or_default(),
         settled: state.settled,
