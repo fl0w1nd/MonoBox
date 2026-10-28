@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use lifecycle::supervisor::{
-    ApiEndpoint, CoreLauncher, CoreProcess, CoreState, DownReason, Error, ExitInfo, Handle, Hooks, Intent, Overrides, Policy,
+    ApiEndpoint, CoreLauncher, CoreProcess, CoreState, DnsMode, DownReason, Error, ExitInfo, Handle, Hooks, Intent, Overrides, Policy,
     Status, Supervisor,
 };
 use lifecycle::state_file::JsonFile;
@@ -285,6 +285,28 @@ async fn tun_on_reports_the_kept_inbound() {
     assert_eq!(facts.tag.as_deref(), Some("tun-in"));
     assert_eq!(facts.dns_address, ["172.19.0.2", "fdfe:dcba:9876::2"]);
     assert_eq!(h.intent().overrides, Some(tun));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tun_address_without_room_for_dns_leaves_the_running_core_alone() {
+    let h = Harness::new();
+    let running = h.handle.start(profile("ok"), prefer(PORT)).await.unwrap();
+    for address in [&["172.19.0.1/32"][..], &["fdfe:dcba:9876::1/128"]] {
+        let mut tun = prefer(PORT);
+        tun.tun.enabled = true;
+        tun.tun.address = address.iter().map(|a| a.to_string()).collect();
+        assert!(matches!(h.handle.start(profile("ok"), tun).await, Err(Error::Config(_))), "{address:?}");
+    }
+    let status = h.status();
+    assert_eq!((status.state, status.generation, status.pid), (CoreState::Started, running.generation, running.pid));
+
+    let mut tun = prefer(PORT);
+    tun.tun.enabled = true;
+    tun.tun.address = vec!["172.19.0.1/32".into(), "fdfe:dcba:9876::1/126".into()];
+    assert_eq!(h.handle.start(profile("ok"), tun.clone()).await.unwrap().tun.unwrap().dns_address, ["fdfe:dcba:9876::2"]);
+    tun.tun.address = vec!["172.19.0.1/32".into()];
+    tun.tun.dns_mode = Some(DnsMode::Disabled);
+    assert!(h.handle.start(profile("ok"), tun).await.unwrap().tun.unwrap().dns_address.is_empty());
 }
 
 #[tokio::test(start_paused = true)]

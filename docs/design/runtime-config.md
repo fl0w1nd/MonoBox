@@ -54,21 +54,23 @@ helperd 不直接运行用户的配置（profile），而是运行由它生成�
 | 第一个 tun 入站 | 保留；没有 tun 入站时追加一个，tag `tun-in`（重名规则同 `api`） | — |
 | 其余 tun 入站 | 删除 | 每个 `RemovedTun` |
 | `auto_route` | 设为 true | 原值为 false 时 `TunField(EnabledAutoRoute)` |
-| `interface_name`、`platform` | 删除 | 存在时 `TunField(RemovedInterfaceName)`、`TunField(RemovedPlatform)` |
+| `interface_name`、`platform`、`dns_address` | 删除 | 存在时 `TunField(RemovedInterfaceName)`、`TunField(RemovedPlatform)`、`TunField(RemovedDnsAddress)` |
 | `address` | 设为 `Overrides.tun.address` | 原值非空且不同时 `TunField(ReplacedAddress)` |
 | `route_exclude_address` | 与 `exclude_address` 取并集；`exclude_apns` 时再并入 `17.0.0.0/8` | — |
 | `dns_mode` | 设置了 `Overrides.tun.dns_mode` 时写入 | 与原值不同时 `TunField(ReplacedDnsMode)` |
-| `route.auto_detect_interface` | 未写 `route.default_interface` 时设为 true | 原值为 false 时 `EnabledAutoDetectInterface` |
+| `route.auto_detect_interface` | `route.default_interface` 未写或为空字符串时设为 true | 原值为 false 时 `EnabledAutoDetectInterface` |
 
 运行事实 `TunFacts`（随 `Status.tun` 上报，见 [lifecycle.md](lifecycle.md)）：
 
 - `tag`、`address`：运行配置中 tun 入站的值。
 - `dns_mode`：运行配置中 tun 入站的 `dns_mode`，未写时为核心默认的 `hijack`。
-- `dns_address`：入站写了 `dns_address` 时为该值；否则为 `address` 中第一个 IPv4 前缀和第一个 IPv6 前缀各自的下一个地址（前缀容纳不下时省略）。
+- `dns_address`：`dns_mode` 为 `disabled` 时为空；否则为 `address` 中第一个 IPv4 前缀和第一个 IPv6 前缀各自的下一个地址（前缀容纳不下时省略），与核心的取值相同。核心只在这些地址上应答 DNS。
+
+`dns_mode` 不是 `disabled` 而 `dns_address` 为空时，启动返回「配置无效：虚拟网卡地址没有可用的 DNS 地址」，在校验和停止旧核心之前。
 
 ## 改写记录
 
-`Status.rewrites` 每项是一条 JSON Patch（RFC 6902）操作，JSON Pointer 指向用户配置中的原位置（索引为用户配置的索引）：
+`Status.rewrites` 每项是一行改写记录：操作、指向用户配置中原位置的 JSON Pointer（索引为用户配置的索引，不随之前的删除调整）、新值（如有）。记录不是可顺序执行的 patch。
 
 | `Rewrite` | 输出 |
 |---|---|
@@ -79,6 +81,7 @@ helperd 不直接运行用户的配置（profile），而是运行由它生成�
 | `TunField { inbound, RemovedPlatform }` | `remove /inbounds/<inbound>/platform` |
 | `TunField { inbound, ReplacedAddress(address) }` | `replace /inbounds/<inbound>/address [...]` |
 | `TunField { inbound, ReplacedDnsMode(mode) }` | `replace /inbounds/<inbound>/dns_mode "<mode>"` |
+| `TunField { inbound, RemovedDnsAddress }` | `remove /inbounds/<inbound>/dns_address` |
 | `EnabledAutoDetectInterface` | `replace /route/auto_detect_interface true` |
 | `DisabledSetSystemProxy { inbound }` | `remove /inbounds/<inbound>/set_system_proxy` |
 | `RemovedLogOutput` | `remove /log/output` |

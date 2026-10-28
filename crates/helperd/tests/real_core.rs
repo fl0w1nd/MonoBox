@@ -192,11 +192,11 @@ async fn tun_runtime_config_passes_check() {
     };
     let profile = json!({
         "inbounds": [
-            {"type": "tun", "tag": "tun-a", "interface_name": "tun0", "auto_route": false, "platform": {"http_proxy": {"enabled": true, "server": "127.0.0.1", "server_port": 1}}},
+            {"type": "tun", "tag": "tun-a", "interface_name": "tun0", "auto_route": false, "dns_address": ["172.18.0.2"], "platform": {"http_proxy": {"enabled": true, "server": "127.0.0.1", "server_port": 1}}},
             {"type": "tun", "tag": "tun-b", "address": "172.20.0.1/30"}
         ],
         "outbounds": [{"type": "direct", "tag": "direct"}],
-        "route": {"rules": [{"inbound": ["tun-a", "tun-b"], "action": "sniff"}], "auto_detect_interface": false}
+        "route": {"rules": [{"inbound": ["tun-a", "tun-b"], "action": "sniff"}], "default_interface": "", "auto_detect_interface": false}
     });
     let mut overrides = Overrides { proxy_port: free_port(), api: ApiOverrides { port: free_port(), secret: "s".into(), ..Default::default() }, ..Default::default() };
     overrides.tun.enabled = true;

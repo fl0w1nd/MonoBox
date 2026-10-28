@@ -1,5 +1,6 @@
 //! With the tun inbound on, `route.auto_detect_interface` is forced on unless the profile names a
-//! `default_interface`: otherwise the core's own outbound connections would go back into the tun.
+//! non-empty `default_interface`: otherwise the core's own outbound connections would go back into
+//! the tun. The core takes an empty one as unset.
 
 use super::{Context, Report, Rewrite};
 use crate::{Config, Route};
@@ -9,7 +10,7 @@ pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
         return;
     }
     let route = config.route.get_or_insert_with(Route::default);
-    if route.default_interface.is_some() {
+    if route.default_interface.as_deref().is_some_and(|name| !name.is_empty()) {
         return;
     }
     if route.auto_detect_interface.replace(true) == Some(false) {
@@ -48,6 +49,13 @@ mod tests {
         let (out, rewrites) = rewrite_with(profile, &on());
         assert_eq!(out["route"], json!({"default_interface": "en0", "auto_detect_interface": false}));
         assert!(rewrites.is_empty());
+    }
+
+    #[test]
+    fn an_empty_default_interface_is_unset() {
+        let (out, rewrites) = rewrite_with(r#"{"route": {"default_interface": "", "auto_detect_interface": false}}"#, &on());
+        assert_eq!(out["route"], json!({"default_interface": "", "auto_detect_interface": true}));
+        assert_eq!(rewrites, [Rewrite::EnabledAutoDetectInterface]);
     }
 
     #[test]

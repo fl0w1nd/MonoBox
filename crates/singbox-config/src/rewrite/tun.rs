@@ -2,8 +2,9 @@
 //! the profile's first tun inbound stays (its tag, and the rules that name it, keep working), or
 //! one is added; the others go, since several tun inbounds with `auto_route` replace each other's
 //! routes. The kept one gets `auto_route`, the GUI's `address`, the excluded prefixes and the
-//! DNS mode when the GUI sets one, and loses `interface_name` (macOS only accepts `utunN`) and `platform` (helperd owns
-//! the system proxy).
+//! DNS mode when the GUI sets one, and loses `interface_name` (macOS only accepts `utunN`),
+//! `platform` (helperd owns the system proxy) and `dns_address` (the core only answers DNS on
+//! the addresses it derives from `address`).
 
 use std::net::IpAddr;
 
@@ -64,6 +65,9 @@ fn set_fields(rest: &mut Map<String, Value>, tun: &TunOverrides) -> Vec<TunChang
     if rest.remove("platform").is_some() {
         changes.push(TunChange::RemovedPlatform);
     }
+    if rest.remove("dns_address").is_some() {
+        changes.push(TunChange::RemovedDnsAddress);
+    }
     let was = list(rest.get("address"));
     rest.insert("address".into(), tun.address.clone().into());
     if !was.is_empty() && was != tun.address {
@@ -90,16 +94,13 @@ fn facts(inbound: &Inbound) -> TunFacts {
     let address = list(inbound.rest.get("address"));
     // Unset, the core runs `hijack`.
     let dns_mode = inbound.rest.get("dns_mode").and_then(Value::as_str).and_then(DnsMode::parse).unwrap_or(DnsMode::Hijack);
-    let mut dns_address = list(inbound.rest.get("dns_address"));
-    if dns_address.is_empty() {
-        dns_address = dns_addresses(&address);
-    }
+    let dns_address = if dns_mode == DnsMode::Disabled { Vec::new() } else { dns_address(&address) };
     TunFacts { tag: inbound.tag.clone(), address, dns_mode, dns_address }
 }
 
 /// The address after the first IPv4 and after the first IPv6 address, where the prefix has room
-/// for it: the addresses the core answers DNS on when `dns_address` is unset.
-fn dns_addresses(address: &[String]) -> Vec<String> {
+/// for it: the addresses the core answers DNS on.
+pub fn dns_address(address: &[String]) -> Vec<String> {
     let prefixes: Vec<(IpAddr, u8)> = address.iter().filter_map(|text| prefix(text)).collect();
     let first = |v4: bool| prefixes.iter().find(|(address, _)| address.is_ipv4() == v4);
     [first(true), first(false)].into_iter().flatten().filter_map(|&(address, length)| next_in(address, length)).map(|a| a.to_string()).collect()
@@ -266,16 +267,27 @@ mod tests {
     }
 
     #[test]
-    fn dns_address_of_the_profile_wins() {
+    fn the_profiles_dns_address_goes() {
         let output = output(r#"{"inbounds": [{"type": "tun", "dns_address": ["1.1.1.1"]}]}"#, &on());
-        let facts = output.report.facts.tun.unwrap();
-        assert_eq!(facts.address, DEFAULT_TUN_ADDRESS);
-        assert_eq!(facts.dns_address, ["1.1.1.1"]);
+        let out: Value = serde_json::from_str(&output.config.to_json()).unwrap();
+        assert_eq!(out["inbounds"][0].get("dns_address"), None);
+        assert_eq!(output.report.rewrites, [Rewrite::TunField { inbound: 0, change: TunChange::RemovedDnsAddress }]);
+        assert_eq!(output.report.rewrites[0].to_string(), "remove /inbounds/0/dns_address");
+        assert_eq!(output.report.facts.tun.unwrap().dns_address, ["172.19.0.2", "fdfe:dcba:9876::2"]);
+    }
+
+    #[test]
+    fn no_dns_address_with_dns_disabled() {
+        let mut overrides = on();
+        overrides.tun.dns_mode = Some(DnsMode::Disabled);
+        let output = output(r#"{"inbounds": [{"type": "tun"}]}"#, &overrides);
+        assert!(output.report.facts.tun.unwrap().dns_address.is_empty());
     }
 
     #[test]
     fn no_dns_address_where_the_prefix_has_no_room() {
-        assert_eq!(dns_addresses(&["172.19.0.3/30".into(), "fd00::1/128".into(), "fd01::1/64".into()]), Vec::<String>::new());
-        assert_eq!(dns_addresses(&["fd01::1/64".into(), "10.0.0.1/24".into()]), ["10.0.0.2", "fd01::2"]);
+        assert_eq!(dns_address(&["172.19.0.3/30".into(), "fd00::1/128".into(), "fd01::1/64".into()]), Vec::<String>::new());
+        assert_eq!(dns_address(&["fd01::1/64".into(), "10.0.0.1/24".into()]), ["10.0.0.2", "fd01::2"]);
+        assert_eq!(dns_address(&["172.19.0.1/32".into(), "fd01::1/64".into()]), ["fd01::2"]);
     }
 }

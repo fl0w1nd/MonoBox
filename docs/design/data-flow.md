@@ -8,7 +8,7 @@
 | 首选覆写 | `Overrides`，端口为首选值（0 表示默认），`api.secret` 为 GUI 保存的值 | GUI | `StartRequest.overrides` |
 | 实际覆写 | `Overrides`，端口为分配结果，`api.secret` 非空 | helperd | `Status.overrides` |
 | 运行配置 | `rewrite::apply` 的输出（[runtime-config.md](runtime-config.md)） | helperd | 核心 `-c` 参数 |
-| 改写记录 | `Vec<Rewrite>` | helperd | `Status.rewrites`（JSON Patch 文本） |
+| 改写记录 | `Vec<Rewrite>` | helperd | `Status.rewrites`（[改写记录](runtime-config.md#改写记录)文本） |
 | tun 运行事实 | `TunFacts`（[runtime-config.md](runtime-config.md#tun-入站)） | helperd | `Status.tun` |
 | 运行意图、last-good | `Intent`（[lifecycle.md](lifecycle.md#意图)） | helperd | — |
 | 核心状态 | `supervisor::Status` | helperd | `WatchStatus` |

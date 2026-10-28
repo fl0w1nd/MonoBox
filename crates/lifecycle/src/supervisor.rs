@@ -454,6 +454,10 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         let endpoint = ApiEndpoint { port: overrides.api.port, secret: overrides.api.secret.clone() };
         let output = rewrite::apply(config, &Context { overrides: &overrides, cache_file: &self.work_dir.join("cache.db") });
         let report = output.report;
+        // The core does not start (or panics) answering DNS with no address to answer on.
+        if report.facts.tun.as_ref().is_some_and(|tun| tun.dns_mode != DnsMode::Disabled && tun.dns_address.is_empty()) {
+            return Err(Error::Config("虚拟网卡地址没有可用的 DNS 地址".into()));
+        }
         Ok(Prepared { config: output.config.to_json(), endpoint, rewrites: report.rewrites, tun: report.facts.tun, overrides })
     }
 

@@ -16,7 +16,7 @@ use crate::{Config, DnsMode, Overrides};
 
 pub use api::API_SERVICE_TAG;
 pub use inbounds::SYSTEM_PROXY_TAG;
-pub use tun::TUN_TAG;
+pub use tun::{TUN_TAG, dns_address as tun_dns_address};
 
 /// What one process start decides.
 #[derive(Debug, Clone)]
@@ -46,8 +46,8 @@ pub struct TunFacts {
     /// Prefixes, as in the inbound's `address`.
     pub address: Vec<String>,
     pub dns_mode: DnsMode,
-    /// What the core answers DNS on: the inbound's `dns_address`, or the address after the first
-    /// IPv4 and the first IPv6 address.
+    /// What the core answers DNS on: the address after the first IPv4 and the first IPv6 address,
+    /// where the prefix has room; none with `dns_mode` `disabled`.
     pub dns_address: Vec<String>,
 }
 
@@ -92,10 +92,12 @@ pub enum TunChange {
     RemovedPlatform,
     ReplacedAddress(Vec<String>),
     ReplacedDnsMode(DnsMode),
+    RemovedDnsAddress,
 }
 
-/// One JSON Patch (RFC 6902) operation per change, at a JSON Pointer into the profile:
-/// `remove /inbounds/0`, `replace /experimental/cache_file/path "/…/cache.db"`.
+/// One line per change: an operation and a JSON Pointer into the profile as written, then the new
+/// value, if any: `remove /inbounds/0`, `replace /experimental/cache_file/path "/…/cache.db"`.
+/// Pointers are not adjusted for earlier removals; the lines are a record, not a patch to apply.
 impl std::fmt::Display for Rewrite {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -107,6 +109,7 @@ impl std::fmt::Display for Rewrite {
                 TunChange::RemovedPlatform => write!(f, "remove /inbounds/{inbound}/platform"),
                 TunChange::ReplacedAddress(address) => write!(f, "replace /inbounds/{inbound}/address {}", Value::from(address.clone())),
                 TunChange::ReplacedDnsMode(mode) => write!(f, "replace /inbounds/{inbound}/dns_mode \"{}\"", mode.as_str()),
+                TunChange::RemovedDnsAddress => write!(f, "remove /inbounds/{inbound}/dns_address"),
             },
             Self::EnabledAutoDetectInterface => write!(f, "replace /route/auto_detect_interface true"),
             Self::DisabledSetSystemProxy { inbound } => write!(f, "remove /inbounds/{inbound}/set_system_proxy"),
