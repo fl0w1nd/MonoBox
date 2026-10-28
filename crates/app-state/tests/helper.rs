@@ -73,7 +73,7 @@ impl HelperRpc for Mock {
     async fn set_system_proxy(&self, request: Request<proto::SetSystemProxyRequest>) -> Result<Response<proto::SystemProxyState>, Status> {
         let requested = request.into_inner().enabled;
         let applied = if requested { vec!["Wi-Fi".into()] } else { Vec::new() };
-        let state = proto::SystemProxyState { requested, applied, error: String::new() };
+        let state = proto::SystemProxyState { requested, applied, ..Default::default() };
         self.seen.proxy.send_replace(state.clone());
         Ok(Response::new(state))
     }
@@ -83,7 +83,7 @@ impl HelperRpc for Mock {
     }
     type WatchSystemDnsStream = Stream_<proto::SystemDnsState>;
     async fn watch_system_dns(&self, _: Request<Empty>) -> Result<Response<Self::WatchSystemDnsStream>, Status> {
-        let state = proto::SystemDnsState { applied: vec!["Wi-Fi".into()], error: String::new() };
+        let state = proto::SystemDnsState { applied: vec!["Wi-Fi".into()], ..Default::default() };
         let stream = tokio_stream::once(Ok(state)).chain(tokio_stream::pending::<Result<proto::SystemDnsState, Status>>());
         Ok(Response::new(Box::pin(stream)))
     }

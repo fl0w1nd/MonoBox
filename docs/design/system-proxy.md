@@ -90,13 +90,14 @@ journal 存在时，对范围内不在 journal 中的服务执行 enable 的第 
 
 | 条件 | 动作 |
 |---|---|
-| 核心非 `Started`，或该代已停止，或生效条件不成立 | 有已应用的设置则 `restore` |
+| 核心非 `Started`（已为当前代应用时 `Checking` 视同 `Started`），或该代已停止，或生效条件不成立 | 有已应用的设置则 `restore` |
 | 已为当前代应用 | `cover_new_services` |
-| 当前（代、开关版本）已失败 | 不重试 |
+| 当前（代、开关版本）已失败 3 次（`ATTEMPTS`） | 不重试 |
 | 其他 | `restore`（如有）→ `enable`；`RecoveryPending` 时先 `restore` 再 `enable` |
 
 - 钩子 `core_going_down(reason, generation)` 记录该代为已停止并立即 `restore`。之后只有更高的代才会重新应用，防止对账把设置指回正在停止的核心。两种设置的钩子以元组组合（[lifecycle.md](lifecycle.md#钩子)）。
-- 失败按（代、开关版本）记录；再次设置开关（即使值相同）递增版本，触发重试。
+- `Checking` 时旧核心仍在运行；校验新配置期间，已为它应用的设置保留。首次启动的 `Checking` 不应用。
+- 失败按（代、开关版本）计次，每次触发对账时重试，3 次后停止；核心换代或再次设置开关（即使值相同、递增版本）后重新计次。
 
 ## 恢复时机
 
@@ -113,8 +114,8 @@ helperd 被 SIGKILL 且不再启动时，两种设置保持 helperd 写入的值
 
 | RPC | 内容 |
 |---|---|
-| `WatchSystemProxy` | `SystemProxyState { requested, applied, error }`：`requested` 为开关；`applied` 为当前生效的服务名；`error` 为开启失败原因或恢复时的冲突 |
-| `WatchSystemDns` | `SystemDnsState { applied, error }`：含义同上 |
+| `WatchSystemProxy` | `SystemProxyState { requested, applied, error, settled }`：`requested` 为开关；`applied` 为当前生效的服务名；`error` 为最近一次开启失败的原因或恢复时的冲突；`settled` 为已为当前代应用（`applied` 可为空，即范围内没有服务） |
+| `WatchSystemDns` | `SystemDnsState { applied, error, settled }`：含义同上 |
 | `SetSystemProxy` | 对账处理完开关（最长等待 5 s）后返回当时的 `SystemProxyState` |
 
-恢复时的冲突文案：`<服务名> 的代理设置已被其他程序修改，未还原`、`<服务名> 的 DNS 设置已被其他程序修改，未还原`。
+恢复时的冲突文案：`<服务名>的代理设置已被其他程序修改，未还原`、`<服务名>的 DNS 设置已被其他程序修改，未还原`；多个服务名以「、」连接，拉丁字符与中文之间加空格（`Wi-Fi 的 DNS 设置`）。

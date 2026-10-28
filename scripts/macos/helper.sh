@@ -7,8 +7,11 @@
 #
 # The owner defaults to the user running sudo; only that user (and root) may use the socket.
 # install replaces a running helper: bootout sends SIGTERM, the helper restores the system proxy
-# and stops the core, launchd waits up to ExitTimeOut. The running intent survives, so the core
-# comes back after bootstrap. --purge also deletes state (last good profile, journal) and logs.
+# and the system DNS (and flushes the DNS caches) and stops the core, launchd waits up to
+# ExitTimeOut. The running intent survives, so the core comes back after bootstrap.
+# uninstall restores what the journals still record (`gpui-box-helper restore`) before removing
+# the binaries; while a journal is left, it keeps the state directory, --purge or not, and fails.
+# --purge also deletes state (last good profile, journals) and logs.
 set -euo pipefail
 
 LABEL=dev.gpuibox.helper
@@ -66,7 +69,7 @@ write_plist() {
 	<true/>
 	<key>ThrottleInterval</key>
 	<integer>5</integer>
-	<!-- SIGTERM → core stop (up to 12 s, then SIGKILL) and proxy restore must fit. -->
+	<!-- SIGTERM → core stop (up to 12 s, then SIGKILL), then the system proxy and DNS restores and the DNS cache flush (up to 2 s per command), must fit. -->
 	<key>ExitTimeOut</key>
 	<integer>25</integer>
 	<!-- The core carries interactive traffic; keep it out of background QoS. -->
@@ -86,7 +89,7 @@ PL
 	mv -f "$tmp" "$PLIST"
 }
 
-# Unloads the helper, waiting for it to stop the core and restore the proxy.
+# Unloads the helper, waiting for it to stop the core and restore the proxy and DNS.
 bootout() {
 	if launchctl print "system/$LABEL" >/dev/null 2>&1; then
 		launchctl bootout "system/$LABEL" || true
@@ -121,6 +124,11 @@ install)
 uninstall)
 	need_root
 	bootout
+	journals=("$STATE/proxy-journal.json" "$STATE/dns-journal.json")
+	if [ -e "${journals[0]}" ] || [ -e "${journals[1]}" ]; then
+		[ -x "$BIN/$EXE" ] || die "settings not restored; journals in $STATE, no $BIN/$EXE to restore them"
+		"$BIN/$EXE" restore "$STATE" || die "settings not restored; $BIN and $STATE kept"
+	fi
 	rm -f "$PLIST"
 	rm -rf "$BIN" "$RUN"
 	if [ "${2:-}" = --purge ]; then

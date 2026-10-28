@@ -103,7 +103,7 @@ where
 
     async fn watch_system_dns(&self, _: Request<proto::Empty>) -> Result<Response<Self::WatchSystemDnsStream>, Status> {
         let stream = WatchStream::new(self.dns.state())
-            .map(|state| Ok(proto::SystemDnsState { applied: state.applied.clone(), error: state.error.clone().unwrap_or_default() }));
+            .map(|state| Ok(dns_to_proto(&state)));
         Ok(Response::new(Box::pin(stream)))
     }
 }
@@ -152,7 +152,12 @@ fn proxy_to_proto(state: &SettingState) -> proto::SystemProxyState {
         requested: state.requested,
         applied: state.applied.clone(),
         error: state.error.clone().unwrap_or_default(),
+        settled: state.settled,
     }
+}
+
+fn dns_to_proto(state: &SettingState) -> proto::SystemDnsState {
+    proto::SystemDnsState { applied: state.applied.clone(), error: state.error.clone().unwrap_or_default(), settled: state.settled }
 }
 
 fn to_status(error: supervisor::Error) -> Status {

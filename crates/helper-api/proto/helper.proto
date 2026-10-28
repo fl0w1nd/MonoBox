@@ -151,12 +151,16 @@ message SystemProxyState {
   // Network services our settings are on.
   repeated string applied = 2;
   string error = 3;
+  // In place for the running core, on `applied` (which may be none).
+  bool settled = 4;
 }
 
 message SystemDnsState {
   // Network services our DNS servers are on.
   repeated string applied = 1;
   string error = 2;
+  // In place for the running core, on `applied` (which may be none).
+  bool settled = 3;
 }
 
 message WorkingDirectory {

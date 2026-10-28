@@ -18,11 +18,13 @@
 ```
 gpui-box-helper --owner-uid <uid> [--socket <path>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>]
 gpui-box-helper ping [<socket>]
+gpui-box-helper restore [<state-dir>]
 gpui-box-helper --version
 ```
 
 - `--owner-uid` 必填。socket 0600、属主为 owner；只接受 peer UID 为 owner 或 0 的连接。
 - `ping`：对 socket 调 `GetInfo`，每 200 ms 重试，最多 50 次。
+- `restore`：按 `state/` 中的 journal 恢复系统代理与系统 DNS（[system-proxy.md](system-proxy.md#restore)），供 helperd 停止后的卸载使用；任一 journal 仍存在时以非零退出。
 
 ## plist
 
@@ -31,7 +33,7 @@ gpui-box-helper --version
 | `ProgramArguments` | `bin/gpui-box-helper --owner-uid <uid>` | 固定路径 |
 | `RunAtLoad`、`KeepAlive` | true | 停止核心通过 RPC，不用 `launchctl stop` |
 | `ThrottleInterval` | 5 | |
-| `ExitTimeOut` | 25 | 大于核心终止上限（12 s）与系统代理恢复之和 |
+| `ExitTimeOut` | 25 | 大于核心终止上限（12 s）、系统代理与系统 DNS 恢复、DNS 缓存刷新（两个子进程各限 2 s）之和 |
 | `ProcessType` | `Interactive` | |
 | `Umask` | 18（022） | |
 | `StandardErrorPath` | `/Library/Logs/gpui-box/helper.stderr.log` | |
@@ -42,7 +44,7 @@ gpui-box-helper --version
 | 子命令 | 步骤 |
 |---|---|
 | `install <helper> <sing-box> [owner-uid]` | 1. 校验 owner UID（非 0、用户存在，默认 `SUDO_UID`）和 `<sing-box> version`。2. `bootout` 旧任务，等待卸载（≤ 30 s）。3. 建目录：`gpui-box/`、`bin/`、日志目录 0755，`state/` 0700。4. 每个二进制：复制为 `bin/.<name>.new`，root:wheel 0755，删除 `com.apple.quarantine` 并校验已删除，`mv -f` 到目标。5. 写 plist（临时文件 → `plutil -lint` → 改名）。6. `launchctl enable`、`launchctl bootstrap system`。7. `gpui-box-helper ping`。 |
-| `uninstall [--purge]` | `bootout` 并等待；删除 plist、`bin/`、`/var/run/gpui-box`。`--purge` 另删 `/Library/Application Support/gpui-box` 与 `/Library/Logs/gpui-box`；否则保留 `state/` 与日志。 |
+| `uninstall [--purge]` | `bootout` 并等待；`state/` 中仍有 `proxy-journal.json` 或 `dns-journal.json` 时执行 `gpui-box-helper restore`，仍未清除则保留 plist、`bin/` 与 `state/`，以非零退出。之后删除 plist、`bin/`、`/var/run/gpui-box`。`--purge` 另删 `/Library/Application Support/gpui-box` 与 `/Library/Logs/gpui-box`；否则保留 `state/` 与日志。 |
 | `status` | `launchctl print` 的 state、pid、last exit code、runs；`ping`。 |
 
 - `bootout` 向 helperd 发送 SIGTERM，执行[退出流程](lifecycle.md#helperd-进程)。

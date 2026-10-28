@@ -12,11 +12,15 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use crate::service_settings::{Controller, Error, JournalStore, RestoreReport, Setting, SettingsStore};
+use crate::service_settings::{Controller, Error, JournalStore, RestoreReport, Setting, SettingsStore, spaced};
 use crate::supervisor::{CoreState, DownReason, Hooks, Status};
 
-/// How often services that appeared while the setting is in place get covered.
+/// How often services that appeared while the setting is in place get covered, and a failed
+/// enable is tried again.
 pub const COVER_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Enable attempts per (generation, switch epoch).
+pub const ATTEMPTS: u32 = 3;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SettingState {
@@ -24,6 +28,8 @@ pub struct SettingState {
     pub requested: bool,
     /// Services our settings are on.
     pub applied: Vec<String>,
+    /// The setting is in place for the running core, on `applied` (which may be none).
+    pub settled: bool,
     /// Why the wanted setting is not in place, or what restoring left alone.
     pub error: Option<String>,
 }
@@ -34,8 +40,9 @@ struct Inner<T: Setting, S, J> {
     applied: Option<u64>,
     /// Highest generation that went down; never applied again.
     dead: Option<u64>,
-    /// Enabling failed for this (generation, switch epoch); not retried until either changes.
-    failed: Option<(u64, u64)>,
+    /// Enabling failed for this (generation, switch epoch) this many times; after [`ATTEMPTS`]
+    /// not retried until either changes.
+    failed: Option<((u64, u64), u32)>,
     state: watch::Sender<SettingState>,
 }
 
@@ -45,6 +52,7 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Inner<T, S, J> {
         let result = self.controller.restore();
         self.state.send_modify(|state| {
             state.applied.clear();
+            state.settled = false;
             state.error = restore_problem::<T>(&result);
         });
     }
@@ -61,7 +69,7 @@ fn restore_problem<T: Setting>(result: &Result<RestoreReport, Error>) -> Option<
         Ok(report) => {
             let services: Vec<_> = report.conflicts.iter().map(|(name, _)| name.as_str()).collect();
             tracing::warn!(setting = T::ENTITY, conflicts = ?report.conflicts, "settings changed by another program were left alone");
-            Some(format!("{} 的{}已被其他程序修改，未还原", services.join(", "), T::NOUN))
+            Some(format!("{}已被其他程序修改，未还原", spaced(&spaced(&services.join("、"), "的"), T::NOUN)))
         }
         Err(error) => {
             tracing::error!(setting = T::ENTITY, %error, "restoring failed");
@@ -136,7 +144,13 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
     fn reconcile(&self, status: &Status, (on, epoch): (bool, u64)) {
         let mut inner = self.inner.lock().unwrap();
         let generation = status.generation;
-        let alive = status.state == CoreState::Started && inner.dead.is_none_or(|dead| generation > dead);
+        // A profile being checked leaves the running core, and what is in place for it, alone.
+        let up = match status.state {
+            CoreState::Started => true,
+            CoreState::Checking => inner.applied == Some(generation),
+            _ => false,
+        };
+        let alive = up && inner.dead.is_none_or(|dead| generation > dead);
         inner.state.send_if_modified(|state| std::mem::replace(&mut state.requested, on) != on);
 
         let (true, Some(spec)) = (alive, T::want(status, on)) else {
@@ -160,7 +174,11 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
             }
             return;
         }
-        if inner.failed == Some((generation, epoch)) {
+        let attempts = match inner.failed {
+            Some((at, attempts)) if at == (generation, epoch) => attempts,
+            _ => 0,
+        };
+        if attempts >= ATTEMPTS {
             return;
         }
         if inner.applied.is_some() {
@@ -181,12 +199,13 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
                 inner.failed = None;
                 inner.state.send_modify(|state| {
                     state.applied = services;
+                    state.settled = true;
                     state.error = None;
                 });
             }
             Err(error) => {
-                tracing::error!(setting = T::ENTITY, %error, "applying failed");
-                inner.failed = Some((generation, epoch));
+                tracing::error!(setting = T::ENTITY, %error, attempt = attempts + 1, "applying failed");
+                inner.failed = Some(((generation, epoch), attempts + 1));
                 inner.state.send_modify(|state| {
                     state.applied.clear();
                     state.error = Some(error.to_string());
@@ -214,6 +233,7 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     use serde_json::{Value, json};
 
@@ -224,8 +244,9 @@ mod tests {
     use crate::supervisor::testing::status;
     use crate::supervisor::{DnsMode, TunFacts};
 
+    /// Services by id, and how many of the next writes fail.
     #[derive(Clone, Default)]
-    struct Store(Arc<Mutex<BTreeMap<String, ProxyDict>>>);
+    struct Store(Arc<Mutex<BTreeMap<String, ProxyDict>>>, Arc<AtomicU32>);
 
     impl Store {
         fn http_port(&self, id: &str) -> Option<Value> {
@@ -243,6 +264,9 @@ mod tests {
             Ok(self.0.lock().unwrap().get(id).cloned())
         }
         fn write(&mut self, _: &str, changes: &[(String, ProxyDict)]) -> Result<(), StoreError> {
+            if self.1.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+                return Err("SCPreferencesCommitChanges failed".into());
+            }
             let mut services = self.0.lock().unwrap();
             for (id, dict) in changes {
                 if let Some(current) = services.get_mut(id) {
@@ -428,5 +452,85 @@ mod tests {
         });
         settle().await;
         assert!(store.0.lock().unwrap()["wifi"].is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn checking_a_profile_leaves_the_running_cores_settings_alone() {
+        let mut f = fixture();
+        f.proxy.set_enabled(true);
+        f.status.send_replace(status(CoreState::Started, 1, Some(7890)));
+        f.state.wait_for(|s| !s.applied.is_empty()).await.unwrap();
+        let journal = f.journal.0.lock().unwrap().clone();
+
+        f.status.send_modify(|s| s.state = CoreState::Checking);
+        settle().await;
+        assert_eq!(f.store.http_port("wifi"), Some(json!(7890)));
+        // A failed check puts `Started` back: nothing is written again.
+        f.status.send_modify(|s| s.state = CoreState::Started);
+        settle().await;
+        assert_eq!(*f.journal.0.lock().unwrap(), journal);
+        assert!(f.state.borrow().settled);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_first_check_applies_nothing() {
+        let f = fixture();
+        f.proxy.set_enabled(true);
+        f.status.send_replace(status(CoreState::Checking, 0, Some(7890)));
+        settle().await;
+        assert_eq!(f.store.http_port("wifi"), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_enable_is_tried_again_a_few_times() {
+        let mut f = fixture();
+        f.store.1.store(1, Ordering::SeqCst);
+        f.proxy.set_enabled(true);
+        f.status.send_replace(status(CoreState::Started, 1, Some(7890)));
+        f.state.wait_for(|s| s.settled).await.unwrap();
+        assert_eq!(f.store.1.load(Ordering::SeqCst), 0, "the first write failed");
+        assert_eq!(f.store.http_port("wifi"), Some(json!(7890)));
+        assert_eq!(f.state.borrow().error, None);
+
+        // Failing every time: tried a few times, then left until the core or the switch changes.
+        f.store.1.store(u32::MAX, Ordering::SeqCst);
+        f.status.send_replace(status(CoreState::Started, 2, Some(7891)));
+        let failed_writes = || u32::MAX - f.store.1.load(Ordering::SeqCst);
+        for _ in 0..ATTEMPTS + 1 {
+            tokio::time::sleep(COVER_INTERVAL).await;
+            settle().await;
+        }
+        let latched = failed_writes();
+        assert!(latched > 0);
+        for _ in 0..5 {
+            tokio::time::sleep(COVER_INTERVAL).await;
+            settle().await;
+        }
+        assert_eq!(failed_writes(), latched);
+        assert!(f.state.borrow().error.is_some());
+
+        f.store.1.store(0, Ordering::SeqCst);
+        f.proxy.set_enabled(true);
+        f.state.wait_for(|s| s.settled).await.unwrap();
+        assert_eq!(f.store.http_port("wifi"), Some(json!(7891)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn settled_on_no_services() {
+        let mut f = fixture();
+        f.store.0.lock().unwrap().clear();
+        f.proxy.set_enabled(true);
+        f.status.send_replace(status(CoreState::Started, 1, Some(7890)));
+        f.state.wait_for(|s| s.settled).await.unwrap();
+        assert!(f.state.borrow().applied.is_empty());
+    }
+
+    #[test]
+    fn conflicts_name_the_services() {
+        let report = RestoreReport { conflicts: vec![("Wi-Fi".into(), vec![]), ("以太网".into(), vec![])], ..Default::default() };
+        assert_eq!(restore_problem::<Dns>(&Ok(report.clone())).unwrap(), "Wi-Fi、以太网的 DNS 设置已被其他程序修改，未还原");
+        assert_eq!(restore_problem::<Proxies>(&Ok(report)).unwrap(), "Wi-Fi、以太网的代理设置已被其他程序修改，未还原");
+        let report = RestoreReport { conflicts: vec![("Wi-Fi".into(), vec![])], ..Default::default() };
+        assert_eq!(restore_problem::<Dns>(&Ok(report)).unwrap(), "Wi-Fi 的 DNS 设置已被其他程序修改，未还原");
     }
 }

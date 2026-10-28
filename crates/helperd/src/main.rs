@@ -12,6 +12,8 @@ use std::process::ExitCode;
 
 use helperd::core::SingBox;
 use helperd::service::{HelperServer, HelperService, incoming, listen};
+use lifecycle::dns::Dns;
+use lifecycle::proxy::Proxies;
 use lifecycle::service_settings::Controller;
 use lifecycle::state_file::JsonFile;
 use lifecycle::supervisor::{Policy, Supervisor};
@@ -19,7 +21,10 @@ use lifecycle::system_setting::SystemSetting;
 use tokio::signal::unix::{SignalKind, signal};
 
 const USAGE: &str = "usage: gpui-box-helper --owner-uid <uid> [--socket <path>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>]
-       gpui-box-helper ping [<socket>]";
+       gpui-box-helper ping [<socket>]
+       gpui-box-helper restore [<state-dir>]";
+
+const STATE_DIR: &str = "/Library/Application Support/gpui-box/state";
 
 struct Args {
     owner_uid: u32,
@@ -34,7 +39,7 @@ impl Args {
         let mut args = Args {
             owner_uid: u32::MAX,
             socket: helper_api::SOCKET_PATH.into(),
-            state_dir: "/Library/Application Support/gpui-box/state".into(),
+            state_dir: STATE_DIR.into(),
             log_dir: "/Library/Logs/gpui-box".into(),
             core: "/Library/Application Support/gpui-box/bin/sing-box".into(),
         };
@@ -62,8 +67,10 @@ impl Args {
 }
 
 fn main() -> ExitCode {
-    if std::env::args().nth(1).as_deref() == Some("ping") {
-        return ping();
+    match std::env::args().nth(1).as_deref() {
+        Some("ping") => return ping(),
+        Some("restore") => return restore(),
+        _ => {}
     }
     let args = match Args::parse() {
         Ok(args) => args,
@@ -122,6 +129,32 @@ fn ping() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// For the uninstall script, with helperd stopped: puts back the proxy and DNS settings the
+/// journals in the state directory record. Fails while either journal is left.
+fn restore() -> ExitCode {
+    let dir = PathBuf::from(std::env::args().nth(2).unwrap_or_else(|| STATE_DIR.into()));
+    let mut left = false;
+    let results = [
+        ("proxy", "proxy-journal.json", Controller::<Proxies, _, _>::new(settings_store(), JsonFile::new(dir.join("proxy-journal.json"))).restore()),
+        ("dns", "dns-journal.json", Controller::<Dns, _, _>::new(settings_store(), JsonFile::new(dir.join("dns-journal.json"))).restore()),
+    ];
+    for (what, file, result) in results {
+        match result {
+            Ok(report) => {
+                for (service, keys) in report.conflicts {
+                    println!("{what}: {service} changed by another program, left alone ({})", keys.join(", "));
+                }
+            }
+            Err(error) => eprintln!("{what}: {error}"),
+        }
+        if dir.join(file).exists() {
+            eprintln!("{what}: not restored, {} kept", dir.join(file).display());
+            left = true;
+        }
+    }
+    if left { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }
 
 fn init_logging(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {

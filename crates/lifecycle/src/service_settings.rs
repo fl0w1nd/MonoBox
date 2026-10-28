@@ -97,7 +97,7 @@ impl std::fmt::Display for Error {
             Self::RecoveryPending { label } => write!(f, "{}", spaced(label, "未恢复完成")),
             Self::Store { label, error } => write!(f, "{}{error}", spaced(label, "设置错误：")),
             Self::Journal { label, error } => write!(f, "{}{error}", spaced(label, "恢复记录错误：")),
-            Self::NotApplied { label, services } => write!(f, "{}{services:?}，已还原", spaced(label, "未生效：")),
+            Self::NotApplied { label, services } => write!(f, "{}{}，已还原", spaced(label, "未生效："), services.join("、")),
             Self::Unverified { label, service } => write!(f, "{}{service}", spaced(label, "恢复校验失败：")),
         }
     }
@@ -105,10 +105,11 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// `label` and `text`, with a space between a Latin end and CJK text: `系统 DNS 未恢复完成`.
+/// `label` and `text`, with a space where Latin meets CJK: `系统 DNS 未恢复完成`, `Wi-Fi 的 DNS 设置`.
 pub fn spaced(label: &str, text: &str) -> String {
-    let latin = label.chars().last().is_some_and(|c| c.is_ascii_alphanumeric());
-    if latin { format!("{label} {text}") } else { format!("{label}{text}") }
+    let (Some(end), Some(start)) = (label.chars().last(), text.chars().next()) else { return format!("{label}{text}") };
+    let meet = (end.is_ascii_alphanumeric() && !start.is_ascii()) || (!end.is_ascii() && start.is_ascii_alphanumeric());
+    if meet { format!("{label} {text}") } else { format!("{label}{text}") }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -512,4 +513,12 @@ mod tests {
         assert_eq!(store.dict("wifi"), json!({"ExceptionsList": [""]}));
     }
 
+    #[test]
+    fn messages_read_as_text() {
+        let error = Error::NotApplied { label: "系统 DNS", services: vec!["Wi-Fi".into(), "以太网".into()] };
+        assert_eq!(error.to_string(), "系统 DNS 未生效：Wi-Fi、以太网，已还原");
+        assert_eq!(spaced("系统代理", "未恢复完成"), "系统代理未恢复完成");
+        assert_eq!(spaced("Wi-Fi 的", "DNS 设置"), "Wi-Fi 的 DNS 设置");
+        assert_eq!(spaced("以太网的", "代理设置"), "以太网的代理设置");
+    }
 }
