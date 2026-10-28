@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use app_state::events::Logs;
 use app_state::installer;
+use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
 use gpui_kit::{
     App, ClipboardItem, Entity, InteractiveElement, ParentElement, Role, SharedString,
@@ -35,7 +36,7 @@ pub fn log_dir(logs: Logs) -> PathBuf {
 }
 
 pub fn open(model: Entity<Model>, details: Details, window: &mut Window, cx: &mut App) {
-    let height = Rc::new(Cell::new(160.));
+    let height = Rc::new(Cell::new(if details.log.is_some() { 360. } else { 40. }));
     window.open_dialog(cx, move |dialog, window, cx| {
         let theme = cx.theme();
         let body = v_flex()
@@ -73,6 +74,12 @@ pub fn open(model: Entity<Model>, details: Details, window: &mut Window, cx: &mu
         let close = primary_button("details-close").label("关闭").on_click(|_, window, cx| window.close_dialog(cx));
         let footer = h_flex().gap_2().child(reveal).child(div().flex_1()).children(copy).child(close);
         let top = centered_top(window, height.get() + DIALOG_CHROME + FOOTER);
-        dialog.title(details.title.clone()).w(px(560.)).margin_top(top).child(body).footer(footer)
+        dialog
+            .title(details.title.clone())
+            .w(px(560.))
+            .margin_top(top)
+            .entrance(DialogEntrance::FadeSlide)
+            .child(body)
+            .footer(footer)
     });
 }

@@ -1,24 +1,25 @@
-//! The overview page: live speed and a pinned proxy group up
-//! top, three small facts below, the traffic ranking last. While the core is stopped, what a switch
+//! The overview page: live upload and download cards and the proxy groups up
+//! top, two small facts below, the traffic ranking last. While the core is stopped, what a switch
 //! starts it with: the profile and the local proxy's port, then what the profile holds.
 
+use std::collections::VecDeque;
+
 use app_state::core::connections::TopBy;
-use app_state::core::Group;
+use app_state::core::{Group, Rate};
 use app_state::format;
 use app_state::helper::Connection;
 use app_state::profiles::Profile;
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     ScrollHandle, StatefulInteractiveElement, Styled, div, px,
 };
 
 use super::widgets::{
-    AnyIcon, amber_color, avatar, badge, bar, big_button, card, card_title, down_color, inbound_color, metric, node_background,
-    sky_color, teal_color, tile_icon, traffic_chart, up_color,
+    AnyIcon, amber_color, avatar, badge, bar, big_button, card, down_color, inbound_color, metric, node_background,
+    rate_chart, sky_color, tabular, teal_color, tile_icon, up_color,
 };
-use super::picker::{Picker, PickerItem};
 use super::preview::PreviewView;
 use super::{MainView, Page, details, profile_picker};
 use crate::assets::AppIcon;
@@ -26,10 +27,8 @@ use crate::model::Model;
 
 const TOP_BY: [(TopBy, &str); 3] = [(TopBy::Host, "域名"), (TopBy::Outbound, "出站"), (TopBy::Process, "进程")];
 const TOP_ROWS: usize = 8;
-/// The pinned group's width; the speed card takes the rest.
-const SIDE_WIDTH: f32 = 280.;
-/// The speed card and the pinned group.
-const MAIN_HEIGHT: f32 = 300.;
+/// The upload, download, and proxy groups cards at the top.
+const MAIN_HEIGHT: f32 = 216.;
 /// The onboarding panel of what the helper does and Install.
 const PANEL_WIDTH: f32 = 340.;
 /// The icons of the stopped state's rows.
@@ -41,7 +40,7 @@ pub fn overview(
     model: &Entity<Model>,
     m: &Model,
     top_by: TopBy,
-    pinned_scroll: &ScrollHandle,
+    groups_scroll: &ScrollHandle,
     preview: &Entity<PreviewView>,
     theme: &Theme,
     cx: &Context<MainView>,
@@ -59,13 +58,14 @@ pub fn overview(
     };
 
     page.child(
-        // A fixed height: the pinned group's list scrolls inside instead of stretching the row.
+        // A fixed height: the groups card scrolls inside instead of stretching the row.
         h_flex()
             .h(px(MAIN_HEIGHT))
             .gap_4()
             .items_stretch()
-            .child(speed(m, t, theme))
-            .children(m.pinned_group().map(|group| pinned(model, m, group, pinned_scroll, theme))),
+            .child(rate_card("upload", "upload-chart", AppIcon::Upload, up_color(), "上传", t.up, t.up_total, |r| r.up, &m.runtime.history, theme))
+            .child(rate_card("download", "download-chart", AppIcon::Download, down_color(), "下载", t.down, t.down_total, |r| r.down, &m.runtime.history, theme))
+            .children((!m.runtime.groups.is_empty()).then(|| groups_card(model, &m.runtime.groups, groups_scroll, theme, cx))),
     )
         .child(
             h_flex()
@@ -79,220 +79,185 @@ pub fn overview(
                     Some(div().text_xs().text_color(theme.muted_foreground).child(format!("已关闭 {closed}")).into_any_element()),
                     theme,
                 ))
-                .child(traffic_tile(t.down_total, t.up_total, theme))
                 .child(fact_tile(IconName::Cpu, amber_color(), "核心内存", format::bytes(t.memory), None, theme)),
         )
         .child(top(m, top_by, theme, cx))
         .into_any_element()
 }
 
-/// Live download and upload over the curve of the last two minutes.
-fn speed(m: &Model, t: app_state::core::Traffic, theme: &Theme) -> impl IntoElement {
-    let readout = |icon: Icon, color: Hsla, label: &'static str, rate: u64| {
-        v_flex()
-            .gap_1()
-            .child(h_flex().gap_2().child(badge(icon, color, 22.)).child(card_title(label, theme)))
-            .child(metric(&format::rate(rate), 28., theme.foreground, theme))
-    };
+/// Live upload or download rate, peak, session total, and the curve of the last two minutes.
+#[allow(clippy::too_many_arguments)]
+fn rate_card(
+    id: &'static str,
+    chart_id: &'static str,
+    icon: AppIcon,
+    color: Hsla,
+    label: &'static str,
+    rate: u64,
+    total: u64,
+    select: fn(Rate) -> u64,
+    history: &VecDeque<Rate>,
+    theme: &Theme,
+) -> impl IntoElement {
+    let muted = theme.muted_foreground;
+    let peak = history.iter().copied().map(select).max().unwrap_or(0).max(rate);
     card(theme)
-        .id("speed")
+        .id(id)
         .role(Role::Group)
-        .aria_label("实时网速")
+        .aria_label(label)
         .flex_1()
         .min_w_0()
-        .p_5()
-        .gap_4()
+        .p_0()
+        .gap_0()
+        .overflow_hidden()
         .child(
-            h_flex()
-                .items_start()
-                .gap_10()
-                .child(readout(Icon::new(AppIcon::Download), down_color(), "下载", t.down))
-                .child(readout(Icon::new(AppIcon::Upload), up_color(), "上传", t.up))
-                .child(div().flex_1())
-                .child(div().text_xs().text_color(theme.muted_foreground).child("最近 2 分钟")),
+            v_flex()
+                .px_4()
+                .pt_4()
+                .pb_2()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .child(div().text_color(color).child(Icon::new(icon).size(px(14.))))
+                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(label))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .font_features(tabular())
+                                .child(format!("峰值 {}", format::rate(peak))),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(div().font_features(tabular()).child(metric(&format::rate(rate), 26., theme.foreground, theme)))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .font_features(tabular())
+                                .child(format!("累计 {}", format::bytes(total))),
+                        ),
+                ),
         )
-        .child(div().flex_1().min_h_0().child(traffic_chart(&m.runtime.history)))
+        .child(div().flex_1().min_h_0().w_full().child(rate_chart(chart_id, label, color, history, select)))
 }
 
-/// Under 800 ms good, under 1500 ms medium, otherwise bad.
-fn delay_color(delay: u32, theme: &Theme) -> Hsla {
-    match delay {
-        0..800 => theme.success,
-        800..1500 => theme.warning,
-        _ => theme.danger,
-    }
-}
-
-/// A proxy group pinned to the overview: its name
-/// (which switches the group shown), type, member count and ⚡ test, then every member as a tile
-/// with its type and delay, scrolling inside the card. A click on a tile selects it.
-fn pinned(model: &Entity<Model>, m: &Model, group: &Group, scroll: &ScrollHandle, theme: &Theme) -> impl IntoElement {
+/// Every proxy group on the overview, scrolling inside the card: the `>` header button opens the
+/// proxies page, and a click on a group opens a centered node selection dialog.
+fn groups_card(
+    model: &Entity<Model>,
+    groups: &[Group],
+    scroll: &ScrollHandle,
+    theme: &Theme,
+    cx: &Context<MainView>,
+) -> impl IntoElement {
     let muted = theme.muted_foreground;
-    let testing = m.runtime.testing.contains(&group.tag);
-
-    let model_ = model.clone();
-    let group_title = group.tag.clone();
-    let group_picker = Picker::new(
-        "pinned-group",
-        move |open, cx| {
-            let theme = cx.theme();
-            h_flex()
-                .gap_1()
-                .px_1()
-                .ml(px(-4.))
-                .rounded_md()
-                .cursor_pointer()
-                .when(open, |el| el.bg(theme.list_hover))
-                .hover(|s| s.bg(theme.list_hover))
-                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).truncate().child(group_title))
-                .child(div().text_color(theme.muted_foreground).child(Icon::new(IconName::ChevronDown).size(px(12.))))
-                .into_any_element()
-        },
-        move |tag, _, cx| model_.update(cx, |m, cx| m.pin_group(tag, cx)),
-    )
-    .title("固定的策略组")
-    .selected(Some(group.tag.clone()))
-    .items(m.runtime.groups.iter().map(|g| PickerItem::new(g.tag.clone()).detail(format::outbound_kind(&g.kind))));
-
-    let model_ = model.clone();
-    let group_tag = group.tag.clone();
-    let test = div()
-        .id("pinned-test")
-        .role(Role::Button)
-        .aria_label("测速")
-        .flex_shrink_0()
-        .p_1()
-        .rounded_md()
-        .text_color(theme.primary)
-        .child(Icon::new(gpui_kit::assets::IconName::Zap).size(px(16.)))
-        .when(testing, |el| el.opacity(0.35))
-        .when(!testing, |el| {
-            el.cursor_pointer()
-                .hover(|s| s.bg(theme.list_hover))
-                .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.url_test(&group_tag, cx)))
-        });
-
     let header = h_flex()
         .gap_2()
-        .child(div().min_w_0().child(group_picker))
-        .child(div().flex_shrink_0().text_sm().text_color(muted).child(format::outbound_kind(&group.kind)))
-        .child(div().flex_1())
+        .child(div().text_color(muted).child(Icon::new(AnyIcon::Layers).size(px(15.))))
+        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("策略组"))
         .child(
             div()
                 .flex_shrink_0()
+                .min_w(px(22.))
                 .px_2()
                 .rounded_full()
-                .bg(theme.secondary)
+                .bg(theme.foreground.opacity(0.06))
                 .text_xs()
+                .text_center()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(muted)
-                .child(group.items.len().to_string()),
+                .child(groups.len().to_string()),
         )
-        .child(test);
+        .child(div().flex_1())
+        .child(
+            div()
+                .id("open-proxies")
+                .role(Role::Button)
+                .aria_label("打开策略组")
+                .flex_shrink_0()
+                .p_1()
+                .mr(px(-4.))
+                .rounded_md()
+                .cursor_pointer()
+                .text_color(muted)
+                .hover(|s| s.bg(theme.list_hover).text_color(theme.foreground))
+                .active(|s| s.bg(theme.foreground.opacity(0.1)))
+                .on_click(cx.listener(|this, _, window, cx| this.show_page(Page::Proxies, window, cx)))
+                .child(Icon::new(IconName::ChevronRight).size(px(15.))),
+        );
 
-    let tiles = group.items.iter().enumerate().map(|(i, item)| {
-        let current = item.tag == group.selected;
-        let (model, group_tag, item_tag) = (model.clone(), group.tag.clone(), item.tag.clone());
-        v_flex()
-            .id(("pinned-node", i))
-            .role(Role::RadioButton)
-            .aria_label(SharedString::from(item.tag.clone()))
+    let rows = groups.iter().enumerate().map(|(i, group)| {
+        let letter: String = group
+            .tag
+            .chars()
+            .find(|c| !c.is_whitespace())
+            .map(|c| c.to_uppercase().collect())
+            .unwrap_or_default();
+        let (model, tag) = (model.clone(), group.tag.clone());
+        h_flex()
+            .id(("overview-group", i))
+            .role(Role::Button)
+            .aria_label(SharedString::from(format!("{} {}", group.tag, group.selected)))
             .flex_shrink_0()
             .px_3()
             .py_2()
-            .gap_0p5()
-            .rounded_lg()
-            .border_1()
-            .when(current, |el| el.border_color(theme.primary).bg(theme.primary.opacity(0.06)))
-            .when(!current, |el| el.border_color(theme.border.opacity(0.7)).bg(node_background(theme)))
-            .when(group.selectable && !current, |el| {
-                el.cursor_pointer()
-                    .hover(|s| s.bg(theme.secondary))
-                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.select_outbound(&group_tag, &item_tag, cx)))
-            })
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(item.tag.clone()))
+            .gap_2p5()
+            .rounded_xl()
+            .bg(node_background(theme))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.list_hover))
+            .active(|s| s.bg(theme.foreground.opacity(0.08)))
+            .on_click(move |_, window, cx| super::proxies::open_dialog(model.clone(), tag.clone(), window, cx))
             .child(
-                h_flex()
+                div()
+                    .flex_shrink_0()
+                    .size(px(28.))
+                    .rounded_lg()
+                    .bg(theme.foreground.opacity(0.06))
                     .text_xs()
-                    .child(div().flex_1().text_color(sky_color().opacity(0.75)).child(format::outbound_kind(&item.kind)))
-                    .children(item.delay.map(|d| {
-                        div().font_weight(FontWeight::MEDIUM).text_color(delay_color(d, theme)).child(format!("{d}ms"))
-                    })),
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(muted)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(letter),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(group.tag.clone()))
+                    .child(div().text_xs().text_color(muted).truncate().child(group.selected.clone())),
             )
     });
 
     card(theme)
-        .id("pinned")
+        .id("groups-card")
         .role(Role::Group)
-        .aria_label("固定的策略组")
-        .w(px(SIDE_WIDTH))
-        .flex_shrink_0()
+        .aria_label("策略组")
+        .flex_1()
+        .min_w_0()
         .p_4()
-        .gap_3()
+        .gap_2p5()
         .child(header)
         .child(
             v_flex()
-                .id("pinned-nodes")
-                .role(Role::RadioGroup)
-                .aria_label(SharedString::from(group.tag.clone()))
+                .id("overview-groups")
+                .role(Role::List)
+                .aria_label("策略组列表")
                 .flex_1()
                 .min_h_0()
                 .gap_2()
                 .overflow_y_scroll()
                 .track_scroll(scroll)
                 .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-                .children(tiles),
-        )
-}
-
-/// The session's traffic: the total, how it splits into download and upload as one two-colored
-/// bar, and each side's amount at its end of the bar.
-fn traffic_tile(down: u64, up: u64, theme: &Theme) -> impl IntoElement {
-    let muted = theme.muted_foreground;
-    let total = down + up;
-    let track = h_flex().w_full().h(px(6.)).gap(px(2.)).rounded_full().overflow_hidden();
-    let track = if total == 0 {
-        track.bg(theme.secondary)
-    } else {
-        // Each side keeps a sliver, so a one-sided session still shows both colors.
-        let share = (down as f32 / total as f32).clamp(0.03, 0.97);
-        track
-            .child(div().h_full().rounded_full().bg(down_color()).w(gpui_kit::relative(share)))
-            .child(div().h_full().rounded_full().bg(up_color()).flex_1())
-    };
-    let side = |arrow: &'static str, color: Hsla, amount: u64| {
-        h_flex().gap_1().child(div().text_color(color).child(arrow)).child(format::bytes(amount))
-    };
-    card(theme)
-        .id("traffic")
-        .role(Role::Group)
-        .aria_label("本次流量")
-        .flex_1()
-        .min_w_0()
-        .flex_row()
-        .items_center()
-        .gap_3()
-        .child(badge(IconName::ChartPie, down_color(), 36.))
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_1p5()
-                .child(
-                    h_flex()
-                        .items_baseline()
-                        .child(div().flex_1().text_xs().text_color(muted).child("本次流量"))
-                        .child(metric(&format::bytes(total), 18., theme.foreground, theme)),
-                )
-                .child(track)
-                .child(
-                    h_flex()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(side("↓", down_color(), down))
-                        .child(div().flex_1())
-                        .child(side("↑", up_color(), up)),
-                ),
+                .children(rows),
         )
 }
 

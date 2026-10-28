@@ -816,11 +816,7 @@ impl Model {
     pub fn remove(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         let name = self.profile(id).map(|p| p.name.clone()).unwrap_or_default();
         match self.profiles.remove(id) {
-            Ok(()) => {
-                self.settings.pinned_groups.remove(&id);
-                self.save_settings();
-                self.say(format!("已删除 {name}"), cx)
-            }
+            Ok(()) => self.say(format!("已删除 {name}"), cx),
             Err(error) => self.fail(error.to_string()),
         }
         self.reload(cx);
@@ -890,24 +886,6 @@ impl Model {
                 cx.notify();
             }
         }
-    }
-
-    /// The group the overview shows: the one pinned for this profile, else the first the user
-    /// can switch, else the first.
-    pub fn pinned_group(&self) -> Option<&app_state::core::Group> {
-        let groups = &self.runtime.groups;
-        let pinned = self.settings.selected.and_then(|p| self.settings.pinned_groups.get(&p));
-        pinned
-            .and_then(|tag| groups.iter().find(|g| &g.tag == tag))
-            .or_else(|| groups.iter().find(|g| g.selectable))
-            .or_else(|| groups.first())
-    }
-
-    pub fn pin_group(&mut self, group: &str, cx: &mut Context<Self>) {
-        let Some(profile) = self.settings.selected else { return };
-        self.settings.pinned_groups.insert(profile, group.to_owned());
-        self.save_settings();
-        cx.notify();
     }
 
     /// The system proxy switch; the core runs while it or the tun switch is on.

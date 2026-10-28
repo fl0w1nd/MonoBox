@@ -9,7 +9,6 @@ use app_state::core::{self as core_state, Rate};
 use app_state::format;
 use gpui_kit::component::chart::AreaChart;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::plot::AxisLabelPlacement;
 use gpui_kit::component::{Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::prelude::FluentBuilder;
@@ -362,11 +361,6 @@ pub fn section_header(
         .children(trailing)
 }
 
-/// A card's heading.
-pub fn card_title(text: impl Into<SharedString>, theme: &Theme) -> Div {
-    div().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(text.into())
-}
-
 /// Any icon: the component set or the app's extra Lucide icons.
 pub type AnyIcon = gpui_kit::assets::IconName;
 
@@ -502,41 +496,29 @@ fn chart_ceiling(peak: u64) -> u64 {
     }
 }
 
-/// An axis label: `2 MB/s`, not `2.00 MB/s`.
-fn axis_rate(v: f64) -> String {
-    let text = format::rate(v as u64);
-    let Some((number, unit)) = text.split_once(' ') else { return text };
-    let number = if number.contains('.') { number.trim_end_matches('0').trim_end_matches('.') } else { number };
-    format!("{number} {unit}")
-}
-
-/// Download and upload over the last [`core_state::HISTORY`] seconds.
-pub fn traffic_chart(history: &VecDeque<Rate>) -> impl IntoElement {
-    let (up, down) = (up_color(), down_color());
-    let peak = history.iter().map(|r| r.up.max(r.down)).max().unwrap_or(0);
+/// One rate series over the last [`core_state::HISTORY`] seconds, filling the bottom of its card.
+pub fn rate_chart(
+    id: &'static str,
+    label: &'static str,
+    color: Hsla,
+    history: &VecDeque<Rate>,
+    select: fn(Rate) -> u64,
+) -> impl IntoElement {
+    let peak = history.iter().copied().map(select).max().unwrap_or(0);
     let chart = AreaChart::new(padded(history, core_state::HISTORY))
-        .id("traffic-chart")
+        .id(id)
         .appear(false)
         .x(|(ago, _)| SharedString::from(ago.to_string()))
         .x_axis(false)
-        .y(|(_, r)| r.down as f64)
-        .stroke(down)
-        .fill(fade(down))
-        .name("下载")
-        .y(|(_, r)| r.up as f64)
-        .stroke(up)
-        .fill(fade(up))
-        .name("上传")
+        .grid(false)
+        .y(move |(_, r)| select(*r) as f64)
+        .stroke(color)
+        .fill(fade(color))
+        .name(label)
         // A smoothed curve overshoots below zero around bursts; straight segments stay honest.
         .linear()
-        .grid_dashed(true)
-        .y_axis(true)
-        .y_axis_label_placement(AxisLabelPlacement::Inside)
         .y_domain(0.0, chart_ceiling(peak) as f64)
-        // The ceiling already leaves room above the peak; padding would knock the ticks off round values.
-        .y_padding(0., 0.)
-        .y_tick_count(3)
-        .y_tick_format(|v| if v <= 0.0 { String::new() } else { axis_rate(v) })
+        .y_padding(10., 16.)
         .tooltip_title(|(ago, _)| SharedString::from(if *ago == 0 { "现在".into() } else { format!("{ago} 秒前") }))
         .tooltip_value(|_, _, v| SharedString::from(format::rate(v.max(0.0) as u64)));
     div().size_full().child(chart)
@@ -602,8 +584,5 @@ mod tests {
         assert_eq!(chart_ceiling(900 * 1024), 2 * 1024 * 1024);
         assert_eq!(chart_ceiling(1080 * 1024), 2 * 1024 * 1024);
         assert_eq!(chart_ceiling(30 * 1024 * 1024), 40 * 1024 * 1024);
-        assert_eq!(axis_rate(2. * 1024. * 1024.), "2 MB/s");
-        assert_eq!(axis_rate(1.5 * 1024. * 1024.), "1.5 MB/s");
-        assert_eq!(axis_rate(200. * 1024.), "200 KB/s");
     }
 }

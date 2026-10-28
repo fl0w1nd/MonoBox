@@ -10,13 +10,13 @@ GUI 管理用户的 sing-box 配置（profile）。实现：`crates/app-state/sr
 |---|---|
 | `profiles.json` | `Index { next_id, profiles: [Entry { id, name, source }] }`，顺序即列表顺序 |
 | `profiles/<id>.json` | 配置内容 |
-| `settings.json` | `Settings { selected, overrides, pinned_groups }` |
+| `settings.json` | `Settings { selected, overrides }` |
 
 - `source`：`{"type": "local"}` 或 `{"type": "remote", url, auto_update, interval_minutes, last_updated}`。
 - 文件写入为原子替换（`write_atomic`）。
 - 内置配置 `DEFAULT`：id 0，内容在代码中（`DEFAULT_CONFIG`：`direct` 出站；DNS 服务器为 `dhcp`，同时是 `route.default_domain_resolver`），不可编辑、改名、删除、移动；列表中始终第一。
 - 名称重复时追加 ` 2`、` 3`…。
-- `selected`、`pinned_groups` 以 id 为键。
+- `selected` 以 id 为键。
 
 ## 写入路径与校验
 

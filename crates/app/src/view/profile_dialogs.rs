@@ -8,6 +8,7 @@ use std::rc::Rc;
 use app_state::format;
 use app_state::profiles::{self, DEFAULT_INTERVAL_MINUTES, MIN_INTERVAL_MINUTES, ProfileId};
 use gpui_kit::component::button::ButtonVariant;
+use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, WindowExt, h_flex, v_flex};
@@ -47,10 +48,17 @@ fn open_form(form: Entity<ProfileForm>, title: &'static str, window: &mut Window
         // Return in a field confirms the dialog: submit, and stay open until that succeeds.
         let submit = form.clone();
         let top = centered_top(window, form.read(cx).height.get() + DIALOG_CHROME);
-        dialog.title(title).w(px(480.)).margin_top(top).overlay_closable(false).child(form.clone()).on_ok(move |_, window, cx| {
-            submit.update(cx, |form, cx| form.submit(window, cx));
-            false
-        })
+        dialog
+            .title(title)
+            .w(px(480.))
+            .margin_top(top)
+            .entrance(DialogEntrance::FadeSlide)
+            .overlay_closable(false)
+            .child(form.clone())
+            .on_ok(move |_, window, cx| {
+                submit.update(cx, |form, cx| form.submit(window, cx));
+                false
+            })
     });
 }
 
@@ -84,7 +92,14 @@ pub fn open_content(model: Entity<Model>, id: ProfileId, window: &mut Window, cx
         }
         // Return is a new line here, never "OK".
         let top = centered_top(window, editor.read(cx).measured.get() + DIALOG_CHROME);
-        dialog.title(title.clone()).w(width).margin_top(top).overlay_closable(false).child(editor.clone()).on_ok(|_, _, _| false)
+        dialog
+            .title(title.clone())
+            .w(width)
+            .margin_top(top)
+            .entrance(DialogEntrance::FadeSlide)
+            .overlay_closable(false)
+            .child(editor.clone())
+            .on_ok(|_, _, _| false)
     });
 }
 
@@ -96,6 +111,7 @@ pub fn confirm_remove(model: Entity<Model>, id: ProfileId, window: &mut Window, 
         alert
             .confirm()
             .margin_top(centered_top(window, ALERT_HEIGHT))
+            .entrance(DialogEntrance::FadeSlide)
             .title(format!("删除“{name}”？"))
             .description("配置文件会一起删除，不能撤销。")
             .ok_text("删除")
@@ -157,6 +173,11 @@ impl ProfileForm {
             })
             .detach();
         }
+        let initial_height = match (editing.is_some(), remote.is_some()) {
+            (false, _) => 172.,
+            (true, false) => 128.,
+            (true, true) => 304.,
+        };
         Self {
             model,
             editing,
@@ -170,7 +191,7 @@ impl ProfileForm {
             error: None,
             busy: false,
             task: None,
-            height: Rc::new(Cell::new(220.)),
+            height: Rc::new(Cell::new(initial_height)),
         }
     }
 

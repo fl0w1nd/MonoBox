@@ -3,7 +3,7 @@
 实现：`crates/app/src/view/profiles.rs`、`crates/app/src/view/profile_dialogs.rs`。数据、校验、下载、自动更新见 [../configuration.md](../configuration.md)。类型为本地、远程、内置三种。
 
 ```
-配置                                                   ( 虚拟网卡 关 ) ( 系统代理 关 )
+配置                                                       ( 虚拟网卡 ) ( 系统代理 )
 ┌──────────────────────────────────────────────────────────────────────────┐
 │ [☁] 机场  运行中                 (✓ 校验通过) [⟳ 立即更新]   ✎   {}   ⋯ │
 │     远程 · sub.example.com · 40 分钟前更新                                │

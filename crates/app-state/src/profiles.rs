@@ -7,7 +7,6 @@
 //! not in a file, so it can be neither edited nor removed. helperd never reads these (it runs as
 //! root and must stay out of the user's files, TCC); the GUI sends the content.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -67,9 +66,6 @@ pub struct Settings {
     /// tun inbound, as every start sets them. Ports 0: the defaults.
     #[serde(default)]
     pub overrides: Overrides,
-    /// The proxy group shown on the overview, per profile.
-    #[serde(default)]
-    pub pinned_groups: BTreeMap<ProfileId, String>,
 }
 
 /// A secret for the `api` service: 16 random bytes in hex.
@@ -605,7 +601,7 @@ mod tests {
         let profiles = Profiles::open(data.path()).unwrap();
         assert_eq!(profiles.settings(), Settings::default());
         let overrides = Overrides { proxy_port: 2080, proxy_lan: true, api: ApiOverrides { secret: new_secret(), ..Default::default() }, ..Default::default() };
-        let settings = Settings { selected: Some(3), overrides, pinned_groups: [(3, "proxy".into())].into() };
+        let settings = Settings { selected: Some(3), overrides };
         profiles.save_settings(&settings).unwrap();
         assert_eq!(Profiles::open(data.path()).unwrap().settings(), settings);
     }

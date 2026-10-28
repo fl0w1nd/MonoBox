@@ -2,20 +2,21 @@
 //! name, kind, member count, a speed test and a disclosure arrow; expanded, its members are a grid
 //! of cards, collapsed a row of dots colored by delay.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use app_state::core::{Group, Item, Snapshot};
 use app_state::format;
-use gpui_kit::component::{Disableable, Icon, IconName, Theme, h_flex, v_flex};
+use gpui_kit::component::dialog::DialogEntrance;
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnimationExt, AnyElement, App, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Role, SharedString,
-    SpringAnimation, StatefulInteractiveElement, Styled, canvas, div, px, radians,
+    AnimationExt, AnyElement, App, AppContext, Context, ElementId, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Render, Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Window, canvas, div, px, radians,
 };
 
-use super::widgets::{AnyIcon, card, quiet_button, ui_spring};
+use super::widgets::{AnyIcon, card, centered_top, measure, node_background, quiet_button, ui_spring};
 use crate::model::Model;
 
 /// The narrowest a node card gets before the grid drops a column.
@@ -179,7 +180,12 @@ fn group(
         .grid()
         .grid_cols(columns)
         .gap(px(CARD_GAP))
-        .children(g.items.iter().enumerate().map(|(j, item)| node(model, (i, j), g, item, theme)));
+        .children(
+            g.items
+                .iter()
+                .enumerate()
+                .map(|(j, item)| node(model, SharedString::from(format!("node-{i}-{j}")), g, item, theme.background, theme)),
+        );
     let dots = h_flex()
         .flex_wrap()
         .gap(px(5.))
@@ -245,13 +251,12 @@ fn delay_text(delay: u32, theme: &Theme) -> impl IntoElement {
 }
 
 /// A member of an expanded group: its name, then its kind and delay.
-fn node(model: &Entity<Model>, id: (usize, usize), g: &Group, item: &Item, theme: &Theme) -> impl IntoElement {
+fn node(model: &Entity<Model>, id: impl Into<ElementId>, g: &Group, item: &Item, surface: Hsla, theme: &Theme) -> impl IntoElement {
     let selected = item.tag == g.selected;
     let clickable = g.selectable && !selected;
     let (model, group_tag, item_tag) = (model.clone(), g.tag.clone(), item.tag.clone());
-    let surface = theme.background;
     v_flex()
-        .id(SharedString::from(format!("node-{}-{}", id.0, id.1)))
+        .id(id)
         .role(Role::RadioButton)
         .aria_label(SharedString::from(item.tag.clone()))
         .aria_selected(selected)
@@ -278,6 +283,128 @@ fn node(model: &Entity<Model>, id: (usize, usize), g: &Group, item: &Item, theme
                 .child(div().flex_1().min_w_0().truncate().text_color(theme.muted_foreground).child(format::outbound_kind(&item.kind)))
                 .children(item.delay.map(|d| delay_text(d, theme))),
         )
+}
+
+/// Opens a centered dialog showing `tag`'s members and its speed test.
+pub fn open_dialog(model: Entity<Model>, tag: String, window: &mut Window, cx: &mut App) {
+    let view = cx.new(|cx| GroupDialog::new(model, tag, cx));
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let top = centered_top(window, view.read(cx).height.get() + 32.);
+        dialog.w(px(580.)).margin_top(top).entrance(DialogEntrance::FadeSlide).child(view.clone())
+    });
+}
+
+struct GroupDialog {
+    model: Entity<Model>,
+    tag: String,
+    scroll: ScrollHandle,
+    height: Rc<Cell<f32>>,
+}
+
+impl GroupDialog {
+    fn new(model: Entity<Model>, tag: String, cx: &mut Context<Self>) -> Self {
+        cx.observe(&model, |_, _, cx| cx.notify()).detach();
+        let rows = model
+            .read(cx)
+            .runtime
+            .groups
+            .iter()
+            .find(|g| g.tag == tag)
+            .map_or(1, |g| g.items.len().div_ceil(3).max(1));
+        let grid = (rows as f32 * 58. + rows.saturating_sub(1) as f32 * CARD_GAP).min(380.);
+        Self {
+            model,
+            tag,
+            scroll: ScrollHandle::new(),
+            height: Rc::new(Cell::new(36. + grid)),
+        }
+    }
+}
+
+impl Render for GroupDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let m = self.model.read(cx);
+        let Some(g) = m.runtime.groups.iter().find(|g| g.tag == self.tag) else {
+            window.defer(cx, |window, cx| window.close_dialog(cx));
+            return div().into_any_element();
+        };
+        let testing = m.runtime.testing.contains(&g.tag);
+        let test_model = self.model.clone();
+        let test_tag = g.tag.clone();
+        let test = h_flex()
+            .id("dialog-url-test")
+            .role(Role::Button)
+            .aria_label(SharedString::from(format!("测速 {}", g.tag)))
+            .flex_shrink_0()
+            .px_2()
+            .py_1()
+            .gap_1()
+            .rounded_md()
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.primary)
+            .child(Icon::new(AnyIcon::Zap).size(px(14.)))
+            .child("测速")
+            .when(testing, |el| el.opacity(0.35))
+            .when(!testing, |el| {
+                el.cursor_pointer().hover(|s| s.bg(theme.list_hover)).on_click(move |_, _, cx| {
+                    test_model.update(cx, |m, cx| m.url_test(&test_tag, cx))
+                })
+            });
+
+        let header = h_flex()
+            .pr_7()
+            .gap_2()
+            .child(div().min_w_0().truncate().text_base().font_weight(FontWeight::SEMIBOLD).child(g.tag.clone()))
+            .child(div().flex_shrink_0().text_xs().text_color(muted).child(format::outbound_kind(&g.kind)))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .min_w(px(24.))
+                    .px_2()
+                    .rounded_full()
+                    .bg(theme.foreground.opacity(0.06))
+                    .text_xs()
+                    .text_center()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(muted)
+                    .child(g.items.len().to_string()),
+            )
+            .child(div().flex_1())
+            .child(test);
+
+        let grid = div()
+            .id("dialog-nodes")
+            .role(Role::RadioGroup)
+            .aria_label(SharedString::from(g.tag.clone()))
+            .grid()
+            .grid_cols(3)
+            .gap(px(CARD_GAP))
+            .children(
+                g.items
+                    .iter()
+                    .enumerate()
+                    .map(|(j, item)| node(&self.model, SharedString::from(format!("dialog-node-{j}")), g, item, node_background(theme), theme)),
+            );
+
+        v_flex()
+            .relative()
+            .gap_3()
+            .child(measure(self.height.clone()))
+            .child(header)
+            .child(
+                div()
+                    .id("dialog-nodes-scroll")
+                    .max_h(px(380.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                    .child(grid),
+            )
+            .into_any_element()
+    }
 }
 
 /// A member of a collapsed group: a dot colored by its delay, grey untested; the selected one

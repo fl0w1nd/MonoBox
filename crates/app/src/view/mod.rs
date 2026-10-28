@@ -115,8 +115,7 @@ pub struct MainView {
     /// The selected profile's contents, on the overview while stopped and on the profiles page.
     preview: Entity<PreviewView>,
     profile_preview: Entity<PreviewView>,
-    pinned_scroll: ScrollHandle,
-    pinned_selection: Option<(Option<app_state::profiles::ProfileId>, String, usize)>,
+    groups_scroll: ScrollHandle,
     group_heights: proxies::Heights,
     page_scroll: [ScrollHandle; 9],
     visible_pages: Vec<Page>,
@@ -136,7 +135,7 @@ impl MainView {
         let profile_preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Profiles, cx));
         Self {
             model, page: Page::Overview, top_by: TopBy::Host, connections, logs, network_inputs, preview, profile_preview,
-            pinned_scroll: ScrollHandle::new(), pinned_selection: None, group_heights: Default::default(),
+            groups_scroll: ScrollHandle::new(), group_heights: Default::default(),
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             visible_pages: vec![Page::Overview], page_transition: None,
         }
@@ -203,6 +202,8 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
     (tokens.button_danger, tokens.button_danger_hover, tokens.button_danger_active) =
         (danger.into(), danger_pressed.into(), danger_pressed.into());
     tokens.switch = switch_track.into();
+    theme.motion.duration_normal = Duration::from_millis(150);
+    theme.motion.distance_short = gpui_kit::rems(0.45);
 }
 
 pub(crate) fn fatal_text(status: &proto::Status) -> &'static str {
@@ -387,7 +388,7 @@ impl MainView {
         };
         let model = self.model.clone();
         let busy = m.busy;
-        let proxy_pill = pill(if on { "系统代理 开" } else { "系统代理 关" }, proxy_color, theme)
+        let proxy_pill = pill("系统代理", proxy_color, theme)
             .id("system-proxy")
             .role(Role::Switch)
             .aria_label("系统代理")
@@ -408,7 +409,7 @@ impl MainView {
             (true, false, false) => theme.warning,
         };
         let model = self.model.clone();
-        let tun_pill = pill(if tun_on { "虚拟网卡 开" } else { "虚拟网卡 关" }, tun_color, theme)
+        let tun_pill = pill("虚拟网卡", tun_color, theme)
             .id("tun")
             .role(Role::Switch)
             .aria_label("虚拟网卡")
@@ -509,20 +510,6 @@ impl Render for MainView {
         let content_width = content_width(window);
         let m = self.model.read(cx);
         let theme = cx.theme();
-        let pinned_selection = (self.page == Page::Overview)
-            .then(|| m.pinned_group())
-            .flatten()
-            .and_then(|group| {
-                group.items.iter().position(|item| item.tag == group.selected)
-                    .map(|index| (m.settings.selected, group.tag.clone(), index))
-            });
-        // Reveal on selection/group/page changes; ordinary refreshes preserve manual scrolling.
-        if pinned_selection != self.pinned_selection {
-            if let Some((_, _, index)) = &pinned_selection {
-                self.pinned_scroll.scroll_to_item(*index);
-            }
-            self.pinned_selection = pinned_selection;
-        }
         // The lists scroll themselves; the other pages scroll as a whole.
         let scrolling = |page: Page, content: AnyElement| {
             // At least as tall as the pane, so a page can stretch a card over the space left.
@@ -538,7 +525,7 @@ impl Render for MainView {
             let active = page == self.page;
             let content = match page {
                 Page::Overview => {
-                    let content = overview::overview(&self.model, m, self.top_by, &self.pinned_scroll, &self.preview, theme, cx);
+                    let content = overview::overview(&self.model, m, self.top_by, &self.groups_scroll, &self.preview, theme, cx);
                     if m.connected() && m.runtime.traffic.is_none() {
                         v_flex().h_full().min_h_0().pb_5().child(content).into_any_element()
                     } else {

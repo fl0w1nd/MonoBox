@@ -3,6 +3,7 @@
 
 use app_state::{format, installer};
 use gpui_kit::component::button::ButtonVariant;
+use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::{Disableable, Icon, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -100,6 +101,7 @@ fn confirm_clean(model: Entity<Model>, window: &mut Window, cx: &mut App) {
         alert
             .confirm()
             .margin_top(centered_top(window, ALERT_HEIGHT))
+            .entrance(DialogEntrance::FadeSlide)
             .title(if running { "核心正在运行" } else { "清空工作目录？" })
             .description("清空节点选择、规则集等缓存，不可撤销")
             .ok_text(if running { "停止并清空" } else { "清空" })
