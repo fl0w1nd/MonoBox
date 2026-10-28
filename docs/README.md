@@ -10,7 +10,7 @@
 | [data-flow.md](design/data-flow.md) | 数据形态、启动时序、GUI 内部数据流、运行期 RPC |
 | [lifecycle.md](design/lifecycle.md) | 核心状态机、命令、意图、helperd 启停、GUI 连接 |
 | [runtime-config.md](design/runtime-config.md) | 运行配置改写规则 |
-| [system-proxy.md](design/system-proxy.md) | 系统代理的写入、journal、恢复、对账 |
+| [system-proxy.md](design/system-proxy.md) | 系统代理与系统 DNS 的写入、journal、恢复、对账 |
 | [configuration.md](design/configuration.md) | 配置库、写入路径与校验、远程下载、自动更新 |
 | [macos-helper.md](design/macos-helper.md) | Helper 的标识、launchd 任务、安装与卸载 |
 
@@ -26,6 +26,7 @@
 | [logs.md](design/ui/logs.md) | 日志 |
 | [profiles.md](design/ui/profiles.md) | 配置 |
 | [preview.md](design/ui/preview.md) | 配置预览 |
+| [network.md](design/ui/network.md) | 网络页 |
 | [core.md](design/ui/core.md) | 核心页 |
 | [system.md](design/ui/system.md) | 系统页 |
 | [events.md](design/ui/events.md) | 事件 |

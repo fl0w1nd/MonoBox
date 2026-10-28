@@ -1,17 +1,27 @@
-//! What the event capsule at the top of the window lists: things that went wrong, as they
-//! happened, newest first. Kept in memory for the GUI's run. For now only crashes: the core's,
-//! a lost connection to helperd, and the GUI's own from its last run.
+//! What the event capsule at the top of the window lists, as it happened, newest first. Kept in
+//! memory for the GUI's run. Errors: the core's crash, a lost connection to helperd, the GUI's
+//! own crash in its last run. Warnings: tun inbounds removed from a profile with the tun switch on.
 
 use helper_api::proto::CoreState;
+use singbox_config::Config;
 
 use crate::helper::Connection;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Warning,
+    Error,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
     pub id: u64,
     /// Unix ms.
     pub at: i64,
+    pub level: Level,
     pub title: String,
+    /// Shown on hover over the title.
+    pub tooltip: Option<&'static str>,
     pub detail: String,
     /// What the details dialog shows under it: the core's last stderr lines, the panic.
     pub log: Option<String>,
@@ -29,16 +39,50 @@ pub enum Logs {
 /// An event before it is recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
+    pub level: Level,
     pub title: &'static str,
+    pub tooltip: Option<&'static str>,
     pub detail: String,
     pub log: Option<String>,
     pub logs: Logs,
 }
 
 impl Report {
+    /// An error.
     fn new(title: &'static str, detail: String, log: Option<String>, logs: Logs) -> Self {
-        Self { title, detail, log: log.filter(|l| !l.trim().is_empty()), logs }
+        Self { level: Level::Error, title, tooltip: None, detail, log: log.filter(|l| !l.trim().is_empty()), logs }
     }
+}
+
+/// The tun inbounds a process just started without, with the tun switch on: all of the profile's
+/// but the first. `profile` is what was started, for the tags; without it the JSON Pointers stand
+/// in. Reported once per process.
+pub fn redundant_tun(before: &Connection, after: &Connection, profile: Option<&str>) -> Option<Report> {
+    let Connection::Connected { status: now, .. } = after else { return None };
+    let tun = now.tun.as_ref().filter(|_| now.state() == CoreState::Started)?;
+    let seen = matches!(before, Connection::Connected { status: was, .. } if was.generation == now.generation && was.state() == CoreState::Started);
+    if seen {
+        return None;
+    }
+    let removed: Vec<usize> = now.rewrites.iter().filter_map(|r| r.strip_prefix("remove /inbounds/")?.parse().ok()).collect();
+    if removed.is_empty() {
+        return None;
+    }
+    let config = profile.and_then(|p| Config::parse(p).ok());
+    let name = |index: usize| match config.as_ref().and_then(|c| c.inbounds.get(index)?.tag.clone()) {
+        Some(tag) => format!("\"{tag}\""),
+        None => format!("/inbounds/{index}"),
+    };
+    let kept = if tun.tag.is_empty() { "tun".to_owned() } else { format!("\"{}\"", tun.tag) };
+    let removed: Vec<String> = removed.into_iter().map(name).collect();
+    Some(Report {
+        level: Level::Warning,
+        title: "配置重写：移除冗余的 tun 配置",
+        tooltip: Some("系统不支持多个 tun 入站"),
+        detail: format!("保留 {kept}，移除 {}", removed.join("、")),
+        log: None,
+        logs: Logs::Helper,
+    })
 }
 
 /// The crash between two connection states, if there was one. `installing`: the user is
@@ -118,5 +162,28 @@ mod tests {
         assert_eq!(report.detail, "panicked at src/view/mod.rs:10:5:");
         assert_eq!(report.log.as_deref(), Some("panicked at src/view/mod.rs:10:5:\nboom"));
         assert_eq!(last_panic("garbage"), None);
+    }
+
+    #[test]
+    fn removed_tun_inbounds_are_one_warning_per_process() {
+        let profile = r#"{"inbounds": [{"type": "tun", "tag": "tun-a"}, {"type": "mixed"}, {"type": "tun", "tag": "tun-b"}, {"type": "tun"}]}"#;
+        let started = |generation, rewrites: &[&str]| {
+            let status = proto::Status {
+                state: CoreState::Started.into(),
+                generation,
+                rewrites: rewrites.iter().map(|r| r.to_string()).collect(),
+                tun: Some(proto::TunStatus { tag: "tun-a".into(), ..Default::default() }),
+                ..Default::default()
+            };
+            Connection::Connected { version: "1".into(), status }
+        };
+        let starting = connected(CoreState::Starting, 2, "");
+        let up = started(2, &["remove /inbounds/2", "remove /inbounds/3", "remove /log/output"]);
+        let report = redundant_tun(&starting, &up, Some(profile)).unwrap();
+        assert_eq!((report.level, report.title, report.tooltip), (Level::Warning, "配置重写：移除冗余的 tun 配置", Some("系统不支持多个 tun 入站")));
+        assert_eq!(report.detail, "保留 \"tun-a\"，移除 \"tun-b\"、/inbounds/3");
+        assert_eq!(redundant_tun(&up, &up, Some(profile)), None, "the same process");
+        assert_eq!(redundant_tun(&starting, &up, None).unwrap().detail, "保留 \"tun-a\"，移除 /inbounds/2、/inbounds/3");
+        assert_eq!(redundant_tun(&starting, &started(3, &["remove /log/output"]), Some(profile)), None, "nothing removed");
     }
 }

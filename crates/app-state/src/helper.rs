@@ -1,5 +1,5 @@
 //! The GUI's connection to helperd. Reconnects on its own (helperd restarts with launchd), follows
-//! the core status and the system proxy state, and runs commands. All of it lives on a tokio runtime; the GUI only reads the watch channels and awaits
+//! the core status, the system proxy and the system DNS, and runs commands. All of it lives on a tokio runtime; the GUI only reads the watch channels and awaits
 //! the command futures, which work from any executor.
 
 use std::future::Future;
@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use helper_api::HelperClient;
-use helper_api::proto::{self, Empty, SetSystemProxyRequest, StartRequest, SystemProxyState};
+use helper_api::proto::{self, Empty, SetSystemProxyRequest, StartRequest, SystemDnsState, SystemProxyState};
 use singbox_config::Overrides;
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -30,6 +30,7 @@ pub enum Connection {
 pub struct Helper {
     connection: watch::Receiver<Connection>,
     proxy: watch::Receiver<Option<SystemProxyState>>,
+    dns: watch::Receiver<Option<SystemDnsState>>,
     client: watch::Receiver<Option<Client>>,
     runtime: Handle,
 }
@@ -40,9 +41,11 @@ impl Helper {
         let (connection_tx, connection) = watch::channel(Connection::Connecting);
         let (client_tx, client) = watch::channel(None);
         let (proxy_tx, proxy) = watch::channel(None);
+        let (dns_tx, dns) = watch::channel(None);
         runtime.spawn(connect_loop(socket, connection_tx, client_tx));
-        runtime.spawn(proxy_loop(client.clone(), proxy_tx));
-        Self { connection, proxy, client, runtime: runtime.clone() }
+        runtime.spawn(follow(client.clone(), proxy_tx, |mut c| async move { c.watch_system_proxy(Empty {}).await }));
+        runtime.spawn(follow(client.clone(), dns_tx, |mut c| async move { c.watch_system_dns(Empty {}).await }));
+        Self { connection, proxy, dns, client, runtime: runtime.clone() }
     }
 
     pub fn connection(&self) -> watch::Receiver<Connection> {
@@ -54,21 +57,18 @@ impl Helper {
         self.proxy.clone()
     }
 
+    /// Where helperd put the tun inbound's DNS servers; `None` until connected.
+    pub fn system_dns(&self) -> watch::Receiver<Option<SystemDnsState>> {
+        self.dns.clone()
+    }
+
     pub fn set_system_proxy(&self, enabled: bool) -> impl Future<Output = Result<SystemProxyState, String>> + 'static {
         self.call(move |mut c| async move { c.set_system_proxy(SetSystemProxyRequest { enabled }).await })
     }
 
     /// Starts `profile` with `overrides`.
     pub fn start(&self, profile: String, overrides: &Overrides) -> impl Future<Output = Result<proto::Status, String>> + 'static {
-        let overrides = proto::Overrides {
-            proxy_port: overrides.proxy_port.into(),
-            proxy_lan: overrides.proxy_lan,
-            api_port: overrides.api.port.into(),
-            api_secret: overrides.api.secret.clone(),
-            api_lan: overrides.api.lan,
-            api_allow_origin: overrides.api.allow_origin.clone(),
-            api_allow_private_network: overrides.api.allow_private_network,
-        };
+        let overrides = proto::Overrides::from(overrides);
         self.call(move |mut c| async move { c.start(StartRequest { profile, overrides: Some(overrides) }).await })
     }
 
@@ -141,19 +141,23 @@ async fn connect_loop(socket: PathBuf, connection: watch::Sender<Connection>, cl
     }
 }
 
-/// Follows WatchSystemProxy while connected.
-async fn proxy_loop(mut client: watch::Receiver<Option<Client>>, proxy: watch::Sender<Option<SystemProxyState>>) {
+/// Follows one of helperd's watch streams (`open`) while connected; `None` while not.
+async fn follow<T, F, Fut>(mut client: watch::Receiver<Option<Client>>, state: watch::Sender<Option<T>>, open: F)
+where
+    F: Fn(Client) -> Fut,
+    Fut: Future<Output = Result<tonic::Response<tonic::Streaming<T>>, tonic::Status>>,
+{
     loop {
         let current = client.borrow_and_update().clone();
         let mut reconnected = false;
-        if let Some(mut current) = current
-            && let Ok(response) = current.watch_system_proxy(Empty {}).await
+        if let Some(current) = current
+            && let Ok(response) = open(current).await
         {
             let mut states = response.into_inner();
             loop {
                 tokio::select! {
-                    state = states.next() => match state {
-                        Some(Ok(state)) => { proxy.send_replace(Some(state)); }
+                    next = states.next() => match next {
+                        Some(Ok(next)) => { state.send_replace(Some(next)); }
                         _ => break,
                     },
                     changed = client.changed() => {
@@ -164,7 +168,7 @@ async fn proxy_loop(mut client: watch::Receiver<Option<Client>>, proxy: watch::S
                 }
             }
         }
-        proxy.send_replace(None);
+        state.send_replace(None);
         if !reconnected && client.changed().await.is_err() {
             return;
         }

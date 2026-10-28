@@ -1,10 +1,10 @@
-//! The system proxy follows the core.
+//! A network setting that follows the core: the system proxy, the system DNS.
 //!
-//! It is on while the switch is on and the core is `Started`, pointing at the inbound helperd
-//! injected, and restored as soon as either goes away. The GUI quitting or crashing changes
-//! neither. The supervisor hook restores before the core is stopped,
-//! and the generation it reports keeps the reconcile loop from pointing the proxy back at a core
-//! that is on its way down.
+//! It is in place while the setting wants it for the running core ([`Setting::want`]: the
+//! switch, the proxy port, the tun inbound) and the core is `Started`, and restored as soon as
+//! that goes away. The GUI quitting or crashing changes neither. The supervisor hook restores
+//! before the core is stopped, and the generation it reports keeps the reconcile loop from
+//! applying the setting again for a core that is on its way down.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,80 +12,80 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use crate::proxy::{Error, JournalStore, ProxyController, ProxySpec, ProxyStore, RestoreReport};
+use crate::service_settings::{Controller, Error, JournalStore, RestoreReport, Setting, SettingsStore};
 use crate::supervisor::{CoreState, DownReason, Hooks, Status};
 
-/// How often services that appeared while the proxy is on get covered.
+/// How often services that appeared while the setting is in place get covered.
 pub const COVER_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ProxyState {
+pub struct SettingState {
     /// The switch is on.
     pub requested: bool,
     /// Services our settings are on.
     pub applied: Vec<String>,
-    /// Why the requested proxy is not on, or what restoring left alone.
+    /// Why the wanted setting is not in place, or what restoring left alone.
     pub error: Option<String>,
 }
 
-struct Inner<S, J> {
-    controller: ProxyController<S, J>,
+struct Inner<T: Setting, S, J> {
+    controller: Controller<T, S, J>,
     /// Core generation the settings were applied for.
     applied: Option<u64>,
     /// Highest generation that went down; never applied again.
     dead: Option<u64>,
     /// Enabling failed for this (generation, switch epoch); not retried until either changes.
     failed: Option<(u64, u64)>,
-    state: watch::Sender<ProxyState>,
+    state: watch::Sender<SettingState>,
 }
 
-impl<S: ProxyStore, J: JournalStore> Inner<S, J> {
+impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Inner<T, S, J> {
     fn restore(&mut self) {
         self.applied = None;
         let result = self.controller.restore();
         self.state.send_modify(|state| {
             state.applied.clear();
-            state.error = restore_problem(&result);
+            state.error = restore_problem::<T>(&result);
         });
     }
 }
 
-fn restore_problem(result: &Result<RestoreReport, Error>) -> Option<String> {
+fn restore_problem<T: Setting>(result: &Result<RestoreReport, Error>) -> Option<String> {
     match result {
         Ok(report) if report.conflicts.is_empty() => {
             if !report.restored.is_empty() {
-                tracing::info!(services = ?report.restored, gone = ?report.gone, "system proxy restored");
+                tracing::info!(setting = T::ENTITY, services = ?report.restored, gone = ?report.gone, "restored");
             }
             None
         }
         Ok(report) => {
             let services: Vec<_> = report.conflicts.iter().map(|(name, _)| name.as_str()).collect();
-            tracing::warn!(conflicts = ?report.conflicts, "proxy settings changed by another program were left alone");
-            Some(format!("{} 的代理设置已被其他程序修改，未还原", services.join(", ")))
+            tracing::warn!(setting = T::ENTITY, conflicts = ?report.conflicts, "settings changed by another program were left alone");
+            Some(format!("{} 的{}已被其他程序修改，未还原", services.join(", "), T::NOUN))
         }
         Err(error) => {
-            tracing::error!(%error, "restoring the system proxy failed");
+            tracing::error!(setting = T::ENTITY, %error, "restoring failed");
             Some(error.to_string())
         }
     }
 }
 
-pub struct SystemProxy<S, J> {
-    inner: Arc<Mutex<Inner<S, J>>>,
+pub struct SystemSetting<T: Setting, S, J> {
+    inner: Arc<Mutex<Inner<T, S, J>>>,
     /// The switch and an epoch that changes every time it is set.
     switch: Arc<watch::Sender<(bool, u64)>>,
 }
 
-impl<S, J> Clone for SystemProxy<S, J> {
+impl<T: Setting, S, J> Clone for SystemSetting<T, S, J> {
     fn clone(&self) -> Self {
         Self { inner: self.inner.clone(), switch: self.switch.clone() }
     }
 }
 
-impl<S: ProxyStore + Send + 'static, J: JournalStore + Send + 'static> SystemProxy<S, J> {
+impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + Send + 'static> SystemSetting<T, S, J> {
     /// `enabled` is the switch as helperd last saved it.
-    pub fn new(controller: ProxyController<S, J>, enabled: bool) -> Self {
-        let (state, _) = watch::channel(ProxyState { requested: enabled, ..ProxyState::default() });
+    pub fn new(controller: Controller<T, S, J>, enabled: bool) -> Self {
+        let (state, _) = watch::channel(SettingState { requested: enabled, ..SettingState::default() });
         let inner = Inner { controller, applied: None, dead: None, failed: None, state };
         Self { inner: Arc::new(Mutex::new(inner)), switch: Arc::new(watch::channel((enabled, 0)).0) }
     }
@@ -98,11 +98,11 @@ impl<S: ProxyStore + Send + 'static, J: JournalStore + Send + 'static> SystemPro
     }
 
     /// The supervisor hook.
-    pub fn hooks(&self) -> ProxyHooks<S, J> {
-        ProxyHooks { inner: self.inner.clone() }
+    pub fn hooks(&self) -> SettingHooks<T, S, J> {
+        SettingHooks { inner: self.inner.clone() }
     }
 
-    pub fn state(&self) -> watch::Receiver<ProxyState> {
+    pub fn state(&self) -> watch::Receiver<SettingState> {
         self.inner.lock().unwrap().state.subscribe()
     }
 
@@ -139,8 +139,7 @@ impl<S: ProxyStore + Send + 'static, J: JournalStore + Send + 'static> SystemPro
         let alive = status.state == CoreState::Started && inner.dead.is_none_or(|dead| generation > dead);
         inner.state.send_if_modified(|state| std::mem::replace(&mut state.requested, on) != on);
 
-        let spec = status.proxy_port().map(ProxySpec::mixed);
-        let (true, true, Some(spec)) = (on, alive, spec) else {
+        let (true, Some(spec)) = (alive, T::want(status, on)) else {
             if inner.applied.is_some() {
                 inner.restore();
             }
@@ -154,10 +153,10 @@ impl<S: ProxyStore + Send + 'static, J: JournalStore + Send + 'static> SystemPro
             match inner.controller.cover_new_services() {
                 Ok(added) if added.is_empty() => {}
                 Ok(added) => {
-                    tracing::info!(services = ?added, "system proxy extended to new services");
+                    tracing::info!(setting = T::ENTITY, services = ?added, "extended to new services");
                     inner.state.send_modify(|state| state.applied.extend(added));
                 }
-                Err(error) => tracing::warn!(%error, "covering new network services failed"),
+                Err(error) => tracing::warn!(setting = T::ENTITY, %error, "covering new network services failed"),
             }
             return;
         }
@@ -168,7 +167,7 @@ impl<S: ProxyStore + Send + 'static, J: JournalStore + Send + 'static> SystemPro
             inner.restore();
         }
         let result = match inner.controller.enable(&spec) {
-            Err(Error::RecoveryPending) => {
+            Err(Error::RecoveryPending { .. }) => {
                 // An earlier change was never restored (crash): put it back, then apply.
                 inner.restore();
                 inner.controller.enable(&spec)
@@ -177,7 +176,7 @@ impl<S: ProxyStore + Send + 'static, J: JournalStore + Send + 'static> SystemPro
         };
         match result {
             Ok(services) => {
-                tracing::info!(?services, ?spec, "system proxy on");
+                tracing::info!(setting = T::ENTITY, ?services, ?spec, "applied");
                 inner.applied = Some(generation);
                 inner.failed = None;
                 inner.state.send_modify(|state| {
@@ -186,7 +185,7 @@ impl<S: ProxyStore + Send + 'static, J: JournalStore + Send + 'static> SystemPro
                 });
             }
             Err(error) => {
-                tracing::error!(%error, "turning the system proxy on failed");
+                tracing::error!(setting = T::ENTITY, %error, "applying failed");
                 inner.failed = Some((generation, epoch));
                 inner.state.send_modify(|state| {
                     state.applied.clear();
@@ -197,16 +196,16 @@ impl<S: ProxyStore + Send + 'static, J: JournalStore + Send + 'static> SystemPro
     }
 }
 
-pub struct ProxyHooks<S, J> {
-    inner: Arc<Mutex<Inner<S, J>>>,
+pub struct SettingHooks<T: Setting, S, J> {
+    inner: Arc<Mutex<Inner<T, S, J>>>,
 }
 
-impl<S: ProxyStore + Send + 'static, J: JournalStore + Send + 'static> Hooks for ProxyHooks<S, J> {
+impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + Send + 'static> Hooks for SettingHooks<T, S, J> {
     fn core_going_down(&mut self, reason: DownReason, generation: u64) {
         let mut inner = self.inner.lock().unwrap();
         inner.dead = inner.dead.max(Some(generation));
         if inner.applied.is_some() {
-            tracing::info!(?reason, generation, "core going down, restoring the system proxy");
+            tracing::info!(setting = T::ENTITY, ?reason, generation, "core going down, restoring");
             inner.restore();
         }
     }
@@ -219,7 +218,11 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::proxy::{Journal, NetworkService, ProxyDict, StoreError};
+    use crate::dns::{Dns, DnsSpec};
+    use crate::proxy::{Proxies, ProxySpec};
+    use crate::service_settings::{Dict as ProxyDict, Journal, NetworkService, StoreError};
+    use crate::supervisor::testing::status;
+    use crate::supervisor::{DnsMode, TunFacts};
 
     #[derive(Clone, Default)]
     struct Store(Arc<Mutex<BTreeMap<String, ProxyDict>>>);
@@ -232,14 +235,14 @@ mod tests {
         }
     }
 
-    impl ProxyStore for Store {
+    impl SettingsStore for Store {
         fn services(&self) -> Result<Vec<NetworkService>, StoreError> {
             Ok(self.0.lock().unwrap().keys().map(|id| NetworkService { id: id.clone(), name: id.clone() }).collect())
         }
-        fn read(&self, id: &str) -> Result<Option<ProxyDict>, StoreError> {
+        fn read(&self, _: &str, id: &str) -> Result<Option<ProxyDict>, StoreError> {
             Ok(self.0.lock().unwrap().get(id).cloned())
         }
-        fn write(&mut self, changes: &[(String, ProxyDict)]) -> Result<(), StoreError> {
+        fn write(&mut self, _: &str, changes: &[(String, ProxyDict)]) -> Result<(), StoreError> {
             let mut services = self.0.lock().unwrap();
             for (id, dict) in changes {
                 if let Some(current) = services.get_mut(id) {
@@ -250,14 +253,20 @@ mod tests {
         }
     }
 
-    #[derive(Clone, Default)]
-    struct MemJournal(Arc<Mutex<Option<Journal>>>);
+    #[derive(Clone)]
+    struct MemJournal<Spec>(Arc<Mutex<Option<Journal<Spec>>>>);
 
-    impl JournalStore for MemJournal {
-        fn load(&self) -> Result<Option<Journal>, StoreError> {
+    impl<Spec> Default for MemJournal<Spec> {
+        fn default() -> Self {
+            Self(Arc::default())
+        }
+    }
+
+    impl<Spec: Clone> JournalStore<Spec> for MemJournal<Spec> {
+        fn load(&self) -> Result<Option<Journal<Spec>>, StoreError> {
             Ok(self.0.lock().unwrap().clone())
         }
-        fn save(&mut self, journal: &Journal) -> Result<(), StoreError> {
+        fn save(&mut self, journal: &Journal<Spec>) -> Result<(), StoreError> {
             *self.0.lock().unwrap() = Some(journal.clone());
             Ok(())
         }
@@ -267,34 +276,19 @@ mod tests {
         }
     }
 
-    fn status(state: CoreState, generation: u64, port: Option<u16>) -> Status {
-        Status {
-            state,
-            generation,
-            endpoint: None,
-            core_version: None,
-            pid: None,
-            rewrites: Vec::new(),
-            overrides: port.map(|proxy_port| crate::supervisor::Overrides { proxy_port, ..Default::default() }),
-            last_exit: None,
-            last_error: None,
-            crashed: false,
-        }
-    }
-
     struct Fixture {
         store: Store,
-        journal: MemJournal,
-        proxy: SystemProxy<Store, MemJournal>,
+        journal: MemJournal<ProxySpec>,
+        proxy: SystemSetting<Proxies, Store, MemJournal<ProxySpec>>,
         status: watch::Sender<Status>,
-        state: watch::Receiver<ProxyState>,
+        state: watch::Receiver<SettingState>,
     }
 
     fn fixture() -> Fixture {
         let store = Store::default();
         store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
         let journal = MemJournal::default();
-        let proxy = SystemProxy::new(ProxyController::new(store.clone(), journal.clone()), false);
+        let proxy = SystemSetting::new(Controller::new(store.clone(), journal.clone()), false);
         let (status, rx) = watch::channel(status(CoreState::Stopped, 0, None));
         proxy.spawn(rx);
         let state = proxy.state();
@@ -364,7 +358,7 @@ mod tests {
     async fn a_saved_switch_applies_once_the_core_starts() {
         let store = Store::default();
         store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
-        let proxy = SystemProxy::new(ProxyController::new(store.clone(), MemJournal::default()), true);
+        let proxy = SystemSetting::<Proxies, _, _>::new(Controller::new(store.clone(), MemJournal::default()), true);
         let (status_tx, rx) = watch::channel(status(CoreState::Starting, 1, Some(7890)));
         proxy.spawn(rx);
         let mut state = proxy.state();
@@ -382,7 +376,7 @@ mod tests {
     async fn leftover_journal_is_restored_before_enabling() {
         let mut f = fixture();
         // A previous helperd died with the proxy on at port 1111.
-        let mut stale = ProxyController::new(f.store.clone(), f.journal.clone());
+        let mut stale = Controller::<Proxies, _, _>::new(f.store.clone(), f.journal.clone());
         stale.enable(&ProxySpec::mixed(1111)).unwrap();
 
         f.proxy.set_enabled(true);
@@ -405,5 +399,34 @@ mod tests {
         tokio::time::sleep(COVER_INTERVAL).await;
         f.state.wait_for(|s| s.applied.len() == 2).await.unwrap();
         assert_eq!(f.store.http_port("ethernet"), Some(json!(7890)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dns_follows_the_tun_inbound_without_a_switch() {
+        let store = Store::default();
+        store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
+        let dns = SystemSetting::<Dns, _, _>::new(Controller::new(store.clone(), MemJournal::<DnsSpec>::default()), true);
+        let (status_tx, rx) = watch::channel(status(CoreState::Started, 1, Some(7890)));
+        dns.spawn(rx);
+        let mut state = dns.state();
+        settle().await;
+        assert!(store.0.lock().unwrap()["wifi"].is_empty(), "no tun inbound");
+
+        let tun = TunFacts { tag: None, address: vec!["172.19.0.1/30".into()], dns_mode: DnsMode::Hijack, dns_address: vec!["172.19.0.2".into()] };
+        status_tx.send_modify(|s| {
+            s.generation = 2;
+            s.tun = Some(tun);
+        });
+        state.wait_for(|s| !s.applied.is_empty()).await.unwrap();
+        assert_eq!(store.0.lock().unwrap()["wifi"]["ServerAddresses"], json!(["172.19.0.2"]));
+
+        dns.hooks().core_going_down(DownReason::Replace, 2);
+        assert!(store.0.lock().unwrap()["wifi"].is_empty(), "restored before the core goes");
+        status_tx.send_modify(|s| {
+            s.generation = 3;
+            s.tun = None;
+        });
+        settle().await;
+        assert!(store.0.lock().unwrap()["wifi"].is_empty());
     }
 }

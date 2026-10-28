@@ -1,6 +1,6 @@
 //! Supervisor behavior against a fake sing-box. A profile picks the fake's behavior through the
 //! tag of its first outbound: "ok", "bad-check", "dies-on-start", "never-ready", "slow-ready"
-//! (answers 2 s after spawning), "ignores-sigterm".
+//! (answers 2 s after spawning), "ignores-sigterm", "no-tun" (dies on start with a tun inbound).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -62,7 +62,11 @@ impl Fake {
 
 fn behavior(runtime_config: &str) -> String {
     let config: Value = serde_json::from_str(runtime_config).unwrap();
-    config["outbounds"][0]["tag"].as_str().unwrap_or("ok").to_owned()
+    let tun = config["inbounds"].as_array().is_some_and(|inbounds| inbounds.iter().any(|i| i["type"] == "tun"));
+    match config["outbounds"][0]["tag"].as_str().unwrap_or("ok") {
+        "no-tun" if tun => "dies-on-start".into(),
+        tag => tag.to_owned(),
+    }
 }
 
 fn api_port(runtime_config: &str) -> u16 {
@@ -253,6 +257,34 @@ async fn replacement_that_fails_rolls_back_to_the_last_good_config() {
     assert_eq!(h.intent().last_good, Some(profile("ok")));
     // The old core (1) is replaced, the new one (2) fails, the rollback is 3.
     assert_eq!(h.downs.take_with_generations(), [(DownReason::Replace, 1), (DownReason::Exited, 2)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn turning_tun_on_that_fails_rolls_back_to_tun_off() {
+    let h = Harness::new();
+    h.handle.start(profile("no-tun"), prefer(PORT)).await.unwrap();
+    let mut tun = prefer(PORT);
+    tun.tun.enabled = true;
+    assert!(matches!(h.handle.start(profile("no-tun"), tun).await, Err(Error::Start(_))));
+
+    let status = h.status();
+    assert_eq!(status.state, CoreState::Started, "running without tun again");
+    assert_eq!(status.generation, 3);
+    assert!(!status.overrides.unwrap().tun.enabled);
+    assert_eq!(status.tun, None);
+    assert_eq!(h.intent().overrides, Some(prefer(PORT)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn tun_on_reports_the_kept_inbound() {
+    let h = Harness::new();
+    let mut tun = prefer(PORT);
+    tun.tun.enabled = true;
+    let status = h.handle.start(profile("ok"), tun.clone()).await.unwrap();
+    let facts = status.tun.unwrap();
+    assert_eq!(facts.tag.as_deref(), Some("tun-in"));
+    assert_eq!(facts.dns_address, ["172.19.0.2", "fdfe:dcba:9876::2"]);
+    assert_eq!(h.intent().overrides, Some(tun));
 }
 
 #[tokio::test(start_paused = true)]

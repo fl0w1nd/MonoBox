@@ -5,15 +5,18 @@ mod api;
 mod cache_file;
 mod inbounds;
 mod log;
+mod route;
+mod tun;
 
 use std::path::Path;
 
 use serde_json::Value;
 
-use crate::{Config, Overrides};
+use crate::{Config, DnsMode, Overrides};
 
 pub use api::API_SERVICE_TAG;
 pub use inbounds::SYSTEM_PROXY_TAG;
+pub use tun::TUN_TAG;
 
 /// What one process start decides.
 #[derive(Debug, Clone)]
@@ -27,6 +30,25 @@ pub struct Context<'a> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
     pub rewrites: Vec<Rewrite>,
+    pub facts: Facts,
+}
+
+/// What the runtime config sets up, as the rest of helperd and the GUI need to know it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// Set when the runtime config has a tun inbound.
+    pub tun: Option<TunFacts>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TunFacts {
+    pub tag: Option<String>,
+    /// Prefixes, as in the inbound's `address`.
+    pub address: Vec<String>,
+    pub dns_mode: DnsMode,
+    /// What the core answers DNS on: the inbound's `dns_address`, or the address after the first
+    /// IPv4 and the first IPv6 address.
+    pub dns_address: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -37,7 +59,8 @@ pub struct Output {
 
 type Rule = fn(&mut Config, &Context, &mut Report);
 
-const RULES: [Rule; 4] = [api::apply, inbounds::apply, log::apply, cache_file::apply];
+/// `inbounds` runs before `tun`, which removes inbounds: rewrites name the profile's indices.
+const RULES: [Rule; 6] = [api::apply, inbounds::apply, tun::apply, route::apply, log::apply, cache_file::apply];
 
 pub fn apply(mut config: Config, ctx: &Context) -> Output {
     let mut report = Report::default();
@@ -52,10 +75,23 @@ pub fn apply(mut config: Config, ctx: &Context) -> Output {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rewrite {
     RemovedApiTls { service: usize },
+    /// Every tun inbound with the tun switch off; all but the first with it on.
     RemovedTun { inbound: usize },
+    TunField { inbound: usize, change: TunChange },
+    EnabledAutoDetectInterface,
     DisabledSetSystemProxy { inbound: usize },
     RemovedLogOutput { output: String },
     MovedCacheFile { from: Option<String>, to: String },
+}
+
+/// A value of the profile's tun inbound that the kept inbound does not keep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TunChange {
+    EnabledAutoRoute,
+    RemovedInterfaceName,
+    RemovedPlatform,
+    ReplacedAddress(Vec<String>),
+    ReplacedDnsMode(DnsMode),
 }
 
 /// One JSON Patch (RFC 6902) operation per change, at a JSON Pointer into the profile:
@@ -65,6 +101,14 @@ impl std::fmt::Display for Rewrite {
         match self {
             Self::RemovedApiTls { service } => write!(f, "remove /services/{service}/tls"),
             Self::RemovedTun { inbound } => write!(f, "remove /inbounds/{inbound}"),
+            Self::TunField { inbound, change } => match change {
+                TunChange::EnabledAutoRoute => write!(f, "replace /inbounds/{inbound}/auto_route true"),
+                TunChange::RemovedInterfaceName => write!(f, "remove /inbounds/{inbound}/interface_name"),
+                TunChange::RemovedPlatform => write!(f, "remove /inbounds/{inbound}/platform"),
+                TunChange::ReplacedAddress(address) => write!(f, "replace /inbounds/{inbound}/address {}", Value::from(address.clone())),
+                TunChange::ReplacedDnsMode(mode) => write!(f, "replace /inbounds/{inbound}/dns_mode \"{}\"", mode.as_str()),
+            },
+            Self::EnabledAutoDetectInterface => write!(f, "replace /route/auto_detect_interface true"),
             Self::DisabledSetSystemProxy { inbound } => write!(f, "remove /inbounds/{inbound}/set_system_proxy"),
             Self::RemovedLogOutput { .. } => write!(f, "remove /log/output"),
             Self::MovedCacheFile { from, to } => {
@@ -90,7 +134,7 @@ pub(crate) mod testing {
 
     use serde_json::Value;
 
-    use super::{Context, Rewrite, apply};
+    use super::{Context, Output, Rewrite, apply};
     use crate::{ApiOverrides, Config, Overrides};
 
     pub const CACHE_FILE: &str = "/Library/Application Support/gpui-box/core/cache.db";
@@ -99,8 +143,12 @@ pub(crate) mod testing {
         Overrides { proxy_port: 7890, api: ApiOverrides { port: 9090, secret: "s3cret".into(), ..Default::default() }, ..Default::default() }
     }
 
+    pub fn output(profile: &str, overrides: &Overrides) -> Output {
+        apply(Config::parse(profile).unwrap(), &Context { overrides, cache_file: Path::new(CACHE_FILE) })
+    }
+
     pub fn rewrite_with(profile: &str, overrides: &Overrides) -> (Value, Vec<Rewrite>) {
-        let output = apply(Config::parse(profile).unwrap(), &Context { overrides, cache_file: Path::new(CACHE_FILE) });
+        let output = output(profile, overrides);
         (serde_json::from_str(&output.config.to_json()).unwrap(), output.report.rewrites)
     }
 

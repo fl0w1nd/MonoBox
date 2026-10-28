@@ -16,7 +16,7 @@ use app_state::format;
 use app_state::profiles::{self as profiles, DEFAULT_API_PORT, DEFAULT_ID, DEFAULT_PROXY_PORT, Overrides, Place, Profile, ProfileId, Profiles, Remote, Settings, Source};
 use app_state::remote::{self, Downloader};
 use gpui_kit::{ClipboardItem, Context, PathPromptOptions, SharedString, Task};
-use helper_api::proto::{CoreState, SystemProxyState, WorkingDirectory};
+use helper_api::proto::{CoreState, SystemDnsState, SystemProxyState, WorkingDirectory};
 use tokio::sync::watch;
 
 pub struct Model {
@@ -29,6 +29,8 @@ pub struct Model {
     pub connection: Connection,
     /// `None` while the switch is off.
     pub proxy: Option<SystemProxyState>,
+    /// Where helperd put the tun inbound's DNS servers; `None` until connected.
+    pub dns: Option<SystemDnsState>,
     /// Traffic, groups and mode of the running core; empty while none runs.
     pub runtime: Snapshot,
     /// The core's connection table and log, borrowed when rendering (too large to copy on every
@@ -65,6 +67,10 @@ pub struct Model {
     /// What went wrong, newest first (the event capsule).
     pub events: Vec<Event>,
     next_event: u64,
+    /// The profile content of the last Start, for the tags events name.
+    started: Option<String>,
+    /// Details of the tun warnings shown in this run; each is shown once.
+    tun_warnings: HashSet<String>,
 }
 
 pub struct Preview {
@@ -130,6 +136,11 @@ impl Model {
             if let Some(report) = events::crash(&m.connection, &c, m.installing) {
                 m.record(format::now_ms(), report);
             }
+            if let Some(report) = events::redundant_tun(&m.connection, &c, m.started.as_deref())
+                && m.tun_warnings.insert(report.detail.clone())
+            {
+                m.record(format::now_ms(), report);
+            }
             let reconnected = matches!(c, Connection::Connected { .. }) && !m.connected();
             m.connection = c;
             if reconnected {
@@ -138,6 +149,7 @@ impl Model {
             }
         });
         mirror(helper.system_proxy(), cx, |m, p, _| m.proxy = p);
+        mirror(helper.system_dns(), cx, |m, d, _| m.dns = d);
         mirror(core.snapshot(), cx, |m, s, _| m.runtime = s);
         watch_changes(core.connections(), cx);
         let mut settings = profiles.settings();
@@ -149,6 +161,7 @@ impl Model {
         let mut model = Self {
             connection: helper.connection().borrow().clone(),
             proxy: None,
+            dns: None,
             runtime: Snapshot::default(),
             connections: core.connections(),
             logs: core.logs(),
@@ -173,6 +186,8 @@ impl Model {
             checks: HashMap::new(),
             events: Vec::new(),
             next_event: 0,
+            started: None,
+            tun_warnings: HashSet::new(),
         };
         if let Some((at, report)) = last_panic.and_then(events::last_panic) {
             model.record(at, report);
@@ -190,8 +205,8 @@ impl Model {
 
     fn record(&mut self, at: i64, report: Report) {
         tracing::warn!(title = report.title, detail = report.detail, "event");
-        let Report { title, detail, log, logs } = report;
-        self.events.insert(0, Event { id: self.next_event, at, title: title.to_owned(), detail, log, logs });
+        let Report { level, title, tooltip, detail, log, logs } = report;
+        self.events.insert(0, Event { id: self.next_event, at, level, title: title.to_owned(), tooltip, detail, log, logs });
         self.next_event += 1;
     }
 
@@ -852,6 +867,12 @@ impl Model {
     }
 
     fn start_with(&mut self, done: String, cx: &mut Context<Self>) {
+        self.start_or(done, |_| {}, cx);
+    }
+
+    /// Starts the selected profile with the settings; `failed` runs when helperd refuses or the
+    /// start fails.
+    fn start_or(&mut self, done: String, failed: impl FnOnce(&mut Self) + 'static, cx: &mut Context<Self>) {
         let Some(id) = self.settings.selected else {
             self.fail("未选择配置");
             cx.notify();
@@ -859,8 +880,9 @@ impl Model {
         };
         match self.profiles.read(id) {
             Ok(profile) => {
+                self.started = Some(profile.clone());
                 let call = self.helper.start(profile, &self.settings.overrides);
-                self.run(call, done, cx);
+                self.run_or(call, done, failed, cx);
             }
             Err(error) => {
                 self.fail(error.to_string());
@@ -895,6 +917,45 @@ impl Model {
     pub fn set_system_proxy(&mut self, on: bool, cx: &mut Context<Self>) {
         let call = self.helper.set_system_proxy(on);
         self.report(async move { call.await.map(drop) }, cx);
+    }
+
+    /// The tun switch. A running core is replaced right away, with every setting as it is now; if
+    /// turning it on fails, the switch goes back off. With the core stopped it is only saved.
+    pub fn set_tun(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.set_overrides(|o| o.tun.enabled = on, cx);
+        if self.running() {
+            let done = if on { "已开启虚拟网卡" } else { "已关闭虚拟网卡" };
+            let failed = move |m: &mut Self| {
+                if on {
+                    m.settings.overrides.tun.enabled = false;
+                    m.save_settings();
+                }
+            };
+            self.start_or(done.into(), failed, cx);
+        }
+    }
+
+    /// The tun inbound's other settings: a running core with the switch on is replaced right away.
+    pub fn set_tun_overrides(&mut self, change: impl FnOnce(&mut app_state::profiles::TunOverrides), cx: &mut Context<Self>) {
+        let before = self.settings.overrides.tun.clone();
+        self.set_overrides(|o| change(&mut o.tun), cx);
+        let tun = &self.settings.overrides.tun;
+        if *tun != before && tun.enabled && self.running() {
+            self.start_or("已应用虚拟网卡设置".into(), |_| {}, cx);
+        }
+    }
+
+    /// The tun switch as saved; the running core has it when its status has a tun inbound.
+    pub fn tun_on(&self) -> bool {
+        self.settings.overrides.tun.enabled
+    }
+
+    /// The running core's tun inbound.
+    pub fn running_tun(&self) -> Option<&helper_api::proto::TunStatus> {
+        match &self.connection {
+            Connection::Connected { status, .. } if self.running() => status.tun.as_ref(),
+            _ => None,
+        }
     }
 
     /// Takes effect at the next start.
@@ -1088,6 +1149,17 @@ impl Model {
         done: impl Into<SharedString> + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.run_or(call, done, |_| {}, cx);
+    }
+
+    /// `run`, with `failed` applied to the model on failure.
+    fn run_or<T: 'static>(
+        &mut self,
+        call: impl Future<Output = Result<T, String>> + 'static,
+        done: impl Into<SharedString> + 'static,
+        failed: impl FnOnce(&mut Self) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         self.busy = true;
         self.message = None;
         cx.notify();
@@ -1097,7 +1169,10 @@ impl Model {
                 m.busy = false;
                 match result {
                     Ok(_) => m.say(done, cx),
-                    Err(error) => m.fail(error),
+                    Err(error) => {
+                        failed(m);
+                        m.fail(error);
+                    }
                 }
                 cx.notify();
             })

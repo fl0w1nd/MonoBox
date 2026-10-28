@@ -3,19 +3,19 @@
 //! Runs as a root LaunchDaemon with KeepAlive. Owns the sing-box child and the system proxy,
 //! and serves the GUI of one user (the owner given at install) on a Unix socket.
 //!
-//! Startup puts back any proxy settings an earlier helperd left behind before resuming the
-//! core. SIGTERM (launchctl bootout, the Background Items switch, shutdown) stops the core, which
-//! restores the proxy first, and exits; the plist's ExitTimeOut must exceed that budget.
+//! Startup puts back any proxy and DNS settings an earlier helperd left behind before resuming
+//! the core. SIGTERM (launchctl bootout, the Background Items switch, shutdown) stops the core,
+//! which restores both first, and exits; the plist's ExitTimeOut must exceed that budget.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use helperd::core::SingBox;
 use helperd::service::{HelperServer, HelperService, incoming, listen};
-use lifecycle::proxy::ProxyController;
+use lifecycle::service_settings::Controller;
 use lifecycle::state_file::JsonFile;
 use lifecycle::supervisor::{Policy, Supervisor};
-use lifecycle::system_proxy::SystemProxy;
+use lifecycle::system_setting::SystemSetting;
 use tokio::signal::unix::{SignalKind, signal};
 
 const USAGE: &str = "usage: gpui-box-helper --owner-uid <uid> [--socket <path>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>]
@@ -138,8 +138,8 @@ fn init_logging(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>>
 }
 
 #[cfg(target_os = "macos")]
-fn proxy_store() -> helperd::macos::proxy_store::ScPreferencesStore {
-    helperd::macos::proxy_store::ScPreferencesStore
+fn settings_store() -> helperd::macos::settings_store::ScPreferencesStore {
+    helperd::macos::settings_store::ScPreferencesStore
 }
 
 async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
@@ -155,27 +155,33 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         tracing::error!(%error, "unreadable system proxy switch, treating as off");
         None
     });
-    let journal = JsonFile::new(args.state_dir.join("proxy-journal.json"));
-    let proxy = SystemProxy::new(ProxyController::new(proxy_store(), journal), enabled.unwrap_or(false));
-    if let Some(problem) = proxy.restore() {
-        tracing::warn!(problem, "startup proxy recovery");
+    let proxy_journal = JsonFile::new(args.state_dir.join("proxy-journal.json"));
+    let proxy = SystemSetting::new(Controller::new(settings_store(), proxy_journal), enabled.unwrap_or(false));
+    // DNS follows the core's tun inbound alone: its switch stays on.
+    let dns_journal = JsonFile::new(args.state_dir.join("dns-journal.json"));
+    let dns = SystemSetting::new(Controller::new(settings_store(), dns_journal), true);
+    for (what, problem) in [("proxy", proxy.restore()), ("dns", dns.restore())] {
+        if let Some(problem) = problem {
+            tracing::warn!(what, problem, "startup recovery");
+        }
     }
 
     let core = Supervisor::spawn(
         SingBox { binary: args.core.clone(), work_dir: work_dir.clone() },
-        proxy.hooks(),
+        (proxy.hooks(), dns.hooks()),
         Policy::default(),
         &args.state_dir,
         work_dir.clone(),
     );
     proxy.spawn(core.status());
+    dns.spawn(core.status());
 
     if let Some(dir) = args.socket.parent() {
         std::fs::create_dir_all(dir)?;
         std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
     }
     let listener = listen(&args.socket, args.owner_uid)?;
-    let service = HelperService { core: core.clone(), proxy: proxy.clone(), switch };
+    let service = HelperService { core: core.clone(), proxy: proxy.clone(), dns: dns.clone(), switch };
     let server = tonic::transport::Server::builder()
         .add_service(HelperServer::new(service))
         .serve_with_incoming(incoming(listener, args.owner_uid));
@@ -189,10 +195,12 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         _ = int.recv() => Ok(()),
     };
     tracing::info!("shutting down");
-    // Stops the core and keeps the running intent; the hook restores the proxy first.
+    // Stops the core and keeps the running intent; the hooks restore the proxy and DNS first.
     core.shutdown().await;
-    if let Some(problem) = proxy.restore() {
-        tracing::warn!(problem, "shutdown proxy restore");
+    for (what, problem) in [("proxy", proxy.restore()), ("dns", dns.restore())] {
+        if let Some(problem) = problem {
+            tracing::warn!(what, problem, "shutdown restore");
+        }
     }
     let _ = std::fs::remove_file(&args.socket);
     tracing::info!("bye");

@@ -1,7 +1,9 @@
-//! System proxy settings through SCPreferences (`/Library/Preferences/SystemConfiguration`).
+//! Network service settings (`Proxies`, `DNS`) through SCPreferences
+//! (`/Library/Preferences/SystemConfiguration`).
 //!
-//! Reading works for any user; writing needs root (SCPreferencesLock fails with 1003 otherwise). Unlike `networksetup`, writing the whole `Proxies`
-//! dictionary gives back exactly what was there, including keys networksetup leaves behind.
+//! Reading works for any user; writing needs root (SCPreferencesLock fails with 1003 otherwise).
+//! Unlike `networksetup`, writing a whole entity dictionary gives back exactly what was there,
+//! including keys networksetup leaves behind. After a `DNS` write the resolver caches are flushed.
 //!
 //! Every call opens a fresh session: SCPreferences caches the plist, and a stale session cannot
 //! be locked.
@@ -18,7 +20,7 @@ use core_foundation_sys::base::{Boolean, CFAllocatorRef, CFTypeRef, kCFAllocator
 use core_foundation_sys::dictionary::CFDictionaryRef;
 use core_foundation_sys::number::CFNumberIsFloatType;
 use core_foundation_sys::string::CFStringRef;
-use lifecycle::proxy::{NetworkService, ProxyDict, ProxyStore, StoreError};
+use lifecycle::service_settings::{Dict, NetworkService, SettingsStore, StoreError};
 use serde_json::{Map, Number, Value};
 
 #[allow(non_camel_case_types)]
@@ -107,10 +109,10 @@ impl Session {
     }
 }
 
-/// Proxy settings of the network services of the current location.
+/// Settings of the network services of the current location.
 pub struct ScPreferencesStore;
 
-impl ProxyStore for ScPreferencesStore {
+impl SettingsStore for ScPreferencesStore {
     /// Enabled, visible, Ethernet-type services (Wi-Fi, Ethernet, bridges, iPhone USB) of the
     /// current set, in service order. VPN-type services are left alone.
     fn services(&self) -> Result<Vec<NetworkService>, StoreError> {
@@ -148,27 +150,27 @@ impl ProxyStore for ScPreferencesStore {
         Ok(services)
     }
 
-    fn read(&self, id: &str) -> Result<Option<ProxyDict>, StoreError> {
+    fn read(&self, entity: &str, id: &str) -> Result<Option<Dict>, StoreError> {
         let prefs = Session::open()?;
         if prefs.path(&format!("/NetworkServices/{id}")).is_none() {
             return Ok(None);
         }
-        Ok(Some(prefs.path_json(&format!("/NetworkServices/{id}/Proxies"))?.unwrap_or_default()))
+        Ok(Some(prefs.path_json(&format!("/NetworkServices/{id}/{entity}"))?.unwrap_or_default()))
     }
 
     /// Writes all changes in one locked commit, then applies them. Services that disappeared
-    /// are skipped rather than recreated. An empty dictionary removes the `Proxies` key.
-    fn write(&mut self, changes: &[(String, ProxyDict)]) -> Result<(), StoreError> {
+    /// are skipped rather than recreated. An empty dictionary removes the entity's key.
+    fn write(&mut self, entity: &str, changes: &[(String, Dict)]) -> Result<(), StoreError> {
         let prefs = Session::open()?;
         // SAFETY: valid session; waits for other writers.
         sc_ok(unsafe { SCPreferencesLock(prefs.raw(), 1) }, "SCPreferencesLock")?;
         let result = (|| {
             for (id, dict) in changes {
                 if prefs.path(&format!("/NetworkServices/{id}")).is_none() {
-                    tracing::warn!(service = id, "network service is gone, not writing its proxies");
+                    tracing::warn!(service = id, entity, "network service is gone, not writing it");
                     continue;
                 }
-                let path = CFString::new(&format!("/NetworkServices/{id}/Proxies"));
+                let path = CFString::new(&format!("/NetworkServices/{id}/{entity}"));
                 if dict.is_empty() {
                     if prefs.path(&path.to_string()).is_some() {
                         let ok = unsafe { SCPreferencesPathRemoveValue(prefs.raw(), path.as_concrete_TypeRef()) };
@@ -184,7 +186,21 @@ impl ProxyStore for ScPreferencesStore {
             sc_ok(unsafe { SCPreferencesApplyChanges(prefs.raw()) }, "SCPreferencesApplyChanges")
         })();
         unsafe { SCPreferencesUnlock(prefs.raw()) };
+        if entity == "DNS" && result.is_ok() && !changes.is_empty() {
+            flush_dns_caches();
+        }
         result
+    }
+}
+
+/// Resolvers keep answers from the servers they had; failures are logged, the settings are in.
+fn flush_dns_caches() {
+    for (program, args) in [("/usr/bin/dscacheutil", &["-flushcache"][..]), ("/usr/bin/killall", &["-HUP", "mDNSResponder"][..])] {
+        match std::process::Command::new(program).args(args).status() {
+            Ok(status) if status.success() => {}
+            Ok(status) => tracing::warn!(program, %status, "flushing DNS caches failed"),
+            Err(error) => tracing::warn!(program, %error, "flushing DNS caches failed"),
+        }
     }
 }
 

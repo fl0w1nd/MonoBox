@@ -1,0 +1,57 @@
+# 网络页
+
+实现：`crates/app/src/view/network.rs`。三张设置卡片（[components.md](components.md)），从上到下：虚拟网卡、系统代理、API。图标色：虚拟网卡绿、系统代理绿、API 紫。
+
+三组设置都写入 `settings.json` 的 `overrides`，随每次 `Start` 发送；改写规则见 [../runtime-config.md](../runtime-config.md)。
+
+## 虚拟网卡
+
+GUI 写入 tun 入站的值（[../runtime-config.md](../runtime-config.md#tun-入站)）。开关在页头胶囊和托盘，只在核心运行中出现（[shell.md](shell.md#页头)）。
+
+| 行 | 内容 |
+|---|---|
+| 地址 | 输入框，逗号分隔的前缀，等宽，宽 280 px；默认 `172.19.0.1/30, fdfe:dcba:9876::1/126`，替换配置中的 `address` |
+| 自动路由 | 「固定」+ `true`（`auto_route`），不可修改 |
+| 排除网段 | 输入框，逗号分隔的前缀，等宽，宽 280 px；并入 `route_exclude_address` |
+| 排除 APNs | 开关；命令执行中禁用 |
+| DNS 模式 | 下拉框：不设置、disabled、native、hijack；宽 220 px。不设置时不写 `dns_mode` |
+| DNS 地址 | `Status.tun.dns_address`，每行一个，等宽；仅 `Status.tun` 存在时显示 |
+| 系统 DNS | `SystemDnsState`：`error` 非空为红字原文，否则为 `applied` 的服务名，均为空时为「…」；仅 `Status.tun` 存在且 `dns_mode` ≠ `disabled` 时显示（[../system-proxy.md](../system-proxy.md)） |
+
+- 虚拟网卡开关为开且核心运行中时，修改地址、排除网段、排除 APNs、DNS 模式立即替换。
+- 地址、排除网段在回车或失焦时提交；含非法前缀（地址还包括空列表）时不保存，文本还原为已保存的值。
+- 「运行中：<值>」只在 `Status.tun` 存在时显示：
+  - 地址：`Status.tun.address` 与设置不同；
+  - 排除网段、排除 APNs：`Status.overrides.tun` 的值与设置不同；排除网段为空时显示「无」；
+  - DNS 模式：设置了模式，且与 `Status.tun.dns_mode` 不同。
+
+## 系统代理
+
+helperd 注入的 mixed 入站（[../runtime-config.md](../runtime-config.md)）。
+
+| 行 | 控件 |
+|---|---|
+| 地址 | `127.0.0.1:<端口>`；`proxy_lan` 时另一行本机局域网地址；各带复制 |
+| 端口 | 输入框，默认 7890 |
+| 允许局域网连接 | 开关 |
+
+## API
+
+`api` 服务的覆写值。
+
+| 行 | 控件 |
+|---|---|
+| 地址 | `http://127.0.0.1:<端口>`；`api.lan` 时另一行局域网地址；各带复制 |
+| 端口 | 输入框，默认 9090 |
+| 密钥 | 等宽输入框；显示/隐藏、复制、重新生成；不能为空。首次启动 GUI 时生成（16 字节随机十六进制） |
+| 允许局域网连接 | 开关 |
+| 允许的来源 | 逗号分隔，对应 `access_control_allow_origin` |
+| 允许私有网络访问 | 开关，对应 `access_control_allow_private_network` |
+
+dashboard 不由 GUI 设置；用户在配置的 `api` 服务中写入，helperd 保留。
+
+## 系统代理与 API 设置的生效
+
+- 下次 `Start` 生效；运行中修改不重启核心。
+- 运行中的实际值（`Status.overrides`）与设置不同时，控件左侧显示「运行中：<值>」；密钥只显示末四位；开关显示「开」/「关」；来源为空时显示「无」。
+- 端口、来源输入框宽 220 px，密钥框宽 280 px，等宽字体。输入时即保存；失焦或回车时非法值还原为已保存的值。

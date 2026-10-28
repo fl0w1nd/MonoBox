@@ -1,0 +1,121 @@
+//! [`Overrides`] in its proto form, both ways: the GUI sends it in a Start, helperd checks it and
+//! reports it back in its status.
+
+use singbox_config::{ApiOverrides, DEFAULT_TUN_ADDRESS, DnsMode, Overrides, TunOverrides, is_prefix};
+
+use crate::proto;
+
+impl From<&Overrides> for proto::Overrides {
+    fn from(o: &Overrides) -> Self {
+        Self {
+            proxy_port: o.proxy_port.into(),
+            proxy_lan: o.proxy_lan,
+            api_port: o.api.port.into(),
+            api_secret: o.api.secret.clone(),
+            api_lan: o.api.lan,
+            api_allow_origin: o.api.allow_origin.clone(),
+            api_allow_private_network: o.api.allow_private_network,
+            tun: Some(proto::TunOverrides {
+                enabled: o.tun.enabled,
+                address: o.tun.address.clone(),
+                exclude_address: o.tun.exclude_address.clone(),
+                exclude_apns: o.tun.exclude_apns,
+                dns_mode: o.tun.dns_mode.map_or(proto::DnsMode::Unset, proto::DnsMode::from).into(),
+            }),
+        }
+    }
+}
+
+/// The error says which value is invalid.
+impl TryFrom<proto::Overrides> for Overrides {
+    type Error = String;
+
+    fn try_from(o: proto::Overrides) -> Result<Self, String> {
+        let port = |port: u32| u16::try_from(port).map_err(|_| format!("端口 {port} 超出范围"));
+        let tun = o.tun.unwrap_or_default();
+        let prefixes = |what: &str, list: &[String]| match list.iter().find(|prefix| !is_prefix(prefix)) {
+            Some(bad) => Err(format!("{what} {bad} 无效")),
+            None => Ok(()),
+        };
+        prefixes("地址", &tun.address)?;
+        prefixes("排除网段", &tun.exclude_address)?;
+        let dns_mode = match proto::DnsMode::try_from(tun.dns_mode) {
+            Ok(mode) => dns_mode(mode),
+            Err(_) => return Err(format!("DNS 模式 {} 无效", tun.dns_mode)),
+        };
+        Ok(Self {
+            proxy_port: port(o.proxy_port)?,
+            proxy_lan: o.proxy_lan,
+            api: ApiOverrides {
+                port: port(o.api_port)?,
+                secret: o.api_secret,
+                lan: o.api_lan,
+                allow_origin: o.api_allow_origin,
+                allow_private_network: o.api_allow_private_network,
+            },
+            tun: TunOverrides {
+                enabled: tun.enabled,
+                address: if tun.address.is_empty() { DEFAULT_TUN_ADDRESS.map(str::to_owned).to_vec() } else { tun.address },
+                exclude_address: tun.exclude_address,
+                exclude_apns: tun.exclude_apns,
+                dns_mode,
+            },
+        })
+    }
+}
+
+impl From<DnsMode> for proto::DnsMode {
+    fn from(mode: DnsMode) -> Self {
+        match mode {
+            DnsMode::Disabled => Self::Disabled,
+            DnsMode::Native => Self::Native,
+            DnsMode::Hijack => Self::Hijack,
+        }
+    }
+}
+
+/// `None` for `UNSET`.
+pub fn dns_mode(mode: proto::DnsMode) -> Option<DnsMode> {
+    match mode {
+        proto::DnsMode::Unset => None,
+        proto::DnsMode::Disabled => Some(DnsMode::Disabled),
+        proto::DnsMode::Native => Some(DnsMode::Native),
+        proto::DnsMode::Hijack => Some(DnsMode::Hijack),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip() {
+        let mut overrides = Overrides { proxy_port: 7890, ..Default::default() };
+        overrides.tun = TunOverrides {
+            enabled: true,
+            address: vec!["10.10.0.1/30".into()],
+            exclude_address: vec!["10.0.0.0/8".into(), "fd00::/8".into()],
+            exclude_apns: true,
+            dns_mode: Some(DnsMode::Native),
+        };
+        assert_eq!(Overrides::try_from(proto::Overrides::from(&overrides)).unwrap(), overrides);
+        overrides.tun.dns_mode = None;
+        assert_eq!(Overrides::try_from(proto::Overrides::from(&overrides)).unwrap(), overrides);
+    }
+
+    #[test]
+    fn a_start_without_tun_settings_has_the_defaults() {
+        assert_eq!(Overrides::try_from(proto::Overrides::default()).unwrap().tun, TunOverrides::default());
+    }
+
+    #[test]
+    fn invalid_values_are_named() {
+        let tun = |tun: proto::TunOverrides| Overrides::try_from(proto::Overrides { tun: Some(tun), ..Default::default() }).unwrap_err();
+        let exclude = |prefix: &str| vec![prefix.to_owned()];
+        assert_eq!(tun(proto::TunOverrides { address: exclude("172.19.0.1"), ..Default::default() }), "地址 172.19.0.1 无效");
+        assert_eq!(tun(proto::TunOverrides { exclude_address: exclude("10.0.0.0/33"), ..Default::default() }), "排除网段 10.0.0.0/33 无效");
+        assert_eq!(tun(proto::TunOverrides { dns_mode: 9, ..Default::default() }), "DNS 模式 9 无效");
+        let port = Overrides::try_from(proto::Overrides { proxy_port: 70000, ..Default::default() }).unwrap_err();
+        assert_eq!(port, "端口 70000 超出范围");
+    }
+}

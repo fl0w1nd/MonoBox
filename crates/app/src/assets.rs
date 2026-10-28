@@ -46,7 +46,7 @@ impl IconNamed for AppIcon {
     }
 }
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [Zap, Search, SlidersHorizontal, Network, Route, Layers, Server, Globe, FlaskConical, Clock, Boxes, ChevronsDownUp, ShieldCheck, Download, Power, EthernetPort, Box, ArrowDownWideNarrow, Trash, TextWrap, FileDown, ListFilter, Cloud, Pencil, Link, FileCode, CopyPlus, Braces, FilePlus, Cpu]);
+gpui_kit::assets::icon_assets!(ExtraIcons, [Zap, Search, SlidersHorizontal, Network, Route, Layers, Server, Globe, FlaskConical, Clock, Boxes, ChevronsDownUp, ShieldCheck, Download, Power, EthernetPort, Cable, Box, ArrowDownWideNarrow, Trash, TextWrap, FileDown, ListFilter, Cloud, Pencil, Link, FileCode, CopyPlus, Braces, FilePlus, Cpu]);
 
 pub struct AppAssets;
 

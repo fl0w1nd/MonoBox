@@ -1,4 +1,5 @@
-//! The GUI ↔ helperd control plane (`proto/helper.proto`) and a client over its Unix socket.
+//! The GUI ↔ helperd control plane (`proto/helper.proto`), a client over its Unix socket, and the
+//! overrides in proto form.
 
 use std::path::PathBuf;
 
@@ -8,6 +9,10 @@ use tonic::transport::{Channel, Endpoint, Uri};
 pub mod proto {
     tonic::include_proto!("gpuibox.helper.v1");
 }
+
+mod overrides;
+
+pub use overrides::dns_mode;
 
 pub use proto::helper_client::HelperClient;
 

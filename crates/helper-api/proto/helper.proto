@@ -26,6 +26,9 @@ service Helper {
   rpc SetSystemProxy(SetSystemProxyRequest) returns (SystemProxyState);
   // The current proxy state, then every change.
   rpc WatchSystemProxy(Empty) returns (stream SystemProxyState);
+  // The system DNS, pointed at the core's tun inbound while that handles DNS (see TunStatus): the
+  // current state, then every change.
+  rpc WatchSystemDns(Empty) returns (stream SystemDnsState);
   // The core's working directory (its cache file and the like), which only root can read.
   rpc GetWorkingDirectory(Empty) returns (WorkingDirectory);
   // Empties it; FAILED_PRECONDITION unless the core is stopped.
@@ -45,9 +48,9 @@ message StartRequest {
   Overrides overrides = 3;
 }
 
-// What the GUI sets in every profile it starts: the system proxy inbound helperd adds, and the
-// settings that go over the profile's first `api` service (or a new one). Ports are preferred (0:
-// helperd's default); when one is taken, the next free port up is used.
+// What the GUI sets in every profile it starts: the system proxy inbound helperd adds, the
+// settings that go over the profile's first `api` service (or a new one), and the tun inbound.
+// Ports are preferred (0: helperd's default); when one is taken, the next free port up is used.
 message Overrides {
   uint32 proxy_port = 1;
   // Listen on every interface instead of 127.0.0.1.
@@ -58,6 +61,27 @@ message Overrides {
   bool api_lan = 5;
   repeated string api_allow_origin = 6;
   bool api_allow_private_network = 7;
+  TunOverrides tun = 8;
+}
+
+message TunOverrides {
+  // Off: the running config has no tun inbound. On: the profile's first one, or one helperd adds.
+  bool enabled = 1;
+  // The inbound's `address`; empty: helperd's default.
+  repeated string address = 5;
+  // Prefixes (`10.0.0.0/8`) added to `route_exclude_address`.
+  repeated string exclude_address = 2;
+  // Adds 17.0.0.0/8 to `route_exclude_address`.
+  bool exclude_apns = 3;
+  // UNSET: the profile's `dns_mode`.
+  DnsMode dns_mode = 4;
+}
+
+enum DnsMode {
+  DNS_MODE_UNSET = 0;
+  DNS_MODE_DISABLED = 1;
+  DNS_MODE_NATIVE = 2;
+  DNS_MODE_HIJACK = 3;
 }
 
 message SetSystemProxyRequest {
@@ -96,6 +120,18 @@ message Status {
   // FATAL because the running core exited on its own, not because a start failed. Its stderr is
   // in last_exit; last_error is only how it ended.
   bool crashed = 13;
+  // The tun inbound of the current process; unset when it has none.
+  optional TunStatus tun = 14;
+}
+
+message TunStatus {
+  string tag = 1;
+  // Prefixes, as in the inbound's `address`.
+  repeated string address = 2;
+  // As the core runs it: never UNSET.
+  DnsMode dns_mode = 3;
+  // What the core answers DNS on.
+  repeated string dns_address = 4;
 }
 
 message ApiEndpoint {
@@ -115,6 +151,12 @@ message SystemProxyState {
   // Network services our settings are on.
   repeated string applied = 2;
   string error = 3;
+}
+
+message SystemDnsState {
+  // Network services our DNS servers are on.
+  repeated string applied = 1;
+  string error = 2;
 }
 
 message WorkingDirectory {

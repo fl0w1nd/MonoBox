@@ -1,5 +1,5 @@
-//! The main window: a sidebar of pages (overview, connections, log, proxy groups, profiles, core,
-//! system, about) with the core's controls at its foot, and the page under a header with status
+//! The main window: a sidebar of pages (overview, connections, log, proxy groups, profiles,
+//! network, core, system, about) with the core's controls at its foot, and the page under a header with status
 //! pills.
 
 mod about;
@@ -8,6 +8,7 @@ mod core;
 mod details;
 mod events;
 mod logs;
+mod network;
 mod overview;
 mod profile_dialogs;
 mod profiles;
@@ -60,6 +61,7 @@ pub(crate) enum Page {
     Logs,
     Proxies,
     Profiles,
+    Network,
     Core,
     System,
     About,
@@ -73,6 +75,7 @@ impl Page {
             Page::Logs => "日志",
             Page::Proxies => "策略组",
             Page::Profiles => "配置",
+            Page::Network => "网络",
             Page::Core => "核心",
             Page::System => "系统",
             Page::About => "关于",
@@ -80,23 +83,25 @@ impl Page {
     }
 
     fn icon(self) -> Icon {
-        Icon::new(match self {
+        let icon = match self {
             Page::Overview => AppIcon::Overview,
             Page::Connections => AppIcon::Connections,
             Page::Logs => AppIcon::Logs,
             Page::Proxies => AppIcon::Proxies,
             Page::Profiles => AppIcon::Profiles,
+            Page::Network => return Icon::new(widgets::AnyIcon::Network),
             Page::Core => AppIcon::Core,
             Page::System => AppIcon::System,
             Page::About => AppIcon::About,
-        })
+        };
+        Icon::new(icon)
     }
 }
 
 /// The sidebar's sections.
 const NAV: [(&str, &[Page]); 3] = [
     ("活动", &[Page::Overview, Page::Connections, Page::Logs]),
-    ("代理", &[Page::Proxies, Page::Profiles]),
+    ("代理", &[Page::Proxies, Page::Profiles, Page::Network]),
     ("设置", &[Page::Core, Page::System, Page::About]),
 ];
 
@@ -106,15 +111,14 @@ pub struct MainView {
     pub(crate) top_by: TopBy,
     connections: Entity<ConnectionsView>,
     logs: Entity<LogsView>,
-    /// The local proxy's preferred port, on the overview while stopped.
-    core_inputs: core::Inputs,
+    network_inputs: network::Inputs,
     /// The selected profile's contents, on the overview while stopped and on the profiles page.
     preview: Entity<PreviewView>,
     profile_preview: Entity<PreviewView>,
     pinned_scroll: ScrollHandle,
     pinned_selection: Option<(Option<app_state::profiles::ProfileId>, String, usize)>,
     group_heights: proxies::Heights,
-    page_scroll: [ScrollHandle; 8],
+    page_scroll: [ScrollHandle; 9],
     visible_pages: Vec<Page>,
     page_transition: Option<Task<()>>,
 }
@@ -127,11 +131,11 @@ impl MainView {
         cx.observe_window_appearance(window, |_, window, cx| sync_theme(window, cx)).detach();
         let connections = cx.new(|cx| ConnectionsView::new(model.clone(), window, cx));
         let logs = cx.new(|cx| LogsView::new(model.clone(), window, cx));
-        let core_inputs = core::Inputs::new(&model, window, cx);
+        let network_inputs = network::Inputs::new(&model, window, cx);
         let preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Overview, cx));
         let profile_preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Profiles, cx));
         Self {
-            model, page: Page::Overview, top_by: TopBy::Host, connections, logs, core_inputs, preview, profile_preview,
+            model, page: Page::Overview, top_by: TopBy::Host, connections, logs, network_inputs, preview, profile_preview,
             pinned_scroll: ScrollHandle::new(), pinned_selection: None, group_heights: Default::default(),
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             visible_pages: vec![Page::Overview], page_transition: None,
@@ -370,7 +374,8 @@ impl MainView {
             })
     }
 
-    /// Page title, and on the right the routing mode, the system proxy and Start / Stop.
+    /// Page title, and on the right the routing mode, the tun and system proxy switches and
+    /// Start / Stop.
     fn page_header(&self, page: Page, m: &Model, theme: &Theme) -> impl IntoElement {
         let on = m.system_proxy_on();
         let applied = m.proxy.as_ref().is_some_and(|p| !p.applied.is_empty() && p.error.is_empty());
@@ -391,11 +396,34 @@ impl MainView {
             .active(|s| s.bg(theme.foreground.opacity(0.13)))
             .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_system_proxy(!on, cx)));
 
+        let tun_on = m.tun_on();
+        let dns_failed = m.running_tun().is_some() && m.dns.as_ref().is_some_and(|d| !d.error.is_empty());
+        let tun_up = m.core_state() == Some(CoreState::Started) && m.running_tun().is_some();
+        let tun_color = match (tun_on, dns_failed, tun_up) {
+            (false, _, _) => theme.muted_foreground,
+            (true, true, _) => theme.danger,
+            (true, false, true) => theme.success,
+            (true, false, false) => theme.warning,
+        };
+        let model = self.model.clone();
+        let busy = m.busy;
+        let tun_pill = pill(if tun_on { "虚拟网卡 开" } else { "虚拟网卡 关" }, tun_color, theme)
+            .id("tun")
+            .role(Role::Switch)
+            .aria_label("虚拟网卡")
+            .when(!busy, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(theme.list_hover))
+                    .active(|s| s.bg(theme.foreground.opacity(0.13)))
+                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_tun(!tun_on, cx)))
+            });
+
         h_flex()
             .gap_2()
             .child(div().flex_1().min_w_0().text_2xl().font_weight(FontWeight::BOLD).child(page.title()))
             .children(m.runtime.modes.as_ref().filter(|_| m.running()).map(|modes| mode_switch(&self.model, modes)))
             // The switch means nothing until the core runs: no proxy to point at.
+            .children(m.running().then_some(tun_pill))
             .children(m.running().then_some(proxy_pill))
             .children(self.power_button(m, theme))
     }
@@ -457,14 +485,18 @@ impl MainView {
         })
     }
 
-    /// The last action's result, and what is wrong with the system proxy, floating at the bottom
-    /// right of the page. A success goes away by itself; an error stays until closed.
+    /// The last action's result, and what is wrong with the system proxy or the system DNS,
+    /// floating at the bottom right of the page. A success goes away by itself; an error stays until closed.
     fn toasts(&self, m: &Model, theme: &Theme) -> Option<impl IntoElement> {
         let proxy = match (m.system_proxy_on(), &m.proxy) {
             (true, Some(state)) if !state.error.is_empty() => Some(format!("系统代理：{}", state.error)),
             _ => None,
         };
-        if m.message.is_none() && proxy.is_none() {
+        let dns = match (m.running_tun(), &m.dns) {
+            (Some(_), Some(state)) if !state.error.is_empty() => Some(format!("系统 DNS：{}", state.error)),
+            _ => None,
+        };
+        if m.message.is_none() && proxy.is_none() && dns.is_none() {
             return None;
         }
         let toast = |id: SharedString, text: SharedString, error: bool, close: Option<AnyElement>| {
@@ -524,6 +556,7 @@ impl MainView {
                 .items_end()
                 .gap_2()
                 .children(proxy.map(|text| toast("toast-proxy".into(), text.into(), true, None)))
+                .children(dns.map(|text| toast("toast-dns".into(), text.into(), true, None)))
                 .children(message),
         )
     }
@@ -583,7 +616,8 @@ impl Render for MainView {
                         scrolling(page, content)
                     }
                 }
-                Page::Core => scrolling(page, core::core(&self.model, m, &self.core_inputs, theme, cx)),
+                Page::Network => scrolling(page, network::network(&self.model, m, &self.network_inputs, theme, cx)),
+                Page::Core => scrolling(page, core::core(&self.model, m, theme)),
                 Page::System => scrolling(page, system::system(&self.model, m, theme, cx)),
                 Page::About => scrolling(page, about::about(theme)),
             };

@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-pub use singbox_config::{ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, Overrides};
+pub use singbox_config::{ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, DnsMode, Overrides, TunOverrides, is_prefix};
 use singbox_config::Config;
 
 pub type ProfileId = u64;
@@ -600,7 +600,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(data.path()).unwrap();
         assert_eq!(profiles.settings(), Settings::default());
-        let overrides = Overrides { proxy_port: 2080, proxy_lan: true, api: ApiOverrides { secret: new_secret(), ..Default::default() } };
+        let overrides = Overrides { proxy_port: 2080, proxy_lan: true, api: ApiOverrides { secret: new_secret(), ..Default::default() }, ..Default::default() };
         let settings = Settings { selected: Some(3), overrides, pinned_groups: [(3, "proxy".into())].into() };
         profiles.save_settings(&settings).unwrap();
         assert_eq!(Profiles::open(data.path()).unwrap().settings(), settings);

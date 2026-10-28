@@ -3160,6 +3160,7 @@ version = "0.1.0"
 dependencies = [
  "hyper-util",
  "prost",
+ "singbox-config",
  "tokio",
  "tokio-stream",
  "tonic",

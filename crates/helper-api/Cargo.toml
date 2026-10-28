@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 hyper-util = { version = "0.1", features = ["tokio"] }
 prost = "0.14"
+singbox-config = { path = "../singbox-config" }
 tokio = { workspace = true, features = ["net"] }
 tonic = { version = "0.14", default-features = false, features = ["codegen", "channel"] }
 tonic-prost = "0.14"

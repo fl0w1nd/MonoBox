@@ -6,7 +6,7 @@
 |---|---|---|
 | 应用自绘（`AppIcon`） | `crates/app/src/assets.rs` 的 `app_icons!`；文件 `crates/app/assets/icons/<name>.svg` | 侧栏 8 个（overview、connections、logs、proxies、profiles、core、system、about）；download、upload、local-profile、export、choose-file |
 | Lucide（gpui-kit 自带） | `gpui_kit::assets::Assets` | 组件默认图标 |
-| Lucide（补充） | `assets.rs` 的 `ExtraIcons` | Zap、Search、Network、Route、Layers、Server、Globe、Cloud 等 |
+| Lucide（补充） | `assets.rs` 的 `ExtraIcons` | Zap、Search、Network（侧栏「网络」）、Cable、Route、Layers、Server、Globe、Cloud 等 |
 
 ## 自绘规格
 

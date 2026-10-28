@@ -1,19 +1,36 @@
-# 系统代理
+# 系统代理与系统 DNS
 
-helperd 设置和恢复 macOS 系统代理。实现：`crates/lifecycle/src/proxy.rs`（journal 事务）、`crates/lifecycle/src/system_proxy.rs`（对账）、`crates/helperd/src/macos/proxy_store.rs`（SCPreferences）。
-
-系统代理生效 ⇔ 开关为开 ∧ 核心 `Started` ∧ 该代核心未进入停止流程。核心不写系统代理（[runtime-config.md](runtime-config.md)）。
-
-## 状态文件
+helperd 设置和恢复 macOS 网络服务的两种设置：系统代理（`Proxies`）和系统 DNS（`DNS`）。两者共用同一套 journal 事务与对账，只在写入内容和生效条件上不同。实现：
 
 | 文件 | 内容 |
 |---|---|
-| `state/system-proxy.json` | 开关，`bool`；`SetSystemProxy` 先写此文件再生效 |
-| `state/proxy-journal.json` | `Journal { version: 1, spec, entries: [{service_id, service_name, original, applied}] }`；存在即表示有未恢复的写入 |
+| `crates/lifecycle/src/service_settings.rs` | `Setting` trait、journal 事务（`Controller`） |
+| `crates/lifecycle/src/system_setting.rs` | 对账（`SystemSetting`）、钩子 |
+| `crates/lifecycle/src/proxy.rs` | `Proxies`：写入内容与生效条件 |
+| `crates/lifecycle/src/dns.rs` | `Dns`：写入内容与生效条件 |
+| `crates/helperd/src/macos/settings_store.rs` | SCPreferences 读写 |
+
+核心不写系统代理和系统 DNS（[runtime-config.md](runtime-config.md)）。
+
+## 设置
+
+| | 系统代理 | 系统 DNS |
+|---|---|---|
+| SCPreferences 实体 | `/NetworkServices/<id>/Proxies` | `/NetworkServices/<id>/DNS` |
+| 开关 | `state/system-proxy.json`（`bool`）；`SetSystemProxy` 先写此文件再生效 | 无，恒为开 |
+| 生效条件（`want`） | 开关为开 ∧ `Status.overrides` 存在 | `Status.tun` 存在 ∧ `dns_mode` ≠ `disabled` ∧ `dns_address` 非空 |
+| journal | `state/proxy-journal.json` | `state/dns-journal.json` |
+| 写入后 | — | 刷新解析缓存：`dscacheutil -flushcache`、`killall -HUP mDNSResponder`；失败只记日志 |
+
+设置生效 ⇔ 生效条件成立 ∧ 核心 `Started` ∧ 该代核心未进入停止流程。
+
+journal 格式：`Journal { version: 1, spec, entries: [{service_id, service_name, original, applied}] }`；存在即表示有未恢复的写入。
 
 ## 写入内容
 
-`ProxySpec::mixed(port)`：
+### 系统代理
+
+`ProxySpec::mixed(port)`，`port` 为 `Status.overrides.proxy_port`：
 
 | 键 | 值 |
 |---|---|
@@ -21,9 +38,13 @@ helperd 设置和恢复 macOS 系统代理。实现：`crates/lifecycle/src/prox
 | `HTTPSEnable`/`HTTPSProxy`/`HTTPSPort` | 同上 |
 | `SOCKSEnable`/`SOCKSProxy`/`SOCKSPort` | 同上 |
 | `ProxyAutoConfigEnable`、`ProxyAutoDiscoveryEnable` | 原值为 1 时置 0 |
-| `ExceptionsList` | 不变（`ProxySpec.exceptions` 为 `Some` 时整体替换） |
+| `ExceptionsList` | 原列表之后追加 `ProxySpec.exceptions` 中尚未存在的项；`Status.overrides.tun.exclude_apns` 时 `exceptions` 为 `push.apple.com`，否则为空，列表不变 |
 
-`port` 为 `Status.overrides.proxy_port`。其余键（PAC URL、认证等）不变。
+其余键（PAC URL、认证等）不变。
+
+### 系统 DNS
+
+`ServerAddresses` 设为 `Status.tun.dns_address`。其余键（`SearchDomains` 等）不变。
 
 ## 服务范围
 
@@ -33,14 +54,10 @@ helperd 设置和恢复 macOS 系统代理。实现：`crates/lifecycle/src/prox
 
 比较和恢复以组为单位：
 
-```
-[HTTPEnable, HTTPProxy, HTTPPort]
-[HTTPSEnable, HTTPSProxy, HTTPSPort]
-[SOCKSEnable, SOCKSProxy, SOCKSPort]
-[ProxyAutoConfigEnable]
-[ProxyAutoDiscoveryEnable]
-[ExceptionsList]
-```
+| 设置 | 组 |
+|---|---|
+| 系统代理 | `[HTTPEnable, HTTPProxy, HTTPPort]`、`[HTTPSEnable, HTTPSProxy, HTTPSPort]`、`[SOCKSEnable, SOCKSProxy, SOCKSPort]`、`[ProxyAutoConfigEnable]`、`[ProxyAutoDiscoveryEnable]`、`[ExceptionsList]` |
+| 系统 DNS | `[ServerAddresses]` |
 
 ## 操作
 
@@ -67,31 +84,37 @@ journal 存在时，对范围内不在 journal 中的服务执行 enable 的第 
 
 服务已不存在记为 `gone`。写入后回读校验，不一致则保留 journal 并返回错误（下次恢复重试）；成功后删除 journal。可重复执行。
 
-## 对账（`SystemProxy`）
+## 对账（`SystemSetting`）
 
-触发：核心 `Status` 变化、开关变化、每 5 s（`COVER_INTERVAL`）。
+每种设置一个对账任务。触发：核心 `Status` 变化、开关变化、每 5 s（`COVER_INTERVAL`）。
 
 | 条件 | 动作 |
 |---|---|
-| 开关关，或核心非 `Started`，或该代已停止 | 有已应用的设置则 `restore` |
+| 核心非 `Started`，或该代已停止，或生效条件不成立 | 有已应用的设置则 `restore` |
 | 已为当前代应用 | `cover_new_services` |
 | 当前（代、开关版本）已失败 | 不重试 |
 | 其他 | `restore`（如有）→ `enable`；`RecoveryPending` 时先 `restore` 再 `enable` |
 
-- 钩子 `core_going_down(reason, generation)` 记录该代为已停止并立即 `restore`。之后只有更高的代才会重新应用，防止对账把代理指回正在停止的核心。
+- 钩子 `core_going_down(reason, generation)` 记录该代为已停止并立即 `restore`。之后只有更高的代才会重新应用，防止对账把设置指回正在停止的核心。两种设置的钩子以元组组合（[lifecycle.md](lifecycle.md#钩子)）。
 - 失败按（代、开关版本）记录；再次设置开关（即使值相同）递增版本，触发重试。
 
 ## 恢复时机
 
 | 事件 | 来源 |
 |---|---|
-| 开关关 | 对账 |
+| 生效条件不再成立（系统代理开关关、替换为无 tun 入站的进程） | 对账 |
 | 核心 `Stop`、替换、helperd 退出 | 钩子，进程停止前 |
 | 核心自行退出、启动失败 | 钩子，进程退出后 |
 | helperd 启动、退出 | [lifecycle.md](lifecycle.md#helperd-进程) |
 
-helperd 被 SIGKILL 且不再启动时，系统代理保持 helperd 写入的值，直到下次 helperd 启动。
+helperd 被 SIGKILL 且不再启动时，两种设置保持 helperd 写入的值，直到下次 helperd 启动。
 
 ## 状态上报
 
-`WatchSystemProxy` 推送 `SystemProxyState { requested, applied, error }`：`requested` 为开关；`applied` 为当前生效的服务名；`error` 为开启失败原因或恢复时的冲突。`SetSystemProxy` 在对账处理完开关（最长等待 5 s）后返回当时的状态。
+| RPC | 内容 |
+|---|---|
+| `WatchSystemProxy` | `SystemProxyState { requested, applied, error }`：`requested` 为开关；`applied` 为当前生效的服务名；`error` 为开启失败原因或恢复时的冲突 |
+| `WatchSystemDns` | `SystemDnsState { applied, error }`：含义同上 |
+| `SetSystemProxy` | 对账处理完开关（最长等待 5 s）后返回当时的 `SystemProxyState` |
+
+恢复时的冲突文案：`<服务名> 的代理设置已被其他程序修改，未还原`、`<服务名> 的 DNS 设置已被其他程序修改，未还原`。

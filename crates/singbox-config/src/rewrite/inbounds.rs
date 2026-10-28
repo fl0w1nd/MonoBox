@@ -1,6 +1,6 @@
-//! Inbounds: every `tun` inbound goes; `set_system_proxy` is forced off, since helperd owns the
-//! system proxy and its journal; the inbound the system proxy points at is added (a mixed inbound
-//! on the bound proxy port).
+//! Inbounds: `set_system_proxy` is forced off, since helperd owns the system proxy and its
+//! journal; the inbound the system proxy points at is added (a mixed inbound on the bound proxy
+//! port). Tun inbounds are the `tun` rule's.
 
 use serde_json::Map;
 
@@ -11,14 +11,11 @@ use crate::{Config, Inbound, Overrides};
 pub const SYSTEM_PROXY_TAG: &str = "system-proxy";
 
 pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
-    for (index, inbound) in config.inbounds.iter_mut().enumerate() {
-        if inbound.kind == "tun" {
-            report.rewrites.push(Rewrite::RemovedTun { inbound: index });
-        } else if inbound.set_system_proxy.take() == Some(true) {
+    for (index, inbound) in config.inbounds.iter_mut().enumerate().filter(|(_, inbound)| inbound.kind != "tun") {
+        if inbound.set_system_proxy.take() == Some(true) {
             report.rewrites.push(Rewrite::DisabledSetSystemProxy { inbound: index });
         }
     }
-    config.inbounds.retain(|inbound| inbound.kind != "tun");
     let inbound = system_proxy_inbound(&config.inbounds, ctx.overrides);
     config.inbounds.push(inbound);
 }
@@ -56,28 +53,6 @@ mod tests {
         );
         assert_eq!(rewrites, [Rewrite::DisabledSetSystemProxy { inbound: 0 }]);
         assert_eq!(rewrites[0].to_string(), "remove /inbounds/0/set_system_proxy");
-    }
-
-    #[test]
-    fn drops_every_tun_inbound_while_tun_is_off() {
-        let (out, rewrites) = rewrite(
-            r#"{"inbounds": [
-                {"type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "auto_route": true},
-                {"type": "mixed", "tag": "mixed-in", "listen_port": 2080},
-                {"type": "tun", "address": ["172.20.0.1/30"]}
-            ],
-            "route": {"rules": [{"inbound": ["tun-in"], "action": "hijack-dns"}]}}"#,
-        );
-        assert_eq!(
-            out["inbounds"],
-            json!([
-                {"type": "mixed", "tag": "mixed-in", "listen_port": 2080},
-                {"type": "mixed", "tag": "system-proxy", "listen": "127.0.0.1", "listen_port": 7890}
-            ])
-        );
-        assert_eq!(out["route"], json!({"rules": [{"inbound": ["tun-in"], "action": "hijack-dns"}]}));
-        assert_eq!(rewrites, [Rewrite::RemovedTun { inbound: 0 }, Rewrite::RemovedTun { inbound: 2 }]);
-        assert_eq!(rewrites.iter().map(ToString::to_string).collect::<Vec<_>>(), ["remove /inbounds/0", "remove /inbounds/2"]);
     }
 
     #[test]

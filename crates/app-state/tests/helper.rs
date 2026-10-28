@@ -81,6 +81,12 @@ impl HelperRpc for Mock {
     async fn watch_system_proxy(&self, _: Request<Empty>) -> Result<Response<Self::WatchSystemProxyStream>, Status> {
         Ok(Response::new(Box::pin(WatchStream::new(self.seen.proxy.subscribe()).map(Ok))))
     }
+    type WatchSystemDnsStream = Stream_<proto::SystemDnsState>;
+    async fn watch_system_dns(&self, _: Request<Empty>) -> Result<Response<Self::WatchSystemDnsStream>, Status> {
+        let state = proto::SystemDnsState { applied: vec!["Wi-Fi".into()], error: String::new() };
+        let stream = tokio_stream::once(Ok(state)).chain(tokio_stream::pending::<Result<proto::SystemDnsState, Status>>());
+        Ok(Response::new(Box::pin(stream)))
+    }
 }
 
 /// A helperd on its own runtime; `kill` drops every task and socket at once, like a dead process.
@@ -170,10 +176,11 @@ async fn reconnects_and_follows_the_switch_helperd_keeps() {
     let state = helper.set_system_proxy(true).await.unwrap();
     assert!(state.requested);
     until("switched on", || proxy_state(&helper) == Some((true, 1))).await;
+    until("dns state", || helper.system_dns().borrow().as_ref().is_some_and(|d| d.applied == ["Wi-Fi"])).await;
 
     // helperd dies and comes back (launchd KeepAlive) with the switch it saved.
     helperd.kill(&socket);
-    until("noticed", || connected_version(&helper).is_none() && proxy_state(&helper).is_none()).await;
+    until("noticed", || connected_version(&helper).is_none() && proxy_state(&helper).is_none() && helper.system_dns().borrow().is_none()).await;
     let after = Seen::new(true);
     let _helperd = MockHelperd::start(&socket, &after, "2");
     until("reconnected", || connected_version(&helper).as_deref() == Some("2")).await;

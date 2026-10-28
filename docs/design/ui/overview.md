@@ -29,7 +29,7 @@
 1. **失败卡片**（`Status` 为 `Fatal` 或 `last_error` 非空时）：淡红底；三角图标、标题、一行截断的 `last_error`；右侧「详情」打开详情对话框（[events.md](events.md#详情对话框)），「关闭」调用 `ClearError`。标题：`crashed` 为「核心崩溃」，否则「启动失败」。
 2. **启动设置卡片**，两行设置行（[components.md](components.md)）：
    - **当前配置**：说明行为 `format::profile_kind` 加来源事实（远程：「远程 · <X 前>更新」；本地：「本地」；内置：「内置」）。控件为配置下拉框（240 px），左侧为校验胶囊（[preview.md](preview.md#校验)）。
-   - **系统代理**：helperd 注入的 mixed 入站。说明行「HTTP · SOCKS5」；`proxy_lan` 时追加「局域网 <本机地址>:<端口>」。控件为 240 px 凹槽，显示等宽 `127.0.0.1:<首选端口>` 和复制按钮。整行点击打开核心页。
+   - **系统代理**：helperd 注入的 mixed 入站。说明行「HTTP · SOCKS5」；`proxy_lan` 时追加「局域网 <本机地址>:<端口>」。控件为 240 px 凹槽，显示等宽 `127.0.0.1:<首选端口>` 和复制按钮。整行点击打开网络页。
 3. **预览卡片**：概要条与分类页（[preview.md](preview.md)）。
 
 启动按钮在页头（[shell.md](shell.md#页头)）。

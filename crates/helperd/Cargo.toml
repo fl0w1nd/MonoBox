@@ -14,6 +14,7 @@ core-client = { path = "../core-client" }
 helper-api = { path = "../helper-api" }
 libc = "0.2"
 lifecycle = { path = "../lifecycle" }
+singbox-config = { path = "../singbox-config" }
 tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "rt-multi-thread", "signal"] }
 tokio-stream = { version = "0.1", features = ["net", "sync"] }
 tonic = { version = "0.14", default-features = false, features = ["codegen", "router", "server"] }
@@ -28,6 +29,5 @@ serde_json.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
-singbox-config = { path = "../singbox-config" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }

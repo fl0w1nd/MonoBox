@@ -1,4 +1,4 @@
-//! The menu bar icon: status, show window, start/stop, the system proxy switch, quit. The app
+//! The menu bar icon: status, show window, start/stop, the tun and system proxy switches, quit. The app
 //! keeps running here after its window is closed; quitting leaves the core and the system proxy
 //! as they are.
 
@@ -17,6 +17,7 @@ pub struct Tray {
     show: MenuItem,
     toggle: MenuItem,
     proxy: CheckMenuItem,
+    tun: CheckMenuItem,
     quit: MenuItem,
     shown_running: Option<bool>,
 }
@@ -26,6 +27,7 @@ pub fn install(model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
     let show = MenuItem::new("显示窗口", true, None);
     let toggle = MenuItem::new("启动", true, None);
     let proxy = CheckMenuItem::new("系统代理", true, false, None);
+    let tun = CheckMenuItem::new("虚拟网卡", true, false, None);
     let quit = MenuItem::new("退出 gpui-box", true, None);
     let menu = Menu::new();
     menu.append_items(&[
@@ -34,6 +36,7 @@ pub fn install(model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
         &show,
         &toggle,
         &proxy,
+        &tun,
         &PredefinedMenuItem::separator(),
         &quit,
     ])
@@ -53,7 +56,7 @@ pub fn install(model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
 
     let tray = cx.new(|cx: &mut Context<Tray>| {
         cx.observe(&model, |tray: &mut Tray, model, cx| tray.update(&model.read(cx).clone_view())).detach();
-        Tray { icon, status, show, toggle, proxy, quit, shown_running: None }
+        Tray { icon, status, show, toggle, proxy, tun, quit, shown_running: None }
     });
     tray.update(cx, |tray, cx| tray.update(&model.read(cx).clone_view()));
 
@@ -72,6 +75,11 @@ pub fn install(model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
                         let on = !m.system_proxy_on();
                         m.set_system_proxy(on, cx)
                     });
+                } else if id == *tray.tun.id() {
+                    model.update(cx, |m, cx| {
+                        let on = !m.tun_on();
+                        m.set_tun(on, cx)
+                    });
                 } else if id == *tray.quit.id() {
                     cx.quit();
                 }
@@ -88,6 +96,8 @@ pub struct TrayView {
     running: bool,
     can_toggle: bool,
     system_proxy: bool,
+    tun: bool,
+    can_set_tun: bool,
 }
 
 impl Model {
@@ -106,6 +116,9 @@ impl Model {
             running: self.running(),
             can_toggle: self.connected() && !self.busy && (self.running() || self.settings.selected.is_some()),
             system_proxy: self.system_proxy_on(),
+            tun: self.tun_on(),
+            // Like the header pill: a switch of the running core.
+            can_set_tun: self.running() && !self.busy,
         }
     }
 }
@@ -116,6 +129,8 @@ impl Tray {
         self.toggle.set_text(if view.running { "停止" } else { "启动" });
         self.toggle.set_enabled(view.can_toggle);
         self.proxy.set_checked(view.system_proxy);
+        self.tun.set_checked(view.tun);
+        self.tun.set_enabled(view.can_set_tun);
         if self.shown_running != Some(view.running) {
             self.shown_running = Some(view.running);
             let _ = self.icon.set_icon_templated(Some(icon(view.running)));

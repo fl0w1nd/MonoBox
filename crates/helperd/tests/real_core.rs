@@ -177,3 +177,34 @@ async fn api_settings_go_over_the_profiles_api_service() {
     assert!(!serving(own), "the profile's own port is replaced");
     handle.stop().await.unwrap();
 }
+
+/// The runtime config of a profile with several tun inbounds, the tun switch on and every tun
+/// setting set, passes `sing-box check`.
+#[tokio::test]
+async fn tun_runtime_config_passes_check() {
+    use lifecycle::supervisor::CoreLauncher;
+    use singbox_config::rewrite::{self, Context};
+    use singbox_config::{Config, DnsMode};
+
+    let Some(binary) = binary() else {
+        eprintln!("skipped: no sing-box binary at .cache/bin/sing-box");
+        return;
+    };
+    let profile = json!({
+        "inbounds": [
+            {"type": "tun", "tag": "tun-a", "interface_name": "tun0", "auto_route": false, "platform": {"http_proxy": {"enabled": true, "server": "127.0.0.1", "server_port": 1}}},
+            {"type": "tun", "tag": "tun-b", "address": "172.20.0.1/30"}
+        ],
+        "outbounds": [{"type": "direct", "tag": "direct"}],
+        "route": {"rules": [{"inbound": ["tun-a", "tun-b"], "action": "sniff"}], "auto_detect_interface": false}
+    });
+    let mut overrides = Overrides { proxy_port: free_port(), api: ApiOverrides { port: free_port(), secret: "s".into(), ..Default::default() }, ..Default::default() };
+    overrides.tun.enabled = true;
+    overrides.tun.exclude_address = vec!["192.168.0.0/16".into()];
+    overrides.tun.exclude_apns = true;
+    overrides.tun.dns_mode = Some(DnsMode::Native);
+    let dir = tempfile::tempdir().unwrap();
+    let output = rewrite::apply(Config::parse(&profile.to_string()).unwrap(), &Context { overrides: &overrides, cache_file: &dir.path().join("cache.db") });
+    let core = SingBox { binary, work_dir: dir.path().to_owned() };
+    core.check(&output.config.to_json()).await.unwrap();
+}

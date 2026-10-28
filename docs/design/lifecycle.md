@@ -30,6 +30,7 @@
 | `core_version` | 进入 `Started`（`GetVersion` 返回值） | 下一次创建进程 |
 | `rewrites` | 创建进程时，为该运行配置的改写记录 | 下一次创建进程 |
 | `overrides` | 创建进程时，为分配后的实际值 | 下一次创建进程 |
+| `tun` | 创建进程时，运行配置有 tun 入站则为其运行事实（[runtime-config.md](runtime-config.md#tun-入站)） | 下一次创建进程 |
 | `last_exit` | 进程结束（退出码、信号、stderr 末 20 行） | 下一次创建进程；`ClearError` |
 | `last_error` | 校验失败、启动失败、回滚；核心自行退出时为 `核心被信号 <n> 终止` 或 `核心已退出，退出码 <n>` | 进入 `Started`；`ClearError` |
 | `crashed` | 核心在 `Started` 中自行退出 | 下一次创建进程；`ClearError` |
@@ -48,7 +49,7 @@
 
 ### Start(profile, overrides)
 
-1. **准备**。解析配置，失败返回 `INVALID_ARGUMENT`，状态不变。分配端口（见下）；`api.secret` 为空时生成 24 字节随机十六进制串；执行 `Config::into_runtime`（[runtime-config.md](runtime-config.md)）。
+1. **准备**。解析配置，失败返回 `INVALID_ARGUMENT`，状态不变。分配端口（见下）；`api.secret` 为空时生成 24 字节随机十六进制串；执行 `rewrite::apply`（[runtime-config.md](runtime-config.md)）。
 2. **校验**。状态 → `Checking`，写 `check.json`，执行 `sing-box check`（超时 30 s）。失败：状态恢复为校验前的值，`last_error` = `配置校验失败：<输出>`，返回 `INVALID_ARGUMENT`；正在运行的核心不受影响。
 3. **停旧进程**（仅当有运行中的进程）。状态 → `Replacing`；调用 `core_going_down(Replace)`；终止旧进程。
 4. **启动**。`generation` + 1，状态 → `Starting`，写 `running.json`，创建进程。每 200 ms 调一次 `GetVersion`（单次超时 1 s），直到成功或 15 s 超时。
@@ -58,7 +59,7 @@
 5. **回滚**。第 4 步失败，且满足以下全部条件时，用 `last_good` 和意图中的 `overrides` 重新执行准备和启动一次，结果不再回滚：
    - 第 3 步停过旧进程，或意图 `running = true`；
    - 失败原因不是 `ABORTED`；
-   - `last_good` 存在且不同于本次配置。
+   - `last_good` 存在，且配置内容或 `overrides` 与本次不同。
 
    回滚后 `last_error` 为本次启动的错误；回滚成功时状态为 `Started`。
 
@@ -102,22 +103,22 @@
 
 ## 钩子
 
-`Hooks::core_going_down(reason, generation)` 在进程停止前（`Stop`、`Replace`、helperd 退出）或退出后（`Exited`）同步调用。系统代理在此恢复，见 [system-proxy.md](system-proxy.md)。
+`Hooks::core_going_down(reason, generation)` 在进程停止前（`Stop`、`Replace`、helperd 退出）或退出后（`Exited`）同步调用。系统代理和系统 DNS 在此恢复，见 [system-proxy.md](system-proxy.md)。多个钩子以元组组合，按顺序调用。
 
 ## helperd 进程
 
 启动顺序：
 
 1. 创建 `state/`、`state/core/`（0700）。
-2. 读 `system-proxy.json`；按 journal 恢复系统代理（[system-proxy.md](system-proxy.md#restore)）。
+2. 读 `system-proxy.json`；按各自的 journal 恢复系统代理和系统 DNS（[system-proxy.md](system-proxy.md#restore)）。
 3. 启动 supervisor；意图 `running = true` 且有 `last_good` 时执行 `Start(last_good, overrides)`。
-4. 启动系统代理对账任务。
+4. 启动系统代理和系统 DNS 的对账任务。
 5. 监听 socket，开始处理 GUI 请求。
 
 退出（SIGTERM、SIGINT）：
 
 1. 停止核心（`core_going_down(Shutdown)`），状态 → `Stopped`，意图不变。
-2. 再次恢复系统代理。
+2. 再次恢复系统代理和系统 DNS。
 3. 删除 socket。
 
 launchd 任务与安装见 [macos-helper.md](macos-helper.md)。
@@ -131,6 +132,6 @@ launchd 任务与安装见 [macos-helper.md](macos-helper.md)。
 | `Unreachable(error)` | 连接、`GetInfo` 或 `WatchStatus` 失败，或状态流结束；0.5 s 后重连 |
 | `Connected { version, status }` | `WatchStatus` 每推一次更新 `status` |
 
-`WatchSystemProxy` 在每次连接成功后重新订阅。GUI 退出或崩溃不向 helperd 发送任何命令。
+`WatchSystemProxy`、`WatchSystemDns` 在每次连接成功后重新订阅。GUI 退出或崩溃不向 helperd 发送任何命令。
 
 GUI 的「核心运行中」（`Model::running`）：`Connected` 且核心状态为 `Checking`、`Starting`、`Started`、`Replacing` 之一。

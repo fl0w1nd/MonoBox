@@ -7,11 +7,13 @@
 | 配置（profile） | sing-box JSON 文本（[configuration.md](configuration.md)） | GUI | `StartRequest.profile` |
 | 首选覆写 | `Overrides`，端口为首选值（0 表示默认），`api.secret` 为 GUI 保存的值 | GUI | `StartRequest.overrides` |
 | 实际覆写 | `Overrides`，端口为分配结果，`api.secret` 非空 | helperd | `Status.overrides` |
-| 运行配置 | `Config::into_runtime` 的输出（[runtime-config.md](runtime-config.md)） | helperd | 核心 `-c` 参数 |
+| 运行配置 | `rewrite::apply` 的输出（[runtime-config.md](runtime-config.md)） | helperd | 核心 `-c` 参数 |
 | 改写记录 | `Vec<Rewrite>` | helperd | `Status.rewrites`（JSON Patch 文本） |
+| tun 运行事实 | `TunFacts`（[runtime-config.md](runtime-config.md#tun-入站)） | helperd | `Status.tun` |
 | 运行意图、last-good | `Intent`（[lifecycle.md](lifecycle.md#意图)） | helperd | — |
 | 核心状态 | `supervisor::Status` | helperd | `WatchStatus` |
-| 系统代理开关、journal | `bool`、`Journal`（[system-proxy.md](system-proxy.md#状态文件)） | helperd | `SetSystemProxy`；`WatchSystemProxy` |
+| 系统代理开关、journal | `bool`、`Journal`（[system-proxy.md](system-proxy.md#设置)） | helperd | `SetSystemProxy`；`WatchSystemProxy` |
+| 系统 DNS journal | `Journal`（同上） | helperd | `WatchSystemDns` |
 | 运行数据 | 流量、出站组、模式、连接、日志 | 核心 | StartedService |
 
 启动流程见 [lifecycle.md](lifecycle.md#startprofile-overrides)。核心进入 `Started` 后，GUI 以 `Status.api` 建立新会话（见下）。
@@ -20,7 +22,8 @@
 
 ```
 helper-api ──▶ app_state::Helper ──watch<Connection>──┬──▶ Model（app）──▶ 视图、托盘
-                                └─watch<SystemProxyState>┘
+                                ├─watch<SystemProxyState>┤
+                                └─watch<SystemDnsState>──┘
                                       │
                                       ▼
                    app_state::core::Core（按 generation 建会话）
@@ -52,5 +55,7 @@ helper-api ──▶ app_state::Helper ──watch<Connection>──┬──▶
 | 选中另一个配置 | `Model::pick_profile` |
 | 保存选中配置的内容 | `Model::save_content` |
 | 选中的远程配置更新后内容改变 | `Model::update_remote` |
+| 切换虚拟网卡开关 | `Model::set_tun` |
+| 虚拟网卡开关为开时修改地址、排除网段、排除 APNs、DNS 模式 | `Model::set_tun_overrides` |
 
-修改 `overrides` 只写 `settings.json`，不发送命令。
+开启虚拟网卡的替换失败时，GUI 把开关恢复为关并写回 `settings.json`。修改其他 `overrides` 只写 `settings.json`，不发送命令。

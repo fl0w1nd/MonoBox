@@ -6,26 +6,31 @@
 
 ## 事件来源
 
-| 事件 | 判定 | 详情 | 日志 | 日志目录 |
-|---|---|---|---|---|
-| 核心崩溃 | 两次连续 `Connected` 状态之间：`generation` 相同，`Started` → `Fatal` | `last_error` | `last_exit.stderr_tail` | `/Library/Logs/gpui-box` |
-| Helper 连接中断 | `Connected` → `Unreachable(error)`；安装、卸载 Helper 期间除外 | `error` | — | `/Library/Logs/gpui-box` |
-| Helper 连接中断 | `Connected` → `NotInstalled`；安装、卸载期间除外 | `<socket 路径> 不存在` | — | `/Library/Logs/gpui-box` |
-| gpui-box 上次运行时崩溃 | 启动时存在 `~/Library/Logs/gpui-box/last-panic.txt`（首行时间戳，其后 panic 信息）；读取后删除 | panic 首行 | panic 全文 | `~/Library/Logs/gpui-box` |
+事件有两个级别：ERROR（红）、WARNING（琥珀）。
 
-不产生事件：启动失败（含替换失败后的回滚），由概览失败卡片（[overview.md](overview.md#停止态)）和浮层显示；`Status.rewrites`。
+| 事件 | 级别 | 判定 | 详情 | 日志 | 日志目录 |
+|---|---|---|---|---|---|
+| 核心崩溃 | ERROR | 两次连续 `Connected` 状态之间：`generation` 相同，`Started` → `Fatal` | `last_error` | `last_exit.stderr_tail` | `/Library/Logs/gpui-box` |
+| Helper 连接中断 | ERROR | `Connected` → `Unreachable(error)`；安装、卸载 Helper 期间除外 | `error` | — | `/Library/Logs/gpui-box` |
+| Helper 连接中断 | ERROR | `Connected` → `NotInstalled`；安装、卸载期间除外 | `<socket 路径> 不存在` | — | `/Library/Logs/gpui-box` |
+| gpui-box 上次运行时崩溃 | ERROR | 启动时存在 `~/Library/Logs/gpui-box/last-panic.txt`（首行时间戳，其后 panic 信息）；读取后删除 | panic 首行 | panic 全文 | `~/Library/Logs/gpui-box` |
+| 配置重写：移除冗余的 tun 配置 | WARNING | 有 tun 入站的进程首次进入 `Started`，且 `Status.rewrites` 中有 `remove /inbounds/<n>`；同一详情在一次 GUI 运行中只记一次 | `保留 "<保留的 tag>"，移除 "<tag>"、…`；tag 取自本次 `Start` 发送的配置，入站无 tag 时为 `/inbounds/<n>` | — | `/Library/Logs/gpui-box` |
+
+「配置重写：移除冗余的 tun 配置」的标题带 tooltip「系统不支持多个 tun 入站」。
+
+不产生事件：启动失败（含替换失败后的回滚），由概览失败卡片（[overview.md](overview.md#停止态)）和浮层显示；上表以外的 `Status.rewrites`。
 
 ## 胶囊
 
 - 位置：内容区标题栏，左缘与页面标题对齐，竖直方向与窗口红绿灯居中。高 22 px。
 - 无事件：灰色小圆点（5 px）、弱化文字「无事件」、淡灰底。
-- 有事件：带光晕的红点、淡红底、「N 个事件」。
+- 有事件：带光晕的圆点、淡色底、「N 个事件」；颜色取事件中的最高级别（ERROR 红，否则琥珀）。
 
 ## 列表
 
 - 点击胶囊弹出，宽 400 px，最高 420 px，内部滚动，最新在上。
 - 顶部：「事件」，右侧「全部清除」。
-- 每条：红色三角、标题、时间（当天为时:分:秒，否则含日期）、详情（等宽小字，换行），右侧关闭按钮。
+- 每条：按级别着色的三角、标题（有 tooltip 时悬停显示）、时间（当天为时:分:秒，否则含日期）、详情（等宽小字，换行），右侧关闭按钮。
 - 带日志的事件整行可点：收起列表，打开详情对话框。
 - 无事件：「无事件」。
 

@@ -17,7 +17,8 @@ use std::net::TcpListener;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-pub use singbox_config::{ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, Overrides};
+pub use singbox_config::rewrite::TunFacts;
+pub use singbox_config::{ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, DnsMode, Overrides, TunOverrides};
 use singbox_config::rewrite::{self, Context};
 use singbox_config::{Config, Rewrite};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -63,6 +64,14 @@ pub trait CoreProcess: Send + 'static {
 /// going down; a later start always has a higher one.
 pub trait Hooks: Send + 'static {
     fn core_going_down(&mut self, reason: DownReason, generation: u64);
+}
+
+/// Both, in order.
+impl<A: Hooks, B: Hooks> Hooks for (A, B) {
+    fn core_going_down(&mut self, reason: DownReason, generation: u64) {
+        self.0.core_going_down(reason, generation);
+        self.1.core_going_down(reason, generation);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +123,8 @@ pub struct Status {
     pub rewrites: Vec<Rewrite>,
     /// The overrides with the ports bound, from the start of a process until it is replaced.
     pub overrides: Option<Overrides>,
+    /// The tun inbound of that process, if it has one.
+    pub tun: Option<TunFacts>,
     /// How the current generation's process ended; cleared when acknowledged or the next one starts.
     pub last_exit: Option<ExitInfo>,
     pub last_error: Option<String>,
@@ -258,6 +269,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             pid: None,
             rewrites: Vec::new(),
             overrides: None,
+            tun: None,
             last_exit: None,
             last_error: None,
             crashed: false,
@@ -406,11 +418,13 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 Ok(())
             }
             Err(error) => {
-                let last_good = self.load_intent().last_good.filter(|good| *good != profile);
+                let intent = self.load_intent();
+                let preferred = intent.overrides.unwrap_or_default();
+                // The same profile with other overrides (the tun switch) rolls back too.
+                let last_good = intent.last_good.filter(|good| *good != profile || preferred != overrides);
                 let fall_back = was_running && !matches!(error, Error::Aborted | Error::Superseded);
                 if let (true, Some(good)) = (fall_back, last_good) {
                     tracing::warn!(%error, "new config failed, rolling back to the last good one");
-                    let preferred = self.load_intent().overrides.unwrap_or_default();
                     if let Ok(runtime) = self.prepare(&good, &preferred) {
                         let _ = self.launch(runtime).await;
                     }
@@ -439,7 +453,8 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         }
         let endpoint = ApiEndpoint { port: overrides.api.port, secret: overrides.api.secret.clone() };
         let output = rewrite::apply(config, &Context { overrides: &overrides, cache_file: &self.work_dir.join("cache.db") });
-        Ok(Prepared { config: output.config.to_json(), endpoint, rewrites: output.report.rewrites, overrides })
+        let report = output.report;
+        Ok(Prepared { config: output.config.to_json(), endpoint, rewrites: report.rewrites, tun: report.facts.tun, overrides })
     }
 
     /// Spawns and waits for readiness. A Stop arriving meanwhile aborts the start.
@@ -453,6 +468,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             s.pid = None;
             s.rewrites = runtime.rewrites.clone();
             s.overrides = Some(runtime.overrides.clone());
+            s.tun = runtime.tun.clone();
             s.last_exit = None;
             s.crashed = false;
         });
@@ -590,6 +606,7 @@ struct Prepared {
     config: String,
     endpoint: ApiEndpoint,
     rewrites: Vec<Rewrite>,
+    tun: Option<TunFacts>,
     overrides: Overrides,
 }
 
@@ -689,4 +706,26 @@ fn empty_dir(dir: &std::path::Path) -> std::io::Result<()> {
         if entry.file_type()?.is_dir() { std::fs::remove_dir_all(entry.path())? } else { std::fs::remove_file(entry.path())? }
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::{CoreState, Overrides, Status};
+
+    /// A status with the proxy port bound, or none bound yet.
+    pub fn status(state: CoreState, generation: u64, port: Option<u16>) -> Status {
+        Status {
+            state,
+            generation,
+            endpoint: None,
+            core_version: None,
+            pid: None,
+            rewrites: Vec::new(),
+            overrides: port.map(|proxy_port| Overrides { proxy_port, ..Default::default() }),
+            tun: None,
+            last_exit: None,
+            last_error: None,
+            crashed: false,
+        }
+    }
 }

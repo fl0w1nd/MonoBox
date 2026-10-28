@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::proxy::{Journal, JournalStore, StoreError};
+use crate::service_settings::{Journal, JournalStore, StoreError};
 
 pub struct JsonFile<T> {
     path: PathBuf,
@@ -64,11 +64,11 @@ impl<T: Serialize + DeserializeOwned> JsonFile<T> {
     }
 }
 
-impl JournalStore for JsonFile<Journal> {
-    fn load(&self) -> Result<Option<Journal>, StoreError> {
+impl<Spec: Serialize + DeserializeOwned> JournalStore<Spec> for JsonFile<Journal<Spec>> {
+    fn load(&self) -> Result<Option<Journal<Spec>>, StoreError> {
         Ok(JsonFile::load(self)?)
     }
-    fn save(&mut self, journal: &Journal) -> Result<(), StoreError> {
+    fn save(&mut self, journal: &Journal<Spec>) -> Result<(), StoreError> {
         Ok(JsonFile::save(self, journal)?)
     }
     fn clear(&mut self) -> Result<(), StoreError> {
@@ -109,6 +109,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal.json");
         fs::write(&path, b"{not json").unwrap();
-        assert!(JsonFile::<Journal>::new(path).load().is_err());
+        assert!(JsonFile::<Journal<crate::proxy::ProxySpec>>::new(path).load().is_err());
     }
 }

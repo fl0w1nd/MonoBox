@@ -1,5 +1,5 @@
 //! The GUI control plane end to end: a client on the Unix socket, helperd's service, a real
-//! sing-box (skipped when `.cache/bin/sing-box` is missing), and an in-memory proxy store.
+//! sing-box (skipped when `.cache/bin/sing-box` is missing), and an in-memory settings store.
 
 use std::collections::BTreeMap;
 use std::net::TcpListener;
@@ -10,10 +10,10 @@ use std::time::Duration;
 use helper_api::proto::{self, CoreState};
 use helperd::core::SingBox;
 use helperd::service::{HelperServer, HelperService, incoming, listen};
-use lifecycle::proxy::{NetworkService, ProxyController, ProxyDict, ProxyStore, StoreError};
+use lifecycle::service_settings::{Controller, Dict, NetworkService, SettingsStore, StoreError};
 use lifecycle::state_file::JsonFile;
 use lifecycle::supervisor::{Policy, Supervisor};
-use lifecycle::system_proxy::SystemProxy;
+use lifecycle::system_setting::SystemSetting;
 use serde_json::json;
 use tokio_stream::StreamExt;
 
@@ -23,7 +23,8 @@ fn binary() -> Option<PathBuf> {
 }
 
 #[derive(Clone, Default)]
-struct Store(Arc<Mutex<BTreeMap<String, ProxyDict>>>);
+/// `Proxies` only: the profiles here have no tun inbound, so DNS is never written.
+struct Store(Arc<Mutex<BTreeMap<String, Dict>>>);
 
 impl Store {
     fn http_port(&self) -> Option<u64> {
@@ -33,14 +34,16 @@ impl Store {
     }
 }
 
-impl ProxyStore for Store {
+impl SettingsStore for Store {
     fn services(&self) -> Result<Vec<NetworkService>, StoreError> {
         Ok(self.0.lock().unwrap().keys().map(|id| NetworkService { id: id.clone(), name: id.clone() }).collect())
     }
-    fn read(&self, id: &str) -> Result<Option<ProxyDict>, StoreError> {
+    fn read(&self, entity: &str, id: &str) -> Result<Option<Dict>, StoreError> {
+        assert_eq!(entity, "Proxies");
         Ok(self.0.lock().unwrap().get(id).cloned())
     }
-    fn write(&mut self, changes: &[(String, ProxyDict)]) -> Result<(), StoreError> {
+    fn write(&mut self, entity: &str, changes: &[(String, Dict)]) -> Result<(), StoreError> {
+        assert_eq!(entity, "Proxies");
         let mut services = self.0.lock().unwrap();
         for (id, dict) in changes {
             services.insert(id.clone(), dict.clone());
@@ -56,20 +59,21 @@ fn uid() -> u32 {
 /// Serves helperd's control plane on `socket` for `owner`.
 fn serve(dir: &Path, socket: &Path, owner: u32, binary: PathBuf) -> Store {
     let store = Store::default();
-    store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
-    let journal = JsonFile::new(dir.join("proxy-journal.json"));
-    let proxy = SystemProxy::new(ProxyController::new(store.clone(), journal), false);
+    store.0.lock().unwrap().insert("wifi".into(), Dict::new());
+    let proxy = SystemSetting::new(Controller::new(store.clone(), JsonFile::new(dir.join("proxy-journal.json"))), false);
+    let dns = SystemSetting::new(Controller::new(store.clone(), JsonFile::new(dir.join("dns-journal.json"))), true);
     let core = Supervisor::spawn(
         SingBox { binary, work_dir: dir.to_owned() },
-        proxy.hooks(),
+        (proxy.hooks(), dns.hooks()),
         Policy::default(),
         dir,
         dir.join("core"),
     );
     proxy.spawn(core.status());
+    dns.spawn(core.status());
     let listener = listen(socket, owner).unwrap();
     let switch = JsonFile::new(dir.join("system-proxy.json"));
-    let service = HelperServer::new(HelperService { core, proxy, switch });
+    let service = HelperServer::new(HelperService { core, proxy, dns, switch });
     tokio::spawn(tonic::transport::Server::builder().add_service(service).serve_with_incoming(incoming(listener, owner)));
     store
 }

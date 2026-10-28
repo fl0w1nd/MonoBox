@@ -610,7 +610,7 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
         .cursor_pointer()
         .rounded_b(px(12.))
         .hover(|s| s.bg(theme.foreground.opacity(0.025)))
-        .on_click(cx.listener(|this, _, window, cx| this.show_page(Page::Core, window, cx)));
+        .on_click(cx.listener(|this, _, window, cx| this.show_page(Page::Network, window, cx)));
 
     card(theme)
         .id("launch")

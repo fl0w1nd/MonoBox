@@ -5,13 +5,13 @@
 | 进程 | 二进制 | 权限 | 启动方 | 职责 |
 |---|---|---|---|---|
 | GUI | `gpui-box`（`crates/app`） | 登录用户 | 用户 | 配置管理、展示、发命令 |
-| helperd | `gpui-box-helper`（`crates/helperd`） | root | launchd，`system/dev.gpuibox.helper`，`RunAtLoad` + `KeepAlive` | 核心生命周期、运行配置改写、系统代理 |
+| helperd | `gpui-box-helper`（`crates/helperd`） | root | launchd，`system/dev.gpuibox.helper`，`RunAtLoad` + `KeepAlive` | 核心生命周期、运行配置改写、系统代理、系统 DNS |
 | 核心 | `sing-box run`（fork 构建） | root | helperd，子进程，同进程组 | 代理、`api` 服务 |
 
 ```
 GUI ──UDS gRPC gpuibox.helper.v1.Helper──▶ helperd ──fork/exec，同进程组──▶ sing-box run
  │        /var/run/gpui-box/helper.sock       │                                  ▲
- │                                            └── SCPreferences（系统代理）       │
+ │                                            └── SCPreferences（系统代理、DNS）  │
  └──h2c gRPC daemon.StartedService，127.0.0.1:<API 端口>，Bearer <secret>────────┘
 ```
 
@@ -19,7 +19,7 @@ GUI ──UDS gRPC gpuibox.helper.v1.Helper──▶ helperd ──fork/exec，�
 
 | 通道 | 协议 | 认证 | 内容 |
 |---|---|---|---|
-| GUI → helperd | gRPC over UDS，`crates/helper-api/proto/helper.proto` | socket 0600、属主为安装时的 owner UID；每个连接校验 peer UID ∈ {owner, 0} | 启停、替换、状态流、系统代理开关与状态流、工作目录 |
+| GUI → helperd | gRPC over UDS，`crates/helper-api/proto/helper.proto` | socket 0600、属主为安装时的 owner UID；每个连接校验 peer UID ∈ {owner, 0} | 启停、替换、状态流、系统代理开关与状态流、系统 DNS 状态流、工作目录 |
 | GUI → 核心 | gRPC over h2c，`crates/core-client/proto/started_service.proto` | `authorization: Bearer <secret>` | 流量、出站组、模式、连接、日志、启动时间 |
 | helperd → 核心 | 同上，仅 `GetVersion` | 同上 | 就绪探测 |
 
@@ -29,7 +29,7 @@ GUI 访问核心的端点（端口、secret）只来自 helperd 的 `Status.api`
 
 ```
 app ─┬─▶ app-state ─┬─▶ core-client
-     │              ├─▶ helper-api
+     │              ├─▶ helper-api ──▶ singbox-config
      │              └─▶ singbox-config
      └─▶ helper-api
 helperd ─┬─▶ lifecycle ──▶ singbox-config
@@ -40,15 +40,15 @@ helperd ─┬─▶ lifecycle ──▶ singbox-config
 
 | crate | 内容 | 依赖 GUI |
 |---|---|---|
-| `singbox-config` | 配置的 serde 模型；`Config::into_runtime` 生成运行配置（[runtime-config.md](runtime-config.md)）；`outline`：按 `sing-box schema` 解析配置结构 | 否 |
+| `singbox-config` | 配置的 serde 模型；`rewrite::apply` 生成运行配置（[runtime-config.md](runtime-config.md)）；`outline`：按 `sing-box schema` 解析配置结构 | 否 |
 | `core-client` | StartedService 客户端 | 否 |
-| `helper-api` | Helper 服务 proto、UDS 连接、`SOCKET_PATH` | 否 |
-| `lifecycle` | `supervisor`：核心状态机（[lifecycle.md](lifecycle.md)）；`proxy`、`system_proxy`：系统代理 journal 与对账（[system-proxy.md](system-proxy.md)）；`state_file`：原子 JSON 文件 | 否 |
+| `helper-api` | Helper 服务 proto、UDS 连接、`SOCKET_PATH`；`Overrides` 与 proto 的双向转换及校验 | 否 |
+| `lifecycle` | `supervisor`：核心状态机（[lifecycle.md](lifecycle.md)）；`service_settings`、`system_setting`：网络服务设置的 journal 与对账，`proxy`、`dns`：系统代理与系统 DNS（[system-proxy.md](system-proxy.md)）；`state_file`：原子 JSON 文件 | 否 |
 | `helperd` | 进程入口、gRPC 服务、`SingBox` 启动器、macOS `ScPreferencesStore` | 否 |
 | `app-state` | 配置库、helperd 连接、Helper 安装、核心运行数据、事件判定、格式化 | 否 |
 | `app` | GPUI 视图、托盘、`Model`（app-state 到视图的映射） | 是 |
 
-`lifecycle` 以 trait 隔离进程与系统设置：`CoreLauncher`/`CoreProcess`（核心进程）、`ProxyStore`/`JournalStore`（系统代理与 journal），测试使用替身实现。macOS 实现：`helperd/src/core.rs`（`SingBox`）、`helperd/src/macos/proxy_store.rs`（SCPreferences）、`app-state/src/installer.rs`（osascript、`helper.sh`）。
+`lifecycle` 以 trait 隔离进程与系统设置：`CoreLauncher`/`CoreProcess`（核心进程）、`SettingsStore`/`JournalStore`（网络服务设置与 journal），测试使用替身实现。macOS 实现：`helperd/src/core.rs`（`SingBox`）、`helperd/src/macos/settings_store.rs`（SCPreferences）、`app-state/src/installer.rs`（osascript、`helper.sh`）。
 
 ## 文件
 
@@ -58,7 +58,7 @@ helperd ─┬─▶ lifecycle ──▶ singbox-config
 | `~/Library/Logs/gpui-box/app.*.log` | 用户 | GUI | GUI 日志，按天轮转，保留 7 个 |
 | `~/Library/Logs/gpui-box/last-panic.txt` | 用户 | GUI panic hook | 上次 panic（[ui/events.md](ui/events.md#事件来源)） |
 | `/Library/Application Support/gpui-box/bin/` | root | `helper.sh` | `gpui-box-helper`、`sing-box` |
-| `/Library/Application Support/gpui-box/state/`（0700） | root | helperd | `intent.json`（[lifecycle.md](lifecycle.md#意图)）、`system-proxy.json`、`proxy-journal.json`（[system-proxy.md](system-proxy.md#状态文件)） |
+| `/Library/Application Support/gpui-box/state/`（0700） | root | helperd | `intent.json`（[lifecycle.md](lifecycle.md#意图)）、`system-proxy.json`、`proxy-journal.json`、`dns-journal.json`（[system-proxy.md](system-proxy.md#设置)） |
 | `/Library/Application Support/gpui-box/state/core/`（0700） | root | helperd、核心 | 核心工作目录：`check.json`、`running.json`（0600）、`cache.db` |
 | `/Library/Logs/gpui-box/helper.*.log` | root | helperd | helperd 日志，按天轮转，保留 7 个 |
 | `/Library/Logs/gpui-box/helper.stderr.log` | root | launchd | helperd 初始化日志之前的 stderr |

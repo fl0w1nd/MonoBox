@@ -1,3 +1,3 @@
 //! macOS platform pieces.
 
-pub mod proxy_store;
+pub mod settings_store;

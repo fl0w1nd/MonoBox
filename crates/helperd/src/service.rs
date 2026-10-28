@@ -9,10 +9,12 @@ use std::path::Path;
 use std::pin::Pin;
 
 use helper_api::proto::{self, helper_server::Helper};
-use lifecycle::proxy::{JournalStore, ProxyStore};
+use lifecycle::dns::{Dns, DnsSpec};
+use lifecycle::proxy::{Proxies, ProxySpec};
+use lifecycle::service_settings::{JournalStore, SettingsStore};
 use lifecycle::state_file::JsonFile;
 use lifecycle::supervisor::{self, CoreState, Handle};
-use lifecycle::system_proxy::{ProxyState, SystemProxy};
+use lifecycle::system_setting::{SettingState, SystemSetting};
 use tokio::net::UnixListener;
 use tokio_stream::wrappers::{UnixListenerStream, WatchStream};
 use tokio_stream::{Stream, StreamExt};
@@ -20,9 +22,10 @@ use tonic::{Request, Response, Status};
 
 pub use helper_api::proto::helper_server::HelperServer;
 
-pub struct HelperService<S, J> {
+pub struct HelperService<S, P, D> {
     pub core: Handle,
-    pub proxy: SystemProxy<S, J>,
+    pub proxy: SystemSetting<Proxies, S, P>,
+    pub dns: SystemSetting<Dns, S, D>,
     /// The system proxy switch, saved so a helperd restart (or reboot) keeps it.
     pub switch: JsonFile<bool>,
 }
@@ -30,10 +33,11 @@ pub struct HelperService<S, J> {
 type Stream_<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 
 #[tonic::async_trait]
-impl<S, J> Helper for HelperService<S, J>
+impl<S, P, D> Helper for HelperService<S, P, D>
 where
-    S: ProxyStore + Send + 'static,
-    J: JournalStore + Send + 'static,
+    S: SettingsStore + Send + 'static,
+    P: JournalStore<ProxySpec> + Send + 'static,
+    D: JournalStore<DnsSpec> + Send + 'static,
 {
     async fn get_info(&self, _: Request<proto::Empty>) -> Result<Response<proto::Info>, Status> {
         Ok(Response::new(proto::Info { version: env!("CARGO_PKG_VERSION").into(), pid: std::process::id() }))
@@ -94,6 +98,14 @@ where
         let stream = WatchStream::new(self.proxy.state()).map(|state| Ok(proxy_to_proto(&state)));
         Ok(Response::new(Box::pin(stream)))
     }
+
+    type WatchSystemDnsStream = Stream_<proto::SystemDnsState>;
+
+    async fn watch_system_dns(&self, _: Request<proto::Empty>) -> Result<Response<Self::WatchSystemDnsStream>, Status> {
+        let stream = WatchStream::new(self.dns.state())
+            .map(|state| Ok(proto::SystemDnsState { applied: state.applied.clone(), error: state.error.clone().unwrap_or_default() }));
+        Ok(Response::new(Box::pin(stream)))
+    }
 }
 
 pub fn to_proto(status: &supervisor::Status) -> proto::Status {
@@ -120,39 +132,22 @@ pub fn to_proto(status: &supervisor::Status) -> proto::Status {
             stderr_tail: e.stderr_tail.clone(),
         }),
         last_error: status.last_error.clone().unwrap_or_default(),
-        overrides: status.overrides.as_ref().map(overrides_to_proto),
+        overrides: status.overrides.as_ref().map(proto::Overrides::from),
         crashed: status.crashed,
+        tun: status.tun.as_ref().map(|tun| proto::TunStatus {
+            tag: tun.tag.clone().unwrap_or_default(),
+            address: tun.address.clone(),
+            dns_mode: proto::DnsMode::from(tun.dns_mode).into(),
+            dns_address: tun.dns_address.clone(),
+        }),
     }
 }
 
 fn from_proto(o: proto::Overrides) -> Result<supervisor::Overrides, Status> {
-    let port = |port: u32| u16::try_from(port).map_err(|_| Status::invalid_argument(format!("端口 {port} 超出范围")));
-    Ok(supervisor::Overrides {
-        proxy_port: port(o.proxy_port)?,
-        proxy_lan: o.proxy_lan,
-        api: supervisor::ApiOverrides {
-            port: port(o.api_port)?,
-            secret: o.api_secret,
-            lan: o.api_lan,
-            allow_origin: o.api_allow_origin,
-            allow_private_network: o.api_allow_private_network,
-        },
-    })
+    supervisor::Overrides::try_from(o).map_err(Status::invalid_argument)
 }
 
-fn overrides_to_proto(o: &supervisor::Overrides) -> proto::Overrides {
-    proto::Overrides {
-        proxy_port: o.proxy_port.into(),
-        proxy_lan: o.proxy_lan,
-        api_port: o.api.port.into(),
-        api_secret: o.api.secret.clone(),
-        api_lan: o.api.lan,
-        api_allow_origin: o.api.allow_origin.clone(),
-        api_allow_private_network: o.api.allow_private_network,
-    }
-}
-
-fn proxy_to_proto(state: &ProxyState) -> proto::SystemProxyState {
+fn proxy_to_proto(state: &SettingState) -> proto::SystemProxyState {
     proto::SystemProxyState {
         requested: state.requested,
         applied: state.applied.clone(),
