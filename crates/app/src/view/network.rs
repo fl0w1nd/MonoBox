@@ -1,7 +1,7 @@
 //! The network page: what every start sets in the profile. The tun inbound (虚拟网卡), the local
 //! proxy the system proxy points at, and the API.
 
-use app_state::profiles::{self, DnsMode, Overrides, TunOverrides};
+use app_state::profiles::{self, DnsMode, Family, Overrides, TunOverrides};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
@@ -40,7 +40,8 @@ pub struct Inputs {
     api_port: Entity<InputState>,
     api_secret: Entity<InputState>,
     api_origin: Entity<InputState>,
-    tun_address: Entity<InputState>,
+    tun_ipv4: Entity<InputState>,
+    tun_ipv6: Entity<InputState>,
     tun_exclude: Entity<InputState>,
 }
 
@@ -50,31 +51,32 @@ impl Inputs {
         Self {
             proxy_port: field(model, window, cx, |m| m.preferred_proxy_port().to_string(), digits, |text, o| {
                 port(text).map(|p| o.proxy_port = p).is_some()
-            }),
+            }, "例如：7890"),
             api_port: field(model, window, cx, |m| m.preferred_api_port().to_string(), digits, |text, o| {
                 port(text).map(|p| o.api.port = p).is_some()
-            }),
+            }, "例如：9090"),
             api_secret: field(model, window, cx, |m| m.overrides().api.secret.clone(), |_| true, |text, o| {
                 let secret = text.trim();
                 !secret.is_empty() && {
                     o.api.secret = secret.to_owned();
                     true
                 }
-            }),
-            api_origin: field(model, window, cx, |m| m.overrides().api.allow_origin.join(", "), |_| true, |text, o| {
-                o.api.allow_origin = list(text);
-                true
-            }),
-            tun_address: prefixes(model, window, cx, |t| &t.address, |t, list| {
-                !list.is_empty() && {
-                    t.address = list;
+            }, ""),
+            api_origin: field(
+                model,
+                window,
+                cx,
+                |m| m.overrides().api.allow_origin.join(", "),
+                |_| true,
+                |text, o| {
+                    o.api.allow_origin = list(text);
                     true
-                }
-            }),
-            tun_exclude: prefixes(model, window, cx, |t| &t.exclude_address, |t, list| {
-                t.exclude_address = list;
-                true
-            }),
+                },
+                "例如：https://example.com, http://localhost:5173",
+            ),
+            tun_ipv4: tun_address(model, window, cx, Family::V4),
+            tun_ipv6: tun_address(model, window, cx, Family::V6),
+            tun_exclude: tun_exclude(model, window, cx),
         }
     }
 }
@@ -89,7 +91,7 @@ fn list(text: &str) -> Vec<String> {
 }
 
 /// A text field over one of the overrides: `read` shows it, `commit` sets it from the text and says
-/// whether the text was valid.
+/// whether the text was valid. `example` shows while it is empty.
 fn field(
     model: &Entity<Model>,
     window: &mut Window,
@@ -97,9 +99,10 @@ fn field(
     read: fn(&Model) -> String,
     validate: fn(&str) -> bool,
     commit: fn(&str, &mut Overrides) -> bool,
+    example: &'static str,
 ) -> Entity<InputState> {
     let value = read(model.read(cx));
-    let state = cx.new(|cx| InputState::new(window, cx).default_value(value).validate(move |text, _| validate(text)));
+    let state = cx.new(|cx| InputState::new(window, cx).placeholder(example).default_value(value).validate(move |text, _| validate(text)));
     cx.subscribe_in(&state, window, move |this, state, event: &InputEvent, window, cx| match event {
         InputEvent::Change => {
             let text = state.read(cx).value().to_string();
@@ -122,28 +125,42 @@ fn field(
     state
 }
 
-/// A comma separated list of prefixes in the tun settings: `read` shows it, `commit` sets it and
-/// says whether the list is acceptable. A list with an invalid prefix is not saved.
-fn prefixes(
-    model: &Entity<Model>,
-    window: &mut Window,
-    cx: &mut Context<MainView>,
-    read: fn(&TunOverrides) -> &Vec<String>,
-    commit: fn(&mut TunOverrides, Vec<String>) -> bool,
-) -> Entity<InputState> {
-    let value = read(&model.read(cx).overrides().tun).join(", ");
-    let state = cx.new(|cx| InputState::new(window, cx).default_value(value));
+/// The tun inbound's prefix of `family`, committed on Enter or blur; left invalid, or blank with
+/// no prefix of the other family, it goes back.
+fn tun_address(model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>, family: Family) -> Entity<InputState> {
+    let read = move |m: &Model| m.overrides().tun.address_of(family).unwrap_or_default().to_owned();
+    let example = match family {
+        Family::V4 => "例如：172.19.0.1/30",
+        Family::V6 => "例如：fdfe:dcba:9876::1/126",
+    };
+    let value = read(model.read(cx));
+    let state = cx.new(|cx| InputState::new(window, cx).placeholder(example).default_value(value));
+    cx.subscribe_in(&state, window, move |this, state, event: &InputEvent, window, cx| {
+        if let InputEvent::Blur | InputEvent::PressEnter { .. } = event {
+            let mut changed = this.model.read(cx).overrides().tun.clone();
+            if changed.set_address_of(family, &state.read(cx).value()) {
+                this.model.update(cx, |m, cx| m.set_tun_overrides(|t| *t = changed, cx));
+            }
+            set_text(state, read(this.model.read(cx)), window, cx);
+        }
+    })
+    .detach();
+    state
+}
+
+/// The tun inbound's excluded prefixes, comma separated, committed on Enter or blur; a list with an
+/// invalid prefix goes back.
+fn tun_exclude(model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>) -> Entity<InputState> {
+    let read = |m: &Model| m.overrides().tun.exclude_address.join(", ");
+    let value = read(model.read(cx));
+    let state = cx.new(|cx| InputState::new(window, cx).placeholder("例如：192.168.0.0/16, 10.0.0.0/8").default_value(value));
     cx.subscribe_in(&state, window, move |this, state, event: &InputEvent, window, cx| {
         if let InputEvent::Blur | InputEvent::PressEnter { .. } = event {
             let prefixes = list(&state.read(cx).value());
             if prefixes.iter().all(|p| profiles::is_prefix(p)) {
-                let mut changed = this.model.read(cx).overrides().tun.clone();
-                if commit(&mut changed, prefixes) {
-                    this.model.update(cx, |m, cx| m.set_tun_overrides(|t| *t = changed, cx));
-                }
+                this.model.update(cx, |m, cx| m.set_tun_overrides(|t| t.exclude_address = prefixes, cx));
             }
-            let value = read(&this.model.read(cx).overrides().tun).join(", ");
-            set_text(state, value, window, cx);
+            set_text(state, read(this.model.read(cx)), window, cx);
         }
     })
     .detach();
@@ -265,14 +282,6 @@ fn system_dns(m: &Model, theme: &Theme) -> impl IntoElement {
     }
 }
 
-/// A value the runtime config always has, whatever the profile says.
-fn fixed(value: &'static str, theme: &Theme) -> impl IntoElement {
-    h_flex()
-        .gap_2()
-        .child(div().text_xs().text_color(theme.muted_foreground).child("固定"))
-        .child(div().text_sm().font_family(theme.mono_font_family.clone()).child(value))
-}
-
 /// What the GUI writes in the tun inbound. Turned on and off in the header while the core runs.
 fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &App) -> impl IntoElement {
     let saved = &m.overrides().tun;
@@ -287,11 +296,12 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         .child(section_header(AnyIcon::Cable, inbound_color(), "虚拟网卡", None))
         .child(setting(
             "地址",
-            prefix_input(&inputs.tun_address),
+            v_flex().gap_1p5().child(prefix_input(&inputs.tun_ipv4)).child(prefix_input(&inputs.tun_ipv6)),
             running.filter(|t| t.address != saved.address).map(|t| none_or_joined(&t.address)),
             theme,
         ))
-        .child(setting_row("自动路由", fixed("true", theme), theme))
+        // The runtime config always has it, whatever the profile says.
+        .child(setting_row("自动路由", Switch::new("tun-auto-route").checked(true).disabled(true).accessibility_label("自动路由"), theme))
         .child(setting(
             "排除网段",
             prefix_input(&inputs.tun_exclude),

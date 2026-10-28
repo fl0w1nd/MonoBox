@@ -39,7 +39,7 @@ helperd 不直接运行用户的配置（profile），而是运行由它生成�
 
 | 字段 | 类型 | 默认 |
 |---|---|---|
-| `address` | 前缀列表，至少一项 | `172.19.0.1/30`、`fdfe:dcba:9876::1/126` |
+| `address` | 一个 IPv4 前缀、一个 IPv6 前缀，或两者（IPv4 在前） | `172.19.0.1/30`、`fdfe:dcba:9876::1/126` |
 | `exclude_address` | 前缀列表（`10.0.0.0/8`） | 空 |
 | `exclude_apns` | bool | false |
 | `dns_mode` | `disabled` / `native` / `hijack`，可不设置 | 不设置 |
