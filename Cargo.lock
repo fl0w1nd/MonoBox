@@ -195,6 +195,7 @@ dependencies = [
  "gpui-kit",
  "helper-api",
  "resvg 0.46.0",
+ "rust-embed",
  "tokio",
  "tracing",
  "tracing-appender",

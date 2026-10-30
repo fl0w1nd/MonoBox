@@ -18,3 +18,8 @@ tracing.workspace = true
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tray-icon = "0.26"
+
+# gpui-kit's icons are a RustEmbed folder; a debug build reads it at run time from the build
+# machine's path, which a cross-compiled Windows build does not have. Embed them there too.
+[target.'cfg(windows)'.dependencies]
+rust-embed = { version = "8", features = ["debug-embed"] }

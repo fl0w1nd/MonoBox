@@ -246,17 +246,18 @@ mod shader_compilation {
 #[cfg(all(target_os = "windows", not(debug_assertions)))]
 use shader_compilation::compile_shaders;
 
-/// gpui-box patch: release builds targeting Windows from a non-Windows host take the shader
-/// bytecode from `precompiled/shaders_bytes.rs` (generated on Windows by precompile-shaders.ps1).
+/// gpui-box patch: builds targeting Windows from a non-Windows host, release and debug, take the
+/// shader bytecode from `precompiled/shaders_bytes.rs` (generated on Windows by
+/// precompile-shaders.ps1) and set `precompiled_shaders`.
 #[cfg(not(target_os = "windows"))]
 fn use_precompiled_shaders() {
     use std::path::PathBuf;
 
-    let target_windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
-    let release = std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_none();
-    if !(target_windows && release) {
+    println!("cargo::rustc-check-cfg=cfg(precompiled_shaders)");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    println!("cargo::rustc-cfg=precompiled_shaders");
     let src = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
         .join("precompiled/shaders_bytes.rs");
     let dst = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("shaders_bytes.rs");
