@@ -40,6 +40,8 @@ pub struct Model {
     pub logs: watch::Receiver<Logs>,
     /// A command is running; buttons are disabled.
     pub busy: bool,
+    /// Quitting waits for the core to stop.
+    quitting: bool,
     /// Result of the last action, shown as a toast.
     pub message: Option<Message>,
     /// The helper, sing-box and the install script inside the app bundle.
@@ -170,6 +172,7 @@ impl Model {
             settings,
             list: Vec::new(),
             busy: false,
+            quitting: false,
             message: None,
             bundled: Bundled::locate(),
             bundled_core: None,
@@ -277,6 +280,40 @@ impl Model {
                     Err(error) => m.fail(error),
                 }
                 cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Quits once the core has stopped and the system settings are restored; the switches stay
+    /// with helperd for the next launch. Without a connection there is nothing to stop. A failed
+    /// stop keeps the app open with the error.
+    pub fn quit(&mut self, cx: &mut Context<Self>) {
+        if self.quitting {
+            return;
+        }
+        if !self.connected() {
+            cx.quit();
+            return;
+        }
+        self.quitting = true;
+        self.busy = true;
+        self.message = None;
+        cx.notify();
+        let call = self.helper.suspend();
+        cx.spawn(async move |this, cx| {
+            let result = call.await;
+            this.update(cx, |m, cx| match result {
+                Ok(_) => cx.quit(),
+                Err(error) => {
+                    m.quitting = false;
+                    m.busy = false;
+                    m.fail(format!("退出失败：{error}"));
+                    cx.notify();
+                    let model = cx.entity();
+                    cx.defer(move |cx| crate::show_window(model, cx));
+                }
             })
             .ok();
         })

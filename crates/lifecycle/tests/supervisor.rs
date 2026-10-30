@@ -516,14 +516,15 @@ async fn an_apply_during_start_supersedes_it() {
     assert_eq!(last_good(&h), Some(profile("ok")));
 }
 
-/// The case found on the real system: right after install, helperd is still resuming the last
-/// good config when the GUI sends a new one.
+/// The case found on the real system: right after install, the GUI's session resumes the last
+/// good config and the GUI sends a new one meanwhile.
 #[tokio::test(start_paused = true)]
 async fn gui_apply_during_resume_wins_and_a_failing_one_falls_back() {
     let resuming = intent(PROXY, "slow-ready", PROXY);
     let dir = tempfile::tempdir().unwrap();
     Harness::save_intent(&dir, &resuming);
     let h = Harness::in_dir(dir);
+    let _session = h.handle.attach().await.unwrap();
     h.wait_state(|s| *s == CoreState::Starting).await;
     let status = h.on(profile("ok"), prefer(PORT)).await.unwrap();
     assert_eq!(status.state, CoreState::Started);
@@ -533,6 +534,7 @@ async fn gui_apply_during_resume_wins_and_a_failing_one_falls_back() {
     h.handle.shutdown().await;
     Harness::save_intent(&h.dir, &resuming);
     let h = Harness::in_dir(h.dir);
+    let _session = h.handle.attach().await.unwrap();
     h.wait_state(|s| *s == CoreState::Starting).await;
     assert!(matches!(h.on(profile("dies-on-start"), prefer(PORT)).await, Err(Error::Start(_))));
     let status = h.status();
@@ -541,21 +543,27 @@ async fn gui_apply_during_resume_wins_and_a_failing_one_falls_back() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn helperd_restart_resumes_only_while_a_switch_is_on() {
+async fn helperd_start_waits_for_a_session_and_resumes_only_while_a_switch_is_on() {
     let h = Harness::new();
     h.handle.apply(Some(profile("ok")), prefer(PORT), TUN).await.unwrap();
     h.handle.shutdown().await;
     assert_eq!(h.downs.take(), [DownReason::Shutdown]);
     assert_eq!(h.intent().switches, TUN, "shutdown keeps the switches");
 
-    let resumed = Harness::in_dir(h.dir);
-    let status = resumed.wait_state(|s| *s == CoreState::Started).await;
+    let restarted = Harness::in_dir(h.dir);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!((restarted.status().state, restarted.status().switches), (CoreState::Stopped, TUN));
+    assert_eq!(restarted.fake.world().checks, 0, "nothing starts without a GUI");
+
+    let _session = restarted.handle.attach().await.unwrap();
+    let status = restarted.wait_state(|s| *s == CoreState::Started).await;
     assert_eq!((status.generation, status.switches), (1, TUN));
     assert!(status.tun.is_some());
 
-    resumed.off().await.unwrap();
-    resumed.handle.shutdown().await;
-    let stopped = Harness::in_dir(resumed.dir);
+    restarted.off().await.unwrap();
+    restarted.handle.shutdown().await;
+    let stopped = Harness::in_dir(restarted.dir);
+    let _session = stopped.handle.attach().await.unwrap();
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(stopped.status().state, CoreState::Stopped);
     assert_eq!(stopped.fake.world().checks, 0);
@@ -566,9 +574,78 @@ async fn a_failed_resume_turns_the_switches_off() {
     let dir = tempfile::tempdir().unwrap();
     Harness::save_intent(&dir, &intent(PROXY, "dies-on-start", PROXY));
     let h = Harness::in_dir(dir);
+    let _session = h.handle.attach().await.unwrap();
     let status = h.wait_state(|s| *s == CoreState::Fatal).await;
     assert_eq!(status.switches, Switches::OFF);
     assert_eq!(h.intent().switches, Switches::OFF);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_last_session_closing_stops_the_core_and_keeps_the_switches_for_the_next() {
+    let h = Harness::new();
+    let first = h.handle.attach().await.unwrap();
+    let second = h.handle.attach().await.unwrap();
+    h.on(profile("ok"), prefer(PORT)).await.unwrap();
+
+    drop(first);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(h.status().state, CoreState::Started, "another session is still open");
+
+    drop(second);
+    let status = h.wait_state(|s| *s == CoreState::Stopped).await;
+    assert_eq!(h.downs.take(), [DownReason::Stop]);
+    assert_eq!(status.switches, PROXY);
+    assert_eq!(h.intent(), intent(PROXY, "ok", PROXY));
+
+    let _session = h.handle.attach().await.unwrap();
+    let status = h.wait_state(|s| *s == CoreState::Started).await;
+    assert_eq!((status.generation, status.switches), (2, PROXY));
+}
+
+#[tokio::test(start_paused = true)]
+async fn suspend_stops_the_core_and_keeps_the_switches() {
+    let h = Harness::new();
+    let session = h.handle.attach().await.unwrap();
+    h.handle.apply(Some(profile("ok")), prefer(PORT), BOTH).await.unwrap();
+    let status = h.handle.suspend().await.unwrap();
+    assert_eq!((status.state, status.switches, status.pid), (CoreState::Stopped, BOTH, None));
+    assert_eq!(h.downs.take(), [DownReason::Stop]);
+    assert_eq!(h.intent().switches, BOTH);
+
+    // The GUI quitting closes its session next; nothing is left to stop.
+    drop(session);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(h.downs.take(), []);
+    assert_eq!(h.fake.world().signals.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_last_session_closing_during_start_aborts_it() {
+    let h = Harness::new();
+    let session = h.handle.attach().await.unwrap();
+    let starting = {
+        let handle = h.handle.clone();
+        tokio::spawn(async move { handle.apply(Some(profile("never-ready")), prefer(PORT), PROXY).await })
+    };
+    let first = h.wait_status(|s| s.state == CoreState::Starting && s.pid.is_some()).await;
+    drop(session);
+    assert_eq!(starting.await.unwrap(), Err(Error::Aborted));
+    let status = h.wait_state(|s| *s == CoreState::Stopped).await;
+    assert_eq!(status.switches, PROXY);
+    assert!(!h.fake.live(first.pid.unwrap()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn suspend_during_start_aborts_it() {
+    let h = Harness::new();
+    let starting = {
+        let handle = h.handle.clone();
+        tokio::spawn(async move { handle.apply(Some(profile("slow-check")), prefer(PORT), PROXY).await })
+    };
+    h.wait_state(|s| *s == CoreState::Checking).await;
+    let status = h.handle.suspend().await.unwrap();
+    assert_eq!(starting.await.unwrap(), Err(Error::Aborted));
+    assert_eq!((status.state, status.switches), (CoreState::Stopped, PROXY));
 }
 
 #[tokio::test(start_paused = true)]
@@ -667,10 +744,11 @@ async fn the_switches_are_the_target_from_the_request_on() {
     assert_eq!(status.switches, TUN);
     starting.await.unwrap().unwrap();
 
-    // Resuming shows the saved target before the core is up.
+    // A restarted helperd shows the saved target before a session resumes it.
     h.handle.shutdown().await;
     let resumed = Harness::in_dir(h.dir);
     assert_eq!(resumed.status().switches, TUN);
+    let _session = resumed.handle.attach().await.unwrap();
     assert_eq!(resumed.wait_state(|s| *s == CoreState::Started).await.switches, TUN);
 }
 

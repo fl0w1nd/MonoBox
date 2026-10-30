@@ -19,7 +19,7 @@ GUI ──UDS gRPC gpuibox.helper.v1.Helper──▶ helperd ──fork/exec，�
 
 | 通道 | 协议 | 认证 | 内容 |
 |---|---|---|---|
-| GUI → helperd | gRPC over UDS，`crates/helper-api/proto/helper.proto` | socket 0600、属主为安装时的 owner UID；每个连接校验 peer UID ∈ {owner, 0} | 两个开关（`Apply`：启动、替换、停止）、状态流、系统代理状态流、系统 DNS 状态流、工作目录 |
+| GUI → helperd | gRPC over UDS，`crates/helper-api/proto/helper.proto` | socket 0600、属主为安装时的 owner UID；每个连接校验 peer UID ∈ {owner, 0} | 两个开关（`Apply`：启动、替换、停止）、会话（`Session`、`Suspend`）、状态流、系统代理状态流、系统 DNS 状态流、工作目录 |
 | GUI → 核心 | gRPC over h2c，`crates/core-client/proto/started_service.proto` | `authorization: Bearer <secret>` | 流量、出站组、模式、连接、日志、启动时间 |
 | helperd → 核心 | 同上，仅 `GetVersion` | 同上 | 就绪探测 |
 

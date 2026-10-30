@@ -40,6 +40,24 @@ where
         Ok(Response::new(proto::Info { version: env!("CARGO_PKG_VERSION").into(), pid: std::process::id() }))
     }
 
+    type SessionStream = Stream_<proto::Empty>;
+
+    /// Never yields; the session ends when the stream is dropped (the GUI hung up or died).
+    async fn session(&self, _: Request<proto::Empty>) -> Result<Response<Self::SessionStream>, Status> {
+        let session = self.core.attach().await.map_err(to_status)?;
+        tracing::info!("GUI session opened");
+        let stream = tokio_stream::pending().map(move |item| {
+            let _ = &session;
+            item
+        });
+        Ok(Response::new(Box::pin(stream)))
+    }
+
+    async fn suspend(&self, _: Request<proto::Empty>) -> Result<Response<proto::Status>, Status> {
+        let status = self.core.suspend().await.map_err(to_status)?;
+        Ok(Response::new(to_proto(&status)))
+    }
+
     type WatchStatusStream = Stream_<proto::Status>;
 
     async fn watch_status(&self, _: Request<proto::Empty>) -> Result<Response<Self::WatchStatusStream>, Status> {

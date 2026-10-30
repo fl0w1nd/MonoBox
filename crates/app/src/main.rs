@@ -69,7 +69,10 @@ fn install_menus(cx: &mut App) {
             });
         }
     });
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| match cx.try_global::<AppModel>().map(|m| m.0.clone()) {
+        Some(model) => model.update(cx, |m, cx| m.quit(cx)),
+        None => cx.quit(),
+    });
     cx.bind_keys([
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),

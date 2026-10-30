@@ -64,7 +64,7 @@ async fn terminate(mut helperd: Child) -> std::process::ExitStatus {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sigterm_stops_the_core_and_the_next_start_resumes_it() {
+async fn sigterm_stops_the_core_and_the_next_start_waits_for_a_session() {
     let Some(core) = binary() else {
         eprintln!("skipped: no sing-box binary");
         return;
@@ -110,9 +110,16 @@ async fn sigterm_stops_the_core_and_the_next_start_resumes_it() {
     let log = std::fs::read_to_string(log).unwrap();
     assert!(log.contains("helperd starting") && log.contains("bye"), "{log}");
 
-    // launchd restarts helperd (KeepAlive, reboot): the core comes back without a GUI.
+    // launchd restarts helperd (KeepAlive, reboot): the core stays down until a GUI opens a
+    // session, which resumes it.
     let helperd = spawn_helperd(dir.path(), &core);
     let mut client = connect(dir.path()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
+    let waiting = statuses.next().await.unwrap().unwrap();
+    assert_eq!(waiting.state(), CoreState::Stopped);
+    assert_eq!(waiting.switches, Some(proto::Switches { system_proxy: true, tun: false }));
+    let _session = client.session(proto::Empty {}).await.unwrap().into_inner();
     let resumed = wait_started(&mut client).await;
     assert_ne!(resumed.pid, first_core);
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
@@ -122,6 +129,7 @@ async fn sigterm_stops_the_core_and_the_next_start_resumes_it() {
     assert!(terminate(helperd).await.success());
     let helperd = spawn_helperd(dir.path(), &core);
     let mut client = connect(dir.path()).await;
+    let _session = client.session(proto::Empty {}).await.unwrap().into_inner();
     tokio::time::sleep(Duration::from_millis(500)).await;
     let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(statuses.next().await.unwrap().unwrap().state(), CoreState::Stopped);

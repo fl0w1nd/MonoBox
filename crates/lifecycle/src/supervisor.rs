@@ -11,6 +11,10 @@
 //! unexpected exit is final: the core stays down (Fatal) and both switches go off, so nothing brings
 //! it back on its own.
 //!
+//! The core runs only while a GUI is attached ([`Handle::attach`]). helperd starting does not start
+//! it; the first session to open resumes the target switches with the last good config, and when the
+//! last one closes the core stops and the switches are kept for the next session.
+//!
 //! Every config also gets the GUI's overrides (see `singbox_config`): the system proxy inbound and
 //! the `api` service, each on the port the GUI prefers or the next free one up (a port the
 //! replaced core holds counts as free: it lets go before the new one binds). The ports in use are
@@ -19,6 +23,7 @@
 use std::future::Future;
 use std::net::TcpListener;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -210,7 +215,7 @@ impl Good {
     }
 }
 
-/// What helperd pursues, persisted so helperd restarts (launchd KeepAlive, reboot) resume it.
+/// What helperd pursues, persisted so the next GUI session resumes it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Intent {
     /// The target switches; see [`Status::switches`].
@@ -221,6 +226,10 @@ pub struct Intent {
 enum Command {
     Apply { profile: Option<String>, overrides: Overrides, switches: Switches, reply: oneshot::Sender<Result<Status, Error>> },
     ClearError { reply: oneshot::Sender<Status> },
+    /// Stops the core and keeps the switches (the GUI quitting, or its last session closing).
+    Suspend { reply: Option<oneshot::Sender<Status>> },
+    /// The number of sessions changed.
+    Sessions,
     Shutdown { reply: oneshot::Sender<()> },
     /// The working directory's size, or with `clean` emptying it first.
     WorkDir { clean: bool, reply: oneshot::Sender<Result<u64, Error>> },
@@ -231,9 +240,44 @@ pub struct Handle {
     tx: mpsc::Sender<Command>,
     status: watch::Receiver<Status>,
     work_dir: std::path::PathBuf,
+    sessions: Arc<AtomicUsize>,
+}
+
+/// A GUI attached to helperd; dropping it detaches. See [`Handle::attach`].
+pub struct Session {
+    tx: mpsc::Sender<Command>,
+    sessions: Arc<AtomicUsize>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.sessions.fetch_sub(1, Ordering::SeqCst);
+        // The supervisor reads the count itself, so a late or repeated notice changes nothing.
+        if let Err(mpsc::error::TrySendError::Full(command)) = self.tx.try_send(Command::Sessions)
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let tx = self.tx.clone();
+            runtime.spawn(async move { tx.send(command).await });
+        }
+    }
 }
 
 impl Handle {
+    /// Attaches a GUI. The first session resumes the target switches with the last good config;
+    /// when the last one is dropped, the core stops and the switches are kept.
+    pub async fn attach(&self) -> Result<Session, Error> {
+        self.sessions.fetch_add(1, Ordering::SeqCst);
+        let session = Session { tx: self.tx.clone(), sessions: Arc::clone(&self.sessions) };
+        self.tx.send(Command::Sessions).await.map_err(|_| Error::Gone)?;
+        Ok(session)
+    }
+
+    /// Stops the core and keeps the switches, for the GUI quitting. Resolves once the core is down,
+    /// after the hooks restored the system settings. A start in progress gives way.
+    pub async fn suspend(&self) -> Result<Status, Error> {
+        self.call(|reply| Command::Suspend { reply: Some(reply) }).await
+    }
+
     /// Sets the target switches: both off stops the core; otherwise `profile` runs with
     /// `overrides`, started or replacing the running core if that differs (see [`Good`]). Without
     /// `profile`, the profile of the running core or of the start in progress; [`Error::NoConfig`]
@@ -294,8 +338,12 @@ pub struct Supervisor<L: CoreLauncher, H> {
     running: Option<L::Process>,
     /// The last start or the running core failed, and nothing has come up or been acknowledged since.
     fatal: bool,
-    /// An Apply that interrupted a start; handled next.
+    /// An Apply or Suspend that interrupted a start; handled next.
     pending: Option<Command>,
+    /// GUI sessions open, counted by the handles.
+    sessions: Arc<AtomicUsize>,
+    /// Whether a session was open when the count was last looked at.
+    attended: bool,
     /// Shutdown arrived (or every handle is gone); nothing else is handled.
     closing: bool,
     closed: Option<oneshot::Sender<()>>,
@@ -326,7 +374,8 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             last_error: None,
             crashed: false,
         });
-        let handle = Handle { tx, status: status_rx, work_dir: work_dir.clone() };
+        let sessions = Arc::new(AtomicUsize::new(0));
+        let handle = Handle { tx, status: status_rx, work_dir: work_dir.clone(), sessions: Arc::clone(&sessions) };
         let supervisor = Self {
             launcher: Arc::new(launcher),
             hooks,
@@ -340,6 +389,8 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             running: None,
             fatal: false,
             pending: None,
+            sessions,
+            attended: false,
             closing: false,
             closed: None,
         };
@@ -348,7 +399,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
     }
 
     async fn run(mut self) {
-        self.resume().await;
         while !self.closing {
             if let Some(command) = self.pending.take() {
                 self.handle(command).await;
@@ -376,10 +426,25 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         self.closed = reply;
     }
 
-    /// helperd (re)started: pursue the target switches with the last good config.
+    /// The first session opened, or the last one closed.
+    async fn sessions_changed(&mut self) {
+        let attended = self.sessions.load(Ordering::SeqCst) > 0;
+        if attended == self.attended {
+            return;
+        }
+        self.attended = attended;
+        if attended {
+            self.resume().await;
+        } else {
+            tracing::info!("no GUI session left, stopping the core");
+            self.suspend().await;
+        }
+    }
+
+    /// A session opened with nothing running: pursue the target switches with the last good config.
     async fn resume(&mut self) {
         let Intent { switches, last_good } = self.intent.clone();
-        if !switches.any() {
+        if !switches.any() || self.running.is_some() {
             return;
         }
         let Some(good) = last_good else {
@@ -406,8 +471,21 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             Command::ClearError { reply } => {
                 let _ = reply.send(self.clear_error());
             }
+            Command::Suspend { reply } => {
+                self.suspend().await;
+                if let Some(reply) = reply {
+                    let _ = reply.send(self.status.borrow().clone());
+                }
+            }
+            Command::Sessions => self.sessions_changed().await,
             Command::Shutdown { reply } => self.close(Some(reply)),
         }
+    }
+
+    /// Stops the core; the intent stays as it is.
+    async fn suspend(&mut self) {
+        self.stop_core(DownReason::Stop).await;
+        self.settle();
     }
 
     fn clear_error(&mut self) -> Status {
@@ -560,6 +638,23 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 let profile = profile.or_else(|| Some(run.profile.clone()));
                 self.pending = Some(Command::Apply { profile, overrides, switches, reply });
                 Some(if switches.any() { Error::Superseded } else { Error::Aborted })
+            }
+            Some(Command::Suspend { reply }) => {
+                tracing::info!("start interrupted by a suspend");
+                self.pending = Some(Command::Suspend { reply });
+                Some(Error::Aborted)
+            }
+            Some(Command::Sessions) => {
+                let attended = self.sessions.load(Ordering::SeqCst) > 0;
+                if self.attended && !attended {
+                    tracing::info!("no GUI session left, start interrupted");
+                    self.attended = false;
+                    self.pending = Some(Command::Suspend { reply: None });
+                    return Some(Error::Aborted);
+                }
+                // The first session finds this start under way, which is what it would resume.
+                self.attended = attended;
+                None
             }
             Some(Command::Shutdown { reply }) => {
                 self.close(Some(reply));

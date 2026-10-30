@@ -1,5 +1,6 @@
-//! The GUI's connection to helperd. Reconnects on its own (helperd restarts with launchd), follows
-//! the core status, the system proxy and the system DNS, and runs commands. All of it lives on a
+//! The GUI's connection to helperd. Reconnects on its own (helperd restarts with launchd), holds a
+//! session while connected (the core runs only while one is open), follows the core status, the
+//! system proxy and the system DNS, and runs commands. All of it lives on a
 //! tokio runtime; the GUI only reads the watch channels and awaits the command futures, which work
 //! from any executor.
 
@@ -71,6 +72,12 @@ impl Helper {
         self.call(move |mut c| async move { c.apply(request).await })
     }
 
+    /// Stops the core and keeps the switches, for quitting; resolves once the core is down and
+    /// the system settings are restored.
+    pub fn suspend(&self) -> impl Future<Output = Result<proto::Status, String>> + 'static {
+        self.call(|mut c| async move { c.suspend(Empty {}).await })
+    }
+
     pub fn clear_error(&self) -> impl Future<Output = Result<proto::Status, String>> + 'static {
         self.call(|mut c| async move { c.clear_error(Empty {}).await })
     }
@@ -103,7 +110,8 @@ impl Helper {
     }
 }
 
-/// Connect, then follow WatchStatus until it ends (helperd exited), then start over.
+/// Connect and open a session, then follow WatchStatus until it ends (helperd exited), then start
+/// over.
 async fn connect_loop(socket: PathBuf, connection: watch::Sender<Connection>, client_tx: watch::Sender<Option<Client>>) {
     loop {
         if !socket.exists() {
@@ -114,6 +122,8 @@ async fn connect_loop(socket: PathBuf, connection: watch::Sender<Connection>, cl
         let result: Result<(), String> = async {
             let mut client = helper_api::connect(&socket).await.map_err(|e| chain(&e))?;
             let info = client.get_info(Empty {}).await.map_err(|s| s.message().to_owned())?.into_inner();
+            // Held for as long as this connection: helperd stops the core once it closes.
+            let _session = client.session(Empty {}).await.map_err(|s| s.message().to_owned())?.into_inner();
             let mut statuses = client.watch_status(Empty {}).await.map_err(|s| s.message().to_owned())?.into_inner();
             tracing::info!(version = info.version, pid = info.pid, "connected to helperd");
             client_tx.send_replace(Some(client));

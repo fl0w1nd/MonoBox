@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,12 +23,28 @@ struct Seen {
     status: Arc<watch::Sender<proto::Status>>,
     /// What it did with the system proxy.
     proxy: Arc<watch::Sender<proto::SystemProxyState>>,
+    /// Sessions open.
+    sessions: Arc<AtomicUsize>,
+}
+
+/// Counts a session while its stream lives.
+struct Open(Arc<AtomicUsize>);
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Seen {
     fn new(switches: proto::Switches) -> Self {
         let status = proto::Status { generation: 7, switches: Some(switches), ..Default::default() };
-        Self { started: Default::default(), status: Arc::new(watch::channel(status).0), proxy: Arc::new(watch::channel(Default::default()).0) }
+        Self {
+            started: Default::default(),
+            status: Arc::new(watch::channel(status).0),
+            proxy: Arc::new(watch::channel(Default::default()).0),
+            sessions: Default::default(),
+        }
     }
 }
 
@@ -42,6 +59,20 @@ type Stream_<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 impl HelperRpc for Mock {
     async fn get_info(&self, _: Request<Empty>) -> Result<Response<proto::Info>, Status> {
         Ok(Response::new(proto::Info { version: self.version.clone(), pid: 1 }))
+    }
+    type SessionStream = Stream_<Empty>;
+    async fn session(&self, _: Request<Empty>) -> Result<Response<Self::SessionStream>, Status> {
+        self.seen.sessions.fetch_add(1, Ordering::SeqCst);
+        let open = Open(Arc::clone(&self.seen.sessions));
+        Ok(Response::new(Box::pin(tokio_stream::pending().map(move |item| {
+            let _ = &open;
+            item
+        }))))
+    }
+    async fn suspend(&self, _: Request<Empty>) -> Result<Response<proto::Status>, Status> {
+        self.seen.status.send_modify(|status| status.state = proto::CoreState::Stopped.into());
+        self.seen.proxy.send_replace(proto::SystemProxyState::default());
+        Ok(Response::new(self.seen.status.borrow().clone()))
     }
     type WatchStatusStream = Stream_<proto::Status>;
     async fn watch_status(&self, _: Request<Empty>) -> Result<Response<Self::WatchStatusStream>, Status> {
@@ -170,6 +201,7 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     let helperd = MockHelperd::start(&socket, &seen, "1");
     until("connected", || connected_version(&helper).as_deref() == Some("1")).await;
     assert_eq!(switches(&helper), Some(OFF));
+    assert_eq!(seen.sessions.load(Ordering::SeqCst), 1, "a session is held while connected");
 
     // Commands go through; helperd's errors come back as their message.
     assert_eq!(helper.apply(None, &Overrides::default(), PROXY).await.unwrap_err(), "无可用配置");
@@ -196,4 +228,9 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     let _helperd = MockHelperd::start(&socket, &after, "2");
     until("reconnected", || connected_version(&helper).as_deref() == Some("2")).await;
     until("switches read again", || switches(&helper) == Some(PROXY)).await;
+    until("session opened again", || after.sessions.load(Ordering::SeqCst) == 1).await;
+
+    // Quitting: the core stops, the switches stay.
+    let suspended = helper.suspend().await.unwrap();
+    assert_eq!((suspended.state(), suspended.switches), (proto::CoreState::Stopped, Some(PROXY)));
 }

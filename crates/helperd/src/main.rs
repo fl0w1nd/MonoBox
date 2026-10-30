@@ -3,8 +3,8 @@
 //! Runs as a root LaunchDaemon with KeepAlive. Owns the sing-box child and the system proxy,
 //! and serves the GUI of one user (the owner given at install) on a Unix socket.
 //!
-//! Startup puts back any proxy and DNS settings an earlier helperd left behind before resuming
-//! the core. SIGTERM (launchctl bootout, the Background Items switch, shutdown) stops the core,
+//! Startup puts back any proxy and DNS settings an earlier helperd left behind; the core starts
+//! only once the GUI opens a session. SIGTERM (launchctl bootout, the Background Items switch, shutdown) stops the core,
 //! which restores both first, and exits; the plist's ExitTimeOut must exceed that budget.
 
 use std::path::PathBuf;

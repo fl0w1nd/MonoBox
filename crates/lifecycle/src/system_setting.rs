@@ -2,7 +2,7 @@
 //!
 //! It is in place while the setting wants it for the running core ([`Setting::want`]: the
 //! system proxy switch, the proxy port, the tun inbound) and the core is `Started`, and restored
-//! as soon as that goes away. The GUI quitting or crashing changes neither. The supervisor hook restores
+//! as soon as that goes away. The supervisor hook restores
 //! before the core is stopped, and the generation it reports keeps the reconcile loop from
 //! applying the setting again for a core that is on its way down.
 

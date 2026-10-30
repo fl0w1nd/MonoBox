@@ -1,6 +1,5 @@
 //! The menu bar icon: status, show window, the system proxy and tun switches, quit. The app keeps
-//! running here after its window is closed; quitting leaves the core and the system proxy as they
-//! are.
+//! running here after its window is closed; quitting stops the core first.
 
 use gpui_kit::{App, AppContext, Context, Entity};
 use app_state::helper::Connection;
@@ -76,7 +75,7 @@ pub fn install(model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
                         m.set_tun(on, cx)
                     });
                 } else if id == *tray.quit.id() {
-                    cx.quit();
+                    model.update(cx, |m, cx| m.quit(cx));
                 }
             });
         }

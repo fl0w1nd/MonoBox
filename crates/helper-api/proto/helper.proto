@@ -9,6 +9,15 @@ package gpuibox.helper.v1;
 
 service Helper {
   rpc GetInfo(Empty) returns (Info);
+  // Held open by the GUI while it runs; sends nothing. The core runs only while a session is open:
+  // the first one to open resumes the saved switches with the last good profile, and when the
+  // last one closes (the GUI quits or crashes) the core stops and the switches are kept for the
+  // next session. helperd starting does not start the core.
+  rpc Session(Empty) returns (stream Empty);
+  // Stops the core and keeps the switches, for the GUI quitting. Resolves once the core is down
+  // and the system proxy and DNS are restored. Interrupts a start in progress, which fails with
+  // ABORTED.
+  rpc Suspend(Empty) returns (Status);
   // The current status, then every change.
   rpc WatchStatus(Empty) returns (stream Status);
   // Sets the target switches, which Status.switches has from then on. Both off: the core stops.
@@ -16,7 +25,7 @@ service Helper {
   // profile, the tun switch or (with tun on) the tun overrides differ from what it runs; a change
   // of the system proxy switch alone does not restart it. Without a profile, the profile of the
   // running core or of the start in progress; FAILED_PRECONDITION if there is neither. Resolves once the core is up. Interrupts a
-  // start in progress (e.g. helperd resuming after install), which fails with ABORTED. A profile
+  // start in progress (e.g. a session resuming after install), which fails with ABORTED. A profile
   // that fails `sing-box check` leaves the running core alone; one that passes but fails to start
   // rolls back to the last good profile. After a failure the target is what runs: the switches of
   // the core left running, or both off.
@@ -24,7 +33,7 @@ service Helper {
   // Acknowledges the current failure; FATAL becomes STOPPED. Does not stop a running core.
   rpc ClearError(Empty) returns (Status);
   // While the system proxy switch is on, the system proxy points at the running core's proxy
-  // inbound; it is restored when the core stops or the switch goes off, not when the GUI quits.
+  // inbound; it is restored when the core stops or the switch goes off.
   // The current proxy state, then every change.
   rpc WatchSystemProxy(Empty) returns (stream SystemProxyState);
   // The system DNS, pointed at the core's tun inbound while that handles DNS (see TunStatus): the
@@ -51,7 +60,8 @@ message ApplyRequest {
   Overrides overrides = 3;
 }
 
-// The core runs while either is on; helperd keeps them across its restarts.
+// The core runs while either is on and a session is open; helperd keeps them across sessions and
+// its restarts.
 message Switches {
   bool system_proxy = 1;
   // The running config has a tun inbound.

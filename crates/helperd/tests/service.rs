@@ -120,6 +120,7 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     let info = client.get_info(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(info.pid, std::process::id());
 
+    let session = client.session(proto::Empty {}).await.unwrap().into_inner();
     let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(statuses.next().await.unwrap().unwrap().state(), CoreState::Stopped);
 
@@ -148,11 +149,23 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
     assert_eq!(store.http_port(), Some(preferred.into()));
 
-    // The GUI going away leaves it on.
-    drop((client, statuses, states));
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(store.http_port(), Some(preferred.into()));
+    // The GUI going away stops the core, which restores the proxy first; the switches stay.
+    drop((client, session, statuses, states));
+    eventually("proxy restored", || store.http_port().is_none()).await;
     let mut client = helper_api::connect(&socket).await.unwrap();
+    let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
+    let left = statuses.next().await.unwrap().unwrap();
+    assert_eq!(left.state(), CoreState::Stopped);
+    assert_eq!(left.switches, Some(proto::Switches { system_proxy: true, tun: false }));
+
+    // The next session resumes it; Suspend (the GUI quitting) stops it again and keeps the switches.
+    let _session = client.session(proto::Empty {}).await.unwrap().into_inner();
+    eventually("proxy applied again", || store.http_port() == Some(preferred.into())).await;
+    let suspended = client.suspend(proto::Empty {}).await.unwrap().into_inner();
+    assert_eq!(suspended.state(), CoreState::Stopped);
+    assert_eq!(suspended.switches, Some(proto::Switches { system_proxy: true, tun: false }));
+    assert_eq!(store.http_port(), None, "restored before Suspend returned");
+    client.apply(proxy_on(profile(own), None)).await.unwrap();
 
     // Both switches off stop the core, which restores it first.
     let stopped = client.apply(proto::ApplyRequest::default()).await.unwrap().into_inner();

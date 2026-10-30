@@ -106,7 +106,7 @@ journal 存在时，对范围内不在 journal 中的服务执行 enable 的第 
 | 事件 | 来源 |
 |---|---|
 | 生效条件不再成立（系统代理开关关、替换为无 tun 入站的进程） | 对账 |
-| 两个开关皆关、替换、helperd 退出 | 钩子，进程停止前 |
+| 两个开关皆关、替换、`Suspend`、最后一个会话结束、helperd 退出 | 钩子，进程停止前 |
 | 核心自行退出、启动失败 | 钩子，进程退出后 |
 | helperd 启动、退出 | [lifecycle.md](lifecycle.md#helperd-进程) |
 

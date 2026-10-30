@@ -6,6 +6,7 @@
 
 - 一个 actor 任务持有核心子进程，命令串行处理。
 - GUI 的两个开关（系统代理、虚拟网卡）是 helperd 追求的目标：任一为开时核心运行，两者皆关时停止。没有单独的启停命令。
+- 核心只在 GUI 会话期间运行（见[会话](#会话)）。helperd 启动时不启动核心。
 - 核心以 `sing-box run -c <工作目录>/running.json -D <工作目录> --disable-color` 启动，`stdin` 为 null，与 helperd 同进程组；helperd 退出时 launchd 回收整组。
 - `api` 服务是附着式的：只在核心运行时存在，不报告启动前的失败。停止、启动失败、退出信息由 helperd 的 `Status` 提供。
 
@@ -18,7 +19,7 @@
 | `Starting` | 进程已创建，等待 `GetVersion` 成功 |
 | `Started` | `GetVersion` 成功；`Status.api` 有值 |
 | `Replacing` | 运行中收到需要新进程的 `Apply`，正在停止旧进程 |
-| `Stopping` | 正在停止进程（两个开关皆关、helperd 退出） |
+| `Stopping` | 正在停止进程（两个开关皆关、`Suspend`、最后一个会话结束、helperd 退出） |
 | `Fatal` | 启动失败，或核心在 `Started` 中自行退出（不自动重启）；`ClearError` 置为 `Stopped` |
 
 命令处理结束且没有排队的命令时，状态取：有进程为 `Started`；否则最近一次进程启动失败或核心自行退出之后，没有进程启动成功、没有 `ClearError`、没有两个开关皆关的 `Apply` 时为 `Fatal`；其余为 `Stopped`。
@@ -46,7 +47,7 @@
 
 | 字段 | 写入 |
 |---|---|
-| `switches` | 与 `Status.switches` 同时写入；helperd 退出不改 |
+| `switches` | 与 `Status.switches` 同时写入；`Suspend`、会话结束、helperd 退出不改 |
 | `last_good` | 启动成功 → 本次的配置内容、`Overrides`（首选端口，非实际端口）、开关；只改系统代理开关的 `Apply` 更新其开关。有进程运行时即为该进程 |
 
 意图以内存中的值为准，每次修改都写入整个文件。写入失败时内存中的值照常生效，`Apply` 返回 `状态保存失败：<原因>`；下一次修改再次写入整个文件。
@@ -87,6 +88,8 @@
 | 命令 | 处理 |
 |---|---|
 | `Apply` | 打断启动：第 4 步中调用 `core_going_down`（两个开关皆关为 `Stop`，否则 `Replace`）并终止新进程；第 2 步中结束校验，运行中的核心不受影响。新命令排到下一个处理，未带 `profile` 时使用被打断的启动的配置内容。原 `Apply` 返回 `ABORTED`（两个开关皆关时为 `启动已取消`，否则为 `启动请求已被替换`），开关由新命令决定 |
+| `Suspend`、最后一个会话结束 | 打断启动（第 4 步中为 `core_going_down(Stop)`）；原 `Apply` 返回 `ABORTED`（`启动已取消`），意图不变。随后按 `Suspend` 处理 |
+| 第一个会话开始 | 不打断；该启动即为会话要恢复的内容 |
 | helperd 退出 | 打断启动（第 4 步中为 `core_going_down(Shutdown)`），不再处理其他命令；原 `Apply` 返回 `ABORTED`，意图不变 |
 | `ClearError`、工作目录 | 立即处理 |
 
@@ -98,6 +101,21 @@
 - 从起点向上取第一个满足条件的端口：不在已占用集合中，并且可以绑定（`proxy_lan`/`api.lan` 为 true 时测 `0.0.0.0`，否则测 `127.0.0.1`）或正被将被替换的核心使用。
 - 已占用集合：配置中入站和服务的 `listen_port`（被覆写的第一个 `api` 服务除外），加上已分配的系统代理端口。
 - 测试与核心绑定之间存在竞争；端口被抢占表现为启动失败。
+
+### Suspend
+
+有进程时调用 `core_going_down(Stop)`，状态 → `Stopping`，终止进程；之后为 `Stopped`（未确认的失败为 `Fatal`）。不改意图。核心停止、系统代理与系统 DNS 恢复后返回 `Status`。GUI 退出前调用（见 [GUI 连接](#gui-连接app-statesrchelperrs)）。
+
+### 会话
+
+`Session` 为服务端流，不发送消息；GUI 连接期间保持打开，流结束（GUI 断开连接、进程退出）即会话结束。helperd 计数打开的会话：
+
+| 变化 | 处理 |
+|---|---|
+| 0 → 1 | 没有进程且意图中有开关为开时，以 `last_good` 的配置内容、`overrides` 和意图中的开关启动（按上述启动步骤，可回滚）；失败后开关按 `Apply` 的规则设置。意图中有开关为开而没有 `last_good` 时，开关置为皆关 |
+| 1 → 0 | 按 `Suspend` 处理 |
+
+`Apply` 不要求会话。
 
 ### ClearError
 
@@ -121,7 +139,7 @@
 
 1. 创建 `state/`、`state/core/`（0700）。
 2. 按各自的 journal 恢复系统代理和系统 DNS（[system-proxy.md](system-proxy.md#restore)）。
-3. 启动 supervisor；意图中有开关为开且有 `last_good` 时，以 `last_good` 的配置内容、`overrides` 和意图中的开关启动（按上述启动步骤，可回滚）；失败后开关按 `Apply` 的规则设置。意图中有开关为开而没有 `last_good` 时，开关置为皆关。
+3. 启动 supervisor，状态为 `Stopped`，`Status.switches` 为意图中的值。核心在第一个会话开始时启动（[会话](#会话)）。
 4. 启动系统代理和系统 DNS 的对账任务。
 5. 监听 socket，开始处理 GUI 请求。
 
@@ -139,9 +157,11 @@ launchd 任务与安装见 [macos-helper.md](macos-helper.md)。
 |---|---|
 | `Connecting` | 初始 |
 | `NotInstalled` | socket 文件不存在；每 2 s 重查 |
-| `Unreachable(error)` | 连接、`GetInfo` 或 `WatchStatus` 失败，或状态流结束；0.5 s 后重连 |
+| `Unreachable(error)` | 连接、`GetInfo`、`Session` 或 `WatchStatus` 失败，或状态流结束；0.5 s 后重连 |
 | `Connected { version, status }` | `WatchStatus` 每推一次更新 `status` |
 
-`WatchSystemProxy`、`WatchSystemDns` 在每次连接成功后重新订阅。GUI 退出或崩溃不向 helperd 发送任何命令。
+每次连接在 `GetInfo` 之后打开 `Session`，连接结束时随之关闭。`WatchSystemProxy`、`WatchSystemDns` 在每次连接成功后重新订阅。
+
+GUI 退出（`Model::quit`）：已连接时调用 `Suspend`，成功后退出；失败时不退出，浮层显示 `退出失败：<原因>` 并显示窗口。未连接时直接退出。GUI 崩溃时连接关闭，会话随之结束。
 
 GUI 的「核心运行中」（`Model::running`）：`Connected` 且核心状态为 `Checking`、`Starting`、`Started`、`Replacing` 之一。
