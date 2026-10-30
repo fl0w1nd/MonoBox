@@ -7,7 +7,7 @@
 - 一个 actor 任务持有核心子进程，命令串行处理。
 - GUI 的两个开关（系统代理、虚拟网卡）是 helperd 追求的目标：任一为开时核心运行，两者皆关时停止。没有单独的启停命令。
 - 核心只在 GUI 会话期间运行（见[会话](#会话)）。helperd 启动时不启动核心。
-- 核心以 `sing-box run -c <工作目录>/running.json -D <工作目录> --disable-color` 启动，`stdin` 为 null，与 helperd 同进程组；helperd 退出时 launchd 回收整组。
+- 核心以 `sing-box run -c <工作目录>/running.json -D <工作目录> --disable-color` 启动，`stdin` 为 null。macOS 上与 helperd 同进程组，helperd 退出时 launchd 回收整组；Windows 进程组与 Job Object 见[核心进程](windows-helper.md#核心进程)。
 - `api` 服务是附着式的：只在核心运行时存在，不报告启动前的失败。停止、启动失败、退出信息由 helperd 的 `Status` 提供。
 
 ## 状态
@@ -128,7 +128,7 @@
 
 ## 终止进程
 
-发送 SIGTERM，等待 12 s（核心自身的关闭超时为 10 s），超时发送 SIGKILL，回收一次。Windows 上直接 `TerminateProcess`，回收一次。
+请求核心正常退出，等待 12 s（核心自身的关闭超时为 10 s），超时强制结束，回收一次。macOS 上分别使用 SIGTERM 与 SIGKILL；Windows 的停止事件与强制结束方式见[核心进程](windows-helper.md#核心进程)。
 
 ## 钩子
 

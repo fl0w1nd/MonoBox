@@ -22,6 +22,7 @@ pub const USAGE: &str = "usage: gpui-box-helper service --owner-sid <sid>
        gpui-box-helper run --owner-sid <sid> [--pipe <name>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>]
        gpui-box-helper install --owner-pid <pid>
        gpui-box-helper uninstall [--purge]
+       gpui-box-helper ctrl-break <pid>
        gpui-box-helper ping [<pipe>]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +34,7 @@ pub enum Command {
     Install { owner_pid: u32 },
     Uninstall { purge: bool },
     Ping { pipe: String },
+    CtrlBreak { pid: u32 },
     Version,
 }
 
@@ -101,9 +103,37 @@ impl Command {
                 [pipe] => Ok(Command::Ping { pipe: pipe.clone() }),
                 _ => Err("ping takes at most a pipe name".into()),
             },
+            "ctrl-break" => match rest {
+                [pid] => pid.parse().ok().filter(|&p| p != 0).map(|pid| Command::CtrlBreak { pid }).ok_or(format!("进程 ID 无效：{pid}")),
+                _ => Err("ctrl-break 需要一个进程 ID".into()),
+            },
             other => Err(format!("unknown command {other}")),
         }
     }
+}
+
+/// Detaches this process, attaches to the core's console, then signals its process group.
+pub fn ctrl_break(pid: u32) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::TRUE;
+    use windows_sys::Win32::System::Console::{AttachConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler};
+
+    // SAFETY: these calls change only this short-lived process's console association and send
+    // the event to the process group identified by pid. No pointers are passed to handlers.
+    unsafe {
+        if FreeConsole() == 0 {
+            return Err(format!("分离控制台失败：{}", std::io::Error::last_os_error()));
+        }
+        if AttachConsole(pid) == 0 {
+            return Err(format!("附加控制台失败：{}", std::io::Error::last_os_error()));
+        }
+        if SetConsoleCtrlHandler(None, TRUE) == 0 {
+            return Err(format!("设置控制台处理程序失败：{}", std::io::Error::last_os_error()));
+        }
+        if GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) == 0 {
+            return Err(format!("发送 Ctrl+Break 失败：{}", std::io::Error::last_os_error()));
+        }
+    }
+    Ok(())
 }
 
 /// `S-1-<digits>-…`.
@@ -195,5 +225,13 @@ mod tests {
         assert_eq!(parse(&["--version"]), Ok(Command::Version));
         assert!(parse(&[]).is_err());
         assert!(parse(&["uninstall", "extra"]).is_err());
+    }
+
+    #[test]
+    fn ctrl_break_requires_a_nonzero_pid() {
+        assert_eq!(parse(&["ctrl-break", "42"]), Ok(Command::CtrlBreak { pid: 42 }));
+        for args in [&["ctrl-break"][..], &["ctrl-break", "x"], &["ctrl-break", "0"], &["ctrl-break", "42", "43"]] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
     }
 }

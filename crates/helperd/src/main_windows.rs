@@ -60,6 +60,13 @@ pub fn main() -> ExitCode {
         }
         Command::Install { owner_pid } => report(&dirs, install::install(owner_pid)),
         Command::Uninstall { purge } => report(&dirs, install::uninstall(purge)),
+        Command::CtrlBreak { pid } => match helperd::windows::ctrl_break(pid) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        },
         Command::Ping { pipe } => match helperd::ping(&pipe) {
             Ok(info) => {
                 println!("helperd {} (pid {}) on {pipe}", info.version, info.pid);

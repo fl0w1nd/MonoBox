@@ -55,7 +55,10 @@ impl SingBox {
             .stdin(Stdio::null())
             .kill_on_drop(true);
         #[cfg(windows)]
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        {
+            use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+            command.creation_flags(if subcommand == "run" { CREATE_NEW_PROCESS_GROUP } else { CREATE_NO_WINDOW });
+        }
         command
     }
 }
@@ -177,8 +180,7 @@ impl CoreProcess for SingBoxProcess {
         exit
     }
 
-    /// SIGTERM. On Windows, where a console-less child has no exit request to receive, it is
-    /// TerminateProcess, as `kill`.
+    /// SIGTERM on Unix; a separate helper sends Ctrl+Break on Windows.
     fn terminate(&mut self) {
         #[cfg(unix)]
         if self.exit.is_none() {
@@ -186,11 +188,43 @@ impl CoreProcess for SingBoxProcess {
             unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGTERM) };
         }
         #[cfg(windows)]
-        self.kill();
+        if self.exit.is_none() {
+            tokio::spawn(request_ctrl_break(self.pid));
+        }
     }
 
     fn kill(&mut self) {
         let _ = self.child.start_kill();
+    }
+}
+
+#[cfg(windows)]
+async fn request_ctrl_break(pid: u32) {
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    let result = async {
+        let helper = std::env::current_exe().map_err(|e| format!("获取程序路径失败：{e}"))?;
+        let output = Command::new(helper)
+            .arg("ctrl-break")
+            .arg(pid.to_string())
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .output();
+        let output = tokio::time::timeout(Duration::from_secs(2), output)
+            .await
+            .map_err(|_| "发送 Ctrl+Break 超时".to_owned())?
+            .map_err(|e| format!("执行 ctrl-break 失败：{e}"))?;
+        if !output.status.success() {
+            return Err(format!("ctrl-break 退出状态 {}：{}", output.status, String::from_utf8_lossy(&output.stderr).trim()));
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(error) = result {
+        tracing::warn!(pid, %error, "Ctrl+Break request failed");
     }
 }
 

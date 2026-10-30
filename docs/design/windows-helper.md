@@ -20,12 +20,14 @@ gpui-box-helper service --owner-sid <sid>
 gpui-box-helper run --owner-sid <sid> [--pipe <name>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>]
 gpui-box-helper install --owner-pid <pid>
 gpui-box-helper uninstall [--purge]
+gpui-box-helper ctrl-break <pid>
 gpui-box-helper ping [<pipe>]
 gpui-box-helper --version
 ```
 
 - `service`：由 SCM 启动。只接受 `--owner-sid`，其余取固定路径。
 - `run`：前台运行，Ctrl-C 退出；供测试使用。
+- `ctrl-break`：向指定核心进程组发送停止事件，见[核心进程](#核心进程)。
 - `ping`：对管道调 `GetInfo`，每 200 ms 重试，最多 50 次。
 - `install`、`uninstall`：需要管理员权限，见[安装](#安装)。
 
@@ -57,9 +59,11 @@ helperd 在 Windows 上不写系统代理和系统 DNS：钩子为空，`WatchSy
 
 ## 核心进程
 
-- 核心以 `CREATE_NO_WINDOW` 启动后放入 helperd 创建的 Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`），每个核心进程一个。放入失败时结束该进程，启动失败。
+- `sing-box run` 以 `CREATE_NEW_PROCESS_GROUP` 启动，核心 PID 即进程组 ID；随后放入 helperd 创建的 Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`），每个核心进程一个。放入失败时结束该进程，启动失败。`sing-box check` 仍以 `CREATE_NO_WINDOW` 启动。
+- SCM 服务没有控制台，核心获得的新控制台位于 session 0，不显示在用户桌面；前台 `run` 模式下核心共享 helperd 的控制台。核心不设置 `CREATE_NO_WINDOW`，保留控制台事件接收能力。
 - helperd 退出（含被强制结束）时 job 句柄关闭，系统结束核心。
-- 终止核心用 `TerminateProcess`，不等待（[终止进程](lifecycle.md#终止进程)）。`ExitInfo.signal` 为空。
+- 停止核心时，helperd 以 `CREATE_NO_WINDOW` 执行 `current_exe()` 的 `ctrl-break <pid>` 子命令；服务中为安装的 `bin\gpui-box-helper.exe`。子进程依次调用 `FreeConsole`、`AttachConsole(pid)`、`SetConsoleCtrlHandler(NULL, TRUE)`、`GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid)`，任一步失败即以非零退出码退出。控制台归属只在子进程中改变。
+- helperd 异步等待信号子进程，最多 2 s；超时结束子进程，失败只记日志。supervisor 等待核心退出，超时用 `TerminateProcess`，等待时限与回收规则见[终止进程](lifecycle.md#终止进程)。`ExitInfo.code` 记录核心退出码，`ExitInfo.signal` 为空。
 
 虚拟网卡的驱动来源、DNS、严格路由与进程结束时的网络资源撤销见 [runtime-config.md](runtime-config.md#windows-虚拟网卡)。
 

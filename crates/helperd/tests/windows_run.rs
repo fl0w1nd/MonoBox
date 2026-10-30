@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use helper_api::proto::{self, CoreState};
+use lifecycle::supervisor::{ApiOverrides, Overrides};
 use tokio::process::{Child, Command};
 use tokio_stream::StreamExt;
 
@@ -29,7 +30,7 @@ fn pipe(dir: &Path) -> PathBuf {
     format!(r"\\.\pipe\gpui-box-test-{}", dir.file_name().unwrap().to_string_lossy()).into()
 }
 
-fn spawn_helperd(dir: &Path, core: &Path) -> Child {
+fn spawn_helperd(dir: &Path, core: &Path, flags: u32) -> Child {
     Command::new(profile_dir().join("gpui-box-helper.exe"))
         .arg("run")
         .arg("--owner-sid")
@@ -42,6 +43,7 @@ fn spawn_helperd(dir: &Path, core: &Path) -> Child {
         .arg(dir.join("logs"))
         .arg("--core")
         .arg(core)
+        .creation_flags(flags)
         .kill_on_drop(true)
         .spawn()
         .unwrap()
@@ -74,6 +76,7 @@ async fn wait_for(client: &mut helper_api::HelperClient<tonic::transport::Channe
 fn alive(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
     use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: the process is opened for status queries only; its handle is closed once.
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if process.is_null() {
@@ -96,7 +99,14 @@ async fn eventually(what: &str, check: impl Fn() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// The system proxy switch on, the profile's inbound on `port`, and the proxy inbound and the API
+/// on ports of their own, so that tests running side by side do not share helperd's defaults.
 fn profile(port: u16) -> proto::ApplyRequest {
+    let overrides = Overrides { proxy_port: free_port(), api: ApiOverrides { port: free_port(), ..Default::default() }, ..Default::default() };
     let profile = serde_json::json!({
         "inbounds": [{"type": "mixed", "listen": "127.0.0.1", "listen_port": port}],
         "outbounds": [{"type": "direct"}]
@@ -104,18 +114,27 @@ fn profile(port: u16) -> proto::ApplyRequest {
     proto::ApplyRequest {
         switches: Some(proto::Switches { system_proxy: true, tun: false }),
         profile: Some(profile.to_string()),
-        overrides: None,
+        overrides: Some(proto::Overrides::from(&overrides)),
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_core_lives_while_a_session_is_open_and_dies_with_helperd() {
+    session_and_job_lifecycle(0).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_helper_without_a_console_stops_the_core_gracefully() {
+    session_and_job_lifecycle(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW).await;
+}
+
+async fn session_and_job_lifecycle(flags: u32) {
     let Some(core) = core() else {
         eprintln!("skipped: no sing-box.exe");
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let mut helperd = spawn_helperd(dir.path(), &core);
+    let mut helperd = spawn_helperd(dir.path(), &core, flags);
     let mut client = connect(dir.path()).await;
 
     // helperd leaves the system proxy to the GUI on Windows.
@@ -123,7 +142,7 @@ async fn the_core_lives_while_a_session_is_open_and_dies_with_helperd() {
     assert_eq!(refused.code(), tonic::Code::Unimplemented);
 
     let session = client.session(proto::Empty {}).await.unwrap().into_inner();
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_port();
     let status = client.apply(profile(port)).await.unwrap().into_inner();
     assert_eq!(status.state(), CoreState::Started);
     let first = status.pid;
@@ -134,6 +153,10 @@ async fn the_core_lives_while_a_session_is_open_and_dies_with_helperd() {
     drop(session);
     let stopped = wait_for(&mut client, CoreState::Stopped).await;
     assert_eq!(stopped.switches, Some(proto::Switches { system_proxy: true, tun: false }));
+    let exit = stopped.last_exit.as_ref().expect("core exit status");
+    eprintln!("core stopped: {exit:?}");
+    assert_eq!(exit.code, Some(0), "{exit:?}");
+    assert_eq!(exit.signal, None);
     eventually("the first core to exit", || !alive(first)).await;
 
     let _session = client.session(proto::Empty {}).await.unwrap().into_inner();
@@ -147,4 +170,16 @@ async fn the_core_lives_while_a_session_is_open_and_dies_with_helperd() {
     assert!(!helper_api::listening(&pipe(dir.path())));
     let log = std::fs::read_dir(dir.path().join("logs")).unwrap().next().unwrap().unwrap().path();
     assert!(std::fs::read_to_string(log).unwrap().contains("helperd starting"));
+}
+
+#[tokio::test]
+async fn ctrl_break_fails_for_a_nonexistent_pid() {
+    let output = Command::new(profile_dir().join("gpui-box-helper.exe"))
+        .args(["ctrl-break", "4294967294"])
+        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+        .output()
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("附加控制台失败"), "{output:?}");
 }

@@ -96,7 +96,7 @@ Windows 的 `local` DNS 使用 fork 的 `dns/transport/local/systemconfig/source
 
 - Wintun 0.14.1 的 [`api/adapter.c`](https://github.com/WireGuard/wintun/blob/0.14.1/api/adapter.c) 用 `SwDeviceCreate` 创建设备并持有 `HSWDEVICE`，未延长设备生存期。[软件设备的默认生存期随句柄](https://learn.microsoft.com/en-us/windows/win32/api/swdevice/nf-swdevice-swdevicesetlifetime)。进程退出关闭句柄后设备停止枚举，其活动接口、接口路由和 DNS 不再生效；驱动包和设备的历史记录不因此卸载。
 - `tun_windows.go` 用 `FWPM_SESSION_FLAG_DYNAMIC` 打开 WFP 会话，未设置持久过滤器。[WFP 会话在进程终止时结束，动态会话的对象随之删除](https://learn.microsoft.com/en-us/windows/win32/fwp/object-management)。因此 `TerminateProcess` 和 Job Object 结束核心均撤销这组 WFP 规则，无需执行 Go 的 `Close()`。
-- 物理接口的其他改动不属于上述资源：`tun_bind_windows.go` 在自动路由期间将其他接口已开启的 `WeakHostSend` 设为 false，`NativeTun.Close()` 才调用 `restoreWeakHostSend()` 恢复。当前强制结束进程跳过该恢复，修改过的接口会保留 false；不能据此宣称进程结束恢复全部网络设置。默认物理接口开启 forwarding 时核心只记警告，不关闭 forwarding；Windows 可能忽略接口绑定并把出站送回 tun。
+- 物理接口的其他改动不属于上述资源：`tun_bind_windows.go` 在自动路由期间将其他接口已开启的 `WeakHostSend` 设为 false，正常停止时由 `NativeTun.Close()` 调用 `restoreWeakHostSend()` 恢复。超时强杀、helperd 被强制结束或核心崩溃时不执行该恢复，修改过的接口保留 false。停止流程见[核心进程](windows-helper.md#核心进程)。默认物理接口开启 forwarding 时核心只记警告，不关闭 forwarding；Windows 可能忽略接口绑定并把出站送回 tun。
 
 ## 改写记录
 
