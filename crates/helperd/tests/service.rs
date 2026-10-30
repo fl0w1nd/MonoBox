@@ -197,6 +197,7 @@ async fn acknowledged_failure_stays_cleared_after_the_gui_reconnects() {
     let mut client = helper_api::connect(&socket).await.unwrap();
 
     for _ in 0..2 {
+        let session = client.session(proto::Empty {}).await.unwrap().into_inner();
         assert!(client.apply(proxy_on(profile.clone(), None)).await.is_err());
         let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
         let failed = statuses.next().await.unwrap().unwrap();
@@ -208,7 +209,7 @@ async fn acknowledged_failure_stays_cleared_after_the_gui_reconnects() {
         assert!(cleared.last_error.is_empty() && cleared.last_exit.is_none() && !cleared.crashed);
         let published = tokio::time::timeout(Duration::from_secs(5), statuses.next()).await.unwrap().unwrap().unwrap();
         assert_eq!(published, cleared, "the open GUI receives the cleared state");
-        drop((client, statuses));
+        drop((client, session, statuses));
 
         // A fresh GUI connection has no local dismissal state to hide the failure.
         client = helper_api::connect(&socket).await.unwrap();

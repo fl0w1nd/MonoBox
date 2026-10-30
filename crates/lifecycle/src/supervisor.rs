@@ -13,7 +13,8 @@
 //!
 //! The core runs only while a GUI is attached ([`Handle::attach`]). helperd starting does not start
 //! it; the first session to open resumes the target switches with the last good config, and when the
-//! last one closes the core stops and the switches are kept for the next session.
+//! last one closes the core stops and the switches are kept for the next session. An Apply without
+//! a session only records the switches.
 //!
 //! Every config also gets the GUI's overrides (see `singbox_config`): the system proxy inbound and
 //! the `api` service, each on the port the GUI prefers or the next free one up (a port the
@@ -286,7 +287,8 @@ impl Handle {
     /// Sets the target switches: both off stops the core; otherwise `profile` runs with
     /// `overrides`, started or replacing the running core if that differs (see [`Good`]). Without
     /// `profile`, the profile of the running core or of the start in progress; [`Error::NoConfig`]
-    /// if there is neither. Resolves once the core is up.
+    /// if there is neither. Resolves once the core is up. Without a session only the switches are
+    /// recorded; `profile` and `overrides` are dropped.
     pub async fn apply(&self, profile: Option<String>, overrides: Overrides, switches: Switches) -> Result<Status, Error> {
         self.call(|reply| Command::Apply { profile, overrides, switches, reply }).await?
     }
@@ -534,6 +536,10 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         if !switches.any() {
             self.fatal = false;
             self.stop_core(DownReason::Stop).await;
+            return Ok(());
+        }
+        if !self.attended {
+            tracing::info!("no GUI session, switches recorded without starting the core");
             return Ok(());
         }
         let running = self.running.as_ref().and(self.intent.last_good.as_ref());

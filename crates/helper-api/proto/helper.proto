@@ -28,7 +28,8 @@ service Helper {
   // start in progress (e.g. a session resuming after install), which fails with ABORTED. A profile
   // that fails `sing-box check` leaves the running core alone; one that passes but fails to start
   // rolls back to the last good profile. After a failure the target is what runs: the switches of
-  // the core left running, or both off.
+  // the core left running, or both off. Without an open Session only the switches are recorded:
+  // the core does not start, and the profile and overrides are dropped.
   rpc Apply(ApplyRequest) returns (Status);
   // Acknowledges the current failure; FATAL becomes STOPPED. Does not stop a running core.
   rpc ClearError(Empty) returns (Status);

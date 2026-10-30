@@ -61,6 +61,7 @@
 | 情形 | 处理 |
 |---|---|
 | 两个开关皆关 | 有进程时调用 `core_going_down(Stop)`，状态 → `Stopping`，终止进程。`profile`、`overrides` 不使用 |
+| 没有打开的会话 | 不创建进程，返回当前 `Status`。`profile`、`overrides` 不使用；下一个会话开始时按意图中的开关恢复 `last_good`（[会话](#会话)） |
 | 未带 `profile` | 使用运行中进程的配置内容；没有进程时返回 `FAILED_PRECONDITION`（`无可用配置`） |
 | 有运行中的进程，且配置内容、虚拟网卡开关相同，虚拟网卡开启时 `overrides.tun` 也相同 | 不创建进程；`last_good` 的开关更新为本次的值。其余 `overrides` 在下一次创建进程时生效 |
 | 其余 | 启动（见下） |
@@ -115,7 +116,7 @@
 | 0 → 1 | 没有进程且意图中有开关为开时，以 `last_good` 的配置内容、`overrides` 和意图中的开关启动（按上述启动步骤，可回滚）；失败后开关按 `Apply` 的规则设置。意图中有开关为开而没有 `last_good` 时，开关置为皆关 |
 | 1 → 0 | 按 `Suspend` 处理 |
 
-`Apply` 不要求会话。
+开关为开的 `Apply` 只在有会话时启动核心（见 [Apply](#apply)）。
 
 ### ClearError
 

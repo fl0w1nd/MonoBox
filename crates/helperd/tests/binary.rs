@@ -89,6 +89,12 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_a_session() {
         profile: Some(profile.to_string()),
         overrides: None,
     };
+    // Without a session the switches are only recorded.
+    let recorded = client.apply(on.clone()).await.unwrap().into_inner();
+    assert_eq!(recorded.state(), CoreState::Stopped);
+    assert_eq!(recorded.switches, on.switches);
+
+    let session = client.session(proto::Empty {}).await.unwrap().into_inner();
     let status = client.apply(on).await.unwrap().into_inner();
     assert_eq!(status.state(), CoreState::Started);
     let first_core = status.pid;
@@ -105,6 +111,7 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_a_session() {
     assert!(!dir.path().join("state/proxy-journal.json").exists());
 
     let exit = terminate(helperd).await;
+    drop(session);
     assert!(exit.success(), "{exit:?}");
     assert!(!alive(first_core), "core stopped with helperd");
     assert!(!dir.path().join("run/helper.sock").exists());

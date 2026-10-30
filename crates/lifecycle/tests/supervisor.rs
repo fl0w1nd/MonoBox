@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use lifecycle::supervisor::{
     ApiEndpoint, CoreLauncher, CoreProcess, CoreState, DnsMode, DownReason, Error, ExitInfo, Good, Handle, Hooks, Intent, Overrides,
-    Policy, Run, Status, Supervisor, Switches,
+    Policy, Run, Session, Status, Supervisor, Switches,
 };
 use lifecycle::state_file::JsonFile;
 use serde_json::Value;
@@ -201,16 +201,21 @@ struct Harness {
     downs: Downs,
     handle: Handle,
     dir: tempfile::TempDir,
+    _session: Option<Session>,
 }
 
 impl Harness {
-    fn new() -> Self {
-        Self::in_dir(tempfile::tempdir().unwrap())
+    /// With a GUI session open.
+    async fn new() -> Self {
+        let mut h = Self::in_dir(tempfile::tempdir().unwrap());
+        h._session = Some(h.handle.attach().await.unwrap());
+        h
     }
+    /// Without a session.
     fn in_dir(dir: tempfile::TempDir) -> Self {
         let (fake, downs) = (Fake::default(), Downs::default());
         let handle = Supervisor::spawn(fake.clone(), downs.clone(), policy(), dir.path(), dir.path().join("core"));
-        Self { fake, downs, handle, dir }
+        Self { fake, downs, handle, dir, _session: None }
     }
     /// With the system proxy switch on.
     async fn on(&self, profile: String, overrides: Overrides) -> Result<Status, Error> {
@@ -243,7 +248,7 @@ impl Harness {
 
 #[tokio::test(start_paused = true)]
 async fn a_switch_on_brings_the_core_up_with_fresh_credentials() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     let status = h.on(profile("ok"), prefer(PORT)).await.unwrap();
     assert_eq!(status.state, CoreState::Started);
     assert_eq!((status.generation, status.switches), (1, PROXY));
@@ -266,7 +271,7 @@ async fn a_switch_on_brings_the_core_up_with_fresh_credentials() {
 
 #[tokio::test(start_paused = true)]
 async fn the_system_proxy_switch_alone_keeps_the_running_core() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     let running = h.handle.apply(Some(profile("ok")), prefer(PORT), BOTH).await.unwrap();
     let status = h.handle.apply(Some(profile("ok")), prefer(PORT), TUN).await.unwrap();
     assert_eq!((status.generation, status.pid, status.switches), (running.generation, running.pid, TUN));
@@ -288,7 +293,7 @@ async fn the_system_proxy_switch_alone_keeps_the_running_core() {
 
 #[tokio::test(start_paused = true)]
 async fn the_tun_inbounds_settings_do_not_matter_with_tun_off() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     let running = h.on(profile("ok"), prefer(PORT)).await.unwrap();
     let mut tun = prefer(PORT);
     tun.tun.exclude_apns = true;
@@ -297,7 +302,7 @@ async fn the_tun_inbounds_settings_do_not_matter_with_tun_off() {
 
 #[tokio::test(start_paused = true)]
 async fn failed_check_leaves_the_running_core_and_its_switches_alone() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     let running = h.on(profile("ok"), prefer(PORT)).await.unwrap();
     let result = h.handle.apply(Some(profile("bad-check")), prefer(PORT), BOTH).await;
     assert!(matches!(result, Err(Error::Check(_))));
@@ -311,7 +316,7 @@ async fn failed_check_leaves_the_running_core_and_its_switches_alone() {
 
 #[tokio::test(start_paused = true)]
 async fn replacement_that_fails_rolls_back_to_the_last_good_config() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     let old = h.on(profile("ok"), prefer(PORT)).await.unwrap();
     let error = h.on(profile("dies-on-start"), prefer(PORT)).await.unwrap_err();
     assert!(matches!(&error, Error::Start(m) if m.contains("address already in use")), "{error}");
@@ -328,7 +333,7 @@ async fn replacement_that_fails_rolls_back_to_the_last_good_config() {
 
 #[tokio::test(start_paused = true)]
 async fn turning_tun_on_that_fails_rolls_back_to_tun_off() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     h.on(profile("no-tun"), prefer(PORT)).await.unwrap();
     assert!(matches!(h.handle.apply(Some(profile("no-tun")), prefer(PORT), BOTH).await, Err(Error::Start(_))));
 
@@ -341,7 +346,7 @@ async fn turning_tun_on_that_fails_rolls_back_to_tun_off() {
 
 #[tokio::test(start_paused = true)]
 async fn tun_on_reports_the_kept_inbound() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     let status = h.handle.apply(Some(profile("ok")), prefer(PORT), TUN).await.unwrap();
     let facts = status.tun.unwrap();
     assert_eq!(facts.tag.as_deref(), Some("tun-in"));
@@ -351,7 +356,7 @@ async fn tun_on_reports_the_kept_inbound() {
 
 #[tokio::test(start_paused = true)]
 async fn a_tun_address_without_room_for_dns_leaves_the_running_core_alone() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     let running = h.on(profile("ok"), prefer(PORT)).await.unwrap();
     for address in [&["172.19.0.1/32"][..], &["fdfe:dcba:9876::1/128"]] {
         let mut tun = prefer(PORT);
@@ -372,7 +377,7 @@ async fn a_tun_address_without_room_for_dns_leaves_the_running_core_alone() {
 
 #[tokio::test(start_paused = true)]
 async fn a_failed_first_start_is_fatal_with_stderr_and_the_switches_off() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     assert!(h.handle.apply(Some(profile("dies-on-start")), prefer(PORT), BOTH).await.is_err());
     let status = h.status();
     assert_eq!(status.state, CoreState::Fatal);
@@ -385,7 +390,7 @@ async fn a_failed_first_start_is_fatal_with_stderr_and_the_switches_off() {
 
 #[tokio::test(start_paused = true)]
 async fn a_crash_is_final_and_turns_the_switches_off() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     let first = h.handle.apply(Some(profile("ok")), prefer(PORT), BOTH).await.unwrap();
 
     h.fake.crash(first.pid.unwrap());
@@ -409,7 +414,7 @@ async fn a_crash_is_final_and_turns_the_switches_off() {
 
 #[tokio::test(start_paused = true)]
 async fn acknowledging_a_crash_clears_it_for_new_observers() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     let running = h.on(profile("ok"), prefer(PORT)).await.unwrap();
     h.fake.crash(running.pid.unwrap());
     h.wait_state(|s| *s == CoreState::Fatal).await;
@@ -431,7 +436,7 @@ async fn acknowledging_a_crash_clears_it_for_new_observers() {
 #[tokio::test(start_paused = true)]
 async fn acknowledging_a_check_error_preserves_the_core_and_the_switches() {
     for running in [false, true] {
-        let h = Harness::new();
+        let h = Harness::new().await;
         if running {
             h.on(profile("ok"), prefer(PORT)).await.unwrap();
         }
@@ -453,7 +458,7 @@ async fn acknowledging_a_check_error_preserves_the_core_and_the_switches() {
 
 #[tokio::test(start_paused = true)]
 async fn both_off_stops_the_core_and_records_the_switches() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     let status = h.handle.apply(Some(profile("ok")), prefer(PORT), BOTH).await.unwrap();
     h.downs.take();
     let stopped = h.off().await.unwrap();
@@ -467,7 +472,7 @@ async fn both_off_stops_the_core_and_records_the_switches() {
 
 #[tokio::test(start_paused = true)]
 async fn core_ignoring_sigterm_is_killed_after_the_timeout() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     let status = h.on(profile("ignores-sigterm"), prefer(PORT)).await.unwrap();
     let pid = status.pid.unwrap();
     let started = tokio::time::Instant::now();
@@ -479,7 +484,7 @@ async fn core_ignoring_sigterm_is_killed_after_the_timeout() {
 
 #[tokio::test(start_paused = true)]
 async fn core_that_never_answers_is_killed_and_fatal() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     let error = h.on(profile("never-ready"), prefer(PORT)).await.unwrap_err();
     assert!(matches!(error, Error::Start(m) if m.contains("API 就绪超时")));
     assert_eq!((h.status().state, h.status().switches), (CoreState::Fatal, Switches::OFF));
@@ -489,7 +494,7 @@ async fn core_that_never_answers_is_killed_and_fatal() {
 
 #[tokio::test(start_paused = true)]
 async fn both_off_during_start_aborts_it() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     let starting = {
         let handle = h.handle.clone();
         tokio::spawn(async move { handle.apply(Some(profile("never-ready")), prefer(PORT), PROXY).await })
@@ -503,7 +508,7 @@ async fn both_off_during_start_aborts_it() {
 
 #[tokio::test(start_paused = true)]
 async fn an_apply_during_start_supersedes_it() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     let starting = {
         let handle = h.handle.clone();
         tokio::spawn(async move { handle.apply(Some(profile("never-ready")), prefer(PORT), PROXY).await })
@@ -544,7 +549,7 @@ async fn gui_apply_during_resume_wins_and_a_failing_one_falls_back() {
 
 #[tokio::test(start_paused = true)]
 async fn helperd_start_waits_for_a_session_and_resumes_only_while_a_switch_is_on() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     h.handle.apply(Some(profile("ok")), prefer(PORT), TUN).await.unwrap();
     h.handle.shutdown().await;
     assert_eq!(h.downs.take(), [DownReason::Shutdown]);
@@ -582,7 +587,7 @@ async fn a_failed_resume_turns_the_switches_off() {
 
 #[tokio::test(start_paused = true)]
 async fn the_last_session_closing_stops_the_core_and_keeps_the_switches_for_the_next() {
-    let h = Harness::new();
+    let h = Harness::in_dir(tempfile::tempdir().unwrap());
     let first = h.handle.attach().await.unwrap();
     let second = h.handle.attach().await.unwrap();
     h.on(profile("ok"), prefer(PORT)).await.unwrap();
@@ -603,8 +608,29 @@ async fn the_last_session_closing_stops_the_core_and_keeps_the_switches_for_the_
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_apply_without_a_session_records_only_the_switches() {
+    let h = Harness::in_dir(tempfile::tempdir().unwrap());
+    let session = h.handle.attach().await.unwrap();
+    h.on(profile("ok"), prefer(PORT)).await.unwrap();
+    drop(session);
+    h.wait_state(|s| *s == CoreState::Stopped).await;
+    let checks = h.fake.world().checks;
+
+    let status = h.handle.apply(Some(profile("slow-ready")), prefer(PORT), TUN).await.unwrap();
+    assert_eq!((status.state, status.switches, status.pid), (CoreState::Stopped, TUN, None));
+    assert_eq!(h.fake.world().checks, checks, "nothing checked or started");
+    assert_eq!(h.intent(), intent(TUN, "ok", PROXY), "the profile is dropped");
+
+    // The next session resumes the last good config with the recorded switches.
+    let _session = h.handle.attach().await.unwrap();
+    let status = h.wait_state(|s| *s == CoreState::Started).await;
+    assert_eq!(status.switches, TUN);
+    assert_eq!(h.fake.behavior_of(status.pid.unwrap()), "ok");
+}
+
+#[tokio::test(start_paused = true)]
 async fn suspend_stops_the_core_and_keeps_the_switches() {
-    let h = Harness::new();
+    let h = Harness::in_dir(tempfile::tempdir().unwrap());
     let session = h.handle.attach().await.unwrap();
     h.handle.apply(Some(profile("ok")), prefer(PORT), BOTH).await.unwrap();
     let status = h.handle.suspend().await.unwrap();
@@ -621,7 +647,7 @@ async fn suspend_stops_the_core_and_keeps_the_switches() {
 
 #[tokio::test(start_paused = true)]
 async fn the_last_session_closing_during_start_aborts_it() {
-    let h = Harness::new();
+    let h = Harness::in_dir(tempfile::tempdir().unwrap());
     let session = h.handle.attach().await.unwrap();
     let starting = {
         let handle = h.handle.clone();
@@ -637,7 +663,7 @@ async fn the_last_session_closing_during_start_aborts_it() {
 
 #[tokio::test(start_paused = true)]
 async fn suspend_during_start_aborts_it() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     let starting = {
         let handle = h.handle.clone();
         tokio::spawn(async move { handle.apply(Some(profile("slow-check")), prefer(PORT), PROXY).await })
@@ -650,7 +676,7 @@ async fn suspend_during_start_aborts_it() {
 
 #[tokio::test(start_paused = true)]
 async fn invalid_profile_is_rejected_before_anything_runs() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     assert!(matches!(h.on("{not json".into(), prefer(PORT)).await, Err(Error::Config(_))));
     assert_eq!(h.fake.world().checks, 0);
     assert_eq!((h.status().state, h.status().switches), (CoreState::Stopped, Switches::OFF));
@@ -658,7 +684,7 @@ async fn invalid_profile_is_rejected_before_anything_runs() {
 
 #[tokio::test(start_paused = true)]
 async fn cleans_the_working_directory_only_while_stopped() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     let work = h.dir.path().join("core");
     std::fs::create_dir_all(work.join("sub")).unwrap();
     std::fs::write(work.join("cache.db"), [0u8; 100]).unwrap();
@@ -685,7 +711,7 @@ fn occupied() -> (std::net::TcpListener, u16) {
 
 #[tokio::test(start_paused = true)]
 async fn the_proxy_inbound_gets_the_preferred_port_when_free() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     let (listener, port) = occupied();
     drop(listener);
     let status = h.on(profile("ok"), prefer(port)).await.unwrap();
@@ -694,7 +720,7 @@ async fn the_proxy_inbound_gets_the_preferred_port_when_free() {
 
 #[tokio::test(start_paused = true)]
 async fn a_taken_preferred_port_steps_up_and_replacing_keeps_it() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     let (_listener, port) = occupied();
     let first = h.on(profile("ok"), prefer(port)).await.unwrap();
     let fallback = first.proxy_port().unwrap();
@@ -707,7 +733,7 @@ async fn a_taken_preferred_port_steps_up_and_replacing_keeps_it() {
 
 #[tokio::test(start_paused = true)]
 async fn a_preferred_port_the_profile_uses_itself_falls_back() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     let (listener, port) = occupied();
     drop(listener);
     let own = format!(r#"{{"inbounds": [{{"type": "mixed", "listen_port": {port}}}], "outbounds": [{{"type": "direct", "tag": "ok"}}]}}"#);
@@ -717,7 +743,7 @@ async fn a_preferred_port_the_profile_uses_itself_falls_back() {
 
 #[tokio::test(start_paused = true)]
 async fn the_api_service_gets_the_settings_and_steps_around_the_proxy_port() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     let (listener, port) = occupied();
     drop(listener);
     let overrides = Overrides {
@@ -735,7 +761,7 @@ async fn the_api_service_gets_the_settings_and_steps_around_the_proxy_port() {
 
 #[tokio::test(start_paused = true)]
 async fn the_switches_are_the_target_from_the_request_on() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     let starting = {
         let handle = h.handle.clone();
         tokio::spawn(async move { handle.apply(Some(profile("slow-ready")), prefer(PORT), TUN).await })
@@ -754,7 +780,7 @@ async fn the_switches_are_the_target_from_the_request_on() {
 
 #[tokio::test(start_paused = true)]
 async fn without_a_profile_the_running_one_runs_with_the_requests_overrides() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     assert_eq!(h.handle.apply(None, prefer(PORT), PROXY).await, Err(Error::NoConfig));
     assert_eq!((h.status().state, h.status().switches), (CoreState::Stopped, Switches::OFF));
 
@@ -785,7 +811,7 @@ async fn without_a_profile_the_running_one_runs_with_the_requests_overrides() {
 #[tokio::test(start_paused = true)]
 async fn an_interrupted_start_settles_with_what_runs() {
     // Superseded by an Apply whose check fails: nothing runs, and it is not a failed start.
-    let h = Harness::new();
+    let h = Harness::new().await;
     let starting = {
         let handle = h.handle.clone();
         tokio::spawn(async move { handle.apply(Some(profile("never-ready")), prefer(PORT), PROXY).await })
@@ -812,7 +838,7 @@ async fn an_interrupted_start_settles_with_what_runs() {
 
 #[tokio::test(start_paused = true)]
 async fn shutdown_during_a_check_or_a_rollback_ends_it_and_keeps_the_target() {
-    let h = Harness::new();
+    let h = Harness::new().await;
     let running = h.on(profile("ok"), prefer(PORT)).await.unwrap();
     let checking = {
         let handle = h.handle.clone();
@@ -829,7 +855,7 @@ async fn shutdown_during_a_check_or_a_rollback_ends_it_and_keeps_the_target() {
     assert!(matches!(h.on(profile("ok"), prefer(PORT)).await, Err(Error::Gone)));
 
     // The rollback after a failed replacement gives way too.
-    let h = Harness::in_dir(tempfile::tempdir().unwrap());
+    let h = Harness::new().await;
     h.on(profile("slow-ready"), prefer(PORT)).await.unwrap();
     let replacing = {
         let handle = h.handle.clone();
@@ -849,7 +875,7 @@ async fn shutdown_during_a_check_or_a_rollback_ends_it_and_keeps_the_target() {
 #[tokio::test(start_paused = true)]
 async fn the_intent_in_memory_holds_when_saving_fails() {
     use std::os::unix::fs::PermissionsExt;
-    let h = Harness::new();
+    let h = Harness::new().await;
     h.on(profile("ok"), prefer(PORT)).await.unwrap();
     let mode = |m| std::fs::set_permissions(h.dir.path(), std::fs::Permissions::from_mode(m)).unwrap();
     mode(0o555);

@@ -88,6 +88,7 @@ async fn lifecycle_against_real_sing_box() {
         dir.path(),
         dir.path().join("core"),
     );
+    let _session = handle.attach().await.unwrap();
 
     // Start: API answers with the injected secret only, the profile's inbound is served.
     let (port, proxy) = (free_port(), free_port());
@@ -165,6 +166,7 @@ async fn api_settings_go_over_the_profiles_api_service() {
         dir.path(),
         dir.path().join("core"),
     );
+    let _session = handle.attach().await.unwrap();
     let (own, api) = (free_port(), free_port());
     let profile = json!({
         "services": [{"type": "api", "tag": "remote", "listen": "127.0.0.1", "listen_port": own, "secret": "mine"}],
