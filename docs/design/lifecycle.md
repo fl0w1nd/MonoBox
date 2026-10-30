@@ -105,7 +105,7 @@
 
 ### Suspend
 
-有进程时调用 `core_going_down(Stop)`，状态 → `Stopping`，终止进程；之后为 `Stopped`（未确认的失败为 `Fatal`）。不改意图。核心停止、系统代理与系统 DNS 恢复后返回 `Status`。GUI 退出前调用（见 [GUI 连接](#gui-连接app-statesrchelperrs)）。
+有进程时调用 `core_going_down(Stop)`，状态 → `Stopping`，终止进程；之后为 `Stopped`（未确认的失败为 `Fatal`）。不改意图。核心停止、helperd 管理的系统代理与系统 DNS 恢复后返回 `Status`。GUI 退出前调用（见 [GUI 连接](#gui-连接app-statesrchelperrs)）。
 
 ### 会话
 
@@ -132,7 +132,7 @@
 
 ## 钩子
 
-`Hooks::core_going_down(reason, generation)` 在进程停止前（两个开关皆关、`Replace`、helperd 退出）或退出后（`Exited`）同步调用。系统代理和系统 DNS 在此恢复，见 [system-proxy.md](system-proxy.md)。多个钩子以元组组合，按顺序调用。
+`Hooks::core_going_down(reason, generation)` 在进程停止前（两个开关皆关、`Replace`、helperd 退出）或退出后（`Exited`）同步调用。macOS 系统代理和系统 DNS 在此恢复，见 [system-proxy.md](system-proxy.md)。多个钩子以元组组合，按顺序调用。
 
 ## helperd 进程
 
@@ -161,8 +161,8 @@ launchd 任务与安装见 [macos-helper.md](macos-helper.md)。Windows 上的 S
 | `Unreachable(error)` | 连接、`GetInfo`、`Session` 或 `WatchStatus` 失败，或状态流结束；0.5 s 后重连 |
 | `Connected { version, status }` | `WatchStatus` 每推一次更新 `status` |
 
-每次连接在 `GetInfo` 之后打开 `Session`，连接结束时随之关闭。`WatchSystemProxy`、`WatchSystemDns` 在每次连接成功后重新订阅。
+每次连接在 `GetInfo` 之后打开 `Session`，连接结束时随之关闭。macOS 的 `WatchSystemProxy`、`WatchSystemDns` 在每次连接成功后重新订阅。Windows 系统代理状态由 [GUI 本地对账](system-proxy.md#windows)提供。
 
-GUI 退出（`Model::quit`）：已连接时调用 `Suspend`，成功后退出；失败时不退出，浮层显示 `退出失败：<原因>` 并显示窗口。未连接时直接退出。GUI 崩溃时连接关闭，会话随之结束。
+GUI 退出（`Model::quit`）：已连接时调用 `Suspend`，成功后退出；失败时不退出，浮层显示 `退出失败：<原因>` 并显示窗口。未连接时不调用 `Suspend`。退出前调用 `Helper::restore_system_proxy`，Windows 的恢复顺序与崩溃恢复见[系统代理](system-proxy.md#windows)，macOS 此调用为空操作。GUI 崩溃时连接关闭，会话随之结束。
 
 GUI 的「核心运行中」（`Model::running`）：`Connected` 且核心状态为 `Checking`、`Starting`、`Started`、`Replacing` 之一。

@@ -17,15 +17,15 @@ use serde_json::{Map, Value};
 
 use crate::supervisor::Status;
 
-/// A network service's raw dictionary of one entity (SystemConfiguration keys such as
-/// `HTTPEnable`, `ServerAddresses`). An empty map means the service has none of it.
+/// A service's raw dictionary of one settings entity (platform keys such as `HTTPEnable`,
+/// `ServerAddresses`, `flags`). An empty map means the service has none of it.
 pub type Dict = Map<String, Value>;
 
 pub type StoreError = Box<dyn std::error::Error + Send + Sync>;
 
-/// One settings entity helperd owns while the core runs.
+/// One settings entity owned while the core runs.
 pub trait Setting: Send + 'static {
-    /// The entity's key under a network service.
+    /// The settings entity's identifier.
     const ENTITY: &'static str;
     /// What messages call it: `系统代理`.
     const LABEL: &'static str;
@@ -43,22 +43,22 @@ pub trait Setting: Send + 'static {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkService {
-    /// Stable SystemConfiguration service ID.
+    /// Platform service ID.
     pub id: String,
     pub name: String,
 }
 
 /// The OS network settings. One implementation per platform; tests use an in-memory one.
 pub trait SettingsStore {
-    /// Enabled services of the current network location.
+    /// Services covered by this store.
     fn services(&self) -> Result<Vec<NetworkService>, StoreError>;
     /// `None` when the service no longer exists.
     fn read(&self, entity: &str, id: &str) -> Result<Option<Dict>, StoreError>;
-    /// Replaces the dictionaries of several services in one locked commit.
+    /// Writes the dictionaries of the listed services.
     fn write(&mut self, entity: &str, changes: &[(String, Dict)]) -> Result<(), StoreError>;
 }
 
-/// Durable storage for the journal (root-only file in production).
+/// Durable storage for the journal.
 pub trait JournalStore<Spec> {
     fn load(&self) -> Result<Option<Journal<Spec>>, StoreError>;
     fn save(&mut self, journal: &Journal<Spec>) -> Result<(), StoreError>;

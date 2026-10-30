@@ -125,9 +125,7 @@ fn main() {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "gpui-box starting");
     // tonic needs tokio; GPUI awaits its results through channels and join handles.
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio");
-    let data_dir = std::env::var_os("GPUI_BOX_DATA_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(app_state::paths::data_dir);
+    let data_dir = app_state::paths::data_dir();
     let profiles = Profiles::open(&data_dir).expect("profile directory");
     let socket = std::env::var_os("GPUI_BOX_SOCKET").map(PathBuf::from).unwrap_or_else(|| helper_api::ENDPOINT.into());
     let helper = Helper::spawn(runtime.handle(), socket);

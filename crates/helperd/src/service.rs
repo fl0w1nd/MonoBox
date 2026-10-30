@@ -108,6 +108,7 @@ pub fn to_proto(status: &supervisor::Status) -> proto::Status {
     proto::Status {
         state: state.into(),
         generation: status.generation,
+        requests: status.requests,
         api: status.endpoint.as_ref().map(|e| proto::ApiEndpoint { port: e.port.into(), secret: e.secret.clone() }),
         core_version: status.core_version.clone().unwrap_or_default(),
         pid: status.pid.unwrap_or_default(),

@@ -1,6 +1,6 @@
 # 系统代理与系统 DNS
 
-helperd 设置和恢复 macOS 网络服务的两种设置：系统代理（`Proxies`）和系统 DNS（`DNS`）。两者共用同一套 journal 事务与对账，只在写入内容和生效条件上不同。实现：
+helperd 设置和恢复 macOS 网络服务的两种设置：系统代理（`Proxies`）和系统 DNS（`DNS`）。两者共用同一套 journal 事务与对账，只在写入内容和生效条件上不同。以下服务、键和钩子均为 macOS 实现；Windows 的 GUI 系统代理见 [Windows](#windows)。实现：
 
 | 文件 | 内容 |
 |---|---|
@@ -10,7 +10,7 @@ helperd 设置和恢复 macOS 网络服务的两种设置：系统代理（`Prox
 | `crates/lifecycle/src/dns.rs` | `Dns`：写入内容与生效条件 |
 | `crates/helperd/src/macos/settings_store.rs` | SCPreferences 读写 |
 
-核心不写系统代理和系统 DNS（[runtime-config.md](runtime-config.md)）。
+macOS 上核心不写系统代理和系统 DNS（[runtime-config.md](runtime-config.md)）。
 
 ## 设置
 
@@ -120,3 +120,40 @@ helperd 被 SIGKILL 且不再启动时，两种设置保持 helperd 写入的值
 | `WatchSystemDns` | `SystemDnsState { applied, error, settled }`：含义同上 |
 
 恢复时的冲突文案：`<服务名>的代理设置已被其他程序修改，未还原`、`<服务名>的 DNS 设置已被其他程序修改，未还原`；多个服务名以「、」连接，拉丁字符与中文之间加空格（`Wi-Fi 的 DNS 设置`）。
+
+## Windows
+
+系统代理由 GUI 在用户会话中通过 WinINet 写入当前用户的连接设置（HKCU），不需要提权。helperd 以 LocalSystem 运行，不写用户的系统代理。系统 DNS 不在此流程内。
+
+实现：`lifecycle/src/wininet.rs` 定义设置内容，`app-state/src/system_proxy/windows.rs` 读写 WinINet，`app-state/src/system_proxy.rs` 接入 journal 与对账。
+
+### 连接与写入内容
+
+范围为局域网默认连接（WinINet connection name 为 NULL，journal ID 为空串，显示名称为「局域网」），加上 `RasEnumEntriesW` 枚举的 RAS 电话簿连接（ID 与名称均为条目名）。运行中每 5 s 覆盖新连接，已删除的连接按 `gone` 处理。
+
+| 字典键 | WinINet 选项 | 写入内容 |
+|---|---|---|
+| `flags` | `INTERNET_PER_CONN_FLAGS` | `PROXY_TYPE_DIRECT \| PROXY_TYPE_PROXY`，清除 PAC 与自动检测位 |
+| `server` | `INTERNET_PER_CONN_PROXY_SERVER` | `127.0.0.1:<Status.overrides.proxy_port>` |
+| `bypass` | `INTERNET_PER_CONN_PROXY_BYPASS` | 保留原有分号分隔条目，追加默认列表中尚未存在的项 |
+| `autoconfig_url` | `INTERNET_PER_CONN_AUTOCONFIG_URL` | 只读，不写入 |
+
+默认绕过列表采用 [clash-verge-rev 的 Windows 默认值](https://github.com/clash-verge-rev/clash-verge-rev/blob/dev/src-tauri/src/core/sysopt.rs)：
+
+```text
+localhost;127.*;192.168.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;*.local;<local>
+```
+
+设置组为 `[flags, server]` 和 `[bypass]`。启用方式与端点一起比较，绕过列表独立比较；其他程序改动其中一组时，恢复保留该组并报告冲突，仍恢复其他未被改动的组。PAC URL 始终保留当前值。
+
+读设置优先查询 `INTERNET_PER_CONN_FLAGS_UI`，失败时回退 `INTERNET_PER_CONN_FLAGS`，同时读取 server、bypass、PAC URL。写设置每个连接一次，随后发送 `INTERNET_OPTION_SETTINGS_CHANGED` 与 `INTERNET_OPTION_REFRESH` 通知。写入与恢复均由通用 `Controller` 回读校验。
+
+### 对账、恢复与状态
+
+GUI 将已连接的 helperd 状态中的 state、generation、requests、switches、overrides 转为对账状态；未连接视为 `Stopped`。生效条件为系统代理开关开启且 overrides 存在。使用上述 `SystemSetting` 对账规则，包含 `Checking` 时保留当前代已应用的设置。
+
+journal 位于 GUI 数据目录 `app_state::paths::data_dir()` 下的 `proxy-journal.json`。启动本地对账前先 `restore()`，之后按「先写 journal，再改设置」的事务规则写入。
+
+系统代理开关关闭、核心停止或进入 `Fatal`、替换时进入 `Replacing`、与 helperd 断开均触发恢复。GUI 退出时先等待 `Suspend` 成功，再停止本地对账并恢复，最后退出；未连接时也先停止本地对账并恢复。恢复失败记日志并退出，journal 保留。GUI 崩溃时 journal 留在磁盘，下次 GUI 启动时恢复。
+
+`Helper::system_proxy()` 在 Windows 上返回本地 `SettingState` 转换的 `SystemProxyState { applied, error, settled }`，字段含义和冲突文案与上述状态上报相同，不订阅 helperd 的 `WatchSystemProxy`。

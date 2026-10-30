@@ -35,6 +35,8 @@ pub struct Helper {
     dns: watch::Receiver<Option<SystemDnsState>>,
     client: watch::Receiver<Option<Client>>,
     runtime: Handle,
+    #[cfg(windows)]
+    local_proxy: crate::system_proxy::LocalProxy,
 }
 
 impl Helper {
@@ -44,17 +46,28 @@ impl Helper {
         let (client_tx, client) = watch::channel(None);
         let (proxy_tx, proxy) = watch::channel(None);
         let (dns_tx, dns) = watch::channel(None);
+        #[cfg(windows)]
+        let local_proxy = crate::system_proxy::LocalProxy::spawn(runtime, connection.clone(), proxy_tx);
         runtime.spawn(connect_loop(socket, connection_tx, client_tx));
+        #[cfg(not(windows))]
         runtime.spawn(follow(client.clone(), proxy_tx, |mut c| async move { c.watch_system_proxy(Empty {}).await }));
         runtime.spawn(follow(client.clone(), dns_tx, |mut c| async move { c.watch_system_dns(Empty {}).await }));
-        Self { connection, proxy, dns, client, runtime: runtime.clone() }
+        Self {
+            connection,
+            proxy,
+            dns,
+            client,
+            runtime: runtime.clone(),
+            #[cfg(windows)]
+            local_proxy,
+        }
     }
 
     pub fn connection(&self) -> watch::Receiver<Connection> {
         self.connection.clone()
     }
 
-    /// What helperd did with the system proxy; `None` until connected.
+    /// The system proxy state, from the user session on Windows and helperd elsewhere.
     pub fn system_proxy(&self) -> watch::Receiver<Option<SystemProxyState>> {
         self.proxy.clone()
     }
@@ -73,9 +86,17 @@ impl Helper {
     }
 
     /// Stops the core and keeps the switches, for quitting; resolves once the core is down and
-    /// the system settings are restored.
+    /// helperd's system settings are restored.
     pub fn suspend(&self) -> impl Future<Output = Result<proto::Status, String>> + 'static {
         self.call(|mut c| async move { c.suspend(Empty {}).await })
+    }
+
+    /// Restores the user-session system proxy before the GUI quits.
+    pub fn restore_system_proxy(&self) -> impl Future<Output = Result<(), String>> + 'static {
+        #[cfg(windows)]
+        return self.local_proxy.restore();
+        #[cfg(not(windows))]
+        return async { Ok(()) };
     }
 
     pub fn clear_error(&self) -> impl Future<Output = Result<proto::Status, String>> + 'static {

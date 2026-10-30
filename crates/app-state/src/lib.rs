@@ -9,5 +9,7 @@ pub mod installer;
 pub mod paths;
 pub mod profiles;
 pub mod remote;
+#[cfg(any(windows, test))]
+mod system_proxy;
 
 pub use singbox_config::outline;

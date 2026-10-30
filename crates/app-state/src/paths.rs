@@ -10,8 +10,11 @@ pub fn home() -> PathBuf {
 }
 
 /// Profiles and settings: `~/Library/Application Support/gpui-box`, `%APPDATA%\gpui-box` on
-/// Windows.
+/// Windows. `GPUI_BOX_DATA_DIR` overrides the directory.
 pub fn data_dir() -> PathBuf {
+    if let Some(path) = std::env::var_os("GPUI_BOX_DATA_DIR") {
+        return path.into();
+    }
     #[cfg(windows)]
     return known("APPDATA", r"AppData\Roaming").join("gpui-box");
     #[cfg(not(windows))]

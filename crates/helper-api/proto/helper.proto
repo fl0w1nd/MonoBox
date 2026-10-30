@@ -144,6 +144,8 @@ message Status {
   // The target: set by every Apply; after a failed start, those of the core left running or both
   // off; both off after a crash.
   Switches switches = 15;
+  // Increases with every Apply, including retries with unchanged switches.
+  uint64 requests = 16;
 }
 
 message TunStatus {

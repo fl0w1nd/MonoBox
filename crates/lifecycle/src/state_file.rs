@@ -1,4 +1,4 @@
-//! Crash-safe JSON files for helperd's durable state (journal, intent, last-good config).
+//! Crash-safe JSON files for durable state (journal, intent, last-good config).
 //! A save is write-to-temp, fsync, rename, fsync-directory, so a reader sees the old or the new
 //! content, never a torn file. On Windows, where a directory cannot be synced, the rename is
 //! write-through (`MOVEFILE_WRITE_THROUGH`) and a clear is not synced.

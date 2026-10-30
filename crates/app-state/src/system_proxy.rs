@@ -1,0 +1,244 @@
+//! The user-session system proxy, following helperd's core status.
+
+use helper_api::proto;
+use lifecycle::service_settings::{JournalStore, SettingsStore};
+use lifecycle::supervisor::{CoreState, Status, Switches};
+use lifecycle::system_setting::SystemSetting;
+use lifecycle::wininet::{ProxySpec, WinInet};
+use tokio::runtime::Handle;
+use tokio::sync::watch;
+
+use crate::helper::Connection;
+
+#[cfg(windows)]
+mod windows;
+
+pub(crate) struct LocalProxy {
+    shutdown: watch::Sender<bool>,
+    finished: watch::Receiver<Option<Result<(), String>>>,
+}
+
+impl LocalProxy {
+    #[cfg(windows)]
+    pub(crate) fn spawn(runtime: &Handle, connection: watch::Receiver<Connection>, state: watch::Sender<Option<proto::SystemProxyState>>) -> Self {
+        use lifecycle::service_settings::Controller;
+        use lifecycle::state_file::JsonFile;
+
+        let dir = crate::paths::data_dir();
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            tracing::error!(%error, "creating system proxy journal directory failed");
+        }
+        let setting = SystemSetting::new(Controller::new(windows::WinInetStore, JsonFile::new(dir.join("proxy-journal.json"))));
+        Self::start(runtime, setting, connection, state)
+    }
+
+    fn start<S, J>(runtime: &Handle, setting: SystemSetting<WinInet, S, J>, mut connection: watch::Receiver<Connection>, state: watch::Sender<Option<proto::SystemProxyState>>) -> Self
+    where
+        S: SettingsStore + Send + 'static,
+        J: JournalStore<ProxySpec> + Send + 'static,
+    {
+        let (shutdown, mut stopping) = watch::channel(false);
+        let (finished_tx, finished) = watch::channel(None);
+        runtime.spawn(async move {
+            setting.restore();
+            let (status_tx, status) = watch::channel(reconcile_status(&connection.borrow_and_update()));
+            let reconcile = setting.spawn(status);
+            let mut states = setting.state();
+            loop {
+                state.send_replace(Some(proxy_state(&states.borrow_and_update())));
+                tokio::select! {
+                    biased;
+                    _ = stopping.wait_for(|stop| *stop) => break,
+                    changed = connection.changed() => {
+                        if changed.is_err() { break; }
+                        status_tx.send_replace(reconcile_status(&connection.borrow_and_update()));
+                    }
+                    changed = states.changed() => if changed.is_err() { break; },
+                }
+            }
+            reconcile.abort();
+            let _ = reconcile.await;
+            let result = setting.restore().map_or(Ok(()), Err);
+            state.send_replace(Some(proxy_state(&setting.state().borrow())));
+            finished_tx.send_replace(Some(result));
+        });
+        Self { shutdown, finished }
+    }
+
+    /// Stops reconciliation before restoring, so a queued status cannot apply the proxy again.
+    pub(crate) fn restore(&self) -> impl Future<Output = Result<(), String>> + Send + 'static {
+        let shutdown = self.shutdown.clone();
+        let mut finished = self.finished.clone();
+        async move {
+            shutdown.send_replace(true);
+            finished.wait_for(|result| result.is_some()).await.map_err(|_| "系统代理恢复任务已结束".to_owned())?.as_ref().unwrap().clone()
+        }
+    }
+}
+
+fn proxy_state(state: &lifecycle::system_setting::SettingState) -> proto::SystemProxyState {
+    proto::SystemProxyState { applied: state.applied.clone(), error: state.error.clone().unwrap_or_default(), settled: state.settled }
+}
+
+/// Only the fields used by settings reconciliation are copied from the control plane.
+fn reconcile_status(connection: &Connection) -> Status {
+    let mut status = Status {
+        state: CoreState::Stopped,
+        switches: Switches::OFF,
+        generation: 0,
+        requests: 0,
+        overrides: None,
+        endpoint: None,
+        core_version: None,
+        pid: None,
+        rewrites: Vec::new(),
+        tun: None,
+        last_exit: None,
+        last_error: None,
+        crashed: false,
+    };
+    if let Connection::Connected { status: source, .. } = connection {
+        status.state = match source.state() {
+            proto::CoreState::Stopped => CoreState::Stopped,
+            proto::CoreState::Checking => CoreState::Checking,
+            proto::CoreState::Starting => CoreState::Starting,
+            proto::CoreState::Started => CoreState::Started,
+            proto::CoreState::Replacing => CoreState::Replacing,
+            proto::CoreState::Stopping => CoreState::Stopping,
+            proto::CoreState::Fatal => CoreState::Fatal,
+        };
+        status.generation = source.generation;
+        status.requests = source.requests;
+        let switches = source.switches.unwrap_or_default();
+        status.switches = Switches { system_proxy: switches.system_proxy, tun: switches.tun };
+        status.overrides = source.overrides.clone().and_then(|overrides| overrides.try_into().ok());
+    }
+    status
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use lifecycle::service_settings::{Controller, Dict, NetworkService, Setting, StoreError};
+    use lifecycle::state_file::JsonFile;
+    use serde_json::json;
+
+    use super::*;
+
+    fn connected(state: proto::CoreState, generation: u64) -> Connection {
+        Connection::Connected {
+            version: "1".into(),
+            status: proto::Status {
+                state: state.into(),
+                generation,
+                requests: 9,
+                switches: Some(proto::Switches { system_proxy: true, tun: true }),
+                overrides: Some(proto::Overrides::from(&singbox_config::Overrides { proxy_port: 2080, ..Default::default() })),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn status_copies_reconciliation_fields_and_preserves_each_core_state() {
+        for (source, expected) in [
+            (proto::CoreState::Stopped, CoreState::Stopped),
+            (proto::CoreState::Checking, CoreState::Checking),
+            (proto::CoreState::Starting, CoreState::Starting),
+            (proto::CoreState::Started, CoreState::Started),
+            (proto::CoreState::Replacing, CoreState::Replacing),
+            (proto::CoreState::Stopping, CoreState::Stopping),
+            (proto::CoreState::Fatal, CoreState::Fatal),
+        ] {
+            let status = reconcile_status(&connected(source, 7));
+            assert_eq!(status.state, expected);
+            assert_eq!((status.generation, status.requests), (7, 9));
+            assert_eq!(status.switches, Switches { system_proxy: true, tun: true });
+            assert_eq!(WinInet::want(&status), Some(ProxySpec { port: 2080 }));
+        }
+        for connection in [Connection::Connecting, Connection::NotInstalled, Connection::Unreachable("断开".into())] {
+            let status = reconcile_status(&connection);
+            assert_eq!(status.state, CoreState::Stopped);
+            assert_eq!(WinInet::want(&status), None);
+        }
+        let Connection::Connected { mut status, version } = connected(proto::CoreState::Started, 1) else { unreachable!() };
+        status.switches = None;
+        status.overrides = None;
+        assert_eq!(WinInet::want(&reconcile_status(&Connection::Connected { status, version })), None);
+    }
+
+    #[derive(Clone)]
+    struct Store(Arc<Mutex<Dict>>);
+
+    impl SettingsStore for Store {
+        fn services(&self) -> Result<Vec<NetworkService>, StoreError> {
+            Ok(vec![NetworkService { id: String::new(), name: "局域网".into() }])
+        }
+        fn read(&self, _: &str, _: &str) -> Result<Option<Dict>, StoreError> {
+            Ok(Some(self.0.lock().unwrap().clone()))
+        }
+        fn write(&mut self, _: &str, changes: &[(String, Dict)]) -> Result<(), StoreError> {
+            for (_, dict) in changes {
+                *self.0.lock().unwrap() = dict.clone();
+            }
+            Ok(())
+        }
+    }
+
+    async fn settled(state: &mut watch::Receiver<Option<proto::SystemProxyState>>, expected: bool) {
+        let current = tokio::time::timeout(Duration::from_secs(2), state.wait_for(|s| s.as_ref().is_some_and(|s| s.settled == expected))).await.unwrap().unwrap();
+        assert!(current.as_ref().unwrap().error.is_empty());
+    }
+
+    #[tokio::test]
+    async fn local_proxy_recovers_startup_disconnect_stop_and_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("proxy-journal.json");
+        let original = json!({"flags": 9, "server": "old:80", "bypass": "intranet", "autoconfig_url": "https://proxy/pac"}).as_object().unwrap().clone();
+        let store = Store(Arc::new(Mutex::new(original.clone())));
+        let mut stale = Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path));
+        stale.enable(&ProxySpec { port: 1111 }).unwrap();
+        let setting = SystemSetting::new(Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)));
+        let (connection_tx, connection) = watch::channel(Connection::Connecting);
+        let (state_tx, mut state) = watch::channel(None);
+        let local = LocalProxy::start(&Handle::current(), setting, connection, state_tx);
+        settled(&mut state, false).await;
+        assert_eq!(*store.0.lock().unwrap(), original);
+        assert!(!path.exists());
+
+        for stopped in [
+            connected(proto::CoreState::Replacing, 1),
+            connected(proto::CoreState::Fatal, 1),
+            connected(proto::CoreState::Stopped, 1),
+            Connection::Unreachable("断开".into()),
+        ] {
+            connection_tx.send_replace(connected(proto::CoreState::Started, 1));
+            settled(&mut state, true).await;
+            assert_eq!(state.borrow().as_ref().unwrap().applied, ["局域网"]);
+            assert_eq!(store.0.lock().unwrap()["server"], "127.0.0.1:2080");
+            connection_tx.send_replace(stopped);
+            settled(&mut state, false).await;
+            assert_eq!(*store.0.lock().unwrap(), original);
+            assert!(!path.exists());
+        }
+
+        connection_tx.send_replace(connected(proto::CoreState::Started, 1));
+        settled(&mut state, true).await;
+        let Connection::Connected { mut status, version } = connected(proto::CoreState::Started, 1) else { unreachable!() };
+        status.switches.as_mut().unwrap().system_proxy = false;
+        connection_tx.send_replace(Connection::Connected { status, version });
+        settled(&mut state, false).await;
+        assert_eq!(*store.0.lock().unwrap(), original);
+
+        connection_tx.send_replace(connected(proto::CoreState::Started, 2));
+        settled(&mut state, true).await;
+        local.restore().await.unwrap();
+        assert_eq!(*store.0.lock().unwrap(), original);
+        assert!(!path.exists());
+        assert!(!state.borrow().as_ref().unwrap().settled);
+        assert!(connection_tx.send(connected(proto::CoreState::Started, 3)).is_err());
+        local.restore().await.unwrap();
+    }
+}

@@ -294,6 +294,7 @@ impl Model {
         if self.quitting {
             return;
         }
+        #[cfg(not(windows))]
         if !self.connected() {
             cx.quit();
             return;
@@ -302,9 +303,18 @@ impl Model {
         self.busy = true;
         self.message = None;
         cx.notify();
-        let call = self.helper.suspend();
+        let call = self.connected().then(|| self.helper.suspend());
+        let restore = self.helper.restore_system_proxy();
         cx.spawn(async move |this, cx| {
-            let result = call.await;
+            let result = match call {
+                Some(call) => call.await.map(|_| ()),
+                None => Ok(()),
+            };
+            if result.is_ok()
+                && let Err(error) = restore.await
+            {
+                tracing::error!(%error, "restoring system proxy before quit failed");
+            }
             this.update(cx, |m, cx| match result {
                 Ok(_) => cx.quit(),
                 Err(error) => {

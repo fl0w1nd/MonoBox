@@ -269,7 +269,8 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
 
     until("not installed", || *helper.connection().borrow() == Connection::NotInstalled).await;
     assert!(helper.apply(Some("{}".into()), &Overrides::default(), PROXY).await.unwrap_err().contains("Helper 未连接"));
-    assert_eq!(proxy_applied(&helper), None);
+    let idle_proxy = if cfg!(windows) { Some(0) } else { None };
+    until("proxy initialized", || proxy_applied(&helper) == idle_proxy).await;
 
     let helperd = MockHelperd::start(&socket, &seen, "1");
     until("connected", || connected_version(&helper).as_deref() == Some("1")).await;
@@ -291,12 +292,14 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     assert_eq!(helper.clear_error().await.unwrap_err(), "Helper 版本过旧");
 
     // The switches are helperd's; the status and the proxy state follow them.
-    until("switched on", || switches(&helper) == Some(PROXY) && proxy_applied(&helper) == Some(1)).await;
+    // The mock has no bound overrides; Windows keeps its local proxy inactive.
+    let applied_proxy = if cfg!(windows) { Some(0) } else { Some(1) };
+    until("switched on", || switches(&helper) == Some(PROXY) && proxy_applied(&helper) == applied_proxy).await;
     until("dns state", || helper.system_dns().borrow().as_ref().is_some_and(|d| d.applied == ["Wi-Fi"])).await;
 
     // helperd dies and comes back (launchd KeepAlive) with the switches it saved.
     helperd.kill(&socket);
-    until("noticed", || connected_version(&helper).is_none() && proxy_applied(&helper).is_none() && helper.system_dns().borrow().is_none()).await;
+    until("noticed", || connected_version(&helper).is_none() && proxy_applied(&helper) == idle_proxy && helper.system_dns().borrow().is_none()).await;
     let after = Seen::new(PROXY);
     let _helperd = MockHelperd::start(&socket, &after, "2");
     until("reconnected", || connected_version(&helper).as_deref() == Some("2")).await;

@@ -47,7 +47,7 @@ gpui-box-helper --version
 
 退出：打断进行中的启动，停止核心（`core_going_down(Shutdown)`），意图不变。
 
-helperd 在 Windows 上不写系统代理和系统 DNS：钩子为空，`WatchSystemProxy`、`WatchSystemDns` 返回 `UNIMPLEMENTED`，GUI 视为无状态。
+helperd 在 Windows 上不写系统代理和系统 DNS：钩子为空，`WatchSystemProxy`、`WatchSystemDns` 返回 `UNIMPLEMENTED`。系统代理由 [GUI 的 WinINet 对账](system-proxy.md#windows)提供状态；系统 DNS 无状态。
 
 ## 管道
 

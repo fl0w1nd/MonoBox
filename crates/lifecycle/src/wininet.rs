@@ -1,0 +1,129 @@
+//! WinINet connection settings pointed at the mixed inbound helperd injects.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::service_settings::{Dict, Setting};
+use crate::supervisor::Status;
+
+pub const FLAGS: &str = "flags";
+pub const SERVER: &str = "server";
+pub const BYPASS: &str = "bypass";
+pub const AUTOCONFIG_URL: &str = "autoconfig_url";
+
+pub const DIRECT: u32 = 1;
+pub const PROXY: u32 = 2;
+pub const DEFAULT_BYPASS: &str = "localhost;127.*;192.168.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;*.local;<local>";
+
+pub struct WinInet;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProxySpec {
+    pub port: u16,
+}
+
+impl Setting for WinInet {
+    const ENTITY: &'static str = "WinINet";
+    const LABEL: &'static str = "系统代理";
+    const NOUN: &'static str = "代理设置";
+    const GROUPS: &'static [&'static [&'static str]] = &[&[FLAGS, SERVER], &[BYPASS]];
+    type Spec = ProxySpec;
+
+    fn apply(original: &Dict, spec: &ProxySpec) -> Dict {
+        let mut dict = original.clone();
+        dict.insert(FLAGS.into(), (DIRECT | PROXY).into());
+        dict.insert(SERVER.into(), format!("127.0.0.1:{}", spec.port).into());
+        let mut bypass = original.get(BYPASS).and_then(Value::as_str).unwrap_or_default().to_owned();
+        for entry in DEFAULT_BYPASS.split(';') {
+            if !bypass.split(';').any(|existing| existing.trim().eq_ignore_ascii_case(entry)) {
+                if !bypass.is_empty() && !bypass.ends_with(';') {
+                    bypass.push(';');
+                }
+                bypass.push_str(entry);
+            }
+        }
+        dict.insert(BYPASS.into(), bypass.into());
+        dict
+    }
+
+    fn want(status: &Status) -> Option<ProxySpec> {
+        let overrides = status.overrides.as_ref().filter(|_| status.switches.system_proxy)?;
+        Some(ProxySpec { port: overrides.proxy_port })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::service_settings::Controller;
+    use crate::service_settings::testing::{FakeStore, MemJournal};
+
+    fn machine() -> FakeStore {
+        FakeStore::with(&[("", "局域网", json!({
+            "flags": 13, "server": "old:8080", "bypass": "intranet;LOCALHOST;10.*;",
+            "autoconfig_url": "https://intranet/proxy.pac"
+        }))])
+    }
+
+    #[test]
+    fn apply_merges_bypass_and_disables_automatic_proxy_without_changing_url() {
+        let mut store = machine();
+        let original = store.dict("");
+        let mut journal = MemJournal::default();
+        Controller::<WinInet, _, _>::new(&mut store, &mut journal).enable(&ProxySpec { port: 2080 }).unwrap();
+        let current = store.dict("");
+        assert_eq!(current[FLAGS], 3);
+        assert_eq!(current[SERVER], "127.0.0.1:2080");
+        assert_eq!(current[AUTOCONFIG_URL], original[AUTOCONFIG_URL]);
+        let bypass = current[BYPASS].as_str().unwrap();
+        assert!(bypass.starts_with("intranet;LOCALHOST;10.*;127.*;"));
+        for entry in DEFAULT_BYPASS.split(';') {
+            assert_eq!(bypass.split(';').filter(|value| value.eq_ignore_ascii_case(entry)).count(), 1);
+        }
+        Controller::<WinInet, _, _>::new(&mut store, &mut journal).restore().unwrap();
+        assert_eq!(store.dict(""), original);
+        assert!(journal.0.is_none());
+    }
+
+    #[test]
+    fn restore_keeps_changed_endpoint_group_and_restores_bypass() {
+        let mut store = machine();
+        let original = store.dict("");
+        let mut journal = MemJournal::default();
+        Controller::<WinInet, _, _>::new(&mut store, &mut journal).enable(&ProxySpec { port: 2080 }).unwrap();
+        store.set("", SERVER, "other:8080".into());
+        store.set("", AUTOCONFIG_URL, "https://other/proxy.pac".into());
+        let report = Controller::<WinInet, _, _>::new(&mut store, &mut journal).restore().unwrap();
+        assert_eq!(report.conflicts, [("局域网".into(), vec![FLAGS.into()])]);
+        assert_eq!(store.dict("")[FLAGS], 3);
+        assert_eq!(store.dict("")[SERVER], "other:8080");
+        assert_eq!(store.dict("")[BYPASS], original[BYPASS]);
+        assert_eq!(store.dict("")[AUTOCONFIG_URL], "https://other/proxy.pac");
+    }
+
+    #[test]
+    fn restore_keeps_changed_bypass_and_restores_endpoint_group() {
+        let mut store = machine();
+        let original = store.dict("");
+        let mut journal = MemJournal::default();
+        Controller::<WinInet, _, _>::new(&mut store, &mut journal).enable(&ProxySpec { port: 2080 }).unwrap();
+        store.set("", BYPASS, "other".into());
+        let report = Controller::<WinInet, _, _>::new(&mut store, &mut journal).restore().unwrap();
+        assert_eq!(report.conflicts, [("局域网".into(), vec![BYPASS.into()])]);
+        assert_eq!(store.dict("")[FLAGS], original[FLAGS]);
+        assert_eq!(store.dict("")[SERVER], original[SERVER]);
+        assert_eq!(store.dict("")[BYPASS], "other");
+    }
+
+    #[test]
+    fn wanted_only_with_switch_and_overrides() {
+        let mut status = crate::supervisor::testing::status(crate::supervisor::CoreState::Started, 1, Some(7890));
+        assert_eq!(WinInet::want(&status), None);
+        status.switches.system_proxy = true;
+        assert_eq!(WinInet::want(&status), Some(ProxySpec { port: 7890 }));
+        status.overrides = None;
+        assert_eq!(WinInet::want(&status), None);
+    }
+}

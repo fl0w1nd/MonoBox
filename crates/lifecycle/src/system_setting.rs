@@ -93,7 +93,7 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
         Self { inner: Arc::new(Mutex::new(inner)) }
     }
 
-    /// Restores whatever an earlier helperd left in place (crash recovery, shutdown).
+    /// Restores whatever an earlier process left in place (crash recovery, shutdown).
     pub fn restore(&self) -> Option<String> {
         let mut inner = self.inner.lock().unwrap();
         inner.restore();
