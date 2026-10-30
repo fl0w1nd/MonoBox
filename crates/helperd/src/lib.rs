@@ -11,13 +11,7 @@ pub mod windows;
 
 /// Daily `helper.*.log` files in `dir`, seven kept, and panics logged before they unwind.
 pub fn init_logging(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
-    std::fs::create_dir_all(dir)?;
-    let appender = tracing_appender::rolling::Builder::new()
-        .rotation(tracing_appender::rolling::Rotation::DAILY)
-        .filename_prefix("helper")
-        .filename_suffix("log")
-        .max_log_files(7)
-        .build(dir)?;
+    let appender = logfile::Daily::new(dir, "helper")?;
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(appender).init();
     std::panic::set_hook(Box::new(|info| {

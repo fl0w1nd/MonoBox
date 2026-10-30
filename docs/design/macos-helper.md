@@ -45,14 +45,16 @@ gpui-box-helper --version
 |---|---|
 | `install <helper> <sing-box> [owner-uid]` | 1. 校验 owner UID（非 0、用户存在，默认 `SUDO_UID`）和 `<sing-box> version`。2. `bootout` 旧任务，等待卸载（≤ 30 s）。3. 建目录：`gpui-box/`、`bin/`、日志目录 0755，`state/` 0700。4. 每个二进制：复制为 `bin/.<name>.new`，root:wheel 0755，删除 `com.apple.quarantine` 并校验已删除，`mv -f` 到目标。5. 写 plist（临时文件 → `plutil -lint` → 改名）。6. `launchctl enable`、`launchctl bootstrap system`。7. `gpui-box-helper ping`。 |
 | `uninstall [--purge]` | `bootout` 并等待；`state/` 中仍有 `proxy-journal.json` 或 `dns-journal.json` 时执行 `gpui-box-helper restore`，仍未清除则保留 plist、`bin/` 与 `state/`，以非零退出。之后删除 plist、`bin/`、`/var/run/gpui-box`。`--purge` 另删 `/Library/Application Support/gpui-box` 与 `/Library/Logs/gpui-box`；否则保留 `state/` 与日志。 |
+| `restart` | 以 root 执行 `launchctl kickstart -k system/dev.gpuibox.helper`，然后执行已安装的 `gpui-box-helper ping` 等待就绪；服务未加载或就绪失败时以非零退出。 |
 | `status` | `launchctl print` 的 state、pid、last exit code、runs；`ping`。 |
 
 - `bootout` 向 helperd 发送 SIGTERM，执行[退出流程](lifecycle.md#helperd-进程)。
 - 更新即重新执行 `install`。替换不保留旧二进制，失败不回滚。
+- `restart` 不调用 Helper RPC。新进程按[启动流程](lifecycle.md#helperd-进程)运行；核心恢复取决于 [GUI 会话](lifecycle.md#gui-连接app-statesrchelperrs)。
 
 ## GUI 侧（`app-state/src/installer/macos.rs`）
 
 - app 包内文件：`Contents/Resources/helper/{gpui-box-helper, sing-box, helper.sh}`；不完整时不提供安装。
-- 安装、更新、卸载以 `osascript -e 'do shell script "…" with administrator privileges'` 执行包内 `helper.sh`。
+- 安装、更新、卸载、重启以 `osascript -e 'do shell script "…" with administrator privileges'` 执行包内 `helper.sh` 对应子命令。
 - 可更新判定：`bin/gpui-box-helper`、`bin/sing-box` 与包内文件逐字节比较，缺失视为不同。GUI 不比较 helperd 或核心的版本号。
 - GUI 使用包内 sing-box 执行 `sing-box schema`（配置结构解析）和 `sing-box check`（保存配置前校验），见 [configuration.md](configuration.md)。

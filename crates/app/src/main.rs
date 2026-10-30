@@ -28,15 +28,7 @@ fn panic_file() -> PathBuf {
 
 fn init_logging() {
     let dir = app_state::paths::log_dir();
-    let appender = std::fs::create_dir_all(&dir).ok().and_then(|()| {
-        tracing_appender::rolling::Builder::new()
-            .rotation(tracing_appender::rolling::Rotation::DAILY)
-            .filename_prefix("app")
-            .filename_suffix("log")
-            .max_log_files(7)
-            .build(&dir)
-            .ok()
-    });
+    let appender = logfile::Daily::new(&dir, "app").ok();
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     let builder = tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false);
     match appender {

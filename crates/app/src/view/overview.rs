@@ -371,8 +371,8 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         Some(_) => (AnyIcon::TriangleAlert, theme.warning, "GPUI-Box Helper 未连接", "重新安装"),
         None => (AnyIcon::ShieldCheck, sky_color(), "安装 GPUI-Box Helper", "安装"),
     };
-    let label = if m.installing { "安装中…" } else { action };
-    let can_install = !m.installing && m.bundled.is_some();
+    let label = if m.helper_action == Some(crate::model::HelperAction::Install) { "安装中…" } else { action };
+    let can_install = m.helper_action.is_none() && m.bundled.is_some();
     let model = model.clone();
     let install = big_button(AnyIcon::Download, label, can_install)
         .id("install-helper")

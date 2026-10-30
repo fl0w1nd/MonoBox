@@ -14,7 +14,7 @@
 | `Connected` | 运行中 | 绿 |
 
 - 行：「Helper 版本」（`GetInfo.version`；已安装的 helperd 与 app 包内不同时附「可更新」）、「安装位置」（`/Library/Application Support/gpui-box/bin`；Windows 上为 `%ProgramFiles%\gpui-box\bin` 的完整路径；等宽）。
-- app 包内没有 Helper 文件时显示红字「未从 gpui-box.app 启动」（Windows 上为「gpui-box.exe 所在目录没有 helper 目录」），安装与卸载按钮禁用。
+- app 包内没有 Helper 文件时显示红字「未从 gpui-box.app 启动」（Windows 上为「gpui-box.exe 所在目录没有 helper 目录」），安装、重启与卸载按钮禁用。
 - 操作行：
 
 | 按钮 | 条件 | 样式 | 动作 |
@@ -22,9 +22,10 @@
 | 安装 | 未安装 | 主色 | `helper.sh install`（管理员授权）；Windows 上为 `gpui-box-helper.exe install`（UAC） |
 | 更新 | 已安装，helperd 或核心可更新 | 主色 | 同上 |
 | 重新安装 | 已安装，无更新 | 描边 | 同上 |
+| 重启 | 非 `NotInstalled` | 描边 | [macOS 重启](../macos-helper.md#helpersh)／[Windows 重启](../windows-helper.md#重启)（管理员授权） |
 | 卸载… | 非 `NotInstalled` | 淡红描边 | `helper.sh uninstall`；Windows 上为 `gpui-box-helper.exe uninstall`（保留状态和日志） |
 
-- 执行中按钮为加载态；用户取消授权对话框（或 UAC 对话框）时无提示；完成后以浮层报告，并重新比较二进制。
+- 执行中的操作按钮为加载态，所有操作按钮禁用；用户取消授权对话框（或 UAC 对话框）时无提示；完成后以浮层报告，并重新比较二进制。重启成功文字为「GPUI-Box Helper 已重启」，失败显示原因。断连事件判定见 [events.md](events.md#事件来源)。
 - 核心随 Helper 一起安装和更新，只有一个按钮。
 
 ## 日志

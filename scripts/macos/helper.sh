@@ -3,6 +3,7 @@
 #
 #   sudo scripts/macos/helper.sh install <gpui-box-helper> <sing-box> [owner-uid]
 #   sudo scripts/macos/helper.sh uninstall [--purge]
+#   sudo scripts/macos/helper.sh restart
 #   scripts/macos/helper.sh status
 #
 # The owner defaults to the user running sudo; only that user (and root) may use the socket.
@@ -121,6 +122,13 @@ install)
 	"$BIN/$EXE" ping "$RUN/$SOCKET"
 	echo "installed $LABEL for $(id -un "$owner") (uid $owner)"
 	;;
+restart)
+	need_root
+	[ $# -eq 1 ] || die "usage: sudo $0 restart"
+	launchctl kickstart -k "system/$LABEL"
+	"$BIN/$EXE" ping "$RUN/$SOCKET"
+	echo "restarted $LABEL"
+	;;
 uninstall)
 	need_root
 	bootout
@@ -147,7 +155,7 @@ status)
 	fi
 	;;
 *)
-	echo "usage: sudo $0 install <gpui-box-helper> <sing-box> [owner-uid] | sudo $0 uninstall [--purge] | $0 status" >&2
+	echo "usage: sudo $0 install <gpui-box-helper> <sing-box> [owner-uid] | sudo $0 uninstall [--purge] | sudo $0 restart | $0 status" >&2
 	exit 2
 	;;
 esac

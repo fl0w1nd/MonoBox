@@ -194,11 +194,11 @@ dependencies = [
  "app-state",
  "gpui-kit",
  "helper-api",
+ "logfile",
  "resvg 0.46.0",
  "rust-embed",
  "tokio",
  "tracing",
- "tracing-appender",
  "tracing-subscriber",
  "tray-icon",
 ]
@@ -3184,6 +3184,7 @@ dependencies = [
  "helper-api",
  "libc",
  "lifecycle",
+ "logfile",
  "serde_json",
  "singbox-config",
  "tempfile",
@@ -3191,7 +3192,6 @@ dependencies = [
  "tokio-stream",
  "tonic",
  "tracing",
- "tracing-appender",
  "tracing-subscriber",
  "windows-service",
  "windows-sys 0.61.2",
@@ -3982,6 +3982,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "logfile"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "time",
+ "tracing-appender",
+ "tracing-subscriber",
 ]
 
 [[package]]

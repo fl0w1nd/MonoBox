@@ -51,8 +51,8 @@ pub struct Model {
     pub bundled_core: Option<String>,
     /// Which installed binaries differ from the bundled ones.
     pub outdated: Outdated,
-    /// The administrator dialog or the install script is running.
-    pub installing: bool,
+    /// The administrator dialog or an elevated helper operation is running.
+    pub helper_action: Option<HelperAction>,
     /// Remote profiles being downloaded.
     pub updating: HashSet<ProfileId>,
     /// Why a remote profile's last update failed, and when; cleared by a successful one.
@@ -72,6 +72,13 @@ pub struct Model {
     next_event: u64,
     /// Details of the tun warnings shown in this run; each is shown once.
     tun_warnings: HashSet<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HelperAction {
+    Install,
+    Uninstall,
+    Restart,
 }
 
 pub struct Preview {
@@ -134,7 +141,7 @@ impl Model {
     /// `last_panic`: what the panic hook left from the last run.
     pub fn new(helper: Helper, core: Core, profiles: Profiles, downloader: Downloader, last_panic: Option<&str>, cx: &mut Context<Self>) -> Self {
         mirror(helper.connection(), cx, |m, c, cx| {
-            if let Some(report) = events::crash(&m.connection, &c, m.installing) {
+            if let Some(report) = events::crash(&m.connection, &c, m.helper_action.is_some()) {
                 m.record(format::now_ms(), report);
             }
             for report in [events::redundant_tun(&m.connection, &c), events::local_dns(&m.connection, &c)].into_iter().flatten() {
@@ -178,7 +185,7 @@ impl Model {
             bundled: Bundled::locate(),
             bundled_core: None,
             outdated: Outdated::default(),
-            installing: false,
+            helper_action: None,
             updating: HashSet::new(),
             update_errors: HashMap::new(),
             work_dir: None,
@@ -1097,7 +1104,7 @@ impl Model {
         };
         let bundled = bundled.clone();
         let done = if self.connected() { "GPUI-Box Helper 已更新" } else { "GPUI-Box Helper 已安装" };
-        self.admin(move || bundled.install("安装 GPUI-Box Helper"), done, cx);
+        self.admin(HelperAction::Install, move || bundled.install("安装 GPUI-Box Helper"), done, cx);
     }
 
     pub fn uninstall_helper(&mut self, cx: &mut Context<Self>) {
@@ -1107,7 +1114,17 @@ impl Model {
             return;
         };
         let bundled = bundled.clone();
-        self.admin(move || bundled.uninstall("卸载 GPUI-Box Helper"), "GPUI-Box Helper 已卸载", cx);
+        self.admin(HelperAction::Uninstall, move || bundled.uninstall("卸载 GPUI-Box Helper"), "GPUI-Box Helper 已卸载", cx);
+    }
+
+    pub fn restart_helper(&mut self, cx: &mut Context<Self>) {
+        let Some(bundled) = &self.bundled else {
+            self.fail(installer::NOT_SHIPPED);
+            cx.notify();
+            return;
+        };
+        let bundled = bundled.clone();
+        self.admin(HelperAction::Restart, move || bundled.restart("重启 GPUI-Box Helper"), "GPUI-Box Helper 已重启", cx);
     }
 
     /// Shows a log directory in Finder or Explorer.
@@ -1124,21 +1141,22 @@ impl Model {
 
     fn admin(
         &mut self,
+        action: HelperAction,
         run: impl FnOnce() -> Result<String, installer::Error> + Send + 'static,
         done: &'static str,
         cx: &mut Context<Self>,
     ) {
-        if self.installing {
+        if self.helper_action.is_some() {
             return;
         }
-        self.installing = true;
+        self.helper_action = Some(action);
         self.message = None;
         cx.notify();
         let result = blocking(run);
         cx.spawn(async move |this, cx| {
             let result = result.await;
             this.update(cx, |m, cx| {
-                m.installing = false;
+                m.helper_action = None;
                 match result {
                     Ok(output) => {
                         tracing::info!(output, "{done}");

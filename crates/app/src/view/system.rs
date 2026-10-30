@@ -1,4 +1,4 @@
-//! The system page: GPUI-Box Helper (state, version, update, reinstall, uninstall; it installs
+//! The system page: GPUI-Box Helper (state, version, update, reinstall, restart, uninstall; it installs
 //! sing-box too, whose version the core page shows), and where the logs are.
 
 
@@ -19,7 +19,7 @@ use super::widgets::{
     setting_row, sky_color, tag, teal_color,
 };
 use crate::assets::AppIcon;
-use crate::model::Model;
+use crate::model::{HelperAction, Model};
 
 pub fn system(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> AnyElement {
     v_flex().gap_4().child(helper(model, m, theme, cx)).child(logs(model, theme, cx)).into_any_element()
@@ -73,7 +73,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .child(state)
         .into_any_element();
 
-    let busy = m.installing || m.bundled.is_none();
+    let busy = m.helper_action.is_some() || m.bundled.is_none();
     let model_ = model.clone();
     let needs_primary = !installed || outdated.any();
     let install = if needs_primary {
@@ -86,14 +86,22 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         (true, true) => "更新",
         (true, false) => "重新安装",
     })
-    .loading(m.installing)
+    .loading(m.helper_action == Some(HelperAction::Install))
     .disabled(busy)
     .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.install_helper(cx)));
 
     let model_ = model.clone();
+    let restart = action_button("helper-restart", cx)
+        .icon(Icon::new(IconName::RefreshCw))
+        .label("重启")
+        .loading(m.helper_action == Some(HelperAction::Restart))
+        .disabled(busy)
+        .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.restart_helper(cx)));
+    let model_ = model.clone();
     let uninstall = danger_button("helper-uninstall")
         .icon(Icon::new(AnyIcon::Trash))
         .label("卸载…")
+        .loading(m.helper_action == Some(HelperAction::Uninstall))
         .disabled(busy)
         .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.uninstall_helper(cx)));
     let actions = h_flex()
@@ -104,7 +112,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .border_color(theme.border.opacity(0.6))
         .child(install)
         // Uninstalling also clears a stuck or half-installed helper.
-        .when(!matches!(m.connection, Connection::NotInstalled), |el| el.child(uninstall));
+        .when(!matches!(m.connection, Connection::NotInstalled), |el| el.child(restart).child(uninstall));
 
     setting_card(theme)
         .id("helper")

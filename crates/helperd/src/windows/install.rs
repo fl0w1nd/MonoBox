@@ -1,4 +1,4 @@
-//! `install` and `uninstall`, run elevated from the files shipped beside the GUI.
+//! `install`, `uninstall` and `restart`, run elevated from the files shipped beside the GUI.
 //!
 //! Install replaces whatever is installed: it stops and deletes the service, copies
 //! `gpui-box-helper.exe` and `sing-box.exe` into `%ProgramFiles%\gpui-box\bin`, gives
@@ -93,6 +93,20 @@ pub fn uninstall(purge: bool) -> Result<String, String> {
         remove_dir(&dirs.data)?;
     }
     Ok(format!("{SERVICE_DISPLAY_NAME} 已卸载"))
+}
+
+/// Stops the installed service, starts it, and waits for its named pipe.
+pub fn restart() -> Result<String, String> {
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .map_err(|e| format!("打开服务管理器失败：{}", winapi(&e)))?;
+    let service = manager
+        .open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::START)
+        .map_err(|e| format!("打开服务失败：{}", winapi(&e)))?;
+    stop(&service)?;
+    service.start::<&OsStr>(&[]).map_err(|e| format!("启动服务失败：{}", winapi(&e)))?;
+    wait_running(&service)?;
+    wait_listening()?;
+    Ok(format!("{SERVICE_DISPLAY_NAME} 已重启"))
 }
 
 /// Copies through a staged file, so the target is the old or the new binary, never part of one.

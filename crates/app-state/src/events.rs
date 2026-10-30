@@ -99,7 +99,7 @@ pub fn local_dns(before: &Connection, after: &Connection) -> Option<Report> {
 }
 
 /// The crash between two connection states, if there was one. `installing`: the user is
-/// (re)installing or removing the helper, which drops the connection on purpose.
+/// (re)installing, restarting or removing the helper, which drops the connection on purpose.
 pub fn crash(before: &Connection, after: &Connection, installing: bool) -> Option<Report> {
     match (before, after) {
         (Connection::Connected { status: was, .. }, Connection::Connected { status: now, .. }) => {
@@ -158,7 +158,7 @@ mod tests {
     }
 
     #[test]
-    fn losing_helperd_counts_unless_it_is_being_installed() {
+    fn losing_helperd_counts_unless_an_administrator_operation_is_running() {
         let up = connected(CoreState::Stopped, 0, "");
         let lost = Connection::Unreachable("Helper 连接已断开".into());
         assert_eq!(crash(&up, &lost, false), Some(Report::new("Helper 连接中断", "Helper 连接已断开".into(), None, Logs::Helper)));

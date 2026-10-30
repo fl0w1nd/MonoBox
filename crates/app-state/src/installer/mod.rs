@@ -1,4 +1,4 @@
-//! Installs, updates and uninstalls GPUI-Box Helper (helperd) from the files shipped with the
+//! Installs, updates, restarts and uninstalls GPUI-Box Helper (helperd) from the files shipped with the
 //! app: `gpui-box-helper` and sing-box, plus `helper.sh` on macOS.
 //!
 //! "Outdated" means the installed binaries differ from the bundled ones, byte for byte: during
@@ -132,6 +132,11 @@ impl Bundled {
     /// Uninstalls the helper, after the system's administrator prompt; state and logs stay.
     pub fn uninstall(&self, prompt: &str) -> Result<String, Error> {
         platform::uninstall(&self.dir, prompt)
+    }
+
+    /// Restarts the system service after the system's administrator prompt.
+    pub fn restart(&self, prompt: &str) -> Result<String, Error> {
+        platform::restart(&self.dir, prompt)
     }
 }
 

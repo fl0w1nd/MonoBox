@@ -42,6 +42,14 @@ pub fn uninstall(dir: &Path, prompt: &str) -> Result<String, Error> {
     run_as_admin(&uninstall_command(dir), prompt)
 }
 
+pub fn restart(dir: &Path, prompt: &str) -> Result<String, Error> {
+    run_as_admin(&restart_command(dir), prompt)
+}
+
+fn restart_command(dir: &Path) -> String {
+    format!("/bin/bash {} restart", sh_quote(&dir.join(SCRIPT).to_string_lossy()))
+}
+
 /// The root shell command installing (or replacing) the helper for `owner_uid`.
 fn install_command(dir: &Path, owner_uid: u32) -> String {
     let file = |name| sh_quote(&dir.join(name).to_string_lossy());
@@ -122,6 +130,7 @@ mod tests {
              '/Apps/gpui box.app/Contents/Resources/helper/sing-box' 501"
         );
         assert!(uninstall_command(dir).ends_with("helper.sh' uninstall"));
+        assert_eq!(restart_command(dir), "/bin/bash '/Apps/gpui box.app/Contents/Resources/helper/helper.sh' restart");
     }
 
     #[test]

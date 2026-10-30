@@ -55,6 +55,10 @@ pub fn uninstall(dir: &Path, _prompt: &str) -> Result<String, Error> {
     run_elevated(&dir.join(HELPER), &["uninstall"])
 }
 
+pub fn restart(dir: &Path, _prompt: &str) -> Result<String, Error> {
+    run_elevated(&dir.join(HELPER), &["restart"])
+}
+
 /// Runs `program` elevated, without a window, and waits for it. Returns the outcome it left in
 /// `install.log`.
 fn run_elevated(program: &Path, args: &[&str]) -> Result<String, Error> {

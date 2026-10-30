@@ -22,6 +22,7 @@ pub const USAGE: &str = "usage: gpui-box-helper service --owner-sid <sid>
        gpui-box-helper run --owner-sid <sid> [--pipe <name>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>]
        gpui-box-helper install --owner-pid <pid>
        gpui-box-helper uninstall [--purge]
+       gpui-box-helper restart
        gpui-box-helper ctrl-break <pid>
        gpui-box-helper ping [<pipe>]";
 
@@ -33,6 +34,7 @@ pub enum Command {
     Run(Args),
     Install { owner_pid: u32 },
     Uninstall { purge: bool },
+    Restart,
     Ping { pipe: String },
     CtrlBreak { pid: u32 },
     Version,
@@ -65,6 +67,9 @@ impl Command {
         };
         match command.as_str() {
             "--version" if rest.is_empty() => Ok(Command::Version),
+            "restart" => {
+                if rest.is_empty() { Ok(Command::Restart) } else { Err("restart 不接受参数".into()) }
+            }
             "service" | "run" => {
                 let allowed: &[&str] =
                     if command == "service" { &["--owner-sid"] } else { &["--owner-sid", "--pipe", "--state-dir", "--log-dir", "--core"] };
@@ -225,6 +230,9 @@ mod tests {
         assert_eq!(parse(&["--version"]), Ok(Command::Version));
         assert!(parse(&[]).is_err());
         assert!(parse(&["uninstall", "extra"]).is_err());
+        assert_eq!(parse(&["restart"]), Ok(Command::Restart));
+        assert!(parse(&["restart", "extra"]).is_err());
+        assert!(parse(&["restart", "--purge"]).is_err());
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use helper_api::windows::Dirs;
 use helperd::windows::{Command, USAGE, dispatch, install};
 
-/// `install` and `uninstall` write their outcome here (one run's), where the GUI reads a failure.
+/// Elevated service commands write their outcome here, where the GUI reads a failure.
 const INSTALL_LOG: &str = "install.log";
 
 pub fn main() -> ExitCode {
@@ -60,6 +60,7 @@ pub fn main() -> ExitCode {
         }
         Command::Install { owner_pid } => report(&dirs, install::install(owner_pid)),
         Command::Uninstall { purge } => report(&dirs, install::uninstall(purge)),
+        Command::Restart => report(&dirs, install::restart()),
         Command::CtrlBreak { pid } => match helperd::windows::ctrl_break(pid) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
