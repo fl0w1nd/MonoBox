@@ -123,7 +123,7 @@ helperd 被 SIGKILL 且不再启动时，两种设置保持 helperd 写入的值
 
 ## Windows
 
-系统代理由 GUI 在用户会话中通过 WinINet 写入当前用户的连接设置（HKCU），不需要提权。helperd 以 LocalSystem 运行，不写用户的系统代理。系统 DNS 不在此流程内。
+系统代理由 GUI 在用户会话中通过 WinINet 写入当前用户的连接设置（HKCU），不需要提权。helperd 以 LocalSystem 运行，不写用户的系统代理。系统 DNS 不在此流程内，Windows 虚拟网卡的 DNS 行为见 [runtime-config.md](runtime-config.md#windows-虚拟网卡)。
 
 实现：`lifecycle/src/wininet.rs` 定义设置内容，`app-state/src/system_proxy/windows.rs` 读写 WinINet，`app-state/src/system_proxy.rs` 接入 journal 与对账。
 

@@ -1,9 +1,9 @@
 //! The tun inbound follows the GUI's switch, not the profile. Off: every tun inbound goes. On:
 //! the profile's first tun inbound stays (its tag, and the rules that name it, keep working), or
 //! one is added; the others go, since several tun inbounds with `auto_route` replace each other's
-//! routes. The kept one gets `auto_route`, the GUI's `address`, the excluded prefixes and the
-//! DNS mode when the GUI sets one, and loses `interface_name` (macOS only accepts `utunN`),
-//! `platform` (helperd owns the system proxy) and `dns_address` (the core only answers DNS on
+//! routes. The kept one gets `auto_route`, the GUI's `strict_route`, `address`, excluded prefixes
+//! and DNS mode when set, and loses `interface_name` (macOS only accepts `utunN`), `platform`
+//! (system proxy settings are managed outside the core) and `dns_address` (the core only answers DNS on
 //! the addresses it derives from `address`).
 
 use std::net::IpAddr;
@@ -98,6 +98,9 @@ fn set_fields(rest: &mut Map<String, Value>, tun: &TunOverrides) -> Vec<TunChang
     {
         changes.push(TunChange::ReplacedDnsMode(mode));
     }
+    if rest.insert("strict_route".into(), tun.strict_route.into()).is_some_and(|was| was != tun.strict_route) {
+        changes.push(TunChange::ReplacedStrictRoute(tun.strict_route));
+    }
     changes
 }
 
@@ -190,7 +193,7 @@ mod tests {
             out["inbounds"],
             json!([
                 {"type": "mixed", "tag": "mixed-in"},
-                {"type": "tun", "tag": "tun-a", "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"], "auto_route": true, "mtu": 9000, "stack": "gvisor"},
+                {"type": "tun", "tag": "tun-a", "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"], "auto_route": true, "strict_route": true, "mtu": 9000, "stack": "gvisor"},
                 {"type": "mixed", "tag": "system-proxy", "listen": "127.0.0.1", "listen_port": 7890}
             ])
         );
@@ -218,7 +221,7 @@ mod tests {
         let out: Value = serde_json::from_str(&output.config.to_json()).unwrap();
         assert_eq!(
             out["inbounds"][2],
-            json!({"type": "tun", "tag": "tun-in-2", "auto_route": true, "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"]})
+            json!({"type": "tun", "tag": "tun-in-2", "auto_route": true, "strict_route": true, "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"]})
         );
         assert!(output.report.rewrites.is_empty());
         let facts = output.report.facts.tun.unwrap();
@@ -236,7 +239,7 @@ mod tests {
         );
         assert_eq!(
             out["inbounds"][0],
-            json!({"type": "tun", "auto_route": true, "address": ["10.10.0.1/30"], "dns_mode": "native"})
+            json!({"type": "tun", "auto_route": true, "address": ["10.10.0.1/30"], "dns_mode": "native", "strict_route": true})
         );
         assert_eq!(
             rewrites.iter().map(ToString::to_string).collect::<Vec<_>>(),
@@ -260,6 +263,28 @@ mod tests {
         );
         assert!(output.report.rewrites.is_empty());
         assert_eq!(output.report.facts.tun.unwrap().dns_mode, DnsMode::Disabled);
+    }
+
+    #[test]
+    fn strict_route_replaces_the_profiles_value_and_only_records_changes() {
+        for strict in [true, false] {
+            let mut overrides = overrides();
+            overrides.tun.strict_route = strict;
+            for previous in [None, Some(strict), Some(!strict)] {
+                let mut profile = json!({"inbounds": [{"type": "tun"}]});
+                if let Some(previous) = previous {
+                    profile["inbounds"][0]["strict_route"] = previous.into();
+                }
+                let (out, rewrites) = rewrite_with(&profile.to_string(), &overrides);
+                assert_eq!(out["inbounds"][0]["strict_route"], strict);
+                if previous == Some(!strict) {
+                    assert_eq!(rewrites, [Rewrite::TunField { inbound: 0, change: TunChange::ReplacedStrictRoute(strict) }]);
+                    assert_eq!(rewrites[0].to_string(), format!("replace /inbounds/0/strict_route {strict}"));
+                } else {
+                    assert!(rewrites.is_empty());
+                }
+            }
+        }
     }
 
     #[test]

@@ -106,6 +106,7 @@ pub enum TunChange {
     RemovedPlatform,
     ReplacedAddress(Vec<String>),
     ReplacedDnsMode(DnsMode),
+    ReplacedStrictRoute(bool),
     RemovedDnsAddress,
 }
 
@@ -123,6 +124,7 @@ impl std::fmt::Display for Rewrite {
                 TunChange::RemovedPlatform => write!(f, "remove /inbounds/{inbound}/platform"),
                 TunChange::ReplacedAddress(address) => write!(f, "replace /inbounds/{inbound}/address {}", Value::from(address.clone())),
                 TunChange::ReplacedDnsMode(mode) => write!(f, "replace /inbounds/{inbound}/dns_mode \"{}\"", mode.as_str()),
+                TunChange::ReplacedStrictRoute(value) => write!(f, "replace /inbounds/{inbound}/strict_route {value}"),
                 TunChange::RemovedDnsAddress => write!(f, "remove /inbounds/{inbound}/dns_address"),
             },
             Self::EnabledAutoDetectInterface => write!(f, "replace /route/auto_detect_interface true"),

@@ -292,11 +292,30 @@ async fn the_system_proxy_switch_alone_keeps_the_running_core() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn strict_route_changes_replace_a_running_tun_core() {
+    let h = Harness::new().await;
+    let mut overrides = prefer(PORT);
+    let mut running = h.handle.apply(Some(profile("ok")), overrides.clone(), TUN).await.unwrap();
+    for strict_route in [false, true] {
+        overrides.tun.strict_route = strict_route;
+        let status = h.handle.apply(None, overrides.clone(), TUN).await.unwrap();
+        assert_eq!(status.generation, running.generation + 1);
+        assert!(!h.fake.live(running.pid.unwrap()));
+        assert!(h.fake.live(status.pid.unwrap()));
+        assert_eq!(status.overrides.as_ref().unwrap().tun.strict_route, strict_route);
+        assert_eq!(h.intent().last_good.unwrap().run.overrides.tun.strict_route, strict_route);
+        running = status;
+    }
+    assert_eq!(h.downs.take(), [DownReason::Replace, DownReason::Replace]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_tun_inbounds_settings_do_not_matter_with_tun_off() {
     let h = Harness::new().await;
     let running = h.on(profile("ok"), prefer(PORT)).await.unwrap();
     let mut tun = prefer(PORT);
     tun.tun.exclude_apns = true;
+    tun.tun.strict_route = false;
     assert_eq!(h.on(profile("ok"), tun).await.unwrap().generation, running.generation);
 }
 

@@ -80,7 +80,11 @@ pub fn redundant_tun(before: &Connection, after: &Connection) -> Option<Report> 
 
 /// A process that just started with the tun inbound answering DNS, and so the system DNS on it,
 /// while the config resolves through `local`, which reads the system DNS. Reported once per process.
+/// Never on Windows, where `local` skips the core's own interface.
 pub fn local_dns(before: &Connection, after: &Connection) -> Option<Report> {
+    if cfg!(windows) {
+        return None;
+    }
     let Connection::Connected { status: now, .. } = after else { return None };
     let tun = now.tun.as_ref().filter(|tun| now.state() == CoreState::Started && tun.local_dns && tun.dns_mode() != DnsMode::Disabled)?;
     let seen = matches!(before, Connection::Connected { status: was, .. } if was.generation == now.generation && was.state() == CoreState::Started);
@@ -204,6 +208,10 @@ mod tests {
         };
         let starting = connected(CoreState::Starting, 2, "");
         let up = started(2, true, proto::DnsMode::Hijack);
+        if cfg!(windows) {
+            assert_eq!(local_dns(&starting, &up), None);
+            return;
+        }
         let report = local_dns(&starting, &up).unwrap();
         assert_eq!((report.level, report.title), (Level::Warning, "local DNS 指向虚拟网卡"));
         assert_eq!(report.detail, "系统 DNS：172.19.0.2、fdfe:dcba:9876::2");

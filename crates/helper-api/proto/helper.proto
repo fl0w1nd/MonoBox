@@ -97,6 +97,7 @@ message TunOverrides {
   bool exclude_apns = 3;
   // UNSET: the profile's `dns_mode`.
   DnsMode dns_mode = 4;
+  bool strict_route = 6;
 }
 
 enum DnsMode {

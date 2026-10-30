@@ -42,6 +42,8 @@ pub struct TunOverrides {
     pub exclude_address: Vec<String>,
     /// Adds [`APNS_PREFIX`] to `route_exclude_address`.
     pub exclude_apns: bool,
+    /// The inbound's `strict_route`.
+    pub strict_route: bool,
     /// Replaces the profile's `dns_mode` when set; unset, the inbound keeps its own (or none).
     pub dns_mode: Option<DnsMode>,
 }
@@ -52,6 +54,7 @@ impl Default for TunOverrides {
             address: DEFAULT_TUN_ADDRESS.map(str::to_owned).to_vec(),
             exclude_address: Vec::new(),
             exclude_apns: false,
+            strict_route: true,
             dns_mode: None,
         }
     }
@@ -137,6 +140,14 @@ pub fn prefix_family(text: &str) -> Option<Family> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_route_defaults_to_true_and_preserves_false() {
+        assert!(TunOverrides::default().strict_route);
+        assert!(serde_json::from_str::<TunOverrides>(r#"{}"#).unwrap().strict_route);
+        let tun = TunOverrides { strict_route: false, ..Default::default() };
+        assert_eq!(serde_json::from_str::<TunOverrides>(&serde_json::to_string(&tun).unwrap()).unwrap(), tun);
+    }
 
     #[test]
     fn prefixes_need_an_address_and_a_length_in_range() {

@@ -1,34 +1,48 @@
-//! The supervisor driving a real sing-box. Needs the binary at `.cache/bin/sing-box` (or
-//! `SING_BOX_BIN`); skipped when it is missing.
+//! The supervisor and runtime config against a real sing-box. `SING_BOX_BIN` overrides the
+//! platform binary in `.cache/bin/`; skipped when it is missing.
 
-#![cfg(unix)]
-
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
+#[cfg(unix)]
+use std::net::TcpStream;
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::sync::{Arc, Mutex};
+#[cfg(unix)]
 use std::time::Duration;
 
 use helperd::core::SingBox;
-use lifecycle::supervisor::{ApiOverrides, CoreState, DownReason, Error, Hooks, Overrides, Policy, Status, Supervisor, Switches};
+use lifecycle::supervisor::{ApiOverrides, Overrides};
+#[cfg(unix)]
+use lifecycle::supervisor::{CoreState, DownReason, Error, Hooks, Policy, Status, Supervisor, Switches};
 use serde_json::json;
 
 fn binary() -> Option<PathBuf> {
     let path = std::env::var_os("SING_BOX_BIN")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.cache/bin/sing-box"));
+        .unwrap_or_else(|| {
+            if cfg!(windows) {
+                let exe = std::env::current_exe().unwrap();
+                exe.ancestors().nth(5).expect("repository above target").join(".cache/bin/aarch64-pc-windows-msvc/sing-box.exe")
+            } else {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.cache/bin/sing-box")
+            }
+        });
     path.exists().then_some(path)
 }
 
 /// `sing-box version 1.15.0-alpha.8-6b67ed2f4\n…` -> `1.15.0-alpha.8-6b67ed2f4`.
+#[cfg(unix)]
 fn version_of(binary: &std::path::Path) -> String {
     let output = std::process::Command::new(binary).arg("version").output().unwrap();
     let text = String::from_utf8(output.stdout).unwrap();
     text.lines().next().and_then(|l| l.strip_prefix("sing-box version ")).unwrap().to_owned()
 }
 
+#[cfg(unix)]
 #[derive(Clone, Default)]
 struct Downs(Arc<Mutex<Vec<DownReason>>>);
 
+#[cfg(unix)]
 impl Hooks for Downs {
     fn core_going_down(&mut self, reason: DownReason, _generation: u64) {
         self.0.lock().unwrap().push(reason);
@@ -41,13 +55,16 @@ fn free_port() -> u16 {
 
 /// The proxy inbound on `proxy`; the API on helperd's default port or the next free one, with a
 /// secret helperd makes up.
+#[cfg(unix)]
 fn prefer(proxy: u16) -> Overrides {
     Overrides { proxy_port: proxy, ..Default::default() }
 }
 
 /// The system proxy switch on; nothing here writes the system settings.
+#[cfg(unix)]
 const ON: Switches = Switches { system_proxy: true, tun: false };
 
+#[cfg(unix)]
 fn profile(mixed_port: u16, outbound_type: &str) -> String {
     json!({
         "log": {"level": "info", "output": "box.log"},
@@ -57,24 +74,28 @@ fn profile(mixed_port: u16, outbound_type: &str) -> String {
     .to_string()
 }
 
+#[cfg(unix)]
 fn serving(port: u16) -> bool {
     TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(300)).is_ok()
 }
 
+#[cfg(unix)]
 fn pid_alive(pid: u32) -> bool {
     // SAFETY: signal 0 only checks for existence.
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
+#[cfg(unix)]
 async fn wait(handle: &lifecycle::supervisor::Handle, want: impl Fn(&Status) -> bool) -> Status {
     let mut rx = handle.status();
     tokio::time::timeout(Duration::from_secs(30), rx.wait_for(|s| want(s))).await.expect("state reached").unwrap().clone()
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn lifecycle_against_real_sing_box() {
     let Some(binary) = binary() else {
-        eprintln!("skipped: no sing-box binary at .cache/bin/sing-box");
+        eprintln!("skipped: no sing-box binary in .cache/bin/ or SING_BOX_BIN");
         return;
     };
     let dir = tempfile::tempdir().unwrap();
@@ -152,10 +173,11 @@ async fn lifecycle_against_real_sing_box() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn api_settings_go_over_the_profiles_api_service() {
     let Some(binary) = binary() else {
-        eprintln!("skipped: no sing-box binary at .cache/bin/sing-box");
+        eprintln!("skipped: no sing-box binary in .cache/bin/ or SING_BOX_BIN");
         return;
     };
     let dir = tempfile::tempdir().unwrap();
@@ -194,7 +216,7 @@ async fn tun_runtime_config_passes_check() {
     use singbox_config::{Config, DnsMode};
 
     let Some(binary) = binary() else {
-        eprintln!("skipped: no sing-box binary at .cache/bin/sing-box");
+        eprintln!("skipped: no sing-box binary in .cache/bin/ or SING_BOX_BIN");
         return;
     };
     let profile = json!({
@@ -212,5 +234,6 @@ async fn tun_runtime_config_passes_check() {
     let dir = tempfile::tempdir().unwrap();
     let output = rewrite::apply(Config::parse(&profile.to_string()).unwrap(), &Context { overrides: &overrides, tun: true, cache_file: &dir.path().join("cache.db") });
     let core = SingBox { binary, work_dir: dir.path().to_owned() };
+    assert_eq!(output.config.inbounds.iter().find(|i| i.kind == "tun").unwrap().rest["strict_route"], true);
     core.check(&output.config.to_json()).await.unwrap();
 }

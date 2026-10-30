@@ -19,6 +19,7 @@ impl From<&Overrides> for proto::Overrides {
                 address: o.tun.address.clone(),
                 exclude_address: o.tun.exclude_address.clone(),
                 exclude_apns: o.tun.exclude_apns,
+                strict_route: o.tun.strict_route,
                 dns_mode: o.tun.dns_mode.map_or(proto::DnsMode::Unset, proto::DnsMode::from).into(),
             }),
         }
@@ -31,7 +32,7 @@ impl TryFrom<proto::Overrides> for Overrides {
 
     fn try_from(o: proto::Overrides) -> Result<Self, String> {
         let port = |port: u32| u16::try_from(port).map_err(|_| format!("端口 {port} 超出范围"));
-        let tun = o.tun.unwrap_or_default();
+        let tun = o.tun.unwrap_or(proto::TunOverrides { strict_route: true, ..Default::default() });
         let prefixes = |what: &str, list: &[String]| match list.iter().find(|prefix| !is_prefix(prefix)) {
             Some(bad) => Err(format!("{what} {bad} 无效")),
             None => Ok(()),
@@ -56,6 +57,7 @@ impl TryFrom<proto::Overrides> for Overrides {
                 address: if tun.address.is_empty() { DEFAULT_TUN_ADDRESS.map(str::to_owned).to_vec() } else { tun.address },
                 exclude_address: tun.exclude_address,
                 exclude_apns: tun.exclude_apns,
+                strict_route: tun.strict_route,
                 dns_mode,
             },
         })
@@ -93,10 +95,12 @@ mod tests {
             address: vec!["10.10.0.1/30".into()],
             exclude_address: vec!["10.0.0.0/8".into(), "fd00::/8".into()],
             exclude_apns: true,
+            strict_route: true,
             dns_mode: Some(DnsMode::Native),
         };
         assert_eq!(Overrides::try_from(proto::Overrides::from(&overrides)).unwrap(), overrides);
         overrides.tun.dns_mode = None;
+        overrides.tun.strict_route = false;
         assert_eq!(Overrides::try_from(proto::Overrides::from(&overrides)).unwrap(), overrides);
     }
 

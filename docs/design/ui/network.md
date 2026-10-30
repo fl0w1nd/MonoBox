@@ -12,18 +12,19 @@ GUI 写入 tun 入站的值（[../runtime-config.md](../runtime-config.md#tun-�
 |---|---|
 | 地址 | 上下两个输入框，等宽，宽 280 px：上为 IPv4 前缀（默认 `172.19.0.1/30`），下为 IPv6 前缀（默认 `fdfe:dcba:9876::1/126`）；两者按此顺序替换配置中的 `address` |
 | 自动路由 | 开启且禁用的开关（`auto_route` 固定为 true） |
+| 严格路由 | 仅 Windows 显示；开关，默认开启；命令执行中禁用。语义见 [../runtime-config.md](../runtime-config.md#windows-虚拟网卡) |
 | 排除网段 | 输入框，逗号分隔的前缀，等宽，宽 280 px；并入 `route_exclude_address` |
 | 排除 APNs | 开关；命令执行中禁用 |
 | DNS 模式 | 下拉框：不设置、disabled、native、hijack；宽 220 px。不设置时不写 `dns_mode` |
 | DNS 地址 | 由地址按 [../runtime-config.md](../runtime-config.md#tun-入站) 的规则算出，每行一个，等宽；DNS 模式为 disabled 或算不出时为「无」 |
 | 系统 DNS | `SystemDnsState`：`error` 非空为红字原文；否则 `applied` 非空为服务名；`settled` 时为「无」；其余为「…」。仅 `Status.tun` 存在且 `dns_mode` ≠ `disabled` 时显示，Windows 上不显示（[../system-proxy.md](../system-proxy.md)） |
 
-- 虚拟网卡开关为开且核心运行中时，修改地址、排除网段、排除 APNs、DNS 模式立即替换。
+- 虚拟网卡开关为开且核心运行中时，修改地址、排除网段、排除 APNs、严格路由、DNS 模式立即替换。
 - 地址、排除网段在回车或失焦时提交，文本随后显示已保存的值。不保存的情形：地址框不是对应协议的前缀，或两个地址框都为空；排除网段含非法前缀。
 - 「运行中：<值>」只在 `Status.tun` 存在时显示：
   - 地址：`Status.tun.address` 与设置不同；
   - DNS 地址：`Status.tun.dns_address` 与算出的值不同（例如 DNS 模式不设置而配置写了 disabled）；
-  - 排除网段、排除 APNs：`Status.overrides.tun` 的值与设置不同；排除网段为空时显示「无」；
+  - 排除网段、排除 APNs、严格路由：`Status.overrides.tun` 的值与设置不同；排除网段为空时显示「无」；
   - DNS 模式：设置了模式，且与 `Status.tun.dns_mode` 不同。
 
 ## 系统代理

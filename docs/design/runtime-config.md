@@ -42,6 +42,7 @@ helperd 不直接运行用户的配置（profile），而是运行由它生成�
 | `address` | 一个 IPv4 前缀、一个 IPv6 前缀，或两者（IPv4 在前） | `172.19.0.1/30`、`fdfe:dcba:9876::1/126` |
 | `exclude_address` | 前缀列表（`10.0.0.0/8`） | 空 |
 | `exclude_apns` | bool | false |
+| `strict_route` | bool | true |
 | `dns_mode` | `disabled` / `native` / `hijack`，可不设置 | 不设置 |
 
 开关为关：删除全部 tun 入站，每个记 `RemovedTun`。
@@ -53,6 +54,7 @@ helperd 不直接运行用户的配置（profile），而是运行由它生成�
 | 第一个 tun 入站 | 保留；没有 tun 入站时追加一个，tag `tun-in`（重名规则同 `api`） | — |
 | 其余 tun 入站 | 删除 | 每个 `RemovedTun` |
 | `auto_route` | 设为 true | 原值为 false 时 `TunField(EnabledAutoRoute)` |
+| `strict_route` | 设为 `Overrides.tun.strict_route`，各平台均写入 | 原值存在且不同时 `TunField(ReplacedStrictRoute)` |
 | `interface_name`、`platform`、`dns_address` | 删除 | 存在时 `TunField(RemovedInterfaceName)`、`TunField(RemovedPlatform)`、`TunField(RemovedDnsAddress)` |
 | `address` | 设为 `Overrides.tun.address` | 原值非空且不同时 `TunField(ReplacedAddress)` |
 | `route_exclude_address` | 与 `exclude_address` 取并集；`exclude_apns` 时再并入 `17.0.0.0/8` | — |
@@ -63,11 +65,38 @@ helperd 不直接运行用户的配置（profile），而是运行由它生成�
 
 - `tag`、`address`：运行配置中 tun 入站的值。
 - `removed`：被删除的其余 tun 入站，各为用户配置中的索引和 tag（无 tag 时为空）。
-- `local_dns`：`dns.servers` 中有 `type: local`，或没有 `dns.servers`（核心此时使用 `local`）。`local` 在 macOS 上按默认网卡读取系统 DNS；系统 DNS 被接管（[system-proxy.md](system-proxy.md#系统-dns)）后读到的是 `dns_address`，核心自己的查询从物理网卡发往该地址，得不到应答。运行配置不改写 DNS 服务器。
+- `local_dns`：`dns.servers` 中有 `type: local`，或没有 `dns.servers`（核心此时使用 `local`）。`local` 在 macOS 上按默认网卡读取系统 DNS；系统 DNS 被接管（[system-proxy.md](system-proxy.md#系统-dns)）后读到的是 `dns_address`，核心自己的查询从物理网卡发往该地址，得不到应答。运行配置不改写 DNS 服务器。Windows 的读取规则见 [Windows 虚拟网卡](#windows-虚拟网卡)。
 - `dns_mode`：运行配置中 tun 入站的 `dns_mode`，未写时为核心默认的 `hijack`。
 - `dns_address`：`dns_mode` 为 `disabled` 时为空；否则为 `address` 中第一个 IPv4 前缀和第一个 IPv6 前缀各自的下一个地址（前缀容纳不下时省略），与核心的取值相同。核心只在这些地址上应答 DNS。
 
 `dns_mode` 不是 `disabled` 而 `dns_address` 为空时，启动返回「配置无效：虚拟网卡地址没有可用的 DNS 地址」，在校验和停止旧核心之前。
+
+### Windows 虚拟网卡
+
+核心使用 fork 的 `go.mod` 所指定的 sing-tun。其 `internal/wintun/dll_windows_arm64.go` 通过 `go:embed arm64/wintun.dll` 内嵌 Wintun 0.14.1（版本见该目录 `README.md`），`dll_windows.go` 的 `lazyDLL.Load` 用 `memmod.LoadLibrary(dllContent)` 在内存中加载。Windows ARM64 核心无需随包提供独立的 `wintun.dll`。
+
+改写规则不区分平台：
+
+- 删除 `interface_name` 后，核心在 `protocol/tun/inbound.go` 中调用 `tun.CalculateInterfaceName("")`，Windows 自动选取 `tunN`。
+- `route.auto_detect_interface` 在 Windows 上受支持，用于绑定核心出站到默认物理接口，避免流量回到 tun；显式非空的 `route.default_interface` 仍保留。
+- `exclude_apns` 仍将 `17.0.0.0/8` 并入排除路由；这是 IP 网段排除，不改变 Windows 的系统代理绕过列表。
+- 删除 `dns_address` 后，核心按 `address` 推导 DNS 地址。sing-tun 的 `tun_windows.go` 在 `configure()` 中为 wintun 网卡设置对应协议族的地址与 DNS；`dns_mode=disabled` 时清空该网卡对应协议族的 DNS。GUI 与 helperd 不写 Windows 系统 DNS，不修改物理网卡的 DNS。
+
+Windows 的 `local` DNS 使用 fork 的 `dns/transport/local/systemconfig/source_windows.go`：通过 `GetAdaptersAddresses` 枚举已启用、有网关且不是 `IF_TYPE_TUNNEL` 的接口，从 `FirstDnsServerAddress` 读取 DNS；跳过核心登记的接口（`MyInterfaces()`，含当前 tun）、忽略系统占位的 `fec0::` 地址，去重后使用。没有可用服务器时回退到 `127.0.0.1:53` 与 `[::1]:53`。`local_shared.go` 通过核心自己的 UDP/TCP transport 发起查询，不交由 Windows DNS Client 代发。因此 `TunFacts.local_dns` 在 Windows 上不代表 macOS 接管物理网卡 DNS 后的不可用状态。
+
+`strict_route` 的作用限于 Linux 与 Windows，macOS 核心不使用该值。网络页只在 Windows 显示此开关。Windows 10 及以上且 `auto_route=true` 时，sing-tun 的 `NativeTun.Start()` 添加 WFP 规则：
+
+- 按当前可执行文件的 `ALE_APP_ID` 放行 IPv4、IPv6 出站（权重 13，`CLEAR_ACTION_RIGHT`），核心自身的 DNS 查询在此放行。
+- 按 tun 接口索引放行对应协议族（权重 11）。没有 IPv6 tun 地址时阻断 IPv6（权重 12），保留邻居发现等 NDP 例外；该版本的无 IPv4 地址阻断分支被注释，不产生规则。
+- 仅 `dns_mode=hijack` 时，阻断其他接口发往端口 53 的流量（权重 10），防止 Windows 多宿主 DNS 解析从其他接口泄露。`native` 与 `disabled` 不添加这组 DNS 阻断规则；关闭 `strict_route` 也不添加。该功能不阻断其他端口上的加密 DNS。
+
+严格路由可能影响 VirtualBox 等应用，见 fork 的 `docs/configuration/inbound/tun.md`。默认开启不等于所有 DNS 模式都阻止多宿主 DNS 泄露。
+
+进程结束时：
+
+- Wintun 0.14.1 的 [`api/adapter.c`](https://github.com/WireGuard/wintun/blob/0.14.1/api/adapter.c) 用 `SwDeviceCreate` 创建设备并持有 `HSWDEVICE`，未延长设备生存期。[软件设备的默认生存期随句柄](https://learn.microsoft.com/en-us/windows/win32/api/swdevice/nf-swdevice-swdevicesetlifetime)。进程退出关闭句柄后设备停止枚举，其活动接口、接口路由和 DNS 不再生效；驱动包和设备的历史记录不因此卸载。
+- `tun_windows.go` 用 `FWPM_SESSION_FLAG_DYNAMIC` 打开 WFP 会话，未设置持久过滤器。[WFP 会话在进程终止时结束，动态会话的对象随之删除](https://learn.microsoft.com/en-us/windows/win32/fwp/object-management)。因此 `TerminateProcess` 和 Job Object 结束核心均撤销这组 WFP 规则，无需执行 Go 的 `Close()`。
+- 物理接口的其他改动不属于上述资源：`tun_bind_windows.go` 在自动路由期间将其他接口已开启的 `WeakHostSend` 设为 false，`NativeTun.Close()` 才调用 `restoreWeakHostSend()` 恢复。当前强制结束进程跳过该恢复，修改过的接口会保留 false；不能据此宣称进程结束恢复全部网络设置。默认物理接口开启 forwarding 时核心只记警告，不关闭 forwarding；Windows 可能忽略接口绑定并把出站送回 tun。
 
 ## 改写记录
 
@@ -81,6 +110,7 @@ helperd 不直接运行用户的配置（profile），而是运行由它生成�
 | `TunField { inbound, RemovedInterfaceName }` | `remove /inbounds/<inbound>/interface_name` |
 | `TunField { inbound, RemovedPlatform }` | `remove /inbounds/<inbound>/platform` |
 | `TunField { inbound, ReplacedAddress(address) }` | `replace /inbounds/<inbound>/address [...]` |
+| `TunField { inbound, ReplacedStrictRoute(value) }` | `replace /inbounds/<inbound>/strict_route <true/false>` |
 | `TunField { inbound, ReplacedDnsMode(mode) }` | `replace /inbounds/<inbound>/dns_mode "<mode>"` |
 | `TunField { inbound, RemovedDnsAddress }` | `remove /inbounds/<inbound>/dns_address` |
 | `EnabledAutoDetectInterface` | `replace /route/auto_detect_interface true` |

@@ -61,6 +61,8 @@ helperd 在 Windows 上不写系统代理和系统 DNS：钩子为空，`WatchSy
 - helperd 退出（含被强制结束）时 job 句柄关闭，系统结束核心。
 - 终止核心用 `TerminateProcess`，不等待（[终止进程](lifecycle.md#终止进程)）。`ExitInfo.signal` 为空。
 
+虚拟网卡的驱动来源、DNS、严格路由与进程结束时的网络资源撤销见 [runtime-config.md](runtime-config.md#windows-虚拟网卡)。
+
 ## 安装
 
 `install --owner-pid <pid>` 从自身所在目录取 `gpui-box-helper.exe` 与 `sing-box.exe`：

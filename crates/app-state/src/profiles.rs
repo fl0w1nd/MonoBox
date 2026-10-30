@@ -596,11 +596,23 @@ mod tests {
     }
 
     #[test]
+    fn settings_without_strict_route_enable_it() {
+        let settings: Settings = serde_json::from_str(
+            r#"{"overrides":{"proxy_port":0,"proxy_lan":false,"api":{"port":0,"secret":"","lan":false,"allow_origin":[],"allow_private_network":false},"tun":{"exclude_apns":true}}}"#,
+        )
+        .unwrap();
+        assert!(settings.overrides.tun.strict_route);
+        assert!(settings.overrides.tun.exclude_apns);
+    }
+
+    #[test]
     fn settings_round_trip_and_default() {
         let data = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(data.path()).unwrap();
         assert_eq!(profiles.settings(), Settings::default());
-        let overrides = Overrides { proxy_port: 2080, proxy_lan: true, api: ApiOverrides { secret: new_secret(), ..Default::default() }, ..Default::default() };
+        assert!(profiles.settings().overrides.tun.strict_route);
+        let mut overrides = Overrides { proxy_port: 2080, proxy_lan: true, api: ApiOverrides { secret: new_secret(), ..Default::default() }, ..Default::default() };
+        overrides.tun.strict_route = false;
         let settings = Settings { selected: Some(3), overrides };
         profiles.save_settings(&settings).unwrap();
         assert_eq!(Profiles::open(data.path()).unwrap().settings(), settings);

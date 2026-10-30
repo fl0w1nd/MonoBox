@@ -6,6 +6,7 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
     StatefulInteractiveElement, Styled, Window, div, px,
@@ -302,6 +303,14 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         ))
         // The runtime config always has it, whatever the profile says.
         .child(setting_row("自动路由", Switch::new("tun-auto-route").checked(true).disabled(true).accessibility_label("自动路由"), theme))
+        .when(cfg!(windows), |card| {
+            card.child(setting(
+                "严格路由",
+                tun_switch("tun-strict-route", "严格路由", saved.strict_route, m, model, |t, on| t.strict_route = on),
+                applied.filter(|r| r.strict_route != saved.strict_route).map(|r| on_off(r.strict_route)),
+                theme,
+            ))
+        })
         .child(setting(
             "排除网段",
             prefix_input(&inputs.tun_exclude),
