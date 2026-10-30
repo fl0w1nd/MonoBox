@@ -1,4 +1,6 @@
 //! gpui-box GUI. Runs as the user; everything privileged goes through GPUI-Box Helper (helperd).
+// A release build on Windows opens no console window.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assets;
 mod model;
@@ -19,17 +21,13 @@ use gpui_kit::{
 use crate::model::Model;
 use crate::view::MainView;
 
-fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).expect("HOME")
-}
-
 /// Where the panic hook leaves the panic for the next run's event list.
 fn panic_file() -> PathBuf {
-    home().join("Library/Logs/gpui-box/last-panic.txt")
+    app_state::paths::log_dir().join("last-panic.txt")
 }
 
 fn init_logging() {
-    let dir = home().join("Library/Logs/gpui-box");
+    let dir = app_state::paths::log_dir();
     let appender = std::fs::create_dir_all(&dir).ok().and_then(|()| {
         tracing_appender::rolling::Builder::new()
             .rotation(tracing_appender::rolling::Rotation::DAILY)
@@ -129,9 +127,9 @@ fn main() {
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio");
     let data_dir = std::env::var_os("GPUI_BOX_DATA_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| home().join("Library/Application Support/gpui-box"));
+        .unwrap_or_else(app_state::paths::data_dir);
     let profiles = Profiles::open(&data_dir).expect("profile directory");
-    let socket = std::env::var_os("GPUI_BOX_SOCKET").map(PathBuf::from).unwrap_or_else(|| helper_api::SOCKET_PATH.into());
+    let socket = std::env::var_os("GPUI_BOX_SOCKET").map(PathBuf::from).unwrap_or_else(|| helper_api::ENDPOINT.into());
     let helper = Helper::spawn(runtime.handle(), socket);
     let core = Core::spawn(runtime.handle(), helper.connection());
     let downloader = Downloader::new(runtime.handle());

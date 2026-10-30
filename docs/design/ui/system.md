@@ -31,5 +31,5 @@
 
 | 行 | 路径 | 按钮 |
 |---|---|---|
-| 应用 | `~/Library/Logs/gpui-box` | 显示（Finder 打开） |
+| 应用 | `~/Library/Logs/gpui-box`；Windows 上为 `%LOCALAPPDATA%\gpui-box\Logs`，显示完整路径 | 显示（Finder 或资源管理器打开） |
 | Helper 与内核 | `/Library/Logs/gpui-box` | 显示 |

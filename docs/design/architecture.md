@@ -42,13 +42,13 @@ helperd ─┬─▶ lifecycle ──▶ singbox-config
 |---|---|---|
 | `singbox-config` | 配置的 serde 模型；`rewrite::apply` 生成运行配置（[runtime-config.md](runtime-config.md)）；`outline`：按 `sing-box schema` 解析配置结构 | 否 |
 | `core-client` | StartedService 客户端 | 否 |
-| `helper-api` | Helper 服务 proto、UDS 连接、`SOCKET_PATH`；`Overrides` 与 proto 的双向转换及校验 | 否 |
+| `helper-api` | Helper 服务 proto、本地端点 `ENDPOINT` 与连接（UDS；Windows 为命名管道 `\\.\pipe\gpui-box-helper`）；`Overrides` 与 proto 的双向转换及校验 | 否 |
 | `lifecycle` | `supervisor`：核心状态机（[lifecycle.md](lifecycle.md)）；`service_settings`、`system_setting`：网络服务设置的 journal 与对账，`proxy`、`dns`：系统代理与系统 DNS（[system-proxy.md](system-proxy.md)）；`state_file`：原子 JSON 文件 | 否 |
 | `helperd` | 进程入口、gRPC 服务、`SingBox` 启动器、macOS `ScPreferencesStore` | 否 |
-| `app-state` | 配置库、helperd 连接、Helper 安装、核心运行数据、事件判定、格式化 | 否 |
+| `app-state` | 配置库、helperd 连接、Helper 安装、核心运行数据、事件判定、格式化、用户目录（`paths`） | 否 |
 | `app` | GPUI 视图、托盘、`Model`（app-state 到视图的映射） | 是 |
 
-`lifecycle` 以 trait 隔离进程与系统设置：`CoreLauncher`/`CoreProcess`（核心进程）、`SettingsStore`/`JournalStore`（网络服务设置与 journal），测试使用替身实现。macOS 实现：`helperd/src/core.rs`（`SingBox`）、`helperd/src/macos/settings_store.rs`（SCPreferences）、`app-state/src/installer.rs`（osascript、`helper.sh`）。
+`lifecycle` 以 trait 隔离进程与系统设置：`CoreLauncher`/`CoreProcess`（核心进程）、`SettingsStore`/`JournalStore`（网络服务设置与 journal），测试使用替身实现。macOS 实现：`helperd/src/core.rs`（`SingBox`）、`helperd/src/macos/settings_store.rs`（SCPreferences）、`app-state/src/installer/macos.rs`（osascript、`helper.sh`）。
 
 ## 文件
 
@@ -64,5 +64,7 @@ helperd ─┬─▶ lifecycle ──▶ singbox-config
 | `/Library/Logs/gpui-box/helper.stderr.log` | root | launchd | helperd 初始化日志之前的 stderr |
 | `/Library/LaunchDaemons/dev.gpuibox.helper.plist` | root | `helper.sh` | launchd 任务（[macos-helper.md](macos-helper.md#plist)） |
 | `/var/run/gpui-box/helper.sock` | owner，0600 | helperd | GUI 控制面 |
+
+Windows 上 GUI 的数据目录为 `%APPDATA%\gpui-box`，日志目录（含 `last-panic.txt`）为 `%LOCALAPPDATA%\gpui-box\Logs`。
 
 `GPUI_BOX_DATA_DIR` 覆盖 GUI 数据目录。helperd 不读用户目录；配置内容由 GUI 读取后放进 `ApplyRequest.profile`。

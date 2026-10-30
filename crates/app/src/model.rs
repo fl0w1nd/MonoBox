@@ -11,6 +11,7 @@ use app_state::core::{Connections, Core, Logs, Snapshot};
 use app_state::events::{self, Event, Report};
 use app_state::helper::{Connection, Helper};
 use app_state::installer::{self, Bundled, Outdated};
+use app_state::paths;
 use app_state::outline::{Outline, Schema, Summary};
 use app_state::format;
 use app_state::profiles::{self as profiles, DEFAULT_API_PORT, DEFAULT_ID, DEFAULT_PROXY_PORT, Overrides, Place, Profile, ProfileId, Profiles, Remote, Settings, Source};
@@ -863,8 +864,7 @@ impl Model {
     /// Saves a profile's content to a file the user picks.
     pub fn export(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         let (Some(profile), Ok(content)) = (self.profile(id), self.profiles.read(id)) else { return };
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-        let path = cx.prompt_for_new_path(&home.join("Downloads"), Some(&format!("{}.json", profile.name)));
+        let path = cx.prompt_for_new_path(&paths::downloads(), Some(&format!("{}.json", profile.name)));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = path.await else { return };
             let result = std::fs::write(&path, content);
@@ -880,13 +880,13 @@ impl Model {
         .detach();
     }
 
-    /// Shows a profile's file in Finder.
+    /// Shows a profile's file in Finder or Explorer.
     pub fn reveal_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         if id == DEFAULT_ID {
             return;
         }
         let path = self.profiles.content_path(id);
-        match std::process::Command::new("/usr/bin/open").arg("-R").arg(&path).spawn() {
+        match paths::reveal(&path) {
             Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
             Err(error) => {
                 self.fail(format!("打开失败：{}：{error}", path.display()));
@@ -1081,28 +1081,28 @@ impl Model {
     /// dialog).
     pub fn install_helper(&mut self, cx: &mut Context<Self>) {
         let Some(bundled) = &self.bundled else {
-            self.fail("未从 gpui-box.app 启动");
+            self.fail(installer::NOT_SHIPPED);
             cx.notify();
             return;
         };
-        let command = bundled.install_command(installer::current_uid());
+        let bundled = bundled.clone();
         let done = if self.connected() { "GPUI-Box Helper 已更新" } else { "GPUI-Box Helper 已安装" };
-        self.admin(command, "安装 GPUI-Box Helper", done, cx);
+        self.admin(move || bundled.install("安装 GPUI-Box Helper"), done, cx);
     }
 
     pub fn uninstall_helper(&mut self, cx: &mut Context<Self>) {
         let Some(bundled) = &self.bundled else {
-            self.fail("未从 gpui-box.app 启动");
+            self.fail(installer::NOT_SHIPPED);
             cx.notify();
             return;
         };
-        let command = bundled.uninstall_command(false);
-        self.admin(command, "卸载 GPUI-Box Helper", "GPUI-Box Helper 已卸载", cx);
+        let bundled = bundled.clone();
+        self.admin(move || bundled.uninstall("卸载 GPUI-Box Helper"), "GPUI-Box Helper 已卸载", cx);
     }
 
-    /// Shows a log directory in Finder.
+    /// Shows a log directory in Finder or Explorer.
     pub fn reveal(&mut self, dir: std::path::PathBuf, cx: &mut Context<Self>) {
-        match std::process::Command::new("/usr/bin/open").arg(&dir).spawn() {
+        match paths::open(&dir) {
             // Reaped off the UI thread; `open` returns once Finder has the request.
             Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
             Err(error) => {
@@ -1112,14 +1112,19 @@ impl Model {
         }
     }
 
-    fn admin(&mut self, command: String, prompt: &'static str, done: &'static str, cx: &mut Context<Self>) {
+    fn admin(
+        &mut self,
+        run: impl FnOnce() -> Result<String, installer::Error> + Send + 'static,
+        done: &'static str,
+        cx: &mut Context<Self>,
+    ) {
         if self.installing {
             return;
         }
         self.installing = true;
         self.message = None;
         cx.notify();
-        let result = blocking(move || installer::run_as_admin(&command, prompt));
+        let result = blocking(run);
         cx.spawn(async move |this, cx| {
             let result = result.await;
             this.update(cx, |m, cx| {

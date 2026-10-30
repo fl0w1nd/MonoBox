@@ -844,6 +844,8 @@ async fn shutdown_during_a_check_or_a_rollback_ends_it_and_keeps_the_target() {
     assert_eq!(h.status().generation, 3, "nothing started after shutdown");
 }
 
+/// Saving is made to fail with a read-only directory, which only Unix permissions give.
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn the_intent_in_memory_holds_when_saving_fails() {
     use std::os::unix::fs::PermissionsExt;

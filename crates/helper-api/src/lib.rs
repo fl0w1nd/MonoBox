@@ -1,5 +1,5 @@
-//! The GUI ↔ helperd control plane (`proto/helper.proto`), a client over its Unix socket, and the
-//! overrides in proto form.
+//! The GUI ↔ helperd control plane (`proto/helper.proto`), a client over its local endpoint (a Unix
+//! socket, a named pipe on Windows), and the overrides in proto form.
 
 use std::path::PathBuf;
 
@@ -17,16 +17,57 @@ pub use overrides::dns_mode;
 pub use proto::helper_client::HelperClient;
 
 /// Where the installed helperd listens.
-pub const SOCKET_PATH: &str = "/var/run/gpui-box/helper.sock";
+#[cfg(unix)]
+pub const ENDPOINT: &str = "/var/run/gpui-box/helper.sock";
+#[cfg(windows)]
+pub const ENDPOINT: &str = r"\\.\pipe\gpui-box-helper";
 
-/// Connects to helperd. The URI is a placeholder; every connection goes to `socket`.
-pub async fn connect(socket: impl Into<PathBuf>) -> Result<HelperClient<Channel>, tonic::transport::Error> {
-    let socket = socket.into();
+/// Whether helperd listens on `endpoint`, without connecting to it.
+#[cfg(unix)]
+pub fn listening(endpoint: &std::path::Path) -> bool {
+    endpoint.exists()
+}
+
+/// Whether helperd listens on `endpoint`, without connecting to it: a pipe whose instances are all
+/// busy exists too.
+#[cfg(windows)]
+pub fn listening(endpoint: &std::path::Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, GetLastError};
+    use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
+    let name: Vec<u16> = endpoint.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the call.
+    unsafe { WaitNamedPipeW(name.as_ptr(), 1) != 0 || GetLastError() != ERROR_FILE_NOT_FOUND }
+}
+
+/// Connects to helperd. The URI is a placeholder; every connection goes to `endpoint`.
+pub async fn connect(endpoint: impl Into<PathBuf>) -> Result<HelperClient<Channel>, tonic::transport::Error> {
+    let endpoint = endpoint.into();
     let channel = Endpoint::from_static("http://helperd.invalid")
         .connect_with_connector(tower::service_fn(move |_: Uri| {
-            let socket = socket.clone();
-            async move { Ok::<_, std::io::Error>(TokioIo::new(tokio::net::UnixStream::connect(socket).await?)) }
+            let endpoint = endpoint.clone();
+            async move { open(&endpoint).await.map(TokioIo::new) }
         }))
         .await?;
     Ok(HelperClient::new(channel))
+}
+
+#[cfg(unix)]
+async fn open(endpoint: &std::path::Path) -> std::io::Result<tokio::net::UnixStream> {
+    tokio::net::UnixStream::connect(endpoint).await
+}
+
+/// A pipe instance; while every instance is taken (`ERROR_PIPE_BUSY`), tries again for a few
+/// seconds.
+#[cfg(windows)]
+async fn open(endpoint: &std::path::Path) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
+    let mut tries = 0;
+    loop {
+        match tokio::net::windows::named_pipe::ClientOptions::new().open(endpoint) {
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && tries < 50 => tries += 1,
+            result => return result,
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }

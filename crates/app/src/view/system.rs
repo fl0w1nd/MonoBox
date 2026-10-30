@@ -123,7 +123,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
                     .pb_2()
                     .text_xs()
                     .text_color(theme.danger)
-                    .child("未从 gpui-box.app 启动"),
+                    .child(installer::NOT_SHIPPED),
             )
         })
         .child(actions)
@@ -131,8 +131,8 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
 
 fn logs(model: &Entity<Model>, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {
     let entries = [
-        ("app-logs", "应用", "~/Library/Logs/gpui-box", log_dir(Logs::App)),
-        ("helper-logs", "Helper 与内核", installer::INSTALLED_LOGS, log_dir(Logs::Helper)),
+        ("app-logs", "应用", app_state::paths::shown(&log_dir(Logs::App)), log_dir(Logs::App)),
+        ("helper-logs", "Helper 与内核", installer::INSTALLED_LOGS.to_owned(), log_dir(Logs::Helper)),
     ];
     setting_card(theme)
         .id("logs")

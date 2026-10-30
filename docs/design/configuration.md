@@ -4,7 +4,7 @@ GUI 管理用户的 sing-box 配置（profile）。实现：`crates/app-state/sr
 
 ## 存储
 
-数据目录：`~/Library/Application Support/gpui-box`（`GPUI_BOX_DATA_DIR` 覆盖）。
+数据目录：`~/Library/Application Support/gpui-box`，Windows 上为 `%APPDATA%\gpui-box`（`GPUI_BOX_DATA_DIR` 覆盖）。
 
 | 文件 | 内容 |
 |---|---|

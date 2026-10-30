@@ -108,7 +108,7 @@ pub fn crash(before: &Connection, after: &Connection, installing: bool) -> Optio
             Some(Report::new("Helper 连接中断", error.clone(), None, Logs::Helper))
         }
         (Connection::Connected { .. }, Connection::NotInstalled) if !installing => {
-            Some(Report::new("Helper 连接中断", format!("{} 不存在", helper_api::SOCKET_PATH), None, Logs::Helper))
+            Some(Report::new("Helper 连接中断", format!("{} 不存在", helper_api::ENDPOINT), None, Logs::Helper))
         }
         _ => None,
     }

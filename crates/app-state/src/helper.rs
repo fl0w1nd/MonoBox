@@ -114,7 +114,7 @@ impl Helper {
 /// over.
 async fn connect_loop(socket: PathBuf, connection: watch::Sender<Connection>, client_tx: watch::Sender<Option<Client>>) {
     loop {
-        if !socket.exists() {
+        if !helper_api::listening(&socket) {
             connection.send_if_modified(|c| std::mem::replace(c, Connection::NotInstalled) != Connection::NotInstalled);
             tokio::time::sleep(RETRY).await;
             continue;

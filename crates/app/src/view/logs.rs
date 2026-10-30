@@ -7,7 +7,6 @@
 
 use std::collections::VecDeque;
 use std::ops::{Range, RangeInclusive};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -340,7 +339,7 @@ impl LogsView {
         let lines: Vec<_> = self.logs.borrow().lines().iter().cloned().collect();
         let text = lines.iter().map(|l| l.to_plain(started_at)).collect::<Vec<_>>().join("\n") + "\n";
         let name = format!("sing-box-{}.log", format::file_stamp(format::now_ms()));
-        let path = cx.prompt_for_new_path(&downloads(), Some(&name));
+        let path = cx.prompt_for_new_path(&app_state::paths::downloads(), Some(&name));
         let model = self.model.clone();
         let n = lines.len();
         cx.spawn(async move |_, cx| {
@@ -908,12 +907,6 @@ fn count(n: usize) -> String {
         out.push(c);
     }
     out
-}
-
-fn downloads() -> PathBuf {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
-    let downloads = home.join("Downloads");
-    if downloads.is_dir() { downloads } else { home }
 }
 
 /// A tactile capsule that opens a menu: matches the connection page's sort picker.

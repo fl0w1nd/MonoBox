@@ -1,8 +1,9 @@
 //! Crash-safe JSON files for helperd's durable state (journal, intent, last-good config).
 //! A save is write-to-temp, fsync, rename, fsync-directory, so a reader sees the old or the new
-//! content, never a torn file.
+//! content, never a torn file. On Windows, where a directory cannot be synced, the rename is
+//! write-through (`MOVEFILE_WRITE_THROUGH`) and a clear is not synced.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
@@ -44,7 +45,7 @@ impl<T: Serialize + DeserializeOwned> JsonFile<T> {
         file.write_all(&serde_json::to_vec_pretty(value).map_err(io::Error::other)?)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&tmp, &self.path)?;
+        rename(&tmp, &self.path)?;
         self.sync_dir()
     }
 
@@ -56,12 +57,37 @@ impl<T: Serialize + DeserializeOwned> JsonFile<T> {
         }
     }
 
+    #[cfg(unix)]
     fn sync_dir(&self) -> io::Result<()> {
         match self.path.parent() {
-            Some(dir) if !dir.as_os_str().is_empty() => File::open(dir)?.sync_all(),
+            Some(dir) if !dir.as_os_str().is_empty() => fs::File::open(dir)?.sync_all(),
             _ => Ok(()),
         }
     }
+
+    #[cfg(windows)]
+    fn sync_dir(&self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
+}
+
+/// Replaces `to`, returning once the rename is on disk.
+#[cfg(windows)]
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW};
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+    let (from, to) = (wide(from), wide(to));
+    // SAFETY: both are NUL-terminated UTF-16 strings that outlive the call.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 impl<Spec: Serialize + DeserializeOwned> JournalStore<Spec> for JsonFile<Journal<Spec>> {

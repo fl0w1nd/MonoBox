@@ -1,6 +1,8 @@
 //! The supervisor driving a real sing-box. Needs the binary at `.cache/bin/sing-box` (or
 //! `SING_BOX_BIN`); skipped when it is missing.
 
+#![cfg(unix)]
+
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};

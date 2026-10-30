@@ -37,12 +37,12 @@ pub fn install(model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
         &quit,
     ])
     .expect("tray menu");
-    let icon = TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
-        .with_icon_templated(icon(false))
-        .with_tooltip("gpui-box")
-        .build()
-        .expect("tray icon");
+    let builder = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("gpui-box");
+    #[cfg(target_os = "macos")]
+    let builder = builder.with_icon_templated(icon(false));
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.with_icon(icon(false));
+    let icon = builder.build().expect("tray icon");
 
     // Menu events arrive on the main thread's event loop; hand them to a GPUI task.
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -124,43 +124,70 @@ impl Tray {
         self.tun.set_enabled(view.can_switch);
         if self.shown_running != Some(view.running) {
             self.shown_running = Some(view.running);
+            #[cfg(target_os = "macos")]
             let _ = self.icon.set_icon_templated(Some(icon(view.running)));
+            #[cfg(not(target_os = "macos"))]
+            let _ = self.icon.set_icon(Some(icon(view.running)));
         }
     }
 }
 
-/// A template image (black + alpha, recolored by macOS): the menu bar logo, at 35% opacity unless
-/// the core runs.
+/// The logo, at 35% opacity unless the core runs. On macOS a template image (black + alpha,
+/// recolored by the system) of the menu bar logo; elsewhere the app icon in color.
 fn icon(running: bool) -> Icon {
     Icon::from_rgba(icon_rgba(running), ICON_SIZE, ICON_SIZE).expect("tray icon image")
 }
 
 /// 36 px, shown at 18 pt. The logo is 13 pt, 2.5 pt in from each edge: its square outline fills
 /// its bounds, so it is drawn smaller than the round and irregular menu bar icons beside it.
+#[cfg(target_os = "macos")]
 const ICON_SIZE: u32 = 36;
+#[cfg(target_os = "macos")]
 const ICON_INSET: u32 = 5;
+#[cfg(target_os = "macos")]
+const ICON_SVG: &[u8] = crate::assets::MENU_BAR_LOGO;
 
+/// 32 px, the notification area's size at 200%; the app icon is a full tile.
+#[cfg(not(target_os = "macos"))]
+const ICON_SIZE: u32 = 32;
+#[cfg(not(target_os = "macos"))]
+const ICON_INSET: u32 = 0;
+#[cfg(not(target_os = "macos"))]
+const ICON_SVG: &[u8] = crate::assets::LOGO_SVG;
+
+/// Straight (not premultiplied) RGBA.
 fn icon_rgba(running: bool) -> Vec<u8> {
     use resvg::{tiny_skia, usvg};
-    let tree = usvg::Tree::from_data(crate::assets::MENU_BAR_LOGO, &usvg::Options::default()).expect("menu bar logo");
+    let tree = usvg::Tree::from_data(ICON_SVG, &usvg::Options::default()).expect("tray logo");
     let mut pixmap = tiny_skia::Pixmap::new(ICON_SIZE, ICON_SIZE).expect("tray icon pixmap");
     let (inset, side) = (ICON_INSET as f32, (ICON_SIZE - 2 * ICON_INSET) as f32);
     let scale = side / tree.size().width();
     resvg::render(&tree, tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, inset, inset), &mut pixmap.as_mut());
     let opacity = if running { 1.0 } else { 0.35 };
-    pixmap.data().as_chunks::<4>().0.iter().flat_map(|p| [0, 0, 0, (p[3] as f32 * opacity).round() as u8]).collect()
+    let template = cfg!(target_os = "macos");
+    pixmap
+        .pixels()
+        .iter()
+        .flat_map(|p| {
+            let c = p.demultiply();
+            let a = (c.alpha() as f32 * opacity).round() as u8;
+            if template { [0, 0, 0, a] } else { [c.red(), c.green(), c.blue(), a] }
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
     fn alpha(rgba: &[u8], x: u32, y: u32) -> u8 {
         rgba[((y * ICON_SIZE + x) * 4 + 3) as usize]
     }
 
     #[test]
-    fn icon_is_the_logo_inset_on_every_side() {
+    #[cfg(target_os = "macos")]
+    fn icon_is_a_template_of_the_logo_inset_on_every_side() {
         let rgba = icon_rgba(true);
         assert_eq!(rgba.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
         assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[..3] == [0, 0, 0]));

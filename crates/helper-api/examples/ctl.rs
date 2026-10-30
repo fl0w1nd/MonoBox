@@ -38,7 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             args.remove(i);
             path
         }
-        None => helper_api::SOCKET_PATH.into(),
+        None => helper_api::ENDPOINT.into(),
     };
     let mut client = helper_api::connect(socket).await?;
     let empty = proto::Empty {};

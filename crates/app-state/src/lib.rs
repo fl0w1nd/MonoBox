@@ -6,6 +6,7 @@ pub mod events;
 pub mod format;
 pub mod helper;
 pub mod installer;
+pub mod paths;
 pub mod profiles;
 pub mod remote;
 

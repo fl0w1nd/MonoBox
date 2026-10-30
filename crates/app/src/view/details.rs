@@ -31,7 +31,7 @@ pub struct Details {
 pub fn log_dir(logs: Logs) -> PathBuf {
     match logs {
         Logs::Helper => PathBuf::from(installer::INSTALLED_LOGS),
-        Logs::App => std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("Library/Logs/gpui-box"),
+        Logs::App => app_state::paths::log_dir(),
     }
 }
 

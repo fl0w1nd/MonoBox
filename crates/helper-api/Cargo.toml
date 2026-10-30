@@ -8,10 +8,13 @@ publish.workspace = true
 hyper-util = { version = "0.1", features = ["tokio"] }
 prost = "0.14"
 singbox-config = { path = "../singbox-config" }
-tokio = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["net", "time"] }
 tonic = { version = "0.14", default-features = false, features = ["codegen", "channel"] }
 tonic-prost = "0.14"
 tower = { version = "0.5", default-features = false, features = ["util"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Pipes"] }
 
 [build-dependencies]
 tonic-prost-build = "0.14"

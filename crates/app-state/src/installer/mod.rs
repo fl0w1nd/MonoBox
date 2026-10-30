@@ -1,7 +1,5 @@
-//! Installs, updates and uninstalls GPUI-Box Helper (helperd) from the app bundle. The bundle
-//! carries `gpui-box-helper`, sing-box and `helper.sh` under `Contents/Resources/helper/`; the
-//! script runs as root through macOS's administrator password dialog (`osascript … with
-//! administrator privileges`).
+//! Installs, updates and uninstalls GPUI-Box Helper (helperd) from the files shipped with the
+//! app: `gpui-box-helper` and sing-box, plus `helper.sh` on macOS.
 //!
 //! "Outdated" means the installed binaries differ from the bundled ones, byte for byte: during
 //! development every build is 0.1.0, so a version string would not notice a rebuilt helperd.
@@ -10,17 +8,17 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Where `helper.sh install` puts the binaries.
-pub const INSTALLED_BIN: &str = "/Library/Application Support/gpui-box/bin";
-/// The core's working directory under helperd's state (`helper.sh` passes `state`).
-pub const INSTALLED_CORE_DIR: &str = "/Library/Application Support/gpui-box/state/core";
-/// The helper's and the core's logs (the app's own are in the user's `~/Library/Logs/gpui-box`).
-pub const INSTALLED_LOGS: &str = "/Library/Logs/gpui-box";
+#[cfg(not(windows))]
+mod macos;
+#[cfg(not(windows))]
+use macos as platform;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as platform;
 
-const HELPER: &str = "gpui-box-helper";
-const CORE: &str = "sing-box";
-const SCRIPT: &str = "helper.sh";
-const FILES: [&str; 3] = [HELPER, CORE, SCRIPT];
+pub use platform::{INSTALLED_BIN, INSTALLED_CORE_DIR, INSTALLED_LOGS, NOT_SHIPPED};
+use platform::{CORE, FILES, HELPER};
 
 /// Which installed binaries differ from the bundled ones.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -41,11 +39,9 @@ pub struct Bundled {
 }
 
 impl Bundled {
-    /// The bundle's helper directory, if this executable runs from a complete bundle.
+    /// The shipped helper directory, if this executable runs from a complete installation.
     pub fn locate() -> Option<Self> {
-        let exe = std::env::current_exe().ok()?;
-        // Contents/MacOS/gpui-box -> Contents/Resources/helper
-        Self::at(exe.parent()?.parent()?.join("Resources/helper"))
+        Self::at(platform::shipped(&std::env::current_exe().ok()?)?)
     }
 
     pub fn at(dir: PathBuf) -> Option<Self> {
@@ -70,16 +66,25 @@ impl Bundled {
         Ok(Outdated { helper: differs(HELPER)?, core: differs(CORE)? })
     }
 
+    /// The bundled sing-box, without a console window on Windows.
+    fn core(&self) -> Command {
+        #[allow(unused_mut)]
+        let mut command = Command::new(self.dir.join(CORE));
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
+        command
+    }
+
     /// The bundled sing-box's version (`1.14.3`). Runs it.
     pub fn core_version(&self) -> io::Result<String> {
-        let output = Command::new(self.dir.join(CORE)).arg("version").output()?;
+        let output = self.core().arg("version").output()?;
         let text = String::from_utf8_lossy(&output.stdout);
         parse_core_version(&text).ok_or_else(|| io::Error::other(format!("unexpected sing-box version output: {text}")))
     }
 
     /// The configuration schema of the bundled sing-box's build (`sing-box schema`). Runs it.
     pub fn schema(&self) -> Result<singbox_config::outline::Schema, String> {
-        let output = Command::new(self.dir.join(CORE)).arg("schema").output().map_err(|e| format!("生成配置 schema 失败：{e}"))?;
+        let output = self.core().arg("schema").output().map_err(|e| format!("生成配置 schema 失败：{e}"))?;
         if !output.status.success() {
             return Err(format!("生成配置 schema 失败：{}", String::from_utf8_lossy(&output.stderr).trim()));
         }
@@ -97,7 +102,7 @@ impl Bundled {
         let run = || -> io::Result<std::process::Output> {
             std::fs::create_dir_all(&dir)?;
             std::fs::write(&path, content)?;
-            Command::new(self.dir.join(CORE))
+            self.core()
                 .arg("check")
                 .arg("-c")
                 .arg(&path)
@@ -118,16 +123,15 @@ impl Bundled {
         Err(if stderr.is_empty() { String::from_utf8_lossy(&output.stdout).trim().to_owned() } else { stderr })
     }
 
-    /// The root shell command installing (or replacing) the helper for `owner_uid`.
-    pub fn install_command(&self, owner_uid: u32) -> String {
-        let file = |name| sh_quote(&self.dir.join(name).to_string_lossy());
-        format!("/bin/bash {} install {} {} {owner_uid}", file(SCRIPT), file(HELPER), file(CORE))
+    /// Installs (or replaces) the helper for the current user, after the system's administrator
+    /// prompt. Blocks until it finishes; returns its output.
+    pub fn install(&self, prompt: &str) -> Result<String, Error> {
+        platform::install(&self.dir, prompt)
     }
 
-    /// The root shell command uninstalling the helper; state and logs stay unless `purge`.
-    pub fn uninstall_command(&self, purge: bool) -> String {
-        let script = sh_quote(&self.dir.join(SCRIPT).to_string_lossy());
-        if purge { format!("/bin/bash {script} uninstall --purge") } else { format!("/bin/bash {script} uninstall") }
+    /// Uninstalls the helper, after the system's administrator prompt; state and logs stay.
+    pub fn uninstall(&self, prompt: &str) -> Result<String, Error> {
+        platform::uninstall(&self.dir, prompt)
     }
 }
 
@@ -139,91 +143,15 @@ pub enum Error {
     Failed(String),
 }
 
-/// Runs `command` through `/bin/sh` as root after the system's administrator password dialog.
-/// Blocks until it finishes; returns its stdout. On failure AppleScript reports its stderr.
-pub fn run_as_admin(command: &str, prompt: &str) -> Result<String, Error> {
-    let script = format!(
-        "do shell script {} with prompt {} with administrator privileges",
-        applescript_string(command),
-        applescript_string(prompt),
-    );
-    let output = Command::new("/usr/bin/osascript")
-        .args(["-e", &script])
-        .output()
-        .map_err(|e| Error::Failed(format!("管理员授权失败：{e}")))?;
-    if output.status.success() {
-        // AppleScript turns the output's line breaks into carriage returns.
-        return Ok(String::from_utf8_lossy(&output.stdout).replace('\r', "\n").trim().to_owned());
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    // "execution error: User canceled. (-128)"
-    if stderr.contains("(-128)") {
-        return Err(Error::Cancelled);
-    }
-    Err(Error::Failed(osascript_message(&stderr)))
-}
-
-/// `osascript: … execution error: <script output> (<code>)` -> the script output.
-fn osascript_message(stderr: &str) -> String {
-    let stderr = stderr.trim();
-    let message = stderr.split_once("execution error: ").map_or(stderr, |(_, m)| m);
-    let message = match message.rfind(" (") {
-        Some(i) if message.ends_with(')') => &message[..i],
-        _ => message,
-    };
-    message.replace('\r', "\n").trim().to_owned()
-}
-
-/// The user the GUI runs as: helperd's socket owner.
-pub fn current_uid() -> u32 {
-    // SAFETY: getuid has no preconditions and cannot fail.
-    unsafe { libc::getuid() }
-}
-
 /// `sing-box version 1.14.3\n\nEnvironment: …` -> `1.14.3`.
 fn parse_core_version(output: &str) -> Option<String> {
     let version = output.lines().next()?.strip_prefix("sing-box version ")?.trim();
     (!version.is_empty()).then(|| version.to_owned())
 }
 
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
-
-fn applescript_string(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', r"\\").replace('"', "\\\""))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn quoting() {
-        assert_eq!(sh_quote("/a b/it's"), r"'/a b/it'\''s'");
-        assert_eq!(applescript_string(r#"say "hi" \o/"#), r#""say \"hi\" \\o/""#);
-    }
-
-    #[test]
-    fn commands_quote_paths_with_spaces() {
-        let b = Bundled { dir: "/Apps/gpui box.app/Contents/Resources/helper".into() };
-        assert_eq!(
-            b.install_command(501),
-            "/bin/bash '/Apps/gpui box.app/Contents/Resources/helper/helper.sh' install \
-             '/Apps/gpui box.app/Contents/Resources/helper/gpui-box-helper' \
-             '/Apps/gpui box.app/Contents/Resources/helper/sing-box' 501"
-        );
-        assert!(b.uninstall_command(true).ends_with("helper.sh' uninstall --purge"));
-    }
-
-    #[test]
-    fn osascript_errors() {
-        assert_eq!(
-            osascript_message("0:120: execution error: error: owner uid missing or root; pass it explicitly (1)\n"),
-            "error: owner uid missing or root; pass it explicitly"
-        );
-        assert_eq!(osascript_message("weird"), "weird");
-    }
 
     #[test]
     fn locate_and_compare() {
@@ -234,8 +162,10 @@ mod tests {
         for f in [HELPER, CORE] {
             std::fs::write(bundle.join(f), f).unwrap();
         }
-        assert_eq!(Bundled::at(bundle.clone()), None, "helper.sh missing");
-        std::fs::write(bundle.join(SCRIPT), "").unwrap();
+        for f in FILES.iter().filter(|f| ![HELPER, CORE].contains(f)) {
+            assert_eq!(Bundled::at(bundle.clone()), None, "{f} missing");
+            std::fs::write(bundle.join(f), "").unwrap();
+        }
         let b = Bundled::at(bundle).unwrap();
 
         assert_eq!(b.compare(&installed).unwrap(), Outdated { helper: true, core: true }, "nothing installed");
@@ -251,12 +181,5 @@ mod tests {
         let output = "sing-box version 1.14.3\n\nEnvironment: go1.25.1 darwin/arm64\nTags: with_gvisor\n";
         assert_eq!(parse_core_version(output).as_deref(), Some("1.14.3"));
         assert_eq!(parse_core_version("sing-box: command not found"), None);
-    }
-
-    /// Runs the real dialog; cancel it to check the mapping.
-    #[test]
-    #[ignore]
-    fn admin_dialog() {
-        assert_eq!(run_as_admin("id -u", "gpui-box 测试（点取消）"), Err(Error::Cancelled));
     }
 }

@@ -12,7 +12,7 @@ use helper_api::proto::helper_server::{Helper as HelperRpc, HelperServer};
 use helper_api::proto::{self, Empty};
 use tokio::sync::watch;
 use tokio_stream::{Stream, StreamExt};
-use tokio_stream::wrappers::{UnixListenerStream, WatchStream};
+use tokio_stream::wrappers::WatchStream;
 use tonic::{Request, Response, Status};
 
 #[derive(Clone)]
@@ -120,7 +120,8 @@ impl HelperRpc for Mock {
     }
 }
 
-/// A helperd on its own runtime; `kill` drops every task and socket at once, like a dead process.
+/// A helperd on its own runtime; `kill` drops every task and socket (or pipe) at once, like a
+/// dead process.
 struct MockHelperd {
     runtime: Option<tokio::runtime::Runtime>,
 }
@@ -136,23 +137,95 @@ impl Drop for MockHelperd {
 impl MockHelperd {
     fn start(socket: &Path, seen: &Seen, version: &str) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
-        let _ = std::fs::remove_file(socket);
-        let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
-        listener.set_nonblocking(true).unwrap();
         let mock = Mock { seen: seen.clone(), version: version.into() };
-        runtime.spawn(async move {
-            let listener = tokio::net::UnixListener::from_std(listener).unwrap();
-            tonic::transport::Server::builder()
-                .add_service(HelperServer::new(mock))
-                .serve_with_incoming(UnixListenerStream::new(listener))
-                .await
-        });
+        let incoming = {
+            let _runtime = runtime.enter();
+            transport::listen(socket)
+        };
+        runtime.spawn(tonic::transport::Server::builder().add_service(HelperServer::new(mock)).serve_with_incoming(incoming));
         Self { runtime: Some(runtime) }
     }
 
     fn kill(self, socket: &Path) {
         drop(self);
         let _ = std::fs::remove_file(socket);
+    }
+}
+
+#[cfg(unix)]
+mod transport {
+    use std::path::{Path, PathBuf};
+
+    use tokio_stream::wrappers::UnixListenerStream;
+
+    pub fn endpoint(dir: &Path) -> PathBuf {
+        dir.join("helperd.sock")
+    }
+
+    pub fn listen(socket: &Path) -> UnixListenerStream {
+        let _ = std::fs::remove_file(socket);
+        UnixListenerStream::new(tokio::net::UnixListener::bind(socket).unwrap())
+    }
+}
+
+#[cfg(windows)]
+mod transport {
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+    use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+    use tokio_stream::wrappers::ReceiverStream;
+
+    /// A pipe name of its own per test directory.
+    pub fn endpoint(dir: &Path) -> PathBuf {
+        let name = dir.file_name().unwrap().to_string_lossy();
+        format!(r"\\.\pipe\gpui-box-test-{name}").into()
+    }
+
+    /// Accepted pipe instances; a new instance waits for the next client after each.
+    pub fn listen(name: &Path) -> ReceiverStream<io::Result<Pipe>> {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let mut server = ServerOptions::new().first_pipe_instance(true).create(name).unwrap();
+        let name = name.to_owned();
+        tokio::spawn(async move {
+            loop {
+                let result = server.connect().await;
+                let next = ServerOptions::new().create(&name).unwrap();
+                let connected = std::mem::replace(&mut server, next);
+                if tx.send(result.map(|()| Pipe(connected))).await.is_err() {
+                    return;
+                }
+            }
+        });
+        ReceiverStream::new(rx)
+    }
+
+    pub struct Pipe(NamedPipeServer);
+
+    impl tonic::transport::server::Connected for Pipe {
+        type ConnectInfo = ();
+        fn connect_info(&self) {}
+    }
+
+    impl AsyncRead for Pipe {
+        fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_read(cx, buf)
+        }
+    }
+
+    impl AsyncWrite for Pipe {
+        fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+            Pin::new(&mut self.0).poll_write(cx, buf)
+        }
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_flush(cx)
+        }
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.0).poll_shutdown(cx)
+        }
     }
 }
 
@@ -190,7 +263,7 @@ const PROXY: proto::Switches = proto::Switches { system_proxy: true, tun: false 
 #[tokio::test(flavor = "multi_thread")]
 async fn reconnects_and_follows_the_switches_helperd_keeps() {
     let dir = tempfile::tempdir().unwrap();
-    let socket: PathBuf = dir.path().join("helperd.sock");
+    let socket: PathBuf = transport::endpoint(dir.path());
     let seen = Seen::new(OFF);
     let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket.clone());
 

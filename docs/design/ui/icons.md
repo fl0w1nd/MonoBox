@@ -33,7 +33,7 @@
 | 文件 | 用途 | 规格 |
 |---|---|---|
 | `AppIcon.icon/` | Dock、Finder（Icon Composer 格式） | 四层：顶面 `#93C5FD`、左面 `#3B82F6`、内壁 `#1D4ED8`、正面框（右 `#60A5FA`、下 `#2563EB`）；底色亮 `#F4F6FA`、暗 `#15171C` |
-| `app.svg`、`app-dark.svg` | 关于页（按主题明暗选择） | 同上图形加圆角底板，显示 72 pt |
-| `menubar.svg` | 托盘 | 16×16 模板图像（黑色 + alpha）；面与面之间 0.8 单位缝。托盘用 resvg 栅格化为 36 px（显示 18 pt），图形 26 px（13 pt），四周各留 5 px。方形轮廓占满边界，比相邻的圆形、不规则图标显大，因此小于 16 pt |
+| `app.svg`、`app-dark.svg` | 关于页（按主题明暗选择）；`app.svg` 另作 Windows 托盘 | 同上图形加圆角底板，显示 72 pt；Windows 托盘栅格化为 32 px，不留边 |
+| `menubar.svg` | macOS 托盘 | 16×16 模板图像（黑色 + alpha）；面与面之间 0.8 单位缝。托盘用 resvg 栅格化为 36 px（显示 18 pt），图形 26 px（13 pt），四周各留 5 px。方形轮廓占满边界，比相邻的圆形、不规则图标显大，因此小于 16 pt |
 
 托盘图标在核心运行中时不透明，其余状态为 35% 不透明度。打包时编译 `AppIcon.icon`：[../../development/build.md](../../development/build.md#macos)。

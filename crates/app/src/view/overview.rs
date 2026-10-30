@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 
 use app_state::core::connections::TopBy;
 use app_state::core::{Group, Rate};
-use app_state::format;
+use app_state::{format, installer};
 use app_state::helper::Connection;
 use app_state::profiles::Profile;
 use gpui_kit::prelude::FluentBuilder;
@@ -391,7 +391,7 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         .bg(theme.secondary.opacity(0.35))
         .child(install)
         .when(m.bundled.is_none(), |el| {
-            el.child(div().text_xs().text_color(theme.danger).child("未从 gpui-box.app 启动"))
+            el.child(div().text_xs().text_color(theme.danger).child(installer::NOT_SHIPPED))
         });
 
     card(theme)

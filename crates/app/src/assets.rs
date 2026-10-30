@@ -50,12 +50,16 @@ impl IconNamed for AppIcon {
 pub const LOGO: &str = "logo/app.svg";
 pub const LOGO_DARK: &str = "logo/app-dark.svg";
 
+/// The app icon's tile in light colors.
+pub const LOGO_SVG: &[u8] = include_bytes!("../assets/logo/app.svg");
+
 const LOGOS: &[(&str, &[u8])] = &[
-    (LOGO, include_bytes!("../assets/logo/app.svg")),
+    (LOGO, LOGO_SVG),
     (LOGO_DARK, include_bytes!("../assets/logo/app-dark.svg")),
 ];
 
 /// The menu bar template image: black and alpha on a 16-unit square.
+#[cfg(target_os = "macos")]
 pub const MENU_BAR_LOGO: &[u8] = include_bytes!("../assets/logo/menubar.svg");
 
 gpui_kit::assets::icon_assets!(ExtraIcons, [Zap, Search, SlidersHorizontal, Network, Route, Layers, Server, Globe, FlaskConical, Clock, Boxes, ChevronsDownUp, ShieldCheck, Download, Power, EthernetPort, Cable, Box, ArrowDownWideNarrow, Trash, TextWrap, FileDown, ListFilter, Cloud, Pencil, Link, FileCode, CopyPlus, Braces, FilePlus, Cpu]);
