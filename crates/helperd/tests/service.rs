@@ -11,7 +11,10 @@ use std::time::Duration;
 
 use helper_api::proto::{self, CoreState};
 use helperd::core::SingBox;
-use helperd::service::{HelperServer, HelperService, incoming, listen};
+use helperd::service::{HelperServer, HelperService};
+use helperd::uds::{incoming, listen};
+use lifecycle::dns::Dns;
+use lifecycle::proxy::Proxies;
 use lifecycle::service_settings::{Controller, Dict, NetworkService, SettingsStore, StoreError};
 use lifecycle::state_file::JsonFile;
 use lifecycle::supervisor::{Policy, Supervisor};
@@ -62,8 +65,8 @@ fn uid() -> u32 {
 fn serve(dir: &Path, socket: &Path, owner: u32, binary: PathBuf) -> Store {
     let store = Store::default();
     store.0.lock().unwrap().insert("wifi".into(), Dict::new());
-    let proxy = SystemSetting::new(Controller::new(store.clone(), JsonFile::new(dir.join("proxy-journal.json"))));
-    let dns = SystemSetting::new(Controller::new(store.clone(), JsonFile::new(dir.join("dns-journal.json"))));
+    let proxy = SystemSetting::<Proxies, _, _>::new(Controller::new(store.clone(), JsonFile::new(dir.join("proxy-journal.json"))));
+    let dns = SystemSetting::<Dns, _, _>::new(Controller::new(store.clone(), JsonFile::new(dir.join("dns-journal.json"))));
     let core = Supervisor::spawn(
         SingBox { binary, work_dir: dir.to_owned() },
         (proxy.hooks(), dns.hooks()),
@@ -74,7 +77,7 @@ fn serve(dir: &Path, socket: &Path, owner: u32, binary: PathBuf) -> Store {
     proxy.spawn(core.status());
     dns.spawn(core.status());
     let listener = listen(socket, owner).unwrap();
-    let service = HelperServer::new(HelperService { core, proxy, dns });
+    let service = HelperServer::new(HelperService { core, proxy: Some(proxy.state()), dns: Some(dns.state()) });
     tokio::spawn(tonic::transport::Server::builder().add_service(service).serve_with_incoming(incoming(listener, owner)));
     store
 }

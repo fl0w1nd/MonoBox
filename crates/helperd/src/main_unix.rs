@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use helperd::core::SingBox;
-use helperd::service::{HelperServer, HelperService, incoming, listen};
+use helperd::service::{HelperServer, HelperService};
+use helperd::uds::{incoming, listen};
 use lifecycle::dns::Dns;
 use lifecycle::proxy::Proxies;
 use lifecycle::service_settings::Controller;
@@ -74,14 +75,9 @@ pub fn main() -> ExitCode {
     };
     // SAFETY: plain umask(2); files that hold secrets set 0600 themselves.
     unsafe { libc::umask(0o022) };
-    if let Err(error) = init_logging(&args.log_dir) {
+    if let Err(error) = helperd::init_logging(&args.log_dir) {
         eprintln!("logging to {}: {error}", args.log_dir.display());
     }
-    std::panic::set_hook(Box::new(|info| {
-        let backtrace = std::backtrace::Backtrace::force_capture();
-        tracing::error!(%info, %backtrace, "panic");
-        eprintln!("{info}\n{backtrace}");
-    }));
 
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
     match runtime.block_on(run(args)) {
@@ -97,22 +93,7 @@ pub fn main() -> ExitCode {
 /// Handshake for the install script: GetInfo on the socket, retried for a few seconds.
 fn ping() -> ExitCode {
     let socket = std::env::args().nth(2).unwrap_or_else(|| helper_api::ENDPOINT.into());
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
-    let result = runtime.block_on(async {
-        let mut last = String::new();
-        for _ in 0..50 {
-            match helper_api::connect(socket.clone()).await {
-                Ok(mut client) => match client.get_info(helper_api::proto::Empty {}).await {
-                    Ok(info) => return Ok(info.into_inner()),
-                    Err(status) => last = status.to_string(),
-                },
-                Err(error) => last = error.to_string(),
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        }
-        Err(last)
-    });
-    match result {
+    match helperd::ping(&socket) {
         Ok(info) => {
             println!("helperd {} (pid {}) on {socket}", info.version, info.pid);
             ExitCode::SUCCESS
@@ -150,19 +131,6 @@ fn restore() -> ExitCode {
     if left { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }
 
-fn init_logging(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
-    std::fs::create_dir_all(dir)?;
-    let appender = tracing_appender::rolling::Builder::new()
-        .rotation(tracing_appender::rolling::Rotation::DAILY)
-        .filename_prefix("helper")
-        .filename_suffix("log")
-        .max_log_files(7)
-        .build(dir)?;
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
-    tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_writer(appender).init();
-    Ok(())
-}
-
 #[cfg(target_os = "macos")]
 fn settings_store() -> helperd::macos::settings_store::ScPreferencesStore {
     helperd::macos::settings_store::ScPreferencesStore
@@ -177,9 +145,9 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     // Crash recovery comes first: nothing of ours may stay in the system settings while no core
     // runs, and enabling refuses to journal over a pending change.
     let proxy_journal = JsonFile::new(args.state_dir.join("proxy-journal.json"));
-    let proxy = SystemSetting::new(Controller::new(settings_store(), proxy_journal));
+    let proxy = SystemSetting::<Proxies, _, _>::new(Controller::new(settings_store(), proxy_journal));
     let dns_journal = JsonFile::new(args.state_dir.join("dns-journal.json"));
-    let dns = SystemSetting::new(Controller::new(settings_store(), dns_journal));
+    let dns = SystemSetting::<Dns, _, _>::new(Controller::new(settings_store(), dns_journal));
     for (what, problem) in [("proxy", proxy.restore()), ("dns", dns.restore())] {
         if let Some(problem) = problem {
             tracing::warn!(what, problem, "startup recovery");
@@ -201,7 +169,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
     }
     let listener = listen(&args.socket, args.owner_uid)?;
-    let service = HelperService { core: core.clone(), proxy: proxy.clone(), dns: dns.clone() };
+    let service = HelperService { core: core.clone(), proxy: Some(proxy.state()), dns: Some(dns.state()) };
     let server = tonic::transport::Server::builder()
         .add_service(HelperServer::new(service))
         .serve_with_incoming(incoming(listener, args.owner_uid));

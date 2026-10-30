@@ -127,7 +127,7 @@
 
 ## 终止进程
 
-发送 SIGTERM，等待 12 s（核心自身的关闭超时为 10 s），超时发送 SIGKILL，回收一次。
+发送 SIGTERM，等待 12 s（核心自身的关闭超时为 10 s），超时发送 SIGKILL，回收一次。Windows 上直接 `TerminateProcess`，回收一次。
 
 ## 钩子
 
@@ -149,7 +149,7 @@
 2. 再次恢复系统代理和系统 DNS。
 3. 删除 socket。
 
-launchd 任务与安装见 [macos-helper.md](macos-helper.md)。
+launchd 任务与安装见 [macos-helper.md](macos-helper.md)。Windows 上的 SCM 服务不含第 2、4 步，见 [windows-helper.md](windows-helper.md#服务)。
 
 ## GUI 连接（`app-state/src/helper.rs`）
 

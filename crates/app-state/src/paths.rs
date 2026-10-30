@@ -61,10 +61,12 @@ pub fn reveal(file: &Path) -> std::io::Result<Child> {
         let mut arg = std::ffi::OsString::from("/select,\"");
         arg.push(file);
         arg.push("\"");
-        return Command::new("explorer.exe").raw_arg(arg).spawn();
+        Command::new("explorer.exe").raw_arg(arg).spawn()
     }
     #[cfg(not(windows))]
-    return Command::new("/usr/bin/open").arg("-R").arg(file).spawn();
+    {
+        Command::new("/usr/bin/open").arg("-R").arg(file).spawn()
+    }
 }
 
 #[cfg(test)]

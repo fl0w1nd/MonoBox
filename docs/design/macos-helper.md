@@ -50,7 +50,7 @@ gpui-box-helper --version
 - `bootout` 向 helperd 发送 SIGTERM，执行[退出流程](lifecycle.md#helperd-进程)。
 - 更新即重新执行 `install`。替换不保留旧二进制，失败不回滚。
 
-## GUI 侧（`app-state/src/installer.rs`）
+## GUI 侧（`app-state/src/installer/macos.rs`）
 
 - app 包内文件：`Contents/Resources/helper/{gpui-box-helper, sing-box, helper.sh}`；不完整时不提供安装。
 - 安装、更新、卸载以 `osascript -e 'do shell script "…" with administrator privileges'` 执行包内 `helper.sh`。

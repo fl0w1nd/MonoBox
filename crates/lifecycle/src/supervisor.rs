@@ -76,6 +76,11 @@ pub trait Hooks: Send + 'static {
     fn core_going_down(&mut self, reason: DownReason, generation: u64);
 }
 
+/// None: nothing in the system follows the core.
+impl Hooks for () {
+    fn core_going_down(&mut self, _: DownReason, _: u64) {}
+}
+
 /// Both, in order.
 impl<A: Hooks, B: Hooks> Hooks for (A, B) {
     fn core_going_down(&mut self, reason: DownReason, generation: u64) {

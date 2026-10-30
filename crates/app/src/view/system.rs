@@ -114,7 +114,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .child(setting_row("Helper 版本", value(version, outdated.helper.then(|| "可更新".into())), theme))
         .child(setting_row(
             "安装位置",
-            div().text_xs().font_family(theme.mono_font_family.clone()).text_color(muted).child(installer::INSTALLED_BIN),
+            div().text_xs().font_family(theme.mono_font_family.clone()).text_color(muted).child(installer::installed_bin().display().to_string()),
             theme,
         ))
         .when(m.bundled.is_none(), |el| {
@@ -132,7 +132,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
 fn logs(model: &Entity<Model>, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {
     let entries = [
         ("app-logs", "应用", app_state::paths::shown(&log_dir(Logs::App)), log_dir(Logs::App)),
-        ("helper-logs", "Helper 与内核", installer::INSTALLED_LOGS.to_owned(), log_dir(Logs::Helper)),
+        ("helper-logs", "Helper 与内核", installer::installed_logs().display().to_string(), log_dir(Logs::Helper)),
     ];
     setting_card(theme)
         .id("logs")

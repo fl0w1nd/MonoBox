@@ -17,7 +17,7 @@ mod windows;
 #[cfg(windows)]
 use windows as platform;
 
-pub use platform::{INSTALLED_BIN, INSTALLED_CORE_DIR, INSTALLED_LOGS, NOT_SHIPPED};
+pub use platform::{NOT_SHIPPED, installed_bin, installed_core_dir, installed_logs};
 use platform::{CORE, FILES, HELPER};
 
 /// Which installed binaries differ from the bundled ones.

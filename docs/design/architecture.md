@@ -5,8 +5,8 @@
 | 进程 | 二进制 | 权限 | 启动方 | 职责 |
 |---|---|---|---|---|
 | GUI | `gpui-box`（`crates/app`） | 登录用户 | 用户 | 配置管理、展示、发命令 |
-| helperd | `gpui-box-helper`（`crates/helperd`） | root | launchd，`system/dev.gpuibox.helper`，`RunAtLoad` + `KeepAlive` | 核心生命周期、运行配置改写、系统代理、系统 DNS |
-| 核心 | `sing-box run`（fork 构建） | root | helperd，子进程，同进程组 | 代理、`api` 服务 |
+| helperd | `gpui-box-helper`（`crates/helperd`） | root；Windows 为 LocalSystem | launchd，`system/dev.gpuibox.helper`，`RunAtLoad` + `KeepAlive`；Windows 为 SCM 服务 `dev.gpuibox.helper`，自动启动、失败重启 | 核心生命周期、运行配置改写、系统代理、系统 DNS（Windows 上不含后两项） |
+| 核心 | `sing-box run`（fork 构建） | root；Windows 为 LocalSystem | helperd，子进程，同进程组；Windows 上在 helperd 的 Job Object 内 | 代理、`api` 服务 |
 
 ```
 GUI ──UDS gRPC gpuibox.helper.v1.Helper──▶ helperd ──fork/exec，同进程组──▶ sing-box run
@@ -19,7 +19,7 @@ GUI ──UDS gRPC gpuibox.helper.v1.Helper──▶ helperd ──fork/exec，�
 
 | 通道 | 协议 | 认证 | 内容 |
 |---|---|---|---|
-| GUI → helperd | gRPC over UDS，`crates/helper-api/proto/helper.proto` | socket 0600、属主为安装时的 owner UID；每个连接校验 peer UID ∈ {owner, 0} | 两个开关（`Apply`：启动、替换、停止）、会话（`Session`、`Suspend`）、状态流、系统代理状态流、系统 DNS 状态流、工作目录 |
+| GUI → helperd | gRPC over UDS，`crates/helper-api/proto/helper.proto`；Windows 为命名管道 | socket 0600、属主为安装时的 owner UID；每个连接校验 peer UID ∈ {owner, 0}。Windows：管道 DACL 只允许 owner SID、SYSTEM、Administrators（[windows-helper.md](windows-helper.md#管道)） | 两个开关（`Apply`：启动、替换、停止）、会话（`Session`、`Suspend`）、状态流、系统代理状态流、系统 DNS 状态流、工作目录 |
 | GUI → 核心 | gRPC over h2c，`crates/core-client/proto/started_service.proto` | `authorization: Bearer <secret>` | 流量、出站组、模式、连接、日志、启动时间 |
 | helperd → 核心 | 同上，仅 `GetVersion` | 同上 | 就绪探测 |
 
@@ -44,11 +44,11 @@ helperd ─┬─▶ lifecycle ──▶ singbox-config
 | `core-client` | StartedService 客户端 | 否 |
 | `helper-api` | Helper 服务 proto、本地端点 `ENDPOINT` 与连接（UDS；Windows 为命名管道 `\\.\pipe\gpui-box-helper`）；`Overrides` 与 proto 的双向转换及校验 | 否 |
 | `lifecycle` | `supervisor`：核心状态机（[lifecycle.md](lifecycle.md)）；`service_settings`、`system_setting`：网络服务设置的 journal 与对账，`proxy`、`dns`：系统代理与系统 DNS（[system-proxy.md](system-proxy.md)）；`state_file`：原子 JSON 文件 | 否 |
-| `helperd` | 进程入口、gRPC 服务、`SingBox` 启动器、macOS `ScPreferencesStore` | 否 |
+| `helperd` | 进程入口、gRPC 服务、`SingBox` 启动器、macOS `ScPreferencesStore`；Windows 的 SCM 服务、命名管道监听、安装子命令 | 否 |
 | `app-state` | 配置库、helperd 连接、Helper 安装、核心运行数据、事件判定、格式化、用户目录（`paths`） | 否 |
 | `app` | GPUI 视图、托盘、`Model`（app-state 到视图的映射） | 是 |
 
-`lifecycle` 以 trait 隔离进程与系统设置：`CoreLauncher`/`CoreProcess`（核心进程）、`SettingsStore`/`JournalStore`（网络服务设置与 journal），测试使用替身实现。macOS 实现：`helperd/src/core.rs`（`SingBox`）、`helperd/src/macos/settings_store.rs`（SCPreferences）、`app-state/src/installer/macos.rs`（osascript、`helper.sh`）。
+`lifecycle` 以 trait 隔离进程与系统设置：`CoreLauncher`/`CoreProcess`（核心进程）、`SettingsStore`/`JournalStore`（网络服务设置与 journal），测试使用替身实现。macOS 实现：`helperd/src/core.rs`（`SingBox`）、`helperd/src/macos/settings_store.rs`（SCPreferences）、`app-state/src/installer/macos.rs`（osascript、`helper.sh`）。Windows 实现：`helperd/src/windows/`（SCM 服务、安装、目录 DACL）、`helperd/src/pipe.rs`（命名管道）、`app-state/src/installer/windows.rs`（`runas`）。
 
 ## 文件
 
@@ -65,6 +65,6 @@ helperd ─┬─▶ lifecycle ──▶ singbox-config
 | `/Library/LaunchDaemons/dev.gpuibox.helper.plist` | root | `helper.sh` | launchd 任务（[macos-helper.md](macos-helper.md#plist)） |
 | `/var/run/gpui-box/helper.sock` | owner，0600 | helperd | GUI 控制面 |
 
-Windows 上 GUI 的数据目录为 `%APPDATA%\gpui-box`，日志目录（含 `last-panic.txt`）为 `%LOCALAPPDATA%\gpui-box\Logs`。
+Windows 上 GUI 的数据目录为 `%APPDATA%\gpui-box`，日志目录（含 `last-panic.txt`）为 `%LOCALAPPDATA%\gpui-box\Logs`；helperd 的文件见 [windows-helper.md](windows-helper.md#标识)。
 
 `GPUI_BOX_DATA_DIR` 覆盖 GUI 数据目录。helperd 不读用户目录；配置内容由 GUI 读取后放进 `ApplyRequest.profile`。

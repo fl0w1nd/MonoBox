@@ -60,7 +60,7 @@ fn info(m: &Model, theme: &Theme) -> impl IntoElement {
 
 fn work_dir(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
     let known = m.work_dir.as_ref().and_then(|d| d.as_ref().ok());
-    let path = known.map_or_else(|| installer::INSTALLED_CORE_DIR.to_owned(), |d| d.path.clone());
+    let path = known.map_or_else(|| installer::installed_core_dir().display().to_string(), |d| d.path.clone());
     let model_ = model.clone();
     let clean = danger_button("clean-work-dir")
         .icon(Icon::new(AnyIcon::Trash))

@@ -7,21 +7,21 @@
 //! only once the GUI opens a session. SIGTERM (launchctl bootout, the Background Items switch, shutdown) stops the core,
 //! which restores both first, and exits; the plist's ExitTimeOut must exceed that budget.
 //!
-//! On Windows the binary exits with an error.
+//! On Windows it runs as an SCM service (LocalSystem) serving the GUI on a named pipe, and leaves
+//! the system proxy and DNS to the GUI.
 
 use std::process::ExitCode;
 
 #[cfg(unix)]
 #[path = "main_unix.rs"]
 mod main_unix;
-
-#[cfg(unix)]
-fn main() -> ExitCode {
-    main_unix::main()
-}
-
 #[cfg(windows)]
+#[path = "main_windows.rs"]
+mod main_windows;
+
 fn main() -> ExitCode {
-    eprintln!("gpui-box-helper: not implemented on Windows");
-    ExitCode::FAILURE
+    #[cfg(unix)]
+    return main_unix::main();
+    #[cfg(windows)]
+    return main_windows::main();
 }

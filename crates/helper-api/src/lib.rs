@@ -11,6 +11,8 @@ pub mod proto {
 }
 
 mod overrides;
+#[cfg(windows)]
+pub mod windows;
 
 pub use overrides::dns_mode;
 
@@ -58,7 +60,7 @@ async fn open(endpoint: &std::path::Path) -> std::io::Result<tokio::net::UnixStr
 }
 
 /// A pipe instance; while every instance is taken (`ERROR_PIPE_BUSY`), tries again for a few
-/// seconds.
+/// seconds. The pipe must be owned by SYSTEM, Administrators or this user.
 #[cfg(windows)]
 async fn open(endpoint: &std::path::Path) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
     use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
@@ -66,7 +68,8 @@ async fn open(endpoint: &std::path::Path) -> std::io::Result<tokio::net::windows
     loop {
         match tokio::net::windows::named_pipe::ClientOptions::new().open(endpoint) {
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && tries < 50 => tries += 1,
-            result => return result,
+            Ok(pipe) => return windows::check_pipe_owner(&pipe).map(|()| pipe),
+            Err(e) => return Err(e),
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }

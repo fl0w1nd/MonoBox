@@ -7,11 +7,19 @@ use std::process::Command;
 use super::Error;
 
 /// Where `helper.sh install` puts the binaries.
-pub const INSTALLED_BIN: &str = "/Library/Application Support/gpui-box/bin";
+pub fn installed_bin() -> PathBuf {
+    "/Library/Application Support/gpui-box/bin".into()
+}
+
 /// The core's working directory under helperd's state (`helper.sh` passes `state`).
-pub const INSTALLED_CORE_DIR: &str = "/Library/Application Support/gpui-box/state/core";
+pub fn installed_core_dir() -> PathBuf {
+    "/Library/Application Support/gpui-box/state/core".into()
+}
+
 /// The helper's and the core's logs.
-pub const INSTALLED_LOGS: &str = "/Library/Logs/gpui-box";
+pub fn installed_logs() -> PathBuf {
+    "/Library/Logs/gpui-box".into()
+}
 
 /// Why there is no [`super::Bundled`].
 pub const NOT_SHIPPED: &str = "未从 gpui-box.app 启动";

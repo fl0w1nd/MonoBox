@@ -13,6 +13,7 @@
 | [system-proxy.md](design/system-proxy.md) | 系统代理与系统 DNS 的写入、journal、恢复、对账 |
 | [configuration.md](design/configuration.md) | 配置库、写入路径与校验、远程下载、自动更新 |
 | [macos-helper.md](design/macos-helper.md) | Helper 的标识、launchd 任务、安装与卸载 |
+| [windows-helper.md](design/windows-helper.md) | Windows 上 Helper 的标识、SCM 服务、命名管道、Job Object、安装与卸载 |
 
 ## design/ui
 

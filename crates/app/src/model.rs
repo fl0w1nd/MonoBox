@@ -1025,7 +1025,7 @@ impl Model {
 
     fn check_outdated(&mut self, cx: &mut Context<Self>) {
         let Some(bundled) = self.bundled.clone() else { return };
-        let compared = blocking(move || bundled.compare(installer::INSTALLED_BIN.as_ref()));
+        let compared = blocking(move || bundled.compare(&installer::installed_bin()));
         cx.spawn(async move |this, cx| {
             let outdated = compared.await.unwrap_or_else(|error| {
                 tracing::warn!(%error, "comparing the installed helper");

@@ -1,41 +1,29 @@
-//! The GUI-facing control plane (`helper.proto`) on a Unix socket.
-//!
-//! The socket is owned by the installing user with mode 0600, and every connection's peer UID is
-//! checked as well (getpeereid), so only that user and root get through.
+//! The GUI-facing control plane (`helper.proto`), on whatever transport the caller serves it.
 
-use std::io;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
 use std::pin::Pin;
 
 use helper_api::proto::{self, helper_server::Helper};
-use lifecycle::dns::{Dns, DnsSpec};
-use lifecycle::proxy::{Proxies, ProxySpec};
-use lifecycle::service_settings::{JournalStore, SettingsStore};
 use lifecycle::supervisor::{self, CoreState, Handle, Switches};
-use lifecycle::system_setting::{SettingState, SystemSetting};
-use tokio::net::UnixListener;
-use tokio_stream::wrappers::{UnixListenerStream, WatchStream};
+use lifecycle::system_setting::SettingState;
+use tokio::sync::watch;
+use tokio_stream::wrappers::WatchStream;
 use tokio_stream::{Stream, StreamExt};
 use tonic::{Request, Response, Status};
 
 pub use helper_api::proto::helper_server::HelperServer;
 
-pub struct HelperService<S, P, D> {
+pub struct HelperService {
     pub core: Handle,
-    pub proxy: SystemSetting<Proxies, S, P>,
-    pub dns: SystemSetting<Dns, S, D>,
+    /// What helperd does with the system proxy and system DNS; `None` where it leaves them alone
+    /// (Windows), and the watch calls answer `Unimplemented`.
+    pub proxy: Option<watch::Receiver<SettingState>>,
+    pub dns: Option<watch::Receiver<SettingState>>,
 }
 
 type Stream_<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 
 #[tonic::async_trait]
-impl<S, P, D> Helper for HelperService<S, P, D>
-where
-    S: SettingsStore + Send + 'static,
-    P: JournalStore<ProxySpec> + Send + 'static,
-    D: JournalStore<DnsSpec> + Send + 'static,
-{
+impl Helper for HelperService {
     async fn get_info(&self, _: Request<proto::Empty>) -> Result<Response<proto::Info>, Status> {
         Ok(Response::new(proto::Info { version: env!("CARGO_PKG_VERSION").into(), pid: std::process::id() }))
     }
@@ -92,15 +80,16 @@ where
     type WatchSystemProxyStream = Stream_<proto::SystemProxyState>;
 
     async fn watch_system_proxy(&self, _: Request<proto::Empty>) -> Result<Response<Self::WatchSystemProxyStream>, Status> {
-        let stream = WatchStream::new(self.proxy.state()).map(|state| Ok(proxy_to_proto(&state)));
+        let Some(state) = self.proxy.clone() else { return Err(Status::unimplemented("helperd 不管理系统代理")) };
+        let stream = WatchStream::new(state).map(|state| Ok(proxy_to_proto(&state)));
         Ok(Response::new(Box::pin(stream)))
     }
 
     type WatchSystemDnsStream = Stream_<proto::SystemDnsState>;
 
     async fn watch_system_dns(&self, _: Request<proto::Empty>) -> Result<Response<Self::WatchSystemDnsStream>, Status> {
-        let stream = WatchStream::new(self.dns.state())
-            .map(|state| Ok(dns_to_proto(&state)));
+        let Some(state) = self.dns.clone() else { return Err(Status::unimplemented("helperd 不管理系统 DNS")) };
+        let stream = WatchStream::new(state).map(|state| Ok(dns_to_proto(&state)));
         Ok(Response::new(Box::pin(stream)))
     }
 }
@@ -173,36 +162,4 @@ fn to_status(error: supervisor::Error) -> Status {
         E::NoConfig | E::Running => Status::failed_precondition(message),
         E::State(_) | E::WorkDir(_) | E::Gone => Status::internal(message),
     }
-}
-
-/// Binds the socket for `owner` (mode 0600), replacing a stale one.
-pub fn listen(path: &Path, owner: u32) -> io::Result<UnixListener> {
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
-    let listener = UnixListener::bind(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    if unsafe { libc::geteuid() } == 0 {
-        std::os::unix::fs::chown(path, Some(owner), None)?;
-    }
-    Ok(listener)
-}
-
-/// Connections from `owner` or root; others are closed right away.
-pub fn incoming(listener: UnixListener, owner: u32) -> impl Stream<Item = io::Result<tokio::net::UnixStream>> {
-    UnixListenerStream::new(listener).filter(move |conn| match conn {
-        Ok(stream) => match stream.peer_cred() {
-            Ok(cred) if cred.uid() == owner || cred.uid() == 0 => true,
-            Ok(cred) => {
-                tracing::warn!(uid = cred.uid(), pid = ?cred.pid(), "rejected connection from another user");
-                false
-            }
-            Err(error) => {
-                tracing::warn!(%error, "rejected connection without peer credentials");
-                false
-            }
-        },
-        Err(_) => true,
-    })
 }

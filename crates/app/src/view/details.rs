@@ -30,7 +30,7 @@ pub struct Details {
 
 pub fn log_dir(logs: Logs) -> PathBuf {
     match logs {
-        Logs::Helper => PathBuf::from(installer::INSTALLED_LOGS),
+        Logs::Helper => installer::installed_logs(),
         Logs::App => app_state::paths::log_dir(),
     }
 }

@@ -1,8 +1,10 @@
 //! The real core: the pinned sing-box binary as a child of helperd.
 //!
-//! The child stays in helperd's process group (no setsid / process_group), so launchd kills it
-//! together with helperd. Its stderr is kept as a short
-//! tail for exit reports; the full log goes through `tracing` and, once running, the API.
+//! On macOS the child stays in helperd's process group (no setsid / process_group), so launchd
+//! kills it together with helperd. On Windows it runs in a job object of its own with
+//! KILL_ON_JOB_CLOSE, which helperd holds: the system ends the core when helperd's handle closes,
+//! however helperd exits. Its stderr is kept as a short tail for exit reports; the full log goes
+//! through `tracing` and, once running, the API.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -30,7 +32,9 @@ impl SingBox {
     async fn write_config(&self, name: &str, config: &str) -> Result<PathBuf, String> {
         let path = self.work_dir.join(name);
         let mut options = tokio::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true).mode(0o600);
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        options.mode(0o600);
         let mut file = options.open(&path).await.map_err(|e| format!("写入失败：{}：{e}", path.display()))?;
         tokio::io::AsyncWriteExt::write_all(&mut file, config.as_bytes())
             .await
@@ -50,6 +54,8 @@ impl SingBox {
             .current_dir(&self.work_dir)
             .stdin(Stdio::null())
             .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         command
     }
 }
@@ -84,13 +90,29 @@ impl CoreLauncher for SingBox {
             .spawn()
             .map_err(|e| format!("启动失败：{}：{e}", self.binary.display()))?;
         let pid = child.id().ok_or("核心已退出")?;
+        #[cfg(windows)]
+        let job = match job::Job::bind(&child) {
+            Ok(job) => job,
+            Err(error) => {
+                let _ = child.start_kill();
+                return Err(format!("核心放入 job object 失败：{error}"));
+            }
+        };
         let tail = Arc::new(Mutex::new(VecDeque::new()));
         let readers = [
             child.stdout.take().map(|out| tokio::spawn(read_lines(out, pid, tail.clone()))),
             child.stderr.take().map(|err| tokio::spawn(read_lines(err, pid, tail.clone()))),
         ];
         tracing::info!(pid, "core started");
-        Ok(SingBoxProcess { child, pid, tail, readers, exit: None })
+        Ok(SingBoxProcess {
+            child,
+            pid,
+            tail,
+            readers,
+            exit: None,
+            #[cfg(windows)]
+            _job: job,
+        })
     }
 
     async fn probe(&self, endpoint: &ApiEndpoint) -> Result<String, String> {
@@ -120,6 +142,8 @@ pub struct SingBoxProcess {
     tail: Arc<Mutex<VecDeque<String>>>,
     readers: [Option<JoinHandle<()>>; 2],
     exit: Option<ExitInfo>,
+    #[cfg(windows)]
+    _job: job::Job,
 }
 
 impl CoreProcess for SingBoxProcess {
@@ -140,8 +164,11 @@ impl CoreProcess for SingBoxProcess {
         let tail = self.tail.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n");
         let exit = match status {
             Ok(status) => {
-                use std::os::unix::process::ExitStatusExt;
-                ExitInfo { code: status.code(), signal: status.signal(), stderr_tail: tail }
+                #[cfg(unix)]
+                let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+                #[cfg(windows)]
+                let signal = None;
+                ExitInfo { code: status.code(), signal, stderr_tail: tail }
             }
             Err(e) => ExitInfo { code: None, signal: None, stderr_tail: format!("核心退出状态获取失败：{e}\n{tail}") },
         };
@@ -150,14 +177,73 @@ impl CoreProcess for SingBoxProcess {
         exit
     }
 
+    /// SIGTERM. On Windows, where a console-less child has no exit request to receive, it is
+    /// TerminateProcess, as `kill`.
     fn terminate(&mut self) {
+        #[cfg(unix)]
         if self.exit.is_none() {
             // SAFETY: plain kill(2) on our own unreaped child, so the PID cannot be reused yet.
             unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGTERM) };
         }
+        #[cfg(windows)]
+        self.kill();
     }
 
     fn kill(&mut self) {
         let _ = self.child.start_kill();
+    }
+}
+
+#[cfg(windows)]
+mod job {
+    use std::io;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
+
+    /// A job holding one core; closing it ends the core.
+    pub struct Job(HANDLE);
+
+    // SAFETY: a job handle may be used and closed from any thread.
+    unsafe impl Send for Job {}
+
+    impl Job {
+        pub fn bind(child: &tokio::process::Child) -> io::Result<Self> {
+            let process = child.raw_handle().ok_or_else(|| io::Error::other("核心已退出"))?;
+            // SAFETY: plain kernel32 calls on handles this process owns; the job handle is closed
+            // by Drop and the process handle stays with `child`.
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if job.is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                let job = Self(job);
+                let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                if SetInformationJobObject(
+                    job.0,
+                    JobObjectExtendedLimitInformation,
+                    &limits as *const _ as *const _,
+                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                ) == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                if AssignProcessToJobObject(job.0, process as HANDLE) == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(job)
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: the handle came from CreateJobObjectW and is closed once.
+            unsafe { CloseHandle(self.0) };
+        }
     }
 }
