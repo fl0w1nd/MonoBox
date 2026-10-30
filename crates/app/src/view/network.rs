@@ -317,12 +317,12 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
             applied.filter(|r| r.exclude_address != saved.exclude_address).map(|r| none_or_joined(&r.exclude_address)),
             theme,
         ))
-        .child(setting(
+        .when(cfg!(not(windows)), |card| card.child(setting(
             "排除 APNs",
             tun_switch("tun-exclude-apns", "排除 APNs", saved.exclude_apns, m, model, |t, on| t.exclude_apns = on),
             applied.filter(|r| r.exclude_apns != saved.exclude_apns).map(|r| on_off(r.exclude_apns)),
             theme,
-        ))
+        )))
         .child(setting(
             "DNS 模式",
             div().w(px(FIELD_WIDTH)).child(dns_mode_picker(model, m)),

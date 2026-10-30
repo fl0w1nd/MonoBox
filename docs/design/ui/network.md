@@ -14,7 +14,7 @@ GUI 写入 tun 入站的值（[../runtime-config.md](../runtime-config.md#tun-�
 | 自动路由 | 开启且禁用的开关（`auto_route` 固定为 true） |
 | 严格路由 | 仅 Windows 显示；开关，默认开启；命令执行中禁用。语义见 [../runtime-config.md](../runtime-config.md#windows-虚拟网卡) |
 | 排除网段 | 输入框，逗号分隔的前缀，等宽，宽 280 px；并入 `route_exclude_address` |
-| 排除 APNs | 开关；命令执行中禁用 |
+| 排除 APNs | 仅 macOS 显示；开关；命令执行中禁用 |
 | DNS 模式 | 下拉框：不设置、disabled、native、hijack；宽 220 px。不设置时不写 `dns_mode` |
 | DNS 地址 | 由地址按 [../runtime-config.md](../runtime-config.md#tun-入站) 的规则算出，每行一个，等宽；DNS 模式为 disabled 或算不出时为「无」 |
 | 系统 DNS | `SystemDnsState`：`error` 非空为红字原文；否则 `applied` 非空为服务名；`settled` 时为「无」；其余为「…」。仅 `Status.tun` 存在且 `dns_mode` ≠ `disabled` 时显示，Windows 上不显示（[../system-proxy.md](../system-proxy.md)） |

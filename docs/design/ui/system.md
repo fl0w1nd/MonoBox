@@ -14,7 +14,7 @@
 | `Connected` | 运行中 | 绿 |
 
 - 行：「Helper 版本」（`GetInfo.version`；已安装的 helperd 与 app 包内不同时附「可更新」）、「安装位置」（`/Library/Application Support/gpui-box/bin`；Windows 上为 `%ProgramFiles%\gpui-box\bin` 的完整路径；等宽）。
-- app 包内没有 Helper 文件时显示红字「未从 gpui-box.app 启动」（Windows 上为「gpui-box.exe 所在目录没有 helper 目录」），安装、重启与卸载按钮禁用。
+- 没有随应用提供的 Helper 文件时显示 `installer::NOT_SHIPPED`：macOS 为「未从 gpui-box.app 启动」，Windows 为「gpui-box.exe 所在目录没有 helper 目录」。概览安装卡片共用此状态来源；安装、重启与卸载按钮禁用。
 - 操作行：
 
 | 按钮 | 条件 | 样式 | 动作 |

@@ -37,3 +37,7 @@
 ## 动画
 
 所有展开、选中过渡使用同一个弹簧参数（`ui_spring`），不越过目标值。
+
+## 字体
+
+UI 字体沿用 gpui-component 的 `.SystemUIFont` 解析。在 Windows 上，GPUI 读取系统图标标题字体，读取失败时使用 Segoe UI；组件库将主题字体指向已解析的系统字体。等宽字体默认 Consolas，缺失时按 Cascadia Mono、Courier New、系统 UI 字体的顺序选择已安装字体。中文缺字由 DirectWrite 的系统字体回退处理，不把逗号分隔的字体列表作为单个字体族传入。macOS 保持系统 UI 字体和 Menlo。

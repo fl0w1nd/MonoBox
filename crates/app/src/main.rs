@@ -14,9 +14,11 @@ use app_state::helper::Helper;
 use app_state::profiles::Profiles;
 use app_state::remote::Downloader;
 use gpui_kit::{
-    App, AppContext, Bounds, Entity, Global, KeyBinding, Menu, MenuItem, QuitMode, SystemMenuType, TitlebarOptions,
-    WindowBounds, WindowOptions, point, px, size,
+    App, AppContext, Bounds, Entity, Global, KeyBinding, QuitMode, TitlebarOptions,
+    WindowBounds, WindowOptions, px, size,
 };
+#[cfg(not(windows))]
+use gpui_kit::{Menu, MenuItem, SystemMenuType, point};
 
 use crate::model::Model;
 use crate::view::MainView;
@@ -45,11 +47,12 @@ fn init_logging() {
 
 gpui_kit::actions!(gpui_box, [Hide, HideOthers, ShowAll, CloseWindow, Quit]);
 
-/// The app menu and its shortcuts; GPUI starts with an empty one (no Quit, no Cmd-W).
+/// Window shortcuts and the macOS application menu.
 fn install_menus(cx: &mut App) {
-    cx.on_action(|_: &Hide, cx| cx.hide());
-    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
-    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    #[cfg(not(windows))]
+    install_macos_menus(cx);
+    #[cfg(windows)]
+    cx.bind_keys([KeyBinding::new("ctrl-w", CloseWindow, None)]);
     cx.on_action(|_: &CloseWindow, cx| {
         // There is only the one window; it is not "active" while the app is in the background.
         // Deferred: an action from the menu or a key is dispatched inside that window's update.
@@ -59,6 +62,14 @@ fn install_menus(cx: &mut App) {
             });
         }
     });
+}
+
+/// GPUI starts with an empty menu (no Quit, no Cmd-W).
+#[cfg(not(windows))]
+fn install_macos_menus(cx: &mut App) {
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &Quit, cx| match cx.try_global::<AppModel>().map(|m| m.0.clone()) {
         Some(model) => model.update(cx, |m, cx| m.quit(cx)),
         None => cx.quit(),
@@ -98,10 +109,14 @@ pub fn show_window(model: Entity<Model>, cx: &mut App) {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(920.), px(640.))),
             // The sidebar runs up under the traffic lights; macOS still drags the window by the top.
+            // Windows draws its own caption buttons over the top edge.
             titlebar: Some(TitlebarOptions {
                 title: Some("gpui-box".into()),
                 appears_transparent: true,
+                #[cfg(not(windows))]
                 traffic_light_position: Some(point(px(16.), px(18.))),
+                #[cfg(windows)]
+                traffic_light_position: None,
             }),
             ..Default::default()
         };
@@ -111,6 +126,8 @@ pub fn show_window(model: Entity<Model>, cx: &mut App) {
 }
 
 fn main() {
+    #[cfg(windows)]
+    let Some((_instance, mut reopen)) = app_state::single_instance::acquire().expect("single instance") else { return };
     let last_panic = std::fs::read_to_string(panic_file()).ok();
     let _ = std::fs::remove_file(panic_file());
     init_logging();
@@ -133,13 +150,23 @@ fn main() {
     });
     app.run(move |cx| {
         gpui_kit::init(cx);
-        // Closing the window leaves the app in the menu bar; Quit is explicit.
+        // Closing the window leaves the application running in the tray.
         cx.set_quit_mode(QuitMode::Explicit);
         install_menus(cx);
         view::init(cx);
         let model = cx.new(|cx| Model::new(helper, core, profiles, downloader, last_panic.as_deref(), cx));
         let tray = tray::install(model.clone(), cx);
         cx.set_global(AppModel(model.clone(), tray));
+        #[cfg(windows)]
+        {
+            let model = model.downgrade();
+            cx.spawn(async move |cx| {
+                while reopen.recv().await.is_some() {
+                    let Some(model) = model.upgrade() else { break };
+                    cx.update(|cx| show_window(model, cx));
+                }
+            }).detach();
+        }
         show_window(model, cx);
     });
     drop(runtime);

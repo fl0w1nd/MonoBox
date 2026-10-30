@@ -1,4 +1,4 @@
-//! The menu bar icon: status, show window, the system proxy and tun switches, quit. The app keeps
+//! The tray icon: status, show window, the system proxy and tun switches, quit. The app keeps
 //! running here after its window is closed; quitting stops the core first.
 
 use gpui_kit::{App, AppContext, Context, Entity};
@@ -38,6 +38,8 @@ pub fn install(model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
     ])
     .expect("tray menu");
     let builder = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("gpui-box");
+    #[cfg(windows)]
+    let builder = builder.with_menu_on_left_click(false);
     #[cfg(target_os = "macos")]
     let builder = builder.with_icon_templated(icon(false));
     #[cfg(not(target_os = "macos"))]
@@ -55,6 +57,25 @@ pub fn install(model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
         Tray { icon, status, show, proxy, tun, quit, shown_running: None }
     });
     tray.update(cx, |tray, cx| tray.update(&model.read(cx).clone_view()));
+
+    #[cfg(windows)]
+    {
+        use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let icon_id = tray.read(cx).icon.id().clone();
+        TrayIconEvent::set_event_handler(Some(move |event| {
+            if matches!(event, TrayIconEvent::Click { id, button: MouseButton::Left, button_state: MouseButtonState::Up, .. } if id == icon_id) {
+                let _ = tx.send(());
+            }
+        }));
+        let model = model.downgrade();
+        cx.spawn(async move |cx| {
+            while rx.recv().await.is_some() {
+                let Some(model) = model.upgrade() else { break };
+                cx.update(|cx| crate::show_window(model, cx));
+            }
+        }).detach();
+    }
 
     let (weak_tray, weak_model) = (tray.downgrade(), model.downgrade());
     cx.spawn(async move |cx| {

@@ -496,7 +496,7 @@ fn menu(model: &Entity<Model>, profile: &Profile, at: &'static str, moves: Optio
                 .item(action("导出 JSON…", Icon::new(AppIcon::Export), Box::new(|m, id, _, cx| m.update(cx, |m, cx| m.export(id, cx)))))
                 .when(!builtin && id != DEFAULT_ID, |menu| {
                     let menu = menu.item(action(
-                        "在 Finder 中显示",
+                        if cfg!(windows) { "在资源管理器中显示" } else { "在 Finder 中显示" },
                         Icon::new(AnyIcon::FolderOpen),
                         Box::new(|m, id, _, cx| m.update(cx, |m, cx| m.reveal_profile(id, cx))),
                     ));

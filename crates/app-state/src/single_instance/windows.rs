@@ -1,0 +1,316 @@
+//! One GUI per Windows login session. A secondary process asks the first to reopen, then exits.
+
+use std::{io, ptr, sync::mpsc, thread, time::Duration};
+
+use super::{Gate, claim};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use windows_sys::Win32::{
+    Foundation::{
+        CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
+    },
+    System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
+    UI::WindowsAndMessaging::*,
+};
+
+const ID: &str = "dev.gpuibox.gui";
+const REOPEN: u32 = WM_APP + 1;
+
+struct Mutex(HANDLE);
+
+impl Drop for Mutex {
+    fn drop(&mut self) {
+        // SAFETY: this is the handle returned by CreateMutexW and it is closed once.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Holds the instance claim and notification window until the GUI has finished shutting down.
+pub struct Instance {
+    window: usize,
+    listener: Option<thread::JoinHandle<()>>,
+    _mutex: Mutex,
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        // SAFETY: the listener owns this window and destroys it on its own thread.
+        unsafe { PostMessageW(self.window as HWND, WM_CLOSE, 0, 0) };
+        if let Some(listener) = self.listener.take() {
+            let _ = listener.join();
+        }
+    }
+}
+
+/// `None` means an existing instance accepted the reopen request. No GUI state may be opened then.
+pub fn acquire() -> io::Result<Option<(Instance, UnboundedReceiver<()>)>> {
+    acquire_named(ID)
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+struct WindowsGate<'a>(&'a str);
+
+impl Gate for WindowsGate<'_> {
+    type Lease = Mutex;
+    fn try_claim(&self) -> io::Result<Option<Mutex>> {
+        let name = wide(&format!("Local\\{}", self.0));
+        // SAFETY: name is NUL-terminated. No initial ownership is requested; handle lifetime is the claim.
+        let (handle, error) = unsafe {
+            let handle = CreateMutexW(ptr::null(), 0, name.as_ptr());
+            (handle, GetLastError())
+        };
+        if handle.is_null() {
+            return Err(io::Error::from_raw_os_error(error as i32));
+        }
+        let mutex = Mutex(handle);
+        Ok((error != ERROR_ALREADY_EXISTS).then_some(mutex))
+    }
+    fn reopen(&self) -> io::Result<()> {
+        notify(self.0)
+    }
+}
+
+fn acquire_named(id: &str) -> io::Result<Option<(Instance, UnboundedReceiver<()>)>> {
+    let Some(mutex) = claim(&WindowsGate(id))? else {
+        return Ok(None);
+    };
+
+    let (requests, receiver) = unbounded_channel();
+    let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+    let id = id.to_owned();
+    let listener = thread::Builder::new()
+        .name("instance-listener".into())
+        .spawn(move || {
+            listen(&id, requests, ready_tx);
+        })?;
+    match ready_rx.recv().map_err(io::Error::other)? {
+        Ok(window) => Ok(Some((
+            Instance {
+                window,
+                listener: Some(listener),
+                _mutex: mutex,
+            },
+            receiver,
+        ))),
+        Err(error) => {
+            let _ = listener.join();
+            Err(error)
+        }
+    }
+}
+
+fn notify(id: &str) -> io::Result<()> {
+    let name = wide(id);
+    // The first process publishes the mutex before it creates the notification window.
+    for _ in 0..40 {
+        // SAFETY: both strings are NUL-terminated; FindWindowW returns a borrowed window handle.
+        let window = unsafe { FindWindowW(name.as_ptr(), name.as_ptr()) };
+        if !window.is_null() {
+            // SAFETY: the handle belongs to the primary process. The message has no pointer payload.
+            unsafe {
+                let mut pid = 0;
+                GetWindowThreadProcessId(window, &mut pid);
+                if pid != 0 {
+                    AllowSetForegroundWindow(pid);
+                }
+                let mut accepted = 0;
+                if SendMessageTimeoutW(
+                    window,
+                    REOPEN,
+                    0,
+                    0,
+                    SMTO_ABORTIFHUNG,
+                    10_000,
+                    &mut accepted,
+                ) == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                return if accepted == 1 {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("运行中的应用未接受窗口请求"))
+                };
+            }
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "运行中的应用未就绪",
+    ))
+}
+
+fn listen(id: &str, requests: UnboundedSender<()>, ready: mpsc::SyncSender<io::Result<usize>>) {
+    let name = wide(id);
+    // SAFETY: the class and window are created and destroyed on this thread. The sender stays
+    // on this stack until after the window is destroyed and no callback can access it.
+    unsafe {
+        let module = GetModuleHandleW(ptr::null());
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            hInstance: module,
+            lpszClassName: name.as_ptr(),
+            ..Default::default()
+        };
+        if RegisterClassW(&class) == 0 {
+            let _ = ready.send(Err(io::Error::last_os_error()));
+            return;
+        }
+        let window = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            name.as_ptr(),
+            name.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            module,
+            &requests as *const _ as _,
+        );
+        if window.is_null() {
+            let error = io::Error::last_os_error();
+            UnregisterClassW(name.as_ptr(), module);
+            let _ = ready.send(Err(error));
+            return;
+        }
+        if ready.send(Ok(window as usize)).is_ok() {
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+        if IsWindow(window) != 0 {
+            DestroyWindow(window);
+        }
+        UnregisterClassW(name.as_ptr(), module);
+    }
+}
+
+unsafe extern "system" fn window_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: WM_NCCREATE supplies a valid CREATESTRUCTW. Its sender pointer outlives the window.
+    // All other messages either use that pointer while the window lives or go to DefWindowProcW.
+    unsafe {
+        match message {
+            WM_NCCREATE => {
+                let create = &*(lparam as *const CREATESTRUCTW);
+                SetWindowLongPtrW(window, GWLP_USERDATA, create.lpCreateParams as isize);
+            }
+            REOPEN => {
+                let sender = GetWindowLongPtrW(window, GWLP_USERDATA) as *const UnboundedSender<()>;
+                return sender
+                    .as_ref()
+                    .is_some_and(|sender| sender.send(()).is_ok())
+                    as LRESULT;
+            }
+            WM_CLOSE => {
+                DestroyWindow(window);
+                return 0;
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                return 0;
+            }
+            _ => {}
+        }
+        DefWindowProcW(window, message, wparam, lparam)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name(test: &str) -> String {
+        format!("{ID}.test.{}.{test}", std::process::id())
+    }
+
+    #[test]
+    fn secondary_reopens_without_claiming_and_exit_releases_the_claim() {
+        let id = name("lifetime");
+        let (primary, mut requests) = acquire_named(&id).unwrap().unwrap();
+        assert!(acquire_named(&id).unwrap().is_none());
+        assert_eq!(requests.try_recv(), Ok(()));
+        assert!(acquire_named(&id).unwrap().is_none());
+        assert_eq!(requests.try_recv(), Ok(()));
+        drop(primary);
+        assert!(acquire_named(&id).unwrap().is_some());
+    }
+
+    #[test]
+    fn another_process_notifies_the_primary() {
+        let id = name("process");
+        let (_primary, mut requests) = acquire_named(&id).unwrap().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "single_instance::windows::tests::secondary_process",
+                "--nocapture",
+            ])
+            .env("GPUI_BOX_INSTANCE_TEST", &id)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert_eq!(requests.try_recv(), Ok(()));
+    }
+
+    #[test]
+    fn termination_releases_the_claim() {
+        let id = name("termination");
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "single_instance::windows::tests::primary_process",
+                "--nocapture",
+            ])
+            .env("GPUI_BOX_INSTANCE_TEST", &id)
+            .env("GPUI_BOX_INSTANCE_READY", &ready)
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !ready.exists() && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let started = ready.exists();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(started, "primary child did not become ready");
+        assert!(acquire_named(&id).unwrap().is_some());
+    }
+
+    #[test]
+    fn primary_process() {
+        if let (Ok(id), Some(ready)) = (
+            std::env::var("GPUI_BOX_INSTANCE_TEST"),
+            std::env::var_os("GPUI_BOX_INSTANCE_READY"),
+        ) {
+            let (_primary, _requests) = acquire_named(&id).unwrap().unwrap();
+            std::fs::write(ready, "ready").unwrap();
+            thread::sleep(Duration::from_secs(30));
+        }
+    }
+
+    #[test]
+    fn secondary_process() {
+        if let Ok(id) = std::env::var("GPUI_BOX_INSTANCE_TEST") {
+            assert!(acquire_named(&id).unwrap().is_none());
+        }
+    }
+}

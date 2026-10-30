@@ -192,8 +192,10 @@ name = "app"
 version = "0.1.0"
 dependencies = [
  "app-state",
+ "embed-resource",
  "gpui-kit",
  "helper-api",
+ "image",
  "logfile",
  "resvg 0.46.0",
  "rust-embed",

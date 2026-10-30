@@ -36,6 +36,50 @@ pub fn quiet_button(id: impl Into<ElementId>, cx: &App) -> Button {
             .active(theme.foreground.opacity(0.13)))
 }
 
+/// The Windows caption uses native hit testing for dragging and window controls.
+pub fn windows_title_bar(events: impl IntoElement, window: &Window, cx: &App) -> impl IntoElement {
+    use gpui_kit::WindowControlArea;
+    use gpui_kit::component::{ActiveTheme, IconName};
+    let theme = cx.theme();
+    let maximized = window.is_maximized();
+    let controls = [
+        ("window-minimize", "最小化", IconName::WindowMinimize, WindowControlArea::Min),
+        (
+            "window-maximize",
+            if maximized { "还原" } else { "最大化" },
+            if maximized { IconName::WindowRestore } else { IconName::WindowMaximize },
+            WindowControlArea::Max,
+        ),
+        ("window-close", "关闭", IconName::WindowClose, WindowControlArea::Close),
+    ];
+    h_flex()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h(px(34.))
+        .child(div().w(px(super::SIDEBAR_WIDTH + super::PAGE_PADDING)).h_full().window_control_area(WindowControlArea::Drag))
+        .child(events)
+        .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
+        .children(controls.into_iter().map(|(id, label, icon, area)| {
+            let close = area == WindowControlArea::Close;
+            h_flex()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .w(px(46.))
+                .h_full()
+                .flex_shrink_0()
+                .justify_center()
+                .text_color(theme.foreground)
+                .hover(|s| s.bg(if close { theme.danger } else { theme.secondary_hover })
+                    .text_color(if close { theme.danger_foreground } else { theme.foreground }))
+                .active(|s| s.bg(if close { theme.danger_active } else { theme.secondary_active }))
+                .window_control_area(area)
+                .child(Icon::new(icon).size(px(16.)))
+        }))
+}
+
 /// A raised, bordered push button for secondary actions in cards and dialogs.
 pub fn action_button(id: impl Into<ElementId>, cx: &App) -> Button {
     let theme = gpui_kit::component::ActiveTheme::theme(cx);

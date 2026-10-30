@@ -19,8 +19,8 @@
 
 - `Unreachable` 时标题下方显示 `error` 原文（等宽小字，宽 ≤ 560 px）。
 - 安装进行中按钮为「安装中…」并禁用。
-- app 包内没有 Helper 文件时按钮禁用，下方红字「未从 gpui-box.app 启动」。
-- 安装流程见 [../macos-helper.md](../macos-helper.md)。
+- 没有随应用提供的 Helper 文件时按钮禁用，红字状态与系统页共用 `installer::NOT_SHIPPED`（[system.md](system.md#gpui-box-helper)）。
+- 安装流程见 [../macos-helper.md](../macos-helper.md)、[../windows-helper.md](../windows-helper.md#安装)。
 
 ## 停止态
 

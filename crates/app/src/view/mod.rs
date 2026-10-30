@@ -335,7 +335,7 @@ impl MainView {
             .w(px(SIDEBAR_WIDTH))
             .flex_shrink_0()
             .h_full()
-            .pt(px(52.))
+            .pt(px(if cfg!(windows) { 16. } else { 52. }))
             .px_3()
             .pb_3()
             .gap_5()
@@ -573,6 +573,7 @@ impl Render for MainView {
             .aria_label("gpui-box")
             .size_full()
             .relative()
+            .when(cfg!(windows), |el| el.pt(px(34.)))
             .bg(widgets::window_background(theme))
             .text_color(theme.foreground)
             .children(widgets::window_glow(theme).map(|glow| div().absolute().inset_0().bg(glow)))
@@ -583,13 +584,18 @@ impl Render for MainView {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .pt(px(36.))
+                    .pt(px(if cfg!(windows) { 16. } else { 36. }))
                     .px(px(PAGE_PADDING))
                     .gap_4()
                     .child(div().relative().flex_1().min_h_0().children(pages))
                     // In the title bar, over the page title's left edge.
-                    .child(div().absolute().top(px(7.)).left(px(PAGE_PADDING)).child(events::capsule(&self.model, &m.events)))
+                    .when(cfg!(not(windows)), |el| {
+                        el.child(div().absolute().top(px(7.)).left(px(PAGE_PADDING)).child(events::capsule(&self.model, &m.events)))
+                    })
                     .children(self.toasts(m, theme)),
             )
+            .when(cfg!(windows), |el| {
+                el.child(widgets::windows_title_bar(events::capsule(&self.model, &m.events), window, cx))
+            })
     }
 }
