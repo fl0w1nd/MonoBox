@@ -161,7 +161,7 @@ launchd 任务与安装见 [macos-helper.md](macos-helper.md)。Windows 上的 S
 | `Unreachable(error)` | 连接、`GetInfo`、`Session` 或 `WatchStatus` 失败，或状态流结束；0.5 s 后重连 |
 | `Connected { version, status }` | `WatchStatus` 每推一次更新 `status` |
 
-每次连接在 `GetInfo` 之后打开 `Session`，连接结束时随之关闭。macOS 的 `WatchSystemProxy`、`WatchSystemDns` 在每次连接成功后重新订阅。Windows 系统代理状态由 [GUI 本地对账](system-proxy.md#windows)提供。
+每次连接在 `GetInfo` 之后打开 `Session`，连接结束时随之关闭。macOS 的 `WatchSystemProxy`、`WatchSystemDns` 在每次连接成功后重新订阅。Windows 上两者都不订阅：系统代理状态由 [GUI 本地对账](system-proxy.md#windows)提供，系统 DNS 无状态。
 
 GUI 退出（`Model::quit`）：已连接时调用 `Suspend`，成功后退出；失败时不退出，浮层显示 `退出失败：<原因>` 并显示窗口。未连接时不调用 `Suspend`。退出前调用 `Helper::restore_system_proxy`，Windows 的恢复顺序与崩溃恢复见[系统代理](system-proxy.md#windows)，macOS 此调用为空操作。GUI 崩溃时连接关闭，会话随之结束。
 

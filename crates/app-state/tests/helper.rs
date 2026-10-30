@@ -295,7 +295,10 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     // The mock has no bound overrides; Windows keeps its local proxy inactive.
     let applied_proxy = if cfg!(windows) { Some(0) } else { Some(1) };
     until("switched on", || switches(&helper) == Some(PROXY) && proxy_applied(&helper) == applied_proxy).await;
-    until("dns state", || helper.system_dns().borrow().as_ref().is_some_and(|d| d.applied == ["Wi-Fi"])).await;
+    // Windows does not subscribe to the system DNS.
+    let dns_applied = |helper: &Helper| helper.system_dns().borrow().as_ref().map(|d| d.applied.clone());
+    let wifi = if cfg!(windows) { None } else { Some(vec!["Wi-Fi".to_owned()]) };
+    until("dns state", || dns_applied(&helper) == wifi).await;
 
     // helperd dies and comes back (launchd KeepAlive) with the switches it saved.
     helperd.kill(&socket);

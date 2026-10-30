@@ -51,7 +51,10 @@ impl Helper {
         runtime.spawn(connect_loop(socket, connection_tx, client_tx));
         #[cfg(not(windows))]
         runtime.spawn(follow(client.clone(), proxy_tx, |mut c| async move { c.watch_system_proxy(Empty {}).await }));
+        #[cfg(not(windows))]
         runtime.spawn(follow(client.clone(), dns_tx, |mut c| async move { c.watch_system_dns(Empty {}).await }));
+        #[cfg(windows)]
+        drop(dns_tx);
         Self {
             connection,
             proxy,
@@ -73,6 +76,7 @@ impl Helper {
     }
 
     /// Where helperd put the tun inbound's DNS servers; `None` until connected.
+    /// Always `None` on Windows, where helperd does not set the system DNS.
     pub fn system_dns(&self) -> watch::Receiver<Option<SystemDnsState>> {
         self.dns.clone()
     }
@@ -164,6 +168,7 @@ async fn connect_loop(socket: PathBuf, connection: watch::Sender<Connection>, cl
 }
 
 /// Follows one of helperd's watch streams (`open`) while connected; `None` while not.
+#[cfg(not(windows))]
 async fn follow<T, F, Fut>(mut client: watch::Receiver<Option<Client>>, state: watch::Sender<Option<T>>, open: F)
 where
     F: Fn(Client) -> Fut,

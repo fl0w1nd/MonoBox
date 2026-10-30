@@ -332,7 +332,8 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         running.filter(|t| t.dns_address != dns_address).map(|t| none_or_joined(&t.dns_address)),
         theme,
     ));
-    if let Some(tun) = running {
+    // Windows has no system DNS state: the core sets the tun interface's DNS itself.
+    if let Some(tun) = running.filter(|_| cfg!(not(windows))) {
         if tun.dns_mode() != proto::DnsMode::Disabled {
             card = card.child(setting_row("系统 DNS", system_dns(m, theme), theme));
         }
