@@ -192,7 +192,6 @@ name = "app"
 version = "0.1.0"
 dependencies = [
  "app-state",
- "embed-resource",
  "gpui-kit",
  "helper-api",
  "image",
@@ -203,6 +202,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tray-icon",
+ "winres",
 ]
 
 [[package]]
@@ -3197,6 +3197,7 @@ dependencies = [
  "tracing-subscriber",
  "windows-service",
  "windows-sys 0.61.2",
+ "winres",
 ]
 
 [[package]]
@@ -8949,6 +8950,13 @@ checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "winres"
+version = "0.1.0"
+dependencies = [
+ "embed-resource",
 ]
 
 [[package]]

@@ -120,7 +120,9 @@ pub fn show_window(model: Entity<Model>, cx: &mut App) {
             }),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainView::new(model, window, cx))).expect("open window");
+        let (_window, _) = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainView::new(model, window, cx))).expect("open window");
+        #[cfg(windows)]
+        view::fonts::configure_window(_window, cx);
     }
     cx.activate(true);
 }

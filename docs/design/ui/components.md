@@ -40,4 +40,9 @@
 
 ## 字体
 
-UI 字体沿用 gpui-component 的 `.SystemUIFont` 解析。在 Windows 上，GPUI 读取系统图标标题字体，读取失败时使用 Segoe UI；组件库将主题字体指向已解析的系统字体。等宽字体默认 Consolas，缺失时按 Cascadia Mono、Courier New、系统 UI 字体的顺序选择已安装字体。中文缺字由 DirectWrite 的系统字体回退处理，不把逗号分隔的字体列表作为单个字体族传入。macOS 保持系统 UI 字体和 Menlo。
+| 平台 | 界面字体 | 等宽字体 | 中文回退 |
+|---|---|---|---|
+| Windows | Microsoft YaHei UI；缺失时使用 GPUI 解析的系统 UI 字体 | 由组件库选择：Consolas，缺失时依次选择 Cascadia Mono、Courier New、系统 UI 字体 | 窗口 Root 的 `TextStyle.font_fallbacks` 优先指定 Microsoft YaHei UI，其后由 DirectWrite 系统回退处理；页面、弹窗、配置编辑器均继承 |
+| macOS | 系统 UI 字体（`.SystemUIFont`） | Menlo | CoreText 系统回退，中文使用 PingFang SC |
+
+Windows 的界面字体写入全局主题及明暗两套主题配置，切换系统明暗或重新应用主题时保持一致。Microsoft YaHei UI 已安装时，界面与等宽文字的中文字体不随用户区域设置变化；等宽文字的拉丁字符仍由等宽字体绘制。字体可用性通过 GPUI 实际解析结果判断，不依赖本地化的字体族枚举名称。该字体缺失时，中文使用系统回退。

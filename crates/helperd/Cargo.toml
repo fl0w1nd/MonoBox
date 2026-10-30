@@ -44,3 +44,6 @@ serde_json.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+
+[build-dependencies]
+winres = { path = "../winres" }

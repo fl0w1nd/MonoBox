@@ -41,40 +41,5 @@ fn main() {
     IcoEncoder::new(fs::File::create(&path).expect("create app icon"))
         .encode_images(&frames)
         .expect("encode app icon");
-    let resource = out.join("app.rc");
-    // GPUI loads the executable's icon resource with ID 1 for its window class.
-    fs::write(
-        &resource,
-        format!(
-            "1 ICON \"{}\"\n",
-            path.display().to_string().replace('\\', "/")
-        ),
-    )
-    .expect("write icon resource");
-    if env::var("HOST").expect("HOST").contains("windows") {
-        embed_resource::compile(resource, embed_resource::NONE)
-            .manifest_optional()
-            .expect("compile icon resource");
-    } else {
-        let target = env::var("TARGET").expect("TARGET");
-        let compiler = env::var_os(format!("RC_{target}"))
-            .or_else(|| env::var_os(format!("RC_{}", target.replace('-', "_"))))
-            .or_else(|| env::var_os("RC"))
-            .unwrap_or_else(|| "llvm-rc".into());
-        let compiled = out.join("app.res");
-        let output = std::process::Command::new(compiler)
-            .arg("/no-preprocess")
-            .arg("/fo")
-            .arg(&compiled)
-            .arg("--")
-            .arg(resource)
-            .output()
-            .expect("run resource compiler");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        println!("cargo:rustc-link-arg={}", compiled.display());
-    }
+    winres::compile("gpui-box", "gpui-box", Some(&path));
 }

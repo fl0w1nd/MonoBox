@@ -7,6 +7,8 @@ mod connections;
 mod core;
 mod details;
 mod events;
+#[cfg(windows)]
+pub(crate) mod fonts;
 mod logs;
 mod network;
 mod overview;
@@ -49,8 +51,10 @@ pub(crate) fn content_width(window: &Window) -> Pixels {
     window.viewport_size().width - px(SIDEBAR_WIDTH + 2. * PAGE_PADDING)
 }
 
-/// Key bindings of the pages.
+/// Page key bindings and platform fonts.
 pub(crate) fn init(cx: &mut gpui_kit::App) {
+    #[cfg(windows)]
+    fonts::init(cx);
     logs::init(cx);
 }
 

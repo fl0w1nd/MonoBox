@@ -50,6 +50,7 @@ helperd ─┬─▶ lifecycle ──▶ singbox-config
 | `helperd` | 进程入口、gRPC 服务、`SingBox` 启动器、macOS `ScPreferencesStore`；Windows 的 SCM 服务、命名管道监听、安装子命令 | 否 |
 | `app-state` | 配置库、helperd 连接、Helper 安装、核心运行数据、事件判定、格式化、用户目录（`paths`）；Windows WinINet 读写与本地系统代理对账 | 否 |
 | `logfile` | GUI 与 helperd 共用的[日志文件写入](#日志) | 否 |
+| `winres` | app 与 helperd 构建脚本共用的 [Windows exe 资源](ui/icons.md#windows-exe-资源)生成（build-dependency） | 否 |
 | `app` | GPUI 视图、托盘、`Model`（app-state 到视图的映射） | 是 |
 
 `lifecycle` 以 trait 隔离进程与系统设置：`CoreLauncher`/`CoreProcess`（核心进程）、`SettingsStore`/`JournalStore`（网络服务设置与 journal），测试使用替身实现。macOS 实现：`helperd/src/core.rs`（`SingBox`）、`helperd/src/macos/settings_store.rs`（SCPreferences）、`app-state/src/installer/macos.rs`（osascript、`helper.sh`）。Windows 实现：`helperd/src/windows/`（SCM 服务、安装、目录 DACL）、`helperd/src/pipe.rs`（命名管道）、`app-state/src/installer/windows.rs`（`runas`）、`app-state/src/system_proxy/windows.rs`（WinINet）。`app-state` 仅在 Windows 生产构建中依赖 `lifecycle`；其他平台仅在测试本地对账逻辑时依赖。

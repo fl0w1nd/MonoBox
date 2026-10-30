@@ -25,6 +25,6 @@ tray-icon = "0.26"
 rust-embed = { version = "8", features = ["debug-embed"] }
 
 [build-dependencies]
-embed-resource = "3"
 image = { version = "0.25", default-features = false, features = ["ico"] }
 resvg = { version = "0.46", default-features = false }
+winres = { path = "../winres" }

@@ -37,3 +37,14 @@
 | `menubar.svg` | macOS 托盘 | 16×16 模板图像（黑色 + alpha）；面与面之间 0.8 单位缝。托盘用 resvg 栅格化为 36 px（显示 18 pt），图形 26 px（13 pt），四周各留 5 px。方形轮廓占满边界，比相邻的圆形、不规则图标显大，因此小于 16 pt |
 
 托盘图标在核心运行中时不透明，其余状态为 35% 不透明度。打包时编译 `AppIcon.icon`：[../../development/build.md](../../development/build.md#macos)。
+
+## Windows exe 资源
+
+`crates/winres` 供 app 与 helperd 的构建脚本共用，生成并编译 `.rc`。app 的图标与 `VERSIONINFO` 写入同一个资源文件；helper 只包含 `VERSIONINFO`。Windows 主机使用 embed-resource，非 Windows 主机交叉编译使用 llvm-rc，非 Windows 目标不生成资源。
+
+| exe | FileDescription / ProductName | InternalName | OriginalFilename |
+|---|---|---|---|
+| gpui-box.exe | gpui-box | gpui-box | gpui-box.exe |
+| gpui-box-helper.exe | GPUI-Box Helper | gpui-box-helper | gpui-box-helper.exe |
+
+任务管理器的应用分组名取自 `FileDescription`。`FileVersion`、`ProductVersion` 的字符串值为各 crate 的 `CARGO_PKG_VERSION` 原文，数字值为主版本、次版本、修订版本、0 四段。字符串表使用 `040904B0`（英语（美国）、Unicode），Translation 为 `0x0409, 1200`。sing-box.exe 的资源不由这些构建脚本生成。
