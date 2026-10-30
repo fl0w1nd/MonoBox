@@ -32,3 +32,10 @@
 | [system.md](design/ui/system.md) | 系统页 |
 | [events.md](design/ui/events.md) | 事件 |
 | [icons.md](design/ui/icons.md) | 图标 |
+
+## development
+
+| 文档 | 内容 |
+|---|---|
+| [build.md](development/build.md) | 构建、升级 gpui、更换核心 |
+| [windows-validation.md](development/windows-validation.md) | Windows 虚拟机验证环境 |

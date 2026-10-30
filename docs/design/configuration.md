@@ -61,4 +61,4 @@ GUI 管理用户的 sing-box 配置（profile）。实现：`crates/app-state/sr
 
 ## 运行中的配置变更
 
-见 [data-flow.md](data-flow.md#触发替换的-gui-事件)。
+见 [data-flow.md](data-flow.md#发送-apply-的-gui-事件)。

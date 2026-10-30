@@ -29,7 +29,7 @@
 | 字段 | 设置 | 清除 |
 |---|---|---|
 | `switches` | 目标开关：每次 `Apply` 收到时为请求的值；启动失败后为仍在运行的进程的开关（见[意图](#意图)），没有进程时皆关；helperd 启动时为意图中的值 | 核心自行退出 |
-| `requests` | 每次 `Apply` 加 1（系统设置据此重试，见 [system-proxy.md](system-proxy.md#对账)） | — |
+| `requests` | 每次 `Apply` 加 1（系统设置据此重试，见 [system-proxy.md](system-proxy.md#对账systemsetting)） | — |
 | `generation` | 每次创建进程（含回滚）加 1；helperd 重启后从 1 开始 | — |
 | `api` | 进入 `Started`；替换的校验期间保留 | 进程停止、退出 |
 | `pid` | 进程创建 | 进程停止、退出 |
