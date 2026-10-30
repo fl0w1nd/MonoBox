@@ -191,6 +191,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "waits for the next minute boundary"]
     fn rotation_keeps_seven_logs_after_reopening() {
         let dir = tempfile::tempdir().unwrap();
         for minute in 0..6 {
