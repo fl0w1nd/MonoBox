@@ -1,5 +1,5 @@
 //! The tray icon: status, show window, the system proxy and tun switches, quit. The app keeps
-//! running here after its window is closed; quitting stops the core first.
+//! running here after its window is closed; quitting follows the saved action or the user's choice.
 
 use gpui_kit::{App, AppContext, Context, Entity};
 use app_state::helper::Connection;

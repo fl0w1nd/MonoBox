@@ -14,7 +14,7 @@ use super::{Context, InboundRef, Report, Rewrite, TunChange, TunFacts, free_tag}
 use crate::{APNS_PREFIX, Config, DnsMode, Inbound, TunOverrides};
 
 /// Tag of the tun inbound added to a profile without one; suffixed when the profile uses it.
-pub const TUN_TAG: &str = "tun-in";
+const TUN_TAG: &str = "tun-in";
 
 pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
     let tun = &ctx.overrides.tun;

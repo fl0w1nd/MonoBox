@@ -3,12 +3,12 @@
 //! On macOS it runs as a root LaunchDaemon with KeepAlive. Owns the sing-box child and the system proxy,
 //! and serves the GUI of one user (the owner given at install) on a Unix socket.
 //!
-//! Startup puts back any proxy and DNS settings an earlier helperd left behind; the core starts
+//! Startup puts back proxy settings an earlier helperd left behind; the core starts
 //! only once the GUI opens a session. SIGTERM (launchctl bootout, the Background Items switch, shutdown) stops the core,
 //! which restores both first, and exits; the plist's ExitTimeOut must exceed that budget.
 //!
 //! On Windows it runs as an SCM service (LocalSystem) serving the GUI on a named pipe, and leaves
-//! the system proxy and DNS to the GUI.
+//! the system proxy to the GUI. The core manages its tun interface's DNS.
 
 use std::process::ExitCode;
 

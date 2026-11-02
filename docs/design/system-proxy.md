@@ -25,6 +25,8 @@ macOS 上核心不写系统代理和系统 DNS（[runtime-config.md](runtime-con
 
 journal 格式：`Journal { version: 1, spec, released, entries: [{service_id, service_name, original, applied, overwritten}] }`。每个条目保存最初原值、最近写入值及持久化的覆盖标记；`released` 表示 journal 由 `release` 留下，条目均为未标记的外部设置；空 journal 表示已接管但范围内没有服务。
 
+加载时版本不等于 `JOURNAL_VERSION` 按 journal 不可读处理：返回恢复记录错误，保留文件，不改写系统设置。
+
 ## 写入内容
 
 ### 系统代理
@@ -62,9 +64,9 @@ journal 格式：`Journal { version: 1, spec, released, entries: [{service_id, s
 3. 写入 journal（fsync），再按批次事务写入服务设置，回读校验。失败时尝试恢复并返回错误。
 4. 范围内没有服务时保留空 journal，之后覆盖新服务。
 
-### cover_new_services
+### 覆盖新服务
 
-对范围内不在 journal 中的服务保存原值、写 journal、写设置并回读校验。
+`enable` 与 `reconcile` 对范围内不在 journal 中的服务保存原值、写 journal、写设置并回读校验。
 
 ### restore
 

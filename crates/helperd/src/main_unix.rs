@@ -153,8 +153,8 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     );
     // The owner's presence is known before any session can open.
     helperd::follow_presence(core.clone(), helperd::macos::console::watch(args.owner_uid)).await;
-    proxy.spawn(core.status());
-    dns.spawn(core.status());
+    let proxy_task = proxy.spawn(core.status());
+    let dns_task = dns.spawn(core.status());
 
     if let Some(dir) = args.socket.parent() {
         std::fs::create_dir_all(dir)?;
@@ -175,9 +175,14 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         _ = int.recv() => Ok(()),
     };
     tracing::info!("shutting down");
+    proxy_task.abort();
+    dns_task.abort();
+    let _ = proxy_task.await;
+    let _ = dns_task.await;
     // Stops the core and keeps the running intent; the hooks restore the proxy and remove the
     // default resolver first.
     core.shutdown().await;
+    // Restores a journal without a running core, or retries a failed shutdown hook restore.
     if let Some(problem) = proxy.restore() {
         tracing::warn!(problem, "shutdown restore");
     }

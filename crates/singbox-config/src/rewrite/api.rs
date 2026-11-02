@@ -8,7 +8,7 @@ use super::{Context, Report, Rewrite, free_tag, listen};
 use crate::{ApiOverrides, Config, Service};
 
 /// Tag of the `api` service added to a profile without one; suffixed when the profile uses it.
-pub const API_SERVICE_TAG: &str = "gpui-box-api";
+const API_SERVICE_TAG: &str = "gpui-box-api";
 
 /// Keys of an `api` service the GUI owns, whether or not it sets them.
 const OWNED_KEYS: [&str; 5] = ["listen", "listen_port", "secret", "access_control_allow_origin", "access_control_allow_private_network"];

@@ -48,10 +48,6 @@ impl Bundled {
         FILES.iter().all(|f| dir.join(f).is_file()).then_some(Self { dir })
     }
 
-    pub fn dir(&self) -> &Path {
-        &self.dir
-    }
-
     /// Which installed binaries differ from the bundled ones. A missing installed file counts as
     /// different.
     pub fn compare(&self, installed_bin: &Path) -> io::Result<Outdated> {

@@ -8,7 +8,7 @@ use super::{Context, Report, Rewrite, free_tag, listen};
 use crate::{Config, Inbound, Overrides};
 
 /// Tag of the inbound added for the system proxy; suffixed when the profile uses it.
-pub const SYSTEM_PROXY_TAG: &str = "system-proxy";
+const SYSTEM_PROXY_TAG: &str = "system-proxy";
 
 pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
     for (index, inbound) in config.inbounds.iter_mut().enumerate().filter(|(_, inbound)| inbound.kind != "tun") {

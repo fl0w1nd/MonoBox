@@ -15,6 +15,10 @@ use lifecycle::state_file::JsonFile;
 use serde_json::Value;
 use tokio::sync::watch;
 
+fn proxy_port(status: &Status) -> Option<u16> {
+    status.overrides.as_ref().map(|o| o.proxy_port)
+}
+
 #[derive(Default)]
 struct World {
     next_pid: u32,
@@ -280,7 +284,7 @@ async fn the_system_proxy_switch_alone_keeps_the_running_core() {
 
     // Settings that are not the tun inbound's wait for the next process.
     let status = h.handle.apply(Some(profile("ok")), prefer(PORT + 1), BOTH).await.unwrap();
-    assert_eq!((status.generation, status.proxy_port()), (running.generation, running.proxy_port()));
+    assert_eq!((status.generation, proxy_port(&status)), (running.generation, proxy_port(&running)));
     assert_eq!(h.intent().last_good.unwrap().run.overrides, prefer(PORT));
 
     // The tun inbound's settings and the profile do not.
@@ -866,7 +870,7 @@ async fn the_proxy_inbound_gets_the_preferred_port_when_free() {
     let (listener, port) = occupied();
     drop(listener);
     let status = h.on(profile("ok"), prefer(port)).await.unwrap();
-    assert_eq!(status.proxy_port(), Some(port));
+    assert_eq!(proxy_port(&status), Some(port));
 }
 
 #[tokio::test(start_paused = true)]
@@ -874,12 +878,12 @@ async fn a_taken_preferred_port_steps_up_and_replacing_keeps_it() {
     let h = Harness::new().await;
     let (_listener, port) = occupied();
     let first = h.on(profile("ok"), prefer(port)).await.unwrap();
-    let fallback = first.proxy_port().unwrap();
+    let fallback = proxy_port(&first).unwrap();
     assert!(fallback > port, "the next free port up");
 
     let second = h.handle.apply(Some(profile("ok")), prefer(port), BOTH).await.unwrap();
     assert!(second.generation > first.generation);
-    assert_eq!(second.proxy_port(), Some(fallback), "the port the replaced core gave up");
+    assert_eq!(proxy_port(&second), Some(fallback), "the port the replaced core gave up");
 }
 
 #[tokio::test(start_paused = true)]
@@ -889,7 +893,7 @@ async fn a_preferred_port_the_profile_uses_itself_falls_back() {
     drop(listener);
     let own = format!(r#"{{"inbounds": [{{"type": "mixed", "listen_port": {port}}}], "outbounds": [{{"type": "direct", "tag": "ok"}}]}}"#);
     let status = h.on(own, prefer(port)).await.unwrap();
-    assert_ne!(status.proxy_port(), Some(port));
+    assert_ne!(proxy_port(&status), Some(port));
 }
 
 #[tokio::test(start_paused = true)]
@@ -904,7 +908,7 @@ async fn the_api_service_gets_the_settings_and_steps_around_the_proxy_port() {
     };
     let status = h.on(profile("ok"), overrides).await.unwrap();
     let endpoint = status.endpoint.clone().unwrap();
-    assert_eq!(status.proxy_port(), Some(port));
+    assert_eq!(proxy_port(&status), Some(port));
     assert!(endpoint.port > port, "the proxy inbound has the port");
     assert_eq!(endpoint.secret, "a".repeat(48));
     assert_eq!(status.overrides.unwrap().api.port, endpoint.port);

@@ -154,7 +154,7 @@ pub struct Status {
     pub requests: u64,
     /// Increases with every process start; results tagged with an older one are stale.
     pub generation: u64,
-    /// Set only while `Started`.
+    /// The running core's API, retained while checking a replacement profile.
     pub endpoint: Option<ApiEndpoint>,
     pub core_version: Option<String>,
     pub pid: Option<u32>,
@@ -168,13 +168,6 @@ pub struct Status {
     pub last_error: Option<String>,
     /// `Fatal` because the running core exited on its own, not because a start failed.
     pub crashed: bool,
-}
-
-impl Status {
-    /// Port of the system proxy inbound.
-    pub fn proxy_port(&self) -> Option<u16> {
-        self.overrides.as_ref().map(|o| o.proxy_port)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -549,6 +542,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             }
             empty_dir(&self.work_dir).map_err(error)?;
             tracing::info!("working directory cleaned");
+            return Ok(0);
         }
         dir_size(&self.work_dir).map_err(error)
     }

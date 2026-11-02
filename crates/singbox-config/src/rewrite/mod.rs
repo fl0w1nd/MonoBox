@@ -14,9 +14,7 @@ use serde_json::Value;
 
 use crate::{Config, DnsMode, Overrides};
 
-pub use api::API_SERVICE_TAG;
-pub use inbounds::SYSTEM_PROXY_TAG;
-pub use tun::{TUN_TAG, dns_address as tun_dns_address};
+pub use tun::dns_address as tun_dns_address;
 
 /// What one process start decides.
 #[derive(Debug, Clone)]
@@ -91,8 +89,8 @@ pub enum Rewrite {
     TunField { inbound: usize, change: TunChange },
     EnabledAutoDetectInterface,
     DisabledSetSystemProxy { inbound: usize },
-    RemovedLogOutput { output: String },
-    MovedCacheFile { from: Option<String>, to: String },
+    RemovedLogOutput,
+    MovedCacheFile { had_path: bool, to: String },
 }
 
 /// A value of the profile's tun inbound that the kept inbound does not keep.
@@ -126,9 +124,9 @@ impl std::fmt::Display for Rewrite {
             },
             Self::EnabledAutoDetectInterface => write!(f, "replace /route/auto_detect_interface true"),
             Self::DisabledSetSystemProxy { inbound } => write!(f, "remove /inbounds/{inbound}/set_system_proxy"),
-            Self::RemovedLogOutput { .. } => write!(f, "remove /log/output"),
-            Self::MovedCacheFile { from, to } => {
-                let op = if from.is_some() { "replace" } else { "add" };
+            Self::RemovedLogOutput => write!(f, "remove /log/output"),
+            Self::MovedCacheFile { had_path, to } => {
+                let op = if *had_path { "replace" } else { "add" };
                 write!(f, "{op} /experimental/cache_file/path {}", Value::from(to.as_str()))
             }
         }

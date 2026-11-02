@@ -4,7 +4,7 @@
 
 | 条件 | 内容 |
 |---|---|
-| Helper `NotInstalled` 或 `Unreachable` | 安装卡片 |
+| Helper `Connecting`、`NotInstalled` 或 `Unreachable` | 连接／安装卡片 |
 | 尚未收到核心的第一个 `SubscribeStatus` 采样（`Snapshot.traffic` 为空），含核心未运行和启动过程中 | 停止态 |
 | 已收到采样 | 运行态 |
 
@@ -14,6 +14,7 @@
 
 | 条件 | 图标 | 标题 | 按钮 |
 |---|---|---|---|
+| `Connecting` | 天蓝盾牌 | GPUI-Box Helper 连接中… | 重新安装（禁用） |
 | `NotInstalled` | 天蓝盾牌 | 安装 GPUI-Box Helper | 安装 |
 | `Unreachable(error)` | 黄色三角 | GPUI-Box Helper 未连接 | 重新安装 |
 

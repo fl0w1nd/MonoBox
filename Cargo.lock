@@ -1109,7 +1109,6 @@ version = "0.1.0"
 dependencies = [
  "prost",
  "thiserror 2.0.21",
- "tokio",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",

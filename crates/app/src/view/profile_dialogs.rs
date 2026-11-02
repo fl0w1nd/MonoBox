@@ -1,5 +1,4 @@
-//! The profiles page's dialogs, after sing-box for Apple's: new / edit (`NewProfileView`,
-//! `EditProfileView`), the content editor (`EditProfileContentView`) and the delete confirmation.
+//! The profiles page's new/edit form, content editor and delete confirmation.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -221,14 +220,13 @@ impl ProfileForm {
         }));
     }
 
-    /// Minutes between updates: empty means the default; at least the minimum.
+    /// The entered minutes between updates; empty is zero.
     fn interval_minutes(&self, cx: &App) -> Result<u32, SharedString> {
         let text = self.interval.read(cx).value();
         if text.trim().is_empty() {
-            return Ok(DEFAULT_INTERVAL_MINUTES);
+            return Ok(0);
         }
-        let minutes: u32 = text.trim().parse().map_err(|_| SharedString::from("更新间隔无效"))?;
-        Ok(minutes.max(MIN_INTERVAL_MINUTES))
+        text.trim().parse().map_err(|_| SharedString::from("更新间隔无效"))
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {

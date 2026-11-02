@@ -68,6 +68,11 @@ pub fn ago(ms: i64) -> String {
     }
 }
 
+/// How long ago a profile was updated: `刚刚更新`, `3 分钟前更新`.
+pub fn updated_ago(ms: i64) -> String {
+    format!("{}更新", ago(ms))
+}
+
 /// `850ms`, `12.4s`, `3m 05s`, `2h 07m`.
 pub fn duration(ms: i64) -> String {
     let ms = ms.max(0);
@@ -142,7 +147,6 @@ pub fn outbound_kind(kind: &str) -> String {
     name.into()
 }
 
-/// Milliseconds since the Unix epoch.
 /// Where a profile comes from; each place adds its own facts after it.
 pub fn profile_kind(profile: &crate::profiles::Profile) -> &'static str {
     match profile.remote() {
@@ -152,6 +156,7 @@ pub fn profile_kind(profile: &crate::profiles::Profile) -> &'static str {
     }
 }
 
+/// Milliseconds since the Unix epoch.
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
@@ -321,5 +326,18 @@ mod tests {
         assert_eq!(ago(3 * 60_000), "3 分钟前");
         assert_eq!(ago(2 * 3_600_000 + 5), "2 小时前");
         assert_eq!(ago(5 * 86_400_000), "5 天前");
+    }
+
+    #[test]
+    fn profile_update_age_steps() {
+        for (ms, expected) in [
+            (-1, "刚刚更新"),
+            (59_999, "刚刚更新"),
+            (3 * 60_000, "3 分钟前更新"),
+            (2 * 3_600_000, "2 小时前更新"),
+            (5 * 86_400_000, "5 天前更新"),
+        ] {
+            assert_eq!(updated_ago(ms), expected);
+        }
     }
 }

@@ -34,7 +34,7 @@ GUI 管理用户的 sing-box 配置（profile）。实现：`crates/app-state/sr
 | 编辑名称、来源设置 | `edit` | URL 改变时下载并 check |
 | 保存内容 | `write` | check |
 | 远程更新 | 下载 → `store_download` | check |
-| 复制为新配置 | `duplicate` | 无 |
+| 复制为新配置 | `duplicate` → `create` | 解析 |
 
 远程配置在创建时下载；下载或校验失败则不创建。
 
@@ -58,7 +58,7 @@ GUI 管理用户的 sing-box 配置（profile）。实现：`crates/app-state/sr
 
 - GUI 启动 5 s 后开始，每 60 s 检查一次。
 - 到期条件：`auto_update` 为 true，且距 `max(last_updated, 上次失败时间)` 不少于间隔。
-- 间隔：`interval_minutes` 为 0 取 60；小于 15 取 15。
+- 间隔：对话框只解析分钟数，空值保存为 0，非法值报错；默认值与下限由 `Remote::interval` 统一处理：0 取 60，非零且小于 15 取 15。
 - `Profiles::store_download` 判断内容是否改变；未变不写文件，`last_updated` 照常更新。`remote::should_reload` 只允许内容已变、配置被选中且核心运行中时重载。
 - 失败记录在内存（时间、原因），在列表行显示；手动更新失败时另以浮层显示操作与错误原文。
 - GUI 未运行时不更新。

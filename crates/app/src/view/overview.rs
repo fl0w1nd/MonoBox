@@ -46,7 +46,7 @@ pub fn overview(
     cx: &Context<MainView>,
 ) -> AnyElement {
     let page = v_flex().flex_1().min_h_0().gap_4();
-    if matches!(m.connection, Connection::NotInstalled | Connection::Unreachable(_)) {
+    if matches!(m.connection, Connection::Connecting | Connection::NotInstalled | Connection::Unreachable(_)) {
         return page.child(onboarding(model, m, theme)).into_any_element();
     }
     let Some(t) = m.runtime.traffic else {
@@ -367,12 +367,13 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         Connection::Unreachable(error) => Some(error.clone()),
         _ => None,
     };
-    let (icon, color, title, action, operation) = match unreachable {
-        Some(_) => (AnyIcon::TriangleAlert, theme.warning, "GPUI-Box Helper 未连接", "重新安装", "重新安装 GPUI-Box Helper"),
-        None => (AnyIcon::ShieldCheck, sky_color(), "安装 GPUI-Box Helper", "安装", "安装 GPUI-Box Helper"),
+    let (icon, color, title, action, operation) = match &m.connection {
+        Connection::Connecting => (AnyIcon::ShieldCheck, sky_color(), "GPUI-Box Helper 连接中…", "重新安装", "重新安装 GPUI-Box Helper"),
+        Connection::Unreachable(_) => (AnyIcon::TriangleAlert, theme.warning, "GPUI-Box Helper 未连接", "重新安装", "重新安装 GPUI-Box Helper"),
+        _ => (AnyIcon::ShieldCheck, sky_color(), "安装 GPUI-Box Helper", "安装", "安装 GPUI-Box Helper"),
     };
     let label = if m.helper_action == Some(crate::model::HelperAction::Install) { "安装中…" } else { action };
-    let can_install = m.helper_action.is_none() && m.bundled.is_some();
+    let can_install = m.helper_action.is_none() && m.bundled.is_some() && !matches!(m.connection, Connection::Connecting);
     let model = model.clone();
     let install = big_button(AnyIcon::Download, label, can_install)
         .id("install-helper")
@@ -594,7 +595,7 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
 fn summary(profile: &Profile) -> SharedString {
     let kind = format::profile_kind(profile);
     match profile.remote() {
-        Some(remote) => format!("{kind} · {}更新", format::ago(format::now_ms() - remote.last_updated)).into(),
+        Some(remote) => format!("{kind} · {}", format::updated_ago(format::now_ms() - remote.last_updated)).into(),
         None => kind.into(),
     }
 }

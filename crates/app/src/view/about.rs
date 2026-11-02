@@ -32,7 +32,7 @@ pub fn about(theme: &Theme) -> AnyElement {
                 .pt_4()
                 .pb_6()
                 .child(img(if theme.is_dark() { LOGO_DARK } else { LOGO }).size(px(72.)).mb_2())
-                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("GPUI Box"))
+                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("gpui-box"))
                 .child(div().text_sm().text_color(muted).child("sing-box 桌面客户端")),
         )
         .child(row("版本", env!("CARGO_PKG_VERSION").into()))

@@ -115,6 +115,6 @@ Windows 的 `local` DNS 使用 fork 的 `dns/transport/local/systemconfig/source
 | `EnabledAutoDetectInterface` | `replace /route/auto_detect_interface true` |
 | `DisabledSetSystemProxy { inbound }` | `remove /inbounds/<inbound>/set_system_proxy` |
 | `RemovedLogOutput` | `remove /log/output` |
-| `MovedCacheFile { from, to }` | `replace /experimental/cache_file/path "<to>"`；`from` 为空时 `add` |
+| `MovedCacheFile { had_path, to }` | `replace /experimental/cache_file/path "<to>"`；`had_path` 为假时 `add` |
 
 GUI 的覆写（`api` 服务的键、追加的服务和入站、写入原本没有的字段、并入列表）不产生记录；只有覆盖或删除用户写入的值时记录。

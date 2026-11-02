@@ -447,7 +447,7 @@ pub fn metric(text: &str, size: f32, color: Hsla, theme: &Theme) -> Div {
     h_flex()
         .items_baseline()
         .gap_1()
-        .child(div().text_size(px(size)).line_height(px(size * 1.15)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(value.to_owned()))
+        .child(div().text_size(px(size)).line_height(px(size * 1.15)).font_weight(FontWeight::SEMIBOLD).font_features(tabular()).text_color(color).child(value.to_owned()))
         .child(div().text_size(px((size * 0.46).max(11.))).font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(unit.to_owned()))
 }
 

@@ -9,7 +9,7 @@ pub const DEFAULT_PROXY_PORT: u16 = 7890;
 pub const DEFAULT_API_PORT: u16 = 9090;
 
 /// What the GUI sets in every profile it starts: the inbound the system proxy points at, the
-/// `api` service and the tun inbound. With the ports preferred (0: the default) in a Start, as
+/// `api` service and the tun inbound. With the ports preferred (0: the default) in an Apply, as
 /// bound in a status.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Overrides {

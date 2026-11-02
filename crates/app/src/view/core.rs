@@ -33,7 +33,7 @@ fn value(text: impl Into<gpui_kit::SharedString>, muted: bool, theme: &Theme) ->
 
 fn info(m: &Model, theme: &Theme) -> impl IntoElement {
     let installed = m.core_version();
-    // Before the helper is installed, the bundled core is what there is.
+    // Without a helper connection, show the bundled core's version.
     let version = match (&installed, &m.bundled_core) {
         (Some(v), _) => value(v.clone(), false, theme),
         (None, Some(v)) if !m.connected() => value(format!("{v}（内置）"), false, theme),

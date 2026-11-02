@@ -8,7 +8,7 @@ pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
     let Some(cache_file) = config.experimental.as_mut().and_then(|e| e.cache_file.as_mut()) else { return };
     let pinned = ctx.cache_file.to_string_lossy().into_owned();
     if cache_file.path.as_deref() != Some(pinned.as_str()) {
-        report.rewrites.push(Rewrite::MovedCacheFile { from: cache_file.path.take(), to: pinned.clone() });
+        report.rewrites.push(Rewrite::MovedCacheFile { had_path: cache_file.path.is_some(), to: pinned.clone() });
         cache_file.path = Some(pinned);
     }
 }
@@ -29,7 +29,7 @@ mod tests {
             out["experimental"],
             json!({"cache_file": {"path": CACHE_FILE, "enabled": true}, "clash_api": {"external_controller": "127.0.0.1:9090"}})
         );
-        assert_eq!(rewrites, [Rewrite::MovedCacheFile { from: Some("~/cache.db".into()), to: CACHE_FILE.into() }]);
+        assert_eq!(rewrites, [Rewrite::MovedCacheFile { had_path: true, to: CACHE_FILE.into() }]);
         assert_eq!(rewrites[0].to_string(), format!("replace /experimental/cache_file/path \"{CACHE_FILE}\""));
     }
 
@@ -37,7 +37,7 @@ mod tests {
     fn cache_file_without_path_is_pinned_too() {
         let (out, rewrites) = rewrite(r#"{"experimental": {"cache_file": {"enabled": true}}}"#);
         assert_eq!(out["experimental"]["cache_file"]["path"], CACHE_FILE);
-        assert_eq!(rewrites, [Rewrite::MovedCacheFile { from: None, to: CACHE_FILE.into() }]);
+        assert_eq!(rewrites, [Rewrite::MovedCacheFile { had_path: false, to: CACHE_FILE.into() }]);
         assert_eq!(rewrites[0].to_string(), format!("add /experimental/cache_file/path \"{CACHE_FILE}\""));
     }
 

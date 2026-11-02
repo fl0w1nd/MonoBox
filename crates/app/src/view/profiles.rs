@@ -241,7 +241,7 @@ fn source(m: &Model, profile: &Profile, theme: &Theme) -> AnyElement {
                         .child("更新失败"),
                 )
             }
-            (false, None) => div().child(format!("{}更新", format::ago(format::now_ms() - remote.last_updated))),
+            (false, None) => div().child(format::updated_ago(format::now_ms() - remote.last_updated)),
         }
     });
     h_flex()
@@ -348,7 +348,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, index: usize, visibl
         let (text, color): (String, Hsla) = match (updating, failure) {
             (true, _) => ("更新中…".into(), muted),
             (false, Some(_)) => ("更新失败".into(), theme.danger),
-            (false, None) => (format!("{}更新", format::ago(format::now_ms() - remote.last_updated)), muted),
+            (false, None) => (format::updated_ago(format::now_ms() - remote.last_updated), muted),
         };
         let tooltip: SharedString = match failure {
             Some(failure) => failure.text.clone().into(),

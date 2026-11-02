@@ -85,7 +85,7 @@ impl Helper for HelperService {
     }
 }
 
-pub fn to_proto(status: &supervisor::Status) -> proto::Status {
+fn to_proto(status: &supervisor::Status) -> proto::Status {
     use proto::CoreState as P;
     let state = match &status.state {
         CoreState::Stopped => P::Stopped,

@@ -264,15 +264,7 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
         !matches!(self.journal.load(), Ok(None))
     }
 
-    /// While owned, extends the settings to services that appeared since (network changes).
-    pub fn cover_new_services(&mut self) -> Result<Vec<String>, Error> {
-        match self.journal.load().map_err(Self::journal_error)? {
-            Some(mut journal) => self.add_services(&mut journal),
-            None => Ok(Vec::new()),
-        }
-    }
-
-    fn add_services(&mut self, journal: &mut Journal<T::Spec>) -> Result<Vec<String>, Error> {
+    fn add_services(&mut self, journal: &mut Journal<T::Spec>) -> Result<(), Error> {
         let known: BTreeSet<String> = journal.entries.iter().map(|e| e.service_id.clone()).collect();
         let mut added = Vec::new();
         for service in self.store.services().map_err(Self::store_error)? {
@@ -286,7 +278,7 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
             added.push(JournalEntry { service_id: service.id, service_name: service.name, original, applied, overwritten: false });
         }
         if added.is_empty() {
-            return Ok(Vec::new());
+            return Ok(());
         }
 
         // Write-ahead: the originals are durable before anything changes.
@@ -294,8 +286,7 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
         self.journal.save(journal).map_err(Self::journal_error)?;
 
         let changes: Vec<_> = added.iter().map(|e| (e.service_id.clone(), e.applied.clone())).collect();
-        self.write_verified(&changes, journal)?;
-        Ok(added.into_iter().map(|e| e.service_name).collect())
+        self.write_verified(&changes, journal)
     }
 
     /// Puts back owned originals, marking foreign services unless the journal was released.
@@ -670,8 +661,10 @@ mod tests {
         store.services.insert("usb".into(), ("USB LAN".into(), Dict::new()));
 
         let mut proxy = Proxy::new(&mut store, &mut journal);
-        assert_eq!(proxy.cover_new_services().unwrap(), ["USB LAN"]);
-        assert!(proxy.cover_new_services().unwrap().is_empty());
+        let (applied, overwritten) = proxy.reconcile(&spec()).unwrap();
+        assert_eq!(applied, ["Ethernet", "Wi-Fi", "USB LAN"]);
+        assert!(overwritten.is_empty());
+        assert_eq!(proxy.reconcile(&spec()).unwrap(), (applied, overwritten));
         proxy.restore().unwrap();
         assert_eq!(store.dict("usb"), json!({}));
     }

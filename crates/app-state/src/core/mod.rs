@@ -191,19 +191,9 @@ impl Core {
     }
 
     pub fn select(&self, group: String, item: String) -> impl Future<Output = Result<(), String>> + 'static {
-        let shared = self.shared.clone();
-        let request = proto::SelectOutboundRequest { group_tag: group.clone(), outbound_tag: item.clone() };
+        let request = proto::SelectOutboundRequest { group_tag: group, outbound_tag: item };
         let call = self.call(move |mut c| async move { c.select_outbound(request).await });
-        async move {
-            call.await?;
-            // The core pushes the change too; this only saves a frame of the old selection.
-            shared.snapshot.send_modify(|s| {
-                if let Some(g) = s.groups.iter_mut().find(|g| g.tag == group) {
-                    g.selected = item;
-                }
-            });
-            Ok(())
-        }
+        async move { call.await.map(drop) }
     }
 
     /// Tests a group's members (or a single outbound). Returns once the core has started the
@@ -339,7 +329,7 @@ async fn follow(
     }
 }
 
-/// Connects and keeps the three subscriptions alive until aborted (the core went away).
+/// Connects and keeps the five subscriptions alive until aborted (the core went away).
 async fn run_session(target: Target, shared: Arc<Shared>, client_tx: Arc<watch::Sender<Option<core_client::Client>>>) {
     let client = loop {
         match core_client::connect(target.port, &target.secret, CONNECT_TIMEOUT).await {

@@ -168,9 +168,10 @@ helperd 启动时读取一次作为初值，在第一个会话之前交给 super
 
 退出（SIGTERM、SIGINT）：
 
-1. 打断进行中的启动（见上），停止核心（`core_going_down(Shutdown)`），意图不变。
-2. 再次恢复系统代理。
-3. 删除 socket。
+1. 取消系统代理对账与默认 resolver 跟随任务，并等待它们结束。
+2. 打断进行中的启动（见上），停止核心（`core_going_down(Shutdown)`），意图不变。
+3. 恢复遗留系统代理 journal；无运行核心时也执行，并重试钩子中失败的恢复。
+4. 删除 socket。
 
 launchd 任务与安装见 [macos-helper.md](macos-helper.md)。
 
