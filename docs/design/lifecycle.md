@@ -12,6 +12,8 @@
 
 ## 状态
 
+状态图：[core-states.drawio](diagrams/core-states.drawio)；时序：[sequences.md](diagrams/sequences.md)。
+
 | `CoreState` | 含义 |
 |---|---|
 | `Stopped` | 无核心进程 |

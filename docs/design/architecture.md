@@ -18,7 +18,7 @@ GUI ──UDS gRPC gpuibox.helper.v1.Helper──▶ helperd ──fork/exec，�
  └──h2c gRPC daemon.StartedService，127.0.0.1:<API 端口>，Bearer <secret>────────┘
 ```
 
-Windows 上 GUI 经命名管道 `\\.\pipe\gpui-box-helper` 连接 helperd，自己通过 WinINet 写系统代理；其余相同。
+Windows 上 GUI 经命名管道 `\\.\pipe\gpui-box-helper` 连接 helperd，自己通过 WinINet 写系统代理；其余相同。两个平台的组件与交互：[external-interactions.drawio](diagrams/external-interactions.drawio)。
 
 ## 通道
 

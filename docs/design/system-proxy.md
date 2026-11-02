@@ -81,6 +81,8 @@ journal 格式：`Journal { version: 1, spec, entries: [{service_id, service_nam
 
 ## 对账（`SystemSetting`）
 
+每个服务的归属变化：[proxy-ownership.drawio](diagrams/proxy-ownership.drawio)。
+
 状态变化和每 5 s 触发：
 
 | 条件 | 动作 |

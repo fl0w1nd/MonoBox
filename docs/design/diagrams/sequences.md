@@ -1,0 +1,73 @@
+# 时序图
+
+开关、hook 与系统设置的时序，macOS。Windows 的差异见 [external-interactions.drawio](external-interactions.drawio)。
+
+## 打开与换配置
+
+```mermaid
+sequenceDiagram
+  participant G as GUI
+  participant S as supervisor
+  participant P as 系统代理对账
+  participant D as 默认 resolver
+  participant C as 核心
+  participant X as 系统设置
+  Note over G,X: 打开系统代理（Stopped，有会话，属主在场）
+  G->>S: Apply(系统代理 开)
+  S->>S: requests+1，commit 开关，发布 Status（仍 Stopped）
+  S-->>P: Stopped + 开关开：holding() 为假，不动
+  S->>C: sing-box check（Checking）
+  S->>C: spawn（Starting，generation=g）
+  S->>C: GetVersion 轮询
+  C-->>S: 版本
+  S-->>P: Started(g)
+  P->>X: enable：先写 journal，再写代理（settled）
+  S-->>D: Started(g)，tun 回答 DNS
+  D->>X: 设置默认 resolver
+  S-->>G: Apply 返回，Status 流
+  Note over G,X: 换配置（Started(g)）
+  G->>S: Apply(新配置)
+  S->>C: sing-box check（Checking，对账不动）
+  S->>P: hook Replace(g)：设置保留，g 记为 dead
+  S->>D: hook Replace(g)：删除 resolver
+  S->>C: 终止旧进程（Replacing），spawn（g+1）
+  C-->>S: GetVersion 成功
+  S-->>P: Started(g+1)：reconcile 改端口
+  S-->>D: Started(g+1)：设置 resolver
+  S-->>G: Apply 返回
+```
+
+## 停止
+
+```mermaid
+sequenceDiagram
+  participant G as GUI
+  participant S as supervisor
+  participant P as 系统代理对账
+  participant D as 默认 resolver
+  participant C as 核心
+  Note over G,C: 关闭开关：Apply(皆关)
+  G->>S: Apply(皆关)
+  S-->>P: commit 开关皆关并发布：release（写回原值，清除标记）
+  S->>P: hook Stop(g)：holding() 时 restore（与 release 先后不定）
+  S->>D: hook Stop(g)：删除 resolver
+  S->>C: SIGTERM（Stopping），超时 SIGKILL
+  S-->>G: settle：Stopped
+  Note over G,C: Suspend · 属主离开：开关保留
+  G->>S: Suspend（退出时选择停止）
+  S->>P: hook Stop(g)：restore（外部改动加标记）
+  S->>D: hook Stop(g)：删除 resolver
+  S->>C: SIGTERM（Stopping）
+  S-->>P: Stopped + 开关开：holding() 为假，不动
+  Note over G,C: 核心自行退出
+  C-->>S: 进程退出
+  S->>P: hook Exited(g)：restore
+  S->>D: hook Exited(g)：删除 resolver
+  S-->>P: commit 开关皆关，Fatal：release（清除标记）
+  S-->>G: Fatal，last_error
+  Note over G,C: helperd 退出（SIGTERM）
+  S->>P: hook Shutdown(g)：restore
+  S->>D: hook Shutdown(g)：删除 resolver
+  S->>C: SIGTERM，intent 保留开关
+  S->>P: proxy.restore()，删除 socket
+```

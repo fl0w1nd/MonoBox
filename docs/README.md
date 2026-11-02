@@ -15,6 +15,17 @@
 | [macos-helper.md](design/macos-helper.md) | Helper 的标识、launchd 任务、安装与卸载 |
 | [windows-helper.md](design/windows-helper.md) | Windows 上 Helper 的标识、SCM 服务、命名管道、Job Object、安装与卸载 |
 
+## design/diagrams
+
+`.drawio` 文件用 draw.io 打开。
+
+| 文件 | 内容 |
+|---|---|
+| [core-states.drawio](design/diagrams/core-states.drawio) | 核心状态机与钩子 |
+| [sequences.md](design/diagrams/sequences.md) | 打开、换配置、停止的时序（macOS） |
+| [proxy-ownership.drawio](design/diagrams/proxy-ownership.drawio) | 系统代理：每个网络服务的归属 |
+| [external-interactions.drawio](design/diagrams/external-interactions.drawio) | GUI、helperd、核心与系统设置的交互，macOS 与 Windows |
+
 ## design/ui
 
 | 文档 | 内容 |
