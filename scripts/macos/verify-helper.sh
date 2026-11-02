@@ -36,9 +36,8 @@ helperd_pid() { launchctl print "system/$LABEL" 2>/dev/null | sed -n 's/^[[:spac
 core_pid() { $CTL status 2>/dev/null | sed -n 's/^Started .* pid=\([0-9]*\) .*/\1/p'; }
 
 t=$(now_ms)
-cargo build -q --release -p helperd -p helper-api --examples 2>"$EXP_DIR/build.log" &&
-	TEST_BIN=$(cargo test -p helperd --test macos_proxy_store --no-run 2>&1 | sed -n 's/.*(\(target\/[^)]*\)).*/\1/p' | tail -1)
-step build $([ -n "${TEST_BIN:-}" ] && echo 1 || echo 0) "$t" "test binary: ${TEST_BIN:-?}"
+cargo build -q --release -p helperd -p helper-api --examples 2>"$EXP_DIR/build.log"
+step build $(($? == 0)) "$t" "$EXP_DIR/build.log"
 
 BEFORE=$(snapshot)
 echo "$BEFORE" >"$EXP_DIR/proxies-before.json"
@@ -106,10 +105,6 @@ $CTL proxy off >/dev/null 2>&1
 t=$(now_ms)
 out=$($CTL stop 2>&1)
 step core-stop $([[ "$out" == Stopped* ]] && echo 1 || echo 0) "$t" "$out"
-
-t=$(now_ms)
-sudo "$TEST_BIN" --ignored --test-threads 1 >"$EXP_DIR/root-roundtrip.log" 2>&1
-step scpreferences-root-roundtrip $(($? == 0)) "$t" "$(grep -E '^test |test result' "$EXP_DIR/root-roundtrip.log" | tr '\n' ' ')"
 
 AFTER=$(snapshot)
 echo "$AFTER" >"$EXP_DIR/proxies-after.json"

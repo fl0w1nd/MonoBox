@@ -10,35 +10,27 @@
 
 use std::ffi::{CStr, c_char, c_int};
 
-use core_foundation::array::CFArray;
-use core_foundation::base::{CFType, TCFType};
-use core_foundation::boolean::CFBoolean;
-use core_foundation::dictionary::CFDictionary;
-use core_foundation::number::CFNumber;
-use core_foundation::string::CFString;
-use core_foundation_sys::base::{Boolean, CFAllocatorRef, CFTypeRef, kCFAllocatorDefault};
-use core_foundation_sys::dictionary::CFDictionaryRef;
-use core_foundation_sys::number::CFNumberIsFloatType;
-use core_foundation_sys::string::CFStringRef;
 use lifecycle::service_settings::{Dict, NetworkService, SettingsStore, StoreError};
 use serde_json::{Map, Number, Value};
+use system_configuration::core_foundation::array::CFArray;
+use system_configuration::core_foundation::base::{Boolean, CFType, TCFType, kCFAllocatorDefault};
+use system_configuration::core_foundation::boolean::CFBoolean;
+use system_configuration::core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+use system_configuration::core_foundation::number::{CFNumber, CFNumberIsFloatType};
+use system_configuration::core_foundation::string::{CFString, CFStringRef};
+use system_configuration::preferences::SCPreferences;
+use system_configuration::sys::network_configuration::{SCNetworkServiceCopy, SCNetworkServiceGetName};
+use system_configuration::sys::preferences::{
+    SCPreferencesApplyChanges, SCPreferencesCommitChanges, SCPreferencesCreate, SCPreferencesGetValue, SCPreferencesLock, SCPreferencesRef,
+    SCPreferencesUnlock,
+};
 
-#[allow(non_camel_case_types)]
-type SCPreferencesRef = CFTypeRef;
-
+// system-configuration-sys does not provide these bindings.
 #[link(name = "SystemConfiguration", kind = "framework")]
 unsafe extern "C" {
-    fn SCPreferencesCreate(allocator: CFAllocatorRef, name: CFStringRef, prefs_id: CFStringRef) -> SCPreferencesRef;
-    fn SCPreferencesLock(prefs: SCPreferencesRef, wait: Boolean) -> Boolean;
-    fn SCPreferencesUnlock(prefs: SCPreferencesRef) -> Boolean;
-    fn SCPreferencesCommitChanges(prefs: SCPreferencesRef) -> Boolean;
-    fn SCPreferencesApplyChanges(prefs: SCPreferencesRef) -> Boolean;
-    fn SCPreferencesGetValue(prefs: SCPreferencesRef, key: CFStringRef) -> CFTypeRef;
     fn SCPreferencesPathGetValue(prefs: SCPreferencesRef, path: CFStringRef) -> CFDictionaryRef;
     fn SCPreferencesPathSetValue(prefs: SCPreferencesRef, path: CFStringRef, value: CFDictionaryRef) -> Boolean;
     fn SCPreferencesPathRemoveValue(prefs: SCPreferencesRef, path: CFStringRef) -> Boolean;
-    fn SCNetworkServiceCopy(prefs: SCPreferencesRef, service_id: CFStringRef) -> CFTypeRef;
-    fn SCNetworkServiceGetName(service: CFTypeRef) -> CFStringRef;
     fn SCError() -> c_int;
     fn SCErrorString(status: c_int) -> *const c_char;
 }
@@ -57,21 +49,21 @@ fn sc_ok(ok: Boolean, what: &str) -> Result<(), StoreError> {
     if ok != 0 { Ok(()) } else { Err(sc_error(what)) }
 }
 
-struct Session(CFType);
+struct Session(SCPreferences);
 
 impl Session {
     fn open() -> Result<Self, StoreError> {
         let name = CFString::from_static_string("gpui-box-helperd");
-        // SAFETY: Create returns a +1 reference (or NULL), owned by the CFType from here on.
+        // SAFETY: Create returns a +1 reference (or NULL), owned by SCPreferences from here on.
         let prefs = unsafe { SCPreferencesCreate(kCFAllocatorDefault, name.as_concrete_TypeRef(), std::ptr::null()) };
         if prefs.is_null() {
             return Err(sc_error("SCPreferencesCreate"));
         }
-        Ok(Self(unsafe { CFType::wrap_under_create_rule(prefs) }))
+        Ok(Self(unsafe { SCPreferences::wrap_under_create_rule(prefs) }))
     }
 
     fn raw(&self) -> SCPreferencesRef {
-        self.0.as_CFTypeRef()
+        self.0.as_concrete_TypeRef()
     }
 
     fn value(&self, key: &str) -> Option<CFType> {
