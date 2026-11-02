@@ -73,7 +73,7 @@ if (mode === "exec") {
   const ps = process.argv[3] ?? "whoami; hostname; Get-ChildItem \\\\Mac\\Home | Select-Object -First 5 -ExpandProperty Name";
   const r = await c.call("command/exec", {
     command: ["powershell.exe", "-NoProfile", "-Command", ps],
-    timeoutMs: 30000,
+    timeoutMs: Number(process.env.CX_TIMEOUT ?? 30000),
     sandboxPolicy: process.env.CX_FULL ? { type: "dangerFullAccess" } : { type: "readOnly", networkAccess: false },
   });
   log("command/exec ->", JSON.stringify(r, null, 2));
