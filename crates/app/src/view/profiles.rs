@@ -87,7 +87,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
     let id = profile.id;
     let name: SharedString = profile.name.clone().into();
     let (icon, color) = kind_icon(profile);
-    let updating = m.updating.contains(&id);
+    let updating = m.updates.is_updating(id);
     let preview = m.preview.as_ref().filter(|p| p.id == id);
     let check = preview.filter(|p| p.outline.is_ok()).map(|p| check_capsule(p.check.as_ref(), theme));
 
@@ -229,7 +229,7 @@ fn source(m: &Model, profile: &Profile, theme: &Theme) -> AnyElement {
     }
     let status = profile.remote().map(|remote| {
         let id = profile.id;
-        match (m.updating.contains(&id), m.update_errors.get(&id)) {
+        match (m.updates.is_updating(id), m.updates.error(id)) {
             (true, _) => div().child("更新中…"),
             (false, Some(failure)) => {
                 let reason = failure.text.clone();
@@ -265,7 +265,7 @@ fn others(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &App) -> AnyEleme
             .px_2p5()
             .icon(Icon::new(IconName::RefreshCw))
             .label("全部更新")
-            .disabled(remotes().all(|p| m.updating.contains(&p.id)))
+            .disabled(remotes().all(|p| m.updates.is_updating(p.id)))
             .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.update_all(cx)))
     });
     let model_ = model.clone();
@@ -315,8 +315,8 @@ fn others(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &App) -> AnyEleme
 fn row(model: &Entity<Model>, m: &Model, profile: &Profile, index: usize, visible: &[&Profile], theme: &Theme, cx: &App) -> AnyElement {
     let muted = theme.muted_foreground;
     let id = profile.id;
-    let updating = m.updating.contains(&id);
-    let failure = m.update_errors.get(&id);
+    let updating = m.updates.is_updating(id);
+    let failure = m.updates.error(id);
     let name: SharedString = profile.name.clone().into();
     let group = SharedString::from(format!("profile-row-{index}"));
     let (icon, color) = kind_icon(profile);
@@ -351,7 +351,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, index: usize, visibl
             (false, None) => (format!("{}更新", format::ago(format::now_ms() - remote.last_updated)), muted),
         };
         let tooltip: SharedString = match failure {
-            Some(failure) => failure.text.clone(),
+            Some(failure) => failure.text.clone().into(),
             None => format!("上次更新：{}", format::date_time(remote.last_updated)).into(),
         };
         div()

@@ -82,6 +82,18 @@ pub enum QuitAction {
     Keep,
 }
 
+/// Stops, keeps the core, or asks according to the current quit state and saved action.
+pub fn quit_choice(quitting: bool, running: bool, action: QuitAction) -> Option<bool> {
+    if quitting || !running {
+        return Some(true);
+    }
+    match action {
+        QuitAction::Ask => None,
+        QuitAction::Stop => Some(true),
+        QuitAction::Keep => Some(false),
+    }
+}
+
 /// A secret for the `api` service: 16 random bytes in hex.
 pub fn new_secret() -> String {
     let mut bytes = [0u8; 16];
@@ -505,6 +517,15 @@ mod tests {
 
     fn names(profiles: &Profiles) -> Vec<String> {
         profiles.list().into_iter().map(|p| p.name).collect()
+    }
+
+    #[test]
+    fn quit_choice_covers_saved_actions_and_runtime_states() {
+        for (action, running_choice) in [(QuitAction::Ask, None), (QuitAction::Stop, Some(true)), (QuitAction::Keep, Some(false))] {
+            for (quitting, running, expected) in [(false, true, running_choice), (false, false, Some(true)), (true, true, Some(true)), (true, false, Some(true))] {
+                assert_eq!(quit_choice(quitting, running, action), expected, "{action:?}, quitting={quitting}, running={running}");
+            }
+        }
     }
 
     #[test]

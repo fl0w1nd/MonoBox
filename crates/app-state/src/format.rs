@@ -1,5 +1,7 @@
 //! Display text for sizes, rates and times.
 
+use crate::core::connections::Connection;
+
 pub use lifecycle::service_settings::spaced;
 
 /// `1023 B`, `1.0 KB`, `12.3 MB`, `1.50 GB`: three significant digits, binary units.
@@ -154,9 +156,102 @@ pub fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
+/// How long it has been open: whole seconds while it runs, the real span once closed.
+pub fn age(c: &Connection, now: i64) -> String {
+    match c.closed_at {
+        Some(closed) => duration(closed - c.created_at),
+        None => elapsed(elapsed_seconds(c.created_at, now)),
+    }
+}
+
+/// `TCP/TLS`, or just `TCP` when nothing was sniffed.
+pub fn protocol(c: &Connection) -> String {
+    let mut s = c.network.to_uppercase();
+    if !c.protocol.is_empty() {
+        s.push('/');
+        s.push_str(&c.protocol.to_uppercase());
+    }
+    s
+}
+
+/// `TCP · TLS · IPv4`.
+pub fn protocol_long(c: &Connection) -> String {
+    let ip = (c.ip_version > 0).then(|| format!("IPv{}", c.ip_version));
+    [Some(c.network.to_uppercase()), Some(c.protocol.to_uppercase()), ip]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// A tag with its type: `香港 01 · VLESS`.
+pub fn labelled(tag: &str, kind: &str) -> String {
+    match (tag.is_empty(), kind.is_empty()) {
+        (true, _) => String::new(),
+        (false, true) => tag.to_owned(),
+        (false, false) => format!("{tag} · {}", outbound_kind(kind)),
+    }
+}
+
+/// The outbound chain (`节点选择 → 自动 → 香港 01`), or the outbound alone.
+pub fn route(c: &Connection) -> String {
+    if c.chain.is_empty() { c.outbound.clone() } else { c.chain.join(" → ") }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn connection() -> Connection {
+        Connection {
+            id: "c".into(), created_at: 10_800, closed_at: None, network: "tcp".into(), ip_version: 0,
+            source: String::new(), destination: String::new(), domain: String::new(), protocol: String::new(),
+            inbound: String::new(), inbound_type: String::new(), user: String::new(), from_outbound: String::new(),
+            outbound: "香港 01".into(), outbound_type: "vless".into(), chain: Vec::new(), rule: String::new(),
+            process: None, up_total: 0, down_total: 0, up: 0, down: 0,
+        }
+    }
+
+    #[test]
+    fn connection_protocol_labels() {
+        let mut c = connection();
+        for (network, protocol_name, ip_version, short, long) in [
+            ("tcp", "tls", 4, "TCP/TLS", "TCP · TLS · IPv4"),
+            ("udp", "quic", 6, "UDP/QUIC", "UDP · QUIC · IPv6"),
+            ("tcp", "", 0, "TCP", "TCP"),
+            ("", "dns", 4, "/DNS", "DNS · IPv4"),
+            ("", "", 0, "", ""),
+        ] {
+            c.network = network.into();
+            c.protocol = protocol_name.into();
+            c.ip_version = ip_version;
+            assert_eq!(protocol(&c), short);
+            assert_eq!(protocol_long(&c), long);
+        }
+    }
+
+    #[test]
+    fn connection_tags_and_routes() {
+        for (tag, kind, expected) in [("", "vless", ""), ("香港 01", "", "香港 01"), ("香港 01", "vless", "香港 01 · VLESS"), ("自动", "urltest", "自动 · URLTest")] {
+            assert_eq!(labelled(tag, kind), expected);
+        }
+        let mut c = connection();
+        assert_eq!(route(&c), "香港 01");
+        c.chain = vec!["节点选择".into(), "自动".into(), "香港 01".into()];
+        assert_eq!(route(&c), "节点选择 → 自动 → 香港 01");
+        c.chain = vec!["Direct".into()];
+        assert_eq!(route(&c), "Direct");
+    }
+
+    #[test]
+    fn connection_age_uses_wall_seconds_until_closed() {
+        let mut c = connection();
+        for (closed, now, expected) in [(None, 10_999, "0s"), (None, 11_700, "1s"), (None, 9_000, "0s"), (Some(11_650), 99_000, "850ms"), (Some(23_249), 99_000, "12.4s"), (Some(10_799), 99_000, "0ms")] {
+            c.closed_at = closed;
+            assert_eq!(age(&c, now), expected);
+        }
+    }
 
     #[test]
     fn profile_kinds() {

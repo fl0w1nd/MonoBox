@@ -363,7 +363,7 @@ impl ProfileForm {
         let status = self.editing.and_then(|id| {
             let m = self.model.read(cx);
             let at = m.profile(id)?.remote()?.last_updated;
-            Some((at, m.update_errors.get(&id).cloned()))
+            Some((at, m.updates.error(id).cloned()))
         });
         if let Some((at, failure)) = status {
             let text = format!("{}（{}）", format::ago(format::now_ms() - at), format::date_time(at));

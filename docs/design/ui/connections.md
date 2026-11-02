@@ -2,6 +2,8 @@
 
 实现：`crates/app/src/view/connections.rs`；数据：`app_state::core::Connections`（`SubscribeConnections`：先推送一次重置快照，含活跃和最近关闭的连接，之后为 NEW / UPDATE / CLOSED 事件，UPDATE 携带每个周期的字节增量）。
 
+搜索匹配由 `app_state::core::connections::Connection::matches` 执行；协议、标签、链路和时长文本由 `app_state::format` 生成。视图负责分词、高亮、筛选与布局。
+
 ## 字段映射
 
 | `Connection` 字段 | 表格 | 详情 |

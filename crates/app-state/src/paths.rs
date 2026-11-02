@@ -1,4 +1,4 @@
-//! The user's directories the GUI keeps its files in, and showing a path in the file manager.
+//! User directories, paths shown in the file manager, and the default-route interface address.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -72,9 +72,29 @@ pub fn reveal(file: &Path) -> std::io::Result<Child> {
     }
 }
 
+/// This computer's address on the network the default route goes through. Connecting a UDP socket
+/// sends nothing; it only picks the interface.
+pub fn lan_ip() -> Option<std::net::IpAddr> {
+    lan_ip_to("192.0.2.1:9")
+}
+
+fn lan_ip_to(destination: &str) -> Option<std::net::IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect(destination).ok()?;
+    Some(socket.local_addr().ok()?.ip()).filter(|ip| !ip.is_unspecified())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lan_probe_returns_interface_address_without_sending_a_datagram() {
+        let listener = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(lan_ip_to(&listener.local_addr().unwrap().to_string()), Some(std::net::Ipv4Addr::LOCALHOST.into()));
+        assert_eq!(listener.recv_from(&mut [0; 1]).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
 
     #[test]
     fn shown_abbreviates_the_home_directory_on_macos() {

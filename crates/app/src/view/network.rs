@@ -18,7 +18,7 @@ use super::widgets::{
     AnyIcon, action_button, inbound_color, quiet_button, section_header, setting_card, setting_row,
     text_input, up_color,
 };
-use crate::model::{Model, lan_ip};
+use crate::model::Model;
 
 const FIELD_WIDTH: f32 = 220.;
 const SECRET_WIDTH: f32 = 280.;
@@ -203,9 +203,9 @@ fn copy_button(id: &'static str, text: String, cx: &App) -> Button {
 }
 
 /// `127.0.0.1:port`, and the LAN address when it listens there too, each in a recessed slot with a copy button.
-fn addresses(id: &'static str, scheme: &str, port: u16, lan: bool, theme: &Theme, cx: &App) -> impl IntoElement {
+fn addresses(id: &'static str, scheme: &str, port: u16, lan_ip: Option<std::net::IpAddr>, theme: &Theme, cx: &App) -> impl IntoElement {
     let mut list = vec![format!("{scheme}127.0.0.1:{port}")];
-    if let (true, Some(ip)) = (lan, lan_ip()) {
+    if let Some(ip) = lan_ip {
         list.push(format!("{scheme}{ip}:{port}"));
     }
     v_flex().items_end().gap_1p5().children(list.into_iter().enumerate().map(|(i, address)| {
@@ -336,12 +336,13 @@ fn local_proxy(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme,
     let running = m.running_overrides();
     let port = m.proxy_port();
     let lan = running.map_or(o.proxy_lan, |r| r.proxy_lan);
+    let lan_ip = if lan { m.lan_ip } else { None };
     setting_card(theme)
         .id("local-proxy")
         .role(Role::Group)
         .aria_label("系统代理")
         .child(section_header(AnyIcon::EthernetPort, inbound_color(), "系统代理", None))
-        .child(setting_row("地址", addresses("proxy-address", "", port, lan, theme, cx), theme))
+        .child(setting_row("地址", addresses("proxy-address", "", port, lan_ip, theme, cx), theme))
         .child(setting(
             "端口",
             div().w(px(FIELD_WIDTH)).child(text_input(&inputs.proxy_port, cx).aria_label("系统代理端口")),
@@ -361,6 +362,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
     let running = m.running_overrides();
     let port = running.map_or_else(|| m.preferred_api_port(), |r| r.api_port as u16);
     let lan = running.map_or(o.api.lan, |r| r.api_lan);
+    let lan_ip = if lan { m.lan_ip } else { None };
     let regenerate = {
         let (model, secret) = (model.clone(), inputs.api_secret.clone());
         action_button("new-secret", cx)
@@ -403,7 +405,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         .role(Role::Group)
         .aria_label("API")
         .child(section_header(AnyIcon::Globe, up_color(), "API", None))
-        .child(setting_row("地址", addresses("api-address", "http://", port, lan, theme, cx), theme))
+        .child(setting_row("地址", addresses("api-address", "http://", port, lan_ip, theme, cx), theme))
         .child(setting(
             "端口",
             div().w(px(FIELD_WIDTH)).child(text_input(&inputs.api_port, cx).aria_label("API 端口")),

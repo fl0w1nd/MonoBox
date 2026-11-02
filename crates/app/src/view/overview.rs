@@ -528,10 +528,13 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
     let summary = m.selected_profile().map(summary).unwrap_or_default();
 
     let address = format!("127.0.0.1:{}", m.preferred_proxy_port());
-    let detail: SharedString = match (m.overrides().proxy_lan, crate::model::lan_ip()) {
-        (true, Some(ip)) => format!("HTTP · SOCKS5 · 局域网 {ip}:{}", m.preferred_proxy_port()).into(),
-        (true, None) => "HTTP · SOCKS5 · 局域网".into(),
-        (false, _) => "HTTP · SOCKS5".into(),
+    let detail: SharedString = if m.overrides().proxy_lan {
+        match m.lan_ip {
+            Some(ip) => format!("HTTP · SOCKS5 · 局域网 {ip}:{}", m.preferred_proxy_port()).into(),
+            None => "HTTP · SOCKS5 · 局域网".into(),
+        }
+    } else {
+        "HTTP · SOCKS5".into()
     };
     let copy = {
         let address = address.clone();

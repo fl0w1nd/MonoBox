@@ -54,6 +54,8 @@ helper-api ──▶ app_state::Helper ──watch<Connection>──┬──▶
 
 GUI 以 `settings.json` 的 `overrides` 和开关发送 `Apply`；开关取 `Status.switches`，只改被切换的一个。带上选中配置的内容（`profile`）的情形见下表；其余情形不带，helperd 沿用运行中或正在启动的配置内容。helperd 据此启动、替换或停止核心（[lifecycle.md](lifecycle.md#apply)）。
 
+配置携带规则由 `app_state::helper::apply_needs_profile` 判断：两个开关皆关时不带；至少一个为开，且切换配置或核心未运行时带上。配置更新后的重载条件由 `app_state::remote::should_reload` 判断，Model 构造和发送请求。
+
 GUI 等待退出时的 `Suspend` 期间，`Model::apply` 不发送请求，包括远程配置更新完成后触发的替换。清空工作目录时，先等待停止的 `Apply` 成功返回，再构造并发送 `CleanWorkingDirectory`；停止失败时不发送清空请求。
 
 | 事件 | 条件 | `profile` | 来源 |

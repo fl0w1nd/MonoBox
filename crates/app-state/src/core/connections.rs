@@ -139,6 +139,18 @@ impl Connection {
         self.process.as_ref()?.name()
     }
 
+    /// Any field contains `term` (lowercase).
+    pub fn matches(&self, term: &str) -> bool {
+        let has = |f: &str| f.to_lowercase().contains(term);
+        let fields = [
+            &self.domain, &self.destination, &self.source, &self.inbound, &self.inbound_type, &self.outbound, &self.outbound_type, &self.rule, &self.network,
+            &self.protocol, &self.user, &self.from_outbound,
+        ];
+        fields.iter().any(|f| has(f))
+            || self.chain.iter().any(|f| has(f))
+            || self.process.as_ref().is_some_and(|p| has(&p.path) || p.packages.iter().any(|n| has(n)) || p.pid.to_string() == term)
+    }
+
     /// Carrying data in the last interval.
     pub fn is_transferring(&self) -> bool {
         self.up > 0 || self.down > 0
@@ -357,6 +369,45 @@ mod tests {
 
     fn ids(t: &Connections) -> Vec<&str> {
         t.iter().map(|c| c.id.as_str()).collect()
+    }
+
+    #[test]
+    fn search_matches_each_text_field_case_insensitively() {
+        for (field, data) in [
+            ("domain", proto::Connection { domain: "MiXeD.example".into(), ..Default::default() }),
+            ("destination", proto::Connection { destination: "MiXeD:443".into(), ..Default::default() }),
+            ("source", proto::Connection { source: "MiXeD:1234".into(), ..Default::default() }),
+            ("inbound", proto::Connection { inbound: "MiXeD-in".into(), ..Default::default() }),
+            ("inbound type", proto::Connection { inbound_type: "MiXeD-in-type".into(), ..Default::default() }),
+            ("outbound", proto::Connection { outbound: "MiXeD-out".into(), ..Default::default() }),
+            ("outbound type", proto::Connection { outbound_type: "MiXeD-out-type".into(), ..Default::default() }),
+            ("rule", proto::Connection { rule: "domain_suffix=MiXeD".into(), ..Default::default() }),
+            ("network", proto::Connection { network: "MiXeD-network".into(), ..Default::default() }),
+            ("protocol", proto::Connection { protocol: "MiXeD-protocol".into(), ..Default::default() }),
+            ("user", proto::Connection { user: "MiXeD-user".into(), ..Default::default() }),
+            ("from outbound", proto::Connection { from_outbound: "MiXeD-detour".into(), ..Default::default() }),
+            ("chain", proto::Connection { chain_list: vec!["first".into(), "MiXeD-chain".into()], ..Default::default() }),
+            ("process path", proto::Connection { process_info: Some(proto::ProcessInfo { process_path: "/Applications/MiXeD".into(), ..Default::default() }), ..Default::default() }),
+            ("package", proto::Connection { process_info: Some(proto::ProcessInfo { package_names: vec!["org.MiXeD.app".into()], ..Default::default() }), ..Default::default() }),
+        ] {
+            let connection = Connection::from_proto(data);
+            assert!(connection.matches("mixed"), "{field}");
+            assert!(!connection.matches("absent"), "{field}");
+        }
+    }
+
+    #[test]
+    fn search_matches_complete_pids_and_excludes_display_only_fields() {
+        let connection = Connection::from_proto(proto::Connection {
+            id: "hidden-id".into(), ip_version: 6, created_at: 987654, uplink_total: 5555,
+            process_info: Some(proto::ProcessInfo { process_id: 4242, user_id: 7777, user_name: "hidden-account".into(), ..Default::default() }),
+            ..Default::default()
+        });
+        assert!(connection.matches("4242"));
+        for term in ["42", "hidden-id", "ipv6", "987654", "5555", "7777", "hidden-account"] {
+            assert!(!connection.matches(term), "{term}");
+        }
+        assert!(!Connection::from_proto(proto::Connection::default()).matches("4242"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # 配置库
 
-GUI 管理用户的 sing-box 配置（profile）。实现：`crates/app-state/src/profiles.rs`（存储）、`crates/app-state/src/remote.rs`（下载）、`crates/app/src/model/profiles.rs`（校验、更新调度）、`crates/app/src/model/preview.rs`（预览、摘要缓存）。只接受 sing-box 原生 JSON。
+GUI 管理用户的 sing-box 配置（profile）。实现：`crates/app-state/src/profiles.rs`（存储）、`crates/app-state/src/remote.rs`（下载、更新状态与到期选择）、`crates/app/src/model/profiles.rs`（校验任务、更新定时器与下载任务接线）、`crates/app/src/model/preview.rs`（预览、摘要缓存）。只接受 sing-box 原生 JSON。
 
 ## 存储
 
@@ -53,10 +53,12 @@ GUI 管理用户的 sing-box 配置（profile）。实现：`crates/app-state/sr
 
 ## 自动更新
 
+`app_state::remote::Updates` 保存正在更新的 id 与 `UpdateError { at, text }`，同 id 不重复启动；`due` 复用 `Remote::due` 选择到期且未在更新中的配置。Model 负责定时器、下载与校验任务、存储调用和界面反馈。
+
 - GUI 启动 5 s 后开始，每 60 s 检查一次。
 - 到期条件：`auto_update` 为 true，且距 `max(last_updated, 上次失败时间)` 不少于间隔。
 - 间隔：`interval_minutes` 为 0 取 60；小于 15 取 15。
-- 内容未变不写文件；`last_updated` 照常更新。
+- `Profiles::store_download` 判断内容是否改变；未变不写文件，`last_updated` 照常更新。`remote::should_reload` 只允许内容已变、配置被选中且核心运行中时重载。
 - 失败记录在内存（时间、原因），在列表行显示；手动更新失败时另以浮层显示操作与错误原文。
 - GUI 未运行时不更新。
 

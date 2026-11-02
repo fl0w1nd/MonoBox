@@ -29,6 +29,11 @@ pub enum Connection {
     Connected { version: String, status: proto::Status },
 }
 
+/// Includes the selected profile when starting or switching, while either switch is on.
+pub fn apply_needs_profile(switches: Switches, switch_to: bool, running: bool) -> bool {
+    (switches.system_proxy || switches.tun) && (switch_to || !running)
+}
+
 pub struct Helper {
     connection: watch::Receiver<Connection>,
     proxy: watch::Receiver<Option<SystemProxyState>>,
@@ -203,4 +208,34 @@ fn chain(error: &dyn std::error::Error) -> String {
         source = inner.source();
     }
     message
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_profile_follows_gui_events() {
+        let off = Switches::default();
+        let proxy = Switches { system_proxy: true, tun: false };
+        let tun = Switches { system_proxy: false, tun: true };
+        let both = Switches { system_proxy: true, tun: true };
+        for (event, switches, switch_to, running, expected) in [
+            ("enable proxy while stopped", proxy, false, false, true),
+            ("enable proxy while running", both, false, true, false),
+            ("disable proxy with tun on", tun, false, true, false),
+            ("disable last switch", off, false, true, false),
+            ("enable tun while stopped", tun, false, false, true),
+            ("enable tun while running", both, false, true, false),
+            ("select another profile", proxy, true, true, true),
+            ("save selected content", tun, true, true, true),
+            ("update selected remote content", both, true, true, true),
+            ("change tun settings", tun, false, true, false),
+            ("clean working directory", off, false, true, false),
+            ("both switches off while stopped", off, false, false, false),
+            ("switch profile with both switches off", off, true, true, false),
+        ] {
+            assert_eq!(apply_needs_profile(switches, switch_to, running), expected, "{event}");
+        }
+    }
 }

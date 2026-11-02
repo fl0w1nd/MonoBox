@@ -13,7 +13,7 @@ use app_state::installer::{Bundled, Outdated};
 use app_state::outline::{Outline, Schema, Summary};
 use app_state::format;
 use app_state::profiles::{DEFAULT_API_PORT, DEFAULT_PROXY_PORT, Overrides, Profile, ProfileId, Profiles, Settings};
-use app_state::remote::Downloader;
+use app_state::remote::{Downloader, Updates};
 use gpui_kit::{Context, SharedString};
 use helper_api::proto::{CoreState, Switches, SystemProxyState, WorkingDirectory};
 use tokio::sync::watch;
@@ -28,6 +28,8 @@ pub struct Model {
     profiles: Profiles,
     downloader: Downloader,
     pub settings: Settings,
+    /// The default-route interface address, refreshed every ten seconds.
+    pub lan_ip: Option<std::net::IpAddr>,
     pub list: Vec<Profile>,
     pub connection: Connection,
     /// `None` while no system proxy state is available.
@@ -57,10 +59,8 @@ pub struct Model {
     pub outdated: Outdated,
     /// The administrator dialog or an elevated helper operation is running.
     pub helper_action: Option<HelperAction>,
-    /// Remote profiles being downloaded.
-    pub updating: HashSet<ProfileId>,
-    /// Why a remote profile's last update failed, and when; cleared by a successful one.
-    pub update_errors: HashMap<ProfileId, UpdateError>,
+    /// Remote downloads in flight and the last failure of each profile.
+    pub updates: Updates,
     /// The core's working directory, once asked (core page).
     pub work_dir: Option<Result<WorkingDirectory, String>>,
     /// The bundled core's configuration schema, once generated.
@@ -97,12 +97,6 @@ pub struct Digest {
     /// Of the content it was made from.
     hash: u64,
     pub summary: Result<Summary, String>,
-}
-
-#[derive(Clone)]
-pub struct UpdateError {
-    pub at: i64,
-    pub text: SharedString,
 }
 
 /// What the new-profile dialog asks for.
@@ -192,6 +186,7 @@ impl Model {
             profiles,
             downloader,
             settings,
+            lan_ip: app_state::paths::lan_ip(),
             list: Vec::new(),
             busy: false,
             quitting: false,
@@ -201,8 +196,7 @@ impl Model {
             bundled_core: None,
             outdated: Outdated::default(),
             helper_action: None,
-            updating: HashSet::new(),
-            update_errors: HashMap::new(),
+            updates: Updates::default(),
             work_dir: None,
             schema: None,
             preview: None,
@@ -223,7 +217,26 @@ impl Model {
         model.read_bundled_core(cx);
         model.load_schema(cx);
         model.schedule_updates(cx);
+        model.watch_lan_ip(cx);
         model
+    }
+
+    fn watch_lan_ip(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(10)).await;
+                let ip = cx.background_executor().spawn(async { app_state::paths::lan_ip() }).await;
+                if this.update(cx, |m, cx| {
+                    if m.lan_ip != ip {
+                        m.lan_ip = ip;
+                        cx.notify();
+                    }
+                }).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     fn record(&mut self, at: i64, report: Report) {
@@ -460,12 +473,4 @@ fn watch_changes<T: Send + Sync + 'static>(mut rx: watch::Receiver<T>, cx: &mut 
 /// `port`, or `default` for 0.
 fn or(port: u16, default: u16) -> u16 {
     if port == 0 { default } else { port }
-}
-
-/// This Mac's address on the network the default route goes through. Connecting a UDP socket
-/// sends nothing; it only picks the interface.
-pub fn lan_ip() -> Option<std::net::IpAddr> {
-    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.connect("192.0.2.1:9").ok()?;
-    Some(socket.local_addr().ok()?.ip()).filter(|ip| !ip.is_unspecified())
 }

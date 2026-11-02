@@ -56,14 +56,7 @@ impl Model {
     /// What quitting does now: stop the core (`Some(true)`), keep it running (`Some(false)`), or
     /// ask (`None`). With no core running there is nothing to keep.
     pub fn quit_choice(&self) -> Option<bool> {
-        if self.quitting || !self.running() {
-            return Some(true);
-        }
-        match self.settings.quit {
-            QuitAction::Ask => None,
-            QuitAction::Stop => Some(true),
-            QuitAction::Keep => Some(false),
-        }
+        app_state::profiles::quit_choice(self.quitting, self.running(), self.settings.quit)
     }
 
     pub fn set_quit_action(&mut self, action: QuitAction, cx: &mut Context<Self>) {
@@ -135,7 +128,7 @@ impl Model {
         if proxy_switch {
             self.proxy_action = proxy_action;
         }
-        let profile = if !(switches.system_proxy || switches.tun) || !(switch_to || !self.running()) {
+        let profile = if !app_state::helper::apply_needs_profile(switches, switch_to, self.running()) {
             Ok(None)
         } else if let Some(id) = self.settings.selected {
             self.profiles.read(id).map(Some).map_err(|e| e.to_string())

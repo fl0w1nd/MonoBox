@@ -158,7 +158,7 @@ impl ConnectionsView {
                 Filter::Closed => !c.is_active(),
                 Filter::All => true,
             })
-            .filter(|c| terms.iter().all(|t| matches(c, t)))
+            .filter(|c| terms.iter().all(|t| c.matches(t)))
             .cloned()
             .collect();
         drop(table);
@@ -319,11 +319,11 @@ impl ConnectionsView {
                     .child(host_label(c, theme).flex_shrink_0().max_w_full())
                     .children(process),
             )
-            .child(column(div(), 1).truncate().child(route(c)))
-            .when(self.show_protocol, |el| el.child(column(div(), PROTOCOL).truncate().text_xs().child(protocol(c))))
+            .child(column(div(), 1).truncate().child(format::route(c)))
+            .when(self.show_protocol, |el| el.child(column(div(), PROTOCOL).truncate().text_xs().child(format::protocol(c))))
             .child(number(3).child(format::bytes(c.up_total)))
             .child(number(4).child(format::bytes(c.down_total)))
-            .child(number(5).child(age(c, now)))
+            .child(number(5).child(format::age(c, now)))
             .child(div().w(px(CLOSE_WIDTH)).flex_shrink_0().children(close))
             .with_animation(
                 "enter",
@@ -395,25 +395,25 @@ impl ConnectionsView {
                     h_flex()
                         .items_baseline()
                         .gap_2()
-                        .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).font_features(widgets::tabular()).child(age(c, now)))
+                        .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).font_features(widgets::tabular()).child(format::age(c, now)))
                         .child(div().text_xs().text_color(muted).font_features(widgets::tabular()).child(span)),
                 ),
             );
 
         let routing = section("路由", [
             ("规则", if c.rule.is_empty() { "Final".into() } else { c.rule.clone() }),
-            ("出站", labelled(&c.outbound, &c.outbound_type)),
+            ("出站", format::labelled(&c.outbound, &c.outbound_type)),
             ("链路", if c.chain.len() > 1 { c.chain.join(" → ") } else { String::new() }),
             ("来自", c.from_outbound.clone()),
         ], theme);
         let target = section("目标", [
             ("域名", c.domain.clone()),
             ("地址", c.destination.clone()),
-            ("协议", protocol_long(c)),
+            ("协议", format::protocol_long(c)),
         ], theme);
         let process = c.process.as_ref();
         let source = section("来源", [
-            ("入站", labelled(&c.inbound, &c.inbound_type)),
+            ("入站", format::labelled(&c.inbound, &c.inbound_type)),
             ("地址", c.source.clone()),
             ("用户", c.user.clone()),
             ("进程", process.map(|p| {
@@ -509,61 +509,6 @@ fn sort_trigger(name: &'static str, open: bool, cx: &gpui_kit::App) -> impl Into
 /// A right-aligned figure column.
 fn number(index: usize) -> Div {
     column(div(), index).text_right().text_xs().font_features(widgets::tabular())
-}
-
-/// How long it has been open: whole seconds while it runs, the real span once closed.
-fn age(c: &Connection, now: i64) -> String {
-    match c.closed_at {
-        Some(closed) => format::duration(closed - c.created_at),
-        None => format::elapsed(format::elapsed_seconds(c.created_at, now)),
-    }
-}
-
-/// `TCP/TLS`, or just `TCP` when nothing was sniffed.
-fn protocol(c: &Connection) -> String {
-    let mut s = c.network.to_uppercase();
-    if !c.protocol.is_empty() {
-        s.push('/');
-        s.push_str(&c.protocol.to_uppercase());
-    }
-    s
-}
-
-/// `TCP · TLS · IPv4`.
-fn protocol_long(c: &Connection) -> String {
-    let ip = (c.ip_version > 0).then(|| format!("IPv{}", c.ip_version));
-    [Some(c.network.to_uppercase()), Some(c.protocol.to_uppercase()), ip]
-        .into_iter()
-        .flatten()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ")
-}
-
-/// A tag with its type: `香港 01 · VLESS`.
-fn labelled(tag: &str, kind: &str) -> String {
-    match (tag.is_empty(), kind.is_empty()) {
-        (true, _) => String::new(),
-        (false, true) => tag.to_owned(),
-        (false, false) => format!("{tag} · {}", format::outbound_kind(kind)),
-    }
-}
-
-/// The outbound chain (`节点选择 → 自动 → 香港 01`), or the outbound alone.
-fn route(c: &Connection) -> String {
-    if c.chain.is_empty() { c.outbound.clone() } else { c.chain.join(" → ") }
-}
-
-/// Any field contains `term` (lowercase).
-fn matches(c: &Connection, term: &str) -> bool {
-    let has = |f: &str| f.to_lowercase().contains(term);
-    let fields = [
-        &c.domain, &c.destination, &c.source, &c.inbound, &c.inbound_type, &c.outbound, &c.outbound_type, &c.rule, &c.network,
-        &c.protocol, &c.user, &c.from_outbound,
-    ];
-    fields.iter().any(|f| has(f))
-        || c.chain.iter().any(|f| has(f))
-        || c.process.as_ref().is_some_and(|p| has(&p.path) || p.packages.iter().any(|n| has(n)) || p.pid.to_string() == term)
 }
 
 /// A figure block of the detail pane: a small quiet label over its value.

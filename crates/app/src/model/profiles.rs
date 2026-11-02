@@ -6,7 +6,7 @@ use app_state::profiles::{DEFAULT_ID, Place, Profile, ProfileId, Remote, Source}
 use gpui_kit::{ClipboardItem, Context, PathPromptOptions, Task};
 use helper_api::proto::CoreState;
 
-use super::{Model, NewKind, NewProfile, RemoteSettings, UpdateError, blocking};
+use super::{Model, NewKind, NewProfile, RemoteSettings, blocking};
 
 impl Model {
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
@@ -16,8 +16,7 @@ impl Model {
             self.settings.selected = self.list.first().map(|p| p.id);
             self.save_settings();
         }
-        self.updating.retain(|id| self.list.iter().any(|p| p.id == *id));
-        self.update_errors.retain(|id, _| self.list.iter().any(|p| p.id == *id));
+        self.updates.retain(&self.list);
         self.checks.retain(|id, _| self.list.iter().any(|p| p.id == *id));
         self.digests.retain(|id, _| self.list.iter().any(|p| p.id == *id));
         self.refresh_preview(cx);
@@ -159,9 +158,9 @@ impl Model {
             let text = fetch.await?;
             let text = blocking(move || check(&text).map(|()| text)).await?;
             this.update(cx, |m, cx| {
-                m.update_errors.remove(&id);
+                m.updates.clear_error(id);
                 m.edited(id, &name, source(format::now_ms()), Some(&text), cx)?;
-                m.reload_if_running(id, "保存".into(), cx);
+                m.reload_if_running(id, true, "保存".into(), cx);
                 Ok(())
             })
             .map_err(|e| e.to_string())?
@@ -188,7 +187,7 @@ impl Model {
             this.update(cx, |m, cx| {
                 m.profiles.write(id, &content).map_err(|e| e.to_string())?;
                 m.reload(cx);
-                m.reload_if_running(id, "保存".into(), cx);
+                m.reload_if_running(id, true, "保存".into(), cx);
                 cx.notify();
                 Ok(())
             })
@@ -222,7 +221,7 @@ impl Model {
     /// update only records a failure, shown on its row.
     pub fn update_remote(&mut self, id: ProfileId, manual: bool, cx: &mut Context<Self>) {
         let Some(remote) = self.profile(id).and_then(Profile::remote).cloned() else { return };
-        if !self.updating.insert(id) {
+        if !self.updates.start(id) {
             return;
         }
         cx.notify();
@@ -235,21 +234,17 @@ impl Model {
             }
             .await;
             this.update(cx, |m, cx| {
-                m.updating.remove(&id);
                 let result = result.and_then(|text| m.profiles.store_download(id, &text, format::now_ms()).map_err(|e| e.to_string()));
                 m.reload(cx);
+                m.updates.finish(id, result.as_ref().err().map(String::as_str), format::now_ms());
                 let name = m.profile(id).map(|p| p.name.clone()).unwrap_or_default();
                 match result {
                     Ok(changed) => {
-                        m.update_errors.remove(&id);
                         tracing::info!(name, changed, "updated remote profile");
-                        if changed {
-                            m.reload_if_running(id, format!("更新 {name}"), cx);
-                        }
+                        m.reload_if_running(id, changed, format!("更新 {name}"), cx);
                     }
                     Err(error) => {
                         tracing::warn!(name, %error, "updating remote profile");
-                        m.update_errors.insert(id, UpdateError { at: format::now_ms(), text: error.clone().into() });
                         if manual {
                             m.fail(format!("更新 {name}"), error);
                         }
@@ -278,12 +273,7 @@ impl Model {
             loop {
                 let alive = this.update(cx, |m, cx| {
                     let now = format::now_ms();
-                    let due: Vec<_> = m
-                        .list
-                        .iter()
-                        .filter(|p| p.remote().is_some_and(|r| r.due(now, m.update_errors.get(&p.id).map(|e| e.at))))
-                        .map(|p| p.id)
-                        .collect();
+                    let due = m.updates.due(&m.list, now);
                     for id in due {
                         m.update_remote(id, false, cx);
                     }
@@ -300,8 +290,8 @@ impl Model {
     }
 
     /// After a profile's content changed: the core reloads it if it is the one running.
-    fn reload_if_running(&mut self, id: ProfileId, operation: String, cx: &mut Context<Self>) {
-        if self.settings.selected == Some(id) && self.running() {
+    fn reload_if_running(&mut self, id: ProfileId, changed: bool, operation: String, cx: &mut Context<Self>) {
+        if remote::should_reload(id, self.settings.selected, self.running(), changed) {
             self.apply(self.switches(), true, operation, None, cx);
         }
     }
