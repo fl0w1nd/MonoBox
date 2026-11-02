@@ -128,6 +128,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
     let model_ = model.clone();
     let edit = (!profile.builtin).then(|| {
         quiet_button("current-edit", cx)
+            .accessibility_label("编辑")
             .icon(Icon::new(AnyIcon::Pencil))
             .tooltip("编辑")
             .on_click(move |_, window, cx| open_edit(model_.clone(), id, window, cx))
@@ -135,6 +136,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
     let model_ = model.clone();
     let content = profile.remote().is_some().then(|| {
         quiet_button("current-view", cx)
+            .accessibility_label("内容")
             .icon(Icon::new(AnyIcon::Braces))
             .tooltip("查看内容")
             .on_click(move |_, window, cx| open_content(model_.clone(), id, window, cx))
@@ -364,6 +366,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, index: usize, visibl
     let model_ = model.clone();
     let update = profile.remote().is_some().then(|| {
         quiet_button(("profile-update", index), cx)
+            .accessibility_label("更新")
             .icon(Icon::new(IconName::RefreshCw))
             .tooltip("立即更新")
             .loading(updating)
@@ -401,12 +404,14 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, index: usize, visibl
     let model_ = model.clone();
     let edit = (!profile.builtin).then(|| {
         quiet_button(("profile-edit", index), cx)
+            .accessibility_label("编辑")
             .icon(Icon::new(AnyIcon::Pencil))
             .tooltip("编辑")
             .on_click(move |_, window, cx| open_edit(model_.clone(), id, window, cx))
     });
     let model_ = model.clone();
     let content = quiet_button(("profile-content", index), cx)
+        .accessibility_label("内容")
         .icon(Icon::new(AnyIcon::Braces))
         .tooltip(if profile.editable() { "编辑内容" } else { "查看内容" })
         .on_click(move |_, window, cx| open_content(model_.clone(), id, window, cx));
@@ -473,9 +478,11 @@ fn menu(model: &Entity<Model>, profile: &Profile, at: &'static str, moves: Optio
     let remote = profile.remote().is_some();
     let model = model.clone();
     quiet_button(SharedString::from(format!("profile-menu-{at}-{id}")), cx)
+        .accessibility_label("更多")
         .icon(Icon::new(IconName::Ellipsis))
         .tooltip("更多")
-        .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
+        .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, cx| {
+            let deleting_running = model.read(cx).running() && model.read(cx).settings.selected == Some(id);
             let action = |label: &'static str, icon: Icon, f: MenuAction| {
                 let model = model.clone();
                 PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| f(&model, id, window, cx))
@@ -507,7 +514,7 @@ fn menu(model: &Entity<Model>, profile: &Profile, at: &'static str, moves: Optio
                             .item(place("下移", Icon::new(AnyIcon::ArrowDown), down)),
                         None => menu,
                     };
-                    menu.separator().item(action("删除…", Icon::new(AnyIcon::Trash), Box::new(|m, id, w, cx| confirm_remove(m.clone(), id, w, cx))))
+                    menu.separator().item(action("删除…", Icon::new(AnyIcon::Trash), Box::new(|m, id, w, cx| confirm_remove(m.clone(), id, w, cx))).disabled(deleting_running))
                 })
         })
 }

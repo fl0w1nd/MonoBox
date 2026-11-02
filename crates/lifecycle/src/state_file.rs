@@ -41,34 +41,40 @@ impl<T: Serialize + DeserializeOwned> JsonFile<T> {
         options.write(true).create(true).truncate(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&tmp)?;
-        file.write_all(&serde_json::to_vec_pretty(value).map_err(io::Error::other)?)?;
-        file.sync_all()?;
-        drop(file);
-        rename(&tmp, &self.path)?;
-        self.sync_dir()
+        write_atomic(&self.path, &serde_json::to_vec_pretty(value).map_err(io::Error::other)?, &tmp, &options, |_, error| error)
     }
 
     pub fn clear(&self) -> io::Result<()> {
         match fs::remove_file(&self.path) {
-            Ok(()) => self.sync_dir(),
+            Ok(()) => sync_dir(&self.path),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e),
         }
     }
+}
 
-    #[cfg(unix)]
-    fn sync_dir(&self) -> io::Result<()> {
-        match self.path.parent() {
-            Some(dir) if !dir.as_os_str().is_empty() => fs::File::open(dir)?.sync_all(),
-            _ => Ok(()),
-        }
-    }
+/// Writes and syncs `tmp`, replaces `path`, then syncs its parent directory on Unix.
+/// `options` sets the temporary file's creation permissions; `error` receives the failing path.
+pub fn write_atomic<E>(path: &Path, bytes: &[u8], tmp: &Path, options: &OpenOptions, error: impl Fn(&Path, io::Error) -> E) -> Result<(), E> {
+    let mut file = options.open(tmp).map_err(|e| error(tmp, e))?;
+    file.write_all(bytes).map_err(|e| error(tmp, e))?;
+    file.sync_all().map_err(|e| error(tmp, e))?;
+    drop(file);
+    rename(tmp, path).map_err(|e| error(path, e))?;
+    sync_dir(path).map_err(|e| error(path.parent().unwrap_or(path), e))
+}
 
-    #[cfg(windows)]
-    fn sync_dir(&self) -> io::Result<()> {
-        Ok(())
+#[cfg(unix)]
+fn sync_dir(path: &Path) -> io::Result<()> {
+    match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => fs::File::open(dir)?.sync_all(),
+        _ => Ok(()),
     }
+}
+
+#[cfg(windows)]
+fn sync_dir(_: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 #[cfg(unix)]

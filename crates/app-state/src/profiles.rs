@@ -50,8 +50,6 @@ pub enum Error {
     EmptyName,
     #[error("缺少新 URL 的配置内容")]
     MissingDownload,
-    #[error("{0}: {1}")]
-    Index(PathBuf, serde_json::Error),
 }
 
 fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
@@ -198,9 +196,25 @@ impl Profiles {
         let mut profiles = Self { data_dir: data_dir.to_owned(), index: Index::default() };
         let path = profiles.index_path();
         match std::fs::read(&path) {
-            Ok(bytes) => profiles.index = serde_json::from_slice(&bytes).map_err(|e| Error::Index(path, e))?,
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(index) => profiles.index = index,
+                Err(error) => {
+                    let bad = path.with_extension("json.bad");
+                    std::fs::rename(&path, &bad).map_err(io(&path))?;
+                    tracing::warn!(path = %path.display(), backup = %bad.display(), %error, "invalid profile index, using an empty index");
+                }
+            },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(io(&path)(e)),
+        }
+        for entry in std::fs::read_dir(&dir).map_err(io(&dir))? {
+            let path = entry.map_err(io(&dir))?.path();
+            if path.extension().is_some_and(|ext| ext == "json")
+                && let Some(id) = path.file_stem().and_then(|stem| stem.to_str()).and_then(|stem| stem.parse::<ProfileId>().ok())
+            {
+                let next = id.checked_add(1).ok_or_else(|| io(&path)(std::io::Error::other("配置 ID 已耗尽")))?;
+                profiles.index.next_id = profiles.index.next_id.max(next);
+            }
         }
         Ok(profiles)
     }
@@ -464,8 +478,9 @@ pub fn pretty(text: &str) -> Result<String, Error> {
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, bytes).map_err(io(&tmp))?;
-    std::fs::rename(&tmp, path).map_err(io(path))
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    lifecycle::state_file::write_atomic(path, bytes, &tmp, &options, |path, error| io(path)(error))
 }
 
 #[cfg(test)]
@@ -480,6 +495,56 @@ mod tests {
 
     fn names(profiles: &Profiles) -> Vec<String> {
         profiles.list().into_iter().map(|p| p.name).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn profile_files_keep_default_creation_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let data = tempfile::tempdir().unwrap();
+        let reference = write(data.path(), "reference", "");
+        let mode = std::fs::metadata(reference).unwrap().permissions().mode() & 0o777;
+        let mut profiles = Profiles::open(data.path()).unwrap();
+        let id = profiles.create("local", Source::Local, "{}").unwrap();
+        profiles.write(id, DEFAULT_CONFIG).unwrap();
+        profiles.save_settings(&Settings::default()).unwrap();
+
+        for path in [profiles.index_path(), profiles.content_path(id), profiles.settings_path()] {
+            assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, mode);
+        }
+    }
+
+    #[test]
+    fn corrupt_index_is_kept_and_replaced_with_an_empty_index() {
+        let data = tempfile::tempdir().unwrap();
+        write(data.path(), "profiles.json.bad", "older backup");
+        write(data.path(), "profiles.json", "{broken");
+
+        let mut profiles = Profiles::open(data.path()).unwrap();
+        assert_eq!(names(&profiles), [DEFAULT]);
+        assert_eq!(std::fs::read_to_string(data.path().join("profiles.json.bad")).unwrap(), "{broken");
+        profiles.create("new", Source::Local, "{}").unwrap();
+        assert_eq!(names(&Profiles::open(data.path()).unwrap()), [DEFAULT, "new"]);
+        assert_eq!(std::fs::read_to_string(data.path().join("profiles.json.bad")).unwrap(), "{broken");
+    }
+
+    #[test]
+    fn create_after_corrupt_index_preserves_existing_content() {
+        let data = tempfile::tempdir().unwrap();
+        let mut profiles = Profiles::open(data.path()).unwrap();
+        let old = profiles.create("old", Source::Local, DEFAULT_CONFIG).unwrap();
+        let path = profiles.content_path(old);
+        let orphan = write(&data.path().join("profiles"), "42.json", "orphaned content");
+        write(data.path(), "profiles.json", "{broken");
+
+        let mut profiles = Profiles::open(data.path()).unwrap();
+        let new = profiles.create("new", Source::Local, "{}").unwrap();
+        assert!(new > 42);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), DEFAULT_CONFIG);
+        assert_eq!(std::fs::read_to_string(orphan).unwrap(), "orphaned content");
+        assert_eq!(profiles.read(new).unwrap(), "{}");
+        assert_eq!(Profiles::open(data.path()).unwrap().read(new).unwrap(), "{}");
     }
 
     #[test]

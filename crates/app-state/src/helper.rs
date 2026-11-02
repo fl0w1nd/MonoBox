@@ -99,11 +99,11 @@ impl Helper {
     }
 
     /// Refused unless the core is stopped.
-    pub fn clean_working_directory(&self) -> impl Future<Output = Result<proto::WorkingDirectory, String>> + 'static {
+    pub fn clean_working_directory(&self) -> impl Future<Output = Result<proto::WorkingDirectory, String>> + 'static + use<> {
         self.call(|mut c| async move { c.clean_working_directory(Empty {}).await })
     }
 
-    fn call<T, F, Fut>(&self, call: F) -> impl Future<Output = Result<T, String>> + 'static
+    fn call<T, F, Fut>(&self, call: F) -> impl Future<Output = Result<T, String>> + 'static + use<T, F, Fut>
     where
         T: Send + 'static,
         F: FnOnce(Client) -> Fut + Send + 'static,

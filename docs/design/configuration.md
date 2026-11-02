@@ -1,6 +1,6 @@
 # 配置库
 
-GUI 管理用户的 sing-box 配置（profile）。实现：`crates/app-state/src/profiles.rs`（存储）、`crates/app-state/src/remote.rs`（下载）、`crates/app/src/model.rs`（校验、摘要、更新调度）。只接受 sing-box 原生 JSON。
+GUI 管理用户的 sing-box 配置（profile）。实现：`crates/app-state/src/profiles.rs`（存储）、`crates/app-state/src/remote.rs`（下载）、`crates/app/src/model/profiles.rs`（校验、更新调度）、`crates/app/src/model/preview.rs`（预览、摘要缓存）。只接受 sing-box 原生 JSON。
 
 ## 存储
 
@@ -13,7 +13,8 @@ GUI 管理用户的 sing-box 配置（profile）。实现：`crates/app-state/sr
 | `settings.json` | `Settings { selected, overrides, quit }`；`quit` 为 `ask`（默认）、`stop`、`keep`，见 [ui/shell.md](ui/shell.md#退出) |
 
 - `source`：`{"type": "local"}` 或 `{"type": "remote", url, auto_update, interval_minutes, last_updated}`。
-- 文件写入为原子替换（`write_atomic`）。
+- `profiles.json` 无法解析时，重命名为 `profiles.json.bad`（替换旧备份），记录警告并使用空索引。内容文件保留；打开配置库时，下一个 id 不低于现有 `profiles/<id>.json` 中最大 id 加一。
+- 文件写入调用 `lifecycle::state_file::write_atomic`：写临时文件、`sync_all`、重命名，再同步父目录；Windows 使用带 `MOVEFILE_WRITE_THROUGH` 的替换，不同步目录。临时文件后缀为 `.json.tmp`，Unix 创建权限为默认的 0666，经 umask 过滤。
 - 内置配置 `DEFAULT`：id 0，内容在代码中（`DEFAULT_CONFIG`：`direct` 出站；DNS 服务器为 `dhcp`，同时是 `route.default_domain_resolver`），不可编辑、改名、删除、移动；列表中始终第一。
 - 名称重复时追加 ` 2`、` 3`…。
 - `selected` 以 id 为键。

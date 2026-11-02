@@ -53,12 +53,21 @@ helperd ─┬─▶ lifecycle
 | `singbox-config` | 配置的 serde 模型；`rewrite::apply` 生成运行配置（[runtime-config.md](runtime-config.md)）；`outline` 按 `sing-box schema` 解析配置结构 |
 | `core-client` | StartedService 客户端 |
 | `helper-api` | Helper 服务 proto、本地端点 `ENDPOINT` 与连接；`Overrides` 与 proto 的双向转换及校验 |
-| `lifecycle` | `supervisor`：核心状态机（[lifecycle.md](lifecycle.md)）。`service_settings`、`system_setting`：网络服务设置的 journal 与对账；`proxy`、`wininet`：macOS 与 Windows 的系统代理内容；`dns`：默认 resolver（[system-proxy.md](system-proxy.md)）。`state_file`：原子 JSON 文件 |
+| `lifecycle` | `supervisor`：核心状态机（[lifecycle.md](lifecycle.md)）。`service_settings`、`system_setting`：网络服务设置的 journal 与对账；`proxy`、`wininet`：macOS 与 Windows 的系统代理内容；`dns`：默认 resolver（[system-proxy.md](system-proxy.md)）。`state_file`：共用原子文件写入与 JSON 状态文件 |
 | `helperd` | 进程入口、gRPC 服务、核心启动器；macOS 的 SCPreferences 与 SCDynamicStore 读写；Windows 的 SCM 服务、命名管道、安装子命令 |
 | `app-state` | 配置库、helperd 连接、Helper 安装、核心运行数据、事件判定、格式化、用户目录（`paths`）；Windows 的 WinINet 读写与系统代理对账 |
 | `logfile` | GUI 与 helperd 的[日志文件](#日志)写入 |
 | `winres` | [Windows exe 资源](ui/icons.md#windows-exe-资源)生成 |
 | `app` | GPUI 视图、托盘、`Model`（app-state 到视图的映射） |
+
+`crates/app/src/model/` 按职责组织同一个 `Model` 的实现：
+
+| 文件 | 内容 |
+|---|---|
+| `mod.rs` | 结构体与辅助类型、初始化与订阅、事件与浮层、派生状态、异步工具 |
+| `profiles.rs` | 配置列表与选择、CRUD、导入导出、校验、远程更新调度、显示与复制 |
+| `preview.rs` | schema 加载、预览与摘要缓存 |
+| `helper.rs` | 工作目录、退出、Apply 与开关、核心命令转发、Helper 安装管理与版本比较 |
 
 `lifecycle` 通过 trait 访问进程与系统，测试使用替身：
 
