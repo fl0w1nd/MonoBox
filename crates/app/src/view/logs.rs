@@ -444,6 +444,7 @@ impl LogsView {
         .disabled(!running)
         .on_click(cx.listener(|this, _, _, cx| this.set_paused(!this.paused, cx)));
         let wrap = widgets::quiet_button("log-wrap", cx)
+            .accessibility_label("换行")
             .icon(Icon::new(AnyIcon::TextWrap))
             .selected(self.wrap)
             .toggled(self.wrap)
@@ -455,17 +456,20 @@ impl LogsView {
                 cx.notify();
             }));
         let copy = widgets::quiet_button("log-copy", cx)
+            .accessibility_label("复制")
             .icon(IconName::Copy)
             .tooltip(if self.selection.is_some() { "复制选中的行" } else { "复制显示的全部行" })
             .disabled(!has_rows)
             .on_click(cx.listener(|this, _, _, cx| this.copy(cx)));
         let export = widgets::quiet_button("log-export", cx)
+            .accessibility_label("导出")
             .icon(Icon::new(AppIcon::Export))
             .tooltip("导出全部日志到文件")
             .disabled(self.source.is_empty())
             .on_click(cx.listener(|this, _, _, cx| this.export(cx)));
         let model = self.model.clone();
         let clear = widgets::quiet_button("log-clear", cx)
+            .accessibility_label("清空")
             .icon(Icon::new(AnyIcon::Trash))
             .tooltip("清空日志")
             .disabled(!running || self.source.is_empty())
@@ -477,7 +481,7 @@ impl LogsView {
         h_flex()
             .gap_2()
             .child(self.level_picker(default, cx))
-            .child(div().flex_1().min_w_0().child(widgets::toolbar_search(&self.search, cx)))
+            .child(div().flex_1().min_w_0().child(widgets::toolbar_search(&self.search, cx).aria_label("搜索")))
             .children(conn)
             .child(pause)
             .child(h_flex().gap_0p5().child(wrap).child(copy).child(export).child(clear))
@@ -898,6 +902,9 @@ fn count(n: usize) -> String {
 fn capsule(icon: AnyIcon, label: String, open: bool, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     h_flex()
+        .id("level-trigger")
+        .role(Role::ComboBox)
+        .aria_label("级别")
         .flex_shrink_0()
         .h(px(28.))
         .pl_2p5()

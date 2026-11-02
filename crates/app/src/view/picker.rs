@@ -195,9 +195,12 @@ impl RenderOnce for Picker {
 
 /// A field-like trigger: an icon, the current value and an up-down chevron. Open, it takes the
 /// focus ring.
-pub fn field(icon: impl Into<Icon>, label: impl Into<SharedString>, open: bool, cx: &App) -> gpui_kit::Div {
+pub fn field(name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedString>, open: bool, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
     let theme = cx.theme();
     h_flex()
+        .id("picker-field")
+        .role(Role::ComboBox)
+        .aria_label(name)
         .w_full()
         .h(px(34.))
         .px_2p5()

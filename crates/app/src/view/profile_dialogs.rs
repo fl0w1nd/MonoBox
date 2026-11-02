@@ -351,10 +351,10 @@ impl ProfileForm {
         let muted = cx.theme().muted_foreground;
         let interval = h_flex()
             .gap_2()
-            .child(div().w(px(84.)).child(text_input(&self.interval, cx).disabled(!self.auto_update)))
+            .child(div().w(px(84.)).child(text_input(&self.interval, cx).aria_label("更新间隔").disabled(!self.auto_update)))
             .child(div().text_sm().text_color(muted).child(format!("分钟（最少 {MIN_INTERVAL_MINUTES}）")));
         let mut fields = vec![
-            field("URL", v_flex().gap_1().child(text_input(&self.url, cx)).children(self.missing_url.then(|| {
+            field("URL", v_flex().gap_1().child(text_input(&self.url, cx).aria_label("URL")).children(self.missing_url.then(|| {
                 div().text_xs().text_color(cx.theme().danger).child("缺少 URL")
             })), cx).into_any_element(),
             field("自动更新", h_flex().child(switch), cx).into_any_element(),
@@ -418,7 +418,7 @@ impl Render for ProfileForm {
             .relative()
             .gap_3()
             .child(measure(self.height.clone()))
-            .child(field("名称", text_input(&self.name, cx), cx))
+            .child(field("名称", text_input(&self.name, cx).aria_label("名称"), cx))
             .child(self.type_field(cx))
             .children(specific)
             .children(error)

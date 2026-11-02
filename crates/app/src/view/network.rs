@@ -197,7 +197,7 @@ fn none_or_joined(list: &[String]) -> String {
 }
 
 fn copy_button(id: &'static str, text: String, cx: &App) -> Button {
-    quiet_button(id, cx).xsmall().icon(Icon::new(IconName::Copy)).on_click(move |_, _, cx| {
+    quiet_button(id, cx).accessibility_label("复制").xsmall().icon(Icon::new(IconName::Copy)).on_click(move |_, _, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
     })
 }
@@ -258,7 +258,7 @@ fn dns_mode_picker(model: &Entity<Model>, m: &Model) -> Picker {
     let model = model.clone();
     Picker::new(
         "tun-dns-mode",
-        move |open, cx| picker::field(AnyIcon::Globe, mode_label(current), open, cx).into_any_element(),
+        move |open, cx| picker::field("DNS 模式", AnyIcon::Globe, mode_label(current), open, cx).into_any_element(),
         move |value, _, cx| {
             let mode = DnsMode::parse(value);
             model.update(cx, |m, cx| m.set_tun_overrides(|t| t.dns_mode = mode, cx));
@@ -276,7 +276,7 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
     let running = m.running_tun();
     // The settings of the running tun inbound, when there is one.
     let applied = running.and(m.running_overrides()).and_then(|r| r.tun.as_ref());
-    let prefix_input = |state| div().w(px(SECRET_WIDTH)).child(text_input(state, cx).font_family(theme.mono_font_family.clone()).text_xs());
+    let prefix_input = |state, label| div().w(px(SECRET_WIDTH)).child(text_input(state, cx).aria_label(label).font_family(theme.mono_font_family.clone()).text_xs());
     let mut card = setting_card(theme)
         .id("tun")
         .role(Role::Group)
@@ -284,7 +284,7 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         .child(section_header(AnyIcon::Cable, inbound_color(), "虚拟网卡", None))
         .child(setting(
             "地址",
-            v_flex().gap_1p5().child(prefix_input(&inputs.tun_ipv4)).child(prefix_input(&inputs.tun_ipv6)),
+            v_flex().gap_1p5().child(prefix_input(&inputs.tun_ipv4, "IPv4 地址")).child(prefix_input(&inputs.tun_ipv6, "IPv6 地址")),
             running.filter(|t| t.address != saved.address).map(|t| none_or_joined(&t.address)),
             theme,
         ))
@@ -300,7 +300,7 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         })
         .child(setting(
             "排除网段",
-            prefix_input(&inputs.tun_exclude),
+            prefix_input(&inputs.tun_exclude, "排除网段"),
             applied.filter(|r| r.exclude_address != saved.exclude_address).map(|r| none_or_joined(&r.exclude_address)),
             theme,
         ))
@@ -344,7 +344,7 @@ fn local_proxy(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme,
         .child(setting_row("地址", addresses("proxy-address", "", port, lan, theme, cx), theme))
         .child(setting(
             "端口",
-            div().w(px(FIELD_WIDTH)).child(text_input(&inputs.proxy_port, cx)),
+            div().w(px(FIELD_WIDTH)).child(text_input(&inputs.proxy_port, cx).aria_label("系统代理端口")),
             running.filter(|r| r.proxy_port as u16 != m.preferred_proxy_port()).map(|r| r.proxy_port.to_string()),
             theme,
         ))
@@ -377,6 +377,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         .child(
             div().w(px(SECRET_WIDTH)).child(
                 text_input(&inputs.api_secret, cx)
+                    .aria_label("密钥")
                     .font_family(theme.mono_font_family.clone())
                     .text_xs()
                     .mask_toggle(),
@@ -384,6 +385,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         )
         .child(
             action_button("copy-secret", cx)
+                .accessibility_label("复制")
                 .w(px(28.))
                 .px_0()
                 .icon(Icon::new(IconName::Copy))
@@ -404,7 +406,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         .child(setting_row("地址", addresses("api-address", "http://", port, lan, theme, cx), theme))
         .child(setting(
             "端口",
-            div().w(px(FIELD_WIDTH)).child(text_input(&inputs.api_port, cx)),
+            div().w(px(FIELD_WIDTH)).child(text_input(&inputs.api_port, cx).aria_label("API 端口")),
             running.filter(|r| r.api_port as u16 != m.preferred_api_port()).map(|r| r.api_port.to_string()),
             theme,
         ))
@@ -422,7 +424,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         ))
         .child(setting(
             "允许的来源",
-            div().w(px(FIELD_WIDTH)).child(text_input(&inputs.api_origin, cx)),
+            div().w(px(FIELD_WIDTH)).child(text_input(&inputs.api_origin, cx).aria_label("允许的来源")),
             running.filter(|r| r.api_allow_origin != o.api.allow_origin).map(|r| none_or_joined(&r.api_allow_origin)),
             theme,
         ))

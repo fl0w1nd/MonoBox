@@ -263,6 +263,7 @@ impl ConnectionsView {
         let close = active.then(|| {
             let (model, id) = (self.model.clone(), c.id.clone());
             widgets::quiet_button("close", cx)
+                .accessibility_label("断开")
                 .xsmall()
                 .icon(IconName::Close)
                 .tooltip("断开")
@@ -362,6 +363,7 @@ impl ConnectionsView {
             })
             .child(
                 widgets::quiet_button("details-hide", cx)
+                    .accessibility_label("收起")
                     .icon(IconName::ChevronDown)
                     .tooltip("收起")
                     .on_click(cx.listener(|this, _, _, cx| this.select(None, cx))),
@@ -482,8 +484,10 @@ fn host_label(c: &Connection, theme: &Theme) -> Div {
 /// The sort picker's face: a tactile white pill matching the toolbar search field.
 fn sort_trigger(name: &'static str, open: bool, cx: &gpui_kit::App) -> impl IntoElement {
     let theme = cx.theme();
-    // No id or role of its own: the popover around it takes the press.
     h_flex()
+        .id("sort-trigger")
+        .role(Role::ComboBox)
+        .aria_label("排序")
         .flex_shrink_0()
         .h(px(28.))
         .pl_2p5()
@@ -630,7 +634,7 @@ impl Render for ConnectionsView {
                 }),
             ))
             .child(self.sort_picker(cx))
-            .child(div().flex_1().min_w_0().child(widgets::toolbar_search(&self.search, cx)))
+            .child(div().flex_1().min_w_0().child(widgets::toolbar_search(&self.search, cx).aria_label("搜索")))
             .child(
                 widgets::danger_button("close-all")
                     .rounded_full()
