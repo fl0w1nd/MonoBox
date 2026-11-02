@@ -42,6 +42,13 @@ struct Inner<T: Setting, S, J> {
 }
 
 impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Inner<T, S, J> {
+    /// Settings of ours may be in place: this process took over, or restoring failed. A released
+    /// journal keeps other programs' services unmarked, and restoring it would mark them again.
+    fn holding(&self) -> bool {
+        let state = self.state.borrow();
+        state.settled || state.error.is_some()
+    }
+
     fn restore(&mut self) {
         let result = self.controller.restore();
         self.restored(result);
@@ -149,7 +156,7 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
         }
         match status.state {
             CoreState::Stopping | CoreState::Stopped | CoreState::Fatal => {
-                if inner.controller.owning() {
+                if inner.holding() && inner.controller.owning() {
                     inner.restore();
                 }
                 return;
@@ -218,7 +225,7 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
     fn core_going_down(&mut self, reason: DownReason, generation: u64) {
         let mut inner = self.inner.lock().unwrap();
         inner.dead = inner.dead.max(Some(generation));
-        if reason != DownReason::Replace && inner.controller.owning() {
+        if reason != DownReason::Replace && inner.holding() && inner.controller.owning() {
             tracing::info!(setting = T::ENTITY, ?reason, generation, "core going down, restoring");
             inner.restore();
         }
@@ -662,6 +669,44 @@ mod tests {
             let restored = matches!(next, CoreState::Stopping | CoreState::Stopped | CoreState::Fatal);
             assert_eq!(store.http_port("wifi"), if restored { None } else { Some(json!(7890)) });
             assert_eq!(journal.0.lock().unwrap().is_none(), restored);
+        }
+    }
+
+    #[test]
+    fn a_release_survives_stopping_and_the_next_start() {
+        for hook_first in [false, true] {
+            let store = Store::default();
+            store.0.lock().unwrap().insert("Wi-Fi".into(), ProxyDict::new());
+            let journal = MemJournal::default();
+            let proxy = SystemSetting::<Proxies, _, _>::new(Controller::new(store.clone(), journal.clone()));
+            let mut status = on(status(CoreState::Started, 1, Some(7890)));
+            proxy.reconcile(&status);
+
+            // Another program changes the proxy; the switch goes off and the core stops, the hook
+            // running before or after the status with the switch off is reconciled.
+            store.0.lock().unwrap().get_mut("Wi-Fi").unwrap().insert("HTTPPort".into(), json!(9999));
+            status.switches.system_proxy = false;
+            if hook_first {
+                proxy.hooks().core_going_down(DownReason::Stop, 1);
+            }
+            proxy.reconcile(&status);
+            if !hook_first {
+                proxy.hooks().core_going_down(DownReason::Stop, 1);
+            }
+            status.state = CoreState::Stopped;
+            proxy.reconcile(&status);
+            assert_eq!(store.http_port("Wi-Fi"), Some(json!(9999)));
+            assert!(journal.0.lock().unwrap().as_ref().unwrap().entries.iter().all(|e| !e.overwritten));
+
+            // The switch on again is published while the core is still stopped.
+            status.switches.system_proxy = true;
+            proxy.reconcile(&status);
+            assert!(journal.0.lock().unwrap().as_ref().unwrap().entries.iter().all(|e| !e.overwritten));
+            status.state = CoreState::Started;
+            status.generation = 2;
+            proxy.reconcile(&status);
+            assert_eq!(store.http_port("Wi-Fi"), Some(json!(7890)));
+            assert!(proxy.state().borrow().overwritten.is_empty());
         }
     }
 

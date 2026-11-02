@@ -86,7 +86,7 @@ journal 格式：`Journal { version: 1, spec, entries: [{service_id, service_nam
 | 条件 | 动作 |
 |---|---|
 | 已知系统代理开关关闭，`want` 为 None（优先于所有核心状态） | `release`，恢复自己的服务，保留外部设置的原值并清除标记 |
-| 开关开启，核心 `Stopping`、`Stopped`、`Fatal` | journal 存在时 `restore` |
+| 开关开启，核心 `Stopping`、`Stopped`、`Fatal` | 本进程已接管（`settled`）或上次恢复失败时 `restore` |
 | 开关开启，核心 `Replacing`、`Checking`、`Starting`，或该代已进入停止流程 | 不接管、不恢复 |
 | 核心 `Started` 且生效条件成立，尚未接管 | `enable` |
 | 已接管 | 检测外部覆盖、更新 spec、覆盖新服务 |
@@ -102,9 +102,11 @@ spec 更新的系统写入失败时回读：当前仍等于旧写入值的条目
 | 事件 | 来源 |
 |---|---|
 | 已知系统代理开关关闭 | 对账调用 `release`，优先于所有核心状态 |
-| `Stop`、`Exited`、`Shutdown` | 钩子；`Replace` 不恢复 |
+| `Stop`、`Exited`、`Shutdown` | 钩子，条件同上；`Replace` 不恢复 |
 | helperd 启动、退出 | 崩溃恢复、退出恢复；保留覆盖标记 |
 | 卸载 `restore` 子命令 | 恢复仍属于自己的服务，跳过被覆盖的服务，最后删除 journal |
+
+`release` 之后 `settled` 为假：`Apply` 先发布开启的开关、核心仍为 `Stopped` 的状态，以及开关关闭后的停止钩子，都不再 `restore`，`release` 留下的未标记条目在下次接管时重新接管。
 
 替换失败且无核心运行时，supervisor 将开关皆关，由对账恢复并清除标记。回滚成功时按运行中规则对账。属主回来、helperd 重启时开关仍开，自动接管跳过持久化标记的服务。用户关再开时重新接管全部服务，已有条目仍使用最初原值。
 
@@ -170,6 +172,6 @@ GUI 启动时先恢复 journal，在首次连接 Helper 后启动 `setting.spawn
 
 journal 位于 GUI 数据目录 `app_state::paths::data_dir()` 下的 `proxy-journal.json`。启动本地对账前先 `restore()`，之后按「先写 journal，再改设置」的事务规则写入。
 
-已知系统代理开关关闭时，共用对账优先执行 `release`。开关开启时，`Stopping`、`Stopped`、`Fatal` 触发 `restore`，`Replacing`、`Checking`、`Starting` 保留设置。断开不视为关闭开关，通过保留最后已知开关的 `Stopped` 状态触发恢复，保留覆盖标记。状态发布订阅 `SettingState` 变化。GUI 退出并停止核心时先等待 `Suspend` 成功，再停止本地对账并恢复，最后退出；未连接时也先停止本地对账并恢复。恢复失败记日志并退出，journal 保留。GUI 退出并保留核心、GUI 崩溃或被系统结束时不恢复，journal 留在磁盘，系统代理继续指向核心；此后核心停止时，系统代理保持指向已关闭的端口，直到下次 GUI 启动时恢复，连接后按对账重新写入。
+已知系统代理开关关闭时，共用对账优先执行 `release`。开关开启时，`Stopping`、`Stopped`、`Fatal` 按上述条件触发 `restore`，`Replacing`、`Checking`、`Starting` 保留设置。断开不视为关闭开关，通过保留最后已知开关的 `Stopped` 状态触发恢复，保留覆盖标记。状态发布订阅 `SettingState` 变化。GUI 退出并停止核心时先等待 `Suspend` 成功，再停止本地对账并恢复，最后退出；未连接时也先停止本地对账并恢复。恢复失败记日志并退出，journal 保留。GUI 退出并保留核心、GUI 崩溃或被系统结束时不恢复，journal 留在磁盘，系统代理继续指向核心；此后核心停止时，系统代理保持指向已关闭的端口，直到下次 GUI 启动时恢复，连接后按对账重新写入。
 
 `Helper::system_proxy()` 在 Windows 上返回本地 `SettingState` 转换的 `SystemProxyState { applied, error, settled, overwritten }`，字段含义与上述状态上报相同，不订阅 helperd 的 `WatchSystemProxy`。
