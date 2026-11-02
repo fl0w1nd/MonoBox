@@ -1,4 +1,4 @@
-//! Ownership of one settings entity of the network services (`Proxies`, `DNS`) with a
+//! Ownership of one settings entity of the network services (`Proxies`) with a
 //! write-ahead journal.
 //!
 //! Before changing any network service, the original dictionary is journaled. Restore compares
@@ -105,7 +105,7 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// `label` and `text`, with a space where Latin meets CJK: `系统 DNS 未恢复完成`, `Wi-Fi 的 DNS 设置`.
+/// `label` and `text`, with a space where Latin meets CJK: `系统代理未恢复完成`, `Wi-Fi 的代理设置`.
 pub fn spaced(label: &str, text: &str) -> String {
     let (Some(end), Some(start)) = (label.chars().last(), text.chars().next()) else { return format!("{label}{text}") };
     let meet = (end.is_ascii_alphanumeric() && !start.is_ascii()) || (!end.is_ascii() && start.is_ascii_alphanumeric());
@@ -523,10 +523,10 @@ mod tests {
 
     #[test]
     fn messages_read_as_text() {
-        let error = Error::NotApplied { label: "系统 DNS", services: vec!["Wi-Fi".into(), "以太网".into()] };
-        assert_eq!(error.to_string(), "系统 DNS 未生效：Wi-Fi、以太网，已还原");
+        let error = Error::NotApplied { label: "系统代理", services: vec!["Wi-Fi".into(), "以太网".into()] };
+        assert_eq!(error.to_string(), "系统代理未生效：Wi-Fi、以太网，已还原");
         assert_eq!(spaced("系统代理", "未恢复完成"), "系统代理未恢复完成");
-        assert_eq!(spaced("Wi-Fi 的", "DNS 设置"), "Wi-Fi 的 DNS 设置");
+        assert_eq!(spaced("Wi-Fi 的", "代理设置"), "Wi-Fi 的代理设置");
         assert_eq!(spaced("以太网的", "代理设置"), "以太网的代理设置");
     }
 }

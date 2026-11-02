@@ -405,13 +405,11 @@ impl MainView {
             });
 
         let tun_on = m.tun_on();
-        let dns_failed = m.running_tun().is_some() && m.dns.as_ref().is_some_and(|d| !d.error.is_empty());
         let tun_up = m.core_state() == Some(CoreState::Started) && m.running_tun().is_some();
-        let tun_color = match (tun_on, dns_failed, tun_up) {
-            (false, _, _) => theme.muted_foreground,
-            (true, true, _) => theme.danger,
-            (true, false, true) => theme.success,
-            (true, false, false) => theme.warning,
+        let tun_color = match (tun_on, tun_up) {
+            (false, _) => theme.muted_foreground,
+            (true, true) => theme.success,
+            (true, false) => theme.warning,
         };
         let model = self.model.clone();
         let tun_pill = pill("虚拟网卡", tun_color, theme)
@@ -433,18 +431,14 @@ impl MainView {
             .children(m.connected().then_some(proxy_pill))
     }
 
-    /// The last action's result, and what is wrong with the system proxy or the system DNS,
+    /// The last action's result, and what is wrong with the system proxy,
     /// floating at the bottom right of the page. A success goes away by itself; an error stays until closed.
     fn toasts(&self, m: &Model, theme: &Theme) -> Option<impl IntoElement> {
         let proxy = match (m.system_proxy_on(), &m.proxy) {
             (true, Some(state)) if !state.error.is_empty() => Some(format!("系统代理：{}", state.error)),
             _ => None,
         };
-        let dns = match (m.running_tun(), &m.dns) {
-            (Some(_), Some(state)) if !state.error.is_empty() => Some(format!("系统 DNS：{}", state.error)),
-            _ => None,
-        };
-        if m.message.is_none() && proxy.is_none() && dns.is_none() {
+        if m.message.is_none() && proxy.is_none() {
             return None;
         }
         let toast = |id: SharedString, text: SharedString, error: bool, close: Option<AnyElement>| {
@@ -504,7 +498,6 @@ impl MainView {
                 .items_end()
                 .gap_2()
                 .children(proxy.map(|text| toast("toast-proxy".into(), text.into(), true, None)))
-                .children(dns.map(|text| toast("toast-dns".into(), text.into(), true, None)))
                 .children(message),
         )
     }

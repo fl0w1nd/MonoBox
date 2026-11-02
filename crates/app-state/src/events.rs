@@ -2,7 +2,7 @@
 //! memory for the GUI's run. Errors: the core's crash, a lost connection to helperd, the GUI's
 //! own crash in its last run. Warnings: tun inbounds removed from a profile with the tun switch on.
 
-use helper_api::proto::{CoreState, DnsMode};
+use helper_api::proto::CoreState;
 
 use crate::helper::Connection;
 
@@ -73,26 +73,6 @@ pub fn redundant_tun(before: &Connection, after: &Connection) -> Option<Report> 
         title: "配置重写：移除冗余的 tun 配置",
         tooltip: Some("只保留第一个 tun 入站"),
         detail: format!("保留 {kept}，移除 {}", removed.join("、")),
-        log: None,
-        logs: Logs::Helper,
-    })
-}
-
-/// A process that just started with the tun inbound answering DNS, and so the system DNS on it,
-/// while the config resolves through `local`, which reads the system DNS. Reported once per process.
-/// Never on Windows, where `local` skips the core's own interface.
-pub fn local_dns(before: &Connection, after: &Connection) -> Option<Report> {
-    if cfg!(windows) {
-        return None;
-    }
-    let Connection::Connected { status: now, .. } = after else { return None };
-    let tun = now.tun.as_ref().filter(|tun| now.state() == CoreState::Started && tun.local_dns && tun.dns_mode() != DnsMode::Disabled)?;
-    let seen = matches!(before, Connection::Connected { status: was, .. } if was.generation == now.generation && was.state() == CoreState::Started);
-    (!seen).then(|| Report {
-        level: Level::Warning,
-        title: "local DNS 指向虚拟网卡",
-        tooltip: None,
-        detail: format!("系统 DNS：{}", tun.dns_address.join("、")),
         log: None,
         logs: Logs::Helper,
     })
@@ -198,25 +178,4 @@ mod tests {
         assert_eq!(redundant_tun(&starting, &started(3, &[])), None, "nothing removed");
     }
 
-    #[test]
-    fn local_dns_with_the_system_dns_on_the_tun_is_one_warning_per_process() {
-        let started = |generation, local_dns, dns_mode: proto::DnsMode| {
-            let mut tun = proto::TunStatus { dns_address: vec!["172.19.0.2".into(), "fdfe:dcba:9876::2".into()], local_dns, ..Default::default() };
-            tun.set_dns_mode(dns_mode);
-            let status = proto::Status { state: CoreState::Started.into(), generation, tun: Some(tun), ..Default::default() };
-            Connection::Connected { version: "1".into(), status }
-        };
-        let starting = connected(CoreState::Starting, 2, "");
-        let up = started(2, true, proto::DnsMode::Hijack);
-        if cfg!(windows) {
-            assert_eq!(local_dns(&starting, &up), None);
-            return;
-        }
-        let report = local_dns(&starting, &up).unwrap();
-        assert_eq!((report.level, report.title), (Level::Warning, "local DNS 指向虚拟网卡"));
-        assert_eq!(report.detail, "系统 DNS：172.19.0.2、fdfe:dcba:9876::2");
-        assert_eq!(local_dns(&up, &up), None, "the same process");
-        assert_eq!(local_dns(&starting, &started(2, false, proto::DnsMode::Hijack)), None);
-        assert_eq!(local_dns(&starting, &started(2, true, proto::DnsMode::Disabled)), None);
-    }
 }

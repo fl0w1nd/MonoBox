@@ -56,7 +56,7 @@ Windows 在读取配置、消费崩溃记录、初始化日志和创建 Helper �
 | 控件 | 显示条件 | 内容 |
 |---|---|---|
 | 模式切换 | 核心运行中，且配置定义两个以上模式 | 分段控件；切换调用 `SetClashMode` |
-| 虚拟网卡胶囊 | 已连接 Helper | 「虚拟网卡」（`Status.switches.tun`）；圆点按序取第一个成立的：关为灰；`Status.tun` 存在且 `SystemDnsState.error` 非空为红；核心 `Started` 且 `Status.tun` 存在为绿；其余为黄。点击切换开关（`Model::set_tun`），命令执行中不可点 |
+| 虚拟网卡胶囊 | 已连接 Helper | 「虚拟网卡」（`Status.switches.tun`）；圆点：关为灰；核心 `Started` 且 `Status.tun` 存在为绿；其余为黄。点击切换开关（`Model::set_tun`），命令执行中不可点 |
 | 系统代理胶囊 | 已连接 Helper | 「系统代理」（`Status.switches.system_proxy`）；圆点：关为灰，开且已应用为绿，开但未应用为黄，有错误为红。点击切换开关（`Model::set_system_proxy`），命令执行中不可点 |
 
 两个开关任一为开时核心运行，两者皆关时核心停止（[../data-flow.md](../data-flow.md#发送-apply-的-gui-事件)）。圆点区分关与开及生效状态（[../lifecycle.md](../lifecycle.md#状态)）。「核心运行中」的定义见 [../lifecycle.md](../lifecycle.md#gui-连接app-statesrchelperrs)。
@@ -67,7 +67,6 @@ Windows 在读取配置、消费崩溃记录、初始化日志和创建 Helper �
 
 - 操作结果：成功为绿勾，4 s 后消失；失败为红叉，常驻，带关闭按钮。
 - 系统代理开关为开且 `SystemProxyState.error` 非空时，常驻一条「系统代理：<error>」。
-- `Status.tun` 存在且 `SystemDnsState.error` 非空时，常驻一条「系统 DNS：<error>」。
 
 ## 退出
 

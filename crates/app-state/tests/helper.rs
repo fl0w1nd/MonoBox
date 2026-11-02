@@ -112,12 +112,6 @@ impl HelperRpc for Mock {
     async fn watch_system_proxy(&self, _: Request<Empty>) -> Result<Response<Self::WatchSystemProxyStream>, Status> {
         Ok(Response::new(Box::pin(WatchStream::new(self.seen.proxy.subscribe()).map(Ok))))
     }
-    type WatchSystemDnsStream = Stream_<proto::SystemDnsState>;
-    async fn watch_system_dns(&self, _: Request<Empty>) -> Result<Response<Self::WatchSystemDnsStream>, Status> {
-        let state = proto::SystemDnsState { applied: vec!["Wi-Fi".into()], ..Default::default() };
-        let stream = tokio_stream::once(Ok(state)).chain(tokio_stream::pending::<Result<proto::SystemDnsState, Status>>());
-        Ok(Response::new(Box::pin(stream)))
-    }
 }
 
 /// A helperd on its own runtime; `kill` drops every task and socket (or pipe) at once, like a
@@ -295,14 +289,9 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     // The mock has no bound overrides; Windows keeps its local proxy inactive.
     let applied_proxy = if cfg!(windows) { Some(0) } else { Some(1) };
     until("switched on", || switches(&helper) == Some(PROXY) && proxy_applied(&helper) == applied_proxy).await;
-    // Windows does not subscribe to the system DNS.
-    let dns_applied = |helper: &Helper| helper.system_dns().borrow().as_ref().map(|d| d.applied.clone());
-    let wifi = if cfg!(windows) { None } else { Some(vec!["Wi-Fi".to_owned()]) };
-    until("dns state", || dns_applied(&helper) == wifi).await;
-
     // helperd dies and comes back (launchd KeepAlive) with the switches it saved.
     helperd.kill(&socket);
-    until("noticed", || connected_version(&helper).is_none() && proxy_applied(&helper) == idle_proxy && helper.system_dns().borrow().is_none()).await;
+    until("noticed", || connected_version(&helper).is_none() && proxy_applied(&helper) == idle_proxy).await;
     let after = Seen::new(PROXY);
     let _helperd = MockHelperd::start(&socket, &after, "2");
     until("reconnected", || connected_version(&helper).as_deref() == Some("2")).await;

@@ -17,7 +17,7 @@ use app_state::format;
 use app_state::profiles::{self as profiles, DEFAULT_API_PORT, DEFAULT_ID, DEFAULT_PROXY_PORT, Overrides, Place, Profile, ProfileId, Profiles, QuitAction, Remote, Settings, Source};
 use app_state::remote::{self, Downloader};
 use gpui_kit::{ClipboardItem, Context, PathPromptOptions, SharedString, Task};
-use helper_api::proto::{CoreState, Switches, SystemDnsState, SystemProxyState, WorkingDirectory};
+use helper_api::proto::{CoreState, Switches, SystemProxyState, WorkingDirectory};
 use tokio::sync::watch;
 
 pub struct Model {
@@ -31,7 +31,6 @@ pub struct Model {
     /// `None` while the switch is off.
     pub proxy: Option<SystemProxyState>,
     /// Where helperd put the tun inbound's DNS servers; `None` until connected.
-    pub dns: Option<SystemDnsState>,
     /// Traffic, groups and mode of the running core; empty while none runs.
     pub runtime: Snapshot,
     /// The core's connection table and log, borrowed when rendering (too large to copy on every
@@ -146,10 +145,10 @@ impl Model {
             if let Some(report) = events::crash(&m.connection, &c, m.helper_action.is_some()) {
                 m.record(format::now_ms(), report);
             }
-            for report in [events::redundant_tun(&m.connection, &c), events::local_dns(&m.connection, &c)].into_iter().flatten() {
-                if m.tun_warnings.insert(format!("{}{}", report.title, report.detail)) {
-                    m.record(format::now_ms(), report);
-                }
+            if let Some(report) = events::redundant_tun(&m.connection, &c)
+                && m.tun_warnings.insert(format!("{}{}", report.title, report.detail))
+            {
+                m.record(format::now_ms(), report);
             }
             let reconnected = matches!(c, Connection::Connected { .. }) && !m.connected();
             m.connection = c;
@@ -159,7 +158,6 @@ impl Model {
             }
         });
         mirror(helper.system_proxy(), cx, |m, p, _| m.proxy = p);
-        mirror(helper.system_dns(), cx, |m, d, _| m.dns = d);
         mirror(core.snapshot(), cx, |m, s, _| m.runtime = s);
         watch_changes(core.connections(), cx);
         let mut settings = profiles.settings();
@@ -171,7 +169,6 @@ impl Model {
         let mut model = Self {
             connection: helper.connection().borrow().clone(),
             proxy: None,
-            dns: None,
             runtime: Snapshot::default(),
             connections: core.connections(),
             logs: core.logs(),

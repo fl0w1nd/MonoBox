@@ -53,9 +53,6 @@ pub struct TunFacts {
     pub dns_address: Vec<String>,
     /// The profile's other tun inbounds, which the runtime config does not have.
     pub removed: Vec<InboundRef>,
-    /// The config resolves through a `local` DNS server (one it names, or the one the core uses
-    /// without `dns.servers`), which reads the system DNS.
-    pub local_dns: bool,
 }
 
 /// An inbound of the profile: its index there, and its tag if it has one.

@@ -170,7 +170,7 @@ pub async fn run(
         crate::follow_presence(core.clone(), presence::watch(args.owner_sid.clone(), changes)).await;
     }
     let incoming = pipe::incoming(&args.pipe, &args.owner_sid)?;
-    let service = HelperService { core: core.clone(), proxy: None, dns: None };
+    let service = HelperService { core: core.clone(), proxy: None };
     let server = tonic::transport::Server::builder().add_service(HelperServer::new(service)).serve_with_incoming(incoming);
     tracing::info!(pipe = %args.pipe.display(), "listening");
     ready();

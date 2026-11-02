@@ -105,7 +105,7 @@
 
 ### Suspend
 
-有进程时调用 `core_going_down(Stop)`，状态 → `Stopping`，终止进程；之后为 `Stopped`（未确认的失败为 `Fatal`）。不改意图。核心停止、helperd 管理的系统代理与系统 DNS 恢复后返回 `Status`。GUI 退出并停止核心时调用（见 [GUI 连接](#gui-连接app-statesrchelperrs)）。
+有进程时调用 `core_going_down(Stop)`，状态 → `Stopping`，终止进程；之后为 `Stopped`（未确认的失败为 `Fatal`）。不改意图。核心停止、helperd 管理的系统代理恢复、默认 resolver 删除后返回 `Status`。GUI 退出并停止核心时调用（见 [GUI 连接](#gui-连接app-statesrchelperrs)）。
 
 ### 会话
 
@@ -148,23 +148,23 @@ helperd 启动时读取一次作为初值，在第一个会话之前交给 super
 
 ## 钩子
 
-`Hooks::core_going_down(reason, generation)` 在进程停止前（两个开关皆关、`Replace`、helperd 退出）或退出后（`Exited`）同步调用。macOS 系统代理和系统 DNS 在此恢复，见 [system-proxy.md](system-proxy.md)。多个钩子以元组组合，按顺序调用。
+`Hooks::core_going_down(reason, generation)` 在进程停止前（两个开关皆关、`Replace`、helperd 退出）或退出后（`Exited`）同步调用。macOS 系统代理在此恢复，默认 resolver 在此删除，见 [system-proxy.md](system-proxy.md)。多个钩子以元组组合，按顺序调用。
 
 ## helperd 进程
 
 启动顺序：
 
 1. 创建 `state/`、`state/core/`（0700）。
-2. 按各自的 journal 恢复系统代理和系统 DNS（[system-proxy.md](system-proxy.md#restore)）。
+2. 按 journal 恢复系统代理（[system-proxy.md](system-proxy.md#restore)）。
 3. 启动 supervisor，状态为 `Stopped`，`Status.switches` 为意图中的值。核心在第一个会话开始时启动（[会话](#会话)）。
 4. 读取属主在场，开始接收变更通知（[属主在场](#属主在场)）。
-5. 启动系统代理和系统 DNS 的对账任务。
+5. 启动系统代理对账任务与默认 resolver 跟随任务。
 6. 监听 socket，开始处理 GUI 请求。
 
 退出（SIGTERM、SIGINT）：
 
 1. 打断进行中的启动（见上），停止核心（`core_going_down(Shutdown)`），意图不变。
-2. 再次恢复系统代理和系统 DNS。
+2. 再次恢复系统代理。
 3. 删除 socket。
 
 launchd 任务与安装见 [macos-helper.md](macos-helper.md)。Windows 上的 SCM 服务不含第 2、5 步，见 [windows-helper.md](windows-helper.md#服务)。
@@ -178,7 +178,7 @@ launchd 任务与安装见 [macos-helper.md](macos-helper.md)。Windows 上的 S
 | `Unreachable(error)` | 连接、`GetInfo`、`Session` 或 `WatchStatus` 失败，或状态流结束；0.5 s 后重连 |
 | `Connected { version, status }` | `WatchStatus` 每推一次更新 `status` |
 
-每次连接在 `GetInfo` 之后打开 `Session`，连接结束时随之关闭。macOS 的 `WatchSystemProxy`、`WatchSystemDns` 在每次连接成功后重新订阅。Windows 上两者都不订阅：系统代理状态由 [GUI 本地对账](system-proxy.md#windows)提供，系统 DNS 无状态。
+每次连接在 `GetInfo` 之后打开 `Session`，连接结束时随之关闭。macOS 的 `WatchSystemProxy` 在每次连接成功后重新订阅。Windows 不订阅：系统代理状态由 [GUI 本地对账](system-proxy.md#windows)提供。
 
 GUI 退出（`Model::quit`），由托盘、应用菜单或 ⌘Q 发起：
 

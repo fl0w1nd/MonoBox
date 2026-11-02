@@ -1,7 +1,7 @@
-//! A network setting that follows the core: the system proxy, the system DNS.
+//! A network setting that follows the core: the system proxy.
 //!
 //! It is in place while the setting wants it for the running core ([`Setting::want`]: the
-//! system proxy switch, the proxy port, the tun inbound) and the core is `Started`, and restored
+//! system proxy switch, the proxy port) and the core is `Started`, and restored
 //! as soon as that goes away. The supervisor hook restores
 //! before the core is stopped, and the generation it reports keeps the reconcile loop from
 //! applying the setting again for a core that is on its way down.
@@ -225,11 +225,9 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::dns::{Dns, DnsSpec};
     use crate::proxy::{Proxies, ProxySpec};
     use crate::service_settings::{Dict as ProxyDict, Journal, NetworkService, StoreError};
     use crate::supervisor::testing::status;
-    use crate::supervisor::{DnsMode, TunFacts};
 
     /// Services by id, and how many of the next writes fail.
     #[derive(Clone, Default)]
@@ -415,35 +413,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn dns_follows_the_tun_inbound_without_a_switch() {
-        let store = Store::default();
-        store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
-        let dns = SystemSetting::<Dns, _, _>::new(Controller::new(store.clone(), MemJournal::<DnsSpec>::default()));
-        let (status_tx, rx) = watch::channel(status(CoreState::Started, 1, Some(7890)));
-        dns.spawn(rx);
-        let mut state = dns.state();
-        settle().await;
-        assert!(store.0.lock().unwrap()["wifi"].is_empty(), "no tun inbound");
-
-        let tun = TunFacts { tag: None, address: vec!["172.19.0.1/30".into()], dns_mode: DnsMode::Hijack, dns_address: vec!["172.19.0.2".into()], removed: Vec::new(), local_dns: false };
-        status_tx.send_modify(|s| {
-            s.generation = 2;
-            s.tun = Some(tun);
-        });
-        state.wait_for(|s| !s.applied.is_empty()).await.unwrap();
-        assert_eq!(store.0.lock().unwrap()["wifi"]["ServerAddresses"], json!(["172.19.0.2"]));
-
-        dns.hooks().core_going_down(DownReason::Replace, 2);
-        assert!(store.0.lock().unwrap()["wifi"].is_empty(), "restored before the core goes");
-        status_tx.send_modify(|s| {
-            s.generation = 3;
-            s.tun = None;
-        });
-        settle().await;
-        assert!(store.0.lock().unwrap()["wifi"].is_empty());
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn checking_a_profile_leaves_the_running_cores_settings_alone() {
         let mut f = fixture();
         f.status.send_replace(on(status(CoreState::Started, 1, Some(7890))));
@@ -549,9 +518,8 @@ mod tests {
     #[test]
     fn conflicts_name_the_services() {
         let report = RestoreReport { conflicts: vec![("Wi-Fi".into(), vec![]), ("以太网".into(), vec![])], ..Default::default() };
-        assert_eq!(restore_problem::<Dns>(&Ok(report.clone())).unwrap(), "Wi-Fi、以太网的 DNS 设置已被其他程序修改，未还原");
         assert_eq!(restore_problem::<Proxies>(&Ok(report)).unwrap(), "Wi-Fi、以太网的代理设置已被其他程序修改，未还原");
         let report = RestoreReport { conflicts: vec![("Wi-Fi".into(), vec![])], ..Default::default() };
-        assert_eq!(restore_problem::<Dns>(&Ok(report)).unwrap(), "Wi-Fi 的 DNS 设置已被其他程序修改，未还原");
+        assert_eq!(restore_problem::<Proxies>(&Ok(report)).unwrap(), "Wi-Fi 的代理设置已被其他程序修改，未还原");
     }
 }

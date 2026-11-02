@@ -14,10 +14,9 @@ pub use helper_api::proto::helper_server::HelperServer;
 
 pub struct HelperService {
     pub core: Handle,
-    /// What helperd does with the system proxy and system DNS; `None` where it leaves them alone
-    /// (Windows), and the watch calls answer `Unimplemented`.
+    /// What helperd does with the system proxy; `None` where it leaves it alone (Windows), and
+    /// `WatchSystemProxy` answers `Unimplemented`.
     pub proxy: Option<watch::Receiver<SettingState>>,
-    pub dns: Option<watch::Receiver<SettingState>>,
 }
 
 type Stream_<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
@@ -84,14 +83,6 @@ impl Helper for HelperService {
         let stream = WatchStream::new(state).map(|state| Ok(proxy_to_proto(&state)));
         Ok(Response::new(Box::pin(stream)))
     }
-
-    type WatchSystemDnsStream = Stream_<proto::SystemDnsState>;
-
-    async fn watch_system_dns(&self, _: Request<proto::Empty>) -> Result<Response<Self::WatchSystemDnsStream>, Status> {
-        let Some(state) = self.dns.clone() else { return Err(Status::unimplemented("helperd 不管理系统 DNS")) };
-        let stream = WatchStream::new(state).map(|state| Ok(dns_to_proto(&state)));
-        Ok(Response::new(Box::pin(stream)))
-    }
 }
 
 pub fn to_proto(status: &supervisor::Status) -> proto::Status {
@@ -132,7 +123,6 @@ pub fn to_proto(status: &supervisor::Status) -> proto::Status {
                 .iter()
                 .map(|inbound| proto::InboundRef { index: inbound.index as u32, tag: inbound.tag.clone().unwrap_or_default() })
                 .collect(),
-            local_dns: tun.local_dns,
         }),
     }
 }
@@ -147,10 +137,6 @@ fn proxy_to_proto(state: &SettingState) -> proto::SystemProxyState {
         error: state.error.clone().unwrap_or_default(),
         settled: state.settled,
     }
-}
-
-fn dns_to_proto(state: &SettingState) -> proto::SystemDnsState {
-    proto::SystemDnsState { applied: state.applied.clone(), error: state.error.clone().unwrap_or_default(), settled: state.settled }
 }
 
 fn to_status(error: supervisor::Error) -> Status {

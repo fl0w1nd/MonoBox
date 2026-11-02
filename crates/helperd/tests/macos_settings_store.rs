@@ -77,22 +77,3 @@ fn write_round_trip_restores_the_exact_dictionary() {
     store.write("Proxies", &[(service.id.clone(), original.clone())]).unwrap();
     assert_eq!(Value::Object(store.read("Proxies", &service.id).unwrap().unwrap()), Value::Object(original));
 }
-
-#[test]
-#[ignore = "needs root, changes the system DNS for a moment"]
-fn dns_round_trip_restores_the_exact_dictionary() {
-    assert!(is_root(), "run as root");
-    let mut store = ScPreferencesStore;
-    let service = store.services().unwrap().remove(0);
-    let original = store.read("DNS", &service.id).unwrap().unwrap();
-
-    let mut changed = original.clone();
-    changed.insert("ServerAddresses".into(), json!(["198.18.0.53"]));
-    store.write("DNS", &[(service.id.clone(), changed.clone())]).unwrap();
-    assert_eq!(store.read("DNS", &service.id).unwrap().unwrap(), changed);
-    let servers = networksetup(&["-getdnsservers", &service.name]);
-    assert!(servers.contains("198.18.0.53"), "{servers}");
-
-    store.write("DNS", &[(service.id.clone(), original.clone())]).unwrap();
-    assert_eq!(Value::Object(store.read("DNS", &service.id).unwrap().unwrap()), Value::Object(original));
-}

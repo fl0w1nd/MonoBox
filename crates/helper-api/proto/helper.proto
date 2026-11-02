@@ -1,5 +1,5 @@
 // GUI ↔ helperd control plane, over a Unix socket only the installing user (and root) may use.
-// The two switches that run the core, config replacement, the system proxy and DNS, crash info.
+// The two switches that run the core, config replacement, the system proxy, crash info.
 // Runtime data (groups, traffic, logs) comes from the core's own StartedService API, reached with
 // the endpoint in Status.
 
@@ -16,8 +16,8 @@ service Helper {
   // switches. helperd starting does not start the core.
   rpc Session(Empty) returns (stream Empty);
   // Stops the core and keeps the switches, for the GUI quitting with the core stopped. Resolves
-  // once the core is down and the system proxy and DNS are restored. Interrupts a start in
-  // progress, which fails with ABORTED.
+  // once the core is down, the system proxy restored and the system DNS removed. Interrupts a
+  // start in progress, which fails with ABORTED.
   rpc Suspend(Empty) returns (Status);
   // The current status, then every change.
   rpc WatchStatus(Empty) returns (stream Status);
@@ -39,9 +39,6 @@ service Helper {
   // inbound; it is restored when the core stops or the switch goes off.
   // The current proxy state, then every change.
   rpc WatchSystemProxy(Empty) returns (stream SystemProxyState);
-  // The system DNS, pointed at the core's tun inbound while that handles DNS (see TunStatus): the
-  // current state, then every change.
-  rpc WatchSystemDns(Empty) returns (stream SystemDnsState);
   // The core's working directory (its cache file and the like), which only root can read.
   rpc GetWorkingDirectory(Empty) returns (WorkingDirectory);
   // Empties it; FAILED_PRECONDITION unless the core is stopped.
@@ -161,9 +158,6 @@ message TunStatus {
   repeated string dns_address = 4;
   // The profile's other tun inbounds, which the running config does not have.
   repeated InboundRef removed = 5;
-  // The running config resolves through a `local` DNS server (named, or the core's fallback
-  // without `dns.servers`), which reads the system DNS.
-  bool local_dns = 6;
 }
 
 // An inbound of the profile: its index there, and its tag (empty: none).
@@ -191,14 +185,6 @@ message SystemProxyState {
   string error = 3;
   // In place for the running core, on `applied` (which may be none).
   bool settled = 4;
-}
-
-message SystemDnsState {
-  // Network services our DNS servers are on.
-  repeated string applied = 1;
-  string error = 2;
-  // In place for the running core, on `applied` (which may be none).
-  bool settled = 3;
 }
 
 message WorkingDirectory {

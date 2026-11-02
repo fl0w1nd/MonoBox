@@ -1,15 +1,14 @@
-//! Network service settings (`Proxies`, `DNS`) through SCPreferences
+//! Network service settings (`Proxies`) through SCPreferences
 //! (`/Library/Preferences/SystemConfiguration`).
 //!
 //! Reading works for any user; writing needs root (SCPreferencesLock fails with 1003 otherwise).
 //! Unlike `networksetup`, writing a whole entity dictionary gives back exactly what was there,
-//! including keys networksetup leaves behind. After a `DNS` write the resolver caches are flushed.
+//! including keys networksetup leaves behind.
 //!
 //! Every call opens a fresh session: SCPreferences caches the plist, and a stale session cannot
 //! be locked.
 
 use std::ffi::{CStr, c_char, c_int};
-use std::time::{Duration, Instant};
 
 use core_foundation::array::CFArray;
 use core_foundation::base::{CFType, TCFType};
@@ -187,42 +186,7 @@ impl SettingsStore for ScPreferencesStore {
             sc_ok(unsafe { SCPreferencesApplyChanges(prefs.raw()) }, "SCPreferencesApplyChanges")
         })();
         unsafe { SCPreferencesUnlock(prefs.raw()) };
-        if entity == "DNS" && result.is_ok() && !changes.is_empty() {
-            flush_dns_caches();
-        }
         result
-    }
-}
-
-/// Each cache flush gets this long, then is killed.
-const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// Resolvers keep answers from the servers they had; failures are logged, the settings are in.
-fn flush_dns_caches() {
-    for (program, args) in [("/usr/bin/dscacheutil", &["-flushcache"][..]), ("/usr/bin/killall", &["-HUP", "mDNSResponder"][..])] {
-        match run_for(program, args, FLUSH_TIMEOUT) {
-            Ok(Some(status)) if status.success() => {}
-            Ok(Some(status)) => tracing::warn!(program, %status, "flushing DNS caches failed"),
-            Ok(None) => tracing::warn!(program, timeout = ?FLUSH_TIMEOUT, "flushing DNS caches timed out, killed"),
-            Err(error) => tracing::warn!(program, %error, "flushing DNS caches failed"),
-        }
-    }
-}
-
-/// Runs `program` and waits up to `timeout`; `None` when it did not exit in time and was killed.
-fn run_for(program: &str, args: &[&str], timeout: Duration) -> std::io::Result<Option<std::process::ExitStatus>> {
-    let mut child = std::process::Command::new(program).args(args).spawn()?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(Some(status));
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Ok(None);
-        }
-        std::thread::sleep(Duration::from_millis(20));
     }
 }
 

@@ -14,7 +14,7 @@
 | 意图（开关、last-good） | `Intent`（[lifecycle.md](lifecycle.md#意图)） | helperd | — |
 | 核心状态 | `supervisor::Status` | helperd | `WatchStatus` |
 | 系统代理 journal | `Journal`（[system-proxy.md](system-proxy.md#设置)） | helperd | `WatchSystemProxy` |
-| 系统 DNS journal | `Journal`（同上） | helperd | `WatchSystemDns` |
+| 默认 resolver | [系统 DNS](system-proxy.md#系统-dns) | helperd | — |
 | 运行数据 | 流量、出站组、模式、连接、日志 | 核心 | StartedService |
 
 启动流程见 [lifecycle.md](lifecycle.md#apply)。核心进入 `Started` 后，GUI 以 `Status.api` 建立新会话（见下）。
@@ -23,8 +23,7 @@
 
 ```
 helper-api ──▶ app_state::Helper ──watch<Connection>──┬──▶ Model（app）──▶ 视图、托盘
-                                ├─watch<SystemProxyState>┤
-                                └─watch<SystemDnsState>──┘
+                                └─watch<SystemProxyState>┘
                                       │
                                       ▼
                    app_state::core::Core（按 generation 建会话）

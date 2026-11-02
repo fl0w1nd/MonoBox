@@ -65,9 +65,8 @@ helperd 不直接运行用户的配置（profile），而是运行由它生成�
 
 - `tag`、`address`：运行配置中 tun 入站的值。
 - `removed`：被删除的其余 tun 入站，各为用户配置中的索引和 tag（无 tag 时为空）。
-- `local_dns`：`dns.servers` 中有 `type: local`，或没有 `dns.servers`（核心此时使用 `local`）。`local` 在 macOS 上按默认网卡读取系统 DNS；系统 DNS 被接管（[system-proxy.md](system-proxy.md#系统-dns)）后读到的是 `dns_address`，核心自己的查询从物理网卡发往该地址，得不到应答。运行配置不改写 DNS 服务器。Windows 的读取规则见 [Windows 虚拟网卡](#windows-虚拟网卡)。
 - `dns_mode`：运行配置中 tun 入站的 `dns_mode`，未写时为核心默认的 `hijack`。
-- `dns_address`：`dns_mode` 为 `disabled` 时为空；否则为 `address` 中第一个 IPv4 前缀和第一个 IPv6 前缀各自的下一个地址（前缀容纳不下时省略），与核心的取值相同。核心只在这些地址上应答 DNS。
+- `dns_address`：`dns_mode` 为 `disabled` 时为空；否则为 `address` 中第一个 IPv4 前缀和第一个 IPv6 前缀各自的下一个地址（前缀容纳不下时省略），与核心的取值相同。核心只在这些地址上应答 DNS；macOS 的系统 DNS 指向这些地址（[system-proxy.md](system-proxy.md#系统-dns)）。
 
 `dns_mode` 不是 `disabled` 而 `dns_address` 为空时，启动返回「配置无效：虚拟网卡地址没有可用的 DNS 地址」，在校验和停止旧核心之前。
 
@@ -82,7 +81,7 @@ helperd 不直接运行用户的配置（profile），而是运行由它生成�
 - `exclude_apns` 仍将 `17.0.0.0/8` 并入排除路由；这是 IP 网段排除，不改变 Windows 的系统代理绕过列表。
 - 删除 `dns_address` 后，核心按 `address` 推导 DNS 地址。sing-tun 的 `tun_windows.go` 在 `configure()` 中为 wintun 网卡设置对应协议族的地址与 DNS；`dns_mode=disabled` 时清空该网卡对应协议族的 DNS。GUI 与 helperd 不写 Windows 系统 DNS，不修改物理网卡的 DNS。
 
-Windows 的 `local` DNS 使用 fork 的 `dns/transport/local/systemconfig/source_windows.go`：通过 `GetAdaptersAddresses` 枚举已启用、有网关且不是 `IF_TYPE_TUNNEL` 的接口，从 `FirstDnsServerAddress` 读取 DNS；跳过核心登记的接口（`MyInterfaces()`，含当前 tun）、忽略系统占位的 `fec0::` 地址，去重后使用。没有可用服务器时回退到 `127.0.0.1:53` 与 `[::1]:53`。`local_shared.go` 通过核心自己的 UDP/TCP transport 发起查询，不交由 Windows DNS Client 代发。因此 `TunFacts.local_dns` 在 Windows 上不代表 macOS 接管物理网卡 DNS 后的不可用状态。
+Windows 的 `local` DNS 使用 fork 的 `dns/transport/local/systemconfig/source_windows.go`：通过 `GetAdaptersAddresses` 枚举已启用、有网关且不是 `IF_TYPE_TUNNEL` 的接口，从 `FirstDnsServerAddress` 读取 DNS；跳过核心登记的接口（`MyInterfaces()`，含当前 tun）、忽略系统占位的 `fec0::` 地址，去重后使用。没有可用服务器时回退到 `127.0.0.1:53` 与 `[::1]:53`。`local_shared.go` 通过核心自己的 UDP/TCP transport 发起查询，不交由 Windows DNS Client 代发。
 
 `strict_route` 的作用限于 Linux 与 Windows，macOS 核心不使用该值。网络页只在 Windows 显示此开关。Windows 10 及以上且 `auto_route=true` 时，sing-tun 的 `NativeTun.Start()` 添加 WFP 规则：
 

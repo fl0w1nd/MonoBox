@@ -105,30 +105,24 @@ fn ping() -> ExitCode {
     }
 }
 
-/// For the uninstall script, with helperd stopped: puts back the proxy and DNS settings the
-/// journals in the state directory record. Fails while either journal is left.
+/// For the uninstall script, with helperd stopped: puts back the proxy settings the journal in
+/// the state directory records. Fails while the journal is left.
 fn restore() -> ExitCode {
     let dir = PathBuf::from(std::env::args().nth(2).unwrap_or_else(|| STATE_DIR.into()));
-    let mut left = false;
-    let results = [
-        ("proxy", "proxy-journal.json", Controller::<Proxies, _, _>::new(settings_store(), JsonFile::new(dir.join("proxy-journal.json"))).restore()),
-        ("dns", "dns-journal.json", Controller::<Dns, _, _>::new(settings_store(), JsonFile::new(dir.join("dns-journal.json"))).restore()),
-    ];
-    for (what, file, result) in results {
-        match result {
-            Ok(report) => {
-                for (service, keys) in report.conflicts {
-                    println!("{what}: {service} changed by another program, left alone ({})", keys.join(", "));
-                }
+    let journal = dir.join("proxy-journal.json");
+    match Controller::<Proxies, _, _>::new(settings_store(), JsonFile::new(journal.clone())).restore() {
+        Ok(report) => {
+            for (service, keys) in report.conflicts {
+                println!("proxy: {service} changed by another program, left alone ({})", keys.join(", "));
             }
-            Err(error) => eprintln!("{what}: {error}"),
         }
-        if dir.join(file).exists() {
-            eprintln!("{what}: not restored, {} kept", dir.join(file).display());
-            left = true;
-        }
+        Err(error) => eprintln!("proxy: {error}"),
     }
-    if left { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+    if journal.exists() {
+        eprintln!("proxy: not restored, {} kept", journal.display());
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
 }
 
 #[cfg(target_os = "macos")]
@@ -146,14 +140,11 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     // runs, and enabling refuses to journal over a pending change.
     let proxy_journal = JsonFile::new(args.state_dir.join("proxy-journal.json"));
     let proxy = SystemSetting::<Proxies, _, _>::new(Controller::new(settings_store(), proxy_journal));
-    let dns_journal = JsonFile::new(args.state_dir.join("dns-journal.json"));
-    let dns = SystemSetting::<Dns, _, _>::new(Controller::new(settings_store(), dns_journal));
-    for (what, problem) in [("proxy", proxy.restore()), ("dns", dns.restore())] {
-        if let Some(problem) = problem {
-            tracing::warn!(what, problem, "startup recovery");
-        }
+    if let Some(problem) = proxy.restore() {
+        tracing::warn!(problem, "startup recovery");
     }
 
+    let dns = Dns::new(helperd::macos::dns::DynamicStoreResolver::default());
     let core = Supervisor::spawn(
         SingBox { binary: args.core.clone(), work_dir: work_dir.clone() },
         (proxy.hooks(), dns.hooks()),
@@ -171,7 +162,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
     }
     let listener = listen(&args.socket, args.owner_uid)?;
-    let service = HelperService { core: core.clone(), proxy: Some(proxy.state()), dns: Some(dns.state()) };
+    let service = HelperService { core: core.clone(), proxy: Some(proxy.state()) };
     let server = tonic::transport::Server::builder()
         .add_service(HelperServer::new(service))
         .serve_with_incoming(incoming(listener, args.owner_uid));
@@ -185,12 +176,11 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         _ = int.recv() => Ok(()),
     };
     tracing::info!("shutting down");
-    // Stops the core and keeps the running intent; the hooks restore the proxy and DNS first.
+    // Stops the core and keeps the running intent; the hooks restore the proxy and remove the
+    // default resolver first.
     core.shutdown().await;
-    for (what, problem) in [("proxy", proxy.restore()), ("dns", dns.restore())] {
-        if let Some(problem) = problem {
-            tracing::warn!(what, problem, "shutdown restore");
-        }
+    if let Some(problem) = proxy.restore() {
+        tracing::warn!(problem, "shutdown restore");
     }
     let _ = std::fs::remove_file(&args.socket);
     tracing::info!("bye");

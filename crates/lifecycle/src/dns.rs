@@ -1,115 +1,180 @@
-//! The system DNS while the tun inbound is up: the core does not set its DNS on macOS, and
-//! resolvers on the LAN have a more specific route than the tun, so every service's
-//! `ServerAddresses` is pointed at the address the core answers DNS on.
+//! The system DNS while the tun inbound is up: the core does not set it on macOS, so a default
+//! resolver pointing at the address the core answers DNS on is set for each generation of the core
+//! and removed before that generation goes down.
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use std::sync::{Arc, Mutex};
 
-use crate::service_settings::{Dict, Setting};
-use crate::supervisor::{DnsMode, Status};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
 
-pub struct Dns;
+use crate::supervisor::{CoreState, DnsMode, DownReason, Hooks, Status};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DnsSpec {
-    pub servers: Vec<String>,
+/// Sets and removes the default resolver; on macOS a key of helperd's in the dynamic store.
+pub trait DefaultResolver: Send + 'static {
+    fn set(&mut self, servers: &[String]) -> Result<(), String>;
+    fn remove(&mut self) -> Result<(), String>;
 }
 
-impl Setting for Dns {
-    const ENTITY: &'static str = "DNS";
-    const LABEL: &'static str = "系统 DNS";
-    const NOUN: &'static str = "DNS 设置";
-    const GROUPS: &'static [&'static [&'static str]] = &[&["ServerAddresses"]];
-    type Spec = DnsSpec;
+pub struct Dns<R> {
+    inner: Arc<Mutex<Inner<R>>>,
+}
 
-    fn apply(original: &Dict, spec: &DnsSpec) -> Dict {
-        let mut dict = original.clone();
-        dict.insert("ServerAddresses".into(), spec.servers.iter().map(|s| Value::from(s.as_str())).collect());
-        dict
+struct Inner<R> {
+    resolver: R,
+    /// Generation the resolver was set for, failed or not; not set again for it.
+    set_for: Option<u64>,
+    /// Highest generation that went down; never set for again.
+    stopped: Option<u64>,
+}
+
+impl<R: DefaultResolver> Dns<R> {
+    pub fn new(resolver: R) -> Self {
+        Self { inner: Arc::new(Mutex::new(Inner { resolver, set_for: None, stopped: None })) }
     }
 
-    /// The core's tun inbound up with a DNS mode other than `disabled`; there is no switch of its own.
-    fn want(status: &Status) -> Option<DnsSpec> {
-        let tun = status.tun.as_ref().filter(|tun| tun.dns_mode != DnsMode::Disabled && !tun.dns_address.is_empty())?;
-        Some(DnsSpec { servers: tun.dns_address.clone() })
+    pub fn hooks(&self) -> DnsHooks<R> {
+        DnsHooks { inner: self.inner.clone() }
+    }
+
+    /// Sets the resolver once per generation that reaches `Started` with its tun inbound
+    /// answering DNS; failures are logged.
+    pub fn spawn(&self, mut status: watch::Receiver<Status>) -> JoinHandle<()> {
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            loop {
+                let now = status.borrow_and_update().clone();
+                started(&mut inner.lock().unwrap(), &now);
+                if status.changed().await.is_err() {
+                    return;
+                }
+            }
+        })
+    }
+}
+
+fn started<R: DefaultResolver>(inner: &mut Inner<R>, status: &Status) {
+    let generation = status.generation;
+    if status.state != CoreState::Started || inner.stopped.is_some_and(|stopped| generation <= stopped) || inner.set_for == Some(generation) {
+        return;
+    }
+    let Some(tun) = status.tun.as_ref().filter(|tun| tun.dns_mode != DnsMode::Disabled && !tun.dns_address.is_empty()) else {
+        return;
+    };
+    inner.set_for = Some(generation);
+    if let Err(error) = inner.resolver.set(&tun.dns_address) {
+        tracing::error!(%error, generation, "setting the default resolver failed");
+    }
+}
+
+pub struct DnsHooks<R> {
+    inner: Arc<Mutex<Inner<R>>>,
+}
+
+/// Removes the resolver set for the generation going down.
+impl<R: DefaultResolver> Hooks for DnsHooks<R> {
+    fn core_going_down(&mut self, _: DownReason, generation: u64) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.stopped = inner.stopped.max(Some(generation));
+        if inner.set_for == Some(generation) {
+            inner.set_for = None;
+            if let Err(error) = inner.resolver.remove() {
+                tracing::error!(%error, generation, "removing the default resolver failed");
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
-    use crate::service_settings::testing::{FakeStore, MemJournal};
-    use crate::service_settings::{Controller, Error};
+    use crate::supervisor::TunFacts;
     use crate::supervisor::testing::status;
-    use crate::supervisor::{CoreState, TunFacts};
 
-    type DnsController<'a> = Controller<Dns, &'a mut FakeStore, &'a mut MemJournal<DnsSpec>>;
+    /// Records `set` as its servers and `remove` as an empty list; fails both when `.1`.
+    #[derive(Clone, Default)]
+    struct Resolver(Arc<Mutex<Vec<Vec<String>>>>, bool);
 
-    fn spec() -> DnsSpec {
-        DnsSpec { servers: vec!["172.19.0.2".into(), "fdfe:dcba:9876::2".into()] }
+    impl DefaultResolver for Resolver {
+        fn set(&mut self, servers: &[String]) -> Result<(), String> {
+            self.0.lock().unwrap().push(servers.to_vec());
+            if self.1 { Err("failed".into()) } else { Ok(()) }
+        }
+        fn remove(&mut self) -> Result<(), String> {
+            self.0.lock().unwrap().push(Vec::new());
+            if self.1 { Err("failed".into()) } else { Ok(()) }
+        }
     }
 
-    fn machine() -> FakeStore {
-        FakeStore::with(&[
-            ("wifi", "Wi-Fi", json!({})),
-            ("eth", "Ethernet", json!({"ServerAddresses": ["192.168.1.1"], "SearchDomains": ["lan"]})),
-        ])
+    fn servers() -> Vec<String> {
+        vec!["172.19.0.2".into(), "fdfe:dcba:9876::2".into()]
+    }
+
+    fn up(generation: u64) -> Status {
+        let mut s = status(CoreState::Started, generation, None);
+        s.tun = Some(TunFacts { tag: None, address: vec![], dns_mode: DnsMode::Hijack, dns_address: servers(), removed: vec![] });
+        s
+    }
+
+    async fn settle() {
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn set_once_per_generation_and_removed_before_it_goes_down() {
+        let resolver = Resolver::default();
+        let calls = resolver.0.clone();
+        let dns = Dns::new(resolver);
+        let (tx, rx) = watch::channel(up(1));
+        let task = dns.spawn(rx);
+        settle().await;
+        tx.send_replace(up(1));
+        settle().await;
+        assert_eq!(*calls.lock().unwrap(), [servers()]);
+
+        dns.hooks().core_going_down(DownReason::Replace, 1);
+        tx.send_replace(up(1));
+        settle().await;
+        assert_eq!(*calls.lock().unwrap(), [servers(), vec![]], "not set again for a generation that went down");
+
+        tx.send_replace(up(2));
+        settle().await;
+        dns.hooks().core_going_down(DownReason::Exited, 2);
+        assert_eq!(*calls.lock().unwrap(), [servers(), vec![], servers(), vec![]]);
+        task.abort();
     }
 
     #[test]
-    fn takes_over_and_gives_back_the_exact_original() {
-        let mut store = machine();
-        let before = (store.dict("wifi"), store.dict("eth"));
-        let mut journal = MemJournal::default();
-        let mut dns = DnsController::new(&mut store, &mut journal);
-        assert_eq!(dns.enable(&spec()).unwrap(), ["Ethernet", "Wi-Fi"]);
-        assert_eq!(store.dict("eth"), json!({"ServerAddresses": ["172.19.0.2", "fdfe:dcba:9876::2"], "SearchDomains": ["lan"]}));
-        assert_eq!(store.dict("wifi"), json!({"ServerAddresses": ["172.19.0.2", "fdfe:dcba:9876::2"]}));
-
-        DnsController::new(&mut store, &mut journal).restore().unwrap();
-        assert_eq!((store.dict("wifi"), store.dict("eth")), before);
+    fn set_only_while_started_with_the_tun_inbound_answering_dns() {
+        let resolver = Resolver::default();
+        let calls = resolver.0.clone();
+        let dns = Dns::new(resolver);
+        let mut inner = dns.inner.lock().unwrap();
+        let mut s = up(1);
+        s.state = CoreState::Starting;
+        started(&mut inner, &s);
+        started(&mut inner, &status(CoreState::Started, 2, None));
+        s = up(3);
+        s.tun.as_mut().unwrap().dns_mode = DnsMode::Disabled;
+        started(&mut inner, &s);
+        s = up(4);
+        s.tun.as_mut().unwrap().dns_address.clear();
+        started(&mut inner, &s);
+        assert!(calls.lock().unwrap().is_empty());
+        s = up(5);
+        s.tun.as_mut().unwrap().dns_mode = DnsMode::Native;
+        started(&mut inner, &s);
+        assert_eq!(*calls.lock().unwrap(), [servers()]);
     }
 
     #[test]
-    fn a_leftover_takeover_is_restored_on_the_next_start() {
-        let mut store = machine();
-        store.die_after_next_write = true;
-        let mut journal = MemJournal::default();
-        assert!(DnsController::new(&mut store, &mut journal).enable(&spec()).is_err());
-        store.fail_writes = false;
-        store.die_after_next_write = false;
-        let mut dns = DnsController::new(&mut store, &mut journal);
-        assert!(matches!(dns.enable(&spec()), Err(Error::RecoveryPending { label: "系统 DNS" })));
-        dns.restore().unwrap();
-        assert_eq!(store.dict("eth")["ServerAddresses"], json!(["192.168.1.1"]));
-    }
-
-    #[test]
-    fn servers_another_program_set_are_left_alone() {
-        let mut store = machine();
-        let mut journal = MemJournal::default();
-        DnsController::new(&mut store, &mut journal).enable(&spec()).unwrap();
-        store.set("eth", "ServerAddresses", json!(["9.9.9.9"]));
-        let report = DnsController::new(&mut store, &mut journal).restore().unwrap();
-        assert_eq!(report.conflicts, [("Ethernet".to_string(), vec!["ServerAddresses".to_string()])]);
-        assert_eq!(store.dict("eth")["ServerAddresses"], json!(["9.9.9.9"]));
-        assert_eq!(store.dict("wifi"), json!({}));
-    }
-
-    #[test]
-    fn wanted_while_the_tun_inbound_handles_dns() {
-        let mut status = status(CoreState::Started, 1, Some(7890));
-        assert_eq!(Dns::want(&status), None, "no tun inbound");
-        let facts = TunFacts { tag: None, address: vec!["172.19.0.1/30".into()], dns_mode: DnsMode::Hijack, dns_address: vec!["172.19.0.2".into()], removed: Vec::new(), local_dns: false };
-        status.tun = Some(facts.clone());
-        assert_eq!(Dns::want(&status), Some(DnsSpec { servers: vec!["172.19.0.2".into()] }));
-        status.tun = Some(TunFacts { dns_mode: DnsMode::Native, ..facts.clone() });
-        assert!(Dns::want(&status).is_some());
-        status.tun = Some(TunFacts { dns_mode: DnsMode::Disabled, ..facts.clone() });
-        assert_eq!(Dns::want(&status), None);
-        status.tun = Some(TunFacts { dns_address: Vec::new(), ..facts });
-        assert_eq!(Dns::want(&status), None);
+    fn a_failed_set_is_not_tried_again() {
+        let resolver = Resolver(Arc::default(), true);
+        let calls = resolver.0.clone();
+        let dns = Dns::new(resolver);
+        started(&mut dns.inner.lock().unwrap(), &up(1));
+        started(&mut dns.inner.lock().unwrap(), &up(1));
+        assert_eq!(*calls.lock().unwrap(), [servers()]);
     }
 }

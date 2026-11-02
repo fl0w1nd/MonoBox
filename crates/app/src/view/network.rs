@@ -11,7 +11,6 @@ use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
-use helper_api::proto;
 
 use super::MainView;
 use super::picker::{self, Picker, PickerItem};
@@ -273,16 +272,6 @@ fn dns_mode_picker(model: &Entity<Model>, m: &Model) -> Picker {
     .items(std::iter::once(None).chain(DnsMode::ALL.map(Some)).map(|mode| PickerItem::new(mode_label(mode))))
 }
 
-/// The system DNS while the tun inbound answers DNS: the services it is on, or why it is not.
-fn system_dns(m: &Model, theme: &Theme) -> impl IntoElement {
-    match &m.dns {
-        Some(state) if !state.error.is_empty() => div().text_xs().text_color(theme.danger).child(state.error.clone()),
-        Some(state) if !state.applied.is_empty() => div().text_sm().child(state.applied.join(", ")),
-        Some(state) if state.settled => div().text_sm().child("无"),
-        _ => div().text_sm().text_color(theme.muted_foreground).child("…"),
-    }
-}
-
 /// What the GUI writes in the tun inbound. Turned on and off in the header while the core runs.
 fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &App) -> impl IntoElement {
     let saved = &m.overrides().tun;
@@ -341,12 +330,6 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         running.filter(|t| t.dns_address != dns_address).map(|t| none_or_joined(&t.dns_address)),
         theme,
     ));
-    // Windows has no system DNS state: the core sets the tun interface's DNS itself.
-    if let Some(tun) = running.filter(|_| cfg!(not(windows))) {
-        if tun.dns_mode() != proto::DnsMode::Disabled {
-            card = card.child(setting_row("系统 DNS", system_dns(m, theme), theme));
-        }
-    }
     card
 }
 

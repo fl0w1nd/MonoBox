@@ -1,6 +1,6 @@
 //! The GUI's connection to helperd. Reconnects on its own (helperd restarts with launchd), holds a
 //! session while connected (the core runs only while one is open), follows the core status, the
-//! system proxy and the system DNS, and runs commands. All of it lives on a
+//! system proxy, and runs commands. All of it lives on a
 //! tokio runtime; the GUI only reads the watch channels and awaits the command futures, which work
 //! from any executor.
 
@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use helper_api::HelperClient;
-use helper_api::proto::{self, ApplyRequest, Empty, Switches, SystemDnsState, SystemProxyState};
+use helper_api::proto::{self, ApplyRequest, Empty, Switches, SystemProxyState};
 use singbox_config::Overrides;
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -32,7 +32,6 @@ pub enum Connection {
 pub struct Helper {
     connection: watch::Receiver<Connection>,
     proxy: watch::Receiver<Option<SystemProxyState>>,
-    dns: watch::Receiver<Option<SystemDnsState>>,
     client: watch::Receiver<Option<Client>>,
     runtime: Handle,
     #[cfg(windows)]
@@ -45,20 +44,14 @@ impl Helper {
         let (connection_tx, connection) = watch::channel(Connection::Connecting);
         let (client_tx, client) = watch::channel(None);
         let (proxy_tx, proxy) = watch::channel(None);
-        let (dns_tx, dns) = watch::channel(None);
         #[cfg(windows)]
         let local_proxy = crate::system_proxy::LocalProxy::spawn(runtime, connection.clone(), proxy_tx);
         runtime.spawn(connect_loop(socket, connection_tx, client_tx));
         #[cfg(not(windows))]
         runtime.spawn(follow(client.clone(), proxy_tx, |mut c| async move { c.watch_system_proxy(Empty {}).await }));
-        #[cfg(not(windows))]
-        runtime.spawn(follow(client.clone(), dns_tx, |mut c| async move { c.watch_system_dns(Empty {}).await }));
-        #[cfg(windows)]
-        drop(dns_tx);
         Self {
             connection,
             proxy,
-            dns,
             client,
             runtime: runtime.clone(),
             #[cfg(windows)]
@@ -73,12 +66,6 @@ impl Helper {
     /// The system proxy state, from the user session on Windows and helperd elsewhere.
     pub fn system_proxy(&self) -> watch::Receiver<Option<SystemProxyState>> {
         self.proxy.clone()
-    }
-
-    /// Where helperd put the tun inbound's DNS servers; `None` until connected.
-    /// Always `None` on Windows, where helperd does not set the system DNS.
-    pub fn system_dns(&self) -> watch::Receiver<Option<SystemDnsState>> {
-        self.dns.clone()
     }
 
     /// Sets the target switches (kept by helperd, in `Status.switches`), with the profile and
