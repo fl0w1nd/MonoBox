@@ -7,7 +7,7 @@
 //! through `tracing` and, once running, the API.
 
 use std::collections::VecDeque;
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -43,7 +43,7 @@ impl SingBox {
         let path = self.work_dir.join(name);
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
+        #[cfg(target_os = "macos")]
         options.mode(0o600);
         let file = options.open(&path).map_err(|e| format!("写入失败：{}：{e}", path.display()))?;
         let mut file = tokio::fs::File::from_std(file);
@@ -178,7 +178,7 @@ impl CoreProcess for SingBoxProcess {
         let tail = self.tail.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n");
         let exit = match status {
             Ok(status) => {
-                #[cfg(unix)]
+                #[cfg(target_os = "macos")]
                 let signal = std::os::unix::process::ExitStatusExt::signal(&status);
                 #[cfg(windows)]
                 let signal = None;
@@ -191,9 +191,9 @@ impl CoreProcess for SingBoxProcess {
         exit
     }
 
-    /// SIGTERM on Unix; a separate helper sends Ctrl+Break on Windows.
+    /// SIGTERM on macOS; a separate helper sends Ctrl+Break on Windows.
     fn terminate(&mut self) {
-        #[cfg(unix)]
+        #[cfg(target_os = "macos")]
         if self.exit.is_none() {
             // SAFETY: plain kill(2) on our own unreaped child, so the PID cannot be reused yet.
             unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGTERM) };
@@ -293,7 +293,7 @@ mod job {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 

@@ -302,6 +302,7 @@ async fn follow(
         if next != current {
             if let Some(session) = session.take() {
                 session.abort();
+                let _ = session.await;
             }
             client.send_replace(None);
             // The connections were the old process's.
@@ -323,6 +324,7 @@ async fn follow(
         if connection.changed().await.is_err() {
             if let Some(session) = session {
                 session.abort();
+                let _ = session.await;
             }
             return;
         }
@@ -468,4 +470,82 @@ async fn log(mut client: core_client::Client, shared: &Shared) -> Result<(), ton
         shared.logs.send_modify(|l| l.apply(log));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helper_api::proto as helper_proto;
+
+    fn connected(state: CoreState, api: Option<helper_proto::ApiEndpoint>) -> Connection {
+        Connection::Connected {
+            version: "1".into(),
+            status: Box::new(helper_proto::Status {
+                state: state.into(),
+                generation: 7,
+                api,
+                ..Default::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn phase_follows_core_state_and_api_availability() {
+        let api = helper_proto::ApiEndpoint {
+            port: 9090,
+            secret: "secret".into(),
+        };
+        for state in [
+            CoreState::Started,
+            CoreState::Checking,
+            CoreState::Replacing,
+            CoreState::Starting,
+            CoreState::Stopped,
+            CoreState::Stopping,
+            CoreState::Fatal,
+        ] {
+            for endpoint in [Some(api.clone()), None] {
+                let expected = match (state, endpoint.is_some()) {
+                    (CoreState::Started | CoreState::Checking, true) => Phase::Live(Target {
+                        generation: 7,
+                        port: 9090,
+                        secret: "secret".into(),
+                    }),
+                    (CoreState::Replacing | CoreState::Starting, _) => Phase::Keep,
+                    _ => Phase::Empty,
+                };
+                assert_eq!(phase(&connected(state, endpoint)), expected);
+            }
+        }
+        for connection in [
+            Connection::Connecting,
+            Connection::NotInstalled,
+            Connection::Unreachable("disconnected".into()),
+        ] {
+            assert_eq!(phase(&connection), Phase::Empty);
+        }
+    }
+
+    #[test]
+    fn phase_target_changes_with_generation_port_or_secret() {
+        let original = connected(
+            CoreState::Started,
+            Some(helper_proto::ApiEndpoint {
+                port: 9090,
+                secret: "secret".into(),
+            }),
+        );
+        for field in 0..3 {
+            let mut next = original.clone();
+            let Connection::Connected { status, .. } = &mut next else {
+                unreachable!()
+            };
+            match field {
+                0 => status.generation += 1,
+                1 => status.api.as_mut().unwrap().port += 1,
+                _ => status.api.as_mut().unwrap().secret.push('2'),
+            }
+            assert_ne!(phase(&original), phase(&next));
+        }
+    }
 }

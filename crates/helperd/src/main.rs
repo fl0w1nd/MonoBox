@@ -12,7 +12,7 @@
 
 use std::process::ExitCode;
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 #[path = "main_unix.rs"]
 mod main_unix;
 #[cfg(windows)]
@@ -20,7 +20,7 @@ mod main_unix;
 mod main_windows;
 
 fn main() -> ExitCode {
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     return main_unix::main();
     #[cfg(windows)]
     return main_windows::main();

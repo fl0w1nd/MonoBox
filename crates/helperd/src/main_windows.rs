@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 use helper_api::windows::Dirs;
-use helperd::windows::{Command, USAGE, dispatch, install};
+use helperd::windows::{Command, USAGE, acl, dispatch, install};
 
 /// Elevated service commands write their outcome here, where the GUI reads a failure.
 const INSTALL_LOG: &str = "install.log";
@@ -90,6 +90,7 @@ fn report(dirs: &Dirs, result: Result<String, String>) -> ExitCode {
     };
     if result.is_ok() { println!("{text}") } else { eprintln!("{text}") }
     if (result.is_err() || dirs.logs.is_dir()) && std::fs::create_dir_all(&dirs.logs).is_ok() {
+        let _ = acl::protect(&dirs.logs, acl::LOGS);
         let _ = std::fs::write(dirs.logs.join(INSTALL_LOG), format!("{text}\n"));
     }
     code

@@ -117,7 +117,9 @@ impl CoreLauncher for Fake {
 
     async fn probe(&self, endpoint: &ApiEndpoint) -> Result<String, String> {
         assert_eq!(endpoint.secret.len(), 48);
-        match self.world().by_port.get(&endpoint.port) {
+        let process = self.world().by_port.get(&endpoint.port).cloned();
+        match process {
+            Some(p) if p.behavior == "hung-probe" => std::future::pending().await,
             Some(p) if p.behavior == "slow-ready" && p.spawned.elapsed() < Duration::from_secs(2) => Err("connection refused".into()),
             Some(p) if p.exit.borrow().is_none() && p.behavior != "never-ready" => Ok("1.14.0-fake".into()),
             _ => Err("connection refused".into()),
@@ -560,6 +562,31 @@ async fn core_that_never_answers_is_killed_and_fatal() {
     assert_eq!((h.status().state, h.status().switches), (CoreState::Fatal, Switches::OFF));
     let world = h.fake.world();
     assert_eq!(world.signals.iter().map(|s| s.1).collect::<Vec<_>>(), ["TERM"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hung_probe_is_killed_at_the_readiness_deadline() {
+    let h = Harness::new().await;
+    let started = tokio::time::Instant::now();
+    let error = tokio::time::timeout(
+        Duration::from_secs(9),
+        h.on(profile("hung-probe"), prefer(PORT)),
+    )
+    .await
+    .expect("readiness has a deadline")
+    .unwrap_err();
+    assert!(matches!(error, Error::Start(m) if m.contains("API 就绪超时")));
+    assert_eq!(started.elapsed(), policy().ready_timeout);
+    assert_eq!(
+        (h.status().state, h.status().switches),
+        (CoreState::Fatal, Switches::OFF)
+    );
+    let world = h.fake.world();
+    assert!(world.by_port.values().all(|p| p.exit.borrow().is_some()));
+    assert_eq!(
+        world.signals.iter().map(|s| s.1).collect::<Vec<_>>(),
+        ["TERM"]
+    );
 }
 
 #[tokio::test(start_paused = true)]

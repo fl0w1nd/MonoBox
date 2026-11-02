@@ -46,6 +46,9 @@ use crate::model::Model;
 
 const SIDEBAR_WIDTH: f32 = 208.;
 const PAGE_PADDING: f32 = 24.;
+const TITLE_BAR_HEIGHT: f32 = 34.;
+const SIDEBAR_TOP_PADDING: f32 = if cfg!(windows) { 16. } else { 52. };
+const CONTENT_TOP_PADDING: f32 = if cfg!(windows) { 16. } else { 36. };
 
 /// The page's width: the window less the sidebar and the page's side padding.
 pub(crate) fn content_width(window: &Window) -> Pixels {
@@ -352,7 +355,7 @@ impl MainView {
             .w(px(SIDEBAR_WIDTH))
             .flex_shrink_0()
             .h_full()
-            .pt(px(if cfg!(windows) { 16. } else { 52. }))
+            .pt(px(SIDEBAR_TOP_PADDING))
             .px_3()
             .pb_3()
             .gap_5()
@@ -593,7 +596,7 @@ impl Render for MainView {
             .aria_label("gpui-box")
             .size_full()
             .relative()
-            .when(cfg!(windows), |el| el.pt(px(34.)))
+            .when(cfg!(windows), |el| el.pt(px(TITLE_BAR_HEIGHT)))
             .bg(widgets::window_background(theme))
             .text_color(theme.foreground)
             .children(widgets::window_glow(theme).map(|glow| div().absolute().inset_0().bg(glow)))
@@ -604,7 +607,7 @@ impl Render for MainView {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .pt(px(if cfg!(windows) { 16. } else { 36. }))
+                    .pt(px(CONTENT_TOP_PADDING))
                     .px(px(PAGE_PADDING))
                     .gap_4()
                     .child(div().relative().flex_1().min_h_0().children(pages))

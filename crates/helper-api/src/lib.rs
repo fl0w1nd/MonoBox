@@ -10,6 +10,8 @@ pub mod proto {
     tonic::include_proto!("gpuibox.helper.v1");
 }
 
+#[cfg(target_os = "macos")]
+pub mod macos;
 mod overrides;
 #[cfg(windows)]
 pub mod windows;

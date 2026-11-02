@@ -34,7 +34,7 @@ pub use singbox_config::{ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, Dns
 use singbox_config::rewrite::{self, Context};
 use singbox_config::{Config, Rewrite};
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, sleep_until};
 
 use crate::state_file::JsonFile;
 
@@ -797,12 +797,12 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                     self.set(|s| s.pid = None);
                     return Err(error);
                 },
+                _ = sleep_until(deadline) => {
+                    terminate(&mut process, self.policy.stop_timeout).await;
+                    return Err(self.fail(Error::Start("核心 API 就绪超时".into())));
+                },
                 result = self.launcher.probe(&runtime.endpoint) => match result {
                     Ok(version) => break version,
-                    Err(_) if Instant::now() >= deadline => {
-                        terminate(&mut process, self.policy.stop_timeout).await;
-                        return Err(self.fail(Error::Start("核心 API 就绪超时".into())));
-                    }
                     Err(_) => sleep(self.policy.probe_interval).await,
                 },
             }

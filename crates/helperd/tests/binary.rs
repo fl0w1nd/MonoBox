@@ -1,7 +1,7 @@
 //! The helperd binary as launchd runs it, minus root: own socket and directories in a temp dir.
 //! Needs `.cache/bin/sing-box`; skipped otherwise.
 
-#![cfg(unix)]
+#![cfg(target_os = "macos")]
 
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};

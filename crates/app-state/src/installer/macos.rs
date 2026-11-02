@@ -8,17 +8,17 @@ use super::Error;
 
 /// Where `helper.sh install` puts the binaries.
 pub fn installed_bin() -> PathBuf {
-    "/Library/Application Support/gpui-box/bin".into()
+    helper_api::macos::Dirs::get().bin
 }
 
 /// The core's working directory under helperd's state (`helper.sh` passes `state`).
 pub fn installed_core_dir() -> PathBuf {
-    "/Library/Application Support/gpui-box/state/core".into()
+    helper_api::macos::Dirs::get().core
 }
 
 /// The helper's and the core's logs.
 pub fn installed_logs() -> PathBuf {
-    "/Library/Logs/gpui-box".into()
+    helper_api::macos::Dirs::get().logs
 }
 
 /// Why there is no [`super::Bundled`].

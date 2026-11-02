@@ -35,9 +35,10 @@ helper-api ──▶ app_state::Helper ──watch<Connection>──┬──▶
 - `Helper`、`Core` 运行在 tokio 运行时；视图只读取 watch 通道，或等待命令返回的 future。
 - 连接表变化只通知连接页和当前显示的概览页，不通知 Model 或托盘。概览活跃连接数取连接表与 `Snapshot.traffic.connections` 的较大值，已关闭数和流量排行取连接表；Snapshot 仍经 Model 发布。
 - macOS 的 `WatchSystemProxy` 在 Helper 断开或订阅结束时发布 `None`；连接仍在时每 1 s 重订阅，正常结束和流错误均重试，`Unimplemented` 等待下次连接。Model 保留最后已知状态作为事件比较基线；本次 GUI 运行首次取得状态时与默认状态比较。
-- `Core` 的会话目标为 `(generation, port, secret)`，仅在 `Status` 为 `STARTED` 或 `CHECKING`（旧核心仍在运行）且 `api` 有值时存在。目标变化时：终止旧会话，清空 `Connections`，再建立新会话。
+- `Core` 的会话目标为 `(generation, port, secret)`，仅在 `Status` 为 `STARTED` 或 `CHECKING`（旧核心仍在运行）且 `api` 有值时存在。目标变化时：取消并等待旧会话结束，清空 `Connections`，再建立新会话。
   - 目标消失且 `Status` 为 `REPLACING`、`STARTING`（换核心、回滚）时，`Snapshot`、`Logs`、`Delays` 保留，新会话的数据到达后逐项替换：策略组、模式（新核心没有模式时置空）、流量、启动时间；日志接在旧行之后。
   - 其余情况（停止、`FATAL`、Helper 断开）清空 `Snapshot`、`Logs`、`Delays`。
+- Windows 本地系统代理对账遇到无法转换的 `Overrides` 时记录警告，并按断开处理：只将核心状态置为 `Stopped`，保留最后已知的开关与网络覆写。
 - 连接失败每 1 s 重试（单次超时 3 s）。
 
 ## 运行数据（`app-state/src/core`）

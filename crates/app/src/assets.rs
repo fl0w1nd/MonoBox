@@ -59,7 +59,7 @@ const LOGOS: &[(&str, &[u8])] = &[
 ];
 
 /// The menu bar template image: black and alpha on a 16-unit square.
-#[cfg(target_os = "macos")]
+#[cfg(not(windows))]
 pub const MENU_BAR_LOGO: &[u8] = include_bytes!("../assets/logo/menubar.svg");
 
 gpui_kit::assets::icon_assets!(ExtraIcons, [Zap, Search, SlidersHorizontal, Network, Route, Layers, Server, Globe, FlaskConical, Clock, Boxes, ChevronsDownUp, ShieldCheck, Download, Power, EthernetPort, Cable, Box, ArrowDownWideNarrow, Trash, TextWrap, FileDown, ListFilter, Cloud, Pencil, Link, FileCode, CopyPlus, Braces, FilePlus, Cpu]);

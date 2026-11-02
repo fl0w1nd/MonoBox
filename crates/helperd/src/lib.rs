@@ -4,7 +4,7 @@ pub mod macos;
 #[cfg(windows)]
 pub mod pipe;
 pub mod service;
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 pub mod uds;
 #[cfg(windows)]
 pub mod windows;

@@ -1,7 +1,7 @@
 //! The GUI control plane end to end: a client on the Unix socket, helperd's service, a real
 //! sing-box (skipped when `.cache/bin/sing-box` is missing), and an in-memory settings store.
 
-#![cfg(unix)]
+#![cfg(target_os = "macos")]
 
 use std::collections::BTreeMap;
 use std::net::TcpListener;

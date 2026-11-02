@@ -17,7 +17,12 @@ fn binary() -> Option<PathBuf> {
     let path = std::env::var_os("SING_BOX_BIN")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.cache/bin/sing-box"));
-    path.exists().then_some(path)
+    if path.exists() {
+        Some(path)
+    } else {
+        eprintln!("skipped: no sing-box binary at {}", path.display());
+        None
+    }
 }
 
 fn free_port() -> u16 {
@@ -88,7 +93,7 @@ fn connected(state: CoreState, generation: u64, api: Option<(u16, &str)>) -> Con
         ..Default::default()
     };
     status.set_state(state);
-    Connection::Connected { version: "test".into(), status }
+    Connection::Connected { version: "test".into(), status: Box::new(status) }
 }
 
 async fn wait(rx: &mut watch::Receiver<Snapshot>, what: &str, want: impl Fn(&Snapshot) -> bool) -> Snapshot {
@@ -112,7 +117,6 @@ async fn wait_for<T, R>(rx: &mut watch::Receiver<T>, what: &str, find: impl Fn(&
 #[tokio::test(flavor = "multi_thread")]
 async fn follows_a_real_core() {
     let Some(binary) = binary() else {
-        eprintln!("skipped: no sing-box binary at .cache/bin/sing-box");
         return;
     };
     // The test URL refuses connections until later, so the urltest group's check at startup
@@ -248,7 +252,6 @@ fn the_built_in_profile_with_tun_on_passes_check() {
     use singbox_config::{Config, Overrides};
 
     let Some(binary) = binary() else {
-        eprintln!("skipped: no sing-box binary at .cache/bin/sing-box");
         return;
     };
     let mut overrides = Overrides { proxy_port: free_port(), ..Default::default() };

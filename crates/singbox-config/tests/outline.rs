@@ -9,7 +9,7 @@ fn schema() -> Option<Schema> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.cache/bin/sing-box"));
     if !binary.exists() {
-        eprintln!("skipped: no sing-box binary at .cache/bin/sing-box");
+        eprintln!("skipped: no sing-box binary at {}", binary.display());
         return None;
     }
     let output = std::process::Command::new(binary).arg("schema").output().unwrap();

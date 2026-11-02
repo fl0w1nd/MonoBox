@@ -26,7 +26,7 @@ pub enum Connection {
     /// No socket: helperd is not installed, or launchd has not started it.
     NotInstalled,
     Unreachable(String),
-    Connected { version: String, status: proto::Status },
+    Connected { version: String, status: Box<proto::Status> },
 }
 
 /// Includes the selected profile when starting or switching, while either switch is on.
@@ -145,7 +145,7 @@ async fn connect_loop(socket: PathBuf, connection: watch::Sender<Connection>, cl
             tracing::info!(version = info.version, pid = info.pid, "connected to helperd");
             client_tx.send_replace(Some(client));
             while let Some(Ok(status)) = statuses.next().await {
-                connection.send_replace(Connection::Connected { version: info.version.clone(), status });
+                connection.send_replace(Connection::Connected { version: info.version.clone(), status: Box::new(status) });
             }
             Err("Helper 连接已断开".to_owned())
         }

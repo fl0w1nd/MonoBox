@@ -47,7 +47,7 @@ gpui-box-helper --version
 1. 创建 `state\`、`state\core\`。
 2. 启动 supervisor，状态为 `Stopped`，`Status.switches` 为意图中的值。核心在第一个会话开始时启动（[会话](lifecycle.md#会话)）。
 3. 读取属主在场。
-4. 创建管道，报告 `Running`；此后每个 SessionChange 控制重新读取属主在场。
+4. 创建管道，报告 `Running`；通过 SessionChange 通道再读取一次属主在场，此后每个 SessionChange 控制重新读取。
 
 退出：打断进行中的启动，停止核心（`core_going_down(Shutdown)`），意图不变。
 
@@ -89,7 +89,7 @@ helperd 在 Windows 上不写系统代理和系统 DNS：钩子为空，`WatchSy
 
 `uninstall [--purge]`：停止并删除服务，删除 `bin\`，`%ProgramFiles%\gpui-box` 为空时删除。`--purge` 另删 `%ProgramData%\gpui-box`；否则保留状态和日志。
 
-`install`、`uninstall`、`restart` 把结果（成功信息或错误）写入 `Logs\install.log`，覆盖上一次；`--purge` 成功后不写。
+`install`、`uninstall`、`restart` 把结果（成功信息或错误）写入 `Logs\install.log`，覆盖上一次；创建日志目录后尝试设置上述日志目录 DACL；`--purge` 成功后不写。
 
 更新即重新执行 `install`。替换不保留旧二进制，失败不回滚。
 

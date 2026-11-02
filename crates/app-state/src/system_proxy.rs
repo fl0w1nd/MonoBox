@@ -44,11 +44,14 @@ impl LocalProxy {
             let mut states = setting.state();
             state.send_replace(Some(proxy_state(&states.borrow_and_update())));
             let initial = loop {
+                if let Some(current) = reconcile_status(&connection.borrow_and_update()) {
+                    break Some(current);
+                }
                 tokio::select! {
                     biased;
                     _ = stopping.wait_for(|stop| *stop) => break None,
-                    connected = connection.wait_for(|c| matches!(c, Connection::Connected { .. })) => {
-                        break connected.ok().and_then(|c| reconcile_status(&c));
+                    changed = connection.changed() => {
+                        if changed.is_err() { break None; }
                     },
                     _ = tokio::time::sleep(std::time::Duration::from_secs(1)), if restore_failed => {
                         restore_failed = setting.restore().is_some();
@@ -143,7 +146,13 @@ fn reconcile_status(connection: &Connection) -> Option<Status> {
     status.requests = source.requests;
     let switches = source.switches.unwrap_or_default();
     status.switches = Switches { system_proxy: switches.system_proxy, tun: switches.tun };
-    status.overrides = source.overrides.clone().and_then(|overrides| overrides.try_into().ok());
+    status.overrides = match source.overrides.clone().map(TryInto::try_into).transpose() {
+        Ok(overrides) => overrides,
+        Err(error) => {
+            tracing::warn!(%error, "invalid helper overrides; preserving the last known proxy intent");
+            return None;
+        }
+    };
 
     Some(status)
 }
@@ -162,14 +171,14 @@ mod tests {
     fn connected(state: proto::CoreState, generation: u64) -> Connection {
         Connection::Connected {
             version: "1".into(),
-            status: proto::Status {
+            status: Box::new(proto::Status {
                 state: state.into(),
                 generation,
                 requests: 9,
                 switches: Some(proto::Switches { system_proxy: true, tun: true }),
                 overrides: Some(proto::Overrides::from(&singbox_config::Overrides { proxy_port: 2080, ..Default::default() })),
                 ..Default::default()
-            },
+            }),
         }
     }
 
@@ -209,6 +218,33 @@ mod tests {
         assert_eq!(current.switches, previous.switches);
         assert_eq!(current.overrides, previous.overrides);
         assert_eq!(current.generation, previous.generation);
+    }
+
+    #[test]
+    fn invalid_overrides_preserve_the_last_known_intent_as_stopped() {
+        let previous = reconcile_status(&connected(proto::CoreState::Started, 7)).unwrap();
+        for invalid in 0..3 {
+            let Connection::Connected {
+                mut status,
+                version,
+            } = connected(proto::CoreState::Started, 8)
+            else {
+                unreachable!()
+            };
+            let overrides = status.overrides.as_mut().unwrap();
+            match invalid {
+                0 => overrides.proxy_port = 65_536,
+                1 => overrides.api_port = 65_536,
+                _ => overrides.tun.as_mut().unwrap().address = vec!["invalid".into()],
+            }
+            let connection = Connection::Connected { status, version };
+            assert!(reconcile_status(&connection).is_none());
+            let (status, current) = watch::channel(previous.clone());
+            update_status(&status, &connection);
+            let mut expected = previous.clone();
+            expected.state = CoreState::Stopped;
+            assert_eq!(*current.borrow(), expected);
+        }
     }
 
     #[derive(Clone)]
@@ -279,6 +315,33 @@ mod tests {
     async fn settled(state: &mut watch::Receiver<Option<proto::SystemProxyState>>, expected: bool) {
         let current = tokio::time::timeout(Duration::from_secs(2), state.wait_for(|s| s.as_ref().is_some_and(|s| s.settled == expected))).await.unwrap().unwrap();
         assert!(current.as_ref().unwrap().error.is_empty());
+    }
+
+    #[tokio::test]
+    async fn initial_invalid_overrides_wait_for_a_valid_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store(Arc::new(Mutex::new(Dict::new())));
+        let setting = SystemSetting::new(Controller::<WinInet, _, _>::new(
+            store.clone(),
+            JsonFile::new(dir.path().join("proxy-journal.json")),
+        ));
+        let Connection::Connected {
+            mut status,
+            version,
+        } = connected(proto::CoreState::Started, 1)
+        else {
+            unreachable!()
+        };
+        status.overrides.as_mut().unwrap().proxy_port = 65_536;
+        let (connection_tx, connection) = watch::channel(Connection::Connected { status, version });
+        let (state_tx, mut state) = watch::channel(None);
+        let local = LocalProxy::start(&Handle::current(), setting, connection, state_tx);
+        settled(&mut state, false).await;
+        assert!(store.0.lock().unwrap().is_empty());
+        connection_tx.send_replace(connected(proto::CoreState::Started, 2));
+        settled(&mut state, true).await;
+        assert_eq!(store.0.lock().unwrap()["server"], "127.0.0.1:2080");
+        local.restore().await.unwrap();
     }
 
     #[tokio::test]

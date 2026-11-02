@@ -1,4 +1,4 @@
-//! The control plane's Unix socket.
+//! The control plane's macOS Unix socket.
 //!
 //! The socket is owned by the installing user with mode 0600, and every connection's peer UID is
 //! checked as well (getpeereid), so only that user and root get through.

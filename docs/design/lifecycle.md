@@ -75,7 +75,7 @@
 1. **准备**。解析配置，失败返回 `INVALID_ARGUMENT`。分配端口（见下）；`api.secret` 为空时生成 24 字节随机十六进制串；执行 `rewrite::apply`，虚拟网卡开关决定是否保留 tun 入站（[runtime-config.md](runtime-config.md)）。
 2. **校验**。状态 → `Checking`，写 `check.json`，执行 `sing-box check`（超时 30 s）；完成、超时或校验 future 被丢弃时删除 `check.json`。失败：`last_error` = `配置校验失败：<输出>`，返回 `INVALID_ARGUMENT`；正在运行的核心不受影响。
 3. **停旧进程**（仅当有运行中的进程）。状态 → `Replacing`；调用 `core_going_down(Replace)`；终止旧进程。
-4. **启动**。`generation` + 1，状态 → `Starting`，写 `running.json`，创建进程。每 200 ms 调一次 `GetVersion`（单次超时 1 s），直到成功或 15 s 超时。
+4. **启动**。`generation` + 1，状态 → `Starting`，写 `running.json`，创建进程。每 200 ms 调一次 `GetVersion`（单次超时 1 s），直到成功或 15 s 超时；探测未返回时同样受此截止时间约束。
    - 成功：状态 → `Started`；`last_good` 写为本次的配置内容、`overrides`、开关。
    - 进程退出：`last_exit` 记录退出信息，状态 → `Fatal`，`last_error` = `核心启动失败：<退出方式>: <stderr 最后一个非空行>`。
    - 超时：终止进程，状态 → `Fatal`，`last_error` = `核心启动失败：核心 API 就绪超时`。

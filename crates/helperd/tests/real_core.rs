@@ -2,17 +2,17 @@
 //! platform binary in `.cache/bin/`; skipped when it is missing.
 
 use std::net::TcpListener;
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 use std::net::TcpStream;
 use std::path::PathBuf;
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 use std::sync::{Arc, Mutex};
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 use std::time::Duration;
 
 use helperd::core::SingBox;
 use lifecycle::supervisor::{ApiOverrides, Overrides};
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 use lifecycle::supervisor::{CoreState, DownReason, Error, Hooks, Policy, Status, Supervisor, Switches};
 use serde_json::json;
 
@@ -31,18 +31,18 @@ fn binary() -> Option<PathBuf> {
 }
 
 /// `sing-box version 1.15.0-alpha.8-6b67ed2f4\n…` -> `1.15.0-alpha.8-6b67ed2f4`.
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 fn version_of(binary: &std::path::Path) -> String {
     let output = std::process::Command::new(binary).arg("version").output().unwrap();
     let text = String::from_utf8(output.stdout).unwrap();
     text.lines().next().and_then(|l| l.strip_prefix("sing-box version ")).unwrap().to_owned()
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 #[derive(Clone, Default)]
 struct Downs(Arc<Mutex<Vec<DownReason>>>);
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 impl Hooks for Downs {
     fn core_going_down(&mut self, reason: DownReason, _generation: u64) {
         self.0.lock().unwrap().push(reason);
@@ -55,16 +55,16 @@ fn free_port() -> u16 {
 
 /// The proxy inbound on `proxy`; the API on helperd's default port or the next free one, with a
 /// secret helperd makes up.
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 fn prefer(proxy: u16) -> Overrides {
     Overrides { proxy_port: proxy, ..Default::default() }
 }
 
 /// The system proxy switch on; nothing here writes the system settings.
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 const ON: Switches = Switches { system_proxy: true, tun: false };
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 fn profile(mixed_port: u16, outbound_type: &str) -> String {
     json!({
         "log": {"level": "info", "output": "box.log"},
@@ -74,24 +74,24 @@ fn profile(mixed_port: u16, outbound_type: &str) -> String {
     .to_string()
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 fn serving(port: u16) -> bool {
     TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(300)).is_ok()
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 fn pid_alive(pid: u32) -> bool {
     // SAFETY: signal 0 only checks for existence.
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 async fn wait(handle: &lifecycle::supervisor::Handle, want: impl Fn(&Status) -> bool) -> Status {
     let mut rx = handle.status();
     tokio::time::timeout(Duration::from_secs(30), rx.wait_for(|s| want(s))).await.expect("state reached").unwrap().clone()
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn lifecycle_against_real_sing_box() {
     let Some(binary) = binary() else {
@@ -173,7 +173,7 @@ async fn lifecycle_against_real_sing_box() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread")]
 async fn api_settings_go_over_the_profiles_api_service() {
     let Some(binary) = binary() else {

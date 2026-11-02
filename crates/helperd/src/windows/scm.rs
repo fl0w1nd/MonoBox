@@ -35,6 +35,7 @@ fn run_service() -> Result<(), Box<dyn std::error::Error>> {
     let args = ARGS.get().ok_or("no arguments")?;
     let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
     let (session_tx, session_rx) = tokio::sync::watch::channel(());
+    let recheck = session_tx.clone();
     let handle = service_control_handler::register(SERVICE_NAME, move |control| match control {
         ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
         ServiceControl::Stop | ServiceControl::Shutdown => {
@@ -59,6 +60,7 @@ fn run_service() -> Result<(), Box<dyn std::error::Error>> {
             || {
                 let accept = ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN | ServiceControlAccept::SESSION_CHANGE;
                 let _ = handle.set_service_status(status(ServiceState::Running, accept, Duration::ZERO, 0));
+                recheck.send_replace(());
             },
         ))
     });

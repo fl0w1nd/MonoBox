@@ -57,7 +57,7 @@ pub fn windows_title_bar(events: impl IntoElement, window: &Window, cx: &App) ->
         .top_0()
         .left_0()
         .w_full()
-        .h(px(34.))
+        .h(px(super::TITLE_BAR_HEIGHT))
         .child(div().w(px(super::SIDEBAR_WIDTH + super::PAGE_PADDING)).h_full().window_control_area(WindowControlArea::Drag))
         .child(events)
         .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))

@@ -377,7 +377,7 @@ mod tests {
     fn connected(state: CoreState, generation: u64, error: &str) -> Connection {
         let last_exit = proto::ExitInfo { signal: Some(9), stderr_tail: "INFO[0000] sing-box started".into(), ..Default::default() };
         let status = proto::Status { state: state.into(), generation, last_error: error.into(), last_exit: Some(last_exit), ..Default::default() };
-        Connection::Connected { version: "1".into(), status }
+        Connection::Connected { version: "1".into(), status: Box::new(status) }
     }
 
     #[test]
@@ -428,7 +428,7 @@ mod tests {
                 tun: Some(proto::TunStatus { tag: "tun-a".into(), removed, ..Default::default() }),
                 ..Default::default()
             };
-            Connection::Connected { version: "1".into(), status }
+            Connection::Connected { version: "1".into(), status: Box::new(status) }
         };
         let starting = connected(CoreState::Starting, 2, "");
         let up = started(2, &[(2, "tun-b"), (3, "")]);

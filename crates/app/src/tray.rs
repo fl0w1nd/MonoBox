@@ -155,10 +155,7 @@ impl Tray {
             self.tun.set_enabled(view.can_switch);
         }
         if before.is_none_or(|b| b.running != view.running) {
-            #[cfg(target_os = "macos")]
-            let _ = self.icon.set_icon_templated(Some(icon(view.running)));
-            #[cfg(not(target_os = "macos"))]
-            let _ = self.icon.set_icon(Some(icon(view.running)));
+            set_icon(&self.icon, view.running);
         }
         self.shown = Some(view.clone());
     }
@@ -170,22 +167,21 @@ fn icon(running: bool) -> Icon {
     Icon::from_rgba(icon_rgba(running), ICON_SIZE, ICON_SIZE).expect("tray icon image")
 }
 
-/// 36 px, shown at 18 pt. The logo is 13 pt, 2.5 pt in from each edge: its square outline fills
-/// its bounds, so it is drawn smaller than the round and irregular menu bar icons beside it.
-#[cfg(target_os = "macos")]
-const ICON_SIZE: u32 = 36;
-#[cfg(target_os = "macos")]
-const ICON_INSET: u32 = 5;
-#[cfg(target_os = "macos")]
+/// macOS uses a 36 px template with 5 px insets; Windows uses the full 32 px app icon.
+const ICON_SIZE: u32 = if cfg!(windows) { 32 } else { 36 };
+const ICON_INSET: u32 = if cfg!(windows) { 0 } else { 5 };
+const ICON_TEMPLATE: bool = cfg!(not(windows));
+#[cfg(not(windows))]
 const ICON_SVG: &[u8] = crate::assets::MENU_BAR_LOGO;
-
-/// 32 px, the notification area's size at 200%; the app icon is a full tile.
-#[cfg(not(target_os = "macos"))]
-const ICON_SIZE: u32 = 32;
-#[cfg(not(target_os = "macos"))]
-const ICON_INSET: u32 = 0;
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 const ICON_SVG: &[u8] = crate::assets::LOGO_SVG;
+
+fn set_icon(tray: &TrayIcon, running: bool) {
+    #[cfg(target_os = "macos")]
+    let _ = tray.set_icon_templated(Some(icon(running)));
+    #[cfg(not(target_os = "macos"))]
+    let _ = tray.set_icon(Some(icon(running)));
+}
 
 /// Straight (not premultiplied) RGBA.
 fn icon_rgba(running: bool) -> Vec<u8> {
@@ -196,14 +192,13 @@ fn icon_rgba(running: bool) -> Vec<u8> {
     let scale = side / tree.size().width();
     resvg::render(&tree, tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, inset, inset), &mut pixmap.as_mut());
     let opacity = if running { 1.0 } else { 0.35 };
-    let template = cfg!(target_os = "macos");
     pixmap
         .pixels()
         .iter()
         .flat_map(|p| {
             let c = p.demultiply();
             let a = (c.alpha() as f32 * opacity).round() as u8;
-            if template { [0, 0, 0, a] } else { [c.red(), c.green(), c.blue(), a] }
+            if ICON_TEMPLATE { [0, 0, 0, a] } else { [c.red(), c.green(), c.blue(), a] }
         })
         .collect()
 }
@@ -212,13 +207,13 @@ fn icon_rgba(running: bool) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     fn alpha(rgba: &[u8], x: u32, y: u32) -> u8 {
         rgba[((y * ICON_SIZE + x) * 4 + 3) as usize]
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     fn icon_is_a_template_of_the_logo_inset_on_every_side() {
         let rgba = icon_rgba(true);
         assert_eq!(rgba.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);

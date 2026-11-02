@@ -1,14 +1,15 @@
-//! helperd on macOS (and other Unix): the LaunchDaemon.
+//! helperd on macOS: the LaunchDaemon.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use helper_api::macos::Dirs;
 use helperd::core::SingBox;
 use helperd::service::{HelperServer, HelperService};
 use helperd::uds::{incoming, listen};
 use lifecycle::dns::Dns;
 use lifecycle::proxy::Proxies;
-use lifecycle::service_settings::Controller;
+use lifecycle::service_settings::{Controller, SettingsStore};
 use lifecycle::state_file::JsonFile;
 use lifecycle::supervisor::{Policy, Supervisor};
 use lifecycle::system_setting::SystemSetting;
@@ -18,8 +19,7 @@ const USAGE: &str = "usage: gpui-box-helper --owner-uid <uid> [--socket <path>] 
        gpui-box-helper ping [<socket>]
        gpui-box-helper restore [<state-dir>]";
 
-const STATE_DIR: &str = "/Library/Application Support/gpui-box/state";
-
+#[derive(Debug, PartialEq, Eq)]
 struct Args {
     owner_uid: u32,
     socket: PathBuf,
@@ -28,20 +28,37 @@ struct Args {
     core: PathBuf,
 }
 
-impl Args {
-    fn parse() -> Result<Self, String> {
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    Run(Args),
+    Version,
+}
+
+impl Command {
+    fn parse(input: impl IntoIterator<Item = String>) -> Result<Self, String> {
+        let input: Vec<String> = input.into_iter().collect();
+        if input.iter().any(|arg| arg == "--version") {
+            return if input.len() == 1 {
+                Ok(Self::Version)
+            } else {
+                Err("--version must be the only argument".into())
+            };
+        }
+        let dirs = Dirs::get();
         let mut args = Args {
             owner_uid: u32::MAX,
             socket: helper_api::ENDPOINT.into(),
-            state_dir: STATE_DIR.into(),
-            log_dir: "/Library/Logs/gpui-box".into(),
-            core: "/Library/Application Support/gpui-box/bin/sing-box".into(),
+            state_dir: dirs.state,
+            log_dir: dirs.logs,
+            core: dirs.bin.join("sing-box"),
         };
-        let mut iter = std::env::args().skip(1);
+        let mut iter = input.into_iter();
         while let Some(flag) = iter.next() {
-            if flag == "--version" {
-                println!("gpui-box-helper {}", env!("CARGO_PKG_VERSION"));
-                std::process::exit(0);
+            if !matches!(
+                flag.as_str(),
+                "--owner-uid" | "--socket" | "--state-dir" | "--log-dir" | "--core"
+            ) {
+                return Err(format!("unknown argument {flag}"));
             }
             let value = iter.next().ok_or(format!("{flag} needs a value"))?;
             match flag.as_str() {
@@ -49,14 +66,13 @@ impl Args {
                 "--socket" => args.socket = value.into(),
                 "--state-dir" => args.state_dir = value.into(),
                 "--log-dir" => args.log_dir = value.into(),
-                "--core" => args.core = value.into(),
-                _ => return Err(format!("unknown argument {flag}")),
+                _ => args.core = value.into(),
             }
         }
         if args.owner_uid == u32::MAX {
             return Err("--owner-uid is required".into());
         }
-        Ok(args)
+        Ok(Self::Run(args))
     }
 }
 
@@ -66,8 +82,12 @@ pub fn main() -> ExitCode {
         Some("restore") => return restore(),
         _ => {}
     }
-    let args = match Args::parse() {
-        Ok(args) => args,
+    let args = match Command::parse(std::env::args().skip(1)) {
+        Ok(Command::Run(args)) => args,
+        Ok(Command::Version) => {
+            println!("gpui-box-helper {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
         Err(error) => {
             eprintln!("{error}\n{USAGE}");
             return ExitCode::from(2);
@@ -108,9 +128,15 @@ fn ping() -> ExitCode {
 /// For the uninstall script, with helperd stopped: puts back the proxy settings the journal in
 /// the state directory records, then discards the journal.
 fn restore() -> ExitCode {
-    let dir = PathBuf::from(std::env::args().nth(2).unwrap_or_else(|| STATE_DIR.into()));
+    let dir = std::env::args()
+        .nth(2)
+        .map_or_else(|| Dirs::get().state, PathBuf::from);
+    restore_from(&dir, settings_store())
+}
+
+fn restore_from(dir: &Path, store: impl SettingsStore) -> ExitCode {
     let journal = dir.join("proxy-journal.json");
-    match Controller::<Proxies, _, _>::new(settings_store(), JsonFile::new(journal.clone())).uninstall() {
+    match Controller::<Proxies, _, _>::new(store, JsonFile::new(journal.clone())).uninstall() {
         Ok(report) => {
             for (service, keys) in report.conflicts {
                 println!("proxy: {service} changed by another program, left alone ({})", keys.join(", "));
@@ -125,7 +151,6 @@ fn restore() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-#[cfg(target_os = "macos")]
 fn settings_store() -> helperd::macos::settings_store::ScPreferencesStore {
     helperd::macos::settings_store::ScPreferencesStore
 }
@@ -194,4 +219,118 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
 fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lifecycle::proxy::ProxySpec;
+    use lifecycle::service_settings::{Dict, NetworkService, StoreError};
+
+    fn parse(args: &[&str]) -> Result<Command, String> {
+        Command::parse(args.iter().map(|s| (*s).to_owned()))
+    }
+
+    #[test]
+    fn version_is_only_accepted_alone() {
+        assert_eq!(parse(&["--version"]), Ok(Command::Version));
+        for args in [
+            vec!["--version", "--owner-uid", "501"],
+            vec!["--owner-uid", "501", "--version"],
+            vec!["--socket", "--version"],
+        ] {
+            assert!(parse(&args).unwrap_err().contains("only argument"));
+        }
+    }
+
+    #[test]
+    fn run_requires_an_owner_and_rejects_missing_values_and_unknown_arguments() {
+        assert!(parse(&[]).unwrap_err().contains("--owner-uid is required"));
+        for flag in [
+            "--owner-uid",
+            "--socket",
+            "--state-dir",
+            "--log-dir",
+            "--core",
+        ] {
+            assert_eq!(parse(&[flag]).unwrap_err(), format!("{flag} needs a value"));
+        }
+        assert_eq!(
+            parse(&["--unknown"]).unwrap_err(),
+            "unknown argument --unknown"
+        );
+        assert!(
+            parse(&["--owner-uid", "invalid"])
+                .unwrap_err()
+                .contains("bad uid")
+        );
+        let Command::Run(args) = parse(&["--owner-uid", "501"]).unwrap() else {
+            panic!()
+        };
+        let dirs = Dirs::get();
+        assert_eq!(args.owner_uid, 501);
+        assert_eq!(args.state_dir, dirs.state);
+        assert_eq!(args.state_dir.join("core"), dirs.core);
+        assert_eq!(args.log_dir, dirs.logs);
+        assert_eq!(args.core, dirs.bin.join("sing-box"));
+    }
+
+    struct Store {
+        dict: Dict,
+        fail: bool,
+    }
+
+    impl SettingsStore for &mut Store {
+        fn services(&self) -> Result<Vec<NetworkService>, StoreError> {
+            Ok(vec![NetworkService {
+                id: "wifi".into(),
+                name: "Wi-Fi".into(),
+            }])
+        }
+        fn read(&self, _: &str, _: &str) -> Result<Option<Dict>, StoreError> {
+            Ok(Some(self.dict.clone()))
+        }
+        fn write(&mut self, _: &str, changes: &[(String, Dict)]) -> Result<(), StoreError> {
+            if self.fail {
+                return Err("settings write failed".into());
+            }
+            for (_, dict) in changes {
+                self.dict = dict.clone();
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn restore_removes_journal_on_success_and_keeps_it_on_failure() {
+        for fail in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("proxy-journal.json");
+            let mut store = Store {
+                dict: Dict::new(),
+                fail: false,
+            };
+            Controller::<Proxies, _, _>::new(&mut store, JsonFile::new(&path))
+                .enable(&ProxySpec::mixed(2080))
+                .unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            let applied = store.dict.clone();
+            store.fail = fail;
+            assert_eq!(
+                restore_from(dir.path(), &mut store),
+                if fail {
+                    ExitCode::FAILURE
+                } else {
+                    ExitCode::SUCCESS
+                }
+            );
+            assert_eq!(path.exists(), fail);
+            if fail {
+                assert_eq!(std::fs::read(&path).unwrap(), bytes);
+                assert_eq!(store.dict, applied);
+            } else {
+                assert_eq!(store.dict, Dict::new());
+            }
+        }
+    }
 }
