@@ -40,14 +40,20 @@ impl LocalProxy {
         let (shutdown, mut stopping) = watch::channel(false);
         let (finished_tx, finished) = watch::channel(None);
         runtime.spawn(async move {
-            setting.restore();
+            let mut restore_failed = setting.restore().is_some();
             let mut states = setting.state();
             state.send_replace(Some(proxy_state(&states.borrow_and_update())));
-            let initial = tokio::select! {
-                biased;
-                _ = stopping.wait_for(|stop| *stop) => None,
-                connected = connection.wait_for(|c| matches!(c, Connection::Connected { .. })) => {
-                    connected.ok().and_then(|c| reconcile_status(&c))
+            let initial = loop {
+                tokio::select! {
+                    biased;
+                    _ = stopping.wait_for(|stop| *stop) => break None,
+                    connected = connection.wait_for(|c| matches!(c, Connection::Connected { .. })) => {
+                        break connected.ok().and_then(|c| reconcile_status(&c));
+                    },
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(1)), if restore_failed => {
+                        restore_failed = setting.restore().is_some();
+                        state.send_replace(Some(proxy_state(&states.borrow_and_update())));
+                    },
                 }
             };
             if let Some(initial) = initial {
@@ -221,6 +227,53 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    struct FailingStore {
+        store: Store,
+        failing: Arc<std::sync::atomic::AtomicBool>,
+        reads: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl SettingsStore for FailingStore {
+        fn services(&self) -> Result<Vec<NetworkService>, StoreError> { self.store.services() }
+        fn read(&self, id: &str, key: &str) -> Result<Option<Dict>, StoreError> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.store.read(id, key)
+        }
+        fn write(&mut self, id: &str, changes: &[(String, Dict)]) -> Result<(), StoreError> {
+            if self.failing.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("temporary WinINet failure".into());
+            }
+            self.store.write(id, changes)
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_restore_retries_without_a_helper_connection_and_stops_after_success() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("proxy-journal.json");
+        let original = json!({"flags": 1, "server": "", "bypass": "intranet"}).as_object().unwrap().clone();
+        let store = Store(Arc::new(Mutex::new(original.clone())));
+        Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)).enable(&ProxySpec { port: 2080 }).unwrap();
+        let failing = Arc::new(AtomicBool::new(true));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let setting = SystemSetting::new(Controller::<WinInet, _, _>::new(FailingStore { store: store.clone(), failing: failing.clone(), reads: reads.clone() }, JsonFile::new(&path)));
+        let (_connection_tx, connection) = watch::channel(Connection::Unreachable("断开".into()));
+        let (state_tx, mut state) = watch::channel(None);
+        let local = LocalProxy::start(&Handle::current(), setting, connection, state_tx);
+        tokio::time::timeout(Duration::from_secs(2), state.wait_for(|s| s.as_ref().is_some_and(|s| !s.error.is_empty()))).await.unwrap().unwrap();
+        assert!(path.exists());
+        failing.store(false, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(3), state.wait_for(|s| s.as_ref().is_some_and(|s| !s.settled && s.error.is_empty()))).await.unwrap().unwrap();
+        assert_eq!(*store.0.lock().unwrap(), original);
+        assert!(!path.exists());
+        let restored_reads = reads.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert_eq!(reads.load(Ordering::SeqCst), restored_reads);
+        local.restore().await.unwrap();
     }
 
     async fn settled(state: &mut watch::Receiver<Option<proto::SystemProxyState>>, expected: bool) {

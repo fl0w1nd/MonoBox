@@ -33,6 +33,7 @@ helper-api ──▶ app_state::Helper ──watch<Connection>──┬──▶
 ```
 
 - `Helper`、`Core` 运行在 tokio 运行时；视图只读取 watch 通道，或等待命令返回的 future。
+- macOS 的 `WatchSystemProxy` 在 Helper 断开或订阅结束时发布 `None`；连接仍在时每 1 s 重订阅，正常结束和流错误均重试，`Unimplemented` 等待下次连接。Model 保留最后已知状态作为事件比较基线；本次 GUI 运行首次取得状态时与默认状态比较。
 - `Core` 的会话目标为 `(generation, port, secret)`，仅在 `Status` 为 `STARTED` 或 `CHECKING`（旧核心仍在运行）且 `api` 有值时存在。目标变化时：终止旧会话，清空 `Connections`，再建立新会话。
   - 目标消失且 `Status` 为 `REPLACING`、`STARTING`（换核心、回滚）时，`Snapshot`、`Logs`、`Delays` 保留，新会话的数据到达后逐项替换：策略组、模式（新核心没有模式时置空）、流量、启动时间；日志接在旧行之后。
   - 其余情况（停止、`FATAL`、Helper 断开）清空 `Snapshot`、`Logs`、`Delays`。

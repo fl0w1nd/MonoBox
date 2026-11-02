@@ -18,6 +18,7 @@ struct State {
     prefix: String,
     rotation: Rotation,
     appender: Option<RollingFileAppender>,
+    opened_path: Option<PathBuf>,
 }
 
 impl Daily {
@@ -31,6 +32,7 @@ impl Daily {
             prefix: prefix.to_owned(),
             rotation,
             appender: None,
+            opened_path: None,
         };
         state.open()?;
         Ok(Self { state: Mutex::new(state) })
@@ -47,10 +49,37 @@ impl State {
                 .rotation(self.rotation.clone())
                 .filename_prefix(&self.prefix)
                 .filename_suffix("log")
-                .max_log_files(7)
                 .build(&self.dir)
                 .map_err(io::Error::other)?,
         );
+        if let Err(error) = self.prune() {
+            eprintln!("failed to prune old log files: {error}");
+        }
+        self.opened_path = Some(self.path());
+        Ok(())
+    }
+
+    fn prune(&self) -> io::Result<()> {
+        let prefix = format!("{}.", self.prefix);
+        let mut logs = Vec::new();
+        for entry in std::fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(date) = name.to_str().and_then(|name| name.strip_prefix(&prefix)).and_then(|name| name.strip_suffix(".log")) else { continue };
+            let dated = if self.rotation == Rotation::MINUTELY {
+                date.len() == 16 && time::PrimitiveDateTime::parse(date, format_description!("[year]-[month]-[day]-[hour]-[minute]")).is_ok()
+            } else {
+                date.len() == 10 && time::Date::parse(date, format_description!("[year]-[month]-[day]")).is_ok()
+            };
+            if dated && entry.file_type()?.is_file() {
+                logs.push(entry.path());
+            }
+        }
+        logs.sort();
+        let excess = logs.len().saturating_sub(7);
+        for path in logs.into_iter().take(excess) {
+            std::fs::remove_file(path)?;
+        }
         Ok(())
     }
 
@@ -78,7 +107,8 @@ impl<'a> MakeWriter<'a> for Daily {
 
 impl Write for Writer<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if self.0.appender.is_none() || !self.0.path().try_exists().unwrap_or(false) {
+        let path = self.0.path();
+        if self.0.appender.is_none() || self.0.opened_path.as_ref() != Some(&path) || !path.try_exists().unwrap_or(false) {
             self.0.open()?;
         }
         self.0.appender.as_mut().expect("opened log").write(buf)
@@ -149,26 +179,31 @@ mod tests {
     }
 
     #[test]
-    fn reopening_keeps_seven_logs_and_preserves_other_files() {
+    fn reopening_keeps_seven_daily_logs_and_preserves_stderr() {
         let dir = tempfile::tempdir().unwrap();
         for day in 1..=8 {
             fs::write(dir.path().join(format!("helper.2000-01-{day:02}.log")), "old\n").unwrap();
         }
-        for file in ["install.log", "last-panic.txt", "app.2000-01-01.log"] {
+        let others = ["helper.stderr.log", "helper.invalid.log", "helper.2000-99-99.log", "install.log", "last-panic.txt", "app.2000-01-01.log"];
+        for file in others {
             fs::write(dir.path().join(file), file).unwrap();
         }
         let log = Daily::new(dir.path(), "helper").unwrap();
         let count = || {
             fs::read_dir(dir.path())
                 .unwrap()
-                .filter(|e| e.as_ref().unwrap().file_name().to_str().unwrap().starts_with("helper."))
                 .count()
         };
-        assert_eq!(count(), 7);
+        assert_eq!(count(), 7 + others.len());
+        assert!(!dir.path().join("helper.2000-01-01.log").exists());
+        assert!(!dir.path().join("helper.2000-01-02.log").exists());
+        for day in 3..=8 {
+            assert_eq!(fs::read_to_string(dir.path().join(format!("helper.2000-01-{day:02}.log"))).unwrap(), "old\n");
+        }
         fs::remove_file(path(&log)).unwrap();
         write(&log, "after\n");
-        assert_eq!(count(), 7);
-        for file in ["install.log", "last-panic.txt", "app.2000-01-01.log"] {
+        assert_eq!(count(), 7 + others.len());
+        for file in others {
             assert_eq!(fs::read_to_string(dir.path().join(file)).unwrap(), file);
         }
     }

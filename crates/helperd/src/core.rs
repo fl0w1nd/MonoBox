@@ -7,6 +7,8 @@
 //! through `tracing` and, once running, the API.
 
 use std::collections::VecDeque;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -28,14 +30,23 @@ pub struct SingBox {
     pub work_dir: PathBuf,
 }
 
+struct CheckFile(PathBuf);
+
+impl Drop for CheckFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 impl SingBox {
     async fn write_config(&self, name: &str, config: &str) -> Result<PathBuf, String> {
         let path = self.work_dir.join(name);
-        let mut options = tokio::fs::OpenOptions::new();
+        let mut options = std::fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
         #[cfg(unix)]
         options.mode(0o600);
-        let mut file = options.open(&path).await.map_err(|e| format!("写入失败：{}：{e}", path.display()))?;
+        let file = options.open(&path).map_err(|e| format!("写入失败：{}：{e}", path.display()))?;
+        let mut file = tokio::fs::File::from_std(file);
         tokio::io::AsyncWriteExt::write_all(&mut file, config.as_bytes())
             .await
             .map_err(|e| format!("写入失败：{}：{e}", path.display()))?;
@@ -67,13 +78,13 @@ impl CoreLauncher for SingBox {
     type Process = SingBoxProcess;
 
     async fn check(&self, runtime_config: &str) -> Result<(), String> {
+        let _file = CheckFile(self.work_dir.join("check.json"));
         let path = self.write_config("check.json", runtime_config).await?;
         let output = self.command("check", &path).stdout(Stdio::piped()).stderr(Stdio::piped()).output();
         let output = tokio::time::timeout(CHECK_TIMEOUT, output)
             .await
             .map_err(|_| "配置校验超时".to_owned())?
             .map_err(|e| format!("执行失败：{}：{e}", self.binary.display()))?;
-        let _ = tokio::fs::remove_file(&path).await;
         if output.status.success() {
             return Ok(());
         }
@@ -279,5 +290,59 @@ mod job {
             // SAFETY: the handle came from CreateJobObjectW and is closed once.
             unsafe { CloseHandle(self.0) };
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    fn slow_checker(dir: &std::path::Path) -> SingBox {
+        let binary = dir.join("checker");
+        std::fs::write(&binary, "#!/bin/sh\n: > \"$5/ready\"\nexec /bin/sleep 60\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        SingBox { binary, work_dir: dir.to_owned() }
+    }
+
+    async fn ready(dir: &std::path::Path) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !dir.join("ready").exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.unwrap();
+        assert!(dir.join("check.json").exists());
+    }
+
+    #[tokio::test]
+    async fn timed_out_check_removes_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = slow_checker(dir.path());
+        let task = tokio::spawn(async move { core.check("{\"secret\":\"private\"}").await });
+        ready(dir.path()).await;
+        tokio::time::pause();
+        tokio::time::advance(CHECK_TIMEOUT).await;
+        assert_eq!(task.await.unwrap(), Err("配置校验超时".into()));
+        assert!(!dir.path().join("check.json").exists());
+    }
+
+    #[tokio::test]
+    async fn cancelled_check_removes_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = slow_checker(dir.path());
+        let task = tokio::spawn(async move { core.check("{\"secret\":\"private\"}").await });
+        ready(dir.path()).await;
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(!dir.path().join("check.json").exists());
+    }
+
+    #[tokio::test]
+    async fn failed_check_execution_removes_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = SingBox { binary: dir.path().join("missing"), work_dir: dir.path().to_owned() };
+        assert!(core.check("{}").await.unwrap_err().starts_with("执行失败："));
+        assert!(!dir.path().join("check.json").exists());
     }
 }

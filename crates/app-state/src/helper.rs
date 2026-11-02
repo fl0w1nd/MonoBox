@@ -163,28 +163,33 @@ where
 {
     loop {
         let current = client.borrow_and_update().clone();
-        let mut reconnected = false;
-        if let Some(current) = current
-            && let Ok(response) = open(current).await
-        {
-            let mut states = response.into_inner();
-            loop {
-                tokio::select! {
-                    next = states.next() => match next {
-                        Some(Ok(next)) => { state.send_replace(Some(next)); }
-                        _ => break,
-                    },
-                    changed = client.changed() => {
-                        if changed.is_err() { return }
-                        reconnected = true;
-                        break;
-                    }
+        let Some(current) = current else {
+            state.send_replace(None);
+            if client.changed().await.is_err() { return }
+            continue;
+        };
+        let result = tokio::select! {
+            result = async {
+                let mut states = open(current).await?.into_inner();
+                while let Some(next) = states.next().await {
+                    state.send_replace(Some(next?));
                 }
+                Ok::<(), tonic::Status>(())
+            } => result,
+            changed = client.changed() => {
+                state.send_replace(None);
+                if changed.is_err() { return }
+                continue;
             }
-        }
+        };
         state.send_replace(None);
-        if !reconnected && client.changed().await.is_err() {
-            return;
+        if matches!(result, Err(ref status) if status.code() == tonic::Code::Unimplemented) {
+            if client.changed().await.is_err() { return }
+        } else {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {},
+                changed = client.changed() => if changed.is_err() { return },
+            }
         }
     }
 }

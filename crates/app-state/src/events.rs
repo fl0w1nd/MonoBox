@@ -82,6 +82,18 @@ pub struct ProxyUpdate {
     pub failure: Option<(&'static str, String)>,
 }
 
+/// Keeps the comparison state across unavailable updates; the first known state is compared with the default.
+pub fn observe_system_proxy(last: &mut Option<SystemProxyState>, after: Option<&SystemProxyState>, pending: Option<ProxyAction>) -> ProxyUpdate {
+    let update = match after {
+        Some(after) => system_proxy(last.as_ref().unwrap_or(&SystemProxyState::default()), after, pending),
+        None => ProxyUpdate { reports: Vec::new(), pending, failure: None },
+    };
+    if let Some(after) = after {
+        *last = Some(after.clone());
+    }
+    update
+}
+
 /// Reports changes in proxy ownership and routes errors to the switch action or the event list.
 pub fn system_proxy(before: &SystemProxyState, after: &SystemProxyState, pending: Option<ProxyAction>) -> ProxyUpdate {
     let mut reports = Vec::new();
@@ -181,6 +193,51 @@ mod tests {
             applied: applied.iter().map(|s| (*s).into()).collect(),
             overwritten: overwritten.iter().map(|s| (*s).into()).collect(),
             error: error.into(),
+        }
+    }
+
+    #[test]
+    fn proxy_reconnect_keeps_overwrite_and_error_baselines() {
+        let mut last = None;
+        let owned = proxy(true, &["Wi-Fi"], &[], "");
+        let lost = proxy(true, &[], &["Wi-Fi"], "系统代理设置错误：失败");
+        assert!(observe_system_proxy(&mut last, Some(&owned), None).reports.is_empty());
+        let reports = observe_system_proxy(&mut last, Some(&lost), None).reports;
+        assert_eq!(reports.len(), 2);
+        assert!(observe_system_proxy(&mut last, None, None).reports.is_empty());
+        assert!(observe_system_proxy(&mut last, Some(&lost), None).reports.is_empty());
+        assert!(observe_system_proxy(&mut last, Some(&owned), None).reports.is_empty());
+        assert_eq!(observe_system_proxy(&mut last, Some(&lost), None).reports, reports);
+    }
+
+    #[test]
+    fn first_known_proxy_state_reports_existing_problems_once_across_reconnects() {
+        let mut last = None;
+        let lost = proxy(true, &[], &["Wi-Fi"], "系统代理旧错误");
+        assert!(observe_system_proxy(&mut last, None, None).reports.is_empty());
+        let reports = observe_system_proxy(&mut last, Some(&lost), None).reports;
+        assert_eq!(reports.iter().map(|report| (report.title, report.detail.as_str())).collect::<Vec<_>>(), [
+            ("系统代理被其他程序修改", "Wi-Fi"),
+            ("系统代理错误", "系统代理旧错误"),
+        ]);
+        assert_eq!(last, Some(lost.clone()));
+        assert!(observe_system_proxy(&mut last, None, None).reports.is_empty());
+        assert_eq!(last, Some(lost.clone()));
+        assert!(observe_system_proxy(&mut last, Some(&lost), None).reports.is_empty());
+    }
+
+    #[test]
+    fn unavailable_proxy_state_preserves_pending_action_until_known() {
+        for error in ["", "系统代理设置错误：失败"] {
+            let mut last = None;
+            let action = ProxyAction::new(true, None);
+            let waiting = observe_system_proxy(&mut last, None, Some(action.clone()));
+            assert_eq!(waiting.pending, Some(action));
+            let after = proxy(true, &["Wi-Fi"], &[], error);
+            let done = observe_system_proxy(&mut last, Some(&after), waiting.pending);
+            assert!(done.reports.is_empty());
+            assert_eq!(done.pending, None);
+            assert_eq!(done.failure, if error.is_empty() { None } else { Some(("开启系统代理", error.into())) });
         }
     }
 

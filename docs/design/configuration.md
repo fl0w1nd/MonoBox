@@ -24,7 +24,7 @@ GUI 管理用户的 sing-box 配置（profile）。实现：`crates/app-state/sr
 两级校验：
 
 - **解析**：`profiles::validate`，JSON（允许注释）可解析为 `Config`。`Profiles` 的所有写入方法都执行。
-- **check**：`Model::checker`：内容以 `{` 开头 → 解析 → 用 app 包内 sing-box 执行 `sing-box check`（无 app 包时跳过）。校验的是用户配置，不是运行配置；运行配置由 helperd 在启动前另行 check。
+- **check**：`Model::checker`：先以 `profiles::check_content` 解析（允许前置注释），再用 app 包内 sing-box 执行 `sing-box check`（无 app 包时跳过）。解析失败且首个非空白、非注释字符不是 `{` 时返回「不是 sing-box 配置」；对象内容保留解析错误。校验的是用户配置，不是运行配置；运行配置由 helperd 在启动前另行 check。
 
 | 操作 | 方法 | 写入前的校验 |
 |---|---|---|

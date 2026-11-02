@@ -471,6 +471,16 @@ pub fn validate(text: &str) -> Result<(), Error> {
     Config::parse(text).map(drop).map_err(Error::from)
 }
 
+/// Parses content, preserving parse errors for objects and identifying other input.
+pub fn check_content(text: &str) -> Result<(), String> {
+    use std::io::{BufReader, Read};
+
+    validate(text).map_err(|error| {
+        let first = BufReader::new(json_comments::StripComments::new(text.as_bytes())).bytes().find(|byte| !byte.as_ref().is_ok_and(u8::is_ascii_whitespace));
+        if matches!(first, Some(Ok(b'{'))) { error.to_string() } else { "不是 sing-box 配置".to_owned() }
+    })
+}
+
 /// A profile's content re-indented (comments dropped), for the editor's Format.
 pub fn pretty(text: &str) -> Result<String, Error> {
     Config::pretty(text).map_err(Error::from)
@@ -495,6 +505,27 @@ mod tests {
 
     fn names(profiles: &Profiles) -> Vec<String> {
         profiles.list().into_iter().map(|p| p.name).collect()
+    }
+
+    #[test]
+    fn content_check_accepts_leading_comments() {
+        for text in ["// subscription\n{}", " /* profile */ \n // local\n{}", "{}"] {
+            assert_eq!(check_content(text), Ok(()));
+        }
+    }
+
+    #[test]
+    fn content_check_identifies_non_configuration_input() {
+        for text in ["<html>error</html>", "// error\n<html>error</html>", "/* error */ []", ""] {
+            assert_eq!(check_content(text), Err("不是 sing-box 配置".into()));
+        }
+    }
+
+    #[test]
+    fn content_check_keeps_object_parse_errors() {
+        for text in ["{", "/* config */ {\"inbounds\": false}"] {
+            assert_eq!(check_content(text), Err(validate(text).unwrap_err().to_string()));
+        }
     }
 
     #[cfg(unix)]

@@ -32,6 +32,7 @@ pub struct Model {
     pub connection: Connection,
     /// `None` while no system proxy state is available.
     pub proxy: Option<SystemProxyState>,
+    last_proxy: Option<SystemProxyState>,
     proxy_action: Option<events::ProxyAction>,
     /// Traffic, groups and mode of the running core; empty while none runs.
     pub runtime: Snapshot,
@@ -160,15 +161,13 @@ impl Model {
             }
         });
         mirror(helper.system_proxy(), cx, |m, p, _| {
-            if let Some(after) = &p {
-                let update = events::system_proxy(m.proxy.as_ref().unwrap_or(&SystemProxyState::default()), after, m.proxy_action.take());
-                m.proxy_action = update.pending;
-                for report in update.reports {
-                    m.record(format::now_ms(), report);
-                }
-                if let Some((operation, error)) = update.failure {
-                    m.fail(operation, error);
-                }
+            let update = events::observe_system_proxy(&mut m.last_proxy, p.as_ref(), m.proxy_action.take());
+            m.proxy_action = update.pending;
+            for report in update.reports {
+                m.record(format::now_ms(), report);
+            }
+            if let Some((operation, error)) = update.failure {
+                m.fail(operation, error);
             }
             m.proxy = p;
         });
@@ -183,6 +182,7 @@ impl Model {
         let mut model = Self {
             connection: helper.connection().borrow().clone(),
             proxy: None,
+            last_proxy: None,
             proxy_action: None,
             runtime: Snapshot::default(),
             connections: core.connections(),

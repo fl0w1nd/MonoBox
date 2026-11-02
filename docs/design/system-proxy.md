@@ -170,7 +170,7 @@ localhost;127.*;192.168.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.
 
 ### 对账、恢复与状态
 
-GUI 启动时先恢复 journal，在首次连接 Helper 后启动 `setting.spawn(status)`。已连接状态中的 state、generation、requests、switches、overrides 转为对账状态；之后断开时只将状态 watch 的 state 改为 `Stopped`，保留最后已知的 switches、overrides、generation。生效条件为系统代理开关开启且 overrides 存在。使用上述 `SystemSetting` 对账规则，核心替换及 `Checking`、`Starting` 期间保留已接管的设置。
+GUI 启动时先恢复 journal；恢复失败且尚未首次连接 Helper 时，每 1 s 重试 `restore()`，成功后停止重试，不执行 `release`。在首次连接 Helper 后启动 `setting.spawn(status)`。已连接状态中的 state、generation、requests、switches、overrides 转为对账状态；之后断开时只将状态 watch 的 state 改为 `Stopped`，保留最后已知的 switches、overrides、generation。生效条件为系统代理开关开启且 overrides 存在。使用上述 `SystemSetting` 对账规则，核心替换及 `Checking`、`Starting` 期间保留已接管的设置。
 
 journal 位于 GUI 数据目录 `app_state::paths::data_dir()` 下的 `proxy-journal.json`。启动本地对账前先 `restore()`，之后按「先写 journal，再改设置」的事务规则写入。
 

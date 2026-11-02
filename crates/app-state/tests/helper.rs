@@ -23,6 +23,8 @@ struct Seen {
     status: Arc<watch::Sender<proto::Status>>,
     /// What it did with the system proxy.
     proxy: Arc<watch::Sender<proto::SystemProxyState>>,
+    proxy_opens: Arc<AtomicUsize>,
+    proxy_end: Arc<Mutex<Option<Result<(), Status>>>>,
     /// Sessions open.
     sessions: Arc<AtomicUsize>,
 }
@@ -44,6 +46,8 @@ impl Seen {
             status: Arc::new(watch::channel(status).0),
             proxy: Arc::new(watch::channel(Default::default()).0),
             sessions: Default::default(),
+            proxy_opens: Default::default(),
+            proxy_end: Default::default(),
         }
     }
 }
@@ -110,6 +114,12 @@ impl HelperRpc for Mock {
     }
     type WatchSystemProxyStream = Stream_<proto::SystemProxyState>;
     async fn watch_system_proxy(&self, _: Request<Empty>) -> Result<Response<Self::WatchSystemProxyStream>, Status> {
+        self.seen.proxy_opens.fetch_add(1, Ordering::SeqCst);
+        if let Some(end) = self.seen.proxy_end.lock().unwrap().take() {
+            let mut items = vec![Ok(self.seen.proxy.borrow().clone())];
+            if let Err(error) = end { items.push(Err(error)); }
+            return Ok(Response::new(Box::pin(tokio_stream::iter(items))));
+        }
         Ok(Response::new(Box::pin(WatchStream::new(self.seen.proxy.subscribe()).map(Ok))))
     }
 }
@@ -301,4 +311,52 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     // Quitting: the core stops, the switches stay.
     let suspended = helper.suspend().await.unwrap();
     assert_eq!((suspended.state(), suspended.switches), (proto::CoreState::Stopped, Some(PROXY)));
+}
+
+#[cfg(not(windows))]
+async fn proxy_resubscribes(end: Result<(), Status>) {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = transport::endpoint(dir.path());
+    let seen = Seen::new(OFF);
+    *seen.proxy_end.lock().unwrap() = Some(end);
+    let _helperd = MockHelperd::start(&socket, &seen, "1");
+    let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket);
+    until("proxy resubscribed", || seen.proxy_opens.load(Ordering::SeqCst) == 2 && proxy_applied(&helper) == Some(0)).await;
+    assert_eq!(connected_version(&helper).as_deref(), Some("1"));
+    assert_eq!(seen.sessions.load(Ordering::SeqCst), 1);
+    seen.proxy.send_replace(proto::SystemProxyState { applied: vec!["Wi-Fi".into()], settled: true, ..Default::default() });
+    until("proxy update", || proxy_applied(&helper) == Some(1)).await;
+}
+
+#[cfg(not(windows))]
+#[tokio::test(flavor = "multi_thread")]
+async fn system_proxy_stream_resubscribes_after_a_clean_end() {
+    proxy_resubscribes(Ok(())).await;
+}
+
+#[cfg(not(windows))]
+#[tokio::test(flavor = "multi_thread")]
+async fn system_proxy_stream_resubscribes_after_an_error() {
+    proxy_resubscribes(Err(Status::unavailable("stream ended"))).await;
+}
+
+#[cfg(not(windows))]
+#[tokio::test(flavor = "multi_thread")]
+async fn unimplemented_system_proxy_stream_waits_for_reconnection() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = transport::endpoint(dir.path());
+    let seen = Seen::new(OFF);
+    *seen.proxy_end.lock().unwrap() = Some(Err(Status::unimplemented("old helper")));
+    let helperd = MockHelperd::start(&socket, &seen, "1");
+    let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket.clone());
+    until("proxy subscription", || seen.proxy_opens.load(Ordering::SeqCst) == 1).await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(seen.proxy_opens.load(Ordering::SeqCst), 1);
+    assert_eq!(proxy_applied(&helper), None);
+    assert_eq!(connected_version(&helper).as_deref(), Some("1"));
+    helperd.kill(&socket);
+    until("disconnect", || connected_version(&helper).is_none()).await;
+    let _helperd = MockHelperd::start(&socket, &seen, "2");
+    until("proxy after reconnect", || connected_version(&helper).as_deref() == Some("2") && proxy_applied(&helper) == Some(0)).await;
+    assert_eq!(seen.proxy_opens.load(Ordering::SeqCst), 2);
 }

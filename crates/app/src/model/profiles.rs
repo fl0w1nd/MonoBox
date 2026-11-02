@@ -201,10 +201,7 @@ impl Model {
     pub(super) fn checker(&self) -> impl FnOnce(&str) -> Result<(), String> + Send + 'static {
         let bundled = self.bundled.clone();
         move |content| {
-            if !content.trim_start().starts_with('{') {
-                return Err("不是 sing-box 配置".into());
-            }
-            app_state::profiles::validate(content).map_err(|e| e.to_string())?;
+            app_state::profiles::check_content(content)?;
             match bundled {
                 Some(bundled) => bundled.check_config(content),
                 None => Ok(()),

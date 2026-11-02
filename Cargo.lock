@@ -213,6 +213,7 @@ dependencies = [
  "core-client",
  "getrandom 0.3.4",
  "helper-api",
+ "json_comments",
  "libc",
  "lifecycle",
  "reqwest",

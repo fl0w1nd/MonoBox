@@ -102,4 +102,4 @@ Windows：GUI 数据目录为 `%APPDATA%\gpui-box`，另含 `proxy-journal.json`
 
 ## 日志
 
-GUI 与 helperd 使用 `logfile::Daily`（包装 tracing-appender）：按 UTC 日界线轮转，各保留 7 个文件，文件名为 `app.YYYY-MM-DD.log`、`helper.YYYY-MM-DD.log`。每次写入前检查当天的文件路径；文件不存在或不可访问时关闭旧句柄，在原路径重新创建；创建失败时本次写入返回错误，下次写入重新检查。文件继承日志目录的权限。`install.log` 与 `last-panic.txt` 不使用此写入器。
+GUI 与 helperd 使用 `logfile::Daily`（包装 tracing-appender）：按 UTC 日界线轮转，各保留 7 个日期文件，文件名为 `app.YYYY-MM-DD.log`、`helper.YYYY-MM-DD.log`。打开日志文件时只清理符合 `<prefix>.YYYY-MM-DD.log` 的日期文件，保留最新 7 个，不清理 `helper.stderr.log`。每次写入前检查当天的文件路径；日期变化时重新打开并清理旧日志；文件不存在或不可访问时关闭旧句柄，在原路径重新创建；创建失败时本次写入返回错误，下次写入重新检查。文件继承日志目录的权限。`install.log` 与 `last-panic.txt` 不使用此写入器。
