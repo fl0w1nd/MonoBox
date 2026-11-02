@@ -132,8 +132,7 @@ restart)
 uninstall)
 	need_root
 	bootout
-	journals=("$STATE/proxy-journal.json")
-	if [ -e "${journals[0]}" ] || [ -e "${journals[1]}" ]; then
+	if [ -e "$STATE/proxy-journal.json" ]; then
 		[ -x "$BIN/$EXE" ] || die "settings not restored; journals in $STATE, no $BIN/$EXE to restore them"
 		"$BIN/$EXE" restore "$STATE" || die "settings not restored; $BIN and $STATE kept"
 	fi

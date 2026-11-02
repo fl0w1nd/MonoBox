@@ -105,12 +105,24 @@ impl Config {
         Ok(serde_json::to_string_pretty(&value).expect("value serializes") + "\n")
     }
 
-    /// The ports the profile's own inbounds and services listen on, except the `api` service the
-    /// GUI's settings go over.
+    /// The profile's listener ports, except the first `api` service's overridden port.
     pub fn listen_ports(&self) -> impl Iterator<Item = u16> + '_ {
         let overridden = self.services.iter().position(|s| s.kind == "api");
         let services = self.services.iter().enumerate().filter(move |(i, _)| Some(*i) != overridden).map(|(_, s)| &s.rest);
-        self.inbounds.iter().map(|inbound| &inbound.rest).chain(services).filter_map(|rest| rest.get("listen_port")?.as_u64()?.try_into().ok())
+        let experimental = [("clash_api", "external_controller"), ("v2ray_api", "listen")].into_iter().filter_map(|(api, key)| {
+            let address = self.experimental.as_ref()?.rest.get(api)?.get(key)?.as_str()?;
+            if let Ok(address) = address.parse::<std::net::SocketAddr>() {
+                return Some(address.port());
+            }
+            let (host, port) = address.rsplit_once(':')?;
+            if host.contains([':', '[', ']']) {
+                return None;
+            }
+            port.parse().ok()
+        });
+        self.inbounds.iter().map(|inbound| &inbound.rest).chain(services)
+            .filter_map(|rest| rest.get("listen_port")?.as_u64()?.try_into().ok())
+            .chain(experimental)
     }
 }
 
@@ -144,5 +156,62 @@ mod tests {
         )
         .unwrap();
         assert_eq!(config.listen_ports().collect::<Vec<_>>(), [7991, 53]);
+    }
+
+    #[test]
+    fn listen_ports_include_experimental_api_addresses() {
+        for (clash, v2ray) in [
+            ("127.0.0.1:9090", "[::1]:8080"),
+            ("localhost:9090", "[2001:db8::1]:8080"),
+            (":9090", "0.0.0.0:8080"),
+        ] {
+            let config = Config::parse(
+                &serde_json::json!({
+                    "inbounds": [{"type": "mixed", "listen_port": 2080}],
+                    "experimental": {
+                        "clash_api": {"external_controller": clash},
+                        "v2ray_api": {"listen": v2ray},
+                    },
+                })
+                .to_string(),
+            )
+            .unwrap();
+            assert_eq!(
+                config.listen_ports().collect::<Vec<_>>(),
+                [2080, 9090, 8080]
+            );
+        }
+    }
+
+    #[test]
+    fn listen_ports_ignore_invalid_experimental_api_addresses() {
+        for address in [serde_json::json!(null), serde_json::json!(9090)]
+            .into_iter()
+            .chain(
+                [
+                    "",
+                    "localhost",
+                    "localhost:abc",
+                    "localhost:65536",
+                    "::1:9090",
+                    "[::1]",
+                    "[invalid]:9090",
+                ]
+                .into_iter()
+                .map(serde_json::Value::from),
+            )
+        {
+            let config = Config::parse(
+                &serde_json::json!({
+                    "experimental": {
+                        "clash_api": {"external_controller": address},
+                        "v2ray_api": {"listen": address},
+                    },
+                })
+                .to_string(),
+            )
+            .unwrap();
+            assert!(config.listen_ports().next().is_none(), "{address}");
+        }
     }
 }

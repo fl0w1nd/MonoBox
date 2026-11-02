@@ -630,6 +630,10 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             loop {
                 tokio::select! {
                     result = &mut check => break result,
+                    exit = wait_for(&mut self.running) => {
+                        self.exited(exit);
+                        return Err(Error::Aborted);
+                    },
                     command = self.rx.recv() => if let Some(error) = self.during_start(command, &run) {
                         // The running core, if any, is untouched.
                         return Err(error);

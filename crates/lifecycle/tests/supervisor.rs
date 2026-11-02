@@ -334,6 +334,53 @@ async fn failed_check_leaves_the_running_core_and_its_switches_alone() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_crash_during_check_is_fatal_and_aborts_the_apply() {
+    let h = Harness::new().await;
+    let running = h
+        .handle
+        .apply(Some(profile("ok")), prefer(PORT), BOTH)
+        .await
+        .unwrap();
+    let applying = {
+        let handle = h.handle.clone();
+        tokio::spawn(async move {
+            handle
+                .apply(Some(profile("slow-check")), prefer(PORT), BOTH)
+                .await
+        })
+    };
+    h.wait_state(|s| *s == CoreState::Checking).await;
+    h.fake.crash(running.pid.unwrap());
+
+    assert_eq!(applying.await.unwrap(), Err(Error::Aborted));
+    let status = h.status();
+    assert_eq!(
+        (status.state, status.switches),
+        (CoreState::Fatal, Switches::OFF)
+    );
+    assert!(status.crashed);
+    assert!(status.pid.is_none() && status.endpoint.is_none());
+    assert_eq!(status.last_error.as_deref(), Some("核心已退出，退出码 2"));
+    assert_eq!(status.last_exit.as_ref().unwrap().code, Some(2));
+    assert_eq!(h.intent().switches, Switches::OFF);
+    assert_eq!(last_good(&h), Some(profile("ok")));
+    assert_eq!(
+        h.downs.take_with_generations(),
+        [(DownReason::Exited, running.generation)]
+    );
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(h.status().state, CoreState::Fatal);
+    assert_eq!(h.status().generation, running.generation);
+    assert_eq!(
+        h.fake.world().next_pid,
+        1,
+        "no replacement or rollback spawned"
+    );
+    assert!(h.fake.world().signals.is_empty());
+    h.handle.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn replacement_that_fails_rolls_back_to_the_last_good_config() {
     let h = Harness::new().await;
     let old = h.on(profile("ok"), prefer(PORT)).await.unwrap();

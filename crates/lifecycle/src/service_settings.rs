@@ -93,7 +93,7 @@ impl std::fmt::Display for Error {
         match self {
             Self::Store { label, error } => write!(f, "{}{error}", spaced(label, "设置错误：")),
             Self::Journal { label, error } => write!(f, "{}{error}", spaced(label, "恢复记录错误：")),
-            Self::NotApplied { label, services } => write!(f, "{}{}，已还原", spaced(label, "未生效："), services.join("、")),
+            Self::NotApplied { label, services } => write!(f, "{}{}", spaced(label, "未生效："), services.join("、")),
             Self::Unverified { label, service } => write!(f, "{}{service}", spaced(label, "恢复校验失败：")),
         }
     }
@@ -206,7 +206,17 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
         journal.spec = spec.clone();
         self.journal.save(&journal).map_err(Self::journal_error)?;
         if !changes.is_empty() {
-            if let Err(error) = self.store.write(T::ENTITY, &changes) {
+            let written = self.store.write(T::ENTITY, &changes);
+            let mut services = Vec::new();
+            if written.is_ok() {
+                for (id, _) in &changes {
+                    let entry = journal.entries.iter().find(|e| &e.service_id == id).unwrap();
+                    if self.read(id)?.is_some_and(|current| differs::<T>(entry, &current)) {
+                        services.push(entry.service_name.clone());
+                    }
+                }
+            }
+            if written.is_err() || !services.is_empty() {
                 for entry in &mut journal.entries {
                     if !changes.iter().any(|(id, _)| id == &entry.service_id) {
                         continue;
@@ -218,14 +228,11 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
                     }
                 }
                 self.journal.save(&journal).map_err(Self::journal_error)?;
-                tracing::warn!(setting = T::ENTITY, %error, "updating settings failed; retained observed ownership");
-                return Err(Self::store_error(error));
-            }
-            for (id, _) in &changes {
-                let entry = journal.entries.iter().find(|e| &e.service_id == id).unwrap();
-                if self.read(id)?.is_some_and(|current| differs::<T>(entry, &current)) {
-                    return Err(Error::NotApplied { label: T::LABEL, services: vec![entry.service_name.clone()] });
+                if let Err(error) = written {
+                    tracing::warn!(setting = T::ENTITY, %error, "updating settings failed; retained observed ownership");
+                    return Err(Self::store_error(error));
                 }
+                return Err(Error::NotApplied { label: T::LABEL, services });
             }
         }
         self.add_services(&mut journal)?;
@@ -733,6 +740,40 @@ mod tests {
     }
 
     #[test]
+    fn failed_spec_readback_keeps_old_ownership_for_retry_and_restore() {
+        for retry in [false, true] {
+            let mut store = machine();
+            let originals = (store.dict("wifi"), store.dict("eth"));
+            let mut journal = MemJournal::default();
+            Proxy::new(&mut store, &mut journal).enable(&spec()).unwrap();
+            let previous = journal.0.clone().unwrap();
+            store.ignore_writes_to = Some("wifi".into());
+            let next = ProxySpec::mixed(2081);
+            let error = Proxy::new(&mut store, &mut journal).reconcile(&next).unwrap_err();
+            assert!(matches!(error, Error::NotApplied { .. }));
+            assert_eq!(error.to_string(), "系统代理未生效：Wi-Fi");
+            let saved = journal.0.as_ref().unwrap();
+            assert_eq!(saved.spec, previous.spec);
+            assert_eq!(saved.entries.iter().find(|e| e.service_id == "wifi").unwrap().applied["HTTPPort"], 2080);
+            assert_eq!(saved.entries.iter().find(|e| e.service_id == "eth").unwrap().applied["HTTPPort"], 2081);
+
+            assert!(Proxy::new(&mut store, &mut journal).reconcile(&next).is_err());
+            assert!(journal.0.as_ref().unwrap().entries.iter().all(|e| !e.overwritten));
+            store.ignore_writes_to = None;
+            if retry {
+                let (applied, overwritten) = Proxy::new(&mut store, &mut journal).reconcile(&next).unwrap();
+                assert_eq!(applied.len(), 2);
+                assert!(overwritten.is_empty());
+                assert_eq!(store.dict("wifi")["HTTPPort"], 2081);
+            }
+            let report = Proxy::new(&mut store, &mut journal).restore().unwrap();
+            assert!(report.conflicts.is_empty());
+            assert_eq!((store.dict("wifi"), store.dict("eth")), originals);
+            assert!(journal.0.is_none());
+        }
+    }
+
+    #[test]
     fn restore_disables_self_ports_even_when_original_equals_applied() {
         let original = Proxies::apply(&Dict::new(), &spec());
         let mut store = FakeStore::with(&[("wifi", "Wi-Fi", Value::Object(original))]);
@@ -783,7 +824,7 @@ mod tests {
     #[test]
     fn messages_read_as_text() {
         let error = Error::NotApplied { label: "系统代理", services: vec!["Wi-Fi".into(), "以太网".into()] };
-        assert_eq!(error.to_string(), "系统代理未生效：Wi-Fi、以太网，已还原");
+        assert_eq!(error.to_string(), "系统代理未生效：Wi-Fi、以太网");
         assert_eq!(spaced("系统代理", "未恢复完成"), "系统代理未恢复完成");
         assert_eq!(spaced("Wi-Fi 的", "代理设置"), "Wi-Fi 的代理设置");
         assert_eq!(spaced("以太网的", "代理设置"), "以太网的代理设置");

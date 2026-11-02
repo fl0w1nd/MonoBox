@@ -22,7 +22,7 @@
 | `Started` | `GetVersion` 成功；`Status.api` 有值 |
 | `Replacing` | 运行中收到需要新进程的 `Apply`，正在停止旧进程 |
 | `Stopping` | 正在停止进程（两个开关皆关、`Suspend`、属主离开、helperd 退出） |
-| `Fatal` | 启动失败，或核心在 `Started` 中自行退出（不自动重启）；`ClearError` 置为 `Stopped` |
+| `Fatal` | 启动失败，或运行中的核心自行退出（含校验候选配置期间，不自动重启）；`ClearError` 置为 `Stopped` |
 
 命令处理结束且没有排队的命令时，状态取：有进程为 `Started`；否则最近一次进程启动失败或核心自行退出之后，没有进程启动成功、没有 `ClearError`、没有两个开关皆关的 `Apply` 时为 `Fatal`；其余为 `Stopped`。
 
@@ -41,7 +41,7 @@
 | `tun` | 创建进程时，运行配置有 tun 入站则为其运行事实（[runtime-config.md](runtime-config.md#tun-入站)） | 下一次创建进程 |
 | `last_exit` | 进程结束（退出码、信号、stderr 末 20 行） | 下一次创建进程；`ClearError` |
 | `last_error` | 校验失败、启动失败、回滚；核心自行退出时为 `核心被信号 <n> 终止` 或 `核心已退出，退出码 <n>` | 进入 `Started`；`ClearError` |
-| `crashed` | 核心在 `Started` 中自行退出 | 下一次创建进程；`ClearError` |
+| `crashed` | 运行中的核心自行退出（含校验候选配置期间） | 下一次创建进程；`ClearError` |
 
 ## 意图
 
@@ -86,10 +86,11 @@
 
    回滚后 `last_error` 为本次启动的错误；回滚成功时状态为 `Started`。
 
-启动期间（第 2 步、第 4 步等待中，含回滚）到达的命令：
+启动期间（第 2 步、第 4 步等待中，含回滚）的命令与事件：
 
-| 命令 | 处理 |
+| 命令或事件 | 处理 |
 |---|---|
+| 校验期间运行中的核心自行退出 | 调用 `core_going_down(Exited)`，记录退出信息，状态 → `Fatal`，`crashed` 置为真，两个开关皆关；原 `Apply` 返回 `ABORTED`（`启动已取消`），不替换、不回滚 |
 | `Apply` | 打断启动：第 4 步中调用 `core_going_down`（两个开关皆关为 `Stop`，否则 `Replace`）并终止新进程；第 2 步中结束校验，运行中的核心不受影响。新命令排到下一个处理，未带 `profile` 时使用被打断的启动的配置内容。原 `Apply` 返回 `ABORTED`（两个开关皆关时为 `启动已取消`，否则为 `启动请求已被替换`），开关由新命令决定 |
 | `Suspend`、属主离开 | 打断启动（第 4 步中为 `core_going_down(Stop)`）；原 `Apply` 返回 `ABORTED`（`启动已取消`），意图不变。随后按 `Suspend` 处理 |
 | 会话开始、结束，属主回到在场 | 不打断；第一个会话开始时，该启动即为会话要恢复的内容 |
@@ -102,12 +103,12 @@
 
 - 起点：`Overrides` 中的端口，0 取默认值（7890、9090）。
 - 从起点向上取第一个满足条件的端口：不在已占用集合中，并且可以绑定（`proxy_lan`/`api.lan` 为 true 时测 `0.0.0.0`，否则测 `127.0.0.1`）或正被将被替换的核心使用。
-- 已占用集合：配置中入站和服务的 `listen_port`（被覆写的第一个 `api` 服务除外），加上已分配的系统代理端口。
+- 已占用集合：配置中入站和服务的 `listen_port`（被覆写的第一个 `api` 服务除外）、`experimental.clash_api.external_controller` 和 `experimental.v2ray_api.listen` 中可解析的 `host:port` 或 `[v6]:port` 的端口，加上已分配的系统代理端口。
 - 测试与核心绑定之间存在竞争；端口被抢占表现为启动失败。
 
 ### Suspend
 
-有进程时调用 `core_going_down(Stop)`，状态 → `Stopping`，终止进程；之后为 `Stopped`（未确认的失败为 `Fatal`）。不改意图。核心停止、helperd 管理的系统代理恢复、默认 resolver 删除后返回 `Status`。GUI 退出并停止核心时调用（见 [GUI 连接](#gui-连接app-statesrchelperrs)）。
+有进程时调用 `core_going_down(Stop)`，状态 → `Stopping`，终止进程；之后为 `Stopped`（未确认的失败为 `Fatal`）。不改意图。核心停止后返回 `Status`；macOS 返回前由 helperd 恢复系统代理、删除默认 resolver，Windows 的恢复由 GUI 执行，见[系统代理](system-proxy.md#windows)。GUI 退出并停止核心时调用（见 [GUI 连接](#gui-连接app-statesrchelperrs)）。
 
 ### 会话
 
@@ -154,6 +155,8 @@ helperd 启动时读取一次作为初值，在第一个会话之前交给 super
 
 ## helperd 进程
 
+以下为 macOS 流程；Windows 的服务流程见 [windows-helper.md](windows-helper.md#服务)，系统代理由 [GUI 恢复](system-proxy.md#windows)。
+
 启动顺序：
 
 1. 创建 `state/`、`state/core/`（0700）。
@@ -169,7 +172,7 @@ helperd 启动时读取一次作为初值，在第一个会话之前交给 super
 2. 再次恢复系统代理。
 3. 删除 socket。
 
-launchd 任务与安装见 [macos-helper.md](macos-helper.md)。Windows 上的 SCM 服务不含第 2、5 步，见 [windows-helper.md](windows-helper.md#服务)。
+launchd 任务与安装见 [macos-helper.md](macos-helper.md)。
 
 ## GUI 连接（`app-state/src/helper.rs`）
 
