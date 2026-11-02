@@ -39,14 +39,15 @@ gpui-box-helper --version
 | 映像路径 | `bin\gpui-box-helper.exe service --owner-sid <sid>` |
 | 启动类型 | 自动 |
 | 恢复 | 失败后 5 s 重启，3 次；计数 24 h 重置。正常停止不重启 |
-| 接受的控制 | Stop、Shutdown |
+| 接受的控制 | Stop、Shutdown、SessionChange（[属主在场](lifecycle.md#属主在场)） |
 | 状态 | `StartPending`（等待提示 10 s）→ 管道开始监听后 `Running` → 收到 Stop 或 Shutdown 后 `StopPending`（等待提示 20 s）→ `Stopped`；出错时退出码 1 |
 
 启动顺序：
 
 1. 创建 `state\`、`state\core\`。
 2. 启动 supervisor，状态为 `Stopped`，`Status.switches` 为意图中的值。核心在第一个会话开始时启动（[会话](lifecycle.md#会话)）。
-3. 创建管道，报告 `Running`。
+3. 读取属主在场。
+4. 创建管道，报告 `Running`；此后每个 SessionChange 控制重新读取属主在场。
 
 退出：打断进行中的启动，停止核心（`core_going_down(Shutdown)`），意图不变。
 

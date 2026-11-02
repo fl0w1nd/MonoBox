@@ -161,6 +161,8 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         &args.state_dir,
         work_dir.clone(),
     );
+    // The owner's presence is known before any session can open.
+    helperd::follow_presence(core.clone(), helperd::macos::console::watch(args.owner_uid)).await;
     proxy.spawn(core.status());
     dns.spawn(core.status());
 

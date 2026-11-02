@@ -14,7 +14,7 @@ use app_state::installer::{self, Bundled, Outdated};
 use app_state::paths;
 use app_state::outline::{Outline, Schema, Summary};
 use app_state::format;
-use app_state::profiles::{self as profiles, DEFAULT_API_PORT, DEFAULT_ID, DEFAULT_PROXY_PORT, Overrides, Place, Profile, ProfileId, Profiles, Remote, Settings, Source};
+use app_state::profiles::{self as profiles, DEFAULT_API_PORT, DEFAULT_ID, DEFAULT_PROXY_PORT, Overrides, Place, Profile, ProfileId, Profiles, QuitAction, Remote, Settings, Source};
 use app_state::remote::{self, Downloader};
 use gpui_kit::{ClipboardItem, Context, PathPromptOptions, SharedString, Task};
 use helper_api::proto::{CoreState, Switches, SystemDnsState, SystemProxyState, WorkingDirectory};
@@ -43,6 +43,8 @@ pub struct Model {
     pub busy: bool,
     /// Quitting waits for the core to stop.
     quitting: bool,
+    /// Alive while the quit dialog is open (the dialog holds the other end).
+    pub quit_dialog: std::rc::Weak<()>,
     /// Result of the last action, shown as a toast.
     pub message: Option<Message>,
     /// The helper, sing-box and the install script inside the app bundle.
@@ -181,6 +183,7 @@ impl Model {
             list: Vec::new(),
             busy: false,
             quitting: false,
+            quit_dialog: std::rc::Weak::new(),
             message: None,
             bundled: Bundled::locate(),
             bundled_core: None,
@@ -294,11 +297,38 @@ impl Model {
         .detach();
     }
 
-    /// Quits once the core has stopped and the system settings are restored; the switches stay
-    /// with helperd for the next launch. Without a connection there is nothing to stop. A failed
-    /// stop keeps the app open with the error.
-    pub fn quit(&mut self, cx: &mut Context<Self>) {
+    /// What quitting does now: stop the core (`Some(true)`), keep it running (`Some(false)`), or
+    /// ask (`None`). With no core running there is nothing to keep.
+    pub fn quit_choice(&self) -> Option<bool> {
+        if !self.running() {
+            return Some(true);
+        }
+        match self.settings.quit {
+            QuitAction::Ask => None,
+            QuitAction::Stop => Some(true),
+            QuitAction::Keep => Some(false),
+        }
+    }
+
+    pub fn set_quit_action(&mut self, action: QuitAction, cx: &mut Context<Self>) {
+        if self.settings.quit != action {
+            self.settings.quit = action;
+            self.save_settings();
+            cx.notify();
+        }
+    }
+
+    /// With `stop`, quits once the core has stopped and the system settings are restored; the
+    /// switches stay with helperd for the next launch. Without a connection there is nothing to
+    /// stop. A failed stop keeps the app open with the error. Without `stop`, quits at once and
+    /// leaves the core and the system proxy as they are.
+    pub fn quit(&mut self, stop: bool, cx: &mut Context<Self>) {
         if self.quitting {
+            return;
+        }
+        if !stop {
+            tracing::info!("quitting, the core keeps running");
+            cx.quit();
             return;
         }
         #[cfg(not(windows))]

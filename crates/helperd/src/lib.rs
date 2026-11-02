@@ -9,6 +9,23 @@ pub mod uds;
 #[cfg(windows)]
 pub mod windows;
 
+/// Gives the supervisor whether the owner is present: the current value before returning, then
+/// every change from a task of its own.
+pub async fn follow_presence(core: lifecycle::supervisor::Handle, mut present: tokio::sync::watch::Receiver<bool>) {
+    let now = *present.borrow_and_update();
+    tracing::info!(present = now, "owner presence");
+    let _ = core.set_present(now).await;
+    tokio::spawn(async move {
+        while present.changed().await.is_ok() {
+            let now = *present.borrow_and_update();
+            tracing::info!(present = now, "owner presence");
+            if core.set_present(now).await.is_err() {
+                return;
+            }
+        }
+    });
+}
+
 /// Daily `helper.*.log` files in `dir`, seven kept, and panics logged before they unwind.
 pub fn init_logging(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     let appender = logfile::Daily::new(dir, "helper")?;

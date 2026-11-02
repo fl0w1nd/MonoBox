@@ -10,7 +10,7 @@ GUI 管理用户的 sing-box 配置（profile）。实现：`crates/app-state/sr
 |---|---|
 | `profiles.json` | `Index { next_id, profiles: [Entry { id, name, source }] }`，顺序即列表顺序 |
 | `profiles/<id>.json` | 配置内容 |
-| `settings.json` | `Settings { selected, overrides }` |
+| `settings.json` | `Settings { selected, overrides, quit }`；`quit` 为 `ask`（默认）、`stop`、`keep`，见 [ui/shell.md](ui/shell.md#退出) |
 
 - `source`：`{"type": "local"}` 或 `{"type": "remote", url, auto_update, interval_minutes, last_updated}`。
 - 文件写入为原子替换（`write_atomic`）。

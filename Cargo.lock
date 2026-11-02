@@ -3189,6 +3189,7 @@ dependencies = [
  "logfile",
  "serde_json",
  "singbox-config",
+ "system-configuration",
  "tempfile",
  "tokio",
  "tokio-stream",

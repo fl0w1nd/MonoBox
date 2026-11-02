@@ -17,7 +17,7 @@ use lifecycle::dns::Dns;
 use lifecycle::proxy::Proxies;
 use lifecycle::service_settings::{Controller, Dict, NetworkService, SettingsStore, StoreError};
 use lifecycle::state_file::JsonFile;
-use lifecycle::supervisor::{Policy, Supervisor};
+use lifecycle::supervisor::{Handle, Policy, Supervisor};
 use lifecycle::system_setting::SystemSetting;
 use serde_json::json;
 use tokio_stream::StreamExt;
@@ -62,7 +62,7 @@ fn uid() -> u32 {
 }
 
 /// Serves helperd's control plane on `socket` for `owner`.
-fn serve(dir: &Path, socket: &Path, owner: u32, binary: PathBuf) -> Store {
+fn serve(dir: &Path, socket: &Path, owner: u32, binary: PathBuf) -> (Store, Handle) {
     let store = Store::default();
     store.0.lock().unwrap().insert("wifi".into(), Dict::new());
     let proxy = SystemSetting::<Proxies, _, _>::new(Controller::new(store.clone(), JsonFile::new(dir.join("proxy-journal.json"))));
@@ -77,9 +77,9 @@ fn serve(dir: &Path, socket: &Path, owner: u32, binary: PathBuf) -> Store {
     proxy.spawn(core.status());
     dns.spawn(core.status());
     let listener = listen(socket, owner).unwrap();
-    let service = HelperServer::new(HelperService { core, proxy: Some(proxy.state()), dns: Some(dns.state()) });
+    let service = HelperServer::new(HelperService { core: core.clone(), proxy: Some(proxy.state()), dns: Some(dns.state()) });
     tokio::spawn(tonic::transport::Server::builder().add_service(service).serve_with_incoming(incoming(listener, owner)));
-    store
+    (store, core)
 }
 
 async fn eventually(what: &str, check: impl Fn() -> bool) {
@@ -117,7 +117,7 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     };
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("helperd.sock");
-    let store = serve(dir.path(), &socket, uid(), binary);
+    let (store, core) = serve(dir.path(), &socket, uid(), binary);
     let mode = std::fs::metadata(&socket).map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o777).unwrap();
     assert_eq!(mode, 0o600);
 
@@ -154,18 +154,26 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
     assert_eq!(store.http_port(), Some(preferred.into()));
 
-    // The GUI going away stops the core, which restores the proxy first; the switches stay.
+    // The GUI going away leaves the core running and the proxy on it; the next GUI finds both.
     drop((client, session, statuses, states));
-    eventually("proxy restored", || store.http_port().is_none()).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(store.http_port(), Some(preferred.into()));
     let mut client = helper_api::connect(&socket).await.unwrap();
+    let _session = client.session(proto::Empty {}).await.unwrap().into_inner();
     let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
     let left = statuses.next().await.unwrap().unwrap();
-    assert_eq!(left.state(), CoreState::Stopped);
-    assert_eq!(left.switches, Some(proto::Switches { system_proxy: true, tun: false }));
+    assert_eq!((left.state(), left.generation, left.pid), (CoreState::Started, status.generation, status.pid));
 
-    // The next session resumes it; Suspend (the GUI quitting) stops it again and keeps the switches.
-    let _session = client.session(proto::Empty {}).await.unwrap().into_inner();
+    // The owner leaving stops the core, which restores the proxy first; the switches stay, and
+    // their return resumes them.
+    core.set_present(false).await.unwrap();
+    eventually("proxy restored", || store.http_port().is_none()).await;
+    let away = statuses.next().await.unwrap().unwrap();
+    assert_eq!(away.switches, Some(proto::Switches { system_proxy: true, tun: false }));
+    core.set_present(true).await.unwrap();
     eventually("proxy applied again", || store.http_port() == Some(preferred.into())).await;
+
+    // Suspend (the GUI quitting) stops it again and keeps the switches.
     let suspended = client.suspend(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(suspended.state(), CoreState::Stopped);
     assert_eq!(suspended.switches, Some(proto::Switches { system_proxy: true, tun: false }));
@@ -190,7 +198,7 @@ async fn acknowledged_failure_stays_cleared_after_the_gui_reconnects() {
     };
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("helperd.sock");
-    serve(dir.path(), &socket, uid(), binary);
+    let _core = serve(dir.path(), &socket, uid(), binary);
     // The profile passes check, but cannot bind its inbound at startup.
     let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
     let profile = profile(occupied.local_addr().unwrap().port());

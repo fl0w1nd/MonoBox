@@ -49,7 +49,7 @@ pub fn main() -> ExitCode {
             let shutdown = async {
                 let _ = tokio::signal::ctrl_c().await;
             };
-            match runtime.block_on(helperd::windows::run(&args, shutdown, || println!("listening on {}", args.pipe.display()))) {
+            match runtime.block_on(helperd::windows::run(&args, None, shutdown, || println!("listening on {}", args.pipe.display()))) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     tracing::error!(%error, "helperd failed");

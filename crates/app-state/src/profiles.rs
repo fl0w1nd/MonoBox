@@ -66,6 +66,22 @@ pub struct Settings {
     /// tun inbound, as every start sets them. Ports 0: the defaults.
     #[serde(default)]
     pub overrides: Overrides,
+    /// What quitting with the core running does.
+    #[serde(default)]
+    pub quit: QuitAction,
+}
+
+/// What quitting does while the core runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuitAction {
+    /// The quit dialog chooses.
+    #[default]
+    Ask,
+    /// Stop the core, then quit.
+    Stop,
+    /// Quit; the core keeps running.
+    Keep,
 }
 
 /// A secret for the `api` service: 16 random bytes in hex.
@@ -613,8 +629,11 @@ mod tests {
         assert!(profiles.settings().overrides.tun.strict_route);
         let mut overrides = Overrides { proxy_port: 2080, proxy_lan: true, api: ApiOverrides { secret: new_secret(), ..Default::default() }, ..Default::default() };
         overrides.tun.strict_route = false;
-        let settings = Settings { selected: Some(3), overrides };
+        assert_eq!(profiles.settings().quit, QuitAction::Ask);
+        let settings = Settings { selected: Some(3), overrides, quit: QuitAction::Keep };
         profiles.save_settings(&settings).unwrap();
         assert_eq!(Profiles::open(data.path()).unwrap().settings(), settings);
+        let text = std::fs::read_to_string(data.path().join("settings.json")).unwrap();
+        assert!(text.contains(r#""quit": "keep""#), "{text}");
     }
 }

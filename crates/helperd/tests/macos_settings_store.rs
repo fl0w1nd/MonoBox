@@ -22,6 +22,7 @@ fn is_root() -> bool {
 }
 
 #[test]
+#[ignore = "reads this Mac's network services"]
 fn lists_enabled_hardware_services_and_reads_their_proxies() {
     let store = ScPreferencesStore;
     let services = store.services().unwrap();

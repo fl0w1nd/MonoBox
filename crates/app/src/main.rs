@@ -71,7 +71,7 @@ fn install_macos_menus(cx: &mut App) {
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &Quit, cx| match cx.try_global::<AppModel>().map(|m| m.0.clone()) {
-        Some(model) => model.update(cx, |m, cx| m.quit(cx)),
+        Some(model) => request_quit(model, cx),
         None => cx.quit(),
     });
     cx.bind_keys([
@@ -98,6 +98,21 @@ fn install_macos_menus(cx: &mut App) {
 struct AppModel(Entity<Model>, #[allow(dead_code)] Entity<tray::Tray>);
 
 impl Global for AppModel {}
+
+/// Quits as the setting says, or with the core running and the setting asking, shows the window
+/// with the quit dialog.
+pub fn request_quit(model: Entity<Model>, cx: &mut App) {
+    if let Some(stop) = model.read(cx).quit_choice() {
+        model.update(cx, |m, cx| m.quit(stop, cx));
+        return;
+    }
+    show_window(model.clone(), cx);
+    cx.defer(move |cx| {
+        if let Some(window) = cx.windows().first() {
+            let _ = window.update(cx, |_, window, cx| view::quit::open(model, window, cx));
+        }
+    });
+}
 
 /// Brings the window back, or opens it again after it was closed.
 pub fn show_window(model: Entity<Model>, cx: &mut App) {

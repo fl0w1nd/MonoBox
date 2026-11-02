@@ -32,12 +32,14 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_Authorization",
     "Win32_System_Console",
     "Win32_System_JobObjects",
+    "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
 core-foundation-sys = "0.8"
+system-configuration = "0.6"
 serde_json.workspace = true
 
 [dev-dependencies]

@@ -106,7 +106,7 @@ journal 存在时，对范围内不在 journal 中的服务执行 enable 的第 
 | 事件 | 来源 |
 |---|---|
 | 生效条件不再成立（系统代理开关关、替换为无 tun 入站的进程） | 对账 |
-| 两个开关皆关、替换、`Suspend`、最后一个会话结束、helperd 退出 | 钩子，进程停止前 |
+| 两个开关皆关、替换、`Suspend`、属主离开、helperd 退出 | 钩子，进程停止前 |
 | 核心自行退出、启动失败 | 钩子，进程退出后 |
 | helperd 启动、退出 | [lifecycle.md](lifecycle.md#helperd-进程) |
 
@@ -154,6 +154,6 @@ GUI 将已连接的 helperd 状态中的 state、generation、requests、switche
 
 journal 位于 GUI 数据目录 `app_state::paths::data_dir()` 下的 `proxy-journal.json`。启动本地对账前先 `restore()`，之后按「先写 journal，再改设置」的事务规则写入。
 
-系统代理开关关闭、核心停止或进入 `Fatal`、替换时进入 `Replacing`、与 helperd 断开均触发恢复。GUI 退出时先等待 `Suspend` 成功，再停止本地对账并恢复，最后退出；未连接时也先停止本地对账并恢复。恢复失败记日志并退出，journal 保留。GUI 崩溃时 journal 留在磁盘，下次 GUI 启动时恢复。
+系统代理开关关闭、核心停止或进入 `Fatal`、替换时进入 `Replacing`、与 helperd 断开均触发恢复。GUI 退出并停止核心时先等待 `Suspend` 成功，再停止本地对账并恢复，最后退出；未连接时也先停止本地对账并恢复。恢复失败记日志并退出，journal 保留。GUI 退出并保留核心、GUI 崩溃或被系统结束时不恢复，journal 留在磁盘，系统代理继续指向核心；此后核心停止时，系统代理保持指向已关闭的端口，直到下次 GUI 启动时恢复，连接后按对账重新写入。
 
 `Helper::system_proxy()` 在 Windows 上返回本地 `SettingState` 转换的 `SystemProxyState { applied, error, settled }`，字段含义和冲突文案与上述状态上报相同，不订阅 helperd 的 `WatchSystemProxy`。

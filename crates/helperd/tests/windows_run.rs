@@ -119,7 +119,7 @@ fn profile(port: u16) -> proto::ApplyRequest {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_core_lives_while_a_session_is_open_and_dies_with_helperd() {
+async fn the_core_outlives_the_session_and_dies_with_helperd() {
     session_and_job_lifecycle(0).await;
 }
 
@@ -149,9 +149,16 @@ async fn session_and_job_lifecycle(flags: u32) {
     assert!(alive(first));
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
 
-    // The GUI goes away: the core stops, the switches stay for the next session.
+    // The GUI goes away: the core keeps running, and the next session finds it.
     drop(session);
-    let stopped = wait_for(&mut client, CoreState::Stopped).await;
+    let _session = client.session(proto::Empty {}).await.unwrap().into_inner();
+    let status = wait_for(&mut client, CoreState::Started).await;
+    assert_eq!(status.pid, first);
+    assert!(alive(first));
+
+    // Suspend (the GUI quitting with a stop) stops it, the switches stay for the next session.
+    let stopped = client.suspend(proto::Empty {}).await.unwrap().into_inner();
+    assert_eq!(stopped.state(), CoreState::Stopped);
     assert_eq!(stopped.switches, Some(proto::Switches { system_proxy: true, tun: false }));
     let exit = stopped.last_exit.as_ref().expect("core exit status");
     eprintln!("core stopped: {exit:?}");
@@ -159,8 +166,8 @@ async fn session_and_job_lifecycle(flags: u32) {
     assert_eq!(exit.signal, None);
     eventually("the first core to exit", || !alive(first)).await;
 
-    let _session = client.session(proto::Empty {}).await.unwrap().into_inner();
-    let resumed = wait_for(&mut client, CoreState::Started).await;
+    let resumed = client.apply(profile(free_port())).await.unwrap().into_inner();
+    assert_eq!(resumed.state(), CoreState::Started);
     assert_ne!(resumed.pid, first);
 
     // helperd killed outright: closing its job handle ends the core.

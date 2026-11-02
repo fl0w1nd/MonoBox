@@ -1,6 +1,6 @@
 # 系统页
 
-实现：`crates/app/src/view/system.rs`。两张设置卡片：GPUI-Box Helper（天蓝）、日志（青绿）。安装流程见 [../macos-helper.md](../macos-helper.md)、[../windows-helper.md](../windows-helper.md#安装)；未安装时的概览安装卡片见 [overview.md](overview.md#安装卡片)。
+实现：`crates/app/src/view/system.rs`。三张设置卡片：GPUI-Box Helper（天蓝）、退出（琥珀）、日志（青绿）。安装流程见 [../macos-helper.md](../macos-helper.md)、[../windows-helper.md](../windows-helper.md#安装)；未安装时的概览安装卡片见 [overview.md](overview.md#安装卡片)。
 
 ## GPUI-Box Helper
 
@@ -27,6 +27,12 @@
 
 - 执行中的操作按钮为加载态，所有操作按钮禁用；用户取消授权对话框（或 UAC 对话框）时无提示；完成后以浮层报告，并重新比较二进制。重启成功文字为「GPUI-Box Helper 已重启」，失败显示原因。断连事件判定见 [events.md](events.md#事件来源)。
 - 核心随 Helper 一起安装和更新，只有一个按钮。
+
+## 退出
+
+| 行 | 控件 | 写入 |
+|---|---|---|
+| 核心运行时 | 分段控件「询问」「立即停止」「在后台保持运行」 | `settings.json` 的 `quit`：`ask`、`stop`、`keep`（[shell.md](shell.md#退出)） |
 
 ## 日志
 

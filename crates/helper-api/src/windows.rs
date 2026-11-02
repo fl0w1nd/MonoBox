@@ -87,15 +87,23 @@ fn token_sid(process: HANDLE) -> io::Result<String> {
     if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: the token was just opened with TOKEN_QUERY.
+    let sid = unsafe { token_user_sid(token) };
+    unsafe { CloseHandle(token) };
+    sid
+}
+
+/// The user of an access token the caller holds (and closes).
+///
+/// # Safety
+/// `token` is an open access token handle with `TOKEN_QUERY`.
+pub unsafe fn token_user_sid(token: HANDLE) -> io::Result<String> {
     let mut buffer = vec![0u64; 64];
     let mut len = 0;
     let size = (buffer.len() * 8) as u32;
     // SAFETY: the buffer is 8-aligned and `size` bytes long; TOKEN_USER fits in 512 bytes.
-    let ok = unsafe { GetTokenInformation(token, TokenUser, buffer.as_mut_ptr().cast(), size, &mut len) };
-    let error = io::Error::last_os_error();
-    unsafe { CloseHandle(token) };
-    if ok == 0 {
-        return Err(error);
+    if unsafe { GetTokenInformation(token, TokenUser, buffer.as_mut_ptr().cast(), size, &mut len) } == 0 {
+        return Err(io::Error::last_os_error());
     }
     // SAFETY: GetTokenInformation filled in a TOKEN_USER.
     let user = unsafe { &*(buffer.as_ptr() as *const TOKEN_USER) };

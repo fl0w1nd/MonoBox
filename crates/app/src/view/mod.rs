@@ -16,6 +16,7 @@ mod profile_dialogs;
 mod profiles;
 mod proxies;
 mod picker;
+pub(crate) mod quit;
 mod preview;
 mod summary;
 mod system;

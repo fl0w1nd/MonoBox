@@ -605,25 +605,25 @@ async fn a_failed_resume_turns_the_switches_off() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_last_session_closing_stops_the_core_and_keeps_the_switches_for_the_next() {
+async fn sessions_closing_leave_the_core_running_for_the_next_one() {
     let h = Harness::in_dir(tempfile::tempdir().unwrap());
     let first = h.handle.attach().await.unwrap();
     let second = h.handle.attach().await.unwrap();
-    h.on(profile("ok"), prefer(PORT)).await.unwrap();
+    let started = h.on(profile("ok"), prefer(PORT)).await.unwrap();
 
     drop(first);
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(h.status().state, CoreState::Started, "another session is still open");
-
     drop(second);
-    let status = h.wait_state(|s| *s == CoreState::Stopped).await;
-    assert_eq!(h.downs.take(), [DownReason::Stop]);
-    assert_eq!(status.switches, PROXY);
-    assert_eq!(h.intent(), intent(PROXY, "ok", PROXY));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let status = h.status();
+    assert_eq!((status.state, status.pid, status.switches), (CoreState::Started, started.pid, PROXY));
+    assert_eq!(h.downs.take(), []);
+    assert!(h.fake.live(started.pid.unwrap()));
 
+    // The GUI comes back to the same core.
     let _session = h.handle.attach().await.unwrap();
-    let status = h.wait_state(|s| *s == CoreState::Started).await;
-    assert_eq!((status.generation, status.switches), (2, PROXY));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!((h.status().state, h.status().generation), (CoreState::Started, 1));
+    assert_eq!(h.fake.world().checks, 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -631,8 +631,8 @@ async fn an_apply_without_a_session_records_only_the_switches() {
     let h = Harness::in_dir(tempfile::tempdir().unwrap());
     let session = h.handle.attach().await.unwrap();
     h.on(profile("ok"), prefer(PORT)).await.unwrap();
+    h.handle.suspend().await.unwrap();
     drop(session);
-    h.wait_state(|s| *s == CoreState::Stopped).await;
     let checks = h.fake.world().checks;
 
     let status = h.handle.apply(Some(profile("slow-ready")), prefer(PORT), TUN).await.unwrap();
@@ -665,15 +665,100 @@ async fn suspend_stops_the_core_and_keeps_the_switches() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_last_session_closing_during_start_aborts_it() {
+async fn the_last_session_closing_during_start_lets_it_finish() {
     let h = Harness::in_dir(tempfile::tempdir().unwrap());
     let session = h.handle.attach().await.unwrap();
+    let starting = {
+        let handle = h.handle.clone();
+        tokio::spawn(async move { handle.apply(Some(profile("slow-ready")), prefer(PORT), PROXY).await })
+    };
+    h.wait_status(|s| s.state == CoreState::Starting && s.pid.is_some()).await;
+    drop(session);
+    let status = starting.await.unwrap().unwrap();
+    assert_eq!((status.state, status.switches), (CoreState::Started, PROXY));
+    assert_eq!(h.downs.take(), []);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_owner_leaving_stops_the_core_and_returning_resumes_it() {
+    let h = Harness::new().await;
+    h.handle.apply(Some(profile("ok")), prefer(PORT), BOTH).await.unwrap();
+
+    h.handle.set_present(false).await.unwrap();
+    let status = h.wait_state(|s| *s == CoreState::Stopped).await;
+    assert_eq!((status.switches, status.pid), (BOTH, None));
+    assert_eq!(h.downs.take(), [DownReason::Stop]);
+    assert_eq!(h.intent().switches, BOTH);
+
+    // While away, an Apply only records the switches.
+    let status = h.handle.apply(Some(profile("slow-ready")), prefer(PORT), PROXY).await.unwrap();
+    assert_eq!((status.state, status.switches), (CoreState::Stopped, PROXY));
+    assert_eq!(h.fake.world().checks, 1);
+
+    h.handle.set_present(true).await.unwrap();
+    let status = h.wait_state(|s| *s == CoreState::Started).await;
+    assert_eq!((status.generation, status.switches), (2, PROXY));
+    assert_eq!(h.fake.behavior_of(status.pid.unwrap()), "ok");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_owner_returning_without_a_session_starts_nothing() {
+    let h = Harness::in_dir(tempfile::tempdir().unwrap());
+    let session = h.handle.attach().await.unwrap();
+    h.on(profile("ok"), prefer(PORT)).await.unwrap();
+    drop(session);
+    h.handle.set_present(false).await.unwrap();
+    h.wait_state(|s| *s == CoreState::Stopped).await;
+
+    h.handle.set_present(true).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!((h.status().state, h.status().switches), (CoreState::Stopped, PROXY));
+    assert_eq!(h.fake.world().checks, 1);
+
+    let _session = h.handle.attach().await.unwrap();
+    let status = h.wait_state(|s| *s == CoreState::Started).await;
+    assert_eq!(status.generation, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_owner_returning_as_the_last_session_closes_starts_nothing() {
+    let h = Harness::in_dir(tempfile::tempdir().unwrap());
+    let session = h.handle.attach().await.unwrap();
+    h.on(profile("ok"), prefer(PORT)).await.unwrap();
+    h.handle.set_present(false).await.unwrap();
+    h.wait_state(|s| *s == CoreState::Stopped).await;
+
+    // Both queued before the supervisor runs again: the return comes first.
+    h.handle.set_present(true).await.unwrap();
+    drop(session);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!((h.status().state, h.status().switches), (CoreState::Stopped, PROXY));
+    assert_eq!(h.fake.world().checks, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_opening_while_the_owner_is_away_starts_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    Harness::save_intent(&dir, &intent(PROXY, "ok", PROXY));
+    let h = Harness::in_dir(dir);
+    h.handle.set_present(false).await.unwrap();
+    let _session = h.handle.attach().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!((h.status().state, h.fake.world().checks), (CoreState::Stopped, 0));
+
+    h.handle.set_present(true).await.unwrap();
+    h.wait_state(|s| *s == CoreState::Started).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_owner_leaving_during_start_aborts_it() {
+    let h = Harness::new().await;
     let starting = {
         let handle = h.handle.clone();
         tokio::spawn(async move { handle.apply(Some(profile("never-ready")), prefer(PORT), PROXY).await })
     };
     let first = h.wait_status(|s| s.state == CoreState::Starting && s.pid.is_some()).await;
-    drop(session);
+    h.handle.set_present(false).await.unwrap();
     assert_eq!(starting.await.unwrap(), Err(Error::Aborted));
     let status = h.wait_state(|s| *s == CoreState::Stopped).await;
     assert_eq!(status.switches, PROXY);

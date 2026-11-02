@@ -96,7 +96,7 @@ pub fn install(model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
                         m.set_tun(on, cx)
                     });
                 } else if id == *tray.quit.id() {
-                    model.update(cx, |m, cx| m.quit(cx));
+                    crate::request_quit(model.clone(), cx);
                 }
             });
         }

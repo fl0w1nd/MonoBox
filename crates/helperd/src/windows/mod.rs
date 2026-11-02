@@ -3,6 +3,7 @@
 
 pub mod acl;
 pub mod install;
+mod presence;
 mod scm;
 
 use std::ffi::OsString;
@@ -147,8 +148,14 @@ fn is_sid(value: &str) -> bool {
 }
 
 /// Serves the control plane until `shutdown` resolves, then stops the core. `ready` runs once the
-/// pipe exists.
-pub async fn run(args: &Args, shutdown: impl Future<Output = ()>, ready: impl FnOnce()) -> Result<(), Box<dyn std::error::Error>> {
+/// pipe exists. With `session_changes` (the SCM's session change controls) the owner's presence
+/// is read at start and after each; without, the owner is always present.
+pub async fn run(
+    args: &Args,
+    session_changes: Option<tokio::sync::watch::Receiver<()>>,
+    shutdown: impl Future<Output = ()>,
+    ready: impl FnOnce(),
+) -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), pid = std::process::id(), owner = args.owner_sid, "helperd starting");
     let work_dir = args.state_dir.join("core");
     std::fs::create_dir_all(&work_dir)?;
@@ -159,6 +166,9 @@ pub async fn run(args: &Args, shutdown: impl Future<Output = ()>, ready: impl Fn
         &args.state_dir,
         work_dir,
     );
+    if let Some(changes) = session_changes {
+        crate::follow_presence(core.clone(), presence::watch(args.owner_sid.clone(), changes)).await;
+    }
     let incoming = pipe::incoming(&args.pipe, &args.owner_sid)?;
     let service = HelperService { core: core.clone(), proxy: None, dns: None };
     let server = tonic::transport::Server::builder().add_service(HelperServer::new(service)).serve_with_incoming(incoming);

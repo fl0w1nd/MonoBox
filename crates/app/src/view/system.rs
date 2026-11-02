@@ -1,10 +1,12 @@
 //! The system page: GPUI-Box Helper (state, version, update, reinstall, restart, uninstall; it installs
-//! sing-box too, whose version the core page shows), and where the logs are.
+//! sing-box too, whose version the core page shows), what quitting does with the core running,
+//! and where the logs are.
 
 
 use app_state::helper::Connection;
 use app_state::events::Logs;
 use app_state::installer;
+use app_state::profiles::QuitAction;
 use gpui_kit::component::{Disableable, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -15,14 +17,37 @@ use gpui_kit::{
 
 use super::details::log_dir;
 use super::widgets::{
-    AnyIcon, action_button, danger_button, halo_dot, primary_button, section_header, setting_card,
-    setting_row, sky_color, tag, teal_color,
+    AnyIcon, Segmented, action_button, amber_color, danger_button, halo_dot, primary_button, section_header,
+    setting_card, setting_row, sky_color, tag, teal_color,
 };
 use crate::assets::AppIcon;
 use crate::model::{HelperAction, Model};
 
 pub fn system(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> AnyElement {
-    v_flex().gap_4().child(helper(model, m, theme, cx)).child(logs(model, theme, cx)).into_any_element()
+    v_flex()
+        .gap_4()
+        .child(helper(model, m, theme, cx))
+        .child(quit(model, m, theme))
+        .child(logs(model, theme, cx))
+        .into_any_element()
+}
+
+const QUIT_ACTIONS: [(QuitAction, &str); 3] =
+    [(QuitAction::Ask, "询问"), (QuitAction::Stop, "立即停止"), (QuitAction::Keep, "在后台保持运行")];
+
+fn quit(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
+    let selected = QUIT_ACTIONS.iter().position(|(action, _)| *action == m.settings.quit).unwrap_or(0);
+    let model = model.clone();
+    let control = Segmented::new("quit-action", QUIT_ACTIONS.map(|(_, label)| label), selected, move |index, _, cx| {
+        let action = QUIT_ACTIONS[*index].0;
+        model.update(cx, |m, cx| m.set_quit_action(action, cx));
+    });
+    setting_card(theme)
+        .id("quit")
+        .role(Role::Group)
+        .aria_label("退出")
+        .child(section_header(AnyIcon::Power, amber_color(), "退出", None))
+        .child(setting_row("核心运行时", control, theme))
 }
 
 fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {

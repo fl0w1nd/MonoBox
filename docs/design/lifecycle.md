@@ -6,7 +6,7 @@
 
 - 一个 actor 任务持有核心子进程，命令串行处理。
 - GUI 的两个开关（系统代理、虚拟网卡）是 helperd 追求的目标：任一为开时核心运行，两者皆关时停止。没有单独的启停命令。
-- 核心只在 GUI 会话期间运行（见[会话](#会话)）。helperd 启动时不启动核心。
+- 核心只在有会话且属主在场时启动（见[会话](#会话)、[属主在场](#属主在场)）。会话结束不停止核心；属主离开、`Suspend`、两个开关皆关、helperd 退出时停止。helperd 启动时不启动核心。
 - 核心以 `sing-box run -c <工作目录>/running.json -D <工作目录> --disable-color` 启动，`stdin` 为 null。macOS 上与 helperd 同进程组，helperd 退出时 launchd 回收整组；Windows 进程组与 Job Object 见[核心进程](windows-helper.md#核心进程)。
 - `api` 服务是附着式的：只在核心运行时存在，不报告启动前的失败。停止、启动失败、退出信息由 helperd 的 `Status` 提供。
 
@@ -19,7 +19,7 @@
 | `Starting` | 进程已创建，等待 `GetVersion` 成功 |
 | `Started` | `GetVersion` 成功；`Status.api` 有值 |
 | `Replacing` | 运行中收到需要新进程的 `Apply`，正在停止旧进程 |
-| `Stopping` | 正在停止进程（两个开关皆关、`Suspend`、最后一个会话结束、helperd 退出） |
+| `Stopping` | 正在停止进程（两个开关皆关、`Suspend`、属主离开、helperd 退出） |
 | `Fatal` | 启动失败，或核心在 `Started` 中自行退出（不自动重启）；`ClearError` 置为 `Stopped` |
 
 命令处理结束且没有排队的命令时，状态取：有进程为 `Started`；否则最近一次进程启动失败或核心自行退出之后，没有进程启动成功、没有 `ClearError`、没有两个开关皆关的 `Apply` 时为 `Fatal`；其余为 `Stopped`。
@@ -47,7 +47,7 @@
 
 | 字段 | 写入 |
 |---|---|
-| `switches` | 与 `Status.switches` 同时写入；`Suspend`、会话结束、helperd 退出不改 |
+| `switches` | 与 `Status.switches` 同时写入；`Suspend`、属主离开、helperd 退出不改 |
 | `last_good` | 启动成功 → 本次的配置内容、`Overrides`（首选端口，非实际端口）、开关；只改系统代理开关的 `Apply` 更新其开关。有进程运行时即为该进程 |
 
 意图以内存中的值为准，每次修改都写入整个文件。写入失败时内存中的值照常生效，`Apply` 返回 `状态保存失败：<原因>`；下一次修改再次写入整个文件。
@@ -61,7 +61,7 @@
 | 情形 | 处理 |
 |---|---|
 | 两个开关皆关 | 有进程时调用 `core_going_down(Stop)`，状态 → `Stopping`，终止进程。`profile`、`overrides` 不使用 |
-| 没有打开的会话 | 不创建进程，返回当前 `Status`。`profile`、`overrides` 不使用；下一个会话开始时按意图中的开关恢复 `last_good`（[会话](#会话)） |
+| 没有打开的会话，或属主不在场 | 不创建进程，返回当前 `Status`。`profile`、`overrides` 不使用；之后按意图中的开关恢复 `last_good`（[会话](#会话)、[属主在场](#属主在场)） |
 | 未带 `profile` | 使用运行中进程的配置内容；没有进程时返回 `FAILED_PRECONDITION`（`无可用配置`） |
 | 有运行中的进程，且配置内容、虚拟网卡开关相同，虚拟网卡开启时 `overrides.tun` 也相同 | 不创建进程；`last_good` 的开关更新为本次的值。其余 `overrides` 在下一次创建进程时生效 |
 | 其余 | 启动（见下） |
@@ -89,8 +89,8 @@
 | 命令 | 处理 |
 |---|---|
 | `Apply` | 打断启动：第 4 步中调用 `core_going_down`（两个开关皆关为 `Stop`，否则 `Replace`）并终止新进程；第 2 步中结束校验，运行中的核心不受影响。新命令排到下一个处理，未带 `profile` 时使用被打断的启动的配置内容。原 `Apply` 返回 `ABORTED`（两个开关皆关时为 `启动已取消`，否则为 `启动请求已被替换`），开关由新命令决定 |
-| `Suspend`、最后一个会话结束 | 打断启动（第 4 步中为 `core_going_down(Stop)`）；原 `Apply` 返回 `ABORTED`（`启动已取消`），意图不变。随后按 `Suspend` 处理 |
-| 第一个会话开始 | 不打断；该启动即为会话要恢复的内容 |
+| `Suspend`、属主离开 | 打断启动（第 4 步中为 `core_going_down(Stop)`）；原 `Apply` 返回 `ABORTED`（`启动已取消`），意图不变。随后按 `Suspend` 处理 |
+| 会话开始、结束，属主回到在场 | 不打断；第一个会话开始时，该启动即为会话要恢复的内容 |
 | helperd 退出 | 打断启动（第 4 步中为 `core_going_down(Shutdown)`），不再处理其他命令；原 `Apply` 返回 `ABORTED`，意图不变 |
 | `ClearError`、工作目录 | 立即处理 |
 
@@ -105,7 +105,7 @@
 
 ### Suspend
 
-有进程时调用 `core_going_down(Stop)`，状态 → `Stopping`，终止进程；之后为 `Stopped`（未确认的失败为 `Fatal`）。不改意图。核心停止、helperd 管理的系统代理与系统 DNS 恢复后返回 `Status`。GUI 退出前调用（见 [GUI 连接](#gui-连接app-statesrchelperrs)）。
+有进程时调用 `core_going_down(Stop)`，状态 → `Stopping`，终止进程；之后为 `Stopped`（未确认的失败为 `Fatal`）。不改意图。核心停止、helperd 管理的系统代理与系统 DNS 恢复后返回 `Status`。GUI 退出并停止核心时调用（见 [GUI 连接](#gui-连接app-statesrchelperrs)）。
 
 ### 会话
 
@@ -113,10 +113,26 @@
 
 | 变化 | 处理 |
 |---|---|
-| 0 → 1 | 没有进程且意图中有开关为开时，以 `last_good` 的配置内容、`overrides` 和意图中的开关启动（按上述启动步骤，可回滚）；失败后开关按 `Apply` 的规则设置。意图中有开关为开而没有 `last_good` 时，开关置为皆关 |
-| 1 → 0 | 按 `Suspend` 处理 |
+| 0 → 1 | 属主在场、没有进程且意图中有开关为开时，以 `last_good` 的配置内容、`overrides` 和意图中的开关启动（按上述启动步骤，可回滚）；失败后开关按 `Apply` 的规则设置。意图中有开关为开而没有 `last_good` 时，开关置为皆关 |
+| 1 → 0 | 不处理：运行中的核心继续运行，进行中的启动继续 |
 
-开关为开的 `Apply` 只在有会话时启动核心（见 [Apply](#apply)）。
+开关为开的 `Apply` 只在有会话且属主在场时启动核心（见 [Apply](#apply)）。GUI 重新启动后打开的会话连接到仍在运行的核心。
+
+### 属主在场
+
+属主为安装时登记的用户：macOS 为 `--owner-uid`，Windows 为 `--owner-sid`。
+
+| 平台 | 在场 | 重新读取 |
+|---|---|---|
+| macOS | 控制台用户（`SCDynamicStoreCopyConsoleUser`）的 UID 为 owner UID | `State:/Users/ConsoleUser` 的变更通知 |
+| Windows | 属主有一个 `WTSActive` 状态的会话（`WTSEnumerateSessionsW`，会话用户为 `WTSQueryUserToken` 的令牌用户），本地或远程桌面 | SCM 会话变更控制（`SERVICE_CONTROL_SESSIONCHANGE`）；`run` 前台运行时始终在场 |
+
+helperd 启动时读取一次作为初值，在第一个会话之前交给 supervisor。macOS 上注册通知失败时记日志，此后保持初值；Windows 上读取失败时记日志，按在场处理：枚举会话失败，或没有属主的活动会话而某个活动会话的用户读取失败（`WTSQueryUserToken` 返回 `ERROR_NO_TOKEN` 即会话无用户，不算失败）。锁屏不改变在场状态；注销、切换到其他用户时属主离开。
+
+| 变化 | 处理 |
+|---|---|
+| 在场 → 不在场 | 按 `Suspend` 处理（意图不变）；进行中的启动被打断（见上表） |
+| 不在场 → 在场 | 有打开的会话时按会话 0 → 1 处理 |
 
 ### ClearError
 
@@ -141,8 +157,9 @@
 1. 创建 `state/`、`state/core/`（0700）。
 2. 按各自的 journal 恢复系统代理和系统 DNS（[system-proxy.md](system-proxy.md#restore)）。
 3. 启动 supervisor，状态为 `Stopped`，`Status.switches` 为意图中的值。核心在第一个会话开始时启动（[会话](#会话)）。
-4. 启动系统代理和系统 DNS 的对账任务。
-5. 监听 socket，开始处理 GUI 请求。
+4. 读取属主在场，开始接收变更通知（[属主在场](#属主在场)）。
+5. 启动系统代理和系统 DNS 的对账任务。
+6. 监听 socket，开始处理 GUI 请求。
 
 退出（SIGTERM、SIGINT）：
 
@@ -150,7 +167,7 @@
 2. 再次恢复系统代理和系统 DNS。
 3. 删除 socket。
 
-launchd 任务与安装见 [macos-helper.md](macos-helper.md)。Windows 上的 SCM 服务不含第 2、4 步，见 [windows-helper.md](windows-helper.md#服务)。
+launchd 任务与安装见 [macos-helper.md](macos-helper.md)。Windows 上的 SCM 服务不含第 2、5 步，见 [windows-helper.md](windows-helper.md#服务)。
 
 ## GUI 连接（`app-state/src/helper.rs`）
 
@@ -163,6 +180,14 @@ launchd 任务与安装见 [macos-helper.md](macos-helper.md)。Windows 上的 S
 
 每次连接在 `GetInfo` 之后打开 `Session`，连接结束时随之关闭。macOS 的 `WatchSystemProxy`、`WatchSystemDns` 在每次连接成功后重新订阅。Windows 上两者都不订阅：系统代理状态由 [GUI 本地对账](system-proxy.md#windows)提供，系统 DNS 无状态。
 
-GUI 退出（`Model::quit`）：已连接时调用 `Suspend`，成功后退出；失败时不退出，浮层显示 `退出失败：<原因>` 并显示窗口。未连接时不调用 `Suspend`。退出前调用 `Helper::restore_system_proxy`，Windows 的恢复顺序与崩溃恢复见[系统代理](system-proxy.md#windows)，macOS 此调用为空操作。GUI 崩溃时连接关闭，会话随之结束。
+GUI 退出（`Model::quit`），由托盘、应用菜单或 ⌘Q 发起：
+
+| 条件 | 处理 |
+|---|---|
+| 核心运行中（`Model::running`），`Settings.quit` 为 `ask` | 显示窗口和[退出对话框](ui/shell.md#退出) |
+| 核心运行中，`Settings.quit` 为 `keep` | 不调用 `Suspend`，不恢复 GUI 写入的系统代理，直接退出；核心继续运行 |
+| 核心运行中且 `Settings.quit` 为 `stop`，或核心未运行 | 已连接时调用 `Suspend`，成功后退出；失败时不退出，浮层显示 `退出失败：<原因>` 并显示窗口。未连接时不调用 `Suspend`。退出前调用 `Helper::restore_system_proxy`，Windows 的恢复顺序与崩溃恢复见[系统代理](system-proxy.md#windows)，macOS 此调用为空操作 |
+
+系统结束 GUI 进程（macOS 注销时的 `terminate:`、Windows 的 `WM_ENDSESSION`）不经过 `Model::quit`。GUI 崩溃或被系统结束时连接关闭，会话随之结束，核心继续运行，直到属主离开或 helperd 退出。
 
 GUI 的「核心运行中」（`Model::running`）：`Connected` 且核心状态为 `Checking`、`Starting`、`Started`、`Replacing` 之一。
