@@ -198,6 +198,7 @@ dependencies = [
  "logfile",
  "resvg 0.46.0",
  "rust-embed",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",

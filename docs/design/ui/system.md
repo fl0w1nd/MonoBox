@@ -19,12 +19,13 @@
 
 | 按钮 | 条件 | 样式 | 动作 |
 |---|---|---|---|
-| 安装 | 未安装 | 主色 | `helper.sh install`（管理员授权）；Windows 上为 `gpui-box-helper.exe install`（UAC） |
-| 更新 | 已安装，helperd 或核心可更新 | 主色 | 同上 |
-| 重新安装 | 已安装，无更新 | 描边 | 同上 |
+| 安装 | `NotInstalled` | 主色 | `helper.sh install`（管理员授权）；Windows 上为 `gpui-box-helper.exe install`（UAC） |
+| 更新 | 非 `NotInstalled`，helperd 或核心可更新 | 主色 | 同上 |
+| 重新安装 | 非 `NotInstalled`，无更新 | 描边 | 同上 |
 | 重启 | 非 `NotInstalled` | 描边 | [macOS 重启](../macos-helper.md#helpersh)／[Windows 重启](../windows-helper.md#重启)（管理员授权） |
 | 卸载… | 非 `NotInstalled` | 淡红描边 | `helper.sh uninstall`；Windows 上为 `gpui-box-helper.exe uninstall`（保留状态和日志） |
 
+- `Connecting` 期间所有操作按钮禁用；`Unreachable` 保留更新／重新安装、重启与卸载操作。
 - 执行中的操作按钮为加载态，所有操作按钮禁用；用户取消授权对话框（或 UAC 对话框）时无提示；完成后以浮层报告，并重新比较二进制。失败操作名称为「安装／重新安装／更新／卸载／重启 GPUI-Box Helper」，含 `NOT_SHIPPED` 路径；成功文字与浮层交互见 [shell.md](shell.md#浮层)。断连事件判定见 [events.md](events.md#事件来源)。
 - 核心随 Helper 一起安装和更新，只有一个按钮。
 

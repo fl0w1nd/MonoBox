@@ -94,9 +94,9 @@ pub fn quit_choice(quitting: bool, running: bool, action: QuitAction) -> Option<
     }
 }
 
-/// A secret for the `api` service: 16 random bytes in hex.
+/// A secret for the `api` service: 24 random bytes in hex.
 pub fn new_secret() -> String {
-    let mut bytes = [0u8; 16];
+    let mut bytes = [0u8; 24];
     getrandom::fill(&mut bytes).expect("system randomness");
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -194,6 +194,7 @@ impl Default for Index {
     }
 }
 
+#[derive(Clone)]
 pub struct Profiles {
     /// e.g. `~/Library/Application Support/gpui-box`.
     data_dir: PathBuf,

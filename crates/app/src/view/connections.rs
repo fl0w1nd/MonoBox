@@ -97,6 +97,7 @@ pub struct ConnectionsView {
     fold: Option<Task<()>>,
     /// Redraws on every whole second of the clock, so running durations step together.
     _tick: Task<()>,
+    _watch: Task<()>,
 }
 
 impl ConnectionsView {
@@ -109,6 +110,14 @@ impl ConnectionsView {
             }
         })
         .detach();
+        let mut changes = model.read(cx).connections.clone();
+        let watch = cx.spawn(async move |this, cx| {
+            while changes.changed().await.is_ok() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        });
         let tick = cx.spawn(async move |this, cx| {
             loop {
                 // A few milliseconds past the boundary, so the new second has surely begun.
@@ -139,6 +148,7 @@ impl ConnectionsView {
             show_protocol: true,
             fold: None,
             _tick: tick,
+            _watch: watch,
         }
     }
 

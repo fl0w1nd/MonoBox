@@ -365,6 +365,7 @@ impl PreviewView {
         let m = self.model.read(cx);
         let Some(preview) = &m.preview else {
             self.outline = None;
+            self.built = None;
             return;
         };
         let (id, outline) = (preview.id, preview.outline.as_ref().ok().cloned());
@@ -377,6 +378,9 @@ impl PreviewView {
             self.next = None;
         }
         self.outline = outline;
+        if self.outline.is_none() {
+            self.built = None;
+        }
         if let Some(page) = self.page
             && !self.outline.as_ref().is_some_and(|outline| pages(outline).iter().any(|p| p.id == page))
         {

@@ -91,13 +91,7 @@ impl Downloader {
     ) -> impl Future<Output = Result<String, String>> + 'static {
         let task = self.runtime.spawn(async move {
             let agent = user_agent(core_version.as_deref());
-            if let Some(proxy) = proxy {
-                match get(&url, Some(&proxy), &agent).await {
-                    Ok(text) => return Ok(text),
-                    Err(error) => tracing::info!(%error, proxy, "download through the proxy failed, trying directly"),
-                }
-            }
-            get(&url, None, &agent).await
+            fetch_text(&url, proxy.as_deref(), &agent).await
         });
         async move { task.await.map_err(|e| e.to_string())? }
     }
@@ -121,6 +115,18 @@ pub fn check_url(url: &str) -> Result<(), String> {
 /// A name for a profile from its URL: the host.
 pub fn name_from_url(url: &str) -> Option<String> {
     reqwest::Url::parse(url.trim()).ok()?.host_str().map(str::to_owned)
+}
+
+async fn fetch_text(url: &str, proxy: Option<&str>, agent: &str) -> Result<String, String> {
+    tokio::time::timeout(TIMEOUT, async {
+        if let Some(proxy) = proxy {
+            match get(url, Some(proxy), agent).await {
+                Ok(text) => return Ok(text),
+                Err(error) => tracing::info!(%error, proxy, "download through the proxy failed, trying directly"),
+            }
+        }
+        get(url, None, agent).await
+    }).await.map_err(|_| "下载超时".to_owned())?
 }
 
 async fn get(url: &str, proxy: Option<&str>, agent: &str) -> Result<String, String> {
@@ -258,6 +264,47 @@ mod tests {
         let response = format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
         socket.write_all(response.as_bytes()).await.unwrap();
         String::from_utf8_lossy(&request[..n]).into_owned()
+    }
+
+    #[tokio::test]
+    async fn proxy_fallback_shares_one_download_timeout() {
+        let direct = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/sub", direct.local_addr().unwrap());
+        let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+        let (proxy_tx, proxy_started) = tokio::sync::oneshot::channel();
+        let (direct_tx, mut direct_started) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        let proxy = tokio::spawn(async move {
+            let (mut socket, _) = proxy.accept().await.unwrap();
+            assert!(socket.read(&mut [0; 4096]).await.unwrap() > 0);
+            proxy_tx.send(()).unwrap();
+            released.await.unwrap();
+            socket.write_all(b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\n\r\n").await.unwrap();
+        });
+        let direct = tokio::spawn(async move {
+            let (mut socket, _) = direct.accept().await.unwrap();
+            assert!(socket.read(&mut [0; 4096]).await.unwrap() > 0);
+            direct_tx.send(()).unwrap();
+            std::future::pending::<()>().await;
+        });
+        let downloader = Downloader::new(&Handle::current());
+        let fetch = tokio::spawn(downloader.fetch(url, Some(proxy_url), None));
+        tokio::time::timeout(Duration::from_secs(10), proxy_started).await.unwrap().unwrap();
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(20)).await;
+        release.send(()).unwrap();
+        let wait = std::time::Instant::now();
+        while direct_started.try_recv().is_err() {
+            assert!(wait.elapsed() < Duration::from_secs(10));
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(Duration::from_secs(11)).await;
+        for _ in 0..10 { tokio::task::yield_now().await; }
+        assert!(fetch.is_finished(), "the direct attempt shares the original deadline");
+        assert_eq!(fetch.await.unwrap(), Err("下载超时".into()));
+        proxy.abort();
+        direct.abort();
     }
 
     #[test]

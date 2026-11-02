@@ -435,6 +435,8 @@ pub struct ContentEditor {
     original: String,
     /// What is wrong with the text, live.
     problem: Option<SharedString>,
+    validation: Option<Task<()>>,
+    validating: bool,
     /// What saving reported (the core's check).
     error: Option<SharedString>,
     busy: bool,
@@ -447,16 +449,31 @@ pub struct ContentEditor {
 impl ContentEditor {
     fn new(model: Entity<Model>, id: ProfileId, content: String, readonly: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let editor = cx.new(|cx| EditorState::new(window, cx).language("json").default_value(content.clone()));
-        cx.subscribe(&editor, |this, editor, event: &InputEvent, cx| {
+        cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                this.problem = problem(&editor.read(cx).value());
                 this.error = None;
+                this.validate(cx);
                 cx.notify();
             }
         })
         .detach();
-        let initial = problem(&content);
-        Self { model, id, editor, readonly, original: content, problem: initial, error: None, busy: false, height: px(400.), measured: Rc::new(Cell::new(440.)), task: None }
+        let mut this = Self { model, id, editor, readonly, original: content, problem: None, validation: None, validating: true, error: None, busy: false, height: px(400.), measured: Rc::new(Cell::new(440.)), task: None };
+        this.validate(cx);
+        this
+    }
+
+    fn validate(&mut self, cx: &mut Context<Self>) {
+        self.validating = true;
+        let text = self.editor.read(cx).value();
+        self.validation = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+            let problem = cx.background_executor().spawn(async move { problem(&text) }).await;
+            this.update(cx, |this, cx| {
+                this.problem = problem;
+                this.validating = false;
+                cx.notify();
+            }).ok();
+        }));
     }
 
     fn changed(&self, cx: &App) -> bool {
@@ -505,9 +522,13 @@ impl Render for ContentEditor {
         let theme = cx.theme().clone();
         let changed = self.changed(cx);
         let (status_icon, status_color, status): (IconName, _, SharedString) = match (&self.error, &self.problem) {
+            (None, _) if self.validating => (IconName::Info, theme.muted_foreground, "解析中…".into()),
             (Some(error), _) => (IconName::CircleX, theme.danger, error.clone()),
             (None, Some(problem)) => (IconName::TriangleAlert, theme.danger, problem.clone()),
-            (None, None) if self.readonly => (IconName::Info, theme.muted_foreground, "远程配置 · 只读".into()),
+            (None, None) if self.readonly => {
+                let kind = self.model.read(cx).profile(self.id).map(format::profile_kind).unwrap_or_default();
+                (IconName::Info, theme.muted_foreground, format!("{kind} · 只读").into())
+            },
             (None, None) => (IconName::CircleCheck, theme.success, if changed { "格式正确，尚未保存".into() } else { "格式正确".into() }),
         };
         let this = cx.entity();
@@ -516,7 +537,7 @@ impl Render for ContentEditor {
             action_button("content-format", cx)
                 .label("格式化")
                 .tooltip("格式化，不保留注释")
-                .disabled(self.problem.is_some())
+                .disabled(self.validating || self.problem.is_some())
                 .on_click(move |_, window, cx| this.update(cx, |e, cx| e.format(window, cx)))
         });
         let save = (!self.readonly).then(|| {
@@ -524,7 +545,7 @@ impl Render for ContentEditor {
             primary_button("content-save")
                 .label("保存")
                 .loading(self.busy)
-                .disabled(self.busy || !changed || self.problem.is_some())
+                .disabled(self.busy || self.validating || !changed || self.problem.is_some())
                 .on_click(move |_, window, cx| this.update(cx, |e, cx| e.save(window, cx)))
         });
         let close = action_button("content-close", cx)

@@ -130,6 +130,18 @@ pub struct MainView {
 impl MainView {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
+        let mut connections = model.read(cx).connections.clone();
+        cx.spawn(async move |this, cx| {
+            while connections.changed().await.is_ok() {
+                if this.update(cx, |this, cx| {
+                    if this.page == Page::Overview {
+                        cx.notify();
+                    }
+                }).is_err() {
+                    return;
+                }
+            }
+        }).detach();
         // Light or dark with the system.
         sync_theme(window, cx);
         cx.observe_window_appearance(window, |_, window, cx| sync_theme(window, cx)).detach();

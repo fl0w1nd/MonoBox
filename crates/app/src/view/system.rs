@@ -62,7 +62,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         Connection::Connected { version, .. } => Some(version.clone()),
         _ => None,
     };
-    let installed = version.is_some();
+    let installed = !matches!(m.connection, Connection::NotInstalled);
     let outdated = if installed { m.outdated } else { Default::default() };
 
     let value = |text: Option<String>, update: Option<String>| {
@@ -98,7 +98,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .child(state)
         .into_any_element();
 
-    let busy = m.helper_action.is_some() || m.bundled.is_none();
+    let busy = m.helper_action.is_some() || m.bundled.is_none() || matches!(m.connection, Connection::Connecting);
     let model_ = model.clone();
     let needs_primary = !installed || outdated.any();
     let operation = match (installed, outdated.any()) {
@@ -142,7 +142,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .border_color(theme.border.opacity(0.6))
         .child(install)
         // Uninstalling also clears a stuck or half-installed helper.
-        .when(!matches!(m.connection, Connection::NotInstalled), |el| el.child(restart).child(uninstall));
+        .when(installed, |el| el.child(restart).child(uninstall));
 
     setting_card(theme)
         .id("helper")

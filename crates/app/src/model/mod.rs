@@ -38,9 +38,8 @@ pub struct Model {
     proxy_action: Option<events::ProxyAction>,
     /// Traffic, groups and mode of the running core; empty while none runs.
     pub runtime: Snapshot,
-    /// The core's connection table and log, borrowed when rendering (too large to copy on every
-    /// change). The log does not notify the model: it changes many times a second, and only the
-    /// log page, which watches it itself, needs to redraw.
+    /// The core's connection table and log, borrowed when rendering. Their changes notify
+    /// the views that watch them, without notifying the model.
     pub connections: watch::Receiver<Connections>,
     pub logs: watch::Receiver<Logs>,
     /// A command is running; buttons are disabled.
@@ -67,6 +66,7 @@ pub struct Model {
     schema: Option<Arc<Schema>>,
     /// The selected profile laid out by that schema, and whether the core accepts it.
     pub preview: Option<Preview>,
+    preview_revision: u64,
     /// What each profile holds, by that schema.
     pub digests: HashMap<ProfileId, Digest>,
     /// The last `sing-box check` of each profile, by content hash.
@@ -85,9 +85,11 @@ pub enum HelperAction {
     Restart,
 }
 
+#[derive(Clone)]
 pub struct Preview {
     pub id: ProfileId,
-    content: String,
+    content: Arc<str>,
+    hash: u64,
     pub outline: Result<Arc<Outline>, String>,
     /// `None` while `sing-box check` runs.
     pub check: Option<Result<(), String>>,
@@ -166,7 +168,6 @@ impl Model {
             m.proxy = p;
         });
         mirror(core.snapshot(), cx, |m, s, _| m.runtime = s);
-        watch_changes(core.connections(), cx);
         let mut settings = profiles.settings();
         // Kept from the first launch on, so a dashboard keeps working across starts.
         let new_secret = settings.overrides.api.secret.is_empty();
@@ -200,6 +201,7 @@ impl Model {
             work_dir: None,
             schema: None,
             preview: None,
+            preview_revision: 0,
             digests: HashMap::new(),
             checks: HashMap::new(),
             events: Vec::new(),
@@ -451,18 +453,6 @@ fn mirror<T: Clone + Send + Sync + 'static>(
                 cx.notify();
             });
             if alive.is_err() || rx.changed().await.is_err() {
-                return;
-            }
-        }
-    })
-    .detach();
-}
-
-/// Re-renders whenever `rx` changes; the view borrows the value itself.
-fn watch_changes<T: Send + Sync + 'static>(mut rx: watch::Receiver<T>, cx: &mut Context<Model>) {
-    cx.spawn(async move |this, cx| {
-        while rx.changed().await.is_ok() {
-            if this.update(cx, |_, cx| cx.notify()).is_err() {
                 return;
             }
         }

@@ -17,7 +17,7 @@ pub struct Tray {
     proxy: CheckMenuItem,
     tun: CheckMenuItem,
     quit: MenuItem,
-    shown_running: Option<bool>,
+    shown: Option<TrayView>,
 }
 
 pub fn install(model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
@@ -54,7 +54,7 @@ pub fn install(model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
 
     let tray = cx.new(|cx: &mut Context<Tray>| {
         cx.observe(&model, |tray: &mut Tray, model, cx| tray.update(&model.read(cx).clone_view())).detach();
-        Tray { icon, status, show, proxy, tun, quit, shown_running: None }
+        Tray { icon, status, show, proxy, tun, quit, shown: None }
     });
     tray.update(cx, |tray, cx| tray.update(&model.read(cx).clone_view()));
 
@@ -82,20 +82,27 @@ pub fn install(model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
         while let Some(id) = rx.recv().await {
             let (Some(tray), Some(model)) = (weak_tray.upgrade(), weak_model.upgrade()) else { return };
             cx.update(|cx| {
-                let tray = tray.read(cx);
-                if id == *tray.show.id() {
+                let menu = tray.read(cx);
+                if id == *menu.show.id() {
                     crate::show_window(model.clone(), cx);
-                } else if id == *tray.proxy.id() {
+                } else if id == *menu.proxy.id() {
+                    // Native check items toggle before their menu event is delivered.
+                    tray.update(cx, |tray, _| {
+                        if let Some(shown) = &mut tray.shown { shown.system_proxy = !shown.system_proxy; }
+                    });
                     model.update(cx, |m, cx| {
                         let on = !m.system_proxy_on();
                         m.set_system_proxy(on, cx)
                     });
-                } else if id == *tray.tun.id() {
+                } else if id == *menu.tun.id() {
+                    tray.update(cx, |tray, _| {
+                        if let Some(shown) = &mut tray.shown { shown.tun = !shown.tun; }
+                    });
                     model.update(cx, |m, cx| {
                         let on = !m.tun_on();
                         m.set_tun(on, cx)
                     });
-                } else if id == *tray.quit.id() {
+                } else if id == *menu.quit.id() {
                     crate::request_quit(model.clone(), cx);
                 }
             });
@@ -106,6 +113,7 @@ pub fn install(model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
 }
 
 /// What the tray shows, copied out of the model.
+#[derive(Clone, PartialEq, Eq)]
 pub struct TrayView {
     status: String,
     running: bool,
@@ -138,18 +146,21 @@ impl Model {
 
 impl Tray {
     fn update(&mut self, view: &TrayView) {
-        self.status.set_text(&view.status);
-        self.proxy.set_checked(view.system_proxy);
-        self.proxy.set_enabled(view.can_switch);
-        self.tun.set_checked(view.tun);
-        self.tun.set_enabled(view.can_switch);
-        if self.shown_running != Some(view.running) {
-            self.shown_running = Some(view.running);
+        let before = self.shown.as_ref();
+        if before.is_none_or(|b| b.status != view.status) { self.status.set_text(&view.status); }
+        if before.is_none_or(|b| b.system_proxy != view.system_proxy) { self.proxy.set_checked(view.system_proxy); }
+        if before.is_none_or(|b| b.tun != view.tun) { self.tun.set_checked(view.tun); }
+        if before.is_none_or(|b| b.can_switch != view.can_switch) {
+            self.proxy.set_enabled(view.can_switch);
+            self.tun.set_enabled(view.can_switch);
+        }
+        if before.is_none_or(|b| b.running != view.running) {
             #[cfg(target_os = "macos")]
             let _ = self.icon.set_icon_templated(Some(icon(view.running)));
             #[cfg(not(target_os = "macos"))]
             let _ = self.icon.set_icon(Some(icon(view.running)));
         }
+        self.shown = Some(view.clone());
     }
 }
 

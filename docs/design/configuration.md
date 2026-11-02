@@ -40,14 +40,15 @@ GUI 管理用户的 sing-box 配置（profile）。实现：`crates/app-state/sr
 
 ## 预览与校验缓存
 
+- 配置内容的读取、哈希、outline 与摘要计算在后台线程完成；每次刷新中每个配置只读取一次，选中配置的同一份内容用于预览与摘要。刷新序号只允许最新批次回填。
 - 选中配置：用 app 包内 sing-box 的 `sing-box schema` 生成 `Schema`，`Schema::outline` 解析出 `Outline`（[ui/preview.md](ui/preview.md)）；解析成功后异步执行 check。
 - check 结果按配置 id 缓存，键为内容哈希；内容不变不重跑。缓存只在内存中，不含核心版本。
-- 摘要（`Digest { hash, summary }`）：所有配置的 `Outline::summary()`，内容哈希不变则跳过；选中配置取自预览，其余在后台线程计算。摘要不执行 check。
+- 摘要（`Digest { hash, summary }`）：所有配置的 `Outline::summary()`，内容哈希不变则跳过；选中配置取自同批次预览的 outline。摘要不执行 check。
 
 ## 远程下载
 
 - 核心状态为 `Started` 时，经 `http://127.0.0.1:<proxy_port>`（helperd 注入的系统代理入站，与系统代理开关无关）下载；失败后直连重试。否则直连。直连不读取系统代理设置。
-- 超时 30 s；非 2xx 为失败。
+- 整次下载共用 30 s 超时，含经代理失败后的直连回退；非 2xx 为失败。
 - User-Agent：`gpui-box/<GUI 版本> (sing-box <核心版本>)`；核心版本未知时为 `(sing-box)`。
 - URL 必须是 http/https 且有主机名。名称留空时取 URL 的主机名。
 

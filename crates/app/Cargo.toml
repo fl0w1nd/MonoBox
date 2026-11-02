@@ -28,3 +28,6 @@ rust-embed = { version = "8", features = ["debug-embed"] }
 image = { version = "0.25", default-features = false, features = ["ico"] }
 resvg = { version = "0.46", default-features = false }
 winres = { path = "../winres" }
+
+[dev-dependencies]
+tempfile.workspace = true

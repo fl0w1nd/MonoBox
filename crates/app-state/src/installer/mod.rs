@@ -4,7 +4,7 @@
 //! "Outdated" means the installed binaries differ from the bundled ones, byte for byte: during
 //! development every build is 0.1.0, so a version string would not notice a rebuilt helperd.
 
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -56,11 +56,25 @@ impl Bundled {
     /// different.
     pub fn compare(&self, installed_bin: &Path) -> io::Result<Outdated> {
         let differs = |name: &str| -> io::Result<bool> {
-            let bundled = std::fs::read(self.dir.join(name))?;
-            match std::fs::read(installed_bin.join(name)) {
-                Ok(installed) => Ok(installed != bundled),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
-                Err(e) => Err(e),
+            let mut bundled = std::fs::File::open(self.dir.join(name))?;
+            let mut installed = match std::fs::File::open(installed_bin.join(name)) {
+                Ok(file) => file,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+                Err(e) => return Err(e),
+            };
+            if bundled.metadata()?.len() != installed.metadata()?.len() {
+                return Ok(true);
+            }
+            let (mut left, mut right) = ([0; 64 * 1024], [0; 64 * 1024]);
+            loop {
+                let n = bundled.read(&mut left)?;
+                if n == 0 {
+                    return Ok(installed.read(&mut right[..1])? != 0);
+                }
+                installed.read_exact(&mut right[..n])?;
+                if left[..n] != right[..n] {
+                    return Ok(true);
+                }
             }
         };
         Ok(Outdated { helper: differs(HELPER)?, core: differs(CORE)? })
@@ -179,6 +193,32 @@ mod tests {
         assert_eq!(b.compare(&installed).unwrap(), Outdated { helper: false, core: true });
         std::fs::write(installed.join(CORE), CORE).unwrap();
         assert!(!b.compare(&installed).unwrap().any());
+    }
+
+    #[test]
+    fn compare_checks_sizes_and_every_binary_chunk() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("bundle");
+        let installed = dir.path().join("installed");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::create_dir_all(&installed).unwrap();
+        let content = vec![42; 2 * 64 * 1024 + 13];
+        for name in [HELPER, CORE] {
+            std::fs::write(bundle.join(name), &content).unwrap();
+            std::fs::write(installed.join(name), &content).unwrap();
+        }
+        let bundled = Bundled { dir: bundle };
+        assert_eq!(bundled.compare(&installed).unwrap(), Outdated::default());
+        for at in [0, 64 * 1024, content.len() - 1] {
+            let mut changed = content.clone();
+            changed[at] = 43;
+            std::fs::write(installed.join(CORE), changed).unwrap();
+            assert_eq!(bundled.compare(&installed).unwrap(), Outdated { helper: false, core: true });
+        }
+        std::fs::write(installed.join(CORE), &content[..content.len() - 1]).unwrap();
+        assert!(bundled.compare(&installed).unwrap().core);
+        std::fs::write(installed.join(CORE), [content.as_slice(), &[1]].concat()).unwrap();
+        assert!(bundled.compare(&installed).unwrap().core);
     }
 
     #[test]
