@@ -25,7 +25,6 @@ pub struct ProxySpec {
 impl Setting for WinInet {
     const ENTITY: &'static str = "WinINet";
     const LABEL: &'static str = "系统代理";
-    const NOUN: &'static str = "代理设置";
     const GROUPS: &'static [&'static [&'static str]] = &[&[FLAGS, SERVER], &[BYPASS]];
     type Spec = ProxySpec;
 
@@ -44,6 +43,18 @@ impl Setting for WinInet {
         }
         dict.insert(BYPASS.into(), bypass.into());
         dict
+    }
+
+    fn restore_target(original: &Dict, spec: &ProxySpec) -> Dict {
+        let mut target = original.clone();
+        let endpoint = format!("127.0.0.1:{}", spec.port);
+        if original.get(SERVER).and_then(Value::as_str).is_some_and(|server| {
+            server.split(';').any(|part| part.trim().rsplit_once('=').map_or(part.trim(), |(_, value)| value.trim()) == endpoint)
+        }) {
+            target.insert(FLAGS.into(), DIRECT.into());
+            target.insert(SERVER.into(), "".into());
+        }
+        target
     }
 
     fn want(status: &Status) -> Option<ProxySpec> {
@@ -88,7 +99,7 @@ mod tests {
     }
 
     #[test]
-    fn restore_keeps_changed_endpoint_group_and_restores_bypass() {
+    fn restore_keeps_entire_service_when_endpoint_changes() {
         let mut store = machine();
         let original = store.dict("");
         let mut journal = MemJournal::default();
@@ -99,12 +110,12 @@ mod tests {
         assert_eq!(report.conflicts, [("局域网".into(), vec![FLAGS.into()])]);
         assert_eq!(store.dict("")[FLAGS], 3);
         assert_eq!(store.dict("")[SERVER], "other:8080");
-        assert_eq!(store.dict("")[BYPASS], original[BYPASS]);
+        assert_ne!(store.dict("")[BYPASS], original[BYPASS]);
         assert_eq!(store.dict("")[AUTOCONFIG_URL], "https://other/proxy.pac");
     }
 
     #[test]
-    fn restore_keeps_changed_bypass_and_restores_endpoint_group() {
+    fn restore_keeps_entire_service_when_bypass_changes() {
         let mut store = machine();
         let original = store.dict("");
         let mut journal = MemJournal::default();
@@ -112,9 +123,20 @@ mod tests {
         store.set("", BYPASS, "other".into());
         let report = Controller::<WinInet, _, _>::new(&mut store, &mut journal).restore().unwrap();
         assert_eq!(report.conflicts, [("局域网".into(), vec![BYPASS.into()])]);
-        assert_eq!(store.dict("")[FLAGS], original[FLAGS]);
-        assert_eq!(store.dict("")[SERVER], original[SERVER]);
+        assert_ne!(store.dict("")[FLAGS], original[FLAGS]);
+        assert_ne!(store.dict("")[SERVER], original[SERVER]);
         assert_eq!(store.dict("")[BYPASS], "other");
+    }
+
+    #[test]
+    fn self_proxy_original_restores_to_direct() {
+        let mut store = FakeStore::with(&[("", "局域网", json!({"flags":3,"server":"http=127.0.0.1:2080;https=127.0.0.1:2080","bypass":""}))]);
+        let mut journal = MemJournal::default();
+        Controller::<WinInet, _, _>::new(&mut store, &mut journal).enable(&ProxySpec { port: 2080 }).unwrap();
+        Controller::<WinInet, _, _>::new(&mut store, &mut journal).restore().unwrap();
+        assert_eq!(store.dict("")[FLAGS], DIRECT);
+        assert_eq!(store.dict("")[SERVER], "");
+        assert!(journal.0.is_none());
     }
 
     #[test]

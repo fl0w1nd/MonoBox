@@ -24,7 +24,7 @@ gpui-box-helper --version
 
 - `--owner-uid` 必填。socket 0600、属主为 owner；只接受 peer UID 为 owner 或 0 的连接。
 - `ping`：对 socket 调 `GetInfo`，每 200 ms 重试，最多 50 次。
-- `restore`：按 `state/` 中的 journal 恢复系统代理（[system-proxy.md](system-proxy.md#restore)），供 helperd 停止后的卸载使用；journal 仍存在时以非零退出。
+- `restore`：按 `state/` 中的 journal 恢复系统代理（[system-proxy.md](system-proxy.md#restore)），供 helperd 停止后的卸载使用；跳过已被覆盖的服务，成功后删除 journal 并以零退出；设置恢复失败时保留 journal，以非零退出。
 
 ## plist
 

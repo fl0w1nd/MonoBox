@@ -185,6 +185,7 @@ message SystemProxyState {
   string error = 3;
   // In place for the running core, on `applied` (which may be none).
   bool settled = 4;
+  repeated string overwritten = 5;
 }
 
 message WorkingDirectory {

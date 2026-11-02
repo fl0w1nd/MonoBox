@@ -21,9 +21,9 @@ macOS 上核心不写系统代理和系统 DNS（[runtime-config.md](runtime-con
 | 生效条件（`want`） | `Status.switches.system_proxy` ∧ `Status.overrides` 存在 |
 | journal | `state/proxy-journal.json` |
 
-设置生效 ⇔ 生效条件成立 ∧ 核心 `Started`（已为当前代应用时含 `Checking`）∧ 该代核心未进入停止流程。
+首次接管条件：生效条件成立、核心 `Started`、尚未接管、该代核心未进入停止流程。已接管状态不与核心代际绑定。
 
-journal 格式：`Journal { version: 1, spec, entries: [{service_id, service_name, original, applied}] }`；存在即表示设置由 helperd 接管（`entries` 可为空，即范围内还没有服务），恢复前不再开启。
+journal 格式：`Journal { version: 1, spec, entries: [{service_id, service_name, original, applied, overwritten}] }`。每个条目保存最初原值、最近写入值及持久化的覆盖标记；空 journal 表示已接管但范围内没有服务。
 
 ## 写入内容
 
@@ -47,7 +47,7 @@ journal 格式：`Journal { version: 1, spec, entries: [{service_id, service_nam
 
 ## 设置组
 
-比较和恢复以组为单位：
+归属按服务整体判断：在原值到写入值改动过的全部组上，当前值均等于写入值才仍属于自己。组内键一起比较：
 
 | 设置 | 组 |
 |---|---|
@@ -57,61 +57,69 @@ journal 格式：`Journal { version: 1, spec, entries: [{service_id, service_nam
 
 ### enable(spec)
 
-1. journal 存在 → 返回 `RecoveryPending`。
-2. 写入空 journal（只有 `spec`）。范围内没有服务时到此为止，之后出现的服务由 `cover_new_services` 接管。
-3. 对范围内每个服务读原字典，计算 `applied`，追加到 journal（fsync）。
-4. 一次 SCPreferences 事务写入全部服务（加锁、提交、应用）。写入失败 → `restore`，返回错误。
-5. 回读：任一服务的改动组不等于 `applied` → `restore`，返回 `NotApplied`。
+1. 读取 journal，无 journal 时创建空记录。
+2. 已有条目用其中的最初原值计算写入值，跳过标记为已被覆盖的条目；无条目的服务读取当前字典为原值。
+3. 写入 journal（fsync），再按批次事务写入服务设置，回读校验。失败时尝试恢复并返回错误。
+4. 范围内没有服务时保留空 journal，之后覆盖新服务。
 
 ### cover_new_services
 
-journal 存在时，对范围内不在 journal 中的服务执行 enable 的第 3–5 步。
+对范围内不在 journal 中的服务保存原值、写 journal、写设置并回读校验。
 
 ### restore
 
-对 journal 中每个服务、每个被改动的组：
-
-| 当前值 | 动作 |
-|---|---|
-| = `original` | 无 |
-| = `applied` | 写回 `original`（`original` 中不存在的键删除） |
-| 其他 | 不动，记为冲突 |
-
-服务已不存在记为 `gone`。写入后回读校验，不一致则保留 journal 并返回错误（下次恢复重试）；成功后删除 journal。可重复执行。
-
-## 对账（`SystemSetting`）
-
-系统代理使用一个对账任务。触发：核心 `Status` 变化（含 `Apply` 改变的 `switches`、`requests`）、每 5 s（`COVER_INTERVAL`）。
+`restore()` 用于停止钩子、helperd 启动和退出、GUI 停止；`release()` 用于已知系统代理开关关闭。两者共用恢复实现，按服务处理，已不存在的服务删除记录：
 
 | 条件 | 动作 |
 |---|---|
-| 核心非 `Started`（已为当前代应用时 `Checking` 视同 `Started`），或该代已停止，或生效条件不成立 | journal 存在则 `restore`；失败时下次触发再试 |
-| 已为当前代应用 | `cover_new_services` |
-| 当前（代、`Status.requests`）已失败 3 次（`ATTEMPTS`） | 不重试 |
-| 其他 | `restore`（如有）→ `enable`；`RecoveryPending` 时先 `restore` 再 `enable` |
+| 已标记为被覆盖 | 保留设置和原值；`restore` 保留标记，`release` 清除标记 |
+| 未标记，当前值在全部改动组上等于写入值 | 写回过滤后的原值，删除条目 |
+| 未标记，当前值在全部改动组上等于原值 | 不写，删除条目 |
+| 其他 | 不写，保留原值；`restore` 标记为被覆盖，`release` 保留为未标记 |
 
-- 钩子 `core_going_down(reason, generation)` 记录该代为已停止，journal 存在则立即 `restore`。之后只有更高的代才会重新应用，防止对账把设置指回正在停止的核心。系统代理与默认 resolver 的钩子以元组组合（[lifecycle.md](lifecycle.md#钩子)）。
-- `Checking` 时旧核心仍在运行；校验新配置期间，已为它应用的设置保留。首次启动的 `Checking` 不应用。
-- 失败按（代、`Status.requests`）计次，每次触发对账时重试，3 次后停止；核心换代或下一次 `Apply`（即使开关不变）后重新计次。生效条件不再成立时清除开启失败的 `error`；恢复失败的 `error` 保留到恢复成功。
+写回前，原值中主机为 `127.0.0.1` 且端口等于 journal spec 端口的 HTTP、HTTPS、SOCKS 组关闭。Windows 改为直连。未改动的其他键保留当前值。写后回读校验；写入或校验失败保留 journal，供重试。成功后保留外部设置的原值；仅在条目被删除或标记变化时保存 journal，空则删除 journal。`restore` 仅报告本次新标记的冲突，重复恢复不写 journal、不重复记日志。`release` 不报告冲突。冲突只记 `tracing::warn!`，不产生 `error`。
+
+## 对账（`SystemSetting`）
+
+状态变化和每 5 s 触发：
+
+| 条件 | 动作 |
+|---|---|
+| 已知系统代理开关关闭，`want` 为 None（优先于所有核心状态） | `release`，恢复自己的服务，保留外部设置的原值并清除标记 |
+| 开关开启，核心 `Stopping`、`Stopped`、`Fatal` | journal 存在时 `restore` |
+| 开关开启，核心 `Replacing`、`Checking`、`Starting`，或该代已进入停止流程 | 不接管、不恢复 |
+| 核心 `Started` 且生效条件成立，尚未接管 | `enable` |
+| 已接管 | 检测外部覆盖、更新 spec、覆盖新服务 |
+
+运行中在全部改动组上等于写入值为仍属于自己，并撤除覆盖标记；任何其他值（包括原值）均标记为被覆盖并上报。被覆盖的服务不写回、不停止核心。写入内容变化时，仅更新仍属于自己的服务，保留最初原值并同步 journal 写入值及 spec。被覆盖的服务变回旧写入值时撤除标记，再按当前 spec 更新。
+
+spec 更新的系统写入失败时回读：当前仍等于旧写入值的条目将 journal 的写入值恢复为旧值，spec 也恢复旧值；已经等于新写入值的条目保留新值。记录失败，下次对账重试。
+
+接管失败按（代、`Status.requests`）计次，每次触发重试，3 次后等待核心换代或下一次 `Apply`。核心替换不清除已接管状态。钩子记录停止的代，迟到的 `Started` 不接管。
 
 ## 恢复时机
 
 | 事件 | 来源 |
 |---|---|
-| 生效条件不再成立（系统代理开关关） | 对账 |
-| 两个开关皆关、替换、`Suspend`、属主离开、helperd 退出 | 钩子，进程停止前 |
-| 核心自行退出、启动失败 | 钩子，进程退出后 |
-| helperd 启动、退出 | [lifecycle.md](lifecycle.md#helperd-进程) |
+| 已知系统代理开关关闭 | 对账调用 `release`，优先于所有核心状态 |
+| `Stop`、`Exited`、`Shutdown` | 钩子；`Replace` 不恢复 |
+| helperd 启动、退出 | 崩溃恢复、退出恢复；保留覆盖标记 |
+| 卸载 `restore` 子命令 | 恢复仍属于自己的服务，跳过被覆盖的服务，最后删除 journal |
 
-helperd 被 SIGKILL 且不再启动时，系统代理保持 helperd 写入的值，直到下次 helperd 启动。
+替换失败且无核心运行时，supervisor 将开关皆关，由对账恢复并清除标记。回滚成功时按运行中规则对账。属主回来、helperd 重启时开关仍开，自动接管跳过持久化标记的服务。用户关再开时重新接管全部服务，已有条目仍使用最初原值。
+
+helperd 被 SIGKILL 且不再启动时，系统代理保持写入值，直到下次 helperd 启动。
 
 ## 状态上报
 
-| RPC | 内容 |
-|---|---|
-| `WatchSystemProxy` | `SystemProxyState { applied, error, settled }`：`applied` 为当前生效的服务名；`error` 为最近一次开启失败的原因或恢复时的冲突；`settled` 为已为当前代应用（`applied` 可为空，即范围内没有服务）。开关在 `Status.switches` |
+`WatchSystemProxy` 返回 `SystemProxyState { applied, error, settled, overwritten }`：
 
-恢复时的冲突文案：`<服务名>的代理设置已被其他程序修改，未还原`；多个服务名以「、」连接，拉丁字符与中文之间加空格（`Wi-Fi 的代理设置`）。
+- `applied`：仍属于自己的服务名。
+- `overwritten`：接管期间已被其他程序修改的服务名；恢复后清空，不从恢复冲突列表生成。
+- `settled`：已完成接管，服务列表可以为空。
+- `error`：最近设置操作失败，不含恢复冲突。
+
+开关取自 `Status.switches`。浮层和胶囊圆点见 [ui/shell.md](ui/shell.md#浮层)。
 
 ## 系统 DNS
 
@@ -152,16 +160,16 @@ helperd 在 SCDynamicStore 中写入一个默认 resolver，键为 `State:/Netwo
 localhost;127.*;192.168.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;*.local;<local>
 ```
 
-设置组为 `[flags, server]` 和 `[bypass]`。启用方式与端点一起比较，绕过列表独立比较；其他程序改动其中一组时，恢复保留该组并报告冲突，仍恢复其他未被改动的组。PAC URL 始终保留当前值。
+设置组为 `[flags, server]` 和 `[bypass]`。启用方式与端点一起比较；任一改动组不再等于写入值，整个服务视为被覆盖。PAC URL 始终保留当前值。
 
 读设置优先查询 `INTERNET_PER_CONN_FLAGS_UI`，失败时回退 `INTERNET_PER_CONN_FLAGS`，同时读取 server、bypass、PAC URL。写设置每个连接一次，随后发送 `INTERNET_OPTION_SETTINGS_CHANGED` 与 `INTERNET_OPTION_REFRESH` 通知。写入与恢复均由通用 `Controller` 回读校验。
 
 ### 对账、恢复与状态
 
-GUI 将已连接的 helperd 状态中的 state、generation、requests、switches、overrides 转为对账状态；未连接视为 `Stopped`。生效条件为系统代理开关开启且 overrides 存在。使用上述 `SystemSetting` 对账规则，包含 `Checking` 时保留当前代已应用的设置。
+GUI 启动时先恢复 journal，在首次连接 Helper 后启动 `setting.spawn(status)`。已连接状态中的 state、generation、requests、switches、overrides 转为对账状态；之后断开时只将状态 watch 的 state 改为 `Stopped`，保留最后已知的 switches、overrides、generation。生效条件为系统代理开关开启且 overrides 存在。使用上述 `SystemSetting` 对账规则，核心替换及 `Checking`、`Starting` 期间保留已接管的设置。
 
 journal 位于 GUI 数据目录 `app_state::paths::data_dir()` 下的 `proxy-journal.json`。启动本地对账前先 `restore()`，之后按「先写 journal，再改设置」的事务规则写入。
 
-系统代理开关关闭、核心停止或进入 `Fatal`、替换时进入 `Replacing`、与 helperd 断开均触发恢复。GUI 退出并停止核心时先等待 `Suspend` 成功，再停止本地对账并恢复，最后退出；未连接时也先停止本地对账并恢复。恢复失败记日志并退出，journal 保留。GUI 退出并保留核心、GUI 崩溃或被系统结束时不恢复，journal 留在磁盘，系统代理继续指向核心；此后核心停止时，系统代理保持指向已关闭的端口，直到下次 GUI 启动时恢复，连接后按对账重新写入。
+已知系统代理开关关闭时，共用对账优先执行 `release`。开关开启时，`Stopping`、`Stopped`、`Fatal` 触发 `restore`，`Replacing`、`Checking`、`Starting` 保留设置。断开不视为关闭开关，通过保留最后已知开关的 `Stopped` 状态触发恢复，保留覆盖标记。状态发布订阅 `SettingState` 变化。GUI 退出并停止核心时先等待 `Suspend` 成功，再停止本地对账并恢复，最后退出；未连接时也先停止本地对账并恢复。恢复失败记日志并退出，journal 保留。GUI 退出并保留核心、GUI 崩溃或被系统结束时不恢复，journal 留在磁盘，系统代理继续指向核心；此后核心停止时，系统代理保持指向已关闭的端口，直到下次 GUI 启动时恢复，连接后按对账重新写入。
 
-`Helper::system_proxy()` 在 Windows 上返回本地 `SettingState` 转换的 `SystemProxyState { applied, error, settled }`，字段含义和冲突文案与上述状态上报相同，不订阅 helperd 的 `WatchSystemProxy`。
+`Helper::system_proxy()` 在 Windows 上返回本地 `SettingState` 转换的 `SystemProxyState { applied, error, settled, overwritten }`，字段含义与上述状态上报相同，不订阅 helperd 的 `WatchSystemProxy`。

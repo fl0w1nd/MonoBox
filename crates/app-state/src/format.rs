@@ -1,5 +1,7 @@
 //! Display text for sizes, rates and times.
 
+pub use lifecycle::service_settings::spaced;
+
 /// `1023 B`, `1.0 KB`, `12.3 MB`, `1.50 GB`: three significant digits, binary units.
 pub fn bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];

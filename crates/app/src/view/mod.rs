@@ -385,11 +385,13 @@ impl MainView {
         let on = m.system_proxy_on();
         let applied = m.proxy.as_ref().is_some_and(|p| !p.applied.is_empty() && p.error.is_empty());
         let failed = m.proxy.as_ref().is_some_and(|p| !p.error.is_empty());
-        let proxy_color = match (on, applied, failed) {
-            (false, _, _) => theme.muted_foreground,
-            (true, _, true) => theme.danger,
-            (true, true, _) => theme.success,
-            (true, false, _) => theme.warning,
+        let overwritten = m.proxy.as_ref().is_some_and(|p| !p.overwritten.is_empty());
+        let proxy_color = match (overwritten, on, applied, failed) {
+            (true, _, _, _) => theme.warning,
+            (false, false, _, _) => theme.muted_foreground,
+            (false, true, _, true) => theme.danger,
+            (false, true, true, _) => theme.success,
+            (false, true, false, _) => theme.warning,
         };
         let model = self.model.clone();
         let busy = m.busy;
@@ -435,6 +437,7 @@ impl MainView {
     /// floating at the bottom right of the page. A success goes away by itself; an error stays until closed.
     fn toasts(&self, m: &Model, theme: &Theme) -> Option<impl IntoElement> {
         let proxy = match (m.system_proxy_on(), &m.proxy) {
+            (true, Some(state)) if !state.overwritten.is_empty() => Some(format!("系统代理：{}代理设置已被其他程序修改，使用系统代理的应用不再经过 gpui-box", app_state::format::spaced(&state.overwritten.join("、"), "的"))),
             (true, Some(state)) if !state.error.is_empty() => Some(format!("系统代理：{}", state.error)),
             _ => None,
         };

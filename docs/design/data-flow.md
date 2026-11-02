@@ -13,7 +13,7 @@
 | tun 运行事实 | `TunFacts`（[runtime-config.md](runtime-config.md#tun-入站)） | helperd | `Status.tun` |
 | 意图（开关、last-good） | `Intent`（[lifecycle.md](lifecycle.md#意图)） | helperd | — |
 | 核心状态 | `supervisor::Status` | helperd | `WatchStatus` |
-| 系统代理 journal | `Journal`（[system-proxy.md](system-proxy.md#设置)） | helperd | `WatchSystemProxy` |
+| 系统代理 journal | `Journal`（[system-proxy.md](system-proxy.md#设置)） | macOS helperd；Windows GUI | macOS `WatchSystemProxy`；Windows 本地状态，均含 `overwritten` 服务名 |
 | 默认 resolver | [系统 DNS](system-proxy.md#系统-dns) | helperd | — |
 | 运行数据 | 流量、出站组、模式、连接、日志 | 核心 | StartedService |
 

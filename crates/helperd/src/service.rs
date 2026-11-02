@@ -136,6 +136,7 @@ fn proxy_to_proto(state: &SettingState) -> proto::SystemProxyState {
         applied: state.applied.clone(),
         error: state.error.clone().unwrap_or_default(),
         settled: state.settled,
+        overwritten: state.overwritten.clone(),
     }
 }
 

@@ -106,11 +106,11 @@ fn ping() -> ExitCode {
 }
 
 /// For the uninstall script, with helperd stopped: puts back the proxy settings the journal in
-/// the state directory records. Fails while the journal is left.
+/// the state directory records, then discards the journal.
 fn restore() -> ExitCode {
     let dir = PathBuf::from(std::env::args().nth(2).unwrap_or_else(|| STATE_DIR.into()));
     let journal = dir.join("proxy-journal.json");
-    match Controller::<Proxies, _, _>::new(settings_store(), JsonFile::new(journal.clone())).restore() {
+    match Controller::<Proxies, _, _>::new(settings_store(), JsonFile::new(journal.clone())).uninstall() {
         Ok(report) => {
             for (service, keys) in report.conflicts {
                 println!("proxy: {service} changed by another program, left alone ({})", keys.join(", "));
@@ -136,8 +136,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     create_private_dir(&args.state_dir)?;
     create_private_dir(&work_dir)?;
 
-    // Crash recovery comes first: nothing of ours may stay in the system settings while no core
-    // runs, and enabling refuses to journal over a pending change.
+    // Crash recovery restores owned services before accepting connections.
     let proxy_journal = JsonFile::new(args.state_dir.join("proxy-journal.json"));
     let proxy = SystemSetting::<Proxies, _, _>::new(Controller::new(settings_store(), proxy_journal));
     if let Some(problem) = proxy.restore() {

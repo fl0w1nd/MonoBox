@@ -38,7 +38,6 @@ impl ProxySpec {
 impl Setting for Proxies {
     const ENTITY: &'static str = "Proxies";
     const LABEL: &'static str = "系统代理";
-    const NOUN: &'static str = "代理设置";
     /// An endpoint is only meaningful with its enable flag.
     const GROUPS: &'static [&'static [&'static str]] = &[
         &["HTTPEnable", "HTTPProxy", "HTTPPort"],
@@ -80,6 +79,19 @@ impl Setting for Proxies {
             }
         }
         dict
+    }
+
+    fn restore_target(original: &Dict, spec: &ProxySpec) -> Dict {
+        let mut target = original.clone();
+        let ports: Vec<_> = [&spec.http, &spec.socks].into_iter().flatten().map(|e| u64::from(e.port)).collect();
+        for prefix in ["HTTP", "HTTPS", "SOCKS"] {
+            if original.get(&format!("{prefix}Proxy")).and_then(Value::as_str) == Some("127.0.0.1")
+                && original.get(&format!("{prefix}Port")).and_then(Value::as_u64).is_some_and(|p| ports.contains(&p))
+            {
+                target.insert(format!("{prefix}Enable"), 0.into());
+            }
+        }
+        target
     }
 
     /// The switch on and the core's proxy inbound bound; APNs bypass the proxy when excluded.

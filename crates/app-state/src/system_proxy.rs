@@ -41,23 +41,39 @@ impl LocalProxy {
         let (finished_tx, finished) = watch::channel(None);
         runtime.spawn(async move {
             setting.restore();
-            let (status_tx, status) = watch::channel(reconcile_status(&connection.borrow_and_update()));
-            let reconcile = setting.spawn(status);
             let mut states = setting.state();
-            loop {
-                state.send_replace(Some(proxy_state(&states.borrow_and_update())));
-                tokio::select! {
-                    biased;
-                    _ = stopping.wait_for(|stop| *stop) => break,
-                    changed = connection.changed() => {
-                        if changed.is_err() { break; }
-                        status_tx.send_replace(reconcile_status(&connection.borrow_and_update()));
-                    }
-                    changed = states.changed() => if changed.is_err() { break; },
+            state.send_replace(Some(proxy_state(&states.borrow_and_update())));
+            let initial = tokio::select! {
+                biased;
+                _ = stopping.wait_for(|stop| *stop) => None,
+                connected = connection.wait_for(|c| matches!(c, Connection::Connected { .. })) => {
+                    connected.ok().and_then(|c| reconcile_status(&c))
                 }
+            };
+            if let Some(initial) = initial {
+                let (status_tx, status) = watch::channel(initial);
+                let reconcile = setting.spawn(status);
+                loop {
+                    state.send_replace(Some(proxy_state(&states.borrow_and_update())));
+                    tokio::select! {
+                        biased;
+                        _ = stopping.wait_for(|stop| *stop) => break,
+                        changed = connection.changed() => {
+                            if changed.is_err() {
+                                break;
+                            }
+                            update_status(&status_tx, &connection.borrow_and_update());
+                        }
+                        changed = states.changed() => {
+                            if changed.is_err() {
+                                break;
+                            }
+                        },
+                    }
+                }
+                reconcile.abort();
+                let _ = reconcile.await;
             }
-            reconcile.abort();
-            let _ = reconcile.await;
             let result = setting.restore().map_or(Ok(()), Err);
             state.send_replace(Some(proxy_state(&setting.state().borrow())));
             finished_tx.send_replace(Some(result));
@@ -77,11 +93,19 @@ impl LocalProxy {
 }
 
 fn proxy_state(state: &lifecycle::system_setting::SettingState) -> proto::SystemProxyState {
-    proto::SystemProxyState { applied: state.applied.clone(), error: state.error.clone().unwrap_or_default(), settled: state.settled }
+    proto::SystemProxyState { applied: state.applied.clone(), error: state.error.clone().unwrap_or_default(), overwritten: state.overwritten.clone(), settled: state.settled }
 }
 
-/// Only the fields used by settings reconciliation are copied from the control plane.
-fn reconcile_status(connection: &Connection) -> Status {
+/// Updates connected status and preserves the last known intent across disconnects.
+fn update_status(status: &watch::Sender<Status>, connection: &Connection) {
+    match reconcile_status(connection) {
+        Some(current) => { status.send_replace(current); }
+        None => status.send_modify(|current| current.state = CoreState::Stopped),
+    }
+}
+
+/// Copies connected status; a disconnect leaves the last known intent in the status watch.
+fn reconcile_status(connection: &Connection) -> Option<Status> {
     let mut status = Status {
         state: CoreState::Stopped,
         switches: Switches::OFF,
@@ -97,23 +121,25 @@ fn reconcile_status(connection: &Connection) -> Status {
         last_error: None,
         crashed: false,
     };
-    if let Connection::Connected { status: source, .. } = connection {
-        status.state = match source.state() {
-            proto::CoreState::Stopped => CoreState::Stopped,
-            proto::CoreState::Checking => CoreState::Checking,
-            proto::CoreState::Starting => CoreState::Starting,
-            proto::CoreState::Started => CoreState::Started,
-            proto::CoreState::Replacing => CoreState::Replacing,
-            proto::CoreState::Stopping => CoreState::Stopping,
-            proto::CoreState::Fatal => CoreState::Fatal,
-        };
-        status.generation = source.generation;
-        status.requests = source.requests;
-        let switches = source.switches.unwrap_or_default();
-        status.switches = Switches { system_proxy: switches.system_proxy, tun: switches.tun };
-        status.overrides = source.overrides.clone().and_then(|overrides| overrides.try_into().ok());
-    }
-    status
+    let Connection::Connected { status: source, .. } = connection else {
+        return None;
+    };
+    status.state = match source.state() {
+        proto::CoreState::Stopped => CoreState::Stopped,
+        proto::CoreState::Checking => CoreState::Checking,
+        proto::CoreState::Starting => CoreState::Starting,
+        proto::CoreState::Started => CoreState::Started,
+        proto::CoreState::Replacing => CoreState::Replacing,
+        proto::CoreState::Stopping => CoreState::Stopping,
+        proto::CoreState::Fatal => CoreState::Fatal,
+    };
+    status.generation = source.generation;
+    status.requests = source.requests;
+    let switches = source.switches.unwrap_or_default();
+    status.switches = Switches { system_proxy: switches.system_proxy, tun: switches.tun };
+    status.overrides = source.overrides.clone().and_then(|overrides| overrides.try_into().ok());
+
+    Some(status)
 }
 
 #[cfg(test)]
@@ -152,21 +178,31 @@ mod tests {
             (proto::CoreState::Stopping, CoreState::Stopping),
             (proto::CoreState::Fatal, CoreState::Fatal),
         ] {
-            let status = reconcile_status(&connected(source, 7));
+            let status = reconcile_status(&connected(source, 7)).unwrap();
             assert_eq!(status.state, expected);
             assert_eq!((status.generation, status.requests), (7, 9));
             assert_eq!(status.switches, Switches { system_proxy: true, tun: true });
             assert_eq!(WinInet::want(&status), Some(ProxySpec { port: 2080 }));
         }
         for connection in [Connection::Connecting, Connection::NotInstalled, Connection::Unreachable("断开".into())] {
-            let status = reconcile_status(&connection);
-            assert_eq!(status.state, CoreState::Stopped);
-            assert_eq!(WinInet::want(&status), None);
+            assert!(reconcile_status(&connection).is_none());
         }
         let Connection::Connected { mut status, version } = connected(proto::CoreState::Started, 1) else { unreachable!() };
         status.switches = None;
         status.overrides = None;
-        assert_eq!(WinInet::want(&reconcile_status(&Connection::Connected { status, version })), None);
+        assert_eq!(WinInet::want(&reconcile_status(&Connection::Connected { status, version }).unwrap()), None);
+    }
+
+    #[test]
+    fn disconnect_keeps_last_known_switches_overrides_and_generation() {
+        let previous = reconcile_status(&connected(proto::CoreState::Started, 7)).unwrap();
+        let (status, current) = watch::channel(previous.clone());
+        update_status(&status, &Connection::Unreachable("断开".into()));
+        let current = current.borrow();
+        assert_eq!(current.state, CoreState::Stopped);
+        assert_eq!(current.switches, previous.switches);
+        assert_eq!(current.overrides, previous.overrides);
+        assert_eq!(current.generation, previous.generation);
     }
 
     #[derive(Clone)]
@@ -193,6 +229,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn startup_and_disconnect_keep_foreign_marks_until_a_known_switch_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("proxy-journal.json");
+        let original = json!({"flags": 1, "server": "", "bypass": "intranet"}).as_object().unwrap().clone();
+        let store = Store(Arc::new(Mutex::new(original.clone())));
+        let mut controller = Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path));
+        controller.enable(&ProxySpec { port: 2080 }).unwrap();
+        store.0.lock().unwrap().insert("server".into(), json!("other:80"));
+        controller.reconcile(&ProxySpec { port: 2080 }).unwrap();
+        let setting = SystemSetting::new(Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)));
+        let (connection_tx, connection) = watch::channel(Connection::Connecting);
+        let (state_tx, mut state) = watch::channel(None);
+        let local = LocalProxy::start(&Handle::current(), setting, connection, state_tx);
+        settled(&mut state, false).await;
+        let journal = JsonFile::<lifecycle::service_settings::Journal<ProxySpec>>::new(&path);
+        assert!(journal.load().unwrap().unwrap().entries[0].overwritten);
+        connection_tx.send_replace(connected(proto::CoreState::Started, 1));
+        settled(&mut state, true).await;
+        assert_eq!(state.borrow().as_ref().unwrap().overwritten, ["局域网"]);
+        connection_tx.send_replace(Connection::Unreachable("断开".into()));
+        settled(&mut state, false).await;
+        assert!(state.borrow().as_ref().unwrap().overwritten.is_empty());
+        assert!(journal.load().unwrap().unwrap().entries[0].overwritten);
+        assert_eq!(store.0.lock().unwrap()["server"], "other:80");
+        let Connection::Connected { mut status, version } = connected(proto::CoreState::Fatal, 1) else {
+            unreachable!()
+        };
+        status.switches.as_mut().unwrap().system_proxy = false;
+        connection_tx.send_replace(Connection::Connected { status, version });
+        tokio::time::timeout(Duration::from_secs(2), state.wait_for(|_| {
+            !journal.load().unwrap().unwrap().entries[0].overwritten
+        })).await.unwrap().unwrap();
+        assert!(!journal.load().unwrap().unwrap().entries[0].overwritten);
+        assert_eq!(journal.load().unwrap().unwrap().entries[0].original, original);
+        local.restore().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn local_proxy_recovers_startup_disconnect_stop_and_shutdown() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("proxy-journal.json");
@@ -209,7 +283,6 @@ mod tests {
         assert!(!path.exists());
 
         for stopped in [
-            connected(proto::CoreState::Replacing, 1),
             connected(proto::CoreState::Fatal, 1),
             connected(proto::CoreState::Stopped, 1),
             Connection::Unreachable("断开".into()),
