@@ -15,7 +15,7 @@ sequenceDiagram
   Note over G,X: 打开系统代理（Stopped，有会话，属主在场）
   G->>S: Apply(系统代理 开)
   S->>S: requests+1，commit 开关，发布 Status（仍 Stopped）
-  S-->>P: Stopped + 开关开：holding() 为假，不动
+  S-->>P: Stopped + 开关开：restore，已释放的 journal 不加标记
   S->>C: sing-box check（Checking）
   S->>C: spawn（Starting，generation=g）
   S->>C: GetVersion 轮询
@@ -49,7 +49,7 @@ sequenceDiagram
   Note over G,C: 关闭开关：Apply(皆关)
   G->>S: Apply(皆关)
   S-->>P: commit 开关皆关并发布：release（写回原值，清除标记）
-  S->>P: hook Stop(g)：holding() 时 restore（与 release 先后不定）
+  S->>P: hook Stop(g)：journal 存在时 restore（与 release 先后不定）
   S->>D: hook Stop(g)：删除 resolver
   S->>C: SIGTERM（Stopping），超时 SIGKILL
   S-->>G: settle：Stopped
@@ -58,7 +58,7 @@ sequenceDiagram
   S->>P: hook Stop(g)：restore（外部改动加标记）
   S->>D: hook Stop(g)：删除 resolver
   S->>C: SIGTERM（Stopping）
-  S-->>P: Stopped + 开关开：holding() 为假，不动
+  S-->>P: Stopped + 开关开：restore，已标记的保持标记
   Note over G,C: 核心自行退出
   C-->>S: 进程退出
   S->>P: hook Exited(g)：restore

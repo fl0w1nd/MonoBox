@@ -1,7 +1,8 @@
 //! Reconciles network settings against core status and the system proxy switch.
 //!
 //! Ownership is compared per whole service; external changes have a persisted journal mark.
-//! Replace preserves settings, terminal states restore, and switching off releases the marks.
+//! Replace preserves settings and terminal states restore. Switching off releases the journal;
+//! subsequent restores keep external changes unmarked for the next takeover.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -42,13 +43,6 @@ struct Inner<T: Setting, S, J> {
 }
 
 impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Inner<T, S, J> {
-    /// Settings of ours may be in place: this process took over, or restoring failed. A released
-    /// journal keeps other programs' services unmarked, and restoring it would mark them again.
-    fn holding(&self) -> bool {
-        let state = self.state.borrow();
-        state.settled || state.error.is_some()
-    }
-
     fn restore(&mut self) {
         let result = self.controller.restore();
         self.restored(result);
@@ -156,7 +150,7 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
         }
         match status.state {
             CoreState::Stopping | CoreState::Stopped | CoreState::Fatal => {
-                if inner.holding() && inner.controller.owning() {
+                if inner.controller.owning() {
                     inner.restore();
                 }
                 return;
@@ -225,7 +219,7 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
     fn core_going_down(&mut self, reason: DownReason, generation: u64) {
         let mut inner = self.inner.lock().unwrap();
         inner.dead = inner.dead.max(Some(generation));
-        if reason != DownReason::Replace && inner.holding() && inner.controller.owning() {
+        if reason != DownReason::Replace && inner.controller.owning() {
             tracing::info!(setting = T::ENTITY, ?reason, generation, "core going down, restoring");
             inner.restore();
         }
@@ -244,9 +238,9 @@ mod tests {
     use crate::service_settings::{Dict as ProxyDict, Journal, NetworkService, StoreError};
     use crate::supervisor::testing::status;
 
-    /// Services by id, and how many of the next writes fail.
+    /// Services by id, how many of the next writes fail, and the write count.
     #[derive(Clone, Default)]
-    struct Store(Arc<Mutex<BTreeMap<String, ProxyDict>>>, Arc<AtomicU32>);
+    struct Store(Arc<Mutex<BTreeMap<String, ProxyDict>>>, Arc<AtomicU32>, Arc<AtomicU32>);
 
     impl Store {
         fn http_port(&self, id: &str) -> Option<Value> {
@@ -267,6 +261,7 @@ mod tests {
             if self.1.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
                 return Err("SCPreferencesCommitChanges failed".into());
             }
+            self.2.fetch_add(1, Ordering::SeqCst);
             let mut services = self.0.lock().unwrap();
             for (id, dict) in changes {
                 if let Some(current) = services.get_mut(id) {
@@ -669,6 +664,66 @@ mod tests {
             let restored = matches!(next, CoreState::Stopping | CoreState::Stopped | CoreState::Fatal);
             assert_eq!(store.http_port("wifi"), if restored { None } else { Some(json!(7890)) });
             assert_eq!(journal.0.lock().unwrap().is_none(), restored);
+        }
+    }
+
+    #[test]
+    fn a_release_survives_process_restart_and_the_next_takeover() {
+        let store = Store::default();
+        store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
+        let journal = MemJournal::default();
+        let proxy = SystemSetting::<Proxies, _, _>::new(Controller::new(store.clone(), journal.clone()));
+        let mut status = on(status(CoreState::Started, 1, Some(7890)));
+        proxy.reconcile(&status);
+        assert!(proxy.state().borrow().settled);
+        store.0.lock().unwrap().get_mut("wifi").unwrap().insert("HTTPPort".into(), json!(9999));
+        status.switches.system_proxy = false;
+        proxy.reconcile(&status);
+        drop(proxy);
+        let saves = journal.1.load(Ordering::SeqCst);
+        let restarted = SystemSetting::<Proxies, _, _>::new(Controller::new(store.clone(), journal.clone()));
+        assert_eq!(restarted.restore(), None);
+        assert_eq!(journal.1.load(Ordering::SeqCst), saves);
+        assert!(journal.0.lock().unwrap().as_ref().unwrap().released);
+        assert!(!journal.0.lock().unwrap().as_ref().unwrap().entries[0].overwritten);
+        status.switches.system_proxy = true;
+        restarted.reconcile(&status);
+        assert_eq!(store.http_port("wifi"), Some(json!(7890)));
+        assert!(restarted.state().borrow().settled);
+        assert!(restarted.state().borrow().overwritten.is_empty());
+        let journal = journal.0.lock().unwrap();
+        let journal = journal.as_ref().unwrap();
+        assert!(!journal.released);
+        assert_eq!(journal.entries[0].original, ProxyDict::new());
+    }
+
+    #[test]
+    fn terminal_restores_and_stop_hooks_leave_released_services_unmarked() {
+        for terminal in [CoreState::Stopped, CoreState::Fatal] {
+            let store = Store::default();
+            store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
+            let journal = MemJournal::default();
+            let proxy = SystemSetting::<Proxies, _, _>::new(Controller::new(store.clone(), journal.clone()));
+            let mut status = on(status(CoreState::Started, 1, Some(7890)));
+            proxy.reconcile(&status);
+            store.0.lock().unwrap().get_mut("wifi").unwrap().insert("HTTPPort".into(), json!(9999));
+            status.switches.system_proxy = false;
+            proxy.reconcile(&status);
+            let saves = journal.1.load(Ordering::SeqCst);
+            let writes = store.2.load(Ordering::SeqCst);
+            status.switches.system_proxy = true;
+            status.state = terminal;
+            for _ in 0..5 {
+                proxy.reconcile(&status);
+            }
+            proxy.hooks().core_going_down(DownReason::Stop, 1);
+            assert_eq!(journal.1.load(Ordering::SeqCst), saves);
+            assert_eq!(store.2.load(Ordering::SeqCst), writes);
+            let journal = journal.0.lock().unwrap();
+            let journal = journal.as_ref().unwrap();
+            assert!(journal.released);
+            assert!(journal.entries.iter().all(|e| !e.overwritten));
+            assert_eq!(store.http_port("wifi"), Some(json!(9999)));
         }
     }
 

@@ -1,7 +1,7 @@
 //! Write-ahead ownership of network settings, compared per whole service.
 //!
-//! External changes are retained with a persisted mark. Restore preserves that mark;
-//! release clears it while keeping the original. Core replacement does not restore settings.
+//! External changes are retained with a persisted mark until released. Released journals
+//! keep originals unmarked across restores for the next takeover. Core replacement keeps settings.
 
 use std::collections::BTreeSet;
 use std::fmt::Debug;
@@ -65,6 +65,7 @@ pub trait JournalStore<Spec> {
 pub struct Journal<Spec> {
     pub version: u32,
     pub spec: Spec,
+    pub released: bool,
     pub entries: Vec<JournalEntry>,
 }
 
@@ -141,8 +142,9 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
 
     /// Takes over unmarked services, preserving previously journaled originals.
     pub fn enable(&mut self, spec: &T::Spec) -> Result<Vec<String>, Error> {
-        let mut journal = self.journal.load().map_err(Self::journal_error)?.unwrap_or(Journal { version: JOURNAL_VERSION, spec: spec.clone(), entries: Vec::new() });
+        let mut journal = self.journal.load().map_err(Self::journal_error)?.unwrap_or(Journal { version: JOURNAL_VERSION, spec: spec.clone(), released: false, entries: Vec::new() });
         journal.spec = spec.clone();
+        journal.released = false;
         let mut changes = Vec::new();
         for entry in &mut journal.entries {
             if entry.overwritten {
@@ -289,12 +291,14 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
         Ok(added.into_iter().map(|e| e.service_name).collect())
     }
 
-    /// Puts back the original settings we still own. Idempotent; a no-op without a journal.
+    /// Puts back owned originals, marking foreign services unless the journal was released.
+    /// Idempotent; a no-op without a journal.
     pub fn restore(&mut self) -> Result<RestoreReport, Error> {
         self.restore_settings(true)
     }
 
-    /// Restores owned settings and releases external changes for the next takeover.
+    /// Restores owned settings and keeps external changes unmarked across restores
+    /// for the next takeover, preserving the first originals.
     pub fn release(&mut self) -> Result<RestoreReport, Error> {
         self.restore_settings(false)
     }
@@ -304,6 +308,8 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
             return Ok(RestoreReport::default());
         };
         let previous = journal.clone();
+        journal.released |= !mark_foreign;
+        let mark_foreign = mark_foreign && !journal.released;
         let mut report = RestoreReport::default();
         let mut changes = Vec::new();
         let mut retained = Vec::new();
@@ -456,11 +462,11 @@ pub(crate) mod testing {
         }
     }
 
-    pub struct MemJournal<Spec>(pub Option<Journal<Spec>>);
+    pub struct MemJournal<Spec>(pub Option<Journal<Spec>>, pub usize);
 
     impl<Spec> Default for MemJournal<Spec> {
         fn default() -> Self {
-            Self(None)
+            Self(None, 0)
         }
     }
 
@@ -470,6 +476,7 @@ pub(crate) mod testing {
             Ok(self.0.as_ref().map(|j| serde_json::from_str(&serde_json::to_string(j).unwrap()).unwrap()))
         }
         fn save(&mut self, journal: &Journal<Spec>) -> Result<(), StoreError> {
+            self.1 += 1;
             self.0 = Some(journal.clone());
             Ok(())
         }
@@ -563,7 +570,7 @@ mod tests {
                 }
             })
             .collect();
-        journal.0 = Some(Journal { version: JOURNAL_VERSION, spec: spec(), entries });
+        journal.0 = Some(Journal { version: JOURNAL_VERSION, spec: spec(), released: false, entries });
 
         let mut proxy = Proxy::new(&mut store, &mut journal);
         let report = proxy.restore().unwrap();
@@ -582,6 +589,8 @@ mod tests {
         // Another client takes over SOCKS on Wi-Fi.
         store.set("wifi", "SOCKSProxy", "10.0.0.1".into());
 
+        assert!(!journal.0.as_ref().unwrap().released);
+        assert!(!journal.0.as_ref().unwrap().entries.iter().any(|e| e.overwritten));
         let report = Proxy::new(&mut store, &mut journal).restore().unwrap();
         assert_eq!(report.conflicts, [("Wi-Fi".to_string(), vec!["SOCKSEnable".to_string()])]);
         let wifi = store.dict("wifi");
@@ -589,6 +598,40 @@ mod tests {
         assert_eq!(wifi["SOCKSEnable"], 1);
         assert_eq!(wifi["HTTPEnable"], 1, "the entire service is left alone");
         assert!(journal.0.as_ref().unwrap().entries[0].overwritten);
+    }
+
+    #[test]
+    fn released_services_survive_recovery_and_use_the_first_original_on_takeover() {
+        let mut store = machine();
+        let original = store.services["wifi"].1.clone();
+        let mut journal = MemJournal::default();
+        Proxy::new(&mut store, &mut journal).enable(&spec()).unwrap();
+        store.set("wifi", "HTTPPort", json!(9999));
+        assert!(Proxy::new(&mut store, &mut journal).release().unwrap().conflicts.is_empty());
+        let released = journal.0.clone().unwrap();
+        assert!(released.released);
+        assert_eq!(released.entries.len(), 1);
+        assert!(!released.entries[0].overwritten);
+        let saves = journal.1;
+        let writes = store.writes;
+
+        for _ in 0..3 {
+            let mut restarted = Proxy::new(&mut store, &mut journal);
+            assert_eq!(restarted.restore().unwrap(), RestoreReport::default());
+            assert_eq!(restarted.release().unwrap(), RestoreReport::default());
+        }
+        assert_eq!(journal.0.as_ref(), Some(&released));
+        assert_eq!(journal.1, saves);
+        assert_eq!(store.writes, writes);
+        assert_eq!(store.dict("wifi")["HTTPPort"], 9999);
+
+        Proxy::new(&mut store, &mut journal).enable(&spec()).unwrap();
+        assert_eq!(store.dict("wifi")["HTTPPort"], 2080);
+        let journal = journal.0.unwrap();
+        assert!(!journal.released);
+        let wifi = journal.entries.iter().find(|e| e.service_id == "wifi").unwrap();
+        assert_eq!(wifi.original, original);
+        assert!(!wifi.overwritten);
     }
 
     #[test]

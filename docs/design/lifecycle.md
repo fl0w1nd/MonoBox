@@ -150,7 +150,7 @@ helperd 启动时读取一次作为初值，在第一个会话之前交给 super
 
 ## 钩子
 
-`Hooks::core_going_down(reason, generation)` 在进程停止前（两个开关皆关、`Replace`、helperd 退出）或退出后（`Exited`）同步调用。macOS 系统代理在除 `Replace` 外的钩子中恢复，`Replace` 保留接管；默认 resolver 在全部钩子中删除，见 [system-proxy.md](system-proxy.md)。多个钩子以元组组合，按顺序调用。
+`Hooks::core_going_down(reason, generation)` 在进程停止前（`Stop`：两个开关皆关、`Suspend`、属主离开；`Replace`：换配置，或启动被新的 `Apply` 打断；`Shutdown`：helperd 退出）或之后（`Exited`：启动失败、核心自行退出）同步调用。macOS 系统代理在除 `Replace` 外的钩子中恢复，`Replace` 保留接管；默认 resolver 在全部钩子中删除，见 [system-proxy.md](system-proxy.md)。多个钩子以元组组合，按顺序调用。
 
 ## helperd 进程
 

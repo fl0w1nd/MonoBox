@@ -23,7 +23,7 @@ macOS 上核心不写系统代理和系统 DNS（[runtime-config.md](runtime-con
 
 首次接管条件：生效条件成立、核心 `Started`、尚未接管、该代核心未进入停止流程。已接管状态不与核心代际绑定。
 
-journal 格式：`Journal { version: 1, spec, entries: [{service_id, service_name, original, applied, overwritten}] }`。每个条目保存最初原值、最近写入值及持久化的覆盖标记；空 journal 表示已接管但范围内没有服务。
+journal 格式：`Journal { version: 1, spec, released, entries: [{service_id, service_name, original, applied, overwritten}] }`。每个条目保存最初原值、最近写入值及持久化的覆盖标记；`released` 表示 journal 由 `release` 留下，条目均为未标记的外部设置；空 journal 表示已接管但范围内没有服务。
 
 ## 写入内容
 
@@ -57,7 +57,7 @@ journal 格式：`Journal { version: 1, spec, entries: [{service_id, service_nam
 
 ### enable(spec)
 
-1. 读取 journal，无 journal 时创建空记录。
+1. 读取 journal，无 journal 时创建空记录；`released` 置为假。
 2. 已有条目用其中的最初原值计算写入值，跳过标记为已被覆盖的条目；无条目的服务读取当前字典为原值。
 3. 写入 journal（fsync），再按批次事务写入服务设置，回读校验。失败时尝试恢复并返回错误。
 4. 范围内没有服务时保留空 journal，之后覆盖新服务。
@@ -75,9 +75,9 @@ journal 格式：`Journal { version: 1, spec, entries: [{service_id, service_nam
 | 已标记为被覆盖 | 保留设置和原值；`restore` 保留标记，`release` 清除标记 |
 | 未标记，当前值在全部改动组上等于写入值 | 写回过滤后的原值，删除条目 |
 | 未标记，当前值在全部改动组上等于原值 | 不写，删除条目 |
-| 其他 | 不写，保留原值；`restore` 标记为被覆盖，`release` 保留为未标记 |
+| 其他 | 不写，保留原值；`restore` 在未释放的 journal 上标记为被覆盖，在已释放的 journal 上与 `release` 相同，保留为未标记 |
 
-写回前，原值中主机为 `127.0.0.1` 且端口等于 journal spec 端口的 HTTP、HTTPS、SOCKS 组关闭。Windows 改为直连。未改动的其他键保留当前值。写后回读校验；写入或校验失败保留 journal，供重试。成功后保留外部设置的原值；仅在条目被删除或标记变化时保存 journal，空则删除 journal。`restore` 仅报告本次新标记的冲突，重复恢复不写 journal、不重复记日志。`release` 不报告冲突。冲突只记 `tracing::warn!`，不产生 `error`。
+写回前，原值中主机为 `127.0.0.1` 且端口等于 journal spec 端口的 HTTP、HTTPS、SOCKS 组关闭。Windows 改为直连。未改动的其他键保留当前值。写后回读校验；写入或校验失败保留 journal，供重试。成功后保留外部设置的原值；`release` 保留条目时将 `released` 置为真。仅在条目被删除、标记或 `released` 变化时保存 journal，空则删除 journal。`restore` 仅报告本次新标记的冲突，重复恢复不写 journal、不重复记日志。`release` 不报告冲突。冲突只记 `tracing::warn!`，不产生 `error`。
 
 ## 对账（`SystemSetting`）
 
@@ -88,7 +88,7 @@ journal 格式：`Journal { version: 1, spec, entries: [{service_id, service_nam
 | 条件 | 动作 |
 |---|---|
 | 已知系统代理开关关闭，`want` 为 None（优先于所有核心状态） | `release`，恢复自己的服务，保留外部设置的原值并清除标记 |
-| 开关开启，核心 `Stopping`、`Stopped`、`Fatal` | 本进程已接管（`settled`）或上次恢复失败时 `restore` |
+| 开关开启，核心 `Stopping`、`Stopped`、`Fatal` | journal 存在时 `restore` |
 | 开关开启，核心 `Replacing`、`Checking`、`Starting`，或该代已进入停止流程 | 不接管、不恢复 |
 | 核心 `Started` 且生效条件成立，尚未接管 | `enable` |
 | 已接管 | 检测外部覆盖、更新 spec、覆盖新服务 |
@@ -108,7 +108,7 @@ spec 更新的系统写入失败时回读：当前仍等于旧写入值的条目
 | helperd 启动、退出 | 崩溃恢复、退出恢复；保留覆盖标记 |
 | 卸载 `restore` 子命令 | 恢复仍属于自己的服务，跳过被覆盖的服务，最后删除 journal |
 
-`release` 之后 `settled` 为假：`Apply` 先发布开启的开关、核心仍为 `Stopped` 的状态，以及开关关闭后的停止钩子，都不再 `restore`，`release` 留下的未标记条目在下次接管时重新接管。
+`release` 留下的 journal 已释放：此后的 `restore`（`Apply` 先发布开启的开关而核心仍为 `Stopped`、停止钩子、helperd 启动与退出、Windows GUI 启动与退出）不标记其中的条目，下次 `enable` 用最初原值重新接管。
 
 替换失败且无核心运行时，supervisor 将开关皆关，由对账恢复并清除标记。回滚成功时按运行中规则对账。属主回来、helperd 重启时开关仍开，自动接管跳过持久化标记的服务。用户关再开时重新接管全部服务，已有条目仍使用最初原值。
 
