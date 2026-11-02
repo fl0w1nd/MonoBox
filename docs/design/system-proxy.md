@@ -121,7 +121,7 @@ helperd 被 SIGKILL 且不再启动时，系统代理保持写入值，直到下
 - `settled`：已完成接管，服务列表可以为空。
 - `error`：最近设置操作失败，不含恢复冲突。
 
-开关取自 `Status.switches`。浮层和胶囊圆点见 [ui/shell.md](ui/shell.md#浮层)。
+开关取自 `Status.switches`。GUI 的状态展示见[事件](ui/events.md#事件来源)、[浮层](ui/shell.md#浮层)和[系统代理胶囊](ui/shell.md#页头)。
 
 ## 系统 DNS
 

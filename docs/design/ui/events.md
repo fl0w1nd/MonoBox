@@ -6,7 +6,7 @@
 
 ## 事件来源
 
-事件有两个级别：ERROR（红）、WARNING（琥珀）。
+事件有两个级别：ERROR（红）、WARNING（琥珀）。来源包括核心、Helper 连接、GUI 上次崩溃、配置重写和系统代理状态变化。
 
 | 事件 | 级别 | 判定 | 详情 | 日志 | 日志目录 |
 |---|---|---|---|---|---|
@@ -15,10 +15,17 @@
 | Helper 连接中断 | ERROR | `Connected` → `NotInstalled`；安装、卸载、重启期间除外 | `<端点> 不存在` | — | Helper |
 | gpui-box 上次运行时崩溃 | ERROR | 启动时应用日志目录存在 `last-panic.txt`（首行时间戳，其后 panic 信息）；读取后删除 | panic 首行 | panic 全文 | 应用 |
 | 配置重写：移除冗余的 tun 配置 | WARNING | 有 tun 入站的进程首次进入 `Started`，且 `Status.tun.removed` 非空；同一详情在一次 GUI 运行中只记一次 | `保留 "<Status.tun.tag>"，移除 "<tag>"、…`；入站无 tag 时为 `/inbounds/<index>`。均为实际运行的配置（回滚后为回滚到的配置） | — | Helper |
+| 系统代理被其他程序修改 | ERROR | 新状态的 `overwritten` 出现上一状态没有的服务名；持续覆盖不重复记录，取回后再次被覆盖重新记录 | 新增覆盖的服务名，以「、」连接 | — | Helper |
+| 新网络服务 | WARNING | 前后状态均为 `settled`，`applied` 新增的服务名不在上一状态的 `applied` 或 `overwritten` 中；首次接管和取回不计 | 新服务名，以「、」连接 | — | Helper |
+| 系统代理错误 | ERROR | 无待完成的用户开关操作时，`error` 非空且不同于上一状态；不受开关状态限制 | `error` 原文（以「系统代理」开头） | — | Helper |
 
 应用与 Helper 的各平台日志目录见 [system.md](system.md#日志)。
 
 「配置重写：移除冗余的 tun 配置」的标题带 tooltip「只保留第一个 tun 入站」。
+
+「系统代理被其他程序修改」的标题带 tooltip「使用系统代理的应用不再经过 gpui-box」；「新网络服务」带 tooltip「已设置系统代理」。
+
+用户切换系统代理开关时，记录待完成操作（开启或关闭）和当时的 `error`。随后首个非空且不同于操作开始时的错误使操作失败，显示失败浮层（[shell.md](shell.md#浮层)），不记错误事件；否则，开启等待 `settled == true`，关闭等待 `settled == false`，到达后结束操作，不显示成功浮层。Apply 失败时结束操作，由调用失败浮层显示；Apply 返回时当前状态已到达目标也结束操作。恢复冲突只写日志。
 
 不产生事件：启动失败（含替换失败后的回滚），由概览失败卡片（[overview.md](overview.md#停止态)）和浮层显示；上表以外的 `Status.rewrites`。
 

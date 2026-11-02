@@ -1,8 +1,9 @@
 //! What the event capsule at the top of the window lists, as it happened, newest first. Kept in
 //! memory for the GUI's run. Errors: the core's crash, a lost connection to helperd, the GUI's
-//! own crash in its last run. Warnings: tun inbounds removed from a profile with the tun switch on.
+//! own crash in its last run, and system proxy failures or overwrites. Warnings: new network
+//! services and tun inbounds removed from a profile with the tun switch on.
 
-use helper_api::proto::CoreState;
+use helper_api::proto::{CoreState, SystemProxyState};
 
 use crate::helper::Connection;
 
@@ -51,6 +52,67 @@ impl Report {
     fn new(title: &'static str, detail: String, log: Option<String>, logs: Logs) -> Self {
         Self { level: Level::Error, title, tooltip: None, detail, log: log.filter(|l| !l.trim().is_empty()), logs }
     }
+}
+
+/// The system proxy switch's requested state and the error visible when it was toggled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyAction {
+    on: bool,
+    error: String,
+}
+
+impl ProxyAction {
+    pub fn new(on: bool, state: Option<&SystemProxyState>) -> Self {
+        Self { on, error: state.map(|s| s.error.clone()).unwrap_or_default() }
+    }
+
+    pub fn operation(&self) -> &'static str {
+        if self.on { "开启系统代理" } else { "关闭系统代理" }
+    }
+
+    /// Drops the action on Apply failure or when its target state is already visible.
+    pub fn applied(self, succeeded: bool, state: Option<&SystemProxyState>) -> Option<Self> {
+        if !succeeded || state.is_some_and(|s| s.settled == self.on) { None } else { Some(self) }
+    }
+}
+
+pub struct ProxyUpdate {
+    pub reports: Vec<Report>,
+    pub pending: Option<ProxyAction>,
+    pub failure: Option<(&'static str, String)>,
+}
+
+/// Reports changes in proxy ownership and routes errors to the switch action or the event list.
+pub fn system_proxy(before: &SystemProxyState, after: &SystemProxyState, pending: Option<ProxyAction>) -> ProxyUpdate {
+    let mut reports = Vec::new();
+    let overwritten: Vec<_> = after.overwritten.iter().filter(|name| !before.overwritten.contains(name)).cloned().collect();
+    if !overwritten.is_empty() {
+        reports.push(Report {
+            tooltip: Some("使用系统代理的应用不再经过 gpui-box"),
+            ..Report::new("系统代理被其他程序修改", overwritten.join("、"), None, Logs::Helper)
+        });
+    }
+    if before.settled && after.settled {
+        let added: Vec<_> = after.applied.iter().filter(|name| !before.applied.contains(name) && !before.overwritten.contains(name)).cloned().collect();
+        if !added.is_empty() {
+            reports.push(Report {
+                level: Level::Warning,
+                tooltip: Some("已设置系统代理"),
+                ..Report::new("新网络服务", added.join("、"), None, Logs::Helper)
+            });
+        }
+    }
+    let mut update = ProxyUpdate { reports, pending: None, failure: None };
+    if let Some(action) = pending {
+        if !after.error.is_empty() && after.error != action.error {
+            update.failure = Some((action.operation(), after.error.clone()));
+        } else if after.settled != action.on {
+            update.pending = Some(action);
+        }
+    } else if !after.error.is_empty() && after.error != before.error {
+        update.reports.push(Report::new("系统代理错误", after.error.clone(), None, Logs::Helper));
+    }
+    update
 }
 
 /// The tun inbounds a process just started without, with the tun switch on: all of the profile's
@@ -112,6 +174,148 @@ mod tests {
     use helper_api::proto;
 
     use super::*;
+
+    fn proxy(settled: bool, applied: &[&str], overwritten: &[&str], error: &str) -> SystemProxyState {
+        SystemProxyState {
+            settled,
+            applied: applied.iter().map(|s| (*s).into()).collect(),
+            overwritten: overwritten.iter().map(|s| (*s).into()).collect(),
+            error: error.into(),
+        }
+    }
+
+    #[test]
+    fn overwritten_services_are_reported_once_until_retaken() {
+        let owned = proxy(true, &["Wi-Fi", "以太网"], &[], "");
+        let lost = proxy(true, &[], &["Wi-Fi", "以太网"], "");
+        let reports = system_proxy(&owned, &lost, None).reports;
+        assert_eq!(reports, vec![Report {
+            level: Level::Error,
+            title: "系统代理被其他程序修改",
+            tooltip: Some("使用系统代理的应用不再经过 gpui-box"),
+            detail: "Wi-Fi、以太网".into(),
+            log: None,
+            logs: Logs::Helper,
+        }]);
+        assert!(system_proxy(&lost, &lost, None).reports.is_empty());
+        let more = proxy(true, &[], &["Wi-Fi", "以太网", "VPN"], "");
+        assert_eq!(system_proxy(&lost, &more, None).reports[0].detail, "VPN");
+        assert!(system_proxy(&lost, &owned, None).reports.is_empty());
+        assert_eq!(system_proxy(&owned, &lost, None).reports, reports);
+    }
+
+    #[test]
+    fn new_services_while_settled_are_one_warning() {
+        let before = proxy(true, &["Wi-Fi"], &[], "");
+        let after = proxy(true, &["Wi-Fi", "以太网", "VPN"], &[], "");
+        assert_eq!(system_proxy(&before, &after, None).reports, vec![Report {
+            level: Level::Warning,
+            title: "新网络服务",
+            tooltip: Some("已设置系统代理"),
+            detail: "以太网、VPN".into(),
+            log: None,
+            logs: Logs::Helper,
+        }]);
+        assert!(system_proxy(&after, &after, None).reports.is_empty());
+    }
+
+    #[test]
+    fn first_takeover_and_unsettled_updates_are_not_new_services() {
+        let off = proxy(false, &[], &[], "");
+        let on = proxy(true, &["Wi-Fi"], &[], "");
+        assert!(system_proxy(&off, &on, None).reports.is_empty());
+        assert!(system_proxy(&on, &proxy(false, &["VPN"], &[], ""), None).reports.is_empty());
+    }
+
+    #[test]
+    fn retaken_services_are_not_new_services() {
+        let before = proxy(true, &[], &["Wi-Fi"], "");
+        let after = proxy(true, &["Wi-Fi", "VPN"], &[], "");
+        let reports = system_proxy(&before, &after, None).reports;
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].detail, "VPN");
+    }
+
+    #[test]
+    fn new_background_errors_are_events_even_when_unsettled() {
+        for settled in [false, true] {
+            let before = proxy(settled, &[], &[], "系统代理旧错误");
+            let after = proxy(settled, &[], &[], "系统代理设置错误：失败");
+            let update = system_proxy(&before, &after, None);
+            assert_eq!(update.reports, vec![Report::new("系统代理错误", after.error.clone(), None, Logs::Helper)]);
+            assert_eq!(update.failure, None);
+            assert!(system_proxy(&after, &after, None).reports.is_empty());
+            let cleared = proxy(settled, &[], &[], "");
+            assert!(system_proxy(&after, &cleared, None).reports.is_empty());
+            assert_eq!(system_proxy(&cleared, &after, None).reports, update.reports);
+        }
+    }
+
+    #[test]
+    fn switch_errors_are_failure_toasts_and_take_priority_over_settled() {
+        for on in [false, true] {
+            let before = proxy(!on, &[], &[], "");
+            let after = proxy(on, &[], &[], "系统代理设置错误：失败");
+            let action = ProxyAction::new(on, Some(&before));
+            let operation = action.operation();
+            assert_eq!(operation, if on { "开启系统代理" } else { "关闭系统代理" });
+            let update = system_proxy(&before, &after, Some(action));
+            assert_eq!(update.failure, Some((operation, after.error.clone())));
+            assert!(update.reports.is_empty());
+            assert_eq!(update.pending, None);
+            assert!(system_proxy(&after, &after, update.pending).reports.is_empty());
+        }
+    }
+
+    #[test]
+    fn stale_error_at_toggle_time_is_not_the_switch_failure() {
+        let before = proxy(false, &[], &[], "系统代理旧错误");
+        let action = ProxyAction::new(true, Some(&before));
+        let waiting = system_proxy(&before, &before, Some(action.clone()));
+        assert_eq!(waiting.pending, Some(action));
+        assert!(waiting.reports.is_empty());
+        assert_eq!(waiting.failure, None);
+        // The old text can clear and return without becoming this action's error.
+        let cleared = proxy(false, &[], &[], "");
+        let waiting = system_proxy(&before, &cleared, waiting.pending);
+        let waiting = system_proxy(&cleared, &before, waiting.pending);
+        assert_eq!(waiting.failure, None);
+        assert!(waiting.reports.is_empty());
+        let settled = proxy(true, &[], &[], "系统代理旧错误");
+        let done = system_proxy(&before, &settled, waiting.pending);
+        assert_eq!(done.pending, None);
+        assert_eq!(done.failure, None);
+        assert!(done.reports.is_empty());
+    }
+
+    #[test]
+    fn switches_resolve_silently_at_the_requested_settled_state() {
+        for on in [false, true] {
+            let before = proxy(!on, &[], &[], "");
+            let action = ProxyAction::new(on, Some(&before));
+            let waiting = system_proxy(&before, &before, Some(action.clone()));
+            assert_eq!(waiting.pending, Some(action));
+            let after = proxy(on, &[], &[], "");
+            let done = system_proxy(&before, &after, waiting.pending);
+            assert_eq!(done.pending, None);
+            assert_eq!(done.failure, None);
+            assert!(done.reports.is_empty());
+        }
+    }
+
+    #[test]
+    fn apply_completion_drops_failed_or_already_satisfied_actions() {
+        for on in [false, true] {
+            let before = proxy(!on, &[], &[], "系统代理旧错误");
+            let action = ProxyAction::new(on, Some(&before));
+            assert_eq!(action.clone().applied(false, Some(&before)), None);
+            assert_eq!(action.clone().applied(false, None), None);
+            assert_eq!(action.clone().applied(true, Some(&before)), Some(action.clone()));
+            assert_eq!(action.clone().applied(true, None), Some(action.clone()));
+            let after = proxy(on, &[], &[], "系统代理旧错误");
+            assert_eq!(action.applied(true, Some(&after)), None);
+        }
+    }
 
     fn connected(state: CoreState, generation: u64, error: &str) -> Connection {
         let last_exit = proto::ExitInfo { signal: Some(9), stderr_tail: "INFO[0000] sing-box started".into(), ..Default::default() };

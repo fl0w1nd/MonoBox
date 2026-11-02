@@ -433,17 +433,10 @@ impl MainView {
             .children(m.connected().then_some(proxy_pill))
     }
 
-    /// The last action's result, and what is wrong with the system proxy,
-    /// floating at the bottom right of the page. A success goes away by itself; an error stays until closed.
+    /// The last action's result, floating at the bottom right of the page.
+    /// A success goes away by itself; an error stays until closed.
     fn toasts(&self, m: &Model, theme: &Theme) -> Option<impl IntoElement> {
-        let proxy = match (m.system_proxy_on(), &m.proxy) {
-            (true, Some(state)) if !state.overwritten.is_empty() => Some(format!("{}代理设置已被其他程序修改，使用系统代理的应用不再经过 gpui-box", app_state::format::spaced(&state.overwritten.join("、"), "的"))),
-            (true, Some(state)) if !state.error.is_empty() => Some(state.error.clone()),
-            _ => None,
-        };
-        if m.message.is_none() && proxy.is_none() {
-            return None;
-        }
+        m.message.as_ref()?;
         let toast = |id: SharedString, text: SharedString, error: bool, detail: Option<SharedString>, controls: Option<AnyElement>| {
             let label = detail.as_ref().map_or_else(|| text.clone(), |error| format!("{text}\n{error}").into());
             let (icon, color) = if error { (IconName::CircleX, theme.danger) } else { (IconName::CircleCheck, theme.success) };
@@ -515,7 +508,6 @@ impl MainView {
                 .bottom_10()
                 .items_end()
                 .gap_2()
-                .children(proxy.map(|text| toast("toast-proxy".into(), text.into(), true, None, None)))
                 .children(message),
         )
     }

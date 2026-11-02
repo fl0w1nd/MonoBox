@@ -28,8 +28,9 @@ pub struct Model {
     pub settings: Settings,
     pub list: Vec<Profile>,
     pub connection: Connection,
-    /// `None` while the switch is off.
+    /// `None` while no system proxy state is available.
     pub proxy: Option<SystemProxyState>,
+    proxy_action: Option<events::ProxyAction>,
     /// Where helperd put the tun inbound's DNS servers; `None` until connected.
     /// Traffic, groups and mode of the running core; empty while none runs.
     pub runtime: Snapshot,
@@ -157,7 +158,19 @@ impl Model {
                 m.refresh_work_dir(cx);
             }
         });
-        mirror(helper.system_proxy(), cx, |m, p, _| m.proxy = p);
+        mirror(helper.system_proxy(), cx, |m, p, _| {
+            if let Some(after) = &p {
+                let update = events::system_proxy(m.proxy.as_ref().unwrap_or(&SystemProxyState::default()), after, m.proxy_action.take());
+                m.proxy_action = update.pending;
+                for report in update.reports {
+                    m.record(format::now_ms(), report);
+                }
+                if let Some((operation, error)) = update.failure {
+                    m.fail(operation, error);
+                }
+            }
+            m.proxy = p;
+        });
         mirror(core.snapshot(), cx, |m, s, _| m.runtime = s);
         watch_changes(core.connections(), cx);
         let mut settings = profiles.settings();
@@ -169,6 +182,7 @@ impl Model {
         let mut model = Self {
             connection: helper.connection().borrow().clone(),
             proxy: None,
+            proxy_action: None,
             runtime: Snapshot::default(),
             connections: core.connections(),
             logs: core.logs(),
@@ -600,7 +614,7 @@ impl Model {
         self.select(id, cx);
         if self.running() {
             let name = self.selected_profile().map(|p| p.name.clone()).unwrap_or_default();
-            self.apply(self.switches(), true, format!("切换配置 {name}"), cx);
+            self.apply(self.switches(), true, format!("切换配置 {name}"), None, cx);
         }
     }
 
@@ -852,7 +866,7 @@ impl Model {
     /// After a profile's content changed: the core reloads it if it is the one running.
     fn reload_if_running(&mut self, id: ProfileId, operation: String, cx: &mut Context<Self>) {
         if self.settings.selected == Some(id) && self.running() {
-            self.apply(self.switches(), true, operation, cx);
+            self.apply(self.switches(), true, operation, None, cx);
         }
     }
 
@@ -923,7 +937,11 @@ impl Model {
     /// Sends `switches` with the settings, and with the selected profile when `switch_to` or when no
     /// core runs or starts; otherwise helperd keeps the profile it runs. helperd starts, replaces or
     /// stops the core, and keeps the switches.
-    fn apply(&mut self, switches: Switches, switch_to: bool, operation: String, cx: &mut Context<Self>) {
+    fn apply(&mut self, switches: Switches, switch_to: bool, operation: String, proxy_action: Option<events::ProxyAction>, cx: &mut Context<Self>) {
+        let proxy_switch = proxy_action.is_some();
+        if proxy_switch {
+            self.proxy_action = proxy_action;
+        }
         let profile = if !(switches.system_proxy || switches.tun) || !(switch_to || !self.running()) {
             Ok(None)
         } else if let Some(id) = self.settings.selected {
@@ -934,9 +952,16 @@ impl Model {
         match profile {
             Ok(profile) => {
                 let call = self.helper.apply(profile, &self.settings.overrides, switches);
-                self.run(call, operation, cx);
+                self.run(call, operation, cx, move |m, succeeded| {
+                    if proxy_switch {
+                        m.proxy_action = m.proxy_action.take().and_then(|action| action.applied(succeeded, m.proxy.as_ref()));
+                    }
+                });
             }
             Err(error) => {
+                if proxy_switch {
+                    self.proxy_action = None;
+                }
                 self.fail(operation, error);
                 cx.notify();
             }
@@ -946,14 +971,15 @@ impl Model {
     /// The system proxy switch; the core runs while it or the tun switch is on.
     pub fn set_system_proxy(&mut self, on: bool, cx: &mut Context<Self>) {
         let switches = Switches { system_proxy: on, ..self.switches() };
-        self.apply(switches, false, if on { "开启系统代理" } else { "关闭系统代理" }.into(), cx);
+        let action = events::ProxyAction::new(on, self.proxy.as_ref());
+        self.apply(switches, false, action.operation().into(), Some(action), cx);
     }
 
     /// The tun switch; a running core is replaced, with the profile it runs and every setting as it
     /// is now.
     pub fn set_tun(&mut self, on: bool, cx: &mut Context<Self>) {
         let switches = Switches { tun: on, ..self.switches() };
-        self.apply(switches, false, if on { "开启虚拟网卡" } else { "关闭虚拟网卡" }.into(), cx);
+        self.apply(switches, false, if on { "开启虚拟网卡" } else { "关闭虚拟网卡" }.into(), None, cx);
     }
 
     /// The tun inbound's settings: a running core with the tun switch on is replaced right away.
@@ -961,7 +987,7 @@ impl Model {
         let before = self.settings.overrides.tun.clone();
         self.set_overrides(|o| change(&mut o.tun), cx);
         if self.settings.overrides.tun != before && self.tun_on() && self.running() {
-            self.apply(self.switches(), false, "应用虚拟网卡设置".into(), cx);
+            self.apply(self.switches(), false, "应用虚拟网卡设置".into(), None, cx);
         }
     }
 
@@ -1181,6 +1207,7 @@ impl Model {
         call: impl Future<Output = Result<T, String>> + 'static,
         operation: impl Into<SharedString>,
         cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, bool) + 'static,
     ) {
         let operation = operation.into();
         self.busy = true;
@@ -1190,6 +1217,7 @@ impl Model {
             let result = call.await;
             this.update(cx, |m, cx| {
                 m.busy = false;
+                done(m, result.is_ok());
                 if let Err(error) = result {
                     m.fail(operation, error);
                 }
