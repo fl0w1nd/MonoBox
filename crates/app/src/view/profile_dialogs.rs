@@ -68,7 +68,7 @@ pub fn open_content(model: Entity<Model>, id: ProfileId, window: &mut Window, cx
     let content = match model.read(cx).read_profile(id) {
         Ok(content) => content,
         Err(error) => {
-            model.update(cx, |m, cx| m.show_error(error, cx));
+            model.update(cx, |m, cx| m.show_error(if m.profile(id).is_some_and(|p| p.editable()) { "编辑内容" } else { "查看内容" }, error, cx));
             return;
         }
     };
@@ -147,6 +147,8 @@ pub struct ProfileForm {
     file: Option<PathBuf>,
     auto_update: bool,
     error: Option<SharedString>,
+    missing_url: bool,
+    missing_file: bool,
     busy: bool,
     task: Option<Task<()>>,
     /// The body's height, for centering the dialog.
@@ -173,6 +175,13 @@ impl ProfileForm {
             })
             .detach();
         }
+        cx.subscribe(&url, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.missing_url = false;
+                cx.notify();
+            }
+        })
+        .detach();
         let initial_height = match (editing.is_some(), remote.is_some()) {
             (false, _) => 172.,
             (true, false) => 128.,
@@ -189,6 +198,8 @@ impl ProfileForm {
             file: None,
             auto_update: remote.as_ref().is_none_or(|r| r.auto_update),
             error: None,
+            missing_url: false,
+            missing_file: false,
             busy: false,
             task: None,
             height: Rc::new(Cell::new(initial_height)),
@@ -202,6 +213,7 @@ impl ProfileForm {
             let Some(path) = paths.pop() else { return };
             this.update(cx, |this, cx| {
                 this.file = Some(path);
+                this.missing_file = false;
                 this.error = None;
                 cx.notify();
             })
@@ -231,7 +243,9 @@ impl ProfileForm {
             Err(_) => DEFAULT_INTERVAL_MINUTES,
         };
         if self.remote && url.is_empty() {
-            return self.show_error("URL 为空".into(), cx);
+            self.missing_url = true;
+            cx.notify();
+            return;
         }
 
         let settings = RemoteSettings { url, auto_update: self.auto_update, interval_minutes: interval };
@@ -242,7 +256,11 @@ impl ProfileForm {
             let kind = match (self.remote, self.from_file, self.file.clone()) {
                 (true, _, _) => NewKind::Remote(settings),
                 (false, true, Some(path)) => NewKind::File(path),
-                (false, true, None) => return self.show_error("未选择文件".into(), cx),
+                (false, true, None) => {
+                    self.missing_file = true;
+                    cx.notify();
+                    return;
+                }
                 (false, false, _) => NewKind::Blank,
             };
             let task = self.model.update(cx, |m, cx| m.create(NewProfile { name, kind }, cx));
@@ -311,6 +329,9 @@ impl ProfileForm {
                 .gap_2()
                 .child(choose)
                 .children(file_name.map(|n| div().flex_1().min_w_0().truncate().text_sm().font_family(mono).child(n)));
+            let control = v_flex().gap_1().child(control).children(self.missing_file.then(|| {
+                div().text_xs().text_color(cx.theme().danger).child("缺少文件")
+            }));
             fields.push(field("文件", control, cx).into_any_element());
         }
         fields
@@ -333,7 +354,9 @@ impl ProfileForm {
             .child(div().w(px(84.)).child(text_input(&self.interval, cx).disabled(!self.auto_update)))
             .child(div().text_sm().text_color(muted).child(format!("分钟（最少 {MIN_INTERVAL_MINUTES}）")));
         let mut fields = vec![
-            field("URL", text_input(&self.url, cx), cx).into_any_element(),
+            field("URL", v_flex().gap_1().child(text_input(&self.url, cx)).children(self.missing_url.then(|| {
+                div().text_xs().text_color(cx.theme().danger).child("缺少 URL")
+            })), cx).into_any_element(),
             field("自动更新", h_flex().child(switch), cx).into_any_element(),
             field("更新间隔", interval, cx).into_any_element(),
         ];

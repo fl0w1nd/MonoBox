@@ -196,16 +196,14 @@ fn none_or_joined(list: &[String]) -> String {
     if list.is_empty() { "无".to_owned() } else { list.join(", ") }
 }
 
-fn copy_button(id: &'static str, text: String, model: &Entity<Model>, cx: &App) -> Button {
-    let model = model.clone();
+fn copy_button(id: &'static str, text: String, cx: &App) -> Button {
     quiet_button(id, cx).xsmall().icon(Icon::new(IconName::Copy)).on_click(move |_, _, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-        model.update(cx, |m, cx| m.copied(&text, cx));
     })
 }
 
 /// `127.0.0.1:port`, and the LAN address when it listens there too, each in a recessed slot with a copy button.
-fn addresses(id: &'static str, scheme: &str, port: u16, lan: bool, model: &Entity<Model>, theme: &Theme, cx: &App) -> impl IntoElement {
+fn addresses(id: &'static str, scheme: &str, port: u16, lan: bool, theme: &Theme, cx: &App) -> impl IntoElement {
     let mut list = vec![format!("{scheme}127.0.0.1:{port}")];
     if let (true, Some(ip)) = (lan, lan_ip()) {
         list.push(format!("{scheme}{ip}:{port}"));
@@ -222,7 +220,7 @@ fn addresses(id: &'static str, scheme: &str, port: u16, lan: bool, model: &Entit
             .border_color(theme.border.opacity(0.65))
             .bg(theme.foreground.opacity(0.035))
             .child(div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(address.clone()))
-            .child(copy_button(if i == 0 { "copy-local" } else { "copy-lan" }, address, model, cx))
+            .child(copy_button(if i == 0 { "copy-local" } else { "copy-lan" }, address, cx))
     }))
 }
 
@@ -343,7 +341,7 @@ fn local_proxy(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme,
         .role(Role::Group)
         .aria_label("系统代理")
         .child(section_header(AnyIcon::EthernetPort, inbound_color(), "系统代理", None))
-        .child(setting_row("地址", addresses("proxy-address", "", port, lan, model, theme, cx), theme))
+        .child(setting_row("地址", addresses("proxy-address", "", port, lan, theme, cx), theme))
         .child(setting(
             "端口",
             div().w(px(FIELD_WIDTH)).child(text_input(&inputs.proxy_port, cx)),
@@ -391,11 +389,9 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
                 .icon(Icon::new(IconName::Copy))
                 .tooltip("复制密钥")
                 .on_click({
-                    let model = model.clone();
                     let text = o.api.secret.clone();
                     move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                        model.update(cx, |m, cx| m.copied(&text, cx));
                     }
                 }),
         )
@@ -405,7 +401,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         .role(Role::Group)
         .aria_label("API")
         .child(section_header(AnyIcon::Globe, up_color(), "API", None))
-        .child(setting_row("地址", addresses("api-address", "http://", port, lan, model, theme, cx), theme))
+        .child(setting_row("地址", addresses("api-address", "http://", port, lan, theme, cx), theme))
         .child(setting(
             "端口",
             div().w(px(FIELD_WIDTH)).child(text_input(&inputs.api_port, cx)),

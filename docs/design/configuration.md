@@ -56,7 +56,7 @@ GUI 管理用户的 sing-box 配置（profile）。实现：`crates/app-state/sr
 - 到期条件：`auto_update` 为 true，且距 `max(last_updated, 上次失败时间)` 不少于间隔。
 - 间隔：`interval_minutes` 为 0 取 60；小于 15 取 15。
 - 内容未变不写文件；`last_updated` 照常更新。
-- 失败记录在内存（时间、原因），在列表行显示；手动更新的结果另以浮层显示。
+- 失败记录在内存（时间、原因），在列表行显示；手动更新失败时另以浮层显示操作与错误原文。
 - GUI 未运行时不更新。
 
 ## 运行中的配置变更

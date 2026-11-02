@@ -325,11 +325,6 @@ impl LogsView {
         let started_at = self.started_at(cx);
         let text = lines.iter().map(|l| l.to_plain(started_at)).collect::<Vec<_>>().join("\n");
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        let n = lines.len();
-        self.model.update(cx, |m, cx| {
-            m.say(format!("已复制 {} 行", count(n)), cx);
-            cx.notify();
-        });
     }
 
     /// Every line shown, to a file the user picks.
@@ -341,30 +336,20 @@ impl LogsView {
         let name = format!("sing-box-{}.log", format::file_stamp(format::now_ms()));
         let path = cx.prompt_for_new_path(&app_state::paths::downloads(), Some(&name));
         let model = self.model.clone();
-        let n = lines.len();
         cx.spawn(async move |_, cx| {
             let path = match path.await {
                 Ok(Ok(Some(path))) => path,
                 Ok(Ok(None)) | Err(_) => return,
                 Ok(Err(error)) => {
-                    model.update(cx, |m, cx| m.show_error(format!("导出失败：{error}"), cx));
+                    model.update(cx, |m, cx| m.show_error("导出", error, cx));
                     return;
                 }
             };
-            let written = cx.background_spawn({
-                let path = path.clone();
-                async move { std::fs::write(&path, text) }
-            });
+            let written = cx.background_spawn(async move { std::fs::write(&path, text) });
             let result = written.await;
-            model
-                .update(cx, |m, cx| match result {
-                    Ok(()) => {
-                        let file = path.file_name().map_or_else(|| path.display().to_string(), |f| f.to_string_lossy().into_owned());
-                        m.say(format!("已导出 {} 行到 {file}", count(n)), cx);
-                        cx.notify();
-                    }
-                    Err(error) => m.show_error(format!("导出失败：{error}"), cx),
-                });
+            if let Err(error) = result {
+                model.update(cx, |m, cx| m.show_error("导出", error, cx));
+            }
         })
         .detach();
     }

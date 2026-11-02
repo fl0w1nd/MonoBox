@@ -31,7 +31,7 @@ use app_state::helper::Connection;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
+    Animation, AnimationExt, AnyElement, AppContext, ClipboardItem, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
     Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use helper_api::proto::{self, CoreState};
@@ -437,19 +437,20 @@ impl MainView {
     /// floating at the bottom right of the page. A success goes away by itself; an error stays until closed.
     fn toasts(&self, m: &Model, theme: &Theme) -> Option<impl IntoElement> {
         let proxy = match (m.system_proxy_on(), &m.proxy) {
-            (true, Some(state)) if !state.overwritten.is_empty() => Some(format!("系统代理：{}代理设置已被其他程序修改，使用系统代理的应用不再经过 gpui-box", app_state::format::spaced(&state.overwritten.join("、"), "的"))),
-            (true, Some(state)) if !state.error.is_empty() => Some(format!("系统代理：{}", state.error)),
+            (true, Some(state)) if !state.overwritten.is_empty() => Some(format!("{}代理设置已被其他程序修改，使用系统代理的应用不再经过 gpui-box", app_state::format::spaced(&state.overwritten.join("、"), "的"))),
+            (true, Some(state)) if !state.error.is_empty() => Some(state.error.clone()),
             _ => None,
         };
         if m.message.is_none() && proxy.is_none() {
             return None;
         }
-        let toast = |id: SharedString, text: SharedString, error: bool, close: Option<AnyElement>| {
+        let toast = |id: SharedString, text: SharedString, error: bool, detail: Option<SharedString>, controls: Option<AnyElement>| {
+            let label = detail.as_ref().map_or_else(|| text.clone(), |error| format!("{text}\n{error}").into());
             let (icon, color) = if error { (IconName::CircleX, theme.danger) } else { (IconName::CircleCheck, theme.success) };
             h_flex()
                 .id(id.clone())
                 .role(Role::Status)
-                .aria_label(text.clone())
+                .aria_label(label)
                 .relative()
                 .max_w(px(420.))
                 .min_h(px(40.))
@@ -464,8 +465,9 @@ impl MainView {
                 .shadow_lg()
                 .text_sm()
                 .child(div().flex_shrink_0().text_color(color).child(Icon::new(icon).size(px(16.))))
-                .child(div().min_w_0().child(text))
-                .children(close)
+                .child(v_flex().min_w_0().gap_1().child(div().font_weight(FontWeight::NORMAL).child(text))
+                    .children(detail.map(|error| div().text_color(theme.muted_foreground).child(error))))
+                .children(controls)
                 .with_animation(
                     id,
                     Animation::new(Duration::from_millis(180)).with_easing(|t: f32| 1. - (1. - t).powi(3)),
@@ -473,9 +475,22 @@ impl MainView {
                 )
         };
         let message = m.message.as_ref().map(|msg| {
-            let close = msg.error.then(|| {
+            let controls = msg.error.as_ref().map(|error| {
+                let error = error.clone();
                 let model = self.model.clone();
-                div()
+                let copy = div()
+                    .id("toast-copy")
+                    .role(Role::Button)
+                    .aria_label("复制")
+                    .flex_shrink_0()
+                    .p_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .text_color(theme.muted_foreground)
+                    .hover(|s| s.bg(theme.list_hover))
+                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(error.to_string())))
+                    .child("复制");
+                let close = div()
                     .id("toast-close")
                     .role(Role::Button)
                     .aria_label("关闭")
@@ -487,10 +502,10 @@ impl MainView {
                     .text_color(theme.muted_foreground)
                     .hover(|s| s.bg(theme.list_hover))
                     .on_click(move |_, _, cx| model.update(cx, |m, cx| m.dismiss_message(cx)))
-                    .child(Icon::new(IconName::Close).size(px(14.)))
-                    .into_any_element()
+                    .child(Icon::new(IconName::Close).size(px(14.)));
+                h_flex().flex_shrink_0().gap_1().child(copy).child(close).into_any_element()
             });
-            toast(SharedString::from(format!("toast-{}", msg.id)), msg.text.clone(), msg.error, close)
+            toast(SharedString::from(format!("toast-{}", msg.id)), msg.text.clone(), msg.error.is_some(), msg.error.clone(), controls)
         });
         Some(
             v_flex()
@@ -500,7 +515,7 @@ impl MainView {
                 .bottom_10()
                 .items_end()
                 .gap_2()
-                .children(proxy.map(|text| toast("toast-proxy".into(), text.into(), true, None)))
+                .children(proxy.map(|text| toast("toast-proxy".into(), text.into(), true, None, None)))
                 .children(message),
         )
     }

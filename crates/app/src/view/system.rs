@@ -101,6 +101,11 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
     let busy = m.helper_action.is_some() || m.bundled.is_none();
     let model_ = model.clone();
     let needs_primary = !installed || outdated.any();
+    let operation = match (installed, outdated.any()) {
+        (false, _) => "安装 GPUI-Box Helper",
+        (true, true) => "更新 GPUI-Box Helper",
+        (true, false) => "重新安装 GPUI-Box Helper",
+    };
     let install = if needs_primary {
         primary_button("helper-install")
     } else {
@@ -113,7 +118,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
     })
     .loading(m.helper_action == Some(HelperAction::Install))
     .disabled(busy)
-    .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.install_helper(cx)));
+    .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.install_helper(operation, cx)));
 
     let model_ = model.clone();
     let restart = action_button("helper-restart", cx)

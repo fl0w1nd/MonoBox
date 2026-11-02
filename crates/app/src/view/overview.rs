@@ -367,9 +367,9 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         Connection::Unreachable(error) => Some(error.clone()),
         _ => None,
     };
-    let (icon, color, title, action) = match unreachable {
-        Some(_) => (AnyIcon::TriangleAlert, theme.warning, "GPUI-Box Helper 未连接", "重新安装"),
-        None => (AnyIcon::ShieldCheck, sky_color(), "安装 GPUI-Box Helper", "安装"),
+    let (icon, color, title, action, operation) = match unreachable {
+        Some(_) => (AnyIcon::TriangleAlert, theme.warning, "GPUI-Box Helper 未连接", "重新安装", "重新安装 GPUI-Box Helper"),
+        None => (AnyIcon::ShieldCheck, sky_color(), "安装 GPUI-Box Helper", "安装", "安装 GPUI-Box Helper"),
     };
     let label = if m.helper_action == Some(crate::model::HelperAction::Install) { "安装中…" } else { action };
     let can_install = m.helper_action.is_none() && m.bundled.is_some();
@@ -379,7 +379,7 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         .role(Role::Button)
         .aria_label(label)
         .when(can_install, |el| el.active(|s| s.bg(super::widgets::sky_pressed().blend(gpui_kit::black().opacity(0.08)))))
-        .when(can_install, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.install_helper(cx))));
+        .when(can_install, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.install_helper(operation, cx))));
 
     let panel = v_flex()
         .w(px(PANEL_WIDTH))
@@ -534,7 +534,7 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
         (false, _) => "HTTP · SOCKS5".into(),
     };
     let copy = {
-        let (model, address) = (model.clone(), address.clone());
+        let address = address.clone();
         div()
             .id("copy-proxy-address")
             .role(Role::Button)
@@ -548,7 +548,6 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(address.clone()));
-                model.update(cx, |m, cx| m.copied(&address, cx));
             })
             .child(Icon::new(IconName::Copy).size(px(13.)))
     };

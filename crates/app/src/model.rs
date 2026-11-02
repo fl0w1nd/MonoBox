@@ -126,13 +126,13 @@ pub struct RemoteSettings {
 #[derive(Clone)]
 pub struct Message {
     pub text: SharedString,
-    pub error: bool,
+    pub error: Option<SharedString>,
     /// Tells a message from an earlier one with the same text, so the toast enters again.
     pub id: u64,
 }
 
 impl Message {
-    fn new(text: SharedString, error: bool) -> Self {
+    fn new(text: SharedString, error: Option<SharedString>) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Self { text, error, id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
     }
@@ -281,11 +281,8 @@ impl Model {
             this.update(cx, |m, cx| {
                 m.busy = false;
                 match result {
-                    Ok(dir) => {
-                        m.work_dir = Some(Ok(dir));
-                        m.say("已清空工作目录", cx);
-                    }
-                    Err(error) => m.fail(error),
+                    Ok(dir) => m.work_dir = Some(Ok(dir)),
+                    Err(error) => m.fail("清空工作目录", error),
                 }
                 cx.notify();
             })
@@ -354,7 +351,7 @@ impl Model {
                 Err(error) => {
                     m.quitting = false;
                     m.busy = false;
-                    m.fail(format!("退出失败：{error}"));
+                    m.fail("退出", error);
                     cx.notify();
                     let model = cx.entity();
                     cx.defer(move |cx| crate::show_window(model, cx));
@@ -542,13 +539,13 @@ impl Model {
 
     fn save_settings(&mut self) {
         if let Err(error) = self.profiles.save_settings(&self.settings) {
-            self.fail(error.to_string());
+            self.fail("保存设置", error);
         }
     }
 
     /// Shows a success message for a few seconds.
-    pub fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        let message = Message::new(text.into(), false);
+    fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let message = Message::new(text.into(), None);
         let id = message.id;
         self.message = Some(message);
         cx.spawn(async move |this, cx| {
@@ -564,15 +561,16 @@ impl Model {
         .detach();
     }
 
-    fn fail(&mut self, text: impl Into<SharedString>) {
-        let text = text.into();
-        tracing::warn!(%text, "action failed");
-        self.message = Some(Message::new(text, true));
+    fn fail(&mut self, operation: impl Into<SharedString>, error: impl ToString) {
+        let operation = operation.into();
+        let error = error.to_string();
+        tracing::warn!(%operation, %error, "action failed");
+        self.message = Some(Message::new(format::spaced(&operation, "失败").into(), Some(error.into())));
     }
 
     /// Shows an error until it is closed.
-    pub fn show_error(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.fail(text);
+    pub fn show_error(&mut self, operation: impl Into<SharedString>, error: impl ToString, cx: &mut Context<Self>) {
+        self.fail(operation, error);
         cx.notify();
     }
 
@@ -584,18 +582,13 @@ impl Model {
 
     pub fn dismiss_failure(&mut self, cx: &mut Context<Self>) {
         let call = self.helper.clear_error();
-        self.report(async move { call.await.map(drop) }, cx);
+        self.report("关闭", async move { call.await.map(drop) }, cx);
     }
 
     pub fn select(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         self.settings.selected = Some(id);
         self.save_settings();
         self.refresh_preview(cx);
-        cx.notify();
-    }
-
-    pub fn copied(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.say(format!("已复制 {text}"), cx);
         cx.notify();
     }
 
@@ -607,7 +600,7 @@ impl Model {
         self.select(id, cx);
         if self.running() {
             let name = self.selected_profile().map(|p| p.name.clone()).unwrap_or_default();
-            self.apply(self.switches(), true, format!("已切换到 {name}"), cx);
+            self.apply(self.switches(), true, format!("切换配置 {name}"), cx);
         }
     }
 
@@ -633,15 +626,13 @@ impl Model {
         for path in paths {
             match self.profiles.import(&path, None) {
                 Ok(id) => imported.push(id),
-                Err(error) => self.fail(format!("{} 导入失败：{error}", path.display())),
+                Err(error) => self.fail(format!("导入 {}", path.display()), error),
             }
         }
         self.reload(cx);
         if let Some(&first) = imported.first() {
-            let names: Vec<_> = imported.iter().filter_map(|id| self.profile(*id)).map(|p| p.name.clone()).collect();
             self.settings.selected = Some(first);
             self.save_settings();
-            self.say(format!("已导入 {}", names.join("、")), cx);
         }
         cx.notify();
     }
@@ -688,8 +679,6 @@ impl Model {
     fn created(&mut self, result: Result<ProfileId, String>, cx: &mut Context<Self>) -> Result<ProfileId, String> {
         let id = result?;
         self.reload(cx);
-        let name = self.profile(id).map(|p| p.name.clone()).unwrap_or_default();
-        self.say(format!("已创建 {name}"), cx);
         self.pick_profile(id, cx);
         cx.notify();
         Ok(id)
@@ -719,7 +708,7 @@ impl Model {
             this.update(cx, |m, cx| {
                 m.update_errors.remove(&id);
                 m.edited(id, &name, source(format::now_ms()), Some(&text), cx)?;
-                m.reload_if_running(id, cx);
+                m.reload_if_running(id, "保存".into(), cx);
                 Ok(())
             })
             .map_err(|e| e.to_string())?
@@ -727,9 +716,8 @@ impl Model {
     }
 
     fn edited(&mut self, id: ProfileId, name: &str, source: Source, download: Option<&str>, cx: &mut Context<Self>) -> Result<(), String> {
-        let name = self.profiles.edit(id, name, source, download).map_err(|e| e.to_string())?;
+        self.profiles.edit(id, name, source, download).map_err(|e| e.to_string())?;
         self.reload(cx);
-        self.say(format!("已保存 {name}"), cx);
         cx.notify();
         Ok(())
     }
@@ -747,9 +735,7 @@ impl Model {
             this.update(cx, |m, cx| {
                 m.profiles.write(id, &content).map_err(|e| e.to_string())?;
                 m.reload(cx);
-                let name = m.profile(id).map(|p| p.name.clone()).unwrap_or_default();
-                m.say(format!("已保存 {name}"), cx);
-                m.reload_if_running(id, cx);
+                m.reload_if_running(id, "保存".into(), cx);
                 cx.notify();
                 Ok(())
             })
@@ -782,7 +768,7 @@ impl Model {
         Some(format!("http://127.0.0.1:{}", self.proxy_port()))
     }
 
-    /// Downloads a remote profile again. `manual` reports the result as a toast; an automatic
+    /// Downloads a remote profile again. `manual` reports a failure as a toast; an automatic
     /// update only records a failure, shown on its row.
     pub fn update_remote(&mut self, id: ProfileId, manual: bool, cx: &mut Context<Self>) {
         let Some(remote) = self.profile(id).and_then(Profile::remote).cloned() else { return };
@@ -807,18 +793,15 @@ impl Model {
                     Ok(changed) => {
                         m.update_errors.remove(&id);
                         tracing::info!(name, changed, "updated remote profile");
-                        if manual {
-                            m.say(if changed { format!("已更新 {name}") } else { format!("{name} 未变更") }, cx);
-                        }
                         if changed {
-                            m.reload_if_running(id, cx);
+                            m.reload_if_running(id, format!("更新 {name}"), cx);
                         }
                     }
                     Err(error) => {
                         tracing::warn!(name, %error, "updating remote profile");
                         m.update_errors.insert(id, UpdateError { at: format::now_ms(), text: error.clone().into() });
                         if manual {
-                            m.fail(format!("{name} 更新失败：{error}"));
+                            m.fail(format!("更新 {name}"), error);
                         }
                     }
                 }
@@ -867,39 +850,32 @@ impl Model {
     }
 
     /// After a profile's content changed: the core reloads it if it is the one running.
-    fn reload_if_running(&mut self, id: ProfileId, cx: &mut Context<Self>) {
+    fn reload_if_running(&mut self, id: ProfileId, operation: String, cx: &mut Context<Self>) {
         if self.settings.selected == Some(id) && self.running() {
-            let name = self.profile(id).map(|p| p.name.clone()).unwrap_or_default();
-            self.apply(self.switches(), true, format!("已重新加载 {name}"), cx);
+            self.apply(self.switches(), true, operation, cx);
         }
     }
 
     /// Copies a profile into a new local one, right after it.
     pub fn duplicate(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         match self.profiles.duplicate(id) {
-            Ok(copy) => {
-                self.reload(cx);
-                let name = self.profile(copy).map(|p| p.name.clone()).unwrap_or_default();
-                self.say(format!("已创建 {name}"), cx);
-            }
-            Err(error) => self.fail(error.to_string()),
+            Ok(_) => self.reload(cx),
+            Err(error) => self.fail("复制为新配置", error),
         }
         cx.notify();
     }
 
     pub fn place(&mut self, id: ProfileId, place: Place, cx: &mut Context<Self>) {
         if let Err(error) = self.profiles.place(id, place) {
-            self.fail(error.to_string());
+            self.fail("移动", error);
         }
         self.reload(cx);
         cx.notify();
     }
 
     pub fn remove(&mut self, id: ProfileId, cx: &mut Context<Self>) {
-        let name = self.profile(id).map(|p| p.name.clone()).unwrap_or_default();
-        match self.profiles.remove(id) {
-            Ok(()) => self.say(format!("已删除 {name}"), cx),
-            Err(error) => self.fail(error.to_string()),
+        if let Err(error) = self.profiles.remove(id) {
+            self.fail("删除", error);
         }
         self.reload(cx);
         cx.notify();
@@ -913,9 +889,8 @@ impl Model {
             let Ok(Ok(Some(path))) = path.await else { return };
             let result = std::fs::write(&path, content);
             this.update(cx, |m, cx| {
-                match result {
-                    Ok(()) => m.say(format!("已导出到 {}", path.display()), cx),
-                    Err(error) => m.fail(format!("导出失败：{error}")),
+                if let Err(error) = result {
+                    m.fail("导出", error);
                 }
                 cx.notify();
             })
@@ -933,7 +908,7 @@ impl Model {
         match paths::reveal(&path) {
             Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
             Err(error) => {
-                self.fail(format!("打开失败：{}：{error}", path.display()));
+                self.fail(format!("打开 {}", path.display()), error);
                 cx.notify();
             }
         }
@@ -942,14 +917,13 @@ impl Model {
     pub fn copy_url(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         let Some(url) = self.profile(id).and_then(Profile::remote).map(|r| r.url.clone()) else { return };
         cx.write_to_clipboard(ClipboardItem::new_string(url));
-        self.say("已复制订阅链接", cx);
         cx.notify();
     }
 
     /// Sends `switches` with the settings, and with the selected profile when `switch_to` or when no
     /// core runs or starts; otherwise helperd keeps the profile it runs. helperd starts, replaces or
     /// stops the core, and keeps the switches.
-    fn apply(&mut self, switches: Switches, switch_to: bool, done: String, cx: &mut Context<Self>) {
+    fn apply(&mut self, switches: Switches, switch_to: bool, operation: String, cx: &mut Context<Self>) {
         let profile = if !(switches.system_proxy || switches.tun) || !(switch_to || !self.running()) {
             Ok(None)
         } else if let Some(id) = self.settings.selected {
@@ -960,10 +934,10 @@ impl Model {
         match profile {
             Ok(profile) => {
                 let call = self.helper.apply(profile, &self.settings.overrides, switches);
-                self.run(call, done, cx);
+                self.run(call, operation, cx);
             }
             Err(error) => {
-                self.fail(error);
+                self.fail(operation, error);
                 cx.notify();
             }
         }
@@ -972,14 +946,14 @@ impl Model {
     /// The system proxy switch; the core runs while it or the tun switch is on.
     pub fn set_system_proxy(&mut self, on: bool, cx: &mut Context<Self>) {
         let switches = Switches { system_proxy: on, ..self.switches() };
-        self.apply(switches, false, if on { "已开启系统代理" } else { "已关闭系统代理" }.into(), cx);
+        self.apply(switches, false, if on { "开启系统代理" } else { "关闭系统代理" }.into(), cx);
     }
 
     /// The tun switch; a running core is replaced, with the profile it runs and every setting as it
     /// is now.
     pub fn set_tun(&mut self, on: bool, cx: &mut Context<Self>) {
         let switches = Switches { tun: on, ..self.switches() };
-        self.apply(switches, false, if on { "已开启虚拟网卡" } else { "已关闭虚拟网卡" }.into(), cx);
+        self.apply(switches, false, if on { "开启虚拟网卡" } else { "关闭虚拟网卡" }.into(), cx);
     }
 
     /// The tun inbound's settings: a running core with the tun switch on is replaced right away.
@@ -987,7 +961,7 @@ impl Model {
         let before = self.settings.overrides.tun.clone();
         self.set_overrides(|o| change(&mut o.tun), cx);
         if self.settings.overrides.tun != before && self.tun_on() && self.running() {
-            self.apply(self.switches(), false, "已应用虚拟网卡设置".into(), cx);
+            self.apply(self.switches(), false, "应用虚拟网卡设置".into(), cx);
         }
     }
 
@@ -1011,54 +985,55 @@ impl Model {
 
     pub fn select_outbound(&mut self, group: &str, item: &str, cx: &mut Context<Self>) {
         let call = self.core.select(group.to_owned(), item.to_owned());
-        self.report(call, cx);
+        self.report(format!("选择 {group} {item}"), call, cx);
     }
 
     pub fn url_test(&mut self, tag: &str, cx: &mut Context<Self>) {
         let call = self.core.url_test(tag.to_owned());
-        self.report(call, cx);
+        self.report(format!("测速 {tag}"), call, cx);
     }
 
     pub fn toggle_group(&mut self, group: &str, cx: &mut Context<Self>) {
         let expanded = self.runtime.groups.iter().any(|g| g.tag == group && g.expanded);
         let call = self.core.set_expanded(group.to_owned(), !expanded);
-        self.report(call, cx);
+        self.report(format!("{} {group}", if expanded { "收起" } else { "展开" }), call, cx);
     }
 
     pub fn set_all_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
         let tags: Vec<_> = self.runtime.groups.iter().filter(|g| g.expanded != expanded).map(|g| g.tag.clone()).collect();
         for tag in tags {
             let call = self.core.set_expanded(tag, expanded);
-            self.report(call, cx);
+            self.report(if expanded { "全部展开" } else { "全部收起" }, call, cx);
         }
     }
 
     pub fn set_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
         let call = self.core.set_mode(mode.to_owned());
-        self.report(call, cx);
+        self.report("切换模式", call, cx);
     }
 
     pub fn close_connection(&mut self, id: &str, cx: &mut Context<Self>) {
         let call = self.core.close_connection(id.to_owned());
-        self.report(call, cx);
+        self.report("断开", call, cx);
     }
 
     pub fn close_all_connections(&mut self, cx: &mut Context<Self>) {
         let call = self.core.close_all_connections();
-        self.report(call, cx);
+        self.report("全部断开", call, cx);
     }
 
     pub fn clear_logs(&mut self, cx: &mut Context<Self>) {
         let call = self.core.clear_logs();
-        self.report(call, cx);
+        self.report("清空日志", call, cx);
     }
 
     /// Runs a quick core command; only a failure is worth a message.
-    fn report(&mut self, call: impl Future<Output = Result<(), String>> + 'static, cx: &mut Context<Self>) {
+    fn report(&mut self, operation: impl Into<SharedString>, call: impl Future<Output = Result<(), String>> + 'static, cx: &mut Context<Self>) {
+        let operation = operation.into();
         cx.spawn(async move |this, cx| {
             if let Err(error) = call.await {
                 this.update(cx, |m, cx| {
-                    m.fail(error);
+                    m.fail(operation, error);
                     cx.notify();
                 })
                 .ok();
@@ -1123,35 +1098,35 @@ impl Model {
 
     /// Installs or updates the helper (and the core with it) from the bundle (administrator
     /// dialog).
-    pub fn install_helper(&mut self, cx: &mut Context<Self>) {
+    pub fn install_helper(&mut self, operation: &'static str, cx: &mut Context<Self>) {
         let Some(bundled) = &self.bundled else {
-            self.fail(installer::NOT_SHIPPED);
+            self.fail(operation, installer::NOT_SHIPPED);
             cx.notify();
             return;
         };
         let bundled = bundled.clone();
         let done = if self.connected() { "GPUI-Box Helper 已更新" } else { "GPUI-Box Helper 已安装" };
-        self.admin(HelperAction::Install, move || bundled.install("安装 GPUI-Box Helper"), done, cx);
+        self.admin(HelperAction::Install, move || bundled.install(operation), operation, done, cx);
     }
 
     pub fn uninstall_helper(&mut self, cx: &mut Context<Self>) {
         let Some(bundled) = &self.bundled else {
-            self.fail(installer::NOT_SHIPPED);
+            self.fail("卸载 GPUI-Box Helper", installer::NOT_SHIPPED);
             cx.notify();
             return;
         };
         let bundled = bundled.clone();
-        self.admin(HelperAction::Uninstall, move || bundled.uninstall("卸载 GPUI-Box Helper"), "GPUI-Box Helper 已卸载", cx);
+        self.admin(HelperAction::Uninstall, move || bundled.uninstall("卸载 GPUI-Box Helper"), "卸载 GPUI-Box Helper", "GPUI-Box Helper 已卸载", cx);
     }
 
     pub fn restart_helper(&mut self, cx: &mut Context<Self>) {
         let Some(bundled) = &self.bundled else {
-            self.fail(installer::NOT_SHIPPED);
+            self.fail("重启 GPUI-Box Helper", installer::NOT_SHIPPED);
             cx.notify();
             return;
         };
         let bundled = bundled.clone();
-        self.admin(HelperAction::Restart, move || bundled.restart("重启 GPUI-Box Helper"), "GPUI-Box Helper 已重启", cx);
+        self.admin(HelperAction::Restart, move || bundled.restart("重启 GPUI-Box Helper"), "重启 GPUI-Box Helper", "GPUI-Box Helper 已重启", cx);
     }
 
     /// Shows a log directory in Finder or Explorer.
@@ -1160,7 +1135,7 @@ impl Model {
             // Reaped off the UI thread; `open` returns once Finder has the request.
             Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
             Err(error) => {
-                self.fail(format!("打开失败：{}：{error}", dir.display()));
+                self.fail(format!("打开 {}", dir.display()), error);
                 cx.notify();
             }
         }
@@ -1170,6 +1145,7 @@ impl Model {
         &mut self,
         action: HelperAction,
         run: impl FnOnce() -> Result<String, installer::Error> + Send + 'static,
+        operation: &'static str,
         done: &'static str,
         cx: &mut Context<Self>,
     ) {
@@ -1190,7 +1166,7 @@ impl Model {
                         m.say(done, cx);
                     }
                     Err(installer::Error::Cancelled) => {}
-                    Err(error) => m.fail(error.to_string()),
+                    Err(error) => m.fail(operation, error),
                 }
                 m.check_outdated(cx);
                 cx.notify();
@@ -1203,9 +1179,10 @@ impl Model {
     fn run<T: 'static>(
         &mut self,
         call: impl Future<Output = Result<T, String>> + 'static,
-        done: impl Into<SharedString> + 'static,
+        operation: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) {
+        let operation = operation.into();
         self.busy = true;
         self.message = None;
         cx.notify();
@@ -1213,9 +1190,8 @@ impl Model {
             let result = call.await;
             this.update(cx, |m, cx| {
                 m.busy = false;
-                match result {
-                    Ok(_) => m.say(done, cx),
-                    Err(error) => m.fail(error),
+                if let Err(error) = result {
+                    m.fail(operation, error);
                 }
                 cx.notify();
             })

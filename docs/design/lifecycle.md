@@ -186,7 +186,7 @@ GUI 退出（`Model::quit`），由托盘、应用菜单或 ⌘Q 发起：
 |---|---|
 | 核心运行中（`Model::running`），`Settings.quit` 为 `ask` | 显示窗口和[退出对话框](ui/shell.md#退出) |
 | 核心运行中，`Settings.quit` 为 `keep` | 不调用 `Suspend`，不恢复 GUI 写入的系统代理，直接退出；核心继续运行 |
-| 核心运行中且 `Settings.quit` 为 `stop`，或核心未运行 | 已连接时调用 `Suspend`，成功后退出；失败时不退出，浮层显示 `退出失败：<原因>` 并显示窗口。未连接时不调用 `Suspend`。退出前调用 `Helper::restore_system_proxy`，Windows 的恢复顺序与崩溃恢复见[系统代理](system-proxy.md#windows)，macOS 此调用为空操作 |
+| 核心运行中且 `Settings.quit` 为 `stop`，或核心未运行 | 已连接时调用 `Suspend`，成功后退出；失败时不退出，浮层第一行显示「退出失败」，第二行显示错误原文，并显示窗口。未连接时不调用 `Suspend`。退出前调用 `Helper::restore_system_proxy`，Windows 的恢复顺序与崩溃恢复见[系统代理](system-proxy.md#windows)，macOS 此调用为空操作 |
 
 系统结束 GUI 进程（macOS 注销时的 `terminate:`、Windows 的 `WM_ENDSESSION`）不经过 `Model::quit`。GUI 崩溃或被系统结束时连接关闭，会话随之结束，核心继续运行，直到属主离开或 helperd 退出。
 
