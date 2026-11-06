@@ -8,14 +8,14 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Icon, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
+    AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Role,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use super::MainView;
 use super::picker::{self, Picker, PickerItem};
 use super::widgets::{
-    AnyIcon, action_button, inbound_color, quiet_button, section_header, setting_card, setting_row,
+    AnyIcon, action_button, inbound_color, plain_switch, quiet_button, section_header, setting_card, setting_row,
     text_input, up_color,
 };
 use crate::model::Model;
@@ -231,20 +231,20 @@ fn facts(values: &[String], theme: &Theme) -> impl IntoElement {
     }))
 }
 
-fn switch(id: &'static str, label: &'static str, on: bool, model: &Entity<Model>, set: fn(&mut Overrides, bool)) -> Switch {
+fn switch(id: &'static str, label: &'static str, on: bool, model: &Entity<Model>, set: fn(&mut Overrides, bool)) -> Div {
     let model = model.clone();
-    Switch::new(id).checked(on).accessibility_label(label).on_click(move |on: &bool, _, cx| {
+    plain_switch(Switch::new(id).checked(on).accessibility_label(label).on_click(move |on: &bool, _, cx| {
         let on = *on;
         model.update(cx, |m, cx| m.set_overrides(|o| set(o, on), cx));
-    })
+    }))
 }
 
-fn tun_switch(id: &'static str, label: &'static str, on: bool, m: &Model, model: &Entity<Model>, set: fn(&mut TunOverrides, bool)) -> Switch {
+fn tun_switch(id: &'static str, label: &'static str, on: bool, m: &Model, model: &Entity<Model>, set: fn(&mut TunOverrides, bool)) -> Div {
     let model = model.clone();
-    Switch::new(id).checked(on).accessibility_label(label).disabled(m.busy).on_click(move |on: &bool, _, cx| {
+    plain_switch(Switch::new(id).checked(on).accessibility_label(label).disabled(m.busy).on_click(move |on: &bool, _, cx| {
         let on = *on;
         model.update(cx, |m, cx| m.set_tun_overrides(|t| set(t, on), cx));
-    })
+    }))
 }
 
 const UNSET: &str = "不设置";
@@ -289,7 +289,7 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
             theme,
         ))
         // The runtime config always has it, whatever the profile says.
-        .child(setting_row("自动路由", Switch::new("tun-auto-route").checked(true).disabled(true).accessibility_label("自动路由"), theme))
+        .child(setting_row("自动路由", plain_switch(Switch::new("tun-auto-route").checked(true).disabled(true).accessibility_label("自动路由")), theme))
         .when(cfg!(windows), |card| {
             card.child(setting(
                 "严格路由",

@@ -10,7 +10,7 @@ GUI 管理用户的 sing-box 配置（profile）。实现：`crates/app-state/sr
 |---|---|
 | `profiles.json` | `Index { next_id, profiles: [Entry { id, name, source }] }`，顺序即列表顺序 |
 | `profiles/<id>.json` | 配置内容 |
-| `settings.json` | `Settings { selected, overrides, quit }`；`quit` 为 `ask`（默认）、`stop`、`keep`，见 [ui/shell.md](ui/shell.md#退出) |
+| `settings.json` | `Settings { selected, overrides, quit, menu_bar_rate, tray_selection }`；`quit` 为 `ask`（默认）、`stop`、`keep`，见 [ui/shell.md](ui/shell.md#退出)；`menu_bar_rate`、`tray_selection` 见 [ui/system.md](ui/system.md#菜单栏) |
 
 - `source`：`{"type": "local"}` 或 `{"type": "remote", url, auto_update, interval_minutes, last_updated}`。
 - `profiles.json` 无法解析时，重命名为 `profiles.json.bad`（替换旧备份），记录警告并使用空索引。内容文件保留；打开配置库时，下一个 id 不低于现有 `profiles/<id>.json` 中最大 id 加一。

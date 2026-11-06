@@ -1,6 +1,6 @@
 # 系统页
 
-实现：`crates/app/src/view/system.rs`。三张设置卡片：GPUI-Box Helper（天蓝）、退出（琥珀）、日志（青绿）。安装流程见 [../macos-helper.md](../macos-helper.md)、[../windows-helper.md](../windows-helper.md#安装)；未安装时的概览安装卡片见 [overview.md](overview.md#安装卡片)。
+实现：`crates/app/src/view/system.rs`。设置卡片：GPUI-Box Helper（天蓝）、退出（琥珀）、菜单栏（蓝，Windows 上为托盘）、日志（青绿）。安装流程见 [../macos-helper.md](../macos-helper.md)、[../windows-helper.md](../windows-helper.md#安装)；未安装时的概览安装卡片见 [overview.md](overview.md#安装卡片)。
 
 ## GPUI-Box Helper
 
@@ -34,6 +34,15 @@
 | 行 | 控件 | 写入 |
 |---|---|---|
 | 核心运行时 | 分段控件「询问」「立即停止」「在后台保持运行」 | `settings.json` 的 `quit`：`ask`、`stop`、`keep`（[shell.md](shell.md#退出)） |
+
+## 菜单栏
+
+macOS 上标题为「菜单栏」，Windows 上为「托盘」，不含实时速率一行。
+
+| 行 | 控件 | 写入 |
+|---|---|---|
+| 实时速率 | 分段控件「不显示」「上下行」「合计」 | `settings.json` 的 `menu_bar_rate`：`off`、`split`、`total`（[shell.md](shell.md#图标)） |
+| 策略组当前节点 | 开关，默认开 | `settings.json` 的 `tray_selection`：菜单中策略组行尾是否显示选中节点（[shell.md](shell.md#菜单)） |
 
 ## 日志
 

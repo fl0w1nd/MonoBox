@@ -9,6 +9,7 @@ pub mod installer;
 pub mod paths;
 pub mod profiles;
 pub mod remote;
+pub mod tray;
 #[cfg(any(windows, test))]
 pub mod single_instance;
 #[cfg(any(windows, test))]

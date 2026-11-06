@@ -56,7 +56,7 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
     move |source| Error::Io { path: path.to_owned(), source }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     /// The profile a switch starts the core with.
     pub selected: Option<ProfileId>,
@@ -67,6 +67,35 @@ pub struct Settings {
     /// What quitting with the core running does.
     #[serde(default)]
     pub quit: QuitAction,
+    /// What the macOS menu bar shows beside the icon while the core runs.
+    #[serde(default)]
+    pub menu_bar_rate: MenuBarRate,
+    /// The tray menu's outbound group rows show their selected node.
+    #[serde(default = "yes")]
+    pub tray_selection: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { selected: None, overrides: Overrides::default(), quit: QuitAction::default(), menu_bar_rate: MenuBarRate::default(), tray_selection: true }
+    }
+}
+
+/// The rate beside the menu bar icon.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuBarRate {
+    /// The icon alone.
+    #[default]
+    Off,
+    /// Upload above download.
+    Split,
+    /// Upload plus download on one line.
+    Total,
 }
 
 /// What quitting does while the core runs.
@@ -737,6 +766,7 @@ mod tests {
         .unwrap();
         assert!(settings.overrides.tun.strict_route);
         assert!(settings.overrides.tun.exclude_apns);
+        assert!(settings.tray_selection);
     }
 
     #[test]
@@ -748,10 +778,12 @@ mod tests {
         let mut overrides = Overrides { proxy_port: 2080, proxy_lan: true, api: ApiOverrides { secret: new_secret(), ..Default::default() }, ..Default::default() };
         overrides.tun.strict_route = false;
         assert_eq!(profiles.settings().quit, QuitAction::Ask);
-        let settings = Settings { selected: Some(3), overrides, quit: QuitAction::Keep };
+        let settings = Settings { selected: Some(3), overrides, quit: QuitAction::Keep, menu_bar_rate: MenuBarRate::Split, tray_selection: false };
         profiles.save_settings(&settings).unwrap();
         assert_eq!(Profiles::open(data.path()).unwrap().settings(), settings);
         let text = std::fs::read_to_string(data.path().join("settings.json")).unwrap();
         assert!(text.contains(r#""quit": "keep""#), "{text}");
+        assert!(text.contains(r#""menu_bar_rate": "split""#), "{text}");
+        assert!(text.contains(r#""tray_selection": false"#), "{text}");
     }
 }

@@ -1,6 +1,6 @@
 use app_state::events;
 use app_state::installer::{self, Outdated};
-use app_state::profiles::{Overrides, QuitAction};
+use app_state::profiles::{MenuBarRate, Overrides, QuitAction};
 use gpui_kit::Context;
 use helper_api::proto::Switches;
 
@@ -62,6 +62,22 @@ impl Model {
     pub fn set_quit_action(&mut self, action: QuitAction, cx: &mut Context<Self>) {
         if self.settings.quit != action {
             self.settings.quit = action;
+            self.save_settings();
+            cx.notify();
+        }
+    }
+
+    pub fn set_menu_bar_rate(&mut self, rate: MenuBarRate, cx: &mut Context<Self>) {
+        if self.settings.menu_bar_rate != rate {
+            self.settings.menu_bar_rate = rate;
+            self.save_settings();
+            cx.notify();
+        }
+    }
+
+    pub fn set_tray_selection(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings.tray_selection != on {
+            self.settings.tray_selection = on;
             self.save_settings();
             cx.notify();
         }

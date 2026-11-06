@@ -385,6 +385,12 @@ pub fn setting_row(label: &'static str, value: impl IntoElement, theme: &Theme) 
         .child(value)
 }
 
+/// A switch that a mouse click does not focus, as buttons are not: focused, it keeps its focus
+/// ring after the click. Tab still focuses it.
+pub fn plain_switch(switch: gpui_kit::component::switch::Switch) -> Div {
+    div().capture_any_mouse_down(|_, window, _| window.prevent_default()).child(switch)
+}
+
 /// A settings card whose top and bottom padding balance its header and last `setting_row`.
 pub fn setting_card(theme: &Theme) -> Div {
     card(theme).px_4().pt_3p5().pb_1p5().gap_0()

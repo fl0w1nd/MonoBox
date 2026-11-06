@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 
 use super::widgets::{
-    ALERT_HEIGHT, AnyIcon, DIALOG_CHROME, Segmented, action_button, centered_top, measure, primary_button,
+    ALERT_HEIGHT, AnyIcon, DIALOG_CHROME, Segmented, action_button, centered_top, measure, plain_switch, primary_button,
     text_input,
 };
 use crate::assets::AppIcon;
@@ -355,7 +355,7 @@ impl ProfileForm {
             field("URL", v_flex().gap_1().child(text_input(&self.url, cx).aria_label("URL")).children(self.missing_url.then(|| {
                 div().text_xs().text_color(cx.theme().danger).child("缺少 URL")
             })), cx).into_any_element(),
-            field("自动更新", h_flex().child(switch), cx).into_any_element(),
+            field("自动更新", h_flex().child(plain_switch(switch)), cx).into_any_element(),
             field("更新间隔", interval, cx).into_any_element(),
         ];
         let status = self.editing.and_then(|id| {

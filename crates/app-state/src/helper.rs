@@ -29,6 +29,37 @@ pub enum Connection {
     Connected { version: String, status: Box<proto::Status> },
 }
 
+/// The core's state in a few words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Health {
+    Running,
+    Idle,
+    Failed,
+}
+
+/// What a failed core did: crashed after starting, or never started.
+pub fn fatal_text(status: &proto::Status) -> &'static str {
+    if status.crashed { "核心崩溃" } else { "启动失败" }
+}
+
+/// The one-line status the sidebar and the tray show.
+pub fn status_line(connection: &Connection) -> (&'static str, Health) {
+    use proto::CoreState;
+    match connection {
+        Connection::NotInstalled => ("Helper 未安装", Health::Idle),
+        Connection::Unreachable(_) => ("Helper 未连接", Health::Failed),
+        Connection::Connected { status, .. } => match status.state() {
+            CoreState::Started => ("运行中", Health::Running),
+            CoreState::Fatal => (fatal_text(status), Health::Failed),
+            CoreState::Checking | CoreState::Starting | CoreState::Replacing => ("启动中…", Health::Idle),
+            // The header's button says "停止中…"; a transient blink here only adds noise.
+            CoreState::Stopped | CoreState::Stopping => ("未运行", Health::Idle),
+        },
+        // Only for a moment after launch.
+        Connection::Connecting => ("未运行", Health::Idle),
+    }
+}
+
 /// Includes the selected profile when starting or switching, while either switch is on.
 pub fn apply_needs_profile(switches: Switches, switch_to: bool, running: bool) -> bool {
     (switches.system_proxy || switches.tun) && (switch_to || !running)

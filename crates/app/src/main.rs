@@ -114,6 +114,18 @@ pub fn request_quit(model: Entity<Model>, cx: &mut App) {
     });
 }
 
+/// Shows the window on `page`.
+pub(crate) fn show_page(model: Entity<Model>, page: view::Page, cx: &mut App) {
+    show_window(model, cx);
+    if let Some(window) = cx.windows().first() {
+        let _ = window.update(cx, |_, window, cx| {
+            if let Ok(view) = gpui_kit::base::Root::read(window, cx).view().clone().downcast::<MainView>() {
+                view.update(cx, |view, cx| view.show_page(page, window, cx));
+            }
+        });
+    }
+}
+
 /// Brings the window back, or opens it again after it was closed.
 pub fn show_window(model: Entity<Model>, cx: &mut App) {
     if let Some(window) = cx.windows().first() {

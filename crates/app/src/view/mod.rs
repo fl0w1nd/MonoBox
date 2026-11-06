@@ -20,14 +20,14 @@ pub(crate) mod quit;
 mod preview;
 mod summary;
 mod system;
-mod widgets;
+pub(crate) mod widgets;
 
 use std::time::Duration;
 
 use app_state::core::Modes;
 use app_state::format;
 use app_state::core::connections::TopBy;
-use app_state::helper::Connection;
+use app_state::helper::{Connection, Health};
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -161,7 +161,7 @@ impl MainView {
         }
     }
 
-    fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.page == page { return; }
         if page == Page::Core {
             self.model.update(cx, |m, cx| m.refresh_work_dir(cx));
@@ -226,10 +226,6 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
     theme.motion.distance_short = gpui_kit::rems(0.45);
 }
 
-pub(crate) fn fatal_text(status: &proto::Status) -> &'static str {
-    if status.crashed { "核心崩溃" } else { "启动失败" }
-}
-
 /// What went wrong last, if anything: a crash, a failed start, a config that failed the check.
 pub(crate) fn failure(status: &proto::Status) -> Option<details::Details> {
     let fatal = status.state() == CoreState::Fatal;
@@ -239,7 +235,7 @@ pub(crate) fn failure(status: &proto::Status) -> Option<details::Details> {
     // Only a failure of this generation's process has its stderr there.
     let log = status.last_exit.as_ref().filter(|_| fatal).map(|e| e.stderr_tail.trim()).filter(|tail| !tail.is_empty());
     Some(details::Details {
-        title: fatal_text(status).into(),
+        title: app_state::helper::fatal_text(status).into(),
         reason: status.last_error.clone().into(),
         log: log.map(|tail| tail.to_owned().into()),
         logs: app_state::events::Logs::Helper,
@@ -284,20 +280,14 @@ fn mode_switch(model: &Entity<Model>, modes: &Modes) -> impl IntoElement {
 /// The sidebar's one-line status: text, dot color, and the page that fixes it when the helper
 /// needs attention.
 fn core_badge(connection: &Connection, theme: &Theme) -> (&'static str, Hsla, Option<Page>) {
-    let idle = theme.muted_foreground.opacity(0.5);
-    match connection {
-        Connection::NotInstalled => ("Helper 未安装", idle, Some(Page::System)),
-        Connection::Unreachable(_) => ("Helper 未连接", theme.danger, Some(Page::System)),
-        Connection::Connected { status, .. } => match status.state() {
-            CoreState::Started => ("运行中", theme.success, None),
-            CoreState::Fatal => (fatal_text(status), theme.danger, None),
-            CoreState::Checking | CoreState::Starting | CoreState::Replacing => ("启动中…", idle, None),
-            // The header's button says "停止中…"; a transient blink here only adds noise.
-            CoreState::Stopped | CoreState::Stopping => ("未运行", idle, None),
-        },
-        // Only for a moment after launch.
-        Connection::Connecting => ("未运行", idle, None),
-    }
+    let (text, health) = app_state::helper::status_line(connection);
+    let color = match health {
+        Health::Running => theme.success,
+        Health::Failed => theme.danger,
+        Health::Idle => theme.muted_foreground.opacity(0.5),
+    };
+    let link = matches!(connection, Connection::NotInstalled | Connection::Unreachable(_)).then_some(Page::System);
+    (text, color, link)
 }
 
 impl MainView {

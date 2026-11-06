@@ -19,10 +19,21 @@ tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tray-icon = "0.26"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSAttributedString", "NSData", "NSDictionary", "NSGeometry", "NSRange", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "block2", "objc2-core-foundation", "NSAttributedString", "NSBox", "NSButton", "NSCell", "NSColor", "NSControl", "NSEvent", "NSFont", "NSFontDescriptor",
+    "NSImage", "NSImageView", "NSMenu", "NSMenuItem", "NSParagraphStyle", "NSResponder", "NSSegmentedControl", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSStringDrawing", "NSSwitch",
+    "NSBezierPath", "NSText", "NSTextField", "NSView", "NSVisualEffectView",
+] }
+
 # gpui-kit's icons are a RustEmbed folder; a debug build reads it at run time from the build
 # machine's path, which a cross-compiled Windows build does not have. Embed them there too.
 [target.'cfg(windows)'.dependencies]
 rust-embed = { version = "8", features = ["debug-embed"] }
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 image = { version = "0.25", default-features = false, features = ["ico"] }

@@ -1,12 +1,14 @@
 //! The system page: GPUI-Box Helper (state, version, update, reinstall, restart, uninstall; it installs
 //! sing-box too, whose version the core page shows), what quitting does with the core running,
-//! and where the logs are.
+//! the menu bar item or tray (the rate beside the macOS menu bar icon, the group rows' selected
+//! node), and where the logs are.
 
 
 use app_state::helper::Connection;
 use app_state::events::Logs;
 use app_state::installer;
-use app_state::profiles::QuitAction;
+use app_state::profiles::{MenuBarRate, QuitAction};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -17,7 +19,7 @@ use gpui_kit::{
 
 use super::details::log_dir;
 use super::widgets::{
-    AnyIcon, Segmented, action_button, amber_color, danger_button, halo_dot, primary_button, section_header,
+    AnyIcon, Segmented, action_button, plain_switch, amber_color, danger_button, down_color, halo_dot, primary_button, section_header,
     setting_card, setting_row, sky_color, tag, teal_color,
 };
 use crate::assets::AppIcon;
@@ -28,6 +30,7 @@ pub fn system(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::Ap
         .gap_4()
         .child(helper(model, m, theme, cx))
         .child(quit(model, m, theme))
+        .child(menu_bar(model, m, theme))
         .child(logs(model, theme, cx))
         .into_any_element()
 }
@@ -48,6 +51,37 @@ fn quit(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
         .aria_label("退出")
         .child(section_header(AnyIcon::Power, amber_color(), "退出", None))
         .child(setting_row("核心运行时", control, theme))
+}
+
+const MENU_BAR_RATES: [(MenuBarRate, &str); 3] =
+    [(MenuBarRate::Off, "不显示"), (MenuBarRate::Split, "上下行"), (MenuBarRate::Total, "合计")];
+
+/// The menu bar item on macOS, the tray elsewhere: the rate beside the macOS menu bar icon, and
+/// whether the menu's group rows show their selected node.
+fn menu_bar(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
+    let title = if cfg!(target_os = "macos") { "菜单栏" } else { "托盘" };
+    let selection = {
+        let model = model.clone();
+        plain_switch(Switch::new("tray-selection").checked(m.settings.tray_selection).accessibility_label("策略组当前节点").on_click(move |on: &bool, _, cx| {
+            let on = *on;
+            model.update(cx, |m, cx| m.set_tray_selection(on, cx));
+        }))
+    };
+    setting_card(theme)
+        .id("menu-bar")
+        .role(Role::Group)
+        .aria_label(title)
+        .child(section_header(AnyIcon::PanelTop, down_color(), title, None))
+        .when(cfg!(target_os = "macos"), |el| {
+            let selected = MENU_BAR_RATES.iter().position(|(rate, _)| *rate == m.settings.menu_bar_rate).unwrap_or(0);
+            let model = model.clone();
+            let control = Segmented::new("menu-bar-rate", MENU_BAR_RATES.map(|(_, label)| label), selected, move |index, _, cx| {
+                let rate = MENU_BAR_RATES[*index].0;
+                model.update(cx, |m, cx| m.set_menu_bar_rate(rate, cx));
+            });
+            el.child(setting_row("实时速率", control, theme))
+        })
+        .child(setting_row("策略组当前节点", selection, theme))
 }
 
 fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {
