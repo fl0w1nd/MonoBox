@@ -16,6 +16,7 @@ tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1"
 tempfile = "3"
 
-# Patched gpui-pre-windows: on non-Windows hosts build.rs uses precompiled/shaders_bytes.rs instead of fxc.
+# Patched gpui-pre-windows: on non-Windows hosts build.rs uses precompiled/shaders_bytes.rs instead of fxc;
+# closing a window logs no errors (zed-industries/zed#66369).
 [patch.crates-io]
 gpui-pre-windows = { path = "vendor/gpui-pre-windows-0.3.9" }

@@ -79,6 +79,8 @@ pub struct WindowsWindowState {
     /// Shared with [`WindowsPlatformState::cursor_visible`].
     pub cursor_visible: Arc<AtomicBool>,
     pub nc_button_pressed: Cell<Option<u32>>,
+    /// Set on `WM_DESTROY`: the handle is no longer valid.
+    pub(crate) destroyed: Cell<bool>,
 
     pub display: Cell<WindowsDisplay>,
     /// Flag to instruct the `VSyncProvider` thread to invalidate the directx devices
@@ -183,6 +185,7 @@ impl WindowsWindowState {
             current_cursor: Cell::new(current_cursor),
             cursor_visible,
             nc_button_pressed: Cell::new(nc_button_pressed),
+            destroyed: Cell::new(false),
             display: Cell::new(display),
             fullscreen: Cell::new(fullscreen),
             initial_placement: Cell::new(initial_placement),
@@ -615,16 +618,19 @@ impl Drop for WindowsWindow {
         // `DestroyWindow` below sends `WM_SHOWWINDOW`; without a callback the
         // resulting visibility report has nothing to notify.
         self.0.state.callbacks.visibility_change.take();
+        // Hiding an active window deactivates it; the window is already gone
+        // from the app when that report would run.
+        self.0.state.callbacks.active_status_change.take();
         // clone this `Rc` to prevent early release of the pointer
         let this = self.0.clone();
         self.0
             .executor
             .spawn(async move {
                 this.dialog_owner.when_idle().await;
-                let handle = this.hwnd;
-                unsafe {
-                    RevokeDragDrop(handle).log_err();
-                    DestroyWindow(handle).log_err();
+                // The system has already destroyed a window closed through
+                // `DefWindowProc`; `WM_DESTROY` revokes the drop target.
+                if !this.state.destroyed.get() {
+                    unsafe { DestroyWindow(this.hwnd).log_err() };
                 }
             })
             .detach();

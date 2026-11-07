@@ -328,6 +328,76 @@ pub fn proxy_command(shell: Shell, port: u16) -> String {
     }
 }
 
+/// A rectangle on the screen, in one unit throughout.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// The top left corner of a pop-up menu `width` × `height` opened by a click at `pointer`: right
+/// of the pointer where the menu fits in `area`, otherwise left of it; below it where it fits,
+/// otherwise above it. Fitting on neither side, it opens on the side with more room and is moved
+/// inside `area`, its top left corner kept inside when the menu is larger.
+pub fn popup_origin(pointer: (f32, f32), width: f32, height: f32, area: Rect) -> (f32, f32) {
+    let place = |at: f32, length: f32, start: f32, extent: f32| {
+        let end = start + extent;
+        let after = at + length <= end || (at - length < start && end - at >= at - start);
+        let origin = if after { at } else { at - length };
+        origin.min(end - length).max(start)
+    };
+    (place(pointer.0, width, area.x, area.width), place(pointer.1, height, area.y, area.height))
+}
+
+/// The side of the menu a submenu opens on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+/// A pop-up menu with room for one submenu beside it, in one window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cascade {
+    pub window: Rect,
+    /// The menu's top left corner inside the window.
+    pub menu: (f32, f32),
+    pub side: Side,
+}
+
+/// The window of a menu `menu` (width, height) opened by a click at `pointer`, with room for a
+/// submenu up to `submenu` (width, height) and `margin` on every side. The menu sits where
+/// [`popup_origin`] puts it; a submenu opens on its right where it fits in `area`, otherwise on its
+/// left, otherwise on the side with more room. The window's content, the menu and the tallest
+/// submenu, grows away from the pointer and stays inside `area`; heights are cut to `area`'s.
+pub fn cascade(pointer: (f32, f32), menu: (f32, f32), submenu: (f32, f32), margin: f32, area: Rect) -> Cascade {
+    let (menu_width, menu_height) = (menu.0, menu.1.min(area.height));
+    let submenu_width = submenu.0;
+    let content_height = menu_height.max(submenu.1.min(area.height));
+    let (x, y) = popup_origin(pointer, menu_width, menu_height, area);
+    let right = area.x + area.width;
+    let side = if x + menu_width + submenu_width <= right {
+        Side::Right
+    } else if x - submenu_width >= area.x {
+        Side::Left
+    } else if right - (x + menu_width) >= x - area.x {
+        Side::Right
+    } else {
+        Side::Left
+    };
+    let left = if side == Side::Right { x } else { x - submenu_width };
+    // Opened above the pointer: the content ends where the menu does.
+    let top = if y + menu_height <= pointer.1 { y + menu_height - content_height } else { y };
+    let top = top.min(area.y + area.height - content_height).max(area.y);
+    Cascade {
+        window: Rect { x: left - margin, y: top - margin, width: menu_width + submenu_width + 2. * margin, height: content_height + 2. * margin },
+        menu: (x - left + margin, y - top + margin),
+        side,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -601,5 +671,47 @@ mod tests {
             proxy_command(Shell::PowerShell, 7890),
             "$env:HTTPS_PROXY=\"http://127.0.0.1:7890\"; $env:HTTP_PROXY=\"http://127.0.0.1:7890\"; $env:ALL_PROXY=\"socks5://127.0.0.1:7890\""
         );
+    }
+
+    #[test]
+    fn a_popup_opens_beside_the_pointer_where_it_fits_and_stays_on_the_screen() {
+        let area = Rect { x: 0., y: 0., width: 1920., height: 1032. };
+        // Taskbar at the bottom, icon near the right: left of and above the pointer.
+        assert_eq!(popup_origin((1800., 1050.), 300., 400., area), (1500., 632.));
+        // Room on both sides: right of and below the pointer.
+        assert_eq!(popup_origin((100., 100.), 300., 400., area), (100., 100.));
+        // Fits neither below nor above: inside the area, at its bottom.
+        assert_eq!(popup_origin((100., 300.), 300., 900., area), (100., 132.));
+        // Taller than the area: its top at the area's top.
+        assert_eq!(popup_origin((100., 1000.), 300., 1200., area), (100., 0.));
+        // A second monitor left of the first, taskbar on top.
+        let left = Rect { x: -1280., y: 40., width: 1280., height: 984. };
+        assert_eq!(popup_origin((-20., 20.), 300., 400., left), (-320., 40.));
+    }
+
+    #[test]
+    fn a_cascade_keeps_the_menu_at_the_pointer_and_the_submenu_on_the_side_with_room() {
+        let area = Rect { x: 0., y: 0., width: 1920., height: 1032. };
+        // Taskbar at the bottom, icon at the right: the menu above and left of the pointer, the
+        // submenu on its left, the content growing upward from the menu's bottom.
+        let c = cascade((1800., 1050.), (300., 400.), (250., 600.), 10., area);
+        assert_eq!(c.side, Side::Left);
+        assert_eq!(c.window, Rect { x: 1240., y: 422., width: 570., height: 620. });
+        assert_eq!(c.menu, (260., 210.));
+        // Room on the right and below: the content grows downward from the menu's top.
+        let c = cascade((100., 100.), (300., 400.), (250., 600.), 10., area);
+        assert_eq!(c.side, Side::Right);
+        assert_eq!(c.window, Rect { x: 90., y: 90., width: 570., height: 620. });
+        assert_eq!(c.menu, (10., 10.));
+        // A submenu taller than the room under the menu: the content moves up, the menu stays.
+        let c = cascade((100., 700.), (300., 200.), (250., 600.), 10., area);
+        assert_eq!((c.window.y, c.menu.1), (422., 278.));
+        // Heights are cut to the area.
+        let c = cascade((100., 100.), (300., 1200.), (250., 1500.), 10., area);
+        assert_eq!((c.window.y, c.window.height, c.menu.1), (-10., 1052., 10.));
+        // No room for the submenu on either side: the side with more room.
+        let narrow = Rect { x: 0., y: 0., width: 500., height: 1032. };
+        assert_eq!(cascade((50., 100.), (300., 400.), (250., 600.), 10., narrow).side, Side::Right);
+        assert_eq!(cascade((450., 100.), (300., 400.), (250., 600.), 10., narrow).side, Side::Left);
     }
 }

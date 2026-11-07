@@ -14,7 +14,7 @@ use app_state::helper::Helper;
 use app_state::profiles::Profiles;
 use app_state::remote::Downloader;
 use gpui_kit::{
-    App, AppContext, Bounds, Entity, Global, KeyBinding, QuitMode, TitlebarOptions,
+    AnyWindowHandle, App, AppContext, Bounds, Entity, Global, KeyBinding, QuitMode, TitlebarOptions,
     WindowBounds, WindowOptions, px, size,
 };
 #[cfg(not(windows))]
@@ -56,7 +56,7 @@ fn install_menus(cx: &mut App) {
     cx.on_action(|_: &CloseWindow, cx| {
         // There is only the one window; it is not "active" while the app is in the background.
         // Deferred: an action from the menu or a key is dispatched inside that window's update.
-        if let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) {
+        if let Some(window) = cx.active_window().or_else(|| main_window(cx)) {
             cx.defer(move |cx| {
                 let _ = window.update(cx, |_, window, _| window.remove_window());
             });
@@ -99,6 +99,17 @@ struct AppModel(Entity<Model>, #[allow(dead_code)] Entity<tray::Tray>);
 
 impl Global for AppModel {}
 
+/// The main window, once opened; the tray menu on Windows is a window too.
+struct MainWindow(AnyWindowHandle);
+
+impl Global for MainWindow {}
+
+/// The main window, while open.
+pub(crate) fn main_window(cx: &App) -> Option<AnyWindowHandle> {
+    let window = cx.try_global::<MainWindow>()?.0;
+    cx.windows().contains(&window).then_some(window)
+}
+
 /// Quits as the setting says, or with the core running and the setting asking, shows the window
 /// with the quit dialog.
 pub fn request_quit(model: Entity<Model>, cx: &mut App) {
@@ -108,7 +119,7 @@ pub fn request_quit(model: Entity<Model>, cx: &mut App) {
     }
     show_window(model.clone(), cx);
     cx.defer(move |cx| {
-        if let Some(window) = cx.windows().first() {
+        if let Some(window) = main_window(cx) {
             let _ = window.update(cx, |_, window, cx| view::quit::open(model, window, cx));
         }
     });
@@ -117,7 +128,7 @@ pub fn request_quit(model: Entity<Model>, cx: &mut App) {
 /// Shows the window on `page`.
 pub(crate) fn show_page(model: Entity<Model>, page: view::Page, cx: &mut App) {
     show_window(model, cx);
-    if let Some(window) = cx.windows().first() {
+    if let Some(window) = main_window(cx) {
         let _ = window.update(cx, |_, window, cx| {
             if let Ok(view) = gpui_kit::base::Root::read(window, cx).view().clone().downcast::<MainView>() {
                 view.update(cx, |view, cx| view.show_page(page, window, cx));
@@ -128,7 +139,7 @@ pub(crate) fn show_page(model: Entity<Model>, page: view::Page, cx: &mut App) {
 
 /// Brings the window back, or opens it again after it was closed.
 pub fn show_window(model: Entity<Model>, cx: &mut App) {
-    if let Some(window) = cx.windows().first() {
+    if let Some(window) = main_window(cx) {
         let _ = window.update(cx, |_, window, _| window.activate_window());
     } else {
         let bounds = Bounds::centered(None, size(px(1080.), px(720.)), cx);
@@ -147,9 +158,10 @@ pub fn show_window(model: Entity<Model>, cx: &mut App) {
             }),
             ..Default::default()
         };
-        let (_window, _) = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainView::new(model, window, cx))).expect("open window");
+        let (window, _) = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainView::new(model, window, cx))).expect("open window");
         #[cfg(windows)]
-        view::fonts::configure_window(_window, cx);
+        view::fonts::configure_window(window, cx);
+        cx.set_global(MainWindow(window));
     }
     cx.activate(true);
 }

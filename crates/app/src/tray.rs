@@ -1,37 +1,56 @@
-//! The tray icon and its menu, mirrored from [`app_state::tray::menu`]. The app keeps running
-//! here after its window is closed; quitting follows the saved action or the user's choice. Rows
-//! carry the app's icons. On macOS the header is a card of the status and the running core's
-//! figures, the switches and the modes are rows of controls that keep the menu open, rows with a
-//! value show it right-aligned before the arrow, and the menu bar item can show the rate beside
-//! the icon. On Windows the switches are check rows and the
-//! modes a submenu.
+//! The tray icon and its menu, made from [`app_state::tray::menu`]. The app keeps running here
+//! after its window is closed; quitting follows the saved action or the user's choice. Rows carry
+//! the app's icons.
+//!
+//! On macOS the menu is native, mirrored into muda's items: the header is a card of the status
+//! and the running core's figures, the switches and the modes are rows of controls that keep the
+//! menu open, rows with a value show it right-aligned before the arrow, and the menu bar item can
+//! show the rate beside the icon. On Windows a right click opens the menu as a pop-up window
+//! drawn by the app ([`popup`]); a left click shows the main window.
 
+#[cfg(any(target_os = "macos", test))]
 use std::borrow::Cow;
+#[cfg(target_os = "macos")]
 use std::collections::HashMap;
 
-use app_state::profiles::MenuBarRate;
-use app_state::tray::{self as spec, Action, Entry};
+use app_state::tray::{self as spec, Action};
+#[cfg(target_os = "macos")]
+use app_state::tray::Entry;
 use gpui_kit::assets::IconNamed;
-use gpui_kit::{App, AppContext, AssetSource, ClipboardItem, Context, Entity};
+#[cfg(any(target_os = "macos", test))]
+use gpui_kit::AssetSource;
+use gpui_kit::{App, AppContext, ClipboardItem, Context, Entity};
 use helper_api::proto::CoreState;
 use tokio::sync::mpsc;
-use tray_icon::menu::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
+#[cfg(target_os = "macos")]
+use tray_icon::menu::{IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
-use crate::assets::{AppAssets, AppIcon};
+#[cfg(any(target_os = "macos", test))]
+use crate::assets::AppAssets;
+use crate::assets::AppIcon;
 use crate::model::Model;
 use crate::view::Page;
 use crate::view::widgets::AnyIcon;
 
+#[cfg(windows)]
+mod popup;
+
 pub struct Tray {
     icon: TrayIcon,
+    /// The icon's opacity: whether the core runs.
+    running: Option<bool>,
+    #[cfg(target_os = "macos")]
     menu: Menu,
     /// The rows the native menu shows, and its items in the same order.
+    #[cfg(target_os = "macos")]
     shown: Vec<Entry>,
+    #[cfg(target_os = "macos")]
     nodes: Vec<Node>,
+    #[cfg(target_os = "macos")]
     actions: HashMap<MenuId, Action>,
     /// Where clicks outside muda's items go, as menu events.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg(target_os = "macos")]
     clicks: mpsc::UnboundedSender<MenuId>,
     #[cfg(target_os = "macos")]
     header: Option<mac::HeaderCard>,
@@ -40,50 +59,51 @@ pub struct Tray {
     /// The width the macOS rows were laid out for.
     #[cfg(target_os = "macos")]
     width: f64,
-    /// The icon's opacity: whether the core runs.
-    running: Option<bool>,
-    /// The lines beside the macOS menu bar icon; `None`: the icon alone.
+    /// The lines beside the menu bar icon; `None`: the icon alone.
+    #[cfg(target_os = "macos")]
     bar: Option<Vec<String>>,
+    /// The pop-up menu, while open.
+    #[cfg(windows)]
+    popup: Option<gpui_kit::AnyWindowHandle>,
 }
 
 /// A native menu item, children included.
+#[cfg(target_os = "macos")]
 enum Node {
     Separator(PredefinedMenuItem),
-    /// Off macOS the status row and, while a core runs, a disabled row of figures; on macOS empty,
-    /// the card being a view added to the menu directly.
-    Header(Vec<MenuItem>),
-    /// Also a switch or the modes on macOS, which carry a view.
+    /// No item: the card is a view added to the menu directly.
+    Header,
+    /// Also a switch or the modes, which carry a view.
     Item(MenuItem),
-    /// Also a switch off macOS.
-    Check(CheckMenuItem),
-    /// Also the modes off macOS.
     Submenu(Submenu, Vec<Node>),
 }
 
+#[cfg(target_os = "macos")]
 impl Node {
     fn items(&self) -> Vec<&dyn IsMenuItem> {
         match self {
             Node::Separator(item) => vec![item],
-            Node::Header(items) => items.iter().map(|item| item as &dyn IsMenuItem).collect(),
+            Node::Header => Vec::new(),
             Node::Item(item) => vec![item],
-            Node::Check(item) => vec![item],
             Node::Submenu(item, _) => vec![item],
         }
     }
 }
 
 /// The header's id among the menu's.
+#[cfg(target_os = "macos")]
 fn header_id() -> MenuId {
     MenuId::new("tray-header")
 }
 
-/// The id of option `option` of the choice at `row`, on macOS, where options are not items.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// The id of option `option` of the choice at `row`; options are not items.
+#[cfg(target_os = "macos")]
 fn choice_id(row: usize, option: usize) -> MenuId {
     MenuId::new(format!("tray-choice-{row}-{option}"))
 }
 
-/// What the tray reads from the model.
+/// What the macOS tray reads from the model.
+#[cfg(target_os = "macos")]
 struct View {
     menu: Vec<Entry>,
     running: bool,
@@ -93,13 +113,19 @@ struct View {
 pub fn install(model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
     let builder = TrayIconBuilder::new().with_tooltip("gpui-box");
     #[cfg(windows)]
-    let builder = builder.with_menu_on_left_click(false);
+    let builder = builder.with_menu_on_left_click(false).with_icon(icon(false));
     #[cfg(target_os = "macos")]
     let builder = builder.with_icon_templated(icon(false));
-    #[cfg(not(target_os = "macos"))]
-    let builder = builder.with_icon(icon(false));
     let icon = builder.build().expect("tray icon");
 
+    #[cfg(target_os = "macos")]
+    return mac_install(icon, model, cx);
+    #[cfg(windows)]
+    return windows_install(icon, model, cx);
+}
+
+#[cfg(target_os = "macos")]
+fn mac_install(icon: TrayIcon, model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
     // Menu events arrive on the main thread's event loop; hand them to a GPUI task.
     let (tx, mut rx) = mpsc::unbounded_channel();
     let clicks = tx.clone();
@@ -115,54 +141,80 @@ pub fn install(model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
         cx.observe(&model, |tray: &mut Tray, model, cx| tray.update(model.read(cx).tray_view())).detach();
         Tray {
             icon,
+            running: None,
             menu,
             shown: Vec::new(),
             nodes: Vec::new(),
             actions: HashMap::new(),
-            #[cfg(target_os = "macos")]
-            header: None,
-            #[cfg(target_os = "macos")]
-            rows: mac::Rows::default(),
-            #[cfg(target_os = "macos")]
-            width: 0.0,
-            running: None,
-            bar: None,
             clicks,
+            header: None,
+            rows: mac::Rows::default(),
+            width: 0.0,
+            bar: None,
         }
     });
     tray.update(cx, |tray, cx| tray.update(model.read(cx).tray_view()));
-
-    #[cfg(windows)]
-    {
-        use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let icon_id = tray.read(cx).icon.id().clone();
-        TrayIconEvent::set_event_handler(Some(move |event| {
-            if matches!(event, TrayIconEvent::Click { id, button: MouseButton::Left, button_state: MouseButtonState::Up, .. } if id == icon_id) {
-                let _ = tx.send(());
-            }
-        }));
-        let model = model.downgrade();
-        cx.spawn(async move |cx| {
-            while rx.recv().await.is_some() {
-                let Some(model) = model.upgrade() else { break };
-                cx.update(|cx| crate::show_window(model, cx));
-            }
-        }).detach();
-    }
 
     let (weak_tray, weak_model) = (tray.downgrade(), model.downgrade());
     cx.spawn(async move |cx| {
         while let Some(id) = rx.recv().await {
             let (Some(tray), Some(model)) = (weak_tray.upgrade(), weak_model.upgrade()) else { return };
             cx.update(|cx| {
-                let action = tray.update(cx, |tray, _| {
-                    // A native check item flips itself before its event arrives; the model decides.
-                    restore_checks(&tray.shown, &tray.nodes);
-                    tray.actions.get(&id).cloned()
-                });
-                if let Some(action) = action {
+                if let Some(action) = tray.read(cx).actions.get(&id).cloned() {
                     perform(action, model, cx);
+                }
+            });
+        }
+    })
+    .detach();
+    tray
+}
+
+/// A left click shows the window; a right click opens the menu at the pointer, in physical pixels.
+#[cfg(windows)]
+enum Click {
+    Left,
+    Right(i32, i32),
+}
+
+#[cfg(windows)]
+fn windows_install(icon: TrayIcon, model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
+    use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+
+    let tray = cx.new(|cx: &mut Context<Tray>| {
+        cx.observe(&model, |tray: &mut Tray, model, cx| tray.set_running(model.read(cx).running())).detach();
+        Tray { icon, running: None, popup: None }
+    });
+    tray.update(cx, |tray, cx| tray.set_running(model.read(cx).running()));
+
+    // Icon events arrive on the main thread's event loop; hand them to a GPUI task.
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let icon_id = tray.read(cx).icon.id().clone();
+    TrayIconEvent::set_event_handler(Some(move |event| {
+        let TrayIconEvent::Click { id, button, button_state: MouseButtonState::Up, position, .. } = event else { return };
+        if id != icon_id {
+            return;
+        }
+        let click = match button {
+            MouseButton::Left => Click::Left,
+            MouseButton::Right => Click::Right(position.x.round() as i32, position.y.round() as i32),
+            _ => return,
+        };
+        let _ = tx.send(click);
+    }));
+    let (weak_tray, weak_model) = (tray.downgrade(), model.downgrade());
+    cx.spawn(async move |cx| {
+        while let Some(click) = rx.recv().await {
+            let (Some(tray), Some(model)) = (weak_tray.upgrade(), weak_model.upgrade()) else { break };
+            cx.update(|cx| match click {
+                Click::Left => crate::show_window(model, cx),
+                Click::Right(x, y) => {
+                    // One menu at a time: a second right click opens it again at the pointer.
+                    if let Some(open) = tray.update(cx, |tray, _| tray.popup.take()) {
+                        let _ = open.update(cx, |_, window, _| window.remove_window());
+                    }
+                    let popup = popup::open(model, (x, y), cx);
+                    tray.update(cx, |tray, _| tray.popup = popup);
                 }
             });
         }
@@ -196,11 +248,12 @@ fn perform(action: Action, model: Entity<Model>, cx: &mut App) {
 }
 
 impl Model {
-    fn tray_view(&self) -> View {
+    /// The menu's rows.
+    fn tray_menu(&self) -> Vec<spec::Entry> {
         let (status, health) = app_state::helper::status_line(&self.connection);
         let started = self.core_state() == Some(CoreState::Started);
         let version = self.core_version();
-        let menu = spec::menu(&spec::Input {
+        spec::menu(&spec::Input {
             status,
             health,
             version: version.as_deref(),
@@ -212,22 +265,33 @@ impl Model {
             selected: self.settings.selected,
             proxy_port: started.then(|| self.proxy_port()),
             group_selection: self.settings.tray_selection,
-        });
-        let mode = if cfg!(target_os = "macos") { self.settings.menu_bar_rate } else { MenuBarRate::Off };
-        View { menu, running: self.running(), bar: spec::menu_bar_lines(mode, self.runtime.traffic.as_ref()) }
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn tray_view(&self) -> View {
+        View { menu: self.tray_menu(), running: self.running(), bar: spec::menu_bar_lines(self.settings.menu_bar_rate, self.runtime.traffic.as_ref()) }
     }
 }
 
+#[cfg(windows)]
+impl Tray {
+    fn set_running(&mut self, running: bool) {
+        if self.running != Some(running) {
+            set_icon(&self.icon, running);
+            self.running = Some(running);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 impl Tray {
     /// Brings the menu and the icon to `view`. A change of rows, or a row needing more width than
     /// the rows were laid out for, replaces the items in place: an open menu stays open and shows
     /// the new rows. Otherwise only what changed is updated.
     fn update(&mut self, mut view: View) {
-        let rebuild = self.shown.is_empty() || !spec::same_shape(&self.shown, &view.menu);
-        #[cfg(target_os = "macos")]
         let needed = mac::root_width(&view.menu);
-        #[cfg(target_os = "macos")]
-        let rebuild = rebuild || needed > self.width;
+        let rebuild = self.shown.is_empty() || !spec::same_shape(&self.shown, &view.menu) || needed > self.width;
         if rebuild {
             self.clear();
             self.actions.clear();
@@ -237,30 +301,22 @@ impl Tray {
                     self.menu.append(item).expect("tray menu");
                 }
             }
-            #[cfg(target_os = "macos")]
-            {
-                let clicks = self.clicks.clone();
-                let send = move |id: MenuId| {
-                    let _ = clicks.send(id);
-                };
-                let open = send.clone();
-                self.width = needed;
-                self.header = mac::add_header(&self.menu, &view.menu, needed, move || open(header_id()));
-                self.rows = mac::Rows::add(mac::root(&self.menu), &view.menu, &self.nodes, needed, send);
-            }
+            let clicks = self.clicks.clone();
+            let send = move |id: MenuId| {
+                let _ = clicks.send(id);
+            };
+            let open = send.clone();
+            self.width = needed;
+            self.header = mac::add_header(&self.menu, &view.menu, needed, move || open(header_id()));
+            self.rows = mac::Rows::add(mac::root(&self.menu), &view.menu, &self.nodes, needed, send);
         } else {
             patch(&self.shown, &view.menu, &self.nodes, &mut self.actions, true);
         }
-        #[cfg(target_os = "macos")]
-        {
-            mac::set_marks(mac::root(&self.menu), &view.menu, (!rebuild).then_some(self.shown.as_slice()));
-            if let (Some(card), Some(Entry::Header(header))) = (&self.header, view.menu.first()) {
-                card.update(header);
-            }
-            self.rows.update(&view.menu);
+        mac::set_marks(mac::root(&self.menu), &view.menu, (!rebuild).then_some(self.shown.as_slice()));
+        if let (Some(card), Some(Entry::Header(header))) = (&self.header, view.menu.first()) {
+            card.update(header);
         }
-        #[cfg(windows)]
-        win::set_icons(tray_icon::menu::ContextMenu::hpopupmenu(&self.menu), &view.menu, &self.nodes, (!rebuild).then_some(self.shown.as_slice()));
+        self.rows.update(&view.menu);
         self.shown = std::mem::take(&mut view.menu);
         self.update_icon(view);
     }
@@ -268,7 +324,6 @@ impl Tray {
     /// Empties the menu, the header card included.
     fn clear(&mut self) {
         // The card is not muda's; muda addresses its items by their position among its own.
-        #[cfg(target_os = "macos")]
         if let Some(card) = self.header.take() {
             card.remove(mac::root(&self.menu));
         }
@@ -279,10 +334,7 @@ impl Tray {
         if self.running != Some(view.running) || self.bar != view.bar {
             match &view.bar {
                 None => set_icon(&self.icon, view.running),
-                #[cfg(target_os = "macos")]
                 Some(lines) => mac::set_bar(&self.icon, lines),
-                #[cfg(not(target_os = "macos"))]
-                Some(_) => {}
             }
             self.running = Some(view.running);
             self.bar = view.bar;
@@ -291,9 +343,15 @@ impl Tray {
 }
 
 /// The SVG of a row's icon: the app's own where it has one, Lucide otherwise.
+#[cfg(any(target_os = "macos", test))]
 fn icon_svg(icon: spec::Icon) -> Cow<'static, [u8]> {
+    svg(&icon_path(icon))
+}
+
+/// The asset path of a row's icon.
+fn icon_path(icon: spec::Icon) -> gpui_kit::SharedString {
     use spec::Icon as I;
-    let path = match icon {
+    match icon {
         I::Selector => AnyIcon::Send.path(),
         I::Automatic => AnyIcon::Gauge.path(),
         I::UrlTest => AnyIcon::Zap.path(),
@@ -307,17 +365,19 @@ fn icon_svg(icon: spec::Icon) -> Cow<'static, [u8]> {
         I::About => AppIcon::About.path(),
         I::MainWindow => AnyIcon::AppWindowMac.path(),
         I::Quit => AnyIcon::Power.path(),
-    };
-    svg(&path)
+    }
 }
 
 /// An icon from the app's assets.
+#[cfg(any(target_os = "macos", test))]
 fn svg(path: &str) -> Cow<'static, [u8]> {
     AppAssets.load(path).ok().flatten().unwrap_or_else(|| panic!("{path} is not among the app's assets"))
 }
 
-/// Builds one menu level; `width` is the root menu's on macOS, `None` for a submenu.
-/// The native items of one menu level, `root` or a submenu.
+/// The native items of one menu level, `root` or a submenu. A check is the row's image and a
+/// switch or the modes a view on a plain item: a checked item would add the check column to its
+/// whole menu, out of line with the icons.
+#[cfg(target_os = "macos")]
 fn build(entries: &[Entry], actions: &mut HashMap<MenuId, Action>, root: bool) -> Vec<Node> {
     let nodes: Vec<Node> = entries
         .iter()
@@ -326,58 +386,20 @@ fn build(entries: &[Entry], actions: &mut HashMap<MenuId, Action>, root: bool) -
             Entry::Separator => Node::Separator(PredefinedMenuItem::separator()),
             Entry::Header(header) => {
                 actions.insert(header_id(), header.action.clone());
-                if cfg!(target_os = "macos") {
-                    Node::Header(Vec::new())
-                } else {
-                    let status = MenuItem::with_id(header_id(), plain(entry), true, None);
-                    let figures = header.stats.as_ref().map(|stats| MenuItem::new(stats_line(stats), false, None));
-                    Node::Header(std::iter::once(status).chain(figures).collect())
-                }
+                Node::Header
             }
             Entry::Item(item) | Entry::Switch(item) => {
-                let text = plain(entry);
-                // On macOS a check is the row's image and a switch a view on a plain item: a
-                // checked item would add the check column to its whole menu, out of line with the
-                // icons.
-                let check = if cfg!(target_os = "macos") { None } else { item.checked };
-                let (node, id) = match check {
-                    Some(checked) => {
-                        let native = CheckMenuItem::new(text, item.enabled, checked, None);
-                        let id = native.id().clone();
-                        (Node::Check(native), id)
-                    }
-                    None => {
-                        let native = MenuItem::new(text, item.enabled, None);
-                        let id = native.id().clone();
-                        (Node::Item(native), id)
-                    }
-                };
+                let native = MenuItem::new(plain(entry), item.enabled, None);
                 if let Some(action) = &item.action {
-                    actions.insert(id, action.clone());
+                    actions.insert(native.id().clone(), action.clone());
                 }
-                node
+                Node::Item(native)
             }
             Entry::Choice(choice) => {
-                if cfg!(target_os = "macos") {
-                    for (option, (_, action)) in choice.options.iter().enumerate() {
-                        actions.insert(choice_id(row, option), action.clone());
-                    }
-                    Node::Item(MenuItem::new(plain(entry), true, None))
-                } else {
-                    let native = Submenu::new(plain(entry), true);
-                    let children = choice
-                        .options
-                        .iter()
-                        .enumerate()
-                        .map(|(option, (label, action))| {
-                            let check = CheckMenuItem::new(escape(label), true, choice.selected == Some(option), None);
-                            actions.insert(check.id().clone(), action.clone());
-                            native.append(&check).expect("tray submenu");
-                            Node::Check(check)
-                        })
-                        .collect();
-                    Node::Submenu(native, children)
+                for (option, (_, action)) in choice.options.iter().enumerate() {
+                    actions.insert(choice_id(row, option), action.clone());
                 }
+                Node::Item(MenuItem::new(plain(entry), true, None))
             }
             Entry::Submenu(submenu) => {
                 let native = Submenu::new(plain(entry), submenu.enabled);
@@ -391,61 +413,32 @@ fn build(entries: &[Entry], actions: &mut HashMap<MenuId, Action>, root: bool) -
             }
         })
         .collect();
-    set_titles(entries, &nodes, root, None);
+    mac::set_titles(entries, &nodes, root);
     nodes
 }
 
 /// Brings items of the same shape from `old` to `new`.
+#[cfg(target_os = "macos")]
 fn patch(old: &[Entry], new: &[Entry], nodes: &[Node], actions: &mut HashMap<MenuId, Action>, root: bool) {
     let mut retitle = false;
     for ((old, new), node) in old.iter().zip(new).zip(nodes) {
         match (old, new, node) {
-            (Entry::Header(o), Entry::Header(n), Node::Header(rows)) => {
-                if let Some(status) = rows.first().filter(|_| o.status != n.status || o.version != n.version) {
-                    status.set_text(plain(&Entry::Header(n.clone())));
-                }
-                if let (Some(figures), Some(stats)) = (rows.get(1), &n.stats)
-                    && o.stats != n.stats
-                {
-                    figures.set_text(stats_line(stats));
-                }
+            (Entry::Header(_), Entry::Header(n), Node::Header) => {
                 actions.insert(header_id(), n.action.clone());
             }
-            (Entry::Item(o) | Entry::Switch(o), Entry::Item(n) | Entry::Switch(n), Node::Item(_) | Node::Check(_)) => {
+            (Entry::Item(o) | Entry::Switch(o), Entry::Item(n) | Entry::Switch(n), Node::Item(native)) => {
                 retitle |= o.label != n.label || o.delay != n.delay || o.badge != n.badge || o.enabled != n.enabled;
-                let id = match node {
-                    Node::Item(native) => {
-                        if o.enabled != n.enabled {
-                            native.set_enabled(n.enabled);
-                        }
-                        native.id()
-                    }
-                    Node::Check(native) => {
-                        if o.enabled != n.enabled {
-                            native.set_enabled(n.enabled);
-                        }
-                        if o.checked != n.checked {
-                            native.set_checked(n.checked == Some(true));
-                        }
-                        native.id()
-                    }
-                    _ => unreachable!(),
-                };
+                if o.enabled != n.enabled {
+                    native.set_enabled(n.enabled);
+                }
                 if o.action != n.action {
                     match &n.action {
-                        Some(action) => actions.insert(id.clone(), action.clone()),
-                        None => actions.remove(id),
+                        Some(action) => actions.insert(native.id().clone(), action.clone()),
+                        None => actions.remove(native.id()),
                     };
                 }
             }
-            (Entry::Choice(o), Entry::Choice(n), Node::Submenu(_, children)) if o.selected != n.selected => {
-                retitle = true;
-                for (option, child) in children.iter().enumerate() {
-                    if let Node::Check(native) = child {
-                        native.set_checked(n.selected == Some(option));
-                    }
-                }
-            }
+            (Entry::Choice(o), Entry::Choice(n), _) if o.selected != n.selected => retitle = true,
             (Entry::Submenu(o), Entry::Submenu(n), Node::Submenu(native, children)) => {
                 retitle |= o.label != n.label || o.value != n.value || o.enabled != n.enabled;
                 if o.enabled != n.enabled {
@@ -457,109 +450,26 @@ fn patch(old: &[Entry], new: &[Entry], nodes: &[Node], actions: &mut HashMap<Men
         }
     }
     if retitle {
-        set_titles(new, nodes, root, Some(old));
-    }
-}
-
-/// Sets every row's text in one menu level, `root` or a submenu; off macOS only the texts that
-/// differ from `shown`, as each change redraws an open menu.
-fn set_titles(entries: &[Entry], nodes: &[Node], root: bool, shown: Option<&[Entry]>) {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = shown;
-        mac::set_titles(entries, nodes, root);
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = root;
-    #[cfg(not(target_os = "macos"))]
-    for (index, (entry, node)) in entries.iter().zip(nodes).enumerate() {
-        if shown.and_then(|shown| shown.get(index)).is_some_and(|old| plain(old) == plain(entry)) {
-            continue;
-        }
-        match node {
-            Node::Item(native) => native.set_text(plain(entry)),
-            Node::Check(native) => native.set_text(plain(entry)),
-            Node::Submenu(native, _) => native.set_text(plain(entry)),
-            Node::Separator(_) | Node::Header(_) => {}
-        }
-    }
-}
-
-fn restore_checks(entries: &[Entry], nodes: &[Node]) {
-    for (entry, node) in entries.iter().zip(nodes) {
-        match (entry, node) {
-            (Entry::Item(item) | Entry::Switch(item), Node::Check(native)) => native.set_checked(item.checked == Some(true)),
-            (Entry::Choice(choice), Node::Submenu(_, children)) => {
-                for (option, child) in children.iter().enumerate() {
-                    if let Node::Check(native) = child {
-                        native.set_checked(choice.selected == Some(option));
-                    }
-                }
-            }
-            (Entry::Submenu(submenu), Node::Submenu(_, children)) => restore_checks(&submenu.entries, children),
-            _ => {}
-        }
+        mac::set_titles(new, nodes, root);
     }
 }
 
 /// `&` doubled: a single one marks a mnemonic.
+#[cfg(target_os = "macos")]
 fn escape(text: &str) -> String {
     text.replace('&', "&&")
 }
 
-/// `↑ 1.00 KB/s  ↓ 3.00 MB/s  连接 6  内存 40.0 MB`.
-fn stats_line(stats: &[(spec::Stat, String)]) -> String {
-    stats
-        .iter()
-        .map(|(stat, value)| (stat, steady(value)))
-        .map(|(stat, value)| match stat {
-            spec::Stat::Upload => format!("↑ {value}"),
-            spec::Stat::Download => format!("↓ {value}"),
-            _ => format!("{} {value}", stat.label()),
-        })
-        .collect::<Vec<_>>()
-        .join("  ")
-}
-
-/// `value` followed by a figure space for each digit short of four and, for a value with a unit
-/// that has no decimal point, a punctuation space: digits of the same width keep the row, and an
-/// open menu, from changing width as the figures change.
-fn steady(value: &str) -> String {
-    let (number, unit) = value.split_once(' ').map_or((value, None), |(number, unit)| (number, Some(unit)));
-    let digits = number.chars().filter(char::is_ascii_digit).count();
-    let mut text = value.to_owned();
-    text.extend(std::iter::repeat_n('\u{2007}', 4usize.saturating_sub(digits)));
-    if unit.is_some() && !number.contains('.') {
-        text.push('\u{2008}');
-    }
-    text
-}
-
-/// A row's text and what trails it: the header's version, a delay, a count, the current choice.
-fn parts(entry: &Entry) -> Option<(&str, Option<String>)> {
-    Some(match entry {
-        Entry::Header(header) => (&header.status, header.version.clone()),
-        Entry::Item(item) => (&item.label, item.delay.map(spec::delay_text).or_else(|| item.badge.clone())),
-        Entry::Switch(item) => (&item.label, None),
-        Entry::Choice(choice) => (&choice.label, choice.selected.map(|i| choice.options[i].0.clone())),
-        Entry::Submenu(submenu) => (&submenu.label, submenu.value.clone()),
-        Entry::Separator => return None,
-    })
-}
-
-/// A row's plain text. macOS shows the label alone and sets the trailing text in an attributed
-/// title; Windows puts it after a tab, which its menus draw right-aligned.
+/// A row's label, which is the native title; what trails it is set in an attributed title or
+/// drawn by a view.
+#[cfg(target_os = "macos")]
 fn plain(entry: &Entry) -> String {
-    // Off macOS the version follows the status: in the tab column it would widen every row's.
-    if let Entry::Header(spec::Header { status, version: Some(version), .. }) = entry
-        && cfg!(not(target_os = "macos"))
-    {
-        return format!("{}  {}", escape(status), escape(version));
-    }
-    let Some((label, trailing)) = parts(entry) else { return String::new() };
-    match trailing {
-        Some(trailing) if cfg!(not(target_os = "macos")) => format!("{}\t{}", escape(label), escape(&trailing)),
-        _ => escape(label),
+    match entry {
+        Entry::Header(header) => escape(&header.status),
+        Entry::Item(item) | Entry::Switch(item) => escape(&item.label),
+        Entry::Choice(choice) => escape(&choice.label),
+        Entry::Submenu(submenu) => escape(&submenu.label),
+        Entry::Separator => String::new(),
     }
 }
 
@@ -614,98 +524,6 @@ fn icon_rgba(running: bool) -> Vec<u8> {
             if ICON_TEMPLATE { [0, 0, 0, a] } else { [c.red(), c.green(), c.blue(), a] }
         })
         .collect()
-}
-
-#[cfg(windows)]
-mod win {
-    //! Row icons drawn at the system DPI; muda draws its menu icons at 16 px whatever the scale.
-
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-
-    use app_state::tray::{Entry, Icon};
-    use tray_icon::menu::ContextMenu;
-    use windows_sys::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateDIBSection, DIB_RGB_COLORS, HBITMAP};
-    use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{HMENU, MENUITEMINFOW, MIIM_BITMAP, SetMenuItemInfoW};
-
-    use super::Node;
-
-    /// Grey, legible on light and dark menus.
-    const GREY: u8 = 0x80;
-
-    thread_local! {
-        /// One bitmap per icon for the life of the app; menus do not own their bitmaps.
-        static BITMAPS: RefCell<HashMap<Icon, HBITMAP>> = RefCell::new(HashMap::new());
-    }
-
-    /// A 16 px icon scaled to the system DPI, as a premultiplied 32-bit top-down DIB.
-    fn bitmap(icon: Icon) -> HBITMAP {
-        BITMAPS.with(|bitmaps| {
-            *bitmaps.borrow_mut().entry(icon).or_insert_with(|| {
-                let size = (16 * unsafe { GetDpiForSystem() } / 96).max(16);
-                let pixmap = super::render_svg(&super::icon_svg(icon), size, size / 16);
-                let mut info: BITMAPINFO = unsafe { std::mem::zeroed() };
-                info.bmiHeader = BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: size as i32,
-                    biHeight: -(size as i32),
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB,
-                    ..unsafe { std::mem::zeroed() }
-                };
-                let mut bits = std::ptr::null_mut();
-                let hbitmap = unsafe { CreateDIBSection(std::ptr::null_mut(), &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0) };
-                if !hbitmap.is_null() && !bits.is_null() {
-                    let out = unsafe { std::slice::from_raw_parts_mut(bits as *mut u8, (size * size * 4) as usize) };
-                    for (pixel, source) in out.as_chunks_mut::<4>().0.iter_mut().zip(pixmap.pixels()) {
-                        let a = source.alpha();
-                        let c = (GREY as u16 * a as u16 / 255) as u8;
-                        *pixel = [c, c, c, a];
-                    }
-                }
-                hbitmap
-            })
-        })
-    }
-
-    fn set(menu: HMENU, position: u32, icon: Icon) {
-        let info = MENUITEMINFOW { cbSize: size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_BITMAP, hbmpItem: bitmap(icon), ..unsafe { std::mem::zeroed() } };
-        unsafe { SetMenuItemInfoW(menu, position, 1, &info) };
-    }
-
-    fn icon(entry: &Entry) -> Option<Icon> {
-        match entry {
-            Entry::Item(item) => item.icon,
-            Entry::Submenu(submenu) => submenu.icon,
-            Entry::Choice(choice) => choice.icon,
-            _ => None,
-        }
-    }
-
-    /// Sets the icon of each row in one menu level and its submenus where it differs from
-    /// `shown`, as each change redraws an open menu; check rows, the switches among them, keep
-    /// the check mark alone.
-    pub fn set_icons(menu: isize, entries: &[Entry], nodes: &[Node], shown: Option<&[Entry]>) {
-        let menu = menu as HMENU;
-        let mut position = 0u32;
-        for (index, (entry, node)) in entries.iter().zip(nodes).enumerate() {
-            let old = shown.and_then(|shown| shown.get(index));
-            let checked = matches!(node, Node::Check(_));
-            if let Some(new) = icon(entry).filter(|new| !checked && old.and_then(icon) != Some(*new)) {
-                set(menu, position, new);
-            }
-            if let (Entry::Submenu(submenu), Node::Submenu(native, children)) = (entry, node) {
-                let old = match old {
-                    Some(Entry::Submenu(old)) => Some(old.entries.as_slice()),
-                    _ => None,
-                };
-                set_icons(native.hpopupmenu(), &submenu.entries, children, old);
-            }
-            position += node.items().len() as u32;
-        }
-    }
 }
 
 #[cfg(target_os = "macos")]
@@ -978,9 +796,8 @@ mod mac {
                 let text = super::escape(label);
                 match node {
                     Node::Item(native) => native.set_text(text),
-                    Node::Check(native) => native.set_text(text),
                     Node::Submenu(native, _) => native.set_text(text),
-                    Node::Separator(_) | Node::Header(_) => {}
+                    Node::Separator(_) | Node::Header => {}
                 }
             }
             return;
@@ -999,9 +816,8 @@ mod mac {
                 let text = super::escape(label);
                 match node {
                     Node::Item(native) => native.set_text(text),
-                    Node::Check(native) => native.set_text(text),
                     Node::Submenu(native, _) => native.set_text(text),
-                    Node::Separator(_) | Node::Header(_) => {}
+                    Node::Separator(_) | Node::Header => {}
                 }
                 continue;
             };
@@ -1027,9 +843,8 @@ mod mac {
             }
             match node {
                 Node::Item(native) => native.set_attributed_title(Some(&title)),
-                Node::Check(native) => native.set_attributed_title(Some(&title)),
                 Node::Submenu(native, _) => native.set_attributed_title(Some(&title)),
-                Node::Separator(_) | Node::Header(_) => {}
+                Node::Separator(_) | Node::Header => {}
             }
         }
     }
@@ -1822,24 +1637,4 @@ mod tests {
             assert!(pixmap.pixels().iter().any(|p| p.alpha() > 0), "{icon:?} draws nothing");
         }
     }
-
-    #[test]
-    fn plain_text_doubles_ampersands_and_puts_the_trailing_text_after_a_tab_off_macos() {
-        let header = |version: Option<&str>| {
-            Entry::Header(spec::Header { status: "A&B".into(), health: app_state::helper::Health::Idle, version: version.map(Into::into), stats: None, action: Action::ShowWindow })
-        };
-        assert_eq!(plain(&header(None)), "A&&B");
-        let expected = if cfg!(target_os = "macos") { "A&&B" } else { "A&&B  v1.13.0" };
-        assert_eq!(plain(&header(Some("v1.13.0"))), expected);
-    }
-
-    #[test]
-    fn figures_read_as_one_line_off_macos() {
-        use spec::Stat;
-        let stats = [(Stat::Upload, "1.00 KB/s".to_owned()), (Stat::Download, "3.00 MB/s".to_owned()), (Stat::Connections, "6".to_owned()), (Stat::Memory, "40.0 MB".to_owned())];
-        let (f, p) = ('\u{2007}', '\u{2008}');
-        assert_eq!(stats_line(&stats), format!("↑ 1.00 KB/s{f}  ↓ 3.00 MB/s{f}  连接 6{f}{f}{f}  内存 40.0 MB{f}"));
-        assert_eq!(steady("512 B/s"), format!("512 B/s{f}{p}"));
-    }
 }
-

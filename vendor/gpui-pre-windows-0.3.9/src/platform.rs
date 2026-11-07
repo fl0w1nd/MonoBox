@@ -488,9 +488,14 @@ impl WindowsPlatform {
                                     hwnd.frame_signal.take();
                                 }
                             }
-                            RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
-                                .ok()
-                                .log_err();
+                            // A window stays in the list until its close message is handled,
+                            // after it is destroyed; a redraw of it then fails and is moot.
+                            if let Err(error) =
+                                RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE).ok()
+                                && error.code() != ERROR_INVALID_WINDOW_HANDLE.to_hresult()
+                            {
+                                log::error!("{error}");
+                            }
                         }
                     }
                 }
