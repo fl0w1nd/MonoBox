@@ -38,7 +38,7 @@ helperd 被强制结束且不再启动时，系统代理保持写入值，直到
 
 ## 状态上报
 
-`SystemProxyState { applied, overwritten, settled, error }`：仍属于自己的服务、被其他程序修改的服务、是否已完成接管、最近一次设置失败。macOS 经 `WatchSystemProxy` 提供；Windows 由 GUI 本地对账提供。GUI 的展示见 [ui.md](ui.md#结果与异常)。
+`SystemProxyState { applied, overwritten, settled, error }`：仍属于自己的服务、被其他程序修改的服务、是否已完成接管、最近一次设置失败。macOS 经 `WatchSystemProxy` 提供；Windows 由 GUI 本地对账提供。GUI 的展示见 [ui.md](ui.md#结果与异常)；被修改与出错的时段记入写入者的[中断记录](lifecycle.md#中断记录)。
 
 ## 系统 DNS
 

@@ -23,7 +23,7 @@ helperd 不直接运行用户的配置，而是运行由 `rewrite::apply`（`cra
 - 开关为关：删除全部 tun 入站。
 - 开关为开：保留第一个 tun 入站（没有则追加），删除其余。`auto_route` 固定为 true；`address`、`strict_route`、`dns_mode`、排除网段取自覆写，排除 APNs 时另排除 `17.0.0.0/8`；删除 `interface_name`、`dns_address`，由核心选取与推导；删除 `platform`，系统代理由核心之外管理。未指定默认出站接口时开启 `route.auto_detect_interface`，避免出站流量回到 tun。
 
-运行事实（`Status.tun`）报告实际的 tun 地址、DNS 模式、DNS 地址与被删除的 tun 入站。DNS 地址为 tun 地址各协议族的下一个地址，与核心取值相同；核心只在这些地址上应答 DNS，macOS 的系统 DNS 指向它们（[system-proxy.md](system-proxy.md#系统-dns)）。需要 DNS 而推导不出地址时，启动失败。
+运行事实（`Status.tun`）报告实际的 tun 地址、DNS 模式与 DNS 地址；被删除的 tun 入站见[改写记录](#改写记录)。DNS 地址为 tun 地址各协议族的下一个地址，与核心取值相同；核心只在这些地址上应答 DNS，macOS 的系统 DNS 指向它们（[system-proxy.md](system-proxy.md#系统-dns)）。需要 DNS 而推导不出地址时，启动失败。
 
 ### Windows
 

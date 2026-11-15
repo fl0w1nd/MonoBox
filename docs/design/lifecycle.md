@@ -24,7 +24,7 @@
 | `Stopping` | 正在停止进程 |
 | `Fatal` | 启动失败，或运行中的核心自行退出；不自动重启，直到成功启动、`ClearError` 或两个开关皆关 |
 
-`Status` 除状态外报告：目标开关（`switches`）、`Apply` 计数（`requests`）、进程代号（`generation`，每次创建进程加 1）、核心 API 端点（`api`）、本次进程的运行事实（实际覆写、tun 事实、核心版本）、上次退出与错误（`last_exit`、`last_error`、`crashed`）。运行事实与上次退出信息在下一次创建进程时替换；`last_error` 在启动成功时清除；`ClearError` 清除全部错误。
+`Status` 除状态外报告：目标开关（`switches`）、`Apply` 计数（`requests`）、进程代号（`generation`，每次创建进程加 1）、核心 API 端点（`api`）、本次进程的运行事实（实际覆写、tun 事实、核心版本）、上次退出与错误（`last_exit`、`last_error`、`crashed`）。运行事实在下一次创建进程时替换；上次退出信息（`last_exit`、`crashed`）在下一次尝试启动（进入 `Checking`）时清除，此后的失败属于这次启动；`last_error` 在启动成功时清除；`ClearError` 清除全部错误。
 
 ## 意图
 
@@ -106,8 +106,22 @@ helperd 在状态目录中保存 `intent.json`：
 
 macOS（Windows 见 [windows-helper.md](windows-helper.md#服务)）：
 
-- 启动：创建状态目录 → 按 journal 恢复系统代理 → 启动 supervisor（`Stopped`，开关取自意图）→ 读取属主在场 → 启动系统代理对账与默认 resolver 跟随 → 监听 socket。
-- 退出（SIGTERM、SIGINT）：停止对账与 resolver 跟随 → 打断启动并停止核心，意图不变 → 恢复遗留的系统代理 journal → 删除 socket。
+- 启动：创建状态目录 → 按 journal 恢复系统代理 → 启动 supervisor（`Stopped`，开关取自意图）→ 读取属主在场 → 启动系统代理对账与默认 resolver 跟随 → 监听 socket → 打开[中断记录](#中断记录)。
+- 退出（SIGTERM、SIGINT）：停止对账、resolver 跟随与中断记录 → 打断启动并停止核心，意图不变 → 恢复遗留的系统代理 journal → 按此时的状态记录一次并关闭中断记录 → 删除 socket。
+
+## 中断记录
+
+中断：开关要求的状态被用户以外的原因打断，从条件成立到条件消失。管理该状态的进程记录中断，保存在其数据目录，跨重启保留最近的条目：
+
+| 中断 | 记录者 | 结束 |
+|---|---|---|
+| 核心意外退出（`Fatal` 且 `crashed`） | helperd | `ClearError` 或再次尝试启动 |
+| 系统代理被其他程序修改、系统代理出错 | 系统代理的写入者：macOS 为 helperd，Windows 为 GUI | 条件消失；短时间内自行消失的不记录 |
+| helperd 上次未正常退出 | helperd | 时间点，下次启动时记录 |
+
+- 进程正常退出时，先按最终状态记录一次（最后一次恢复失败因而保留），再结束仍在持续的中断；未正常退出时，下次打开记录时结束。helperd 在开始服务前打开记录，因此启动失败不记为未正常退出。条目超出保留数时先删除最早结束的，持续中的不删除。
+- 属主离开、`Suspend`、开关关闭、启动失败不是中断：前三者由用户或会话引起，启动失败由失败横幅显示（[ui.md](ui.md#结果与异常)）。
+- `WatchInterruptions` 只提供已结束的中断；GUI 读取 helperd 的记录，不保存它。持续中的问题以状态显示，不在事件中列出。
 
 ## GUI 连接
 
