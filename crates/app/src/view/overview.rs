@@ -46,7 +46,7 @@ pub fn overview(
     cx: &Context<MainView>,
 ) -> AnyElement {
     let page = v_flex().flex_1().min_h_0().gap_4();
-    if matches!(m.connection, Connection::Connecting | Connection::NotInstalled | Connection::Unreachable(_)) {
+    if !m.connected() {
         return page.child(onboarding(model, m, theme)).into_any_element();
     }
     let Some(t) = m.runtime.traffic else {
@@ -359,8 +359,8 @@ fn top(m: &Model, top_by: TopBy, theme: &Theme, cx: &Context<MainView>) -> impl 
     card(theme).id("top").role(Role::Group).aria_label("流量排行").p_5().child(header).child(body)
 }
 
-/// GPUI-Box Helper is not installed (first run, or after uninstalling) or does not answer: what
-/// it is for, and the one button that installs it.
+/// GPUI-Box Helper is not installed (first run, or after uninstalling), does not answer, or is not
+/// the bundled build: what it is for, and the one button that installs it.
 fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
     let muted = theme.muted_foreground;
     let unreachable = match &m.connection {
@@ -370,6 +370,7 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
     let (icon, color, title, action, operation) = match &m.connection {
         Connection::Connecting => (AnyIcon::ShieldCheck, sky_color(), "GPUI-Box Helper 连接中…", "重新安装", "重新安装 GPUI-Box Helper"),
         Connection::Unreachable(_) => (AnyIcon::TriangleAlert, theme.warning, "GPUI-Box Helper 未连接", "重新安装", "重新安装 GPUI-Box Helper"),
+        Connection::Outdated { .. } => (AnyIcon::TriangleAlert, theme.warning, "GPUI-Box Helper 版本不符", "更新", "更新 GPUI-Box Helper"),
         _ => (AnyIcon::ShieldCheck, sky_color(), "安装 GPUI-Box Helper", "安装", "安装 GPUI-Box Helper"),
     };
     let label = if m.helper_action == Some(crate::model::HelperAction::Install) { "安装中…" } else { action };

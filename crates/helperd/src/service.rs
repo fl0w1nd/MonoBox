@@ -17,6 +17,16 @@ pub struct HelperService {
     /// What helperd does with the system proxy; `None` where it leaves it alone (Windows), and
     /// `WatchSystemProxy` answers `Unimplemented`.
     pub proxy: Option<watch::Receiver<SettingState>>,
+    /// `Info.build`: from `own_build`, at start.
+    pub build: String,
+}
+
+/// The build identity of this executable; empty, with the error logged, if it cannot be read.
+pub fn own_build() -> String {
+    std::env::current_exe().and_then(|exe| helper_api::build_id(&exe)).unwrap_or_else(|error| {
+        tracing::error!(%error, "reading own executable for the build identity");
+        String::new()
+    })
 }
 
 type Stream_<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
@@ -24,7 +34,7 @@ type Stream_<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 #[tonic::async_trait]
 impl Helper for HelperService {
     async fn get_info(&self, _: Request<proto::Empty>) -> Result<Response<proto::Info>, Status> {
-        Ok(Response::new(proto::Info { version: env!("CARGO_PKG_VERSION").into(), pid: std::process::id() }))
+        Ok(Response::new(proto::Info { version: env!("CARGO_PKG_VERSION").into(), pid: std::process::id(), build: self.build.clone() }))
     }
 
     type SessionStream = Stream_<proto::Empty>;

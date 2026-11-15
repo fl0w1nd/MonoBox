@@ -156,7 +156,8 @@ fn settings_store() -> helperd::macos::settings_store::ScPreferencesStore {
 }
 
 async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), pid = std::process::id(), owner = args.owner_uid, "helperd starting");
+    let build = helperd::service::own_build();
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), build, pid = std::process::id(), owner = args.owner_uid, "helperd starting");
     let work_dir = args.state_dir.join("core");
     create_private_dir(&args.state_dir)?;
     create_private_dir(&work_dir)?;
@@ -186,7 +187,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
     }
     let listener = listen(&args.socket, args.owner_uid)?;
-    let service = HelperService { core: core.clone(), proxy: Some(proxy.state()) };
+    let service = HelperService { core: core.clone(), proxy: Some(proxy.state()), build };
     let server = tonic::transport::Server::builder()
         .add_service(HelperServer::new(service))
         .serve_with_incoming(incoming(listener, args.owner_uid));

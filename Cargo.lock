@@ -3173,6 +3173,7 @@ version = "0.1.0"
 dependencies = [
  "hyper-util",
  "prost",
+ "sha2 0.10.9",
  "singbox-config",
  "tokio",
  "tokio-stream",

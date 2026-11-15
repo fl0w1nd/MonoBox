@@ -26,6 +26,9 @@ pub enum Connection {
     /// No socket: helperd is not installed, or launchd has not started it.
     NotInstalled,
     Unreachable(String),
+    /// helperd answers, but is not the build the GUI ships: no session is opened, so the core does
+    /// not start until the bundled helper is installed.
+    Outdated { version: String },
     Connected { version: String, status: Box<proto::Status> },
 }
 
@@ -48,6 +51,7 @@ pub fn status_line(connection: &Connection) -> (&'static str, Health) {
     match connection {
         Connection::NotInstalled => ("Helper 未安装", Health::Idle),
         Connection::Unreachable(_) => ("Helper 未连接", Health::Failed),
+        Connection::Outdated { .. } => ("Helper 版本不符", Health::Failed),
         Connection::Connected { status, .. } => match status.state() {
             CoreState::Started => ("运行中", Health::Running),
             CoreState::Fatal => (fatal_text(status), Health::Failed),
@@ -75,14 +79,15 @@ pub struct Helper {
 }
 
 impl Helper {
-    /// Starts connecting to `socket`.
-    pub fn spawn(runtime: &Handle, socket: PathBuf) -> Self {
+    /// Starts connecting to `socket`. With `bundled_helper`, only to a helperd of that executable's
+    /// build.
+    pub fn spawn(runtime: &Handle, socket: PathBuf, bundled_helper: Option<PathBuf>) -> Self {
         let (connection_tx, connection) = watch::channel(Connection::Connecting);
         let (client_tx, client) = watch::channel(None);
         let (proxy_tx, proxy) = watch::channel(None);
         #[cfg(windows)]
         let local_proxy = crate::system_proxy::LocalProxy::spawn(runtime, connection.clone(), proxy_tx);
-        runtime.spawn(connect_loop(socket, connection_tx, client_tx));
+        runtime.spawn(connect_loop(socket, bundled_helper, connection_tx, client_tx));
         #[cfg(not(windows))]
         runtime.spawn(follow(client.clone(), proxy_tx, |mut c| async move { c.watch_system_proxy(Empty {}).await }));
         Self {
@@ -148,28 +153,39 @@ impl Helper {
         let client = self.client.borrow().clone();
         let task = self.runtime.spawn(async move {
             let client = client.ok_or_else(|| "Helper 未连接".to_owned())?;
-            call(client).await.map(tonic::Response::into_inner).map_err(|status| match status.code() {
-                // A helper installed before the call existed; the system page updates it.
-                tonic::Code::Unimplemented => "Helper 版本过旧".to_owned(),
-                _ => status.message().to_owned(),
-            })
+            call(client).await.map(tonic::Response::into_inner).map_err(|status| status.message().to_owned())
         });
         async move { task.await.map_err(|e| e.to_string())? }
     }
 }
 
-/// Connect and open a session, then follow WatchStatus until it ends (helperd exited), then start
-/// over.
-async fn connect_loop(socket: PathBuf, connection: watch::Sender<Connection>, client_tx: watch::Sender<Option<Client>>) {
+/// Connect, check helperd's build against `bundled_helper`'s, open a session and follow WatchStatus
+/// until it ends (helperd exited), then start over. A helperd of another build gets no session.
+async fn connect_loop(socket: PathBuf, bundled_helper: Option<PathBuf>, connection: watch::Sender<Connection>, client_tx: watch::Sender<Option<Client>>) {
+    let expected = match bundled_helper {
+        Some(path) => Some(
+            tokio::task::spawn_blocking(move || helper_api::build_id(&path))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|read| read.map_err(|e| e.to_string()))
+                .map_err(|error| format!("读取内置 Helper 失败：{error}")),
+        ),
+        None => None,
+    };
     loop {
         if !helper_api::listening(&socket) {
             connection.send_if_modified(|c| std::mem::replace(c, Connection::NotInstalled) != Connection::NotInstalled);
             tokio::time::sleep(RETRY).await;
             continue;
         }
-        let result: Result<(), String> = async {
+        let result: Result<Option<String>, String> = async {
             let mut client = helper_api::connect(&socket).await.map_err(|e| chain(&e))?;
             let info = client.get_info(Empty {}).await.map_err(|s| s.message().to_owned())?.into_inner();
+            if let Some(expected) = &expected
+                && *expected.as_ref()? != info.build
+            {
+                return Ok(Some(info.version));
+            }
             // Held for as long as this connection: helperd stops the core once it closes.
             let _session = client.session(Empty {}).await.map_err(|s| s.message().to_owned())?.into_inner();
             let mut statuses = client.watch_status(Empty {}).await.map_err(|s| s.message().to_owned())?.into_inner();
@@ -182,9 +198,20 @@ async fn connect_loop(socket: PathBuf, connection: watch::Sender<Connection>, cl
         }
         .await;
         client_tx.send_replace(None);
-        if let Err(error) = result {
-            tracing::warn!(error, "helperd connection");
-            connection.send_replace(Connection::Unreachable(error));
+        match result {
+            Ok(Some(version)) => {
+                let outdated = Connection::Outdated { version };
+                if connection.send_if_modified(|c| (*c != outdated).then(|| *c = outdated.clone()).is_some()) {
+                    tracing::warn!("helperd is not the bundled build");
+                }
+                tokio::time::sleep(RETRY).await;
+                continue;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(error, "helperd connection");
+                connection.send_replace(Connection::Unreachable(error));
+            }
         }
         tokio::time::sleep(RETRY / 4).await;
     }
@@ -219,13 +246,12 @@ where
             }
         };
         state.send_replace(None);
-        if matches!(result, Err(ref status) if status.code() == tonic::Code::Unimplemented) {
-            if client.changed().await.is_err() { return }
-        } else {
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(1)) => {},
-                changed = client.changed() => if changed.is_err() { return },
-            }
+        if let Err(error) = result {
+            tracing::warn!(%error, "helperd watch stream");
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {},
+            changed = client.changed() => if changed.is_err() { return },
         }
     }
 }

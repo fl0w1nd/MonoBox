@@ -1,8 +1,9 @@
 //! Installs, updates, restarts and uninstalls GPUI-Box Helper (helperd) from the files shipped with the
 //! app: `gpui-box-helper` and sing-box, plus `helper.sh` on macOS.
 //!
-//! "Outdated" means the installed binaries differ from the bundled ones, byte for byte: during
-//! development every build is 0.1.0, so a version string would not notice a rebuilt helperd.
+//! The installed core is outdated when it differs from the bundled one, byte for byte: during
+//! development every build is 0.1.0, so a version string would not notice a rebuilt sing-box. The
+//! helper is matched by its build identity instead (`helper_api::build_id`), at connection.
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -20,16 +21,18 @@ use windows as platform;
 pub use platform::{NOT_SHIPPED, installed_bin, installed_core_dir, installed_logs};
 use platform::{CORE, FILES, HELPER};
 
-/// Which installed binaries differ from the bundled ones.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Outdated {
-    pub helper: bool,
-    pub core: bool,
+/// The helperd executable the GUI connects only to the build of: the shipped one. `None` only for
+/// a debug build run without a shipped helper directory. A release build always has one; when
+/// its own path is unknown, an empty path, which cannot be read.
+pub fn bundled_helper() -> Option<PathBuf> {
+    gate(std::env::current_exe().ok().and_then(|exe| platform::shipped(&exe)), cfg!(not(debug_assertions)))
 }
 
-impl Outdated {
-    pub fn any(self) -> bool {
-        self.helper || self.core
+fn gate(shipped: Option<PathBuf>, release: bool) -> Option<PathBuf> {
+    match shipped {
+        Some(dir) if release || dir.is_dir() => Some(dir.join(HELPER)),
+        None if release => Some(PathBuf::new()),
+        _ => None,
     }
 }
 
@@ -48,32 +51,29 @@ impl Bundled {
         FILES.iter().all(|f| dir.join(f).is_file()).then_some(Self { dir })
     }
 
-    /// Which installed binaries differ from the bundled ones. A missing installed file counts as
-    /// different.
-    pub fn compare(&self, installed_bin: &Path) -> io::Result<Outdated> {
-        let differs = |name: &str| -> io::Result<bool> {
-            let mut bundled = std::fs::File::open(self.dir.join(name))?;
-            let mut installed = match std::fs::File::open(installed_bin.join(name)) {
-                Ok(file) => file,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
-                Err(e) => return Err(e),
-            };
-            if bundled.metadata()?.len() != installed.metadata()?.len() {
+    /// Whether the installed sing-box differs from the bundled one; a missing installed file
+    /// counts as different.
+    pub fn core_outdated(&self, installed_bin: &Path) -> io::Result<bool> {
+        let mut bundled = std::fs::File::open(self.dir.join(CORE))?;
+        let mut installed = match std::fs::File::open(installed_bin.join(CORE)) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(e) => return Err(e),
+        };
+        if bundled.metadata()?.len() != installed.metadata()?.len() {
+            return Ok(true);
+        }
+        let (mut left, mut right) = ([0; 64 * 1024], [0; 64 * 1024]);
+        loop {
+            let n = bundled.read(&mut left)?;
+            if n == 0 {
+                return Ok(installed.read(&mut right[..1])? != 0);
+            }
+            installed.read_exact(&mut right[..n])?;
+            if left[..n] != right[..n] {
                 return Ok(true);
             }
-            let (mut left, mut right) = ([0; 64 * 1024], [0; 64 * 1024]);
-            loop {
-                let n = bundled.read(&mut left)?;
-                if n == 0 {
-                    return Ok(installed.read(&mut right[..1])? != 0);
-                }
-                installed.read_exact(&mut right[..n])?;
-                if left[..n] != right[..n] {
-                    return Ok(true);
-                }
-            }
-        };
-        Ok(Outdated { helper: differs(HELPER)?, core: differs(CORE)? })
+        }
     }
 
     /// The bundled sing-box, without a console window on Windows.
@@ -169,6 +169,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_gate_is_off_only_for_a_debug_build_without_a_shipped_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (present, missing) = (tmp.path().to_owned(), tmp.path().join("missing"));
+        assert_eq!(gate(Some(present.clone()), false), Some(present.join(HELPER)));
+        assert_eq!(gate(Some(missing.clone()), false), None);
+        assert_eq!(gate(None, false), None);
+        // A damaged or incomplete release bundle still gates, and fails to read.
+        assert_eq!(gate(Some(missing.clone()), true), Some(missing.join(HELPER)));
+        assert_eq!(gate(None, true), Some(PathBuf::new()));
+    }
+
+    #[test]
     fn locate_and_compare() {
         let tmp = tempfile::tempdir().unwrap();
         let (bundle, installed) = (tmp.path().join("bundle"), tmp.path().join("bin"));
@@ -183,12 +195,11 @@ mod tests {
         }
         let b = Bundled::at(bundle).unwrap();
 
-        assert_eq!(b.compare(&installed).unwrap(), Outdated { helper: true, core: true }, "nothing installed");
-        std::fs::write(installed.join(HELPER), HELPER).unwrap();
+        assert!(b.core_outdated(&installed).unwrap(), "nothing installed");
         std::fs::write(installed.join(CORE), "old").unwrap();
-        assert_eq!(b.compare(&installed).unwrap(), Outdated { helper: false, core: true });
+        assert!(b.core_outdated(&installed).unwrap());
         std::fs::write(installed.join(CORE), CORE).unwrap();
-        assert!(!b.compare(&installed).unwrap().any());
+        assert!(!b.core_outdated(&installed).unwrap());
     }
 
     #[test]
@@ -199,22 +210,20 @@ mod tests {
         std::fs::create_dir_all(&bundle).unwrap();
         std::fs::create_dir_all(&installed).unwrap();
         let content = vec![42; 2 * 64 * 1024 + 13];
-        for name in [HELPER, CORE] {
-            std::fs::write(bundle.join(name), &content).unwrap();
-            std::fs::write(installed.join(name), &content).unwrap();
-        }
+        std::fs::write(bundle.join(CORE), &content).unwrap();
+        std::fs::write(installed.join(CORE), &content).unwrap();
         let bundled = Bundled { dir: bundle };
-        assert_eq!(bundled.compare(&installed).unwrap(), Outdated::default());
+        assert!(!bundled.core_outdated(&installed).unwrap());
         for at in [0, 64 * 1024, content.len() - 1] {
             let mut changed = content.clone();
             changed[at] = 43;
             std::fs::write(installed.join(CORE), changed).unwrap();
-            assert_eq!(bundled.compare(&installed).unwrap(), Outdated { helper: false, core: true });
+            assert!(bundled.core_outdated(&installed).unwrap());
         }
         std::fs::write(installed.join(CORE), &content[..content.len() - 1]).unwrap();
-        assert!(bundled.compare(&installed).unwrap().core);
+        assert!(bundled.core_outdated(&installed).unwrap());
         std::fs::write(installed.join(CORE), [content.as_slice(), &[1]].concat()).unwrap();
-        assert!(bundled.compare(&installed).unwrap().core);
+        assert!(bundled.core_outdated(&installed).unwrap());
     }
 
     #[test]

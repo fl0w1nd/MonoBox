@@ -9,7 +9,7 @@ use std::sync::Arc;
 use app_state::core::{Connections, Core, Logs, Snapshot};
 use app_state::events::{self, Event, Report};
 use app_state::helper::{Connection, Helper};
-use app_state::installer::{Bundled, Outdated};
+use app_state::installer::Bundled;
 use app_state::outline::{Outline, Schema, Summary};
 use app_state::format;
 use app_state::profiles::{DEFAULT_API_PORT, DEFAULT_PROXY_PORT, Overrides, Profile, ProfileId, Profiles, Settings};
@@ -54,8 +54,8 @@ pub struct Model {
     pub bundled: Option<Bundled>,
     /// The bundled sing-box's version, once known.
     pub bundled_core: Option<String>,
-    /// Which installed binaries differ from the bundled ones.
-    pub outdated: Outdated,
+    /// The installed sing-box differs from the bundled one.
+    pub core_outdated: bool,
     /// The administrator dialog or an elevated helper operation is running.
     pub helper_action: Option<HelperAction>,
     /// Remote downloads in flight and the last failure of each profile.
@@ -152,7 +152,7 @@ impl Model {
             let reconnected = matches!(c, Connection::Connected { .. }) && !m.connected();
             m.connection = c;
             if reconnected {
-                m.check_outdated(cx);
+                m.check_core_outdated(cx);
                 m.refresh_work_dir(cx);
             }
         });
@@ -195,7 +195,7 @@ impl Model {
             message: None,
             bundled: Bundled::locate(),
             bundled_core: None,
-            outdated: Outdated::default(),
+            core_outdated: false,
             helper_action: None,
             updates: Updates::default(),
             work_dir: None,
@@ -215,7 +215,7 @@ impl Model {
             model.save_settings();
         }
         model.reload(cx);
-        model.check_outdated(cx);
+        model.check_core_outdated(cx);
         model.read_bundled_core(cx);
         model.load_schema(cx);
         model.schedule_updates(cx);
@@ -270,7 +270,7 @@ impl Model {
     pub fn core_version(&self) -> Option<String> {
         match &self.connection {
             Connection::Connected { status, .. } if !status.core_version.is_empty() => Some(status.core_version.clone()),
-            Connection::Connected { .. } if !self.outdated.core => self.bundled_core.clone(),
+            Connection::Connected { .. } if !self.core_outdated => self.bundled_core.clone(),
             _ => None,
         }
     }

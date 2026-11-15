@@ -55,6 +55,7 @@ impl Seen {
 struct Mock {
     seen: Seen,
     version: String,
+    build: String,
 }
 
 type Stream_<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
@@ -62,7 +63,7 @@ type Stream_<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 #[tonic::async_trait]
 impl HelperRpc for Mock {
     async fn get_info(&self, _: Request<Empty>) -> Result<Response<proto::Info>, Status> {
-        Ok(Response::new(proto::Info { version: self.version.clone(), pid: 1 }))
+        Ok(Response::new(proto::Info { version: self.version.clone(), pid: 1, build: self.build.clone() }))
     }
     type SessionStream = Stream_<Empty>;
     async fn session(&self, _: Request<Empty>) -> Result<Response<Self::SessionStream>, Status> {
@@ -140,8 +141,12 @@ impl Drop for MockHelperd {
 
 impl MockHelperd {
     fn start(socket: &Path, seen: &Seen, version: &str) -> Self {
+        Self::of_build(socket, seen, version, "")
+    }
+
+    fn of_build(socket: &Path, seen: &Seen, version: &str, build: &str) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
-        let mock = Mock { seen: seen.clone(), version: version.into() };
+        let mock = Mock { seen: seen.clone(), version: version.into(), build: build.into() };
         let incoming = {
             let _runtime = runtime.enter();
             transport::listen(socket)
@@ -269,7 +274,7 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     let dir = tempfile::tempdir().unwrap();
     let socket: PathBuf = transport::endpoint(dir.path());
     let seen = Seen::new(OFF);
-    let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket.clone());
+    let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket.clone(), None);
 
     until("not installed", || *helper.connection().borrow() == Connection::NotInstalled).await;
     assert!(helper.apply(Some("{}".into()), &Overrides::default(), PROXY).await.unwrap_err().contains("Helper 未连接"));
@@ -292,8 +297,6 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     assert_eq!(seen.started.lock().unwrap().len(), 1);
     assert_eq!(helper.working_directory().await.unwrap().size, 4096);
     assert_eq!(helper.clean_working_directory().await.unwrap_err(), "核心仍在运行");
-    // A call the installed helper predates.
-    assert_eq!(helper.clear_error().await.unwrap_err(), "Helper 版本过旧");
 
     // The switches are helperd's; the status and the proxy state follow them.
     // The mock has no bound overrides; Windows keeps its local proxy inactive.
@@ -320,7 +323,7 @@ async fn proxy_resubscribes(end: Result<(), Status>) {
     let seen = Seen::new(OFF);
     *seen.proxy_end.lock().unwrap() = Some(end);
     let _helperd = MockHelperd::start(&socket, &seen, "1");
-    let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket);
+    let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket, None);
     until("proxy resubscribed", || seen.proxy_opens.load(Ordering::SeqCst) == 2 && proxy_applied(&helper) == Some(0)).await;
     assert_eq!(connected_version(&helper).as_deref(), Some("1"));
     assert_eq!(seen.sessions.load(Ordering::SeqCst), 1);
@@ -340,23 +343,54 @@ async fn system_proxy_stream_resubscribes_after_an_error() {
     proxy_resubscribes(Err(Status::unavailable("stream ended"))).await;
 }
 
-#[cfg(not(windows))]
 #[tokio::test(flavor = "multi_thread")]
-async fn unimplemented_system_proxy_stream_waits_for_reconnection() {
+async fn a_helperd_of_another_build_gets_no_session_until_the_bundled_one_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = transport::endpoint(dir.path());
+    let bundled = dir.path().join("gpui-box-helper");
+    std::fs::write(&bundled, "bundled helper").unwrap();
+    let build = helper_api::build_id(&bundled).unwrap();
+    let seen = Seen::new(PROXY);
+    let old = MockHelperd::of_build(&socket, &seen, "1", "old");
+    let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket.clone(), Some(bundled));
+    until("outdated", || *helper.connection().borrow() == Connection::Outdated { version: "1".into() }).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(seen.sessions.load(Ordering::SeqCst), 0, "the saved switches are not resumed");
+    assert_eq!(helper.apply(None, &Overrides::default(), OFF).await.unwrap_err(), "Helper 未连接");
+
+    // The update restarts helperd as the bundled build.
+    old.kill(&socket);
+    let _helperd = MockHelperd::of_build(&socket, &seen, "2", &build);
+    until("connected", || connected_version(&helper).as_deref() == Some("2")).await;
+    assert_eq!(seen.sessions.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_bundled_helper_opens_no_session() {
     let dir = tempfile::tempdir().unwrap();
     let socket = transport::endpoint(dir.path());
     let seen = Seen::new(OFF);
-    *seen.proxy_end.lock().unwrap() = Some(Err(Status::unimplemented("old helper")));
-    let helperd = MockHelperd::start(&socket, &seen, "1");
-    let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket.clone());
-    until("proxy subscription", || seen.proxy_opens.load(Ordering::SeqCst) == 1).await;
-    tokio::time::sleep(Duration::from_millis(1200)).await;
-    assert_eq!(seen.proxy_opens.load(Ordering::SeqCst), 1);
-    assert_eq!(proxy_applied(&helper), None);
-    assert_eq!(connected_version(&helper).as_deref(), Some("1"));
-    helperd.kill(&socket);
-    until("disconnect", || connected_version(&helper).is_none()).await;
-    let _helperd = MockHelperd::start(&socket, &seen, "2");
-    until("proxy after reconnect", || connected_version(&helper).as_deref() == Some("2") && proxy_applied(&helper) == Some(0)).await;
-    assert_eq!(seen.proxy_opens.load(Ordering::SeqCst), 2);
+    let _helperd = MockHelperd::start(&socket, &seen, "1");
+    let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket.clone(), Some(dir.path().join("missing")));
+    until("unreachable", || matches!(&*helper.connection().borrow(), Connection::Unreachable(e) if e.starts_with("读取内置 Helper 失败"))).await;
+    assert_eq!(seen.sessions.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_never_reaches_the_next_helperd_on_the_same_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = transport::endpoint(dir.path());
+    let seen = Seen::new(OFF);
+    let first = MockHelperd::start(&socket, &seen, "1");
+    let mut client = helper_api::connect(&socket).await.unwrap();
+    assert_eq!(client.get_info(Empty {}).await.unwrap().into_inner().version, "1");
+    first.kill(&socket);
+    let next = Seen::new(OFF);
+    let _next = MockHelperd::start(&socket, &next, "2");
+    for _ in 0..3 {
+        assert!(client.get_info(Empty {}).await.is_err());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(client.session(Empty {}).await.is_err());
+    assert_eq!(next.sessions.load(Ordering::SeqCst), 0);
 }

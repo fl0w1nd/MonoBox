@@ -50,6 +50,9 @@ message Empty {}
 message Info {
   string version = 1;
   uint32 pid = 2;
+  // The SHA-256 of helperd's executable as it started, in hex (empty if it could not be read). The
+  // GUI opens a session only with the build it ships.
+  string build = 3;
 }
 
 // The profile and overrides are unused with both switches off.

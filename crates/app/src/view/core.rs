@@ -39,7 +39,7 @@ fn info(m: &Model, theme: &Theme) -> impl IntoElement {
         (None, Some(v)) if !m.connected() => value(format!("{v}（内置）"), false, theme),
         _ => value("—", true, theme),
     };
-    let update = (m.connected() && m.outdated.core).then(|| match &m.bundled_core {
+    let update = (m.connected() && m.core_outdated).then(|| match &m.bundled_core {
         Some(v) if installed.as_deref() != Some(v.as_str()) => tag(format!("可更新到 {v}"), sky_color()),
         _ => tag("可更新", sky_color()),
     });

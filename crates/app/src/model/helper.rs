@@ -1,5 +1,5 @@
 use app_state::events;
-use app_state::installer::{self, Outdated};
+use app_state::installer;
 use app_state::profiles::{MenuBarRate, Overrides, QuitAction};
 use gpui_kit::Context;
 use helper_api::proto::Switches;
@@ -247,16 +247,16 @@ impl Model {
         self.report("清空日志", call, cx);
     }
 
-    pub(super) fn check_outdated(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn check_core_outdated(&mut self, cx: &mut Context<Self>) {
         let Some(bundled) = self.bundled.clone() else { return };
-        let compared = blocking(move || bundled.compare(&installer::installed_bin()));
+        let compared = blocking(move || bundled.core_outdated(&installer::installed_bin()));
         cx.spawn(async move |this, cx| {
             let outdated = compared.await.unwrap_or_else(|error| {
-                tracing::warn!(%error, "comparing the installed helper");
-                Outdated::default()
+                tracing::warn!(%error, "comparing the installed core");
+                false
             });
             this.update(cx, |m, cx| {
-                m.outdated = outdated;
+                m.core_outdated = outdated;
                 cx.notify();
             })
             .ok();
@@ -291,7 +291,8 @@ impl Model {
             return;
         };
         let bundled = bundled.clone();
-        let done = if self.connected() { "GPUI-Box Helper 已更新" } else { "GPUI-Box Helper 已安装" };
+        let updating = self.connected() || matches!(self.connection, app_state::helper::Connection::Outdated { .. });
+        let done = if updating { "GPUI-Box Helper 已更新" } else { "GPUI-Box Helper 已安装" };
         self.admin(HelperAction::Install, move || bundled.install(operation), operation, done, cx);
     }
 
@@ -342,7 +343,7 @@ impl Model {
                     Err(installer::Error::Cancelled) => {}
                     Err(error) => m.fail(operation, error),
                 }
-                m.check_outdated(cx);
+                m.check_core_outdated(cx);
                 cx.notify();
             })
             .ok();

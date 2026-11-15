@@ -20,7 +20,7 @@ use gpui_kit::{
 use super::details::log_dir;
 use super::widgets::{
     AnyIcon, Segmented, action_button, plain_switch, amber_color, danger_button, down_color, halo_dot, primary_button, section_header,
-    setting_card, setting_row, sky_color, tag, teal_color,
+    setting_card, setting_row, sky_color, teal_color,
 };
 use crate::assets::AppIcon;
 use crate::model::{HelperAction, Model};
@@ -90,26 +90,23 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         Connection::Connecting => ("连接中…", theme.muted_foreground),
         Connection::NotInstalled => ("未安装", theme.muted_foreground),
         Connection::Unreachable(_) => ("未连接", theme.danger),
+        Connection::Outdated { .. } => ("版本不符", theme.warning),
         Connection::Connected { .. } => ("运行中", theme.success),
     };
     let version = match &m.connection {
-        Connection::Connected { version, .. } => Some(version.clone()),
+        Connection::Connected { version, .. } | Connection::Outdated { version } => Some(version.clone()),
         _ => None,
     };
     let installed = !matches!(m.connection, Connection::NotInstalled);
-    let outdated = if installed { m.outdated } else { Default::default() };
+    // Installing replaces the core too.
+    let update = installed && (matches!(m.connection, Connection::Outdated { .. }) || m.core_outdated);
 
-    let value = |text: Option<String>, update: Option<String>| {
-        h_flex()
-            .gap_2()
-            .children(update.map(|u| tag(u, sky_color())))
-            .child(
-                div()
-                    .text_sm()
-                    .font_family(theme.mono_font_family.clone())
-                    .when(text.is_none(), |el| el.text_color(muted))
-                    .child(text.unwrap_or_else(|| "—".into())),
-            )
+    let value = |text: Option<String>| {
+        div()
+            .text_sm()
+            .font_family(theme.mono_font_family.clone())
+            .when(text.is_none(), |el| el.text_color(muted))
+            .child(text.unwrap_or_else(|| "—".into()))
     };
 
     let status_pill = h_flex()
@@ -123,7 +120,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .bg(color.opacity(0.1))
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
-        .text_color(if matches!(m.connection, Connection::Connected { .. } | Connection::Unreachable(_)) {
+        .text_color(if matches!(m.connection, Connection::Connected { .. } | Connection::Unreachable(_) | Connection::Outdated { .. }) {
             color
         } else {
             theme.muted_foreground
@@ -134,8 +131,8 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
 
     let busy = m.helper_action.is_some() || m.bundled.is_none() || matches!(m.connection, Connection::Connecting);
     let model_ = model.clone();
-    let needs_primary = !installed || outdated.any();
-    let operation = match (installed, outdated.any()) {
+    let needs_primary = !installed || update;
+    let operation = match (installed, update) {
         (false, _) => "安装 GPUI-Box Helper",
         (true, true) => "更新 GPUI-Box Helper",
         (true, false) => "重新安装 GPUI-Box Helper",
@@ -145,7 +142,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
     } else {
         action_button("helper-install", cx).icon(Icon::new(IconName::RefreshCw))
     }
-    .label(match (installed, outdated.any()) {
+    .label(match (installed, update) {
         (false, _) => "安装",
         (true, true) => "更新",
         (true, false) => "重新安装",
@@ -183,7 +180,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .role(Role::Group)
         .aria_label("GPUI-Box Helper")
         .child(section_header(AnyIcon::ShieldCheck, sky_color(), "GPUI-Box Helper", Some(status_pill)))
-        .child(setting_row("Helper 版本", value(version, outdated.helper.then(|| "可更新".into())), theme))
+        .child(setting_row("Helper 版本", value(version), theme))
         .child(setting_row(
             "安装位置",
             div().text_xs().font_family(theme.mono_font_family.clone()).text_color(muted).child(installer::installed_bin().display().to_string()),

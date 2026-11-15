@@ -44,13 +44,32 @@ pub fn listening(endpoint: &std::path::Path) -> bool {
     unsafe { WaitNamedPipeW(name.as_ptr(), 1) != 0 || GetLastError() != ERROR_FILE_NOT_FOUND }
 }
 
-/// Connects to helperd. The URI is a placeholder; every connection goes to `endpoint`.
+/// The build identity of an executable: the SHA-256 of its contents, in hex. helperd reports its own
+/// as it started; the GUI talks only to the build it ships.
+pub fn build_id(executable: &std::path::Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(executable)?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Connects to helperd. The URI is a placeholder; the connection goes to `endpoint`. The client
+/// keeps the one transport connection it opened, so every call reaches the same helperd process:
+/// once that connection drops, calls fail instead of reconnecting to whatever listens next.
 pub async fn connect(endpoint: impl Into<PathBuf>) -> Result<HelperClient<Channel>, tonic::transport::Error> {
     let endpoint = endpoint.into();
+    let opened = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let channel = Endpoint::from_static("http://helperd.invalid")
         .connect_with_connector(tower::service_fn(move |_: Uri| {
             let endpoint = endpoint.clone();
-            async move { open(&endpoint).await.map(TokioIo::new) }
+            let first = !opened.swap(true, std::sync::atomic::Ordering::SeqCst);
+            async move {
+                if !first {
+                    return Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "helperd connection closed"));
+                }
+                open(&endpoint).await.map(TokioIo::new)
+            }
         }))
         .await?;
     Ok(HelperClient::new(channel))

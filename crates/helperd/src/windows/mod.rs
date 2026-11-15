@@ -156,7 +156,8 @@ pub async fn run(
     shutdown: impl Future<Output = ()>,
     ready: impl FnOnce(),
 ) -> Result<(), Box<dyn std::error::Error>> {
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), pid = std::process::id(), owner = args.owner_sid, "helperd starting");
+    let build = crate::service::own_build();
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), build, pid = std::process::id(), owner = args.owner_sid, "helperd starting");
     let work_dir = args.state_dir.join("core");
     std::fs::create_dir_all(&work_dir)?;
     let core = Supervisor::spawn(
@@ -170,7 +171,7 @@ pub async fn run(
         crate::follow_presence(core.clone(), presence::watch(args.owner_sid.clone(), changes)).await;
     }
     let incoming = pipe::incoming(&args.pipe, &args.owner_sid)?;
-    let service = HelperService { core: core.clone(), proxy: None };
+    let service = HelperService { core: core.clone(), proxy: None, build };
     let server = tonic::transport::Server::builder().add_service(HelperServer::new(service)).serve_with_incoming(incoming);
     tracing::info!(pipe = %args.pipe.display(), "listening");
     ready();

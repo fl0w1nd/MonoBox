@@ -286,7 +286,7 @@ fn core_badge(connection: &Connection, theme: &Theme) -> (&'static str, Hsla, Op
         Health::Failed => theme.danger,
         Health::Idle => theme.muted_foreground.opacity(0.5),
     };
-    let link = matches!(connection, Connection::NotInstalled | Connection::Unreachable(_)).then_some(Page::System);
+    let link = matches!(connection, Connection::NotInstalled | Connection::Unreachable(_) | Connection::Outdated { .. }).then_some(Page::System);
     (text, color, link)
 }
 
@@ -331,8 +331,8 @@ impl MainView {
                                 .when(!active, |el| el.text_color(theme.sidebar_foreground.opacity(0.88)))
                                 .child(page.title()),
                         )
-                        // The installed helper or core differs from the bundled one.
-                        .when(page == Page::System && m.connected() && m.outdated.any(), |el| {
+                        // The installed core differs from the bundled one.
+                        .when(page == Page::System && m.connected() && m.core_outdated, |el| {
                             el.child(div().size(px(7.)).mr_1().rounded_full().bg(theme.primary))
                         })
                 }))

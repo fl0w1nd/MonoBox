@@ -74,7 +74,7 @@ fn serve(dir: &Path, socket: &Path, owner: u32, binary: PathBuf) -> (Store, Hand
     );
     proxy.spawn(core.status());
     let listener = listen(socket, owner).unwrap();
-    let service = HelperServer::new(HelperService { core: core.clone(), proxy: Some(proxy.state()) });
+    let service = HelperServer::new(HelperService { core: core.clone(), proxy: Some(proxy.state()), build: "build".into() });
     tokio::spawn(tonic::transport::Server::builder().add_service(service).serve_with_incoming(incoming(listener, owner)));
     (store, core)
 }
@@ -121,6 +121,7 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     let mut client = helper_api::connect(&socket).await.unwrap();
     let info = client.get_info(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(info.pid, std::process::id());
+    assert_eq!(info.build, "build");
 
     let session = client.session(proto::Empty {}).await.unwrap().into_inner();
     let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();

@@ -111,7 +111,9 @@ macOS（Windows 见 [windows-helper.md](windows-helper.md#服务)）：
 
 ## GUI 连接
 
-`app-state/src/helper.rs` 维护到 helperd 的连接：`Connecting`、`NotInstalled`（端点不存在）、`Unreachable`（连接失败，自动重连）、`Connected`（携带最新 `Status`）。每次连接后打开 `Session`，连接结束时随之关闭。
+`app-state/src/helper.rs` 维护到 helperd 的连接：`Connecting`、`NotInstalled`（端点不存在）、`Unreachable`（连接失败，自动重连）、`Outdated`（构建不符）、`Connected`（携带最新 `Status`）。
+
+每次连接先比对构建：`Info.build` 为 helperd 启动时对自身可执行文件计算的 SHA-256，GUI 对包内 Helper 计算同一值。不一致时为 `Outdated`，不打开 `Session`，因而核心不启动，直到安装包内的 Helper；包内 Helper 无法读取时（包括安装包不完整）为 `Unreachable`。只有没有包内 Helper 目录的调试构建不比对。一致时打开 `Session`，连接结束时随之关闭。比对与会话在同一条传输连接上；连接断开后不自动重连到端点上的新进程，而是重新比对。
 
 GUI 的「核心运行中」：`Connected` 且核心状态为 `Checking`、`Starting`、`Started`、`Replacing` 之一。
 
