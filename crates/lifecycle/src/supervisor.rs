@@ -162,7 +162,7 @@ pub struct Status {
     pub overrides: Option<Overrides>,
     /// The tun inbound of that process, if it has one.
     pub tun: Option<TunFacts>,
-    /// How the current generation's process ended; cleared when acknowledged or the next one starts.
+    /// How the current generation's process ended; cleared when acknowledged or a start is tried.
     pub last_exit: Option<ExitInfo>,
     pub last_error: Option<String>,
     /// `Fatal` because the running core exited on its own, not because a start failed.
@@ -614,7 +614,12 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
     /// started once more.
     async fn start(&mut self, run: Run, switches: Switches, fall_back: bool) -> Result<(), Error> {
         let runtime = self.prepare(&run, switches)?;
-        self.set(|s| s.state = CoreState::Checking);
+        // A crash being retried is over: a failure from here on is this start's.
+        self.set(|s| {
+            s.state = CoreState::Checking;
+            s.crashed = false;
+            s.last_exit = None;
+        });
         let checked = {
             let launcher = Arc::clone(&self.launcher);
             let check = launcher.check(&runtime.config);

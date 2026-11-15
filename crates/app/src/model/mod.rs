@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use app_state::core::{Connections, Core, Logs, Snapshot};
-use app_state::events::{self, Event, Report};
+use app_state::events::Events;
 use app_state::last_panic::LastPanic;
 use app_state::proxy_switch::{self, ProxyAction};
 use app_state::helper::{Connection, Helper};
@@ -72,9 +72,8 @@ pub struct Model {
     pub digests: HashMap<ProfileId, Digest>,
     /// The last `sing-box check` of each profile, by content hash.
     checks: HashMap<ProfileId, (u64, Result<(), String>)>,
-    /// What went wrong, newest first (the event capsule).
-    pub events: Vec<Event>,
-    next_event: u64,
+    /// Interruptions that ended (the event capsule).
+    pub events: Events,
     /// The GUI's panic in its last run, if it had one (system page).
     pub last_panic: Option<LastPanic>,
 }
@@ -142,9 +141,6 @@ impl Model {
     /// `last_panic`: what the panic hook left from the last run.
     pub fn new(helper: Helper, core: Core, profiles: Profiles, downloader: Downloader, last_panic: Option<&str>, cx: &mut Context<Self>) -> Self {
         mirror(helper.connection(), cx, |m, c, cx| {
-            if let Some(report) = events::helper_lost(&m.connection, &c, m.helper_action.is_some()) {
-                m.record(format::now_ms(), report);
-            }
             let reconnected = matches!(c, Connection::Connected { .. }) && !m.connected();
             m.connection = c;
             if reconnected {
@@ -160,6 +156,8 @@ impl Model {
             }
             m.proxy = p;
         });
+        mirror(helper.interruptions(), cx, |m, items, _| m.events.set_helper(items.as_ref()));
+        mirror(helper.local_interruptions(), cx, |m, items, _| m.events.set_local(&items));
         mirror(core.snapshot(), cx, |m, s, _| m.runtime = s);
         let mut settings = profiles.settings();
         // Kept from the first launch on, so a dashboard keeps working across starts.
@@ -196,8 +194,7 @@ impl Model {
             preview_revision: 0,
             digests: HashMap::new(),
             checks: HashMap::new(),
-            events: Vec::new(),
-            next_event: 0,
+            events: Events::default(),
             last_panic: last_panic.and_then(app_state::last_panic::parse),
         };
         if new_secret {
@@ -230,20 +227,16 @@ impl Model {
         .detach();
     }
 
-    fn record(&mut self, at: i64, report: Report) {
-        tracing::warn!(title = report.title, detail = report.detail, "event");
-        let Report { title, detail, log, logs } = report;
-        self.events.insert(0, Event { id: self.next_event, at, title: title.to_owned(), detail, log, logs });
-        self.next_event += 1;
+    /// Events that ended since the list was last opened.
+    pub fn unread_events(&self) -> usize {
+        self.events.unread(self.settings.events_seen)
     }
 
-    pub fn dismiss_event(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.events.retain(|e| e.id != id);
-        cx.notify();
-    }
-
-    pub fn clear_events(&mut self, cx: &mut Context<Self>) {
-        self.events.clear();
+    /// The list was opened: everything in it has been seen.
+    pub fn mark_events_seen(&mut self, cx: &mut Context<Self>) {
+        let Some(newest) = self.events.newest().filter(|newest| *newest > self.settings.events_seen) else { return };
+        self.settings.events_seen = newest;
+        self.save_settings();
         cx.notify();
     }
 

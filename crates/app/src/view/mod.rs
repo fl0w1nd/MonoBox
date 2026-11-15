@@ -597,12 +597,12 @@ impl Render for MainView {
                     .child(div().relative().flex_1().min_h_0().children(pages))
                     // In the title bar, over the page title's left edge.
                     .when(cfg!(not(windows)), |el| {
-                        el.child(div().absolute().top(px(7.)).left(px(PAGE_PADDING)).child(events::capsule(&self.model, &m.events)))
+                        el.child(div().absolute().top(px(7.)).left(px(PAGE_PADDING)).child(events::capsule(&self.model, m.events.list(), m.unread_events())))
                     })
                     .children(self.toasts(m, theme)),
             )
             .when(cfg!(windows), |el| {
-                el.child(widgets::windows_title_bar(events::capsule(&self.model, &m.events), window, cx))
+                el.child(widgets::windows_title_bar(events::capsule(&self.model, m.events.list(), m.unread_events()), window, cx))
             })
     }
 }

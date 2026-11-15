@@ -1,6 +1,7 @@
 //! The user-session system proxy, following helperd's core status.
 
 use helper_api::proto;
+use lifecycle::interruptions::{self, Interruption, Record};
 use lifecycle::service_settings::{JournalStore, SettingsStore};
 use lifecycle::supervisor::{CoreState, Status, Switches};
 use lifecycle::system_setting::SystemSetting;
@@ -16,6 +17,8 @@ mod windows;
 pub(crate) struct LocalProxy {
     shutdown: watch::Sender<bool>,
     finished: watch::Receiver<Option<Result<(), String>>>,
+    /// Problems of the system proxy this process manages.
+    record: Record,
 }
 
 impl LocalProxy {
@@ -29,17 +32,26 @@ impl LocalProxy {
             tracing::error!(%error, "creating system proxy journal directory failed");
         }
         let setting = SystemSetting::new(Controller::new(windows::WinInetStore, JsonFile::new(dir.join("proxy-journal.json"))));
-        Self::start(runtime, setting, connection, state)
+        Self::start(runtime, setting, Record::open(dir.join("interruptions.json"), None), connection, state)
     }
 
-    fn start<S, J>(runtime: &Handle, setting: SystemSetting<WinInet, S, J>, mut connection: watch::Receiver<Connection>, state: watch::Sender<Option<proto::SystemProxyState>>) -> Self
+    /// Records `setting`'s problems in `record` until the final restore, then closes it.
+    fn start<S, J>(
+        runtime: &Handle,
+        setting: SystemSetting<WinInet, S, J>,
+        record: Record,
+        mut connection: watch::Receiver<Connection>,
+        state: watch::Sender<Option<proto::SystemProxyState>>,
+    ) -> Self
     where
         S: SettingsStore + Send + 'static,
         J: JournalStore<ProxySpec> + Send + 'static,
     {
         let (shutdown, mut stopping) = watch::channel(false);
         let (finished_tx, finished) = watch::channel(None);
+        let recorded = record.clone();
         runtime.spawn(async move {
+            let recording = interruptions::follow_system_proxy(recorded.clone(), setting.state());
             let mut restore_failed = setting.restore().is_some();
             let mut states = setting.state();
             state.send_replace(Some(proxy_state(&states.borrow_and_update())));
@@ -83,11 +95,21 @@ impl LocalProxy {
                 reconcile.abort();
                 let _ = reconcile.await;
             }
+            recording.abort();
+            let _ = recording.await;
             let result = setting.restore().map_or(Ok(()), Err);
+            // A failure of the final restore outlives this process.
+            interruptions::record_system_proxy(&recorded, &setting.state().borrow());
+            recorded.close();
             state.send_replace(Some(proxy_state(&setting.state().borrow())));
             finished_tx.send_replace(Some(result));
         });
-        Self { shutdown, finished }
+        Self { shutdown, finished, record }
+    }
+
+    /// The ended interruptions of the system proxy this process manages.
+    pub(crate) fn interruptions(&self) -> watch::Receiver<Vec<Interruption>> {
+        self.record.subscribe()
     }
 
     /// Stops reconciliation before restoring, so a queued status cannot apply the proxy again.
@@ -298,7 +320,7 @@ mod tests {
         let setting = SystemSetting::new(Controller::<WinInet, _, _>::new(FailingStore { store: store.clone(), failing: failing.clone(), reads: reads.clone() }, JsonFile::new(&path)));
         let (_connection_tx, connection) = watch::channel(Connection::Unreachable("断开".into()));
         let (state_tx, mut state) = watch::channel(None);
-        let local = LocalProxy::start(&Handle::current(), setting, connection, state_tx);
+        let local = LocalProxy::start(&Handle::current(), setting, Record::open(dir.path().join("interruptions.json"), None), connection, state_tx);
         tokio::time::timeout(Duration::from_secs(2), state.wait_for(|s| s.as_ref().is_some_and(|s| !s.error.is_empty()))).await.unwrap().unwrap();
         assert!(path.exists());
         failing.store(false, Ordering::SeqCst);
@@ -309,6 +331,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(1100)).await;
         assert_eq!(reads.load(Ordering::SeqCst), restored_reads);
         local.restore().await.unwrap();
+        assert!(local.interruptions().borrow().is_empty(), "a failure that cleared within its grace");
     }
 
     async fn settled(state: &mut watch::Receiver<Option<proto::SystemProxyState>>, expected: bool) {
@@ -334,7 +357,7 @@ mod tests {
         status.overrides.as_mut().unwrap().proxy_port = 65_536;
         let (connection_tx, connection) = watch::channel(Connection::Connected { status, version });
         let (state_tx, mut state) = watch::channel(None);
-        let local = LocalProxy::start(&Handle::current(), setting, connection, state_tx);
+        let local = LocalProxy::start(&Handle::current(), setting, Record::open(dir.path().join("interruptions.json"), None), connection, state_tx);
         settled(&mut state, false).await;
         assert!(store.0.lock().unwrap().is_empty());
         connection_tx.send_replace(connected(proto::CoreState::Started, 2));
@@ -356,7 +379,7 @@ mod tests {
         let setting = SystemSetting::new(Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)));
         let (connection_tx, connection) = watch::channel(Connection::Connecting);
         let (state_tx, mut state) = watch::channel(None);
-        let local = LocalProxy::start(&Handle::current(), setting, connection, state_tx);
+        let local = LocalProxy::start(&Handle::current(), setting, Record::open(dir.path().join("interruptions.json"), None), connection, state_tx);
         settled(&mut state, false).await;
         let journal = JsonFile::<lifecycle::service_settings::Journal<ProxySpec>>::new(&path);
         assert!(journal.load().unwrap().unwrap().entries[0].overwritten);
@@ -392,7 +415,7 @@ mod tests {
         let setting = SystemSetting::new(Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)));
         let (connection_tx, connection) = watch::channel(Connection::Connecting);
         let (state_tx, mut state) = watch::channel(None);
-        let local = LocalProxy::start(&Handle::current(), setting, connection, state_tx);
+        let local = LocalProxy::start(&Handle::current(), setting, Record::open(dir.path().join("interruptions.json"), None), connection, state_tx);
         settled(&mut state, false).await;
         assert_eq!(*store.0.lock().unwrap(), original);
         assert!(!path.exists());

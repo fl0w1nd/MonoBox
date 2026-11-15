@@ -123,6 +123,8 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_a_session() {
     // session, which resumes it.
     let helperd = spawn_helperd(dir.path(), &core);
     let mut client = connect(dir.path()).await;
+    // The exit was clean; the proxy failure cleared when the core stopped, within its grace.
+    assert_eq!(recorded_kinds(&mut client).await, []);
     tokio::time::sleep(Duration::from_millis(500)).await;
     let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
     let waiting = statuses.next().await.unwrap().unwrap();
@@ -142,5 +144,18 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_a_session() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(statuses.next().await.unwrap().unwrap().state(), CoreState::Stopped);
+
+    // A helperd killed while serving is recorded by the next one.
+    let mut helperd = helperd;
+    helperd.kill().await.unwrap();
+    let helperd = spawn_helperd(dir.path(), &core);
+    let mut client = connect(dir.path()).await;
+    let kinds = recorded_kinds(&mut client).await;
+    assert_eq!(kinds[0], proto::InterruptionKind::HelperExited, "{kinds:?}");
     assert!(terminate(helperd).await.success());
+}
+
+async fn recorded_kinds(client: &mut helper_api::HelperClient<tonic::transport::Channel>) -> Vec<proto::InterruptionKind> {
+    let mut recorded = client.watch_interruptions(proto::Empty {}).await.unwrap().into_inner();
+    recorded.next().await.unwrap().unwrap().items.iter().map(|item| item.kind()).collect()
 }

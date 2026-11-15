@@ -8,6 +8,7 @@ use helperd::core::SingBox;
 use helperd::service::{HelperServer, HelperService};
 use helperd::uds::{incoming, listen};
 use lifecycle::dns::Dns;
+use lifecycle::interruptions::{self, Kind, Record};
 use lifecycle::proxy::Proxies;
 use lifecycle::service_settings::{Controller, SettingsStore};
 use lifecycle::state_file::JsonFile;
@@ -187,14 +188,18 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
     }
     let listener = listen(&args.socket, args.owner_uid)?;
-    let service = HelperService { core: core.clone(), proxy: Some(proxy.state()), build };
+    let mut term = signal(SignalKind::terminate())?;
+    let mut int = signal(SignalKind::interrupt())?;
+    // Opened once nothing can fail before serving, so only a process that died while serving
+    // leaves it open.
+    let record = Record::open(args.state_dir.join("interruptions.json"), Some(Kind::HelperExited));
+    let recording = [interruptions::follow_core(record.clone(), core.status()), interruptions::follow_system_proxy(record.clone(), proxy.state())];
+    let service = HelperService { core: core.clone(), proxy: Some(proxy.state()), build, interruptions: record.subscribe() };
     let server = tonic::transport::Server::builder()
         .add_service(HelperServer::new(service))
         .serve_with_incoming(incoming(listener, args.owner_uid));
     tracing::info!(socket = %args.socket.display(), "listening");
 
-    let mut term = signal(SignalKind::terminate())?;
-    let mut int = signal(SignalKind::interrupt())?;
     let result = tokio::select! {
         result = server => result.map_err(Into::into),
         _ = term.recv() => Ok(()),
@@ -205,6 +210,10 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     dns_task.abort();
     let _ = proxy_task.await;
     let _ = dns_task.await;
+    for task in recording {
+        task.abort();
+        let _ = task.await;
+    }
     // Stops the core and keeps the running intent; the hooks restore the proxy and remove the
     // default resolver first.
     core.shutdown().await;
@@ -212,6 +221,10 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(problem) = proxy.restore() {
         tracing::warn!(problem, "shutdown restore");
     }
+    // What the shutdown left, including a restore that failed.
+    interruptions::record_core(&record, &core.status().borrow());
+    interruptions::record_system_proxy(&record, &proxy.state().borrow());
+    record.close();
     let _ = std::fs::remove_file(&args.socket);
     tracing::info!("bye");
     result

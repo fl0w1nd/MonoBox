@@ -73,6 +73,9 @@ pub struct Settings {
     /// The tray menu's outbound group rows show their selected node.
     #[serde(default = "yes")]
     pub tray_selection: bool,
+    /// Events that ended by then (unix ms) have been listed.
+    #[serde(default)]
+    pub events_seen: i64,
 }
 
 fn yes() -> bool {
@@ -81,7 +84,14 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { selected: None, overrides: Overrides::default(), quit: QuitAction::default(), menu_bar_rate: MenuBarRate::default(), tray_selection: true }
+        Self {
+            selected: None,
+            overrides: Overrides::default(),
+            quit: QuitAction::default(),
+            menu_bar_rate: MenuBarRate::default(),
+            tray_selection: true,
+            events_seen: 0,
+        }
     }
 }
 
@@ -778,7 +788,7 @@ mod tests {
         let mut overrides = Overrides { proxy_port: 2080, proxy_lan: true, api: ApiOverrides { secret: new_secret(), ..Default::default() }, ..Default::default() };
         overrides.tun.strict_route = false;
         assert_eq!(profiles.settings().quit, QuitAction::Ask);
-        let settings = Settings { selected: Some(3), overrides, quit: QuitAction::Keep, menu_bar_rate: MenuBarRate::Split, tray_selection: false };
+        let settings = Settings { selected: Some(3), overrides, quit: QuitAction::Keep, menu_bar_rate: MenuBarRate::Split, tray_selection: false, events_seen: 42 };
         profiles.save_settings(&settings).unwrap();
         assert_eq!(Profiles::open(data.path()).unwrap().settings(), settings);
         let text = std::fs::read_to_string(data.path().join("settings.json")).unwrap();

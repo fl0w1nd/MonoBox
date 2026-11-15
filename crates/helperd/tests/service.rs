@@ -13,6 +13,7 @@ use helper_api::proto::{self, CoreState};
 use helperd::core::SingBox;
 use helperd::service::{HelperServer, HelperService};
 use helperd::uds::{incoming, listen};
+use lifecycle::interruptions::{self, Kind, Record};
 use lifecycle::proxy::Proxies;
 use lifecycle::service_settings::{Controller, Dict, NetworkService, SettingsStore, StoreError};
 use lifecycle::state_file::JsonFile;
@@ -73,8 +74,16 @@ fn serve(dir: &Path, socket: &Path, owner: u32, binary: PathBuf) -> (Store, Hand
         dir.join("core"),
     );
     proxy.spawn(core.status());
+    let record = Record::open(dir.join("interruptions.json"), Some(Kind::HelperExited));
+    interruptions::follow_core(record.clone(), core.status());
+    interruptions::follow_system_proxy(record.clone(), proxy.state());
     let listener = listen(socket, owner).unwrap();
-    let service = HelperServer::new(HelperService { core: core.clone(), proxy: Some(proxy.state()), build: "build".into() });
+    let service = HelperServer::new(HelperService {
+        core: core.clone(),
+        proxy: Some(proxy.state()),
+        build: "build".into(),
+        interruptions: record.subscribe(),
+    });
     tokio::spawn(tonic::transport::Server::builder().add_service(service).serve_with_incoming(incoming(listener, owner)));
     (store, core)
 }
@@ -185,6 +194,38 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     let mut states = client.watch_system_proxy(proto::Empty {}).await.unwrap().into_inner();
     let state = states.next().await.unwrap().unwrap();
     assert!(!state.settled && state.applied.is_empty(), "{state:?}");
+
+    // The owner leaving, Suspend and the switches going off are not interruptions.
+    let mut recorded = client.watch_interruptions(proto::Empty {}).await.unwrap().into_inner();
+    assert_eq!(recorded.next().await.unwrap().unwrap().items, []);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_core_exit_is_recorded_once_acknowledged() {
+    let Some(binary) = binary() else {
+        eprintln!("skipped: no sing-box binary");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("helperd.sock");
+    let _core = serve(dir.path(), &socket, uid(), binary);
+    let mut client = helper_api::connect(&socket).await.unwrap();
+    let _session = client.session(proto::Empty {}).await.unwrap().into_inner();
+    let mut recorded = client.watch_interruptions(proto::Empty {}).await.unwrap().into_inner();
+    assert_eq!(recorded.next().await.unwrap().unwrap().items, []);
+    let overrides = proto::Overrides { proxy_port: free_port().into(), api_port: free_port().into(), ..Default::default() };
+    let started = client.apply(proxy_on(profile(free_port()), Some(overrides))).await.unwrap().into_inner();
+
+    // SAFETY: plain kill(2) on the core this test started.
+    unsafe { libc::kill(started.pid as i32, libc::SIGKILL) };
+    let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
+    while !statuses.next().await.unwrap().unwrap().crashed {}
+    client.clear_error(proto::Empty {}).await.unwrap();
+
+    let items = tokio::time::timeout(Duration::from_secs(5), recorded.next()).await.unwrap().unwrap().unwrap().items;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind(), proto::InterruptionKind::CoreExited);
+    assert!(items[0].since <= items[0].until && !items[0].detail.is_empty(), "{:?}", items[0]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

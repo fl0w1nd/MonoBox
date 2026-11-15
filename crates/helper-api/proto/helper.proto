@@ -43,6 +43,8 @@ service Helper {
   rpc GetWorkingDirectory(Empty) returns (WorkingDirectory);
   // Empties it; FAILED_PRECONDITION unless the core is stopped.
   rpc CleanWorkingDirectory(Empty) returns (WorkingDirectory);
+  // The ended interruptions helperd recorded, newest first, then the list again on every change.
+  rpc WatchInterruptions(Empty) returns (stream Interruptions);
 }
 
 message Empty {}
@@ -131,7 +133,7 @@ message Status {
   optional ApiEndpoint api = 3;
   string core_version = 4;
   uint32 pid = 5;
-  // How this generation's process ended; unset when acknowledged or the next one starts.
+  // How this generation's process ended; unset when acknowledged or a start is tried.
   optional ExitInfo last_exit = 7;
   string last_error = 8;
   reserved 6, 9, 10, 11;
@@ -185,4 +187,34 @@ message SystemProxyState {
 message WorkingDirectory {
   string path = 1;
   uint64 size = 2;
+}
+
+// What the switches ask for, interrupted by something other than the user, from when the condition
+// began to when it ended. helperd keeps the latest 100 across its restarts.
+message Interruptions {
+  repeated Interruption items = 1;
+}
+
+message Interruption {
+  uint64 id = 1;
+  InterruptionKind kind = 2;
+  // Unix ms.
+  int64 since = 3;
+  int64 until = 4;
+  // How the core ended, the services changed, or the error.
+  string detail = 5;
+  // The core's stderr tail.
+  string log = 6;
+}
+
+enum InterruptionKind {
+  INTERRUPTION_KIND_UNSPECIFIED = 0;
+  // The core exited on its own; until the failure was acknowledged or a start was tried.
+  INTERRUPTION_KIND_CORE_EXITED = 1;
+  // The previous helperd process ended without a clean shutdown; a point in time.
+  INTERRUPTION_KIND_HELPER_EXITED = 2;
+  // Another program changed the system proxy on services ours was on.
+  INTERRUPTION_KIND_SYSTEM_PROXY_OVERWRITTEN = 3;
+  // Applying, keeping or restoring the system proxy failed.
+  INTERRUPTION_KIND_SYSTEM_PROXY_FAILED = 4;
 }

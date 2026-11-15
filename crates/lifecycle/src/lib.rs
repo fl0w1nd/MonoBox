@@ -1,6 +1,7 @@
 //! Core lifecycle and journaled settings, independent of platform stores and the GUI.
 
 pub mod dns;
+pub mod interruptions;
 pub mod proxy;
 pub mod service_settings;
 pub mod state_file;

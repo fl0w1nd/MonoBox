@@ -25,6 +25,8 @@ struct Seen {
     proxy: Arc<watch::Sender<proto::SystemProxyState>>,
     proxy_opens: Arc<AtomicUsize>,
     proxy_end: Arc<Mutex<Option<Result<(), Status>>>>,
+    /// Its interruption record.
+    interruptions: Arc<watch::Sender<proto::Interruptions>>,
     /// Sessions open.
     sessions: Arc<AtomicUsize>,
 }
@@ -48,6 +50,7 @@ impl Seen {
             sessions: Default::default(),
             proxy_opens: Default::default(),
             proxy_end: Default::default(),
+            interruptions: Arc::new(watch::channel(Default::default()).0),
         }
     }
 }
@@ -122,6 +125,11 @@ impl HelperRpc for Mock {
             return Ok(Response::new(Box::pin(tokio_stream::iter(items))));
         }
         Ok(Response::new(Box::pin(WatchStream::new(self.seen.proxy.subscribe()).map(Ok))))
+    }
+
+    type WatchInterruptionsStream = Stream_<proto::Interruptions>;
+    async fn watch_interruptions(&self, _: Request<Empty>) -> Result<Response<Self::WatchInterruptionsStream>, Status> {
+        Ok(Response::new(Box::pin(WatchStream::new(self.seen.interruptions.subscribe()).map(Ok))))
     }
 }
 
@@ -262,6 +270,10 @@ fn switches(helper: &Helper) -> Option<proto::Switches> {
     }
 }
 
+fn interruptions(helper: &Helper) -> Option<usize> {
+    helper.interruptions().borrow().as_ref().map(|i| i.items.len())
+}
+
 fn proxy_applied(helper: &Helper) -> Option<usize> {
     helper.system_proxy().borrow().as_ref().map(|s| s.applied.len())
 }
@@ -302,9 +314,14 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     // The mock has no bound overrides; Windows keeps its local proxy inactive.
     let applied_proxy = if cfg!(windows) { Some(0) } else { Some(1) };
     until("switched on", || switches(&helper) == Some(PROXY) && proxy_applied(&helper) == applied_proxy).await;
+    // Its interruption record, while connected.
+    until("record read", || interruptions(&helper) == Some(0)).await;
+    let crash = proto::Interruption { kind: proto::InterruptionKind::CoreExited.into(), since: 1, until: 2, ..Default::default() };
+    seen.interruptions.send_replace(proto::Interruptions { items: vec![crash] });
+    until("record update", || interruptions(&helper) == Some(1)).await;
     // helperd dies and comes back (launchd KeepAlive) with the switches it saved.
     helperd.kill(&socket);
-    until("noticed", || connected_version(&helper).is_none() && proxy_applied(&helper) == idle_proxy).await;
+    until("noticed", || connected_version(&helper).is_none() && proxy_applied(&helper) == idle_proxy && interruptions(&helper).is_none()).await;
     let after = Seen::new(PROXY);
     let _helperd = MockHelperd::start(&socket, &after, "2");
     until("reconnected", || connected_version(&helper).as_deref() == Some("2")).await;

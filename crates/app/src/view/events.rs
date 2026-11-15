@@ -1,10 +1,10 @@
-//! The event capsule in the title bar: how many events there are, and a click lists them, newest
-//! first. An event with a log opens its details.
+//! The event capsule in the title bar: how many events ended since the list was last opened, and
+//! a click lists them, newest first. A row opens its details.
 
 use app_state::events::Event;
 use app_state::format;
 use gpui_kit::base::{Popover, PopoverState};
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Anchor, AnyElement, App, Entity, WeakEntity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
@@ -17,32 +17,36 @@ use crate::model::Model;
 
 const WIDTH: f32 = 400.;
 
-pub fn capsule(model: &Entity<Model>, events: &[Event]) -> impl IntoElement {
-    let count = events.len();
-    let events = events.to_vec();
-    let model = model.clone();
+pub fn capsule(model: &Entity<Model>, events: Vec<Event>, unread: usize) -> impl IntoElement {
+    let (opened, model) = (model.clone(), model.clone());
+    let any = !events.is_empty();
     Popover::new("events")
         .anchor(Anchor::TopLeft)
         .offset(px(6.))
-        .trigger_with(move |open, _, cx| trigger(count, open, cx).into_any_element())
+        .on_open_change(move |open, _, cx| {
+            if *open {
+                opened.update(cx, |m, cx| m.mark_events_seen(cx));
+            }
+        })
+        .trigger_with(move |open, _, cx| trigger(any, unread, open, cx).into_any_element())
         .content(move |_, _, cx| {
             let popover = cx.entity().downgrade();
             list(&model, &popover, &events, cx.theme())
         })
 }
 
-fn trigger(count: usize, open: bool, cx: &App) -> impl IntoElement {
+fn trigger(any: bool, unread: usize, open: bool, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
-    let color = theme.danger;
-    let (label, indicator, bg, text_color): (SharedString, AnyElement, _, _) = match count {
+    let color = theme.warning;
+    let (label, indicator, bg, text_color): (SharedString, AnyElement, _, _) = match unread {
         0 => (
-            "无事件".into(),
+            if any { "事件" } else { "无事件" }.into(),
             dot(theme.muted_foreground.opacity(0.55)).size(px(5.)).into_any_element(),
             theme.foreground.opacity(if open { 0.08 } else { 0.04 }),
             theme.muted_foreground.opacity(0.85),
         ),
         n => (
-            format!("{n} 个事件").into(),
+            format!("{n} 个新事件").into(),
             halo_dot(color).into_any_element(),
             color.opacity(if open { 0.14 } else { 0.09 }),
             theme.foreground,
@@ -62,7 +66,7 @@ fn trigger(count: usize, open: bool, cx: &App) -> impl IntoElement {
         .font_weight(FontWeight::MEDIUM)
         .text_color(text_color)
         .cursor_pointer()
-        .hover(move |s| s.bg(if count == 0 { theme.foreground.opacity(0.08) } else { color.opacity(0.14) }))
+        .hover(move |s| s.bg(if unread == 0 { theme.foreground.opacity(0.08) } else { color.opacity(0.14) }))
         .child(indicator)
         .child(label)
 }
@@ -72,25 +76,9 @@ fn list(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, events: &[Eve
         .px_3()
         .pt_2p5()
         .pb_1p5()
-        .child(div().flex_1().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child("事件"))
-        .when(!events.is_empty(), |el| {
-            let model = model.clone();
-            el.child(
-                div()
-                    .id("events-clear")
-                    .role(Role::Button)
-                    .aria_label("全部清除")
-                    .px_1p5()
-                    .rounded_sm()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.list_hover))
-                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.clear_events(cx)))
-                    .child("全部清除"),
-            )
-        });
-    let rows = events.iter().map(|event| row(model, popover, event, theme));
+        .child(div().flex_1().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child("事件"));
+    let now = format::now_ms();
+    let rows = events.iter().enumerate().map(|(index, event)| row(model, popover, index, event, now, theme));
     v_flex()
         .id("events-surface")
         .role(Role::List)
@@ -113,36 +101,33 @@ fn list(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, events: &[Eve
         .into_any_element()
 }
 
-fn row(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, event: &Event, theme: &Theme) -> impl IntoElement {
-    let (dismiss, id) = (model.clone(), event.id);
-    let details = event.log.clone().map(|log| Details {
-        title: event.title.clone().into(),
-        reason: event.detail.clone().into(),
-        log: Some(log.into()),
+fn row(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, index: usize, event: &Event, now: i64, theme: &Theme) -> impl IntoElement {
+    let when = event.when(now);
+    let detail = event.interruption.detail.clone();
+    let details = Details {
+        title: event.title().into(),
+        reason: if detail.is_empty() { when.clone() } else { format!("{when}\n{detail}") }.into(),
+        log: event.interruption.log.clone().map(Into::into),
         logs: event.logs,
-    });
-    // The GUI may have been running since another day.
-    let today = format::date_time(event.at).get(..10) == format::date_time(format::now_ms()).get(..10);
-    let at = if today { format::clock(event.at) } else { format::date_time(event.at) };
+    };
+    let (model, popover) = (model.clone(), popover.clone());
     h_flex()
-        .id(("event", event.id as usize))
+        .id(("event", index))
         .role(Role::ListItem)
-        .aria_label(SharedString::from(event.title.clone()))
+        .aria_label(SharedString::from(event.title()))
         .items_start()
         .px_3()
         .py_2p5()
         .gap_2p5()
         .rounded_md()
+        .cursor_pointer()
         .hover(|s| s.bg(theme.list_hover))
-        .when_some(details, |el, details| {
-            let (model, popover) = (model.clone(), popover.clone());
-            el.cursor_pointer().on_click(move |_, window, cx| {
-                // The list would stay over the dialog.
-                let _ = popover.update(cx, |p, cx| p.dismiss(window, cx));
-                details::open(model.clone(), details.clone(), window, cx);
-            })
+        .on_click(move |_, window, cx| {
+            // The list would stay over the dialog.
+            let _ = popover.update(cx, |p, cx| p.dismiss(window, cx));
+            details::open(model.clone(), details.clone(), window, cx);
         })
-        .child(div().pt(px(2.)).flex_shrink_0().text_color(theme.danger).child(Icon::new(AnyIcon::TriangleAlert).size(px(14.))))
+        .child(div().pt(px(2.)).flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AnyIcon::TriangleAlert).size(px(14.))))
         .child(
             v_flex()
                 .flex_1()
@@ -151,44 +136,18 @@ fn row(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, event: &Event,
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(
-                            div()
-                                .id(("event-title", event.id as usize))
-                                .flex_1()
-                                .min_w_0()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .truncate()
-                                .child(event.title.clone()),
-                        )
-                        .child(div().flex_shrink_0().text_xs().text_color(theme.muted_foreground).child(at)),
+                        .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(event.title()))
+                        .child(div().flex_shrink_0().text_xs().text_color(theme.muted_foreground).child(when)),
                 )
-                .when(!event.detail.is_empty(), |el| {
+                .when(!detail.is_empty(), |el| {
                     el.child(
                         div()
                             .text_xs()
                             .font_family(theme.mono_font_family.clone())
                             .text_color(theme.muted_foreground)
                             .whitespace_normal()
-                            .child(event.detail.clone()),
+                            .child(detail),
                     )
                 }),
-        )
-        .child(
-            div()
-                .id(("event-close", event.id as usize))
-                .role(Role::Button)
-                .aria_label("关闭")
-                .flex_shrink_0()
-                .p_0p5()
-                .rounded_sm()
-                .cursor_pointer()
-                .text_color(theme.muted_foreground)
-                .hover(|s| s.bg(theme.foreground.opacity(0.08)))
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    dismiss.update(cx, |m, cx| m.dismiss_event(id, cx));
-                })
-                .child(Icon::new(IconName::Close).size(px(13.))),
         )
 }

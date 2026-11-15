@@ -3,6 +3,7 @@
 use std::pin::Pin;
 
 use helper_api::proto::{self, helper_server::Helper};
+use lifecycle::interruptions::{Interruption, Kind};
 use lifecycle::supervisor::{self, CoreState, Handle, Switches};
 use lifecycle::system_setting::SettingState;
 use tokio::sync::watch;
@@ -19,6 +20,8 @@ pub struct HelperService {
     pub proxy: Option<watch::Receiver<SettingState>>,
     /// `Info.build`: from `own_build`, at start.
     pub build: String,
+    /// The ended interruptions of helperd's record.
+    pub interruptions: watch::Receiver<Vec<Interruption>>,
 }
 
 /// The build identity of this executable; empty, with the error logged, if it cannot be read.
@@ -92,6 +95,32 @@ impl Helper for HelperService {
         let Some(state) = self.proxy.clone() else { return Err(Status::unimplemented("helperd 不管理系统代理")) };
         let stream = WatchStream::new(state).map(|state| Ok(proxy_to_proto(&state)));
         Ok(Response::new(Box::pin(stream)))
+    }
+
+    type WatchInterruptionsStream = Stream_<proto::Interruptions>;
+
+    async fn watch_interruptions(&self, _: Request<proto::Empty>) -> Result<Response<Self::WatchInterruptionsStream>, Status> {
+        let stream = WatchStream::new(self.interruptions.clone())
+            .map(|entries| Ok(proto::Interruptions { items: entries.iter().map(interruption_to_proto).collect() }));
+        Ok(Response::new(Box::pin(stream)))
+    }
+}
+
+fn interruption_to_proto(entry: &Interruption) -> proto::Interruption {
+    use proto::InterruptionKind as P;
+    let kind = match entry.kind {
+        Kind::CoreExited => P::CoreExited,
+        Kind::HelperExited => P::HelperExited,
+        Kind::SystemProxyOverwritten => P::SystemProxyOverwritten,
+        Kind::SystemProxyFailed => P::SystemProxyFailed,
+    };
+    proto::Interruption {
+        id: entry.id,
+        kind: kind.into(),
+        since: entry.since,
+        until: entry.until.unwrap_or(entry.since),
+        detail: entry.detail.clone(),
+        log: entry.log.clone().unwrap_or_default(),
     }
 }
 

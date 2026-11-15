@@ -1,6 +1,6 @@
 //! The GUI's connection to helperd. Reconnects on its own (helperd restarts with launchd), holds a
 //! session while connected (the core runs only while one is open), follows the core status, the
-//! system proxy, and runs commands. All of it lives on a
+//! system proxy and the interruption records, and runs commands. All of it lives on a
 //! tokio runtime; the GUI only reads the watch channels and awaits the command futures, which work
 //! from any executor.
 
@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use helper_api::HelperClient;
-use helper_api::proto::{self, ApplyRequest, Empty, Switches, SystemProxyState};
+use helper_api::proto::{self, ApplyRequest, Empty, Interruptions, Switches, SystemProxyState};
+use lifecycle::interruptions::Interruption;
 use singbox_config::Overrides;
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -72,6 +73,8 @@ pub fn apply_needs_profile(switches: Switches, switch_to: bool, running: bool) -
 pub struct Helper {
     connection: watch::Receiver<Connection>,
     proxy: watch::Receiver<Option<SystemProxyState>>,
+    interruptions: watch::Receiver<Option<Interruptions>>,
+    local_interruptions: watch::Receiver<Vec<Interruption>>,
     client: watch::Receiver<Option<Client>>,
     runtime: Handle,
     #[cfg(windows)]
@@ -85,14 +88,22 @@ impl Helper {
         let (connection_tx, connection) = watch::channel(Connection::Connecting);
         let (client_tx, client) = watch::channel(None);
         let (proxy_tx, proxy) = watch::channel(None);
+        let (interruptions_tx, interruptions) = watch::channel(None);
         #[cfg(windows)]
         let local_proxy = crate::system_proxy::LocalProxy::spawn(runtime, connection.clone(), proxy_tx);
+        #[cfg(windows)]
+        let local_interruptions = local_proxy.interruptions();
+        #[cfg(not(windows))]
+        let local_interruptions = watch::channel(Vec::new()).1;
         runtime.spawn(connect_loop(socket, bundled_helper, connection_tx, client_tx));
         #[cfg(not(windows))]
         runtime.spawn(follow(client.clone(), proxy_tx, |mut c| async move { c.watch_system_proxy(Empty {}).await }));
+        runtime.spawn(follow(client.clone(), interruptions_tx, |mut c| async move { c.watch_interruptions(Empty {}).await }));
         Self {
             connection,
             proxy,
+            interruptions,
+            local_interruptions,
             client,
             runtime: runtime.clone(),
             #[cfg(windows)]
@@ -107,6 +118,16 @@ impl Helper {
     /// The system proxy state, from the user session on Windows and helperd elsewhere.
     pub fn system_proxy(&self) -> watch::Receiver<Option<SystemProxyState>> {
         self.proxy.clone()
+    }
+
+    /// helperd's interruption record; `None` while not connected.
+    pub fn interruptions(&self) -> watch::Receiver<Option<Interruptions>> {
+        self.interruptions.clone()
+    }
+
+    /// The GUI's own interruption record: the system proxy it manages on Windows; empty elsewhere.
+    pub fn local_interruptions(&self) -> watch::Receiver<Vec<Interruption>> {
+        self.local_interruptions.clone()
     }
 
     /// Sets the target switches (kept by helperd, in `Status.switches`), with the profile and
@@ -218,7 +239,6 @@ async fn connect_loop(socket: PathBuf, bundled_helper: Option<PathBuf>, connecti
 }
 
 /// Follows one of helperd's watch streams (`open`) while connected; `None` while not.
-#[cfg(not(windows))]
 async fn follow<T, F, Fut>(mut client: watch::Receiver<Option<Client>>, state: watch::Sender<Option<T>>, open: F)
 where
     F: Fn(Client) -> Fut,

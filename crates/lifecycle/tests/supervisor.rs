@@ -480,6 +480,12 @@ async fn a_crash_is_final_and_turns_the_switches_off() {
     assert_eq!(h.status().state, CoreState::Fatal);
     assert_eq!(h.status().generation, 1, "nothing was started on its own");
 
+    // A retry that fails its check is that start's failure, not the crash again.
+    assert!(matches!(h.on(profile("bad-check"), prefer(PORT)).await, Err(Error::Check(_))));
+    let failed = h.status();
+    assert_eq!(failed.state, CoreState::Fatal);
+    assert!(!failed.crashed && failed.last_exit.is_none(), "{failed:?}");
+
     let restarted = h.on(profile("ok"), prefer(PORT)).await.unwrap();
     assert_eq!((restarted.state, restarted.generation), (CoreState::Started, 2));
 }

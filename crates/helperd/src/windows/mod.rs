@@ -11,6 +11,7 @@ use std::future::Future;
 use std::path::PathBuf;
 
 use helper_api::windows::Dirs;
+use lifecycle::interruptions::{self, Kind, Record};
 use lifecycle::supervisor::{Policy, Supervisor};
 
 use crate::core::SingBox;
@@ -171,7 +172,11 @@ pub async fn run(
         crate::follow_presence(core.clone(), presence::watch(args.owner_sid.clone(), changes)).await;
     }
     let incoming = pipe::incoming(&args.pipe, &args.owner_sid)?;
-    let service = HelperService { core: core.clone(), proxy: None, build };
+    // Opened once nothing can fail before serving, so only a process that died while serving
+    // leaves it open.
+    let record = Record::open(args.state_dir.join("interruptions.json"), Some(Kind::HelperExited));
+    let recording = interruptions::follow_core(record.clone(), core.status());
+    let service = HelperService { core: core.clone(), proxy: None, build, interruptions: record.subscribe() };
     let server = tonic::transport::Server::builder().add_service(HelperServer::new(service)).serve_with_incoming(incoming);
     tracing::info!(pipe = %args.pipe.display(), "listening");
     ready();
@@ -180,7 +185,11 @@ pub async fn run(
         () = shutdown => Ok(()),
     };
     tracing::info!("shutting down");
+    recording.abort();
+    let _ = recording.await;
     core.shutdown().await;
+    interruptions::record_core(&record, &core.status().borrow());
+    record.close();
     tracing::info!("bye");
     result
 }
