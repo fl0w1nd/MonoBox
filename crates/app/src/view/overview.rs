@@ -21,7 +21,7 @@ use super::widgets::{
     rate_chart, sky_color, tabular, teal_color, tile_icon, up_color,
 };
 use super::preview::PreviewView;
-use super::{MainView, Page, details, profile_picker};
+use super::{MainView, Page, profile_picker};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -50,7 +50,7 @@ pub fn overview(
         return page.child(onboarding(model, m, theme)).into_any_element();
     }
     let Some(t) = m.runtime.traffic else {
-        return page.children(stopped(model, m, preview, theme, cx)).into_any_element();
+        return page.child(stopped(model, m, preview, theme, cx)).into_any_element();
     };
     let (active, closed) = {
         let table = m.connections.borrow();
@@ -427,75 +427,20 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         .child(panel)
 }
 
-/// The core is not running: why, if it failed, then what a switch starts it with. The switches are
-/// in the page header, as on every other page.
+/// The core is not running: what a switch starts it with. The switches are in the page header, as
+/// on every other page; a failure is the banner over every page.
 fn stopped(
     model: &Entity<Model>,
     m: &Model,
     preview: &Entity<PreviewView>,
     theme: &Theme,
     cx: &Context<MainView>,
-) -> Option<impl IntoElement> {
-    let Connection::Connected { status, .. } = &m.connection else { return None };
+) -> impl IntoElement {
     // Not a cached view: the page fades in, and a cached view would replay its first, faded frame.
     let preview = m.preview.is_some().then(|| preview.clone());
-    Some(v_flex().flex_1().min_h_0().gap_4()
-        .children(failure(model, status, theme, cx).map(|failure| div().flex_shrink_0().child(failure)))
+    v_flex().flex_1().min_h_0().gap_4()
         .child(div().flex_shrink_0().child(launch(model, m, theme, cx)))
-        .children(preview))
-}
-
-/// What went wrong with the last start or run, on one line; the details open in a dialog.
-fn failure(model: &Entity<Model>, status: &helper_api::proto::Status, theme: &Theme, cx: &Context<MainView>) -> Option<impl IntoElement> {
-    let details = super::failure(status)?;
-    let danger = theme.danger;
-    let dismiss = model.clone();
-    let model = model.clone();
-    let open = details.clone();
-    Some(
-        h_flex()
-            .id("core-failure")
-            .role(Role::Group)
-            .aria_label(details.title.clone())
-            .px_4()
-            .py_3()
-            .gap_3()
-            .rounded_xl()
-            .border_1()
-            .border_color(danger.opacity(0.3))
-            .bg(danger.opacity(0.05))
-            .child(div().flex_shrink_0().text_color(danger).child(Icon::new(AnyIcon::TriangleAlert).size(px(16.))))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_0p5()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(details.title.clone()))
-                    .when(!details.reason.is_empty(), |el| {
-                        let line = details.reason.lines().next().unwrap_or_default().to_owned();
-                        el.child(div().text_xs().text_color(theme.muted_foreground).truncate().child(line))
-                    }),
-            )
-            .child(
-                super::widgets::action_button("core-failure-details", cx)
-                    .label("详情")
-                    .on_click(move |_, window, cx| details::open(model.clone(), open.clone(), window, cx)),
-            )
-            .child(
-                div()
-                    .id("core-failure-close")
-                    .role(Role::Button)
-                    .aria_label("关闭")
-                    .flex_shrink_0()
-                    .p_1()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .text_color(theme.muted_foreground)
-                    .hover(|s| s.bg(theme.foreground.opacity(0.08)))
-                    .on_click(move |_, _, cx| dismiss.update(cx, |m, cx| m.dismiss_failure(cx)))
-                    .child(Icon::new(IconName::Close).size(px(14.))),
-            ),
-    )
+        .children(preview)
 }
 
 /// What a switch starts the core with, as rows of a settings group: the profile, and the address of the local

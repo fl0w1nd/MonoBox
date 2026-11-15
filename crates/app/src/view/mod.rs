@@ -7,6 +7,7 @@ mod connections;
 mod core;
 mod details;
 mod events;
+mod failure;
 #[cfg(windows)]
 pub(crate) mod fonts;
 mod logs;
@@ -28,13 +29,15 @@ use app_state::core::Modes;
 use app_state::format;
 use app_state::core::connections::TopBy;
 use app_state::helper::{Connection, Health};
+use app_state::proxy_switch::Shown;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, AppContext, ClipboardItem, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
     Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
-use helper_api::proto::{self, CoreState};
+use helper_api::proto::CoreState;
 
 use self::connections::ConnectionsView;
 use self::logs::LogsView;
@@ -226,22 +229,6 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
     theme.motion.distance_short = gpui_kit::rems(0.45);
 }
 
-/// What went wrong last, if anything: a crash, a failed start, a config that failed the check.
-pub(crate) fn failure(status: &proto::Status) -> Option<details::Details> {
-    let fatal = status.state() == CoreState::Fatal;
-    if !fatal && status.last_error.is_empty() {
-        return None;
-    }
-    // Only a failure of this generation's process has its stderr there.
-    let log = status.last_exit.as_ref().filter(|_| fatal).map(|e| e.stderr_tail.trim()).filter(|tail| !tail.is_empty());
-    Some(details::Details {
-        title: app_state::helper::fatal_text(status).into(),
-        reason: status.last_error.clone().into(),
-        log: log.map(|tail| tail.to_owned().into()),
-        logs: app_state::events::Logs::Helper,
-    })
-}
-
 /// The profile a switch starts the core with, as a field that opens the list of profiles. Picking one while the
 /// core runs switches to it.
 pub(crate) fn profile_picker(id: &'static str, model: &Entity<Model>, m: &Model, width: gpui_kit::Pixels) -> Picker {
@@ -388,22 +375,28 @@ impl MainView {
     /// Page title, and on the right the routing mode and the tun and system proxy switches.
     fn page_header(&self, page: Page, m: &Model, theme: &Theme) -> impl IntoElement {
         let on = m.system_proxy_on();
-        let applied = m.proxy.as_ref().is_some_and(|p| !p.applied.is_empty() && p.error.is_empty());
-        let failed = m.proxy.as_ref().is_some_and(|p| !p.error.is_empty());
-        let overwritten = m.proxy.as_ref().is_some_and(|p| !p.overwritten.is_empty());
-        let proxy_color = match (overwritten, on, applied, failed) {
-            (true, _, _, _) => theme.warning,
-            (false, false, _, _) => theme.muted_foreground,
-            (false, true, _, true) => theme.danger,
-            (false, true, true, _) => theme.success,
-            (false, true, false, _) => theme.warning,
+        let shown = m.proxy_shown();
+        let proxy_color = match shown {
+            Shown::Off => theme.muted_foreground,
+            Shown::Applied => theme.success,
+            Shown::Waiting | Shown::Overwritten(_) => theme.warning,
+            Shown::Failed(_) => theme.danger,
         };
+        let label: SharedString = match shown.note() {
+            Some(note) => format!("系统代理 · {note}").into(),
+            None => "系统代理".into(),
+        };
+        let detail = shown.detail();
         let model = self.model.clone();
         let busy = m.busy;
-        let proxy_pill = pill("系统代理", proxy_color, theme)
+        let proxy_pill = pill(label.clone(), proxy_color, theme)
             .id("system-proxy")
             .role(Role::Switch)
-            .aria_label("系统代理")
+            .aria_label(match &detail {
+                Some(detail) => SharedString::from(format!("{label}：{detail}")),
+                None => label,
+            })
+            .when_some(detail, |el, detail| el.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx)))
             .when(!busy, |el| {
                 el.cursor_pointer()
                     .hover(|s| s.bg(theme.list_hover))
@@ -600,6 +593,7 @@ impl Render for MainView {
                     .pt(px(CONTENT_TOP_PADDING))
                     .px(px(PAGE_PADDING))
                     .gap_4()
+                    .children(failure::banner(&self.model, m, theme, cx).map(|banner| div().flex_shrink_0().child(banner)))
                     .child(div().relative().flex_1().min_h_0().children(pages))
                     // In the title bar, over the page title's left edge.
                     .when(cfg!(not(windows)), |el| {

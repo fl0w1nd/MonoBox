@@ -280,6 +280,17 @@ impl Model {
         self.switches().system_proxy
     }
 
+    /// What the tray icon shows.
+    pub fn tray_icon(&self) -> app_state::tray::IconState {
+        let (_, health) = app_state::helper::status_line(&self.connection);
+        app_state::tray::IconState::new(health, self.running(), self.proxy_shown().problem())
+    }
+
+    /// What the system proxy switch shows.
+    pub fn proxy_shown(&self) -> proxy_switch::Shown {
+        proxy_switch::Shown::new(self.system_proxy_on(), self.proxy.as_ref())
+    }
+
     pub fn tun_on(&self) -> bool {
         self.switches().tun
     }

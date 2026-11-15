@@ -18,6 +18,8 @@ pub struct Input<'a> {
     /// helperd is connected and no command runs: the switches can change.
     pub can_switch: bool,
     pub system_proxy: bool,
+    /// The system proxy's problem in a few words (`proxy_switch::Shown::note`).
+    pub system_proxy_note: Option<&'static str>,
     pub tun: bool,
     /// Traffic, modes and groups of the running core; empty while none runs.
     pub runtime: &'a Snapshot,
@@ -231,7 +233,11 @@ pub fn menu(input: &Input) -> Vec<Entry> {
     }
 
     entries.push(Entry::Separator);
-    entries.push(Entry::Switch(button("系统代理", input.can_switch, Action::SystemProxy(!input.system_proxy)).checked(input.system_proxy).icon(Icon::SystemProxy)));
+    let proxy_label = match input.system_proxy_note {
+        Some(note) => format!("系统代理 · {note}"),
+        None => "系统代理".into(),
+    };
+    entries.push(Entry::Switch(button(proxy_label, input.can_switch, Action::SystemProxy(!input.system_proxy)).checked(input.system_proxy).icon(Icon::SystemProxy)));
     entries.push(Entry::Switch(button("虚拟网卡", input.can_switch, Action::Tun(!input.tun)).checked(input.tun).icon(Icon::Tun)));
     if let Some(modes) = &runtime.modes {
         entries.push(Entry::Choice(Choice {
@@ -290,6 +296,21 @@ pub fn same_shape(a: &[Entry], b: &[Entry]) -> bool {
             (Entry::Submenu(x), Entry::Submenu(y)) => x.value.is_some() == y.value.is_some() && same_shape(&x.entries, &y.entries),
             _ => false,
         })
+}
+
+/// The tray icon: the logo bright while the core runs, dimmed otherwise, and marked while
+/// something needs the user: the core failed, helperd is unreachable or another build, or the
+/// system proxy has a problem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IconState {
+    pub running: bool,
+    pub attention: bool,
+}
+
+impl IconState {
+    pub fn new(health: Health, running: bool, proxy_problem: bool) -> Self {
+        Self { running, attention: health == Health::Failed || proxy_problem }
+    }
 }
 
 /// The lines beside the menu bar icon; `None`: the icon alone (also while no core runs).
@@ -441,6 +462,7 @@ mod tests {
             version: Some("1.13.0"),
             can_switch: true,
             system_proxy: true,
+            system_proxy_note: None,
             tun: false,
             runtime,
             profiles,
@@ -519,6 +541,9 @@ mod tests {
         );
         let proxy = switch(&menu, "系统代理");
         assert_eq!((proxy.checked, &proxy.action), (Some(true), &Some(Action::SystemProxy(false))));
+        let noted = super::menu(&Input { system_proxy_note: Some("被修改"), ..input(&runtime, &profiles) });
+        assert_eq!(switch(&noted, "系统代理 · 被修改").action, Some(Action::SystemProxy(false)));
+        assert!(same_shape(&menu, &noted));
         let tun = switch(&menu, "虚拟网卡");
         assert_eq!((tun.checked, &tun.action), (Some(false), &Some(Action::Tun(true))));
         assert_eq!(item(&menu, "复制终端代理命令").action, Some(Action::CopyProxyCommand(7890)));
@@ -713,5 +738,13 @@ mod tests {
         let narrow = Rect { x: 0., y: 0., width: 500., height: 1032. };
         assert_eq!(cascade((50., 100.), (300., 400.), (250., 600.), 10., narrow).side, Side::Right);
         assert_eq!(cascade((450., 100.), (300., 400.), (250., 600.), 10., narrow).side, Side::Left);
+    }
+
+    #[test]
+    fn the_icon_is_marked_for_a_failure_or_a_proxy_problem() {
+        assert_eq!(IconState::new(Health::Running, true, false), IconState { running: true, attention: false });
+        assert_eq!(IconState::new(Health::Idle, false, false), IconState { running: false, attention: false });
+        assert_eq!(IconState::new(Health::Failed, false, false), IconState { running: false, attention: true });
+        assert_eq!(IconState::new(Health::Running, true, true), IconState { running: true, attention: true });
     }
 }

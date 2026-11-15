@@ -1,8 +1,60 @@
-//! The system proxy switch the user toggled, until helperd's proxy state shows its outcome: the
-//! requested state reached, or an error that was not there when it was toggled (the operation's
-//! failure).
+//! The system proxy switch: what it shows for the switch and the proxy state, and the switch the
+//! user toggled, until the proxy state shows its outcome: the requested state reached, or an
+//! error that was not there when it was toggled (the operation's failure).
 
 use helper_api::proto::SystemProxyState;
+
+/// What the switch shows. A problem shows whatever the switch is: services overwritten by another
+/// program first, then an error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Shown {
+    Off,
+    /// On, and our settings are on at least one service.
+    Applied,
+    /// On, our settings not (yet) on any service.
+    Waiting,
+    Failed(String),
+    Overwritten(Vec<String>),
+}
+
+impl Shown {
+    pub fn new(on: bool, state: Option<&SystemProxyState>) -> Self {
+        let Some(state) = state else { return if on { Shown::Waiting } else { Shown::Off } };
+        if !state.overwritten.is_empty() {
+            Shown::Overwritten(state.overwritten.clone())
+        } else if !state.error.is_empty() {
+            Shown::Failed(state.error.clone())
+        } else if !on {
+            Shown::Off
+        } else if state.applied.is_empty() {
+            Shown::Waiting
+        } else {
+            Shown::Applied
+        }
+    }
+
+    pub fn problem(&self) -> bool {
+        matches!(self, Shown::Failed(_) | Shown::Overwritten(_))
+    }
+
+    /// The problem in a few words, for the tray row.
+    pub fn note(&self) -> Option<&'static str> {
+        match self {
+            Shown::Overwritten(_) => Some("被修改"),
+            Shown::Failed(_) => Some("出错"),
+            _ => None,
+        }
+    }
+
+    /// The problem in full: the services, or the error.
+    pub fn detail(&self) -> Option<String> {
+        match self {
+            Shown::Overwritten(services) => Some(format!("{} 被其他程序修改", services.join("、"))),
+            Shown::Failed(error) => Some(error.clone()),
+            _ => None,
+        }
+    }
+}
 
 /// The switch's requested state and the error visible when it was toggled.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +101,35 @@ pub fn settle(pending: Option<ProxyAction>, after: Option<&SystemProxyState>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn state(applied: &[&str], overwritten: &[&str], error: &str) -> SystemProxyState {
+        SystemProxyState {
+            settled: true,
+            applied: applied.iter().map(|s| (*s).into()).collect(),
+            overwritten: overwritten.iter().map(|s| (*s).into()).collect(),
+            error: error.into(),
+        }
+    }
+
+    #[test]
+    fn shown_puts_problems_first_whatever_the_switch() {
+        for on in [false, true] {
+            let overwritten = Shown::new(on, Some(&state(&[], &["Wi-Fi", "以太网"], "错误")));
+            assert_eq!(overwritten, Shown::Overwritten(vec!["Wi-Fi".into(), "以太网".into()]));
+            assert_eq!((overwritten.note(), overwritten.detail().as_deref()), (Some("被修改"), Some("Wi-Fi、以太网 被其他程序修改")));
+            let failed = Shown::new(on, Some(&state(&["Wi-Fi"], &[], "系统代理设置错误：失败")));
+            assert_eq!((failed.note(), failed.detail().as_deref()), (Some("出错"), Some("系统代理设置错误：失败")));
+            assert!(failed.problem() && overwritten.problem());
+        }
+        assert_eq!(Shown::new(false, Some(&state(&[], &[], ""))), Shown::Off);
+        assert_eq!(Shown::new(false, None), Shown::Off);
+        assert_eq!(Shown::new(true, None), Shown::Waiting);
+        assert_eq!(Shown::new(true, Some(&state(&[], &[], ""))), Shown::Waiting);
+        let applied = Shown::new(true, Some(&state(&["Wi-Fi"], &[], "")));
+        assert_eq!(applied, Shown::Applied);
+        assert!(!applied.problem());
+        assert_eq!((applied.note(), applied.detail()), (None, None));
+    }
 
     fn proxy(settled: bool, error: &str) -> SystemProxyState {
         SystemProxyState { settled, error: error.into(), ..Default::default() }

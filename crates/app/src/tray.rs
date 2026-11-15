@@ -13,7 +13,7 @@ use std::borrow::Cow;
 #[cfg(target_os = "macos")]
 use std::collections::HashMap;
 
-use app_state::tray::{self as spec, Action};
+use app_state::tray::{self as spec, Action, IconState};
 #[cfg(target_os = "macos")]
 use app_state::tray::Entry;
 use gpui_kit::assets::IconNamed;
@@ -38,8 +38,8 @@ mod popup;
 
 pub struct Tray {
     icon: TrayIcon,
-    /// The icon's opacity: whether the core runs.
-    running: Option<bool>,
+    /// What the icon shows.
+    state: Option<IconState>,
     #[cfg(target_os = "macos")]
     menu: Menu,
     /// The rows the native menu shows, and its items in the same order.
@@ -106,16 +106,16 @@ fn choice_id(row: usize, option: usize) -> MenuId {
 #[cfg(target_os = "macos")]
 struct View {
     menu: Vec<Entry>,
-    running: bool,
+    state: IconState,
     bar: Option<Vec<String>>,
 }
 
 pub fn install(model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
     let builder = TrayIconBuilder::new().with_tooltip("gpui-box");
     #[cfg(windows)]
-    let builder = builder.with_menu_on_left_click(false).with_icon(icon(false));
+    let builder = builder.with_menu_on_left_click(false).with_icon(icon(IconState { running: false, attention: false }));
     #[cfg(target_os = "macos")]
-    let builder = builder.with_icon_templated(icon(false));
+    let builder = builder.with_icon_templated(icon(IconState { running: false, attention: false }));
     let icon = builder.build().expect("tray icon");
 
     #[cfg(target_os = "macos")]
@@ -141,7 +141,7 @@ fn mac_install(icon: TrayIcon, model: Entity<Model>, cx: &mut App) -> Entity<Tra
         cx.observe(&model, |tray: &mut Tray, model, cx| tray.update(model.read(cx).tray_view())).detach();
         Tray {
             icon,
-            running: None,
+            state: None,
             menu,
             shown: Vec::new(),
             nodes: Vec::new(),
@@ -182,10 +182,10 @@ fn windows_install(icon: TrayIcon, model: Entity<Model>, cx: &mut App) -> Entity
     use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 
     let tray = cx.new(|cx: &mut Context<Tray>| {
-        cx.observe(&model, |tray: &mut Tray, model, cx| tray.set_running(model.read(cx).running())).detach();
-        Tray { icon, running: None, popup: None }
+        cx.observe(&model, |tray: &mut Tray, model, cx| tray.set_state(model.read(cx).tray_icon())).detach();
+        Tray { icon, state: None, popup: None }
     });
-    tray.update(cx, |tray, cx| tray.set_running(model.read(cx).running()));
+    tray.update(cx, |tray, cx| tray.set_state(model.read(cx).tray_icon()));
 
     // Icon events arrive on the main thread's event loop; hand them to a GPUI task.
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -259,6 +259,7 @@ impl Model {
             version: version.as_deref(),
             can_switch: self.connected() && !self.busy,
             system_proxy: self.system_proxy_on(),
+            system_proxy_note: self.proxy_shown().note(),
             tun: self.tun_on(),
             runtime: &self.runtime,
             profiles: &self.list,
@@ -270,16 +271,16 @@ impl Model {
 
     #[cfg(target_os = "macos")]
     fn tray_view(&self) -> View {
-        View { menu: self.tray_menu(), running: self.running(), bar: spec::menu_bar_lines(self.settings.menu_bar_rate, self.runtime.traffic.as_ref()) }
+        View { menu: self.tray_menu(), state: self.tray_icon(), bar: spec::menu_bar_lines(self.settings.menu_bar_rate, self.runtime.traffic.as_ref()) }
     }
 }
 
 #[cfg(windows)]
 impl Tray {
-    fn set_running(&mut self, running: bool) {
-        if self.running != Some(running) {
-            set_icon(&self.icon, running);
-            self.running = Some(running);
+    fn set_state(&mut self, state: IconState) {
+        if self.state != Some(state) {
+            set_icon(&self.icon, state);
+            self.state = Some(state);
         }
     }
 }
@@ -331,12 +332,12 @@ impl Tray {
     }
 
     fn update_icon(&mut self, view: View) {
-        if self.running != Some(view.running) || self.bar != view.bar {
+        if self.state != Some(view.state) || self.bar != view.bar {
             match &view.bar {
-                None => set_icon(&self.icon, view.running),
-                Some(lines) => mac::set_bar(&self.icon, lines),
+                None => set_icon(&self.icon, view.state),
+                Some(lines) => mac::set_bar(&self.icon, lines, view.state.attention),
             }
-            self.running = Some(view.running);
+            self.state = Some(view.state);
             self.bar = view.bar;
         }
     }
@@ -473,10 +474,11 @@ fn plain(entry: &Entry) -> String {
     }
 }
 
-/// The logo, at 35% opacity unless the core runs. On macOS a template image (black + alpha,
-/// recolored by the system) of the menu bar logo; elsewhere the app icon in color.
-fn icon(running: bool) -> Icon {
-    Icon::from_rgba(icon_rgba(running), ICON_SIZE, ICON_SIZE).expect("tray icon image")
+/// The logo, at 35% opacity unless the core runs, with a dot at the bottom right while something
+/// needs attention. On macOS a template image (black + alpha, recolored by the system) of the
+/// menu bar logo; elsewhere the app icon in color, the dot red.
+fn icon(state: IconState) -> Icon {
+    Icon::from_rgba(icon_rgba(state), ICON_SIZE, ICON_SIZE).expect("tray icon image")
 }
 
 /// macOS uses a 36 px template with 5 px insets; Windows uses the full 32 px app icon.
@@ -488,11 +490,11 @@ const ICON_SVG: &[u8] = crate::assets::MENU_BAR_LOGO;
 #[cfg(windows)]
 const ICON_SVG: &[u8] = crate::assets::LOGO_SVG;
 
-fn set_icon(tray: &TrayIcon, running: bool) {
+fn set_icon(tray: &TrayIcon, state: IconState) {
     #[cfg(target_os = "macos")]
-    let _ = tray.set_icon_templated(Some(icon(running)));
+    let _ = tray.set_icon_templated(Some(icon(state)));
     #[cfg(not(target_os = "macos"))]
-    let _ = tray.set_icon(Some(icon(running)));
+    let _ = tray.set_icon(Some(icon(state)));
 }
 
 /// The logo at `size` px with `inset` px clear on every side, premultiplied.
@@ -513,17 +515,47 @@ fn render_svg(svg: &[u8], size: u32, inset: u32) -> resvg::tiny_skia::Pixmap {
 }
 
 /// Straight (not premultiplied) RGBA.
-fn icon_rgba(running: bool) -> Vec<u8> {
-    let opacity = if running { 1.0 } else { 0.35 };
-    render_logo(ICON_SIZE, ICON_INSET)
+fn icon_rgba(state: IconState) -> Vec<u8> {
+    state_logo(ICON_SIZE, ICON_INSET, state)
         .pixels()
         .iter()
         .flat_map(|p| {
             let c = p.demultiply();
-            let a = (c.alpha() as f32 * opacity).round() as u8;
-            if ICON_TEMPLATE { [0, 0, 0, a] } else { [c.red(), c.green(), c.blue(), a] }
+            if ICON_TEMPLATE { [0, 0, 0, c.alpha()] } else { [c.red(), c.green(), c.blue(), c.alpha()] }
         })
         .collect()
+}
+
+/// The logo at `size` px with `inset` px clear, at 35% opacity unless the core runs, with the
+/// attention dot; premultiplied.
+fn state_logo(size: u32, inset: u32, state: IconState) -> resvg::tiny_skia::Pixmap {
+    use resvg::tiny_skia::{Pixmap, PixmapPaint, Transform};
+    let logo = render_logo(size, inset);
+    let mut icon = Pixmap::new(size, size).expect("tray icon pixmap");
+    let opacity = if state.running { 1.0 } else { 0.35 };
+    icon.draw_pixmap(0, 0, logo.as_ref(), &PixmapPaint { opacity, ..PixmapPaint::default() }, Transform::identity(), None);
+    if state.attention {
+        mark(&mut icon, inset);
+    }
+    icon
+}
+
+/// The attention dot over the logo's bottom-right corner, in a cleared ring so it reads apart
+/// from the logo; opaque, so the dimmed logo leaves it whole.
+fn mark(logo: &mut resvg::tiny_skia::Pixmap, inset: u32) {
+    use resvg::tiny_skia::{BlendMode, Color, FillRule, Paint, PathBuilder, Transform};
+    let size = logo.width() as f32;
+    let (radius, ring) = (size * 0.2, size * 0.08);
+    let (x, y) = (size - radius - inset as f32 * 0.5, size - radius - inset as f32 * 0.5);
+    let mut paint = Paint { blend_mode: BlendMode::Clear, ..Paint::default() };
+    if let Some(clear) = PathBuilder::from_circle(x, y, radius + ring) {
+        logo.fill_path(&clear, &paint, FillRule::Winding, Transform::identity(), None);
+    }
+    paint.blend_mode = BlendMode::SourceOver;
+    paint.set_color(if ICON_TEMPLATE { Color::BLACK } else { Color::from_rgba8(0xE5, 0x48, 0x4D, 0xFF) });
+    if let Some(dot) = PathBuilder::from_circle(x, y, radius) {
+        logo.fill_path(&dot, &paint, FillRule::Winding, Transform::identity(), None);
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -775,6 +807,7 @@ mod mac {
             .iter()
             .filter_map(|entry| match entry {
                 Entry::Choice(choice) => Some(label(&choice.label) + mode_width(choice) + RIGHT),
+                Entry::Switch(item) => Some(label(&item.label) + SWITCH.width + RIGHT),
                 _ => value_row(entry).map(|(text, value)| label(text) + width(value, &font) + VALUE_RIGHT),
             })
             .fold(0.0, f64::max);
@@ -1377,6 +1410,10 @@ mod mac {
                         if row.item.checked != item.checked || (item.enabled && !row.item.enabled) {
                             row.switch.setState(on(item.checked));
                         }
+                        if row.item.label != item.label {
+                            row.label.setStringValue(&NSString::from_str(&item.label));
+                            row.label.sizeToFit();
+                        }
                         let enabled = row.item.enabled != item.enabled;
                         row.item = item.clone();
                         if enabled {
@@ -1524,9 +1561,10 @@ mod mac {
     const TRAILING: f64 = 4.0;
 
     thread_local! {
-        /// The 36 px template with 5 px insets, at 2x.
-        static LOGO: Retained<NSImage> = {
-            let mut pixmap = super::render_logo(44, 6);
+        /// The 36 px template with 5 px insets, at 2x: without and with the attention dot. Rates
+        /// show only while the core runs.
+        static LOGOS: [Retained<NSImage>; 2] = [false, true].map(|attention| {
+            let mut pixmap = super::state_logo(44, 6, super::IconState { running: true, attention });
             for pixel in pixmap.pixels_mut() {
                 *pixel = resvg::tiny_skia::PremultipliedColorU8::from_rgba(0, 0, 0, pixel.alpha()).expect("black");
             }
@@ -1534,7 +1572,7 @@ mod mac {
             let logo = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&png)).expect("tray icon image");
             logo.setSize(NSSize::new(ICON_POINTS, ICON_POINTS));
             logo
-        };
+        });
     }
 
     /// Lines in `font`, each `line_height` high, aligned `alignment`; black, for a template.
@@ -1554,15 +1592,15 @@ mod mac {
         title
     }
 
-    /// Shows `lines` beside the logo, as one template image so the system colors it for the menu
+    /// Shows `lines` beside the logo (with the attention dot when `attention`), as one template image so the system colors it for the menu
     /// bar and the highlighted item: two lines are the upload and download rates, each after its
     /// arrow, the arrows in one column and the rates right-aligned; one line is the total rate.
-    pub fn set_bar(tray: &TrayIcon, lines: &[String]) {
+    pub fn set_bar(tray: &TrayIcon, lines: &[String], attention: bool) {
         let Some(item) = tray.ns_status_item() else { return };
         let mtm = mtm();
         let Some(button) = item.button(mtm) else { return };
 
-        let logo = LOGO.with(Clone::clone);
+        let logo = LOGOS.with(|logos| logos[usize::from(attention)].clone());
 
         let two = lines.len() > 1;
         let font = NSFont::monospacedDigitSystemFontOfSize_weight(if two { 9.0 } else { 11.0 }, 0.0);
@@ -1608,7 +1646,7 @@ mod tests {
     #[test]
     #[cfg(not(windows))]
     fn icon_is_a_template_of_the_logo_inset_on_every_side() {
-        let rgba = icon_rgba(true);
+        let rgba = icon_rgba(IconState { running: true, attention: false });
         assert_eq!(rgba.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
         assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[..3] == [0, 0, 0]));
         let max = |pred: &dyn Fn(u32, u32) -> bool| {
@@ -1620,9 +1658,27 @@ mod tests {
 
     #[test]
     fn stopped_icon_is_the_same_shape_at_35_percent() {
-        let (on, off) = (icon_rgba(true), icon_rgba(false));
+        let (on, off) = (icon_rgba(IconState { running: true, attention: false }), icon_rgba(IconState { running: false, attention: false }));
         for (a, b) in on.as_chunks::<4>().0.iter().zip(off.as_chunks::<4>().0) {
-            assert_eq!(b[3], (a[3] as f32 * 0.35).round() as u8);
+            assert!(b[3].abs_diff((a[3] as f32 * 0.35).round() as u8) <= 1, "{} vs {}", b[3], a[3]);
+        }
+    }
+
+    #[test]
+    fn the_attention_dot_is_whole_on_a_dimmed_logo_and_leaves_the_rest() {
+        for running in [false, true] {
+            let plain = icon_rgba(IconState { running, attention: false });
+            let marked = icon_rgba(IconState { running, attention: true });
+            let size = ICON_SIZE as f32;
+            let center = (size - size * 0.2 - ICON_INSET as f32 * 0.5) as u32;
+            let at = |rgba: &[u8], x: u32, y: u32| rgba[((y * ICON_SIZE + x) * 4 + 3) as usize];
+            assert_eq!(at(&marked, center, center), 255);
+            // The top-left quarter is the logo alone.
+            for y in 0..ICON_SIZE / 2 {
+                for x in 0..ICON_SIZE / 2 {
+                    assert_eq!(at(&marked, x, y), at(&plain, x, y));
+                }
+            }
         }
     }
 
