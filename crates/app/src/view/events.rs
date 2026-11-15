@@ -133,12 +133,8 @@ fn row(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, index: usize, 
                 .flex_1()
                 .min_w_0()
                 .gap_1()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(event.title()))
-                        .child(div().flex_shrink_0().text_xs().text_color(theme.muted_foreground).child(when)),
-                )
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(event.title()))
+                .child(div().text_xs().text_color(theme.muted_foreground).child(when))
                 .when(!detail.is_empty(), |el| {
                     el.child(
                         div()

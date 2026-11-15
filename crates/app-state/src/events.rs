@@ -41,18 +41,32 @@ impl Event {
         Some(self.until() - self.interruption.since).filter(|ms| *ms > 0)
     }
 
-    /// When, as a row shows it: the time, or the span and how long it lasted. Times of another day
-    /// than `now` (unix ms) have their date.
+    /// When, as a row shows it, in minutes: the time, or the span and how long it lasted. A time
+    /// of another day than `now` (unix ms) has its date, of another year also the year; the end
+    /// of a span has its date only on another day than its start.
     pub fn when(&self, now: i64) -> String {
-        let stamp = |ms: i64| {
-            let today = format::date_time(ms).get(..10) == format::date_time(now).get(..10);
-            if today { format::clock(ms) } else { format::date_time(ms) }
-        };
+        let since = self.interruption.since;
         match self.lasted() {
-            None => stamp(self.until()),
-            Some(lasted) => format!("{} – {} · {}", stamp(self.interruption.since), stamp(self.until()), format::duration(lasted)),
+            None => stamp(self.until(), now),
+            Some(lasted) => format!("{} – {} · {}", stamp(since, now), stamp(self.until(), since), format::duration(lasted)),
         }
     }
+}
+
+/// `unix_ms` in local time: `18:19`, `11-14 18:19` on another day than `reference`, `2025-11-14
+/// 18:19` in another year.
+fn stamp(unix_ms: i64, reference: i64) -> String {
+    use chrono::{Datelike, Local, TimeZone};
+    let local = |ms: i64| Local.timestamp_millis_opt(ms).earliest();
+    let (Some(at), Some(reference)) = (local(unix_ms), local(reference)) else { return "—".into() };
+    let pattern = if at.date_naive() == reference.date_naive() {
+        "%H:%M"
+    } else if at.year() == reference.year() {
+        "%m-%d %H:%M"
+    } else {
+        "%Y-%m-%d %H:%M"
+    };
+    at.format(pattern).to_string()
 }
 
 /// Both records as last received.
@@ -149,19 +163,15 @@ mod tests {
     }
 
     #[test]
-    fn a_span_shows_how_long_it_lasted_and_a_point_only_its_time() {
+    fn times_are_in_minutes_with_the_date_only_where_it_differs() {
         use chrono::{Local, TimeZone};
-        let now = Local.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).unwrap().timestamp_millis();
-        let span = Event { interruption: local(0, now - 180_000, now - 60_000), logs: Logs::App };
-        assert_eq!(span.when(now), format!("{} – {} · 2m 00s", format::clock(now - 180_000), format::clock(now - 60_000)));
-        let mut point = span.clone();
-        point.interruption.since = now - 60_000;
-        assert_eq!(point.when(now), format::clock(now - 60_000));
-        let day = 86_400_000;
-        assert_eq!(point.when(now + 2 * day), format::date_time(now - 60_000));
-        // Across midnight, the earlier end has its date.
-        let midnight = Local.with_ymd_and_hms(2026, 6, 16, 0, 1, 0).unwrap().timestamp_millis();
-        let across = Event { interruption: local(0, midnight - 180_000, midnight - 60_000), logs: Logs::App };
-        assert_eq!(across.when(midnight), format!("{} – {} · 2m 00s", format::date_time(midnight - 180_000), format::clock(midnight - 60_000)));
+        let at = |y, mo, d, h, mi| Local.with_ymd_and_hms(y, mo, d, h, mi, 0).unwrap().timestamp_millis();
+        let event = |since, until| Event { interruption: local(0, since, until), logs: Logs::App };
+        let now = at(2026, 6, 15, 12, 0);
+        assert_eq!(event(at(2026, 6, 15, 11, 57), at(2026, 6, 15, 11, 59)).when(now), "11:57 – 11:59 · 2m 00s");
+        assert_eq!(event(at(2026, 6, 15, 11, 59), at(2026, 6, 15, 11, 59)).when(now), "11:59");
+        assert_eq!(event(at(2026, 6, 14, 10, 0), at(2026, 6, 14, 11, 7)).when(now), "06-14 10:00 – 11:07 · 1h 07m");
+        assert_eq!(event(at(2026, 6, 14, 23, 58), at(2026, 6, 15, 0, 3)).when(now), "06-14 23:58 – 06-15 00:03 · 5m 00s");
+        assert_eq!(event(at(2025, 12, 31, 23, 0), at(2025, 12, 31, 23, 1)).when(now), "2025-12-31 23:00 – 23:01 · 1m 00s");
     }
 }
