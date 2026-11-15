@@ -136,7 +136,6 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     assert_eq!(status.switches, Some(proto::Switches { system_proxy: true, tun: false }));
     assert_eq!(status.overrides.as_ref().unwrap().proxy_port, u32::from(preferred));
     assert!(TcpListener::bind(("127.0.0.1", preferred)).is_err(), "the core listens on the proxy port");
-    assert!(status.rewrites.iter().any(|r| r.contains("set_system_proxy")), "{:?}", status.rewrites);
     let api = status.api.clone().unwrap();
     let version = core_client::version(api.port as u16, &api.secret, Duration::from_secs(1)).await.unwrap();
     assert_eq!(version.version, status.core_version);

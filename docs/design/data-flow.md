@@ -9,7 +9,7 @@
 | 开关：`Switches { system_proxy, tun }` | helperd | `ApplyRequest.switches`、`Status.switches` |
 | 实际覆写：端口为分配结果 | helperd | `Status.overrides` |
 | 运行配置（[runtime-config.md](runtime-config.md)） | helperd | 核心的 `-c` 参数 |
-| 改写记录、tun 运行事实 | helperd | `Status.rewrites`、`Status.tun` |
+| tun 运行事实 | helperd | `Status.tun` |
 | 意图（[lifecycle.md](lifecycle.md#意图)） | helperd | — |
 | 核心状态 | helperd | `WatchStatus` |
 | 系统代理 journal（[system-proxy.md](system-proxy.md)） | macOS helperd；Windows GUI | 系统代理状态 |

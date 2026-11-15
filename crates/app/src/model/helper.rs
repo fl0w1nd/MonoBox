@@ -1,4 +1,4 @@
-use app_state::events;
+use app_state::proxy_switch::ProxyAction;
 use app_state::installer;
 use app_state::profiles::{MenuBarRate, Overrides, QuitAction};
 use gpui_kit::Context;
@@ -136,7 +136,7 @@ impl Model {
     /// Sends `switches` with the settings, and with the selected profile when `switch_to` or when no
     /// core runs or starts; otherwise helperd keeps the profile it runs. helperd starts, replaces or
     /// stops the core, and keeps the switches.
-    pub(super) fn apply(&mut self, switches: Switches, switch_to: bool, operation: String, proxy_action: Option<events::ProxyAction>, cx: &mut Context<Self>) {
+    pub(super) fn apply(&mut self, switches: Switches, switch_to: bool, operation: String, proxy_action: Option<ProxyAction>, cx: &mut Context<Self>) {
         if self.quitting {
             return;
         }
@@ -173,7 +173,7 @@ impl Model {
     /// The system proxy switch; the core runs while it or the tun switch is on.
     pub fn set_system_proxy(&mut self, on: bool, cx: &mut Context<Self>) {
         let switches = Switches { system_proxy: on, ..self.switches() };
-        let action = events::ProxyAction::new(on, self.proxy.as_ref());
+        let action = ProxyAction::new(on, self.proxy.as_ref());
         self.apply(switches, false, action.operation().into(), Some(action), cx);
     }
 

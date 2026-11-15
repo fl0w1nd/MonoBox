@@ -1,12 +1,12 @@
 //! The system page: GPUI-Box Helper (state, version, update, reinstall, restart, uninstall; it installs
 //! sing-box too, whose version the core page shows), what quitting does with the core running,
 //! the menu bar item or tray (the rate beside the macOS menu bar icon, the group rows' selected
-//! node), and where the logs are.
+//! node), where the logs are, and the GUI's panic in its last run.
 
 
 use app_state::helper::Connection;
 use app_state::events::Logs;
-use app_state::installer;
+use app_state::{format, installer};
 use app_state::profiles::{MenuBarRate, QuitAction};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Icon, IconName, Theme, h_flex, v_flex};
@@ -17,7 +17,7 @@ use gpui_kit::{
     div, px,
 };
 
-use super::details::log_dir;
+use super::details::{self, Details, log_dir};
 use super::widgets::{
     AnyIcon, Segmented, action_button, plain_switch, amber_color, danger_button, down_color, halo_dot, primary_button, section_header,
     setting_card, setting_row, sky_color, teal_color,
@@ -31,7 +31,7 @@ pub fn system(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::Ap
         .child(helper(model, m, theme, cx))
         .child(quit(model, m, theme))
         .child(menu_bar(model, m, theme))
-        .child(logs(model, theme, cx))
+        .child(logs(model, m, theme, cx))
         .into_any_element()
 }
 
@@ -198,7 +198,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .child(actions)
 }
 
-fn logs(model: &Entity<Model>, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {
+fn logs(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {
     let entries = [
         ("app-logs", "应用", app_state::paths::shown(&log_dir(Logs::App)), log_dir(Logs::App)),
         ("helper-logs", "Helper 与内核", installer::installed_logs().display().to_string(), log_dir(Logs::Helper)),
@@ -222,6 +222,29 @@ fn logs(model: &Entity<Model>, theme: &Theme, cx: &gpui_kit::App) -> impl IntoEl
                             .icon(Icon::new(IconName::FolderOpen))
                             .label("显示")
                             .on_click(move |_, _, cx| model.update(cx, |m, cx| m.reveal(dir.clone(), cx))),
+                    ),
+                theme,
+            )
+        }))
+        .children(m.last_panic.as_ref().map(|panic| {
+            let details = Details {
+                title: "gpui-box 上次运行时崩溃".into(),
+                reason: panic.detail.clone().into(),
+                log: Some(panic.log.clone().into()),
+                logs: Logs::App,
+            };
+            let model = model.clone();
+            setting_row(
+                "上次崩溃",
+                h_flex()
+                    .gap_3()
+                    .child(div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground).child(format::date_time(panic.at)))
+                    .child(
+                        action_button("last-panic", cx)
+                            .h(px(26.))
+                            .px_2()
+                            .label("详情")
+                            .on_click(move |_, window, cx| details::open(model.clone(), details.clone(), window, cx)),
                     ),
                 theme,
             )

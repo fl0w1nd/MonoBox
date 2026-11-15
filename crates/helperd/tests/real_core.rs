@@ -116,7 +116,6 @@ async fn lifecycle_against_real_sing_box() {
     let status = handle.apply(Some(profile(port, "direct")), prefer(proxy), ON).await.unwrap();
     assert_eq!(status.state, CoreState::Started);
     assert_eq!(status.core_version.as_deref(), Some(expected.as_str()));
-    assert!(status.rewrites.iter().any(|r| matches!(r, singbox_config::Rewrite::RemovedLogOutput)));
     let endpoint = status.endpoint.clone().unwrap();
     let version = core_client::version(endpoint.port, &endpoint.secret, Duration::from_secs(1)).await.unwrap();
     assert_eq!(version.version, expected);

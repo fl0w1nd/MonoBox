@@ -113,7 +113,6 @@ fn to_proto(status: &supervisor::Status) -> proto::Status {
         api: status.endpoint.as_ref().map(|e| proto::ApiEndpoint { port: e.port.into(), secret: e.secret.clone() }),
         core_version: status.core_version.clone().unwrap_or_default(),
         pid: status.pid.unwrap_or_default(),
-        rewrites: status.rewrites.iter().map(ToString::to_string).collect(),
         last_exit: status.last_exit.as_ref().map(|e| proto::ExitInfo {
             code: e.code,
             signal: e.signal,
@@ -128,11 +127,6 @@ fn to_proto(status: &supervisor::Status) -> proto::Status {
             address: tun.address.clone(),
             dns_mode: proto::DnsMode::from(tun.dns_mode).into(),
             dns_address: tun.dns_address.clone(),
-            removed: tun
-                .removed
-                .iter()
-                .map(|inbound| proto::InboundRef { index: inbound.index as u32, tag: inbound.tag.clone().unwrap_or_default() })
-                .collect(),
         }),
     }
 }

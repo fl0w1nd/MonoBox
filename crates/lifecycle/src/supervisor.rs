@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 pub use singbox_config::rewrite::TunFacts;
 pub use singbox_config::{ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, DnsMode, Overrides, TunOverrides};
 use singbox_config::rewrite::{self, Context};
-use singbox_config::{Config, Rewrite};
+use singbox_config::Config;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep, sleep_until};
 
@@ -158,7 +158,6 @@ pub struct Status {
     pub endpoint: Option<ApiEndpoint>,
     pub core_version: Option<String>,
     pub pid: Option<u32>,
-    pub rewrites: Vec<Rewrite>,
     /// The overrides with the ports bound, from the start of a process until it is replaced.
     pub overrides: Option<Overrides>,
     /// The tun inbound of that process, if it has one.
@@ -378,7 +377,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             endpoint: None,
             core_version: None,
             pid: None,
-            rewrites: Vec::new(),
             overrides: None,
             tun: None,
             last_exit: None,
@@ -747,10 +745,12 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         if report.facts.tun.as_ref().is_some_and(|tun| tun.dns_mode != DnsMode::Disabled && tun.dns_address.is_empty()) {
             return Err(Error::Config("虚拟网卡地址没有可用的 DNS 地址".into()));
         }
+        for rewrite in &report.rewrites {
+            tracing::info!(%rewrite, "runtime config rewrite");
+        }
         Ok(Prepared {
             config: output.config.to_json(),
             endpoint,
-            rewrites: report.rewrites,
             tun: report.facts.tun,
             overrides,
             run: run.clone(),
@@ -766,7 +766,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             s.endpoint = None;
             s.core_version = None;
             s.pid = None;
-            s.rewrites = runtime.rewrites.clone();
             s.overrides = Some(runtime.overrides.clone());
             s.tun = runtime.tun.clone();
             s.last_exit = None;
@@ -888,7 +887,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
 struct Prepared {
     config: String,
     endpoint: ApiEndpoint,
-    rewrites: Vec<Rewrite>,
     tun: Option<TunFacts>,
     overrides: Overrides,
     run: Run,
@@ -1006,7 +1004,6 @@ pub(crate) mod testing {
             endpoint: None,
             core_version: None,
             pid: None,
-            rewrites: Vec::new(),
             overrides: port.map(|proxy_port| Overrides { proxy_port, ..Default::default() }),
             tun: None,
             last_exit: None,

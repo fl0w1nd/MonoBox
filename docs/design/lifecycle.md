@@ -24,7 +24,7 @@
 | `Stopping` | 正在停止进程 |
 | `Fatal` | 启动失败，或运行中的核心自行退出；不自动重启，直到成功启动、`ClearError` 或两个开关皆关 |
 
-`Status` 除状态外报告：目标开关（`switches`）、`Apply` 计数（`requests`）、进程代号（`generation`，每次创建进程加 1）、核心 API 端点（`api`）、本次进程的运行事实（实际覆写、改写记录、tun 事实、核心版本）、上次退出与错误（`last_exit`、`last_error`、`crashed`）。运行事实与上次退出信息在下一次创建进程时替换；`last_error` 在启动成功时清除；`ClearError` 清除全部错误。
+`Status` 除状态外报告：目标开关（`switches`）、`Apply` 计数（`requests`）、进程代号（`generation`，每次创建进程加 1）、核心 API 端点（`api`）、本次进程的运行事实（实际覆写、tun 事实、核心版本）、上次退出与错误（`last_exit`、`last_error`、`crashed`）。运行事实与上次退出信息在下一次创建进程时替换；`last_error` 在启动成功时清除；`ClearError` 清除全部错误。
 
 ## 意图
 

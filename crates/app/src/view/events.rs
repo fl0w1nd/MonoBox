@@ -1,14 +1,13 @@
-//! The event capsule in the title bar: how many events there are, colored by the highest level,
-//! and a click lists them, newest first. An event with a log opens its details.
+//! The event capsule in the title bar: how many events there are, and a click lists them, newest
+//! first. An event with a log opens its details.
 
-use app_state::events::{Event, Level};
+use app_state::events::Event;
 use app_state::format;
 use gpui_kit::base::{Popover, PopoverState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Anchor, AnyElement, App, Entity, WeakEntity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+    Anchor, AnyElement, App, Entity, WeakEntity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
 
@@ -20,29 +19,21 @@ const WIDTH: f32 = 400.;
 
 pub fn capsule(model: &Entity<Model>, events: &[Event]) -> impl IntoElement {
     let count = events.len();
-    let level = events.iter().map(|e| e.level).max();
     let events = events.to_vec();
     let model = model.clone();
     Popover::new("events")
         .anchor(Anchor::TopLeft)
         .offset(px(6.))
-        .trigger_with(move |open, _, cx| trigger(count, level, open, cx).into_any_element())
+        .trigger_with(move |open, _, cx| trigger(count, open, cx).into_any_element())
         .content(move |_, _, cx| {
             let popover = cx.entity().downgrade();
             list(&model, &popover, &events, cx.theme())
         })
 }
 
-fn level_color(level: Level, theme: &Theme) -> Hsla {
-    match level {
-        Level::Error => theme.danger,
-        Level::Warning => theme.warning,
-    }
-}
-
-fn trigger(count: usize, level: Option<Level>, open: bool, cx: &App) -> impl IntoElement {
+fn trigger(count: usize, open: bool, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
-    let color = level.map_or(theme.danger, |level| level_color(level, theme));
+    let color = theme.danger;
     let (label, indicator, bg, text_color): (SharedString, AnyElement, _, _) = match count {
         0 => (
             "无事件".into(),
@@ -130,7 +121,7 @@ fn row(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, event: &Event,
         log: Some(log.into()),
         logs: event.logs,
     });
-    // A crash from an earlier run may be from another day.
+    // The GUI may have been running since another day.
     let today = format::date_time(event.at).get(..10) == format::date_time(format::now_ms()).get(..10);
     let at = if today { format::clock(event.at) } else { format::date_time(event.at) };
     h_flex()
@@ -151,7 +142,7 @@ fn row(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, event: &Event,
                 details::open(model.clone(), details.clone(), window, cx);
             })
         })
-        .child(div().pt(px(2.)).flex_shrink_0().text_color(level_color(event.level, theme)).child(Icon::new(AnyIcon::TriangleAlert).size(px(14.))))
+        .child(div().pt(px(2.)).flex_shrink_0().text_color(theme.danger).child(Icon::new(AnyIcon::TriangleAlert).size(px(14.))))
         .child(
             v_flex()
                 .flex_1()
@@ -168,8 +159,7 @@ fn row(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, event: &Event,
                                 .text_sm()
                                 .font_weight(FontWeight::MEDIUM)
                                 .truncate()
-                                .child(event.title.clone())
-                                .when_some(event.tooltip, |el, tip| el.tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))),
+                                .child(event.title.clone()),
                         )
                         .child(div().flex_shrink_0().text_xs().text_color(theme.muted_foreground).child(at)),
                 )

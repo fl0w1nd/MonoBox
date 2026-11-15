@@ -6,8 +6,10 @@ pub mod events;
 pub mod format;
 pub mod helper;
 pub mod installer;
+pub mod last_panic;
 pub mod paths;
 pub mod profiles;
+pub mod proxy_switch;
 pub mod remote;
 pub mod tray;
 #[cfg(any(windows, test))]

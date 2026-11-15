@@ -124,7 +124,6 @@ fn reconcile_status(connection: &Connection) -> Option<Status> {
         endpoint: None,
         core_version: None,
         pid: None,
-        rewrites: Vec::new(),
         tun: None,
         last_exit: None,
         last_error: None,

@@ -1,5 +1,5 @@
-//! The details of a failure, for the failure card and the event rows: how it ended in full, the
-//! log lines that came with it, and the way to its log directory.
+//! The details of a failure, for the failure card, the event rows and the GUI's last panic: how it
+//! ended in full, the log lines that came with it, and the way to its log directory.
 
 use std::cell::Cell;
 use std::path::PathBuf;

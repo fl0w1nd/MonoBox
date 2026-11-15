@@ -1,13 +1,15 @@
 //! The app's state as a GPUI entity: app-state's profiles and helper connection, mirrored into
 //! fields the window and the tray render, and the actions both trigger.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use app_state::core::{Connections, Core, Logs, Snapshot};
 use app_state::events::{self, Event, Report};
+use app_state::last_panic::LastPanic;
+use app_state::proxy_switch::{self, ProxyAction};
 use app_state::helper::{Connection, Helper};
 use app_state::installer::Bundled;
 use app_state::outline::{Outline, Schema, Summary};
@@ -34,8 +36,7 @@ pub struct Model {
     pub connection: Connection,
     /// `None` while no system proxy state is available.
     pub proxy: Option<SystemProxyState>,
-    last_proxy: Option<SystemProxyState>,
-    proxy_action: Option<events::ProxyAction>,
+    proxy_action: Option<ProxyAction>,
     /// Traffic, groups and mode of the running core; empty while none runs.
     pub runtime: Snapshot,
     /// The core's connection table and log, borrowed when rendering. Their changes notify
@@ -74,8 +75,8 @@ pub struct Model {
     /// What went wrong, newest first (the event capsule).
     pub events: Vec<Event>,
     next_event: u64,
-    /// Details of the tun warnings shown in this run; each is shown once.
-    tun_warnings: HashSet<String>,
+    /// The GUI's panic in its last run, if it had one (system page).
+    pub last_panic: Option<LastPanic>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -141,12 +142,7 @@ impl Model {
     /// `last_panic`: what the panic hook left from the last run.
     pub fn new(helper: Helper, core: Core, profiles: Profiles, downloader: Downloader, last_panic: Option<&str>, cx: &mut Context<Self>) -> Self {
         mirror(helper.connection(), cx, |m, c, cx| {
-            if let Some(report) = events::crash(&m.connection, &c, m.helper_action.is_some()) {
-                m.record(format::now_ms(), report);
-            }
-            if let Some(report) = events::redundant_tun(&m.connection, &c)
-                && m.tun_warnings.insert(format!("{}{}", report.title, report.detail))
-            {
+            if let Some(report) = events::helper_lost(&m.connection, &c, m.helper_action.is_some()) {
                 m.record(format::now_ms(), report);
             }
             let reconnected = matches!(c, Connection::Connected { .. }) && !m.connected();
@@ -157,12 +153,9 @@ impl Model {
             }
         });
         mirror(helper.system_proxy(), cx, |m, p, _| {
-            let update = events::observe_system_proxy(&mut m.last_proxy, p.as_ref(), m.proxy_action.take());
-            m.proxy_action = update.pending;
-            for report in update.reports {
-                m.record(format::now_ms(), report);
-            }
-            if let Some((operation, error)) = update.failure {
+            let settled = proxy_switch::settle(m.proxy_action.take(), p.as_ref());
+            m.proxy_action = settled.pending;
+            if let Some((operation, error)) = settled.failure {
                 m.fail(operation, error);
             }
             m.proxy = p;
@@ -177,7 +170,6 @@ impl Model {
         let mut model = Self {
             connection: helper.connection().borrow().clone(),
             proxy: None,
-            last_proxy: None,
             proxy_action: None,
             runtime: Snapshot::default(),
             connections: core.connections(),
@@ -206,11 +198,8 @@ impl Model {
             checks: HashMap::new(),
             events: Vec::new(),
             next_event: 0,
-            tun_warnings: HashSet::new(),
+            last_panic: last_panic.and_then(app_state::last_panic::parse),
         };
-        if let Some((at, report)) = last_panic.and_then(events::last_panic) {
-            model.record(at, report);
-        }
         if new_secret {
             model.save_settings();
         }
@@ -243,8 +232,8 @@ impl Model {
 
     fn record(&mut self, at: i64, report: Report) {
         tracing::warn!(title = report.title, detail = report.detail, "event");
-        let Report { level, title, tooltip, detail, log, logs } = report;
-        self.events.insert(0, Event { id: self.next_event, at, level, title: title.to_owned(), tooltip, detail, log, logs });
+        let Report { title, detail, log, logs } = report;
+        self.events.insert(0, Event { id: self.next_event, at, title: title.to_owned(), detail, log, logs });
         self.next_event += 1;
     }
 

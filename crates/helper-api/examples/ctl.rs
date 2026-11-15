@@ -17,9 +17,6 @@ fn print(status: &proto::Status) {
         status.overrides.as_ref().map_or(0, |o| o.proxy_port),
         status.last_error
     );
-    for rewrite in &status.rewrites {
-        println!("  rewrite: {rewrite}");
-    }
     if let Some(exit) = &status.last_exit {
         println!("  last exit: code={:?} signal={:?}\n{}", exit.code, exit.signal, exit.stderr_tail);
     }

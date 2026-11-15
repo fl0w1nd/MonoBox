@@ -111,7 +111,7 @@ mod tests {
 
     fn up(generation: u64) -> Status {
         let mut s = status(CoreState::Started, generation, None);
-        s.tun = Some(TunFacts { tag: None, address: vec![], dns_mode: DnsMode::Hijack, dns_address: servers(), removed: vec![] });
+        s.tun = Some(TunFacts { tag: None, address: vec![], dns_mode: DnsMode::Hijack, dns_address: servers() });
         s
     }
 
