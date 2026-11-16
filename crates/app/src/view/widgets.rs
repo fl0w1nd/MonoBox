@@ -151,7 +151,7 @@ pub fn toolbar_search(state: &Entity<InputState>, cx: &App) -> Input {
 
 type SegmentHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 
-/// A compact segmented picker with a shared sliding selection surface.
+/// A segmented picker: a recessed track and a raised selection that slides between the labels.
 #[derive(IntoElement)]
 pub struct Segmented {
     id: ElementId,
@@ -187,17 +187,30 @@ impl Segmented {
 impl RenderOnce for Segmented {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         use gpui_kit::component::ActiveTheme;
-        let theme = cx.theme().clone();
+        let (track_bg, track_edge, pill_bg, pill_edge, pill_shadow, ink, muted, ring) = {
+            let theme = cx.theme();
+            (
+                node_background(theme),
+                recessed_border(theme),
+                raised_background(theme),
+                control_border(theme),
+                raised_shadow(theme),
+                theme.foreground,
+                theme.muted_foreground,
+                theme.ring,
+            )
+        };
         let font = window.text_style().font();
         let mut medium_font = font.clone();
         medium_font.weight = FontWeight::MEDIUM;
-        // Height, inset, label size and side padding, outer and inner rounding.
+        // Height, inset inside the 1px edge, label size and side padding, outer rounding.
         let (height, inset, text, padding, outer) =
-            if self.compact { (24., 2., 11., 20., 8.) } else { (28., 3., 12., 24., 14.) };
-        let inner = outer - inset;
+            if self.compact { (24., 1., 11., 20., 8.) } else { (29., 2., 12., 24., 14.5) };
+        let edge = 1.;
+        let inner = outer - edge - inset;
         let widths = self.labels.iter().map(|label| {
             let label_w = window.text_system().shape_line(label.clone(), px(text), &[TextRun {
-                len: label.len(), font: medium_font.clone(), color: theme.foreground,
+                len: label.len(), font: medium_font.clone(), color: ink,
                 background_color: None, underline: None, strikethrough: None,
             }], None).width;
             label_w + px(padding)
@@ -226,17 +239,15 @@ impl RenderOnce for Segmented {
             .h(px(height))
             .p(px(inset))
             .rounded(px(outer))
-            .bg(theme.foreground.opacity(0.055))
-            .when(self.compact, |el| el.shadow(vec![
-                BoxShadow::new(px(0.), px(0.), theme.foreground.opacity(0.045)).spread_radius(px(1.)),
-            ]))
+            .bg(track_bg)
+            .border_1()
+            .border_color(track_edge)
             .children((count > 0).then(|| {
-                div().absolute().top(px(inset)).h(px(height - 2. * inset)).rounded(px(inner))
-                    .bg(theme.background)
-                    .shadow(vec![
-                        BoxShadow::new(px(0.), px(0.), theme.foreground.opacity(0.06)).spread_radius(px(0.5)),
-                        BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.08)).blur_radius(px(2.)),
-                    ])
+                div().absolute().top(px(inset)).h(px(height - 2. * (edge + inset))).rounded(px(inner))
+                    .bg(pill_bg)
+                    .border_1()
+                    .border_color(pill_edge)
+                    .shadow(pill_shadow)
                     .with_spring("segment-pill", SpringAnimation::new(ui_spring()).to(selected as f32), move |el, value| {
                         let value = value.clamp(0., (count - 1) as f32);
                         let left = value.floor() as usize;
@@ -260,13 +271,10 @@ impl RenderOnce for Segmented {
                     .track_focus(&focus[index])
                     .w(widths[index]).h_full().justify_center().gap(px(5.)).rounded(px(inner))
                     .text_size(px(text))
-                    .when(is_selected, |el| el.font_weight(FontWeight::MEDIUM).text_color(theme.foreground))
-                    .when(!is_selected, |el| {
-                        el.text_color(theme.muted_foreground)
-                            .hover(|s| s.bg(theme.foreground.opacity(0.04)).text_color(theme.foreground))
-                    })
-                    .active(|s| s.bg(theme.foreground.opacity(0.08)))
-                    .focus_visible(|s| s.border_1().border_color(theme.ring))
+                    .when(is_selected, |el| el.font_weight(FontWeight::MEDIUM).text_color(ink))
+                    .when(!is_selected, |el| el.text_color(muted).hover(move |s| s.text_color(ink)))
+                    .active(move |s| s.bg(ink.opacity(0.06)))
+                    .focus_visible(move |s| s.border_1().border_color(ring))
                     .on_click(move |_, window, cx| {
                         window.focus(&clicked_focus, cx);
                         on_click(&index, window, cx);
