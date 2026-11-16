@@ -424,15 +424,16 @@ impl LogsView {
                 .pr_1p5()
                 .gap_1p5()
                 .rounded_full()
-                .bg(theme.primary.opacity(if theme.is_dark() { 0.22 } else { 0.1 }))
+                .bg(widgets::word_fill(theme.primary))
+                .text_color(widgets::tint_ink(theme.primary, theme))
                 .text_size(px(12.))
                 .cursor_pointer()
-                .hover(|s| s.bg(theme.primary.opacity(0.18)))
+                .hover(|s| s.bg(widgets::word_fill(theme.primary).opacity(1.5)))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.conn = None;
                     cx.notify();
                 }))
-                .child(div().text_color(theme.primary).child(Icon::new(AppIcon::Network).size(px(13.))))
+                .child(Icon::new(AppIcon::Network).size(px(13.)))
                 .child(format!("连接 {id}"))
                 .child(div().text_color(theme.muted_foreground).child(Icon::new(AppIcon::Close).size(px(12.))))
         });
@@ -627,7 +628,7 @@ impl LogsView {
             .font_weight(FontWeight::MEDIUM)
             .when(away, |el| {
                 el.cursor_pointer()
-                    .hover(|s| s.bg(theme.secondary))
+                    .hover(|s| s.bg(widgets::menu_row_hover(theme)))
                     .on_click(cx.listener(|this, _, _, cx| this.jump_to_latest(cx)))
             })
             .child(div().text_color(theme.primary).child(Icon::new(AppIcon::ArrowDown).size(px(13.))))
@@ -704,7 +705,7 @@ impl RowStyle {
             tag: mix(theme.foreground, theme.background, 0.36),
             muted: theme.muted_foreground,
             hover: theme.list_hover,
-            selection: theme.primary.opacity(if dark { 0.24 } else { 0.12 }),
+            selection: widgets::row_selection(theme),
             mark: theme.warning.opacity(if dark { 0.38 } else { 0.32 }),
             info: theme.primary,
             warning: theme.warning,

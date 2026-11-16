@@ -291,7 +291,7 @@ impl ConnectionsView {
         // The host keeps its width; the process takes what is left.
         let process = c.process_name().map(|p| div().flex_1().min_w_0().pl_2().truncate().text_xs().text_color(muted).child(p.to_owned()));
         let fresh = active && now - c.created_at < FRESH_MS;
-        let selection = theme.primary.opacity(if theme.is_dark() { 0.22 } else { 0.1 });
+        let selection = widgets::row_selection(theme);
 
         h_flex()
             .id(ElementId::Name(c.id.clone().into()))
@@ -305,7 +305,7 @@ impl ConnectionsView {
             .gap(px(ROW_GAP))
             .text_sm()
             .cursor_pointer()
-            .when(ix % 2 == 1, |el| el.bg(theme.secondary.opacity(0.4)))
+            .when(ix % 2 == 1, |el| el.bg(widgets::row_stripe(theme)))
             .when(!selected, |el| el.hover(|s| s.bg(theme.list_hover)))
             .when(!active, |el| el.text_color(muted))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -581,8 +581,8 @@ impl Render for ConnectionsView {
             counts.push_str(&format!(" · 显示 {}", self.rows.len()));
         }
         let footer = h_flex()
+            .h(px(32.))
             .px_3()
-            .py_1p5()
             .gap_3()
             .flex_shrink_0()
             .border_t_1()
@@ -650,7 +650,7 @@ impl Render for ConnectionsView {
                 .overflow_x_hidden()
                 .border_t_1()
                 .border_color(widgets::hairline(&theme))
-                .bg(theme.secondary.opacity(0.35))
+                .bg(theme.background)
                 .child(self.details(&c, now, &theme, cx))
                 .with_spring(
                     "details-open",

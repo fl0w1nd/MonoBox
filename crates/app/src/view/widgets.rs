@@ -456,6 +456,16 @@ pub fn menu_row_hover(theme: &Theme) -> Hsla {
     node_background(theme)
 }
 
+/// The fill of every other table row: half of the row under the pointer.
+pub fn row_stripe(theme: &Theme) -> Hsla {
+    node_background(theme).opacity(0.5)
+}
+
+/// The fill of a picked table row.
+pub fn row_selection(theme: &Theme) -> Hsla {
+    theme.primary.opacity(if theme.is_dark() { 0.22 } else { 0.1 })
+}
+
 /// A toolbar capsule that opens a menu: an icon, the current value and a chevron, raised like
 /// other triggers. Open, its edge takes the focus ring.
 pub fn menu_trigger(id: &'static str, name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedString>, open: bool, cx: &App) -> gpui_kit::Stateful<Div> {
