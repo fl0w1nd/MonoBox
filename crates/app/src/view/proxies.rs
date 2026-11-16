@@ -13,12 +13,13 @@ use gpui_kit::component::{ActiveTheme, Disableable, Icon, Theme, WindowExt, h_fl
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnimationExt, AnyElement, App, AppContext, Context, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Render, Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Window, canvas, div, px, radians,
+    Background, Render, Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Window, canvas, div, px, radians,
 };
 
 use super::widgets::{
-    card, card_border, card_shadow, centered_top, control_border_hover, delay_color, measure, quiet_button,
-    recessed_border, sky_color, tint, ui_spring,
+    DIALOG_CHROME, action_button, card, card_border, card_shadow, centered_top, control_border, control_border_hover,
+    delay_color, measure, quiet_button, raised_background, raised_hover, raised_shadow, sky_color, tint, tint_ink, ui_spring,
+    word_fill,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -249,12 +250,17 @@ fn delay_text(delay: u32) -> impl IntoElement {
 fn node(model: &Entity<Model>, id: impl Into<ElementId>, g: &Group, item: &Item, in_dialog: bool, theme: &Theme) -> impl IntoElement {
     let selected = item.tag == g.selected;
     let clickable = g.selectable && !selected;
-    let base_bg = if in_dialog { super::widgets::node_background(theme) } else { theme.background };
-    let base_border = if in_dialog { recessed_border(theme) } else { card_border(theme) };
-    let hover_bg = if in_dialog { base_bg.blend(theme.foreground.opacity(0.035)) } else { theme.list_hover };
+    // In the dialog a node is a raised control on the white surface; on the page, a small card.
+    let (base_bg, base_border, hover_bg, active_bg): (Background, _, _, _) = if in_dialog {
+        let hover = raised_hover(theme);
+        (raised_background(theme), control_border(theme), hover, hover.blend(theme.foreground.opacity(0.04)))
+    } else {
+        (theme.background.into(), card_border(theme), theme.list_hover, theme.background.blend(theme.foreground.opacity(0.06)))
+    };
     let hover_border = control_border_hover(theme);
-    let active_bg = base_bg.blend(theme.foreground.opacity(0.06));
+    let shadow = if in_dialog { raised_shadow(theme) } else { card_shadow(theme) };
     let sky = sky_color();
+    let selected_bg = if in_dialog { word_fill(sky) } else { tint(sky, theme) };
     let (model, group_tag, item_tag) = (model.clone(), g.tag.clone(), item.tag.clone());
     v_flex()
         .id(id)
@@ -268,15 +274,22 @@ fn node(model: &Entity<Model>, id: impl Into<ElementId>, g: &Group, item: &Item,
         .rounded(px(9.))
         .border_1()
         .border_color(if selected { sky.opacity(0.42) } else { base_border })
-        .bg(if selected { tint(sky, theme) } else { base_bg })
-        .when(!in_dialog && !selected, |el| el.shadow(card_shadow(theme)))
+        .bg(if selected { selected_bg.into() } else { base_bg })
+        .when(!selected, |el| el.shadow(shadow))
         .when(clickable, |el| {
             el.cursor_pointer()
                 .hover(move |s| s.bg(hover_bg).border_color(hover_border))
                 .active(move |s| s.bg(active_bg))
                 .on_click(move |_, _, cx: &mut App| model.update(cx, |m, cx| m.select_outbound(&group_tag, &item_tag, cx)))
         })
-        .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).truncate().child(item.tag.clone()))
+        .child(
+            h_flex()
+                .gap_1p5()
+                .child(div().flex_1().min_w_0().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).truncate().child(item.tag.clone()))
+                .when(in_dialog && selected, |el| {
+                    el.child(div().flex_shrink_0().text_color(tint_ink(sky, theme)).child(Icon::new(AppIcon::Check).size(px(13.))))
+                }),
+        )
         .child(
             h_flex()
                 .gap_2()
@@ -288,10 +301,11 @@ fn node(model: &Entity<Model>, id: impl Into<ElementId>, g: &Group, item: &Item,
 
 /// Opens a centered dialog showing `tag`'s members and its speed test.
 pub fn open_dialog(model: Entity<Model>, tag: String, window: &mut Window, cx: &mut App) {
+    let title = SharedString::from(tag.clone());
     let view = cx.new(|cx| GroupDialog::new(model, tag, cx));
     window.open_dialog(cx, move |dialog, window, cx| {
-        let top = centered_top(window, view.read(cx).height.get() + 32.);
-        dialog.w(px(580.)).margin_top(top).entrance(DialogEntrance::FadeSlide).child(view.clone())
+        let top = centered_top(window, view.read(cx).height.get() + DIALOG_CHROME);
+        dialog.title(title.clone()).w(px(580.)).margin_top(top).entrance(DialogEntrance::FadeSlide).child(view.clone())
     });
 }
 
@@ -305,19 +319,19 @@ struct GroupDialog {
 impl GroupDialog {
     fn new(model: Entity<Model>, tag: String, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
-        let rows = model
-            .read(cx)
-            .runtime
-            .groups
-            .iter()
-            .find(|g| g.tag == tag)
-            .map_or(1, |g| g.items.len().div_ceil(3).max(1));
+        let group = model.read(cx).runtime.groups.iter().find(|g| g.tag == tag);
+        let rows = group.map_or(1, |g| g.items.len().div_ceil(3).max(1));
         let grid = (rows as f32 * 58. + rows.saturating_sub(1) as f32 * CARD_GAP).min(380.);
+        // Opens with the selected node in view.
+        let scroll = ScrollHandle::new();
+        if let Some(ix) = group.and_then(|g| g.items.iter().position(|item| item.tag == g.selected)) {
+            scroll.scroll_to_item(ix);
+        }
         Self {
             model,
             tag,
-            scroll: ScrollHandle::new(),
-            height: Rc::new(Cell::new(36. + grid)),
+            scroll,
+            height: Rc::new(Cell::new(41. + grid)),
         }
     }
 }
@@ -334,52 +348,39 @@ impl Render for GroupDialog {
         let testing = m.runtime.testing.contains(&g.tag);
         let test_model = self.model.clone();
         let test_tag = g.tag.clone();
-        let test = h_flex()
-            .id("dialog-url-test")
-            .role(Role::Button)
-            .aria_label(SharedString::from(format!("测速 {}", g.tag)))
-            .flex_shrink_0()
-            .px_2()
-            .py_1()
-            .gap_1()
-            .rounded_md()
-            .text_xs()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.primary)
-            .child(Icon::new(AppIcon::Lightning).size(px(14.)))
-            .child("测速")
-            .when(testing, |el| el.opacity(0.35))
-            .when(!testing, |el| {
-                el.cursor_pointer().hover(|s| s.bg(theme.list_hover)).on_click(move |_, _, cx| {
-                    test_model.update(cx, |m, cx| m.url_test(&test_tag, cx))
-                })
-            });
+        let test = action_button("dialog-url-test", cx)
+            .icon(Icon::new(AppIcon::Lightning))
+            .label("测速")
+            .accessibility_label(SharedString::from(format!("测速 {}", g.tag)))
+            .loading(testing)
+            .disabled(testing)
+            .on_click(move |_, _, cx| test_model.update(cx, |m, cx| m.url_test(&test_tag, cx)));
 
         let header = h_flex()
-            .pr_7()
             .gap_2()
-            .child(div().min_w_0().truncate().text_base().font_weight(FontWeight::SEMIBOLD).child(g.tag.clone()))
-            .child(div().flex_shrink_0().text_xs().text_color(muted).child(format::outbound_kind(&g.kind)))
             .child(
                 div()
-                    .flex_shrink_0()
-                    .min_w(px(24.))
-                    .px_2()
-                    .rounded_full()
-                    .bg(theme.foreground.opacity(0.06))
-                    .text_xs()
-                    .text_center()
-                    .font_weight(FontWeight::MEDIUM)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
                     .text_color(muted)
-                    .child(g.items.len().to_string()),
+                    .child(format!("{} · {} 个节点", format::outbound_kind(&g.kind), g.items.len())),
             )
-            .child(div().flex_1())
             .child(test);
 
+        // The grid scrolls itself, so the handle can bring a node into view; the room around it
+        // keeps the nodes' shadows inside the scroll area, its margin keeps it in line.
         let grid = div()
             .id("dialog-nodes")
             .role(Role::RadioGroup)
             .aria_label(SharedString::from(g.tag.clone()))
+            .mx(px(-3.))
+            .p(px(3.))
+            .max_h(px(386.))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .grid()
             .grid_cols(3)
             .gap(px(CARD_GAP))
@@ -395,15 +396,7 @@ impl Render for GroupDialog {
             .gap_3()
             .child(measure(self.height.clone()))
             .child(header)
-            .child(
-                div()
-                    .id("dialog-nodes-scroll")
-                    .max_h(px(380.))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-                    .child(grid),
-            )
+            .child(grid)
             .into_any_element()
     }
 }
