@@ -1,14 +1,14 @@
 //! The core's failure, shown over every page.
 
 use app_state::helper::Connection;
-use gpui_kit::component::{Icon, Theme, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, div, px};
 use helper_api::proto::{self, CoreState};
 
 use super::MainView;
 use super::details::{self, Details};
-use super::widgets::{Pressable, action_button, card_shadow};
+use super::widgets::{action_button, card_shadow, quiet_button};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -53,19 +53,11 @@ pub fn banner(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<Main
                     .on_click(move |_, window, cx| details::open(model.clone(), open.clone(), window, cx)),
             )
             .child(
-                div()
-                    .id("core-failure-close")
-                    .role(Role::Button)
-                    .aria_label("关闭")
-                    .flex_shrink_0()
-                    .p_1()
-                    .rounded_sm()
-                    .pressable(theme)
-                    .cursor_pointer()
-                    .text_color(theme.muted_foreground)
-                    .hover(|s| s.bg(theme.foreground.opacity(0.08)))
-                    .on_click(move |_, _, cx| dismiss.update(cx, |m, cx| m.dismiss_failure(cx)))
-                    .child(Icon::new(AppIcon::Close).size(px(14.))),
+                quiet_button("core-failure-close", cx)
+                    .accessibility_label("关闭")
+                    .xsmall()
+                    .icon(Icon::new(AppIcon::Close))
+                    .on_click(move |_, _, cx| dismiss.update(cx, |m, cx| m.dismiss_failure(cx))),
             ),
     )
 }

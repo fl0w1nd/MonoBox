@@ -5,13 +5,13 @@ use app_state::{format, installer};
 use app_state::helper::Connection;
 use app_state::profiles::Profile;
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::component::{Icon, Theme, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::widgets::{Pressable, badge, big_button, card, inbound_color, recessed_border, sky_color};
+use super::widgets::{Pressable, badge, big_button, card, inbound_color, quiet_button, recessed_border, sky_color};
 use super::dashboard;
 use super::preview::PreviewView;
 use super::{MainView, Page, profile_picker};
@@ -168,22 +168,14 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
     };
     let copy = {
         let address = address.clone();
-        div()
-            .id("copy-proxy-address")
-            .role(Role::Button)
-            .aria_label(SharedString::from(format!("复制系统代理地址 {address}")))
-            .flex_shrink_0()
-            .p_1()
-            .rounded_sm()
-            .pressable(theme)
-            .cursor_pointer()
-            .text_color(muted)
-            .hover(|s| s.bg(theme.foreground.opacity(0.06)).text_color(theme.foreground))
+        quiet_button("copy-proxy-address", cx)
+            .accessibility_label(SharedString::from(format!("复制系统代理地址 {address}")))
+            .xsmall()
+            .icon(Icon::new(AppIcon::Copy))
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(address.clone()));
             })
-            .child(Icon::new(AppIcon::Copy).size(px(13.5)))
     };
     // Same width and height as the profile trigger above it, recessed to read as a value slot.
     let port = h_flex()

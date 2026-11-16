@@ -10,6 +10,7 @@ use app_state::core::{Group, Item, Modes, Provider, Rate, Standing, Subscription
 use app_state::dashboard::{self, Card, GAP, Grid, Nodes};
 use app_state::profiles::Profile;
 use app_state::{format, process};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -24,7 +25,7 @@ use super::picker::{Picker, PickerItem};
 use super::widgets::{
     CARD_RADIUS, Pressable, Segmented, TILE_RADIUS, TabFocus, avatar, bad_color, card, control_border, control_border_hover,
     delay_color, down_color, fair_color, focus_halo, good_color, metric, node_background, raised_background, raised_hover,
-    raised_shadow, rate_chart, recessed_border, sky_color, tab_key, tabular, untested_color, up_color,
+    quiet_button, raised_shadow, rate_chart, recessed_border, sky_color, tab_key, tabular, untested_color, up_color,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -215,21 +216,12 @@ fn square_button(id: &'static str, label: &'static str, icon: impl Into<Icon>, b
 }
 
 /// A chevron at the top right of a card, opening the page the card summarizes.
-fn open_page(id: &'static str, label: &'static str, page: super::Page, theme: &Theme, cx: &Context<MainView>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .flex_shrink_0()
-        .p_1()
-        .rounded_md()
-        .pressable(theme)
-        .cursor_pointer()
-        .text_color(theme.muted_foreground)
-        .hover(|s| s.bg(theme.list_hover).text_color(theme.foreground))
-        .active(|s| s.bg(theme.foreground.opacity(0.1)))
+fn open_page(id: &'static str, label: &'static str, page: super::Page, cx: &Context<MainView>) -> Button {
+    quiet_button(id, cx)
+        .accessibility_label(label)
+        .xsmall()
+        .icon(Icon::new(AppIcon::CaretRight))
         .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
-        .child(Icon::new(AppIcon::CaretRight).size(px(13.5)))
 }
 
 /// A card name with an up-down chevron, opening the list it is picked from.
@@ -376,7 +368,7 @@ fn groups_card(model: &Entity<Model>, groups: &[Group], scroll: &ScrollHandle, t
                 .child(groups.len().to_string()),
         )
         .child(div().flex_1())
-        .child(open_page("open-proxies", "打开策略组", super::Page::Proxies, theme, cx).mr(px(-4.)));
+        .child(open_page("open-proxies", "打开策略组", super::Page::Proxies, cx).mr(px(-4.)));
     let row = |i: usize, group: &Group| {
         let (model, tag) = (model.clone(), group.tag.clone());
         let fill = node_background(theme);
@@ -512,7 +504,7 @@ fn profile_card(model: &Entity<Model>, m: &Model, profile: &Profile, theme: &The
                 .rounded(px(6.))
                 .when(!updating, |el| el.on_click(move |_, _, cx| model_.update(cx, |m, cx| m.update_remote(id, true, cx))))
         }))
-        .child(open_page("open-profiles", "打开配置", super::Page::Profiles, theme, cx))
+        .child(open_page("open-profiles", "打开配置", super::Page::Profiles, cx))
         .into_any_element();
 
     let facts = |facts: Vec<Div>| h_flex().gap(px(FACT_GAP)).children(facts);
@@ -693,7 +685,7 @@ fn providers_card(model: &Entity<Model>, m: &Model, picked: Option<&SharedString
             });
             let nodes: Vec<&Item> = provider.items.iter().collect();
             let tags: Vec<String> = provider.items.iter().map(|i| i.tag.clone()).collect();
-            let test = test_button("dashboard-provider-test", model, &tag, &tag, tags, m.runtime.testing.contains(&tag), theme);
+            let test = test_button("dashboard-provider-test", model, &tag, &tag, tags, m.runtime.testing.contains(&tag), cx);
             let header = source_header(AppIcon::Rss, name, second, Some(refresh), theme);
             let quota = provider.subscription.as_ref().and_then(|sub| subscription_tiles(sub, now, theme)).map(|el| el.when(updating, |el| el.opacity(0.45)));
             let delays = delay_tile(&nodes, Some(test), space, theme).when(updating, |el| el.opacity(0.45));
@@ -795,24 +787,14 @@ fn subscription_tiles(sub: &Subscription, now: i64, theme: &Theme) -> Option<Div
 }
 
 /// A zap that tests `tags` as one batch, or a spinner while it runs.
-fn test_button(id: &'static str, model: &Entity<Model>, key: &str, label: &str, tags: Vec<String>, testing: bool, theme: &Theme) -> AnyElement {
-    if testing {
-        return Spinner::new().color(theme.muted_foreground).with_size(px(13.)).into_any_element();
-    }
+fn test_button(id: &'static str, model: &Entity<Model>, key: &str, label: &str, tags: Vec<String>, testing: bool, cx: &App) -> AnyElement {
     let (model, key, label) = (model.clone(), key.to_owned(), label.to_owned());
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label("测速")
-        .flex_shrink_0()
-        .p_0p5()
-        .rounded_sm()
-        .pressable(theme)
-        .cursor_pointer()
-        .text_color(theme.muted_foreground)
-        .hover(|s| s.text_color(theme.foreground))
+    quiet_button(id, cx)
+        .accessibility_label("测速")
+        .xsmall()
+        .icon(Icon::new(AppIcon::Lightning))
+        .loading(testing)
         .on_click(move |_, _, cx| model.update(cx, |m, cx| m.test_nodes(&key, &label, tags.clone(), cx)))
-        .child(Icon::new(AppIcon::Lightning).size(px(13.)))
         .into_any_element()
 }
 
