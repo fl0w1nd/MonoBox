@@ -17,7 +17,7 @@ GUI ──UDS gRPC gpuibox.helper.v1.Helper──▶ helperd ──fork/exec，�
  │        /var/run/gpui-box/helper.sock       │                                  ▲
  │                                            ├── SCPreferences（系统代理）       │
  │                                            └── SCDynamicStore（系统 DNS）      │
- └──h2c gRPC daemon.StartedService，127.0.0.1:<API 端口>，Bearer <secret>────────┘
+ └──h2c gRPC daemon.StartedService / daemon.ExtendedService，127.0.0.1:<API 端口>，Bearer <secret>────────┘
 ```
 
 Windows 上 GUI 经命名管道连接 helperd，自己写系统代理；其余相同。两个平台的组件与交互：[external-interactions.drawio](diagrams/external-interactions.drawio)。
@@ -27,7 +27,7 @@ Windows 上 GUI 经命名管道连接 helperd，自己写系统代理；其余�
 | 通道 | 协议 | 认证 | 内容 |
 |---|---|---|---|
 | GUI → helperd | gRPC（`crates/helper-api/proto/helper.proto`）；macOS UDS，Windows 命名管道 | 只接受属主与特权账户：macOS 校验 peer UID，Windows 用管道 DACL（[windows-helper.md](windows-helper.md#管道)） | 开关、会话、状态、工作目录；macOS 另有系统代理状态 |
-| GUI → 核心 | gRPC over h2c（`crates/core-client/proto/started_service.proto`） | Bearer secret | 运行数据 |
+| GUI → 核心 | gRPC over h2c（`crates/core-client/proto/started_service.proto`、`extended_service.proto`） | Bearer secret | 运行数据 |
 | helperd → 核心 | 同上，只调用 `GetVersion` | 同上 | 就绪探测 |
 
 GUI 连接核心的端点与 secret 只取自 helperd 的 `Status.api`。
@@ -51,7 +51,7 @@ helperd ─┬─▶ lifecycle
 | crate | 职责 |
 |---|---|
 | `singbox-config` | 配置的 serde 模型；生成运行配置（[runtime-config.md](runtime-config.md)）；按 `sing-box schema` 解析配置结构 |
-| `core-client` | StartedService 客户端 |
+| `core-client` | StartedService 与 fork 的 ExtendedService 客户端 |
 | `helper-api` | Helper 服务的 proto、端点与连接；覆写的转换与校验 |
 | `lifecycle` | 核心状态机与中断记录（[lifecycle.md](lifecycle.md)）；系统设置的 journal 与对账、默认 resolver（[system-proxy.md](system-proxy.md)） |
 | `helperd` | 进程入口、gRPC 服务、核心启动器、平台系统接口与服务管理 |

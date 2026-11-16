@@ -1,4 +1,4 @@
-//! Client for the core's built-in API service (`daemon.StartedService`, sing-box ≥ 1.14):
+//! Clients for the core's `daemon.StartedService` and the fork's `daemon.ExtendedService`:
 //! native gRPC over h2c on 127.0.0.1, authenticated with `authorization: Bearer <secret>`.
 
 use std::time::Duration;
@@ -12,6 +12,7 @@ pub mod proto {
     tonic::include_proto!("daemon");
 }
 
+use proto::extended_service_client::ExtendedServiceClient;
 use proto::started_service_client::StartedServiceClient;
 
 #[derive(Debug, thiserror::Error)]
@@ -35,12 +36,23 @@ impl Interceptor for Bearer {
 }
 
 pub type Client = StartedServiceClient<InterceptedService<Channel, Bearer>>;
+pub type ExtendedClient = ExtendedServiceClient<InterceptedService<Channel, Bearer>>;
 
 /// Connects to the core's API on `127.0.0.1:<port>`. Requests have no deadline, since the
 /// subscriptions are streams that last as long as the core.
 pub async fn connect(port: u16, secret: &str, connect_timeout: Duration) -> Result<Client, Error> {
     let endpoint = endpoint(port)?.connect_timeout(connect_timeout);
     client(endpoint, secret).await
+}
+
+/// Connects both services on one channel with the same Bearer secret.
+pub async fn connect_services(port: u16, secret: &str, connect_timeout: Duration) -> Result<(Client, ExtendedClient), Error> {
+    let endpoint = endpoint(port)?.connect_timeout(connect_timeout);
+    let (channel, bearer) = transport(endpoint, secret).await?;
+    Ok((
+        StartedServiceClient::with_interceptor(channel.clone(), bearer.clone()),
+        ExtendedServiceClient::with_interceptor(channel, bearer),
+    ))
 }
 
 /// Core version and API version, the readiness check helperd runs after spawning the core.
@@ -55,6 +67,11 @@ fn endpoint(port: u16) -> Result<Endpoint, Error> {
 }
 
 async fn client(endpoint: Endpoint, secret: &str) -> Result<Client, Error> {
+    let (channel, bearer) = transport(endpoint, secret).await?;
+    Ok(StartedServiceClient::with_interceptor(channel, bearer))
+}
+
+async fn transport(endpoint: Endpoint, secret: &str) -> Result<(Channel, Bearer), Error> {
     let bearer = format!("Bearer {secret}").parse().map_err(|_| Error::Secret)?;
-    Ok(StartedServiceClient::with_interceptor(endpoint.connect().await?, Bearer(bearer)))
+    Ok((endpoint.connect().await?, Bearer(bearer)))
 }
