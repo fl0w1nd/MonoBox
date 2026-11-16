@@ -1286,7 +1286,7 @@ fn top_card(m: &Model, top_by: TopBy, height: f32, columns: Columns, theme: &The
             .overflow_hidden()
             .bg(base)
             .when(total > 0, |el| {
-                el.child(div().absolute().left_0().top_0().h_full().w(relative(fraction.clamp(0.06, 1.))).rounded(px(8.)).bg(bar_fill.clone()))
+                el.child(div().absolute().left_0().top_0().h_full().w(relative(fraction.clamp(0.06, 1.))).rounded(px(8.)).bg(bar_fill))
             })
             .child(
                 h_flex()
