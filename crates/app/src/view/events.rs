@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use super::details::{self, Details};
-use super::widgets::{Pressable, dot, halo_dot};
+use super::widgets::{Pressable, control_hover, dot, halo_dot, word_fill, word_fill_hover};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -43,7 +43,7 @@ fn trigger(any: bool, unread: usize, open: bool, cx: &App) -> impl IntoElement {
         0 => (
             if any { "事件" } else { "无事件" }.into(),
             dot(theme.muted_foreground.opacity(0.6)).size(px(5.)).into_any_element(),
-            theme.foreground.opacity(if open { 0.075 } else { 0.042 }),
+            if open { control_hover(theme) } else { theme.foreground.opacity(0.042) },
             theme.transparent,
             theme.muted_foreground,
             FontWeight::MEDIUM,
@@ -51,7 +51,7 @@ fn trigger(any: bool, unread: usize, open: bool, cx: &App) -> impl IntoElement {
         n => (
             format!("{n} 个新事件").into(),
             halo_dot(color).into_any_element(),
-            color.opacity(if open { 0.16 } else { 0.11 }),
+            if open { word_fill_hover(color) } else { word_fill(color) },
             color.opacity(0.24),
             if theme.is_dark() { theme.foreground } else { gpui_kit::rgb(0x92400e).into() },
             FontWeight::SEMIBOLD,
@@ -74,7 +74,7 @@ fn trigger(any: bool, unread: usize, open: bool, cx: &App) -> impl IntoElement {
         .text_color(text_color)
         .pressable(theme)
         .cursor_pointer()
-        .hover(move |s| s.bg(if unread == 0 { theme.foreground.opacity(0.07) } else { color.opacity(0.16) }))
+        .hover(move |s| s.bg(if unread == 0 { control_hover(theme) } else { word_fill_hover(color) }))
         .child(indicator)
         .child(label)
 }

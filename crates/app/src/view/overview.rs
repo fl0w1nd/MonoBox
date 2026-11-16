@@ -200,7 +200,7 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
         .pressable_row(theme)
         .cursor_pointer()
         .rounded_b(px(super::widgets::CARD_RADIUS))
-        .hover(|s| s.bg(theme.foreground.opacity(0.02)))
+        .hover(|s| s.bg(theme.list_hover))
         .on_click(cx.listener(|this, _, window, cx| this.show_page(Page::Network, window, cx)));
 
     card(theme)

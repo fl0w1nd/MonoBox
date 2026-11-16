@@ -23,7 +23,7 @@ use gpui_kit::{
 use super::MainView;
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
-    CARD_RADIUS, Pressable, Segmented, TILE_RADIUS, TabFocus, avatar, bad_color, card, control_border, control_border_hover,
+    CARD_RADIUS, Pressable, Segmented, TILE_RADIUS, TabFocus, avatar, bad_color, card, control_border, control_border_hover, control_hover, control_press,
     delay_color, down_color, fair_color, focus_halo, good_color, metric, node_background, raised_background, raised_hover,
     quiet_button, raised_shadow, rate_chart, recessed_border, sky_color, tab_key, tabular, untested_color, up_color,
 };
@@ -209,7 +209,7 @@ fn square_button(id: &'static str, label: &'static str, icon: impl Into<Icon>, b
                     .pressable(theme)
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg).border_color(hover_border).text_color(theme.foreground))
-                    .active(|s| s.bg(theme.foreground.opacity(0.08)))
+                    .active(|s| s.bg(control_press(theme)))
                     .child(Icon::new(icon).size(px(13.)))
             }
         })
@@ -386,8 +386,8 @@ fn groups_card(model: &Entity<Model>, groups: &[Group], scroll: &ScrollHandle, t
             .border_color(theme.foreground.opacity(0.045))
             .pressable_row(theme)
             .cursor_pointer()
-            .hover(|s| s.bg(fill.blend(theme.foreground.opacity(0.04))))
-            .active(|s| s.bg(fill.blend(theme.foreground.opacity(0.08))))
+            .hover(|s| s.bg(fill.blend(control_hover(theme))))
+            .active(|s| s.bg(fill.blend(control_press(theme))))
             .on_click(move |_, window, cx| super::proxies::open_dialog(model.clone(), tag.clone(), window, cx))
             .child(
                 v_flex()
@@ -1130,8 +1130,8 @@ fn mode_card(model: &Entity<Model>, modes: &Modes, width: f32, focus: &TabFocus,
             })
             .when(!current, |el| {
                 el.cursor_pointer()
-                    .hover(|s| s.bg(fill.blend(theme.foreground.opacity(0.05))))
-                    .active(|s| s.bg(fill.blend(theme.foreground.opacity(0.1))))
+                    .hover(|s| s.bg(fill.blend(control_hover(theme))))
+                    .active(|s| s.bg(fill.blend(control_press(theme))))
                     .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_mode(&value, cx)))
             })
     });

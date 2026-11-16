@@ -571,7 +571,7 @@ impl PreviewView {
                     .text_sm()
                     .cursor_pointer()
                     .when(selected, |el| el.font_weight(FontWeight::MEDIUM))
-                    .when(!selected, |el| el.text_color(theme.muted_foreground).hover(|s| s.bg(theme.foreground.opacity(0.04))))
+                    .when(!selected, |el| el.text_color(theme.muted_foreground).hover(|s| s.bg(theme.list_hover)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.navigate(page, i);
                         cx.notify();
@@ -925,7 +925,7 @@ impl PreviewView {
             .when(openable, |el| {
                 el.pressable_row(theme)
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme.foreground.opacity(0.03)))
+                    .hover(|s| s.bg(theme.list_hover))
                     .on_click(cx.listener(move |this, _, _, cx| this.expand(toggle.clone(), ix, cx)))
             })
             .child(
@@ -1014,7 +1014,7 @@ impl PreviewView {
                     .aria_label(tag.clone())
                     .pressable(theme)
                     .cursor_pointer()
-                    .hover(|s| s.bg(color.opacity(0.16)))
+                    .hover(|s| s.bg(super::widgets::word_fill_hover(color)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.jump(target.clone(), cx);
@@ -1112,7 +1112,7 @@ fn chip(id: impl Into<gpui_kit::ElementId>, color: Option<Hsla>, name: SharedStr
         .when(selected, |el| el.bg(super::widgets::word_fill(sky)).text_color(super::widgets::tint_ink(sky, theme)).font_weight(FontWeight::MEDIUM))
         .when(!selected, |el| {
             let fill = super::widgets::node_background(theme);
-            el.bg(fill).text_color(theme.foreground.opacity(0.75)).hover(move |s| s.bg(fill.blend(theme.foreground.opacity(0.04))))
+            el.bg(fill).text_color(theme.foreground.opacity(0.75)).hover(move |s| s.bg(fill.blend(super::widgets::control_hover(theme))))
         })
         .children(color.map(|c| dot(c).size(px(6.))))
         .child(name)

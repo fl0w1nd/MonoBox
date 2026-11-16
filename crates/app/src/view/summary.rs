@@ -75,7 +75,7 @@ pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<Preview
             .rounded(px(9.))
             .pressable(theme)
             .cursor_pointer()
-            .when(!selected, |el| el.hover(|s| s.bg(theme.foreground.opacity(0.03))))
+            .when(!selected, |el| el.hover(|s| s.bg(theme.list_hover)))
             .on_click(move |_, window, cx| preview.update(cx, |p, cx| p.toggle(tile, window, cx)))
             .child(
                 h_flex()

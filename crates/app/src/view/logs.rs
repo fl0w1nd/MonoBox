@@ -429,7 +429,7 @@ impl LogsView {
                 .text_size(px(12.))
                 .pressable(theme)
                 .cursor_pointer()
-                .hover(|s| s.bg(widgets::word_fill(theme.primary).opacity(1.5)))
+                .hover(|s| s.bg(widgets::word_fill_hover(theme.primary)))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.conn = None;
                     cx.notify();
@@ -537,7 +537,7 @@ impl LogsView {
                 .cursor_pointer()
                 .text_color(color)
                 .when(active, |el| el.bg(widgets::word_fill(color)))
-                .when(!active, |el| el.hover(|s| s.bg(color.opacity(0.07))))
+                .when(!active, |el| el.hover(|s| s.bg(widgets::word_fill(color).opacity(0.6))))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.level = if active { None } else { Some(level) };
                     cx.notify();

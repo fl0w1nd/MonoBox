@@ -36,8 +36,8 @@ pub fn quiet_button(id: impl Into<ElementId>, cx: &App) -> Button {
         .rounded(px(7.))
         .custom(ButtonCustomVariant::new(cx)
             .foreground(theme.muted_foreground)
-            .hover(theme.foreground.opacity(0.065))
-            .active(theme.foreground.opacity(0.11)))
+            .hover(control_hover(theme))
+            .active(control_press(theme)))
 }
 
 /// The Windows caption uses native hit testing for dragging and window controls.
@@ -202,7 +202,7 @@ impl Segmented {
 impl RenderOnce for Segmented {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         use gpui_kit::component::ActiveTheme;
-        let (track_bg, track_edge, pill_bg, pill_edge, pill_shadow, ink, muted, ring) = {
+        let (track_bg, track_edge, pill_bg, pill_edge, pill_shadow, ink, muted, ring, press) = {
             let theme = cx.theme();
             (
                 node_background(theme),
@@ -213,6 +213,7 @@ impl RenderOnce for Segmented {
                 theme.foreground,
                 theme.muted_foreground,
                 theme.ring,
+                control_press(theme),
             )
         };
         let font = window.text_style().font();
@@ -288,7 +289,7 @@ impl RenderOnce for Segmented {
                     .text_size(px(text))
                     .when(is_selected, |el| el.font_weight(FontWeight::MEDIUM).text_color(ink))
                     .when(!is_selected, |el| el.text_color(muted).hover(move |s| s.text_color(ink)))
-                    .active(move |s| s.bg(ink.opacity(0.06)))
+                    .active(move |s| s.bg(press))
                     .focus_visible(move |s| s.shadow(focus_halo(ring)))
                     .on_click(move |_, window, cx| {
                         window.focus(&clicked_focus, cx);
@@ -494,6 +495,16 @@ pub fn menu_row_hover(theme: &Theme) -> Hsla {
     node_background(theme)
 }
 
+/// The fill of a small control under the pointer, drawn or quiet button.
+pub fn control_hover(theme: &Theme) -> Hsla {
+    theme.foreground.opacity(0.065)
+}
+
+/// The fill of a small control pressed.
+pub fn control_press(theme: &Theme) -> Hsla {
+    theme.foreground.opacity(0.11)
+}
+
 /// The fill of every other table row: half of the row under the pointer.
 pub fn row_stripe(theme: &Theme) -> Hsla {
     node_background(theme).opacity(0.5)
@@ -573,6 +584,11 @@ pub fn icon_fill(color: Hsla) -> Hsla {
 /// The fill behind a word in a card, its ink from [`tint_ink`]: tags, status capsules, chips.
 pub fn word_fill(color: Hsla) -> Hsla {
     color.opacity(0.12)
+}
+
+/// [`word_fill`] under the pointer, or while what it opens is open.
+pub fn word_fill_hover(color: Hsla) -> Hsla {
+    word_fill(color).opacity(1.5)
 }
 
 /// The faint fill of a block or row that reports a problem.

@@ -360,8 +360,8 @@ impl MainView {
                                 .with_spring("selection", SpringAnimation::new(widgets::ui_spring()).to(if active { 1.0_f32 } else { 0. }),
                                     |el, value| el.opacity(value.clamp(0., 1.))),
                         )
-                        .when(!active, |el| el.hover(|s| s.bg(theme.foreground.opacity(0.05))))
-                        .active(|s| s.bg(theme.foreground.opacity(0.08)))
+                        .when(!active, |el| el.hover(|s| s.bg(widgets::control_hover(theme))))
+                        .active(|s| s.bg(widgets::control_press(theme)))
                         .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
                         .child(
                             div()
@@ -423,8 +423,8 @@ impl MainView {
             .when_some(link, |el, page| {
                 el.pressable(theme)
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme.foreground.opacity(0.05)))
-                    .active(|s| s.bg(theme.foreground.opacity(0.08)))
+                    .hover(|s| s.bg(widgets::control_hover(theme)))
+                    .active(|s| s.bg(widgets::control_press(theme)))
                     .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
                     .child(Icon::new(AppIcon::CaretRight).size(px(14.)).text_color(theme.muted_foreground))
             })

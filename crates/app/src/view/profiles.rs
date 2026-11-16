@@ -21,7 +21,7 @@ use super::preview::{PreviewView, green_color, measure_height, problem};
 use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
 use super::summary::{check_capsule, strip};
 use super::widgets::RaisedButton as _;
-use super::widgets::{action_button, badge, card, hairline, inbound_color, quiet_button, sky_color, tile_icon};
+use super::widgets::{action_button, badge, card, control_press, hairline, inbound_color, quiet_button, sky_color, tile_icon};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -477,7 +477,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
         // The ring inside the edge, so the card's padding does not clip it.
         .when(at.on_pick, |el| el.shadow(vec![BoxShadow::new(px(0.), px(0.), theme.ring).spread_radius(px(1.)).inset()]))
         .hover(|s| s.bg(theme.list_hover))
-        .active(|s| s.bg(theme.foreground.opacity(0.055)))
+        .active(|s| s.bg(control_press(theme)))
         .when(!profile.builtin, |el| {
             let model = model.clone();
             el.drag_over::<DraggedProfile>(move |style, dragged, _, _| {
