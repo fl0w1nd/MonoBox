@@ -8,7 +8,8 @@ use helper_api::proto::{self, CoreState};
 
 use super::MainView;
 use super::details::{self, Details};
-use super::widgets::{AnyIcon, action_button};
+use super::widgets::{action_button, card_shadow};
+use crate::assets::AppIcon;
 use crate::model::Model;
 
 /// The banner over every page while the core is `Fatal` (a failed start or a crash) or an error is
@@ -30,8 +31,11 @@ pub fn banner(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<Main
             .py_3()
             .gap_3()
             .rounded(px(super::widgets::CARD_RADIUS))
-            .bg(theme.background.blend(danger.opacity(0.07)))
-            .child(div().flex_shrink_0().text_color(danger).child(Icon::new(AnyIcon::TriangleAlert).size(px(16.))))
+            .bg(theme.background.blend(danger.opacity(0.06)))
+            .border_1()
+            .border_color(danger.opacity(0.22))
+            .shadow(card_shadow(theme))
+            .child(div().flex_shrink_0().text_color(danger).child(Icon::new(AppIcon::Warning).size(px(16.))))
             .child(
                 v_flex()
                     .flex_1()

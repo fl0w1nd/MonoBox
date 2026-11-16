@@ -33,11 +33,11 @@ use app_state::core::connections::TopBy;
 use app_state::helper::{Connection, Health};
 use app_state::proxy_switch::Shown;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, ThemeToken, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, AppContext, ClipboardItem, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
-    Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Task, Toggled, Window, div, px,
+    Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Task, Toggled, Window, div, linear_color_stop, linear_gradient, px,
 };
 use helper_api::proto::CoreState;
 
@@ -95,17 +95,26 @@ impl Page {
         }
     }
 
-    fn icon(self) -> Icon {
-        let icon = match self {
-            Page::Overview => AppIcon::Overview,
-            Page::Connections => AppIcon::Connections,
-            Page::Logs => AppIcon::Logs,
-            Page::Proxies => AppIcon::Proxies,
-            Page::Profiles => AppIcon::Profiles,
-            Page::Network => return Icon::new(widgets::AnyIcon::Network),
-            Page::Core => AppIcon::Core,
-            Page::System => AppIcon::System,
-            Page::About => AppIcon::About,
+    fn icon(self, active: bool) -> Icon {
+        let icon = match (self, active) {
+            (Page::Overview, false) => AppIcon::Overview,
+            (Page::Overview, true) => AppIcon::OverviewActive,
+            (Page::Connections, false) => AppIcon::Connections,
+            (Page::Connections, true) => AppIcon::ConnectionsActive,
+            (Page::Logs, false) => AppIcon::Logs,
+            (Page::Logs, true) => AppIcon::LogsActive,
+            (Page::Proxies, false) => AppIcon::Proxies,
+            (Page::Proxies, true) => AppIcon::ProxiesActive,
+            (Page::Profiles, false) => AppIcon::Profiles,
+            (Page::Profiles, true) => AppIcon::ProfilesActive,
+            (Page::Network, false) => AppIcon::Network,
+            (Page::Network, true) => AppIcon::NetworkActive,
+            (Page::Core, false) => AppIcon::Core,
+            (Page::Core, true) => AppIcon::CoreActive,
+            (Page::System, false) => AppIcon::System,
+            (Page::System, true) => AppIcon::SystemActive,
+            (Page::About, false) => AppIcon::About,
+            (Page::About, true) => AppIcon::AboutActive,
         };
         Icon::new(icon)
     }
@@ -196,6 +205,7 @@ impl MainView {
 fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
     Theme::sync_system_appearance(Some(window), cx);
     let theme = Theme::global_mut(cx);
+    let dark = theme.is_dark();
     let accent = widgets::sky_color();
     let (pressed, white) = (widgets::sky_pressed(), gpui_kit::white());
     let active = pressed.blend(gpui_kit::black().opacity(0.08));
@@ -209,20 +219,50 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
     theme.button_primary_hover = pressed;
     theme.button_primary_active = active;
     theme.button_primary_foreground = white;
-    // Ink and status colors: one set for every page, the components' own included.
+    // Ink, cards and status colors: one set for every page, the components' own included.
     let (success, warning, danger) = (widgets::good_color(), widgets::fair_color(), widgets::bad_color());
     (theme.success, theme.warning, theme.danger) = (success, warning, danger);
-    if !theme.is_dark() {
-        (theme.foreground, theme.muted_foreground) = (gpui_kit::rgb(0x1c1e22).into(), gpui_kit::rgb(0x6b7079).into());
+    if dark {
+        theme.background = gpui_kit::rgb(0x181b21).into();
+        theme.popover = gpui_kit::rgb(0x1e222a).into();
+        theme.foreground = gpui_kit::rgb(0xf1f5f9).into();
+        theme.muted_foreground = gpui_kit::rgb(0x8e98a8).into();
+        theme.border = gpui_kit::white().opacity(0.085);
+        theme.list_hover = gpui_kit::white().opacity(0.045);
+    } else {
+        theme.background = gpui_kit::white();
+        theme.popover = gpui_kit::white();
+        theme.foreground = gpui_kit::rgb(0x0f172a).into();
+        theme.muted_foreground = gpui_kit::rgb(0x64748b).into();
+        theme.border = gpui_kit::rgb(0xe2e7ef).into();
+        theme.list_hover = gpui_kit::rgb(0xf5f7fa).into();
     }
+    // Raised push buttons: the ink of the page, the edge and hover of the app's own raised controls.
+    let (btn_color, btn_active): (Hsla, Hsla) =
+        if dark { (gpui_kit::rgb(0x232730).into(), gpui_kit::rgb(0x303643).into()) } else { (gpui_kit::white(), gpui_kit::rgb(0xeaeef4).into()) };
+    let (btn_hover, btn_fg, btn_border) = (widgets::raised_hover(theme), theme.foreground, widgets::control_border(theme));
+    let btn_bg = widgets::raised_background(theme);
+    let primary_bg = linear_gradient(180., linear_color_stop(widgets::sky_top(), 0.), linear_color_stop(accent, 1.));
+    theme.button = btn_color;
+    theme.button_hover = btn_hover;
+    theme.button_active = btn_active;
+    theme.button_foreground = btn_fg;
+    theme.input = btn_border;
+    let (background, popover, border, list_hover) = (theme.background, theme.popover, theme.border, theme.list_hover);
     let (foreground, muted) = (theme.foreground, theme.muted_foreground);
     let tokens = &mut theme.tokens;
+    (tokens.background, tokens.popover, tokens.border, tokens.list_hover, tokens.input) =
+        (background.into(), popover.into(), border.into(), list_hover.into(), btn_border.into());
     (tokens.success, tokens.warning, tokens.danger, tokens.foreground, tokens.muted_foreground) =
         (success.into(), warning.into(), danger.into(), foreground.into(), muted.into());
     (tokens.primary, tokens.primary_hover, tokens.primary_active, tokens.primary_foreground, tokens.ring) =
         (accent.into(), pressed.into(), active.into(), white.into(), accent.into());
-    (tokens.button_primary, tokens.button_primary_hover, tokens.button_primary_active, tokens.button_primary_foreground) =
-        (accent.into(), pressed.into(), active.into(), white.into());
+    tokens.button = ThemeToken::new(btn_color, btn_bg);
+    (tokens.button_hover, tokens.button_active, tokens.button_foreground) =
+        (btn_hover.into(), btn_active.into(), btn_fg.into());
+    tokens.button_primary = ThemeToken::new(accent, primary_bg);
+    (tokens.button_primary_hover, tokens.button_primary_active, tokens.button_primary_foreground) =
+        (pressed.into(), active.into(), white.into());
     // Destructive buttons in alert dialogs stay solid red with white text.
     let danger = theme.danger;
     let danger_pressed = danger.blend(gpui_kit::black().opacity(0.12));
@@ -230,16 +270,9 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
     theme.button_danger_hover = danger_pressed;
     theme.button_danger_active = danger_pressed;
     theme.button_danger_foreground = white;
-    let switch_track: Hsla = if theme.is_dark() {
-        gpui_kit::rgb(0x3a3f4b).into()
-    } else {
-        gpui_kit::rgb(0xcfd6e0).into()
-    };
-    theme.switch = switch_track;
     let tokens = &mut theme.tokens;
     (tokens.button_danger, tokens.button_danger_hover, tokens.button_danger_active) =
         (danger.into(), danger_pressed.into(), danger_pressed.into());
-    tokens.switch = switch_track.into();
     theme.motion.duration_normal = Duration::from_millis(150);
     theme.motion.distance_short = gpui_kit::rems(0.45);
 }
@@ -251,7 +284,7 @@ pub(crate) fn profile_picker(id: &'static str, model: &Entity<Model>, m: &Model,
     let model = model.clone();
     Picker::new(
         id,
-        move |open, cx| picker::field("配置", AppIcon::LocalProfile, current, open, cx).into_any_element(),
+        move |open, cx| picker::field("配置", AppIcon::LocalProfile, current, open, cx).h(px(32.)).px_3().rounded(px(8.)).into_any_element(),
         move |value, _, cx| {
             if let Ok(id) = value.parse() {
                 model.update(cx, |m, cx| m.pick_profile(id, cx))
@@ -312,13 +345,13 @@ impl MainView {
                         .child(
                             div()
                                 .text_color(if active { theme.foreground } else { theme.muted_foreground })
-                                .child(page.icon().size(px(16.))),
+                                .child(page.icon(active).size(px(16.))),
                         )
                         .child(
                             div()
                                 .flex_1()
-                                .when(active, |el| el.font_weight(FontWeight::MEDIUM).text_color(theme.foreground))
-                                .when(!active, |el| el.text_color(theme.sidebar_foreground.opacity(0.88)))
+                                .when(active, |el| el.font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground))
+                                .when(!active, |el| el.text_color(theme.foreground.opacity(0.84)))
                                 .child(page.title()),
                         )
                         // The installed core differs from the bundled one.
@@ -391,6 +424,15 @@ impl MainView {
             _ => "系统代理".into(),
         };
         let detail = shown.detail();
+        let pill_hover = |tone: Option<Hsla>| {
+            let (bg, border) = match tone {
+                Some(t) => (widgets::tint(t, theme).blend(t.opacity(0.06)), t.opacity(if theme.is_dark() { 0.45 } else { 0.38 })),
+                None => (widgets::raised_hover(theme), widgets::control_border_hover(theme)),
+            };
+            let active_bg = bg.blend(theme.foreground.opacity(0.05));
+            (bg, border, active_bg)
+        };
+        let (p_bg, p_border, p_active) = pill_hover(proxy_tone);
         let model = self.model.clone();
         let busy = m.busy;
         let proxy_pill = pill("系统代理", proxy_tone, theme)
@@ -401,8 +443,8 @@ impl MainView {
             .when_some(detail, |el, detail| el.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx)))
             .when(!busy, |el| {
                 el.cursor_pointer()
-                    .hover(|s| s.opacity(0.82))
-                    .active(|s| s.opacity(0.7))
+                    .hover(move |s| s.bg(p_bg).border_color(p_border))
+                    .active(move |s| s.bg(p_active))
                     .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_system_proxy(!on, cx)))
             });
 
@@ -413,6 +455,7 @@ impl MainView {
             (true, true) => Some(widgets::good_color()),
             (true, false) => Some(widgets::fair_color()),
         };
+        let (t_bg, t_border, t_active) = pill_hover(tun_tone);
         let model = self.model.clone();
         let tun_pill = pill("虚拟网卡", tun_tone, theme)
             .id("tun")
@@ -421,8 +464,8 @@ impl MainView {
             .aria_toggled(if tun_on { Toggled::True } else { Toggled::False })
             .when(!busy, |el| {
                 el.cursor_pointer()
-                    .hover(|s| s.opacity(0.82))
-                    .active(|s| s.opacity(0.7))
+                    .hover(move |s| s.bg(t_bg).border_color(t_border))
+                    .active(move |s| s.bg(t_active))
                     .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_tun(!tun_on, cx)))
             });
 
@@ -596,14 +639,15 @@ impl Render for MainView {
                     .gap_4()
                     .children(failure::banner(&self.model, m, theme, cx).map(|banner| div().flex_shrink_0().child(banner)))
                     .child(div().relative().flex_1().min_h_0().children(pages))
-                    // In the title bar, over the page title's left edge.
-                    .when(cfg!(not(windows)), |el| {
-                        el.child(div().absolute().top(px(9.)).left(px(PAGE_PADDING)).child(events::capsule(&self.model, m.events.list(), m.unread_events())))
+                    // In the overview's title bar, aligned with the traffic lights.
+                    .when(cfg!(not(windows)) && self.page == Page::Overview, |el| {
+                        el.child(div().absolute().top(px(13.)).left(px(PAGE_PADDING)).child(events::capsule(&self.model, m.events.list(), m.unread_events())))
                     })
                     .children(self.toasts(m, theme)),
             )
             .when(cfg!(windows), |el| {
-                el.child(widgets::windows_title_bar(events::capsule(&self.model, m.events.list(), m.unread_events()), window, cx))
+                let events = (self.page == Page::Overview).then(|| events::capsule(&self.model, m.events.list(), m.unread_events()).into_any_element());
+                el.child(widgets::windows_title_bar(events, window, cx))
             })
     }
 }

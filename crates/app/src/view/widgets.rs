@@ -7,16 +7,20 @@ use std::sync::Arc;
 
 use app_state::core::{self as core_state, Rate};
 use app_state::format;
+use gpui_kit::base::motion::spring;
+use gpui_kit::base::{Switch as BaseSwitch, SwitchThumb, SwitchTrack};
 use gpui_kit::component::chart::AreaChart;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Div, Entity, FontFeatures, InteractiveElement, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div, hsla, linear_color_stop,
-    App, BoxShadow, ElementId, RenderOnce, Role, StatefulInteractiveElement, SpringAnimation, SpringConfig, TextRun, Window,
-    AnimationExt, Pixels, canvas, linear_gradient, px,
+    AnimationExt, App, Background, BoxShadow, Div, ElementId, Entity, FontFeatures, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, SpringAnimation, SpringConfig,
+    StatefulInteractiveElement, Styled, TextRun, Window, canvas, div, hsla, linear_color_stop, linear_gradient, px,
 };
+
+use crate::assets::AppIcon;
 
 /// A quick spring with a little give, shared by navigation and selection.
 pub fn ui_spring() -> SpringConfig {
@@ -32,12 +36,12 @@ pub fn quiet_button(id: impl Into<ElementId>, cx: &App) -> Button {
         .rounded(px(7.))
         .custom(ButtonCustomVariant::new(cx)
             .foreground(theme.muted_foreground)
-            .hover(theme.foreground.opacity(0.08))
-            .active(theme.foreground.opacity(0.13)))
+            .hover(theme.foreground.opacity(0.065))
+            .active(theme.foreground.opacity(0.11)))
 }
 
 /// The Windows caption uses native hit testing for dragging and window controls.
-pub fn windows_title_bar(events: impl IntoElement, window: &Window, cx: &App) -> impl IntoElement {
+pub fn windows_title_bar(events: Option<gpui_kit::AnyElement>, window: &Window, cx: &App) -> impl IntoElement {
     use gpui_kit::WindowControlArea;
     use gpui_kit::component::ActiveTheme;
     let theme = cx.theme();
@@ -59,7 +63,7 @@ pub fn windows_title_bar(events: impl IntoElement, window: &Window, cx: &App) ->
         .w_full()
         .h(px(super::TITLE_BAR_HEIGHT))
         .child(div().w(px(super::SIDEBAR_WIDTH + super::PAGE_PADDING)).h_full().window_control_area(WindowControlArea::Drag))
-        .child(events)
+        .children(events)
         .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
         .children(controls.into_iter().map(|(id, label, icon, area)| {
             let close = area == WindowControlArea::Close;
@@ -85,12 +89,10 @@ pub fn action_button(id: impl Into<ElementId>, cx: &App) -> Button {
     let theme = gpui_kit::component::ActiveTheme::theme(cx);
     Button::new(id)
         .small()
-        .outline()
-        .h(px(28.))
-        .px_2p5()
-        .rounded(px(7.))
-        .border_color(theme.border.opacity(0.85))
-        .shadow_xs()
+        .h(px(29.))
+        .px_3()
+        .rounded(px(8.))
+        .shadow(raised_shadow(theme))
 }
 
 /// A primary filled button with matching height, rounding, and subtle elevation.
@@ -98,10 +100,10 @@ pub fn primary_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .small()
         .primary()
-        .h(px(28.))
+        .h(px(29.))
         .px_3()
-        .rounded(px(7.))
-        .shadow_xs()
+        .rounded(px(8.))
+        .shadow(vec![BoxShadow::new(px(0.), px(1.), sky_color().opacity(0.22)).blur_radius(px(2.))])
 }
 
 /// A restrained destructive button for in-page actions: soft red fill, red border, red ink.
@@ -110,12 +112,12 @@ pub fn danger_button(id: impl Into<ElementId>) -> Button {
         .small()
         .danger()
         .outline()
-        .h(px(28.))
+        .h(px(29.))
         .px_2p5()
-        .rounded(px(7.))
+        .rounded(px(8.))
 }
 
-/// A recessed 28px text field for settings cards and dialogs.
+/// A recessed 29px text field for settings cards and dialogs.
 ///
 /// Note: `Input::h()` in `gpui-component` only applies to multi-line inputs, so single-line
 /// height must be set through `Styled::style().size.height`.
@@ -125,25 +127,25 @@ pub fn text_input(state: &Entity<InputState>, cx: &App) -> Input {
         .small()
         .px_2p5()
         .rounded(px(7.))
-        .bg(theme.foreground.opacity(0.035))
-        .border_color(theme.border.opacity(0.75));
-    input.style().size.height = Some(px(28.).into());
+        .bg(node_background(theme))
+        .border_color(recessed_border(theme));
+    input.style().size.height = Some(px(29.).into());
     input
 }
 
-/// A 28px search field that lines up with segmented controls and capsules in page toolbars.
+/// A 29px search field that lines up with segmented controls and capsules in page toolbars.
 pub fn toolbar_search(state: &Entity<InputState>, cx: &App) -> Input {
     let theme = gpui_kit::component::ActiveTheme::theme(cx);
     let mut input = Input::new(state)
         .small()
         .cleanable(true)
-        .prefix(Icon::new(AnyIcon::Search).size(px(13.)).text_color(theme.muted_foreground))
+        .prefix(Icon::new(AppIcon::Search).size(px(13.5)).text_color(theme.muted_foreground))
         .px_2p5()
         .rounded_full()
         .bg(theme.background)
-        .border_color(theme.border.opacity(0.7))
-        .shadow_xs();
-    input.style().size.height = Some(px(28.).into());
+        .border_color(control_border(theme))
+        .shadow(raised_shadow(theme));
+    input.style().size.height = Some(px(29.).into());
     input
 }
 
@@ -289,58 +291,115 @@ impl RenderOnce for Segmented {
 
 /// Download everywhere: readouts, curves, bars.
 pub fn down_color() -> Hsla {
-    gpui_kit::rgb(0x2f7cf6).into()
+    gpui_kit::rgb(0x2563eb).into()
 }
 
 /// Upload everywhere.
 pub fn up_color() -> Hsla {
-    gpui_kit::rgb(0x6858f2).into()
+    gpui_kit::rgb(0x4f46e5).into()
 }
 
 /// The outlet and starting the core.
 pub fn sky_color() -> Hsla {
-    gpui_kit::rgb(0x0d9ddb).into()
+    gpui_kit::rgb(0x0284c7).into()
+}
+
+/// The lit top of the accent's gradients, and an on switch.
+pub fn sky_top() -> Hsla {
+    gpui_kit::rgb(0x0ea5e9).into()
 }
 
 /// The accent under the pointer or pressed.
 pub fn sky_pressed() -> Hsla {
-    sky_color().blend(gpui_kit::black().opacity(0.1))
+    gpui_kit::rgb(0x0369a1).into()
 }
 
 /// Connection counts.
 pub fn teal_color() -> Hsla {
-    gpui_kit::rgb(0x14b8a6).into()
+    gpui_kit::rgb(0x0d9488).into()
 }
 
 /// The core's own resources.
 pub fn amber_color() -> Hsla {
-    hsla(32. / 360., 0.95, 0.50, 1.)
+    gpui_kit::rgb(0xd97706).into()
 }
 
 /// The local proxy.
 pub fn inbound_color() -> Hsla {
-    hsla(145. / 360., 0.58, 0.42, 1.)
+    gpui_kit::rgb(0x059669).into()
 }
 
 /// The window under the cards, sidebar included: one flat surface, so the sidebar is not a separate
 /// panel.
 pub fn window_background(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.background.blend(theme.secondary.opacity(0.4)) } else { gpui_kit::rgb(0xedeff3).into() }
+    if theme.is_dark() { gpui_kit::rgb(0x121418).into() } else { gpui_kit::rgb(0xeff1f5).into() }
 }
 
 /// The current sidebar entry: a step darker than the window, in the same hue.
 pub fn sidebar_selection(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.foreground.opacity(0.1) } else { gpui_kit::rgb(0xdce3ea).into() }
+    if theme.is_dark() { gpui_kit::white().opacity(0.09) } else { gpui_kit::rgb(0xdfe4ec).into() }
 }
 
-/// The grey of a tile, a field or a node inside a white card.
+/// The grey of a recessed slot, a field or a tile inside a white card.
 pub fn node_background(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.secondary.opacity(0.5) } else { gpui_kit::rgb(0xf4f5f7).into() }
+    if theme.is_dark() { gpui_kit::white().opacity(0.045) } else { gpui_kit::rgb(0xf4f6f9).into() }
 }
 
-/// A one-pixel rule between rows and around controls that need an edge.
+/// A one-pixel rule between rows.
 pub fn hairline(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.08) } else { Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(0.06) }
+    if theme.is_dark() { gpui_kit::white().opacity(0.07) } else { Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(0.055) }
+}
+
+/// The crisp 1px outer edge of a card on the window surface.
+pub fn card_border(theme: &Theme) -> Hsla {
+    if theme.is_dark() { gpui_kit::white().opacity(0.075) } else { gpui_kit::rgb(0xe2e7ef).into() }
+}
+
+/// The soft ambient shadow of a card.
+pub fn card_shadow(theme: &Theme) -> Vec<BoxShadow> {
+    if theme.is_dark() {
+        vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.22)).blur_radius(px(4.))]
+    } else {
+        vec![BoxShadow::new(px(0.), px(1.), Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(0.03)).blur_radius(px(3.))]
+    }
+}
+
+/// The outer edge of a raised push button or picker trigger.
+pub fn control_border(theme: &Theme) -> Hsla {
+    if theme.is_dark() { gpui_kit::white().opacity(0.13) } else { gpui_kit::rgb(0xd5dce6).into() }
+}
+
+/// The outer edge of a raised control under the pointer.
+pub fn control_border_hover(theme: &Theme) -> Hsla {
+    if theme.is_dark() { gpui_kit::white().opacity(0.20) } else { gpui_kit::rgb(0xc3ccd9).into() }
+}
+
+/// The subtle edge of a recessed input or readout slot.
+pub fn recessed_border(theme: &Theme) -> Hsla {
+    if theme.is_dark() { gpui_kit::white().opacity(0.085) } else { gpui_kit::rgb(0xe2e7ee).into() }
+}
+
+/// Top-lit gradient surface for raised push buttons and picker triggers.
+pub fn raised_background(theme: &Theme) -> Background {
+    if theme.is_dark() {
+        linear_gradient(180., linear_color_stop(gpui_kit::rgb(0x252932), 0.), linear_color_stop(gpui_kit::rgb(0x20242c), 1.))
+    } else {
+        linear_gradient(180., linear_color_stop(gpui_kit::white(), 0.), linear_color_stop(gpui_kit::rgb(0xf9fafb), 1.))
+    }
+}
+
+/// Hover fill for raised controls.
+pub fn raised_hover(theme: &Theme) -> Hsla {
+    if theme.is_dark() { gpui_kit::rgb(0x2a2f3a).into() } else { gpui_kit::rgb(0xf4f6f9).into() }
+}
+
+/// Subtle 1px drop shadow under raised controls.
+pub fn raised_shadow(theme: &Theme) -> Vec<BoxShadow> {
+    if theme.is_dark() {
+        vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.22)).blur_radius(px(2.))]
+    } else {
+        vec![BoxShadow::new(px(0.), px(1.), Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(0.04)).blur_radius(px(2.))]
+    }
 }
 
 /// The shadow of a floating surface (menus, lists, toasts): a one-pixel ring and a soft drop.
@@ -352,41 +411,44 @@ pub fn popover_shadow(theme: &Theme) -> Vec<BoxShadow> {
 }
 
 /// The rounding and padding of a floating surface.
-pub const POPOVER_RADIUS: f32 = 14.;
+pub const POPOVER_RADIUS: f32 = 13.;
 
-/// A toolbar capsule that opens a menu: an icon, the current value and a chevron, white like the
-/// toolbar search field. Open, its edge takes the focus ring.
+/// A toolbar capsule that opens a menu: an icon, the current value and a chevron, raised like
+/// other triggers. Open, its edge takes the focus ring.
 pub fn menu_trigger(id: &'static str, name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedString>, open: bool, cx: &App) -> gpui_kit::Stateful<Div> {
     let theme = gpui_kit::component::ActiveTheme::theme(cx);
+    let hover_bg = raised_hover(theme);
+    let hover_border = control_border_hover(theme);
     h_flex()
         .id(id)
         .role(Role::ComboBox)
         .aria_label(name)
         .flex_shrink_0()
-        .h(px(28.))
+        .h(px(29.))
         .pl_2p5()
         .pr_2()
         .gap_1p5()
         .rounded_full()
         .border_1()
-        .border_color(if open { theme.ring } else { theme.border.opacity(0.7) })
-        .bg(theme.background)
-        .shadow_xs()
+        .border_color(if open { theme.ring } else { control_border(theme) })
+        .bg(raised_background(theme))
+        .shadow(raised_shadow(theme))
         .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
-        .hover(|s| s.border_color(theme.border))
+        .when(!open, |el| el.hover(move |s| s.bg(hover_bg).border_color(hover_border)))
         .child(div().text_color(theme.muted_foreground).child(Icon::new(icon).size(px(13.))))
         .child(label.into())
-        .child(div().text_color(theme.muted_foreground).child(Icon::new(IconName::ChevronDown).size(px(12.))))
+        .child(div().text_color(theme.muted_foreground).child(Icon::new(AppIcon::CaretDown).size(px(11.))))
 }
 
 /// The rounding of a card, and of the tiles inside it.
-pub const CARD_RADIUS: f32 = 15.;
-pub const TILE_RADIUS: f32 = 10.;
+pub const CARD_RADIUS: f32 = 13.;
+pub const TILE_RADIUS: f32 = 8.;
 
 /// Good, fair and bad, everywhere a state is told by color: switches, delays, quotas.
 pub fn good_color() -> Hsla {
-    gpui_kit::rgb(0x22a55a).into()
+    gpui_kit::rgb(0x10b981).into()
 }
 
 pub fn fair_color() -> Hsla {
@@ -399,7 +461,7 @@ pub fn bad_color() -> Hsla {
 
 /// A node that has not been tested.
 pub fn untested_color(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.foreground.opacity(0.25) } else { gpui_kit::rgb(0xc9ced6).into() }
+    if theme.is_dark() { theme.foreground.opacity(0.25) } else { gpui_kit::rgb(0xcbd5e1).into() }
 }
 
 /// Under 800 ms good, under 1500 ms fair, otherwise bad.
@@ -413,12 +475,12 @@ pub fn delay_color(delay: u32) -> Hsla {
 
 /// `tone` set on a light tint of itself, for a fill behind text of that tone.
 pub fn tint(tone: Hsla, theme: &Theme) -> Hsla {
-    if theme.is_dark() { tone.opacity(0.2) } else { gpui_kit::white().blend(tone.opacity(0.17)) }
+    if theme.is_dark() { tone.opacity(0.18) } else { gpui_kit::white().blend(tone.opacity(0.12)) }
 }
 
 /// Text in `tone` on its [`tint`]: darker than the tone, to read on the light fill.
 pub fn tint_ink(tone: Hsla, theme: &Theme) -> Hsla {
-    if theme.is_dark() { tone } else { tone.blend(gpui_kit::black().opacity(0.2)) }
+    if theme.is_dark() { tone.blend(gpui_kit::white().opacity(0.12)) } else { tone.blend(gpui_kit::black().opacity(0.28)) }
 }
 
 /// A grey rounded square inside a card, holding one fact or control.
@@ -426,9 +488,16 @@ pub fn tile(theme: &Theme) -> Div {
     div().rounded(px(TILE_RADIUS)).bg(node_background(theme))
 }
 
-/// A white panel on the grey page: no border, no shadow.
+/// A white panel on the grey page, framed by a subtle hairline border and ambient shadow.
 pub fn card(theme: &Theme) -> Div {
-    v_flex().p_4().gap_3().rounded(px(CARD_RADIUS)).bg(theme.background)
+    v_flex()
+        .p_4()
+        .gap_3()
+        .rounded(px(CARD_RADIUS))
+        .bg(theme.background)
+        .border_1()
+        .border_color(card_border(theme))
+        .shadow(card_shadow(theme))
 }
 
 /// The title row and paddings around a dialog's body.
@@ -471,10 +540,159 @@ pub fn setting_row(label: &'static str, value: impl IntoElement, theme: &Theme) 
         .child(value)
 }
 
-/// A switch that a mouse click does not focus, as buttons are not: focused, it keeps its focus
-/// ring after the click. Tab still focuses it.
-pub fn plain_switch(switch: gpui_kit::component::switch::Switch) -> Div {
-    div().capture_any_mouse_down(|_, window, _| window.prevent_default()).child(switch)
+type SwitchCallback = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
+
+/// A desktop switch with an inset track and a shadowed circular thumb.
+#[derive(IntoElement)]
+pub struct TactileSwitch {
+    id: ElementId,
+    checked: bool,
+    disabled: bool,
+    small: bool,
+    tab_stop: bool,
+    accessibility_label: Option<SharedString>,
+    on_click: Option<SwitchCallback>,
+}
+
+impl TactileSwitch {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            checked: false,
+            disabled: false,
+            small: false,
+            tab_stop: true,
+            accessibility_label: None,
+            on_click: None,
+        }
+    }
+
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    #[cfg(windows)]
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
+    #[cfg(windows)]
+    pub fn tab_stop(mut self, tab_stop: bool) -> Self {
+        self.tab_stop = tab_stop;
+        self
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for TactileSwitch {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use gpui_kit::component::ActiveTheme;
+        let (dark, ring, transparent, spring_move) = {
+            let theme = cx.theme();
+            (theme.is_dark(), theme.ring, theme.transparent, theme.motion_tokens().spring_move)
+        };
+        let checked = self.checked;
+        let disabled = self.disabled;
+        let on_click = self.on_click;
+        let focus_handle = window
+            .use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let is_focused = focus_handle.is_focused(window);
+
+        let (track_w, track_h, thumb_size) = if self.small {
+            (px(28.), px(16.), px(12.))
+        } else {
+            (px(36.), px(20.), px(16.))
+        };
+        let inset = px(2.);
+        let thumb_x = spring(
+            (self.id.clone(), "thumb"),
+            if checked { track_w - thumb_size - inset * 2. } else { px(0.) },
+            spring_move,
+            window,
+            cx,
+        );
+
+        let unchecked_bg: Hsla = if dark { gpui_kit::rgb(0x383e4a).into() } else { gpui_kit::rgb(0xcbd5e1).into() };
+        let unchecked_hover: Hsla = if dark { gpui_kit::rgb(0x434a58).into() } else { gpui_kit::rgb(0xbcc7d6).into() };
+        let checked_bg = sky_top();
+        let checked_hover: Hsla = sky_color();
+        let disabled_checked_bg: Hsla = if dark { checked_bg.opacity(0.45) } else { gpui_kit::rgb(0x7dd3fc).into() };
+        let disabled_unchecked_bg = unchecked_bg.opacity(0.55);
+
+        let track_shadow = if checked {
+            vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.08)).blur_radius(px(1.5)).inset()]
+        } else {
+            vec![BoxShadow::new(px(0.), px(1.), Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(0.10)).blur_radius(px(1.5)).inset()]
+        };
+        let thumb_shadow = vec![
+            BoxShadow::new(px(0.), px(1.), Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(if disabled { 0.14 } else { 0.22 })).blur_radius(px(2.5)),
+            BoxShadow::new(px(0.), px(0.), Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(0.08)).spread_radius(px(0.5)),
+        ];
+
+        div()
+            .capture_any_mouse_down(|_, window, _| window.prevent_default())
+            .child(
+                BaseSwitch::new(self.id.clone())
+                    .checked(checked)
+                    .disabled(disabled)
+                    .tab_stop(self.tab_stop)
+                    .track_focus(&focus_handle)
+                    .when_some(self.accessibility_label, |el, label| el.accessibility_label(label))
+                    .when_some(on_click, |el, on_click| {
+                        el.on_change(move |next, _, window, cx| on_click(&next, window, cx))
+                    })
+                    .when(!disabled, |el| el.cursor_pointer())
+                    .child(
+                        SwitchTrack::new((self.id, "track"))
+                            .checked(checked)
+                            .disabled(disabled)
+                            .w(track_w)
+                            .h(track_h)
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .border_1()
+                            .border_color(if is_focused { ring } else { transparent })
+                            .p(inset - px(1.))
+                            .shadow(track_shadow)
+                            .when(!checked && !disabled, |el| el.bg(unchecked_bg).hover(move |s| s.bg(unchecked_hover)))
+                            .when(checked && !disabled, |el| el.bg(checked_bg).hover(move |s| s.bg(checked_hover)))
+                            .styles(|styles| {
+                                styles
+                                    .checked(|s| s.bg(checked_bg))
+                                    .disabled(|s| s.bg(if checked { disabled_checked_bg } else { disabled_unchecked_bg }))
+                            })
+                            .child(
+                                SwitchThumb::new(checked)
+                                    .disabled(disabled)
+                                    .rounded_full()
+                                    .size(thumb_size)
+                                    .left(thumb_x)
+                                    .bg(gpui_kit::white())
+                                    .shadow(thumb_shadow),
+                            ),
+                    ),
+            )
+    }
 }
 
 /// A settings card whose top and bottom padding balance its header and last `setting_row`.
@@ -482,7 +700,7 @@ pub fn setting_card(theme: &Theme) -> Div {
     card(theme).px_4().pt_3p5().pb_1p5().gap_0()
 }
 
-/// A card header with a lit `tile_icon`, title, and optional trailing status or action.
+/// A card header with a soft tinted icon badge, title, and optional trailing status or action.
 pub fn section_header(
     icon: impl Into<Icon>,
     color: Hsla,
@@ -492,45 +710,55 @@ pub fn section_header(
     h_flex()
         .gap_2p5()
         .pb_3()
-        .child(tile_icon(icon, color, 26.))
-        .child(div().flex_1().min_w_0().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title.into()))
+        .child(
+            div()
+                .flex_shrink_0()
+                .size(px(26.))
+                .rounded(px(7.))
+                .bg(color.opacity(0.11))
+                .text_color(color)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(icon).size(px(15.))),
+        )
+        .child(div().flex_1().min_w_0().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).child(title.into()))
         .children(trailing)
 }
 
 /// Any icon: the component set or the app's extra Lucide icons.
 pub type AnyIcon = gpui_kit::assets::IconName;
 
-/// An icon on a square tinted with its color: the color anchor of a card.
+/// An icon on a soft tinted rounded square without an outer border.
 pub fn badge(icon: impl Into<Icon>, color: Hsla, size: f32) -> Div {
     div()
         .flex_shrink_0()
         .size(px(size))
-        .rounded_lg()
-        .bg(color.opacity(0.12))
+        .rounded(px((size * 0.25).round().max(6.)))
+        .bg(color.opacity(0.11))
         .text_color(color)
         .flex()
         .items_center()
         .justify_center()
-        .child(Icon::new(icon).size(px((size * 0.55).round())))
+        .child(Icon::new(icon).size(px((size * 0.54).round())))
 }
 
-/// A white glyph on a solid rounded square of its color, lit from above: the label of a setting
-/// rather than the color anchor of a card.
+/// A white glyph on a solid rounded square of its color, lit from above: reserved for hero anchors.
 pub fn tile_icon(icon: impl Into<Icon>, color: Hsla, size: f32) -> Div {
     div()
         .flex_shrink_0()
         .size(px(size))
-        .rounded(px((size * 0.26).round()))
-        .bg(linear_gradient(180., linear_color_stop(color.blend(gpui_kit::white().opacity(0.14)), 0.), linear_color_stop(color, 1.)))
+        .rounded(px((size * 0.25).round()))
+        .bg(linear_gradient(180., linear_color_stop(color.blend(gpui_kit::white().opacity(0.16)), 0.), linear_color_stop(color, 1.)))
         .shadow(vec![
-            BoxShadow::new(px(0.), px(0.5), gpui_kit::white().opacity(0.3)).inset(),
-            BoxShadow::new(px(0.), px(0.5), gpui_kit::black().opacity(0.12)).blur_radius(px(1.)),
+            BoxShadow::new(px(0.), px(1.), gpui_kit::white().opacity(0.28)).inset(),
+            BoxShadow::new(px(0.), px(2.), color.opacity(0.22)).blur_radius(px(6.)),
         ])
         .text_color(gpui_kit::white())
         .flex()
         .items_center()
         .justify_center()
-        .child(Icon::new(icon).size(px((size * 0.58).round())))
+        .child(Icon::new(icon).size(px((size * 0.48).round())))
 }
 
 /// A number with its unit set smaller and quieter, on one baseline.
@@ -568,22 +796,33 @@ pub fn dot(color: Hsla) -> Div {
     div().flex_shrink_0().size(px(8.)).rounded_full().bg(color)
 }
 
-/// A switch in the page header, its state told by color and a crisp edge: on a tint of `tone`, or
-/// a quiet raised surface while off (`None`).
+/// A switch in the page header, its state told by color and a crisp raised edge: on a tint of
+/// `tone`, or a raised button-like surface while off (`None`).
 pub fn pill(label: impl Into<SharedString>, tone: Option<Hsla>, theme: &Theme) -> Div {
-    let (fill, border, dot, ink) = match tone {
-        Some(tone) => (tint(tone, theme), tone.opacity(if theme.is_dark() { 0.32 } else { 0.24 }), tone, tint_ink(tone, theme)),
+    let (fill, border, dot, ink, weight, shadow): (Background, Hsla, Hsla, Hsla, FontWeight, Vec<BoxShadow>) = match tone {
+        Some(tone) => (
+            tint(tone, theme).into(),
+            tone.opacity(if theme.is_dark() { 0.34 } else { 0.28 }),
+            tone,
+            tint_ink(tone, theme),
+            FontWeight::SEMIBOLD,
+            vec![BoxShadow::new(px(0.), px(1.), tone.opacity(0.08)).blur_radius(px(2.))],
+        ),
         None if theme.is_dark() => (
-            theme.foreground.opacity(0.07),
-            gpui_kit::white().opacity(0.09),
+            raised_background(theme),
+            control_border(theme),
             theme.muted_foreground.opacity(0.65),
-            theme.muted_foreground,
+            theme.foreground.opacity(0.88),
+            FontWeight::MEDIUM,
+            raised_shadow(theme),
         ),
         None => (
-            gpui_kit::white().opacity(0.78),
-            hairline(theme),
-            gpui_kit::rgb(0xa0a8b4).into(),
-            gpui_kit::rgb(0x525866).into(),
+            raised_background(theme),
+            control_border(theme),
+            gpui_kit::rgb(0x94a3b8).into(),
+            gpui_kit::rgb(0x334155).into(),
+            FontWeight::MEDIUM,
+            raised_shadow(theme),
         ),
     };
     h_flex()
@@ -591,14 +830,14 @@ pub fn pill(label: impl Into<SharedString>, tone: Option<Hsla>, theme: &Theme) -
         .gap(px(7.))
         .pl(px(10.))
         .pr_3()
-        .h(px(28.))
+        .h(px(29.))
         .rounded_full()
         .bg(fill)
         .border_1()
         .border_color(border)
-        .shadow(vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.03)).blur_radius(px(2.))])
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
+        .shadow(shadow)
+        .text_size(px(12.5))
+        .font_weight(weight)
         .text_color(ink)
         .child(div().flex_shrink_0().size(px(7.)).rounded_full().bg(dot))
         .child(label.into())
@@ -677,26 +916,28 @@ pub fn rate_chart(
 }
 
 /// A compact primary action with a restrained highlight and shadow.
-pub fn big_button(icon: impl Into<AnyIcon>, label: impl Into<SharedString>, enabled: bool) -> Div {
-    let accent = sky_color().blend(gpui_kit::black().opacity(0.12));
+pub fn big_button(icon: impl Into<Icon>, label: impl Into<SharedString>, enabled: bool) -> Div {
+    let accent = sky_color();
     h_flex()
-        .min_w(px(104.))
+        .min_w(px(108.))
         .h(px(32.))
         .px_4()
         .gap_1p5()
         .justify_center()
-        .rounded(px(7.))
-        .bg(linear_gradient(180., linear_color_stop(accent.blend(gpui_kit::white().opacity(0.035)), 0.), linear_color_stop(accent, 1.)))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(sky_pressed())
+        .bg(linear_gradient(180., linear_color_stop(sky_top(), 0.), linear_color_stop(accent, 1.)))
         .text_color(gpui_kit::white())
         .text_sm()
         .font_weight(FontWeight::MEDIUM)
         .shadow(vec![
-            BoxShadow::new(px(0.), px(1.), gpui_kit::white().opacity(0.18)).inset(),
-            BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.1)).blur_radius(px(2.)),
+            BoxShadow::new(px(0.), px(1.), gpui_kit::white().opacity(0.22)).inset(),
+            BoxShadow::new(px(0.), px(1.), accent.opacity(0.24)).blur_radius(px(3.)),
         ])
         .when(!enabled, |el| el.opacity(0.45))
-        .when(enabled, |el| el.cursor_pointer().hover(|s| s.bg(accent.blend(gpui_kit::black().opacity(0.06)))))
-        .child(Icon::new(icon.into()).size(px(13.)))
+        .when(enabled, |el| el.cursor_pointer().hover(move |s| s.bg(sky_pressed())))
+        .child(Icon::new(icon).size(px(14.)))
         .child(label.into())
 }
 

@@ -392,7 +392,7 @@ impl LogsView {
         let view = cx.entity().downgrade();
         Picker::new(
             "log-level",
-            move |open, cx| widgets::menu_trigger("level-trigger", "级别", AnyIcon::ListFilter, label, open, cx).into_any_element(),
+            move |open, cx| widgets::menu_trigger("level-trigger", "级别", AppIcon::Filter, label, open, cx).into_any_element(),
             move |name, _, cx| {
                 let Some(&(level, ..)) = LEVELS.iter().find(|(_, n, _)| *n == name.as_ref()) else { return };
                 view.update(cx, |this, cx| {
@@ -457,7 +457,7 @@ impl LogsView {
             }));
         let copy = widgets::quiet_button("log-copy", cx)
             .accessibility_label("复制")
-            .icon(IconName::Copy)
+            .icon(Icon::new(AppIcon::Copy))
             .tooltip(if self.selection.is_some() { "复制选中的行" } else { "复制显示的全部行" })
             .disabled(!has_rows)
             .on_click(cx.listener(|this, _, _, cx| this.copy(cx)));
@@ -470,7 +470,7 @@ impl LogsView {
         let model = self.model.clone();
         let clear = widgets::quiet_button("log-clear", cx)
             .accessibility_label("清空")
-            .icon(Icon::new(AnyIcon::Trash))
+            .icon(Icon::new(AppIcon::Delete))
             .tooltip("清空日志")
             .disabled(!running || self.source.is_empty())
             .on_click(cx.listener(move |this, _, _, cx| {

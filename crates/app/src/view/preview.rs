@@ -15,7 +15,7 @@ use app_state::outline::{Entries, Field, Item, Location, Outline, Rule, Shown};
 use app_state::profiles::ProfileId;
 use gpui_kit::base::motion::{MotionReveal, Spring, Transition, spring, transition};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, Context, Div, ElementId, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement,
@@ -87,19 +87,19 @@ fn style(section: &str, list: Option<&str>) -> (Icon, Hsla) {
         ("route", Some("rule_set")) => (Icon::new(AnyIcon::Layers), amber_color()),
         ("route", _) => (Icon::new(AnyIcon::Route), amber_color()),
         ("dns", Some("servers")) => (Icon::new(AnyIcon::Server), up_color()),
-        ("dns", _) => (Icon::new(AnyIcon::Globe), up_color()),
+        ("dns", _) => (Icon::new(AppIcon::Globe), up_color()),
         ("outbounds", _) => (Icon::new(AppIcon::Proxies), sky_color()),
-        ("endpoints", _) => (Icon::new(AnyIcon::Network), sky_color()),
-        ("providers", _) => (Icon::new(AnyIcon::Cloud), teal_color()),
-        ("inbounds", _) => (Icon::new(AnyIcon::EthernetPort), green_color()),
+        ("endpoints", _) => (Icon::new(AppIcon::Network), sky_color()),
+        ("providers", _) => (Icon::new(AppIcon::Cloud), teal_color()),
+        ("inbounds", _) => (Icon::new(AppIcon::Plugs), green_color()),
         ("log", _) => (Icon::new(AppIcon::Logs), grey_color()),
-        ("services", _) => (Icon::new(AnyIcon::Box), grey_color()),
+        ("services", _) => (Icon::new(AppIcon::Core), grey_color()),
         ("http_clients", _) => (Icon::new(AnyIcon::Link), grey_color()),
-        ("certificate" | "certificate_providers", _) => (Icon::new(AnyIcon::ShieldCheck), grey_color()),
+        ("certificate" | "certificate_providers", _) => (Icon::new(AppIcon::System), grey_color()),
         ("experimental", _) => (Icon::new(AnyIcon::FlaskConical), grey_color()),
         ("ntp", _) => (Icon::new(AnyIcon::Clock), grey_color()),
         ("network_namespaces", _) => (Icon::new(AnyIcon::Boxes), grey_color()),
-        _ => (Icon::new(AnyIcon::Box), grey_color()),
+        _ => (Icon::new(AppIcon::Core), grey_color()),
     }
 }
 
@@ -913,20 +913,24 @@ impl PreviewView {
                     .on_click(cx.listener(move |this, _, _, cx| this.expand(toggle.clone(), ix, cx)))
             })
             .child(
-                Icon::new(IconName::ChevronRight)
-                    .size(px(13.))
+                Icon::new(AppIcon::CaretRight)
+                    .size(px(12.5))
                     .rotate(radians(std::f32::consts::FRAC_PI_2 * progress))
                     .text_color(theme.muted_foreground.opacity(0.6))
                     // Kept for the column's width, so the rows' right edges line up.
                     .when(!openable, |el| el.invisible()),
             );
         let sky = sky_color();
+        let edge_border = super::widgets::recessed_border(theme);
         v_flex()
             .relative()
             .mx_4()
             .bg(background)
-            .when(edge.first, |el| el.rounded_t(radius))
-            .when(edge.last, |el| el.rounded_b(radius))
+            .border_l_1()
+            .border_r_1()
+            .border_color(edge_border)
+            .when(edge.first, |el| el.rounded_t(radius).border_t_1())
+            .when(edge.last, |el| el.rounded_b(radius).border_b_1())
             .when(!edge.first, |el| {
                 el.child(div().absolute().top_0().left(px(TEXT_INSET)).right_0().h(px(1.)).bg(super::widgets::hairline(theme)))
             })

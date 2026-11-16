@@ -10,8 +10,7 @@
 use std::time::Duration;
 
 use app_state::tray::{self as spec, Action, Entry, Header, Item, Side, Submenu};
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, Div, DisplayId, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement,
@@ -21,7 +20,7 @@ use gpui_kit::{
 
 use crate::assets::AppIcon;
 use crate::model::Model;
-use crate::view::widgets::{AnyIcon, Segmented, amber_color, tabular};
+use crate::view::widgets::{AnyIcon, Segmented, TactileSwitch, amber_color, tabular};
 
 /// The menu's width.
 const WIDTH: f32 = 320.;
@@ -568,7 +567,7 @@ fn submenu_row(index: usize, submenu: &Submenu, open: bool, theme: &Theme) -> St
                 .flex_shrink_0()
                 .text_color(theme.muted_foreground)
                 .when(!submenu.enabled, |slot| slot.opacity(0.4))
-                .child(Icon::new(AnyIcon::ChevronRight).size(px(14.))),
+                .child(Icon::new(AppIcon::CaretRight).size(px(13.))),
         )
 }
 
@@ -615,7 +614,7 @@ fn switch_row(id: (&'static str, usize), item: &Item, model: &Entity<Model>, the
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .child(icon_slot(item.icon.map(row_icon), item.enabled, theme))
         .child(label(&item.label))
-        .child(Switch::new(("tray-switch", id.1)).checked(on).small().tab_stop(false).disabled(!item.enabled).accessibility_label(item.label.clone()))
+        .child(TactileSwitch::new(("tray-switch", id.1)).checked(on).small().tab_stop(false).disabled(!item.enabled).accessibility_label(item.label.clone()))
         .when_some(action.filter(|_| item.enabled), |row, action| {
             row.on_click(move |_, _, cx| super::perform(action.clone(), model.clone(), cx))
         })
@@ -674,7 +673,7 @@ fn figure(stat: spec::Stat, value: &str, theme: &Theme) -> impl IntoElement {
     let icon = match stat {
         spec::Stat::Upload => Icon::new(AppIcon::Upload),
         spec::Stat::Download => Icon::new(AppIcon::Download),
-        spec::Stat::Connections => Icon::new(AnyIcon::Network),
+        spec::Stat::Connections => Icon::new(AppIcon::Network),
         spec::Stat::Memory => Icon::new(AnyIcon::Cpu),
     };
     v_flex()

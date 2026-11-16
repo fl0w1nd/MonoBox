@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use gpui_kit::assets::IconNamed;
 use gpui_kit::{AssetSource, SharedString};
 
-/// The app's own icons: a 16-unit grid, a 1.5 stroke, round caps and joins.
+/// The app's Phosphor icon set: 256-unit grid, single-path fills.
 macro_rules! app_icons {
     ($($icon:ident => $file:literal,)*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,18 +26,51 @@ macro_rules! app_icons {
 
 app_icons! {
     Overview => "overview",
+    OverviewActive => "overview-active",
     Connections => "connections",
+    ConnectionsActive => "connections-active",
     Logs => "logs",
+    LogsActive => "logs-active",
     Proxies => "proxies",
+    ProxiesActive => "proxies-active",
+    Network => "network",
+    NetworkActive => "network-active",
     Profiles => "profiles",
+    ProfilesActive => "profiles-active",
     Core => "core",
+    CoreActive => "core-active",
     System => "system",
+    SystemActive => "system-active",
     About => "about",
+    AboutActive => "about-active",
     Download => "download",
     Upload => "upload",
     LocalProfile => "local-profile",
+    Cloud => "cloud",
+    CloudFill => "cloud-fill",
+    Plugs => "plugs",
+    Globe => "globe",
+    Key => "key",
+    Copy => "copy",
+    CaretUpDown => "caret-up-down",
+    CaretRight => "caret-right",
+    CaretDown => "caret-down",
+    Refresh => "refresh",
+    Plus => "plus",
+    Pencil => "pencil",
+    DotsThree => "dots-three",
+    Braces => "braces",
+    Import => "import",
     Export => "export",
     ChooseFile => "choose-file",
+    Delete => "delete",
+    Lightning => "lightning",
+    Warning => "warning",
+    Search => "search",
+    Power => "power",
+    AppWindow => "app-window",
+    Filter => "filter",
+    Sort => "sort",
 }
 
 impl IconNamed for AppIcon {
@@ -62,7 +95,7 @@ const LOGOS: &[(&str, &[u8])] = &[
 #[cfg(not(windows))]
 pub const MENU_BAR_LOGO: &[u8] = include_bytes!("../assets/logo/menubar.svg");
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [Zap, Search, SlidersHorizontal, Network, Route, Layers, Server, Globe, FlaskConical, Clock, Boxes, ChevronsDownUp, ShieldCheck, Download, Power, EthernetPort, Cable, Box, ArrowDownWideNarrow, Trash, TextWrap, FileDown, ListFilter, Cloud, Pencil, Link, FileCode, CopyPlus, Braces, FilePlus, Cpu, PanelTop, Send, Gauge, Terminal, Unplug, AppWindowMac, FileCog, Rss, ListChecks, Lock, ChartNoAxesColumnIncreasing]);
+gpui_kit::assets::icon_assets!(ExtraIcons, [SlidersHorizontal, Route, Layers, Server, FlaskConical, Clock, Boxes, ChevronsDownUp, TextWrap, Link, CopyPlus, Cpu, Send, Terminal, Unplug, FileCog, Rss, ListChecks, Lock, ChartNoAxesColumnIncreasing]);
 
 pub struct AppAssets;
 

@@ -38,7 +38,7 @@ impl Tile {
     }
 }
 
-/// The tiles in a row that wraps; hairlines between them, and between wrapped rows.
+/// The tiles in a row separated by short floating vertical hairlines.
 pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<PreviewView>, theme: &Theme) -> AnyElement {
     let rules = |n: usize| format!("{n} 条规则");
     let tiles = [
@@ -50,11 +50,15 @@ pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<Preview
         (summary.other > 0).then(|| (Tile::Other, "其他", grey_color(), summary.other.to_string())),
     ];
     let line = super::widgets::hairline(theme);
-    let tiles = tiles.into_iter().flatten().map(|(tile, label, color, value)| {
+    let mut elements: Vec<AnyElement> = Vec::new();
+    for (index, (tile, label, color, value)) in tiles.into_iter().flatten().enumerate() {
+        if index > 0 {
+            elements.push(div().w(px(1.)).h(px(28.)).flex_shrink_0().bg(line).into_any_element());
+        }
         let selected = selected == Some(tile);
         let preview = preview.clone();
         let (number, _) = value.split_once(' ').unwrap_or((&value, ""));
-        v_flex()
+        let cell = v_flex()
             .id(("summary-tile", tile as usize))
             .role(Role::Button)
             .aria_label(SharedString::from(format!("{label} {number}")))
@@ -62,35 +66,35 @@ pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<Preview
             .flex_1()
             .flex_basis(px(TILE_MIN))
             .min_w(px(TILE_MIN))
-            .px_4()
-            .py_3()
+            .mx_1()
+            .my_1()
+            .px_3p5()
+            .py_2p5()
             .gap_1()
-            // Every tile draws its left and top hairline; the row is pulled a pixel up and left,
-            // so the ones on the strip's edges fall outside it.
-            .border_l_1()
-            .border_t_1()
-            .border_color(line)
+            .rounded(px(9.))
             .cursor_pointer()
             .when(!selected, |el| el.hover(|s| s.bg(theme.foreground.opacity(0.03))))
             .on_click(move |_, window, cx| preview.update(cx, |p, cx| p.toggle(tile, window, cx)))
             .child(
                 h_flex()
-                    .gap_2()
-                    .child(div().flex_shrink_0().size(px(7.)).rounded(px(2.)).bg(color))
+                    .gap_1p5()
+                    .child(div().flex_shrink_0().size(px(6.)).rounded(px(2.)).bg(color))
                     .child(
                         div()
-                            .text_sm()
-                            .when(selected, |el| el.font_weight(FontWeight::MEDIUM).text_color(color))
-                            .when(!selected, |el| el.text_color(theme.muted_foreground))
+                            .text_size(px(12.5))
+                            .when(selected, |el| el.font_weight(FontWeight::SEMIBOLD).text_color(color))
+                            .when(!selected, |el| el.font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground))
                             .child(label),
                     ),
             )
-            .child(metric(&value, 22., theme.foreground, theme).font_features(tabular()))
+            .child(metric(&value, 21., theme.foreground, theme).font_features(tabular()))
             .with_spring(("summary-selection", tile as usize), SpringAnimation::new(ui_spring()).to(if selected { 1_f32 } else { 0. }), move |el, v| {
-                el.bg(color.opacity(0.08 * v.clamp(0., 1.)))
+                el.bg(color.opacity(0.09 * v.clamp(0., 1.)))
             })
-    });
-    div().overflow_hidden().child(h_flex().flex_wrap().ml(px(-1.)).mt(px(-1.)).children(tiles)).into_any_element()
+            .into_any_element();
+        elements.push(cell);
+    }
+    h_flex().w_full().items_center().px_0p5().py_0p5().children(elements).into_any_element()
 }
 
 /// Whether the bundled core is still checking the profile or rejected it; nothing once it passes.

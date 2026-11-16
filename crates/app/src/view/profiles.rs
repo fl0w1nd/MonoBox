@@ -8,37 +8,46 @@ use app_state::profiles::{DEFAULT_ID, Place, Profile, ProfileId};
 use app_state::remote;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, AppContext, BoxShadow, Context, Entity, ExternalPaths, FontWeight, Hsla, InteractiveElement, IntoElement,
+    Animation, AnimationExt, AnyElement, App, AppContext, Context, Entity, ExternalPaths, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, hsla, px,
 };
 
 use super::preview::{PreviewView, green_color, measure_height, problem};
 use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
 use super::summary::{check_capsule, strip};
-use super::widgets::{AnyIcon, action_button, card, hairline, quiet_button, sky_color, teal_color, tile_icon};
+use super::widgets::{AnyIcon, action_button, badge, card, hairline, inbound_color, quiet_button, sky_color, tile_icon};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
-const ICON: f32 = 44.;
-const ROW_HEIGHT: f32 = 54.;
+const ICON: f32 = 40.;
+const ROW_HEIGHT: f32 = 52.;
 const ROW_RADIUS: f32 = 9.;
 const ROW_ICON: f32 = 28.;
-/// Where a row's text starts: past the left padding and the tile icon. Dividers start here.
+/// Where a row's text starts: past the left padding and the badge icon. Dividers start here.
 const TEXT_INSET: f32 = 12. + ROW_ICON + 12.;
 
 fn builtin_color() -> Hsla {
-    hsla(215. / 360., 0.16, 0.50, 1.)
+    hsla(215. / 360., 0.16, 0.46, 1.)
 }
 
-/// A profile's tile: built in slate, local teal, remote sky.
-fn kind_icon(profile: &Profile) -> (Icon, Hsla) {
+/// The current profile's lit hero tile.
+fn hero_icon(profile: &Profile) -> (Icon, Hsla) {
     match profile.remote() {
-        Some(_) => (Icon::new(AnyIcon::Cloud), sky_color()),
-        None if profile.builtin => (Icon::new(AppIcon::LocalProfile), builtin_color()),
-        None => (Icon::new(AppIcon::LocalProfile), teal_color()),
+        Some(_) => (Icon::new(AppIcon::CloudFill), sky_color()),
+        None if profile.builtin => (Icon::new(AppIcon::CoreActive), builtin_color()),
+        None => (Icon::new(AppIcon::ProfilesActive), sky_color()),
+    }
+}
+
+/// A profile row's soft tinted badge: built-in slate, local emerald, remote sky.
+fn row_icon(profile: &Profile) -> (Icon, Hsla) {
+    match profile.remote() {
+        Some(_) => (Icon::new(AppIcon::Cloud), sky_color()),
+        None if profile.builtin => (Icon::new(AppIcon::Core), builtin_color()),
+        None => (Icon::new(AppIcon::LocalProfile), inbound_color()),
     }
 }
 
@@ -54,7 +63,7 @@ struct DragPreview(Profile);
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (icon, color) = kind_icon(&self.0);
+        let (icon, color) = row_icon(&self.0);
         h_flex()
             .h(px(42.))
             .px_3()
@@ -62,7 +71,7 @@ impl Render for DragPreview {
             .rounded(px(ROW_RADIUS))
             .bg(theme.popover.opacity(0.95))
             .shadow(super::widgets::popover_shadow(theme))
-            .child(tile_icon(icon, color, 26.))
+            .child(badge(icon, color, 26.))
             .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme.popover_foreground).child(self.0.name.clone()))
     }
 }
@@ -84,17 +93,12 @@ pub fn profiles(model: &Entity<Model>, m: &Model, preview: &Entity<PreviewView>,
 fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &Entity<PreviewView>, open: bool, theme: &Theme, cx: &App) -> AnyElement {
     let id = profile.id;
     let name: SharedString = profile.name.clone().into();
-    let (icon, color) = kind_icon(profile);
+    let (icon, color) = hero_icon(profile);
     let updating = m.updates.is_updating(id);
     let preview = m.preview.as_ref().filter(|p| p.id == id);
     let check = preview.filter(|p| p.outline.is_ok()).and_then(|p| check_capsule(p.check.as_ref(), theme));
 
-    // A soft glow of its own color under the tile.
-    let glow = div()
-        .flex_shrink_0()
-        .rounded(px((ICON * 0.26).round()))
-        .shadow(vec![BoxShadow::new(px(0.), px(6.), color.opacity(0.55)).blur_radius(px(14.)).spread_radius(px(-6.))])
-        .child(tile_icon(icon, color, ICON));
+    let hero = tile_icon(icon, color, ICON);
     let running = m.running().then(|| {
         let green = green_color();
         div()
@@ -102,10 +106,10 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
             .px_2()
             .py_0p5()
             .rounded_full()
-            .bg(green.opacity(0.12))
-            .text_color(green)
-            .text_xs()
-            .font_weight(FontWeight::MEDIUM)
+            .bg(green.opacity(0.11))
+            .text_color(super::widgets::tint_ink(green, theme))
+            .text_size(px(11.))
+            .font_weight(FontWeight::SEMIBOLD)
             .child("运行中")
     });
 
@@ -113,13 +117,13 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
     let model_ = model.clone();
     let labeled = match profile.remote() {
         Some(_) => action_button("current-update", cx)
-            .icon(Icon::new(IconName::RefreshCw))
+            .icon(Icon::new(AppIcon::Refresh))
             .label("立即更新")
             .loading(updating)
             .disabled(updating)
             .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.update_remote(id, true, cx))),
         None => action_button("current-content", cx)
-            .icon(Icon::new(AnyIcon::Braces))
+            .icon(Icon::new(AppIcon::Braces))
             .label(if profile.editable() { "编辑内容" } else { "查看内容" })
             .on_click(move |_, window, cx| open_content(model_.clone(), id, window, cx)),
     };
@@ -127,7 +131,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
     let edit = (!profile.builtin).then(|| {
         quiet_button("current-edit", cx)
             .accessibility_label("编辑")
-            .icon(Icon::new(AnyIcon::Pencil))
+            .icon(Icon::new(AppIcon::Pencil))
             .tooltip("编辑")
             .on_click(move |_, window, cx| open_edit(model_.clone(), id, window, cx))
     });
@@ -135,7 +139,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
     let content = profile.remote().is_some().then(|| {
         quiet_button("current-view", cx)
             .accessibility_label("内容")
-            .icon(Icon::new(AnyIcon::Braces))
+            .icon(Icon::new(AppIcon::Braces))
             .tooltip("查看内容")
             .on_click(move |_, window, cx| open_content(model_.clone(), id, window, cx))
     });
@@ -144,16 +148,16 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
         .px_5()
         .py_4()
         .gap_3p5()
-        .child(glow)
+        .child(hero)
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .gap_1()
+                .gap_0p5()
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(div().min_w_0().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).truncate().child(name.clone()))
+                        .child(div().min_w_0().text_size(px(16.5)).font_weight(FontWeight::SEMIBOLD).truncate().child(name.clone()))
                         .children(running),
                 )
                 .child(source(m, profile, theme)),
@@ -169,11 +173,11 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
                 .child(menu(model, profile, "current", None, cx)),
         );
 
-    let line = div().flex_shrink_0().h(px(1.)).bg(hairline(theme));
+    let line = div().mx_5().flex_shrink_0().h(px(1.)).bg(hairline(theme));
     let body = preview.map(|preview| match &preview.outline {
         Ok(outline) => v_flex()
             .child(line)
-            .child(strip(&outline.summary(), preview_view.read(cx).tile(), preview_view, theme))
+            .child(div().px_0p5().child(strip(&outline.summary(), preview_view.read(cx).tile(), preview_view, theme)))
             .children(match &preview.check {
                 Some(Err(error)) => Some(div().pt_3().child(problem("sing-box check", error, theme))),
                 _ => None,
@@ -251,23 +255,23 @@ fn others(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &App) -> AnyEleme
     let model_ = model.clone();
     let update_all = remotes().next().is_some().then(|| {
         quiet_button("update-all", cx)
-            .h(px(28.))
+            .h(px(29.))
             .px_2p5()
-            .icon(Icon::new(IconName::RefreshCw))
+            .icon(Icon::new(AppIcon::Refresh))
             .label("全部更新")
             .disabled(remotes().all(|p| m.updates.is_updating(p.id)))
             .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.update_all(cx)))
     });
     let model_ = model.clone();
     let import = quiet_button("import", cx)
-        .h(px(28.))
+        .h(px(29.))
         .px_2p5()
-        .icon(Icon::new(AnyIcon::FileDown))
+        .icon(Icon::new(AppIcon::Import))
         .label("导入文件…")
         .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.import(cx)));
     let model_ = model.clone();
     let new = action_button("new", cx)
-        .icon(IconName::Plus)
+        .icon(Icon::new(AppIcon::Plus))
         .label("新建配置")
         .on_click(move |_, window, cx| open_new(model_.clone(), window, cx));
 
@@ -308,7 +312,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, index: usize, visibl
     let failure = m.updates.error(id);
     let name: SharedString = profile.name.clone().into();
     let group = SharedString::from(format!("profile-row-{index}"));
-    let (icon, color) = kind_icon(profile);
+    let (icon, color) = row_icon(profile);
 
     // Where it comes from, then how much it holds, once summarized.
     let kind = format::profile_kind(profile);
@@ -356,7 +360,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, index: usize, visibl
     let update = profile.remote().is_some().then(|| {
         quiet_button(("profile-update", index), cx)
             .accessibility_label("更新")
-            .icon(Icon::new(IconName::RefreshCw))
+            .icon(Icon::new(AppIcon::Refresh))
             .tooltip("立即更新")
             .loading(updating)
             .disabled(updating)
@@ -378,14 +382,14 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, index: usize, visibl
             let dragged = DraggedProfile { id, index, profile: profile.clone() };
             el.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| DragPreview(dragged.profile.clone())))
         })
-        .child(tile_icon(icon, color, ROW_ICON))
+        .child(badge(icon, color, ROW_ICON))
         .child(
             h_flex()
                 .flex_1()
                 .min_w_0()
                 .items_baseline()
                 .gap_2p5()
-                .child(div().flex_shrink_0().max_w(px(240.)).text_sm().font_weight(FontWeight::MEDIUM).truncate().child(name.clone()))
+                .child(div().flex_shrink_0().max_w(px(240.)).text_size(px(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(name.clone()))
                 .child(div().min_w_0().text_xs().text_color(muted).truncate().child(digest)),
         )
         .children(status);
@@ -394,14 +398,14 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, index: usize, visibl
     let edit = (!profile.builtin).then(|| {
         quiet_button(("profile-edit", index), cx)
             .accessibility_label("编辑")
-            .icon(Icon::new(AnyIcon::Pencil))
+            .icon(Icon::new(AppIcon::Pencil))
             .tooltip("编辑")
             .on_click(move |_, window, cx| open_edit(model_.clone(), id, window, cx))
     });
     let model_ = model.clone();
     let content = quiet_button(("profile-content", index), cx)
         .accessibility_label("内容")
-        .icon(Icon::new(AnyIcon::Braces))
+        .icon(Icon::new(AppIcon::Braces))
         .tooltip(if profile.editable() { "编辑内容" } else { "查看内容" })
         .on_click(move |_, window, cx| open_content(model_.clone(), id, window, cx));
 
@@ -419,8 +423,8 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, index: usize, visibl
         .px_3()
         .gap_2p5()
         .rounded(px(ROW_RADIUS))
-        .hover(|s| s.bg(theme.foreground.opacity(0.035)))
-        .active(|s| s.bg(theme.foreground.opacity(0.06)))
+        .hover(|s| s.bg(theme.list_hover))
+        .active(|s| s.bg(theme.foreground.opacity(0.055)))
         .when(!profile.builtin, |el| {
             let model = model.clone();
             el.drag_over::<DraggedProfile>(move |style, dragged, _, _| {
@@ -468,7 +472,7 @@ fn menu(model: &Entity<Model>, profile: &Profile, at: &'static str, moves: Optio
     let model = model.clone();
     quiet_button(SharedString::from(format!("profile-menu-{at}-{id}")), cx)
         .accessibility_label("更多")
-        .icon(Icon::new(IconName::Ellipsis))
+        .icon(Icon::new(AppIcon::DotsThree))
         .tooltip("更多")
         .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, cx| {
             let deleting_running = model.read(cx).running() && model.read(cx).settings.selected == Some(id);
@@ -493,7 +497,7 @@ fn menu(model: &Entity<Model>, profile: &Profile, at: &'static str, moves: Optio
                 .when(!builtin && id != DEFAULT_ID, |menu| {
                     let menu = menu.item(action(
                         if cfg!(windows) { "在资源管理器中显示" } else { "在 Finder 中显示" },
-                        Icon::new(AnyIcon::FolderOpen),
+                        Icon::new(AppIcon::ChooseFile),
                         Box::new(|m, id, _, cx| m.update(cx, |m, cx| m.reveal_profile(id, cx))),
                     ));
                     let menu = match moves {
@@ -503,7 +507,7 @@ fn menu(model: &Entity<Model>, profile: &Profile, at: &'static str, moves: Optio
                             .item(place("下移", Icon::new(AnyIcon::ArrowDown), down)),
                         None => menu,
                     };
-                    menu.separator().item(action("删除…", Icon::new(AnyIcon::Trash), Box::new(|m, id, w, cx| confirm_remove(m.clone(), id, w, cx))).disabled(deleting_running))
+                    menu.separator().item(action("删除…", Icon::new(AppIcon::Delete), Box::new(|m, id, w, cx| confirm_remove(m.clone(), id, w, cx))).disabled(deleting_running))
                 })
         })
 }

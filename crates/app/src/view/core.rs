@@ -11,7 +11,7 @@ use gpui_kit::{
     px,
 };
 
-use super::widgets::{ALERT_HEIGHT, AnyIcon, amber_color, centered_top, danger_button, section_header, setting_card, setting_row, sky_color, tag};
+use super::widgets::{ALERT_HEIGHT, amber_color, centered_top, danger_button, section_header, setting_card, setting_row, sky_color, tag};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -63,7 +63,7 @@ fn work_dir(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement
     let path = known.map_or_else(|| installer::installed_core_dir().display().to_string(), |d| d.path.clone());
     let model_ = model.clone();
     let clean = danger_button("clean-work-dir")
-        .icon(Icon::new(AnyIcon::Trash))
+        .icon(Icon::new(AppIcon::Delete))
         .label("清空…")
         .disabled(known.is_none() || m.busy)
         .on_click(move |_, window, cx| confirm_clean(model_.clone(), window, cx));
@@ -71,7 +71,7 @@ fn work_dir(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement
         .id("core-work-dir")
         .role(Role::Group)
         .aria_label("工作目录")
-        .child(section_header(AnyIcon::FolderOpen, amber_color(), "工作目录", None))
+        .child(section_header(AppIcon::ChooseFile, amber_color(), "工作目录", None))
         .child(
             h_flex()
                 .min_h(px(42.))

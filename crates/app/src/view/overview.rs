@@ -5,13 +5,13 @@ use app_state::{format, installer};
 use app_state::helper::Connection;
 use app_state::profiles::Profile;
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::component::{Icon, IconName, Theme, h_flex, v_flex};
+use gpui_kit::component::{Icon, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::widgets::{AnyIcon, badge, big_button, card, inbound_color, sky_color, tile_icon};
+use super::widgets::{badge, big_button, card, inbound_color, recessed_border, sky_color};
 use super::dashboard;
 use super::preview::PreviewView;
 use super::{MainView, Page, profile_picker};
@@ -21,7 +21,7 @@ use crate::model::Model;
 /// The onboarding panel of what the helper does and Install.
 const PANEL_WIDTH: f32 = 340.;
 /// The icons of the stopped state's rows.
-const ROW_ICON: f32 = 28.;
+const ROW_ICON: f32 = 30.;
 /// The controls at the end of those rows.
 const CONTROL_WIDTH: f32 = 240.;
 
@@ -53,15 +53,15 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         _ => None,
     };
     let (icon, color, title, action, operation) = match &m.connection {
-        Connection::Connecting => (AnyIcon::ShieldCheck, sky_color(), "GPUI-Box Helper 连接中…", "重新安装", "重新安装 GPUI-Box Helper"),
-        Connection::Unreachable(_) => (AnyIcon::TriangleAlert, theme.warning, "GPUI-Box Helper 未连接", "重新安装", "重新安装 GPUI-Box Helper"),
-        Connection::Outdated { .. } => (AnyIcon::TriangleAlert, theme.warning, "GPUI-Box Helper 需要更新", "更新", "更新 GPUI-Box Helper"),
-        _ => (AnyIcon::ShieldCheck, sky_color(), "安装 GPUI-Box Helper", "安装", "安装 GPUI-Box Helper"),
+        Connection::Connecting => (AppIcon::System, sky_color(), "GPUI-Box Helper 连接中…", "重新安装", "重新安装 GPUI-Box Helper"),
+        Connection::Unreachable(_) => (AppIcon::Warning, theme.warning, "GPUI-Box Helper 未连接", "重新安装", "重新安装 GPUI-Box Helper"),
+        Connection::Outdated { .. } => (AppIcon::Warning, theme.warning, "GPUI-Box Helper 需要更新", "更新", "更新 GPUI-Box Helper"),
+        _ => (AppIcon::System, sky_color(), "安装 GPUI-Box Helper", "安装", "安装 GPUI-Box Helper"),
     };
     let label = if m.helper_action == Some(crate::model::HelperAction::Install) { "安装中…" } else { action };
     let can_install = m.helper_action.is_none() && m.bundled.is_some() && !matches!(m.connection, Connection::Connecting);
     let model = model.clone();
-    let install = big_button(AnyIcon::Download, label, can_install)
+    let install = big_button(AppIcon::Import, label, can_install)
         .id("install-helper")
         .role(Role::Button)
         .aria_label(label)
@@ -131,19 +131,19 @@ fn stopped(
 /// on the core page).
 fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView>) -> impl IntoElement {
     let muted = theme.muted_foreground;
-    let row = |icon: Icon, color: Hsla, title: &'static str, detail: SharedString, control: AnyElement| {
+    let row = |icon: AppIcon, color: Hsla, title: &'static str, detail: SharedString, control: AnyElement| {
         h_flex()
-            .min_h(px(64.))
-            .px_4()
+            .min_h(px(62.))
+            .px(px(18.))
             .py_3()
             .gap_3()
-            .child(tile_icon(icon, color, ROW_ICON))
+            .child(badge(icon, color, ROW_ICON))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .gap_0p5()
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
+                    .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(div().text_xs().text_color(muted).truncate().child(detail)),
             )
             .child(div().flex_shrink_0().child(control))
@@ -177,34 +177,36 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
             .rounded_sm()
             .cursor_pointer()
             .text_color(muted)
-            .hover(|s| s.bg(theme.foreground.opacity(0.06)))
+            .hover(|s| s.bg(theme.foreground.opacity(0.06)).text_color(theme.foreground))
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(address.clone()));
             })
-            .child(Icon::new(IconName::Copy).size(px(13.)))
+            .child(Icon::new(AppIcon::Copy).size(px(13.5)))
     };
     // Same width and height as the profile trigger above it, recessed to read as a value slot.
     let port = h_flex()
         .w(px(CONTROL_WIDTH))
-        .h(px(34.))
+        .h(px(32.))
         .pl_3()
-        .pr_1p5()
-        .rounded(px(super::widgets::TILE_RADIUS))
+        .pr_2()
+        .rounded(px(8.))
         .bg(super::widgets::node_background(theme))
-        .text_sm()
+        .border_1()
+        .border_color(recessed_border(theme))
+        .text_size(px(12.5))
         .font_family(theme.mono_font_family.clone())
-        .text_color(theme.foreground.opacity(0.9))
+        .text_color(theme.foreground.opacity(0.92))
         .child(div().flex_1().min_w_0().truncate().child(address))
         .child(copy)
         .into_any_element();
-    let proxy = row(Icon::new(AnyIcon::EthernetPort), inbound_color(), "系统代理", detail, port)
+    let proxy = row(AppIcon::Globe, inbound_color(), "系统代理", detail, port)
         .id("local-proxy")
         .role(Role::Button)
         .aria_label("系统代理设置")
         .cursor_pointer()
         .rounded_b(px(super::widgets::CARD_RADIUS))
-        .hover(|s| s.bg(theme.foreground.opacity(0.025)))
+        .hover(|s| s.bg(theme.foreground.opacity(0.02)))
         .on_click(cx.listener(|this, _, window, cx| this.show_page(Page::Network, window, cx)));
 
     card(theme)
@@ -213,8 +215,9 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
         .aria_label("启动设置")
         .p_0()
         .gap_0()
-        .child(row(Icon::new(AppIcon::LocalProfile), sky_color(), "当前配置", summary, profile))
-        .child(div().h(px(1.)).bg(super::widgets::hairline(theme)))
+        .overflow_hidden()
+        .child(row(AppIcon::LocalProfile, sky_color(), "当前配置", summary, profile))
+        .child(div().mx(px(18.)).h(px(1.)).bg(super::widgets::hairline(theme)))
         .child(proxy)
 }
 

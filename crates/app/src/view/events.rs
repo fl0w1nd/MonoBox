@@ -12,7 +12,8 @@ use gpui_kit::{
 };
 
 use super::details::{self, Details};
-use super::widgets::{AnyIcon, dot, halo_dot};
+use super::widgets::{dot, halo_dot};
+use crate::assets::AppIcon;
 use crate::model::Model;
 
 const WIDTH: f32 = 400.;
@@ -41,10 +42,10 @@ fn trigger(any: bool, unread: usize, open: bool, cx: &App) -> impl IntoElement {
     let (label, indicator, bg, border, text_color, weight): (SharedString, AnyElement, _, _, _, _) = match unread {
         0 => (
             if any { "事件" } else { "无事件" }.into(),
-            dot(theme.muted_foreground.opacity(0.55)).size(px(5.)).into_any_element(),
-            theme.foreground.opacity(if open { 0.07 } else { 0.032 }),
-            theme.foreground.opacity(0.04),
-            theme.muted_foreground.opacity(0.88),
+            dot(theme.muted_foreground.opacity(0.6)).size(px(5.)).into_any_element(),
+            theme.foreground.opacity(if open { 0.075 } else { 0.042 }),
+            theme.transparent,
+            theme.muted_foreground,
             FontWeight::MEDIUM,
         ),
         n => (
@@ -131,7 +132,7 @@ fn row(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, index: usize, 
             let _ = popover.update(cx, |p, cx| p.dismiss(window, cx));
             details::open(model.clone(), details.clone(), window, cx);
         })
-        .child(div().pt(px(2.)).flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AnyIcon::TriangleAlert).size(px(14.))))
+        .child(div().pt(px(2.)).flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AppIcon::Warning).size(px(14.))))
         .child(
             v_flex()
                 .flex_1()

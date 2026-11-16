@@ -17,7 +17,8 @@ use gpui_kit::{
 };
 
 use super::picker::{Picker, PickerItem};
-use super::widgets::{self, AnyIcon};
+use super::widgets;
+use crate::assets::AppIcon;
 use crate::model::Model;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -206,7 +207,7 @@ impl ConnectionsView {
         let view = cx.entity().downgrade();
         Picker::new(
             "connection-sort",
-            move |open, cx| widgets::menu_trigger("sort-trigger", "排序", AnyIcon::ArrowDownWideNarrow, current, open, cx).into_any_element(),
+            move |open, cx| widgets::menu_trigger("sort-trigger", "排序", AppIcon::Sort, current, open, cx).into_any_element(),
             move |name, _, cx| {
                 let Some(&(sort, ..)) = SORTS.iter().find(|(_, n, _)| *n == name.as_ref()) else { return };
                 view.update(cx, |this, cx| {

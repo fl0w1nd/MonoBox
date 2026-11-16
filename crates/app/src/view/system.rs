@@ -8,8 +8,7 @@ use app_state::helper::Connection;
 use app_state::events::Logs;
 use app_state::{format, installer};
 use app_state::profiles::{MenuBarRate, QuitAction};
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable, Icon, IconName, Theme, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
@@ -19,7 +18,7 @@ use gpui_kit::{
 
 use super::details::{self, Details, log_dir};
 use super::widgets::{
-    AnyIcon, Segmented, action_button, plain_switch, amber_color, danger_button, down_color, halo_dot, primary_button, section_header,
+    Segmented, TactileSwitch, action_button, amber_color, danger_button, down_color, halo_dot, primary_button, section_header,
     setting_card, setting_row, sky_color, teal_color,
 };
 use crate::assets::AppIcon;
@@ -49,7 +48,7 @@ fn quit(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
         .id("quit")
         .role(Role::Group)
         .aria_label("退出")
-        .child(section_header(AnyIcon::Power, amber_color(), "退出", None))
+        .child(section_header(AppIcon::Power, amber_color(), "退出", None))
         .child(setting_row("核心运行时", control, theme))
 }
 
@@ -62,16 +61,16 @@ fn menu_bar(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement
     let title = if cfg!(target_os = "macos") { "菜单栏" } else { "托盘" };
     let selection = {
         let model = model.clone();
-        plain_switch(Switch::new("tray-selection").checked(m.settings.tray_selection).accessibility_label("策略组当前节点").on_click(move |on: &bool, _, cx| {
+        TactileSwitch::new("tray-selection").checked(m.settings.tray_selection).accessibility_label("策略组当前节点").on_click(move |on: &bool, _, cx| {
             let on = *on;
             model.update(cx, |m, cx| m.set_tray_selection(on, cx));
-        }))
+        })
     };
     setting_card(theme)
         .id("menu-bar")
         .role(Role::Group)
         .aria_label(title)
-        .child(section_header(AnyIcon::PanelTop, down_color(), title, None))
+        .child(section_header(AppIcon::AppWindow, down_color(), title, None))
         .when(cfg!(target_os = "macos"), |el| {
             let selected = MENU_BAR_RATES.iter().position(|(rate, _)| *rate == m.settings.menu_bar_rate).unwrap_or(0);
             let model = model.clone();
@@ -140,7 +139,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
     let install = if needs_primary {
         primary_button("helper-install")
     } else {
-        action_button("helper-install", cx).icon(Icon::new(IconName::RefreshCw))
+        action_button("helper-install", cx).icon(Icon::new(AppIcon::Refresh))
     }
     .label(match (installed, update) {
         (false, _) => "安装",
@@ -153,14 +152,14 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
 
     let model_ = model.clone();
     let restart = action_button("helper-restart", cx)
-        .icon(Icon::new(IconName::RefreshCw))
+        .icon(Icon::new(AppIcon::Refresh))
         .label("重启")
         .loading(m.helper_action == Some(HelperAction::Restart))
         .disabled(busy)
         .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.restart_helper(cx)));
     let model_ = model.clone();
     let uninstall = danger_button("helper-uninstall")
-        .icon(Icon::new(AnyIcon::Trash))
+        .icon(Icon::new(AppIcon::Delete))
         .label("卸载…")
         .loading(m.helper_action == Some(HelperAction::Uninstall))
         .disabled(busy)
@@ -179,7 +178,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .id("helper")
         .role(Role::Group)
         .aria_label("GPUI-Box Helper")
-        .child(section_header(AnyIcon::ShieldCheck, sky_color(), "GPUI-Box Helper", Some(status_pill)))
+        .child(section_header(AppIcon::System, sky_color(), "GPUI-Box Helper", Some(status_pill)))
         .child(setting_row("Helper 版本", value(version), theme))
         .child(setting_row(
             "安装位置",
@@ -217,9 +216,9 @@ fn logs(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> 
                     .child(div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground).child(shown))
                     .child(
                         action_button(id, cx)
-                            .h(px(26.))
-                            .px_2()
-                            .icon(Icon::new(IconName::FolderOpen))
+                            .h(px(27.))
+                            .px_2p5()
+                            .icon(Icon::new(AppIcon::ChooseFile))
                             .label("显示")
                             .on_click(move |_, _, cx| model.update(cx, |m, cx| m.reveal(dir.clone(), cx))),
                     ),

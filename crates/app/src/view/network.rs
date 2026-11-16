@@ -4,24 +4,23 @@
 use app_state::profiles::{self, DnsMode, Family, Overrides, TunOverrides};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable, Icon, IconName, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Role,
+    AnyElement, App, AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use super::MainView;
 use super::picker::{self, Picker, PickerItem};
 use super::widgets::{
-    AnyIcon, action_button, inbound_color, plain_switch, quiet_button, section_header, setting_card, setting_row,
-    text_input, up_color,
+    TactileSwitch, action_button, inbound_color, quiet_button, recessed_border, section_header, setting_card,
+    setting_row, sky_color, text_input, up_color,
 };
+use crate::assets::AppIcon;
 use crate::model::Model;
 
-const FIELD_WIDTH: f32 = 220.;
-const SECRET_WIDTH: f32 = 280.;
+const CONTROL_WIDTH: f32 = 256.;
 
 pub fn network(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &App) -> AnyElement {
     v_flex()
@@ -197,7 +196,7 @@ fn none_or_joined(list: &[String]) -> String {
 }
 
 fn copy_button(id: &'static str, text: String, cx: &App) -> Button {
-    quiet_button(id, cx).accessibility_label("复制").xsmall().icon(Icon::new(IconName::Copy)).on_click(move |_, _, cx| {
+    quiet_button(id, cx).accessibility_label("复制").xsmall().icon(Icon::new(AppIcon::Copy)).on_click(move |_, _, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
     })
 }
@@ -211,13 +210,16 @@ fn addresses(id: &'static str, scheme: &str, port: u16, lan_ip: Option<std::net:
     v_flex().items_end().gap_1p5().children(list.into_iter().enumerate().map(|(i, address)| {
         h_flex()
             .id((id, i))
-            .h(px(28.))
+            .w(px(CONTROL_WIDTH))
+            .h(px(29.))
             .pl_2p5()
             .pr_1()
             .gap_1p5()
-            .rounded(px(super::widgets::TILE_RADIUS))
+            .rounded(px(7.))
             .bg(super::widgets::node_background(theme))
-            .child(div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(address.clone()))
+            .border_1()
+            .border_color(recessed_border(theme))
+            .child(div().flex_1().min_w_0().truncate().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(address.clone()))
             .child(copy_button(if i == 0 { "copy-local" } else { "copy-lan" }, address, cx))
     }))
 }
@@ -225,24 +227,24 @@ fn addresses(id: &'static str, scheme: &str, port: u16, lan_ip: Option<std::net:
 /// Values one per line, in the mono face.
 fn facts(values: &[String], theme: &Theme) -> impl IntoElement {
     v_flex().items_end().gap_0p5().children(values.iter().map(|value| {
-        div().text_xs().font_family(theme.mono_font_family.clone()).child(value.clone())
+        div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.foreground.opacity(0.88)).child(value.clone())
     }))
 }
 
-fn switch(id: &'static str, label: &'static str, on: bool, model: &Entity<Model>, set: fn(&mut Overrides, bool)) -> Div {
+fn switch(id: &'static str, label: &'static str, on: bool, model: &Entity<Model>, set: fn(&mut Overrides, bool)) -> TactileSwitch {
     let model = model.clone();
-    plain_switch(Switch::new(id).checked(on).accessibility_label(label).on_click(move |on: &bool, _, cx| {
+    TactileSwitch::new(id).checked(on).accessibility_label(label).on_click(move |on: &bool, _, cx| {
         let on = *on;
         model.update(cx, |m, cx| m.set_overrides(|o| set(o, on), cx));
-    }))
+    })
 }
 
-fn tun_switch(id: &'static str, label: &'static str, on: bool, m: &Model, model: &Entity<Model>, set: fn(&mut TunOverrides, bool)) -> Div {
+fn tun_switch(id: &'static str, label: &'static str, on: bool, m: &Model, model: &Entity<Model>, set: fn(&mut TunOverrides, bool)) -> TactileSwitch {
     let model = model.clone();
-    plain_switch(Switch::new(id).checked(on).accessibility_label(label).disabled(m.busy).on_click(move |on: &bool, _, cx| {
+    TactileSwitch::new(id).checked(on).accessibility_label(label).disabled(m.busy).on_click(move |on: &bool, _, cx| {
         let on = *on;
         model.update(cx, |m, cx| m.set_tun_overrides(|t| set(t, on), cx));
-    }))
+    })
 }
 
 const UNSET: &str = "不设置";
@@ -256,14 +258,14 @@ fn dns_mode_picker(model: &Entity<Model>, m: &Model) -> Picker {
     let model = model.clone();
     Picker::new(
         "tun-dns-mode",
-        move |open, cx| picker::field("DNS 模式", AnyIcon::Globe, mode_label(current), open, cx).into_any_element(),
+        move |open, cx| picker::field("DNS 模式", AppIcon::Globe, mode_label(current), open, cx).into_any_element(),
         move |value, _, cx| {
             let mode = DnsMode::parse(value);
             model.update(cx, |m, cx| m.set_tun_overrides(|t| t.dns_mode = mode, cx));
         },
     )
     .title("DNS 模式")
-    .width(px(FIELD_WIDTH))
+    .width(px(CONTROL_WIDTH))
     .selected(Some(mode_label(current)))
     .items(std::iter::once(None).chain(DnsMode::ALL.map(Some)).map(|mode| PickerItem::new(mode_label(mode))))
 }
@@ -274,12 +276,12 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
     let running = m.running_tun();
     // The settings of the running tun inbound, when there is one.
     let applied = running.and(m.running_overrides()).and_then(|r| r.tun.as_ref());
-    let prefix_input = |state, label| div().w(px(SECRET_WIDTH)).child(text_input(state, cx).aria_label(label).font_family(theme.mono_font_family.clone()).text_xs());
+    let prefix_input = |state, label| div().w(px(CONTROL_WIDTH)).child(text_input(state, cx).aria_label(label).font_family(theme.mono_font_family.clone()).text_xs());
     let mut card = setting_card(theme)
         .id("tun")
         .role(Role::Group)
         .aria_label("虚拟网卡")
-        .child(section_header(AnyIcon::Cable, inbound_color(), "虚拟网卡", None))
+        .child(section_header(AppIcon::Plugs, inbound_color(), "虚拟网卡", None))
         .child(setting(
             "地址",
             v_flex().gap_1p5().child(prefix_input(&inputs.tun_ipv4, "IPv4 地址")).child(prefix_input(&inputs.tun_ipv6, "IPv6 地址")),
@@ -287,7 +289,7 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
             theme,
         ))
         // The runtime config always has it, whatever the profile says.
-        .child(setting_row("自动路由", plain_switch(Switch::new("tun-auto-route").checked(true).disabled(true).accessibility_label("自动路由")), theme))
+        .child(setting_row("自动路由", TactileSwitch::new("tun-auto-route").checked(true).disabled(true).accessibility_label("自动路由"), theme))
         .when(cfg!(windows), |card| {
             card.child(setting(
                 "严格路由",
@@ -310,7 +312,7 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         )))
         .child(setting(
             "DNS 模式",
-            div().w(px(FIELD_WIDTH)).child(dns_mode_picker(model, m)),
+            div().w(px(CONTROL_WIDTH)).child(dns_mode_picker(model, m)),
             // Unset, the core runs what the profile says: not a difference.
             running
                 .and_then(|t| helper_api::dns_mode(t.dns_mode()))
@@ -339,11 +341,11 @@ fn local_proxy(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme,
         .id("local-proxy")
         .role(Role::Group)
         .aria_label("系统代理")
-        .child(section_header(AnyIcon::EthernetPort, inbound_color(), "系统代理", None))
+        .child(section_header(AppIcon::Globe, sky_color(), "系统代理", None))
         .child(setting_row("地址", addresses("proxy-address", "", port, lan_ip, theme, cx), theme))
         .child(setting(
             "端口",
-            div().w(px(FIELD_WIDTH)).child(text_input(&inputs.proxy_port, cx).aria_label("系统代理端口")),
+            div().w(px(CONTROL_WIDTH)).child(text_input(&inputs.proxy_port, cx).aria_label("系统代理端口").font_family(theme.mono_font_family.clone()).text_xs()),
             running.filter(|r| r.proxy_port as u16 != m.preferred_proxy_port()).map(|r| r.proxy_port.to_string()),
             theme,
         ))
@@ -364,7 +366,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
     let regenerate = {
         let (model, secret) = (model.clone(), inputs.api_secret.clone());
         action_button("new-secret", cx)
-            .icon(Icon::new(IconName::RefreshCw))
+            .icon(Icon::new(AppIcon::Refresh))
             .label("重新生成")
             .on_click(move |_, window, cx| {
                 let new = profiles::new_secret();
@@ -375,7 +377,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
     let secret = h_flex()
         .gap_1p5()
         .child(
-            div().w(px(SECRET_WIDTH)).child(
+            div().w(px(CONTROL_WIDTH)).child(
                 text_input(&inputs.api_secret, cx)
                     .aria_label("密钥")
                     .font_family(theme.mono_font_family.clone())
@@ -386,9 +388,9 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         .child(
             action_button("copy-secret", cx)
                 .accessibility_label("复制")
-                .w(px(28.))
+                .w(px(29.))
                 .px_0()
-                .icon(Icon::new(IconName::Copy))
+                .icon(Icon::new(AppIcon::Copy))
                 .tooltip("复制密钥")
                 .on_click({
                     let text = o.api.secret.clone();
@@ -402,11 +404,11 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         .id("api")
         .role(Role::Group)
         .aria_label("API")
-        .child(section_header(AnyIcon::Globe, up_color(), "API", None))
+        .child(section_header(AppIcon::Key, up_color(), "API", None))
         .child(setting_row("地址", addresses("api-address", "http://", port, lan_ip, theme, cx), theme))
         .child(setting(
             "端口",
-            div().w(px(FIELD_WIDTH)).child(text_input(&inputs.api_port, cx).aria_label("API 端口")),
+            div().w(px(CONTROL_WIDTH)).child(text_input(&inputs.api_port, cx).aria_label("API 端口").font_family(theme.mono_font_family.clone()).text_xs()),
             running.filter(|r| r.api_port as u16 != m.preferred_api_port()).map(|r| r.api_port.to_string()),
             theme,
         ))
@@ -424,7 +426,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         ))
         .child(setting(
             "允许的来源",
-            div().w(px(FIELD_WIDTH)).child(text_input(&inputs.api_origin, cx).aria_label("允许的来源")),
+            div().w(px(CONTROL_WIDTH)).child(text_input(&inputs.api_origin, cx).aria_label("允许的来源").font_family(theme.mono_font_family.clone()).text_xs()),
             running.filter(|r| r.api_allow_origin != o.api.allow_origin).map(|r| none_or_joined(&r.api_allow_origin)),
             theme,
         ))

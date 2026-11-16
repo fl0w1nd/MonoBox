@@ -9,7 +9,6 @@ use app_state::profiles::{self, DEFAULT_INTERVAL_MINUTES, MIN_INTERVAL_MINUTES, 
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, InputState};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, WindowExt, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, IntoElement, ParentElement, PathPromptOptions, Render,
@@ -17,7 +16,7 @@ use gpui_kit::{
 };
 
 use super::widgets::{
-    ALERT_HEIGHT, AnyIcon, DIALOG_CHROME, Segmented, action_button, centered_top, measure, plain_switch, primary_button,
+    ALERT_HEIGHT, DIALOG_CHROME, Segmented, TactileSwitch, action_button, centered_top, measure, primary_button,
     text_input,
 };
 use crate::assets::AppIcon;
@@ -337,7 +336,7 @@ impl ProfileForm {
 
     fn remote_fields(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let this = cx.entity();
-        let switch = Switch::new("auto-update")
+        let switch = TactileSwitch::new("auto-update")
             .checked(self.auto_update)
             .accessibility_label("自动更新")
             .on_click(move |on, _, cx| {
@@ -355,7 +354,7 @@ impl ProfileForm {
             field("URL", v_flex().gap_1().child(text_input(&self.url, cx).aria_label("URL")).children(self.missing_url.then(|| {
                 div().text_xs().text_color(cx.theme().danger).child("缺少 URL")
             })), cx).into_any_element(),
-            field("自动更新", h_flex().child(plain_switch(switch)), cx).into_any_element(),
+            field("自动更新", h_flex().child(switch), cx).into_any_element(),
             field("更新间隔", interval, cx).into_any_element(),
         ];
         let status = self.editing.and_then(|id| {
@@ -389,7 +388,7 @@ impl ProfileForm {
         let content = self.editing.map(|id| {
             let model = self.model.clone();
             action_button("profile-content", cx)
-                .icon(Icon::new(AnyIcon::Braces))
+                .icon(Icon::new(AppIcon::Braces))
                 .label(if self.remote { "查看内容…" } else { "编辑内容…" })
                 .on_click(move |_, window, cx| open_content(model.clone(), id, window, cx))
         });

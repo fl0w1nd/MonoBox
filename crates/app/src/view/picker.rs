@@ -18,6 +18,8 @@ use gpui_kit::{
     div, px,
 };
 
+use crate::assets::AppIcon;
+
 const ENTER: Duration = Duration::from_millis(160);
 /// How far above its resting place the surface starts.
 const TRAVEL: f32 = -6.;
@@ -235,26 +237,28 @@ impl RenderOnce for Picker {
     }
 }
 
-/// A field-like trigger on a white card: an icon, the current value and an up-down chevron on the
-/// card's grey. Open, it takes the focus ring.
+/// A raised trigger on a card: an icon, the current value and an up-down chevron on a crisp
+/// button-like surface. Open, it takes the focus ring.
 pub fn field(name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedString>, open: bool, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
     let theme = cx.theme();
-    let fill = super::widgets::node_background(theme);
+    let hover_bg = super::widgets::raised_hover(theme);
+    let hover_border = super::widgets::control_border_hover(theme);
     h_flex()
         .id("picker-field")
         .role(Role::ComboBox)
         .aria_label(name)
         .w_full()
-        .h(px(34.))
-        .px_3()
+        .h(px(29.))
+        .px_2p5()
         .gap_2()
-        .rounded(px(super::widgets::TILE_RADIUS))
+        .rounded(px(7.))
         .border_1()
-        .border_color(if open { theme.ring } else { fill })
-        .bg(fill)
+        .border_color(if open { theme.ring } else { super::widgets::control_border(theme) })
+        .bg(super::widgets::raised_background(theme))
+        .shadow(super::widgets::raised_shadow(theme))
         .cursor_pointer()
-        .hover(|s| s.bg(fill.blend(theme.foreground.opacity(0.04))))
-        .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(icon).size(px(15.))))
-        .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(label.into()))
-        .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(IconName::ChevronsUpDown).size(px(14.))))
+        .when(!open, |el| el.hover(move |s| s.bg(hover_bg).border_color(hover_border)))
+        .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(icon).size(px(14.))))
+        .child(div().flex_1().min_w_0().text_size(px(13.)).font_weight(FontWeight::MEDIUM).truncate().child(label.into()))
+        .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AppIcon::CaretUpDown).size(px(13.))))
 }

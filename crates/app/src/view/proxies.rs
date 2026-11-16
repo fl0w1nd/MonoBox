@@ -9,14 +9,18 @@ use std::rc::Rc;
 use app_state::core::{Group, Item, Snapshot};
 use app_state::format;
 use gpui_kit::component::dialog::DialogEntrance;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Theme, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnimationExt, AnyElement, App, AppContext, Context, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
     Render, Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Window, canvas, div, px, radians,
 };
 
-use super::widgets::{AnyIcon, card, centered_top, delay_color, measure, quiet_button, ui_spring};
+use super::widgets::{
+    AnyIcon, card, card_border, card_shadow, centered_top, control_border_hover, delay_color, measure, quiet_button,
+    recessed_border, sky_color, tint, ui_spring,
+};
+use crate::assets::AppIcon;
 use crate::model::Model;
 
 /// The narrowest a node card gets before the grid drops a column.
@@ -111,7 +115,7 @@ fn group(
         .p_1()
         .rounded_md()
         .text_color(theme.primary)
-        .child(Icon::new(AnyIcon::Zap).size(px(16.)))
+        .child(Icon::new(AppIcon::Lightning).size(px(16.)))
         .when(testing, |el| el.opacity(0.35))
         .when(!testing, |el| {
             el.cursor_pointer().hover(|s| s.bg(theme.list_hover)).on_click(move |_, _, cx| {
@@ -159,7 +163,7 @@ fn group(
         )
         .child(test)
         .child(div().flex_shrink_0().p_1().text_color(muted).with_spring(spring_id("fold-chevron"), fold(), |el, v| {
-            el.child(Icon::new(IconName::ChevronDown).size(px(16.)).rotate(radians(std::f32::consts::PI * v.clamp(0., 1.))))
+            el.child(Icon::new(AppIcon::CaretDown).size(px(15.)).rotate(radians(std::f32::consts::PI * v.clamp(0., 1.))))
         }));
 
     // Both bodies stay laid out, stacked, so each keeps a measured height; the box between them
@@ -175,7 +179,7 @@ fn group(
             g.items
                 .iter()
                 .enumerate()
-                .map(|(j, item)| node(model, SharedString::from(format!("node-{i}-{j}")), g, item, theme)),
+                .map(|(j, item)| node(model, SharedString::from(format!("node-{i}-{j}")), g, item, false, theme)),
         );
     let dots = h_flex()
         .flex_wrap()
@@ -242,10 +246,15 @@ fn delay_text(delay: u32) -> impl IntoElement {
 }
 
 /// A member of an expanded group: its name, then its kind and delay.
-fn node(model: &Entity<Model>, id: impl Into<ElementId>, g: &Group, item: &Item, theme: &Theme) -> impl IntoElement {
-    let surface = super::widgets::node_background(theme);
+fn node(model: &Entity<Model>, id: impl Into<ElementId>, g: &Group, item: &Item, in_dialog: bool, theme: &Theme) -> impl IntoElement {
     let selected = item.tag == g.selected;
     let clickable = g.selectable && !selected;
+    let base_bg = if in_dialog { super::widgets::node_background(theme) } else { theme.background };
+    let base_border = if in_dialog { recessed_border(theme) } else { card_border(theme) };
+    let hover_bg = if in_dialog { base_bg.blend(theme.foreground.opacity(0.035)) } else { theme.list_hover };
+    let hover_border = control_border_hover(theme);
+    let active_bg = base_bg.blend(theme.foreground.opacity(0.06));
+    let sky = sky_color();
     let (model, group_tag, item_tag) = (model.clone(), g.tag.clone(), item.tag.clone());
     v_flex()
         .id(id)
@@ -256,15 +265,18 @@ fn node(model: &Entity<Model>, id: impl Into<ElementId>, g: &Group, item: &Item,
         .px_3()
         .py_2p5()
         .gap_1()
-        .rounded(px(super::widgets::TILE_RADIUS))
-        .bg(if selected { surface.blend(theme.primary.opacity(0.12)) } else { surface })
+        .rounded(px(9.))
+        .border_1()
+        .border_color(if selected { sky.opacity(0.42) } else { base_border })
+        .bg(if selected { tint(sky, theme) } else { base_bg })
+        .when(!in_dialog && !selected, |el| el.shadow(card_shadow(theme)))
         .when(clickable, |el| {
             el.cursor_pointer()
-                .hover(|s| s.bg(surface.blend(theme.foreground.opacity(0.04))))
-                .active(|s| s.bg(surface.blend(theme.foreground.opacity(0.06))))
+                .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+                .active(move |s| s.bg(active_bg))
                 .on_click(move |_, _, cx: &mut App| model.update(cx, |m, cx| m.select_outbound(&group_tag, &item_tag, cx)))
         })
-        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(item.tag.clone()))
+        .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).truncate().child(item.tag.clone()))
         .child(
             h_flex()
                 .gap_2()
@@ -334,7 +346,7 @@ impl Render for GroupDialog {
             .text_xs()
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.primary)
-            .child(Icon::new(AnyIcon::Zap).size(px(14.)))
+            .child(Icon::new(AppIcon::Lightning).size(px(14.)))
             .child("测速")
             .when(testing, |el| el.opacity(0.35))
             .when(!testing, |el| {
@@ -375,7 +387,7 @@ impl Render for GroupDialog {
                 g.items
                     .iter()
                     .enumerate()
-                    .map(|(j, item)| node(&self.model, SharedString::from(format!("dialog-node-{j}")), g, item, theme)),
+                    .map(|(j, item)| node(&self.model, SharedString::from(format!("dialog-node-{j}")), g, item, true, theme)),
             );
 
         v_flex()

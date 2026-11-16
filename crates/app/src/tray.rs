@@ -354,18 +354,18 @@ fn icon_path(icon: spec::Icon) -> gpui_kit::SharedString {
     use spec::Icon as I;
     match icon {
         I::Selector => AnyIcon::Send.path(),
-        I::Automatic => AnyIcon::Gauge.path(),
-        I::UrlTest => AnyIcon::Zap.path(),
-        I::SystemProxy => AnyIcon::EthernetPort.path(),
-        I::Tun => AnyIcon::Cable.path(),
+        I::Automatic => AppIcon::Overview.path(),
+        I::UrlTest => AppIcon::Lightning.path(),
+        I::SystemProxy => AppIcon::Globe.path(),
+        I::Tun => AppIcon::Plugs.path(),
         I::Mode => AnyIcon::Route.path(),
         I::ProxyCommand => AnyIcon::Terminal.path(),
         I::CloseConnections => AnyIcon::Unplug.path(),
         I::Profiles => AppIcon::Profiles.path(),
         I::Logs => AppIcon::Logs.path(),
         I::About => AppIcon::About.path(),
-        I::MainWindow => AnyIcon::AppWindowMac.path(),
-        I::Quit => AnyIcon::Power.path(),
+        I::MainWindow => AppIcon::AppWindow.path(),
+        I::Quit => AppIcon::Power.path(),
     }
 }
 
@@ -1001,7 +1001,7 @@ mod mac {
         let path = match stat {
             Stat::Upload => AppIcon::Upload.path(),
             Stat::Download => AppIcon::Download.path(),
-            Stat::Connections => AnyIcon::Network.path(),
+            Stat::Connections => AppIcon::Network.path(),
             Stat::Memory => AnyIcon::Cpu.path(),
         };
         super::svg(&path).into_owned()

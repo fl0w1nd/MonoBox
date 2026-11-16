@@ -22,8 +22,9 @@ use gpui_kit::{
 use super::MainView;
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
-    AnyIcon, CARD_RADIUS, Segmented, TILE_RADIUS, avatar, bad_color, card, delay_color, down_color, fair_color, good_color,
-    metric, node_background, rate_chart, sky_color, tabular, untested_color, up_color,
+    AnyIcon, CARD_RADIUS, Segmented, TILE_RADIUS, avatar, bad_color, card, control_border, control_border_hover,
+    delay_color, down_color, fair_color, good_color, metric, node_background, raised_background, raised_hover,
+    raised_shadow, rate_chart, recessed_border, sky_color, tabular, untested_color, up_color,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -52,7 +53,7 @@ const TRAFFIC_GROW: f32 = 1.6;
 
 /// Inset surfaces share one radius and a quiet edge against their parent card.
 fn tile(theme: &Theme) -> Div {
-    super::widgets::tile(theme).border_1().border_color(theme.foreground.opacity(0.045))
+    super::widgets::tile(theme).border_1().border_color(recessed_border(theme))
 }
 
 /// What the overview keeps between frames.
@@ -117,7 +118,7 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, t: Traffic, ui: Ui, theme: &T
     let rows = dashboard::rows(&m.runtime, m.selected_profile().is_some());
 
     let render = |which: Card, width: f32, height: f32| -> Stateful<Div> {
-        let card = match which {
+        match which {
             Card::Upload => rate_card("upload", "upload-chart", AppIcon::Upload, up_color(), "上传", t.up, t.up_total, |r| r.up, &m.runtime.history, theme),
             Card::Download => rate_card("download", "download-chart", AppIcon::Download, down_color(), "下载", t.down, t.down_total, |r| r.down, &m.runtime.history, theme),
             Card::Groups => groups_card(model, &m.runtime.groups, ui.groups_scroll, theme, cx),
@@ -132,12 +133,7 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, t: Traffic, ui: Ui, theme: &T
             },
             Card::System => system_card(t.memory, process::memory(), theme),
             Card::Top => top_card(m, ui.top_by, height, fixed, theme, cx),
-        };
-        card.border_1().border_color(theme.foreground.opacity(if theme.is_dark() { 0.08 } else { 0.045 }))
-            .shadow(vec![
-                BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.025)).blur_radius(px(2.)),
-                BoxShadow::new(px(0.), px(4.), gpui_kit::black().opacity(0.025)).blur_radius(px(12.)),
-            ])
+        }
     };
     v_flex()
         .flex_shrink_0()
@@ -181,9 +177,11 @@ fn red_ink(theme: &Theme) -> (Hsla, Hsla) {
     if theme.is_dark() { (bad_color(), bad_color().opacity(0.8)) } else { (gpui_kit::rgb(0xc9262c).into(), gpui_kit::rgb(0xb5585b).into()) }
 }
 
-/// A 26px square action at the top right of a card; spinning while `busy`.
+/// A 26px raised square action at the top right of a card; spinning while `busy`.
 fn square_button(id: &'static str, label: &'static str, icon: impl Into<Icon>, busy: bool, theme: &Theme) -> Stateful<Div> {
-    let (fill, ink) = if busy { sky_accent(theme) } else { (node_background(theme), theme.foreground.opacity(0.82)) };
+    let (busy_fill, busy_ink) = sky_accent(theme);
+    let hover_bg = raised_hover(theme);
+    let hover_border = control_border_hover(theme);
     div()
         .id(id)
         .role(Role::Button)
@@ -191,20 +189,24 @@ fn square_button(id: &'static str, label: &'static str, icon: impl Into<Icon>, b
         .flex_shrink_0()
         .size(px(26.))
         .rounded(px(7.))
-        .bg(fill)
         .border_1()
-        .border_color(theme.foreground.opacity(0.05))
-        .text_color(ink)
         .flex()
         .items_center()
         .justify_center()
         .map(|el| {
             if busy {
-                el.child(Spinner::new().color(ink).with_size(px(13.)))
+                el.bg(busy_fill)
+                    .border_color(busy_ink.opacity(0.24))
+                    .text_color(busy_ink)
+                    .child(Spinner::new().color(busy_ink).with_size(px(13.)))
             } else {
-                el.cursor_pointer()
-                    .hover(|s| s.bg(fill.blend(theme.foreground.opacity(0.05))).text_color(theme.foreground))
-                    .active(|s| s.bg(fill.blend(theme.foreground.opacity(0.1))))
+                el.bg(raised_background(theme))
+                    .border_color(control_border(theme))
+                    .shadow(raised_shadow(theme))
+                    .text_color(theme.foreground.opacity(0.84))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg).border_color(hover_border).text_color(theme.foreground))
+                    .active(|s| s.bg(theme.foreground.opacity(0.08)))
                     .child(Icon::new(icon).size(px(13.)))
             }
         })
@@ -224,7 +226,7 @@ fn open_page(id: &'static str, label: &'static str, page: super::Page, theme: &T
         .hover(|s| s.bg(theme.list_hover).text_color(theme.foreground))
         .active(|s| s.bg(theme.foreground.opacity(0.1)))
         .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
-        .child(Icon::new(IconName::ChevronRight).size(px(15.)))
+        .child(Icon::new(AppIcon::CaretRight).size(px(13.5)))
 }
 
 /// A card name with an up-down chevron, opening the list it is picked from.
@@ -238,7 +240,7 @@ fn switcher(id: &'static str, label: &'static str, name: SharedString, theme: &T
         .gap_1()
         .cursor_pointer()
         .child(div().min_w_0().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).truncate().child(name))
-        .child(div().flex_shrink_0().text_color(muted).child(Icon::new(IconName::ChevronsUpDown).size(px(13.))))
+        .child(div().flex_shrink_0().text_color(muted).child(Icon::new(AppIcon::CaretUpDown).size(px(13.))))
         .into_any_element()
 }
 
@@ -350,7 +352,7 @@ fn groups_card(model: &Entity<Model>, groups: &[Group], scroll: &ScrollHandle, t
         .h(px(HEADER))
         .flex_shrink_0()
         .gap_2()
-        .child(div().text_color(muted).child(Icon::new(AnyIcon::Layers).size(px(15.))))
+        .child(div().text_color(muted).child(Icon::new(AppIcon::Proxies).size(px(15.))))
         .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child("策略组"))
         .child(
             div()
@@ -497,7 +499,7 @@ fn profile_card(model: &Entity<Model>, m: &Model, profile: &Profile, theme: &The
         .flex_shrink_0()
         .gap_1()
         .children(remote.map(|_| {
-            square_button("dashboard-profile-update", "更新配置", IconName::RefreshCw, updating, theme)
+            square_button("dashboard-profile-update", "更新配置", AppIcon::Refresh, updating, theme)
                 .size(px(24.))
                 .rounded(px(6.))
                 .when(!updating, |el| el.on_click(move |_, _, cx| model_.update(cx, |m, cx| m.update_remote(id, true, cx))))
@@ -662,7 +664,7 @@ fn providers_card(model: &Entity<Model>, m: &Model, picked: Option<&SharedString
                 let text = [updated, position].into_iter().flatten().collect::<Vec<_>>().join(" · ");
                 second_line(text, muted)
             };
-            let refresh = square_button("dashboard-provider-update", "更新订阅源", IconName::RefreshCw, updating, theme)
+            let refresh = square_button("dashboard-provider-update", "更新订阅源", AppIcon::Refresh, updating, theme)
                 .when(!updating, |el| {
                     let tag = tag.clone();
                     el.on_click(move |_, _, cx| model_.update(cx, |m, cx| m.update_provider(&tag, cx)))
@@ -698,7 +700,7 @@ fn providers_card(model: &Entity<Model>, m: &Model, picked: Option<&SharedString
             let text = [profile, position].into_iter().flatten().collect::<Vec<_>>().join(" · ");
             let tags: Vec<String> = nodes.iter().map(|i| i.tag.clone()).collect();
             let testing = m.runtime.testing.contains(STATIC);
-            let test = square_button("dashboard-static-test", "测速", AnyIcon::Zap, testing, theme)
+            let test = square_button("dashboard-static-test", "测速", AppIcon::Lightning, testing, theme)
                 .when(!testing, |el| el.on_click(move |_, _, cx| model_.update(cx, |m, cx| m.test_nodes(STATIC, "静态配置", tags.clone(), cx))))
                 .into_any_element();
             let header = source_header(AnyIcon::Server, name, second_line(text, muted), Some(test), theme);
@@ -801,7 +803,7 @@ fn test_button(id: &'static str, model: &Entity<Model>, key: &str, label: &str, 
         .text_color(theme.muted_foreground)
         .hover(|s| s.text_color(theme.foreground))
         .on_click(move |_, _, cx| model.update(cx, |m, cx| m.test_nodes(&key, &label, tags.clone(), cx)))
-        .child(Icon::new(AnyIcon::Zap).size(px(13.)))
+        .child(Icon::new(AppIcon::Lightning).size(px(13.)))
         .into_any_element()
 }
 
@@ -1065,12 +1067,12 @@ fn histogram(nodes: &[&Item], theme: &Theme) -> Div {
         })))
 }
 
-fn mode_icon(mode: &str) -> AnyIcon {
+fn mode_icon(mode: &str) -> Icon {
     match mode.to_ascii_lowercase().as_str() {
-        "rule" => AnyIcon::ListChecks,
-        "global" => AnyIcon::Globe,
-        "direct" => AnyIcon::ArrowRight,
-        _ => AnyIcon::Route,
+        "rule" => Icon::new(AnyIcon::ListChecks),
+        "global" => Icon::new(AppIcon::Globe),
+        "direct" => Icon::new(AnyIcon::ArrowRight),
+        _ => Icon::new(AnyIcon::Route),
     }
 }
 
@@ -1102,7 +1104,7 @@ fn mode_card(model: &Entity<Model>, modes: &Modes, width: f32, theme: &Theme) ->
         let icon = div()
             .flex_shrink_0()
             .text_color(if current { active_icon } else { icon_muted })
-            .child(Icon::new(mode_icon(mode)).size(px(if one_row { 16. } else { 12. })));
+            .child(mode_icon(mode).size(px(if one_row { 16. } else { 12. })));
         let block = if one_row {
             v_flex().items_center().justify_center().gap_1().child(icon).child(name.max_w_full().px_1())
         } else {
