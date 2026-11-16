@@ -33,9 +33,9 @@ pub fn rows(snapshot: &Snapshot, profile: bool) -> Vec<Row> {
         cards: cards.iter().copied().filter(|(card, _)| available(*card, snapshot, profile)).collect(),
     };
     [
-        row(196.0, &[(Card::Upload, 1.0), (Card::Download, 1.0), (Card::Groups, 1.14)]),
-        row(125.0, &[(Card::Profile, 1.0), (Card::System, 1.0), (Card::Mode, 1.0)]),
-        row(288.0, &[(Card::Providers, 1.0), (Card::Top, 1.0)]),
+        row(192.0, &[(Card::Upload, 1.0), (Card::Download, 1.0), (Card::Groups, 1.0)]),
+        row(132.0, &[(Card::Profile, 1.0), (Card::System, 1.0), (Card::Mode, 1.0)]),
+        row(276.0, &[(Card::Providers, 1.0), (Card::Top, 1.0)]),
     ]
     .into_iter()
     .filter(|row| !row.cards.is_empty())
@@ -71,15 +71,13 @@ pub struct Grid {
     pub width: f32,
     pub height: f32,
     pub gap: f32,
-    /// From the box's top to the first row.
-    pub top: f32,
 }
 
 /// How the nodes of a source fill their box.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Nodes {
-    /// Few enough for each to be a tile with its name over its delay: tiles of a fixed height
-    /// across the box's width, centered in its height.
+    /// Few enough for each to be a tile with its name and delay: tiles of a fixed height across
+    /// the box's width, laid from the top.
     Tiles(Grid),
     /// One small cell each, about 9 × 16 in shape, at most a fifth of the width.
     Cells(Grid),
@@ -88,8 +86,8 @@ pub enum Nodes {
 }
 
 const TILE_WIDTH: f32 = 120.0;
-/// A tile with room around its two lines.
-pub const TILE_HEIGHT: f32 = 58.0;
+/// A full-height node tile.
+pub const TILE_HEIGHT: f32 = 50.0;
 /// A tile of the same two lines set close, when the box is too low for the full ones.
 pub const COMPACT_HEIGHT: f32 = 38.0;
 const TILE_GAP: f32 = 8.0;
@@ -108,15 +106,14 @@ pub fn nodes(count: usize, width: f32, height: f32) -> Option<Nodes> {
             let rows = count.div_ceil(across);
             let columns = count.div_ceil(rows);
             let width = (width - TILE_GAP * (columns - 1) as f32) / columns as f32;
-            let used = tile * rows as f32 + TILE_GAP * (rows - 1) as f32;
-            return Some(Nodes::Tiles(Grid { rows, columns, width, height: tile, gap: TILE_GAP, top: (height - used) / 2.0 }));
+            return Some(Nodes::Tiles(Grid { rows, columns, width, height: tile, gap: TILE_GAP }));
         }
     }
     let layout = |rows: usize| {
         let columns = count.div_ceil(rows);
         let cell = |gap: f32| ((width - gap * (columns - 1) as f32) / columns as f32).min((width - 4.0 * gap) / 5.0);
         let gap = if cell(2.0) >= 6.0 { 2.0 } else { 1.0 };
-        Grid { rows, columns, width: cell(gap), height: (height - gap * (rows - 1) as f32) / rows as f32, gap, top: 0.0 }
+        Grid { rows, columns, width: cell(gap), height: (height - gap * (rows - 1) as f32) / rows as f32, gap }
     };
     let score = |g: &Grid| g.width.min(g.height * 9.0 / 16.0);
     (1..=count)
@@ -171,9 +168,10 @@ mod tests {
             vec![Profile, System, Mode],
             vec![Providers, Top],
         ]);
-        assert_eq!(rows.iter().map(|r| r.height).collect::<Vec<_>>(), [196.0, 125.0, 288.0]);
-        // The profile, the system and the mode in equal thirds.
+        assert_eq!(rows.iter().map(|r| r.height).collect::<Vec<_>>(), [192.0, 132.0, 276.0]);
+        // Both three-card rows share equal thirds so their vertical gutters line up.
         let thirds = rows[1].widths(824.0);
+        assert_eq!(rows[0].widths(824.0), thirds);
         assert!(thirds.iter().all(|w| (w - thirds[0]).abs() < 0.01));
         assert!((thirds.iter().sum::<f32>() + 2.0 * GAP - 824.0).abs() < 0.01);
     }
@@ -197,17 +195,17 @@ mod tests {
 
     #[test]
     fn nodes_fit_their_box_by_count() {
-        // One node in a tall box: one tile of the fixed height, centered, never stretched.
+        // One node in a tall box: one tile of the fixed height, never stretched vertically.
         let Some(Nodes::Tiles(one)) = nodes(1, 404.0, 300.0) else { panic!() };
-        assert_eq!((one.rows, one.columns, one.width, one.height, one.top), (1, 1, 404.0, TILE_HEIGHT, 121.0));
+        assert_eq!((one.rows, one.columns, one.width, one.height), (1, 1, 404.0, TILE_HEIGHT));
         let Some(Nodes::Tiles(five)) = nodes(5, 404.0, 150.0) else { panic!() };
-        assert_eq!((five.rows, five.columns, five.height, five.top), (2, 3, TILE_HEIGHT, 13.0));
+        assert_eq!((five.rows, five.columns, five.height), (2, 3, TILE_HEIGHT));
         // Too low for full tiles: compact ones.
         let Some(Nodes::Tiles(low)) = nodes(1, 340.0, 44.0) else { panic!() };
-        assert_eq!((low.rows, low.height, low.top), (1, COMPACT_HEIGHT, 3.0));
+        assert_eq!((low.rows, low.height), (1, COMPACT_HEIGHT));
         // The providers card's node box under the subscription's tiles, at the window's first size.
         let Some(Nodes::Tiles(four)) = nodes(4, 340.0, 86.0) else { panic!() };
-        assert_eq!((four.rows, four.columns, four.width, four.height, four.top), (2, 2, 166.0, COMPACT_HEIGHT, 1.0));
+        assert_eq!((four.rows, four.columns, four.width, four.height), (2, 2, 166.0, COMPACT_HEIGHT));
         // Too low for a tile: small cells, at most a fifth of the width.
         let Some(Nodes::Cells(single)) = nodes(1, 404.0, 16.0) else { panic!() };
         assert_eq!((single.rows, single.width, single.height), (1, 79.2, 16.0));

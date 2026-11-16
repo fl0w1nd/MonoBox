@@ -289,12 +289,12 @@ impl RenderOnce for Segmented {
 
 /// Download everywhere: readouts, curves, bars.
 pub fn down_color() -> Hsla {
-    gpui_kit::rgb(0x3d84f5).into()
+    gpui_kit::rgb(0x2f7cf6).into()
 }
 
 /// Upload everywhere.
 pub fn up_color() -> Hsla {
-    gpui_kit::rgb(0x9461f5).into()
+    gpui_kit::rgb(0x6858f2).into()
 }
 
 /// The outlet and starting the core.
@@ -381,7 +381,7 @@ pub fn menu_trigger(id: &'static str, name: &'static str, icon: impl Into<Icon>,
 }
 
 /// The rounding of a card, and of the tiles inside it.
-pub const CARD_RADIUS: f32 = 18.;
+pub const CARD_RADIUS: f32 = 15.;
 pub const TILE_RADIUS: f32 = 10.;
 
 /// Good, fair and bad, everywhere a state is told by color: switches, delays, quotas.
@@ -540,7 +540,9 @@ pub fn metric(text: &str, size: f32, color: Hsla, theme: &Theme) -> Div {
         .items_baseline()
         .gap_1()
         .child(div().text_size(px(size)).line_height(px(size * 1.15)).font_weight(FontWeight::SEMIBOLD).font_features(tabular()).text_color(color).child(value.to_owned()))
-        .child(div().text_size(px((size * 0.46).max(11.))).font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(unit.to_owned()))
+        .when(!unit.is_empty(), |el| {
+            el.child(div().text_size(px((size * 0.46).max(11.))).font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(unit.to_owned()))
+        })
 }
 
 /// A colored dot with a soft ring of the same color.
@@ -566,13 +568,23 @@ pub fn dot(color: Hsla) -> Div {
     div().flex_shrink_0().size(px(8.)).rounded_full().bg(color)
 }
 
-/// A switch in the page header, its state told by color alone: on a tint of `tone`, or grey while
-/// off (`None`).
+/// A switch in the page header, its state told by color and a crisp edge: on a tint of `tone`, or
+/// a quiet raised surface while off (`None`).
 pub fn pill(label: impl Into<SharedString>, tone: Option<Hsla>, theme: &Theme) -> Div {
-    let (fill, dot, ink) = match tone {
-        Some(tone) => (tint(tone, theme), tone, tint_ink(tone, theme)),
-        None if theme.is_dark() => (theme.foreground.opacity(0.08), theme.muted_foreground.opacity(0.6), theme.muted_foreground),
-        None => (gpui_kit::rgb(0xe2e5ea).into(), gpui_kit::rgb(0xa3a8b0).into(), theme.muted_foreground),
+    let (fill, border, dot, ink) = match tone {
+        Some(tone) => (tint(tone, theme), tone.opacity(if theme.is_dark() { 0.32 } else { 0.24 }), tone, tint_ink(tone, theme)),
+        None if theme.is_dark() => (
+            theme.foreground.opacity(0.07),
+            gpui_kit::white().opacity(0.09),
+            theme.muted_foreground.opacity(0.65),
+            theme.muted_foreground,
+        ),
+        None => (
+            gpui_kit::white().opacity(0.78),
+            hairline(theme),
+            gpui_kit::rgb(0xa0a8b4).into(),
+            gpui_kit::rgb(0x525866).into(),
+        ),
     };
     h_flex()
         .flex_shrink_0()
@@ -582,6 +594,9 @@ pub fn pill(label: impl Into<SharedString>, tone: Option<Hsla>, theme: &Theme) -
         .h(px(28.))
         .rounded_full()
         .bg(fill)
+        .border_1()
+        .border_color(border)
+        .shadow(vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.03)).blur_radius(px(2.))])
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(ink)
@@ -613,7 +628,7 @@ fn padded(history: &VecDeque<Rate>, len: usize) -> Vec<(usize, Rate)> {
 
 /// Fades `color` from a tint at the top to nothing at the bottom.
 fn fade(color: Hsla) -> gpui_kit::Background {
-    linear_gradient(180., linear_color_stop(color.opacity(0.25), 0.), linear_color_stop(color.opacity(0.), 1.))
+    linear_gradient(180., linear_color_stop(color.opacity(0.18), 0.), linear_color_stop(color.opacity(0.), 1.))
 }
 
 /// The top of the chart's y axis: at least 10 KB/s, so an idle chart is a flat line instead of
@@ -646,7 +661,7 @@ pub fn rate_chart(
         .x(|(ago, _)| SharedString::from(ago.to_string()))
         .x_axis(false)
         .grid(true)
-        .y_tick_count(3)
+        .y_tick_count(2)
         .grid_dashed(true)
         .y(move |(_, r)| select(*r) as f64)
         .stroke(color)
@@ -688,7 +703,7 @@ pub fn big_button(icon: impl Into<AnyIcon>, label: impl Into<SharedString>, enab
 /// A stable color for a name, for letter avatars.
 pub fn name_color(name: &str) -> Hsla {
     let hash = name.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
-    hsla((hash % 360) as f32 / 360., 0.55, 0.55, 1.)
+    hsla((hash % 360) as f32 / 360., 0.42, 0.47, 1.)
 }
 
 /// The first letter of `name` on a tinted circle.
@@ -699,7 +714,7 @@ pub fn avatar(name: &str, size: f32) -> Div {
         .flex_shrink_0()
         .size(px(size))
         .rounded_full()
-        .bg(color.opacity(0.15))
+        .bg(color.opacity(0.13))
         .text_color(color)
         .text_size(px(size * 0.5))
         .font_weight(FontWeight::SEMIBOLD)

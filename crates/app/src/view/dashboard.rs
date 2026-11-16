@@ -23,7 +23,7 @@ use super::MainView;
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
     AnyIcon, CARD_RADIUS, Segmented, TILE_RADIUS, avatar, bad_color, card, delay_color, down_color, fair_color, good_color,
-    metric, node_background, rate_chart, sky_color, tabular, teal_color, untested_color, up_color,
+    metric, node_background, rate_chart, sky_color, tabular, untested_color, up_color,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -153,22 +153,18 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, t: Traffic, ui: Ui, theme: &T
         .into_any_element()
 }
 
-/// A card's title row: 30px, 15px semibold.
-fn title(text: impl Into<SharedString>) -> Div {
-    h_flex().h(px(24.)).flex_shrink_0().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(text.into())
-}
-
-/// The fill and ink of a 40px icon block: exact light values, a tint of `tone` in the dark.
-fn accent(fill: u32, ink: u32, tone: Hsla, theme: &Theme) -> (Hsla, Hsla) {
-    if theme.is_dark() { (tone.opacity(0.2), tone) } else { (gpui_kit::rgb(fill).into(), gpui_kit::rgb(ink).into()) }
+/// A card's 24px header row: a muted 15px icon and a 15px semibold title.
+fn card_header(icon: impl Into<Icon>, text: impl Into<SharedString>, theme: &Theme) -> Div {
+    h_flex()
+        .h(px(HEADER))
+        .flex_shrink_0()
+        .gap_2()
+        .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(icon).size(px(15.))))
+        .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(text.into()))
 }
 
 fn sky_accent(theme: &Theme) -> (Hsla, Hsla) {
-    accent(0xe0f2fb, 0x0b85ba, sky_color(), theme)
-}
-
-fn teal_accent(theme: &Theme) -> (Hsla, Hsla) {
-    accent(0xd7f3ef, 0x0e9384, teal_color(), theme)
+    if theme.is_dark() { (sky_color().opacity(0.2), sky_color()) } else { (gpui_kit::rgb(0xe0f2fb).into(), gpui_kit::rgb(0x0b85ba).into()) }
 }
 
 /// `tone` washed over white at `alpha`, for a fill behind dark text.
@@ -185,42 +181,31 @@ fn red_ink(theme: &Theme) -> (Hsla, Hsla) {
     if theme.is_dark() { (bad_color(), bad_color().opacity(0.8)) } else { (gpui_kit::rgb(0xc9262c).into(), gpui_kit::rgb(0xb5585b).into()) }
 }
 
-fn icon_block(icon: impl Into<Icon>, (fill, ink): (Hsla, Hsla)) -> Div {
-    div()
-        .flex_shrink_0()
-        .size(px(40.))
-        .rounded(px(12.))
-        .bg(fill)
-        .text_color(ink)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(Icon::new(icon).size(px(19.)))
-}
-
-/// A 30px square action at the top right of a card; spinning while `busy`.
+/// A 26px square action at the top right of a card; spinning while `busy`.
 fn square_button(id: &'static str, label: &'static str, icon: impl Into<Icon>, busy: bool, theme: &Theme) -> Stateful<Div> {
-    let (fill, ink) = if busy { sky_accent(theme) } else { (node_background(theme), theme.foreground) };
+    let (fill, ink) = if busy { sky_accent(theme) } else { (node_background(theme), theme.foreground.opacity(0.82)) };
     div()
         .id(id)
         .role(Role::Button)
         .aria_label(label)
         .flex_shrink_0()
-        .size(px(30.))
-        .rounded(px(8.))
+        .size(px(26.))
+        .rounded(px(7.))
         .bg(fill)
+        .border_1()
+        .border_color(theme.foreground.opacity(0.05))
         .text_color(ink)
         .flex()
         .items_center()
         .justify_center()
         .map(|el| {
             if busy {
-                el.child(Spinner::new().color(ink).with_size(px(14.)))
+                el.child(Spinner::new().color(ink).with_size(px(13.)))
             } else {
                 el.cursor_pointer()
-                    .hover(|s| s.bg(fill.blend(theme.foreground.opacity(0.05))))
+                    .hover(|s| s.bg(fill.blend(theme.foreground.opacity(0.05))).text_color(theme.foreground))
                     .active(|s| s.bg(fill.blend(theme.foreground.opacity(0.1))))
-                    .child(Icon::new(icon).size(px(14.)))
+                    .child(Icon::new(icon).size(px(13.)))
             }
         })
 }
@@ -257,18 +242,29 @@ fn switcher(id: &'static str, label: &'static str, name: SharedString, theme: &T
         .into_any_element()
 }
 
-/// The icon block, name, second line and action of a provider card.
-fn source_header(icon: Div, name: AnyElement, second: AnyElement, action: Option<AnyElement>) -> Div {
+/// The single-line header of a provider card: icon, name, optional subtitle and trailing action.
+fn source_header(icon: AnyIcon, name: AnyElement, second: Option<AnyElement>, action: Option<AnyElement>, theme: &Theme) -> Div {
     h_flex()
+        .h(px(HEADER))
         .flex_shrink_0()
-        .gap_3()
-        .child(icon)
-        .child(v_flex().flex_1().min_w_0().gap(px(1.)).child(name).child(second))
+        .gap_2()
+        .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(icon).size(px(15.))))
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1p5()
+                .child(div().flex_shrink_0().max_w(px(190.)).overflow_hidden().child(name))
+                .children(second),
+        )
         .children(action)
 }
 
-fn second_line(text: impl Into<SharedString>, color: Hsla) -> AnyElement {
-    div().text_xs().text_color(color).truncate().child(text.into()).into_any_element()
+fn second_line(text: impl Into<SharedString>, color: Hsla) -> Option<AnyElement> {
+    let text: SharedString = text.into();
+    (!text.is_empty()).then(|| {
+        div().flex_1().min_w_0().text_xs().text_color(color).truncate().child(format!("· {text}")).into_any_element()
+    })
 }
 
 /// The white card of the profile, providers, mode and system cards: [`PAD`] in, parts 8px apart.
@@ -276,25 +272,31 @@ fn panel(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<Div> 
     card(theme).id(id).role(Role::Group).aria_label(label).p(px(PAD)).gap_2()
 }
 
-/// A fact on a tile: the value over its name.
+/// A fact on a tile: its name over the value.
 fn fact(value: impl Into<SharedString>, label: impl Into<SharedString>, theme: &Theme) -> Div {
     fact_in(value, label, (node_background(theme), theme.foreground, theme.muted_foreground), theme)
 }
 
-/// A [`fact`] on `fill`, the value in `ink`, its name in `quiet`.
+/// A [`fact`] on `fill`, its name in `quiet` over the value in `ink`.
 fn fact_in(value: impl Into<SharedString>, label: impl Into<SharedString>, (fill, ink, quiet): (Hsla, Hsla, Hsla), theme: &Theme) -> Div {
+    let value: SharedString = value.into();
+    let figure = if value.bytes().next().is_some_and(|b| b.is_ascii_digit()) {
+        metric(&value, 16., ink, theme).into_any_element()
+    } else {
+        div().text_size(px(15.)).line_height(px(19.)).font_weight(FontWeight::SEMIBOLD).font_features(tabular()).text_color(ink).truncate().child(value).into_any_element()
+    };
     tile(theme)
         .bg(fill)
         .flex_1()
         .min_w_0()
         .h_full()
         .px_3()
+        .py(px(9.))
         .flex()
         .flex_col()
-        .justify_center()
-        .gap(px(2.))
-        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).font_features(tabular()).text_color(ink).truncate().child(value.into()))
+        .justify_between()
         .child(div().text_size(px(11.)).text_color(quiet).truncate().child(label.into()))
+        .child(figure)
 }
 
 /// Live upload or download rate: the peak in the title row, the session total under the rate,
@@ -521,7 +523,18 @@ fn profile_card(model: &Entity<Model>, m: &Model, profile: &Profile, theme: &The
         // A failed update: when and why, and the last success.
         if let Some(error) = m.updates.error(id) {
             let (ink, quiet) = red_ink(theme);
-            let failed = fact_in("更新失败", format!("{} {}", format::hour_minute(error.at), error.text), (bad_color().opacity(0.08), ink, quiet), theme);
+            let failed = tile(theme)
+                .bg(bad_color().opacity(0.08))
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .px_3()
+                .py(px(9.))
+                .flex()
+                .flex_col()
+                .justify_between()
+                .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(ink).truncate().child(format!("更新失败 · {}", format::hour_minute(error.at))))
+                .child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(quiet).truncate().child(error.text.clone()));
             return facts(vec![failed, fact(last, "上次成功", theme)]);
         }
         let next = remote.next_update(None).map(|at| fact(format::hour_minute(at), "下次更新", theme));
@@ -643,7 +656,7 @@ fn providers_card(model: &Entity<Model>, m: &Model, picked: Option<&SharedString
             let tag = provider.tag.clone();
             let updating = provider.updating;
             let second = if updating {
-                div().text_xs().font_weight(FontWeight::MEDIUM).text_color(sky_accent(theme).1).child("正在更新").into_any_element()
+                Some(div().flex_1().min_w_0().text_xs().font_weight(FontWeight::MEDIUM).text_color(sky_accent(theme).1).truncate().child("· 正在更新").into_any_element())
             } else {
                 let updated = provider.updated_at.map(|at| format::updated_ago(now - at));
                 let text = [updated, position].into_iter().flatten().collect::<Vec<_>>().join(" · ");
@@ -671,7 +684,7 @@ fn providers_card(model: &Entity<Model>, m: &Model, picked: Option<&SharedString
             let nodes: Vec<&Item> = provider.items.iter().collect();
             let tags: Vec<String> = provider.items.iter().map(|i| i.tag.clone()).collect();
             let test = test_button("dashboard-provider-test", model, &tag, &tag, tags, m.runtime.testing.contains(&tag), theme);
-            let header = source_header(icon_block(AnyIcon::Rss, teal_accent(theme)), name, second, Some(refresh));
+            let header = source_header(AnyIcon::Rss, name, second, Some(refresh), theme);
             let quota = provider.subscription.as_ref().and_then(|sub| subscription_tiles(sub, now, theme)).map(|el| el.when(updating, |el| el.opacity(0.45)));
             let delays = delay_tile(&nodes, Some(test), space, theme).when(updating, |el| el.opacity(0.45));
             panel("providers-card", "订阅源", theme)
@@ -681,14 +694,14 @@ fn providers_card(model: &Entity<Model>, m: &Model, picked: Option<&SharedString
                 .child(delays)
         }
         Source::Static(nodes) => {
-            let profile = m.selected_profile().map(|p| p.name.clone()).unwrap_or_default();
-            let text = [Some(profile), position].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            let profile = m.selected_profile().map(|p| p.name.clone()).filter(|p| !p.is_empty());
+            let text = [profile, position].into_iter().flatten().collect::<Vec<_>>().join(" · ");
             let tags: Vec<String> = nodes.iter().map(|i| i.tag.clone()).collect();
             let testing = m.runtime.testing.contains(STATIC);
             let test = square_button("dashboard-static-test", "测速", AnyIcon::Zap, testing, theme)
                 .when(!testing, |el| el.on_click(move |_, _, cx| model_.update(cx, |m, cx| m.test_nodes(STATIC, "静态配置", tags.clone(), cx))))
                 .into_any_element();
-            let header = source_header(icon_block(AnyIcon::Server, teal_accent(theme)), name, second_line(text, muted), Some(test));
+            let header = source_header(AnyIcon::Server, name, second_line(text, muted), Some(test), theme);
             panel("providers-card", "订阅源", theme).child(header).child(delay_tile(nodes, None, space, theme))
         }
     }
@@ -725,31 +738,31 @@ fn subscription_tiles(sub: &Subscription, now: i64, theme: &Theme) -> Option<Div
     let traffic = sub.fraction().map(|fraction| {
         let standing = sub.traffic_standing();
         let (fill, note) = match standing {
-            Standing::Fine => (wash(sky_color(), 0.14, theme), muted),
-            Standing::Low => (wash(fair_color(), 0.21, theme), amber_ink(theme).0),
-            Standing::Out => (wash(bad_color(), 0.16, theme), red_ink(theme).0),
+            Standing::Fine => (wash(sky_color(), 0.11, theme), muted),
+            Standing::Low => (wash(fair_color(), 0.17, theme), amber_ink(theme).0),
+            Standing::Out => (wash(bad_color(), 0.14, theme), red_ink(theme).0),
         };
-        let mut tile = tile(theme).relative().overflow_hidden().min_w_0().h(px(56.));
+        let mut tile = tile(theme).relative().overflow_hidden().min_w_0().h(px(54.));
         tile.style().flex_grow = Some(TRAFFIC_GROW);
         tile.style().flex_basis = Some(relative(0.).into());
-        tile.child(div().absolute().left_0().top_0().h_full().w(relative(fraction)).bg(fill))
+        tile.when(fraction > 0., |el| el.child(div().absolute().left_0().top_0().h_full().w(relative(fraction.clamp(0.05, 1.))).rounded(px(8.)).bg(fill)))
             .child(
                 v_flex()
                     .relative()
                     .h_full()
                     .px_3()
-                    .justify_center()
-                    .gap(px(2.))
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).font_features(tabular()).truncate().child(format::quota(sub.used(), sub.total)))
-                    .child(div().text_size(px(11.)).text_color(note).child(format!("已用 {}%", (fraction * 100.).round() as u32))),
+                    .py(px(8.))
+                    .justify_between()
+                    .child(div().text_size(px(11.)).text_color(note).child(format!("已用 {}%", (fraction * 100.).round() as u32)))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).font_features(tabular()).truncate().child(format::quota(sub.used(), sub.total))),
             )
     });
     let expiry = sub.expire.map(|at| {
         let standing = sub.expiry_standing(now);
         let (fill, (ink, quiet)) = match standing {
             Standing::Fine => (node_background(theme), (theme.foreground, muted)),
-            Standing::Low => (wash(fair_color(), 0.16, theme), amber_ink(theme)),
-            Standing::Out => (wash(bad_color(), 0.12, theme), red_ink(theme)),
+            Standing::Low => (wash(fair_color(), 0.14, theme), amber_ink(theme)),
+            Standing::Out => (wash(bad_color(), 0.11, theme), red_ink(theme)),
         };
         let text = match format::days_left(now, at) {
             0 => "已到期".into(),
@@ -759,14 +772,14 @@ fn subscription_tiles(sub: &Subscription, now: i64, theme: &Theme) -> Option<Div
             .bg(fill)
             .flex_1()
             .min_w_0()
-            .h(px(56.))
+            .h(px(54.))
             .px_3()
+            .py(px(8.))
             .flex()
             .flex_col()
-            .justify_center()
-            .gap(px(2.))
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(ink).truncate().child(text))
+            .justify_between()
             .child(div().text_size(px(11.)).text_color(quiet).font_features(tabular()).truncate().child(format::date(at)))
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(ink).truncate().child(text))
     });
     (traffic.is_some() || expiry.is_some()).then(|| h_flex().gap(px(FACT_GAP)).children(traffic).children(expiry))
 }
@@ -810,12 +823,34 @@ fn delay_colors(theme: &Theme) -> [Hsla; 4] {
     [good_color(), fair_color(), bad_color(), untested_color(theme)]
 }
 
+/// Softened fill and edge for delay cells and histogram bars, so a dense grid stays airy.
+fn cell_style(delay: Option<u32>, theme: &Theme) -> (Hsla, Hsla) {
+    match delay {
+        Some(ms) => {
+            let tone = delay_color(ms);
+            if theme.is_dark() {
+                (tone.opacity(0.45), tone.opacity(0.26))
+            } else {
+                (gpui_kit::white().blend(tone.opacity(0.38)), tone.opacity(0.20))
+            }
+        }
+        None => {
+            if theme.is_dark() {
+                (theme.foreground.opacity(0.14), theme.foreground.opacity(0.08))
+            } else {
+                (gpui_kit::rgb(0xdce1e9).into(), Hsla::from(gpui_kit::rgb(0x64748b)).opacity(0.14))
+            }
+        }
+    }
+}
+
 /// A dot and count for each delay color that some node has.
 fn legend(counts: [usize; 4], theme: &Theme) -> Div {
+    let alpha = if theme.is_dark() { 0.85 } else { 0.78 };
     h_flex().flex_shrink_0().gap_2().children(counts.into_iter().zip(delay_colors(theme)).filter(|(n, _)| *n > 0).map(|(n, color)| {
         h_flex()
             .gap_1()
-            .child(div().size(px(6.)).rounded_full().bg(color))
+            .child(div().size(px(5.5)).rounded_full().bg(color.opacity(alpha)))
             .child(div().text_size(px(11.)).text_color(theme.muted_foreground).font_features(tabular()).child(n.to_string()))
     }))
 }
@@ -866,8 +901,8 @@ fn delay_tile(nodes: &[&Item], test: Option<AnyElement>, space: &Rc<Cell<(f32, f
 
 /// A grid of fine dots over a tile, under its content.
 fn dots(theme: &Theme) -> impl IntoElement {
-    const STEP: f32 = 12.;
-    let color = theme.foreground.opacity(if theme.is_dark() { 0.1 } else { 0.07 });
+    const STEP: f32 = 13.;
+    let color = theme.foreground.opacity(if theme.is_dark() { 0.075 } else { 0.045 });
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
@@ -875,8 +910,8 @@ fn dots(theme: &Theme) -> impl IntoElement {
             let (across, down) = ((width / STEP) as usize, (height / STEP) as usize);
             for row in 1..=down {
                 for column in 1..=across {
-                    let at = bounds.origin + point(px(column as f32 * STEP - 1.), px(row as f32 * STEP - 1.));
-                    window.paint_quad(fill(Bounds::new(at, size(px(2.), px(2.))), color).corner_radii(px(1.)));
+                    let at = bounds.origin + point(px(column as f32 * STEP - 0.75), px(row as f32 * STEP - 0.75));
+                    window.paint_quad(fill(Bounds::new(at, size(px(1.5), px(1.5))), color).corner_radii(px(0.75)));
                 }
             }
         },
@@ -917,61 +952,81 @@ fn node_box(layout: Nodes, nodes: &[&Item], theme: &Theme) -> AnyElement {
         div()
             .absolute()
             .left(px(column as f32 * (grid.width + grid.gap)))
-            .top(px(grid.top + row as f32 * (grid.height + grid.gap)))
+            .top(px(row as f32 * (grid.height + grid.gap)))
             .w(px(grid.width))
             .h(px(grid.height))
     };
     match layout {
         Nodes::Tiles(grid) => {
             let full = grid.height >= dashboard::TILE_HEIGHT;
+            let wide = grid.width >= 220.;
             div()
                 .absolute()
                 .size_full()
                 .children(nodes.iter().enumerate().map(|(i, node)| {
                     let delay = node.delay.map_or_else(|| "未测".to_owned(), |d| format!("{d} ms"));
-                    place(&grid, i)
+                    let delay_ink = node.delay.map_or(theme.muted_foreground, delay_color);
+                    let row = place(&grid, i)
                         .id(("node", i))
                         .role(Role::ListItem)
                         .aria_label(SharedString::from(format!("{} {delay}", node.tag)))
                         .rounded(px(TILE_RADIUS))
                         .bg(theme.background)
+                        .border_1()
+                        .border_color(theme.foreground.opacity(0.05))
                         .px_3()
                         .flex()
                         .items_center()
                         .gap_2p5()
-                        .child(div().flex_shrink_0().size(px(8.)).rounded_full().bg(color(node)))
-                        // The name takes the tile's whole width; the delay and protocol go under it.
-                        .child(
+                        .child(div().flex_shrink_0().size(px(7.5)).rounded_full().bg(color(node)));
+                    if wide {
+                        row.child(div().flex_1().min_w_0().text_size(px(13.)).font_weight(FontWeight::MEDIUM).truncate().child(node.tag.clone()))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .h(px(20.))
+                                    .px_1p5()
+                                    .rounded(px(5.))
+                                    .bg(node_background(theme))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.muted_foreground)
+                                    .child(node.kind.clone()),
+                            )
+                            .child(div().flex_shrink_0().text_xs().font_weight(FontWeight::MEDIUM).font_features(tabular()).text_color(delay_ink).child(delay))
+                    } else {
+                        // Narrow multi-column tile: the name takes the whole width; delay and protocol go under it.
+                        row.child(
                             v_flex()
                                 .flex_1()
                                 .min_w_0()
-                                .gap(px(if full { 3. } else { 1. }))
-                                .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(node.tag.clone()))
+                                .gap(px(if full { 2. } else { 1. }))
+                                .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).truncate().child(node.tag.clone()))
                                 .child(
                                     h_flex()
                                         .min_w_0()
                                         .gap_1()
                                         .text_size(px(11.))
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .font_features(tabular())
-                                                .text_color(node.delay.map_or(theme.muted_foreground, delay_color))
-                                                .child(delay),
-                                        )
+                                        .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).font_features(tabular()).text_color(delay_ink).child(delay))
                                         .child(div().min_w_0().text_color(theme.muted_foreground).truncate().child(format!("· {}", node.kind))),
                                 ),
                         )
+                    }
                 }))
                 .into_any_element()
         }
         Nodes::Cells(grid) => {
-            let radius = px((grid.width.min(grid.height) / 2.).min(2.));
+            let radius = px((grid.width.min(grid.height) / 2.).min(3.5));
+            let bordered = grid.width >= 5.;
             div()
                 .absolute()
                 .size_full()
-                .children(nodes.iter().enumerate().map(|(i, node)| place(&grid, i).rounded(radius).bg(color(node))))
+                .children(nodes.iter().enumerate().map(|(i, node)| {
+                    let (fill, border) = cell_style(node.delay, theme);
+                    place(&grid, i).rounded(radius).bg(fill).when(bordered, |el| el.border_1().border_color(border))
+                }))
                 .into_any_element()
         }
         Nodes::Histogram => histogram(nodes, theme).into_any_element(),
@@ -979,12 +1034,12 @@ fn node_box(layout: Nodes, nodes: &[&Item], theme: &Theme) -> AnyElement {
 }
 
 /// How many nodes fall in each range of delay, as columns over the whole box: each range in the
-/// color of its delays, the untested last, an empty range a line on the floor. The ranges are
-/// marked every 500 ms underneath.
+/// softened color of its delays, the untested last, an empty range a line on the floor. The ranges
+/// are marked every 500 ms underneath.
 fn histogram(nodes: &[&Item], theme: &Theme) -> Div {
     let counts = dashboard::histogram(nodes.iter().map(|n| n.delay));
     let most = counts.iter().copied().max().unwrap_or(0).max(1) as f32;
-    let floor = theme.foreground.opacity(if theme.is_dark() { 0.1 } else { 0.07 });
+    let floor = theme.foreground.opacity(if theme.is_dark() { 0.1 } else { 0.06 });
     let last = dashboard::DELAY_COLUMNS - 1;
     let mark = |i: usize| ((i as u32 * dashboard::DELAY_STEP).is_multiple_of(500) && i < last).then(|| (i as u32 * dashboard::DELAY_STEP).to_string());
     v_flex()
@@ -992,9 +1047,10 @@ fn histogram(nodes: &[&Item], theme: &Theme) -> Div {
         .size_full()
         .gap(px(3.))
         .child(h_flex().flex_1().min_h_0().items_end().gap(px(2.)).children(counts.into_iter().enumerate().map(|(i, n)| {
-            let color = if i == last { untested_color(theme) } else { delay_color(i as u32 * dashboard::DELAY_STEP) };
+            let delay = (i < last).then(|| i as u32 * dashboard::DELAY_STEP);
+            let (fill, _) = cell_style(delay, theme);
             let bar = div().flex_1().flex_basis(px(0.)).rounded(px(2.));
-            if n == 0 { bar.h(px(2.)).bg(floor) } else { bar.h(relative(n as f32 / most)).min_h(px(3.)).bg(color) }
+            if n == 0 { bar.h(px(2.)).bg(floor) } else { bar.h(relative(n as f32 / most)).min_h(px(3.)).bg(fill) }
         })))
         .child(h_flex().flex_shrink_0().h(px(12.)).gap(px(2.)).children((0..=last).map(|i| {
             div()
@@ -1023,7 +1079,13 @@ fn mode_icon(mode: &str) -> AnyIcon {
 /// More: two rows of chips, each icon beside name.
 fn mode_card(model: &Entity<Model>, modes: &Modes, width: f32, theme: &Theme) -> Stateful<Div> {
     let selected = sky_color();
-    let ink: Hsla = if theme.is_dark() { theme.foreground.opacity(0.8) } else { gpui_kit::rgb(0x4b5058).into() };
+    let (active_bg, active_border, active_icon, active_ink): (Hsla, Hsla, Hsla, Hsla) = if theme.is_dark() {
+        (selected.opacity(0.18), selected.opacity(0.42), selected.blend(gpui_kit::white().opacity(0.22)), selected.blend(gpui_kit::white().opacity(0.32)))
+    } else {
+        (gpui_kit::rgb(0xeaf5fc).into(), selected.opacity(0.36), gpui_kit::rgb(0x097fb8).into(), gpui_kit::rgb(0x075985).into())
+    };
+    let ink: Hsla = if theme.is_dark() { theme.foreground.opacity(0.8) } else { gpui_kit::rgb(0x4b525e).into() };
+    let icon_muted: Hsla = if theme.is_dark() { theme.muted_foreground } else { gpui_kit::rgb(0x6d7480).into() };
     let fill = node_background(theme);
     let count = modes.list.len();
     let one_row = count <= 3 || (count == 4 && (width - 2. * PAD - 2.) / 4. >= MODE_ROW_WIDTH);
@@ -1034,13 +1096,17 @@ fn mode_card(model: &Entity<Model>, modes: &Modes, width: f32, theme: &Theme) ->
             .min_w_0()
             .text_xs()
             .font_weight(if current { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+            .text_color(if current { active_ink } else { ink })
             .truncate()
             .child(mode.clone());
-        let icon = Icon::new(mode_icon(mode)).size(px(if one_row { 16. } else { 12. }));
+        let icon = div()
+            .flex_shrink_0()
+            .text_color(if current { active_icon } else { icon_muted })
+            .child(Icon::new(mode_icon(mode)).size(px(if one_row { 16. } else { 12. })));
         let block = if one_row {
             v_flex().items_center().justify_center().gap_1().child(icon).child(name.max_w_full().px_1())
         } else {
-            h_flex().items_center().justify_center().px_2().gap_1().child(div().flex_shrink_0().child(icon)).child(name)
+            h_flex().items_center().justify_center().px_2().gap_1().child(icon).child(name)
         };
         block
             .id(("mode", i))
@@ -1052,16 +1118,12 @@ fn mode_card(model: &Entity<Model>, modes: &Modes, width: f32, theme: &Theme) ->
             .min_w_0()
             .h_full()
             .rounded(px(if one_row { 10. } else { 8. }))
-            .bg(if current { selected } else { fill })
+            .bg(if current { active_bg } else { fill })
             .border_1()
-            .border_color(if current { selected.blend(gpui_kit::black().opacity(0.12)) } else { theme.foreground.opacity(0.045) })
-            .when(current, |el| el
-                .bg(linear_gradient(180., linear_color_stop(selected.blend(gpui_kit::white().opacity(0.12)), 0.), linear_color_stop(selected.blend(gpui_kit::black().opacity(0.08)), 1.)))
-                .shadow(vec![
-                    BoxShadow::new(px(0.), px(1.), gpui_kit::white().opacity(0.3)).inset(),
-                    BoxShadow::new(px(0.), px(3.), selected.opacity(0.18)).blur_radius(px(7.)),
-                ]))
-            .text_color(if current { gpui_kit::white() } else { ink })
+            .border_color(if current { active_border } else { theme.foreground.opacity(0.045) })
+            .when(current, |el| {
+                el.shadow(vec![BoxShadow::new(px(0.), px(1.), selected.opacity(0.08)).blur_radius(px(2.))])
+            })
             .when(!current, |el| {
                 el.cursor_pointer()
                     .hover(|s| s.bg(fill.blend(theme.foreground.opacity(0.05))))
@@ -1080,19 +1142,19 @@ fn mode_card(model: &Entity<Model>, modes: &Modes, width: f32, theme: &Theme) ->
     }
     panel("mode-card", "出站模式", theme)
         .gap(px(HEADER_GAP))
-        .child(title("出站模式"))
+        .child(card_header(AnyIcon::Route, "出站模式", theme))
         .child(v_flex().id("modes").role(Role::TabList).aria_label("出站模式").flex_1().min_h_0().gap(px(MODE_GAP)).children(lines))
 }
 
 /// Memory of the core and of this app, each on a tile over a wave of its color.
 fn system_card(core: u64, app: Option<u64>, theme: &Theme) -> Stateful<Div> {
-    panel("system-card", "系统信息", theme).gap(px(HEADER_GAP)).child(title("系统信息")).child(
+    panel("system-card", "系统信息", theme).gap(px(HEADER_GAP)).child(card_header(AnyIcon::Cpu, "系统信息", theme)).child(
         h_flex()
             .flex_1()
             .min_h_0()
             .gap_2()
             .child(memory_tile("核心内存", Some(core), sky_color(), &CORE_WAVE, theme))
-            .child(memory_tile("应用内存", app, teal_color(), &APP_WAVE, theme)),
+            .child(memory_tile("应用内存", app, down_color(), &APP_WAVE, theme)),
     )
 }
 
@@ -1104,16 +1166,14 @@ fn memory_tile(label: &'static str, bytes: Option<u64>, color: Hsla, shape: &'st
         .flex_1()
         .min_w_0()
         .h_full()
+        .px_3()
+        .py(px(9.))
+        .flex()
+        .flex_col()
+        .justify_between()
         .child(wave(color, shape))
-        .child(
-            v_flex()
-                .absolute()
-                .left_3()
-                .top(px(9.))
-                .gap(px(1.))
-                .child(div().text_xs().text_color(theme.muted_foreground).child(label))
-                .child(metric(&value, 17., theme.foreground, theme)),
-        )
+        .child(div().relative().text_size(px(11.)).text_color(theme.muted_foreground).child(label))
+        .child(div().relative().child(metric(&value, 16., theme.foreground, theme)))
 }
 
 /// Two swells across the bottom of a memory tile, on a 100-wide box of `height`: each a start and
@@ -1143,7 +1203,7 @@ const APP_WAVE: Wave = Wave {
 };
 
 /// The band at the foot of a memory tile that its wave fills, under the label and the figure.
-const WAVE_BAND: f32 = 14.;
+const WAVE_BAND: f32 = 10.;
 
 /// `shape` in `color` across the bottom of its tile, stretched to the tile's width and pressed
 /// into [`WAVE_BAND`].
@@ -1164,7 +1224,7 @@ fn wave(color: Hsla, shape: &'static Wave) -> impl IntoElement {
                 path.close();
                 if let Ok(path) = path.build() {
                     // Strongest at the crest, fading toward the tile's foot.
-                    window.paint_path(path, linear_gradient(180., linear_color_stop(color.opacity(alpha * 1.6), 0.), linear_color_stop(color.opacity(alpha * 0.4), 1.)));
+                    window.paint_path(path, linear_gradient(180., linear_color_stop(color.opacity(alpha * 1.1), 0.), linear_color_stop(color.opacity(alpha * 0.3), 1.)));
                 }
             }
         },
@@ -1176,8 +1236,8 @@ fn wave(color: Hsla, shape: &'static Wave) -> impl IntoElement {
     .h(px(WAVE_BAND))
 }
 
-/// Traffic grouped by host, outbound or process, with each share drawn along the row's bottom:
-/// as many of the top ones as a card `height` high has rows for.
+/// Traffic grouped by host, outbound or process, with each share filled proportionally across its
+/// row: as many of the top ones as a card `height` high has rows for.
 fn top_card(m: &Model, top_by: TopBy, height: f32, columns: Columns, theme: &Theme, cx: &Context<MainView>) -> Stateful<Div> {
     let muted = theme.muted_foreground;
     let (count, row_height) = dashboard::fit(body_height(height), TOP_ROW_HEIGHT, TOP_ROW_GAP);
@@ -1187,6 +1247,7 @@ fn top_card(m: &Model, top_by: TopBy, height: f32, columns: Columns, theme: &The
         .h(px(HEADER))
         .flex_shrink_0()
         .gap_2()
+        .child(div().flex_shrink_0().text_color(muted).child(Icon::new(AnyIcon::ChartNoAxesColumnIncreasing).size(px(15.))))
         .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child("流量排行"))
         .child(div().flex_1())
         .child(
@@ -1202,9 +1263,16 @@ fn top_card(m: &Model, top_by: TopBy, height: f32, columns: Columns, theme: &The
             .compact(),
         );
     let empty = rows.is_empty().then(|| if top_by == TopBy::Process { "暂无进程信息" } else { "暂无连接" });
-    let fill = wash(down_color(), 0.055, theme);
+    let base = node_background(theme);
+    let (bar_start, bar_end) = if theme.is_dark() {
+        (down_color().opacity(0.18), down_color().opacity(0.10))
+    } else {
+        (down_color().opacity(0.105), down_color().opacity(0.065))
+    };
+    let bar_fill = linear_gradient(90., linear_color_stop(bar_start, 0.), linear_color_stop(bar_end, 1.));
     let ranked = rows.into_iter().enumerate().map(|(i, u)| {
-        let fraction = u.total() as f32 / max as f32;
+        let total = u.total();
+        let fraction = total as f32 / max as f32;
         div()
             .id(("top", i))
             .role(Role::ListItem)
@@ -1214,8 +1282,10 @@ fn top_card(m: &Model, top_by: TopBy, height: f32, columns: Columns, theme: &The
             .h(px(row_height))
             .rounded(px(8.))
             .overflow_hidden()
-            .bg(fill)
-            .child(div().absolute().left_0().bottom_0().h(px(2.)).w(relative(fraction.clamp(0., 1.))).bg(down_color().opacity(0.45)))
+            .bg(base)
+            .when(total > 0, |el| {
+                el.child(div().absolute().left_0().top_0().h_full().w(relative(fraction.clamp(0.06, 1.))).rounded(px(8.)).bg(bar_fill.clone()))
+            })
             .child(
                 h_flex()
                     .relative()
@@ -1223,10 +1293,10 @@ fn top_card(m: &Model, top_by: TopBy, height: f32, columns: Columns, theme: &The
                     .pl_2()
                     .pr(px(10.))
                     .gap_2()
-                    .child(div().w(px(columns.rank)).flex_shrink_0().text_size(px(11.)).text_color(muted).font_features(tabular()).child((i + 1).to_string()))
+                    .child(div().w(px(columns.rank)).flex_shrink_0().text_center().text_size(px(11.)).text_color(muted).font_features(tabular()).child((i + 1).to_string()))
                     .child(avatar(&u.name, AVATAR))
                     .child(div().flex_1().min_w_0().text_xs().truncate().child(u.name.clone()))
-                    .child(div().flex_shrink_0().text_xs().font_weight(FontWeight::SEMIBOLD).font_features(tabular()).child(format::bytes(u.total())))
+                    .child(div().flex_shrink_0().text_xs().font_weight(FontWeight::SEMIBOLD).font_features(tabular()).child(format::bytes(total)))
                     .child(div().w(px(columns.count)).flex_shrink_0().text_right().font_features(tabular()).text_size(px(11.)).text_color(muted).child(format!("{} 条", u.connections))),
             )
     });

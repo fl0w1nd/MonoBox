@@ -142,7 +142,7 @@ pub fn show_window(model: Entity<Model>, cx: &mut App) {
     if let Some(window) = main_window(cx) {
         let _ = window.update(cx, |_, window, _| window.activate_window());
     } else {
-        let bounds = Bounds::centered(None, size(px(1080.), px(720.)), cx);
+        let bounds = Bounds::centered(None, size(px(1080.), px(752.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(920.), px(640.))),

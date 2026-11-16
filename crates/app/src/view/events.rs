@@ -38,18 +38,22 @@ pub fn capsule(model: &Entity<Model>, events: Vec<Event>, unread: usize) -> impl
 fn trigger(any: bool, unread: usize, open: bool, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let color = theme.warning;
-    let (label, indicator, bg, text_color): (SharedString, AnyElement, _, _) = match unread {
+    let (label, indicator, bg, border, text_color, weight): (SharedString, AnyElement, _, _, _, _) = match unread {
         0 => (
             if any { "事件" } else { "无事件" }.into(),
             dot(theme.muted_foreground.opacity(0.55)).size(px(5.)).into_any_element(),
-            theme.foreground.opacity(if open { 0.08 } else { 0.04 }),
-            theme.muted_foreground.opacity(0.85),
+            theme.foreground.opacity(if open { 0.07 } else { 0.032 }),
+            theme.foreground.opacity(0.04),
+            theme.muted_foreground.opacity(0.88),
+            FontWeight::MEDIUM,
         ),
         n => (
             format!("{n} 个新事件").into(),
             halo_dot(color).into_any_element(),
-            color.opacity(if open { 0.14 } else { 0.09 }),
-            theme.foreground,
+            color.opacity(if open { 0.16 } else { 0.11 }),
+            color.opacity(0.24),
+            if theme.is_dark() { theme.foreground } else { gpui_kit::rgb(0x92400e).into() },
+            FontWeight::SEMIBOLD,
         ),
     };
     h_flex()
@@ -62,11 +66,13 @@ fn trigger(any: bool, unread: usize, open: bool, cx: &App) -> impl IntoElement {
         .gap_1p5()
         .rounded_full()
         .bg(bg)
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
+        .border_1()
+        .border_color(border)
+        .text_size(px(11.))
+        .font_weight(weight)
         .text_color(text_color)
         .cursor_pointer()
-        .hover(move |s| s.bg(if unread == 0 { theme.foreground.opacity(0.08) } else { color.opacity(0.14) }))
+        .hover(move |s| s.bg(if unread == 0 { theme.foreground.opacity(0.07) } else { color.opacity(0.16) }))
         .child(indicator)
         .child(label)
 }

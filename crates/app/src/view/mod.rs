@@ -53,7 +53,7 @@ const SIDEBAR_WIDTH: f32 = 208.;
 const PAGE_PADDING: f32 = 24.;
 const TITLE_BAR_HEIGHT: f32 = 34.;
 const SIDEBAR_TOP_PADDING: f32 = if cfg!(windows) { 16. } else { 52. };
-const CONTENT_TOP_PADDING: f32 = if cfg!(windows) { 16. } else { 36. };
+const CONTENT_TOP_PADDING: f32 = if cfg!(windows) { 14. } else { 44. };
 
 /// The page's width: the window less the sidebar and the page's side padding.
 pub(crate) fn content_width(window: &Window) -> Pixels {
@@ -524,7 +524,7 @@ impl Render for MainView {
                 .size_full()
                 .overflow_y_scroll()
                 .track_scroll(&self.page_scroll[page as usize])
-                .child(v_flex().min_h_full().pb_5().child(content))
+                .child(v_flex().min_h_full().pb_6().child(content))
                 .into_any_element()
         };
         let pages = self.visible_pages.iter().map(|&page| {
@@ -598,7 +598,7 @@ impl Render for MainView {
                     .child(div().relative().flex_1().min_h_0().children(pages))
                     // In the title bar, over the page title's left edge.
                     .when(cfg!(not(windows)), |el| {
-                        el.child(div().absolute().top(px(7.)).left(px(PAGE_PADDING)).child(events::capsule(&self.model, m.events.list(), m.unread_events())))
+                        el.child(div().absolute().top(px(9.)).left(px(PAGE_PADDING)).child(events::capsule(&self.model, m.events.list(), m.unread_events())))
                     })
                     .children(self.toasts(m, theme)),
             )
