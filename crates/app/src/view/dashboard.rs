@@ -22,7 +22,7 @@ use gpui_kit::{
 use super::MainView;
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
-    CARD_RADIUS, Segmented, TILE_RADIUS, avatar, bad_color, card, control_border, control_border_hover,
+    CARD_RADIUS, Pressable, Segmented, TILE_RADIUS, avatar, bad_color, card, control_border, control_border_hover,
     delay_color, down_color, fair_color, good_color, metric, node_background, raised_background, raised_hover,
     raised_shadow, rate_chart, recessed_border, sky_color, tabular, untested_color, up_color,
 };
@@ -204,6 +204,7 @@ fn square_button(id: &'static str, label: &'static str, icon: impl Into<Icon>, b
                     .border_color(control_border(theme))
                     .shadow(raised_shadow(theme))
                     .text_color(theme.foreground.opacity(0.84))
+                    .pressable(theme)
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg).border_color(hover_border).text_color(theme.foreground))
                     .active(|s| s.bg(theme.foreground.opacity(0.08)))
@@ -221,6 +222,7 @@ fn open_page(id: &'static str, label: &'static str, page: super::Page, theme: &T
         .flex_shrink_0()
         .p_1()
         .rounded_md()
+        .pressable(theme)
         .cursor_pointer()
         .text_color(theme.muted_foreground)
         .hover(|s| s.bg(theme.list_hover).text_color(theme.foreground))
@@ -238,6 +240,8 @@ fn switcher(id: &'static str, label: &'static str, name: SharedString, theme: &T
         .aria_label(SharedString::from(format!("{label} {name}")))
         .min_w_0()
         .gap_1()
+        .rounded_sm()
+        .pressable(theme)
         .cursor_pointer()
         .child(div().min_w_0().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).truncate().child(name))
         .child(div().flex_shrink_0().text_color(muted).child(Icon::new(AppIcon::CaretUpDown).size(px(13.))))
@@ -387,6 +391,7 @@ fn groups_card(model: &Entity<Model>, groups: &[Group], scroll: &ScrollHandle, t
             .bg(fill)
             .border_1()
             .border_color(theme.foreground.opacity(0.045))
+            .pressable_row(theme)
             .cursor_pointer()
             .hover(|s| s.bg(fill.blend(theme.foreground.opacity(0.04))))
             .active(|s| s.bg(fill.blend(theme.foreground.opacity(0.08))))
@@ -470,6 +475,8 @@ fn profile_card(model: &Entity<Model>, m: &Model, profile: &Profile, theme: &The
                 .w_full()
                 .min_w_0()
                 .gap_1p5()
+                .rounded_sm()
+                .pressable(&picker_theme)
                 .cursor_pointer()
                 .when(open, |el| el.text_color(picker_theme.primary))
                 .hover(|s| s.text_color(picker_theme.primary))
@@ -799,6 +806,7 @@ fn test_button(id: &'static str, model: &Entity<Model>, key: &str, label: &str, 
         .flex_shrink_0()
         .p_0p5()
         .rounded_sm()
+        .pressable(theme)
         .cursor_pointer()
         .text_color(theme.muted_foreground)
         .hover(|s| s.text_color(theme.foreground))

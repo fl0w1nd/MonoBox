@@ -18,7 +18,7 @@ use gpui_kit::{
 
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    DIALOG_CHROME, action_button, card, card_border, card_shadow, centered_top, control_border, control_border_hover,
+    DIALOG_CHROME, Pressable, action_button, card, card_border, card_shadow, centered_top, control_border, control_border_hover,
     delay_color, measure, quiet_button, raised_background, raised_hover, raised_shadow, sky_color, tint, tint_ink, ui_spring,
     word_fill,
 };
@@ -125,6 +125,8 @@ fn group(
         .aria_label(SharedString::from(format!("{} {}", if g.expanded { "收起" } else { "展开" }, g.tag)))
         .aria_expanded(g.expanded)
         .gap_2()
+        .rounded_sm()
+        .pressable(theme)
         .cursor_pointer()
         .on_click(move |_, _, cx| toggle_model.update(cx, |m, cx| m.toggle_group(&toggle_tag, cx)))
         .child(div().min_w_0().truncate().text_base().font_weight(FontWeight::SEMIBOLD).child(g.tag.clone()))
@@ -271,7 +273,8 @@ fn node(model: &Entity<Model>, id: impl Into<ElementId>, g: &Group, item: &Item,
         .bg(if selected { selected_bg.into() } else { base_bg })
         .when(!selected, |el| el.shadow(shadow))
         .when(clickable, |el| {
-            el.cursor_pointer()
+            el.pressable(theme)
+                .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg).border_color(hover_border))
                 .active(move |s| s.bg(active_bg))
                 .on_click(move |_, _, cx: &mut App| model.update(cx, |m, cx| m.select_outbound(&group_tag, &item_tag, cx)))

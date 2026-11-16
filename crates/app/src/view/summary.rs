@@ -11,7 +11,7 @@ use gpui_kit::{
 
 use super::preview::{PreviewView, green_color, grey_color};
 use crate::assets::AppIcon;
-use super::widgets::{amber_color, metric, sky_color, tabular, teal_color, ui_spring, up_color};
+use super::widgets::{Pressable, amber_color, metric, sky_color, tabular, teal_color, ui_spring, up_color};
 
 /// The narrowest a tile gets before the strip wraps.
 const TILE_MIN: f32 = 112.;
@@ -73,6 +73,7 @@ pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<Preview
             .py_2p5()
             .gap_1()
             .rounded(px(9.))
+            .pressable(theme)
             .cursor_pointer()
             .when(!selected, |el| el.hover(|s| s.bg(theme.foreground.opacity(0.03))))
             .on_click(move |_, window, cx| preview.update(cx, |p, cx| p.toggle(tile, window, cx)))

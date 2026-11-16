@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use super::details::{self, Details};
-use super::widgets::{dot, halo_dot};
+use super::widgets::{Pressable, dot, halo_dot};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -72,6 +72,7 @@ fn trigger(any: bool, unread: usize, open: bool, cx: &App) -> impl IntoElement {
         .text_size(px(11.))
         .font_weight(weight)
         .text_color(text_color)
+        .pressable(theme)
         .cursor_pointer()
         .hover(move |s| s.bg(if unread == 0 { theme.foreground.opacity(0.07) } else { color.opacity(0.16) }))
         .child(indicator)
@@ -125,6 +126,7 @@ fn row(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, index: usize, 
         .py_2p5()
         .gap_2p5()
         .rounded(px(super::widgets::MENU_ROW_RADIUS))
+        .pressable_row(theme)
         .cursor_pointer()
         .hover(|s| s.bg(super::widgets::menu_row_hover(theme)))
         .on_click(move |_, window, cx| {

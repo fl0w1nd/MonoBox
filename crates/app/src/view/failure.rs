@@ -8,7 +8,7 @@ use helper_api::proto::{self, CoreState};
 
 use super::MainView;
 use super::details::{self, Details};
-use super::widgets::{action_button, card_shadow};
+use super::widgets::{Pressable, action_button, card_shadow};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -60,6 +60,7 @@ pub fn banner(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<Main
                     .flex_shrink_0()
                     .p_1()
                     .rounded_sm()
+                    .pressable(theme)
                     .cursor_pointer()
                     .text_color(theme.muted_foreground)
                     .hover(|s| s.bg(theme.foreground.opacity(0.08)))

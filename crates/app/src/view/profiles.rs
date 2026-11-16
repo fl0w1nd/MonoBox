@@ -19,7 +19,7 @@ use super::preview::{PreviewView, green_color, measure_height, problem};
 use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
 use super::summary::{check_capsule, strip};
 use super::widgets::RaisedButton as _;
-use super::widgets::{action_button, badge, card, hairline, inbound_color, quiet_button, sky_color, tile_icon};
+use super::widgets::{Pressable, action_button, badge, card, hairline, inbound_color, quiet_button, sky_color, tile_icon};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -377,6 +377,8 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, index: usize, visibl
         .h_full()
         .min_w_0()
         .gap_3()
+        .rounded_md()
+        .pressable_row(theme)
         .cursor_pointer()
         .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.pick_profile(id, cx)))
         .when(!profile.builtin, |el| {

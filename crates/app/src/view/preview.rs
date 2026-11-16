@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 
 use super::summary::{Tile, strip};
-use super::widgets::{amber_color, avatar, badge, card, dot, name_color, sky_color, tabular, teal_color, ui_spring, up_color};
+use super::widgets::{Pressable, amber_color, avatar, badge, card, dot, name_color, sky_color, tabular, teal_color, ui_spring, up_color};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -908,7 +908,8 @@ impl PreviewView {
             .when(edge.first, |el| el.rounded_t(radius))
             .when(edge.last && !expanded, |el| el.rounded_b(radius))
             .when(openable, |el| {
-                el.cursor_pointer()
+                el.pressable_row(theme)
+                    .cursor_pointer()
                     .hover(|s| s.bg(theme.foreground.opacity(0.03)))
                     .on_click(cx.listener(move |this, _, _, cx| this.expand(toggle.clone(), ix, cx)))
             })
@@ -996,6 +997,7 @@ impl PreviewView {
                 Some(target) => chip
                     .role(Role::Link)
                     .aria_label(tag.clone())
+                    .pressable(theme)
                     .cursor_pointer()
                     .hover(|s| s.bg(color.opacity(0.16)))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1090,6 +1092,7 @@ fn chip(id: impl Into<gpui_kit::ElementId>, color: Option<Hsla>, name: SharedStr
         .gap_1p5()
         .rounded_full()
         .text_xs()
+        .pressable(theme)
         .cursor_pointer()
         .when(selected, |el| el.bg(super::widgets::word_fill(sky)).text_color(super::widgets::tint_ink(sky, theme)).font_weight(FontWeight::MEDIUM))
         .when(!selected, |el| {

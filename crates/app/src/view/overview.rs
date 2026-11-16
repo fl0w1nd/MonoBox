@@ -11,7 +11,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::widgets::{badge, big_button, card, inbound_color, recessed_border, sky_color};
+use super::widgets::{Pressable, badge, big_button, card, inbound_color, recessed_border, sky_color};
 use super::dashboard;
 use super::preview::PreviewView;
 use super::{MainView, Page, profile_picker};
@@ -65,7 +65,7 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         .id("install-helper")
         .role(Role::Button)
         .aria_label(label)
-        .when(can_install, |el| el.active(|s| s.bg(super::widgets::sky_pressed().blend(gpui_kit::black().opacity(0.08)))))
+        .when(can_install, |el| el.pressable(theme).active(|s| s.bg(super::widgets::sky_pressed().blend(gpui_kit::black().opacity(0.08)))))
         .when(can_install, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.install_helper(operation, cx))));
 
     let panel = v_flex()
@@ -175,6 +175,7 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
             .flex_shrink_0()
             .p_1()
             .rounded_sm()
+            .pressable(theme)
             .cursor_pointer()
             .text_color(muted)
             .hover(|s| s.bg(theme.foreground.opacity(0.06)).text_color(theme.foreground))
@@ -204,6 +205,7 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
         .id("local-proxy")
         .role(Role::Button)
         .aria_label("系统代理设置")
+        .pressable_row(theme)
         .cursor_pointer()
         .rounded_b(px(super::widgets::CARD_RADIUS))
         .hover(|s| s.bg(theme.foreground.opacity(0.02)))

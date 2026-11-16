@@ -45,7 +45,7 @@ use self::connections::ConnectionsView;
 use self::logs::LogsView;
 use self::picker::{Picker, PickerItem};
 use self::preview::{Host, PreviewView};
-use self::widgets::pill;
+use self::widgets::{Pressable, pill};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -402,7 +402,8 @@ impl MainView {
             .child(div().flex_1().min_w_0().truncate().child(state))
             .children(uptime.map(|t| div().text_xs().text_color(theme.muted_foreground).font_features(widgets::tabular()).child(t)))
             .when_some(link, |el, page| {
-                el.cursor_pointer()
+                el.pressable(theme)
+                    .cursor_pointer()
                     .hover(|s| s.bg(theme.foreground.opacity(0.05)))
                     .active(|s| s.bg(theme.foreground.opacity(0.08)))
                     .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
@@ -444,7 +445,8 @@ impl MainView {
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
             .when_some(detail, |el, detail| el.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx)))
             .when(!busy, |el| {
-                el.cursor_pointer()
+                el.pressable(theme)
+                    .cursor_pointer()
                     .hover(move |s| s.bg(p_bg).border_color(p_border))
                     .active(move |s| s.bg(p_active))
                     .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_system_proxy(!on, cx)))
@@ -465,7 +467,8 @@ impl MainView {
             .aria_label("虚拟网卡")
             .aria_toggled(if tun_on { Toggled::True } else { Toggled::False })
             .when(!busy, |el| {
-                el.cursor_pointer()
+                el.pressable(theme)
+                    .cursor_pointer()
                     .hover(move |s| s.bg(t_bg).border_color(t_border))
                     .active(move |s| s.bg(t_active))
                     .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_tun(!tun_on, cx)))

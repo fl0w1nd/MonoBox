@@ -29,7 +29,7 @@ use gpui_kit::{
 use tokio::sync::watch;
 
 use super::picker::{Picker, PickerItem};
-use super::widgets::RaisedButton as _;
+use super::widgets::{Pressable as _, RaisedButton as _};
 use super::widgets;
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -427,6 +427,7 @@ impl LogsView {
                 .bg(widgets::word_fill(theme.primary))
                 .text_color(widgets::tint_ink(theme.primary, theme))
                 .text_size(px(12.))
+                .pressable(theme)
                 .cursor_pointer()
                 .hover(|s| s.bg(widgets::word_fill(theme.primary).opacity(1.5)))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -532,6 +533,7 @@ impl LogsView {
                 .px_1p5()
                 .gap_1()
                 .rounded(px(5.))
+                .pressable(theme)
                 .cursor_pointer()
                 .text_color(color)
                 .when(active, |el| el.bg(widgets::word_fill(color)))
@@ -627,7 +629,8 @@ impl LogsView {
             .text_size(px(12.))
             .font_weight(FontWeight::MEDIUM)
             .when(away, |el| {
-                el.cursor_pointer()
+                el.pressable(theme)
+                    .cursor_pointer()
                     .hover(|s| s.bg(widgets::menu_row_hover(theme)))
                     .on_click(cx.listener(|this, _, _, cx| this.jump_to_latest(cx)))
             })

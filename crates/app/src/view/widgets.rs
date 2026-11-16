@@ -445,6 +445,23 @@ pub fn focus_halo(ring: Hsla) -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), px(0.), ring.opacity(0.5)).spread_radius(px(3.))]
 }
 
+/// A drawn clickable element in the Tab order. Focused from the keyboard, it shows the focus
+/// halo, or as a row the pointer fill with a ring inside its edge; Enter and Space click it.
+pub trait Pressable: InteractiveElement {
+    fn pressable(self, theme: &Theme) -> Self {
+        let ring = theme.ring;
+        self.tab_index(0).focus_visible(move |s| s.shadow(focus_halo(ring)))
+    }
+
+    /// For a row inside a clipped list, where an outer halo would be cut off.
+    fn pressable_row(self, theme: &Theme) -> Self {
+        let (ring, fill) = (theme.ring, menu_row_hover(theme));
+        self.tab_index(0).focus_visible(move |s| s.bg(fill).shadow(vec![BoxShadow::new(px(0.), px(0.), ring).spread_radius(px(1.)).inset()]))
+    }
+}
+
+impl<E: InteractiveElement> Pressable for E {}
+
 /// The rounding and padding of a floating surface.
 pub const POPOVER_RADIUS: f32 = 13.;
 
@@ -488,6 +505,7 @@ pub fn menu_trigger(id: &'static str, name: &'static str, icon: impl Into<Icon>,
         .shadow(raised_shadow(theme))
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
+        .pressable(theme)
         .cursor_pointer()
         .when(!open, |el| el.hover(move |s| s.bg(hover_bg).border_color(hover_border)))
         .child(div().text_color(theme.muted_foreground).child(Icon::new(icon).size(px(13.))))

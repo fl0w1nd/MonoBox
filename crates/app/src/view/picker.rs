@@ -20,6 +20,8 @@ use gpui_kit::{
 
 use crate::assets::AppIcon;
 
+use super::widgets::Pressable;
+
 const ENTER: Duration = Duration::from_millis(160);
 /// How far above its resting place the surface starts.
 const TRAVEL: f32 = -6.;
@@ -188,6 +190,7 @@ impl RenderOnce for Picker {
                         .py(px(7.))
                         .gap_1p5()
                         .rounded(px(super::widgets::MENU_ROW_RADIUS))
+                        .pressable_row(&theme)
                         .cursor_pointer()
                         .when(current, |el| el.bg(tile))
                         .hover(|s| s.bg(tile))
@@ -247,6 +250,7 @@ pub fn field(name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedS
         .border_color(if open { theme.ring } else { super::widgets::control_border(theme) })
         .bg(super::widgets::raised_background(theme))
         .shadow(super::widgets::raised_shadow(theme))
+        .pressable(theme)
         .cursor_pointer()
         .when(!open, |el| el.hover(move |s| s.bg(hover_bg).border_color(hover_border)))
         .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(icon).size(px(14.))))
