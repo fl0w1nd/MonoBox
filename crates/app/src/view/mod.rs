@@ -291,7 +291,7 @@ pub(crate) fn profile_picker(id: &'static str, model: &Entity<Model>, m: &Model,
     let model = model.clone();
     Picker::new(
         id,
-        move |open, cx| picker::field("配置", AppIcon::LocalProfile, current, open, cx).h(px(32.)).px_3().rounded(px(8.)).into_any_element(),
+        move |open, cx| picker::field("配置", AppIcon::LocalProfile, current, open, cx).h(px(32.)).px_3().rounded(px(widgets::CONTROL_RADIUS)).into_any_element(),
         move |value, _, cx| {
             if let Ok(id) = value.parse() {
                 model.update(cx, |m, cx| m.pick_profile(id, cx))
@@ -351,11 +351,11 @@ impl MainView {
                         .h(px(36.))
                         .px_2()
                         .gap_2()
-                        .rounded(px(8.))
+                        .rounded(px(widgets::CONTROL_RADIUS))
                         .text_sm()
                         .cursor_pointer()
                         .child(
-                            div().absolute().inset_0().rounded(px(8.))
+                            div().absolute().inset_0().rounded(px(widgets::CONTROL_RADIUS))
                                 .bg(widgets::sidebar_selection(theme))
                                 .with_spring("selection", SpringAnimation::new(widgets::ui_spring()).to(if active { 1.0_f32 } else { 0. }),
                                     |el, value| el.opacity(value.clamp(0., 1.))),
@@ -415,7 +415,7 @@ impl MainView {
             .h(px(32.))
             .px_2()
             .gap_2()
-            .rounded(px(8.))
+            .rounded(px(widgets::CONTROL_RADIUS))
             .text_sm()
             .child(h_flex().w(px(16.)).justify_center().child(widgets::dot(color).size(px(7.))))
             .child(div().flex_1().min_w_0().truncate().child(state))

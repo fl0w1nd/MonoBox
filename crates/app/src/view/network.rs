@@ -215,7 +215,7 @@ fn addresses(id: &'static str, scheme: &str, port: u16, lan_ip: Option<std::net:
             .pl_2p5()
             .pr_1()
             .gap_1p5()
-            .rounded(px(7.))
+            .rounded(px(super::widgets::CONTROL_RADIUS))
             .bg(super::widgets::node_background(theme))
             .border_1()
             .border_color(recessed_border(theme))

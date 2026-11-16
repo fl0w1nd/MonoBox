@@ -33,7 +33,7 @@ pub fn quiet_button(id: impl Into<ElementId>, cx: &App) -> Button {
     let theme = gpui_kit::component::ActiveTheme::theme(cx);
     Button::new(id)
         .small()
-        .rounded(px(7.))
+        .rounded(px(CONTROL_RADIUS))
         .custom(ButtonCustomVariant::new(cx)
             .foreground(theme.muted_foreground)
             .hover(control_hover(theme))
@@ -91,7 +91,7 @@ pub fn action_button(id: impl Into<ElementId>, cx: &App) -> Button {
         .small()
         .h(px(29.))
         .px_3()
-        .rounded(px(8.))
+        .rounded(px(CONTROL_RADIUS))
         .shadow(raised_shadow(theme))
 }
 
@@ -117,7 +117,7 @@ pub fn primary_button(id: impl Into<ElementId>) -> Button {
         .primary()
         .h(px(29.))
         .px_3()
-        .rounded(px(8.))
+        .rounded(px(CONTROL_RADIUS))
         .shadow(vec![BoxShadow::new(px(0.), px(1.), sky_color().opacity(0.22)).blur_radius(px(2.))])
 }
 
@@ -129,7 +129,7 @@ pub fn danger_button(id: impl Into<ElementId>) -> Button {
         .outline()
         .h(px(29.))
         .px_2p5()
-        .rounded(px(8.))
+        .rounded(px(CONTROL_RADIUS))
 }
 
 /// A recessed 29px text field for settings cards and dialogs.
@@ -141,7 +141,7 @@ pub fn text_input(state: &Entity<InputState>, cx: &App) -> Input {
     let mut input = Input::new(state)
         .small()
         .px_2p5()
-        .rounded(px(7.))
+        .rounded(px(CONTROL_RADIUS))
         .bg(node_background(theme))
         .border_color(recessed_border(theme));
     input.style().size.height = Some(px(29.).into());
@@ -485,10 +485,7 @@ pub fn tab_key(key: &str, index: usize, count: usize, vertical: bool) -> Option<
 }
 
 /// The rounding and padding of a floating surface.
-pub const POPOVER_RADIUS: f32 = 13.;
-
-/// The rounding of a row in a floating list.
-pub const MENU_ROW_RADIUS: f32 = 9.;
+pub const POPOVER_RADIUS: f32 = CARD_RADIUS;
 
 /// The fill of a floating list's row under the pointer or picked.
 pub fn menu_row_hover(theme: &Theme) -> Hsla {
@@ -545,9 +542,14 @@ pub fn menu_trigger(id: &'static str, name: &'static str, icon: impl Into<Icon>,
         .child(div().text_color(theme.muted_foreground).child(Icon::new(AppIcon::CaretDown).size(px(11.))))
 }
 
-/// The rounding of a card, and of the tiles inside it.
+/// The rounding of a card.
 pub const CARD_RADIUS: f32 = 13.;
-pub const TILE_RADIUS: f32 = 8.;
+/// The rounding of a tile inside a card, and of a row in a list or a floating list.
+pub const TILE_RADIUS: f32 = 9.;
+/// The rounding of a push button, field, picker or sidebar row.
+pub const CONTROL_RADIUS: f32 = 8.;
+/// The rounding of a word on a fill, and of the focus halo around a text trigger.
+pub const CHIP_RADIUS: f32 = 6.;
 
 /// Good, fair and bad, everywhere a state is told by color: switches, delays, quotas.
 pub fn good_color() -> Hsla {
@@ -961,7 +963,7 @@ pub fn tag(text: impl Into<SharedString>, color: Hsla, theme: &Theme) -> Div {
     div()
         .px_1p5()
         .py_0p5()
-        .rounded_md()
+        .rounded(px(CHIP_RADIUS))
         .bg(word_fill(color))
         .text_color(tint_ink(color, theme))
         .text_xs()
@@ -1037,7 +1039,7 @@ pub fn big_button(icon: impl Into<Icon>, label: impl Into<SharedString>, enabled
         .px_4()
         .gap_1p5()
         .justify_center()
-        .rounded(px(8.))
+        .rounded(px(CONTROL_RADIUS))
         .text_sm()
         .font_weight(FontWeight::MEDIUM);
     // Disabled, it lies flat as a disabled primary button does: a pale fill and grey ink.

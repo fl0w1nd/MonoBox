@@ -72,7 +72,7 @@ pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<Preview
             .px_3p5()
             .py_2p5()
             .gap_1()
-            .rounded(px(9.))
+            .rounded(px(super::widgets::TILE_RADIUS))
             .pressable(theme)
             .cursor_pointer()
             .when(!selected, |el| el.hover(|s| s.bg(theme.list_hover)))

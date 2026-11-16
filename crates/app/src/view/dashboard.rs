@@ -23,7 +23,7 @@ use gpui_kit::{
 use super::MainView;
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
-    CARD_RADIUS, Pressable, Segmented, TILE_RADIUS, TabFocus, avatar, bad_color, card, control_border, control_border_hover, control_hover, control_press,
+    CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, Pressable, Segmented, TILE_RADIUS, TabFocus, avatar, bad_color, card, control_border, control_border_hover, control_hover, control_press,
     delay_color, down_color, fair_color, focus_halo, good_color, metric, node_background, raised_background, raised_hover,
     quiet_button, raised_shadow, rate_chart, recessed_border, sky_color, tab_key, tabular, untested_color, up_color,
 };
@@ -190,7 +190,7 @@ fn square_button(id: &'static str, label: &'static str, icon: impl Into<Icon>, b
         .aria_label(label)
         .flex_shrink_0()
         .size(px(26.))
-        .rounded(px(7.))
+        .rounded(px(CONTROL_RADIUS))
         .border_1()
         .flex()
         .items_center()
@@ -233,7 +233,7 @@ fn switcher(id: &'static str, label: &'static str, name: SharedString, theme: &T
         .aria_label(SharedString::from(format!("{label} {name}")))
         .min_w_0()
         .gap_1()
-        .rounded_sm()
+        .rounded(px(CHIP_RADIUS))
         .pressable(theme)
         .cursor_pointer()
         .child(div().min_w_0().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).truncate().child(name))
@@ -380,7 +380,7 @@ fn groups_card(model: &Entity<Model>, groups: &[Group], scroll: &ScrollHandle, t
             .h(px(GROUP_ROW_HEIGHT))
             .px_3()
             .gap_2p5()
-            .rounded(px(10.))
+            .rounded(px(TILE_RADIUS))
             .bg(fill)
             .border_1()
             .border_color(theme.foreground.opacity(0.045))
@@ -468,7 +468,7 @@ fn profile_card(model: &Entity<Model>, m: &Model, profile: &Profile, theme: &The
                 .w_full()
                 .min_w_0()
                 .gap_1p5()
-                .rounded_sm()
+                .rounded(px(CHIP_RADIUS))
                 .pressable(&picker_theme)
                 .cursor_pointer()
                 .when(open, |el| el.text_color(picker_theme.primary))
@@ -501,7 +501,6 @@ fn profile_card(model: &Entity<Model>, m: &Model, profile: &Profile, theme: &The
         .children(remote.map(|_| {
             square_button("dashboard-profile-update", "更新配置", AppIcon::Refresh, updating, theme)
                 .size(px(24.))
-                .rounded(px(6.))
                 .when(!updating, |el| el.on_click(move |_, _, cx| model_.update(cx, |m, cx| m.update_remote(id, true, cx))))
         }))
         .child(open_page("open-profiles", "打开配置", super::Page::Profiles, cx))
@@ -747,7 +746,7 @@ fn subscription_tiles(sub: &Subscription, now: i64, theme: &Theme) -> Option<Div
         let mut tile = tile(theme).relative().overflow_hidden().min_w_0().h(px(54.));
         tile.style().flex_grow = Some(TRAFFIC_GROW);
         tile.style().flex_basis = Some(relative(0.).into());
-        tile.when(fraction > 0., |el| el.child(div().absolute().left_0().top_0().h_full().w(relative(fraction.clamp(0.05, 1.))).rounded(px(8.)).bg(fill)))
+        tile.when(fraction > 0., |el| el.child(div().absolute().left_0().top_0().h_full().w(relative(fraction.clamp(0.05, 1.))).rounded(px(TILE_RADIUS)).bg(fill)))
             .child(
                 v_flex()
                     .relative()
@@ -979,7 +978,7 @@ fn node_box(layout: Nodes, nodes: &[&Item], theme: &Theme) -> AnyElement {
                                     .flex_shrink_0()
                                     .h(px(20.))
                                     .px_1p5()
-                                    .rounded(px(5.))
+                                    .rounded(px(CHIP_RADIUS))
                                     .bg(node_background(theme))
                                     .flex()
                                     .items_center()
@@ -1121,7 +1120,7 @@ fn mode_card(model: &Entity<Model>, modes: &Modes, width: f32, focus: &TabFocus,
             .flex_basis(px(0.))
             .min_w_0()
             .h_full()
-            .rounded(px(if one_row { 10. } else { 8. }))
+            .rounded(px(TILE_RADIUS))
             .bg(if current { active_bg } else { fill })
             .border_1()
             .border_color(if current { active_border } else { theme.foreground.opacity(0.045) })
@@ -1284,11 +1283,11 @@ fn top_card(m: &Model, top_by: TopBy, height: f32, columns: Columns, theme: &The
             .relative()
             .flex_shrink_0()
             .h(px(row_height))
-            .rounded(px(8.))
+            .rounded(px(TILE_RADIUS))
             .overflow_hidden()
             .bg(base)
             .when(total > 0, |el| {
-                el.child(div().absolute().left_0().top_0().h_full().w(relative(fraction.clamp(0.06, 1.))).rounded(px(8.)).bg(bar_fill))
+                el.child(div().absolute().left_0().top_0().h_full().w(relative(fraction.clamp(0.06, 1.))).rounded(px(TILE_RADIUS)).bg(bar_fill))
             })
             .child(
                 h_flex()

@@ -532,7 +532,7 @@ impl LogsView {
                 .h(px(20.))
                 .px_1p5()
                 .gap_1()
-                .rounded(px(5.))
+                .rounded(px(widgets::CHIP_RADIUS))
                 .pressable(theme)
                 .cursor_pointer()
                 .text_color(color)

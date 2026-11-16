@@ -125,7 +125,7 @@ fn row(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, index: usize, 
         .px_3()
         .py_2p5()
         .gap_2p5()
-        .rounded(px(super::widgets::MENU_ROW_RADIUS))
+        .rounded(px(super::widgets::TILE_RADIUS))
         .pressable_row(theme)
         .cursor_pointer()
         .hover(|s| s.bg(super::widgets::menu_row_hover(theme)))

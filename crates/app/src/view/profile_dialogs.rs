@@ -405,7 +405,7 @@ impl Render for ProfileForm {
                 .gap_2()
                 .items_start()
                 .p_2()
-                .rounded_md()
+                .rounded(px(super::widgets::CONTROL_RADIUS))
                 .bg(super::widgets::alert_fill(cx.theme().danger))
                 .text_xs()
                 .text_color(cx.theme().danger)

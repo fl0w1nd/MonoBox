@@ -21,13 +21,12 @@ use super::preview::{PreviewView, green_color, measure_height, problem};
 use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
 use super::summary::{check_capsule, strip};
 use super::widgets::RaisedButton as _;
-use super::widgets::{action_button, badge, card, control_press, hairline, inbound_color, quiet_button, sky_color, tile_icon};
+use super::widgets::{TILE_RADIUS, action_button, badge, card, control_press, hairline, inbound_color, quiet_button, sky_color, tile_icon};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
 const ICON: f32 = 40.;
 const ROW_HEIGHT: f32 = 52.;
-const ROW_RADIUS: f32 = 9.;
 const ROW_ICON: f32 = 28.;
 /// Where a row's text starts: past the left padding and the badge icon. Dividers start here.
 const TEXT_INSET: f32 = 12. + ROW_ICON + 12.;
@@ -94,7 +93,7 @@ impl Render for DragPreview {
             .h(px(42.))
             .px_3()
             .gap_2p5()
-            .rounded(px(ROW_RADIUS))
+            .rounded(px(TILE_RADIUS))
             .bg(theme.popover.opacity(0.95))
             .shadow(super::widgets::popover_shadow(theme))
             .child(badge(icon, color, 26.))
@@ -472,7 +471,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
         .h(px(ROW_HEIGHT))
         .px_3()
         .gap_2p5()
-        .rounded(px(ROW_RADIUS))
+        .rounded(px(TILE_RADIUS))
         .when(at.within, |el| el.bg(theme.list_hover))
         // The ring inside the edge, so the card's padding does not clip it.
         .when(at.on_pick, |el| el.shadow(vec![BoxShadow::new(px(0.), px(0.), theme.ring).spread_radius(px(1.)).inset()]))

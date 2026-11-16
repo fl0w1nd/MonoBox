@@ -183,7 +183,7 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
         .h(px(32.))
         .pl_3()
         .pr_2()
-        .rounded(px(8.))
+        .rounded(px(super::widgets::CONTROL_RADIUS))
         .bg(super::widgets::node_background(theme))
         .border_1()
         .border_color(recessed_border(theme))
