@@ -149,7 +149,7 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
             .child(div().flex_shrink_0().child(control))
     };
 
-    let check = m.preview.as_ref().filter(|p| p.outline.is_ok()).map(|p| super::summary::check_capsule(p.check.as_ref(), theme));
+    let check = m.preview.as_ref().filter(|p| p.outline.is_ok()).and_then(|p| super::summary::check_capsule(p.check.as_ref(), theme));
     let profile = h_flex()
         .gap_3()
         .children(check)

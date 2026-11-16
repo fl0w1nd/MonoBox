@@ -87,7 +87,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
     let (icon, color) = kind_icon(profile);
     let updating = m.updates.is_updating(id);
     let preview = m.preview.as_ref().filter(|p| p.id == id);
-    let check = preview.filter(|p| p.outline.is_ok()).map(|p| check_capsule(p.check.as_ref(), theme));
+    let check = preview.filter(|p| p.outline.is_ok()).and_then(|p| check_capsule(p.check.as_ref(), theme));
 
     // A soft glow of its own color under the tile.
     let glow = div()

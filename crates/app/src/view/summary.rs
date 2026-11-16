@@ -93,14 +93,14 @@ pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<Preview
     div().overflow_hidden().child(h_flex().flex_wrap().ml(px(-1.)).mt(px(-1.)).children(tiles)).into_any_element()
 }
 
-/// Whether the bundled core accepts the profile: checking, passed or failed.
-pub fn check_capsule(check: Option<&Result<(), String>>, theme: &Theme) -> AnyElement {
+/// Whether the bundled core is still checking the profile or rejected it; nothing once it passes.
+pub fn check_capsule(check: Option<&Result<(), String>>, theme: &Theme) -> Option<AnyElement> {
     let (icon, label, color): (Icon, &'static str, Hsla) = match check {
         None => (Icon::new(AnyIcon::Clock), "校验中", grey_color()),
-        Some(Ok(())) => (Icon::new(IconName::CircleCheck), "校验通过", green_color()),
+        Some(Ok(())) => return None,
         Some(Err(_)) => (Icon::new(IconName::CircleX), "校验失败", theme.danger),
     };
-    h_flex()
+    let capsule = h_flex()
         .flex_shrink_0()
         .h(px(24.))
         .px_2p5()
@@ -112,5 +112,6 @@ pub fn check_capsule(check: Option<&Result<(), String>>, theme: &Theme) -> AnyEl
         .font_weight(FontWeight::MEDIUM)
         .child(icon.size(px(13.)))
         .child(label)
-        .into_any_element()
+        .into_any_element();
+    Some(capsule)
 }
