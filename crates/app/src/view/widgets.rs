@@ -1,6 +1,6 @@
 //! Building blocks shared by the pages: cards, badges, metrics, status pills, charts.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use gpui_kit::component::{Icon, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnimationExt, App, Background, BoxShadow, Div, ElementId, Entity, FontFeatures, FontWeight, Hsla, InteractiveElement,
+    AnimationExt, App, Background, BoxShadow, Div, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, SpringAnimation, SpringConfig,
     StatefulInteractiveElement, Styled, TextRun, Window, canvas, div, hsla, linear_color_stop, linear_gradient, px,
 };
@@ -244,7 +244,7 @@ impl RenderOnce for Segmented {
         });
         let focus = focus_state.update(cx, |handles, cx| {
             handles.resize_with(count, || cx.focus_handle());
-            handles.clone()
+            handles.iter().enumerate().map(|(i, h)| h.clone().tab_stop(i == selected)).collect::<Vec<_>>()
         });
         h_flex()
             .id(self.id)
@@ -295,14 +295,7 @@ impl RenderOnce for Segmented {
                         on_click(&index, window, cx);
                     })
                     .on_key_down(move |event, window, cx| {
-                        let next = match event.keystroke.key.as_str() {
-                            "left" => (index + count - 1) % count,
-                            "right" => (index + 1) % count,
-                            "home" => 0,
-                            "end" => count - 1,
-                            "enter" | "space" => index,
-                            _ => return,
-                        };
+                        let Some(next) = tab_key(&event.keystroke.key, index, count, false) else { return };
                         window.focus(&key_focus[next], cx);
                         on_key(&next, window, cx);
                         cx.stop_propagation();
@@ -461,6 +454,34 @@ pub trait Pressable: InteractiveElement {
 }
 
 impl<E: InteractiveElement> Pressable for E {}
+
+/// The focus handles of a tab list, kept by its view. Only the picked tab is a Tab stop; the
+/// arrows move among the tabs (see [`tab_key`]).
+#[derive(Default)]
+pub struct TabFocus(RefCell<Vec<FocusHandle>>);
+
+impl TabFocus {
+    /// One handle for each of `count` tabs, `selected` the Tab stop.
+    pub fn handles(&self, count: usize, selected: usize, cx: &App) -> Rc<[FocusHandle]> {
+        let mut handles = self.0.borrow_mut();
+        handles.resize_with(count, || cx.focus_handle());
+        handles.iter().enumerate().map(|(i, h)| h.clone().tab_stop(i == selected)).collect()
+    }
+}
+
+/// The tab a key moves to from `index` of `count`: the arrows along the list, wrapping, and
+/// Home and End. A vertical list reads Up and Down, a horizontal one Left and Right.
+pub fn tab_key(key: &str, index: usize, count: usize, vertical: bool) -> Option<usize> {
+    let (back, forth) = if vertical { ("up", "down") } else { ("left", "right") };
+    match key {
+        _ if count == 0 => None,
+        k if k == back => Some((index + count - 1) % count),
+        k if k == forth => Some((index + 1) % count),
+        "home" => Some(0),
+        "end" => Some(count - 1),
+        _ => None,
+    }
+}
 
 /// The rounding and padding of a floating surface.
 pub const POPOVER_RADIUS: f32 = 13.;
@@ -1058,5 +1079,17 @@ mod tests {
         assert_eq!(chart_ceiling(900 * 1024), 2 * 1024 * 1024);
         assert_eq!(chart_ceiling(1080 * 1024), 2 * 1024 * 1024);
         assert_eq!(chart_ceiling(30 * 1024 * 1024), 40 * 1024 * 1024);
+    }
+    #[test]
+    fn tab_keys_move_along_the_list_and_wrap() {
+        assert_eq!(tab_key("right", 0, 3, false), Some(1));
+        assert_eq!(tab_key("right", 2, 3, false), Some(0));
+        assert_eq!(tab_key("left", 0, 3, false), Some(2));
+        assert_eq!(tab_key("down", 1, 3, true), Some(2));
+        assert_eq!(tab_key("up", 0, 3, true), Some(2));
+        assert_eq!(tab_key("down", 1, 3, false), None);
+        assert_eq!(tab_key("home", 2, 3, true), Some(0));
+        assert_eq!(tab_key("end", 0, 3, false), Some(2));
+        assert_eq!(tab_key("right", 0, 0, false), None);
     }
 }

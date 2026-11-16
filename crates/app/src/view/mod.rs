@@ -36,7 +36,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, ThemeToken, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, AppContext, ClipboardItem, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
+    Animation, AnimationExt, AnyElement, AppContext, ClipboardItem, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render,
     Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Task, Toggled, Window, div, linear_color_stop, linear_gradient, px,
 };
 use helper_api::proto::CoreState;
@@ -144,6 +144,9 @@ pub struct MainView {
     pub(crate) provider: Option<SharedString>,
     group_heights: proxies::Heights,
     page_scroll: [ScrollHandle; 9],
+    nav_focus: widgets::TabFocus,
+    /// The overview's mode tabs.
+    mode_focus: widgets::TabFocus,
     visible_pages: Vec<Page>,
     page_transition: Option<Task<()>>,
 }
@@ -175,6 +178,7 @@ impl MainView {
             model, page: Page::Overview, top_by: TopBy::Host, connections, logs, network_inputs, preview, profile_preview,
             groups_scroll: ScrollHandle::new(), nodes_space: Rc::new(Cell::new((0., 16.))), provider: None, group_heights: Default::default(),
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
+            nav_focus: Default::default(), mode_focus: Default::default(),
             visible_pages: vec![Page::Overview], page_transition: None,
         }
     }
@@ -317,14 +321,28 @@ fn core_badge(connection: &Connection, theme: &Theme) -> (&'static str, Hsla, Op
 
 impl MainView {
     fn sidebar(&self, m: &Model, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
+        let all: Rc<[Page]> = NAV.iter().flat_map(|(_, pages)| pages.iter().copied()).collect();
+        let focus = self.nav_focus.handles(all.len(), all.iter().position(|&p| p == self.page).unwrap_or(0), cx);
+        let ring = theme.ring;
         let nav = NAV.iter().map(|(section, pages)| {
+            let (all, focus) = (all.clone(), focus.clone());
             v_flex()
                 .gap_0p5()
                 .child(div().px_2().pb_1().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(*section))
-                .children(pages.iter().map(|&page| {
+                .children(pages.iter().map(move |&page| {
                     let active = self.page == page;
+                    let index = all.iter().position(|&p| p == page).unwrap_or(0);
+                    let (all, keys) = (all.clone(), focus.clone());
                     h_flex()
                         .id(page.title())
+                        .track_focus(&focus[index])
+                        .focus_visible(move |s| s.shadow(widgets::focus_halo(ring)))
+                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                            let Some(next) = widgets::tab_key(&event.keystroke.key, index, all.len(), true) else { return };
+                            this.show_page(all[next], window, cx);
+                            window.focus(&keys[next], cx);
+                            cx.stop_propagation();
+                        }))
                         .role(Role::Tab)
                         .aria_label(page.title())
                         .aria_selected(active)
@@ -564,7 +582,7 @@ impl Render for MainView {
             let active = page == self.page;
             let content = match page {
                 Page::Overview => {
-                    let ui = dashboard::Ui { width: f32::from(content_width), top_by: self.top_by, groups_scroll: &self.groups_scroll, provider: self.provider.as_ref(), nodes_space: &self.nodes_space };
+                    let ui = dashboard::Ui { width: f32::from(content_width), top_by: self.top_by, groups_scroll: &self.groups_scroll, provider: self.provider.as_ref(), nodes_space: &self.nodes_space, mode_focus: &self.mode_focus };
                     let content = overview::overview(&self.model, m, ui, &self.preview, theme, window, cx);
                     if m.connected() && m.runtime.traffic.is_none() {
                         v_flex().h_full().min_h_0().pb_5().child(content).into_any_element()

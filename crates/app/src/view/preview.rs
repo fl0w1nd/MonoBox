@@ -303,6 +303,7 @@ pub struct PreviewView {
     page_height: Rc<Cell<f32>>,
     /// Each tabbed page's tab.
     tab: HashMap<&'static str, usize>,
+    tab_focus: super::widgets::TabFocus,
     /// Only items of this kind, on the current tab.
     kind: Option<String>,
     open: HashSet<Location>,
@@ -344,6 +345,7 @@ impl PreviewView {
             strip_height: Rc::default(),
             page_height: Rc::default(),
             tab: HashMap::new(),
+            tab_focus: Default::default(),
             kind: None,
             open: HashSet::new(),
             flash: None,
@@ -539,13 +541,26 @@ impl PreviewView {
         let (parts, _, tabbed) = self.shown(outline);
         let page = self.page?;
         let current = self.tab.get(page).copied().unwrap_or(0).min(parts.len().saturating_sub(1));
+        let shown = self.next.filter(|(next, _)| *next == page).map_or(current, |(_, tab)| tab);
+        let focus = self.tab_focus.handles(parts.len(), shown, cx);
+        let (ring, total) = (theme.ring, parts.len());
         tabbed.then(|| {
             h_flex().gap_1().children(parts.iter().enumerate().map(|(i, &part)| {
                 let (name, icon, color) = part_style(outline, part);
                 let count = part_count(outline, part).to_string();
-                let selected = self.next.filter(|(next, _)| *next == page).map_or(i == current, |(_, tab)| i == tab);
+                let selected = i == shown;
+                let keys = focus.clone();
                 h_flex()
                     .id(("part", i))
+                    .track_focus(&focus[i])
+                    .focus_visible(move |s| s.shadow(super::widgets::focus_halo(ring)))
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                        let Some(next) = super::widgets::tab_key(&event.keystroke.key, i, total, false) else { return };
+                        window.focus(&keys[next], cx);
+                        this.navigate(page, next);
+                        cx.notify();
+                        cx.stop_propagation();
+                    }))
                     .role(Role::Tab)
                     .aria_label(name.clone())
                     .aria_selected(selected)

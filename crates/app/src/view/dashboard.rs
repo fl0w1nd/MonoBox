@@ -14,7 +14,7 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, Context, Div, Entity, Font, FontWeight, Hsla, TextRun, Window, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, Context, Div, Entity, Font, FontWeight, Hsla, TextRun, Window, InteractiveElement, IntoElement, ParentElement,
     PathBuilder, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, canvas,
     Bounds, BoxShadow, div, fill, linear_color_stop, linear_gradient, point, px, relative, size,
 };
@@ -22,9 +22,9 @@ use gpui_kit::{
 use super::MainView;
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
-    CARD_RADIUS, Pressable, Segmented, TILE_RADIUS, avatar, bad_color, card, control_border, control_border_hover,
-    delay_color, down_color, fair_color, good_color, metric, node_background, raised_background, raised_hover,
-    raised_shadow, rate_chart, recessed_border, sky_color, tabular, untested_color, up_color,
+    CARD_RADIUS, Pressable, Segmented, TILE_RADIUS, TabFocus, avatar, bad_color, card, control_border, control_border_hover,
+    delay_color, down_color, fair_color, focus_halo, good_color, metric, node_background, raised_background, raised_hover,
+    raised_shadow, rate_chart, recessed_border, sky_color, tab_key, tabular, untested_color, up_color,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -66,6 +66,7 @@ pub struct Ui<'a> {
     pub provider: Option<&'a SharedString>,
     /// The size of the providers card's node box at the last paint.
     pub nodes_space: &'a Rc<Cell<(f32, f32)>>,
+    pub mode_focus: &'a TabFocus,
 }
 
 /// The height left under the title row of a card `height` high.
@@ -128,7 +129,7 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, t: Traffic, ui: Ui, theme: &T
             },
             Card::Providers => providers_card(model, m, ui.provider, ui.nodes_space, theme, cx),
             Card::Mode => match &m.runtime.modes {
-                Some(modes) => mode_card(model, modes, width, theme),
+                Some(modes) => mode_card(model, modes, width, ui.mode_focus, theme, cx),
                 None => card(theme).id("mode-card"),
             },
             Card::System => system_card(t.memory, process::memory(), theme),
@@ -1087,7 +1088,7 @@ fn mode_icon(mode: &str) -> Icon {
 /// The routing modes the profile defines, the selected one lit, on a card `width` wide. Up to
 /// three, or four of at least [`MODE_ROW_WIDTH`] each: one row of blocks, each icon over name.
 /// More: two rows of chips, each icon beside name.
-fn mode_card(model: &Entity<Model>, modes: &Modes, width: f32, theme: &Theme) -> Stateful<Div> {
+fn mode_card(model: &Entity<Model>, modes: &Modes, width: f32, focus: &TabFocus, theme: &Theme, cx: &App) -> Stateful<Div> {
     let selected = sky_color();
     let (active_bg, active_border, active_icon, active_ink): (Hsla, Hsla, Hsla, Hsla) = if theme.is_dark() {
         (selected.opacity(0.18), selected.opacity(0.42), selected.blend(gpui_kit::white().opacity(0.22)), selected.blend(gpui_kit::white().opacity(0.32)))
@@ -1098,10 +1099,13 @@ fn mode_card(model: &Entity<Model>, modes: &Modes, width: f32, theme: &Theme) ->
     let icon_muted: Hsla = if theme.is_dark() { theme.muted_foreground } else { gpui_kit::rgb(0x6d7480).into() };
     let fill = node_background(theme);
     let count = modes.list.len();
+    let focus = focus.handles(count, modes.list.iter().position(|m| *m == modes.current).unwrap_or(0), cx);
+    let ring = theme.ring;
     let one_row = count <= 3 || (count == 4 && (width - 2. * PAD - 2.) / 4. >= MODE_ROW_WIDTH);
     let blocks = modes.list.iter().enumerate().map(|(i, mode)| {
         let current = *mode == modes.current;
         let (model, value) = (model.clone(), mode.clone());
+        let (key_model, list, keys) = (model.clone(), modes.list.clone(), focus.clone());
         let name = div()
             .min_w_0()
             .text_xs()
@@ -1120,6 +1124,14 @@ fn mode_card(model: &Entity<Model>, modes: &Modes, width: f32, theme: &Theme) ->
         };
         block
             .id(("mode", i))
+            .track_focus(&focus[i])
+            .focus_visible(move |s| s.shadow(focus_halo(ring)))
+            .on_key_down(move |event, window, cx| {
+                let Some(next) = tab_key(&event.keystroke.key, i, count, false) else { return };
+                window.focus(&keys[next], cx);
+                key_model.update(cx, |m, cx| m.set_mode(&list[next], cx));
+                cx.stop_propagation();
+            })
             .role(Role::Tab)
             .aria_label(SharedString::from(mode.clone()))
             .aria_selected(current)
