@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 
 use super::widgets::{
-    AnyIcon, card, card_border, card_shadow, centered_top, control_border_hover, delay_color, measure, quiet_button,
+    card, card_border, card_shadow, centered_top, control_border_hover, delay_color, measure, quiet_button,
     recessed_border, sky_color, tint, ui_spring,
 };
 use crate::assets::AppIcon;
@@ -76,14 +76,14 @@ fn toolbar(model: &Entity<Model>, runtime: &Snapshot, theme: &Theme, cx: &App) -
         )
         .child(
             quiet_button("expand-all", cx)
-                .icon(Icon::new(AnyIcon::ChevronsUpDown))
+                .icon(Icon::new(AppIcon::ExpandAll))
                 .label("全部展开")
                 .disabled(all_expanded)
                 .on_click(move |_, _, cx| expand_model.update(cx, |m, cx| m.set_all_expanded(true, cx))),
         )
         .child(
             quiet_button("collapse-all", cx)
-                .icon(Icon::new(AnyIcon::ChevronsDownUp))
+                .icon(Icon::new(AppIcon::CollapseAll))
                 .label("全部收起")
                 .disabled(all_collapsed)
                 .on_click(move |_, _, cx| collapse_model.update(cx, |m, cx| m.set_all_expanded(false, cx))),

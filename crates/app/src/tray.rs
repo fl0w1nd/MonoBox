@@ -31,7 +31,6 @@ use crate::assets::AppAssets;
 use crate::assets::AppIcon;
 use crate::model::Model;
 use crate::view::Page;
-use crate::view::widgets::AnyIcon;
 
 #[cfg(windows)]
 mod popup;
@@ -343,7 +342,7 @@ impl Tray {
     }
 }
 
-/// The SVG of a row's icon: the app's own where it has one, Lucide otherwise.
+/// The SVG of a row's icon.
 #[cfg(any(target_os = "macos", test))]
 fn icon_svg(icon: spec::Icon) -> Cow<'static, [u8]> {
     svg(&icon_path(icon))
@@ -353,14 +352,14 @@ fn icon_svg(icon: spec::Icon) -> Cow<'static, [u8]> {
 fn icon_path(icon: spec::Icon) -> gpui_kit::SharedString {
     use spec::Icon as I;
     match icon {
-        I::Selector => AnyIcon::Send.path(),
+        I::Selector => AppIcon::Send.path(),
         I::Automatic => AppIcon::Overview.path(),
         I::UrlTest => AppIcon::Lightning.path(),
         I::SystemProxy => AppIcon::Globe.path(),
         I::Tun => AppIcon::Plugs.path(),
-        I::Mode => AnyIcon::Route.path(),
-        I::ProxyCommand => AnyIcon::Terminal.path(),
-        I::CloseConnections => AnyIcon::Unplug.path(),
+        I::Mode => AppIcon::Route.path(),
+        I::ProxyCommand => AppIcon::Terminal.path(),
+        I::CloseConnections => AppIcon::Disconnect.path(),
         I::Profiles => AppIcon::Profiles.path(),
         I::Logs => AppIcon::Logs.path(),
         I::About => AppIcon::About.path(),
@@ -589,7 +588,6 @@ mod mac {
 
     use super::Node;
     use crate::assets::AppIcon;
-    use crate::view::widgets::AnyIcon;
 
     /// A native row: its height, its icon's and label's x, and the right margin of its
     /// trailing content.
@@ -1002,7 +1000,7 @@ mod mac {
             Stat::Upload => AppIcon::Upload.path(),
             Stat::Download => AppIcon::Download.path(),
             Stat::Connections => AppIcon::Network.path(),
-            Stat::Memory => AnyIcon::Cpu.path(),
+            Stat::Memory => AppIcon::Cpu.path(),
         };
         super::svg(&path).into_owned()
     }

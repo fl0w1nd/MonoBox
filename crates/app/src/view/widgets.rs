@@ -726,9 +726,6 @@ pub fn section_header(
         .children(trailing)
 }
 
-/// Any icon: the component set or the app's extra Lucide icons.
-pub type AnyIcon = gpui_kit::assets::IconName;
-
 /// An icon on a soft tinted rounded square without an outer border.
 pub fn badge(icon: impl Into<Icon>, color: Hsla, size: f32) -> Div {
     div()

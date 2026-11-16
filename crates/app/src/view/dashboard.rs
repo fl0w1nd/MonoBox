@@ -11,7 +11,7 @@ use app_state::dashboard::{self, Card, GAP, Grid, Nodes};
 use app_state::profiles::Profile;
 use app_state::{format, process};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Icon, IconName, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, Div, Entity, Font, FontWeight, Hsla, TextRun, Window, InteractiveElement, IntoElement, ParentElement,
@@ -22,7 +22,7 @@ use gpui_kit::{
 use super::MainView;
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
-    AnyIcon, CARD_RADIUS, Segmented, TILE_RADIUS, avatar, bad_color, card, control_border, control_border_hover,
+    CARD_RADIUS, Segmented, TILE_RADIUS, avatar, bad_color, card, control_border, control_border_hover,
     delay_color, down_color, fair_color, good_color, metric, node_background, raised_background, raised_hover,
     raised_shadow, rate_chart, recessed_border, sky_color, tabular, untested_color, up_color,
 };
@@ -245,7 +245,7 @@ fn switcher(id: &'static str, label: &'static str, name: SharedString, theme: &T
 }
 
 /// The single-line header of a provider card: icon, name, optional subtitle and trailing action.
-fn source_header(icon: AnyIcon, name: AnyElement, second: Option<AnyElement>, action: Option<AnyElement>, theme: &Theme) -> Div {
+fn source_header(icon: AppIcon, name: AnyElement, second: Option<AnyElement>, action: Option<AnyElement>, theme: &Theme) -> Div {
     h_flex()
         .h(px(HEADER))
         .flex_shrink_0()
@@ -407,7 +407,7 @@ fn groups_card(model: &Entity<Model>, groups: &[Group], scroll: &ScrollHandle, t
                             .child(div().min_w_0().text_xs().text_color(muted).truncate().child(group.selected.clone())),
                     ),
             )
-            .child(div().flex_shrink_0().text_color(muted).child(Icon::new(IconName::ChevronRight).size(px(15.))))
+            .child(div().flex_shrink_0().text_color(muted).child(Icon::new(AppIcon::CaretRight).size(px(15.))))
     };
     card(theme)
         .id("groups-card")
@@ -450,9 +450,9 @@ fn profile_card(model: &Entity<Model>, m: &Model, profile: &Profile, theme: &The
     let remote = profile.remote();
     let updating = m.updates.is_updating(id);
     let icon = match remote {
-        Some(_) => AnyIcon::FileCog,
-        None if profile.builtin => AnyIcon::Lock,
-        None => AnyIcon::FileText,
+        Some(_) => AppIcon::Cloud,
+        None if profile.builtin => AppIcon::Lock,
+        None => AppIcon::LocalProfile,
     };
 
     let name: SharedString = profile.name.clone().into();
@@ -478,7 +478,7 @@ fn profile_card(model: &Entity<Model>, m: &Model, profile: &Profile, theme: &The
                     div()
                         .flex_shrink_0()
                         .text_color(picker_theme.muted_foreground)
-                        .child(Icon::new(if open { IconName::ChevronUp } else { IconName::ChevronDown }).size(px(13.))),
+                        .child(Icon::new(if open { AppIcon::CaretUp } else { AppIcon::CaretDown }).size(px(13.))),
                 )
                 .into_any_element()
         },
@@ -679,14 +679,14 @@ fn providers_card(model: &Entity<Model>, m: &Model, picked: Option<&SharedString
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_shrink_0().text_color(bad_color()).child(Icon::new(IconName::CircleAlert).size(px(13.))))
+                    .child(div().flex_shrink_0().text_color(bad_color()).child(Icon::new(AppIcon::Warning).size(px(13.))))
                     .child(div().flex_shrink_0().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(ink).child("更新失败"))
                     .child(div().flex_1().min_w_0().text_size(px(11.)).text_color(quiet).truncate().child(error.clone()))
             });
             let nodes: Vec<&Item> = provider.items.iter().collect();
             let tags: Vec<String> = provider.items.iter().map(|i| i.tag.clone()).collect();
             let test = test_button("dashboard-provider-test", model, &tag, &tag, tags, m.runtime.testing.contains(&tag), theme);
-            let header = source_header(AnyIcon::Rss, name, second, Some(refresh), theme);
+            let header = source_header(AppIcon::Rss, name, second, Some(refresh), theme);
             let quota = provider.subscription.as_ref().and_then(|sub| subscription_tiles(sub, now, theme)).map(|el| el.when(updating, |el| el.opacity(0.45)));
             let delays = delay_tile(&nodes, Some(test), space, theme).when(updating, |el| el.opacity(0.45));
             panel("providers-card", "订阅源", theme)
@@ -703,7 +703,7 @@ fn providers_card(model: &Entity<Model>, m: &Model, picked: Option<&SharedString
             let test = square_button("dashboard-static-test", "测速", AppIcon::Lightning, testing, theme)
                 .when(!testing, |el| el.on_click(move |_, _, cx| model_.update(cx, |m, cx| m.test_nodes(STATIC, "静态配置", tags.clone(), cx))))
                 .into_any_element();
-            let header = source_header(AnyIcon::Server, name, second_line(text, muted), Some(test), theme);
+            let header = source_header(AppIcon::Server, name, second_line(text, muted), Some(test), theme);
             panel("providers-card", "订阅源", theme).child(header).child(delay_tile(nodes, None, space, theme))
         }
     }
@@ -1069,10 +1069,10 @@ fn histogram(nodes: &[&Item], theme: &Theme) -> Div {
 
 fn mode_icon(mode: &str) -> Icon {
     match mode.to_ascii_lowercase().as_str() {
-        "rule" => Icon::new(AnyIcon::ListChecks),
+        "rule" => Icon::new(AppIcon::ListChecks),
         "global" => Icon::new(AppIcon::Globe),
-        "direct" => Icon::new(AnyIcon::ArrowRight),
-        _ => Icon::new(AnyIcon::Route),
+        "direct" => Icon::new(AppIcon::ArrowRight),
+        _ => Icon::new(AppIcon::Route),
     }
 }
 
@@ -1144,13 +1144,13 @@ fn mode_card(model: &Entity<Model>, modes: &Modes, width: f32, theme: &Theme) ->
     }
     panel("mode-card", "出站模式", theme)
         .gap(px(HEADER_GAP))
-        .child(card_header(AnyIcon::Route, "出站模式", theme))
+        .child(card_header(AppIcon::Route, "出站模式", theme))
         .child(v_flex().id("modes").role(Role::TabList).aria_label("出站模式").flex_1().min_h_0().gap(px(MODE_GAP)).children(lines))
 }
 
 /// Memory of the core and of this app, each on a tile over a wave of its color.
 fn system_card(core: u64, app: Option<u64>, theme: &Theme) -> Stateful<Div> {
-    panel("system-card", "系统信息", theme).gap(px(HEADER_GAP)).child(card_header(AnyIcon::Cpu, "系统信息", theme)).child(
+    panel("system-card", "系统信息", theme).gap(px(HEADER_GAP)).child(card_header(AppIcon::Cpu, "系统信息", theme)).child(
         h_flex()
             .flex_1()
             .min_h_0()
@@ -1249,7 +1249,7 @@ fn top_card(m: &Model, top_by: TopBy, height: f32, columns: Columns, theme: &The
         .h(px(HEADER))
         .flex_shrink_0()
         .gap_2()
-        .child(div().flex_shrink_0().text_color(muted).child(Icon::new(AnyIcon::ChartNoAxesColumnIncreasing).size(px(15.))))
+        .child(div().flex_shrink_0().text_color(muted).child(Icon::new(AppIcon::ChartBar).size(px(15.))))
         .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child("流量排行"))
         .child(div().flex_1())
         .child(

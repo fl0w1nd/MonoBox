@@ -1,9 +1,9 @@
-//! The default component assets, the few Lucide icons the app uses beyond them, the app's own
-//! icons, drawn for it (`assets/icons/<name>.svg`), and the app icon (`assets/logo/`).
+//! The default component assets, the app's icons (`assets/icons/<name>.svg`), which also stand in for
+//! the components' own Lucide icons, and the app icon (`assets/logo/`).
 
 use std::borrow::Cow;
 
-use gpui_kit::assets::IconNamed;
+use gpui_kit::assets::{IconName, IconNamed};
 use gpui_kit::{AssetSource, SharedString};
 
 /// The app's Phosphor icon set: 256-unit grid, single-path fills.
@@ -71,6 +71,44 @@ app_icons! {
     AppWindow => "app-window",
     Filter => "filter",
     Sort => "sort",
+    Lock => "lock",
+    ListChecks => "list-checks",
+    ArrowRight => "arrow-right",
+    ArrowUp => "arrow-up",
+    ArrowDown => "arrow-down",
+    Route => "route",
+    Stack => "stack",
+    Server => "server",
+    Link => "link",
+    Flask => "flask",
+    Clock => "clock",
+    Cube => "cube",
+    Sliders => "sliders",
+    Send => "send",
+    Terminal => "terminal",
+    Disconnect => "disconnect",
+    Cpu => "cpu",
+    Duplicate => "duplicate",
+    Rss => "rss",
+    ChartBar => "chart-bar",
+    ExpandAll => "expand-all",
+    CollapseAll => "collapse-all",
+    Wrap => "wrap",
+    Play => "play",
+    Pause => "pause",
+    CaretLeft => "caret-left",
+    CaretUp => "caret-up",
+    Close => "close",
+    Check => "check",
+    XCircle => "x-circle",
+    CheckCircle => "check-circle",
+    Info => "info",
+    Minus => "minus",
+    Eye => "eye",
+    EyeSlash => "eye-slash",
+    Spinner => "spinner",
+    Inbox => "inbox",
+    ExternalLink => "external-link",
 }
 
 impl IconNamed for AppIcon {
@@ -95,7 +133,29 @@ const LOGOS: &[(&str, &[u8])] = &[
 #[cfg(not(windows))]
 pub const MENU_BAR_LOGO: &[u8] = include_bytes!("../assets/logo/menubar.svg");
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [SlidersHorizontal, Route, Layers, Server, FlaskConical, Clock, Boxes, ChevronsDownUp, TextWrap, Link, CopyPlus, Cpu, Send, Terminal, Unplug, FileCog, Rss, ListChecks, Lock, ChartNoAxesColumnIncreasing]);
+/// The components' Lucide icons and the app icons drawn in their place.
+const STAND_INS: &[(IconName, AppIcon)] = &[
+    (IconName::ChevronDown, AppIcon::CaretDown),
+    (IconName::ChevronUp, AppIcon::CaretUp),
+    (IconName::ChevronLeft, AppIcon::CaretLeft),
+    (IconName::ChevronRight, AppIcon::CaretRight),
+    (IconName::ChevronsUpDown, AppIcon::CaretUpDown),
+    (IconName::Close, AppIcon::Close),
+    (IconName::Check, AppIcon::Check),
+    (IconName::CircleX, AppIcon::XCircle),
+    (IconName::CircleCheck, AppIcon::CheckCircle),
+    (IconName::Info, AppIcon::Info),
+    (IconName::TriangleAlert, AppIcon::Warning),
+    (IconName::Plus, AppIcon::Plus),
+    (IconName::Minus, AppIcon::Minus),
+    (IconName::Search, AppIcon::Search),
+    (IconName::Copy, AppIcon::Copy),
+    (IconName::Eye, AppIcon::Eye),
+    (IconName::EyeOff, AppIcon::EyeSlash),
+    (IconName::Loader, AppIcon::Spinner),
+    (IconName::Inbox, AppIcon::Inbox),
+    (IconName::ExternalLink, AppIcon::ExternalLink),
+];
 
 pub struct AppAssets;
 
@@ -104,15 +164,14 @@ impl AssetSource for AppAssets {
         if let Some((_, bytes)) = AppIcon::ALL.iter().chain(LOGOS).find(|(p, _)| *p == path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
-        if let Some(bytes) = ExtraIcons.load(path)? {
-            return Ok(Some(bytes));
+        if let Some((_, icon)) = STAND_INS.iter().find(|(lucide, _)| lucide.path() == path) {
+            return Ok(Some(Cow::Borrowed(icon.asset().1)));
         }
         gpui_kit::assets::Assets.load(path)
     }
 
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
         let mut paths = gpui_kit::assets::Assets.list(path)?;
-        paths.extend(ExtraIcons.list(path)?);
         paths.extend(AppIcon::ALL.iter().chain(LOGOS).map(|(p, _)| *p).filter(|p| p.starts_with(path)).map(SharedString::from));
         paths.sort();
         paths.dedup();

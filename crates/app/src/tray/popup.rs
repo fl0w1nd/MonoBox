@@ -20,7 +20,7 @@ use gpui_kit::{
 
 use crate::assets::AppIcon;
 use crate::model::Model;
-use crate::view::widgets::{AnyIcon, Segmented, TactileSwitch, amber_color, tabular};
+use crate::view::widgets::{Segmented, TactileSwitch, amber_color, tabular};
 
 /// The menu's width.
 const WIDTH: f32 = 320.;
@@ -576,7 +576,7 @@ fn item_row(id: impl Into<gpui_kit::ElementId>, item: &Item, width: f32, model: 
     let checked = item.checked == Some(true);
     let icon = match (item.icon, checked) {
         (Some(icon), _) => Some(row_icon(icon)),
-        (None, true) => Some(Icon::new(AnyIcon::Check).text_color(if item.enabled { theme.foreground } else { theme.muted_foreground })),
+        (None, true) => Some(Icon::new(AppIcon::Check).text_color(if item.enabled { theme.foreground } else { theme.muted_foreground })),
         (None, false) => None,
     };
     let trailing = match (item.delay, &item.badge) {
@@ -674,7 +674,7 @@ fn figure(stat: spec::Stat, value: &str, theme: &Theme) -> impl IntoElement {
         spec::Stat::Upload => Icon::new(AppIcon::Upload),
         spec::Stat::Download => Icon::new(AppIcon::Download),
         spec::Stat::Connections => Icon::new(AppIcon::Network),
-        spec::Stat::Memory => Icon::new(AnyIcon::Cpu),
+        spec::Stat::Memory => Icon::new(AppIcon::Cpu),
     };
     v_flex()
         .flex_1()

@@ -1,7 +1,7 @@
 //! The core's failure, shown over every page.
 
 use app_state::helper::Connection;
-use gpui_kit::component::{Icon, IconName, Theme, h_flex, v_flex};
+use gpui_kit::component::{Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, div, px};
 use helper_api::proto::{self, CoreState};
@@ -64,7 +64,7 @@ pub fn banner(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<Main
                     .text_color(theme.muted_foreground)
                     .hover(|s| s.bg(theme.foreground.opacity(0.08)))
                     .on_click(move |_, _, cx| dismiss.update(cx, |m, cx| m.dismiss_failure(cx)))
-                    .child(Icon::new(IconName::Close).size(px(14.))),
+                    .child(Icon::new(AppIcon::Close).size(px(14.))),
             ),
     )
 }

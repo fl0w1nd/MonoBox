@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::base::Popover;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Anchor, Animation, AnimationExt, AnyElement, App, BoxShadow, ElementId, FontWeight, Hsla, InteractiveElement,
@@ -159,7 +159,7 @@ impl RenderOnce for Picker {
                                 .w(px(16.))
                                 .flex_shrink_0()
                                 .text_color(theme.primary)
-                                .when(current, |el| el.child(Icon::new(IconName::Check).size(px(14.)))),
+                                .when(current, |el| el.child(Icon::new(AppIcon::Check).size(px(14.)))),
                         )
                         .child(
                             v_flex()

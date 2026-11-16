@@ -18,7 +18,7 @@ use gpui_kit::base::ScrollBounce;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Selectable, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnimationExt, AnyElement, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, FollowMode, FontWeight, HighlightStyle,
@@ -29,7 +29,7 @@ use gpui_kit::{
 use tokio::sync::watch;
 
 use super::picker::{Picker, PickerItem};
-use super::widgets::{self, AnyIcon};
+use super::widgets;
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -431,21 +431,21 @@ impl LogsView {
                     this.conn = None;
                     cx.notify();
                 }))
-                .child(div().text_color(theme.primary).child(Icon::new(IconName::Network).size(px(13.))))
+                .child(div().text_color(theme.primary).child(Icon::new(AppIcon::Network).size(px(13.))))
                 .child(format!("连接 {id}"))
-                .child(div().text_color(theme.muted_foreground).child(Icon::new(IconName::Close).size(px(12.))))
+                .child(div().text_color(theme.muted_foreground).child(Icon::new(AppIcon::Close).size(px(12.))))
         });
         let pause = if self.paused {
-            widgets::primary_button("log-pause").rounded_full().icon(IconName::Play).label("继续")
+            widgets::primary_button("log-pause").rounded_full().icon(AppIcon::Play).label("继续")
         } else {
-            widgets::action_button("log-pause", cx).rounded_full().icon(IconName::Pause).label("暂停")
+            widgets::action_button("log-pause", cx).rounded_full().icon(AppIcon::Pause).label("暂停")
         }
         .tooltip(if self.paused { "继续跟随" } else { "暂停跟随" })
         .disabled(!running)
         .on_click(cx.listener(|this, _, _, cx| this.set_paused(!this.paused, cx)));
         let wrap = widgets::quiet_button("log-wrap", cx)
             .accessibility_label("换行")
-            .icon(Icon::new(AnyIcon::TextWrap))
+            .icon(Icon::new(AppIcon::Wrap))
             .selected(self.wrap)
             .toggled(self.wrap)
             .tooltip(if self.wrap { "自动换行：开" } else { "自动换行：关" })
@@ -518,7 +518,7 @@ impl LogsView {
             Level::Error | Level::Fatal => (w, e + 1),
             _ => (w, e),
         });
-        let chip = |id: &'static str, icon: IconName, n: usize, level: Level, color: Hsla, cx: &mut Context<Self>| {
+        let chip = |id: &'static str, icon: AppIcon, n: usize, level: Level, color: Hsla, cx: &mut Context<Self>| {
             let active = self.level == Some(level);
             let label = format!("{} {}", if level == Level::Warn { "警告" } else { "错误" }, count(n));
             h_flex()
@@ -541,8 +541,8 @@ impl LogsView {
                 .child(Icon::new(icon).size(px(12.)))
                 .child(label)
         };
-        let warn_chip = (warnings > 0).then(|| chip("log-warnings", IconName::TriangleAlert, warnings, Level::Warn, theme.warning, cx));
-        let error_chip = (errors > 0).then(|| chip("log-errors", IconName::CircleX, errors, Level::Error, theme.danger, cx));
+        let warn_chip = (warnings > 0).then(|| chip("log-warnings", AppIcon::Warning, warnings, Level::Warn, theme.warning, cx));
+        let error_chip = (errors > 0).then(|| chip("log-errors", AppIcon::XCircle, errors, Level::Error, theme.danger, cx));
 
         h_flex()
             .h(px(32.))
@@ -591,13 +591,13 @@ impl LogsView {
                 if selected > 0 {
                     menu = menu.menu_with_icon(
                         if selected == 1 { "复制".into() } else { format!("复制 {} 行", count(selected)) },
-                        IconName::Copy,
+                        AppIcon::Copy,
                         Box::new(CopySelection),
                     );
                 }
                 if let Some(id) = conn.filter(|_| !filtering) {
                     let this = this.downgrade();
-                    menu = menu.item(PopupMenuItem::new(format!("筛选连接 {id}")).icon(IconName::Network).on_click(move |_, _, cx| {
+                    menu = menu.item(PopupMenuItem::new(format!("筛选连接 {id}")).icon(AppIcon::Network).on_click(move |_, _, cx| {
                         this.update(cx, |this, cx| {
                             this.conn = Some(id);
                             cx.notify();
@@ -629,7 +629,7 @@ impl LogsView {
                     .hover(|s| s.bg(theme.secondary))
                     .on_click(cx.listener(|this, _, _, cx| this.jump_to_latest(cx)))
             })
-            .child(div().text_color(theme.primary).child(Icon::new(IconName::ArrowDown).size(px(13.))))
+            .child(div().text_color(theme.primary).child(Icon::new(AppIcon::ArrowDown).size(px(13.))))
             .child(label)
             .with_spring("log-jump", SpringAnimation::new(widgets::ui_spring()).to(if away { 1.0_f32 } else { 0. }), |el, v| {
                 let v = v.clamp(0., 1.);

@@ -2,7 +2,7 @@
 //! of the preview, a second click closes it.
 
 use app_state::outline::Summary;
-use gpui_kit::component::{Icon, IconName, Theme, h_flex, v_flex};
+use gpui_kit::component::{Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnimationExt, AnyElement, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString, SpringAnimation,
@@ -10,7 +10,8 @@ use gpui_kit::{
 };
 
 use super::preview::{PreviewView, green_color, grey_color};
-use super::widgets::{AnyIcon, amber_color, metric, sky_color, tabular, teal_color, ui_spring, up_color};
+use crate::assets::AppIcon;
+use super::widgets::{amber_color, metric, sky_color, tabular, teal_color, ui_spring, up_color};
 
 /// The narrowest a tile gets before the strip wraps.
 const TILE_MIN: f32 = 112.;
@@ -100,9 +101,9 @@ pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<Preview
 /// Whether the bundled core is still checking the profile or rejected it; nothing once it passes.
 pub fn check_capsule(check: Option<&Result<(), String>>, theme: &Theme) -> Option<AnyElement> {
     let (icon, label, color): (Icon, &'static str, Hsla) = match check {
-        None => (Icon::new(AnyIcon::Clock), "校验中", grey_color()),
+        None => (Icon::new(AppIcon::Clock), "校验中", grey_color()),
         Some(Ok(())) => return None,
-        Some(Err(_)) => (Icon::new(IconName::CircleX), "校验失败", theme.danger),
+        Some(Err(_)) => (Icon::new(AppIcon::XCircle), "校验失败", theme.danger),
     };
     let capsule = h_flex()
         .flex_shrink_0()

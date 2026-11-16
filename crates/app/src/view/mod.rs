@@ -33,7 +33,7 @@ use app_state::core::connections::TopBy;
 use app_state::helper::{Connection, Health};
 use app_state::proxy_switch::Shown;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, ThemeToken, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Theme, ThemeToken, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, AppContext, ClipboardItem, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
@@ -404,7 +404,7 @@ impl MainView {
                     .hover(|s| s.bg(theme.foreground.opacity(0.05)))
                     .active(|s| s.bg(theme.foreground.opacity(0.08)))
                     .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
-                    .child(Icon::new(IconName::ChevronRight).size(px(14.)).text_color(theme.muted_foreground))
+                    .child(Icon::new(AppIcon::CaretRight).size(px(14.)).text_color(theme.muted_foreground))
             })
     }
 
@@ -482,7 +482,7 @@ impl MainView {
         m.message.as_ref()?;
         let toast = |id: SharedString, text: SharedString, error: bool, detail: Option<SharedString>, controls: Option<AnyElement>| {
             let label = detail.as_ref().map_or_else(|| text.clone(), |error| format!("{text}\n{error}").into());
-            let (icon, color) = if error { (IconName::CircleX, theme.danger) } else { (IconName::CircleCheck, theme.success) };
+            let (icon, color) = if error { (AppIcon::XCircle, theme.danger) } else { (AppIcon::CheckCircle, theme.success) };
             h_flex()
                 .id(id.clone())
                 .role(Role::Status)
@@ -536,7 +536,7 @@ impl MainView {
                     .text_color(theme.muted_foreground)
                     .hover(|s| s.bg(theme.list_hover))
                     .on_click(move |_, _, cx| model.update(cx, |m, cx| m.dismiss_message(cx)))
-                    .child(Icon::new(IconName::Close).size(px(14.)));
+                    .child(Icon::new(AppIcon::Close).size(px(14.)));
                 h_flex().flex_shrink_0().gap_1().child(copy).child(close).into_any_element()
             });
             toast(SharedString::from(format!("toast-{}", msg.id)), msg.text.clone(), msg.error.is_some(), msg.error.clone(), controls)

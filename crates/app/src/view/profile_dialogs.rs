@@ -9,7 +9,7 @@ use app_state::profiles::{self, DEFAULT_INTERVAL_MINUTES, MIN_INTERVAL_MINUTES, 
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, WindowExt, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, IntoElement, ParentElement, PathPromptOptions, Render,
     SharedString, Styled, Task, Window, div, px,
@@ -408,7 +408,7 @@ impl Render for ProfileForm {
                 .bg(cx.theme().danger.opacity(0.08))
                 .text_xs()
                 .text_color(cx.theme().danger)
-                .child(Icon::new(IconName::CircleX).size(px(14.)))
+                .child(Icon::new(AppIcon::XCircle).size(px(14.)))
                 .child(div().flex_1().min_w_0().child(error))
         });
         v_flex()
@@ -518,15 +518,15 @@ impl Render for ContentEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let changed = self.changed(cx);
-        let (status_icon, status_color, status): (IconName, _, SharedString) = match (&self.error, &self.problem) {
-            (None, _) if self.validating => (IconName::Info, theme.muted_foreground, "解析中…".into()),
-            (Some(error), _) => (IconName::CircleX, theme.danger, error.clone()),
-            (None, Some(problem)) => (IconName::TriangleAlert, theme.danger, problem.clone()),
+        let (status_icon, status_color, status): (AppIcon, _, SharedString) = match (&self.error, &self.problem) {
+            (None, _) if self.validating => (AppIcon::Info, theme.muted_foreground, "解析中…".into()),
+            (Some(error), _) => (AppIcon::XCircle, theme.danger, error.clone()),
+            (None, Some(problem)) => (AppIcon::Warning, theme.danger, problem.clone()),
             (None, None) if self.readonly => {
                 let kind = self.model.read(cx).profile(self.id).map(format::profile_kind).unwrap_or_default();
-                (IconName::Info, theme.muted_foreground, format!("{kind} · 只读").into())
+                (AppIcon::Info, theme.muted_foreground, format!("{kind} · 只读").into())
             },
-            (None, None) => (IconName::CircleCheck, theme.success, if changed { "格式正确，尚未保存".into() } else { "格式正确".into() }),
+            (None, None) => (AppIcon::CheckCircle, theme.success, if changed { "格式正确，尚未保存".into() } else { "格式正确".into() }),
         };
         let this = cx.entity();
         let format_button = (!self.readonly).then(|| {

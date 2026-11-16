@@ -18,7 +18,7 @@ use gpui_kit::{
 use super::preview::{PreviewView, green_color, measure_height, problem};
 use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
 use super::summary::{check_capsule, strip};
-use super::widgets::{AnyIcon, action_button, badge, card, hairline, inbound_color, quiet_button, sky_color, tile_icon};
+use super::widgets::{action_button, badge, card, hairline, inbound_color, quiet_button, sky_color, tile_icon};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -490,9 +490,9 @@ fn menu(model: &Entity<Model>, profile: &Profile, at: &'static str, moves: Optio
             };
             menu.min_w(px(180.))
                 .when(remote, |menu| {
-                    menu.item(action("复制订阅链接", Icon::new(AnyIcon::Link), Box::new(|m, id, _, cx| m.update(cx, |m, cx| m.copy_url(id, cx))))).separator()
+                    menu.item(action("复制订阅链接", Icon::new(AppIcon::Link), Box::new(|m, id, _, cx| m.update(cx, |m, cx| m.copy_url(id, cx))))).separator()
                 })
-                .item(action("复制为新配置", Icon::new(AnyIcon::CopyPlus), Box::new(|m, id, _, cx| m.update(cx, |m, cx| m.duplicate(id, cx)))))
+                .item(action("复制为新配置", Icon::new(AppIcon::Duplicate), Box::new(|m, id, _, cx| m.update(cx, |m, cx| m.duplicate(id, cx)))))
                 .item(action("导出 JSON…", Icon::new(AppIcon::Export), Box::new(|m, id, _, cx| m.update(cx, |m, cx| m.export(id, cx)))))
                 .when(!builtin && id != DEFAULT_ID, |menu| {
                     let menu = menu.item(action(
@@ -503,8 +503,8 @@ fn menu(model: &Entity<Model>, profile: &Profile, at: &'static str, moves: Optio
                     let menu = match moves {
                         Some((up, down)) => menu
                             .separator()
-                            .item(place("上移", Icon::new(AnyIcon::ArrowUp), up))
-                            .item(place("下移", Icon::new(AnyIcon::ArrowDown), down)),
+                            .item(place("上移", Icon::new(AppIcon::ArrowUp), up))
+                            .item(place("下移", Icon::new(AppIcon::ArrowDown), down)),
                         None => menu,
                     };
                     menu.separator().item(action("删除…", Icon::new(AppIcon::Delete), Box::new(|m, id, w, cx| confirm_remove(m.clone(), id, w, cx))).disabled(deleting_running))

@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 
 use super::summary::{Tile, strip};
-use super::widgets::{AnyIcon, amber_color, avatar, badge, card, dot, name_color, sky_color, tabular, teal_color, ui_spring, up_color};
+use super::widgets::{amber_color, avatar, badge, card, dot, name_color, sky_color, tabular, teal_color, ui_spring, up_color};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -84,9 +84,9 @@ fn title(key: &str) -> SharedString {
 /// A heading's icon and color: by the list inside a section, else by the section.
 fn style(section: &str, list: Option<&str>) -> (Icon, Hsla) {
     match (section, list) {
-        ("route", Some("rule_set")) => (Icon::new(AnyIcon::Layers), amber_color()),
-        ("route", _) => (Icon::new(AnyIcon::Route), amber_color()),
-        ("dns", Some("servers")) => (Icon::new(AnyIcon::Server), up_color()),
+        ("route", Some("rule_set")) => (Icon::new(AppIcon::Stack), amber_color()),
+        ("route", _) => (Icon::new(AppIcon::Route), amber_color()),
+        ("dns", Some("servers")) => (Icon::new(AppIcon::Server), up_color()),
         ("dns", _) => (Icon::new(AppIcon::Globe), up_color()),
         ("outbounds", _) => (Icon::new(AppIcon::Proxies), sky_color()),
         ("endpoints", _) => (Icon::new(AppIcon::Network), sky_color()),
@@ -94,11 +94,11 @@ fn style(section: &str, list: Option<&str>) -> (Icon, Hsla) {
         ("inbounds", _) => (Icon::new(AppIcon::Plugs), green_color()),
         ("log", _) => (Icon::new(AppIcon::Logs), grey_color()),
         ("services", _) => (Icon::new(AppIcon::Core), grey_color()),
-        ("http_clients", _) => (Icon::new(AnyIcon::Link), grey_color()),
+        ("http_clients", _) => (Icon::new(AppIcon::Link), grey_color()),
         ("certificate" | "certificate_providers", _) => (Icon::new(AppIcon::System), grey_color()),
-        ("experimental", _) => (Icon::new(AnyIcon::FlaskConical), grey_color()),
-        ("ntp", _) => (Icon::new(AnyIcon::Clock), grey_color()),
-        ("network_namespaces", _) => (Icon::new(AnyIcon::Boxes), grey_color()),
+        ("experimental", _) => (Icon::new(AppIcon::Flask), grey_color()),
+        ("ntp", _) => (Icon::new(AppIcon::Clock), grey_color()),
+        ("network_namespaces", _) => (Icon::new(AppIcon::Cube), grey_color()),
         _ => (Icon::new(AppIcon::Core), grey_color()),
     }
 }
@@ -176,7 +176,7 @@ fn part_style(outline: &Outline, part: Part) -> (SharedString, Icon, Hsla) {
             let (icon, color) = style(&section.key, Some(&list.key));
             (name, icon, color)
         }
-        Part::Settings(_) => ("设置".into(), Icon::new(AnyIcon::SlidersHorizontal), grey_color()),
+        Part::Settings(_) => ("设置".into(), Icon::new(AppIcon::Sliders), grey_color()),
     }
 }
 

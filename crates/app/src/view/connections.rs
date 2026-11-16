@@ -8,7 +8,7 @@ use std::time::Duration;
 use app_state::core::connections::{self as table, Connection, SortBy};
 use app_state::format;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, Disableable, IconName, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, HighlightStyle, StyledText, AppContext, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
@@ -276,7 +276,7 @@ impl ConnectionsView {
             widgets::quiet_button("close", cx)
                 .accessibility_label("断开")
                 .xsmall()
-                .icon(IconName::Close)
+                .icon(AppIcon::Close)
                 .tooltip("断开")
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
@@ -375,7 +375,7 @@ impl ConnectionsView {
             .child(
                 widgets::quiet_button("details-hide", cx)
                     .accessibility_label("收起")
-                    .icon(IconName::ChevronDown)
+                    .icon(AppIcon::CaretDown)
                     .tooltip("收起")
                     .on_click(cx.listener(|this, _, _, cx| this.select(None, cx))),
             );
