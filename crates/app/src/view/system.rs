@@ -90,7 +90,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         Connection::Connecting => ("连接中…", theme.muted_foreground),
         Connection::NotInstalled => ("未安装", theme.muted_foreground),
         Connection::Unreachable(_) => ("未连接", theme.danger),
-        Connection::Outdated { .. } => ("版本不符", theme.warning),
+        Connection::Outdated { .. } => ("需要更新", theme.warning),
         Connection::Connected { .. } => ("运行中", theme.success),
     };
     let version = match &m.connection {

@@ -52,7 +52,7 @@ pub fn status_line(connection: &Connection) -> (&'static str, Health) {
     match connection {
         Connection::NotInstalled => ("Helper 未安装", Health::Idle),
         Connection::Unreachable(_) => ("Helper 未连接", Health::Failed),
-        Connection::Outdated { .. } => ("Helper 版本不符", Health::Failed),
+        Connection::Outdated { .. } => ("Helper 需要更新", Health::Failed),
         Connection::Connected { status, .. } => match status.state() {
             CoreState::Started => ("运行中", Health::Running),
             CoreState::Fatal => (fatal_text(status), Health::Failed),
