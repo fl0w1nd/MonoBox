@@ -556,9 +556,9 @@ impl Render for ContentEditor {
             .child(
                 div()
                     .h(self.height)
-                    .rounded_md()
+                    .rounded(px(super::widgets::TILE_RADIUS))
                     .border_1()
-                    .border_color(theme.border)
+                    .border_color(super::widgets::hairline(&theme))
                     .overflow_hidden()
                     .child(Editor::new(&self.editor).h_full().bordered(false).readonly(self.readonly).aria_label("配置内容")),
             )

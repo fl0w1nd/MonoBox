@@ -18,7 +18,7 @@ use gpui_kit::{
 use super::preview::{PreviewView, green_color, measure_height, problem};
 use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
 use super::summary::{check_capsule, strip};
-use super::widgets::{AnyIcon, action_button, card, quiet_button, sky_color, teal_color, tile_icon};
+use super::widgets::{AnyIcon, action_button, card, hairline, quiet_button, sky_color, teal_color, tile_icon};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -60,10 +60,8 @@ impl Render for DragPreview {
             .px_3()
             .gap_2p5()
             .rounded(px(ROW_RADIUS))
-            .border_1()
-            .border_color(theme.border)
             .bg(theme.popover.opacity(0.95))
-            .shadow_md()
+            .shadow(super::widgets::popover_shadow(theme))
             .child(tile_icon(icon, color, 26.))
             .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme.popover_foreground).child(self.0.name.clone()))
     }
@@ -75,7 +73,7 @@ pub fn profiles(model: &Entity<Model>, m: &Model, preview: &Entity<PreviewView>,
     let (available, _) = preview.read(cx).measures();
     v_flex()
         .when(open, |el| el.relative().flex_1().min_h_0().overflow_hidden().child(measure_height(available)))
-        .gap_5()
+        .gap_4()
         .children(current)
         .child(div().flex_shrink_0().child(others(model, m, theme, cx)))
         .into_any_element()
@@ -171,7 +169,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
                 .child(menu(model, profile, "current", None, cx)),
         );
 
-    let line = div().flex_shrink_0().h(px(1.)).bg(theme.border.opacity(0.6));
+    let line = div().flex_shrink_0().h(px(1.)).bg(hairline(theme));
     let body = preview.map(|preview| match &preview.outline {
         Ok(outline) => v_flex()
             .child(line)
@@ -184,7 +182,6 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
     });
 
     let model_ = model.clone();
-    let dark = theme.is_dark();
     card(theme)
         .id("current-profile")
         .role(Role::Group)
@@ -192,18 +189,11 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
         .p_0()
         .gap_0()
         .overflow_hidden()
-        .when(dark, |el| el.border_color(theme.foreground.opacity(0.14)))
-        .when(!dark, |el| {
-            el.shadow(vec![
-                BoxShadow::new(px(0.), px(18.), hsla(215. / 360., 0.35, 0.40, 0.20)).blur_radius(px(44.)).spread_radius(px(-20.)),
-                BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.05)).blur_radius(px(2.)),
-            ])
-        })
         .on_drop(move |paths: &ExternalPaths, _, cx| {
             let paths = paths.paths().to_vec();
             model_.update(cx, |m, cx| m.import_paths(paths, cx));
         })
-        .drag_over::<ExternalPaths>(|style, _, _, _| style.border_color(sky_color()))
+        .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(sky_color().opacity(0.08)))
         .when(open, |el| el.flex_shrink_0().max_h_full())
         .child(
             v_flex()
@@ -299,12 +289,11 @@ fn others(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &App) -> AnyEleme
             .aria_label("其他配置")
             .p_1p5()
             .gap_0()
-            .bg(theme.background.opacity(0.75))
             .on_drop(move |paths: &ExternalPaths, _, cx| {
                 let paths = paths.paths().to_vec();
                 model_.update(cx, |m, cx| m.import_paths(paths, cx));
             })
-            .drag_over::<ExternalPaths>(|style, _, _, _| style.border_color(sky_color()))
+            .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(sky_color().opacity(0.08)))
             .children(rows)
     });
 
@@ -453,7 +442,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, index: usize, visibl
                 model.update(cx, |m, cx| m.place(dragged.id, place, cx));
             })
         })
-        .when(index > 0, |el| el.child(div().absolute().top_0().left(px(TEXT_INSET)).right_3().h(px(1.)).bg(theme.border.opacity(0.45))))
+        .when(index > 0, |el| el.child(div().absolute().top_0().left(px(TEXT_INSET)).right_3().h(px(1.)).bg(hairline(theme))))
         .child(select)
         .children(update)
         .child(

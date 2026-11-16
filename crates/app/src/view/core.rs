@@ -78,7 +78,7 @@ fn work_dir(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement
                 .py_2()
                 .gap_4()
                 .border_t_1()
-                .border_color(theme.border.opacity(0.6))
+                .border_color(super::widgets::hairline(theme))
                 .child(
                     div()
                         .flex_1()

@@ -20,7 +20,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, Context, Div, ElementId, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement,
     IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListSizingBehavior, ListState, ParentElement, Render, Role, SharedString,
-    SpringAnimation, StatefulInteractiveElement, Styled, Window, canvas, div, hsla, list, px, radians, relative,
+    SpringAnimation, StatefulInteractiveElement, Styled, Toggled, Window, canvas, div, hsla, list, px, radians, relative,
 };
 
 use super::summary::{Tile, strip};
@@ -50,11 +50,11 @@ const PAGES: &[(&str, &[&str])] = &[
 ];
 
 pub(super) fn green_color() -> Hsla {
-    hsla(145. / 360., 0.63, 0.42, 1.)
+    super::widgets::good_color()
 }
 
 pub(super) fn grey_color() -> Hsla {
-    hsla(220. / 360., 0.09, 0.55, 1.)
+    gpui_kit::rgb(0x8a8f98).into()
 }
 
 fn title(key: &str) -> SharedString {
@@ -546,10 +546,13 @@ impl PreviewView {
                 let selected = self.next.filter(|(next, _)| *next == page).map_or(i == current, |(_, tab)| i == tab);
                 h_flex()
                     .id(("part", i))
+                    .role(Role::Tab)
+                    .aria_label(name.clone())
+                    .aria_selected(selected)
                     .h(px(28.))
                     .px_2p5()
                     .gap_1p5()
-                    .rounded_lg()
+                    .rounded(px(8.))
                     .text_sm()
                     .cursor_pointer()
                     .when(selected, |el| el.font_weight(FontWeight::MEDIUM))
@@ -571,7 +574,7 @@ impl PreviewView {
     /// The open page under the summary strip: a divider, the header and the kinds, the rows.
     fn page_body(&self, outline: &Outline, theme: &Theme, cx: &mut Context<Self>) -> Div {
         v_flex()
-            .child(div().flex_shrink_0().h(px(1.)).bg(theme.border.opacity(0.6)))
+            .child(div().flex_shrink_0().h(px(1.)).bg(super::widgets::hairline(theme)))
             .children(self.head(outline, theme, cx))
             .child(self.rows(cx))
     }
@@ -828,11 +831,11 @@ impl PreviewView {
                     .flex_1()
                     .min_w_0()
                     .gap_0p5()
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(label))
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(label.clone()))
                     .when(!values.is_empty(), |el| el.child(div().text_xs().text_color(theme.muted_foreground).truncate().child(values.join("  ·  ")))),
             )
             .children(refs.map(|refs| div().flex_shrink_0().child(refs)));
-        self.row(line, &item.fields, at, ix, edge, outline, theme, window, cx)
+        self.row(label.into(), line, &item.fields, at, ix, edge, outline, theme, window, cx)
     }
 
     fn rule(&self, rule: &Rule, at: Location, ix: usize, edge: Edge, outline: &Outline, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -878,12 +881,12 @@ impl PreviewView {
                     .when(!targets.is_empty(), |el| el.child(div().text_color(theme.muted_foreground.opacity(0.6)).child("→")))
                     .children(targets),
             );
-        self.row(line, &rule.fields, at, ix, edge, outline, theme, window, cx)
+        self.row(SharedString::from(format!("规则 {}", at.index + 1)), line, &rule.fields, at, ix, edge, outline, theme, window, cx)
     }
 
     /// A row of a rounded group, opening to every field it sets.
     #[allow(clippy::too_many_arguments)]
-    fn row(&self, line: Div, fields: &[Field], at: Location, ix: usize, edge: Edge, outline: &Outline, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&self, name: SharedString, line: Div, fields: &[Field], at: Location, ix: usize, edge: Edge, outline: &Outline, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // Nothing set beyond its type and tag: nothing to open.
         let openable = !fields.is_empty();
         let open = openable && self.open.contains(&at);
@@ -892,10 +895,13 @@ impl PreviewView {
         let expanded = progress > 0.001 || open;
         let flash = self.flash.as_ref().filter(|(l, _)| *l == at).map(|(_, n)| *n);
         let toggle = at.clone();
-        let background = theme.foreground.opacity(0.018);
-        let radius = px(10.);
+        let background = super::widgets::node_background(theme);
+        let radius = px(super::widgets::TILE_RADIUS);
         let line = line
             .id(id.clone())
+            .role(if openable { Role::Button } else { Role::ListItem })
+            .aria_label(name)
+            .when(openable, |el| el.aria_expanded(open))
             .px_3()
             .py_2p5()
             .min_h(px(40.))
@@ -915,17 +921,14 @@ impl PreviewView {
                     .when(!openable, |el| el.invisible()),
             );
         let sky = sky_color();
-        let border = theme.border.opacity(0.7);
         v_flex()
             .relative()
             .mx_4()
             .bg(background)
-            .border_x_1()
-            .border_color(border)
-            .when(edge.first, |el| el.border_t_1().rounded_t(radius))
-            .when(edge.last, |el| el.border_b_1().rounded_b(radius))
+            .when(edge.first, |el| el.rounded_t(radius))
+            .when(edge.last, |el| el.rounded_b(radius))
             .when(!edge.first, |el| {
-                el.child(div().absolute().top_0().left(px(TEXT_INSET)).right_0().h(px(1.)).bg(theme.border.opacity(0.5)))
+                el.child(div().absolute().top_0().left(px(TEXT_INSET)).right_0().h(px(1.)).bg(super::widgets::hairline(theme)))
             })
             .child(line)
             .when(expanded, |el| {
@@ -937,7 +940,7 @@ impl PreviewView {
                         .mb_3()
                         .px_3()
                         .py_2p5()
-                        .rounded_lg()
+                        .rounded(radius)
                         .bg(theme.background)
                         .children(fields.iter().map(|f| {
                             v_flex()
@@ -987,6 +990,8 @@ impl PreviewView {
                 .child(tag.clone());
             match target {
                 Some(target) => chip
+                    .role(Role::Link)
+                    .aria_label(tag.clone())
                     .cursor_pointer()
                     .hover(|s| s.bg(color.opacity(0.18)))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1042,9 +1047,8 @@ fn heading(icon: Icon, color: Hsla, name: SharedString, count: Option<usize>, fi
 fn fact_strip(facts: Vec<(AnyElement, AnyElement)>, theme: &Theme) -> AnyElement {
     h_flex()
         .flex_wrap()
-        .rounded(px(10.))
-        .border_1()
-        .border_color(theme.border.opacity(0.7))
+        .rounded(px(super::widgets::TILE_RADIUS))
+        .bg(super::widgets::node_background(theme))
         .overflow_hidden()
         .children(facts.into_iter().enumerate().map(|(i, (label, value))| {
             // Its own id scope: two facts may name the same key (`route.final`, `dns.final`).
@@ -1056,7 +1060,7 @@ fn fact_strip(facts: Vec<(AnyElement, AnyElement)>, theme: &Theme) -> AnyElement
                 .px_4()
                 .py_3()
                 .gap_1()
-                .when(i > 0, |el| el.border_l_1().border_color(theme.border.opacity(0.6)))
+                .when(i > 0, |el| el.border_l_1().border_color(super::widgets::hairline(theme)))
                 .child(label)
                 .child(h_flex().min_h(px(22.)).items_center().text_sm().font_weight(FontWeight::MEDIUM).min_w_0().truncate().child(value))
         }))
@@ -1073,16 +1077,21 @@ fn chip(id: impl Into<gpui_kit::ElementId>, color: Option<Hsla>, name: SharedStr
     let sky = sky_color();
     h_flex()
         .id(id)
+        .role(Role::RadioButton)
+        .aria_label(name.clone())
+        .aria_toggled(if selected { Toggled::True } else { Toggled::False })
         .flex_shrink_0()
         .h(px(24.))
         .px_2p5()
         .gap_1p5()
         .rounded_full()
-        .border_1()
         .text_xs()
         .cursor_pointer()
-        .when(selected, |el| el.bg(sky.opacity(0.1)).border_color(sky.opacity(0.35)).text_color(sky).font_weight(FontWeight::MEDIUM))
-        .when(!selected, |el| el.border_color(theme.border).text_color(theme.foreground.opacity(0.75)).hover(|s| s.bg(theme.foreground.opacity(0.04))))
+        .when(selected, |el| el.bg(sky.opacity(0.12)).text_color(sky).font_weight(FontWeight::MEDIUM))
+        .when(!selected, |el| {
+            let fill = super::widgets::node_background(theme);
+            el.bg(fill).text_color(theme.foreground.opacity(0.75)).hover(move |s| s.bg(fill.blend(theme.foreground.opacity(0.04))))
+        })
         .children(color.map(|c| dot(c).size(px(6.))))
         .child(name)
         .child(div().font_features(tabular()).text_color(if selected { sky } else { theme.muted_foreground }).child(count.to_string()))
@@ -1096,10 +1105,8 @@ pub(super) fn problem(label: &'static str, text: &str, theme: &Theme) -> AnyElem
         .mb_3()
         .p_3()
         .gap_1()
-        .rounded_lg()
+        .rounded(px(super::widgets::TILE_RADIUS))
         .bg(danger.opacity(0.06))
-        .border_1()
-        .border_color(danger.opacity(0.15))
         .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(danger).child(label))
         .child(div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.foreground.opacity(0.8)).whitespace_normal().child(text.to_owned()))
         .into_any_element()

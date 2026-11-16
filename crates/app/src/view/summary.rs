@@ -49,7 +49,7 @@ pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<Preview
         summary.dns.map(|n| (Tile::Dns, "DNS", up_color(), rules(n))),
         (summary.other > 0).then(|| (Tile::Other, "其他", grey_color(), summary.other.to_string())),
     ];
-    let line = theme.border.opacity(0.6);
+    let line = super::widgets::hairline(theme);
     let tiles = tiles.into_iter().flatten().map(|(tile, label, color, value)| {
         let selected = selected == Some(tile);
         let preview = preview.clone();

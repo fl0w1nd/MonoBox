@@ -12,11 +12,11 @@ use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnimationExt, AnyElement, App, AppContext, Context, ElementId, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
+    AnimationExt, AnyElement, App, AppContext, Context, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
     Render, Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Window, canvas, div, px, radians,
 };
 
-use super::widgets::{AnyIcon, card, centered_top, measure, node_background, quiet_button, ui_spring};
+use super::widgets::{AnyIcon, card, centered_top, delay_color, measure, quiet_button, ui_spring};
 use crate::model::Model;
 
 /// The narrowest a node card gets before the grid drops a column.
@@ -33,15 +33,6 @@ pub struct Measured {
 
 /// Per group tag; kept by the main view across frames.
 pub type Heights = Rc<RefCell<HashMap<String, Measured>>>;
-
-/// Under 800 ms good, under 1500 ms medium, otherwise bad.
-fn delay_color(delay: u32, theme: &Theme) -> Hsla {
-    match delay {
-        0..800 => theme.success,
-        800..1500 => theme.warning,
-        _ => theme.danger,
-    }
-}
 
 /// `width` is the content width the page gets, for the number of columns.
 pub fn groups(model: &Entity<Model>, runtime: &Snapshot, heights: &Heights, width: Pixels, theme: &Theme, cx: &App) -> AnyElement {
@@ -184,7 +175,7 @@ fn group(
             g.items
                 .iter()
                 .enumerate()
-                .map(|(j, item)| node(model, SharedString::from(format!("node-{i}-{j}")), g, item, theme.background, theme)),
+                .map(|(j, item)| node(model, SharedString::from(format!("node-{i}-{j}")), g, item, theme)),
         );
     let dots = h_flex()
         .flex_wrap()
@@ -246,12 +237,13 @@ fn layer(
         )
 }
 
-fn delay_text(delay: u32, theme: &Theme) -> impl IntoElement {
-    div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(delay_color(delay, theme)).child(format!("{delay}ms"))
+fn delay_text(delay: u32) -> impl IntoElement {
+    div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(delay_color(delay)).child(format!("{delay}ms"))
 }
 
 /// A member of an expanded group: its name, then its kind and delay.
-fn node(model: &Entity<Model>, id: impl Into<ElementId>, g: &Group, item: &Item, surface: Hsla, theme: &Theme) -> impl IntoElement {
+fn node(model: &Entity<Model>, id: impl Into<ElementId>, g: &Group, item: &Item, theme: &Theme) -> impl IntoElement {
+    let surface = super::widgets::node_background(theme);
     let selected = item.tag == g.selected;
     let clickable = g.selectable && !selected;
     let (model, group_tag, item_tag) = (model.clone(), g.tag.clone(), item.tag.clone());
@@ -264,14 +256,11 @@ fn node(model: &Entity<Model>, id: impl Into<ElementId>, g: &Group, item: &Item,
         .px_3()
         .py_2p5()
         .gap_1()
-        .rounded_xl()
-        .border_1()
-        .shadow_xs()
-        .when(selected, |el| el.border_color(theme.primary).bg(surface.blend(theme.primary.opacity(0.07))))
-        .when(!selected, |el| el.border_color(theme.border.opacity(0.7)).bg(surface))
+        .rounded(px(super::widgets::TILE_RADIUS))
+        .bg(if selected { surface.blend(theme.primary.opacity(0.12)) } else { surface })
         .when(clickable, |el| {
             el.cursor_pointer()
-                .hover(|s| s.bg(surface.blend(theme.foreground.opacity(0.03))).border_color(theme.foreground.opacity(0.15)))
+                .hover(|s| s.bg(surface.blend(theme.foreground.opacity(0.04))))
                 .active(|s| s.bg(surface.blend(theme.foreground.opacity(0.06))))
                 .on_click(move |_, _, cx: &mut App| model.update(cx, |m, cx| m.select_outbound(&group_tag, &item_tag, cx)))
         })
@@ -281,7 +270,7 @@ fn node(model: &Entity<Model>, id: impl Into<ElementId>, g: &Group, item: &Item,
                 .gap_2()
                 .text_xs()
                 .child(div().flex_1().min_w_0().truncate().text_color(theme.muted_foreground).child(format::outbound_kind(&item.kind)))
-                .children(item.delay.map(|d| delay_text(d, theme))),
+                .children(item.delay.map(delay_text)),
         )
 }
 
@@ -386,7 +375,7 @@ impl Render for GroupDialog {
                 g.items
                     .iter()
                     .enumerate()
-                    .map(|(j, item)| node(&self.model, SharedString::from(format!("dialog-node-{j}")), g, item, node_background(theme), theme)),
+                    .map(|(j, item)| node(&self.model, SharedString::from(format!("dialog-node-{j}")), g, item, theme)),
             );
 
         v_flex()
@@ -410,7 +399,7 @@ impl Render for GroupDialog {
 /// A member of a collapsed group: a dot colored by its delay, grey untested; the selected one
 /// has a white center.
 fn node_dot(item: &Item, selected: bool, theme: &Theme) -> impl IntoElement {
-    let color = item.delay.map_or(theme.muted_foreground.opacity(0.55), |d| delay_color(d, theme));
+    let color = item.delay.map_or(theme.muted_foreground.opacity(0.55), delay_color);
     div()
         .flex_shrink_0()
         .size(px(10.))

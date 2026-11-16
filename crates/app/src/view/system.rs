@@ -170,7 +170,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .pb_1()
         .gap_2()
         .border_t_1()
-        .border_color(theme.border.opacity(0.6))
+        .border_color(super::widgets::hairline(theme))
         .child(install)
         // Uninstalling also clears a stuck or half-installed helper.
         .when(installed, |el| el.child(restart).child(uninstall));

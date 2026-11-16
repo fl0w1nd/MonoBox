@@ -35,7 +35,7 @@ use gpui_kit::component::{ActiveTheme, Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, AppContext, ClipboardItem, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
-    Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Task, Window, div, px,
+    Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Task, Toggled, Window, div, px,
 };
 use helper_api::proto::CoreState;
 
@@ -203,7 +203,16 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
     theme.button_primary_hover = pressed;
     theme.button_primary_active = active;
     theme.button_primary_foreground = white;
+    // Ink and status colors: one set for every page, the components' own included.
+    let (success, warning, danger) = (widgets::good_color(), widgets::fair_color(), widgets::bad_color());
+    (theme.success, theme.warning, theme.danger) = (success, warning, danger);
+    if !theme.is_dark() {
+        (theme.foreground, theme.muted_foreground) = (gpui_kit::rgb(0x1c1e22).into(), gpui_kit::rgb(0x6b7079).into());
+    }
+    let (foreground, muted) = (theme.foreground, theme.muted_foreground);
     let tokens = &mut theme.tokens;
+    (tokens.success, tokens.warning, tokens.danger, tokens.foreground, tokens.muted_foreground) =
+        (success.into(), warning.into(), danger.into(), foreground.into(), muted.into());
     (tokens.primary, tokens.primary_hover, tokens.primary_active, tokens.primary_foreground, tokens.ring) =
         (accent.into(), pressed.into(), active.into(), white.into(), accent.into());
     (tokens.button_primary, tokens.button_primary_hover, tokens.button_primary_active, tokens.button_primary_foreground) =
@@ -376,50 +385,50 @@ impl MainView {
     fn page_header(&self, page: Page, m: &Model, theme: &Theme) -> impl IntoElement {
         let on = m.system_proxy_on();
         let shown = m.proxy_shown();
-        let proxy_color = match shown {
-            Shown::Off => theme.muted_foreground,
-            Shown::Applied => theme.success,
-            Shown::Waiting | Shown::Overwritten(_) => theme.warning,
-            Shown::Failed(_) => theme.danger,
+        let proxy_tone = match shown {
+            Shown::Off => None,
+            Shown::Applied => Some(widgets::good_color()),
+            Shown::Waiting | Shown::Overwritten(_) => Some(widgets::fair_color()),
+            Shown::Failed(_) => Some(widgets::bad_color()),
         };
-        let label: SharedString = match shown.note() {
-            Some(note) => format!("系统代理 · {note}").into(),
-            None => "系统代理".into(),
+        // The pill tells the state by color; the problem is in its name and tooltip.
+        let name: SharedString = match (shown.note(), shown.detail()) {
+            (Some(note), Some(detail)) => format!("系统代理 · {note}：{detail}").into(),
+            _ => "系统代理".into(),
         };
         let detail = shown.detail();
         let model = self.model.clone();
         let busy = m.busy;
-        let proxy_pill = pill(label.clone(), proxy_color, theme)
+        let proxy_pill = pill("系统代理", proxy_tone, theme)
             .id("system-proxy")
             .role(Role::Switch)
-            .aria_label(match &detail {
-                Some(detail) => SharedString::from(format!("{label}：{detail}")),
-                None => label,
-            })
+            .aria_label(name)
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
             .when_some(detail, |el, detail| el.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx)))
             .when(!busy, |el| {
                 el.cursor_pointer()
-                    .hover(|s| s.bg(theme.list_hover))
-                    .active(|s| s.bg(theme.foreground.opacity(0.13)))
+                    .hover(|s| s.opacity(0.82))
+                    .active(|s| s.opacity(0.7))
                     .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_system_proxy(!on, cx)))
             });
 
         let tun_on = m.tun_on();
         let tun_up = m.core_state() == Some(CoreState::Started) && m.running_tun().is_some();
-        let tun_color = match (tun_on, tun_up) {
-            (false, _) => theme.muted_foreground,
-            (true, true) => theme.success,
-            (true, false) => theme.warning,
+        let tun_tone = match (tun_on, tun_up) {
+            (false, _) => None,
+            (true, true) => Some(widgets::good_color()),
+            (true, false) => Some(widgets::fair_color()),
         };
         let model = self.model.clone();
-        let tun_pill = pill("虚拟网卡", tun_color, theme)
+        let tun_pill = pill("虚拟网卡", tun_tone, theme)
             .id("tun")
             .role(Role::Switch)
             .aria_label("虚拟网卡")
+            .aria_toggled(if tun_on { Toggled::True } else { Toggled::False })
             .when(!busy, |el| {
                 el.cursor_pointer()
-                    .hover(|s| s.bg(theme.list_hover))
-                    .active(|s| s.bg(theme.foreground.opacity(0.13)))
+                    .hover(|s| s.opacity(0.82))
+                    .active(|s| s.opacity(0.7))
                     .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_tun(!tun_on, cx)))
             });
 
@@ -449,11 +458,9 @@ impl MainView {
                 .pr_3()
                 .py_2()
                 .gap_2()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme.border.opacity(0.7))
+                .rounded(px(widgets::POPOVER_RADIUS))
                 .bg(theme.popover)
-                .shadow_lg()
+                .shadow(widgets::popover_shadow(theme))
                 .text_sm()
                 .child(div().flex_shrink_0().text_color(color).child(Icon::new(icon).size(px(16.))))
                 .child(v_flex().min_w_0().gap_1().child(div().font_weight(FontWeight::NORMAL).child(text))
@@ -577,12 +584,12 @@ impl Render for MainView {
             .id("main")
             .role(Role::Application)
             .aria_label("gpui-box")
+            .font_features(widgets::tabular())
             .size_full()
             .relative()
             .when(cfg!(windows), |el| el.pt(px(TITLE_BAR_HEIGHT)))
             .bg(widgets::window_background(theme))
             .text_color(theme.foreground)
-            .children(widgets::window_glow(theme).map(|glow| div().absolute().inset_0().bg(glow)))
             .child(self.sidebar(m, theme, cx))
             .child(
                 v_flex()

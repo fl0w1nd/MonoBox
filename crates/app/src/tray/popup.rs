@@ -549,7 +549,7 @@ fn value_text(value: &str, width: f32, enabled: bool, theme: &Theme) -> impl Int
 }
 
 fn separator(theme: &Theme) -> AnyElement {
-    div().h(px(SEPARATOR)).flex_shrink_0().flex().items_center().px_1().child(div().h(px(1.)).w_full().bg(theme.border)).into_any_element()
+    div().h(px(SEPARATOR)).flex_shrink_0().flex().items_center().px_1().child(div().h(px(1.)).w_full().bg(crate::view::widgets::hairline(theme))).into_any_element()
 }
 
 /// A submenu's row: the icon, the label, the current choice and a chevron; tinted while `open`.

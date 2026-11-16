@@ -392,7 +392,7 @@ impl LogsView {
         let view = cx.entity().downgrade();
         Picker::new(
             "log-level",
-            move |open, cx| capsule(AnyIcon::ListFilter, label, open, cx).into_any_element(),
+            move |open, cx| widgets::menu_trigger("level-trigger", "级别", AnyIcon::ListFilter, label, open, cx).into_any_element(),
             move |name, _, cx| {
                 let Some(&(level, ..)) = LEVELS.iter().find(|(_, n, _)| *n == name.as_ref()) else { return };
                 view.update(cx, |this, cx| {
@@ -550,7 +550,7 @@ impl LogsView {
             .gap_3()
             .flex_shrink_0()
             .border_t_1()
-            .border_color(theme.border)
+            .border_color(super::widgets::hairline(theme))
             .text_xs()
             .text_color(muted)
             .font_features(widgets::tabular())
@@ -619,10 +619,8 @@ impl LogsView {
             .px_3p5()
             .gap_1p5()
             .rounded_full()
-            .border_1()
-            .border_color(theme.border.opacity(0.7))
             .bg(theme.popover)
-            .shadow_lg()
+            .shadow(widgets::popover_shadow(theme))
             .font_family(theme.font_family.clone())
             .text_size(px(12.))
             .font_weight(FontWeight::MEDIUM)
@@ -896,31 +894,6 @@ fn count(n: usize) -> String {
         out.push(c);
     }
     out
-}
-
-/// A tactile capsule that opens a menu: matches the connection page's sort picker.
-fn capsule(icon: AnyIcon, label: String, open: bool, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
-    h_flex()
-        .id("level-trigger")
-        .role(Role::ComboBox)
-        .aria_label("级别")
-        .flex_shrink_0()
-        .h(px(28.))
-        .pl_2p5()
-        .pr_2()
-        .gap_1p5()
-        .rounded_full()
-        .border_1()
-        .border_color(if open { theme.primary.opacity(0.6) } else { theme.border.opacity(0.7) })
-        .bg(theme.background)
-        .shadow_xs()
-        .text_size(px(12.))
-        .cursor_pointer()
-        .hover(|s| s.border_color(theme.border))
-        .child(div().text_color(theme.muted_foreground).child(Icon::new(icon).size(px(13.))))
-        .child(label)
-        .child(div().text_color(theme.muted_foreground).child(Icon::new(IconName::ChevronDown).size(px(12.))))
 }
 
 impl Focusable for LogsView {

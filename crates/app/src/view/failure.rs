@@ -29,10 +29,8 @@ pub fn banner(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<Main
             .px_4()
             .py_3()
             .gap_3()
-            .rounded_xl()
-            .border_1()
-            .border_color(danger.opacity(0.3))
-            .bg(danger.opacity(0.05))
+            .rounded(px(super::widgets::CARD_RADIUS))
+            .bg(theme.background.blend(danger.opacity(0.07)))
             .child(div().flex_shrink_0().text_color(danger).child(Icon::new(AnyIcon::TriangleAlert).size(px(16.))))
             .child(
                 v_flex()

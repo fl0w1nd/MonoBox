@@ -14,7 +14,7 @@ pub fn about(theme: &Theme) -> AnyElement {
             .py_2()
             .gap_4()
             .border_t_1()
-            .border_color(theme.border.opacity(0.6))
+            .border_color(super::widgets::hairline(theme))
             .child(div().flex_1().text_sm().child(label))
             .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(value))
     };

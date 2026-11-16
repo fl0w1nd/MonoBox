@@ -8,7 +8,7 @@ use std::time::Duration;
 use app_state::core::connections::{self as table, Connection, SortBy};
 use app_state::format;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, HighlightStyle, StyledText, AppContext, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
@@ -206,7 +206,7 @@ impl ConnectionsView {
         let view = cx.entity().downgrade();
         Picker::new(
             "connection-sort",
-            move |open, cx| sort_trigger(current, open, cx).into_any_element(),
+            move |open, cx| widgets::menu_trigger("sort-trigger", "排序", AnyIcon::ArrowDownWideNarrow, current, open, cx).into_any_element(),
             move |name, _, cx| {
                 let Some(&(sort, ..)) = SORTS.iter().find(|(_, n, _)| *n == name.as_ref()) else { return };
                 view.update(cx, |this, cx| {
@@ -491,31 +491,6 @@ fn host_label(c: &Connection, theme: &Theme) -> Div {
     div().min_w_0().truncate().child(styled)
 }
 
-/// The sort picker's face: a tactile white pill matching the toolbar search field.
-fn sort_trigger(name: &'static str, open: bool, cx: &gpui_kit::App) -> impl IntoElement {
-    let theme = cx.theme();
-    h_flex()
-        .id("sort-trigger")
-        .role(Role::ComboBox)
-        .aria_label("排序")
-        .flex_shrink_0()
-        .h(px(28.))
-        .pl_2p5()
-        .pr_2()
-        .gap_1p5()
-        .rounded_full()
-        .border_1()
-        .border_color(if open { theme.primary.opacity(0.6) } else { theme.border.opacity(0.7) })
-        .bg(theme.background)
-        .shadow_xs()
-        .text_size(px(12.))
-        .cursor_pointer()
-        .hover(|s| s.border_color(theme.border))
-        .child(div().text_color(theme.muted_foreground).child(Icon::new(AnyIcon::ArrowDownWideNarrow).size(px(13.))))
-        .child(name)
-        .child(div().text_color(theme.muted_foreground).child(Icon::new(IconName::ChevronDown).size(px(12.))))
-}
-
 /// A right-aligned figure column.
 fn number(index: usize) -> Div {
     column(div(), index).text_right().text_xs().font_features(widgets::tabular())
@@ -528,7 +503,7 @@ fn tile(label: &'static str, theme: &Theme) -> Div {
         .px_3()
         .py_2()
         .gap_0p5()
-        .rounded_lg()
+        .rounded(px(widgets::TILE_RADIUS))
         .bg(widgets::node_background(theme))
         .child(div().text_xs().text_color(theme.muted_foreground).child(label))
 }
@@ -610,7 +585,7 @@ impl Render for ConnectionsView {
             .gap_3()
             .flex_shrink_0()
             .border_t_1()
-            .border_color(theme.border)
+            .border_color(super::widgets::hairline(&theme))
             .text_xs()
             .text_color(theme.muted_foreground)
             .font_features(widgets::tabular())
@@ -655,7 +630,7 @@ impl Render for ConnectionsView {
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.muted_foreground)
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(widgets::hairline(&theme))
             .child(div().w(px(DOT_WIDTH)).flex_shrink_0())
             .children(COLUMNS.iter().enumerate().filter(|&(i, _)| i != PROTOCOL || self.show_protocol).map(|(i, (title, _))| {
                 column(div(), i).when(i > PROTOCOL, |el| el.text_right()).child(*title)
@@ -673,7 +648,7 @@ impl Render for ConnectionsView {
                 .flex_shrink_0()
                 .overflow_x_hidden()
                 .border_t_1()
-                .border_color(theme.border)
+                .border_color(widgets::hairline(&theme))
                 .bg(theme.secondary.opacity(0.35))
                 .child(self.details(&c, now, &theme, cx))
                 .with_spring(

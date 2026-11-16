@@ -15,7 +15,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Anchor, Animation, AnimationExt, AnyElement, App, BoxShadow, ElementId, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, hsla, px,
+    div, px,
 };
 
 const ENTER: Duration = Duration::from_millis(160);
@@ -102,13 +102,12 @@ impl Picker {
     }
 }
 
-/// The surface's shadow at `strength` of its full ink: a hairline ring and a soft drop.
+/// The surface's shadow at `strength` of its full ink: a hairline ring and a wide soft drop.
 fn shadow(ring: Hsla, strength: f32) -> Vec<BoxShadow> {
-    let ink = |a: f32| hsla(0., 0., 0., a * strength);
+    let ink = Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(0.14 * strength);
     vec![
         BoxShadow { color: ring.opacity(strength), offset: gpui_kit::point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(1.), inset: false },
-        BoxShadow { color: ink(0.10), offset: gpui_kit::point(px(0.), px(8.)), blur_radius: px(10.), spread_radius: px(-4.), inset: false },
-        BoxShadow { color: ink(0.06), offset: gpui_kit::point(px(0.), px(2.)), blur_radius: px(3.), spread_radius: px(-1.), inset: false },
+        BoxShadow { color: ink, offset: gpui_kit::point(px(0.), px(12.)), blur_radius: px(32.), spread_radius: px(0.), inset: false },
     ]
 }
 
@@ -123,25 +122,14 @@ impl RenderOnce for Picker {
             .content(move |_, _, cx| {
                 let state = cx.entity();
                 let theme = cx.theme().clone();
-                let ring = theme.foreground.opacity(0.08);
+                let ring = super::widgets::hairline(&theme);
                 let rows = items.into_iter().enumerate().map(|(i, item)| {
                     let current = selected.as_ref() == Some(&item.value);
                     let (state, on_pick, value) = (state.clone(), on_pick.clone(), item.value.clone());
-                    h_flex()
-                        .id(("pick", i))
-                        .role(Role::MenuItemRadio)
-                        .aria_label(item.label.clone())
-                        .min_h(px(32.))
-                        .px_2()
-                        .py_1p5()
+                    let tile = super::widgets::node_background(&theme);
+                    let name = item.label.clone();
+                    let line = h_flex()
                         .gap_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.list_hover))
-                        .on_click(move |_, window, cx| {
-                            state.update(cx, |s, cx| s.dismiss(window, cx));
-                            on_pick(&value, window, cx);
-                        })
                         .child(
                             div()
                                 .w(px(16.))
@@ -157,13 +145,32 @@ impl RenderOnce for Picker {
                                     div()
                                         .text_sm()
                                         .truncate()
-                                        .when(current, |el| el.font_weight(FontWeight::MEDIUM))
+                                        .font_weight(if current { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                                         .child(item.label),
                                 )
                                 .children(item.detail.map(|d| {
                                     div().text_xs().text_color(theme.muted_foreground).truncate().child(d)
                                 })),
-                        )
+                        );
+                    v_flex()
+                        .id(("pick", i))
+                        .role(Role::MenuItemRadio)
+                        .aria_label(name)
+                        .aria_selected(current)
+                        .min_h(px(36.))
+                        .justify_center()
+                        .px_2p5()
+                        .py(px(7.))
+                        .gap_1p5()
+                        .rounded(px(9.))
+                        .cursor_pointer()
+                        .when(current, |el| el.bg(tile))
+                        .hover(|s| s.bg(tile))
+                        .on_click(move |_, window, cx| {
+                            state.update(cx, |s, cx| s.dismiss(window, cx));
+                            on_pick(&value, window, cx);
+                        })
+                        .child(line)
                 });
                 v_flex()
                     .id("picker-surface")
@@ -172,12 +179,12 @@ impl RenderOnce for Picker {
                     .w(width)
                     .max_h(px(360.))
                     .overflow_y_scroll()
-                    .p_1()
-                    .rounded_lg()
+                    .p_1p5()
+                    .rounded(px(14.))
                     .bg(theme.popover)
                     .text_color(theme.popover_foreground)
                     .children(title.map(|t| {
-                        div().px_2().pt_1p5().pb_1().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(t)
+                        div().px_2p5().pt_1p5().pb_1().text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(t)
                     }))
                     .children(rows)
                     .with_animation(
@@ -193,26 +200,26 @@ impl RenderOnce for Picker {
     }
 }
 
-/// A field-like trigger: an icon, the current value and an up-down chevron. Open, it takes the
-/// focus ring.
+/// A field-like trigger on a white card: an icon, the current value and an up-down chevron on the
+/// card's grey. Open, it takes the focus ring.
 pub fn field(name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedString>, open: bool, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
     let theme = cx.theme();
+    let fill = super::widgets::node_background(theme);
     h_flex()
         .id("picker-field")
         .role(Role::ComboBox)
         .aria_label(name)
         .w_full()
         .h(px(34.))
-        .px_2p5()
+        .px_3()
         .gap_2()
-        .rounded_lg()
+        .rounded(px(super::widgets::TILE_RADIUS))
         .border_1()
-        .border_color(if open { theme.ring } else { theme.border.opacity(0.85) })
-        .bg(theme.background)
-        .shadow_xs()
+        .border_color(if open { theme.ring } else { fill })
+        .bg(fill)
         .cursor_pointer()
-        .hover(|s| s.bg(theme.secondary.opacity(0.45)).border_color(if open { theme.ring } else { theme.border }))
+        .hover(|s| s.bg(fill.blend(theme.foreground.opacity(0.04))))
         .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(icon).size(px(15.))))
-        .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(label.into()))
+        .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(label.into()))
         .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(IconName::ChevronsUpDown).size(px(14.))))
 }

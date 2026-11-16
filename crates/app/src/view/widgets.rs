@@ -9,7 +9,7 @@ use app_state::core::{self as core_state, Rate};
 use app_state::format;
 use gpui_kit::component::chart::AreaChart;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{Icon, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -39,7 +39,7 @@ pub fn quiet_button(id: impl Into<ElementId>, cx: &App) -> Button {
 /// The Windows caption uses native hit testing for dragging and window controls.
 pub fn windows_title_bar(events: impl IntoElement, window: &Window, cx: &App) -> impl IntoElement {
     use gpui_kit::WindowControlArea;
-    use gpui_kit::component::{ActiveTheme, IconName};
+    use gpui_kit::component::ActiveTheme;
     let theme = cx.theme();
     let maximized = window.is_maximized();
     let controls = [
@@ -274,27 +274,27 @@ impl RenderOnce for Segmented {
 
 /// Download everywhere: readouts, curves, bars.
 pub fn down_color() -> Hsla {
-    hsla(217. / 360., 0.91, 0.60, 1.)
+    gpui_kit::rgb(0x3d84f5).into()
 }
 
 /// Upload everywhere.
 pub fn up_color() -> Hsla {
-    hsla(262. / 360., 0.83, 0.66, 1.)
+    gpui_kit::rgb(0x9461f5).into()
 }
 
 /// The outlet and starting the core.
 pub fn sky_color() -> Hsla {
-    hsla(199. / 360., 0.89, 0.48, 1.)
+    gpui_kit::rgb(0x0d9ddb).into()
 }
 
 /// The accent under the pointer or pressed.
 pub fn sky_pressed() -> Hsla {
-    hsla(199. / 360., 0.89, 0.43, 1.)
+    sky_color().blend(gpui_kit::black().opacity(0.1))
 }
 
 /// Connection counts.
 pub fn teal_color() -> Hsla {
-    hsla(173. / 360., 0.80, 0.40, 1.)
+    gpui_kit::rgb(0x14b8a6).into()
 }
 
 /// The core's own resources.
@@ -307,21 +307,10 @@ pub fn inbound_color() -> Hsla {
     hsla(145. / 360., 0.58, 0.42, 1.)
 }
 
-/// The window under the cards, sidebar included: one surface, so the sidebar is not a separate
-/// panel. In light mode a cool grey drifting from blue at the top left to lavender at the bottom
-/// right, with [`window_glow`] warming the top right corner.
-pub fn window_background(theme: &Theme) -> gpui_kit::Background {
-    if theme.is_dark() {
-        theme.background.blend(theme.secondary.opacity(0.4)).into()
-    } else {
-        linear_gradient(135., linear_color_stop(gpui_kit::rgb(0xe9eff5), 0.), linear_color_stop(gpui_kit::rgb(0xe7e6f3), 1.))
-    }
-}
-
-/// A warm wash fading out from the window's top right corner, over [`window_background`].
-pub fn window_glow(theme: &Theme) -> Option<gpui_kit::Background> {
-    let warm = Hsla::from(gpui_kit::rgb(0xf3efec));
-    (!theme.is_dark()).then(|| linear_gradient(225., linear_color_stop(warm, 0.), linear_color_stop(warm.opacity(0.), 0.55)))
+/// The window under the cards, sidebar included: one flat surface, so the sidebar is not a separate
+/// panel.
+pub fn window_background(theme: &Theme) -> Hsla {
+    if theme.is_dark() { theme.background.blend(theme.secondary.opacity(0.4)) } else { gpui_kit::rgb(0xedeff3).into() }
 }
 
 /// The current sidebar entry: a step darker than the window, in the same hue.
@@ -329,20 +318,92 @@ pub fn sidebar_selection(theme: &Theme) -> Hsla {
     if theme.is_dark() { theme.foreground.opacity(0.1) } else { gpui_kit::rgb(0xdce3ea).into() }
 }
 
+/// The grey of a tile, a field or a node inside a white card.
 pub fn node_background(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.secondary.opacity(0.5) } else { gpui_kit::rgb(0xf6f7fa).into() }
+    if theme.is_dark() { theme.secondary.opacity(0.5) } else { gpui_kit::rgb(0xf4f5f7).into() }
 }
 
-/// A white panel on the grey page: low-contrast border, faint shadow.
-pub fn card(theme: &Theme) -> Div {
-    v_flex()
-        .p_4()
-        .gap_3()
-        .rounded_xl()
+/// A one-pixel rule between rows and around controls that need an edge.
+pub fn hairline(theme: &Theme) -> Hsla {
+    if theme.is_dark() { gpui_kit::white().opacity(0.08) } else { Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(0.06) }
+}
+
+/// The shadow of a floating surface (menus, lists, toasts): a one-pixel ring and a soft drop.
+pub fn popover_shadow(theme: &Theme) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow::new(px(0.), px(0.), hairline(theme)).spread_radius(px(1.)),
+        BoxShadow::new(px(0.), px(12.), Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(0.14)).blur_radius(px(32.)),
+    ]
+}
+
+/// The rounding and padding of a floating surface.
+pub const POPOVER_RADIUS: f32 = 14.;
+
+/// A toolbar capsule that opens a menu: an icon, the current value and a chevron, white like the
+/// toolbar search field. Open, its edge takes the focus ring.
+pub fn menu_trigger(id: &'static str, name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedString>, open: bool, cx: &App) -> gpui_kit::Stateful<Div> {
+    let theme = gpui_kit::component::ActiveTheme::theme(cx);
+    h_flex()
+        .id(id)
+        .role(Role::ComboBox)
+        .aria_label(name)
+        .flex_shrink_0()
+        .h(px(28.))
+        .pl_2p5()
+        .pr_2()
+        .gap_1p5()
+        .rounded_full()
         .border_1()
-        .border_color(theme.border.opacity(0.7))
+        .border_color(if open { theme.ring } else { theme.border.opacity(0.7) })
         .bg(theme.background)
         .shadow_xs()
+        .text_size(px(12.))
+        .cursor_pointer()
+        .hover(|s| s.border_color(theme.border))
+        .child(div().text_color(theme.muted_foreground).child(Icon::new(icon).size(px(13.))))
+        .child(label.into())
+        .child(div().text_color(theme.muted_foreground).child(Icon::new(IconName::ChevronDown).size(px(12.))))
+}
+
+/// The rounding of a card, and of the tiles inside it.
+pub const CARD_RADIUS: f32 = 18.;
+pub const TILE_RADIUS: f32 = 10.;
+
+/// Good, fair and bad, everywhere a state is told by color: switches, delays, quotas.
+pub fn good_color() -> Hsla {
+    gpui_kit::rgb(0x22a55a).into()
+}
+
+pub fn fair_color() -> Hsla {
+    gpui_kit::rgb(0xf59e0b).into()
+}
+
+pub fn bad_color() -> Hsla {
+    gpui_kit::rgb(0xe5484d).into()
+}
+
+/// Under 800 ms good, under 1500 ms fair, otherwise bad.
+pub fn delay_color(delay: u32) -> Hsla {
+    match delay {
+        0..800 => good_color(),
+        800..1500 => fair_color(),
+        _ => bad_color(),
+    }
+}
+
+/// `tone` set on a light tint of itself, for a fill behind text of that tone.
+pub fn tint(tone: Hsla, theme: &Theme) -> Hsla {
+    if theme.is_dark() { tone.opacity(0.2) } else { gpui_kit::white().blend(tone.opacity(0.17)) }
+}
+
+/// Text in `tone` on its [`tint`]: darker than the tone, to read on the light fill.
+pub fn tint_ink(tone: Hsla, theme: &Theme) -> Hsla {
+    if theme.is_dark() { tone } else { tone.blend(gpui_kit::black().opacity(0.2)) }
+}
+
+/// A white panel on the grey page: no border, no shadow.
+pub fn card(theme: &Theme) -> Div {
+    v_flex().p_4().gap_3().rounded(px(CARD_RADIUS)).bg(theme.background)
 }
 
 /// The title row and paddings around a dialog's body.
@@ -380,7 +441,7 @@ pub fn setting_row(label: &'static str, value: impl IntoElement, theme: &Theme) 
         .py_2()
         .gap_4()
         .border_t_1()
-        .border_color(theme.border.opacity(0.6))
+        .border_color(hairline(theme))
         .child(div().flex_1().text_sm().child(label))
         .child(value)
 }
@@ -480,21 +541,26 @@ pub fn dot(color: Hsla) -> Div {
     div().flex_shrink_0().size(px(8.)).rounded_full().bg(color)
 }
 
-/// A small rounded label with a status dot, for the page header.
-pub fn pill(label: impl Into<SharedString>, dot: Hsla, theme: &Theme) -> Div {
+/// A switch in the page header, its state told by color alone: on a tint of `tone`, or grey while
+/// off (`None`).
+pub fn pill(label: impl Into<SharedString>, tone: Option<Hsla>, theme: &Theme) -> Div {
+    let (fill, dot, ink) = match tone {
+        Some(tone) => (tint(tone, theme), tone, tint_ink(tone, theme)),
+        None if theme.is_dark() => (theme.foreground.opacity(0.08), theme.muted_foreground.opacity(0.6), theme.muted_foreground),
+        None => (gpui_kit::rgb(0xe2e5ea).into(), gpui_kit::rgb(0xa3a8b0).into(), theme.muted_foreground),
+    };
     h_flex()
-        .gap_1p5()
-        .pl_2()
-        .pr_2p5()
+        .flex_shrink_0()
+        .gap(px(7.))
+        .pl(px(10.))
+        .pr_3()
         .h(px(28.))
         .rounded_full()
-        .border_1()
-        .border_color(theme.border.opacity(0.7))
-        .bg(theme.background)
-        .shadow_xs()
+        .bg(fill)
         .text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .child(halo_dot(dot))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ink)
+        .child(div().flex_shrink_0().size(px(7.)).rounded_full().bg(dot))
         .child(label.into())
 }
 
