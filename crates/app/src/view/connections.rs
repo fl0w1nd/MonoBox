@@ -140,7 +140,7 @@ impl ConnectionsView {
             sort: SortBy::Date,
             search,
             scroll: UniformListScrollHandle::new(),
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             selected: None,
             shown: None,
             rows: Rc::default(),
@@ -673,6 +673,7 @@ impl Render for ConnectionsView {
                     .role(Role::Group)
                     .aria_label("连接")
                     .track_focus(&self.focus)
+                    .focus_visible(|s| s.border_color(theme.ring))
                     .on_key_down(cx.listener(Self::on_key))
                     .p_0()
                     .gap_0()

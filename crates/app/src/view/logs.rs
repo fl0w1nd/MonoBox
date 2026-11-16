@@ -153,7 +153,7 @@ impl LogsView {
             unseen: 0,
             selection: None,
             dragging: false,
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             _watch: watch,
         }
     }
@@ -908,8 +908,10 @@ impl Focusable for LogsView {
 }
 
 impl Render for LogsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh(cx);
+        // The list holds the focus; the card's edge shows it, as on the connections page.
+        let focus_visible = self.focus.is_focused(window) && window.last_input_was_keyboard();
         let m = self.model.read(cx);
         let running = m.runtime.traffic.is_some() || !self.source.is_empty();
         let default = self.logs.borrow().default_level;
@@ -958,6 +960,7 @@ impl Render for LogsView {
                     .id("logs-card")
                     .role(Role::Group)
                     .aria_label("日志")
+                    .when(focus_visible, |el| el.border_color(theme.ring))
                     .p_0()
                     .gap_0()
                     .flex_1()
