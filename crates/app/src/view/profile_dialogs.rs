@@ -413,6 +413,7 @@ impl Render for ProfileForm {
         });
         v_flex()
             .relative()
+            .py(px(super::widgets::FOCUS_RING_ROOM))
             .gap_3()
             .child(measure(self.height.clone()))
             .child(field("名称", text_input(&self.name, cx).aria_label("名称"), cx))

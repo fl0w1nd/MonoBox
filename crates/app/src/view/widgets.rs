@@ -539,6 +539,9 @@ pub fn card(theme: &Theme) -> Div {
 
 /// The title row and paddings around a dialog's body.
 pub const DIALOG_CHROME: f32 = 56.;
+/// The room a dialog's body keeps above and below its content: the dialog clips its body, and a
+/// focused field's ring lies 3px outside the field.
+pub const FOCUS_RING_ROOM: f32 = 3.;
 /// An alert: a title, a line or two and its buttons.
 pub const ALERT_HEIGHT: f32 = 120.;
 
