@@ -16,6 +16,7 @@ use gpui_kit::{
     Background, Render, Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Window, canvas, div, px, radians,
 };
 
+use super::widgets::RaisedButton as _;
 use super::widgets::{
     DIALOG_CHROME, action_button, card, card_border, card_shadow, centered_top, control_border, control_border_hover,
     delay_color, measure, quiet_button, raised_background, raised_hover, raised_shadow, sky_color, tint, tint_ink, ui_spring,
@@ -55,7 +56,7 @@ pub fn groups(model: &Entity<Model>, runtime: &Snapshot, heights: &Heights, widt
                 .role(Role::List)
                 .aria_label("代理组")
                 .gap_6()
-                .children(runtime.groups.iter().enumerate().map(|(i, g)| group(model, i, g, runtime, heights, columns, theme))),
+                .children(runtime.groups.iter().enumerate().map(|(i, g)| group(model, i, g, runtime, heights, columns, cx))),
         )
         .into_any_element()
 }
@@ -98,8 +99,9 @@ fn group(
     runtime: &Snapshot,
     heights: &Heights,
     columns: u16,
-    theme: &Theme,
+    cx: &App,
 ) -> impl IntoElement {
+    let theme = cx.theme();
     let muted = theme.muted_foreground;
     // 0 folded, 1 unfolded; the header and the body share one motion.
     let fold = || SpringAnimation::new(ui_spring()).to(if g.expanded { 1.0_f32 } else { 0. });
@@ -108,21 +110,13 @@ fn group(
     let (toggle_model, test_model) = (model.clone(), model.clone());
     let (toggle_tag, test_tag) = (g.tag.clone(), g.tag.clone());
 
-    let test = div()
-        .id(("url-test", i))
-        .role(Role::Button)
-        .aria_label(SharedString::from(format!("测速 {}", g.tag)))
-        .flex_shrink_0()
-        .p_1()
-        .rounded_md()
-        .text_color(theme.primary)
-        .child(Icon::new(AppIcon::Lightning).size(px(16.)))
-        .when(testing, |el| el.opacity(0.35))
-        .when(!testing, |el| {
-            el.cursor_pointer().hover(|s| s.bg(theme.list_hover)).on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                test_model.update(cx, |m, cx| m.url_test(&test_tag, cx))
-            })
+    let test = quiet_button(("url-test", i), cx)
+        .accessibility_label(SharedString::from(format!("测速 {}", g.tag)))
+        .icon(Icon::new(AppIcon::Lightning))
+        .loading(testing)
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            test_model.update(cx, |m, cx| m.url_test(&test_tag, cx))
         });
 
     let header = h_flex()
@@ -353,7 +347,7 @@ impl Render for GroupDialog {
             .label("测速")
             .accessibility_label(SharedString::from(format!("测速 {}", g.tag)))
             .loading(testing)
-            .disabled(testing)
+            .disabled_raised(testing)
             .on_click(move |_, _, cx| test_model.update(cx, |m, cx| m.url_test(&test_tag, cx)));
 
         let header = h_flex()

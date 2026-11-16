@@ -29,6 +29,7 @@ use gpui_kit::{
 use tokio::sync::watch;
 
 use super::picker::{Picker, PickerItem};
+use super::widgets::RaisedButton as _;
 use super::widgets;
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -441,7 +442,7 @@ impl LogsView {
             widgets::action_button("log-pause", cx).rounded_full().icon(AppIcon::Pause).label("暂停")
         }
         .tooltip(if self.paused { "继续跟随" } else { "暂停跟随" })
-        .disabled(!running)
+        .disabled_raised(!running)
         .on_click(cx.listener(|this, _, _, cx| this.set_paused(!this.paused, cx)));
         let wrap = widgets::quiet_button("log-wrap", cx)
             .accessibility_label("换行")

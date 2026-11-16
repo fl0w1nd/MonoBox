@@ -95,6 +95,21 @@ pub fn action_button(id: impl Into<ElementId>, cx: &App) -> Button {
         .shadow(raised_shadow(theme))
 }
 
+/// Disabling for [`action_button`] and [`primary_button`]: the shadow they are given is the
+/// caller's, which the component keeps when it disables them.
+pub trait RaisedButton {
+    /// Disabled, the button lies flat: no shadow under the component's disabled colors.
+    fn disabled_raised(self, disabled: bool) -> Self;
+}
+
+impl RaisedButton for Button {
+    fn disabled_raised(self, disabled: bool) -> Self {
+        use gpui_kit::component::Disableable;
+        let button = self.disabled(disabled);
+        if disabled { button.shadow(Vec::new()) } else { button }
+    }
+}
+
 /// A primary filled button with matching height, rounding, and subtle elevation.
 pub fn primary_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
@@ -274,7 +289,7 @@ impl RenderOnce for Segmented {
                     .when(is_selected, |el| el.font_weight(FontWeight::MEDIUM).text_color(ink))
                     .when(!is_selected, |el| el.text_color(muted).hover(move |s| s.text_color(ink)))
                     .active(move |s| s.bg(ink.opacity(0.06)))
-                    .focus_visible(move |s| s.border_1().border_color(ring))
+                    .focus_visible(move |s| s.shadow(focus_halo(ring)))
                     .on_click(move |_, window, cx| {
                         window.focus(&clicked_focus, cx);
                         on_click(&index, window, cx);
@@ -422,6 +437,12 @@ pub fn fading_popover_shadow(ring: Hsla, strength: f32) -> Vec<BoxShadow> {
         BoxShadow::new(px(0.), px(0.), ring.opacity(strength)).spread_radius(px(1.)),
         BoxShadow::new(px(0.), px(12.), Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(0.14 * strength)).blur_radius(px(32.)),
     ]
+}
+
+/// The keyboard focus mark of a control the app draws itself, as the components draw theirs: a
+/// band of `ring` at half strength 3px wide around the control, outside its layout.
+pub fn focus_halo(ring: Hsla) -> Vec<BoxShadow> {
+    vec![BoxShadow::new(px(0.), px(0.), ring.opacity(0.5)).spread_radius(px(3.))]
 }
 
 /// The rounding and padding of a floating surface.
@@ -643,9 +664,9 @@ impl TactileSwitch {
 impl RenderOnce for TactileSwitch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         use gpui_kit::component::ActiveTheme;
-        let (dark, ring, transparent, spring_move) = {
+        let (dark, ring, spring_move) = {
             let theme = cx.theme();
-            (theme.is_dark(), theme.ring, theme.transparent, theme.motion_tokens().spring_move)
+            (theme.is_dark(), theme.ring, theme.motion_tokens().spring_move)
         };
         let checked = self.checked;
         let disabled = self.disabled;
@@ -677,11 +698,14 @@ impl RenderOnce for TactileSwitch {
         let disabled_checked_bg: Hsla = if dark { checked_bg.opacity(0.45) } else { gpui_kit::rgb(0x7dd3fc).into() };
         let disabled_unchecked_bg = unchecked_bg.opacity(0.55);
 
-        let track_shadow = if checked {
+        let mut track_shadow = if checked {
             vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.08)).blur_radius(px(1.5)).inset()]
         } else {
             vec![BoxShadow::new(px(0.), px(1.), Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(0.10)).blur_radius(px(1.5)).inset()]
         };
+        if is_focused {
+            track_shadow.extend(focus_halo(ring));
+        }
         let thumb_shadow = vec![
             BoxShadow::new(px(0.), px(1.), Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(if disabled { 0.14 } else { 0.22 })).blur_radius(px(2.5)),
             BoxShadow::new(px(0.), px(0.), Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(0.08)).spread_radius(px(0.5)),
@@ -710,9 +734,7 @@ impl RenderOnce for TactileSwitch {
                             .rounded_full()
                             .flex()
                             .items_center()
-                            .border_1()
-                            .border_color(if is_focused { ring } else { transparent })
-                            .p(inset - px(1.))
+                            .p(inset)
                             .shadow(track_shadow)
                             .when(!checked && !disabled, |el| el.bg(unchecked_bg).hover(move |s| s.bg(unchecked_hover)))
                             .when(checked && !disabled, |el| el.bg(checked_bg).hover(move |s| s.bg(checked_hover)))
@@ -942,29 +964,34 @@ pub fn rate_chart(
 }
 
 /// A compact primary action with a restrained highlight and shadow.
-pub fn big_button(icon: impl Into<Icon>, label: impl Into<SharedString>, enabled: bool) -> Div {
+pub fn big_button(icon: impl Into<Icon>, label: impl Into<SharedString>, enabled: bool, theme: &Theme) -> Div {
     let accent = sky_color();
-    h_flex()
+    let base = h_flex()
         .min_w(px(108.))
         .h(px(32.))
         .px_4()
         .gap_1p5()
         .justify_center()
         .rounded(px(8.))
-        .border_1()
-        .border_color(sky_pressed())
-        .bg(linear_gradient(180., linear_color_stop(sky_top(), 0.), linear_color_stop(accent, 1.)))
-        .text_color(gpui_kit::white())
         .text_sm()
-        .font_weight(FontWeight::MEDIUM)
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(1.), gpui_kit::white().opacity(0.22)).inset(),
-            BoxShadow::new(px(0.), px(1.), accent.opacity(0.24)).blur_radius(px(3.)),
-        ])
-        .when(!enabled, |el| el.opacity(0.45))
-        .when(enabled, |el| el.cursor_pointer().hover(move |s| s.bg(sky_pressed())))
-        .child(Icon::new(icon).size(px(14.)))
-        .child(label.into())
+        .font_weight(FontWeight::MEDIUM);
+    // Disabled, it lies flat as a disabled primary button does: a pale fill and grey ink.
+    if enabled {
+        base.border_1()
+            .border_color(sky_pressed())
+            .bg(linear_gradient(180., linear_color_stop(sky_top(), 0.), linear_color_stop(accent, 1.)))
+            .text_color(gpui_kit::white())
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(1.), gpui_kit::white().opacity(0.22)).inset(),
+                BoxShadow::new(px(0.), px(1.), accent.opacity(0.24)).blur_radius(px(3.)),
+            ])
+            .cursor_pointer()
+            .hover(move |s| s.bg(sky_pressed()))
+    } else {
+        base.bg(accent.opacity(0.15)).text_color(theme.muted_foreground.opacity(0.5))
+    }
+    .child(Icon::new(icon).size(px(14.)))
+    .child(label.into())
 }
 
 /// A stable color for a name, for letter avatars.

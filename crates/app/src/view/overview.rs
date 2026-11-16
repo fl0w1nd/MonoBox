@@ -61,7 +61,7 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
     let label = if m.helper_action == Some(crate::model::HelperAction::Install) { "安装中…" } else { action };
     let can_install = m.helper_action.is_none() && m.bundled.is_some() && !matches!(m.connection, Connection::Connecting);
     let model = model.clone();
-    let install = big_button(AppIcon::Import, label, can_install)
+    let install = big_button(AppIcon::Import, label, can_install, theme)
         .id("install-helper")
         .role(Role::Button)
         .aria_label(label)

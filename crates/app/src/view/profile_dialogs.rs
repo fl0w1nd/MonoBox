@@ -9,12 +9,13 @@ use app_state::profiles::{self, DEFAULT_INTERVAL_MINUTES, MIN_INTERVAL_MINUTES, 
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, WindowExt, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, IntoElement, ParentElement, PathPromptOptions, Render,
     SharedString, Styled, Task, Window, div, px,
 };
 
+use super::widgets::RaisedButton as _;
 use super::widgets::{
     ALERT_HEIGHT, DIALOG_CHROME, Segmented, TactileSwitch, action_button, centered_top, measure, primary_button,
     text_input,
@@ -382,7 +383,7 @@ impl ProfileForm {
                 (None, false) => "创建",
             })
             .loading(self.busy)
-            .disabled(self.busy)
+            .disabled_raised(self.busy)
             .on_click(move |_, window, cx| this.update(cx, |form, cx| form.submit(window, cx)));
         let cancel = action_button("profile-cancel", cx).label("取消").on_click(|_, window, cx| window.close_dialog(cx));
         let content = self.editing.map(|id| {
@@ -536,7 +537,7 @@ impl Render for ContentEditor {
             action_button("content-format", cx)
                 .label("格式化")
                 .tooltip("格式化，不保留注释")
-                .disabled(self.validating || self.problem.is_some())
+                .disabled_raised(self.validating || self.problem.is_some())
                 .on_click(move |_, window, cx| this.update(cx, |e, cx| e.format(window, cx)))
         });
         let save = (!self.readonly).then(|| {
@@ -544,7 +545,7 @@ impl Render for ContentEditor {
             primary_button("content-save")
                 .label("保存")
                 .loading(self.busy)
-                .disabled(self.busy || self.validating || !changed || self.problem.is_some())
+                .disabled_raised(self.busy || self.validating || !changed || self.problem.is_some())
                 .on_click(move |_, window, cx| this.update(cx, |e, cx| e.save(window, cx)))
         });
         let close = action_button("content-close", cx)

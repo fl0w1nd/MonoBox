@@ -17,6 +17,7 @@ use gpui_kit::{
 };
 
 use super::details::{self, Details, log_dir};
+use super::widgets::RaisedButton as _;
 use super::widgets::{
     Segmented, TactileSwitch, action_button, amber_color, danger_button, down_color, halo_dot, primary_button, section_header,
     setting_card, setting_row, sky_color, teal_color,
@@ -147,7 +148,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         (true, false) => "重新安装",
     })
     .loading(m.helper_action == Some(HelperAction::Install))
-    .disabled(busy)
+    .disabled_raised(busy)
     .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.install_helper(operation, cx)));
 
     let model_ = model.clone();
@@ -155,7 +156,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .icon(Icon::new(AppIcon::Refresh))
         .label("重启")
         .loading(m.helper_action == Some(HelperAction::Restart))
-        .disabled(busy)
+        .disabled_raised(busy)
         .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.restart_helper(cx)));
     let model_ = model.clone();
     let uninstall = danger_button("helper-uninstall")

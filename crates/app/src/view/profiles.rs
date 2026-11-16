@@ -18,6 +18,7 @@ use gpui_kit::{
 use super::preview::{PreviewView, green_color, measure_height, problem};
 use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
 use super::summary::{check_capsule, strip};
+use super::widgets::RaisedButton as _;
 use super::widgets::{action_button, badge, card, hairline, inbound_color, quiet_button, sky_color, tile_icon};
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -120,7 +121,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
             .icon(Icon::new(AppIcon::Refresh))
             .label("立即更新")
             .loading(updating)
-            .disabled(updating)
+            .disabled_raised(updating)
             .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.update_remote(id, true, cx))),
         None => action_button("current-content", cx)
             .icon(Icon::new(AppIcon::Braces))
