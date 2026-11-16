@@ -147,6 +147,7 @@ pub struct MainView {
     nav_focus: widgets::TabFocus,
     /// The overview's mode tabs.
     mode_focus: widgets::TabFocus,
+    profile_rows: profiles::RowFocus,
     visible_pages: Vec<Page>,
     page_transition: Option<Task<()>>,
 }
@@ -178,7 +179,7 @@ impl MainView {
             model, page: Page::Overview, top_by: TopBy::Host, connections, logs, network_inputs, preview, profile_preview,
             groups_scroll: ScrollHandle::new(), nodes_space: Rc::new(Cell::new((0., 16.))), provider: None, group_heights: Default::default(),
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
-            nav_focus: Default::default(), mode_focus: Default::default(),
+            nav_focus: Default::default(), mode_focus: Default::default(), profile_rows: Default::default(),
             visible_pages: vec![Page::Overview], page_transition: None,
         }
     }
@@ -594,7 +595,7 @@ impl Render for MainView {
                 Page::Logs => self.logs.clone().into_any_element(),
                 Page::Proxies => scrolling(page, proxies::groups(&self.model, &m.runtime, &self.group_heights, content_width, theme, cx)),
                 Page::Profiles => {
-                    let content = profiles::profiles(&self.model, m, &self.profile_preview, theme, cx);
+                    let content = profiles::profiles(&self.model, m, &self.profile_preview, &self.profile_rows, theme, window, cx);
                     // An open page scrolls itself. It takes the scroller's id: element state is keyed by
                     // the ids above it, and without the same path the card's fade-in restarts on every swap.
                     if self.profile_preview.read(cx).is_open() {

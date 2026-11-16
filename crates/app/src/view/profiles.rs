@@ -1,6 +1,8 @@
 //! The profiles page: the current profile in a card of
 //! its own, with its summary strip; under it the other profiles, or the page of the tile picked.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::time::Duration;
 
 use app_state::format;
@@ -11,7 +13,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, AppContext, Context, Entity, ExternalPaths, FontWeight, Hsla, InteractiveElement, IntoElement,
+    Animation, AnimationExt, AnyElement, App, AppContext, BoxShadow, Context, Entity, ExternalPaths, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, hsla, px,
 };
 
@@ -19,7 +21,7 @@ use super::preview::{PreviewView, green_color, measure_height, problem};
 use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
 use super::summary::{check_capsule, strip};
 use super::widgets::RaisedButton as _;
-use super::widgets::{Pressable, action_button, badge, card, hairline, inbound_color, quiet_button, sky_color, tile_icon};
+use super::widgets::{action_button, badge, card, hairline, inbound_color, quiet_button, sky_color, tile_icon};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -29,6 +31,29 @@ const ROW_RADIUS: f32 = 9.;
 const ROW_ICON: f32 = 28.;
 /// Where a row's text starts: past the left padding and the badge icon. Dividers start here.
 const TEXT_INSET: f32 = 12. + ROW_ICON + 12.;
+
+/// Each listed profile's focus handles: its row, and the part of the row that picks it.
+#[derive(Default)]
+pub struct RowFocus(RefCell<HashMap<ProfileId, (FocusHandle, FocusHandle)>>);
+
+/// Where a keyboard focus stands on a row: inside it, and on the part that picks it.
+#[derive(Clone, Copy, Default)]
+struct Keyboard {
+    within: bool,
+    on_pick: bool,
+}
+
+impl RowFocus {
+    /// The handles of the profiles listed, dropping those of the rest.
+    fn handles(&self, listed: &[&Profile], cx: &App) -> Vec<(FocusHandle, FocusHandle)> {
+        let mut handles = self.0.borrow_mut();
+        handles.retain(|id, _| listed.iter().any(|p| p.id == *id));
+        listed
+            .iter()
+            .map(|p| handles.entry(p.id).or_insert_with(|| (cx.focus_handle(), cx.focus_handle().tab_stop(true))).clone())
+            .collect()
+    }
+}
 
 fn builtin_color() -> Hsla {
     hsla(215. / 360., 0.16, 0.46, 1.)
@@ -77,7 +102,7 @@ impl Render for DragPreview {
     }
 }
 
-pub fn profiles(model: &Entity<Model>, m: &Model, preview: &Entity<PreviewView>, theme: &Theme, cx: &App) -> AnyElement {
+pub fn profiles(model: &Entity<Model>, m: &Model, preview: &Entity<PreviewView>, rows: &RowFocus, theme: &Theme, window: &Window, cx: &App) -> AnyElement {
     let open = preview.read(cx).is_open();
     let current = m.selected_profile().map(|profile| current(model, m, profile, preview, open, theme, cx));
     let (available, _) = preview.read(cx).measures();
@@ -85,7 +110,7 @@ pub fn profiles(model: &Entity<Model>, m: &Model, preview: &Entity<PreviewView>,
         .when(open, |el| el.relative().flex_1().min_h_0().overflow_hidden().child(measure_height(available)))
         .gap_4()
         .children(current)
-        .child(div().flex_shrink_0().child(others(model, m, theme, cx)))
+        .child(div().flex_shrink_0().child(others(model, m, rows, theme, window, cx)))
         .into_any_element()
 }
 
@@ -249,8 +274,14 @@ fn source(m: &Model, profile: &Profile, theme: &Theme) -> AnyElement {
 }
 
 /// Everything but the current profile, with the list's actions above it.
-fn others(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &App) -> AnyElement {
+fn others(model: &Entity<Model>, m: &Model, rows: &RowFocus, theme: &Theme, window: &Window, cx: &App) -> AnyElement {
     let visible: Vec<&Profile> = m.list.iter().filter(|p| Some(p.id) != m.settings.selected).collect();
+    let focus = rows.handles(&visible, cx);
+    let keyboard = window.last_input_was_keyboard();
+    let at: Vec<Keyboard> = focus
+        .iter()
+        .map(|(row, pick)| Keyboard { within: keyboard && row.contains_focused(window, cx), on_pick: keyboard && pick.is_focused(window) })
+        .collect();
     let remotes = || m.list.iter().filter(|p| p.remote().is_some());
 
     let model_ = model.clone();
@@ -286,7 +317,10 @@ fn others(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &App) -> AnyEleme
     let header = h_flex().gap_1().pl_1().children(title).child(div().flex_1()).children(update_all).child(import).child(div().w_1()).child(new);
 
     let list = (!visible.is_empty()).then(|| {
-        let rows = visible.iter().enumerate().map(|(i, profile)| row(model, m, profile, i, &visible, theme, cx));
+        let rows = visible.iter().enumerate().map(|(i, profile)| {
+            let slot = Slot { index: i, visible: &visible, focus: focus[i].clone(), at: at[i], above: i.checked_sub(1).map(|i| at[i]).unwrap_or_default() };
+            row(model, m, profile, slot, theme, cx)
+        });
         let model_ = model.clone();
         card(theme)
             .id("profiles")
@@ -305,8 +339,21 @@ fn others(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &App) -> AnyEleme
     v_flex().gap_3().child(header).children(list).into_any_element()
 }
 
-/// One of the other profiles: a click makes it the current one; its actions show on hover.
-fn row(model: &Entity<Model>, m: &Model, profile: &Profile, index: usize, visible: &[&Profile], theme: &Theme, cx: &App) -> AnyElement {
+/// A row's place in the list and its keyboard focus.
+struct Slot<'a> {
+    index: usize,
+    visible: &'a [&'a Profile],
+    /// The row's handle and its picking part's.
+    focus: (FocusHandle, FocusHandle),
+    at: Keyboard,
+    /// The keyboard on the row above.
+    above: Keyboard,
+}
+
+/// One of the other profiles: a click makes it the current one; its actions show on hover, or
+/// while the keyboard is inside the row.
+fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &Theme, cx: &App) -> AnyElement {
+    let Slot { index, visible, focus: (row_focus, pick_focus), at, above } = slot;
     let muted = theme.muted_foreground;
     let id = profile.id;
     let updating = m.updates.is_updating(id);
@@ -377,8 +424,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, index: usize, visibl
         .h_full()
         .min_w_0()
         .gap_3()
-        .rounded_md()
-        .pressable_row(theme)
+        .track_focus(&pick_focus)
         .cursor_pointer()
         .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.pick_profile(id, cx)))
         .when(!profile.builtin, |el| {
@@ -421,11 +467,15 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, index: usize, visibl
         .group(group.clone())
         .role(Role::ListItem)
         .aria_label(name)
+        .track_focus(&row_focus)
         .relative()
         .h(px(ROW_HEIGHT))
         .px_3()
         .gap_2p5()
         .rounded(px(ROW_RADIUS))
+        .when(at.within, |el| el.bg(theme.list_hover))
+        // The ring inside the edge, so the card's padding does not clip it.
+        .when(at.on_pick, |el| el.shadow(vec![BoxShadow::new(px(0.), px(0.), theme.ring).spread_radius(px(1.)).inset()]))
         .hover(|s| s.bg(theme.list_hover))
         .active(|s| s.bg(theme.foreground.opacity(0.055)))
         .when(!profile.builtin, |el| {
@@ -449,14 +499,14 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, index: usize, visibl
                 model.update(cx, |m, cx| m.place(dragged.id, place, cx));
             })
         })
-        .when(index > 0, |el| el.child(div().absolute().top_0().left(px(TEXT_INSET)).right_3().h(px(1.)).bg(hairline(theme))))
+        // No divider against a ring.
+        .when(index > 0 && !at.on_pick && !above.on_pick, |el| el.child(div().absolute().top_0().left(px(TEXT_INSET)).right_3().h(px(1.)).bg(hairline(theme))))
         .child(select)
         .children(update)
         .child(
             h_flex()
                 .gap_1()
-                .opacity(0.)
-                .group_hover(group, |s| s.opacity(1.))
+                .when(!at.within, |el| el.opacity(0.).group_hover(group, |s| s.opacity(1.)))
                 .children(edit)
                 .child(content)
                 .child(menu(model, profile, "row", Some((up, down)), cx)),
