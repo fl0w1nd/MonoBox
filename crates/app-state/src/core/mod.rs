@@ -1,5 +1,5 @@
-//! Runtime data from the running core, read straight from its API (`daemon.StartedService`):
-//! traffic, outbound groups with URL test delays, the clash mode, connections and the log.
+//! Runtime data from the running core through StartedService and ExtendedService: traffic,
+//! outbound groups, providers and nodes with URL test delays, the clash mode, connections and log.
 //! Follows helperd's status: every new core process (new generation, port and secret) gets a
 //! fresh session, and the data is cleared while no core runs.
 //!
@@ -9,6 +9,7 @@
 pub mod connections;
 mod delays;
 pub mod logs;
+mod providers;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
@@ -26,6 +27,9 @@ use crate::helper::Connection;
 pub use connections::Connections;
 use delays::Delays;
 pub use logs::Logs;
+pub use providers::{Provider, Standing, Subscription};
+
+type Clients = (core_client::Client, core_client::ExtendedClient);
 
 const RETRY: Duration = Duration::from_secs(1);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -43,12 +47,29 @@ pub struct Snapshot {
     /// Recent samples, oldest first, at most [`HISTORY`].
     pub history: VecDeque<Rate>,
     pub groups: Vec<Group>,
+    /// The profile's outbound providers, in the core's order.
+    pub providers: Vec<Provider>,
+    /// Every outbound and endpoint the core runs, with URL test delays.
+    pub outbounds: Vec<Item>,
     /// `None` when the profile defines fewer than two modes (no `clash_mode` rules).
     pub modes: Option<Modes>,
-    /// Groups with a URL test request in flight.
+    /// Groups and node lists with URL test requests in flight.
     pub testing: BTreeSet<String>,
     /// When the core started, in Unix milliseconds.
     pub started_at: Option<i64>,
+}
+
+impl Snapshot {
+    /// Profile-defined nodes, excluding built-ins, groups and provider members, in core order.
+    pub fn static_nodes(&self) -> Vec<&Item> {
+        let excluded: BTreeSet<&str> = self.groups.iter().map(|g| g.tag.as_str())
+            .chain(self.providers.iter().flat_map(|p| p.items.iter().map(|i| i.tag.as_str())))
+            .collect();
+        self.outbounds.iter().filter(|i| {
+            !matches!(i.kind.as_str(), "direct" | "block" | "dns" | "selector" | "urltest")
+                && !excluded.contains(i.tag.as_str())
+        }).collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -88,6 +109,16 @@ pub struct Item {
     pub delay: Option<u32>,
 }
 
+impl Item {
+    fn from_proto(item: proto::GroupItem, delays: &mut Delays) -> Self {
+        Self {
+            delay: delays.observe(&item.tag, item.url_test_delay, item.url_test_time),
+            tag: item.tag,
+            kind: item.r#type,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Modes {
     pub list: Vec<String>,
@@ -123,24 +154,44 @@ impl Shared {
                 kind: g.r#type,
                 selectable: g.selectable,
                 selected: g.selected,
-                items: g
-                    .items
-                    .into_iter()
-                    .map(|i| Item {
-                        delay: local.delays.observe(&i.tag, i.url_test_delay, i.url_test_time),
-                        tag: i.tag,
-                        kind: i.r#type,
-                    })
-                    .collect(),
+                items: g.items.into_iter().map(|i| Item::from_proto(i, &mut local.delays)).collect(),
             })
             .collect();
         self.snapshot.send_modify(|s| s.groups = groups);
+    }
+
+    fn set_outbounds(&self, outbounds: Vec<proto::GroupItem>) {
+        let mut local = self.local.lock().unwrap();
+        let outbounds = outbounds.into_iter().map(|i| Item::from_proto(i, &mut local.delays)).collect();
+        self.snapshot.send_modify(|s| s.outbounds = outbounds);
+    }
+
+    fn set_providers(&self, providers: Vec<proto::OutboundProviderStatus>) {
+        let mut local = self.local.lock().unwrap();
+        let providers = providers.into_iter().map(|p| Provider::from_proto(p, &mut local.delays)).collect();
+        self.snapshot.send_modify(|s| s.providers = providers);
+    }
+
+    fn retest(&self, key: &str, tags: &BTreeSet<String>) {
+        let now = crate::format::now_ms() / 1000;
+        let mut local = self.local.lock().unwrap();
+        local.delays.retest(tags.iter().cloned(), now);
+        self.snapshot.send_modify(|s| {
+            s.testing.insert(key.to_owned());
+            for item in s.groups.iter_mut().flat_map(|g| g.items.iter_mut())
+                .chain(s.providers.iter_mut().flat_map(|p| p.items.iter_mut()))
+                .chain(s.outbounds.iter_mut())
+                .filter(|i| tags.contains(&i.tag))
+            {
+                item.delay = None;
+            }
+        });
     }
 }
 
 pub struct Core {
     shared: Arc<Shared>,
-    client: watch::Receiver<Option<core_client::Client>>,
+    client: watch::Receiver<Option<Clients>>,
     runtime: Handle,
 }
 
@@ -205,14 +256,7 @@ impl Core {
         if let Some(group) = shared.snapshot.borrow().groups.iter().find(|g| g.tag == tag) {
             tested.extend(group.items.iter().map(|i| i.tag.clone()));
         }
-        let now = crate::format::now_ms() / 1000;
-        shared.local.lock().unwrap().delays.retest(tested.iter().cloned(), now);
-        shared.snapshot.send_modify(|s| {
-            s.testing.insert(tag.clone());
-            for item in s.groups.iter_mut().flat_map(|g| g.items.iter_mut()).filter(|i| tested.contains(&i.tag)) {
-                item.delay = None;
-            }
-        });
+        shared.retest(&tag, &tested);
         let request = proto::UrlTestRequest { outbound_tag: tag.clone() };
         let call = self.call(move |mut c| async move { c.url_test(request).await });
         async move {
@@ -221,6 +265,47 @@ impl Core {
                 s.testing.remove(&tag);
             });
             result.map(drop)
+        }
+    }
+
+    pub fn update_provider(&self, tag: String) -> impl Future<Output = Result<(), String>> + 'static {
+        let client = self.client.borrow().clone();
+        let task = self.runtime.spawn(async move {
+            let (_, mut client) = client.ok_or_else(|| "核心未运行".to_owned())?;
+            client.update_outbound_provider(proto::OutboundProviderRequest { tag }).await
+                .map(drop).map_err(|status| status.message().to_owned())
+        });
+        async move { task.await.map_err(|e| e.to_string())? }
+    }
+
+    /// Tests each node with at most eight requests in flight; streams supply the delays.
+    pub fn test_nodes(&self, key: String, tags: Vec<String>) -> impl Future<Output = Result<(), String>> + 'static {
+        let shared = self.shared.clone();
+        shared.retest(&key, &tags.iter().cloned().collect());
+        let call = self.call(move |client| async move {
+            let mut tags = tags.into_iter();
+            let mut tasks = tokio::task::JoinSet::new();
+            let mut error = None;
+            loop {
+                while tasks.len() < 8 {
+                    let Some(tag) = tags.next() else { break };
+                    let mut client = client.clone();
+                    tasks.spawn(async move { client.url_test(proto::UrlTestRequest { outbound_tag: tag }).await });
+                }
+                let Some(result) = tasks.join_next().await else { break };
+                if let Err(status) = result.map_err(|e| tonic::Status::internal(e.to_string())).and_then(|r| r) {
+                    error.get_or_insert(status);
+                }
+            }
+            match error {
+                Some(error) => Err(error),
+                None => Ok(tonic::Response::new(())),
+            }
+        });
+        async move {
+            let result = call.await;
+            shared.snapshot.send_modify(|s| { s.testing.remove(&key); });
+            result
         }
     }
 
@@ -250,7 +335,7 @@ impl Core {
     {
         let client = self.client.borrow().clone();
         let task = self.runtime.spawn(async move {
-            let client = client.ok_or_else(|| "核心未运行".to_owned())?;
+            let (client, _) = client.ok_or_else(|| "核心未运行".to_owned())?;
             call(client).await.map(tonic::Response::into_inner).map_err(|status| status.message().to_owned())
         });
         async move { task.await.map_err(|e| e.to_string())? }
@@ -292,7 +377,7 @@ fn phase(connection: &Connection) -> Phase {
 async fn follow(
     mut connection: watch::Receiver<Connection>,
     shared: Arc<Shared>,
-    client: watch::Sender<Option<core_client::Client>>,
+    client: watch::Sender<Option<Clients>>,
 ) {
     let client = Arc::new(client);
     let mut current = Phase::Empty;
@@ -331,10 +416,10 @@ async fn follow(
     }
 }
 
-/// Connects and keeps the five subscriptions alive until aborted (the core went away).
-async fn run_session(target: Target, shared: Arc<Shared>, client_tx: Arc<watch::Sender<Option<core_client::Client>>>) {
+/// Connects and keeps the subscriptions alive until aborted (the core went away).
+async fn run_session(target: Target, shared: Arc<Shared>, client_tx: Arc<watch::Sender<Option<Clients>>>) {
     let client = loop {
-        match core_client::connect(target.port, &target.secret, CONNECT_TIMEOUT).await {
+        match core_client::connect_services(target.port, &target.secret, CONNECT_TIMEOUT).await {
             Ok(client) => break client,
             Err(error) => {
                 tracing::warn!(%error, port = target.port, "core API");
@@ -344,11 +429,14 @@ async fn run_session(target: Target, shared: Arc<Shared>, client_tx: Arc<watch::
     };
     tracing::info!(generation = target.generation, port = target.port, "connected to core API");
     client_tx.send_replace(Some(client.clone()));
+    let (client, extended) = client;
     tokio::join!(
         started_at(client.clone(), &shared),
         default_log_level(client.clone(), &shared),
         resubscribe("status", || traffic(client.clone(), &shared)),
         resubscribe("groups", || groups(client.clone(), &shared)),
+        resubscribe("outbounds", || outbounds(client.clone(), &shared)),
+        resubscribe("providers", || providers(extended.clone(), &shared)),
         resubscribe("clash mode", || modes(client.clone(), &shared)),
         resubscribe("connections", || connections(client.clone(), &shared)),
         resubscribe("log", || log(client.clone(), &shared)),
@@ -426,6 +514,22 @@ async fn groups(mut client: core_client::Client, shared: &Shared) -> Result<(), 
     Ok(())
 }
 
+async fn outbounds(mut client: core_client::Client, shared: &Shared) -> Result<(), tonic::Status> {
+    let mut stream = client.subscribe_outbounds(()).await?.into_inner();
+    while let Some(outbounds) = stream.next().await {
+        shared.set_outbounds(outbounds?.outbounds);
+    }
+    Ok(())
+}
+
+async fn providers(mut client: core_client::ExtendedClient, shared: &Shared) -> Result<(), tonic::Status> {
+    let mut stream = client.subscribe_outbound_providers(()).await?.into_inner();
+    while let Some(providers) = stream.next().await {
+        shared.set_providers(providers?.providers);
+    }
+    Ok(())
+}
+
 async fn modes(mut client: core_client::Client, shared: &Shared) -> Result<(), tonic::Status> {
     let status = match client.get_clash_mode_status(()).await {
         Ok(status) => status.into_inner(),
@@ -476,6 +580,62 @@ async fn log(mut client: core_client::Client, shared: &Shared) -> Result<(), ton
 mod tests {
     use super::*;
     use helper_api::proto as helper_proto;
+
+    fn item(tag: &str, kind: &str) -> Item {
+        Item { tag: tag.into(), kind: kind.into(), delay: Some(42) }
+    }
+
+    #[test]
+    fn static_nodes_exclude_builtins_groups_and_provider_members_in_core_order() {
+        let snapshot = Snapshot {
+            outbounds: vec![
+                item("direct", "direct"), item("reject", "block"), item("dns", "dns"),
+                item("select", "selector"), item("auto", "urltest"), item("custom", "other"),
+                item("remote", "shadowsocks"), item("second", "trojan"), item("endpoint", "wireguard"),
+                item("first", "shadowsocks"),
+            ],
+            groups: vec![Group {
+                tag: "custom".into(), kind: "other".into(), selectable: false,
+                selected: "first".into(), expanded: false, items: vec![item("first", "shadowsocks")],
+            }],
+            providers: vec![Provider {
+                tag: "provider".into(), kind: "remote".into(), updated_at: None, updating: false,
+                error: None, subscription: None, items: vec![item("remote", "shadowsocks")],
+            }],
+            ..Default::default()
+        };
+        assert_eq!(snapshot.static_nodes().iter().map(|i| i.tag.as_str()).collect::<Vec<_>>(), ["second", "endpoint", "first"]);
+        assert!(Snapshot::default().static_nodes().is_empty());
+    }
+
+    #[test]
+    fn retesting_clears_all_views_and_streams_share_the_last_delay() {
+        let shared = Arc::new(Shared {
+            snapshot: watch::channel(Snapshot::default()).0,
+            connections: watch::channel(Connections::default()).0,
+            logs: watch::channel(Logs::default()).0,
+            local: Default::default(),
+        });
+        let node = proto::GroupItem { tag: "node".into(), r#type: "trojan".into(), url_test_delay: 42, url_test_time: 1 };
+        shared.set_groups(vec![proto::Group { items: vec![node.clone()], ..Default::default() }]);
+        shared.set_providers(vec![proto::OutboundProviderStatus {
+            items: vec![proto::OutboundProviderItem { tag: "node".into(), r#type: "trojan".into(), ..Default::default() }],
+            ..Default::default()
+        }]);
+        shared.set_outbounds(vec![proto::GroupItem { url_test_delay: 0, ..node.clone() }]);
+        {
+            let snapshot = shared.snapshot.borrow();
+            assert_eq!(snapshot.providers[0].items[0].delay, Some(42));
+            assert_eq!(snapshot.outbounds[0].delay, Some(42));
+        }
+        shared.retest("nodes", &BTreeSet::from(["node".into()]));
+        shared.set_outbounds(vec![node]);
+        let snapshot = shared.snapshot.borrow();
+        assert!(snapshot.testing.contains("nodes"));
+        assert_eq!(snapshot.groups[0].items[0].delay, None);
+        assert_eq!(snapshot.providers[0].items[0].delay, None);
+        assert_eq!(snapshot.outbounds[0].delay, None);
+    }
 
     fn connected(state: CoreState, api: Option<helper_proto::ApiEndpoint>) -> Connection {
         Connection::Connected {

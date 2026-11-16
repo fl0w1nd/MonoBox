@@ -57,6 +57,47 @@ pub fn date_time(unix_ms: i64) -> String {
     }
 }
 
+/// Local time of day without seconds: `18:40`.
+pub fn hour_minute(unix_ms: i64) -> String {
+    local(unix_ms, "%H:%M")
+}
+
+/// Local date: `2026-12-04`.
+pub fn date(unix_ms: i64) -> String {
+    local(unix_ms, "%Y-%m-%d")
+}
+
+fn local(unix_ms: i64, pattern: &str) -> String {
+    use chrono::{Local, TimeZone};
+    match Local.timestamp_millis_opt(unix_ms) {
+        chrono::LocalResult::Single(t) | chrono::LocalResult::Ambiguous(t, _) => t.format(pattern).to_string(),
+        chrono::LocalResult::None => "—".into(),
+    }
+}
+
+/// Whole days from `now_ms` until `at_ms`, rounded up; 0 once it has passed.
+pub fn days_left(now_ms: i64, at_ms: i64) -> i64 {
+    const DAY: i64 = 86_400_000;
+    ((at_ms - now_ms).max(0) + DAY - 1) / DAY
+}
+
+/// Used of total in the total's unit: `42.1 / 100 GB`.
+pub fn quota(used: u64, total: u64) -> String {
+    let whole = bytes(total);
+    let (number, unit) = whole.split_once(' ').unwrap_or((whole.as_str(), ""));
+    let scale = match unit {
+        "KB" => 1024f64,
+        "MB" => 1024f64.powi(2),
+        "GB" => 1024f64.powi(3),
+        "TB" => 1024f64.powi(4),
+        "PB" => 1024f64.powi(5),
+        _ => 1.,
+    };
+    let value = used as f64 / scale;
+    let decimals = if unit == "B" || value >= 100.0 { 0 } else { 1 };
+    format!("{value:.decimals$} / {number} {unit}")
+}
+
 /// How long ago, roughly: `刚刚`, `3 分钟前`, `2 小时前`, `5 天前`.
 pub fn ago(ms: i64) -> String {
     let minutes = ms.max(0) / 60_000;
@@ -261,7 +302,7 @@ mod tests {
     #[test]
     fn profile_kinds() {
         use crate::profiles::{DEFAULT_ID, Profile, Remote, Source};
-        let profile = |id, source| Profile { id, name: "p".into(), builtin: id == DEFAULT_ID, source };
+        let profile = |id, source| Profile { id, name: "p".into(), builtin: id == DEFAULT_ID, source, file: None };
         assert_eq!(profile_kind(&profile(DEFAULT_ID, Source::Local)), "内置");
         assert_eq!(profile_kind(&profile(7, Source::Local)), "本地");
         assert_eq!(profile_kind(&profile(7, Source::Remote(Remote::new("https://example.com", true, 60, 0)))), "远程");
@@ -339,5 +380,22 @@ mod tests {
         ] {
             assert_eq!(updated_ago(ms), expected);
         }
+    }
+
+    #[test]
+    fn days_left_round_up() {
+        assert_eq!(days_left(0, 0), 0);
+        assert_eq!(days_left(0, 1), 1);
+        assert_eq!(days_left(0, 86_400_000), 1);
+        assert_eq!(days_left(0, 86_400_001), 2);
+        assert_eq!(days_left(10, 0), 0);
+    }
+
+    #[test]
+    fn quotas() {
+        const GB: u64 = 1024 * 1024 * 1024;
+        assert_eq!(quota(GB * 421 / 10, 100 * GB), "42.1 / 100 GB");
+        assert_eq!(quota(GB * 182, 200 * GB), "182 / 200 GB");
+        assert_eq!(quota(512 * 1024 * 1024, 2 * GB), "0.5 / 2.00 GB");
     }
 }

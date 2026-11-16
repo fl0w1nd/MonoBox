@@ -175,11 +175,16 @@ impl Remote {
     /// Whether an automatic update is due at `now_ms`: an interval after the last download, or
     /// after the last failed attempt, so a broken URL is not fetched every minute.
     pub fn due(&self, now_ms: i64, last_failure_ms: Option<i64>) -> bool {
+        self.next_update(last_failure_ms).is_some_and(|at| now_ms >= at)
+    }
+
+    /// When the next automatic update is due, in Unix ms; None when automatic updates are off.
+    pub fn next_update(&self, last_failure_ms: Option<i64>) -> Option<i64> {
         if !self.auto_update {
-            return false;
+            return None;
         }
         let since = last_failure_ms.map_or(self.last_updated, |failed| failed.max(self.last_updated));
-        now_ms - since >= i64::from(self.interval()) * 60_000
+        Some(since + i64::from(self.interval()) * 60_000)
     }
 }
 
@@ -197,6 +202,15 @@ pub struct Profile {
     /// [`DEFAULT`]: read-only, always listed first.
     pub builtin: bool,
     pub source: Source,
+    /// Its content's size and last change; the built-in one has no file and no change time.
+    pub file: Option<File>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct File {
+    pub size: u64,
+    /// Unix milliseconds.
+    pub modified: Option<i64>,
 }
 
 impl Profile {
@@ -278,12 +292,21 @@ impl Profiles {
             name: DEFAULT.into(),
             builtin: true,
             source: Source::Local,
+            file: Some(File { size: DEFAULT_CONFIG.len() as u64, modified: None }),
         };
         let others = self.index.profiles.iter().map(|entry| Profile {
             id: entry.id,
             name: entry.name.clone(),
             builtin: false,
             source: entry.source.clone(),
+            file: std::fs::metadata(self.content_path(entry.id)).ok().map(|meta| File {
+                size: meta.len(),
+                modified: meta
+                    .modified()
+                    .ok()
+                    .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64),
+            }),
         });
         std::iter::once(builtin).chain(others).collect()
     }
@@ -766,6 +789,23 @@ mod tests {
         assert!(!remote.due(15 * minute, Some(10 * minute)), "failed recently");
         remote.auto_update = false;
         assert!(!remote.due(100 * minute, None));
+    }
+
+    #[test]
+    fn next_update_matches_due_and_failure_backoff() {
+        let minute = 60_000;
+        for (interval, effective) in [(0, 60), (5, 15), (90, 90)] {
+            let mut remote = Remote::new("https://example.com", true, interval, 20 * minute);
+            for (failure, since) in [(None, 20), (Some(10 * minute), 20), (Some(30 * minute), 30)] {
+                let next = (since + effective) * minute;
+                assert_eq!(remote.next_update(failure), Some(next));
+                assert!(!remote.due(next - 1, failure));
+                assert!(remote.due(next, failure));
+            }
+            remote.auto_update = false;
+            assert_eq!(remote.next_update(None), None);
+            assert_eq!(remote.next_update(Some(30 * minute)), None);
+        }
     }
 
     #[test]

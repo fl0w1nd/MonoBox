@@ -8,6 +8,7 @@ pub mod helper;
 pub mod installer;
 pub mod last_panic;
 pub mod paths;
+pub mod process;
 pub mod profiles;
 pub mod proxy_switch;
 pub mod remote;

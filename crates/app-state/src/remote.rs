@@ -161,7 +161,7 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn profile(id: ProfileId, auto_update: bool, interval: u32, last_updated: i64) -> Profile {
-        Profile { id, name: format!("p{id}"), builtin: false, source: crate::profiles::Source::Remote(crate::profiles::Remote::new("https://example.com", auto_update, interval, last_updated)) }
+        Profile { id, name: format!("p{id}"), builtin: false, source: crate::profiles::Source::Remote(crate::profiles::Remote::new("https://example.com", auto_update, interval, last_updated)), file: None }
     }
 
     #[test]

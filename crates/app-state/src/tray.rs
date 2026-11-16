@@ -428,7 +428,7 @@ mod tests {
     use crate::profiles::Source;
 
     fn profile(id: ProfileId, name: &str) -> Profile {
-        Profile { id, name: name.into(), builtin: id == 0, source: Source::Local }
+        Profile { id, name: name.into(), builtin: id == 0, source: Source::Local, file: None }
     }
 
     fn group(tag: &str, selectable: bool, selected: &str, items: &[(&str, Option<u32>)]) -> Group {

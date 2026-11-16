@@ -13,7 +13,7 @@
 | 意图（[lifecycle.md](lifecycle.md#意图)） | helperd | — |
 | 核心状态 | helperd | `WatchStatus` |
 | 系统代理 journal（[system-proxy.md](system-proxy.md)） | macOS helperd；Windows GUI | 系统代理状态 |
-| 运行数据：流量、出站组、模式、连接、日志 | 核心 | StartedService |
+| 运行数据：流量、出站组、节点、订阅源、模式、连接、日志 | 核心 | StartedService、ExtendedService |
 
 ## GUI 内部
 
@@ -33,16 +33,23 @@ helper-api ──▶ app_state::Helper ──watch<Connection>──┬──▶
 
 ## 运行数据（`app-state/src/core`）
 
-GUI 对核心只使用以下 StartedService RPC：
+GUI 使用以下 StartedService RPC：
 
 | 数据 | 订阅/读取 | 操作 |
 |---|---|---|
 | 速率、累计流量、内存、连接数 | `SubscribeStatus` | — |
 | 出站组 | `SubscribeGroups` | `SelectOutbound`、`URLTest`、`SetGroupExpand` |
+| 出站与端点节点、延迟 | `SubscribeOutbounds` | `URLTest` |
 | 模式 | `GetClashModeStatus`、`SubscribeClashMode` | `SetClashMode` |
 | 启动时间 | `GetStartedAt` | — |
 | 连接 | `SubscribeConnections` | `CloseConnection`、`CloseAllConnections` |
 | 日志 | `SubscribeLog`、`GetDefaultLogLevel` | `ClearLogs` |
+
+GUI 使用 fork 的 ExtendedService RPC：
+
+| 数据 | 订阅/读取 | 操作 |
+|---|---|---|
+| 订阅源状态、节点、延迟 | `SubscribeOutboundProviders` | `UpdateOutboundProvider`；节点测速调用 StartedService 的 `URLTest` |
 
 ## 发送 `Apply` 的 GUI 事件
 
