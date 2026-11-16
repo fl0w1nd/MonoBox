@@ -213,6 +213,17 @@ impl Model {
         self.report(format!("测速 {tag}"), call, cx);
     }
 
+    /// Tests `tags` as one batch, shown as testing under `key`.
+    pub fn test_nodes(&mut self, key: &str, label: &str, tags: Vec<String>, cx: &mut Context<Self>) {
+        let call = self.core.test_nodes(key.to_owned(), tags);
+        self.report(format!("测速 {label}"), call, cx);
+    }
+
+    pub fn update_provider(&mut self, tag: &str, cx: &mut Context<Self>) {
+        let call = self.core.update_provider(tag.to_owned());
+        self.report(format!("更新 {tag}"), call, cx);
+    }
+
     pub fn toggle_group(&mut self, group: &str, cx: &mut Context<Self>) {
         let expanded = self.runtime.groups.iter().any(|g| g.tag == group && g.expanded);
         let call = self.core.set_expanded(group.to_owned(), !expanded);

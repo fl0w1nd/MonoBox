@@ -1,0 +1,1246 @@
+//! The overview while the core runs: the cards that have data, in their preset rows. A row keeps its
+//! height; its cards share the page's width.
+
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+use app_state::core::connections::TopBy;
+use app_state::core::{Group, Item, Modes, Provider, Rate, Standing, Subscription, Traffic};
+use app_state::dashboard::{self, Card, GAP, Grid, Nodes};
+use app_state::profiles::Profile;
+use app_state::{format, process};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{Icon, IconName, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::{
+    AnyElement, Context, Div, Entity, Font, FontWeight, Hsla, TextRun, Window, InteractiveElement, IntoElement, ParentElement,
+    PathBuilder, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, canvas,
+    Bounds, BoxShadow, div, fill, linear_color_stop, linear_gradient, point, px, relative, size,
+};
+
+use super::MainView;
+use super::picker::{Picker, PickerItem};
+use super::widgets::{
+    AnyIcon, CARD_RADIUS, Segmented, TILE_RADIUS, avatar, bad_color, card, delay_color, down_color, fair_color, good_color,
+    metric, node_background, rate_chart, sky_color, tabular, teal_color, untested_color, up_color,
+};
+use crate::assets::AppIcon;
+use crate::model::Model;
+
+/// Inside every card, on every side.
+const PAD: f32 = 18.;
+/// A card's title row, and the space under it.
+const HEADER: f32 = 24.;
+const HEADER_GAP: f32 = 10.;
+const TOP_ROW_HEIGHT: f32 = 28.;
+const TOP_ROW_GAP: f32 = 6.;
+const GROUP_ROW_HEIGHT: f32 = 56.;
+const GROUP_ROW_GAP: f32 = 8.;
+/// The narrowest a mode block may be for four to share one row.
+const MODE_ROW_WIDTH: f32 = 72.;
+/// Between the mode blocks, across and down.
+const MODE_GAP: f32 = 6.;
+/// The picker value and test key of the nodes the profile defines itself.
+const STATIC: &str = "\u{0}static";
+const TOP_BY: [(TopBy, &str); 3] = [(TopBy::Host, "域名"), (TopBy::Outbound, "出站"), (TopBy::Process, "进程")];
+/// Between the facts of a card.
+const FACT_GAP: f32 = 6.;
+const AVATAR: f32 = 18.;
+/// The share of the traffic tile against the expiry tile.
+const TRAFFIC_GROW: f32 = 1.6;
+
+/// Inset surfaces share one radius and a quiet edge against their parent card.
+fn tile(theme: &Theme) -> Div {
+    super::widgets::tile(theme).border_1().border_color(theme.foreground.opacity(0.045))
+}
+
+/// What the overview keeps between frames.
+pub struct Ui<'a> {
+    /// The page's width.
+    pub width: f32,
+    pub top_by: TopBy,
+    pub groups_scroll: &'a ScrollHandle,
+    /// The provider picked on the providers card, or [`STATIC`]; the first one when none.
+    pub provider: Option<&'a SharedString>,
+    /// The size of the providers card's node box at the last paint.
+    pub nodes_space: &'a Rc<Cell<(f32, f32)>>,
+}
+
+/// The height left under the title row of a card `height` high.
+fn body_height(height: f32) -> f32 {
+    height - 2. * PAD - 2. - HEADER - HEADER_GAP
+}
+
+/// Text measured as the cards draw it.
+struct Ruler<'a> {
+    window: &'a Window,
+    font: Font,
+}
+
+impl Ruler<'_> {
+    /// The widest of `texts` at `size` and `weight`, with tabular figures when `figures`.
+    fn widest<S: AsRef<str>>(&self, texts: impl IntoIterator<Item = S>, size: f32, weight: FontWeight, figures: bool) -> f32 {
+        let mut font = self.font.clone();
+        font.weight = weight;
+        if figures {
+            font.features = tabular();
+        }
+        texts
+            .into_iter()
+            .map(|text| {
+                let text = text.as_ref();
+                let run = TextRun { len: text.len(), font: font.clone(), color: gpui_kit::black(), background_color: None, underline: None, strikethrough: None };
+                f32::from(self.window.text_system().shape_line(SharedString::from(text.to_owned()), px(size), &[run], None).width).ceil()
+            })
+            .fold(0., f32::max)
+    }
+}
+
+/// Columns of fixed width that the data does not move.
+#[derive(Clone, Copy)]
+struct Columns {
+    /// The traffic ranking's rank and connection count.
+    rank: f32,
+    count: f32,
+}
+
+impl Columns {
+    fn new(r: &Ruler) -> Self {
+        Self { rank: r.widest(["99"], 11., FontWeight::NORMAL, true), count: r.widest(["999 条"], 11., FontWeight::NORMAL, true) }
+    }
+}
+
+pub fn dashboard(model: &Entity<Model>, m: &Model, t: Traffic, ui: Ui, theme: &Theme, window: &Window, cx: &Context<MainView>) -> AnyElement {
+    let ruler = Ruler { window, font: window.text_style().font() };
+    let fixed = Columns::new(&ruler);
+    let rows = dashboard::rows(&m.runtime, m.selected_profile().is_some());
+
+    let render = |which: Card, width: f32, height: f32| -> Stateful<Div> {
+        let card = match which {
+            Card::Upload => rate_card("upload", "upload-chart", AppIcon::Upload, up_color(), "上传", t.up, t.up_total, |r| r.up, &m.runtime.history, theme),
+            Card::Download => rate_card("download", "download-chart", AppIcon::Download, down_color(), "下载", t.down, t.down_total, |r| r.down, &m.runtime.history, theme),
+            Card::Groups => groups_card(model, &m.runtime.groups, ui.groups_scroll, theme, cx),
+            Card::Profile => match m.selected_profile() {
+                Some(profile) => profile_card(model, m, profile, theme, cx),
+                None => card(theme).id("profile-card"),
+            },
+            Card::Providers => providers_card(model, m, ui.provider, ui.nodes_space, theme, cx),
+            Card::Mode => match &m.runtime.modes {
+                Some(modes) => mode_card(model, modes, width, theme),
+                None => card(theme).id("mode-card"),
+            },
+            Card::System => system_card(t.memory, process::memory(), theme),
+            Card::Top => top_card(m, ui.top_by, height, fixed, theme, cx),
+        };
+        card.border_1().border_color(theme.foreground.opacity(if theme.is_dark() { 0.08 } else { 0.045 }))
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.025)).blur_radius(px(2.)),
+                BoxShadow::new(px(0.), px(4.), gpui_kit::black().opacity(0.025)).blur_radius(px(12.)),
+            ])
+    };
+    v_flex()
+        .flex_shrink_0()
+        .gap(px(GAP))
+        .children(rows.into_iter().map(|row| {
+            let widths = row.widths(ui.width);
+            h_flex()
+                .flex_shrink_0()
+                .h(px(row.height))
+                .gap(px(GAP))
+                .children(row.cards.iter().zip(widths).map(|(&(which, _), width)| render(which, width, row.height).flex_shrink_0().w(px(width)).h_full()))
+        }))
+        .into_any_element()
+}
+
+/// A card's title row: 30px, 15px semibold.
+fn title(text: impl Into<SharedString>) -> Div {
+    h_flex().h(px(24.)).flex_shrink_0().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(text.into())
+}
+
+/// The fill and ink of a 40px icon block: exact light values, a tint of `tone` in the dark.
+fn accent(fill: u32, ink: u32, tone: Hsla, theme: &Theme) -> (Hsla, Hsla) {
+    if theme.is_dark() { (tone.opacity(0.2), tone) } else { (gpui_kit::rgb(fill).into(), gpui_kit::rgb(ink).into()) }
+}
+
+fn sky_accent(theme: &Theme) -> (Hsla, Hsla) {
+    accent(0xe0f2fb, 0x0b85ba, sky_color(), theme)
+}
+
+fn teal_accent(theme: &Theme) -> (Hsla, Hsla) {
+    accent(0xd7f3ef, 0x0e9384, teal_color(), theme)
+}
+
+/// `tone` washed over white at `alpha`, for a fill behind dark text.
+fn wash(tone: Hsla, alpha: f32, theme: &Theme) -> Hsla {
+    if theme.is_dark() { tone.opacity(alpha + 0.06) } else { gpui_kit::white().blend(tone.opacity(alpha)) }
+}
+
+/// Amber and red text on their washes, and their quieter second lines.
+fn amber_ink(theme: &Theme) -> (Hsla, Hsla) {
+    if theme.is_dark() { (fair_color(), fair_color().opacity(0.8)) } else { (gpui_kit::rgb(0xb45309).into(), gpui_kit::rgb(0xc2741a).into()) }
+}
+
+fn red_ink(theme: &Theme) -> (Hsla, Hsla) {
+    if theme.is_dark() { (bad_color(), bad_color().opacity(0.8)) } else { (gpui_kit::rgb(0xc9262c).into(), gpui_kit::rgb(0xb5585b).into()) }
+}
+
+fn icon_block(icon: impl Into<Icon>, (fill, ink): (Hsla, Hsla)) -> Div {
+    div()
+        .flex_shrink_0()
+        .size(px(40.))
+        .rounded(px(12.))
+        .bg(fill)
+        .text_color(ink)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(Icon::new(icon).size(px(19.)))
+}
+
+/// A 30px square action at the top right of a card; spinning while `busy`.
+fn square_button(id: &'static str, label: &'static str, icon: impl Into<Icon>, busy: bool, theme: &Theme) -> Stateful<Div> {
+    let (fill, ink) = if busy { sky_accent(theme) } else { (node_background(theme), theme.foreground) };
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .flex_shrink_0()
+        .size(px(30.))
+        .rounded(px(8.))
+        .bg(fill)
+        .text_color(ink)
+        .flex()
+        .items_center()
+        .justify_center()
+        .map(|el| {
+            if busy {
+                el.child(Spinner::new().color(ink).with_size(px(14.)))
+            } else {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(fill.blend(theme.foreground.opacity(0.05))))
+                    .active(|s| s.bg(fill.blend(theme.foreground.opacity(0.1))))
+                    .child(Icon::new(icon).size(px(14.)))
+            }
+        })
+}
+
+/// A chevron at the top right of a card, opening the page the card summarizes.
+fn open_page(id: &'static str, label: &'static str, page: super::Page, theme: &Theme, cx: &Context<MainView>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .flex_shrink_0()
+        .p_1()
+        .rounded_md()
+        .cursor_pointer()
+        .text_color(theme.muted_foreground)
+        .hover(|s| s.bg(theme.list_hover).text_color(theme.foreground))
+        .active(|s| s.bg(theme.foreground.opacity(0.1)))
+        .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
+        .child(Icon::new(IconName::ChevronRight).size(px(15.)))
+}
+
+/// A card name with an up-down chevron, opening the list it is picked from.
+fn switcher(id: &'static str, label: &'static str, name: SharedString, theme: &Theme) -> AnyElement {
+    let muted = theme.muted_foreground;
+    h_flex()
+        .id(id)
+        .role(Role::ComboBox)
+        .aria_label(SharedString::from(format!("{label} {name}")))
+        .min_w_0()
+        .gap_1()
+        .cursor_pointer()
+        .child(div().min_w_0().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).truncate().child(name))
+        .child(div().flex_shrink_0().text_color(muted).child(Icon::new(IconName::ChevronsUpDown).size(px(13.))))
+        .into_any_element()
+}
+
+/// The icon block, name, second line and action of a provider card.
+fn source_header(icon: Div, name: AnyElement, second: AnyElement, action: Option<AnyElement>) -> Div {
+    h_flex()
+        .flex_shrink_0()
+        .gap_3()
+        .child(icon)
+        .child(v_flex().flex_1().min_w_0().gap(px(1.)).child(name).child(second))
+        .children(action)
+}
+
+fn second_line(text: impl Into<SharedString>, color: Hsla) -> AnyElement {
+    div().text_xs().text_color(color).truncate().child(text.into()).into_any_element()
+}
+
+/// The white card of the profile, providers, mode and system cards: [`PAD`] in, parts 8px apart.
+fn panel(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<Div> {
+    card(theme).id(id).role(Role::Group).aria_label(label).p(px(PAD)).gap_2()
+}
+
+/// A fact on a tile: the value over its name.
+fn fact(value: impl Into<SharedString>, label: impl Into<SharedString>, theme: &Theme) -> Div {
+    fact_in(value, label, (node_background(theme), theme.foreground, theme.muted_foreground), theme)
+}
+
+/// A [`fact`] on `fill`, the value in `ink`, its name in `quiet`.
+fn fact_in(value: impl Into<SharedString>, label: impl Into<SharedString>, (fill, ink, quiet): (Hsla, Hsla, Hsla), theme: &Theme) -> Div {
+    tile(theme)
+        .bg(fill)
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .px_3()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(px(2.))
+        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).font_features(tabular()).text_color(ink).truncate().child(value.into()))
+        .child(div().text_size(px(11.)).text_color(quiet).truncate().child(label.into()))
+}
+
+/// Live upload or download rate: the peak in the title row, the session total under the rate,
+/// and the curve of the last two minutes under them.
+#[allow(clippy::too_many_arguments)]
+fn rate_card(
+    id: &'static str,
+    chart_id: &'static str,
+    icon: AppIcon,
+    color: Hsla,
+    label: &'static str,
+    rate: u64,
+    total: u64,
+    select: fn(Rate) -> u64,
+    history: &VecDeque<Rate>,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let muted = theme.muted_foreground;
+    let peak = format!("峰值 {}", format::rate(history.iter().copied().map(select).max().unwrap_or(0).max(rate)));
+    let note = |text: String| div().text_xs().text_color(muted).font_features(tabular()).truncate().child(text);
+    let name = h_flex()
+        .h(px(20.))
+        .gap_1p5()
+        .child(div().text_color(color).child(Icon::new(icon).size(px(14.))))
+        .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(label));
+    let value = div().font_features(tabular()).child(metric(&format::rate(rate), 26., theme.foreground, theme));
+    card(theme)
+        .id(id)
+        .role(Role::Group)
+        .aria_label(label)
+        .p_0()
+        .gap_0()
+        .overflow_hidden()
+        .child(
+            v_flex()
+                .px(px(PAD))
+                .pt(px(PAD))
+                .gap_1()
+                .child(name.child(div().flex_1()).child(note(peak)))
+                .child(value)
+                .child(note(format!("累计 {}", format::bytes(total)))),
+        )
+        .child(div().flex_1().min_h_0().w_full().px(px(10.)).pb(px(8.)).child(rate_chart(chart_id, label, color, history, select)))
+}
+
+/// Every proxy group in one column, scrolling inside the card. The header's chevron opens the
+/// proxies page, a group opens its node selection dialog.
+fn groups_card(model: &Entity<Model>, groups: &[Group], scroll: &ScrollHandle, theme: &Theme, cx: &Context<MainView>) -> Stateful<Div> {
+    let muted = theme.muted_foreground;
+    let header = h_flex()
+        .h(px(HEADER))
+        .flex_shrink_0()
+        .gap_2()
+        .child(div().text_color(muted).child(Icon::new(AnyIcon::Layers).size(px(15.))))
+        .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child("策略组"))
+        .child(
+            div()
+                .flex_shrink_0()
+                .h(px(18.))
+                .min_w(px(18.))
+                .px(px(6.))
+                .rounded_full()
+                .bg(theme.foreground.opacity(0.055))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(muted)
+                .child(groups.len().to_string()),
+        )
+        .child(div().flex_1())
+        .child(open_page("open-proxies", "打开策略组", super::Page::Proxies, theme, cx).mr(px(-4.)));
+    let row = |i: usize, group: &Group| {
+        let (model, tag) = (model.clone(), group.tag.clone());
+        let fill = node_background(theme);
+        h_flex()
+            .id(("overview-group", i))
+            .role(Role::Button)
+            .aria_label(SharedString::from(format!("{} {}", group.tag, group.selected)))
+            .flex_shrink_0()
+            .h(px(GROUP_ROW_HEIGHT))
+            .px_3()
+            .gap_2p5()
+            .rounded(px(10.))
+            .bg(fill)
+            .border_1()
+            .border_color(theme.foreground.opacity(0.045))
+            .cursor_pointer()
+            .hover(|s| s.bg(fill.blend(theme.foreground.opacity(0.04))))
+            .active(|s| s.bg(fill.blend(theme.foreground.opacity(0.08))))
+            .on_click(move |_, window, cx| super::proxies::open_dialog(model.clone(), tag.clone(), window, cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(1.))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(group.tag.clone()))
+                    .child(
+                        h_flex().gap_1p5()
+                            .child(div().flex_shrink_0().size(px(6.)).rounded_full().bg(match group.kind.as_str() {
+                                "selector" => good_color(),
+                                "urltest" => sky_color(),
+                                _ => muted,
+                            }))
+                            .child(div().min_w_0().text_xs().text_color(muted).truncate().child(group.selected.clone())),
+                    ),
+            )
+            .child(div().flex_shrink_0().text_color(muted).child(Icon::new(IconName::ChevronRight).size(px(15.))))
+    };
+    card(theme)
+        .id("groups-card")
+        .role(Role::Group)
+        .aria_label("策略组")
+        .p(px(PAD))
+        .gap(px(HEADER_GAP))
+        .child(header)
+        .child(
+            v_flex()
+                .id("overview-groups")
+                .role(Role::List)
+                .aria_label("策略组列表")
+                .flex_1()
+                .min_h_0()
+                .gap(px(GROUP_ROW_GAP))
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .children(groups.iter().enumerate().map(|(i, group)| row(i, group))),
+        )
+}
+
+/// A profile in the profile list: where it comes from and, for a remote one, how fresh.
+fn profile_detail(profile: &Profile, now: i64) -> String {
+    let kind = format::profile_kind(profile);
+    match profile.remote() {
+        _ if profile.builtin => format!("{kind} · 只读"),
+        Some(remote) => format!("{kind} · {}", format::updated_ago(now - remote.last_updated)),
+        None => kind.to_owned(),
+    }
+}
+
+/// The profile the core runs: switch it from its name, update a remote one, open the profiles
+/// page. When a remote one was updated and is next, or a local file's facts, each on its own tile.
+fn profile_card(model: &Entity<Model>, m: &Model, profile: &Profile, theme: &Theme, cx: &Context<MainView>) -> Stateful<Div> {
+    let now = format::now_ms();
+    let id = profile.id;
+    let muted = theme.muted_foreground;
+    let remote = profile.remote();
+    let updating = m.updates.is_updating(id);
+    let icon = match remote {
+        Some(_) => AnyIcon::FileCog,
+        None if profile.builtin => AnyIcon::Lock,
+        None => AnyIcon::FileText,
+    };
+
+    let name: SharedString = profile.name.clone().into();
+    let picker_theme = theme.clone();
+    let pick = model.clone();
+    let name = Picker::new(
+        "dashboard-profile",
+        move |open, _| {
+            h_flex()
+                .id("dashboard-profile-name")
+                .role(Role::ComboBox)
+                .aria_label(SharedString::from(format!("切换配置：{name}")))
+                .aria_expanded(open)
+                .h(px(HEADER))
+                .w_full()
+                .min_w_0()
+                .gap_1p5()
+                .cursor_pointer()
+                .when(open, |el| el.text_color(picker_theme.primary))
+                .hover(|s| s.text_color(picker_theme.primary))
+                .child(div().flex_initial().min_w_0().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).truncate().child(name))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(picker_theme.muted_foreground)
+                        .child(Icon::new(if open { IconName::ChevronUp } else { IconName::ChevronDown }).size(px(13.))),
+                )
+                .into_any_element()
+        },
+        move |value, _, cx| {
+            if let Ok(id) = value.parse() {
+                pick.update(cx, |m, cx| m.pick_profile(id, cx))
+            }
+        },
+    )
+    .title("配置")
+    .width(px(280.))
+    .selected(m.settings.selected.map(|id| id.to_string()))
+    .items(m.list.iter().map(|p| PickerItem::new(p.id.to_string()).label(p.name.clone()).detail(profile_detail(p, now))))
+    .into_any_element();
+
+    let model_ = model.clone();
+    let action = h_flex()
+        .flex_shrink_0()
+        .gap_1()
+        .children(remote.map(|_| {
+            square_button("dashboard-profile-update", "更新配置", IconName::RefreshCw, updating, theme)
+                .size(px(24.))
+                .rounded(px(6.))
+                .when(!updating, |el| el.on_click(move |_, _, cx| model_.update(cx, |m, cx| m.update_remote(id, true, cx))))
+        }))
+        .child(open_page("open-profiles", "打开配置", super::Page::Profiles, theme, cx))
+        .into_any_element();
+
+    let facts = |facts: Vec<Div>| h_flex().gap(px(FACT_GAP)).children(facts);
+    let body = remote.map(|remote| {
+        let last = format::ago(now - remote.last_updated);
+        if updating {
+            let (fill, ink) = sky_accent(theme);
+            return tile(theme)
+                .bg(fill)
+                .px_3()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(ink).child("正在更新"))
+                .child(div().flex_1())
+                .child(div().text_size(px(11.)).text_color(ink.opacity(0.75)).child(format!("上次 {last}")));
+        }
+        // A failed update: when and why, and the last success.
+        if let Some(error) = m.updates.error(id) {
+            let (ink, quiet) = red_ink(theme);
+            let failed = fact_in("更新失败", format!("{} {}", format::hour_minute(error.at), error.text), (bad_color().opacity(0.08), ink, quiet), theme);
+            return facts(vec![failed, fact(last, "上次成功", theme)]);
+        }
+        let next = remote.next_update(None).map(|at| fact(format::hour_minute(at), "下次更新", theme));
+        facts([fact(last, "上次更新", theme)].into_iter().chain(next).collect())
+    });
+
+    // A local or built-in profile does not update: its file instead.
+    let body = body.or_else(|| {
+        let file = profile.file?;
+        let size = format::bytes(file.size);
+        let modified = file.modified.map(|at| format::ago(now - at));
+        Some(if profile.builtin {
+            facts(vec![fact(size, "大小", theme), fact("只读", "权限", theme)])
+        } else {
+            facts(modified.map(|ago| fact(ago, "上次修改", theme)).into_iter().chain([fact(size, "大小", theme)]).collect())
+        })
+    });
+
+    panel("profile-card", "配置文件", theme)
+        .gap(px(HEADER_GAP))
+        .child(
+            h_flex()
+                .h(px(HEADER))
+                .flex_shrink_0()
+                .gap_2()
+                .child(div().flex_shrink_0().text_color(muted).child(Icon::new(icon).size(px(15.))))
+                .child(div().flex_1().min_w_0().child(name))
+                .child(action),
+        )
+        .children(body.map(|body| body.flex_1().min_h_0()))
+}
+
+/// One entry of the providers card's list.
+enum Source<'a> {
+    Provider(&'a Provider),
+    /// The nodes the profile defines itself.
+    Static(Vec<&'a Item>),
+}
+
+impl Source<'_> {
+    fn value(&self) -> SharedString {
+        match self {
+            Source::Provider(p) => p.tag.clone().into(),
+            Source::Static(_) => STATIC.into(),
+        }
+    }
+}
+
+/// The nodes the core runs, one source at a time: an outbound provider with its subscription's
+/// traffic and expiry on tiles, or the nodes the profile defines itself; under them every node,
+/// colored by its delay.
+fn providers_card(model: &Entity<Model>, m: &Model, picked: Option<&SharedString>, space: &Rc<Cell<(f32, f32)>>, theme: &Theme, cx: &Context<MainView>) -> Stateful<Div> {
+    let now = format::now_ms();
+    let muted = theme.muted_foreground;
+    let statics = m.runtime.static_nodes();
+    let mut sources: Vec<Source> = m.runtime.providers.iter().map(Source::Provider).collect();
+    if !statics.is_empty() {
+        sources.push(Source::Static(statics));
+    }
+    let index = picked.and_then(|v| sources.iter().position(|s| s.value() == *v)).unwrap_or(0);
+    let count = sources.len();
+    let Some(source) = sources.get(index) else { return panel("providers-card", "订阅源", theme) };
+    let position = (count > 1).then(|| format!("{} / {count}", index + 1));
+
+    let name: SharedString = match source {
+        Source::Provider(p) => p.tag.clone().into(),
+        Source::Static(_) => "静态配置".into(),
+    };
+    let name = if count > 1 {
+        let picker_theme = theme.clone();
+        let view = cx.entity();
+        let items = sources.iter().enumerate().map(|(i, s)| match s {
+            Source::Provider(p) => {
+                let mut item = PickerItem::new(p.tag.clone());
+                let mut facts = vec![format!("{} 节点", p.items.len())];
+                let mut tone = None;
+                if let Some(sub) = &p.subscription {
+                    if let Some(at) = sub.expire {
+                        facts.push(match format::days_left(now, at) {
+                            0 => "已到期".into(),
+                            days => format!("剩余 {days} 天"),
+                        });
+                    }
+                    let standing = worst(sub.traffic_standing(), sub.expiry_standing(now));
+                    tone = standing_ink(standing, theme);
+                    if let Some(fraction) = sub.fraction() {
+                        item = item.meter(fraction, standing_tone(standing).unwrap_or(sky_color()));
+                    }
+                }
+                item.trailing(facts.join(" · "), tone)
+            }
+            Source::Static(nodes) => {
+                let item = PickerItem::new(STATIC).label("静态配置").trailing(format!("{} 节点", nodes.len()), None);
+                if i > 0 { item.apart() } else { item }
+            }
+        });
+        Picker::new(
+            "dashboard-provider",
+            move |_, _| switcher("dashboard-provider-name", "订阅源", name, &picker_theme),
+            move |value, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.provider = Some(value.clone());
+                    cx.notify();
+                })
+            },
+        )
+        .title("订阅源")
+        .width(px(300.))
+        .selected(Some(source.value()))
+        .items(items.collect::<Vec<_>>())
+        .into_any_element()
+    } else {
+        div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).truncate().child(name).into_any_element()
+    };
+
+    let model_ = model.clone();
+    match source {
+        Source::Provider(provider) => {
+            let tag = provider.tag.clone();
+            let updating = provider.updating;
+            let second = if updating {
+                div().text_xs().font_weight(FontWeight::MEDIUM).text_color(sky_accent(theme).1).child("正在更新").into_any_element()
+            } else {
+                let updated = provider.updated_at.map(|at| format::updated_ago(now - at));
+                let text = [updated, position].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                second_line(text, muted)
+            };
+            let refresh = square_button("dashboard-provider-update", "更新订阅源", IconName::RefreshCw, updating, theme)
+                .when(!updating, |el| {
+                    let tag = tag.clone();
+                    el.on_click(move |_, _, cx| model_.update(cx, |m, cx| m.update_provider(&tag, cx)))
+                })
+                .into_any_element();
+            let failed = provider.error.as_ref().filter(|_| !updating).map(|error| {
+                let (ink, quiet) = red_ink(theme);
+                tile(theme)
+                    .bg(bad_color().opacity(0.08))
+                    .h(px(36.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_shrink_0().text_color(bad_color()).child(Icon::new(IconName::CircleAlert).size(px(13.))))
+                    .child(div().flex_shrink_0().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(ink).child("更新失败"))
+                    .child(div().flex_1().min_w_0().text_size(px(11.)).text_color(quiet).truncate().child(error.clone()))
+            });
+            let nodes: Vec<&Item> = provider.items.iter().collect();
+            let tags: Vec<String> = provider.items.iter().map(|i| i.tag.clone()).collect();
+            let test = test_button("dashboard-provider-test", model, &tag, &tag, tags, m.runtime.testing.contains(&tag), theme);
+            let header = source_header(icon_block(AnyIcon::Rss, teal_accent(theme)), name, second, Some(refresh));
+            let quota = provider.subscription.as_ref().and_then(|sub| subscription_tiles(sub, now, theme)).map(|el| el.when(updating, |el| el.opacity(0.45)));
+            let delays = delay_tile(&nodes, Some(test), space, theme).when(updating, |el| el.opacity(0.45));
+            panel("providers-card", "订阅源", theme)
+                .child(header)
+                .children(failed)
+                .children(quota)
+                .child(delays)
+        }
+        Source::Static(nodes) => {
+            let profile = m.selected_profile().map(|p| p.name.clone()).unwrap_or_default();
+            let text = [Some(profile), position].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            let tags: Vec<String> = nodes.iter().map(|i| i.tag.clone()).collect();
+            let testing = m.runtime.testing.contains(STATIC);
+            let test = square_button("dashboard-static-test", "测速", AnyIcon::Zap, testing, theme)
+                .when(!testing, |el| el.on_click(move |_, _, cx| model_.update(cx, |m, cx| m.test_nodes(STATIC, "静态配置", tags.clone(), cx))))
+                .into_any_element();
+            let header = source_header(icon_block(AnyIcon::Server, teal_accent(theme)), name, second_line(text, muted), Some(test));
+            panel("providers-card", "订阅源", theme).child(header).child(delay_tile(nodes, None, space, theme))
+        }
+    }
+}
+
+fn worst(a: Standing, b: Standing) -> Standing {
+    match (a, b) {
+        (Standing::Out, _) | (_, Standing::Out) => Standing::Out,
+        (Standing::Low, _) | (_, Standing::Low) => Standing::Low,
+        _ => Standing::Fine,
+    }
+}
+
+fn standing_tone(standing: Standing) -> Option<Hsla> {
+    match standing {
+        Standing::Fine => None,
+        Standing::Low => Some(fair_color()),
+        Standing::Out => Some(bad_color()),
+    }
+}
+
+fn standing_ink(standing: Standing, theme: &Theme) -> Option<Hsla> {
+    match standing {
+        Standing::Fine => None,
+        Standing::Low => Some(amber_ink(theme).0),
+        Standing::Out => Some(red_ink(theme).0),
+    }
+}
+
+/// The traffic tile, filled as far as it is used, and the expiry tile; each turns amber when
+/// running low and red at the end. None when the subscription reports neither.
+fn subscription_tiles(sub: &Subscription, now: i64, theme: &Theme) -> Option<Div> {
+    let muted = theme.muted_foreground;
+    let traffic = sub.fraction().map(|fraction| {
+        let standing = sub.traffic_standing();
+        let (fill, note) = match standing {
+            Standing::Fine => (wash(sky_color(), 0.14, theme), muted),
+            Standing::Low => (wash(fair_color(), 0.21, theme), amber_ink(theme).0),
+            Standing::Out => (wash(bad_color(), 0.16, theme), red_ink(theme).0),
+        };
+        let mut tile = tile(theme).relative().overflow_hidden().min_w_0().h(px(56.));
+        tile.style().flex_grow = Some(TRAFFIC_GROW);
+        tile.style().flex_basis = Some(relative(0.).into());
+        tile.child(div().absolute().left_0().top_0().h_full().w(relative(fraction)).bg(fill))
+            .child(
+                v_flex()
+                    .relative()
+                    .h_full()
+                    .px_3()
+                    .justify_center()
+                    .gap(px(2.))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).font_features(tabular()).truncate().child(format::quota(sub.used(), sub.total)))
+                    .child(div().text_size(px(11.)).text_color(note).child(format!("已用 {}%", (fraction * 100.).round() as u32))),
+            )
+    });
+    let expiry = sub.expire.map(|at| {
+        let standing = sub.expiry_standing(now);
+        let (fill, (ink, quiet)) = match standing {
+            Standing::Fine => (node_background(theme), (theme.foreground, muted)),
+            Standing::Low => (wash(fair_color(), 0.16, theme), amber_ink(theme)),
+            Standing::Out => (wash(bad_color(), 0.12, theme), red_ink(theme)),
+        };
+        let text = match format::days_left(now, at) {
+            0 => "已到期".into(),
+            days => format!("剩余 {days} 天"),
+        };
+        tile(theme)
+            .bg(fill)
+            .flex_1()
+            .min_w_0()
+            .h(px(56.))
+            .px_3()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(2.))
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(ink).truncate().child(text))
+            .child(div().text_size(px(11.)).text_color(quiet).font_features(tabular()).truncate().child(format::date(at)))
+    });
+    (traffic.is_some() || expiry.is_some()).then(|| h_flex().gap(px(FACT_GAP)).children(traffic).children(expiry))
+}
+
+/// A zap that tests `tags` as one batch, or a spinner while it runs.
+fn test_button(id: &'static str, model: &Entity<Model>, key: &str, label: &str, tags: Vec<String>, testing: bool, theme: &Theme) -> AnyElement {
+    if testing {
+        return Spinner::new().color(theme.muted_foreground).with_size(px(13.)).into_any_element();
+    }
+    let (model, key, label) = (model.clone(), key.to_owned(), label.to_owned());
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label("测速")
+        .flex_shrink_0()
+        .p_0p5()
+        .rounded_sm()
+        .cursor_pointer()
+        .text_color(theme.muted_foreground)
+        .hover(|s| s.text_color(theme.foreground))
+        .on_click(move |_, _, cx| model.update(cx, |m, cx| m.test_nodes(&key, &label, tags.clone(), cx)))
+        .child(Icon::new(AnyIcon::Zap).size(px(13.)))
+        .into_any_element()
+}
+
+/// How many nodes have a low, fair and high delay, and how many are untested.
+fn delay_counts(nodes: &[&Item]) -> [usize; 4] {
+    let mut counts = [0usize; 4];
+    for node in nodes {
+        counts[match node.delay {
+            Some(0..800) => 0,
+            Some(800..1500) => 1,
+            Some(_) => 2,
+            None => 3,
+        }] += 1;
+    }
+    counts
+}
+
+fn delay_colors(theme: &Theme) -> [Hsla; 4] {
+    [good_color(), fair_color(), bad_color(), untested_color(theme)]
+}
+
+/// A dot and count for each delay color that some node has.
+fn legend(counts: [usize; 4], theme: &Theme) -> Div {
+    h_flex().flex_shrink_0().gap_2().children(counts.into_iter().zip(delay_colors(theme)).filter(|(n, _)| *n > 0).map(|(n, color)| {
+        h_flex()
+            .gap_1()
+            .child(div().size(px(6.)).rounded_full().bg(color))
+            .child(div().text_size(px(11.)).text_color(theme.muted_foreground).font_features(tabular()).child(n.to_string()))
+    }))
+}
+
+/// How many nodes, how many of each delay color, the lowest delay, and one cell per node.
+fn delay_tile(nodes: &[&Item], test: Option<AnyElement>, space: &Rc<Cell<(f32, f32)>>, theme: &Theme) -> Div {
+    let muted = theme.muted_foreground;
+    let counts = delay_counts(nodes);
+    let lowest = nodes.iter().filter_map(|n| n.delay).min();
+    let (width, height) = space.get();
+    let layout = dashboard::nodes(nodes.len(), width, height);
+    tile(theme)
+        .relative()
+        .overflow_hidden()
+        .flex_1()
+        .min_h(px(60.))
+        .px_3()
+        .py(px(10.))
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(dots(theme))
+        .child(
+            h_flex()
+                .relative()
+                .flex_shrink_0()
+                .h(px(22.))
+                .gap(px(10.))
+                .child(div().flex_shrink_0().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(format!("{} 节点", nodes.len())))
+                .child(div().flex_1())
+                .children(lowest.map(|d| div().min_w_0().text_size(px(11.)).text_color(muted).font_features(tabular()).truncate().child(format!("最低 {d} ms"))))
+                .child(legend(counts, theme).h(px(22.)).px_2().rounded_full().bg(theme.background))
+                .children(test),
+        )
+        .child(
+            div()
+                .id("delay-nodes")
+                .role(Role::Group)
+                .aria_label(SharedString::from(format!("{} 节点", nodes.len())))
+                .relative()
+                .flex_1()
+                .min_h(px(16.))
+                .overflow_hidden()
+                .child(measure(space))
+                .children(layout.map(|layout| node_box(layout, nodes, theme))),
+        )
+}
+
+/// A grid of fine dots over a tile, under its content.
+fn dots(theme: &Theme) -> impl IntoElement {
+    const STEP: f32 = 12.;
+    let color = theme.foreground.opacity(if theme.is_dark() { 0.1 } else { 0.07 });
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            let (across, down) = ((width / STEP) as usize, (height / STEP) as usize);
+            for row in 1..=down {
+                for column in 1..=across {
+                    let at = bounds.origin + point(px(column as f32 * STEP - 1.), px(row as f32 * STEP - 1.));
+                    window.paint_quad(fill(Bounds::new(at, size(px(2.), px(2.))), color).corner_radii(px(1.)));
+                }
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// A canvas over its parent that keeps the parent's size in `space`, repainting when it changes:
+/// the content is laid out from the size it had at the last paint.
+fn measure(space: &Rc<Cell<(f32, f32)>>) -> impl IntoElement {
+    let space = space.clone();
+    canvas(
+        move |bounds, window, _| {
+            let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            let last = space.get();
+            if (last.0 - size.0).abs() > 0.5 || (last.1 - size.1).abs() > 0.5 {
+                space.set(size);
+                window.refresh();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// The nodes as laid out by [`dashboard::nodes`]: named tiles, cells, or one bar of the delay
+/// colors' shares.
+fn node_box(layout: Nodes, nodes: &[&Item], theme: &Theme) -> AnyElement {
+    let color = |node: &Item| node.delay.map_or(untested_color(theme), delay_color);
+    let place = |grid: &Grid, i: usize| {
+        let (row, column) = (i / grid.columns, i % grid.columns);
+        div()
+            .absolute()
+            .left(px(column as f32 * (grid.width + grid.gap)))
+            .top(px(grid.top + row as f32 * (grid.height + grid.gap)))
+            .w(px(grid.width))
+            .h(px(grid.height))
+    };
+    match layout {
+        Nodes::Tiles(grid) => {
+            let full = grid.height >= dashboard::TILE_HEIGHT;
+            div()
+                .absolute()
+                .size_full()
+                .children(nodes.iter().enumerate().map(|(i, node)| {
+                    let delay = node.delay.map_or_else(|| "未测".to_owned(), |d| format!("{d} ms"));
+                    place(&grid, i)
+                        .id(("node", i))
+                        .role(Role::ListItem)
+                        .aria_label(SharedString::from(format!("{} {delay}", node.tag)))
+                        .rounded(px(TILE_RADIUS))
+                        .bg(theme.background)
+                        .px_3()
+                        .flex()
+                        .items_center()
+                        .gap_2p5()
+                        .child(div().flex_shrink_0().size(px(8.)).rounded_full().bg(color(node)))
+                        // The name takes the tile's whole width; the delay and protocol go under it.
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(if full { 3. } else { 1. }))
+                                .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(node.tag.clone()))
+                                .child(
+                                    h_flex()
+                                        .min_w_0()
+                                        .gap_1()
+                                        .text_size(px(11.))
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .font_features(tabular())
+                                                .text_color(node.delay.map_or(theme.muted_foreground, delay_color))
+                                                .child(delay),
+                                        )
+                                        .child(div().min_w_0().text_color(theme.muted_foreground).truncate().child(format!("· {}", node.kind))),
+                                ),
+                        )
+                }))
+                .into_any_element()
+        }
+        Nodes::Cells(grid) => {
+            let radius = px((grid.width.min(grid.height) / 2.).min(2.));
+            div()
+                .absolute()
+                .size_full()
+                .children(nodes.iter().enumerate().map(|(i, node)| place(&grid, i).rounded(radius).bg(color(node))))
+                .into_any_element()
+        }
+        Nodes::Histogram => histogram(nodes, theme).into_any_element(),
+    }
+}
+
+/// How many nodes fall in each range of delay, as columns over the whole box: each range in the
+/// color of its delays, the untested last, an empty range a line on the floor. The ranges are
+/// marked every 500 ms underneath.
+fn histogram(nodes: &[&Item], theme: &Theme) -> Div {
+    let counts = dashboard::histogram(nodes.iter().map(|n| n.delay));
+    let most = counts.iter().copied().max().unwrap_or(0).max(1) as f32;
+    let floor = theme.foreground.opacity(if theme.is_dark() { 0.1 } else { 0.07 });
+    let last = dashboard::DELAY_COLUMNS - 1;
+    let mark = |i: usize| ((i as u32 * dashboard::DELAY_STEP).is_multiple_of(500) && i < last).then(|| (i as u32 * dashboard::DELAY_STEP).to_string());
+    v_flex()
+        .absolute()
+        .size_full()
+        .gap(px(3.))
+        .child(h_flex().flex_1().min_h_0().items_end().gap(px(2.)).children(counts.into_iter().enumerate().map(|(i, n)| {
+            let color = if i == last { untested_color(theme) } else { delay_color(i as u32 * dashboard::DELAY_STEP) };
+            let bar = div().flex_1().flex_basis(px(0.)).rounded(px(2.));
+            if n == 0 { bar.h(px(2.)).bg(floor) } else { bar.h(relative(n as f32 / most)).min_h(px(3.)).bg(color) }
+        })))
+        .child(h_flex().flex_shrink_0().h(px(12.)).gap(px(2.)).children((0..=last).map(|i| {
+            div()
+                .flex_1()
+                .flex_basis(px(0.))
+                .whitespace_nowrap()
+                .text_size(px(10.))
+                .line_height(px(12.))
+                .font_features(tabular())
+                .text_color(theme.muted_foreground)
+                .children(mark(i))
+        })))
+}
+
+fn mode_icon(mode: &str) -> AnyIcon {
+    match mode.to_ascii_lowercase().as_str() {
+        "rule" => AnyIcon::ListChecks,
+        "global" => AnyIcon::Globe,
+        "direct" => AnyIcon::ArrowRight,
+        _ => AnyIcon::Route,
+    }
+}
+
+/// The routing modes the profile defines, the selected one lit, on a card `width` wide. Up to
+/// three, or four of at least [`MODE_ROW_WIDTH`] each: one row of blocks, each icon over name.
+/// More: two rows of chips, each icon beside name.
+fn mode_card(model: &Entity<Model>, modes: &Modes, width: f32, theme: &Theme) -> Stateful<Div> {
+    let selected = sky_color();
+    let ink: Hsla = if theme.is_dark() { theme.foreground.opacity(0.8) } else { gpui_kit::rgb(0x4b5058).into() };
+    let fill = node_background(theme);
+    let count = modes.list.len();
+    let one_row = count <= 3 || (count == 4 && (width - 2. * PAD - 2.) / 4. >= MODE_ROW_WIDTH);
+    let blocks = modes.list.iter().enumerate().map(|(i, mode)| {
+        let current = *mode == modes.current;
+        let (model, value) = (model.clone(), mode.clone());
+        let name = div()
+            .min_w_0()
+            .text_xs()
+            .font_weight(if current { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+            .truncate()
+            .child(mode.clone());
+        let icon = Icon::new(mode_icon(mode)).size(px(if one_row { 16. } else { 12. }));
+        let block = if one_row {
+            v_flex().items_center().justify_center().gap_1().child(icon).child(name.max_w_full().px_1())
+        } else {
+            h_flex().items_center().justify_center().px_2().gap_1().child(div().flex_shrink_0().child(icon)).child(name)
+        };
+        block
+            .id(("mode", i))
+            .role(Role::Tab)
+            .aria_label(SharedString::from(mode.clone()))
+            .aria_selected(current)
+            .flex_1()
+            .flex_basis(px(0.))
+            .min_w_0()
+            .h_full()
+            .rounded(px(if one_row { 10. } else { 8. }))
+            .bg(if current { selected } else { fill })
+            .border_1()
+            .border_color(if current { selected.blend(gpui_kit::black().opacity(0.12)) } else { theme.foreground.opacity(0.045) })
+            .when(current, |el| el
+                .bg(linear_gradient(180., linear_color_stop(selected.blend(gpui_kit::white().opacity(0.12)), 0.), linear_color_stop(selected.blend(gpui_kit::black().opacity(0.08)), 1.)))
+                .shadow(vec![
+                    BoxShadow::new(px(0.), px(1.), gpui_kit::white().opacity(0.3)).inset(),
+                    BoxShadow::new(px(0.), px(3.), selected.opacity(0.18)).blur_radius(px(7.)),
+                ]))
+            .text_color(if current { gpui_kit::white() } else { ink })
+            .when(!current, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(fill.blend(theme.foreground.opacity(0.05))))
+                    .active(|s| s.bg(fill.blend(theme.foreground.opacity(0.1))))
+                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_mode(&value, cx)))
+            })
+    });
+    let across = if one_row { count.max(1) } else { count.div_ceil(2) };
+    let mut blocks = blocks.peekable();
+    let mut lines = Vec::new();
+    while blocks.peek().is_some() {
+        let line: Vec<_> = blocks.by_ref().take(across).collect();
+        // A short last row keeps the blocks' width.
+        let short = across - line.len();
+        lines.push(h_flex().flex_1().min_h_0().gap(px(MODE_GAP)).children(line).children((0..short).map(|_| div().flex_1().flex_basis(px(0.)))));
+    }
+    panel("mode-card", "出站模式", theme)
+        .gap(px(HEADER_GAP))
+        .child(title("出站模式"))
+        .child(v_flex().id("modes").role(Role::TabList).aria_label("出站模式").flex_1().min_h_0().gap(px(MODE_GAP)).children(lines))
+}
+
+/// Memory of the core and of this app, each on a tile over a wave of its color.
+fn system_card(core: u64, app: Option<u64>, theme: &Theme) -> Stateful<Div> {
+    panel("system-card", "系统信息", theme).gap(px(HEADER_GAP)).child(title("系统信息")).child(
+        h_flex()
+            .flex_1()
+            .min_h_0()
+            .gap_2()
+            .child(memory_tile("核心内存", Some(core), sky_color(), &CORE_WAVE, theme))
+            .child(memory_tile("应用内存", app, teal_color(), &APP_WAVE, theme)),
+    )
+}
+
+fn memory_tile(label: &'static str, bytes: Option<u64>, color: Hsla, shape: &'static Wave, theme: &Theme) -> Div {
+    let value = bytes.map_or_else(|| "—".to_owned(), format::bytes);
+    tile(theme)
+        .relative()
+        .overflow_hidden()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .child(wave(color, shape))
+        .child(
+            v_flex()
+                .absolute()
+                .left_3()
+                .top(px(9.))
+                .gap(px(1.))
+                .child(div().text_xs().text_color(theme.muted_foreground).child(label))
+                .child(metric(&value, 17., theme.foreground, theme)),
+        )
+}
+
+/// Two swells across the bottom of a memory tile, on a 100-wide box of `height`: each a start and
+/// cubic segments of two controls and an end, at an opacity.
+struct Wave {
+    height: f32,
+    layers: [Swell; 2],
+}
+
+/// Opacity, start, and three cubic segments.
+type Swell = (f32, (f32, f32), [[(f32, f32); 3]; 3]);
+
+const CORE_WAVE: Wave = Wave {
+    height: 26.,
+    layers: [
+        (0.10, (0., 12.), [[(12., 4.), (25., 4.), (37., 12.)], [(49., 20.), (62., 20.), (75., 12.)], [(88., 4.), (92., 4.), (100., 9.)]]),
+        (0.14, (0., 16.), [[(14., 10.), (28., 22.), (44., 16.)], [(60., 10.), (70., 8.), (84., 15.)], [(98., 22.), (96., 20.), (100., 16.)]]),
+    ],
+};
+
+const APP_WAVE: Wave = Wave {
+    height: 30.,
+    layers: [
+        (0.10, (0., 10.), [[(14., 2.), (26., 2.), (40., 10.)], [(54., 18.), (66., 18.), (80., 10.)], [(94., 2.), (94., 4.), (100., 7.)]]),
+        (0.15, (0., 15.), [[(12., 9.), (26., 21.), (42., 15.)], [(58., 9.), (68., 7.), (82., 14.)], [(96., 21.), (95., 19.), (100., 15.)]]),
+    ],
+};
+
+/// The band at the foot of a memory tile that its wave fills, under the label and the figure.
+const WAVE_BAND: f32 = 14.;
+
+/// `shape` in `color` across the bottom of its tile, stretched to the tile's width and pressed
+/// into [`WAVE_BAND`].
+fn wave(color: Hsla, shape: &'static Wave) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let (x, y, w) = (bounds.origin.x, bounds.origin.y, bounds.size.width);
+            let at = |(u, v): (f32, f32)| point(x + w * (u / 100.), y + px(v * WAVE_BAND / shape.height));
+            for (alpha, start, segments) in shape.layers {
+                let mut path = PathBuilder::fill();
+                path.move_to(at(start));
+                for [a, b, to] in segments {
+                    path.cubic_bezier_to(at(to), at(a), at(b));
+                }
+                path.line_to(at((100., shape.height)));
+                path.line_to(at((0., shape.height)));
+                path.close();
+                if let Ok(path) = path.build() {
+                    // Strongest at the crest, fading toward the tile's foot.
+                    window.paint_path(path, linear_gradient(180., linear_color_stop(color.opacity(alpha * 1.6), 0.), linear_color_stop(color.opacity(alpha * 0.4), 1.)));
+                }
+            }
+        },
+    )
+    .absolute()
+    .left_0()
+    .bottom_0()
+    .w_full()
+    .h(px(WAVE_BAND))
+}
+
+/// Traffic grouped by host, outbound or process, with each share drawn along the row's bottom:
+/// as many of the top ones as a card `height` high has rows for.
+fn top_card(m: &Model, top_by: TopBy, height: f32, columns: Columns, theme: &Theme, cx: &Context<MainView>) -> Stateful<Div> {
+    let muted = theme.muted_foreground;
+    let (count, row_height) = dashboard::fit(body_height(height), TOP_ROW_HEIGHT, TOP_ROW_GAP);
+    let rows = m.connections.borrow().top(top_by, count);
+    let max = rows.first().map_or(1, |u| u.total().max(1));
+    let header = h_flex()
+        .h(px(HEADER))
+        .flex_shrink_0()
+        .gap_2()
+        .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child("流量排行"))
+        .child(div().flex_1())
+        .child(
+            Segmented::new(
+                "top-by",
+                TOP_BY.map(|(_, label)| label),
+                TOP_BY.iter().position(|(b, _)| *b == top_by).unwrap_or(0),
+                cx.listener(|this, index: &usize, _, cx| {
+                    this.top_by = TOP_BY[*index].0;
+                    cx.notify();
+                }),
+            )
+            .compact(),
+        );
+    let empty = rows.is_empty().then(|| if top_by == TopBy::Process { "暂无进程信息" } else { "暂无连接" });
+    let fill = wash(down_color(), 0.055, theme);
+    let ranked = rows.into_iter().enumerate().map(|(i, u)| {
+        let fraction = u.total() as f32 / max as f32;
+        div()
+            .id(("top", i))
+            .role(Role::ListItem)
+            .aria_label(SharedString::from(u.name.clone()))
+            .relative()
+            .flex_shrink_0()
+            .h(px(row_height))
+            .rounded(px(8.))
+            .overflow_hidden()
+            .bg(fill)
+            .child(div().absolute().left_0().bottom_0().h(px(2.)).w(relative(fraction.clamp(0., 1.))).bg(down_color().opacity(0.45)))
+            .child(
+                h_flex()
+                    .relative()
+                    .size_full()
+                    .pl_2()
+                    .pr(px(10.))
+                    .gap_2()
+                    .child(div().w(px(columns.rank)).flex_shrink_0().text_size(px(11.)).text_color(muted).font_features(tabular()).child((i + 1).to_string()))
+                    .child(avatar(&u.name, AVATAR))
+                    .child(div().flex_1().min_w_0().text_xs().truncate().child(u.name.clone()))
+                    .child(div().flex_shrink_0().text_xs().font_weight(FontWeight::SEMIBOLD).font_features(tabular()).child(format::bytes(u.total())))
+                    .child(div().w(px(columns.count)).flex_shrink_0().text_right().font_features(tabular()).text_size(px(11.)).text_color(muted).child(format!("{} 条", u.connections))),
+            )
+    });
+    let list = v_flex().id("top-list").role(Role::List).aria_label("流量排行").flex_1().min_h_0().gap(px(TOP_ROW_GAP)).children(ranked);
+    card(theme)
+        .id("top")
+        .role(Role::Group)
+        .aria_label("流量排行")
+        .p(px(PAD))
+        .gap(px(HEADER_GAP))
+        .rounded(px(CARD_RADIUS))
+        .child(header)
+        .map(|el| match empty {
+            Some(text) => el.child(div().flex_1().flex().items_center().justify_center().text_xs().text_color(muted).child(text)),
+            None => el.child(list),
+        })
+}

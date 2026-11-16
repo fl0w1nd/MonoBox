@@ -28,12 +28,18 @@ pub struct PickerItem {
     pub label: SharedString,
     /// A quiet second line.
     pub detail: Option<SharedString>,
+    /// A rule above the item, setting it apart from the ones before.
+    pub apart: bool,
+    /// A short fact at the end of the row, in its own color if any.
+    pub trailing: Option<(SharedString, Option<Hsla>)>,
+    /// A thin bar under the row, `fraction` full in its color.
+    pub meter: Option<(f32, Hsla)>,
 }
 
 impl PickerItem {
     pub fn new(value: impl Into<SharedString>) -> Self {
         let value = value.into();
-        Self { label: value.clone(), value, detail: None }
+        Self { label: value.clone(), value, detail: None, apart: false, trailing: None, meter: None }
     }
 
     /// Shown in place of the value.
@@ -44,6 +50,21 @@ impl PickerItem {
 
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn apart(mut self) -> Self {
+        self.apart = true;
+        self
+    }
+
+    pub fn trailing(mut self, text: impl Into<SharedString>, color: Option<Hsla>) -> Self {
+        self.trailing = Some((text.into(), color));
+        self
+    }
+
+    pub fn meter(mut self, fraction: f32, color: Hsla) -> Self {
+        self.meter = Some((fraction, color));
         self
     }
 }
@@ -123,9 +144,10 @@ impl RenderOnce for Picker {
                 let state = cx.entity();
                 let theme = cx.theme().clone();
                 let ring = super::widgets::hairline(&theme);
-                let rows = items.into_iter().enumerate().map(|(i, item)| {
+                let rows = items.into_iter().enumerate().flat_map(|(i, item)| {
                     let current = selected.as_ref() == Some(&item.value);
                     let (state, on_pick, value) = (state.clone(), on_pick.clone(), item.value.clone());
+                    let rule = item.apart.then(|| div().mx_2().my_1().h(px(1.)).bg(ring).into_any_element());
                     let tile = super::widgets::node_background(&theme);
                     let name = item.label.clone();
                     let line = h_flex()
@@ -151,8 +173,18 @@ impl RenderOnce for Picker {
                                 .children(item.detail.map(|d| {
                                     div().text_xs().text_color(theme.muted_foreground).truncate().child(d)
                                 })),
-                        );
-                    v_flex()
+                        )
+                        .children(item.trailing.map(|(text, color)| {
+                            div().flex_shrink_0().text_xs().text_color(color.unwrap_or(theme.muted_foreground)).child(text)
+                        }));
+                    let meter = item.meter.map(|(fraction, color)| {
+                        div()
+                            .h(px(4.))
+                            .rounded_full()
+                            .bg(theme.foreground.opacity(0.07))
+                            .child(div().h_full().rounded_full().w(gpui_kit::relative(fraction.clamp(0., 1.))).bg(color))
+                    });
+                    let row = v_flex()
                         .id(("pick", i))
                         .role(Role::MenuItemRadio)
                         .aria_label(name)
@@ -171,6 +203,9 @@ impl RenderOnce for Picker {
                             on_pick(&value, window, cx);
                         })
                         .child(line)
+                        .children(meter)
+                        .into_any_element();
+                    rule.into_iter().chain([row])
                 });
                 v_flex()
                     .id("picker-surface")

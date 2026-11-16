@@ -62,7 +62,7 @@ const LOGOS: &[(&str, &[u8])] = &[
 #[cfg(not(windows))]
 pub const MENU_BAR_LOGO: &[u8] = include_bytes!("../assets/logo/menubar.svg");
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [Zap, Search, SlidersHorizontal, Network, Route, Layers, Server, Globe, FlaskConical, Clock, Boxes, ChevronsDownUp, ShieldCheck, Download, Power, EthernetPort, Cable, Box, ArrowDownWideNarrow, Trash, TextWrap, FileDown, ListFilter, Cloud, Pencil, Link, FileCode, CopyPlus, Braces, FilePlus, Cpu, PanelTop, Send, Gauge, Terminal, Unplug, AppWindowMac]);
+gpui_kit::assets::icon_assets!(ExtraIcons, [Zap, Search, SlidersHorizontal, Network, Route, Layers, Server, Globe, FlaskConical, Clock, Boxes, ChevronsDownUp, ShieldCheck, Download, Power, EthernetPort, Cable, Box, ArrowDownWideNarrow, Trash, TextWrap, FileDown, ListFilter, Cloud, Pencil, Link, FileCode, CopyPlus, Braces, FilePlus, Cpu, PanelTop, Send, Gauge, Terminal, Unplug, AppWindowMac, FileCog, Rss, ListChecks, Lock]);
 
 pub struct AppAssets;
 

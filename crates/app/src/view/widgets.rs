@@ -156,6 +156,7 @@ pub struct Segmented {
     labels: Vec<SharedString>,
     selected: usize,
     on_select: SegmentHandler,
+    compact: bool,
 }
 
 impl Segmented {
@@ -170,7 +171,14 @@ impl Segmented {
             labels: labels.into_iter().map(Into::into).collect(),
             selected,
             on_select: Rc::new(on_select),
+            compact: false,
         }
+    }
+
+    /// 24px tall with squared corners and smaller labels, for a card's header.
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+        self
     }
 }
 
@@ -181,12 +189,16 @@ impl RenderOnce for Segmented {
         let font = window.text_style().font();
         let mut medium_font = font.clone();
         medium_font.weight = FontWeight::MEDIUM;
+        // Height, inset, label size and side padding, outer and inner rounding.
+        let (height, inset, text, padding, outer) =
+            if self.compact { (24., 2., 11., 20., 8.) } else { (28., 3., 12., 24., 14.) };
+        let inner = outer - inset;
         let widths = self.labels.iter().map(|label| {
-            let label_w = window.text_system().shape_line(label.clone(), px(12.), &[TextRun {
+            let label_w = window.text_system().shape_line(label.clone(), px(text), &[TextRun {
                 len: label.len(), font: medium_font.clone(), color: theme.foreground,
                 background_color: None, underline: None, strikethrough: None,
             }], None).width;
-            label_w + px(24.)
+            label_w + px(padding)
         }).collect::<Vec<_>>();
         let count = self.labels.len();
         let selected = self.selected.min(count.saturating_sub(1));
@@ -209,12 +221,15 @@ impl RenderOnce for Segmented {
             .role(Role::TabList)
             .relative()
             .flex_shrink_0()
-            .h(px(28.))
-            .p(px(3.))
-            .rounded_full()
+            .h(px(height))
+            .p(px(inset))
+            .rounded(px(outer))
             .bg(theme.foreground.opacity(0.055))
+            .when(self.compact, |el| el.shadow(vec![
+                BoxShadow::new(px(0.), px(0.), theme.foreground.opacity(0.045)).spread_radius(px(1.)),
+            ]))
             .children((count > 0).then(|| {
-                div().absolute().top(px(3.)).h(px(22.)).rounded_full()
+                div().absolute().top(px(inset)).h(px(height - 2. * inset)).rounded(px(inner))
                     .bg(theme.background)
                     .shadow(vec![
                         BoxShadow::new(px(0.), px(0.), theme.foreground.opacity(0.06)).spread_radius(px(0.5)),
@@ -225,7 +240,7 @@ impl RenderOnce for Segmented {
                         let left = value.floor() as usize;
                         let right = value.ceil() as usize;
                         let phase = value.fract();
-                        el.left(px(3.) + positions[left] + (positions[right] - positions[left]) * phase)
+                        el.left(px(inset) + positions[left] + (positions[right] - positions[left]) * phase)
                             .w(pill_widths[left] + (pill_widths[right] - pill_widths[left]) * phase)
                     })
             }))
@@ -241,8 +256,8 @@ impl RenderOnce for Segmented {
                     .aria_label(label.clone())
                     .aria_selected(is_selected)
                     .track_focus(&focus[index])
-                    .w(widths[index]).h_full().justify_center().gap(px(5.)).rounded_full()
-                    .text_size(px(12.))
+                    .w(widths[index]).h_full().justify_center().gap(px(5.)).rounded(px(inner))
+                    .text_size(px(text))
                     .when(is_selected, |el| el.font_weight(FontWeight::MEDIUM).text_color(theme.foreground))
                     .when(!is_selected, |el| {
                         el.text_color(theme.muted_foreground)
@@ -382,6 +397,11 @@ pub fn bad_color() -> Hsla {
     gpui_kit::rgb(0xe5484d).into()
 }
 
+/// A node that has not been tested.
+pub fn untested_color(theme: &Theme) -> Hsla {
+    if theme.is_dark() { theme.foreground.opacity(0.25) } else { gpui_kit::rgb(0xc9ced6).into() }
+}
+
 /// Under 800 ms good, under 1500 ms fair, otherwise bad.
 pub fn delay_color(delay: u32) -> Hsla {
     match delay {
@@ -399,6 +419,11 @@ pub fn tint(tone: Hsla, theme: &Theme) -> Hsla {
 /// Text in `tone` on its [`tint`]: darker than the tone, to read on the light fill.
 pub fn tint_ink(tone: Hsla, theme: &Theme) -> Hsla {
     if theme.is_dark() { tone } else { tone.blend(gpui_kit::black().opacity(0.2)) }
+}
+
+/// A grey rounded square inside a card, holding one fact or control.
+pub fn tile(theme: &Theme) -> Div {
+    div().rounded(px(TILE_RADIUS)).bg(node_background(theme))
 }
 
 /// A white panel on the grey page: no border, no shadow.
@@ -577,13 +602,6 @@ pub fn tag(text: impl Into<SharedString>, color: Hsla) -> Div {
         .child(text.into())
 }
 
-/// A horizontal bar `fraction` full, on a rounded track.
-pub fn bar(fraction: f32, color: Hsla, theme: &Theme) -> Div {
-    let fill = div().h_full().rounded_full().bg(color);
-    let fill = if fraction > 0.0 { fill.w(gpui_kit::relative(fraction.clamp(0.02, 1.0))) } else { fill };
-    div().h(px(6.)).w_full().rounded_full().bg(theme.secondary).child(fill)
-}
-
 /// `history` padded with zeros in front to `len` points, oldest first, so the newest point is
 /// always on the right.
 fn padded(history: &VecDeque<Rate>, len: usize) -> Vec<(usize, Rate)> {
@@ -595,7 +613,7 @@ fn padded(history: &VecDeque<Rate>, len: usize) -> Vec<(usize, Rate)> {
 
 /// Fades `color` from a tint at the top to nothing at the bottom.
 fn fade(color: Hsla) -> gpui_kit::Background {
-    linear_gradient(180., linear_color_stop(color.opacity(0.35), 0.), linear_color_stop(color.opacity(0.), 1.))
+    linear_gradient(180., linear_color_stop(color.opacity(0.25), 0.), linear_color_stop(color.opacity(0.), 1.))
 }
 
 /// The top of the chart's y axis: at least 10 KB/s, so an idle chart is a flat line instead of
@@ -612,7 +630,8 @@ fn chart_ceiling(peak: u64) -> u64 {
     }
 }
 
-/// One rate series over the last [`core_state::HISTORY`] seconds, filling the bottom of its card.
+/// One rate series over the last [`core_state::HISTORY`] seconds, filling its box, with dashed
+/// lines across the plot.
 pub fn rate_chart(
     id: &'static str,
     label: &'static str,
@@ -626,15 +645,17 @@ pub fn rate_chart(
         .appear(false)
         .x(|(ago, _)| SharedString::from(ago.to_string()))
         .x_axis(false)
-        .grid(false)
+        .grid(true)
+        .y_tick_count(3)
+        .grid_dashed(true)
         .y(move |(_, r)| select(*r) as f64)
         .stroke(color)
         .fill(fade(color))
         .name(label)
-        // A smoothed curve overshoots below zero around bursts; straight segments stay honest.
-        .linear()
+        .natural()
         .y_domain(0.0, chart_ceiling(peak) as f64)
-        .y_padding(10., 16.)
+        // The zero baseline is the plot's clipping edge; the card leaves space below it.
+        .y_padding(10., 0.)
         .tooltip_title(|(ago, _)| SharedString::from(if *ago == 0 { "现在".into() } else { format!("{ago} 秒前") }))
         .tooltip_value(|_, _, v| SharedString::from(format::rate(v.max(0.0) as u64)));
     div().size_full().child(chart)

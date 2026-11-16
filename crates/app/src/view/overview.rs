@@ -1,11 +1,6 @@
-//! The overview page: live upload and download cards and the proxy groups up
-//! top, two small facts below, the traffic ranking last. While the core is stopped, what a switch
-//! starts it with: the profile and the local proxy's port, then what the profile holds.
+//! The overview page: the dashboard while the core runs. While it is stopped, what a switch starts
+//! it with: the profile and the local proxy's port, then what the profile holds.
 
-use std::collections::VecDeque;
-
-use app_state::core::connections::TopBy;
-use app_state::core::{Group, Rate};
 use app_state::{format, installer};
 use app_state::helper::Connection;
 use app_state::profiles::Profile;
@@ -13,22 +8,16 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::component::{Icon, IconName, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-    ScrollHandle, StatefulInteractiveElement, Styled, div, px,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::widgets::{
-    AnyIcon, amber_color, avatar, badge, bar, big_button, card, down_color, inbound_color, metric, node_background,
-    rate_chart, sky_color, tabular, teal_color, tile_icon, up_color,
-};
+use super::widgets::{AnyIcon, badge, big_button, card, inbound_color, sky_color, tile_icon};
+use super::dashboard;
 use super::preview::PreviewView;
 use super::{MainView, Page, profile_picker};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
-const TOP_BY: [(TopBy, &str); 3] = [(TopBy::Host, "域名"), (TopBy::Outbound, "出站"), (TopBy::Process, "进程")];
-const TOP_ROWS: usize = 8;
-/// The upload, download, and proxy groups cards at the top.
-const MAIN_HEIGHT: f32 = 216.;
 /// The onboarding panel of what the helper does and Install.
 const PANEL_WIDTH: f32 = 340.;
 /// The icons of the stopped state's rows.
@@ -39,10 +28,10 @@ const CONTROL_WIDTH: f32 = 240.;
 pub fn overview(
     model: &Entity<Model>,
     m: &Model,
-    top_by: TopBy,
-    groups_scroll: &ScrollHandle,
+    ui: dashboard::Ui,
     preview: &Entity<PreviewView>,
     theme: &Theme,
+    window: &Window,
     cx: &Context<MainView>,
 ) -> AnyElement {
     let page = v_flex().flex_1().min_h_0().gap_4();
@@ -52,311 +41,7 @@ pub fn overview(
     let Some(t) = m.runtime.traffic else {
         return page.child(stopped(model, m, preview, theme, cx)).into_any_element();
     };
-    let (active, closed) = {
-        let table = m.connections.borrow();
-        (table.active().max(t.connections as usize), table.len() - table.active())
-    };
-
-    page.child(
-        // A fixed height: the groups card scrolls inside instead of stretching the row.
-        h_flex()
-            .h(px(MAIN_HEIGHT))
-            .gap_4()
-            .items_stretch()
-            .child(rate_card("upload", "upload-chart", AppIcon::Upload, up_color(), "上传", t.up, t.up_total, |r| r.up, &m.runtime.history, theme))
-            .child(rate_card("download", "download-chart", AppIcon::Download, down_color(), "下载", t.down, t.down_total, |r| r.down, &m.runtime.history, theme))
-            .children((!m.runtime.groups.is_empty()).then(|| groups_card(model, &m.runtime.groups, groups_scroll, theme, cx))),
-    )
-        .child(
-            h_flex()
-                .gap_4()
-                .items_stretch()
-                .child(fact_tile(
-                    IconName::Network,
-                    teal_color(),
-                    "活跃连接",
-                    active.to_string(),
-                    Some(div().text_xs().text_color(theme.muted_foreground).child(format!("已关闭 {closed}")).into_any_element()),
-                    theme,
-                ))
-                .child(fact_tile(IconName::Cpu, amber_color(), "核心内存", format::bytes(t.memory), None, theme)),
-        )
-        .child(top(m, top_by, theme, cx))
-        .into_any_element()
-}
-
-/// Live upload or download rate, peak, session total, and the curve of the last two minutes.
-#[allow(clippy::too_many_arguments)]
-fn rate_card(
-    id: &'static str,
-    chart_id: &'static str,
-    icon: AppIcon,
-    color: Hsla,
-    label: &'static str,
-    rate: u64,
-    total: u64,
-    select: fn(Rate) -> u64,
-    history: &VecDeque<Rate>,
-    theme: &Theme,
-) -> impl IntoElement {
-    let muted = theme.muted_foreground;
-    let peak = history.iter().copied().map(select).max().unwrap_or(0).max(rate);
-    card(theme)
-        .id(id)
-        .role(Role::Group)
-        .aria_label(label)
-        .flex_1()
-        .min_w_0()
-        .p_0()
-        .gap_0()
-        .overflow_hidden()
-        .child(
-            v_flex()
-                .px_4()
-                .pt_4()
-                .pb_2()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .gap_1p5()
-                        .child(div().text_color(color).child(Icon::new(icon).size(px(14.))))
-                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(label))
-                        .child(div().flex_1())
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(muted)
-                                .font_features(tabular())
-                                .child(format!("峰值 {}", format::rate(peak))),
-                        ),
-                )
-                .child(
-                    v_flex()
-                        .gap_1()
-                        .child(div().font_features(tabular()).child(metric(&format::rate(rate), 26., theme.foreground, theme)))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(muted)
-                                .font_features(tabular())
-                                .child(format!("累计 {}", format::bytes(total))),
-                        ),
-                ),
-        )
-        .child(div().flex_1().min_h_0().w_full().child(rate_chart(chart_id, label, color, history, select)))
-}
-
-/// Every proxy group on the overview, scrolling inside the card: the `>` header button opens the
-/// proxies page, and a click on a group opens a centered node selection dialog.
-fn groups_card(
-    model: &Entity<Model>,
-    groups: &[Group],
-    scroll: &ScrollHandle,
-    theme: &Theme,
-    cx: &Context<MainView>,
-) -> impl IntoElement {
-    let muted = theme.muted_foreground;
-    let header = h_flex()
-        .gap_2()
-        .child(div().text_color(muted).child(Icon::new(AnyIcon::Layers).size(px(15.))))
-        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("策略组"))
-        .child(
-            div()
-                .flex_shrink_0()
-                .min_w(px(22.))
-                .px_2()
-                .rounded_full()
-                .bg(theme.foreground.opacity(0.06))
-                .text_xs()
-                .text_center()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(muted)
-                .child(groups.len().to_string()),
-        )
-        .child(div().flex_1())
-        .child(
-            div()
-                .id("open-proxies")
-                .role(Role::Button)
-                .aria_label("打开策略组")
-                .flex_shrink_0()
-                .p_1()
-                .mr(px(-4.))
-                .rounded_md()
-                .cursor_pointer()
-                .text_color(muted)
-                .hover(|s| s.bg(theme.list_hover).text_color(theme.foreground))
-                .active(|s| s.bg(theme.foreground.opacity(0.1)))
-                .on_click(cx.listener(|this, _, window, cx| this.show_page(Page::Proxies, window, cx)))
-                .child(Icon::new(IconName::ChevronRight).size(px(15.))),
-        );
-
-    let rows = groups.iter().enumerate().map(|(i, group)| {
-        let letter: String = group
-            .tag
-            .chars()
-            .find(|c| !c.is_whitespace())
-            .map(|c| c.to_uppercase().collect())
-            .unwrap_or_default();
-        let (model, tag) = (model.clone(), group.tag.clone());
-        h_flex()
-            .id(("overview-group", i))
-            .role(Role::Button)
-            .aria_label(SharedString::from(format!("{} {}", group.tag, group.selected)))
-            .flex_shrink_0()
-            .px_3()
-            .py_2()
-            .gap_2p5()
-            .rounded_xl()
-            .bg(node_background(theme))
-            .cursor_pointer()
-            .hover(|s| s.bg(theme.list_hover))
-            .active(|s| s.bg(theme.foreground.opacity(0.08)))
-            .on_click(move |_, window, cx| super::proxies::open_dialog(model.clone(), tag.clone(), window, cx))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .size(px(28.))
-                    .rounded_lg()
-                    .bg(theme.foreground.opacity(0.06))
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(muted)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(letter),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_0p5()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(group.tag.clone()))
-                    .child(div().text_xs().text_color(muted).truncate().child(group.selected.clone())),
-            )
-    });
-
-    card(theme)
-        .id("groups-card")
-        .role(Role::Group)
-        .aria_label("策略组")
-        .flex_1()
-        .min_w_0()
-        .p_4()
-        .gap_2p5()
-        .child(header)
-        .child(
-            v_flex()
-                .id("overview-groups")
-                .role(Role::List)
-                .aria_label("策略组列表")
-                .flex_1()
-                .min_h_0()
-                .gap_2()
-                .overflow_y_scroll()
-                .track_scroll(scroll)
-                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-                .children(rows),
-        )
-}
-
-/// A compact card: tinted icon, label, value and an optional quiet detail.
-fn fact_tile(
-    icon: IconName,
-    color: Hsla,
-    label: &'static str,
-    value: String,
-    detail: Option<AnyElement>,
-    theme: &Theme,
-) -> impl IntoElement {
-    card(theme)
-        .flex_1()
-        .min_w_0()
-        .flex_row()
-        .items_center()
-        .gap_3()
-        .child(badge(icon, color, 36.))
-        .child(
-            v_flex()
-                .min_w_0()
-                .gap_0p5()
-                .child(div().text_xs().text_color(theme.muted_foreground).child(label))
-                .child(
-                    h_flex()
-                        .items_baseline()
-                        .gap_2()
-                        .child(metric(&value, 18., theme.foreground, theme))
-                        .children(detail.map(|d| div().min_w_0().overflow_hidden().child(d))),
-                ),
-        )
-}
-
-/// Traffic of the kept connections grouped by host, outbound or process.
-fn top(m: &Model, top_by: TopBy, theme: &Theme, cx: &Context<MainView>) -> impl IntoElement {
-    let muted = theme.muted_foreground;
-    let rows = m.connections.borrow().top(top_by, TOP_ROWS);
-    let max = rows.first().map_or(1, |u| u.total().max(1));
-    let header = h_flex()
-        .gap_3()
-        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("流量排行"))
-        .child(div().flex_1())
-        .child(
-            super::widgets::Segmented::new("top-by", TOP_BY.map(|(_, label)| label),
-                TOP_BY.iter().position(|(b, _)| *b == top_by).unwrap_or(0),
-                cx.listener(|this, index: &usize, _, cx| {
-                    this.top_by = TOP_BY[*index].0;
-                    cx.notify();
-                })),
-        );
-    let body = if rows.is_empty() {
-        let text = if top_by == TopBy::Process {
-            "暂无进程信息"
-        } else {
-            "暂无连接"
-        };
-        div().py_4().text_sm().text_color(muted).child(text).into_any_element()
-    } else {
-        v_flex()
-            .id("top-list")
-            .role(Role::List)
-            .aria_label("流量排行")
-            .gap_1()
-            .children(rows.into_iter().enumerate().map(|(i, u)| {
-                // The leader in full color, the rest fading.
-                let strength = (1.0 - i as f32 * 0.12).max(0.35);
-                h_flex()
-                    .id(("top", i))
-                    .role(Role::ListItem)
-                    .aria_label(SharedString::from(u.name.clone()))
-                    .h(px(36.))
-                    .gap_3()
-                    .child(div().w(px(14.)).flex_shrink_0().text_xs().text_color(muted).child((i + 1).to_string()))
-                    .child(avatar(&u.name, 24.))
-                    .child(div().w(px(220.)).flex_shrink_0().text_sm().truncate().child(u.name.clone()))
-                    .child(div().flex_1().min_w_0().child(bar(u.total() as f32 / max as f32, down_color().opacity(strength), theme)))
-                    .child(
-                        div()
-                            .w(px(72.))
-                            .flex_shrink_0()
-                            .text_right()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(format::bytes(u.total())),
-                    )
-                    .child(
-                        div()
-                            .w(px(44.))
-                            .flex_shrink_0()
-                            .text_right()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(format!("{} 条", u.connections)),
-                    )
-            }))
-            .into_any_element()
-    };
-    card(theme).id("top").role(Role::Group).aria_label("流量排行").p_5().child(header).child(body)
+    dashboard::dashboard(model, m, t, ui, theme, window, cx)
 }
 
 /// GPUI-Box Helper is not installed (first run, or after uninstalling), does not answer, or is not
@@ -387,10 +72,8 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         .w(px(PANEL_WIDTH))
         .p_4()
         .gap_3()
-        .rounded_xl()
-        .border_1()
-        .border_color(theme.border.opacity(0.7))
-        .bg(theme.secondary.opacity(0.35))
+        .rounded(px(super::widgets::TILE_RADIUS))
+        .bg(super::widgets::node_background(theme))
         .child(install)
         .when(m.bundled.is_none(), |el| {
             el.child(div().text_xs().text_color(theme.danger).child(installer::NOT_SHIPPED))
@@ -417,8 +100,8 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
             div()
                 .max_w(px(560.))
                 .p_3()
-                .rounded_lg()
-                .bg(theme.secondary)
+                .rounded(px(super::widgets::TILE_RADIUS))
+                .bg(super::widgets::node_background(theme))
                 .text_xs()
                 .font_family(theme.mono_font_family.clone())
                 .text_color(muted)
@@ -507,10 +190,8 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
         .h(px(34.))
         .pl_3()
         .pr_1p5()
-        .rounded_lg()
-        .border_1()
-        .border_color(theme.border.opacity(0.6))
-        .bg(theme.foreground.opacity(0.03))
+        .rounded(px(super::widgets::TILE_RADIUS))
+        .bg(super::widgets::node_background(theme))
         .text_sm()
         .font_family(theme.mono_font_family.clone())
         .text_color(theme.foreground.opacity(0.9))
@@ -522,7 +203,7 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
         .role(Role::Button)
         .aria_label("系统代理设置")
         .cursor_pointer()
-        .rounded_b(px(12.))
+        .rounded_b(px(super::widgets::CARD_RADIUS))
         .hover(|s| s.bg(theme.foreground.opacity(0.025)))
         .on_click(cx.listener(|this, _, window, cx| this.show_page(Page::Network, window, cx)));
 
@@ -533,7 +214,7 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
         .p_0()
         .gap_0()
         .child(row(Icon::new(AppIcon::LocalProfile), sky_color(), "当前配置", summary, profile))
-        .child(div().h(px(1.)).bg(theme.border.opacity(0.55)))
+        .child(div().h(px(1.)).bg(super::widgets::hairline(theme)))
         .child(proxy)
 }
 

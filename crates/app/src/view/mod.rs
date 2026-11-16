@@ -5,6 +5,7 @@
 mod about;
 mod connections;
 mod core;
+mod dashboard;
 mod details;
 mod events;
 mod failure;
@@ -23,9 +24,10 @@ mod summary;
 mod system;
 pub(crate) mod widgets;
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
-use app_state::core::Modes;
 use app_state::format;
 use app_state::core::connections::TopBy;
 use app_state::helper::{Connection, Health};
@@ -127,6 +129,10 @@ pub struct MainView {
     preview: Entity<PreviewView>,
     profile_preview: Entity<PreviewView>,
     groups_scroll: ScrollHandle,
+    /// The size of the overview's node box at the last paint.
+    nodes_space: Rc<Cell<(f32, f32)>>,
+    /// The source picked on the overview's providers card.
+    pub(crate) provider: Option<SharedString>,
     group_heights: proxies::Heights,
     page_scroll: [ScrollHandle; 9],
     visible_pages: Vec<Page>,
@@ -158,7 +164,7 @@ impl MainView {
         let profile_preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Profiles, cx));
         Self {
             model, page: Page::Overview, top_by: TopBy::Host, connections, logs, network_inputs, preview, profile_preview,
-            groups_scroll: ScrollHandle::new(), group_heights: Default::default(),
+            groups_scroll: ScrollHandle::new(), nodes_space: Rc::new(Cell::new((0., 16.))), provider: None, group_heights: Default::default(),
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             visible_pages: vec![Page::Overview], page_transition: None,
         }
@@ -259,18 +265,6 @@ pub(crate) fn profile_picker(id: &'static str, model: &Entity<Model>, m: &Model,
         let kind = format::profile_kind(p);
         PickerItem::new(p.id.to_string()).label(p.name.clone()).detail(if p.builtin { format!("{kind} · 只读") } else { kind.to_owned() })
     }))
-}
-
-/// The routing modes the profile defines, as one capsule of segments; the current one on the
-/// accent tint.
-fn mode_switch(model: &Entity<Model>, modes: &Modes) -> impl IntoElement {
-    let model = model.clone();
-    let labels = modes.list.clone();
-    let values = labels.clone();
-    let selected = labels.iter().position(|mode| *mode == modes.current).unwrap_or(0);
-    widgets::Segmented::new("mode", labels, selected, move |index, _, cx| {
-        model.update(cx, |m, cx| m.set_mode(&values[*index], cx));
-    })
 }
 
 /// The sidebar's one-line status: text, dot color, and the page that fixes it when the helper
@@ -381,7 +375,7 @@ impl MainView {
             })
     }
 
-    /// Page title, and on the right the routing mode and the tun and system proxy switches.
+    /// Page title, and on the right the tun and system proxy switches.
     fn page_header(&self, page: Page, m: &Model, theme: &Theme) -> impl IntoElement {
         let on = m.system_proxy_on();
         let shown = m.proxy_shown();
@@ -435,7 +429,6 @@ impl MainView {
         h_flex()
             .gap_2()
             .child(div().flex_1().min_w_0().text_2xl().font_weight(FontWeight::BOLD).child(page.title()))
-            .children(m.runtime.modes.as_ref().filter(|_| m.running()).map(|modes| mode_switch(&self.model, modes)))
             .children(m.connected().then_some(tun_pill))
             .children(m.connected().then_some(proxy_pill))
     }
@@ -538,7 +531,8 @@ impl Render for MainView {
             let active = page == self.page;
             let content = match page {
                 Page::Overview => {
-                    let content = overview::overview(&self.model, m, self.top_by, &self.groups_scroll, &self.preview, theme, cx);
+                    let ui = dashboard::Ui { width: f32::from(content_width), top_by: self.top_by, groups_scroll: &self.groups_scroll, provider: self.provider.as_ref(), nodes_space: &self.nodes_space };
+                    let content = overview::overview(&self.model, m, ui, &self.preview, theme, window, cx);
                     if m.connected() && m.runtime.traffic.is_none() {
                         v_flex().h_full().min_h_0().pb_5().child(content).into_any_element()
                     } else {
