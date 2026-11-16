@@ -481,6 +481,21 @@ pub fn delay_color(delay: u32) -> Hsla {
     }
 }
 
+/// The fill behind an icon in its color: badges, card headers, avatars.
+pub fn icon_fill(color: Hsla) -> Hsla {
+    color.opacity(0.11)
+}
+
+/// The fill behind a word in a card, its ink from [`tint_ink`]: tags, status capsules, chips.
+pub fn word_fill(color: Hsla) -> Hsla {
+    color.opacity(0.12)
+}
+
+/// The faint fill of a block or row that reports a problem.
+pub fn alert_fill(color: Hsla) -> Hsla {
+    color.opacity(0.06)
+}
+
 /// `tone` set on a light tint of itself, for a fill behind text of that tone.
 pub fn tint(tone: Hsla, theme: &Theme) -> Hsla {
     if theme.is_dark() { tone.opacity(0.18) } else { gpui_kit::white().blend(tone.opacity(0.12)) }
@@ -718,18 +733,7 @@ pub fn section_header(
     h_flex()
         .gap_2p5()
         .pb_3()
-        .child(
-            div()
-                .flex_shrink_0()
-                .size(px(26.))
-                .rounded(px(7.))
-                .bg(color.opacity(0.11))
-                .text_color(color)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Icon::new(icon).size(px(15.))),
-        )
+        .child(badge(icon, color, 26.))
         .child(div().flex_1().min_w_0().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).child(title.into()))
         .children(trailing)
 }
@@ -740,7 +744,7 @@ pub fn badge(icon: impl Into<Icon>, color: Hsla, size: f32) -> Div {
         .flex_shrink_0()
         .size(px(size))
         .rounded(px((size * 0.25).round().max(6.)))
-        .bg(color.opacity(0.11))
+        .bg(icon_fill(color))
         .text_color(color)
         .flex()
         .items_center()
@@ -849,13 +853,13 @@ pub fn pill(label: impl Into<SharedString>, tone: Option<Hsla>, theme: &Theme) -
 }
 
 /// A word on a tint of its color (`良好`, `较差`).
-pub fn tag(text: impl Into<SharedString>, color: Hsla) -> Div {
+pub fn tag(text: impl Into<SharedString>, color: Hsla, theme: &Theme) -> Div {
     div()
         .px_1p5()
         .py_0p5()
         .rounded_md()
-        .bg(color.opacity(0.12))
-        .text_color(color)
+        .bg(word_fill(color))
+        .text_color(tint_ink(color, theme))
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
         .child(text.into())
@@ -960,7 +964,7 @@ pub fn avatar(name: &str, size: f32) -> Div {
         .flex_shrink_0()
         .size(px(size))
         .rounded_full()
-        .bg(color.opacity(0.13))
+        .bg(icon_fill(color))
         .text_color(color)
         .text_size(px(size * 0.5))
         .font_weight(FontWeight::SEMIBOLD)

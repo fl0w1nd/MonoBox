@@ -40,8 +40,8 @@ fn info(m: &Model, theme: &Theme) -> impl IntoElement {
         _ => value("—", true, theme),
     };
     let update = (m.connected() && m.core_outdated).then(|| match &m.bundled_core {
-        Some(v) if installed.as_deref() != Some(v.as_str()) => tag(format!("可更新到 {v}"), sky_color()),
-        _ => tag("可更新", sky_color()),
+        Some(v) if installed.as_deref() != Some(v.as_str()) => tag(format!("可更新到 {v}"), sky_color(), theme),
+        _ => tag("可更新", sky_color(), theme),
     });
     let size = match &m.work_dir {
         Some(Ok(dir)) => value(format::bytes(dir.size), false, theme),

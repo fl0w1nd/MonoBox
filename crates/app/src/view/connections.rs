@@ -366,7 +366,7 @@ impl ConnectionsView {
                     .child(host_label(c, theme).text_base())
                     .child(div().text_xs().text_color(muted).truncate().child(subtitle)),
             )
-            .child(if active { widgets::tag("活跃", theme.success) } else { widgets::tag("已关闭", muted) })
+            .child(if active { widgets::tag("活跃", theme.success, theme) } else { widgets::tag("已关闭", muted, theme) })
             .when(active, |el| {
                 el.child(widgets::danger_button("details-close-connection").label("断开").on_click(move |_, _, cx| {
                     model.update(cx, |m, cx| m.close_connection(&id, cx));

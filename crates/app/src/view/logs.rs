@@ -532,8 +532,8 @@ impl LogsView {
                 .rounded(px(5.))
                 .cursor_pointer()
                 .text_color(color)
-                .when(active, |el| el.bg(color.opacity(0.14)))
-                .hover(|s| s.bg(color.opacity(0.1)))
+                .when(active, |el| el.bg(widgets::word_fill(color)))
+                .when(!active, |el| el.hover(|s| s.bg(color.opacity(0.07))))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.level = if active { None } else { Some(level) };
                     cx.notify();
@@ -750,7 +750,7 @@ fn row(line: &Arc<Line>, style: &RowStyle, view: &WeakEntity<LogsView>) -> AnyEl
         .px_3()
         .py(px(ROW_PADDING))
         .gap_3()
-        .when_some(alert.filter(|_| !selected), |el, color| el.bg(color.opacity(0.07)))
+        .when_some(alert.filter(|_| !selected), |el, color| el.bg(widgets::alert_fill(color)))
         .when(selected, |el| el.bg(style.selection))
         .when(!selected, |el| el.hover(|s| s.bg(style.hover)))
         .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {

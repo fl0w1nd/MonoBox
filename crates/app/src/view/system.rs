@@ -116,11 +116,11 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .px_2p5()
         .gap_1p5()
         .rounded_full()
-        .bg(color.opacity(0.1))
+        .bg(super::widgets::word_fill(color))
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
         .text_color(if matches!(m.connection, Connection::Connected { .. } | Connection::Unreachable(_) | Connection::Outdated { .. }) {
-            color
+            super::widgets::tint_ink(color, theme)
         } else {
             theme.muted_foreground
         })

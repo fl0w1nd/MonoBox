@@ -526,7 +526,7 @@ fn profile_card(model: &Entity<Model>, m: &Model, profile: &Profile, theme: &The
         if let Some(error) = m.updates.error(id) {
             let (ink, quiet) = red_ink(theme);
             let failed = tile(theme)
-                .bg(bad_color().opacity(0.08))
+                .bg(super::widgets::alert_fill(bad_color()))
                 .flex_1()
                 .min_w_0()
                 .h_full()
@@ -673,7 +673,7 @@ fn providers_card(model: &Entity<Model>, m: &Model, picked: Option<&SharedString
             let failed = provider.error.as_ref().filter(|_| !updating).map(|error| {
                 let (ink, quiet) = red_ink(theme);
                 tile(theme)
-                    .bg(bad_color().opacity(0.08))
+                    .bg(super::widgets::alert_fill(bad_color()))
                     .h(px(36.))
                     .px_3()
                     .flex()

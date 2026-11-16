@@ -986,8 +986,8 @@ impl PreviewView {
                 .px_1p5()
                 .py_0p5()
                 .rounded_md()
-                .bg(color.opacity(0.1))
-                .text_color(color)
+                .bg(super::widgets::word_fill(color))
+                .text_color(super::widgets::tint_ink(color, theme))
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .truncate()
@@ -997,7 +997,7 @@ impl PreviewView {
                     .role(Role::Link)
                     .aria_label(tag.clone())
                     .cursor_pointer()
-                    .hover(|s| s.bg(color.opacity(0.18)))
+                    .hover(|s| s.bg(color.opacity(0.16)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.jump(target.clone(), cx);
@@ -1091,7 +1091,7 @@ fn chip(id: impl Into<gpui_kit::ElementId>, color: Option<Hsla>, name: SharedStr
         .rounded_full()
         .text_xs()
         .cursor_pointer()
-        .when(selected, |el| el.bg(sky.opacity(0.12)).text_color(sky).font_weight(FontWeight::MEDIUM))
+        .when(selected, |el| el.bg(super::widgets::word_fill(sky)).text_color(super::widgets::tint_ink(sky, theme)).font_weight(FontWeight::MEDIUM))
         .when(!selected, |el| {
             let fill = super::widgets::node_background(theme);
             el.bg(fill).text_color(theme.foreground.opacity(0.75)).hover(move |s| s.bg(fill.blend(theme.foreground.opacity(0.04))))
@@ -1110,7 +1110,7 @@ pub(super) fn problem(label: &'static str, text: &str, theme: &Theme) -> AnyElem
         .p_3()
         .gap_1()
         .rounded(px(super::widgets::TILE_RADIUS))
-        .bg(danger.opacity(0.06))
+        .bg(super::widgets::alert_fill(danger))
         .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(danger).child(label))
         .child(div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.foreground.opacity(0.8)).whitespace_normal().child(text.to_owned()))
         .into_any_element()

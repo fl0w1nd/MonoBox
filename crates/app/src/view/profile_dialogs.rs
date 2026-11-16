@@ -405,7 +405,7 @@ impl Render for ProfileForm {
                 .items_start()
                 .p_2()
                 .rounded_md()
-                .bg(cx.theme().danger.opacity(0.08))
+                .bg(super::widgets::alert_fill(cx.theme().danger))
                 .text_xs()
                 .text_color(cx.theme().danger)
                 .child(Icon::new(AppIcon::XCircle).size(px(14.)))

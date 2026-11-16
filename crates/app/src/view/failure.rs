@@ -31,7 +31,7 @@ pub fn banner(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<Main
             .py_3()
             .gap_3()
             .rounded(px(super::widgets::CARD_RADIUS))
-            .bg(theme.background.blend(danger.opacity(0.06)))
+            .bg(theme.background.blend(super::widgets::alert_fill(danger)))
             .border_1()
             .border_color(danger.opacity(0.22))
             .shadow(card_shadow(theme))

@@ -106,7 +106,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
             .px_2()
             .py_0p5()
             .rounded_full()
-            .bg(green.opacity(0.11))
+            .bg(super::widgets::word_fill(green))
             .text_color(super::widgets::tint_ink(green, theme))
             .text_size(px(11.))
             .font_weight(FontWeight::SEMIBOLD)
