@@ -65,7 +65,7 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         .id("install-helper")
         .role(Role::Button)
         .aria_label(label)
-        .when(can_install, |el| el.pressable(theme).active(|s| s.bg(super::widgets::sky_pressed().blend(gpui_kit::black().opacity(0.08)))))
+        .when(can_install, |el| el.pressable(theme).active(|s| s.bg(theme.primary_active)))
         .when(can_install, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.install_helper(operation, cx))));
 
     let panel = v_flex()
