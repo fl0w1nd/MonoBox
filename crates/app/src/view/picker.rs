@@ -13,7 +13,7 @@ use gpui_kit::base::Popover;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Anchor, Animation, AnimationExt, AnyElement, App, BoxShadow, ElementId, FontWeight, Hsla, InteractiveElement,
+    Anchor, Animation, AnimationExt, AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
     div, px,
 };
@@ -125,15 +125,6 @@ impl Picker {
     }
 }
 
-/// The surface's shadow at `strength` of its full ink: a hairline ring and a wide soft drop.
-fn shadow(ring: Hsla, strength: f32) -> Vec<BoxShadow> {
-    let ink = Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(0.14 * strength);
-    vec![
-        BoxShadow { color: ring.opacity(strength), offset: gpui_kit::point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(1.), inset: false },
-        BoxShadow { color: ink, offset: gpui_kit::point(px(0.), px(12.)), blur_radius: px(32.), spread_radius: px(0.), inset: false },
-    ]
-}
-
 impl RenderOnce for Picker {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let Picker { id, items, selected, width, title, trigger, on_pick } = self;
@@ -150,7 +141,7 @@ impl RenderOnce for Picker {
                     let current = selected.as_ref() == Some(&item.value);
                     let (state, on_pick, value) = (state.clone(), on_pick.clone(), item.value.clone());
                     let rule = item.apart.then(|| div().mx_2().my_1().h(px(1.)).bg(ring).into_any_element());
-                    let tile = super::widgets::node_background(&theme);
+                    let tile = super::widgets::menu_row_hover(&theme);
                     let name = item.label.clone();
                     let line = h_flex()
                         .gap_2()
@@ -196,7 +187,7 @@ impl RenderOnce for Picker {
                         .px_2p5()
                         .py(px(7.))
                         .gap_1p5()
-                        .rounded(px(9.))
+                        .rounded(px(super::widgets::MENU_ROW_RADIUS))
                         .cursor_pointer()
                         .when(current, |el| el.bg(tile))
                         .hover(|s| s.bg(tile))
@@ -217,7 +208,7 @@ impl RenderOnce for Picker {
                     .max_h(px(360.))
                     .overflow_y_scroll()
                     .p_1p5()
-                    .rounded(px(14.))
+                    .rounded(px(super::widgets::POPOVER_RADIUS))
                     .bg(theme.popover)
                     .text_color(theme.popover_foreground)
                     .children(title.map(|t| {
@@ -230,7 +221,7 @@ impl RenderOnce for Picker {
                         move |surface, delta| {
                             // The shadow follows the cube of the fade: a translucent surface
                             // does not hide its own shadow, which would show through as a slab.
-                            surface.top(px(TRAVEL * (1. - delta))).opacity(delta).shadow(shadow(ring, delta * delta * delta))
+                            surface.top(px(TRAVEL * (1. - delta))).opacity(delta).shadow(super::widgets::fading_popover_shadow(ring, delta * delta * delta))
                         },
                     )
             })

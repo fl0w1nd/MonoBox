@@ -33,7 +33,7 @@ use app_state::core::connections::TopBy;
 use app_state::helper::{Connection, Health};
 use app_state::proxy_switch::Shown;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Icon, Theme, ThemeToken, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, ThemeToken, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, AppContext, ClipboardItem, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
@@ -248,11 +248,13 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
     theme.button_active = btn_active;
     theme.button_foreground = btn_fg;
     theme.input = btn_border;
-    let (background, popover, border, list_hover) = (theme.background, theme.popover, theme.border, theme.list_hover);
+    // The components' menus light a row as the app's floating lists do.
+    theme.accent = widgets::menu_row_hover(theme);
+    let (background, popover, border, list_hover, menu_row) = (theme.background, theme.popover, theme.border, theme.list_hover, theme.accent);
     let (foreground, muted) = (theme.foreground, theme.muted_foreground);
     let tokens = &mut theme.tokens;
-    (tokens.background, tokens.popover, tokens.border, tokens.list_hover, tokens.input) =
-        (background.into(), popover.into(), border.into(), list_hover.into(), btn_border.into());
+    (tokens.background, tokens.popover, tokens.border, tokens.list_hover, tokens.input, tokens.accent) =
+        (background.into(), popover.into(), border.into(), list_hover.into(), btn_border.into(), menu_row.into());
     (tokens.success, tokens.warning, tokens.danger, tokens.foreground, tokens.muted_foreground) =
         (success.into(), warning.into(), danger.into(), foreground.into(), muted.into());
     (tokens.primary, tokens.primary_hover, tokens.primary_active, tokens.primary_foreground, tokens.ring) =
@@ -478,7 +480,7 @@ impl MainView {
 
     /// The last action's result, floating at the bottom right of the page.
     /// A success goes away by itself; an error stays until closed.
-    fn toasts(&self, m: &Model, theme: &Theme) -> Option<impl IntoElement> {
+    fn toasts(&self, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> Option<impl IntoElement> {
         m.message.as_ref()?;
         let toast = |id: SharedString, text: SharedString, error: bool, detail: Option<SharedString>, controls: Option<AnyElement>| {
             let label = detail.as_ref().map_or_else(|| text.clone(), |error| format!("{text}\n{error}").into());
@@ -512,32 +514,17 @@ impl MainView {
             let controls = msg.error.as_ref().map(|error| {
                 let error = error.clone();
                 let model = self.model.clone();
-                let copy = div()
-                    .id("toast-copy")
-                    .role(Role::Button)
-                    .aria_label("复制")
-                    .flex_shrink_0()
-                    .p_1()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .text_color(theme.muted_foreground)
-                    .hover(|s| s.bg(theme.list_hover))
-                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(error.to_string())))
-                    .child("复制");
-                let close = div()
-                    .id("toast-close")
-                    .role(Role::Button)
-                    .aria_label("关闭")
-                    .flex_shrink_0()
-                    .ml_1()
-                    .p_0p5()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .text_color(theme.muted_foreground)
-                    .hover(|s| s.bg(theme.list_hover))
-                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.dismiss_message(cx)))
-                    .child(Icon::new(AppIcon::Close).size(px(14.)));
-                h_flex().flex_shrink_0().gap_1().child(copy).child(close).into_any_element()
+                let copy = widgets::quiet_button("toast-copy", cx)
+                    .xsmall()
+                    .accessibility_label("复制")
+                    .icon(Icon::new(AppIcon::Copy))
+                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(error.to_string())));
+                let close = widgets::quiet_button("toast-close", cx)
+                    .xsmall()
+                    .accessibility_label("关闭")
+                    .icon(Icon::new(AppIcon::Close))
+                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.dismiss_message(cx)));
+                h_flex().flex_shrink_0().gap_0p5().child(copy).child(close).into_any_element()
             });
             toast(SharedString::from(format!("toast-{}", msg.id)), msg.text.clone(), msg.error.is_some(), msg.error.clone(), controls)
         });
@@ -643,7 +630,7 @@ impl Render for MainView {
                     .when(cfg!(not(windows)) && self.page == Page::Overview, |el| {
                         el.child(div().absolute().top(px(13.)).left(px(PAGE_PADDING)).child(events::capsule(&self.model, m.events.list(), m.unread_events())))
                     })
-                    .children(self.toasts(m, theme)),
+                    .children(self.toasts(m, theme, cx)),
             )
             .when(cfg!(windows), |el| {
                 let events = (self.page == Page::Overview).then(|| events::capsule(&self.model, m.events.list(), m.unread_events()).into_any_element());

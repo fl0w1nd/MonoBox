@@ -124,9 +124,9 @@ fn row(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, index: usize, 
         .px_3()
         .py_2p5()
         .gap_2p5()
-        .rounded_md()
+        .rounded(px(super::widgets::MENU_ROW_RADIUS))
         .cursor_pointer()
-        .hover(|s| s.bg(theme.list_hover))
+        .hover(|s| s.bg(super::widgets::menu_row_hover(theme)))
         .on_click(move |_, window, cx| {
             // The list would stay over the dialog.
             let _ = popover.update(cx, |p, cx| p.dismiss(window, cx));

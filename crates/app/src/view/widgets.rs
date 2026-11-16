@@ -412,14 +412,28 @@ pub fn raised_shadow(theme: &Theme) -> Vec<BoxShadow> {
 
 /// The shadow of a floating surface (menus, lists, toasts): a one-pixel ring and a soft drop.
 pub fn popover_shadow(theme: &Theme) -> Vec<BoxShadow> {
+    fading_popover_shadow(hairline(theme), 1.)
+}
+
+/// [`popover_shadow`] at `strength` of its full ink, with the ring taken as a color, for a surface
+/// fading in where no theme is at hand.
+pub fn fading_popover_shadow(ring: Hsla, strength: f32) -> Vec<BoxShadow> {
     vec![
-        BoxShadow::new(px(0.), px(0.), hairline(theme)).spread_radius(px(1.)),
-        BoxShadow::new(px(0.), px(12.), Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(0.14)).blur_radius(px(32.)),
+        BoxShadow::new(px(0.), px(0.), ring.opacity(strength)).spread_radius(px(1.)),
+        BoxShadow::new(px(0.), px(12.), Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(0.14 * strength)).blur_radius(px(32.)),
     ]
 }
 
 /// The rounding and padding of a floating surface.
 pub const POPOVER_RADIUS: f32 = 13.;
+
+/// The rounding of a row in a floating list.
+pub const MENU_ROW_RADIUS: f32 = 9.;
+
+/// The fill of a floating list's row under the pointer or picked.
+pub fn menu_row_hover(theme: &Theme) -> Hsla {
+    node_background(theme)
+}
 
 /// A toolbar capsule that opens a menu: an icon, the current value and a chevron, raised like
 /// other triggers. Open, its edge takes the focus ring.
