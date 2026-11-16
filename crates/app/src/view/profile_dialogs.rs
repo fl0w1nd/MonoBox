@@ -81,7 +81,7 @@ pub fn open_content(model: Entity<Model>, id: ProfileId, window: &mut Window, cx
         // The status line under the editor.
         e.measured.set(f32::from(height) + 44.);
     });
-    let title: SharedString = format!("{}{}", profile.name, if readonly { "（只读）" } else { "" }).into();
+    let title = profile.name.clone();
     let first = Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         if first.replace(false) {
@@ -516,8 +516,9 @@ fn problem(text: &str) -> Option<SharedString> {
 }
 
 impl Render for ContentEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let focused = self.editor.read(cx).focus_handle(cx).contains_focused(window, cx);
         let changed = self.changed(cx);
         let (status_icon, status_color, status): (AppIcon, _, SharedString) = match (&self.error, &self.problem) {
             (None, _) if self.validating => (AppIcon::Info, theme.muted_foreground, "解析中…".into()),
@@ -558,7 +559,7 @@ impl Render for ContentEditor {
                     .h(self.height)
                     .rounded(px(super::widgets::TILE_RADIUS))
                     .border_1()
-                    .border_color(super::widgets::hairline(&theme))
+                    .border_color(if focused { theme.ring } else { super::widgets::recessed_border(&theme) })
                     .overflow_hidden()
                     .child(Editor::new(&self.editor).h_full().bordered(false).readonly(self.readonly).aria_label("配置内容")),
             )
