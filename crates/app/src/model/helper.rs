@@ -224,18 +224,9 @@ impl Model {
         self.report(format!("更新 {tag}"), call, cx);
     }
 
-    pub fn toggle_group(&mut self, group: &str, cx: &mut Context<Self>) {
-        let expanded = self.runtime.groups.iter().any(|g| g.tag == group && g.expanded);
-        let call = self.core.set_expanded(group.to_owned(), !expanded);
-        self.report(format!("{} {group}", if expanded { "收起" } else { "展开" }), call, cx);
-    }
-
-    pub fn set_all_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
-        let tags: Vec<_> = self.runtime.groups.iter().filter(|g| g.expanded != expanded).map(|g| g.tag.clone()).collect();
-        for tag in tags {
-            let call = self.core.set_expanded(tag, expanded);
-            self.report(if expanded { "全部展开" } else { "全部收起" }, call, cx);
-        }
+    pub fn url_test_all_groups(&mut self, cx: &mut Context<Self>) {
+        let call = self.core.url_test_all();
+        self.report("全部测速", call, cx);
     }
 
     pub fn set_mode(&mut self, mode: &str, cx: &mut Context<Self>) {

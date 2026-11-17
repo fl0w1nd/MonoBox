@@ -91,8 +91,6 @@ app_icons! {
     Duplicate => "duplicate",
     Rss => "rss",
     ChartBar => "chart-bar",
-    ExpandAll => "expand-all",
-    CollapseAll => "collapse-all",
     Wrap => "wrap",
     Play => "play",
     Pause => "pause",

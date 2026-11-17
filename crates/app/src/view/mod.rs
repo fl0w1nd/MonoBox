@@ -45,6 +45,7 @@ use self::connections::ConnectionsView;
 use self::logs::LogsView;
 use self::picker::{Picker, PickerItem};
 use self::preview::{Host, PreviewView};
+use self::proxies::ProxiesView;
 use self::widgets::{Pressable, pill};
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -65,6 +66,7 @@ pub(crate) fn init(cx: &mut gpui_kit::App) {
     #[cfg(windows)]
     fonts::init(cx);
     logs::init(cx);
+    proxies::init(cx);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -133,6 +135,7 @@ pub struct MainView {
     pub(crate) top_by: TopBy,
     connections: Entity<ConnectionsView>,
     logs: Entity<LogsView>,
+    proxies: Entity<ProxiesView>,
     network_inputs: network::Inputs,
     /// The selected profile's contents, on the overview while stopped and on the profiles page.
     preview: Entity<PreviewView>,
@@ -142,7 +145,6 @@ pub struct MainView {
     nodes_space: Rc<Cell<(f32, f32)>>,
     /// The source picked on the overview's providers card.
     pub(crate) provider: Option<SharedString>,
-    group_heights: proxies::Heights,
     page_scroll: [ScrollHandle; 9],
     nav_focus: widgets::TabFocus,
     /// The overview's mode tabs.
@@ -172,12 +174,13 @@ impl MainView {
         cx.observe_window_appearance(window, |_, window, cx| sync_theme(window, cx)).detach();
         let connections = cx.new(|cx| ConnectionsView::new(model.clone(), window, cx));
         let logs = cx.new(|cx| LogsView::new(model.clone(), window, cx));
+        let proxies = cx.new(|cx| ProxiesView::new(model.clone(), window, cx));
         let network_inputs = network::Inputs::new(&model, window, cx);
         let preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Overview, cx));
         let profile_preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Profiles, cx));
         Self {
-            model, page: Page::Overview, top_by: TopBy::Host, connections, logs, network_inputs, preview, profile_preview,
-            groups_scroll: ScrollHandle::new(), nodes_space: Rc::new(Cell::new((0., 16.))), provider: None, group_heights: Default::default(),
+            model, page: Page::Overview, top_by: TopBy::Host, connections, logs, proxies, network_inputs, preview, profile_preview,
+            groups_scroll: ScrollHandle::new(), nodes_space: Rc::new(Cell::new((0., 16.))), provider: None,
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             nav_focus: Default::default(), mode_focus: Default::default(), profile_rows: Default::default(),
             visible_pages: vec![Page::Overview], page_transition: None,
@@ -593,7 +596,7 @@ impl Render for MainView {
                 },
                 Page::Connections => self.connections.clone().into_any_element(),
                 Page::Logs => self.logs.clone().into_any_element(),
-                Page::Proxies => scrolling(page, proxies::groups(&self.model, &m.runtime, &self.group_heights, content_width, theme, cx)),
+                Page::Proxies => self.proxies.clone().into_any_element(),
                 Page::Profiles => {
                     let content = profiles::profiles(&self.model, m, &self.profile_preview, &self.profile_rows, theme, window, cx);
                     // An open page scrolls itself. It takes the scroller's id: element state is keyed by
@@ -618,7 +621,7 @@ impl Render for MainView {
                     cx.stop_propagation();
                 }))
                 .child(self.page_header(page, m, theme))
-                .child(div().flex_1().min_h_0().when(matches!(page, Page::Connections | Page::Logs), |el| el.pb_5()).child(content))
+                .child(div().flex_1().min_h_0().when(matches!(page, Page::Connections | Page::Logs | Page::Proxies), |el| el.pb_5()).child(content))
                 .with_spring(("page-fade", page as usize), SpringAnimation::new(widgets::ui_spring())
                     .to(if active { 1.0_f32 } else { 0. })
                     .from(if self.page_transition.is_some() { 0. } else { 1. }),

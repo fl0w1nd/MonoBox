@@ -156,15 +156,12 @@ async fn follows_a_real_core() {
     core.set_mode("Direct".into()).await.unwrap();
     wait(&mut snapshot, "mode", |s| s.modes.as_ref().is_some_and(|m| m.current == "Direct")).await;
 
-    // Expansion sticks although this profile has no cache_file to keep it in.
-    core.set_expanded("auto".into(), true).await.unwrap();
     http_204(test_port);
-    core.url_test("auto".into()).await.unwrap();
+    core.url_test_all().await.unwrap();
     let s = wait(&mut snapshot, "delays", |s| {
         s.groups.iter().any(|g| g.tag == "auto" && g.items.iter().all(|i| i.delay.is_some()))
     })
     .await;
-    assert!(s.groups.iter().find(|g| g.tag == "auto").unwrap().expanded, "a push collapsed the group: {s:#?}");
     assert!(s.testing.is_empty());
 
     // A request through the core shows up as a connection, then closes.

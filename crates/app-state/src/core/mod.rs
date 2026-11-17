@@ -8,10 +8,11 @@
 
 pub mod connections;
 mod delays;
+pub mod groups;
 pub mod logs;
 mod providers;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -97,7 +98,6 @@ pub struct Group {
     /// A selector; the others (urltest) pick on their own.
     pub selectable: bool,
     pub selected: String,
-    pub expanded: bool,
     pub items: Vec<Item>,
 }
 
@@ -128,9 +128,6 @@ pub struct Modes {
 /// What the session knows beyond what the core pushes.
 #[derive(Default)]
 struct Local {
-    /// Expansion the user chose. The core keeps it only when the profile enables cache_file;
-    /// without one every push would collapse the groups again.
-    expanded: BTreeMap<String, bool>,
     /// For this core process only.
     delays: Delays,
 }
@@ -149,7 +146,6 @@ impl Shared {
         let groups = groups
             .into_iter()
             .map(|g| Group {
-                expanded: local.expanded.get(&g.tag).copied().unwrap_or(g.is_expand),
                 tag: g.tag,
                 kind: g.r#type,
                 selectable: g.selectable,
@@ -309,16 +305,38 @@ impl Core {
         }
     }
 
-    pub fn set_expanded(&self, group: String, expanded: bool) -> impl Future<Output = Result<(), String>> + 'static {
-        self.shared.local.lock().unwrap().expanded.insert(group.clone(), expanded);
-        self.shared.snapshot.send_modify(|s| {
-            if let Some(g) = s.groups.iter_mut().find(|g| g.tag == group) {
-                g.expanded = expanded;
+    /// Tests every outbound group and its members without testing shared nodes twice.
+    pub fn url_test_all(&self) -> impl Future<Output = Result<(), String>> + 'static {
+        let shared = self.shared.clone();
+        let (urltests, leaves, retested) = groups::plan_test_all(&shared.snapshot.borrow().groups);
+        shared.retest(groups::ALL_GROUPS_TEST, &retested);
+        let call = self.call(move |client| async move {
+            let mut tags = urltests.into_iter().chain(leaves);
+            let mut tasks = tokio::task::JoinSet::new();
+            let mut error = None;
+            loop {
+                while tasks.len() < 8 {
+                    let Some(tag) = tags.next() else { break };
+                    let mut client = client.clone();
+                    tasks.spawn(async move { client.url_test(proto::UrlTestRequest { outbound_tag: tag }).await });
+                }
+                let Some(result) = tasks.join_next().await else { break };
+                if let Err(status) = result.map_err(|e| tonic::Status::internal(e.to_string())).and_then(|r| r) {
+                    error.get_or_insert(status);
+                }
+            }
+            match error {
+                Some(error) => Err(error),
+                None => Ok(tonic::Response::new(())),
             }
         });
-        let request = proto::SetGroupExpandRequest { group_tag: group, is_expand: expanded };
-        let call = self.call(move |mut c| async move { c.set_group_expand(request).await });
-        async move { call.await.map(drop) }
+        async move {
+            let result = call.await;
+            shared.snapshot.send_modify(|s| {
+                s.testing.remove(groups::ALL_GROUPS_TEST);
+            });
+            result
+        }
     }
 
     pub fn set_mode(&self, mode: String) -> impl Future<Output = Result<(), String>> + 'static {
@@ -596,7 +614,7 @@ mod tests {
             ],
             groups: vec![Group {
                 tag: "custom".into(), kind: "other".into(), selectable: false,
-                selected: "first".into(), expanded: false, items: vec![item("first", "shadowsocks")],
+                selected: "first".into(), items: vec![item("first", "shadowsocks")],
             }],
             providers: vec![Provider {
                 tag: "provider".into(), kind: "remote".into(), updated_at: None, updating: false,

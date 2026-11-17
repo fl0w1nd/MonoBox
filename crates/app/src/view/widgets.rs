@@ -174,6 +174,7 @@ pub struct Segmented {
     selected: usize,
     on_select: SegmentHandler,
     compact: bool,
+    squared: bool,
 }
 
 impl Segmented {
@@ -189,12 +190,19 @@ impl Segmented {
             selected,
             on_select: Rc::new(on_select),
             compact: false,
+            squared: false,
         }
     }
 
     /// 24px tall with squared corners and smaller labels, for a card's header.
     pub fn compact(mut self) -> Self {
         self.compact = true;
+        self
+    }
+
+    /// 29px tall with [`CONTROL_RADIUS`] corners, matching adjacent fields and push buttons.
+    pub fn squared(mut self) -> Self {
+        self.squared = true;
         self
     }
 }
@@ -220,8 +228,13 @@ impl RenderOnce for Segmented {
         let mut medium_font = font.clone();
         medium_font.weight = FontWeight::MEDIUM;
         // Height, inset inside the 1px edge, label size and side padding, outer rounding.
-        let (height, inset, text, padding, outer) =
-            if self.compact { (24., 1., 11., 20., 8.) } else { (29., 2., 12., 24., 14.5) };
+        let (height, inset, text, padding, outer) = if self.compact {
+            (24., 1., 11., 20., CONTROL_RADIUS)
+        } else if self.squared {
+            (29., 2., 11.5, 20., CONTROL_RADIUS)
+        } else {
+            (29., 2., 12., 24., 14.5)
+        };
         let edge = 1.;
         let inner = outer - edge - inset;
         let widths = self.labels.iter().map(|label| {

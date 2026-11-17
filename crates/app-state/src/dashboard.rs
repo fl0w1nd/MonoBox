@@ -158,7 +158,7 @@ mod tests {
         use crate::core::{Group, Item, Modes};
         let snapshot = Snapshot {
             modes: Some(Modes { list: vec!["rule".into()], current: "rule".into() }),
-            groups: vec![Group { tag: "proxy".into(), kind: "selector".into(), selectable: true, selected: "node".into(), expanded: false, items: Vec::new() }],
+            groups: vec![Group { tag: "proxy".into(), kind: "selector".into(), selectable: true, selected: "node".into(), items: Vec::new() }],
             outbounds: vec![Item { tag: "node".into(), kind: "vless".into(), delay: None }],
             ..Default::default()
         };

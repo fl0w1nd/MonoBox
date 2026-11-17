@@ -437,7 +437,6 @@ mod tests {
             kind: if selectable { "selector" } else { "urltest" }.into(),
             selectable,
             selected: selected.into(),
-            expanded: false,
             items: items.iter().map(|&(tag, delay)| Member { tag: tag.into(), kind: "shadowsocks".into(), delay }).collect(),
         }
     }
