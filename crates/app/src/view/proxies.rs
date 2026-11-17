@@ -18,7 +18,7 @@ use gpui_kit::{
 
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    DIALOG_CHROME, Pressable, action_button, card, card_border, card_shadow, centered_top, control_border, control_border_hover,
+    DIALOG_CHROME, FOCUS_RING_ROOM, Pressable, action_button, card, card_border, card_shadow, centered_top, control_border, control_border_hover,
     delay_color, measure, quiet_button, raised_background, raised_hover, raised_shadow, sky_color, tint, tint_ink, ui_spring,
     word_fill,
 };
@@ -185,12 +185,13 @@ fn group(
     let measured = heights.borrow().get(&g.tag).copied().unwrap_or_default();
     let (grid_heights, dots_heights) = (heights.clone(), heights.clone());
     let (grid_tag, dots_tag) = (g.tag.clone(), g.tag.clone());
-    let body = div().relative().overflow_hidden().with_spring(spring_id("fold"), fold(), move |el, v| {
+    // The bodies sit inside the clip's ring room: absolute, they take it as an inset.
+    let body = div().relative().m(px(-FOCUS_RING_ROOM)).overflow_hidden().with_spring(spring_id("fold"), fold(), move |el, v| {
         // No overshoot past the content: a box that bulges and snaps back reads as a glitch.
         let open: f32 = v.clamp(0., 1.);
         // The dots are gone by the first third of the unfold and back in the last third of the fold.
         let dots_shown = (1. - open * 3.).max(0.);
-        el.h(px(measured.dots + (measured.grid - measured.dots) * open))
+        el.h(px(measured.dots + (measured.grid - measured.dots) * open + 2. * FOCUS_RING_ROOM))
             .child(layer(grid, open, move |h| &mut h.grid, grid_heights, grid_tag))
             .child(layer(dots, dots_shown, move |h| &mut h.dots, dots_heights, dots_tag))
     });
@@ -204,9 +205,9 @@ fn group(
         .child(body)
 }
 
-/// One of a group's bodies at the top of the folding box, faded to `shown`, its natural height
-/// written to `slot` of the group's [`Measured`]. A body faded out is hidden, so its cards take
-/// no clicks; it stays laid out and measured.
+/// One of a group's bodies at the top of the folding box, inside its room, faded to `shown`, its
+/// natural height written to `slot` of the group's [`Measured`]. A body faded out is hidden, so
+/// its cards take no clicks; it stays laid out and measured.
 fn layer(
     body: impl IntoElement,
     shown: f32,
@@ -216,9 +217,9 @@ fn layer(
 ) -> impl IntoElement {
     div()
         .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
+        .top(px(FOCUS_RING_ROOM))
+        .left(px(FOCUS_RING_ROOM))
+        .right(px(FOCUS_RING_ROOM))
         .child(div().opacity(shown).when(shown <= 0.001, |el| el.invisible()).child(body))
         .child(
             canvas(
@@ -379,8 +380,8 @@ impl Render for GroupDialog {
             .id("dialog-nodes")
             .role(Role::RadioGroup)
             .aria_label(SharedString::from(g.tag.clone()))
-            .mx(px(-3.))
-            .p(px(3.))
+            .mx(px(-FOCUS_RING_ROOM))
+            .p(px(FOCUS_RING_ROOM))
             .max_h(px(386.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)

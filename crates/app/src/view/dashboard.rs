@@ -23,7 +23,7 @@ use gpui_kit::{
 use super::MainView;
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
-    CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, Pressable, Segmented, TILE_RADIUS, TabFocus, avatar, bad_color, card, control_border, control_border_hover, control_hover, control_press,
+    CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, FOCUS_RING_ROOM, Pressable, RingRoom, Segmented, TILE_RADIUS, TabFocus, avatar, bad_color, card, control_border, control_border_hover, control_hover, control_press,
     delay_color, down_color, fair_color, focus_halo, good_color, metric, node_background, raised_background, raised_hover,
     quiet_button, raised_shadow, rate_chart, recessed_border, sky_color, tab_key, tabular, untested_color, up_color,
 };
@@ -253,7 +253,7 @@ fn source_header(icon: AppIcon, name: AnyElement, second: Option<AnyElement>, ac
                 .flex_1()
                 .min_w_0()
                 .gap_1p5()
-                .child(div().flex_shrink_0().max_w(px(190.)).overflow_hidden().child(name))
+                .child(div().flex_shrink_0().max_w(px(190. + 2. * FOCUS_RING_ROOM)).ring_room().overflow_hidden().child(name))
                 .children(second),
         )
         .children(action)

@@ -627,9 +627,20 @@ pub fn card(theme: &Theme) -> Div {
 
 /// The title row and paddings around a dialog's body.
 pub const DIALOG_CHROME: f32 = 56.;
-/// The room a dialog's body keeps above and below its content: the dialog clips its body, and a
-/// focused field's ring lies 3px outside the field.
+/// The room a clipping box keeps around what can be focused: a focused field's ring and the
+/// focus halo lie 3px outside their element. A dialog clips its body, a fold or a truncated line
+/// its content.
 pub const FOCUS_RING_ROOM: f32 = 3.;
+
+/// [`FOCUS_RING_ROOM`] inside a clipping box, its margin keeping what it holds in place. A size
+/// set on the box counts the room.
+pub trait RingRoom: Styled + Sized {
+    fn ring_room(self) -> Self {
+        self.m(px(-FOCUS_RING_ROOM)).p(px(FOCUS_RING_ROOM))
+    }
+}
+
+impl<E: Styled> RingRoom for E {}
 /// An alert: a title, a line or two and its buttons.
 pub const ALERT_HEIGHT: f32 = 120.;
 

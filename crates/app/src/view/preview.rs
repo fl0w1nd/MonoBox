@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 
 use super::summary::{Tile, strip};
-use super::widgets::{Pressable, amber_color, avatar, badge, card, dot, name_color, sky_color, tabular, teal_color, ui_spring, up_color};
+use super::widgets::{FOCUS_RING_ROOM, Pressable, RingRoom, amber_color, avatar, badge, card, dot, name_color, sky_color, tabular, teal_color, ui_spring, up_color};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -862,12 +862,13 @@ impl PreviewView {
                 .map(|f| {
                     h_flex()
                         .flex_shrink_0()
-                        .max_w(px(320.))
+                        .max_w(px(320. + 2. * FOCUS_RING_ROOM))
                         .gap_1p5()
+                        .ring_room()
                         .overflow_hidden()
                         .text_xs()
                         .child(key_label(f.key.clone(), theme))
-                        .child(div().min_w_0().truncate().child(self.value(f, 2, outline, theme, cx)))
+                        .child(div().min_w_0().ring_room().truncate().child(self.value(f, 2, outline, theme, cx)))
                         .into_any_element()
                 })
                 .collect()
@@ -886,7 +887,7 @@ impl PreviewView {
                     .text_color(theme.muted_foreground.opacity(0.7))
                     .child((at.index + 1).to_string()),
             )
-            .child(h_flex().flex_1().min_w_0().gap_4().overflow_hidden().children(matches))
+            .child(h_flex().flex_1().min_w_0().gap_4().ring_room().overflow_hidden().children(matches))
             .child(
                 h_flex()
                     .flex_shrink_0()
@@ -1083,7 +1084,17 @@ fn fact_strip(facts: Vec<(AnyElement, AnyElement)>, theme: &Theme) -> AnyElement
                 .gap_1()
                 .when(i > 0, |el| el.border_l_1().border_color(super::widgets::hairline(theme)))
                 .child(label)
-                .child(h_flex().min_h(px(22.)).items_center().text_sm().font_weight(FontWeight::MEDIUM).min_w_0().truncate().child(value))
+                .child(
+                    h_flex()
+                        .min_h(px(22. + 2. * FOCUS_RING_ROOM))
+                        .items_center()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .min_w_0()
+                        .ring_room()
+                        .truncate()
+                        .child(value),
+                )
         }))
         .into_any_element()
 }
