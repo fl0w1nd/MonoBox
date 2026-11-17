@@ -590,7 +590,7 @@ pub fn word_fill(color: Hsla) -> Hsla {
 
 /// [`word_fill`] under the pointer, or while what it opens is open.
 pub fn word_fill_hover(color: Hsla) -> Hsla {
-    word_fill(color).opacity(1.5)
+    color.opacity(0.18)
 }
 
 /// The faint fill of a block or row that reports a problem.
