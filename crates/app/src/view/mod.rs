@@ -24,7 +24,6 @@ mod summary;
 mod system;
 pub(crate) mod widgets;
 
-use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -141,8 +140,7 @@ pub struct MainView {
     preview: Entity<PreviewView>,
     profile_preview: Entity<PreviewView>,
     groups_scroll: ScrollHandle,
-    /// The size of the overview's node box at the last paint.
-    nodes_space: Rc<Cell<(f32, f32)>>,
+    pub(crate) providers_scroll: ScrollHandle,
     /// The source picked on the overview's providers card.
     pub(crate) provider: Option<SharedString>,
     page_scroll: [ScrollHandle; 9],
@@ -180,7 +178,7 @@ impl MainView {
         let profile_preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Profiles, cx));
         Self {
             model, page: Page::Overview, top_by: TopBy::Host, connections, logs, proxies, network_inputs, preview, profile_preview,
-            groups_scroll: ScrollHandle::new(), nodes_space: Rc::new(Cell::new((0., 16.))), provider: None,
+            groups_scroll: ScrollHandle::new(), providers_scroll: ScrollHandle::new(), provider: None,
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             nav_focus: Default::default(), mode_focus: Default::default(), profile_rows: Default::default(),
             visible_pages: vec![Page::Overview], page_transition: None,
@@ -586,7 +584,7 @@ impl Render for MainView {
             let active = page == self.page;
             let content = match page {
                 Page::Overview => {
-                    let ui = dashboard::Ui { width: f32::from(content_width), top_by: self.top_by, groups_scroll: &self.groups_scroll, provider: self.provider.as_ref(), nodes_space: &self.nodes_space, mode_focus: &self.mode_focus };
+                    let ui = dashboard::Ui { width: f32::from(content_width), top_by: self.top_by, groups_scroll: &self.groups_scroll, providers_scroll: &self.providers_scroll, provider: self.provider.as_ref(), mode_focus: &self.mode_focus };
                     let content = overview::overview(&self.model, m, ui, &self.preview, theme, window, cx);
                     if m.connected() && m.runtime.traffic.is_none() {
                         v_flex().h_full().min_h_0().pb_5().child(content).into_any_element()

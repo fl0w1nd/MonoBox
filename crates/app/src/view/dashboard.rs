@@ -1,13 +1,11 @@
 //! The overview while the core runs: the cards that have data, in their preset rows. A row keeps its
 //! height; its cards share the page's width.
 
-use std::cell::Cell;
 use std::collections::VecDeque;
-use std::rc::Rc;
 
 use app_state::core::connections::TopBy;
-use app_state::core::{Group, Item, Modes, Provider, Rate, Standing, Subscription, Traffic};
-use app_state::dashboard::{self, Card, GAP, Grid, Nodes};
+use app_state::core::{Group, Item, Modes, Provider, Rate, Standing, Traffic};
+use app_state::dashboard::{self, Card, GAP, SourceFact, SourceSummary};
 use app_state::profiles::Profile;
 use app_state::{format, process};
 use gpui_kit::component::button::Button;
@@ -15,17 +13,20 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, Font, FontWeight, Hsla, TextRun, Window, InteractiveElement, IntoElement, ParentElement,
-    PathBuilder, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, canvas,
-    Bounds, BoxShadow, div, fill, linear_color_stop, linear_gradient, point, px, relative, size,
+    AnyElement, App, BoxShadow, Context, Div, Entity, Font, FontWeight, HighlightStyle, Hsla, InteractiveElement,
+    IntoElement, ParentElement, PathBuilder, Role, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, StyledText, TextRun, Window, canvas, div, linear_color_stop,
+    linear_gradient, point, px, relative,
 };
 
 use super::MainView;
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
-    CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, FOCUS_RING_ROOM, Pressable, RingRoom, Segmented, TILE_RADIUS, TabFocus, avatar, bad_color, card, control_border, control_border_hover, control_hover, control_press,
-    delay_color, down_color, fair_color, focus_halo, good_color, metric, node_background, raised_background, raised_hover,
-    quiet_button, raised_shadow, rate_chart, recessed_border, sky_color, tab_key, tabular, untested_color, up_color,
+    CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, FOCUS_RING_ROOM, Pressable, RingRoom, Segmented, TILE_RADIUS,
+    TabFocus, avatar, bad_color, card, control_border, control_border_hover, control_hover, control_press,
+    delay_color, down_color, fair_color, focus_halo, good_color, hairline, halo_dot, metric, node_background,
+    quiet_button, raised_background, raised_hover, raised_shadow, rate_chart, recessed_border, sky_color,
+    tab_key, tabular, tag, tint_ink, untested_color, up_color,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -49,8 +50,10 @@ const TOP_BY: [(TopBy, &str); 3] = [(TopBy::Host, "域名"), (TopBy::Outbound, "
 /// Between the facts of a card.
 const FACT_GAP: f32 = 6.;
 const AVATAR: f32 = 18.;
-/// The share of the traffic tile against the expiry tile.
-const TRAFFIC_GROW: f32 = 1.6;
+/// The share of the traffic quota tile against its neighbor.
+const TRAFFIC_GROW: f32 = 1.45;
+const NODE_ROW_HEIGHT: f32 = 30.;
+const NODE_ROW_GAP: f32 = 6.;
 
 /// Inset surfaces share one radius and a quiet edge against their parent card.
 fn tile(theme: &Theme) -> Div {
@@ -63,10 +66,9 @@ pub struct Ui<'a> {
     pub width: f32,
     pub top_by: TopBy,
     pub groups_scroll: &'a ScrollHandle,
+    pub providers_scroll: &'a ScrollHandle,
     /// The provider picked on the providers card, or [`STATIC`]; the first one when none.
     pub provider: Option<&'a SharedString>,
-    /// The size of the providers card's node box at the last paint.
-    pub nodes_space: &'a Rc<Cell<(f32, f32)>>,
     pub mode_focus: &'a TabFocus,
 }
 
@@ -128,7 +130,7 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, t: Traffic, ui: Ui, theme: &T
                 Some(profile) => profile_card(model, m, profile, theme, cx),
                 None => card(theme).id("profile-card"),
             },
-            Card::Providers => providers_card(model, m, ui.provider, ui.nodes_space, theme, cx),
+            Card::Providers => providers_card(model, m, ui.provider, ui.providers_scroll, theme, cx),
             Card::Mode => match &m.runtime.modes {
                 Some(modes) => mode_card(model, modes, width, ui.mode_focus, theme, cx),
                 None => card(theme).id("mode-card"),
@@ -584,10 +586,17 @@ impl Source<'_> {
     }
 }
 
-/// The nodes the core runs, one source at a time: an outbound provider with its subscription's
-/// traffic and expiry on tiles, or the nodes the profile defines itself; under them every node,
-/// colored by its delay.
-fn providers_card(model: &Entity<Model>, m: &Model, picked: Option<&SharedString>, space: &Rc<Cell<(f32, f32)>>, theme: &Theme, cx: &Context<MainView>) -> Stateful<Div> {
+/// The nodes the core runs, one source at a time: a constant two-tile summary band (quota and
+/// expiry when reported, filled in by node scale and delay otherwise), a proportional delay
+/// spectrum bar, and full-width node rows below.
+fn providers_card(
+    model: &Entity<Model>,
+    m: &Model,
+    picked: Option<&SharedString>,
+    scroll: &ScrollHandle,
+    theme: &Theme,
+    cx: &Context<MainView>,
+) -> Stateful<Div> {
     let now = format::now_ms();
     let muted = theme.muted_foreground;
     let statics = m.runtime.static_nodes();
@@ -638,6 +647,7 @@ fn providers_card(model: &Entity<Model>, m: &Model, picked: Option<&SharedString
             move |value, _, cx| {
                 view.update(cx, |this, cx| {
                     this.provider = Some(value.clone());
+                    this.providers_scroll.set_offset(point(px(0.), px(0.)));
                     cx.notify();
                 })
             },
@@ -651,10 +661,9 @@ fn providers_card(model: &Entity<Model>, m: &Model, picked: Option<&SharedString
         div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).truncate().child(name).into_any_element()
     };
 
-    let model_ = model.clone();
     match source {
         Source::Provider(provider) => {
-            let tag = provider.tag.clone();
+            let provider_tag = provider.tag.clone();
             let updating = provider.updating;
             let second = if updating {
                 Some(div().flex_1().min_w_0().text_xs().font_weight(FontWeight::MEDIUM).text_color(sky_accent(theme).1).truncate().child("· 正在更新").into_any_element())
@@ -663,18 +672,28 @@ fn providers_card(model: &Entity<Model>, m: &Model, picked: Option<&SharedString
                 let text = [updated, position].into_iter().flatten().collect::<Vec<_>>().join(" · ");
                 second_line(text, muted)
             };
+            let tags: Vec<String> = provider.items.iter().map(|i| i.tag.clone()).collect();
+            let testing = m.runtime.testing.contains(&provider_tag);
+            let test = (!tags.is_empty()).then(|| {
+                let (model, key, label) = (model.clone(), provider_tag.clone(), provider_tag.clone());
+                square_button("dashboard-provider-test", "测速", AppIcon::Lightning, testing, theme)
+                    .when(!testing, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.test_nodes(&key, &label, tags.clone(), cx))))
+            });
+            let refresh_model = model.clone();
             let refresh = square_button("dashboard-provider-update", "更新订阅源", AppIcon::Refresh, updating, theme)
                 .when(!updating, |el| {
-                    let tag = tag.clone();
-                    el.on_click(move |_, _, cx| model_.update(cx, |m, cx| m.update_provider(&tag, cx)))
-                })
-                .into_any_element();
+                    let tag = provider_tag.clone();
+                    el.on_click(move |_, _, cx| refresh_model.update(cx, |m, cx| m.update_provider(&tag, cx)))
+                });
+            let actions = h_flex().flex_shrink_0().gap_1p5().children(test).child(refresh).into_any_element();
             let failed = provider.error.as_ref().filter(|_| !updating).map(|error| {
                 let (ink, quiet) = red_ink(theme);
                 tile(theme)
                     .bg(super::widgets::alert_fill(bad_color()))
-                    .h(px(36.))
-                    .px_3()
+                    .border_color(bad_color().opacity(if theme.is_dark() { 0.28 } else { 0.20 }))
+                    .flex_shrink_0()
+                    .h(px(32.))
+                    .px(px(11.))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -682,28 +701,41 @@ fn providers_card(model: &Entity<Model>, m: &Model, picked: Option<&SharedString
                     .child(div().flex_shrink_0().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(ink).child("更新失败"))
                     .child(div().flex_1().min_w_0().text_size(px(11.)).text_color(quiet).truncate().child(error.clone()))
             });
+            let compact = failed.is_some();
             let nodes: Vec<&Item> = provider.items.iter().collect();
-            let tags: Vec<String> = provider.items.iter().map(|i| i.tag.clone()).collect();
-            let test = test_button("dashboard-provider-test", model, &tag, &tag, tags, m.runtime.testing.contains(&tag), cx);
-            let header = source_header(AppIcon::Rss, name, second, Some(refresh), theme);
-            let quota = provider.subscription.as_ref().and_then(|sub| subscription_tiles(sub, now, theme)).map(|el| el.when(updating, |el| el.opacity(0.45)));
-            let delays = delay_tile(&nodes, Some(test), space, theme).when(updating, |el| el.opacity(0.45));
+            let summary = dashboard::summarize_source(provider.subscription.as_ref(), &nodes, now);
+            let ordered = dashboard::ordered_nodes(provider.items.iter());
+            let header = source_header(AppIcon::Rss, name, second, Some(actions), theme);
+            let facts = source_facts(&summary.facts, if compact { 54. } else { 56. }, theme).when(updating, |el| el.opacity(0.45));
+            let spectrum = (!ordered.is_empty()).then(|| spectrum_bar(&summary, if compact { 30. } else { 32. }, theme).when(updating, |el| el.opacity(0.45)));
+            let list = node_area(&provider.tag, false, &ordered, compact, updating, scroll, theme);
             panel("providers-card", "订阅源", theme)
                 .child(header)
                 .children(failed)
-                .children(quota)
-                .child(delays)
+                .child(facts)
+                .children(spectrum)
+                .child(list)
         }
         Source::Static(nodes) => {
             let profile = m.selected_profile().map(|p| p.name.clone()).filter(|p| !p.is_empty());
             let text = [profile, position].into_iter().flatten().collect::<Vec<_>>().join(" · ");
             let tags: Vec<String> = nodes.iter().map(|i| i.tag.clone()).collect();
             let testing = m.runtime.testing.contains(STATIC);
-            let test = square_button("dashboard-static-test", "测速", AppIcon::Lightning, testing, theme)
-                .when(!testing, |el| el.on_click(move |_, _, cx| model_.update(cx, |m, cx| m.test_nodes(STATIC, "静态配置", tags.clone(), cx))))
-                .into_any_element();
-            let header = source_header(AppIcon::Server, name, second_line(text, muted), Some(test), theme);
-            panel("providers-card", "订阅源", theme).child(header).child(delay_tile(nodes, None, space, theme))
+            let test = (!tags.is_empty()).then(|| {
+                let model = model.clone();
+                square_button("dashboard-static-test", "测速", AppIcon::Lightning, testing, theme)
+                    .when(!testing, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.test_nodes(STATIC, "静态配置", tags.clone(), cx))))
+                    .into_any_element()
+            });
+            let summary = dashboard::summarize_source(None, nodes, now);
+            let ordered = dashboard::ordered_nodes(nodes.iter().copied());
+            let header = source_header(AppIcon::Server, name, second_line(text, muted), test, theme);
+            let spectrum = (!ordered.is_empty()).then(|| spectrum_bar(&summary, 32., theme));
+            panel("providers-card", "订阅源", theme)
+                .child(header)
+                .child(source_facts(&summary.facts, 56., theme))
+                .children(spectrum)
+                .child(node_area("", true, &ordered, false, false, scroll, theme))
         }
     }
 }
@@ -732,113 +764,189 @@ fn standing_ink(standing: Standing, theme: &Theme) -> Option<Hsla> {
     }
 }
 
-/// The traffic tile, filled as far as it is used, and the expiry tile; each turns amber when
-/// running low and red at the end. None when the subscription reports neither.
-fn subscription_tiles(sub: &Subscription, now: i64, theme: &Theme) -> Option<Div> {
-    let muted = theme.muted_foreground;
-    let traffic = sub.fraction().map(|fraction| {
-        let standing = sub.traffic_standing();
-        let (fill, note) = match standing {
-            Standing::Fine => (wash(sky_color(), 0.11, theme), muted),
-            Standing::Low => (wash(fair_color(), 0.17, theme), amber_ink(theme).0),
-            Standing::Out => (wash(bad_color(), 0.14, theme), red_ink(theme).0),
-        };
-        let mut tile = tile(theme).relative().overflow_hidden().min_w_0().h(px(54.));
-        tile.style().flex_grow = Some(TRAFFIC_GROW);
-        tile.style().flex_basis = Some(relative(0.).into());
-        tile.when(fraction > 0., |el| el.child(div().absolute().left_0().top_0().h_full().w(relative(fraction.clamp(0.05, 1.))).rounded(px(TILE_RADIUS)).bg(fill)))
-            .child(
-                v_flex()
-                    .relative()
-                    .h_full()
-                    .px_3()
-                    .py(px(8.))
-                    .justify_between()
-                    .child(div().text_size(px(11.)).text_color(note).child(format!("已用 {}%", (fraction * 100.).round() as u32)))
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).font_features(tabular()).truncate().child(format::quota(sub.used(), sub.total))),
-            )
-    });
-    let expiry = sub.expire.map(|at| {
-        let standing = sub.expiry_standing(now);
-        let (fill, (ink, quiet)) = match standing {
-            Standing::Fine => (node_background(theme), (theme.foreground, muted)),
-            Standing::Low => (wash(fair_color(), 0.14, theme), amber_ink(theme)),
-            Standing::Out => (wash(bad_color(), 0.11, theme), red_ink(theme)),
-        };
-        let text = match format::days_left(now, at) {
-            0 => "已到期".into(),
-            days => format!("剩余 {days} 天"),
-        };
-        tile(theme)
-            .bg(fill)
-            .flex_1()
-            .min_w_0()
-            .h(px(54.))
-            .px_3()
-            .py(px(8.))
-            .flex()
-            .flex_col()
-            .justify_between()
-            .child(div().text_size(px(11.)).text_color(quiet).font_features(tabular()).truncate().child(format::date(at)))
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(ink).truncate().child(text))
-    });
-    (traffic.is_some() || expiry.is_some()).then(|| h_flex().gap(px(FACT_GAP)).children(traffic).children(expiry))
-}
-
-/// A zap that tests `tags` as one batch, or a spinner while it runs.
-fn test_button(id: &'static str, model: &Entity<Model>, key: &str, label: &str, tags: Vec<String>, testing: bool, cx: &App) -> AnyElement {
-    let (model, key, label) = (model.clone(), key.to_owned(), label.to_owned());
-    quiet_button(id, cx)
-        .accessibility_label("测速")
-        .xsmall()
-        .icon(Icon::new(AppIcon::Lightning))
-        .loading(testing)
-        .on_click(move |_, _, cx| model.update(cx, |m, cx| m.test_nodes(&key, &label, tags.clone(), cx)))
-        .into_any_element()
-}
-
-/// How many nodes have a low, fair and high delay, and how many are untested.
-fn delay_counts(nodes: &[&Item]) -> [usize; 4] {
-    let mut counts = [0usize; 4];
-    for node in nodes {
-        counts[match node.delay {
-            Some(0..800) => 0,
-            Some(800..1500) => 1,
-            Some(_) => 2,
-            None => 3,
-        }] += 1;
-    }
-    counts
+fn delay_ink(ms: u32, theme: &Theme) -> Hsla {
+    let tone = delay_color(ms);
+    if theme.is_dark() { tone } else { tint_ink(tone, theme) }
 }
 
 fn delay_colors(theme: &Theme) -> [Hsla; 4] {
     [good_color(), fair_color(), bad_color(), untested_color(theme)]
 }
 
-/// Softened fill and edge for delay cells and histogram bars, so a dense grid stays airy.
-fn cell_style(delay: Option<u32>, theme: &Theme) -> (Hsla, Hsla) {
-    match delay {
-        Some(ms) => {
-            let tone = delay_color(ms);
-            if theme.is_dark() {
-                (tone.opacity(0.45), tone.opacity(0.26))
-            } else {
-                (gpui_kit::white().blend(tone.opacity(0.38)), tone.opacity(0.20))
-            }
+/// Two constant-height summary tiles across the top of the providers card.
+fn source_facts(facts: &[SourceFact; 2], height: f32, theme: &Theme) -> Div {
+    h_flex()
+        .flex_shrink_0()
+        .h(px(height))
+        .gap(px(FACT_GAP))
+        .children(facts.iter().map(|f| source_fact_tile(f, theme)))
+}
+
+fn source_fact_tile(fact_item: &SourceFact, theme: &Theme) -> Div {
+    let muted = theme.muted_foreground;
+    match fact_item {
+        SourceFact::Quota { used_percent, value, fraction, standing } => {
+            let (fill, edge, label_ink, pct_ink, val_ink, bar, track) = match standing {
+                Standing::Fine => (
+                    node_background(theme),
+                    recessed_border(theme),
+                    muted,
+                    if theme.is_dark() { sky_color() } else { gpui_kit::rgb(0x0284c7).into() },
+                    theme.foreground,
+                    sky_color(),
+                    theme.foreground.opacity(if theme.is_dark() { 0.12 } else { 0.08 }),
+                ),
+                Standing::Low => {
+                    let (ink, _) = amber_ink(theme);
+                    (
+                        wash(fair_color(), 0.11, theme),
+                        fair_color().opacity(if theme.is_dark() { 0.34 } else { 0.28 }),
+                        ink,
+                        ink,
+                        if theme.is_dark() { ink } else { gpui_kit::rgb(0x92400e).into() },
+                        fair_color(),
+                        fair_color().opacity(0.20),
+                    )
+                }
+                Standing::Out => {
+                    let (ink, _) = red_ink(theme);
+                    (
+                        wash(bad_color(), 0.09, theme),
+                        bad_color().opacity(if theme.is_dark() { 0.34 } else { 0.26 }),
+                        ink,
+                        ink,
+                        ink,
+                        bad_color(),
+                        bad_color().opacity(0.18),
+                    )
+                }
+            };
+            let mut el = tile(theme)
+                .bg(fill)
+                .border_color(edge)
+                .min_w_0()
+                .h_full()
+                .px_3()
+                .pt(px(7.))
+                .pb(px(8.))
+                .flex()
+                .flex_col()
+                .justify_between();
+            el.style().flex_grow = Some(TRAFFIC_GROW);
+            el.style().flex_basis = Some(relative(0.).into());
+            el.child(
+                h_flex()
+                    .gap_2()
+                    .justify_between()
+                    .child(div().text_size(px(11.)).text_color(label_ink).truncate().child("已用流量"))
+                    .child(div().flex_shrink_0().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).font_features(tabular()).text_color(pct_ink).child(format!("{used_percent}%"))),
+            )
+            .child(div().text_size(px(14.)).line_height(px(17.)).font_weight(FontWeight::SEMIBOLD).font_features(tabular()).text_color(val_ink).truncate().child(value.clone()))
+            .child(
+                div()
+                    .h(px(3.5))
+                    .w_full()
+                    .rounded_full()
+                    .bg(track)
+                    .overflow_hidden()
+                    .when(*fraction > 0., |el| el.child(div().h_full().w(relative(fraction.clamp(0.03, 1.))).rounded_full().bg(bar))),
+            )
         }
-        None => {
-            if theme.is_dark() {
-                (theme.foreground.opacity(0.14), theme.foreground.opacity(0.08))
+        SourceFact::UsedTraffic { value } => fact(value.clone(), "已用流量", theme),
+        SourceFact::Expiry { date, value, standing } => {
+            let (fill, edge, (ink, quiet)) = match standing {
+                Standing::Fine => (node_background(theme), recessed_border(theme), (theme.foreground, muted)),
+                Standing::Low => (
+                    wash(fair_color(), 0.11, theme),
+                    fair_color().opacity(if theme.is_dark() { 0.34 } else { 0.28 }),
+                    amber_ink(theme),
+                ),
+                Standing::Out => (
+                    wash(bad_color(), 0.09, theme),
+                    bad_color().opacity(if theme.is_dark() { 0.34 } else { 0.26 }),
+                    red_ink(theme),
+                ),
+            };
+            tile(theme)
+                .bg(fill)
+                .border_color(edge)
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .px_3()
+                .py(px(8.))
+                .flex()
+                .flex_col()
+                .justify_between()
+                .child(div().text_size(px(11.)).text_color(quiet).font_features(tabular()).truncate().child(date.clone()))
+                .child(div().text_size(px(14.5)).line_height(px(19.)).font_weight(FontWeight::SEMIBOLD).font_features(tabular()).text_color(ink).truncate().child(value.clone()))
+        }
+        SourceFact::Scale { protocol_note, lowest_note, count } => {
+            let note = if let Some(ms) = lowest_note {
+                Some(div().flex_shrink_0().text_size(px(11.)).font_weight(FontWeight::MEDIUM).font_features(tabular()).text_color(delay_ink(*ms, theme)).child(format!("{ms} ms")))
+            } else if !protocol_note.is_empty() {
+                Some(div().min_w_0().text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(muted).truncate().child(protocol_note.clone()))
             } else {
-                (gpui_kit::rgb(0xdce1e9).into(), Hsla::from(gpui_kit::rgb(0x64748b)).opacity(0.14))
-            }
+                None
+            };
+            tile(theme)
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .px_3()
+                .py(px(8.))
+                .flex()
+                .flex_col()
+                .justify_between()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .justify_between()
+                        .child(div().flex_shrink_0().text_size(px(11.)).text_color(muted).child("节点规模"))
+                        .children(note),
+                )
+                .child(metric(&format!("{count} 节点"), 16., theme.foreground, theme))
+        }
+        SourceFact::Delay { label, reachable, untested_note, lowest } => {
+            let note = if let Some((ok, total)) = reachable {
+                let color = if *ok > 0 { delay_ink(200, theme) } else { delay_ink(1000, theme) };
+                Some(div().flex_shrink_0().text_size(px(11.)).font_weight(FontWeight::MEDIUM).font_features(tabular()).text_color(color).child(format!("{ok} / {total} 可达")))
+            } else if *untested_note {
+                Some(div().flex_shrink_0().text_size(px(11.)).text_color(muted.opacity(0.75)).child("未测速"))
+            } else {
+                None
+            };
+            let figure = match lowest {
+                Some(ms) => {
+                    let ink = if *label == "当前延迟" { delay_ink(*ms, theme) } else { theme.foreground };
+                    metric(&format!("{ms} ms"), 16., ink, theme).into_any_element()
+                }
+                None => div().text_size(px(15.)).line_height(px(19.)).font_weight(FontWeight::SEMIBOLD).text_color(muted).child("—").into_any_element(),
+            };
+            tile(theme)
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .px_3()
+                .py(px(8.))
+                .flex()
+                .flex_col()
+                .justify_between()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .justify_between()
+                        .child(div().flex_shrink_0().text_size(px(11.)).text_color(muted).child(*label))
+                        .children(note),
+                )
+                .child(figure)
         }
     }
 }
 
-/// A dot and count for each delay color that some node has.
+/// A dot and count for each delay bucket that some node falls in.
 fn legend(counts: [usize; 4], theme: &Theme) -> Div {
-    let alpha = if theme.is_dark() { 0.85 } else { 0.78 };
+    let alpha = if theme.is_dark() { 0.85 } else { 0.82 };
     h_flex().flex_shrink_0().gap_2().children(counts.into_iter().zip(delay_colors(theme)).filter(|(n, _)| *n > 0).map(|(n, color)| {
         h_flex()
             .gap_1()
@@ -847,214 +955,232 @@ fn legend(counts: [usize; 4], theme: &Theme) -> Div {
     }))
 }
 
-/// How many nodes, how many of each delay color, the lowest delay, and one cell per node.
-fn delay_tile(nodes: &[&Item], test: Option<AnyElement>, space: &Rc<Cell<(f32, f32)>>, theme: &Theme) -> Div {
+/// Proportional delay health spectrum across all nodes of the source.
+fn spectrum_bar(summary: &SourceSummary, height: f32, theme: &Theme) -> Div {
     let muted = theme.muted_foreground;
-    let counts = delay_counts(nodes);
-    let lowest = nodes.iter().filter_map(|n| n.delay).min();
-    let (width, height) = space.get();
-    let layout = dashboard::nodes(nodes.len(), width, height);
-    tile(theme)
-        .relative()
-        .overflow_hidden()
-        .flex_1()
-        .min_h(px(60.))
-        .px_3()
-        .py(px(10.))
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(dots(theme))
-        .child(
-            h_flex()
-                .relative()
-                .flex_shrink_0()
-                .h(px(22.))
-                .gap(px(10.))
-                .child(div().flex_shrink_0().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(format!("{} 节点", nodes.len())))
-                .child(div().flex_1())
-                .children(lowest.map(|d| div().min_w_0().text_size(px(11.)).text_color(muted).font_features(tabular()).truncate().child(format!("最低 {d} ms"))))
-                .child(legend(counts, theme).h(px(22.)).px_2().rounded_full().bg(theme.background))
-                .children(test),
-        )
-        .child(
-            div()
-                .id("delay-nodes")
-                .role(Role::Group)
-                .aria_label(SharedString::from(format!("{} 节点", nodes.len())))
-                .relative()
-                .flex_1()
-                .min_h(px(16.))
-                .overflow_hidden()
-                .child(measure(space))
-                .children(layout.map(|layout| node_box(layout, nodes, theme))),
-        )
-}
-
-/// A grid of fine dots over a tile, under its content.
-fn dots(theme: &Theme) -> impl IntoElement {
-    const STEP: f32 = 13.;
-    let color = theme.foreground.opacity(if theme.is_dark() { 0.075 } else { 0.045 });
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-            let (across, down) = ((width / STEP) as usize, (height / STEP) as usize);
-            for row in 1..=down {
-                for column in 1..=across {
-                    let at = bounds.origin + point(px(column as f32 * STEP - 0.75), px(row as f32 * STEP - 0.75));
-                    window.paint_quad(fill(Bounds::new(at, size(px(1.5), px(1.5))), color).corner_radii(px(0.75)));
-                }
-            }
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
-}
-
-/// A canvas over its parent that keeps the parent's size in `space`, repainting when it changes:
-/// the content is laid out from the size it had at the last paint.
-fn measure(space: &Rc<Cell<(f32, f32)>>) -> impl IntoElement {
-    let space = space.clone();
-    canvas(
-        move |bounds, window, _| {
-            let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-            let last = space.get();
-            if (last.0 - size.0).abs() > 0.5 || (last.1 - size.1).abs() > 0.5 {
-                space.set(size);
-                window.refresh();
-            }
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
-}
-
-/// The nodes as laid out by [`dashboard::nodes`]: named tiles, cells, or one bar of the delay
-/// colors' shares.
-fn node_box(layout: Nodes, nodes: &[&Item], theme: &Theme) -> AnyElement {
-    let color = |node: &Item| node.delay.map_or(untested_color(theme), delay_color);
-    let place = |grid: &Grid, i: usize| {
-        let (row, column) = (i / grid.columns, i % grid.columns);
-        div()
-            .absolute()
-            .left(px(column as f32 * (grid.width + grid.gap)))
-            .top(px(row as f32 * (grid.height + grid.gap)))
-            .w(px(grid.width))
-            .h(px(grid.height))
+    let segments = summary.counts.into_iter().zip(delay_colors(theme)).filter(|(n, _)| *n > 0).map(|(n, color)| {
+        let mut seg = div().h_full().min_w(px(4.)).rounded_full().bg(color);
+        seg.style().flex_grow = Some(n as f32);
+        seg.style().flex_basis = Some(relative(0.).into());
+        seg
+    });
+    let trailing = if summary.spectrum_count.is_some() {
+        match summary.spectrum_lowest {
+            Some(ms) => div().flex_shrink_0().text_size(px(11.)).text_color(muted).font_features(tabular()).child(format!("最低 {ms} ms")).into_any_element(),
+            None => div().flex_shrink_0().text_size(px(11.)).text_color(muted).child("未测速").into_any_element(),
+        }
+    } else {
+        legend(summary.counts, theme).into_any_element()
     };
-    match layout {
-        Nodes::Tiles(grid) => {
-            let full = grid.height >= dashboard::TILE_HEIGHT;
-            let wide = grid.width >= 220.;
-            div()
-                .absolute()
-                .size_full()
-                .children(nodes.iter().enumerate().map(|(i, node)| {
-                    let delay = node.delay.map_or_else(|| "—".to_owned(), |d| format!("{d} ms"));
-                    let delay_ink = node.delay.map_or(theme.muted_foreground, delay_color);
-                    let row = place(&grid, i)
-                        .id(("node", i))
-                        .role(Role::ListItem)
-                        .aria_label(SharedString::from(format!("{} {delay}", node.tag)))
-                        .rounded(px(TILE_RADIUS))
-                        .bg(theme.background)
-                        .border_1()
-                        .border_color(theme.foreground.opacity(0.05))
-                        .px_3()
-                        .flex()
-                        .items_center()
-                        .gap_2p5()
-                        .child(div().flex_shrink_0().size(px(7.5)).rounded_full().bg(color(node)));
-                    if wide {
-                        row.child(div().flex_1().min_w_0().text_size(px(13.)).font_weight(FontWeight::MEDIUM).truncate().child(node.tag.clone()))
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .h(px(20.))
-                                    .px_1p5()
-                                    .rounded(px(CHIP_RADIUS))
-                                    .bg(node_background(theme))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(11.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.muted_foreground)
-                                    .child(node.kind.clone()),
-                            )
-                            .child(div().flex_shrink_0().text_xs().font_weight(FontWeight::MEDIUM).font_features(tabular()).text_color(delay_ink).child(delay))
-                    } else {
-                        // Narrow multi-column tile: the name takes the whole width; delay and protocol go under it.
-                        row.child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(if full { 2. } else { 1. }))
-                                .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).truncate().child(node.tag.clone()))
-                                .child(
-                                    h_flex()
-                                        .min_w_0()
-                                        .gap_1()
-                                        .text_size(px(11.))
-                                        .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).font_features(tabular()).text_color(delay_ink).child(delay))
-                                        .child(div().min_w_0().text_color(theme.muted_foreground).truncate().child(format!("· {}", node.kind))),
-                                ),
-                        )
-                    }
-                }))
-                .into_any_element()
+    tile(theme)
+        .flex_shrink_0()
+        .h(px(height))
+        .px(px(11.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .children(summary.spectrum_count.map(|n| {
+            div().flex_shrink_0().text_xs().font_weight(FontWeight::SEMIBOLD).font_features(tabular()).child(format!("{n} 节点"))
+        }))
+        .child(h_flex().flex_1().min_w(px(24.)).h(px(6.)).gap(px(2.5)).rounded_full().overflow_hidden().children(segments))
+        .child(trailing)
+}
+
+/// Renders `node_tag` on one truncated line, dimming a leading `source_prefix/` when present.
+fn node_label(source_prefix: &str, node_tag: &str, size: f32, weight: FontWeight, theme: &Theme) -> Div {
+    let el = div().flex_1().min_w_0().text_size(px(size)).truncate();
+    match dashboard::split_prefix(source_prefix, node_tag) {
+        Some(end) => {
+            let quiet = HighlightStyle {
+                color: Some(theme.muted_foreground.opacity(if theme.is_dark() { 0.72 } else { 0.78 })),
+                font_weight: Some(FontWeight::NORMAL),
+                ..Default::default()
+            };
+            let main = HighlightStyle { font_weight: Some(weight), ..Default::default() };
+            let styled = StyledText::new(SharedString::from(node_tag.to_owned()))
+                .with_highlights([(0..end, quiet), (end..node_tag.len(), main)]);
+            el.child(styled)
         }
-        Nodes::Cells(grid) => {
-            let radius = px((grid.width.min(grid.height) / 2.).min(3.5));
-            let bordered = grid.width >= 5.;
-            div()
-                .absolute()
-                .size_full()
-                .children(nodes.iter().enumerate().map(|(i, node)| {
-                    let (fill, border) = cell_style(node.delay, theme);
-                    place(&grid, i).rounded(radius).bg(fill).when(bordered, |el| el.border_1().border_color(border))
-                }))
-                .into_any_element()
-        }
-        Nodes::Histogram => histogram(nodes, theme).into_any_element(),
+        None => el.font_weight(weight).child(node_tag.to_owned()),
     }
 }
 
-/// How many nodes fall in each range of delay, as columns over the whole box: each range in the
-/// softened color of its delays, the untested last, an empty range a line on the floor. The ranges
-/// are marked every 500 ms underneath.
-fn histogram(nodes: &[&Item], theme: &Theme) -> Div {
-    let counts = dashboard::histogram(nodes.iter().map(|n| n.delay));
-    let most = counts.iter().copied().max().unwrap_or(0).max(1) as f32;
-    let floor = theme.foreground.opacity(if theme.is_dark() { 0.1 } else { 0.06 });
-    let last = dashboard::DELAY_COLUMNS - 1;
-    let mark = |i: usize| ((i as u32 * dashboard::DELAY_STEP).is_multiple_of(500) && i < last).then(|| (i as u32 * dashboard::DELAY_STEP).to_string());
+/// Adaptive full-width node area: an empty placeholder, a single rich node block when `N == 1`,
+/// two two-line rows when `N == 2` with room, or a scrollable list of `30px` rows.
+fn node_area(
+    source_prefix: &str,
+    is_static: bool,
+    ordered: &[&Item],
+    compact: bool,
+    dimmed: bool,
+    scroll: &ScrollHandle,
+    theme: &Theme,
+) -> AnyElement {
+    let muted = theme.muted_foreground;
+    let dot_color = |node: &Item| node.delay.map_or(untested_color(theme), delay_color);
+    let delay_str = |node: &Item| node.delay.map_or_else(|| "—".to_owned(), |d| format!("{d} ms"));
+
+    if ordered.is_empty() {
+        return tile(theme)
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_xs()
+            .text_color(muted)
+            .when(dimmed, |el| el.opacity(0.45))
+            .child("暂无节点")
+            .into_any_element();
+    }
+
+    if let [node] = ordered {
+        let kind = format::outbound_kind(&node.kind);
+        let origin = if is_static { "配置内置出站" } else { "订阅出站" };
+        let badge_el = match node.delay {
+            Some(ms) => tag(format!("{ms} ms"), delay_color(ms), theme).font_features(tabular()),
+            None => div().text_xs().text_color(muted).child("—"),
+        };
+        return tile(theme)
+            .id("provider-nodes")
+            .role(Role::Group)
+            .aria_label(SharedString::from(format!("{} {}", node.tag, delay_str(node))))
+            .flex_1()
+            .min_h_0()
+            .px(px(14.))
+            .py(px(if compact { 9. } else { 12. }))
+            .flex()
+            .flex_col()
+            .justify_between()
+            .when(dimmed, |el| el.opacity(0.45))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(halo_dot(dot_color(node)))
+                    .child(node_label(source_prefix, &node.tag, 13.5, FontWeight::SEMIBOLD, theme))
+                    .child(div().flex_shrink_0().child(badge_el)),
+            )
+            .when(!compact, |el| el.child(div().h(px(1.)).bg(hairline(theme))))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_between()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(div().truncate().child(format!("协议 · {kind}")))
+                    .child(div().flex_shrink_0().child(origin)),
+            )
+            .into_any_element();
+    }
+
+    if ordered.len() == 2 && !compact {
+        let fill = node_background(theme);
+        return v_flex()
+            .id("provider-nodes")
+            .role(Role::List)
+            .aria_label("2 节点")
+            .flex_1()
+            .min_h_0()
+            .gap(px(NODE_ROW_GAP))
+            .when(dimmed, |el| el.opacity(0.45))
+            .children(ordered.iter().enumerate().map(|(i, node)| {
+                let d_str = delay_str(node);
+                let d_ink = node.delay.map_or(muted, |ms| delay_ink(ms, theme));
+                h_flex()
+                    .id(("provider-node", i))
+                    .role(Role::ListItem)
+                    .aria_label(SharedString::from(format!("{} {d_str}", node.tag)))
+                    .flex_1()
+                    .min_h_0()
+                    .px_3()
+                    .gap_2p5()
+                    .rounded(px(TILE_RADIUS))
+                    .bg(fill)
+                    .border_1()
+                    .border_color(theme.foreground.opacity(0.045))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(1.))
+                            .child(node_label(source_prefix, &node.tag, 13., FontWeight::SEMIBOLD, theme))
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .child(div().flex_shrink_0().size(px(5.5)).rounded_full().bg(dot_color(node)))
+                                    .child(div().min_w_0().text_size(px(11.)).text_color(muted).truncate().child(format::outbound_kind(&node.kind))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .text_size(px(12.5))
+                            .font_weight(if node.delay.is_some() { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                            .font_features(tabular())
+                            .text_color(d_ink)
+                            .child(d_str),
+                    )
+            }))
+            .into_any_element();
+    }
+
+    let fill = node_background(theme);
+    let chip_bg = theme.foreground.opacity(if theme.is_dark() { 0.07 } else { 0.05 });
     v_flex()
-        .absolute()
-        .size_full()
-        .gap(px(3.))
-        .child(h_flex().flex_1().min_h_0().items_end().gap(px(2.)).children(counts.into_iter().enumerate().map(|(i, n)| {
-            let delay = (i < last).then(|| i as u32 * dashboard::DELAY_STEP);
-            let (fill, _) = cell_style(delay, theme);
-            let bar = div().flex_1().flex_basis(px(0.)).rounded(px(2.));
-            if n == 0 { bar.h(px(2.)).bg(floor) } else { bar.h(relative(n as f32 / most)).min_h(px(3.)).bg(fill) }
-        })))
-        .child(h_flex().flex_shrink_0().h(px(12.)).gap(px(2.)).children((0..=last).map(|i| {
-            div()
-                .flex_1()
-                .flex_basis(px(0.))
-                .whitespace_nowrap()
-                .text_size(px(10.))
-                .line_height(px(12.))
-                .font_features(tabular())
-                .text_color(theme.muted_foreground)
-                .children(mark(i))
-        })))
+        .id("provider-nodes")
+        .role(Role::List)
+        .aria_label(SharedString::from(format!("{} 节点", ordered.len())))
+        .flex_1()
+        .min_h_0()
+        .gap(px(NODE_ROW_GAP))
+        .when(dimmed, |el| el.opacity(0.45))
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .children(ordered.iter().enumerate().map(|(i, node)| {
+            let d_str = delay_str(node);
+            let d_ink = node.delay.map_or(muted.opacity(0.8), |ms| delay_ink(ms, theme));
+            h_flex()
+                .id(("provider-node", i))
+                .role(Role::ListItem)
+                .aria_label(SharedString::from(format!("{} {d_str}", node.tag)))
+                .flex_shrink_0()
+                .h(px(NODE_ROW_HEIGHT))
+                .px(px(10.))
+                .gap_2()
+                .rounded(px(TILE_RADIUS))
+                .bg(fill)
+                .child(div().flex_shrink_0().size(px(6.5)).rounded_full().bg(dot_color(node)))
+                .child(node_label(source_prefix, &node.tag, 12.5, FontWeight::MEDIUM, theme))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .h(px(18.))
+                        .px(px(6.))
+                        .rounded(px(5.))
+                        .bg(chip_bg)
+                        .flex()
+                        .items_center()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(muted)
+                        .child(format::outbound_kind(&node.kind)),
+                )
+                .child(
+                    div()
+                        .min_w(px(42.))
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_right()
+                        .text_xs()
+                        .font_weight(if node.delay.is_some() { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                        .font_features(tabular())
+                        .text_color(d_ink)
+                        .child(d_str),
+                )
+        }))
+        .into_any_element()
 }
 
 fn mode_icon(mode: &str) -> Icon {

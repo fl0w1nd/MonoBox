@@ -1,6 +1,9 @@
 //! Dashboard cards and the rows they are preset in.
 
-use crate::core::Snapshot;
+use std::collections::BTreeSet;
+
+use crate::core::{Item, Standing, Subscription, Snapshot};
+use crate::format;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Card { Upload, Download, Groups, Profile, Providers, Mode, System, Top }
@@ -63,86 +66,200 @@ pub fn fit(space: f32, row: f32, gap: f32) -> (usize, f32) {
     (count, height)
 }
 
-/// Cells in `rows` rows of `columns`, filled row by row from the left.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Grid {
-    pub rows: usize,
-    pub columns: usize,
-    pub width: f32,
-    pub height: f32,
-    pub gap: f32,
-}
-
-/// How the nodes of a source fill their box.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Nodes {
-    /// Few enough for each to be a tile with its name and delay: tiles of a fixed height across
-    /// the box's width, laid from the top.
-    Tiles(Grid),
-    /// One small cell each, about 9 × 16 in shape, at most a fifth of the width.
-    Cells(Grid),
-    /// Too many for a cell each: how many nodes fall in each range of delay, as columns.
-    Histogram,
-}
-
-const TILE_WIDTH: f32 = 120.0;
-/// A full-height node tile.
-pub const TILE_HEIGHT: f32 = 50.0;
-/// A tile of the same two lines set close, when the box is too low for the full ones.
-pub const COMPACT_HEIGHT: f32 = 38.0;
-const TILE_GAP: f32 = 8.0;
-const CELL_WIDTH: f32 = 3.0;
-const CELL_HEIGHT: f32 = 6.0;
-
-/// Lays `count` nodes over `width` × `height`.
-pub fn nodes(count: usize, width: f32, height: f32) -> Option<Nodes> {
-    if count == 0 || width <= 0.0 || height <= 0.0 {
-        return None;
-    }
-    let fit = |size: f32, cell: f32, gap: f32| ((size + gap) / (cell + gap)).floor().max(0.0) as usize;
-    for tile in [TILE_HEIGHT, COMPACT_HEIGHT] {
-        let (across, down) = (fit(width, TILE_WIDTH, TILE_GAP), fit(height, tile, TILE_GAP));
-        if across > 0 && down > 0 && count <= across * down {
-            let rows = count.div_ceil(across);
-            let columns = count.div_ceil(rows);
-            let width = (width - TILE_GAP * (columns - 1) as f32) / columns as f32;
-            return Some(Nodes::Tiles(Grid { rows, columns, width, height: tile, gap: TILE_GAP }));
-        }
-    }
-    let layout = |rows: usize| {
-        let columns = count.div_ceil(rows);
-        let cell = |gap: f32| ((width - gap * (columns - 1) as f32) / columns as f32).min((width - 4.0 * gap) / 5.0);
-        let gap = if cell(2.0) >= 6.0 { 2.0 } else { 1.0 };
-        Grid { rows, columns, width: cell(gap), height: (height - gap * (rows - 1) as f32) / rows as f32, gap }
-    };
-    let score = |g: &Grid| g.width.min(g.height * 9.0 / 16.0);
-    (1..=count)
-        .map(layout)
-        .take_while(|g| g.height >= CELL_HEIGHT)
-        .filter(|g| g.width >= CELL_WIDTH)
-        .max_by(|a, b| score(a).total_cmp(&score(b)))
-        .map(Nodes::Cells)
-        .or(Some(Nodes::Histogram))
-}
-
-/// The width of a range of delay in a [histogram](Nodes::Histogram), in milliseconds.
-pub const DELAY_STEP: u32 = 100;
-/// Ranges of [`DELAY_STEP`] from zero up to this, then one for every longer delay.
-pub const DELAY_TOP: u32 = 1500;
-/// The columns of a histogram: one for each range of delay, and the untested last.
-pub const DELAY_COLUMNS: usize = (DELAY_TOP / DELAY_STEP) as usize + 2;
-
-/// How many of `delays` fall in each column of a histogram; `None` is untested.
-pub fn histogram(delays: impl IntoIterator<Item = Option<u32>>) -> [usize; DELAY_COLUMNS] {
-    let mut counts = [0; DELAY_COLUMNS];
-    for delay in delays {
-        let column = match delay {
-            Some(ms) => ((ms / DELAY_STEP) as usize).min(DELAY_COLUMNS - 2),
-            None => DELAY_COLUMNS - 1,
-        };
-        counts[column] += 1;
+/// Counts of nodes with good (`< 800 ms`), fair (`800..1500 ms`), poor (`>= 1500 ms`) and
+/// missing (`None`) delays.
+pub fn delay_counts<'a>(nodes: impl IntoIterator<Item = &'a Item>) -> [usize; 4] {
+    let mut counts = [0usize; 4];
+    for node in nodes {
+        counts[match node.delay {
+            Some(0..800) => 0,
+            Some(800..1500) => 1,
+            Some(_) => 2,
+            None => 3,
+        }] += 1;
     }
     counts
+}
+
+/// Orders `nodes` by ascending delay when any node has one, keeping untested nodes last and
+/// breaking ties by original order.
+pub fn ordered_nodes<'a>(nodes: impl IntoIterator<Item = &'a Item>) -> Vec<&'a Item> {
+    let mut indexed: Vec<(usize, &'a Item)> = nodes.into_iter().enumerate().collect();
+    if indexed.iter().any(|(_, n)| n.delay.is_some()) {
+        indexed.sort_by_key(|&(ix, n)| (n.delay.is_none(), n.delay.unwrap_or(u32::MAX), ix));
+    }
+    indexed.into_iter().map(|(_, n)| n).collect()
+}
+
+fn is_prefix_separator(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '/' | '-' | '_' | ':' | '|' | '·')
+}
+
+/// Byte length of the leading `source` prefix plus trailing separators in `tag`, when `tag` begins
+/// with `source`, a separator immediately follows, and a non-empty suffix remains.
+pub fn split_prefix(source: &str, tag: &str) -> Option<usize> {
+    if source.is_empty() {
+        return None;
+    }
+    let rest = tag.strip_prefix(source)?;
+    let first = rest.chars().next()?;
+    if !is_prefix_separator(first) {
+        return None;
+    }
+    let trimmed = rest.trim_start_matches(is_prefix_separator);
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(tag.len() - trimmed.len())
+}
+
+/// Display summary of the distinct outbound protocols among `nodes`.
+pub fn protocol_summary<'a>(nodes: impl IntoIterator<Item = &'a Item>) -> String {
+    let kinds: BTreeSet<&str> = nodes.into_iter().map(|n| n.kind.as_str()).collect();
+    match kinds.len() {
+        0 => String::new(),
+        1 => format::outbound_kind(kinds.iter().next().copied().unwrap_or_default()),
+        n => format!("{n} 种协议"),
+    }
+}
+
+/// One of the two summary tiles at the top of the providers card.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SourceFact {
+    /// Traffic against a known total, with a fill bar (`0.0..=1.0`) and standing.
+    Quota {
+        used_percent: u32,
+        value: String,
+        fraction: f32,
+        standing: Standing,
+    },
+    /// Cumulative traffic when the subscription reports usage without a total (`total == 0`).
+    UsedTraffic {
+        value: String,
+    },
+    /// Expiry date (`YYYY-MM-DD`) and remaining days (`剩余 N 天` or `已到期`).
+    Expiry {
+        date: String,
+        value: String,
+        standing: Standing,
+    },
+    /// Total node count, paired with a protocol note or the lowest delay.
+    Scale {
+        protocol_note: String,
+        lowest_note: Option<u32>,
+        count: usize,
+    },
+    /// Lowest delay across multiple nodes (`最低延迟`), or the single node's delay (`当前延迟`).
+    Delay {
+        label: &'static str,
+        reachable: Option<(usize, usize)>,
+        untested_note: bool,
+        lowest: Option<u32>,
+    },
+}
+
+/// Summary of a provider or the static node list for the overview card.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SourceSummary {
+    pub facts: [SourceFact; 2],
+    /// Shown on the left of the spectrum bar when both top tiles hold subscription facts.
+    pub spectrum_count: Option<usize>,
+    /// Shown on the right of the spectrum bar when `spectrum_count` is present and tested.
+    pub spectrum_lowest: Option<u32>,
+    pub counts: [usize; 4],
+}
+
+/// Builds the two top tiles and spectrum bar summary for a source. Missing traffic or expiry
+/// slots are filled by node scale and delay so the card keeps a constant two-tile header band.
+pub fn summarize_source(subscription: Option<&Subscription>, nodes: &[&Item], now_ms: i64) -> SourceSummary {
+    let total_nodes = nodes.len();
+    let counts = delay_counts(nodes.iter().copied());
+    let lowest = nodes.iter().filter_map(|n| n.delay).min();
+    let reachable = total_nodes - counts[3];
+    let protocols = protocol_summary(nodes.iter().copied());
+
+    let traffic = subscription.and_then(|sub| {
+        if let Some(fraction) = sub.fraction() {
+            Some(SourceFact::Quota {
+                used_percent: (fraction * 100.0).round() as u32,
+                value: format::quota(sub.used(), sub.total),
+                fraction,
+                standing: sub.traffic_standing(),
+            })
+        } else if sub.used() > 0 {
+            Some(SourceFact::UsedTraffic { value: format::bytes(sub.used()) })
+        } else {
+            None
+        }
+    });
+
+    let expiry = subscription.and_then(|sub| {
+        let at = sub.expire?;
+        let value = match format::days_left(now_ms, at) {
+            0 => "已到期".into(),
+            days => format!("剩余 {days} 天"),
+        };
+        Some(SourceFact::Expiry {
+            date: format::date(at),
+            value,
+            standing: sub.expiry_standing(now_ms),
+        })
+    });
+
+    let scale_with_delay = || SourceFact::Scale {
+        protocol_note: if lowest.is_none() && total_nodes > 1 { protocols.clone() } else { String::new() },
+        lowest_note: lowest,
+        count: total_nodes,
+    };
+
+    match (traffic, expiry) {
+        (Some(t), Some(e)) => SourceSummary {
+            facts: [t, e],
+            spectrum_count: Some(total_nodes),
+            spectrum_lowest: lowest,
+            counts,
+        },
+        (Some(t), None) => SourceSummary {
+            facts: [t, scale_with_delay()],
+            spectrum_count: None,
+            spectrum_lowest: None,
+            counts,
+        },
+        (None, Some(e)) => SourceSummary {
+            facts: [scale_with_delay(), e],
+            spectrum_count: None,
+            spectrum_lowest: None,
+            counts,
+        },
+        (None, None) => {
+            let scale = SourceFact::Scale {
+                protocol_note: if total_nodes > 1 { protocols } else { String::new() },
+                lowest_note: None,
+                count: total_nodes,
+            };
+            let delay = if total_nodes == 1 {
+                SourceFact::Delay {
+                    label: "当前延迟",
+                    reachable: None,
+                    untested_note: lowest.is_none(),
+                    lowest,
+                }
+            } else {
+                SourceFact::Delay {
+                    label: "最低延迟",
+                    reachable: lowest.is_some().then_some((reachable, total_nodes)),
+                    untested_note: lowest.is_none() && total_nodes > 0,
+                    lowest,
+                }
+            };
+            SourceSummary {
+                facts: [scale, delay],
+                spectrum_count: None,
+                spectrum_lowest: None,
+                counts,
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -153,9 +270,13 @@ mod tests {
         row.cards.iter().map(|(card, _)| *card).collect()
     }
 
+    fn node(tag: &str, kind: &str, delay: Option<u32>) -> Item {
+        Item { tag: tag.into(), kind: kind.into(), delay }
+    }
+
     #[test]
     fn every_card_in_its_preset_row() {
-        use crate::core::{Group, Item, Modes};
+        use crate::core::{Group, Modes};
         let snapshot = Snapshot {
             modes: Some(Modes { list: vec!["rule".into()], current: "rule".into() }),
             groups: vec![Group { tag: "proxy".into(), kind: "selector".into(), selectable: true, selected: "node".into(), items: Vec::new() }],
@@ -194,32 +315,97 @@ mod tests {
     }
 
     #[test]
-    fn nodes_fit_their_box_by_count() {
-        // One node in a tall box: one tile of the fixed height, never stretched vertically.
-        let Some(Nodes::Tiles(one)) = nodes(1, 404.0, 300.0) else { panic!() };
-        assert_eq!((one.rows, one.columns, one.width, one.height), (1, 1, 404.0, TILE_HEIGHT));
-        let Some(Nodes::Tiles(five)) = nodes(5, 404.0, 150.0) else { panic!() };
-        assert_eq!((five.rows, five.columns, five.height), (2, 3, TILE_HEIGHT));
-        // Too low for full tiles: compact ones.
-        let Some(Nodes::Tiles(low)) = nodes(1, 340.0, 44.0) else { panic!() };
-        assert_eq!((low.rows, low.height), (1, COMPACT_HEIGHT));
-        // The providers card's node box under the subscription's tiles, at the window's first size.
-        let Some(Nodes::Tiles(four)) = nodes(4, 340.0, 86.0) else { panic!() };
-        assert_eq!((four.rows, four.columns, four.width, four.height), (2, 2, 166.0, COMPACT_HEIGHT));
-        // Too low for a tile: small cells, at most a fifth of the width.
-        let Some(Nodes::Cells(single)) = nodes(1, 404.0, 16.0) else { panic!() };
-        assert_eq!((single.rows, single.width, single.height), (1, 79.2, 16.0));
-        let Some(Nodes::Cells(many)) = nodes(36, 404.0, 16.0) else { panic!() };
-        assert_eq!((many.rows, many.columns, many.gap), (1, 36, 2.0));
-        // Too many for distinct cells: the histogram.
-        assert_eq!(nodes(500, 404.0, 16.0), Some(Nodes::Histogram));
-        assert_eq!(nodes(0, 404.0, 16.0), None);
+    fn delay_counts_and_ordering_keep_ties_and_untested_last() {
+        let items = [
+            node("a", "socks", None),
+            node("b", "socks", Some(850)),
+            node("c", "socks", Some(42)),
+            node("d", "socks", Some(42)),
+            node("e", "socks", Some(1600)),
+        ];
+        assert_eq!(delay_counts(&items), [2, 1, 1, 1]);
+        let tags: Vec<&str> = ordered_nodes(&items).into_iter().map(|n| n.tag.as_str()).collect();
+        assert_eq!(tags, ["c", "d", "b", "e", "a"]);
+
+        let untested = [node("first", "socks", None), node("second", "socks", None)];
+        let tags: Vec<&str> = ordered_nodes(&untested).into_iter().map(|n| n.tag.as_str()).collect();
+        assert_eq!(tags, ["first", "second"]);
     }
 
     #[test]
-    fn a_histogram_counts_each_range_of_delay() {
-        let counts = histogram([Some(0), Some(99), Some(100), Some(1499), Some(1500), Some(60_000), None]);
-        assert_eq!((counts[0], counts[1], counts[14], counts[15], counts[16]), (2, 1, 1, 2, 1));
-        assert_eq!(counts.iter().sum::<usize>(), 7);
+    fn split_prefix_matches_source_name_only_before_a_delimiter_and_suffix() {
+        let tag = "substore-test/香港 01";
+        let end = split_prefix("substore-test", tag).unwrap();
+        assert_eq!((&tag[..end], &tag[end..]), ("substore-test/", "香港 01"));
+
+        let spaced = "TAG · 日本 02";
+        let end = split_prefix("TAG", spaced).unwrap();
+        assert_eq!((&spaced[..end], &spaced[end..]), ("TAG · ", "日本 02"));
+
+        assert_eq!(split_prefix("", tag), None);
+        assert_eq!(split_prefix("substore-test", "substore-test"), None);
+        assert_eq!(split_prefix("substore-test", "substore-test/"), None);
+        assert_eq!(split_prefix("substore", "substore2/香港 01"), None);
+        assert_eq!(split_prefix("other", tag), None);
+    }
+
+    #[test]
+    fn protocol_summary_names_one_kind_or_counts_distinct_kinds() {
+        assert_eq!(protocol_summary(&[] as &[Item]), "");
+        assert_eq!(protocol_summary(&[node("a", "socks", None), node("b", "socks", Some(20))]), "SOCKS");
+        assert_eq!(protocol_summary(&[node("a", "vless", None), node("b", "hysteria2", None), node("c", "vless", None)]), "2 种协议");
+    }
+
+    #[test]
+    fn summarize_source_fills_both_tiles_across_all_subscription_shapes() {
+        const DAY: i64 = 86_400_000;
+        let items = [node("hk", "socks", Some(34)), node("sg", "socks", None)];
+        let refs: Vec<&Item> = items.iter().collect();
+
+        // No subscription: scale + lowest delay, no duplicated count on the spectrum bar.
+        let none = summarize_source(None, &refs, 0);
+        assert_eq!(none.spectrum_count, None);
+        assert_eq!(none.spectrum_lowest, None);
+        assert_eq!(none.counts, [1, 0, 0, 1]);
+        assert_eq!(none.facts, [
+            SourceFact::Scale { protocol_note: "SOCKS".into(), lowest_note: None, count: 2 },
+            SourceFact::Delay { label: "最低延迟", reachable: Some((1, 2)), untested_note: false, lowest: Some(34) },
+        ]);
+
+        // Single node without subscription uses 当前延迟 and omits redundant protocol note on Scale.
+        let single_summary = summarize_source(None, &[&items[0]], 0);
+        assert_eq!(single_summary.facts, [
+            SourceFact::Scale { protocol_note: String::new(), lowest_note: None, count: 1 },
+            SourceFact::Delay { label: "当前延迟", reachable: None, untested_note: false, lowest: Some(34) },
+        ]);
+
+        // Traffic without expiry: Quota on the left, Scale (with lowest delay) on the right.
+        let traffic_only = Subscription { upload: 90, download: 100, total: 200, expire: None };
+        let partial = summarize_source(Some(&traffic_only), &refs, 0);
+        assert_eq!(partial.spectrum_count, None);
+        assert_eq!(partial.facts[0], SourceFact::Quota {
+            used_percent: 95,
+            value: "190 / 200 B".into(),
+            fraction: 0.95,
+            standing: Standing::Low,
+        });
+        assert_eq!(partial.facts[1], SourceFact::Scale {
+            protocol_note: String::new(),
+            lowest_note: Some(34),
+            count: 2,
+        });
+
+        // Usage without a total cap (`total == 0`) still renders as UsedTraffic rather than being dropped.
+        let uncapped = Subscription { upload: 512, download: 512, total: 0, expire: None };
+        let used = summarize_source(Some(&uncapped), &refs, 0);
+        assert_eq!(used.facts[0], SourceFact::UsedTraffic { value: "1.00 KB".into() });
+
+        // Full subscription: Quota + Expiry on the tiles, count + lowest delay on the spectrum bar.
+        let full_sub = Subscription { upload: 20, download: 30, total: 100, expire: Some(10 * DAY) };
+        let full = summarize_source(Some(&full_sub), &refs, 0);
+        assert_eq!(full.spectrum_count, Some(2));
+        assert_eq!(full.spectrum_lowest, Some(34));
+        assert!(matches!(full.facts[0], SourceFact::Quota { used_percent: 50, standing: Standing::Fine, .. }));
+        assert!(matches!(full.facts[1], SourceFact::Expiry { ref value, standing: Standing::Fine, .. } if value == "剩余 10 天"));
     }
 }
