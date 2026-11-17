@@ -956,7 +956,7 @@ fn node_box(layout: Nodes, nodes: &[&Item], theme: &Theme) -> AnyElement {
                 .absolute()
                 .size_full()
                 .children(nodes.iter().enumerate().map(|(i, node)| {
-                    let delay = node.delay.map_or_else(|| "未测".to_owned(), |d| format!("{d} ms"));
+                    let delay = node.delay.map_or_else(|| "—".to_owned(), |d| format!("{d} ms"));
                     let delay_ink = node.delay.map_or(theme.muted_foreground, delay_color);
                     let row = place(&grid, i)
                         .id(("node", i))

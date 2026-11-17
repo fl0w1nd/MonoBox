@@ -591,17 +591,12 @@ fn node(
 
     let trailing = match readout {
         DelayReadout::Millis(ms) => delay_label(ms, selected, theme),
-        DelayReadout::Dash => div()
+        DelayReadout::Dash | DelayReadout::Untested => div()
             .flex_shrink_0()
             .text_size(px(11.5))
             .font_features(tabular())
             .text_color(theme.muted_foreground.opacity(0.68))
             .child("—"),
-        DelayReadout::Untested => div()
-            .flex_shrink_0()
-            .text_size(px(11.))
-            .text_color(theme.muted_foreground.opacity(0.74))
-            .child("未测速"),
     };
 
     let (model, group_tag, item_tag) = (model.clone(), g.tag.clone(), item.tag.clone());
