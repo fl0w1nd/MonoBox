@@ -1109,9 +1109,13 @@ fn mode_card(model: &Entity<Model>, modes: &Modes, width: f32, focus: &TabFocus,
             .focus_visible(move |s| s.shadow(focus_halo(ring)))
             .on_key_down(move |event, window, cx| {
                 let Some(next) = tab_key(&event.keystroke.key, i, count, false) else { return };
+                cx.stop_propagation();
+                // Focus stays on the current mode: a key that lands on it switches nothing.
+                if next == i {
+                    return;
+                }
                 window.focus(&keys[next], cx);
                 key_model.update(cx, |m, cx| m.set_mode(&list[next], cx));
-                cx.stop_propagation();
             })
             .role(Role::Tab)
             .aria_label(SharedString::from(mode.clone()))
