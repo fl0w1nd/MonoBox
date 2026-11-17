@@ -134,6 +134,8 @@ impl RenderOnce for Picker {
         Popover::new(id)
             .anchor(Anchor::TopLeft)
             .offset(px(6.))
+            // In a row, the trigger's box is as wide as the trigger and gives way to its neighbors.
+            .min_w_0()
             .trigger_with(move |open, _, cx| trigger(open, cx))
             .content(move |_, _, cx| {
                 let state = cx.entity();

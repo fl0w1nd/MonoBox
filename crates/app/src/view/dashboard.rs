@@ -465,7 +465,6 @@ fn profile_card(model: &Entity<Model>, m: &Model, profile: &Profile, theme: &The
                 .aria_label(SharedString::from(format!("切换配置：{name}")))
                 .aria_expanded(open)
                 .h(px(HEADER))
-                .w_full()
                 .min_w_0()
                 .gap_1p5()
                 .rounded(px(CHIP_RADIUS))
@@ -562,7 +561,8 @@ fn profile_card(model: &Entity<Model>, m: &Model, profile: &Profile, theme: &The
                 .flex_shrink_0()
                 .gap_2()
                 .child(div().flex_shrink_0().text_color(muted).child(Icon::new(icon).size(px(15.))))
-                .child(div().flex_1().min_w_0().child(name))
+                // A row, so the name's box is as wide as the name.
+                .child(h_flex().flex_1().min_w_0().child(name))
                 .child(action),
         )
         .children(body.map(|body| body.flex_1().min_h_0()))
