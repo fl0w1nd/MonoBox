@@ -310,6 +310,8 @@ struct GroupDialog {
     model: Entity<Model>,
     tag: String,
     scroll: ScrollHandle,
+    /// The selected node, brought into view once the grid has been laid out.
+    reveal: Option<usize>,
     height: Rc<Cell<f32>>,
 }
 
@@ -319,15 +321,12 @@ impl GroupDialog {
         let group = model.read(cx).runtime.groups.iter().find(|g| g.tag == tag);
         let rows = group.map_or(1, |g| g.items.len().div_ceil(3).max(1));
         let grid = (rows as f32 * 58. + rows.saturating_sub(1) as f32 * CARD_GAP).min(380.);
-        // Opens with the selected node in view.
-        let scroll = ScrollHandle::new();
-        if let Some(ix) = group.and_then(|g| g.items.iter().position(|item| item.tag == g.selected)) {
-            scroll.scroll_to_item(ix);
-        }
+        let reveal = group.and_then(|g| g.items.iter().position(|item| item.tag == g.selected));
         Self {
             model,
             tag,
-            scroll,
+            scroll: ScrollHandle::new(),
+            reveal,
             height: Rc::new(Cell::new(41. + grid)),
         }
     }
@@ -335,6 +334,14 @@ impl GroupDialog {
 
 impl Render for GroupDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The handle scrolls only a grid it has seen laid out as scrolling: the first frame lays
+        // it out, the next one brings the selected node into view.
+        if let Some(ix) = self.reveal.take() {
+            cx.on_next_frame(window, move |this, _, cx| {
+                this.scroll.scroll_to_item(ix);
+                cx.notify();
+            });
+        }
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let m = self.model.read(cx);
