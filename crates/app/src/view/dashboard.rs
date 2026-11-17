@@ -2,11 +2,11 @@
 //! height; its cards share the page's width.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use app_state::core::connections::TopBy;
-use app_state::core::{Group, Item, Modes, Probe, Provider, Rate, Standing, Subscription, Traffic};
+use app_state::core::{Group, Item, Modes, Provider, Rate, Standing, Subscription, Traffic};
 use app_state::dashboard::{self, Card, GAP, Grid, Nodes};
 use app_state::profiles::Profile;
 use app_state::{format, process};
@@ -25,7 +25,7 @@ use super::picker::{Picker, PickerItem};
 use super::widgets::{
     CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, FOCUS_RING_ROOM, Pressable, RingRoom, Segmented, TILE_RADIUS, TabFocus, avatar, bad_color, card, control_border, control_border_hover, control_hover, control_press,
     delay_color, down_color, fair_color, focus_halo, good_color, metric, node_background, raised_background, raised_hover,
-    quiet_button, raised_shadow, rate_chart, recessed_border, sky_color, tab_key, tabular, testing_dots, untested_color, up_color,
+    quiet_button, raised_shadow, rate_chart, recessed_border, sky_color, tab_key, tabular, untested_color, up_color,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -687,7 +687,7 @@ fn providers_card(model: &Entity<Model>, m: &Model, picked: Option<&SharedString
             let test = test_button("dashboard-provider-test", model, &tag, &tag, tags, m.runtime.testing.contains(&tag), cx);
             let header = source_header(AppIcon::Rss, name, second, Some(refresh), theme);
             let quota = provider.subscription.as_ref().and_then(|sub| subscription_tiles(sub, now, theme)).map(|el| el.when(updating, |el| el.opacity(0.45)));
-            let delays = delay_tile(&nodes, &m.runtime.probes, Some(test), space, theme).when(updating, |el| el.opacity(0.45));
+            let delays = delay_tile(&nodes, Some(test), space, theme).when(updating, |el| el.opacity(0.45));
             panel("providers-card", "订阅源", theme)
                 .child(header)
                 .children(failed)
@@ -703,7 +703,7 @@ fn providers_card(model: &Entity<Model>, m: &Model, picked: Option<&SharedString
                 .when(!testing, |el| el.on_click(move |_, _, cx| model_.update(cx, |m, cx| m.test_nodes(STATIC, "静态配置", tags.clone(), cx))))
                 .into_any_element();
             let header = source_header(AppIcon::Server, name, second_line(text, muted), Some(test), theme);
-            panel("providers-card", "订阅源", theme).child(header).child(delay_tile(nodes, &m.runtime.probes, None, space, theme))
+            panel("providers-card", "订阅源", theme).child(header).child(delay_tile(nodes, None, space, theme))
         }
     }
 }
@@ -848,13 +848,7 @@ fn legend(counts: [usize; 4], theme: &Theme) -> Div {
 }
 
 /// How many nodes, how many of each delay color, the lowest delay, and one cell per node.
-fn delay_tile(
-    nodes: &[&Item],
-    probes: &BTreeMap<String, Probe>,
-    test: Option<AnyElement>,
-    space: &Rc<Cell<(f32, f32)>>,
-    theme: &Theme,
-) -> Div {
+fn delay_tile(nodes: &[&Item], test: Option<AnyElement>, space: &Rc<Cell<(f32, f32)>>, theme: &Theme) -> Div {
     let muted = theme.muted_foreground;
     let counts = delay_counts(nodes);
     let lowest = nodes.iter().filter_map(|n| n.delay).min();
@@ -893,7 +887,7 @@ fn delay_tile(
                 .min_h(px(16.))
                 .overflow_hidden()
                 .child(measure(space))
-                .children(layout.map(|layout| node_box(layout, nodes, probes, theme))),
+                .children(layout.map(|layout| node_box(layout, nodes, theme))),
         )
 }
 
@@ -942,14 +936,9 @@ fn measure(space: &Rc<Cell<(f32, f32)>>) -> impl IntoElement {
 }
 
 /// The nodes as laid out by [`dashboard::nodes`]: named tiles, cells, or one bar of the delay
-/// colors' shares. A node whose manual test failed is in the bad delay's color.
-fn node_box(layout: Nodes, nodes: &[&Item], probes: &BTreeMap<String, Probe>, theme: &Theme) -> AnyElement {
-    let probe = |node: &Item| if node.delay.is_some() { None } else { probes.get(&node.tag).copied() };
-    let color = |node: &Item| match (node.delay, probe(node)) {
-        (Some(ms), _) => delay_color(ms),
-        (None, Some(Probe::Failed)) => bad_color(),
-        (None, _) => untested_color(theme),
-    };
+/// colors' shares.
+fn node_box(layout: Nodes, nodes: &[&Item], theme: &Theme) -> AnyElement {
+    let color = |node: &Item| node.delay.map_or(untested_color(theme), delay_color);
     let place = |grid: &Grid, i: usize| {
         let (row, column) = (i / grid.columns, i % grid.columns);
         div()
@@ -967,26 +956,8 @@ fn node_box(layout: Nodes, nodes: &[&Item], probes: &BTreeMap<String, Probe>, th
                 .absolute()
                 .size_full()
                 .children(nodes.iter().enumerate().map(|(i, node)| {
-                    let probe = probe(node);
-                    let delay = match (node.delay, probe) {
-                        (Some(d), _) => format!("{d} ms"),
-                        (None, Some(Probe::Running)) => "测速中".to_owned(),
-                        (None, Some(Probe::Failed)) => "Failed".to_owned(),
-                        (None, None) => "—".to_owned(),
-                    };
-                    let delay_ink = match (node.delay, probe) {
-                        (Some(d), _) => delay_color(d),
-                        (None, Some(Probe::Failed)) => bad_color(),
-                        (None, _) => theme.muted_foreground,
-                    };
-                    // While testing, dots stand in for the delay; the label keeps the words.
-                    let readout = |el: Div| {
-                        if probe == Some(Probe::Running) && node.delay.is_none() {
-                            el.child(testing_dots(theme.muted_foreground))
-                        } else {
-                            el.text_color(delay_ink).child(delay.clone())
-                        }
-                    };
+                    let delay = node.delay.map_or_else(|| "未测".to_owned(), |d| format!("{d} ms"));
+                    let delay_ink = node.delay.map_or(theme.muted_foreground, delay_color);
                     let row = place(&grid, i)
                         .id(("node", i))
                         .role(Role::ListItem)
@@ -1016,7 +987,7 @@ fn node_box(layout: Nodes, nodes: &[&Item], probes: &BTreeMap<String, Probe>, th
                                     .text_color(theme.muted_foreground)
                                     .child(node.kind.clone()),
                             )
-                            .child(readout(div().flex_shrink_0().text_xs().font_weight(FontWeight::MEDIUM).font_features(tabular())))
+                            .child(div().flex_shrink_0().text_xs().font_weight(FontWeight::MEDIUM).font_features(tabular()).text_color(delay_ink).child(delay))
                     } else {
                         // Narrow multi-column tile: the name takes the whole width; delay and protocol go under it.
                         row.child(
@@ -1030,7 +1001,7 @@ fn node_box(layout: Nodes, nodes: &[&Item], probes: &BTreeMap<String, Probe>, th
                                         .min_w_0()
                                         .gap_1()
                                         .text_size(px(11.))
-                                        .child(readout(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).font_features(tabular())))
+                                        .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).font_features(tabular()).text_color(delay_ink).child(delay))
                                         .child(div().min_w_0().text_color(theme.muted_foreground).truncate().child(format!("· {}", node.kind))),
                                 ),
                         )
@@ -1045,10 +1016,7 @@ fn node_box(layout: Nodes, nodes: &[&Item], probes: &BTreeMap<String, Probe>, th
                 .absolute()
                 .size_full()
                 .children(nodes.iter().enumerate().map(|(i, node)| {
-                    let (fill, border) = match (node.delay, probe(node)) {
-                        (None, Some(Probe::Failed)) => cell_style(Some(u32::MAX), theme),
-                        (delay, _) => cell_style(delay, theme),
-                    };
+                    let (fill, border) = cell_style(node.delay, theme);
                     place(&grid, i).rounded(radius).bg(fill).when(bordered, |el| el.border_1().border_color(border))
                 }))
                 .into_any_element()

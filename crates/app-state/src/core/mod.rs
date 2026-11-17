@@ -12,10 +12,10 @@ pub mod groups;
 pub mod logs;
 mod providers;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::future::Future;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use core_client::proto;
 use helper_api::proto::CoreState;
@@ -40,12 +40,6 @@ const STATUS_INTERVAL: Duration = Duration::from_secs(1);
 const CONNECTIONS_INTERVAL: Duration = Duration::from_secs(1);
 /// Traffic samples kept for the graph: two minutes.
 pub const HISTORY: usize = 120;
-/// The core's limit on one URL test.
-const URL_TEST_TIMEOUT: Duration = Duration::from_secs(15);
-/// How many members of a group the core tests at once.
-const URL_TEST_BATCH: usize = 10;
-/// Added to a manual test's expected length before its outbounds without a result are settled.
-const URL_TEST_MARGIN: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
@@ -62,8 +56,6 @@ pub struct Snapshot {
     pub modes: Option<Modes>,
     /// Groups and node lists with URL test requests in flight.
     pub testing: BTreeSet<String>,
-    /// Outbounds, by tag, whose last manual URL test has no result yet.
-    pub probes: BTreeMap<String, Probe>,
     /// When the core started, in Unix milliseconds.
     pub started_at: Option<i64>,
 }
@@ -113,8 +105,7 @@ pub struct Group {
 pub struct Item {
     pub tag: String,
     pub kind: String,
-    /// Last URL test in milliseconds; `None` when untested, failed or being tested again (see
-    /// [`Snapshot::probes`]).
+    /// Last URL test in milliseconds; `None` when untested or failed.
     pub delay: Option<u32>,
 }
 
@@ -126,14 +117,6 @@ impl Item {
             kind: item.r#type,
         }
     }
-}
-
-/// A manual URL test without a result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Probe {
-    Running,
-    /// No result by the test's deadline.
-    Failed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,6 +142,7 @@ struct Shared {
 impl Shared {
     fn set_groups(&self, groups: Vec<proto::Group>) {
         let mut local = self.local.lock().unwrap();
+        let local = &mut *local;
         let groups = groups
             .into_iter()
             .map(|g| Group {
@@ -169,82 +153,37 @@ impl Shared {
                 items: g.items.into_iter().map(|i| Item::from_proto(i, &mut local.delays)).collect(),
             })
             .collect();
-        self.publish(&mut local.delays, true, |s| s.groups = groups);
+        self.snapshot.send_modify(|s| s.groups = groups);
     }
 
     fn set_outbounds(&self, outbounds: Vec<proto::GroupItem>) {
         let mut local = self.local.lock().unwrap();
         let outbounds = outbounds.into_iter().map(|i| Item::from_proto(i, &mut local.delays)).collect();
-        self.publish(&mut local.delays, true, |s| s.outbounds = outbounds);
+        self.snapshot.send_modify(|s| s.outbounds = outbounds);
     }
 
     fn set_providers(&self, providers: Vec<proto::OutboundProviderStatus>) {
         let mut local = self.local.lock().unwrap();
         let providers = providers.into_iter().map(|p| Provider::from_proto(p, &mut local.delays)).collect();
-        self.publish(&mut local.delays, true, |s| s.providers = providers);
+        self.snapshot.send_modify(|s| s.providers = providers);
     }
 
-    /// A manual test of `tags` under `key` starts now and is due after `budget`.
-    fn retest(&self, key: &str, tags: &BTreeSet<String>, budget: Duration) {
+    fn retest(&self, key: &str, tags: &BTreeSet<String>) {
+        let now = crate::format::now_ms() / 1000;
         let mut local = self.local.lock().unwrap();
-        local.delays.retest(tags.iter().cloned(), unix_now(), Instant::now() + budget);
-        self.publish(&mut local.delays, true, |s| {
+        local.delays.retest(tags.iter().cloned(), now);
+        self.snapshot.send_modify(|s| {
             s.testing.insert(key.to_owned());
-        });
-    }
-
-    /// Settles the manual tests now due.
-    fn refresh_probes(&self) {
-        let mut local = self.local.lock().unwrap();
-        self.publish(&mut local.delays, false, |_| {});
-    }
-
-    /// The manual tests belonged to the core process that is gone.
-    fn forget_tests(&self) {
-        let mut local = self.local.lock().unwrap();
-        local.delays.forget_trials();
-        self.publish(&mut local.delays, true, |s| s.testing.clear());
-    }
-
-    /// Applies `modify`, then brings every item's delay and the probes in line with `delays`.
-    /// Sends when anything changed, or always when `notify`. The caller holds the lock on
-    /// `delays` until it returns, so concurrent updates publish in order.
-    fn publish(&self, delays: &mut Delays, notify: bool, modify: impl FnOnce(&mut Snapshot)) {
-        let now = Instant::now();
-        delays.settle(now);
-        let probes = delays.probes(now);
-        self.snapshot.send_if_modified(|s| {
-            modify(s);
-            let mut changed = s.probes != probes;
-            s.probes = probes;
             for item in s.groups.iter_mut().flat_map(|g| g.items.iter_mut())
                 .chain(s.providers.iter_mut().flat_map(|p| p.items.iter_mut()))
                 .chain(s.outbounds.iter_mut())
+                .filter(|i| tags.contains(&i.tag))
             {
-                let delay = delays.shown(&item.tag);
-                if item.delay != delay {
-                    item.delay = delay;
-                    changed = true;
-                }
+                item.delay = None;
             }
-            changed || notify
         });
     }
 }
-
-fn unix_now() -> i64 {
-    crate::format::now_ms() / 1000
-}
-
-/// How long a manual test may run before the outbounds without a result are settled: `waves`
-/// rounds of the core's limit on one test, and a margin.
-fn test_budget(waves: usize) -> Duration {
-    URL_TEST_TIMEOUT * waves.max(1) as u32 + URL_TEST_MARGIN
-}
-
-/// The rounds a test of one outbound alone takes: its warm-up request and its measured request
-/// each have the full limit.
-const SINGLE_WAVES: usize = 2;
 
 pub struct Core {
     shared: Arc<Shared>,
@@ -310,15 +249,10 @@ impl Core {
         let shared = self.shared.clone();
         // A group's test covers its members, and the group's own delay is its pick's.
         let mut tested = BTreeSet::from([tag.clone()]);
-        let mut waves = SINGLE_WAVES;
-        {
-            let snapshot = shared.snapshot.borrow();
-            if let Some(group) = snapshot.groups.iter().find(|g| g.tag == tag) {
-                tested.extend(group.items.iter().map(|i| i.tag.clone()));
-                waves = groups::test_waves(&snapshot.groups, &tag, URL_TEST_BATCH);
-            }
+        if let Some(group) = shared.snapshot.borrow().groups.iter().find(|g| g.tag == tag) {
+            tested.extend(group.items.iter().map(|i| i.tag.clone()));
         }
-        self.retest(&tag, &tested, test_budget(waves));
+        shared.retest(&tag, &tested);
         let request = proto::UrlTestRequest { outbound_tag: tag.clone() };
         let call = self.call(move |mut c| async move { c.url_test(request).await });
         async move {
@@ -343,7 +277,7 @@ impl Core {
     /// Tests each node with at most eight requests in flight; streams supply the delays.
     pub fn test_nodes(&self, key: String, tags: Vec<String>) -> impl Future<Output = Result<(), String>> + 'static {
         let shared = self.shared.clone();
-        self.retest(&key, &tags.iter().cloned().collect(), test_budget(SINGLE_WAVES));
+        shared.retest(&key, &tags.iter().cloned().collect());
         let call = self.call(move |client| async move {
             let mut tags = tags.into_iter();
             let mut tasks = tokio::task::JoinSet::new();
@@ -374,9 +308,8 @@ impl Core {
     /// Tests every outbound group and its members without testing shared nodes twice.
     pub fn url_test_all(&self) -> impl Future<Output = Result<(), String>> + 'static {
         let shared = self.shared.clone();
-        let (urltests, leaves, retested, waves) = groups::plan_test_all(&shared.snapshot.borrow().groups, URL_TEST_BATCH);
-        // The URLTest groups and the single outbounds are tested side by side.
-        self.retest(groups::ALL_GROUPS_TEST, &retested, test_budget(waves.max(SINGLE_WAVES)));
+        let (urltests, leaves, retested) = groups::plan_test_all(&shared.snapshot.borrow().groups);
+        shared.retest(groups::ALL_GROUPS_TEST, &retested);
         let call = self.call(move |client| async move {
             let mut tags = urltests.into_iter().chain(leaves);
             let mut tasks = tokio::task::JoinSet::new();
@@ -404,16 +337,6 @@ impl Core {
             });
             result
         }
-    }
-
-    /// Starts a manual test of `tags` and wakes once it is due, to settle it.
-    fn retest(&self, key: &str, tags: &BTreeSet<String>, budget: Duration) {
-        self.shared.retest(key, tags, budget);
-        let shared = self.shared.clone();
-        self.runtime.spawn(async move {
-            tokio::time::sleep(budget).await;
-            shared.refresh_probes();
-        });
     }
 
     pub fn set_mode(&self, mode: String) -> impl Future<Output = Result<(), String>> + 'static {
@@ -493,9 +416,9 @@ async fn follow(
                     shared.logs.send_modify(Logs::reset);
                     shared.local.lock().unwrap().delays = Delays::default();
                 }
-                Phase::Keep => shared.forget_tests(),
+                Phase::Keep => shared.snapshot.send_modify(|s| s.testing.clear()),
                 Phase::Live(target) => {
-                    shared.forget_tests();
+                    shared.snapshot.send_modify(|s| s.testing.clear());
                     session = Some(tokio::spawn(run_session(target.clone(), shared.clone(), client.clone())));
                 }
             }
@@ -723,47 +646,13 @@ mod tests {
             assert_eq!(snapshot.providers[0].items[0].delay, Some(42));
             assert_eq!(snapshot.outbounds[0].delay, Some(42));
         }
-        shared.retest("nodes", &BTreeSet::from(["node".into()]), Duration::from_secs(60));
-        shared.set_outbounds(vec![node.clone()]);
-        {
-            let snapshot = shared.snapshot.borrow();
-            assert!(snapshot.testing.contains("nodes"));
-            assert_eq!(snapshot.groups[0].items[0].delay, None);
-            assert_eq!(snapshot.providers[0].items[0].delay, None);
-            assert_eq!(snapshot.outbounds[0].delay, None);
-            assert_eq!(snapshot.probes, BTreeMap::from([("node".to_owned(), Probe::Running)]));
-        }
-        // Due at once while the core still holds the older result: the test did not run, and the
-        // older result shows again.
-        shared.retest("nodes", &BTreeSet::from(["node".into()]), Duration::ZERO);
-        shared.refresh_probes();
-        {
-            let snapshot = shared.snapshot.borrow();
-            assert_eq!(snapshot.outbounds[0].delay, Some(42));
-            assert_eq!(snapshot.groups[0].items[0].delay, Some(42));
-            assert!(snapshot.probes.is_empty());
-        }
-        // The core dropped the result, then a test due at once: failed.
-        shared.set_outbounds(vec![proto::GroupItem { url_test_delay: 0, url_test_time: 0, ..node.clone() }]);
-        shared.retest("nodes", &BTreeSet::from(["node".into()]), Duration::ZERO);
-        shared.refresh_probes();
-        {
-            let snapshot = shared.snapshot.borrow();
-            assert_eq!(snapshot.outbounds[0].delay, None);
-            assert_eq!(snapshot.probes, BTreeMap::from([("node".to_owned(), Probe::Failed)]));
-        }
-        // The tests belonged to a core that is gone.
-        shared.forget_tests();
-        assert!(shared.snapshot.borrow().probes.is_empty());
-        assert!(shared.snapshot.borrow().testing.is_empty());
-        // A failed test is replaced by a later result.
-        shared.retest("nodes", &BTreeSet::from(["node".into()]), Duration::ZERO);
-        assert_eq!(shared.snapshot.borrow().probes, BTreeMap::from([("node".to_owned(), Probe::Failed)]));
-        let fresh = proto::GroupItem { tag: "node".into(), r#type: "trojan".into(), url_test_delay: 50, url_test_time: unix_now() };
-        shared.set_outbounds(vec![fresh]);
+        shared.retest("nodes", &BTreeSet::from(["node".into()]));
+        shared.set_outbounds(vec![node]);
         let snapshot = shared.snapshot.borrow();
-        assert_eq!(snapshot.outbounds[0].delay, Some(50));
-        assert!(snapshot.probes.is_empty());
+        assert!(snapshot.testing.contains("nodes"));
+        assert_eq!(snapshot.groups[0].items[0].delay, None);
+        assert_eq!(snapshot.providers[0].items[0].delay, None);
+        assert_eq!(snapshot.outbounds[0].delay, None);
     }
 
     fn connected(state: CoreState, api: Option<helper_proto::ApiEndpoint>) -> Connection {
