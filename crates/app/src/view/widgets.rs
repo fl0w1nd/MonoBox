@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use app_state::core::{self as core_state, Rate};
 use app_state::format;
@@ -15,7 +16,7 @@ use gpui_kit::component::{Icon, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnimationExt, App, Background, BoxShadow, Div, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Hsla, InteractiveElement,
+    Animation, AnimationExt, App, Background, BoxShadow, Div, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, SpringAnimation, SpringConfig,
     StatefulInteractiveElement, Styled, TextRun, Window, canvas, div, hsla, linear_color_stop, linear_gradient, px,
 };
@@ -580,6 +581,22 @@ pub fn bad_color() -> Hsla {
 /// A node that has not been tested.
 pub fn untested_color(theme: &Theme) -> Hsla {
     if theme.is_dark() { theme.foreground.opacity(0.25) } else { gpui_kit::rgb(0xcbd5e1).into() }
+}
+
+/// Three dots brightening in turn: a URL test without a result yet.
+pub fn testing_dots(color: Hsla) -> impl IntoElement {
+    h_flex().flex_shrink_0().h(px(12.)).items_center().gap(px(2.5)).children((0..3_usize).map(move |i| {
+        div().size(px(3.5)).rounded_full().bg(color).with_animation(
+            ("testing-dot", i),
+            Animation::new(Duration::from_millis(1200)).repeat(),
+            move |el, t| {
+                // One bump a cycle, each dot a fifth of a cycle after the one before.
+                let phase = (t - i as f32 * 0.2).rem_euclid(1.);
+                let bump = (phase * std::f32::consts::PI).sin().powi(2);
+                el.opacity(0.25 + 0.75 * bump)
+            },
+        )
+    }))
 }
 
 /// Under 800 ms good, under 1500 ms fair, otherwise bad.

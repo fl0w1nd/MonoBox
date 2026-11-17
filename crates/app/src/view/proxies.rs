@@ -25,7 +25,7 @@ use super::widgets::{
     action_button, badge, card, control_border, control_border_hover, control_hover, control_press,
     centered_top, delay_color, focus_halo, good_color, hairline, measure, node_background,
     raised_background, raised_hover, raised_shadow, recessed_border, sky_color, sky_top, tab_key,
-    tabular, tint, tint_ink, untested_color, up_color,
+    tabular, testing_dots, tint, tint_ink, untested_color, up_color, bad_color,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -591,17 +591,21 @@ fn node(
 
     let trailing = match readout {
         DelayReadout::Millis(ms) => delay_label(ms, selected, theme),
-        DelayReadout::Dash => div()
+        DelayReadout::Dash | DelayReadout::Untested => div()
             .flex_shrink_0()
             .text_size(px(11.5))
             .font_features(tabular())
             .text_color(theme.muted_foreground.opacity(0.68))
             .child("—"),
-        DelayReadout::Untested => div()
+        DelayReadout::Testing => div()
             .flex_shrink_0()
-            .text_size(px(11.))
-            .text_color(theme.muted_foreground.opacity(0.74))
-            .child("未测速"),
+            .child(testing_dots(if selected { tint_ink(sky, theme) } else { theme.muted_foreground })),
+        DelayReadout::Failed => div()
+            .flex_shrink_0()
+            .text_size(px(11.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(bad_color())
+            .child("Failed"),
     };
 
     let (model, group_tag, item_tag) = (model.clone(), g.tag.clone(), item.tag.clone());
