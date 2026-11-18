@@ -40,6 +40,32 @@ pub fn downloads() -> PathBuf {
     if downloads.is_dir() { downloads } else { home() }
 }
 
+/// A new, empty folder for a received file opened with its app: under
+/// `<temp>/gpui-box-taildrop`, which the first call of each run clears.
+pub fn taildrop_open_dir() -> std::io::Result<PathBuf> {
+    static CLEARED: std::sync::Once = std::sync::Once::new();
+    let root = std::env::temp_dir().join("gpui-box-taildrop");
+    CLEARED.call_once(|| {
+        let _ = std::fs::remove_dir_all(&root);
+    });
+    fresh_dir(&root)
+}
+
+/// A folder under `root` that did not exist before.
+fn fresh_dir(root: &Path) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(root)?;
+    loop {
+        let mut bytes = [0u8; 8];
+        getrandom::fill(&mut bytes).map_err(|e| std::io::Error::other(e.to_string()))?;
+        let dir = root.join(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>());
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// `path` as shown in the UI: under the home directory as `~/…` on macOS, in full on Windows.
 pub fn shown(path: &Path) -> String {
     match path.strip_prefix(home()) {
@@ -87,6 +113,17 @@ fn lan_ip_to(destination: &str) -> Option<std::net::IpAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_open_gets_a_folder_of_its_own() {
+        let root = tempfile::tempdir().unwrap();
+        let first = fresh_dir(root.path()).unwrap();
+        std::fs::write(first.join("report.txt"), "edited").unwrap();
+        let second = fresh_dir(root.path()).unwrap();
+        assert_ne!(first, second);
+        assert!(std::fs::read_dir(&second).unwrap().next().is_none());
+        assert_eq!(std::fs::read_to_string(first.join("report.txt")).unwrap(), "edited");
+    }
 
     #[test]
     fn lan_probe_returns_interface_address_without_sending_a_datagram() {

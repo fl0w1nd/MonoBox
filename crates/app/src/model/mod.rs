@@ -6,7 +6,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use app_state::core::{Connections, Core, Logs, Snapshot};
+use app_state::core::{Connections, Core, Logs, Snapshot, Tailscale};
 use app_state::events::Events;
 use app_state::last_panic::LastPanic;
 use app_state::proxy_switch::{self, ProxyAction};
@@ -23,6 +23,7 @@ use tokio::sync::watch;
 mod helper;
 mod preview;
 mod profiles;
+mod tailscale;
 mod tools;
 
 pub struct Model {
@@ -44,6 +45,8 @@ pub struct Model {
     /// the views that watch them, without notifying the model.
     pub connections: watch::Receiver<Connections>,
     pub logs: watch::Receiver<Logs>,
+    /// Tailscale endpoints of the running core, and Taildrop sends.
+    pub tailscale: Tailscale,
     /// A command is running; buttons are disabled.
     pub busy: bool,
     /// Quitting waits for the core to stop.
@@ -160,6 +163,13 @@ impl Model {
         mirror(helper.interruptions(), cx, |m, items, _| m.events.set_helper(items.as_ref()));
         mirror(helper.local_interruptions(), cx, |m, items, _| m.events.set_local(&items));
         mirror(core.snapshot(), cx, |m, s, _| m.runtime = s);
+        mirror(core.tailscale(), cx, |m, t, _| {
+            let failures: Vec<(String, String)> = t.new_failures(&m.tailscale).filter_map(|s| Some((s.peer.clone(), s.error.clone()?))).collect();
+            for (peer, error) in failures {
+                m.fail(format!("发送到 {peer}"), error);
+            }
+            m.tailscale = t;
+        });
         let mut settings = profiles.settings();
         // Kept from the first launch on, so a dashboard keeps working across starts.
         let new_secret = settings.overrides.api.secret.is_empty();
@@ -173,6 +183,7 @@ impl Model {
             runtime: Snapshot::default(),
             connections: core.connections(),
             logs: core.logs(),
+            tailscale: Tailscale::default(),
             helper,
             core,
             profiles,

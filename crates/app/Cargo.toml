@@ -13,6 +13,7 @@ app-state = { path = "../app-state" }
 gpui-kit = "=0.8.0"
 helper-api = { path = "../helper-api" }
 logfile = { path = "../logfile" }
+qrcodegen = "1.8"
 resvg = { version = "0.46", default-features = false }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing.workspace = true

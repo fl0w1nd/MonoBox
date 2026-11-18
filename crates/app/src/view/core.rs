@@ -103,7 +103,7 @@ fn confirm_clean(model: Entity<Model>, window: &mut Window, cx: &mut App) {
             .margin_top(centered_top(window, ALERT_HEIGHT))
             .entrance(DialogEntrance::FadeSlide)
             .title(if running { "核心正在运行" } else { "清空工作目录？" })
-            .description("清空节点选择、规则集等缓存，不可撤销")
+            .description("清空工作目录内的节点选择、规则集缓存、Tailscale 登录状态与收到的文件，不可撤销")
             .ok_text(if running { "停止并清空" } else { "清空" })
             .ok_variant(ButtonVariant::Danger)
             .cancel_text("取消")

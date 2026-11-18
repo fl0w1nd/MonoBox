@@ -129,6 +129,20 @@ pub fn ago(ms: i64) -> String {
     }
 }
 
+/// How far `at_ms` is from `now_ms`, roughly: [`ago`] when past, else `1 分钟后`, `3 小时后`,
+/// `5 天后`.
+pub fn relative(now_ms: i64, at_ms: i64) -> String {
+    if at_ms <= now_ms {
+        return ago(now_ms - at_ms);
+    }
+    let minutes = ((at_ms - now_ms) / 60_000).max(1);
+    match minutes {
+        1..60 => format!("{minutes} 分钟后"),
+        60..1440 => format!("{} 小时后", minutes / 60),
+        _ => format!("{} 天后", minutes / 1440),
+    }
+}
+
 /// How long ago a profile was updated: `刚刚更新`, `3 分钟前更新`.
 pub fn updated_ago(ms: i64) -> String {
     format!("{}更新", ago(ms))
@@ -277,6 +291,14 @@ mod tests {
             outbound: "香港 01".into(), outbound_type: "vless".into(), chain: Vec::new(), rule: String::new(),
             process: None, up_total: 0, down_total: 0, up: 0, down: 0,
         }
+    }
+
+    #[test]
+    fn relative_times_read_both_ways() {
+        let now = 10 * 86_400_000;
+        assert_eq!(relative(now, now - 3 * 3_600_000), "3 小时前");
+        assert_eq!(relative(now, now + 20_000), "1 分钟后");
+        assert_eq!(relative(now, now + 2 * 86_400_000 + 5), "2 天后");
     }
 
     #[test]

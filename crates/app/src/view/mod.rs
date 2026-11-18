@@ -1,6 +1,6 @@
 //! The main window: a sidebar of pages (overview, connections, log, tools, proxy groups, network,
-//! profiles, core, system, about) with the core's state at its foot, and the page under a header
-//! with status pills.
+//! profiles, one page for each Tailscale endpoint of the running core, core, system, about) with
+//! the core's state at its foot, and the page under a header with status pills.
 
 mod about;
 mod connections;
@@ -22,6 +22,7 @@ pub(crate) mod quit;
 mod preview;
 mod summary;
 mod system;
+mod tailscale;
 mod tools;
 pub(crate) mod widgets;
 
@@ -48,6 +49,7 @@ use self::logs::LogsView;
 use self::picker::{Picker, PickerItem};
 use self::preview::{Host, PreviewView};
 use self::proxies::ProxiesView;
+use self::tailscale::TailscaleView;
 use self::tools::ToolsView;
 use self::widgets::{Pressable, pill};
 use crate::assets::AppIcon;
@@ -110,12 +112,14 @@ pub(crate) enum Page {
     Proxies,
     Profiles,
     Network,
+    /// The Tailscale endpoint [`TailscaleView`] shows.
+    Tailscale,
     Core,
     System,
     About,
 }
 
-const PAGES: usize = 10;
+const PAGES: usize = 11;
 
 impl Page {
     fn title(self) -> &'static str {
@@ -127,6 +131,7 @@ impl Page {
             Page::Proxies => "策略组",
             Page::Profiles => "配置",
             Page::Network => "网络",
+            Page::Tailscale => "Tailscale",
             Page::Core => "核心",
             Page::System => "系统",
             Page::About => "关于",
@@ -149,6 +154,8 @@ impl Page {
             (Page::Profiles, true) => AppIcon::ProfilesActive,
             (Page::Network, false) => AppIcon::Network,
             (Page::Network, true) => AppIcon::NetworkActive,
+            (Page::Tailscale, false) => AppIcon::Tailscale,
+            (Page::Tailscale, true) => AppIcon::TailscaleActive,
             (Page::Core, false) => AppIcon::Core,
             (Page::Core, true) => AppIcon::CoreActive,
             (Page::System, false) => AppIcon::System,
@@ -160,12 +167,19 @@ impl Page {
     }
 }
 
-/// The sidebar's sections.
+/// The sidebar's sections; the running core's Tailscale endpoints follow the proxy pages.
 const NAV: [(&str, &[Page]); 3] = [
     ("活动", &[Page::Overview, Page::Connections, Page::Logs, Page::Tools]),
     ("代理", &[Page::Proxies, Page::Network, Page::Profiles]),
     ("设置", &[Page::Core, Page::System, Page::About]),
 ];
+
+/// A sidebar row: a page, and for [`Page::Tailscale`] the endpoint's tag.
+#[derive(Clone, PartialEq, Eq)]
+struct Entry {
+    page: Page,
+    endpoint: Option<SharedString>,
+}
 
 pub struct MainView {
     model: Entity<Model>,
@@ -175,6 +189,7 @@ pub struct MainView {
     logs: Entity<LogsView>,
     proxies: Entity<ProxiesView>,
     tools: Entity<ToolsView>,
+    tailscale: Entity<TailscaleView>,
     network_inputs: network::Inputs,
     /// The selected profile's contents, on the overview while stopped and on the profiles page.
     preview: Entity<PreviewView>,
@@ -195,6 +210,17 @@ pub struct MainView {
 impl MainView {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
+        // An endpoint's page closes when the endpoint goes.
+        cx.observe_in(&model, window, |this, model, window, cx| {
+            if this.page != Page::Tailscale {
+                return;
+            }
+            let shown = this.tailscale.read(cx).endpoint().map(str::to_owned);
+            if shown.is_none_or(|tag| model.read(cx).tailscale.endpoint(&tag).is_none()) {
+                this.show_page(Page::Overview, window, cx);
+            }
+        })
+        .detach();
         let mut connections = model.read(cx).connections.clone();
         cx.spawn(async move |this, cx| {
             while connections.changed().await.is_ok() {
@@ -214,11 +240,12 @@ impl MainView {
         let logs = cx.new(|cx| LogsView::new(model.clone(), window, cx));
         let proxies = cx.new(|cx| ProxiesView::new(model.clone(), window, cx));
         let tools = cx.new(|cx| ToolsView::new(model.clone(), window, cx));
+        let tailscale = cx.new(|cx| TailscaleView::new(model.clone(), window, cx));
         let network_inputs = network::Inputs::new(&model, window, cx);
         let preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Overview, cx));
         let profile_preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Profiles, cx));
         Self {
-            model, page: Page::Overview, top_by: TopBy::Host, connections, logs, proxies, tools, network_inputs, preview, profile_preview,
+            model, page: Page::Overview, top_by: TopBy::Host, connections, logs, proxies, tools, tailscale, network_inputs, preview, profile_preview,
             groups_scroll: ScrollHandle::new(), providers_scroll: ScrollHandle::new(), provider: None,
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             nav_focus: Default::default(), mode_focus: Default::default(), profile_rows: Default::default(),
@@ -233,6 +260,7 @@ impl MainView {
         }
         window.blur(cx);
         self.page = page;
+        self.tailscale.update(cx, |view, cx| view.set_shown(page == Page::Tailscale, cx));
         self.visible_pages.retain(|&p| p != page);
         self.visible_pages.push(page);
         self.page_transition = Some(cx.spawn(async move |this, cx| {
@@ -244,6 +272,19 @@ impl MainView {
             }).ok();
         }));
         cx.notify();
+    }
+
+    /// The sidebar row of the page shown.
+    fn current_entry(&self, cx: &gpui_kit::App) -> Entry {
+        let endpoint = (self.page == Page::Tailscale).then(|| self.tailscale.read(cx).endpoint().map(|tag| SharedString::from(tag.to_owned()))).flatten();
+        Entry { page: self.page, endpoint }
+    }
+
+    fn show_entry(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tag) = &entry.endpoint {
+            self.tailscale.update(cx, |view, cx| view.show(tag.to_string(), cx));
+        }
+        self.show_page(entry.page, window, cx);
     }
 }
 
@@ -349,6 +390,38 @@ pub(crate) fn profile_picker(id: &'static str, model: &Entity<Model>, m: &Model,
     }))
 }
 
+/// What waits on an endpoint's page: a Taildrop send that failed, else the files received and not
+/// yet seen.
+fn tailscale_notice(m: &Model, tag: &str, theme: &Theme) -> Option<AnyElement> {
+    let (text, color) = if m.tailscale.send_failed(tag) {
+        ("!".to_owned(), widgets::bad_color())
+    } else {
+        let unread = m.tailscale.endpoint(tag)?.unread_files;
+        if unread == 0 {
+            return None;
+        }
+        (unread.to_string(), theme.primary)
+    };
+    Some(
+        div()
+            .flex_shrink_0()
+            .h(px(16.))
+            .min_w(px(16.))
+            .px(px(5.))
+            .rounded_full()
+            .bg(color)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(10.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .font_features(widgets::tabular())
+            .text_color(gpui_kit::white())
+            .child(text)
+            .into_any_element(),
+    )
+}
+
 /// The sidebar's one-line status: text, dot color, and the page that fixes it when the helper
 /// needs attention.
 fn core_badge(connection: &Connection, theme: &Theme) -> (&'static str, Hsla, Option<Page>) {
@@ -364,30 +437,49 @@ fn core_badge(connection: &Connection, theme: &Theme) -> (&'static str, Hsla, Op
 
 impl MainView {
     fn sidebar(&self, m: &Model, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
-        let all: Rc<[Page]> = NAV.iter().flat_map(|(_, pages)| pages.iter().copied()).collect();
-        let focus = self.nav_focus.handles(all.len(), all.iter().position(|&p| p == self.page).unwrap_or(0), cx);
+        let endpoints = &m.tailscale.endpoints;
+        let sections: Vec<(&str, Vec<Entry>)> = NAV
+            .iter()
+            .map(|&(section, pages)| {
+                let mut entries: Vec<Entry> = pages.iter().map(|&page| Entry { page, endpoint: None }).collect();
+                if pages.contains(&Page::Proxies) {
+                    entries.extend(endpoints.iter().map(|e| Entry { page: Page::Tailscale, endpoint: Some(e.tag.clone().into()) }));
+                }
+                (section, entries)
+            })
+            .collect();
+        let current = self.current_entry(cx);
+        let all: Rc<[Entry]> = sections.iter().flat_map(|(_, entries)| entries.iter().cloned()).collect();
+        let focus = self.nav_focus.handles(all.len(), all.iter().position(|e| *e == current).unwrap_or(0), cx);
         let ring = theme.ring;
-        let nav = NAV.iter().map(|(section, pages)| {
-            let (all, focus) = (all.clone(), focus.clone());
+        let several = endpoints.len() > 1;
+        let nav = sections.into_iter().map(|(section, entries)| {
+            let (all, focus, current) = (all.clone(), focus.clone(), current.clone());
             v_flex()
                 .gap_0p5()
-                .child(div().px_2().pb_1().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(*section))
-                .children(pages.iter().map(move |&page| {
-                    let active = self.page == page;
-                    let index = all.iter().position(|&p| p == page).unwrap_or(0);
+                .child(div().px_2().pb_1().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(section))
+                .children(entries.into_iter().map(move |entry| {
+                    let page = entry.page;
+                    let active = entry == current;
+                    let index = all.iter().position(|e| *e == entry).unwrap_or(0);
                     let (all, keys) = (all.clone(), focus.clone());
+                    let (id, label): (SharedString, SharedString) = match &entry.endpoint {
+                        Some(tag) => (format!("tailscale-{tag}").into(), if several { tag.clone() } else { page.title().into() }),
+                        None => (page.title().into(), page.title().into()),
+                    };
+                    let notice = entry.endpoint.as_ref().and_then(|tag| tailscale_notice(m, tag, theme));
                     h_flex()
-                        .id(page.title())
+                        .id(id)
                         .track_focus(&focus[index])
                         .focus_visible(move |s| s.shadow(widgets::focus_halo(ring)))
                         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                             let Some(next) = widgets::tab_key(&event.keystroke.key, index, all.len(), true) else { return };
-                            this.show_page(all[next], window, cx);
+                            this.show_entry(&all[next], window, cx);
                             window.focus(&keys[next], cx);
                             cx.stop_propagation();
                         }))
                         .role(Role::Tab)
-                        .aria_label(page.title())
+                        .aria_label(label.clone())
                         .aria_selected(active)
                         .relative()
                         .h(px(36.))
@@ -404,7 +496,7 @@ impl MainView {
                         )
                         .when(!active, |el| el.hover(|s| s.bg(widgets::control_hover(theme))))
                         .active(|s| s.bg(widgets::control_press(theme)))
-                        .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
+                        .on_click(cx.listener(move |this, _, window, cx| this.show_entry(&entry, window, cx)))
                         .child(
                             div()
                                 .text_color(if active { theme.foreground } else { theme.muted_foreground })
@@ -413,14 +505,17 @@ impl MainView {
                         .child(
                             div()
                                 .flex_1()
+                                .min_w_0()
+                                .truncate()
                                 .when(active, |el| el.font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground))
                                 .when(!active, |el| el.text_color(theme.foreground.opacity(0.84)))
-                                .child(page.title()),
+                                .child(label),
                         )
                         // The installed core differs from the bundled one.
                         .when(page == Page::System && m.connected() && m.core_outdated, |el| {
                             el.child(div().size(px(7.)).mr_1().rounded_full().bg(theme.primary))
                         })
+                        .children(notice)
                 }))
         });
 
@@ -436,8 +531,8 @@ impl MainView {
             .pb_3()
             .gap_5()
             .text_color(theme.sidebar_foreground)
-            .children(nav)
-            .child(div().flex_1())
+            // Scrolls when the entries outgrow the window; the status stays at the bottom.
+            .child(v_flex().id("sidebar-nav").flex_1().min_h_0().gap_5().overflow_y_scroll().children(nav))
             .child(self.status_footer(m, theme, cx))
     }
 
@@ -473,7 +568,7 @@ impl MainView {
     }
 
     /// Page title, and on the right the tun and system proxy switches.
-    fn page_header(&self, page: Page, m: &Model, theme: &Theme) -> impl IntoElement {
+    fn page_header(&self, page: Page, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {
         let on = m.system_proxy_on();
         let shown = m.proxy_shown();
         let proxy_tone = match shown {
@@ -537,9 +632,17 @@ impl MainView {
 
         h_flex()
             .gap_2()
-            .child(div().flex_1().min_w_0().text_2xl().font_weight(FontWeight::BOLD).child(page.title()))
+            .child(div().flex_1().min_w_0().truncate().text_2xl().font_weight(FontWeight::BOLD).child(self.title(page, m, cx)))
             .children(m.connected().then_some(tun_pill))
             .children(m.connected().then_some(proxy_pill))
+    }
+
+    /// A page's title; with more than one Tailscale endpoint, an endpoint's page names it.
+    fn title(&self, page: Page, m: &Model, cx: &gpui_kit::App) -> SharedString {
+        match self.tailscale.read(cx).endpoint() {
+            Some(tag) if page == Page::Tailscale && m.tailscale.endpoints.len() > 1 => format!("Tailscale · {tag}").into(),
+            _ => page.title().into(),
+        }
     }
 
     /// The last action's result, floating at the bottom right of the page.
@@ -637,6 +740,7 @@ impl Render for MainView {
                 Page::Logs => self.logs.clone().into_any_element(),
                 Page::Tools => scrolling(page, self.tools.clone().into_any_element()),
                 Page::Proxies => self.proxies.clone().into_any_element(),
+                Page::Tailscale => self.tailscale.clone().into_any_element(),
                 Page::Profiles => {
                     let content = profiles::profiles(&self.model, m, &self.profile_preview, &self.profile_rows, theme, window, cx);
                     // An open page scrolls itself. It takes the scroller's id: element state is keyed by
@@ -660,8 +764,8 @@ impl Render for MainView {
                     window.blur(cx);
                     cx.stop_propagation();
                 }))
-                .child(self.page_header(page, m, theme))
-                .child(div().flex_1().min_h_0().when(matches!(page, Page::Connections | Page::Logs | Page::Proxies), |el| el.pb_5()).child(content))
+                .child(self.page_header(page, m, theme, cx))
+                .child(div().flex_1().min_h_0().when(matches!(page, Page::Connections | Page::Logs | Page::Proxies | Page::Tailscale), |el| el.pb_5()).child(content))
                 .with_spring(("page-fade", page as usize), SpringAnimation::new(widgets::ui_spring())
                     .to(if active { 1.0_f32 } else { 0. })
                     .from(if self.page_transition.is_some() { 0. } else { 1. }),

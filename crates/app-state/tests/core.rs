@@ -292,7 +292,7 @@ fn the_built_in_profile_with_tun_on_passes_check() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn runs_network_tests_through_a_real_core() {
+async fn runs_tests_and_force_relay_through_a_real_core() {
     let Some(binary) = binary() else {
         return;
     };
@@ -309,8 +309,14 @@ async fn runs_network_tests_through_a_real_core() {
     assert_eq!(ended.error.as_deref(), Some("核心未运行"));
 
     connection_tx.send_replace(connected(CoreState::Started, 1, Some((api_port, "s3cret"))));
-    let mut snapshot = core.snapshot();
-    wait_for(&mut snapshot, "the core's session", |s| s.started_at).await;
+    let mut tailscale = core.tailscale();
+    // The profile has no endpoint; the core offers force relay, off.
+    assert_eq!(wait_for(&mut tailscale, "force relay", |t| t.force_relay).await, false);
+    assert!(tailscale.borrow().endpoints.is_empty());
+    core.set_force_relay(true).await.unwrap();
+    wait_for(&mut tailscale, "force relay on", |t| (t.force_relay == Some(true)).then_some(())).await;
+    core.set_force_relay(false).await.unwrap();
+    wait_for(&mut tailscale, "force relay off", |t| (t.force_relay == Some(false)).then_some(())).await;
 
     // A STUN server that tells the address but not the NAT's behavior. Named by host: the core
     // fails to send to a server given by IP address on macOS.
@@ -332,4 +338,8 @@ async fn runs_network_tests_through_a_real_core() {
     live.stop();
     let stopped = live.get().clone();
     assert!(!stopped.running && stopped.error.is_none(), "{stopped:#?}");
+
+    // The core goes away: Tailscale clears.
+    connection_tx.send_replace(connected(CoreState::Stopped, 1, None));
+    wait_for(&mut tailscale, "cleared", |t| (*t == app_state::core::Tailscale::default()).then_some(())).await;
 }

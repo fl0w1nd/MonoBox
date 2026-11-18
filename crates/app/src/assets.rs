@@ -109,9 +109,20 @@ app_icons! {
     ExternalLink => "external-link",
     Tools => "tools",
     ToolsActive => "tools-active",
+    Tailscale => "tailscale",
+    TailscaleActive => "tailscale-active",
     Gauge => "gauge",
     ArrowsLeftRight => "arrows-left-right",
+    QrCode => "qr-code",
+    SignOut => "sign-out",
     Stop => "stop",
+    File => "file",
+    FileArrowUp => "file-arrow-up",
+    Save => "save",
+    Desktop => "desktop",
+    DeviceMobile => "device-mobile",
+    TrayArrowDown => "tray-arrow-down",
+    Signpost => "signpost",
 }
 
 impl IconNamed for AppIcon {
