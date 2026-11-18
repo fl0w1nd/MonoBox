@@ -3,8 +3,9 @@
 //! On macOS the child stays in helperd's process group (no setsid / process_group), so launchd
 //! kills it together with helperd. On Windows it runs in a job object of its own with
 //! KILL_ON_JOB_CLOSE, which helperd holds: the system ends the core when helperd's handle closes,
-//! however helperd exits. Its stderr is kept as a short tail for exit reports; the full log goes
-//! through `tracing` and, once running, the API.
+//! however helperd exits. Its output is kept as a short tail for exit reports, or from the Go
+//! runtime's crash header on once one appears; the full log goes through `tracing` and, once
+//! running, the API.
 
 use std::collections::VecDeque;
 #[cfg(target_os = "macos")]
@@ -19,7 +20,9 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 
-const STDERR_TAIL_LINES: usize = 20;
+const TAIL_LINES: usize = 20;
+/// Cap on what is kept from a crash header on: the message and the crashing goroutine come first.
+const CRASH_BYTES: usize = 16 * 1024;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -112,7 +115,7 @@ impl CoreLauncher for SingBox {
                 return Err(format!("核心放入 job object 失败：{error}"));
             }
         };
-        let tail = Arc::new(Mutex::new(VecDeque::new()));
+        let tail = Arc::new(Mutex::new(Tail::default()));
         let readers = [
             child.stdout.take().map(|out| tokio::spawn(read_lines(out, pid, tail.clone()))),
             child.stderr.take().map(|err| tokio::spawn(read_lines(err, pid, tail.clone()))),
@@ -137,23 +140,57 @@ impl CoreLauncher for SingBox {
     }
 }
 
-/// Forwards core output to tracing and keeps the last lines.
-async fn read_lines(stream: impl AsyncRead + Unpin, pid: u32, tail: Arc<Mutex<VecDeque<String>>>) {
+/// Forwards core output to tracing and keeps its tail.
+async fn read_lines(stream: impl AsyncRead + Unpin, pid: u32, tail: Arc<Mutex<Tail>>) {
     let mut lines = BufReader::new(stream).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         tracing::info!(target: "core", pid, "{line}");
-        let mut tail = tail.lock().unwrap();
-        if tail.len() == STDERR_TAIL_LINES {
-            tail.pop_front();
-        }
-        tail.push_back(line);
+        tail.lock().unwrap().push(line);
     }
+}
+
+/// The last lines of core output. From a Go runtime crash header on, the lines stop rolling and
+/// everything after the header is kept up to [`CRASH_BYTES`], so the panic message survives the
+/// stack that follows it.
+#[derive(Default)]
+struct Tail {
+    lines: VecDeque<String>,
+    /// Bytes kept from the crash header on; `None` before one.
+    crash: Option<usize>,
+}
+
+impl Tail {
+    fn push(&mut self, line: String) {
+        match &mut self.crash {
+            None if crash_header(&line) => self.crash = Some(line.len()),
+            None if self.lines.len() == TAIL_LINES => _ = self.lines.pop_front(),
+            None => {}
+            Some(bytes) if *bytes >= CRASH_BYTES => return,
+            Some(bytes) => *bytes += line.len() + 1,
+        }
+        self.lines.push_back(line);
+    }
+
+    fn text(&self) -> String {
+        self.lines.iter().map(String::as_str).collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// The first line of a Go runtime crash report: `panic: …`, `fatal error: …`, or a signal the
+/// runtime does not turn into a panic (`SIGSEGV: segmentation violation`).
+fn crash_header(line: &str) -> bool {
+    if line.starts_with("panic: ") || line.starts_with("fatal error: ") {
+        return true;
+    }
+    line.strip_prefix("SIG")
+        .and_then(|rest| rest.split_once(": "))
+        .is_some_and(|(name, _)| !name.is_empty() && name.bytes().all(|b| b.is_ascii_uppercase()))
 }
 
 pub struct SingBoxProcess {
     child: Child,
     pid: u32,
-    tail: Arc<Mutex<VecDeque<String>>>,
+    tail: Arc<Mutex<Tail>>,
     readers: [Option<JoinHandle<()>>; 2],
     exit: Option<ExitInfo>,
     #[cfg(windows)]
@@ -175,7 +212,7 @@ impl CoreProcess for SingBoxProcess {
         for reader in self.readers.iter_mut().filter_map(Option::take) {
             let _ = tokio::time::timeout(Duration::from_millis(500), reader).await;
         }
-        let tail = self.tail.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n");
+        let tail = self.tail.lock().unwrap().text();
         let exit = match status {
             Ok(status) => {
                 #[cfg(target_os = "macos")]
@@ -290,6 +327,58 @@ mod job {
             // SAFETY: the handle came from CreateJobObjectW and is closed once.
             unsafe { CloseHandle(self.0) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tail_tests {
+    use super::*;
+
+    fn tail(lines: impl IntoIterator<Item = String>) -> String {
+        let mut tail = Tail::default();
+        lines.into_iter().for_each(|line| tail.push(line));
+        tail.text()
+    }
+
+    #[test]
+    fn rolls_the_last_lines() {
+        let text = tail((0..30).map(|i| format!("line {i}")));
+        assert_eq!(text.lines().count(), TAIL_LINES);
+        assert!(text.starts_with("line 10\n") && text.ends_with("line 29"));
+    }
+
+    #[test]
+    fn keeps_a_panic_message_ahead_of_its_stack() {
+        let log = (0..25).map(|i| format!("log {i}"));
+        let report = ["panic: runtime error: index out of range [3] with length 3".to_owned(), String::new()]
+            .into_iter()
+            .chain((0..60).map(|i| format!("\tframe {i}")));
+        let text = tail(log.chain(report));
+        assert!(text.starts_with("log 5\n"), "the lines before the header stay as context");
+        assert!(text.contains("\npanic: runtime error"));
+        assert!(text.ends_with("\tframe 59"));
+    }
+
+    #[test]
+    fn caps_a_long_report_at_its_start() {
+        let header = std::iter::once("fatal error: concurrent map writes".to_owned());
+        let report = header.chain((0..10_000).map(|i| format!("goroutine {i} [select]:")));
+        let text = tail(report);
+        assert!(text.starts_with("fatal error: concurrent map writes\n"));
+        assert!(text.len() <= CRASH_BYTES + 64);
+        assert!(text.contains("goroutine 0 ") && !text.contains("goroutine 9999 "));
+    }
+
+    #[test]
+    fn recognizes_crash_headers() {
+        assert!(crash_header("panic: boom"));
+        assert!(crash_header("fatal error: out of memory"));
+        assert!(crash_header("SIGSEGV: segmentation violation"));
+        assert!(crash_header("SIGABRT: abort"));
+        assert!(!crash_header("[signal SIGSEGV: segmentation violation code=0x2 addr=0x0 pc=0x0]"));
+        assert!(!crash_header("+0800 2026-01-01 00:00:00 ERROR panic: recovered"));
+        assert!(!crash_header("SIG: nothing"));
+        assert!(!crash_header("SIGNAL received: hup"));
     }
 }
 

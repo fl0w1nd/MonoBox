@@ -43,7 +43,8 @@ use crate::state_file::JsonFile;
 pub struct ExitInfo {
     pub code: Option<i32>,
     pub signal: Option<i32>,
-    /// Last lines of stderr: startup errors never reach the API.
+    /// Last lines of the core's output, or its Go crash report from the header on: startup errors
+    /// and crashes never reach the API.
     pub stderr_tail: String,
 }
 
