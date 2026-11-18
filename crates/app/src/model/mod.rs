@@ -23,6 +23,7 @@ use tokio::sync::watch;
 mod helper;
 mod preview;
 mod profiles;
+mod tools;
 
 pub struct Model {
     helper: Helper,

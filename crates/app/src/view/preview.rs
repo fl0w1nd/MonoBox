@@ -1132,15 +1132,5 @@ fn chip(id: impl Into<gpui_kit::ElementId>, color: Option<Hsla>, name: SharedStr
 
 /// What went wrong, under the strip.
 pub(super) fn problem(label: &'static str, text: &str, theme: &Theme) -> AnyElement {
-    let danger: Hsla = theme.danger;
-    v_flex()
-        .mx_4()
-        .mb_3()
-        .p_3()
-        .gap_1()
-        .rounded(px(super::widgets::TILE_RADIUS))
-        .bg(super::widgets::alert_fill(danger))
-        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(danger).child(label))
-        .child(div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.foreground.opacity(0.8)).whitespace_normal().child(text.to_owned()))
-        .into_any_element()
+    super::widgets::failure(label, text.to_owned(), theme).mx_4().mb_3().into_any_element()
 }

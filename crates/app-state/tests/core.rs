@@ -43,6 +43,31 @@ fn http_204(port: u16) {
     });
 }
 
+/// Answers STUN binding requests with the sender's address and nothing else, so a client can
+/// learn its address but not how the NAT behaves.
+fn stun_server() -> u16 {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = socket.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let mut buf = [0; 1500];
+        while let Ok((n, from)) = socket.recv_from(&mut buf) {
+            let std::net::SocketAddr::V4(from) = from else { continue };
+            if n < 20 || buf[..2] != [0x00, 0x01] {
+                continue;
+            }
+            // Binding success, 12 bytes of attributes, the request's cookie and transaction.
+            let mut reply = vec![0x01, 0x01, 0x00, 0x0c];
+            reply.extend_from_slice(&buf[4..20]);
+            // XOR-MAPPED-ADDRESS, IPv4.
+            reply.extend_from_slice(&[0x00, 0x20, 0x00, 0x08, 0x00, 0x01]);
+            reply.extend_from_slice(&(from.port() ^ 0x2112).to_be_bytes());
+            reply.extend_from_slice(&(u32::from(*from.ip()) ^ 0x2112_a442).to_be_bytes());
+            let _ = socket.send_to(&reply, from);
+        }
+    });
+    port
+}
+
 struct Running {
     child: Child,
     _dir: tempfile::TempDir,
@@ -108,8 +133,10 @@ async fn wait_for<T, R>(rx: &mut watch::Receiver<T>, what: &str, find: impl Fn(&
         if let Some(found) = find(&rx.borrow_and_update()) {
             return found;
         }
-        if tokio::time::timeout_at(deadline, rx.changed()).await.is_err() {
-            panic!("timed out waiting for {what}");
+        match tokio::time::timeout_at(deadline, rx.changed()).await {
+            Err(_) => panic!("timed out waiting for {what}"),
+            Ok(Err(_)) => panic!("closed while waiting for {what}"),
+            Ok(Ok(())) => {}
         }
     }
 }
@@ -262,4 +289,47 @@ fn the_built_in_profile_with_tun_on_passes_check() {
     let check = Command::new(binary).arg("check").arg("-c").arg(&path).current_dir(dir.path()).output().unwrap();
     assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
     assert!(check.stderr.is_empty(), "no warnings: {}", String::from_utf8_lossy(&check.stderr));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_network_tests_through_a_real_core() {
+    let Some(binary) = binary() else {
+        return;
+    };
+    let (api_port, mixed_port, test_port) = (free_port(), free_port(), free_port());
+    let _core = start_core(&binary, api_port, mixed_port, test_port);
+    http_204(test_port);
+    let (connection_tx, connection) = watch::channel(Connection::Connecting);
+    let core = Core::spawn(&tokio::runtime::Handle::current(), connection);
+
+    // Without a core a test ends at once, saying so.
+    let live = core.stun("127.0.0.1:1".into(), String::new());
+    let mut stun = live.subscribe();
+    let ended = wait_for(&mut stun, "no core", |t| (!t.running).then(|| t.clone())).await;
+    assert_eq!(ended.error.as_deref(), Some("核心未运行"));
+
+    connection_tx.send_replace(connected(CoreState::Started, 1, Some((api_port, "s3cret"))));
+    let mut snapshot = core.snapshot();
+    wait_for(&mut snapshot, "the core's session", |s| s.started_at).await;
+
+    // A STUN server that tells the address but not the NAT's behavior. Named by host: the core
+    // fails to send to a server given by IP address on macOS.
+    let live = core.stun(format!("localhost:{}", stun_server()), "a".into());
+    let mut stun = live.subscribe();
+    let done = wait_for(&mut stun, "STUN result", |t| (!t.running).then(|| t.clone())).await;
+    assert_eq!(done.error, None, "{done:#?}");
+    assert!(done.address.starts_with("127.0.0.1:"), "{done:#?}");
+    assert_eq!((done.nat_detectable, done.mapping, done.filtering), (Some(false), None, None));
+
+    // A configuration URL that answers with nothing fails the network quality test.
+    let live = core.network_quality(format!("http://127.0.0.1:{test_port}/"), String::new(), 20, false, false);
+    let mut quality = live.subscribe();
+    let failed = wait_for(&mut quality, "network quality failure", |t| (!t.running).then(|| t.clone())).await;
+    assert!(failed.error.is_some() && failed.accuracy.is_none(), "{failed:#?}");
+
+    // Stopping a test ends it and keeps what it showed.
+    let live = core.stun("192.0.2.1:3478".into(), String::new());
+    live.stop();
+    let stopped = live.get().clone();
+    assert!(!stopped.running && stopped.error.is_none(), "{stopped:#?}");
 }

@@ -1,6 +1,6 @@
-//! The main window: a sidebar of pages (overview, connections, log, proxy groups, profiles,
-//! network, core, system, about) with the core's controls at its foot, and the page under a header with status
-//! pills.
+//! The main window: a sidebar of pages (overview, connections, log, tools, proxy groups, network,
+//! profiles, core, system, about) with the core's state at its foot, and the page under a header
+//! with status pills.
 
 mod about;
 mod connections;
@@ -22,13 +22,16 @@ pub(crate) mod quit;
 mod preview;
 mod summary;
 mod system;
+mod tools;
 pub(crate) mod widgets;
 
+use std::ops::Deref;
 use std::rc::Rc;
 use std::time::Duration;
 
 use app_state::format;
 use app_state::core::connections::TopBy;
+use app_state::core::{Ends, Live};
 use app_state::helper::{Connection, Health};
 use app_state::proxy_switch::Shown;
 use gpui_kit::component::tooltip::Tooltip;
@@ -45,6 +48,7 @@ use self::logs::LogsView;
 use self::picker::{Picker, PickerItem};
 use self::preview::{Host, PreviewView};
 use self::proxies::ProxiesView;
+use self::tools::ToolsView;
 use self::widgets::{Pressable, pill};
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -68,11 +72,41 @@ pub(crate) fn init(cx: &mut gpui_kit::App) {
     proxies::init(cx);
 }
 
+/// A stream from the core that a view shows: it runs while held, and redraws the view as it
+/// changes.
+pub(crate) struct Followed<T> {
+    live: Live<T>,
+    _redraw: Task<()>,
+}
+
+impl<T: Ends + Send + Sync + 'static> Followed<T> {
+    pub fn new<V: 'static>(live: Live<T>, cx: &mut Context<V>) -> Self {
+        let mut changes = live.subscribe();
+        let redraw = cx.spawn(async move |this, cx| {
+            while changes.changed().await.is_ok() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        });
+        Self { live, _redraw: redraw }
+    }
+}
+
+impl<T> Deref for Followed<T> {
+    type Target = Live<T>;
+
+    fn deref(&self) -> &Live<T> {
+        &self.live
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Page {
     Overview,
     Connections,
     Logs,
+    Tools,
     Proxies,
     Profiles,
     Network,
@@ -81,12 +115,15 @@ pub(crate) enum Page {
     About,
 }
 
+const PAGES: usize = 10;
+
 impl Page {
     fn title(self) -> &'static str {
         match self {
             Page::Overview => "概览",
             Page::Connections => "连接",
             Page::Logs => "日志",
+            Page::Tools => "工具",
             Page::Proxies => "策略组",
             Page::Profiles => "配置",
             Page::Network => "网络",
@@ -104,6 +141,8 @@ impl Page {
             (Page::Connections, true) => AppIcon::ConnectionsActive,
             (Page::Logs, false) => AppIcon::Logs,
             (Page::Logs, true) => AppIcon::LogsActive,
+            (Page::Tools, false) => AppIcon::Tools,
+            (Page::Tools, true) => AppIcon::ToolsActive,
             (Page::Proxies, false) => AppIcon::Proxies,
             (Page::Proxies, true) => AppIcon::ProxiesActive,
             (Page::Profiles, false) => AppIcon::Profiles,
@@ -123,7 +162,7 @@ impl Page {
 
 /// The sidebar's sections.
 const NAV: [(&str, &[Page]); 3] = [
-    ("活动", &[Page::Overview, Page::Connections, Page::Logs]),
+    ("活动", &[Page::Overview, Page::Connections, Page::Logs, Page::Tools]),
     ("代理", &[Page::Proxies, Page::Network, Page::Profiles]),
     ("设置", &[Page::Core, Page::System, Page::About]),
 ];
@@ -135,6 +174,7 @@ pub struct MainView {
     connections: Entity<ConnectionsView>,
     logs: Entity<LogsView>,
     proxies: Entity<ProxiesView>,
+    tools: Entity<ToolsView>,
     network_inputs: network::Inputs,
     /// The selected profile's contents, on the overview while stopped and on the profiles page.
     preview: Entity<PreviewView>,
@@ -143,7 +183,7 @@ pub struct MainView {
     pub(crate) providers_scroll: ScrollHandle,
     /// The source picked on the overview's providers card.
     pub(crate) provider: Option<SharedString>,
-    page_scroll: [ScrollHandle; 9],
+    page_scroll: [ScrollHandle; PAGES],
     nav_focus: widgets::TabFocus,
     /// The overview's mode tabs.
     mode_focus: widgets::TabFocus,
@@ -173,11 +213,12 @@ impl MainView {
         let connections = cx.new(|cx| ConnectionsView::new(model.clone(), window, cx));
         let logs = cx.new(|cx| LogsView::new(model.clone(), window, cx));
         let proxies = cx.new(|cx| ProxiesView::new(model.clone(), window, cx));
+        let tools = cx.new(|cx| ToolsView::new(model.clone(), window, cx));
         let network_inputs = network::Inputs::new(&model, window, cx);
         let preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Overview, cx));
         let profile_preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Profiles, cx));
         Self {
-            model, page: Page::Overview, top_by: TopBy::Host, connections, logs, proxies, network_inputs, preview, profile_preview,
+            model, page: Page::Overview, top_by: TopBy::Host, connections, logs, proxies, tools, network_inputs, preview, profile_preview,
             groups_scroll: ScrollHandle::new(), providers_scroll: ScrollHandle::new(), provider: None,
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             nav_focus: Default::default(), mode_focus: Default::default(), profile_rows: Default::default(),
@@ -594,6 +635,7 @@ impl Render for MainView {
                 },
                 Page::Connections => self.connections.clone().into_any_element(),
                 Page::Logs => self.logs.clone().into_any_element(),
+                Page::Tools => scrolling(page, self.tools.clone().into_any_element()),
                 Page::Proxies => self.proxies.clone().into_any_element(),
                 Page::Profiles => {
                     let content = profiles::profiles(&self.model, m, &self.profile_preview, &self.profile_rows, theme, window, cx);

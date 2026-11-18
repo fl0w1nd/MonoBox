@@ -577,6 +577,15 @@ pub fn bad_color() -> Hsla {
     gpui_kit::rgb(0xe5484d).into()
 }
 
+/// The color a graded state is told by.
+pub fn grade_color(grade: core_state::Grade) -> Hsla {
+    match grade {
+        core_state::Grade::Good => good_color(),
+        core_state::Grade::Fair => fair_color(),
+        core_state::Grade::Bad => bad_color(),
+    }
+}
+
 /// A node that has not been tested.
 pub fn untested_color(theme: &Theme) -> Hsla {
     if theme.is_dark() { theme.foreground.opacity(0.25) } else { gpui_kit::rgb(0xcbd5e1).into() }
@@ -624,6 +633,18 @@ pub fn tint_ink(tone: Hsla, theme: &Theme) -> Hsla {
 /// A grey rounded square inside a card, holding one fact or control.
 pub fn tile(theme: &Theme) -> Div {
     div().rounded(px(TILE_RADIUS)).bg(node_background(theme))
+}
+
+/// What went wrong: a red label over the message, on a faint red tile.
+pub fn failure(label: impl Into<SharedString>, text: impl Into<SharedString>, theme: &Theme) -> Div {
+    let danger = theme.danger;
+    v_flex()
+        .p_3()
+        .gap_1()
+        .rounded(px(TILE_RADIUS))
+        .bg(alert_fill(danger))
+        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(danger).child(label.into()))
+        .child(div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.foreground.opacity(0.8)).whitespace_normal().child(text.into()))
 }
 
 /// A white panel on the grey page, framed by a subtle hairline border and ambient shadow.

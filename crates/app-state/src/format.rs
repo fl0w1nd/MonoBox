@@ -30,6 +30,26 @@ pub fn rate(bytes_per_second: u64) -> String {
     format!("{}/s", bytes(bytes_per_second))
 }
 
+/// A bit rate as a number and its unit, three significant digits in decimal units: `850`
+/// `bps`, `12.3` `Mbps`, `1.20` `Gbps`.
+pub fn bitrate(bits_per_second: u64) -> (String, &'static str) {
+    const UNITS: [&str; 5] = ["bps", "Kbps", "Mbps", "Gbps", "Tbps"];
+    let mut value = bits_per_second as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    let decimals = if unit == 0 || value >= 100.0 {
+        0
+    } else if value >= 10.0 {
+        1
+    } else {
+        2
+    };
+    (format!("{value:.decimals$}"), UNITS[unit])
+}
+
 /// Local wall-clock time of a Unix millisecond timestamp: `14:03:22`.
 pub fn clock(unix_ms: i64) -> String {
     use chrono::{Local, TimeZone};
@@ -256,6 +276,14 @@ mod tests {
             inbound: String::new(), inbound_type: String::new(), user: String::new(), from_outbound: String::new(),
             outbound: "香港 01".into(), outbound_type: "vless".into(), chain: Vec::new(), rule: String::new(),
             process: None, up_total: 0, down_total: 0, up: 0, down: 0,
+        }
+    }
+
+    #[test]
+    fn bitrates_keep_three_significant_digits() {
+        for (bps, text) in [(850, "850 bps"), (12_340_000, "12.3 Mbps"), (245_300_000, "245 Mbps"), (1_204_000_000, "1.20 Gbps")] {
+            let (value, unit) = bitrate(bps);
+            assert_eq!(format!("{value} {unit}"), text);
         }
     }
 

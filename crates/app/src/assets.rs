@@ -107,6 +107,11 @@ app_icons! {
     Spinner => "spinner",
     Inbox => "inbox",
     ExternalLink => "external-link",
+    Tools => "tools",
+    ToolsActive => "tools-active",
+    Gauge => "gauge",
+    ArrowsLeftRight => "arrows-left-right",
+    Stop => "stop",
 }
 
 impl IconNamed for AppIcon {

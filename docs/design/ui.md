@@ -34,6 +34,10 @@
 - 订阅源卡：订阅源取自 fork 的 ExtendedService；配置里直接写的节点（不含内置出站、出站组和订阅源成员）作为“静态配置”列在订阅源之后。
 - 出站模式在概览的出站模式卡与托盘中切换，页头不显示模式切换。
 
+## 工具
+
+- 工具页的网络质量、STUN 测试经所选出站由核心执行；核心未运行时不能开始。离开页面后测试继续，结果保留到下一次测试。
+
 ## 设置的生效
 
 网络页的设置写入 `settings.json` 的 `overrides`，随每次 `Apply` 发送（[runtime-config.md](runtime-config.md)）；哪些修改立即发送 `Apply` 见 [data-flow.md](data-flow.md#发送-apply-的-gui-事件)。运行中的实际值（`Status.overrides`、`Status.tun`）与设置不同时，界面同时显示运行中的值。

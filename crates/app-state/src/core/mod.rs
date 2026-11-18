@@ -4,13 +4,14 @@
 //! fresh session, and the data is cleared while no core runs.
 //!
 //! The small, view-sized data is one [`Snapshot`]; connections and log lines have their own
-//! channels, which views borrow rather than copy.
+//! channels, which views borrow rather than copy. Tests run while their [`Live`] is held.
 
 pub mod connections;
 mod delays;
 pub mod groups;
 pub mod logs;
 mod providers;
+pub mod tools;
 
 use std::collections::{BTreeSet, VecDeque};
 use std::future::Future;
@@ -21,7 +22,7 @@ use core_client::proto;
 use helper_api::proto::CoreState;
 use tokio::runtime::Handle;
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 use tokio_stream::StreamExt;
 
 use crate::helper::Connection;
@@ -32,6 +33,7 @@ pub use providers::{Provider, Standing, Subscription};
 
 type Clients = (core_client::Client, core_client::ExtendedClient);
 
+const NOT_RUNNING: &str = "核心未运行";
 const RETRY: Duration = Duration::from_secs(1);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Traffic samples; the core reports bytes per interval, so one second gives bytes per second.
@@ -40,6 +42,48 @@ const STATUS_INTERVAL: Duration = Duration::from_secs(1);
 const CONNECTIONS_INTERVAL: Duration = Duration::from_secs(1);
 /// Traffic samples kept for the graph: two minutes.
 pub const HISTORY: usize = 120;
+
+/// How a measured state reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Grade {
+    Good,
+    Fair,
+    Bad,
+}
+
+/// The state of a stream from the core, told how the stream ended.
+pub trait Ends {
+    /// `error` says why, when it failed.
+    fn end(&mut self, error: Option<String>);
+}
+
+/// What a stream from the core has shown. The stream runs while this is held.
+pub struct Live<T> {
+    state: watch::Sender<T>,
+    task: AbortHandle,
+}
+
+impl<T: Ends> Live<T> {
+    pub fn get(&self) -> watch::Ref<'_, T> {
+        self.state.borrow()
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<T> {
+        self.state.subscribe()
+    }
+
+    /// Ends the stream; what it showed stays.
+    pub fn stop(&self) {
+        self.task.abort();
+        self.state.send_modify(|s| s.end(None));
+    }
+}
+
+impl<T> Drop for Live<T> {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
@@ -357,6 +401,72 @@ impl Core {
             call(client).await.map(tonic::Response::into_inner).map_err(|status| status.message().to_owned())
         });
         async move { task.await.map_err(|e| e.to_string())? }
+    }
+
+    /// Runs `run` with this core while the returned [`Live`] is held, which shows how it ended.
+    fn live<T, F, Fut>(&self, initial: T, run: F) -> Live<T>
+    where
+        T: Ends + Send + Sync + 'static,
+        F: FnOnce(Clients, watch::Sender<T>) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), String>> + Send,
+    {
+        let client = self.client.borrow().clone();
+        self.spawn_live(initial, |state| async move {
+            match client {
+                Some(client) => run(client, state).await,
+                None => Err(NOT_RUNNING.to_owned()),
+            }
+        })
+    }
+
+    fn spawn_live<T, F, Fut>(&self, initial: T, run: F) -> Live<T>
+    where
+        T: Ends + Send + Sync + 'static,
+        F: FnOnce(watch::Sender<T>) -> Fut,
+        Fut: Future<Output = Result<(), String>> + Send + 'static,
+    {
+        let (state, _) = watch::channel(initial);
+        let sender = state.clone();
+        let run = run(state.clone());
+        let task = self.runtime.spawn(async move {
+            let result = run.await;
+            sender.send_modify(|s| s.end(result.err()));
+        });
+        Live { state, task: task.abort_handle() }
+    }
+}
+
+/// A failed call's message, else its code's description.
+fn message(status: tonic::Status) -> String {
+    if status.message().is_empty() { status.code().description().to_owned() } else { status.message().to_owned() }
+}
+
+/// Network tests through the core.
+impl Core {
+    /// `outbound`: empty for the core's default outbound.
+    pub fn network_quality(&self, config_url: String, outbound: String, max_runtime: u32, serial: bool, http3: bool) -> Live<tools::NetworkQuality> {
+        let request = proto::NetworkQualityTestRequest { config_url, outbound_tag: outbound, serial, max_runtime_seconds: max_runtime as i32, http3 };
+        self.live(tools::NetworkQuality::started(), move |(mut client, _), state| async move {
+            let mut stream = client.start_network_quality_test(request).await.map_err(message)?.into_inner();
+            while let Some(progress) = stream.next().await {
+                let progress = progress.map_err(message)?;
+                state.send_modify(|s| s.apply(progress));
+            }
+            Ok(())
+        })
+    }
+
+    /// `outbound`: empty for the core's default outbound.
+    pub fn stun(&self, server: String, outbound: String) -> Live<tools::Stun> {
+        let request = proto::StunTestRequest { server, outbound_tag: outbound };
+        self.live(tools::Stun::started(), move |(mut client, _), state| async move {
+            let mut stream = client.start_stun_test(request).await.map_err(message)?.into_inner();
+            while let Some(progress) = stream.next().await {
+                let progress = progress.map_err(message)?;
+                state.send_modify(|s| s.apply(progress));
+            }
+            Ok(())
+        })
     }
 }
 
