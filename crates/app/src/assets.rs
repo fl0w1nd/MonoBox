@@ -2,9 +2,10 @@
 //! the components' own Lucide icons, and the app icon (`assets/logo/`).
 
 use std::borrow::Cow;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui_kit::assets::{IconName, IconNamed};
-use gpui_kit::{AssetSource, SharedString};
+use gpui_kit::{App, AssetSource, DevicePixels, ImageCacheError, ImageSource, RenderImage, SharedString, SvgSize, size};
 
 /// The app's Phosphor icon set: 256-unit grid, single-path fills.
 macro_rules! app_icons {
@@ -131,17 +132,42 @@ impl IconNamed for AppIcon {
     }
 }
 
-/// The app icon as a full tile, for light and dark themes.
-pub const LOGO: &str = "logo/app.svg";
-pub const LOGO_DARK: &str = "logo/app-dark.svg";
-
 /// The app icon's tile in light colors.
-pub const LOGO_SVG: &[u8] = include_bytes!("../assets/logo/app.svg");
+const LOGO_SVG: &[u8] = include_bytes!("../assets/logo/app.svg");
 
-const LOGOS: &[(&str, &[u8])] = &[
-    (LOGO, LOGO_SVG),
-    (LOGO_DARK, include_bytes!("../assets/logo/app-dark.svg")),
-];
+/// The app icon's tile with solid beams and open faces for small Windows icons.
+#[cfg(windows)]
+pub const LOGO_SMALL_SVG: &[u8] = include_bytes!("../assets/logo/app-small.svg");
+
+/// The app icon's tile on the system's dark icon background.
+const LOGO_DARK_SVG: &[u8] = include_bytes!("../assets/logo/app-dark.svg");
+
+/// The app icon as a tile `side` logical pixels wide, rasterized at the window's device pixels.
+/// `img` with an SVG path rasterizes at twice the SVG's own 1024-unit size and samples that down
+/// bilinearly without mipmaps, which leaves the frame's thin diagonals jagged at icon sizes.
+pub fn logo(dark: bool, side: f32) -> ImageSource {
+    ImageSource::Custom(Arc::new(move |window, cx| {
+        let device = (side * window.scale_factor()).round().max(1.) as i32;
+        Some(logo_raster(dark, device, cx))
+    }))
+}
+
+/// Logo rasters keyed by (dark, device pixels).
+type Rasters = Vec<((bool, i32), Arc<RenderImage>)>;
+
+/// One raster per theme and device size, kept so every frame draws the same image (and atlas tile).
+fn logo_raster(dark: bool, device: i32, cx: &App) -> Result<Arc<RenderImage>, ImageCacheError> {
+    static RASTERS: Mutex<Rasters> = Mutex::new(Vec::new());
+    let mut rasters = RASTERS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, image)) = rasters.iter().find(|(key, _)| *key == (dark, device)) {
+        return Ok(image.clone());
+    }
+    let renderer = cx.svg_renderer();
+    let svg = renderer.parse_svg(if dark { LOGO_DARK_SVG } else { LOGO_SVG })?;
+    let image = renderer.render_parsed(&svg, SvgSize::ExactSize(size(DevicePixels(device), DevicePixels(device))))?;
+    rasters.push(((dark, device), image.clone()));
+    Ok(image)
+}
 
 /// The menu bar template image: black and alpha on a 16-unit square.
 #[cfg(not(windows))]
@@ -175,7 +201,7 @@ pub struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
-        if let Some((_, bytes)) = AppIcon::ALL.iter().chain(LOGOS).find(|(p, _)| *p == path) {
+        if let Some((_, bytes)) = AppIcon::ALL.iter().find(|(p, _)| *p == path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
         if let Some((_, icon)) = STAND_INS.iter().find(|(lucide, _)| lucide.path() == path) {
@@ -186,7 +212,7 @@ impl AssetSource for AppAssets {
 
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
         let mut paths = gpui_kit::assets::Assets.list(path)?;
-        paths.extend(AppIcon::ALL.iter().chain(LOGOS).map(|(p, _)| *p).filter(|p| p.starts_with(path)).map(SharedString::from));
+        paths.extend(AppIcon::ALL.iter().map(|(p, _)| *p).filter(|p| p.starts_with(path)).map(SharedString::from));
         paths.sort();
         paths.dedup();
         Ok(paths)

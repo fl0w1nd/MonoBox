@@ -473,21 +473,22 @@ fn plain(entry: &Entry) -> String {
     }
 }
 
-/// The logo, at 35% opacity unless the core runs, with a dot at the bottom right while something
+/// The logo, dimmed unless the core runs, with a dot at the bottom right while something
 /// needs attention. On macOS a template image (black + alpha, recolored by the system) of the
-/// menu bar logo; elsewhere the app icon in color, the dot red.
+/// menu bar logo; elsewhere the app icon's small-size tile in color, the dot red.
 fn icon(state: IconState) -> Icon {
     Icon::from_rgba(icon_rgba(state), ICON_SIZE, ICON_SIZE).expect("tray icon image")
 }
 
-/// macOS uses a 36 px template with 5 px insets; Windows uses the full 32 px app icon.
-const ICON_SIZE: u32 = if cfg!(windows) { 32 } else { 36 };
-const ICON_INSET: u32 = if cfg!(windows) { 0 } else { 5 };
+/// macOS displays the template at 22 pt. Windows uses the 32 px compact tile.
+const ICON_SIZE: u32 = if cfg!(windows) { 32 } else { 44 };
+const ICON_INSET: u32 = if cfg!(windows) { 0 } else { 6 };
+const STOPPED_OPACITY: f32 = if cfg!(windows) { 0.65 } else { 0.35 };
 const ICON_TEMPLATE: bool = cfg!(not(windows));
 #[cfg(not(windows))]
 const ICON_SVG: &[u8] = crate::assets::MENU_BAR_LOGO;
 #[cfg(windows)]
-const ICON_SVG: &[u8] = crate::assets::LOGO_SVG;
+const ICON_SVG: &[u8] = crate::assets::LOGO_SMALL_SVG;
 
 fn set_icon(tray: &TrayIcon, state: IconState) {
     #[cfg(target_os = "macos")]
@@ -525,13 +526,13 @@ fn icon_rgba(state: IconState) -> Vec<u8> {
         .collect()
 }
 
-/// The logo at `size` px with `inset` px clear, at 35% opacity unless the core runs, with the
+/// The logo at `size` px with `inset` px clear, dimmed unless the core runs, with the
 /// attention dot; premultiplied.
 fn state_logo(size: u32, inset: u32, state: IconState) -> resvg::tiny_skia::Pixmap {
     use resvg::tiny_skia::{Pixmap, PixmapPaint, Transform};
     let logo = render_logo(size, inset);
     let mut icon = Pixmap::new(size, size).expect("tray icon pixmap");
-    let opacity = if state.running { 1.0 } else { 0.35 };
+    let opacity = if state.running { 1.0 } else { STOPPED_OPACITY };
     icon.draw_pixmap(0, 0, logo.as_ref(), &PixmapPaint { opacity, ..PixmapPaint::default() }, Transform::identity(), None);
     if state.attention {
         mark(&mut icon, inset);
@@ -1559,10 +1560,10 @@ mod mac {
     const TRAILING: f64 = 4.0;
 
     thread_local! {
-        /// The 36 px template with 5 px insets, at 2x: without and with the attention dot. Rates
+        /// The menu bar template at 2x, without and with the attention dot. Rates
         /// show only while the core runs.
         static LOGOS: [Retained<NSImage>; 2] = [false, true].map(|attention| {
-            let mut pixmap = super::state_logo(44, 6, super::IconState { running: true, attention });
+            let mut pixmap = super::state_logo(super::ICON_SIZE, super::ICON_INSET, super::IconState { running: true, attention });
             for pixel in pixmap.pixels_mut() {
                 *pixel = resvg::tiny_skia::PremultipliedColorU8::from_rgba(0, 0, 0, pixel.alpha()).expect("black");
             }
@@ -1655,10 +1656,10 @@ mod tests {
     }
 
     #[test]
-    fn stopped_icon_is_the_same_shape_at_35_percent() {
+    fn stopped_icon_is_the_same_shape_at_reduced_opacity() {
         let (on, off) = (icon_rgba(IconState { running: true, attention: false }), icon_rgba(IconState { running: false, attention: false }));
         for (a, b) in on.as_chunks::<4>().0.iter().zip(off.as_chunks::<4>().0) {
-            assert!(b[3].abs_diff((a[3] as f32 * 0.35).round() as u8) <= 1, "{} vs {}", b[3], a[3]);
+            assert!(b[3].abs_diff((a[3] as f32 * STOPPED_OPACITY).round() as u8) <= 1, "{} vs {}", b[3], a[3]);
         }
     }
 

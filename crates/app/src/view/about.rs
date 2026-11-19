@@ -4,7 +4,9 @@ use gpui_kit::component::{Theme, h_flex, v_flex};
 use gpui_kit::{AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, div, img, px};
 
 use super::widgets::card;
-use crate::assets::{LOGO, LOGO_DARK};
+use crate::assets::logo;
+
+const LOGO_SIDE: f32 = 72.;
 
 pub fn about(theme: &Theme) -> AnyElement {
     let muted = theme.muted_foreground;
@@ -31,7 +33,7 @@ pub fn about(theme: &Theme) -> AnyElement {
                 .gap_1()
                 .pt_4()
                 .pb_6()
-                .child(img(if theme.is_dark() { LOGO_DARK } else { LOGO }).size(px(72.)).mb_2())
+                .child(img(logo(theme.is_dark(), LOGO_SIDE)).size(px(LOGO_SIDE)).mb_2())
                 .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("gpui-box"))
                 .child(div().text_sm().text_color(muted).child("sing-box 桌面客户端")),
         )
