@@ -351,11 +351,11 @@ mod tests {
 
     #[test]
     fn profile_kinds() {
-        use crate::profiles::{DEFAULT_ID, Profile, Remote, Source};
+        use crate::profiles::{DEFAULT_ID, Profile, ProfileId, Remote, Source};
         let profile = |id, source| Profile { id, name: "p".into(), builtin: id == DEFAULT_ID, source, file: None };
         assert_eq!(profile_kind(&profile(DEFAULT_ID, Source::Local)), "内置");
-        assert_eq!(profile_kind(&profile(7, Source::Local)), "本地");
-        assert_eq!(profile_kind(&profile(7, Source::Remote(Remote::new("https://example.com", true, 60, 0)))), "远程");
+        assert_eq!(profile_kind(&profile(ProfileId::random(), Source::Local)), "本地");
+        assert_eq!(profile_kind(&profile(ProfileId::random(), Source::Remote(Remote::new("https://example.com", true, 60, 0)))), "远程");
     }
 
     #[test]

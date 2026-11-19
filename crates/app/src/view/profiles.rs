@@ -231,7 +231,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
                 .child(header)
                 .children(body)
                 .child(measure_height(preview_view.read(cx).measures().1))
-                .with_animation(("current-profile", id as usize), Animation::new(Duration::from_millis(150)), |el, t| el.opacity(t)),
+                .with_animation(SharedString::from(format!("current-profile-{id}")), Animation::new(Duration::from_millis(150)), |el, t| el.opacity(t)),
         )
         .when(open, |el| el.child(preview_view.clone()))
         .into_any_element()

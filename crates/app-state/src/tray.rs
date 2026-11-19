@@ -425,10 +425,11 @@ mod tests {
 
     use super::*;
     use crate::core::{Group, Item as Member, Modes};
-    use crate::profiles::Source;
+    use crate::profiles::{DEFAULT_ID, Source};
 
-    fn profile(id: ProfileId, name: &str) -> Profile {
-        Profile { id, name: name.into(), builtin: id == 0, source: Source::Local, file: None }
+    fn profile(n: u128, name: &str) -> Profile {
+        let id = ProfileId::test(n);
+        Profile { id, name: name.into(), builtin: id == DEFAULT_ID, source: Source::Local, file: None }
     }
 
     fn group(tag: &str, selectable: bool, selected: &str, items: &[(&str, Option<u32>)]) -> Group {
@@ -465,7 +466,7 @@ mod tests {
             tun: false,
             runtime,
             profiles,
-            selected: Some(0),
+            selected: Some(DEFAULT_ID),
             proxy_port: runtime.traffic.map(|_| 7890),
             group_selection: true,
         }
@@ -560,7 +561,7 @@ mod tests {
 
         let profiles_menu = submenu(&menu, "配置");
         assert_eq!((profiles_menu.icon, profiles_menu.value.as_deref()), (Some(Icon::Profiles), Some("默认配置")));
-        assert_eq!(item(&profiles_menu.entries, "订阅").action, Some(Action::Profile(1)));
+        assert_eq!(item(&profiles_menu.entries, "订阅").action, Some(Action::Profile(ProfileId::test(1))));
         assert_eq!(item(&profiles_menu.entries, "默认配置").checked, Some(true));
     }
 

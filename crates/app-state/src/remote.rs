@@ -160,6 +160,10 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    fn p(n: u128) -> ProfileId {
+        ProfileId::test(n)
+    }
+
     fn profile(id: ProfileId, auto_update: bool, interval: u32, last_updated: i64) -> Profile {
         Profile { id, name: format!("p{id}"), builtin: false, source: crate::profiles::Source::Remote(crate::profiles::Remote::new("https://example.com", auto_update, interval, last_updated)), file: None }
     }
@@ -167,29 +171,29 @@ mod tests {
     #[test]
     fn updates_deduplicate_per_profile_and_clear_failures_on_success() {
         let mut updates = Updates::default();
-        assert!(updates.start(1));
-        assert!(!updates.start(1));
-        assert!(updates.start(2));
-        updates.finish(1, Some("download failed"), 42);
-        assert_eq!(updates.error(1), Some(&UpdateError { at: 42, text: "download failed".into() }));
-        assert!(!updates.is_updating(1));
-        assert!(updates.is_updating(2));
-        assert!(updates.start(1));
-        assert!(updates.error(1).is_some());
-        updates.finish(1, None, 43);
-        assert!(updates.error(1).is_none());
-        assert!(updates.start(1));
+        assert!(updates.start(p(1)));
+        assert!(!updates.start(p(1)));
+        assert!(updates.start(p(2)));
+        updates.finish(p(1), Some("download failed"), 42);
+        assert_eq!(updates.error(p(1)), Some(&UpdateError { at: 42, text: "download failed".into() }));
+        assert!(!updates.is_updating(p(1)));
+        assert!(updates.is_updating(p(2)));
+        assert!(updates.start(p(1)));
+        assert!(updates.error(p(1)).is_some());
+        updates.finish(p(1), None, 43);
+        assert!(updates.error(p(1)).is_none());
+        assert!(updates.start(p(1)));
     }
 
     #[test]
     fn failed_updates_wait_for_the_configured_interval() {
         let minute = 60_000;
         let mut updates = Updates::default();
-        let profiles = [profile(1, true, 15, 0)];
-        assert_eq!(updates.due(&profiles, 15 * minute), [1]);
-        assert!(updates.start(1));
-        updates.finish(1, Some("failed"), 16 * minute);
-        for (now, expected) in [(16, vec![]), (30, vec![]), (31, vec![1])] {
+        let profiles = [profile(p(1), true, 15, 0)];
+        assert_eq!(updates.due(&profiles, 15 * minute), [p(1)]);
+        assert!(updates.start(p(1)));
+        updates.finish(p(1), Some("failed"), 16 * minute);
+        for (now, expected) in [(16, vec![]), (30, vec![]), (31, vec![p(1)])] {
             assert_eq!(updates.due(&profiles, now * minute), expected, "minute {now}");
         }
     }
@@ -205,44 +209,44 @@ mod tests {
             (15, 20, None, 19, false),
         ] {
             let mut updates = Updates::default();
-            if let Some(failed) = failure { updates.finish(1, Some("failed"), failed * minute); }
-            let profiles = [profile(1, true, interval, updated * minute)];
+            if let Some(failed) = failure { updates.finish(p(1), Some("failed"), failed * minute); }
+            let profiles = [profile(p(1), true, interval, updated * minute)];
             assert_eq!(!updates.due(&profiles, now * minute).is_empty(), expected, "interval={interval}, updated={updated}, failure={failure:?}, now={now}");
         }
         let mut updates = Updates::default();
-        let mut local = profile(2, true, 15, 0);
+        let mut local = profile(p(2), true, 15, 0);
         local.source = crate::profiles::Source::Local;
-        let profiles = [profile(4, true, 15, 0), profile(1, false, 15, 0), local, profile(3, true, 15, 0)];
-        assert!(updates.start(3));
-        assert_eq!(updates.due(&profiles, 60 * minute), [4]);
+        let profiles = [profile(p(4), true, 15, 0), profile(p(1), false, 15, 0), local, profile(p(3), true, 15, 0)];
+        assert!(updates.start(p(3)));
+        assert_eq!(updates.due(&profiles, 60 * minute), [p(4)]);
     }
 
     #[test]
     fn update_state_retains_only_existing_profiles() {
         let mut updates = Updates::default();
-        for id in [1, 2] {
+        for id in [p(1), p(2)] {
             updates.finish(id, Some("failed"), 0);
             updates.start(id);
         }
-        updates.retain(&[profile(2, true, 15, 0)]);
-        assert!(!updates.is_updating(1));
-        assert!(updates.error(1).is_none());
-        assert!(updates.is_updating(2));
-        assert!(updates.error(2).is_some());
-        updates.clear_error(2);
-        assert!(updates.error(2).is_none());
-        assert!(updates.is_updating(2));
+        updates.retain(&[profile(p(2), true, 15, 0)]);
+        assert!(!updates.is_updating(p(1)));
+        assert!(updates.error(p(1)).is_none());
+        assert!(updates.is_updating(p(2)));
+        assert!(updates.error(p(2)).is_some());
+        updates.clear_error(p(2));
+        assert!(updates.error(p(2)).is_none());
+        assert!(updates.is_updating(p(2)));
     }
 
     #[test]
     fn update_reload_requires_changed_content_selected_profile_and_running_core() {
         for (selected, running, changed, expected) in [
-            (Some(1), true, true, true), (Some(1), true, false, false),
-            (Some(1), false, true, false), (Some(1), false, false, false),
-            (Some(2), true, true, false), (Some(2), true, false, false),
+            (Some(p(1)), true, true, true), (Some(p(1)), true, false, false),
+            (Some(p(1)), false, true, false), (Some(p(1)), false, false, false),
+            (Some(p(2)), true, true, false), (Some(p(2)), true, false, false),
             (None, true, true, false), (None, false, true, false),
         ] {
-            assert_eq!(should_reload(1, selected, running, changed), expected, "selected={selected:?}, running={running}, changed={changed}");
+            assert_eq!(should_reload(p(1), selected, running, changed), expected, "selected={selected:?}, running={running}, changed={changed}");
         }
     }
 

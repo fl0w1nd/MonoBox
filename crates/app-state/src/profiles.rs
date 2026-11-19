@@ -14,11 +14,83 @@ pub use singbox_config::rewrite::tun_dns_address;
 pub use singbox_config::{ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, DnsMode, Family, Overrides, TunOverrides, is_prefix};
 use singbox_config::Config;
 
-pub type ProfileId = u64;
+/// A profile's id: a random UUID (version 4), written in its hyphenated form, so ids from
+/// different machines do not collide and a removed profile's id is never given out again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ProfileId(u128);
 
-/// The built-in profile's name and id.
+impl ProfileId {
+    /// A new random id.
+    pub fn random() -> Self {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).expect("system randomness");
+        let bits = u128::from_be_bytes(bytes);
+        // Version 4 in bits 76..80, RFC 4122 variant in bits 62..64.
+        Self((bits & !(0xf << 76) & !(0b11 << 62)) | (0x4 << 76) | (0b10 << 62))
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn test(n: u128) -> Self {
+        Self(n)
+    }
+}
+
+impl std::fmt::Display for ProfileId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let n = self.0;
+        write!(
+            f,
+            "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+            n >> 96,
+            (n >> 80) & 0xffff,
+            (n >> 64) & 0xffff,
+            (n >> 48) & 0xffff,
+            n & 0xffff_ffff_ffff
+        )
+    }
+}
+
+impl std::str::FromStr for ProfileId {
+    type Err = String;
+
+    /// Accepts the hyphenated form only, in either case.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let invalid = || format!("无效的配置 ID：{s}");
+        let bytes = s.as_bytes();
+        if bytes.len() != 36 {
+            return Err(invalid());
+        }
+        let mut n = 0u128;
+        for (i, &b) in bytes.iter().enumerate() {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                if b != b'-' {
+                    return Err(invalid());
+                }
+                continue;
+            }
+            let digit = (b as char).to_digit(16).ok_or_else(invalid)?;
+            n = (n << 4) | u128::from(digit);
+        }
+        Ok(Self(n))
+    }
+}
+
+impl Serialize for ProfileId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for ProfileId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+/// The built-in profile's name and id (the nil UUID).
 pub const DEFAULT: &str = "默认配置";
-pub const DEFAULT_ID: ProfileId = 0;
+pub const DEFAULT_ID: ProfileId = ProfileId(0);
 
 /// Remote profiles update at most this often, and this often when no interval is set.
 pub const MIN_INTERVAL_MINUTES: u32 = 15;
@@ -239,16 +311,9 @@ struct Entry {
     source: Source,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Index {
-    next_id: ProfileId,
     profiles: Vec<Entry>,
-}
-
-impl Default for Index {
-    fn default() -> Self {
-        Self { next_id: DEFAULT_ID + 1, profiles: Vec::new() }
-    }
 }
 
 #[derive(Clone)]
@@ -276,15 +341,6 @@ impl Profiles {
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(io(&path)(e)),
-        }
-        for entry in std::fs::read_dir(&dir).map_err(io(&dir))? {
-            let path = entry.map_err(io(&dir))?.path();
-            if path.extension().is_some_and(|ext| ext == "json")
-                && let Some(id) = path.file_stem().and_then(|stem| stem.to_str()).and_then(|stem| stem.parse::<ProfileId>().ok())
-            {
-                let next = id.checked_add(1).ok_or_else(|| io(&path)(std::io::Error::other("配置 ID 已耗尽")))?;
-                profiles.index.next_id = profiles.index.next_id.max(next);
-            }
         }
         Ok(profiles)
     }
@@ -324,10 +380,9 @@ impl Profiles {
     pub fn create(&mut self, name: &str, source: Source, content: &str) -> Result<ProfileId, Error> {
         Config::parse(content)?;
         let name = self.unique_name(name, None)?;
-        let id = self.index.next_id;
+        let id = ProfileId::random();
         let path = self.content_path(id);
         write_atomic(&path, content.as_bytes())?;
-        self.index.next_id += 1;
         self.index.profiles.push(Entry { id, name, source });
         if let Err(error) = self.save_index() {
             self.index.profiles.pop();
@@ -635,6 +690,48 @@ mod tests {
     }
 
     #[test]
+    fn ids_are_random_version_4_uuids() {
+        let id = ProfileId::random();
+        let text = id.to_string();
+        assert_eq!(text.len(), 36);
+        assert_eq!(&text[14..15], "4");
+        assert!(matches!(&text[19..20], "8" | "9" | "a" | "b"), "{text}");
+        assert_eq!(text.parse::<ProfileId>(), Ok(id));
+        assert_eq!(text.to_uppercase().parse::<ProfileId>(), Ok(id));
+        assert_ne!(ProfileId::random(), id);
+        assert_eq!(DEFAULT_ID.to_string(), "00000000-0000-0000-0000-000000000000");
+        let fixed = ProfileId::test(0x0123_4567_89ab_4def_8123_4567_89ab_cdef);
+        assert_eq!(fixed.to_string(), "01234567-89ab-4def-8123-456789abcdef");
+        assert_eq!("01234567-89AB-4DEF-8123-456789ABCDEF".parse::<ProfileId>(), Ok(fixed));
+        for bad in [
+            "",
+            "1",
+            "00000000000000000000000000000000",
+            "00000000-0000-0000-0000-00000000000g",
+            "00000000_0000-0000-0000-000000000000",
+            "0000000é-0000-0000-0000-00000000000",
+            "00000000-0000-0000-0000-0000000000é",
+        ] {
+            assert!(bad.parse::<ProfileId>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn index_and_files_use_the_uuid() {
+        let data = tempfile::tempdir().unwrap();
+        let mut profiles = Profiles::open(data.path()).unwrap();
+        let id = profiles.create("a", Source::Local, "{\"log\": {}}").unwrap();
+        assert_eq!(profiles.content_path(id), data.path().join("profiles").join(format!("{id}.json")));
+        assert_eq!(std::fs::read_to_string(data.path().join("profiles").join(format!("{id}.json"))).unwrap(), "{\"log\": {}}");
+        let index: serde_json::Value = serde_json::from_slice(&std::fs::read(profiles.index_path()).unwrap()).unwrap();
+        assert_eq!(index, serde_json::json!({"profiles": [{"id": id.to_string(), "name": "a", "source": {"type": "local"}}]}));
+        let settings = Settings { selected: Some(id), ..Settings::default() };
+        profiles.save_settings(&settings).unwrap();
+        let text = std::fs::read_to_string(profiles.settings_path()).unwrap();
+        assert!(text.contains(&format!(r#""selected": "{id}""#)), "{text}");
+    }
+
+    #[test]
     fn corrupt_index_is_kept_and_replaced_with_an_empty_index() {
         let data = tempfile::tempdir().unwrap();
         write(data.path(), "profiles.json.bad", "older backup");
@@ -654,12 +751,12 @@ mod tests {
         let mut profiles = Profiles::open(data.path()).unwrap();
         let old = profiles.create("old", Source::Local, DEFAULT_CONFIG).unwrap();
         let path = profiles.content_path(old);
-        let orphan = write(&data.path().join("profiles"), "42.json", "orphaned content");
+        let orphan = write(&data.path().join("profiles"), "orphan.json", "orphaned content");
         write(data.path(), "profiles.json", "{broken");
 
         let mut profiles = Profiles::open(data.path()).unwrap();
         let new = profiles.create("new", Source::Local, "{}").unwrap();
-        assert!(new > 42);
+        assert_ne!(new, old);
         assert_eq!(std::fs::read_to_string(path).unwrap(), DEFAULT_CONFIG);
         assert_eq!(std::fs::read_to_string(orphan).unwrap(), "orphaned content");
         assert_eq!(profiles.read(new).unwrap(), "{}");
@@ -776,7 +873,8 @@ mod tests {
         assert_eq!(names(&profiles), [DEFAULT, "c", "b", "a"]);
         assert_eq!(Profiles::open(data.path()).unwrap().list(), profiles.list());
         assert!(matches!(profiles.place(DEFAULT_ID, Place::After(a)), Err(Error::BuiltIn)));
-        assert!(matches!(profiles.place(a, Place::After(999)), Err(Error::NotFound(999))));
+        let missing = ProfileId::random();
+        assert!(matches!(profiles.place(a, Place::After(missing)), Err(Error::NotFound(id)) if id == missing));
         assert_eq!(names(&profiles), [DEFAULT, "c", "b", "a"]);
     }
 
@@ -832,7 +930,7 @@ mod tests {
         let mut overrides = Overrides { proxy_port: 2080, proxy_lan: true, api: ApiOverrides { secret: new_secret(), ..Default::default() }, ..Default::default() };
         overrides.tun.strict_route = false;
         assert_eq!(profiles.settings().quit, QuitAction::Ask);
-        let settings = Settings { selected: Some(3), overrides, quit: QuitAction::Keep, menu_bar_rate: MenuBarRate::Split, tray_selection: false, taildrop_menu: false, events_seen: 42 };
+        let settings = Settings { selected: Some(ProfileId::random()), overrides, quit: QuitAction::Keep, menu_bar_rate: MenuBarRate::Split, tray_selection: false, taildrop_menu: false, events_seen: 42 };
         profiles.save_settings(&settings).unwrap();
         assert_eq!(Profiles::open(data.path()).unwrap().settings(), settings);
         let text = std::fs::read_to_string(data.path().join("settings.json")).unwrap();

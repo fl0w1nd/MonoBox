@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use app_state::format;
 use app_state::outline::{Entries, Field, Item, Location, Outline, Rule, Shown};
-use app_state::profiles::ProfileId;
+use app_state::profiles::{DEFAULT_ID, ProfileId};
 use gpui_kit::base::motion::{MotionReveal, Spring, Transition, spring, transition};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Icon, Theme, h_flex, v_flex};
@@ -906,7 +906,7 @@ impl PreviewView {
         // Nothing set beyond its type and tag: nothing to open.
         let openable = !fields.is_empty();
         let open = openable && self.open.contains(&at);
-        let id = SharedString::from(format!("{}.{}.{}.{}", self.profile.unwrap_or_default(), at.section, at.list, at.index));
+        let id = SharedString::from(format!("{}.{}.{}.{}", self.profile.unwrap_or(DEFAULT_ID), at.section, at.list, at.index));
         let progress = spring((id.clone(), "expand"), if open { 1_f32 } else { 0. }, fold_motion(), window, cx).clamp(0., 1.);
         let expanded = progress > 0.001 || open;
         let flash = self.flash.as_ref().filter(|(l, _)| *l == at).map(|(_, n)| *n);
