@@ -14,6 +14,8 @@ pub use singbox_config::rewrite::tun_dns_address;
 pub use singbox_config::{ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, DnsMode, Family, Overrides, TunOverrides, is_prefix};
 use singbox_config::Config;
 
+use crate::subscription::Subscription;
+
 /// A profile's id: a random UUID (version 4), written in its hyphenated form, so ids from
 /// different machines do not collide and a removed profile's id is never given out again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -233,11 +235,15 @@ pub struct Remote {
     pub interval_minutes: u32,
     /// Unix ms of the last successful download. A remote profile only exists once downloaded.
     pub last_updated: i64,
+    /// What the last download's `subscription-userinfo` reported for this URL; None when it
+    /// reported nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription: Option<Subscription>,
 }
 
 impl Remote {
     pub fn new(url: impl Into<String>, auto_update: bool, interval_minutes: u32, last_updated: i64) -> Self {
-        Self { url: url.into(), auto_update, interval_minutes, last_updated }
+        Self { url: url.into(), auto_update, interval_minutes, last_updated, subscription: None }
     }
 
     /// The interval automatic updates actually use, in minutes.
@@ -421,13 +427,13 @@ impl Profiles {
 
     /// Renames a profile and changes its source settings. The type cannot change. A new URL
     /// comes with `download`, its content (checked to parse), and `source` carries the download's
-    /// time; otherwise a remote profile keeps its content and last update time. Returns the name
-    /// it got.
+    /// time and subscription; otherwise a remote profile keeps its content, last update time and
+    /// subscription. Returns the name it got.
     pub fn edit(&mut self, id: ProfileId, name: &str, source: Source, download: Option<&str>) -> Result<String, Error> {
         let name = self.unique_name(name, Some(id))?;
         let (source, download) = match (&self.entry(id)?.source, source) {
             (Source::Local, _) => (Source::Local, None),
-            (Source::Remote(old), Source::Remote(new)) if old.url == new.url => (Source::Remote(Remote { last_updated: old.last_updated, ..new }), None),
+            (Source::Remote(old), Source::Remote(new)) if old.url == new.url => (Source::Remote(Remote { last_updated: old.last_updated, subscription: old.subscription.clone(), ..new }), None),
             (Source::Remote(_), Source::Remote(new)) => {
                 let content = download.ok_or(Error::MissingDownload)?;
                 Config::parse(content)?;
@@ -457,9 +463,16 @@ impl Profiles {
         Ok(name)
     }
 
-    /// Stores a remote profile's freshly downloaded content (after checking that it parses) and
-    /// the time. Returns whether the content changed.
-    pub fn store_download(&mut self, id: ProfileId, content: &str, now_ms: i64) -> Result<bool, Error> {
+    /// Whether the profile is a remote one with this URL: a download started before its URL
+    /// changed, or before it was removed, belongs to it no longer.
+    pub fn has_url(&self, id: ProfileId, url: &str) -> bool {
+        self.entry(id).is_ok_and(|entry| matches!(&entry.source, Source::Remote(remote) if remote.url == url))
+    }
+
+    /// Stores a remote profile's freshly downloaded content (after checking that it parses), the
+    /// time and the download's subscription, replacing the previous one. Returns whether the
+    /// content changed.
+    pub fn store_download(&mut self, id: ProfileId, content: &str, subscription: Option<Subscription>, now_ms: i64) -> Result<bool, Error> {
         if !matches!(self.entry(id)?.source, Source::Remote(_)) {
             return Err(Error::BuiltIn);
         }
@@ -471,6 +484,7 @@ impl Profiles {
         }
         if let Source::Remote(remote) = &mut self.entry_mut(id)?.source {
             remote.last_updated = now_ms;
+            remote.subscription = subscription;
         }
         self.save_index()?;
         Ok(changed)
@@ -831,17 +845,26 @@ mod tests {
         profiles.edit(a, "b 2", Source::Remote(Remote::new("https://x", true, 0, 0)), None).unwrap();
         assert_eq!(profiles.get(a).unwrap().source, Source::Local);
 
-        assert!(profiles.store_download(b, "{\"outbounds\": []}", 1_000).unwrap());
-        assert!(!profiles.store_download(b, "{\"outbounds\": []}", 2_000).unwrap());
-        assert!(matches!(profiles.store_download(b, "not json", 3_000), Err(Error::Invalid(_))));
-        assert!(matches!(profiles.store_download(a, "{}", 3_000), Err(Error::BuiltIn)));
+        const SUB: &str = "https://example.com/sub";
+        let used = |download| Subscription::from_counts(0, download, 100, 0);
+        assert!(profiles.store_download(b, "{\"outbounds\": []}", used(10), 1_000).unwrap());
+        assert_eq!(profiles.get(b).unwrap().remote().unwrap().subscription, used(10));
+        // A download without the header drops the previous report; unchanged content still records it.
+        assert!(!profiles.store_download(b, "{\"outbounds\": []}", None, 1_500).unwrap());
+        assert_eq!(profiles.get(b).unwrap().remote().unwrap().subscription, None);
+        assert!(!profiles.store_download(b, "{\"outbounds\": []}", used(20), 2_000).unwrap());
+        assert!(matches!(profiles.store_download(b, "not json", None, 3_000), Err(Error::Invalid(_))));
+        assert!(matches!(profiles.store_download(a, "{}", None, 3_000), Err(Error::BuiltIn)));
         assert_eq!(profiles.get(b).unwrap().remote().unwrap().last_updated, 2_000);
+        assert_eq!(profiles.get(b).unwrap().remote().unwrap().subscription, used(20));
+        assert!(profiles.has_url(b, SUB));
+        assert!(!profiles.has_url(b, "https://example.com/other") && !profiles.has_url(a, SUB));
         assert!(matches!(profiles.write(b, "{}"), Err(Error::BuiltIn)));
 
         // Same URL keeps the content and update time; a new URL only comes with its content.
         profiles.edit(b, "b", Source::Remote(Remote::new("https://example.com/sub", false, 30, 9_000)), None).unwrap();
         let r = profiles.get(b).unwrap().remote().cloned().unwrap();
-        assert_eq!((r.auto_update, r.interval_minutes, r.last_updated), (false, 30, 2_000));
+        assert_eq!((r.auto_update, r.interval_minutes, r.last_updated, r.subscription.clone()), (false, 30, 2_000, used(20)));
         let other = Source::Remote(Remote::new("https://example.com/other", true, 30, 3_000));
         assert!(matches!(profiles.edit(b, "b", other.clone(), None), Err(Error::MissingDownload)));
         assert!(matches!(profiles.edit(b, "b", other.clone(), Some("not json")), Err(Error::Invalid(_))));
@@ -849,6 +872,9 @@ mod tests {
         profiles.edit(b, "b", other.clone(), Some("{\"outbounds\": [{\"type\": \"direct\"}]}")).unwrap();
         assert_eq!(profiles.get(b).unwrap().source, other);
         assert!(profiles.read(b).unwrap().contains("direct"));
+        assert!(!profiles.has_url(b, SUB) && profiles.has_url(b, "https://example.com/other"));
+        profiles.remove(b).unwrap();
+        assert!(!profiles.has_url(b, "https://example.com/other"));
         assert_eq!(Profiles::open(data.path()).unwrap().list(), profiles.list());
     }
 

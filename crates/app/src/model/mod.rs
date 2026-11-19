@@ -15,7 +15,7 @@ use app_state::installer::Bundled;
 use app_state::outline::{Outline, Schema, Summary};
 use app_state::format;
 use app_state::profiles::{DEFAULT_API_PORT, DEFAULT_PROXY_PORT, Overrides, Profile, ProfileId, Profiles, Settings};
-use app_state::remote::{Downloader, Updates};
+use app_state::remote::{Downloader, ProviderUsages, Updates};
 use gpui_kit::{Context, SharedString};
 use helper_api::proto::{CoreState, Switches, SystemProxyState, WorkingDirectory};
 use tokio::sync::watch;
@@ -71,6 +71,8 @@ pub struct Model {
     pub helper_action: Option<HelperAction>,
     /// Remote downloads in flight and the last failure of each profile.
     pub updates: Updates,
+    /// What each profile's remote providers report to the GUI's own requests.
+    pub provider_usages: ProviderUsages,
     /// The core's working directory, once asked (core page).
     pub work_dir: Option<Result<WorkingDirectory, String>>,
     /// The bundled core's configuration schema, once generated.
@@ -210,6 +212,7 @@ impl Model {
             core_outdated: false,
             helper_action: None,
             updates: Updates::default(),
+            provider_usages: ProviderUsages::default(),
             work_dir: None,
             schema: None,
             preview: None,
@@ -279,6 +282,12 @@ impl Model {
             Connection::Connected { .. } if !self.core_outdated => self.bundled_core.clone(),
             _ => None,
         }
+    }
+
+    /// The core version a provider request's default User-Agent names, as the core would send
+    /// it: the installed core's when known, else the bundled one's.
+    pub fn probe_core_version(&self) -> Option<String> {
+        self.core_version().or_else(|| self.bundled_core.clone())
     }
 
     pub fn connected(&self) -> bool {

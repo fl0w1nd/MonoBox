@@ -4,7 +4,8 @@
 use std::collections::VecDeque;
 
 use app_state::core::connections::TopBy;
-use app_state::core::{Group, Item, Modes, Provider, Rate, Standing, Traffic};
+use app_state::core::{Group, Item, Modes, Provider, Rate, Traffic};
+use app_state::subscription::{Standing, Subscription};
 use app_state::dashboard::{self, Card, GAP, SourceFact, SourceSummary};
 use app_state::profiles::Profile;
 use app_state::{format, process};
@@ -570,18 +571,35 @@ fn profile_card(model: &Entity<Model>, m: &Model, profile: &Profile, theme: &The
         .children(body.map(|body| body.flex_1().min_h_0()))
 }
 
-/// One entry of the providers card's list.
+/// One entry of the providers card's list, with the subscription of the URL its nodes came from.
 enum Source<'a> {
+    /// A provider of the running core; its subscription is what the core reported for the
+    /// provider's URL.
     Provider(&'a Provider),
-    /// The nodes the profile defines itself.
-    Static(Vec<&'a Item>),
+    /// The nodes the profile defines itself; its subscription is what the selected remote
+    /// profile's own URL reported to the GUI's download.
+    Static { nodes: Vec<&'a Item>, subscription: Option<&'a Subscription> },
 }
 
-impl Source<'_> {
+impl<'a> Source<'a> {
     fn value(&self) -> SharedString {
         match self {
             Source::Provider(p) => p.tag.clone().into(),
-            Source::Static(_) => STATIC.into(),
+            Source::Static { .. } => STATIC.into(),
+        }
+    }
+
+    fn subscription(&self) -> Option<&'a Subscription> {
+        match self {
+            Source::Provider(p) => p.subscription.as_ref(),
+            Source::Static { subscription, .. } => *subscription,
+        }
+    }
+
+    fn node_count(&self) -> usize {
+        match self {
+            Source::Provider(p) => p.items.len(),
+            Source::Static { nodes, .. } => nodes.len(),
         }
     }
 }
@@ -602,7 +620,8 @@ fn providers_card(
     let statics = m.runtime.static_nodes();
     let mut sources: Vec<Source> = m.runtime.providers.iter().map(Source::Provider).collect();
     if !statics.is_empty() {
-        sources.push(Source::Static(statics));
+        let subscription = m.selected_profile().and_then(|p| p.remote()).and_then(|r| r.subscription.as_ref());
+        sources.push(Source::Static { nodes: statics, subscription });
     }
     let index = picked.and_then(|v| sources.iter().position(|s| s.value() == *v)).unwrap_or(0);
     let count = sources.len();
@@ -611,35 +630,33 @@ fn providers_card(
 
     let name: SharedString = match source {
         Source::Provider(p) => p.tag.clone().into(),
-        Source::Static(_) => "静态配置".into(),
+        Source::Static { .. } => "静态配置".into(),
     };
     let name = if count > 1 {
         let picker_theme = theme.clone();
         let view = cx.entity();
-        let items = sources.iter().enumerate().map(|(i, s)| match s {
-            Source::Provider(p) => {
-                let mut item = PickerItem::new(p.tag.clone());
-                let mut facts = vec![format!("{} 节点", p.items.len())];
-                let mut tone = None;
-                if let Some(sub) = &p.subscription {
-                    if let Some(at) = sub.expire {
-                        facts.push(match format::days_left(now, at) {
-                            0 => "已到期".into(),
-                            days => format!("剩余 {days} 天"),
-                        });
-                    }
-                    let standing = worst(sub.traffic_standing(), sub.expiry_standing(now));
-                    tone = standing_ink(standing, theme);
-                    if let Some(fraction) = sub.fraction() {
-                        item = item.meter(fraction, standing_tone(standing).unwrap_or(sky_color()));
-                    }
+        let items = sources.iter().enumerate().map(|(i, s)| {
+            let mut item = match s {
+                Source::Provider(p) => PickerItem::new(p.tag.clone()),
+                Source::Static { .. } => PickerItem::new(STATIC).label("静态配置"),
+            };
+            let mut facts = vec![format!("{} 节点", s.node_count())];
+            let mut tone = None;
+            if let Some(sub) = s.subscription() {
+                if let Some(at) = sub.expire {
+                    facts.push(match format::days_left(now, at) {
+                        0 => "已到期".into(),
+                        days => format!("剩余 {days} 天"),
+                    });
                 }
-                item.trailing(facts.join(" · "), tone)
+                let standing = sub.standing(now);
+                tone = standing_ink(standing, theme);
+                if let Some(fraction) = sub.fraction() {
+                    item = item.meter(fraction, standing_tone(standing).unwrap_or(sky_color()));
+                }
             }
-            Source::Static(nodes) => {
-                let item = PickerItem::new(STATIC).label("静态配置").trailing(format!("{} 节点", nodes.len()), None);
-                if i > 0 { item.apart() } else { item }
-            }
+            let item = item.trailing(facts.join(" · "), tone);
+            if i > 0 && matches!(s, Source::Static { .. }) { item.apart() } else { item }
         });
         Picker::new(
             "dashboard-provider",
@@ -703,7 +720,7 @@ fn providers_card(
             });
             let compact = failed.is_some();
             let nodes: Vec<&Item> = provider.items.iter().collect();
-            let summary = dashboard::summarize_source(provider.subscription.as_ref(), &nodes, now);
+            let summary = dashboard::summarize_source(source.subscription(), &nodes, now);
             let ordered = dashboard::ordered_nodes(provider.items.iter());
             let header = source_header(AppIcon::Rss, name, second, Some(actions), theme);
             let facts = source_facts(&summary.facts, if compact { 54. } else { 56. }, theme).when(updating, |el| el.opacity(0.45));
@@ -716,7 +733,7 @@ fn providers_card(
                 .children(spectrum)
                 .child(list)
         }
-        Source::Static(nodes) => {
+        Source::Static { nodes, .. } => {
             let profile = m.selected_profile().map(|p| p.name.clone()).filter(|p| !p.is_empty());
             let text = [profile, position].into_iter().flatten().collect::<Vec<_>>().join(" · ");
             let tags: Vec<String> = nodes.iter().map(|i| i.tag.clone()).collect();
@@ -727,7 +744,7 @@ fn providers_card(
                     .when(!testing, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.test_nodes(STATIC, "静态配置", tags.clone(), cx))))
                     .into_any_element()
             });
-            let summary = dashboard::summarize_source(None, nodes, now);
+            let summary = dashboard::summarize_source(source.subscription(), nodes, now);
             let ordered = dashboard::ordered_nodes(nodes.iter().copied());
             let header = source_header(AppIcon::Server, name, second_line(text, muted), test, theme);
             let spectrum = (!ordered.is_empty()).then(|| spectrum_bar(&summary, 32., theme));
@@ -740,15 +757,7 @@ fn providers_card(
     }
 }
 
-fn worst(a: Standing, b: Standing) -> Standing {
-    match (a, b) {
-        (Standing::Out, _) | (_, Standing::Out) => Standing::Out,
-        (Standing::Low, _) | (_, Standing::Low) => Standing::Low,
-        _ => Standing::Fine,
-    }
-}
-
-fn standing_tone(standing: Standing) -> Option<Hsla> {
+pub(super) fn standing_tone(standing: Standing) -> Option<Hsla> {
     match standing {
         Standing::Fine => None,
         Standing::Low => Some(fair_color()),
@@ -756,7 +765,7 @@ fn standing_tone(standing: Standing) -> Option<Hsla> {
     }
 }
 
-fn standing_ink(standing: Standing, theme: &Theme) -> Option<Hsla> {
+pub(super) fn standing_ink(standing: Standing, theme: &Theme) -> Option<Hsla> {
     match standing {
         Standing::Fine => None,
         Standing::Low => Some(amber_ink(theme).0),

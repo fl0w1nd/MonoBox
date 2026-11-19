@@ -34,7 +34,7 @@ use crate::helper::Connection;
 pub use connections::Connections;
 use delays::Delays;
 pub use logs::Logs;
-pub use providers::{Provider, Standing, Subscription};
+pub use providers::Provider;
 pub use tailscale::Tailscale;
 
 type Clients = (core_client::Client, core_client::ExtendedClient);

@@ -5,9 +5,13 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::time::Duration;
 
+use base64::Engine;
+use reqwest::header::HeaderMap;
+pub use singbox_config::{RemoteProvider, remote_providers};
 use tokio::runtime::Handle;
 
 use crate::profiles::{Profile, ProfileId};
+use crate::subscription::Subscription;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -64,6 +68,114 @@ impl Updates {
     }
 }
 
+/// What a profile's remote provider reported to the GUI's own request of its URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderUsage {
+    pub tag: String,
+    /// The URL requested.
+    pub url: String,
+    /// The provider's `subscription-userinfo`, None when it reported nothing; or why the request
+    /// failed.
+    pub subscription: Result<Option<Subscription>, String>,
+}
+
+/// The GUI's own requests of each profile's remote providers, kept for the GUI's run: the last
+/// results in the profile's order, and the request round in flight. Independent of the core.
+#[derive(Default)]
+pub struct ProviderUsages {
+    results: HashMap<ProfileId, Vec<ProviderUsage>>,
+    rounds: HashMap<ProfileId, u64>,
+    next_round: u64,
+}
+
+impl ProviderUsages {
+    /// Starts a round of requests for a profile's remote providers, replacing any round in flight.
+    /// Results of a tag the content no longer names, or names with another URL, go at once; the
+    /// others stay until the round ends. Returns its token.
+    pub fn start(&mut self, id: ProfileId, providers: &[RemoteProvider]) -> u64 {
+        if let Some(results) = self.results.get_mut(&id) {
+            results.retain(|usage| providers.iter().any(|p| p.tag == usage.tag && p.url == usage.url));
+            if results.is_empty() {
+                self.results.remove(&id);
+            }
+        }
+        self.next_round += 1;
+        self.rounds.insert(id, self.next_round);
+        self.next_round
+    }
+
+    /// Ends a round with its results; a round since replaced is dropped. Returns whether it was
+    /// kept.
+    pub fn finish(&mut self, id: ProfileId, round: u64, usages: Vec<ProviderUsage>) -> bool {
+        if self.rounds.get(&id) != Some(&round) {
+            return false;
+        }
+        self.rounds.remove(&id);
+        if usages.is_empty() {
+            self.results.remove(&id);
+        } else {
+            self.results.insert(id, usages);
+        }
+        true
+    }
+
+    /// The last results for a profile's remote providers; empty when it has none.
+    pub fn get(&self, id: ProfileId) -> &[ProviderUsage] {
+        self.results.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn retain(&mut self, profiles: &[Profile]) {
+        self.results.retain(|id, _| profiles.iter().any(|p| p.id == *id));
+        self.rounds.retain(|id, _| profiles.iter().any(|p| p.id == *id));
+    }
+}
+
+/// A line of a profile's usage: the subscription of one URL it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageLine {
+    pub origin: UsageOrigin,
+    /// The URL's host for the profile's own, the tag for a provider.
+    pub label: String,
+    /// None: nothing reported; Err: the request failed.
+    pub subscription: Result<Option<Subscription>, String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsageOrigin {
+    /// The remote profile's own URL, from the GUI's download of it.
+    Profile,
+    /// A remote provider the content names, from the GUI's request of its URL.
+    Provider,
+}
+
+/// A profile's usage, its own URL first when it reported a subscription, then each remote
+/// provider in the content's order.
+pub fn usage_lines(profile: &Profile, providers: &[ProviderUsage]) -> Vec<UsageLine> {
+    let own = profile.remote().and_then(|remote| {
+        let subscription = remote.subscription.clone()?;
+        Some(UsageLine {
+            origin: UsageOrigin::Profile,
+            label: name_from_url(&remote.url).unwrap_or_else(|| remote.url.clone()),
+            subscription: Ok(Some(subscription)),
+        })
+    });
+    own.into_iter()
+        .chain(providers.iter().map(|usage| UsageLine {
+            origin: UsageOrigin::Provider,
+            label: usage.tag.clone(),
+            subscription: usage.subscription.clone(),
+        }))
+        .collect()
+}
+
+/// A profile's usage in brief: the first line that reported a subscription, with it, and how
+/// many other lines reported one.
+pub fn usage_brief(lines: &[UsageLine]) -> Option<(&UsageLine, &Subscription, usize)> {
+    let mut reported = lines.iter().filter_map(|line| Some((line, line.subscription.as_ref().ok()?.as_ref()?)));
+    let (line, subscription) = reported.next()?;
+    Some((line, subscription, reported.count()))
+}
+
 /// Changed content reloads only the selected profile while the core runs or starts.
 pub fn should_reload(id: ProfileId, selected: Option<ProfileId>, running: bool, changed: bool) -> bool {
     changed && selected == Some(id) && running
@@ -88,19 +200,101 @@ impl Downloader {
         url: String,
         proxy: Option<String>,
         core_version: Option<String>,
-    ) -> impl Future<Output = Result<String, String>> + 'static {
+    ) -> impl Future<Output = Result<Download, String>> + 'static {
         let task = self.runtime.spawn(async move {
             let agent = user_agent(core_version.as_deref());
-            fetch_text(&url, proxy.as_deref(), &agent).await
+            with_fallback(proxy.as_deref(), |proxy| {
+                let (url, agent) = (url.clone(), agent.clone());
+                async move {
+                    let response = get(&url, proxy.as_deref(), &agent, &[]).await?;
+                    let (subscription, title) = (subscription(response.headers()), title(response.headers()));
+                    let text = response.text().await.map_err(describe)?;
+                    Ok(Download { text, subscription, title })
+                }
+            })
+            .await
         });
         async move { task.await.map_err(|e| e.to_string())? }
     }
+
+    /// Requests a remote provider's URL as the core does, with its User-Agent (the core's own,
+    /// `sing-box <version>`, when it sets none) and headers, through `proxy` like [`Self::fetch`].
+    /// Reads the `subscription-userinfo` header, not the body.
+    pub fn probe(
+        &self,
+        provider: RemoteProvider,
+        proxy: Option<String>,
+        core_version: Option<String>,
+    ) -> impl Future<Output = Result<Option<Subscription>, String>> + 'static {
+        let task = self.runtime.spawn(async move {
+            let agent = provider.user_agent.clone().unwrap_or_else(|| core_agent(core_version.as_deref()));
+            with_fallback(proxy.as_deref(), |proxy| {
+                let (provider, agent) = (provider.clone(), agent.clone());
+                async move {
+                    let response = get(&provider.url, proxy.as_deref(), &agent, &provider.headers).await?;
+                    Ok(subscription(response.headers()))
+                }
+            })
+            .await
+        });
+        async move { task.await.map_err(|e| e.to_string())? }
+    }
+}
+
+/// A downloaded profile and what its response headers report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Download {
+    pub text: String,
+    /// From `subscription-userinfo`.
+    pub subscription: Option<Subscription>,
+    /// From `profile-title`, else `Content-Disposition`'s file name.
+    pub title: Option<String>,
 }
 
 /// `gpui-box/0.1.0 (sing-box 1.14.3)`; without a core version, `gpui-box/0.1.0 (sing-box)`.
 fn user_agent(core_version: Option<&str>) -> String {
     let core = core_version.map(|v| format!("sing-box {v}")).unwrap_or_else(|| "sing-box".into());
     format!("gpui-box/{} ({core})", env!("CARGO_PKG_VERSION"))
+}
+
+/// The User-Agent the core sends for a provider without one: `sing-box 1.14.3`.
+fn core_agent(core_version: Option<&str>) -> String {
+    match core_version {
+        Some(version) => format!("sing-box {version}"),
+        None => "sing-box".into(),
+    }
+}
+
+fn subscription(headers: &HeaderMap) -> Option<Subscription> {
+    Subscription::from_userinfo(headers.get("subscription-userinfo")?.to_str().ok()?)
+}
+
+/// `profile-title` (plain, or `base64:` and the name encoded), else the file name of
+/// `Content-Disposition` (`filename*=UTF-8''…` before `filename=`), percent-decoded.
+fn title(headers: &HeaderMap) -> Option<String> {
+    let header = |name| headers.get(name).map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned());
+    let from_title = header("profile-title").and_then(|value| match value.trim().strip_prefix("base64:") {
+        Some(encoded) => base64::engine::general_purpose::STANDARD
+            .decode(encoded.trim())
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok()),
+        None => Some(value),
+    });
+    let from_disposition = || {
+        let value = header("content-disposition")?;
+        let params: Vec<(String, String)> = value
+            .split(';')
+            .filter_map(|part| part.split_once('='))
+            .map(|(key, value)| (key.trim().to_ascii_lowercase(), value.trim().trim_matches('"').to_owned()))
+            .collect();
+        let find = |key: &str| params.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        let name = match find("filename*") {
+            Some(extended) => extended.split_once("''").map_or(extended, |(_, name)| name),
+            None => find("filename")?,
+        };
+        Some(percent_encoding::percent_decode_str(name).decode_utf8_lossy().into_owned())
+    };
+    from_title.or_else(from_disposition).map(|name| name.trim().to_owned()).filter(|name| !name.is_empty())
 }
 
 /// Checks that `url` is something to download: http(s) with a host.
@@ -117,31 +311,42 @@ pub fn name_from_url(url: &str) -> Option<String> {
     reqwest::Url::parse(url.trim()).ok()?.host_str().map(str::to_owned)
 }
 
-async fn fetch_text(url: &str, proxy: Option<&str>, agent: &str) -> Result<String, String> {
+/// Runs `attempt` through `proxy` when given, then directly if that fails, all within one
+/// [`TIMEOUT`].
+async fn with_fallback<T, F, Fut>(proxy: Option<&str>, attempt: F) -> Result<T, String>
+where
+    F: Fn(Option<String>) -> Fut,
+    Fut: Future<Output = Result<T, String>>,
+{
     tokio::time::timeout(TIMEOUT, async {
         if let Some(proxy) = proxy {
-            match get(url, Some(proxy), agent).await {
-                Ok(text) => return Ok(text),
+            match attempt(Some(proxy.to_owned())).await {
+                Ok(value) => return Ok(value),
                 Err(error) => tracing::info!(%error, proxy, "download through the proxy failed, trying directly"),
             }
         }
-        get(url, None, agent).await
+        attempt(None).await
     }).await.map_err(|_| "下载超时".to_owned())?
 }
 
-async fn get(url: &str, proxy: Option<&str>, agent: &str) -> Result<String, String> {
+/// A successful GET of `url`; other statuses are errors.
+async fn get(url: &str, proxy: Option<&str>, agent: &str, headers: &[(String, String)]) -> Result<reqwest::Response, String> {
     let mut builder = reqwest::Client::builder().user_agent(agent).timeout(TIMEOUT);
     builder = match proxy {
         Some(proxy) => builder.proxy(reqwest::Proxy::all(proxy).map_err(|e| e.to_string())?),
         None => builder.no_proxy(),
     };
     let client = builder.build().map_err(|e| e.to_string())?;
-    let response = client.get(url.trim()).send().await.map_err(describe)?;
+    let mut request = client.get(url.trim());
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    let response = request.send().await.map_err(describe)?;
     let status = response.status();
     if !status.is_success() {
         return Err(format!("服务器返回 {status}"));
     }
-    response.text().await.map_err(describe)
+    Ok(response)
 }
 
 /// reqwest's own text plus the underlying cause, which says what actually went wrong.
@@ -251,6 +456,72 @@ mod tests {
     }
 
     #[test]
+    fn provider_usage_keeps_only_the_latest_round() {
+        let usage = |tag: &str, download| ProviderUsage { tag: tag.into(), url: format!("https://{tag}"), subscription: Ok(Subscription::from_counts(0, download, 100, 0)) };
+        let named = |tags: &[&str]| tags.iter().map(|tag| RemoteProvider { tag: (*tag).into(), url: format!("https://{tag}"), user_agent: None, headers: vec![] }).collect::<Vec<_>>();
+        let mut usages = ProviderUsages::default();
+        assert!(usages.get(p(1)).is_empty());
+        let first = usages.start(p(1), &named(&["a", "b"]));
+        let second = usages.start(p(1), &named(&["a", "b"]));
+        assert!(!usages.finish(p(1), first, vec![usage("a", 1)]));
+        assert!(usages.get(p(1)).is_empty());
+        let failed = ProviderUsage { tag: "b".into(), url: "https://b".into(), subscription: Err("failed".into()) };
+        assert!(usages.finish(p(1), second, vec![usage("a", 2), failed]));
+        assert_eq!(usages.get(p(1))[0], usage("a", 2));
+        assert_eq!(usages.get(p(1)).len(), 2);
+        // A new round keeps what the content still names, the same tag at the same URL, until it ends.
+        let mut moved = named(&["a"]);
+        moved.push(RemoteProvider { url: "https://elsewhere".into(), ..named(&["b"]).remove(0) });
+        let third = usages.start(p(1), &moved);
+        assert_eq!(usages.get(p(1)), [usage("a", 2)]);
+        // A profile that no longer names remote providers has no results.
+        let fourth = usages.start(p(1), &[]);
+        assert!(usages.get(p(1)).is_empty());
+        assert!(!usages.finish(p(1), third, vec![usage("a", 3)]));
+        assert!(usages.finish(p(1), fourth, vec![]));
+        assert!(usages.get(p(1)).is_empty());
+        let fifth = usages.start(p(2), &named(&["a"]));
+        usages.retain(&[]);
+        assert!(!usages.finish(p(2), fifth, vec![usage("a", 1)]));
+    }
+
+    #[test]
+    fn usage_lines_put_the_profile_url_before_its_providers() {
+        let used = |download| Subscription::from_counts(0, download, 100, 0);
+        let providers = [
+            ProviderUsage { tag: "a".into(), url: "https://a".into(), subscription: Ok(used(1)) },
+            ProviderUsage { tag: "b".into(), url: "https://b".into(), subscription: Err("failed".into()) },
+        ];
+        let mut remote = profile(p(1), true, 0, 0);
+        let lines = usage_lines(&remote, &providers);
+        assert_eq!(lines.iter().map(|l| (l.origin, l.label.as_str())).collect::<Vec<_>>(), [(UsageOrigin::Provider, "a"), (UsageOrigin::Provider, "b")]);
+        if let crate::profiles::Source::Remote(r) = &mut remote.source {
+            r.subscription = used(7);
+        }
+        let lines = usage_lines(&remote, &providers);
+        assert_eq!(lines[0], UsageLine { origin: UsageOrigin::Profile, label: "example.com".into(), subscription: Ok(used(7)) });
+        assert_eq!(lines[1].subscription, Ok(used(1)));
+        assert_eq!(lines[2].subscription, Err("failed".into()));
+        assert!(usage_lines(&remote, &[]).len() == 1);
+    }
+
+    #[test]
+    fn usage_brief_takes_the_first_reported_line_and_counts_the_rest() {
+        let line = |origin, label: &str, subscription| UsageLine { origin, label: label.into(), subscription };
+        let used = |download| Subscription::from_counts(0, download, 100, 0);
+        assert!(usage_brief(&[]).is_none());
+        let lines = [
+            line(UsageOrigin::Provider, "a", Ok(None)),
+            line(UsageOrigin::Provider, "b", Err("failed".into())),
+            line(UsageOrigin::Provider, "c", Ok(used(3))),
+            line(UsageOrigin::Provider, "d", Ok(used(4))),
+        ];
+        let (first, subscription, others) = usage_brief(&lines).unwrap();
+        assert_eq!((first.label.as_str(), subscription, others), ("c", &used(3).unwrap(), 1));
+        assert!(usage_brief(&lines[..2]).is_none());
+    }
+
+    #[test]
     fn urls_and_names() {
         assert!(check_url("https://example.com/sub?token=1").is_ok());
         assert!(check_url(" http://1.2.3.4:8080/a ").is_ok());
@@ -262,10 +533,15 @@ mod tests {
 
     /// One HTTP response from a local socket, returning the request it got.
     async fn serve_once(listener: tokio::net::TcpListener, status: &'static str, body: &'static str) -> String {
+        serve_with(listener, status, "", body).await
+    }
+
+    /// Like [`serve_once`], with extra response header lines, each ending in `\r\n`.
+    async fn serve_with(listener: tokio::net::TcpListener, status: &'static str, headers: &'static str, body: &'static str) -> String {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut request = vec![0; 4096];
         let n = socket.read(&mut request).await.unwrap();
-        let response = format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+        let response = format!("HTTP/1.1 {status}\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
         socket.write_all(response.as_bytes()).await.unwrap();
         String::from_utf8_lossy(&request[..n]).into_owned()
     }
@@ -320,8 +596,8 @@ mod tests {
             let url = format!("http://{}/sub", listener.local_addr().unwrap());
             let server = tokio::spawn(serve_once(listener, "200 OK", "{\"outbounds\": []}"));
             // A dead proxy falls back to a direct download.
-            let text = downloader.fetch(url, Some("http://127.0.0.1:1".into()), Some("1.14.3".into())).await.unwrap();
-            assert_eq!(text, "{\"outbounds\": []}");
+            let download = downloader.fetch(url, Some("http://127.0.0.1:1".into()), Some("1.14.3".into())).await.unwrap();
+            assert_eq!(download, Download { text: "{\"outbounds\": []}".into(), subscription: None, title: None });
             let request = server.await.unwrap().to_lowercase();
             assert!(request.contains("user-agent: gpui-box/") && request.contains("(sing-box 1.14.3)"), "{request}");
 
@@ -330,6 +606,88 @@ mod tests {
             tokio::spawn(serve_once(listener, "404 Not Found", ""));
             let error = downloader.fetch(url, None, None).await.unwrap_err();
             assert!(error.contains("404"), "{error}");
+        });
+    }
+
+    #[test]
+    fn download_reads_subscription_and_title_headers() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let downloader = Downloader::new(runtime.handle());
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/sub", listener.local_addr().unwrap());
+            let headers = "subscription-userinfo: upload=1; download=2; total=3; expire=1893456000\r\nprofile-title: base64:5py65Zy6\r\n";
+            tokio::spawn(serve_with(listener, "200 OK", headers, "{}"));
+            let download = downloader.fetch(url, None, None).await.unwrap();
+            assert_eq!(download.subscription, Some(Subscription { upload: 1, download: 2, total: 3, expire: Some(1_893_456_000_000) }));
+            assert_eq!(download.title.as_deref(), Some("机场"));
+        });
+    }
+
+    #[test]
+    fn titles_from_profile_title_then_content_disposition() {
+        let title_of = |pairs: &[(&'static str, &'static str)]| {
+            let mut headers = HeaderMap::new();
+            for (name, value) in pairs {
+                headers.insert(*name, reqwest::header::HeaderValue::from_static(value));
+            }
+            title(&headers)
+        };
+        assert_eq!(title_of(&[("profile-title", "Plain")]).as_deref(), Some("Plain"));
+        assert_eq!(title_of(&[("profile-title", "base64:WEJvYXJk"), ("content-disposition", "attachment; filename=x")]).as_deref(), Some("XBoard"));
+        assert_eq!(title_of(&[("content-disposition", "attachment; filename*=UTF-8''%E6%9C%BA%E5%9C%BA%20A")]).as_deref(), Some("机场 A"));
+        assert_eq!(title_of(&[("content-disposition", "attachment; filename=\"a.json\"; filename*=UTF-8''b.json")]).as_deref(), Some("b.json"));
+        assert_eq!(title_of(&[("content-disposition", "attachment; filename=\"a.json\"")]).as_deref(), Some("a.json"));
+        for pairs in [&[][..], &[("profile-title", "base64:!!")], &[("profile-title", "  ")], &[("content-disposition", "inline")]] {
+            assert_eq!(title_of(pairs), None, "{pairs:?}");
+        }
+    }
+
+    #[test]
+    fn probe_sends_the_provider_request_and_reads_only_the_header() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let downloader = Downloader::new(runtime.handle());
+        runtime.block_on(async {
+            let provider = |url: String, user_agent: Option<&str>| RemoteProvider {
+                tag: "a".into(),
+                url,
+                user_agent: user_agent.map(str::to_owned),
+                headers: vec![("X-Token".into(), "t".into())],
+            };
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/nodes", listener.local_addr().unwrap());
+            let server = tokio::spawn(serve_with(listener, "200 OK", "subscription-userinfo: download=5; total=10\r\n", "nodes"));
+            let subscription = downloader.probe(provider(url, None), None, Some("1.14.3".into())).await.unwrap();
+            assert_eq!(subscription, Some(Subscription { upload: 0, download: 5, total: 10, expire: None }));
+            let request = server.await.unwrap().to_lowercase();
+            assert!(request.contains("user-agent: sing-box 1.14.3\r\n") && request.contains("x-token: t\r\n"), "{request}");
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/nodes", listener.local_addr().unwrap());
+            let server = tokio::spawn(serve_once(listener, "200 OK", "nodes"));
+            assert_eq!(downloader.probe(provider(url, Some("clash.meta")), None, None).await.unwrap(), None);
+            assert!(server.await.unwrap().to_lowercase().contains("user-agent: clash.meta\r\n"));
+        });
+    }
+
+    #[test]
+    fn probe_returns_on_the_headers_without_waiting_for_the_body() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let downloader = Downloader::new(runtime.handle());
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/nodes", listener.local_addr().unwrap());
+            // Headers promising a body that never comes.
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                assert!(socket.read(&mut [0; 4096]).await.unwrap() > 0);
+                socket.write_all(b"HTTP/1.1 200 OK\r\nsubscription-userinfo: total=10\r\ncontent-length: 1000\r\n\r\n").await.unwrap();
+                std::future::pending::<()>().await;
+            });
+            let provider = RemoteProvider { tag: "a".into(), url, user_agent: None, headers: vec![] };
+            let probe = tokio::time::timeout(Duration::from_secs(5), downloader.probe(provider, None, None)).await;
+            assert_eq!(probe.expect("returns before the body"), Ok(Subscription::from_counts(0, 0, 10, 0)));
+            server.abort();
         });
     }
 }

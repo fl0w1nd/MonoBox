@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use app_state::format;
 use app_state::profiles::{DEFAULT_ID, Place, Profile, ProfileId};
-use app_state::remote;
+use app_state::remote::{self, UsageLine, UsageOrigin};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Theme, h_flex, v_flex};
@@ -17,6 +17,7 @@ use gpui_kit::{
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, hsla, px,
 };
 
+use super::dashboard::{standing_ink, standing_tone};
 use super::preview::{PreviewView, green_color, measure_height, problem};
 use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
 use super::summary::{check_capsule, strip};
@@ -122,6 +123,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
     let updating = m.updates.is_updating(id);
     let preview = m.preview.as_ref().filter(|p| p.id == id);
     let check = preview.filter(|p| p.outline.is_ok()).and_then(|p| check_capsule(p.check.as_ref(), theme));
+    let usage = usage(&remote::usage_lines(profile, m.provider_usages.get(id)), theme);
 
     let hero = tile_icon(icon, color, ICON);
     let running = m.running().then(|| {
@@ -229,6 +231,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
                 .relative()
                 .flex_shrink_0()
                 .child(header)
+                .children(usage)
                 .children(body)
                 .child(measure_height(preview_view.read(cx).measures().1))
                 .with_animation(SharedString::from(format!("current-profile-{id}")), Animation::new(Duration::from_millis(150)), |el, t| el.opacity(t)),
@@ -270,6 +273,75 @@ fn source(m: &Model, profile: &Profile, theme: &Theme) -> AnyElement {
         .child(div().truncate().child(facts.join(" · ")))
         .children(status.map(|status| h_flex().flex_shrink_0().child(" · ").child(status)))
         .into_any_element()
+}
+
+/// The URLs a profile names that a request reached, one line each: the remote profile's own
+/// first, then its remote providers, with the quota as a meter and the facts.
+fn usage(lines: &[UsageLine], theme: &Theme) -> Option<AnyElement> {
+    if lines.is_empty() {
+        return None;
+    }
+    let now = format::now_ms();
+    let muted = theme.muted_foreground;
+    let rows = lines.iter().enumerate().map(|(i, line)| {
+        let icon = match line.origin {
+            UsageOrigin::Profile => AppIcon::Cloud,
+            UsageOrigin::Provider => AppIcon::Rss,
+        };
+        let text = format::usage_facts(line, now);
+        let (color, meter) = match &line.subscription {
+            Ok(Some(sub)) => {
+                let standing = sub.standing(now);
+                let meter = sub.fraction().map(|fraction| {
+                    div()
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(theme.foreground.opacity(0.07))
+                        .child(div().h_full().rounded_full().w(gpui_kit::relative(fraction)).bg(standing_tone(standing).unwrap_or(sky_color())))
+                });
+                (standing_ink(standing, theme).unwrap_or(muted), meter)
+            }
+            Ok(None) => (muted, None),
+            Err(_) => (theme.danger, None),
+        };
+        let error: Option<SharedString> = line.subscription.as_ref().err().map(|e| e.clone().into());
+        h_flex()
+            .id(("usage", i))
+            .role(Role::ListItem)
+            .aria_label(SharedString::from(format!("{} {text}", format::usage_label(line))))
+            .h(px(24.))
+            .gap_2p5()
+            .text_xs()
+            .child(div().flex_shrink_0().text_color(muted).child(Icon::new(icon).size(px(13.))))
+            .child(div().flex_shrink_0().w(px(160.)).font_weight(FontWeight::MEDIUM).truncate().child(line.label.clone()))
+            .child(div().flex_1().min_w_0().children(meter))
+            .child(
+                div()
+                    .id(("usage-facts", i))
+                    .flex_shrink_0()
+                    .text_color(color)
+                    .child(text)
+                    .when_some(error, |el, error| el.tooltip(move |window, cx| Tooltip::new(error.clone()).build(window, cx))),
+            )
+    });
+    Some(v_flex().id("current-usage").role(Role::List).aria_label("流量").px_5().pb_3p5().gap_0p5().children(rows).into_any_element())
+}
+
+/// A row's usage in brief, every line in the tooltip.
+fn row_usage(lines: &[UsageLine], index: usize, theme: &Theme) -> Option<AnyElement> {
+    let now = format::now_ms();
+    let (line, subscription, others) = remote::usage_brief(lines)?;
+    let tooltip: SharedString = format::usage_lines(lines, now).into();
+    Some(
+        div()
+            .id(("profile-usage", index))
+            .flex_shrink_0()
+            .text_xs()
+            .text_color(standing_ink(subscription.standing(now), theme).unwrap_or(theme.muted_foreground))
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .child(format::usage_brief(line, subscription, others, now))
+            .into_any_element(),
+    )
 }
 
 /// Everything but the current profile, with the list's actions above it.
@@ -438,7 +510,8 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
                 .items_baseline()
                 .gap_2p5()
                 .child(div().flex_shrink_0().max_w(px(240.)).text_size(px(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(name.clone()))
-                .child(div().min_w_0().text_xs().text_color(muted).truncate().child(digest)),
+                .child(div().min_w_0().text_xs().text_color(muted).truncate().child(digest))
+                .children(row_usage(&remote::usage_lines(profile, m.provider_usages.get(id)), index, theme)),
         )
         .children(status);
 

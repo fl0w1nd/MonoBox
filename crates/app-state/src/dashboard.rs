@@ -2,7 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use crate::core::{Item, Standing, Subscription, Snapshot};
+use crate::core::{Item, Snapshot};
+use crate::subscription::{Standing, Subscription};
 use crate::format;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

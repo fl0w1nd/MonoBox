@@ -217,6 +217,7 @@ dependencies = [
 name = "app-state"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "core-client",
  "getrandom 0.3.4",
@@ -224,6 +225,7 @@ dependencies = [
  "json_comments",
  "libc",
  "lifecycle",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",

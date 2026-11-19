@@ -1,6 +1,7 @@
 use core_client::proto;
 
 use super::{Item, delays::Delays};
+use crate::subscription::Subscription;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Provider {
@@ -11,66 +12,16 @@ pub struct Provider {
     pub updating: bool,
     /// The last update's error; None when it succeeded.
     pub error: Option<String>,
-    /// None when the subscription reported no traffic or expiry.
+    /// What the core read from the provider URL's `subscription-userinfo`; None when it reported
+    /// no traffic or expiry.
     pub subscription: Option<Subscription>,
     pub items: Vec<Item>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Subscription {
-    pub upload: u64,
-    pub download: u64,
-    /// 0 when unknown.
-    pub total: u64,
-    /// Unix ms; None when it does not expire or is unknown.
-    pub expire: Option<i64>,
-}
-
-/// How near a subscription is to its end, by traffic or by date.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Standing {
-    Fine,
-    /// At least 90 % used, or at most 3 days left.
-    Low,
-    /// Used up, or expired.
-    Out,
-}
-
-impl Subscription {
-    pub fn traffic_standing(&self) -> Standing {
-        match self.fraction() {
-            Some(f) if f >= 1.0 => Standing::Out,
-            Some(f) if f >= 0.9 => Standing::Low,
-            _ => Standing::Fine,
-        }
-    }
-
-    pub fn expiry_standing(&self, now_ms: i64) -> Standing {
-        const LOW: i64 = 3 * 86_400_000;
-        match self.expire {
-            Some(at) if at <= now_ms => Standing::Out,
-            Some(at) if at - now_ms <= LOW => Standing::Low,
-            _ => Standing::Fine,
-        }
-    }
-
-    pub fn used(&self) -> u64 {
-        self.upload.saturating_add(self.download)
-    }
-
-    pub fn fraction(&self) -> Option<f32> {
-        (self.total != 0).then(|| (self.used() as f32 / self.total as f32).clamp(0.0, 1.0))
-    }
-}
-
 impl Provider {
     pub(super) fn from_proto(provider: proto::OutboundProviderStatus, delays: &mut Delays) -> Self {
-        let subscription = provider.subscription_info.map(|info| Subscription {
-            upload: info.upload.max(0) as u64,
-            download: info.download.max(0) as u64,
-            total: info.total.max(0) as u64,
-            expire: (info.expire_time != 0).then(|| info.expire_time * 1000),
-        }).filter(|s| s.upload != 0 || s.download != 0 || s.total != 0 || s.expire.is_some());
+        let subscription = provider.subscription_info
+            .and_then(|info| Subscription::from_counts(info.upload, info.download, info.total, info.expire_time));
         Self {
             tag: provider.tag,
             kind: provider.r#type,
@@ -90,35 +41,6 @@ impl Provider {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn standing_turns_low_then_out() {
-        const DAY: i64 = 86_400_000;
-        let at = |used, expire| Subscription { upload: 0, download: used, total: 100, expire };
-        assert_eq!(at(89, None).traffic_standing(), Standing::Fine);
-        assert_eq!(at(90, None).traffic_standing(), Standing::Low);
-        assert_eq!(at(100, None).traffic_standing(), Standing::Out);
-        assert_eq!(Subscription { total: 0, ..at(5, None) }.traffic_standing(), Standing::Fine);
-        assert_eq!(at(0, None).expiry_standing(0), Standing::Fine);
-        assert_eq!(at(0, Some(4 * DAY)).expiry_standing(0), Standing::Fine);
-        assert_eq!(at(0, Some(3 * DAY)).expiry_standing(0), Standing::Low);
-        assert_eq!(at(0, Some(DAY)).expiry_standing(DAY), Standing::Out);
-    }
-
-    #[test]
-    fn subscription_fraction_uses_both_directions_and_caps_at_total() {
-        let mut subscription = Subscription { upload: 20, download: 30, total: 100, expire: None };
-        assert_eq!(subscription.used(), 50);
-        assert_eq!(subscription.fraction(), Some(0.5));
-        subscription.total = 40;
-        assert_eq!(subscription.fraction(), Some(1.0));
-        subscription.total = 0;
-        assert_eq!(subscription.fraction(), None);
-        subscription.upload = 0;
-        subscription.download = 0;
-        subscription.total = 100;
-        assert_eq!(subscription.fraction(), Some(0.0));
-    }
 
     #[test]
     fn provider_converts_seconds_to_milliseconds_and_preserves_status() {

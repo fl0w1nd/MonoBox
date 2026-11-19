@@ -1,6 +1,8 @@
 //! Display text for sizes, rates and times.
 
 use crate::core::connections::Connection;
+use crate::remote::{UsageLine, UsageOrigin};
+use crate::subscription::Subscription;
 
 pub use lifecycle::service_settings::spaced;
 
@@ -116,6 +118,51 @@ pub fn quota(used: u64, total: u64) -> String {
     let value = used as f64 / scale;
     let decimals = if unit == "B" || value >= 100.0 { 0 } else { 1 };
     format!("{value:.decimals$} / {number} {unit}")
+}
+
+/// A subscription in one line: the quota (`42.1 / 100 GB`) or the traffic used (`已用 3.2 GB`),
+/// then the days left (`剩余 12 天`, `已到期`).
+pub fn subscription_facts(subscription: &Subscription, now_ms: i64) -> String {
+    let traffic = match (subscription.total, subscription.used()) {
+        (0, 0) => None,
+        (0, used) => Some(format!("已用 {}", bytes(used))),
+        (total, used) => Some(quota(used, total)),
+    };
+    let expiry = subscription.expire.map(|at| match days_left(now_ms, at) {
+        0 => "已到期".to_owned(),
+        days => format!("剩余 {days} 天"),
+    });
+    [traffic, expiry].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
+/// Where a usage line comes from and its name: `配置 example.com`, `订阅源 <tag>`.
+pub fn usage_label(line: &UsageLine) -> String {
+    let origin = match line.origin {
+        UsageOrigin::Profile => "配置",
+        UsageOrigin::Provider => "订阅源",
+    };
+    format!("{origin} {}", line.label)
+}
+
+/// A usage line's state: [`subscription_facts`], `无流量信息` or `请求失败`.
+pub fn usage_facts(line: &UsageLine, now_ms: i64) -> String {
+    match &line.subscription {
+        Ok(Some(subscription)) => subscription_facts(subscription, now_ms),
+        Ok(None) => "无流量信息".into(),
+        Err(_) => "请求失败".into(),
+    }
+}
+
+/// A profile's usage on one line: the name and facts of [`crate::remote::usage_brief`]'s line,
+/// and `+N` for the others that reported one.
+pub fn usage_brief(line: &UsageLine, subscription: &Subscription, others: usize, now_ms: i64) -> String {
+    let text = format!("{} {}", line.label, subscription_facts(subscription, now_ms));
+    if others == 0 { text } else { format!("{text} +{others}") }
+}
+
+/// Every usage line, one per row: `配置 example.com：42.1 / 100 GB · 剩余 12 天`.
+pub fn usage_lines(lines: &[UsageLine], now_ms: i64) -> String {
+    lines.iter().map(|line| format!("{}：{}", usage_label(line), usage_facts(line, now_ms))).collect::<Vec<_>>().join("\n")
 }
 
 /// How long ago, roughly: `刚刚`, `3 分钟前`, `2 小时前`, `5 天前`.
@@ -430,6 +477,32 @@ mod tests {
         ] {
             assert_eq!(updated_ago(ms), expected);
         }
+    }
+
+    #[test]
+    fn subscription_facts_show_traffic_then_days() {
+        const DAY: i64 = 86_400_000;
+        const GB: u64 = 1 << 30;
+        let sub = |used, total, expire| Subscription { upload: 0, download: used, total, expire };
+        assert_eq!(subscription_facts(&sub(42 * GB, 100 * GB, Some(12 * DAY)), 0), "42.0 / 100 GB · 剩余 12 天");
+        assert_eq!(subscription_facts(&sub(3 * GB, 0, None), 0), "已用 3.00 GB");
+        assert_eq!(subscription_facts(&sub(0, 0, Some(DAY)), DAY), "已到期");
+        assert_eq!(subscription_facts(&sub(0, 100 * GB, None), 0), "0.0 / 100 GB");
+    }
+
+    #[test]
+    fn usage_text_names_each_origin() {
+        const GB: u64 = 1 << 30;
+        let quota = Subscription { upload: 0, download: 42 * GB, total: 100 * GB, expire: None };
+        let line = |origin, label: &str, subscription| UsageLine { origin, label: label.into(), subscription };
+        let lines = [
+            line(UsageOrigin::Profile, "same", Ok(Some(quota.clone()))),
+            line(UsageOrigin::Provider, "same", Ok(None)),
+            line(UsageOrigin::Provider, "b", Err("timeout".into())),
+        ];
+        assert_eq!(usage_lines(&lines, 0), "配置 same：42.0 / 100 GB\n订阅源 same：无流量信息\n订阅源 b：请求失败");
+        assert_eq!(usage_brief(&lines[0], &quota, 0, 0), "same 42.0 / 100 GB");
+        assert_eq!(usage_brief(&lines[0], &quota, 2, 0), "same 42.0 / 100 GB +2");
     }
 
     #[test]

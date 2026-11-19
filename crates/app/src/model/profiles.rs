@@ -17,6 +17,7 @@ impl Model {
             self.save_settings();
         }
         self.updates.retain(&self.list);
+        self.provider_usages.retain(&self.list);
         self.checks.retain(|id, _| self.list.iter().any(|p| p.id == *id));
         self.digests.retain(|id, _| self.list.iter().any(|p| p.id == *id));
         self.refresh_preview(cx);
@@ -82,6 +83,9 @@ impl Model {
             }
         }
         self.reload(cx);
+        for &id in &imported {
+            self.probe_providers(id, cx);
+        }
         if let Some(&first) = imported.first() {
             self.settings.selected = Some(first);
             self.save_settings();
@@ -110,18 +114,23 @@ impl Model {
                     return Task::ready(Err(error));
                 }
                 let url = settings.url.trim().to_owned();
-                let name = if name.is_empty() { remote::name_from_url(&url).unwrap_or_else(|| "远程配置".into()) } else { name };
                 let fetch = self.downloader.fetch(url.clone(), self.download_proxy(), self.core_version());
                 (name, RemoteSettings { url, ..settings }, fetch)
             }
         };
         let (name, settings, fetch) = content;
         cx.spawn(async move |this, cx| {
-            let text = fetch.await?;
-            let text = blocking(move || check(&text).map(|()| text)).await?;
+            let download = fetch.await?;
+            let download = blocking(move || check(&download.text).map(|()| download)).await?;
             this.update(cx, |m, cx| {
-                let source = Source::Remote(Remote::new(settings.url, settings.auto_update, settings.interval_minutes, format::now_ms()));
-                let result = m.profiles.create(&name, source, &text);
+                // An empty name: the one the response gives, else the host.
+                let name = match name.is_empty() {
+                    true => download.title.or_else(|| remote::name_from_url(&settings.url)).unwrap_or_else(|| "远程配置".into()),
+                    false => name,
+                };
+                let mut remote = Remote::new(settings.url, settings.auto_update, settings.interval_minutes, format::now_ms());
+                remote.subscription = download.subscription;
+                let result = m.profiles.create(&name, Source::Remote(remote), &download.text);
                 m.created(result.map_err(|e| e.to_string()), cx)
             })
             .map_err(|e| e.to_string())?
@@ -131,6 +140,7 @@ impl Model {
     fn created(&mut self, result: Result<ProfileId, String>, cx: &mut Context<Self>) -> Result<ProfileId, String> {
         let id = result?;
         self.reload(cx);
+        self.probe_providers(id, cx);
         self.pick_profile(id, cx);
         cx.notify();
         Ok(id)
@@ -149,17 +159,20 @@ impl Model {
         let url = settings.url.trim().to_owned();
         let changed = url != old.url;
         let fetch = changed.then(|| self.downloader.fetch(url.clone(), self.download_proxy(), self.core_version()));
-        let source = move |last_updated| Source::Remote(Remote::new(url.clone(), settings.auto_update, settings.interval_minutes, last_updated));
+        let source = move |last_updated, subscription| {
+            Source::Remote(Remote { subscription, ..Remote::new(url.clone(), settings.auto_update, settings.interval_minutes, last_updated) })
+        };
         let Some(fetch) = fetch else {
-            return Task::ready(self.edited(id, &name, source(old.last_updated), None, cx));
+            return Task::ready(self.edited(id, &name, source(old.last_updated, old.subscription), None, cx));
         };
         let check = self.checker();
         cx.spawn(async move |this, cx| {
-            let text = fetch.await?;
-            let text = blocking(move || check(&text).map(|()| text)).await?;
+            let download = fetch.await?;
+            let download = blocking(move || check(&download.text).map(|()| download)).await?;
             this.update(cx, |m, cx| {
                 m.updates.clear_error(id);
-                m.edited(id, &name, source(format::now_ms()), Some(&text), cx)?;
+                m.edited(id, &name, source(format::now_ms(), download.subscription), Some(&download.text), cx)?;
+                m.probe_providers(id, cx);
                 m.reload_if_running(id, true, "保存".into(), cx);
                 Ok(())
             })
@@ -187,6 +200,7 @@ impl Model {
             this.update(cx, |m, cx| {
                 m.profiles.write(id, &content).map_err(|e| e.to_string())?;
                 m.reload(cx);
+                m.probe_providers(id, cx);
                 m.reload_if_running(id, true, "保存".into(), cx);
                 cx.notify();
                 Ok(())
@@ -218,29 +232,40 @@ impl Model {
     }
 
     /// Downloads a remote profile again. `manual` reports a failure as a toast; an automatic
-    /// update only records a failure, shown on its row.
+    /// update only records a failure, shown on its row. A download whose URL the profile no longer
+    /// has by the time it ends (edited or removed meanwhile) is dropped, failed or not.
     pub fn update_remote(&mut self, id: ProfileId, manual: bool, cx: &mut Context<Self>) {
         let Some(remote) = self.profile(id).and_then(Profile::remote).cloned() else { return };
         if !self.updates.start(id) {
             return;
         }
         cx.notify();
-        let fetch = self.downloader.fetch(remote.url, self.download_proxy(), self.core_version());
+        let url = remote.url;
+        let fetch = self.downloader.fetch(url.clone(), self.download_proxy(), self.core_version());
         let check = self.checker();
         cx.spawn(async move |this, cx| {
             let result = async {
-                let text = fetch.await?;
-                blocking(move || check(&text).map(|()| text)).await
+                let download = fetch.await?;
+                blocking(move || check(&download.text).map(|()| download)).await
             }
             .await;
             this.update(cx, |m, cx| {
-                let result = result.and_then(|text| m.profiles.store_download(id, &text, format::now_ms()).map_err(|e| e.to_string()));
+                if !m.profiles.has_url(id, &url) {
+                    tracing::info!("dropped the download of a URL the profile no longer has");
+                    m.updates.finish(id, None, format::now_ms());
+                    cx.notify();
+                    return;
+                }
+                let result = result.and_then(|download| {
+                    m.profiles.store_download(id, &download.text, download.subscription, format::now_ms()).map_err(|e| e.to_string())
+                });
                 m.reload(cx);
                 m.updates.finish(id, result.as_ref().err().map(String::as_str), format::now_ms());
                 let name = m.profile(id).map(|p| p.name.clone()).unwrap_or_default();
                 match result {
                     Ok(changed) => {
                         tracing::info!(name, changed, "updated remote profile");
+                        m.probe_providers(id, cx);
                         m.reload_if_running(id, changed, format!("更新 {name}"), cx);
                     }
                     Err(error) => {
@@ -270,6 +295,15 @@ impl Model {
         cx.spawn(async move |this, cx| {
             // Give the helper connection a moment, so a download can use the running core.
             cx.background_executor().timer(Duration::from_secs(5)).await;
+            let started = this.update(cx, |m, cx| {
+                let ids: Vec<_> = m.list.iter().map(|p| p.id).collect();
+                for id in ids {
+                    m.probe_providers(id, cx);
+                }
+            });
+            if started.is_err() {
+                return;
+            }
             loop {
                 let alive = this.update(cx, |m, cx| {
                     let now = format::now_ms();
@@ -289,6 +323,33 @@ impl Model {
         .detach();
     }
 
+    /// Requests each remote provider the profile's content names, as the core would, and keeps
+    /// what their `subscription-userinfo` reports. Runs whether or not the core does; a profile
+    /// without remote providers has no results.
+    pub(super) fn probe_providers(&mut self, id: ProfileId, cx: &mut Context<Self>) {
+        let providers = self.profiles.read(id).ok().and_then(|text| remote::remote_providers(&text).ok()).unwrap_or_default();
+        let round = self.provider_usages.start(id, &providers);
+        let (proxy, core_version) = (self.download_proxy(), self.probe_core_version());
+        let probes: Vec<_> = providers
+            .into_iter()
+            .map(|provider| (provider.tag.clone(), provider.url.clone(), self.downloader.probe(provider, proxy.clone(), core_version.clone())))
+            .collect();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let mut usages = Vec::with_capacity(probes.len());
+            for (tag, url, probe) in probes {
+                usages.push(remote::ProviderUsage { tag, url, subscription: probe.await });
+            }
+            this.update(cx, |m, cx| {
+                if m.provider_usages.finish(id, round, usages) {
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// After a profile's content changed: the core reloads it if it is the one running.
     fn reload_if_running(&mut self, id: ProfileId, changed: bool, operation: String, cx: &mut Context<Self>) {
         if remote::should_reload(id, self.settings.selected, self.running(), changed) {
@@ -299,7 +360,10 @@ impl Model {
     /// Copies a profile into a new local one, right after it.
     pub fn duplicate(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         match self.profiles.duplicate(id) {
-            Ok(_) => self.reload(cx),
+            Ok(copy) => {
+                self.reload(cx);
+                self.probe_providers(copy, cx);
+            }
             Err(error) => self.fail("复制为新配置", error),
         }
         cx.notify();

@@ -13,6 +13,7 @@ pub mod process;
 pub mod profiles;
 pub mod proxy_switch;
 pub mod remote;
+pub mod subscription;
 pub mod tray;
 #[cfg(any(windows, test))]
 pub mod single_instance;
