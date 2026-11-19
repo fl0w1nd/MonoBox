@@ -117,6 +117,13 @@ impl TailscaleView {
         cx.notify();
     }
 
+    /// Shows Taildrop of endpoint `tag`.
+    #[cfg(windows)]
+    pub fn show_taildrop(&mut self, tag: String, cx: &mut Context<Self>) {
+        self.show(tag, cx);
+        self.select(Selection::Taildrop, cx);
+    }
+
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.shown != shown {
             self.shown = shown;
@@ -556,7 +563,7 @@ impl TailscaleView {
 }
 
 /// A row's name over its second line.
-fn two_lines(title: SharedString, second: impl IntoElement, picked: bool, theme: &Theme) -> Div {
+pub(super) fn two_lines(title: SharedString, second: impl IntoElement, picked: bool, theme: &Theme) -> Div {
     let sky = sky_color();
     let title_ink: Hsla = if picked && !theme.is_dark() { gpui_kit::rgb(0x0c4a6e).into() } else { theme.foreground };
     v_flex()
@@ -574,7 +581,7 @@ fn two_lines(title: SharedString, second: impl IntoElement, picked: bool, theme:
         )
 }
 
-fn heading(text: &str, theme: &Theme) -> Div {
+pub(super) fn heading(text: &str, theme: &Theme) -> Div {
     div()
         .flex_shrink_0()
         .px(px(10.))
@@ -667,7 +674,7 @@ fn peer_tag(peer: &Peer, now: i64, theme: &Theme) -> Option<Div> {
     }
 }
 
-fn device_icon(os: &str) -> AppIcon {
+pub(super) fn device_icon(os: &str) -> AppIcon {
     match os.to_ascii_lowercase().as_str() {
         "ios" | "android" | "tvos" => AppIcon::DeviceMobile,
         "linux" | "freebsd" | "openbsd" | "illumos" | "solaris" | "plan9" => AppIcon::Server,
@@ -733,7 +740,7 @@ fn section(title: &str, action: Option<AnyElement>, content: impl IntoElement, t
 }
 
 /// Rows on a recessed tile, a hairline between them.
-fn rows(items: impl IntoIterator<Item = Div>, theme: &Theme) -> Div {
+pub(super) fn rows(items: impl IntoIterator<Item = Div>, theme: &Theme) -> Div {
     v_flex()
         .rounded(px(TILE_RADIUS))
         .bg(node_background(theme))
@@ -767,7 +774,7 @@ fn copyable(id: &'static str, name: &'static str, value: impl Into<SharedString>
 }
 
 /// A line of quiet text on a recessed tile, with a spinner while something is underway.
-fn note(text: impl Into<SharedString>, busy: bool, theme: &Theme) -> Div {
+pub(super) fn note(text: impl Into<SharedString>, busy: bool, theme: &Theme) -> Div {
     h_flex()
         .min_h(px(36.))
         .px_3()

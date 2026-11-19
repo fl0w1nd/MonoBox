@@ -53,6 +53,12 @@ pub struct Model {
     quitting: bool,
     /// Alive while the quit dialog is open (the dialog holds the other end).
     pub quit_dialog: std::rc::Weak<()>,
+    /// Files sent from Explorer's menu, until sent or the dialog closes.
+    #[cfg(windows)]
+    pub taildrop_outbox: app_state::taildrop_menu::Outbox,
+    /// Alive while the Taildrop send dialog is open (the dialog holds the other end).
+    #[cfg(windows)]
+    pub taildrop_dialog: std::rc::Weak<()>,
     /// Result of the last action, shown as a toast.
     pub message: Option<Message>,
     /// The helper, sing-box and the install script inside the app bundle.
@@ -194,6 +200,10 @@ impl Model {
             busy: false,
             quitting: false,
             quit_dialog: std::rc::Weak::new(),
+            #[cfg(windows)]
+            taildrop_outbox: Default::default(),
+            #[cfg(windows)]
+            taildrop_dialog: std::rc::Weak::new(),
             message: None,
             bundled: Bundled::locate(),
             bundled_core: None,
@@ -212,6 +222,8 @@ impl Model {
         if new_secret {
             model.save_settings();
         }
+        #[cfg(windows)]
+        model.sync_taildrop_menu();
         model.reload(cx);
         model.check_core_outdated(cx);
         model.read_bundled_core(cx);

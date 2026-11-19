@@ -5,7 +5,7 @@ use std::io;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{Instance, acquire};
+pub use windows::{Instance, Reopen, acquire};
 
 trait Gate {
     type Lease;

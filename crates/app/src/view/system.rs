@@ -1,7 +1,8 @@
 //! The system page: GPUI-Box Helper (state, version, update, reinstall, restart, uninstall; it installs
 //! sing-box too, whose version the core page shows), what quitting does with the core running,
 //! the menu bar item or tray (the rate beside the macOS menu bar icon, the group rows' selected
-//! node), where the logs are, and the GUI's panic in its last run.
+//! node), on Windows the Taildrop verb in Explorer's menu, where the logs are, and the GUI's panic
+//! in its last run.
 
 
 use app_state::helper::Connection;
@@ -26,13 +27,10 @@ use crate::assets::AppIcon;
 use crate::model::{HelperAction, Model};
 
 pub fn system(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> AnyElement {
-    v_flex()
-        .gap_4()
-        .child(helper(model, m, theme, cx))
-        .child(quit(model, m, theme))
-        .child(menu_bar(model, m, theme))
-        .child(logs(model, m, theme, cx))
-        .into_any_element()
+    let page = v_flex().gap_4().child(helper(model, m, theme, cx)).child(quit(model, m, theme)).child(menu_bar(model, m, theme));
+    #[cfg(windows)]
+    let page = page.child(context_menu(model, m, theme));
+    page.child(logs(model, m, theme, cx)).into_any_element()
 }
 
 const QUIT_ACTIONS: [(QuitAction, &str); 3] =
@@ -51,6 +49,25 @@ fn quit(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
         .aria_label("退出")
         .child(section_header(AppIcon::Power, amber_color(), "退出", None))
         .child(setting_row("核心运行时", control, theme))
+}
+
+/// What Explorer's menu offers for files.
+#[cfg(windows)]
+fn context_menu(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
+    let model = model.clone();
+    let taildrop = TactileSwitch::new("taildrop-menu")
+        .checked(m.settings.taildrop_menu)
+        .accessibility_label(app_state::taildrop_menu::VERB)
+        .on_click(move |on: &bool, _, cx| {
+            let on = *on;
+            model.update(cx, |m, cx| m.set_taildrop_menu(on, cx));
+        });
+    setting_card(theme)
+        .id("context-menu")
+        .role(Role::Group)
+        .aria_label("右键菜单")
+        .child(section_header(AppIcon::Send, sky_color(), "右键菜单", None))
+        .child(setting_row(app_state::taildrop_menu::VERB, taildrop, theme))
 }
 
 const MENU_BAR_RATES: [(MenuBarRate, &str); 3] =

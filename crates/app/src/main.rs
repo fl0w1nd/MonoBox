@@ -167,8 +167,11 @@ pub fn show_window(model: Entity<Model>, cx: &mut App) {
 }
 
 fn main() {
+    // Explorer's Taildrop verb starts the GUI once per file.
     #[cfg(windows)]
-    let Some((_instance, mut reopen)) = app_state::single_instance::acquire().expect("single instance") else { return };
+    let taildrop = app_state::taildrop_menu::send_paths(std::env::args_os().skip(1), &std::env::current_dir().unwrap_or_default());
+    #[cfg(windows)]
+    let Some((_instance, mut reopen)) = app_state::single_instance::acquire(&taildrop).expect("single instance") else { return };
     let last_panic = std::fs::read_to_string(panic_file()).ok();
     let _ = std::fs::remove_file(panic_file());
     init_logging();
@@ -202,11 +205,16 @@ fn main() {
         {
             let model = model.downgrade();
             cx.spawn(async move |cx| {
-                while reopen.recv().await.is_some() {
+                while let Some(paths) = reopen.recv().await {
                     let Some(model) = model.upgrade() else { break };
-                    cx.update(|cx| show_window(model, cx));
+                    cx.update(|cx| if paths.is_empty() { show_window(model, cx) } else { view::taildrop_send::request(model, paths, cx) });
                 }
             }).detach();
+        }
+        #[cfg(windows)]
+        if !taildrop.is_empty() {
+            view::taildrop_send::request(model, taildrop, cx);
+            return;
         }
         show_window(model, cx);
     });

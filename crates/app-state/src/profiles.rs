@@ -73,6 +73,9 @@ pub struct Settings {
     /// The tray menu's outbound group rows show their selected node.
     #[serde(default = "yes")]
     pub tray_selection: bool,
+    /// Windows: Explorer's menu offers to send files with Taildrop.
+    #[serde(default = "yes")]
+    pub taildrop_menu: bool,
     /// Events that ended by then (unix ms) have been listed.
     #[serde(default)]
     pub events_seen: i64,
@@ -90,6 +93,7 @@ impl Default for Settings {
             quit: QuitAction::default(),
             menu_bar_rate: MenuBarRate::default(),
             tray_selection: true,
+            taildrop_menu: true,
             events_seen: 0,
         }
     }
@@ -828,7 +832,7 @@ mod tests {
         let mut overrides = Overrides { proxy_port: 2080, proxy_lan: true, api: ApiOverrides { secret: new_secret(), ..Default::default() }, ..Default::default() };
         overrides.tun.strict_route = false;
         assert_eq!(profiles.settings().quit, QuitAction::Ask);
-        let settings = Settings { selected: Some(3), overrides, quit: QuitAction::Keep, menu_bar_rate: MenuBarRate::Split, tray_selection: false, events_seen: 42 };
+        let settings = Settings { selected: Some(3), overrides, quit: QuitAction::Keep, menu_bar_rate: MenuBarRate::Split, tray_selection: false, taildrop_menu: false, events_seen: 42 };
         profiles.save_settings(&settings).unwrap();
         assert_eq!(Profiles::open(data.path()).unwrap().settings(), settings);
         let text = std::fs::read_to_string(data.path().join("settings.json")).unwrap();

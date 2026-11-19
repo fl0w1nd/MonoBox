@@ -23,6 +23,8 @@ mod preview;
 mod summary;
 mod system;
 mod tailscale;
+#[cfg(windows)]
+pub(crate) mod taildrop_send;
 mod tools;
 pub(crate) mod widgets;
 
@@ -278,6 +280,13 @@ impl MainView {
     fn current_entry(&self, cx: &gpui_kit::App) -> Entry {
         let endpoint = (self.page == Page::Tailscale).then(|| self.tailscale.read(cx).endpoint().map(|tag| SharedString::from(tag.to_owned()))).flatten();
         Entry { page: self.page, endpoint }
+    }
+
+    /// Shows Taildrop of endpoint `tag`.
+    #[cfg(windows)]
+    pub(crate) fn show_taildrop(&mut self, tag: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.tailscale.update(cx, |view, cx| view.show_taildrop(tag, cx));
+        self.show_page(Page::Tailscale, window, cx);
     }
 
     fn show_entry(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {

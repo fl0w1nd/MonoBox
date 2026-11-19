@@ -18,5 +18,7 @@ pub mod tray;
 pub mod single_instance;
 #[cfg(any(windows, test))]
 mod system_proxy;
+#[cfg(any(windows, test))]
+pub mod taildrop_menu;
 
 pub use singbox_config::outline;

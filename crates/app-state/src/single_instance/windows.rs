@@ -1,5 +1,9 @@
-//! One GUI per Windows login session. A secondary process asks the first to reopen, then exits.
+//! One GUI per Windows login session. A secondary process asks the first to reopen, passing the
+//! files it was started to send, then exits.
 
+use std::ffi::OsString;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::PathBuf;
 use std::{io, ptr, sync::mpsc, thread, time::Duration};
 
 use super::{Gate, claim};
@@ -8,12 +12,13 @@ use windows_sys::Win32::{
     Foundation::{
         CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
     },
-    System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
+    System::{DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
     UI::WindowsAndMessaging::*,
 };
 
 const ID: &str = "dev.gpuibox.gui";
-const REOPEN: u32 = WM_APP + 1;
+/// Marks a `WM_COPYDATA` reopen request: NUL-terminated UTF-16 paths, none for a plain reopen.
+const REOPEN: usize = 0x6770_6278;
 
 struct Mutex(HANDLE);
 
@@ -41,21 +46,28 @@ impl Drop for Instance {
     }
 }
 
-/// `None` means an existing instance accepted the reopen request. No GUI state may be opened then.
-pub fn acquire() -> io::Result<Option<(Instance, UnboundedReceiver<()>)>> {
-    acquire_named(ID)
+/// A reopen request: the files to send, none for a plain reopen.
+pub type Reopen = Vec<PathBuf>;
+
+/// `None` means an existing instance accepted the reopen request, with `paths`. No GUI state may
+/// be opened then.
+pub fn acquire(paths: &[PathBuf]) -> io::Result<Option<(Instance, UnboundedReceiver<Reopen>)>> {
+    acquire_named(ID, paths)
 }
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-struct WindowsGate<'a>(&'a str);
+struct WindowsGate<'a> {
+    id: &'a str,
+    paths: &'a [PathBuf],
+}
 
 impl Gate for WindowsGate<'_> {
     type Lease = Mutex;
     fn try_claim(&self) -> io::Result<Option<Mutex>> {
-        let name = wide(&format!("Local\\{}", self.0));
+        let name = wide(&format!("Local\\{}", self.id));
         // SAFETY: name is NUL-terminated. No initial ownership is requested; handle lifetime is the claim.
         let (handle, error) = unsafe {
             let handle = CreateMutexW(ptr::null(), 0, name.as_ptr());
@@ -68,12 +80,12 @@ impl Gate for WindowsGate<'_> {
         Ok((error != ERROR_ALREADY_EXISTS).then_some(mutex))
     }
     fn reopen(&self) -> io::Result<()> {
-        notify(self.0)
+        notify(self.id, self.paths)
     }
 }
 
-fn acquire_named(id: &str) -> io::Result<Option<(Instance, UnboundedReceiver<()>)>> {
-    let Some(mutex) = claim(&WindowsGate(id))? else {
+fn acquire_named(id: &str, paths: &[PathBuf]) -> io::Result<Option<(Instance, UnboundedReceiver<Reopen>)>> {
+    let Some(mutex) = claim(&WindowsGate { id, paths })? else {
         return Ok(None);
     };
 
@@ -101,14 +113,29 @@ fn acquire_named(id: &str) -> io::Result<Option<(Instance, UnboundedReceiver<()>
     }
 }
 
-fn notify(id: &str) -> io::Result<()> {
+fn encode(paths: &[PathBuf]) -> Vec<u16> {
+    paths.iter().flat_map(|p| p.as_os_str().encode_wide().chain([0])).collect()
+}
+
+fn decode(data: &[u16]) -> Reopen {
+    data.split(|c| *c == 0).filter(|p| !p.is_empty()).map(|p| PathBuf::from(OsString::from_wide(p))).collect()
+}
+
+fn notify(id: &str, paths: &[PathBuf]) -> io::Result<()> {
     let name = wide(id);
+    let mut payload = encode(paths);
+    let data = COPYDATASTRUCT {
+        dwData: REOPEN,
+        cbData: (payload.len() * 2) as u32,
+        lpData: if payload.is_empty() { ptr::null_mut() } else { payload.as_mut_ptr().cast() },
+    };
     // The first process publishes the mutex before it creates the notification window.
     for _ in 0..40 {
         // SAFETY: both strings are NUL-terminated; FindWindowW returns a borrowed window handle.
         let window = unsafe { FindWindowW(name.as_ptr(), name.as_ptr()) };
         if !window.is_null() {
-            // SAFETY: the handle belongs to the primary process. The message has no pointer payload.
+            // SAFETY: the handle belongs to the primary process. The system copies `data` and the
+            // payload it points to, both alive for the call, into the receiving process.
             unsafe {
                 let mut pid = 0;
                 GetWindowThreadProcessId(window, &mut pid);
@@ -118,9 +145,9 @@ fn notify(id: &str) -> io::Result<()> {
                 let mut accepted = 0;
                 if SendMessageTimeoutW(
                     window,
-                    REOPEN,
+                    WM_COPYDATA,
                     0,
-                    0,
+                    &data as *const COPYDATASTRUCT as LPARAM,
                     SMTO_ABORTIFHUNG,
                     10_000,
                     &mut accepted,
@@ -143,7 +170,7 @@ fn notify(id: &str) -> io::Result<()> {
     ))
 }
 
-fn listen(id: &str, requests: UnboundedSender<()>, ready: mpsc::SyncSender<io::Result<usize>>) {
+fn listen(id: &str, requests: UnboundedSender<Reopen>, ready: mpsc::SyncSender<io::Result<usize>>) {
     let name = wide(id);
     // SAFETY: the class and window are created and destroyed on this thread. The sender stays
     // on this stack until after the window is destroyed and no callback can access it.
@@ -207,11 +234,21 @@ unsafe extern "system" fn window_proc(
                 let create = &*(lparam as *const CREATESTRUCTW);
                 SetWindowLongPtrW(window, GWLP_USERDATA, create.lpCreateParams as isize);
             }
-            REOPEN => {
-                let sender = GetWindowLongPtrW(window, GWLP_USERDATA) as *const UnboundedSender<()>;
+            WM_COPYDATA => {
+                // The system keeps the data valid while the message is handled.
+                let data = &*(lparam as *const COPYDATASTRUCT);
+                if data.dwData != REOPEN {
+                    return 0;
+                }
+                let paths = if data.lpData.is_null() {
+                    Vec::new()
+                } else {
+                    decode(std::slice::from_raw_parts(data.lpData as *const u16, data.cbData as usize / 2))
+                };
+                let sender = GetWindowLongPtrW(window, GWLP_USERDATA) as *const UnboundedSender<Reopen>;
                 return sender
                     .as_ref()
-                    .is_some_and(|sender| sender.send(()).is_ok())
+                    .is_some_and(|sender| sender.send(paths).is_ok())
                     as LRESULT;
             }
             WM_CLOSE => {
@@ -239,19 +276,20 @@ mod tests {
     #[test]
     fn secondary_reopens_without_claiming_and_exit_releases_the_claim() {
         let id = name("lifetime");
-        let (primary, mut requests) = acquire_named(&id).unwrap().unwrap();
-        assert!(acquire_named(&id).unwrap().is_none());
-        assert_eq!(requests.try_recv(), Ok(()));
-        assert!(acquire_named(&id).unwrap().is_none());
-        assert_eq!(requests.try_recv(), Ok(()));
+        let (primary, mut requests) = acquire_named(&id, &[]).unwrap().unwrap();
+        assert!(acquire_named(&id, &[]).unwrap().is_none());
+        assert_eq!(requests.try_recv(), Ok(vec![]));
+        let paths = [PathBuf::from(r"C:\a b\c.txt"), PathBuf::from(r"D:\文件.bin")];
+        assert!(acquire_named(&id, &paths).unwrap().is_none());
+        assert_eq!(requests.try_recv(), Ok(paths.to_vec()));
         drop(primary);
-        assert!(acquire_named(&id).unwrap().is_some());
+        assert!(acquire_named(&id, &[]).unwrap().is_some());
     }
 
     #[test]
     fn another_process_notifies_the_primary() {
         let id = name("process");
-        let (_primary, mut requests) = acquire_named(&id).unwrap().unwrap();
+        let (_primary, mut requests) = acquire_named(&id, &[]).unwrap().unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -266,7 +304,7 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stdout)
         );
-        assert_eq!(requests.try_recv(), Ok(()));
+        assert_eq!(requests.try_recv(), Ok(vec![PathBuf::from(r"C:\sent.txt")]));
     }
 
     #[test]
@@ -292,7 +330,7 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(started, "primary child did not become ready");
-        assert!(acquire_named(&id).unwrap().is_some());
+        assert!(acquire_named(&id, &[]).unwrap().is_some());
     }
 
     #[test]
@@ -301,7 +339,7 @@ mod tests {
             std::env::var("GPUI_BOX_INSTANCE_TEST"),
             std::env::var_os("GPUI_BOX_INSTANCE_READY"),
         ) {
-            let (_primary, _requests) = acquire_named(&id).unwrap().unwrap();
+            let (_primary, _requests) = acquire_named(&id, &[]).unwrap().unwrap();
             std::fs::write(ready, "ready").unwrap();
             thread::sleep(Duration::from_secs(30));
         }
@@ -310,7 +348,7 @@ mod tests {
     #[test]
     fn secondary_process() {
         if let Ok(id) = std::env::var("GPUI_BOX_INSTANCE_TEST") {
-            assert!(acquire_named(&id).unwrap().is_none());
+            assert!(acquire_named(&id, &[PathBuf::from(r"C:\sent.txt")]).unwrap().is_none());
         }
     }
 }

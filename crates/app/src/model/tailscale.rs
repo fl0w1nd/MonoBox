@@ -76,3 +76,56 @@ impl Model {
         self.core.close_send(id);
     }
 }
+
+/// Makes Explorer's menu offer Taildrop, pointing at this program, or not, as `on` says.
+#[cfg(windows)]
+fn apply_taildrop_menu(on: bool) -> std::io::Result<()> {
+    std::env::current_exe().and_then(|exe| app_state::taildrop_menu::apply(&exe, on))
+}
+
+#[cfg(windows)]
+impl Model {
+    /// Brings Explorer's menu in line with the setting.
+    pub(super) fn sync_taildrop_menu(&self) {
+        if let Err(error) = apply_taildrop_menu(self.settings.taildrop_menu) {
+            tracing::warn!(%error, "Taildrop menu");
+        }
+    }
+
+    pub fn set_taildrop_menu(&mut self, on: bool, cx: &mut Context<Self>) {
+        match apply_taildrop_menu(on) {
+            Ok(()) => {
+                self.settings.taildrop_menu = on;
+                self.save_settings();
+                cx.notify();
+            }
+            Err(error) => self.show_error(if on { "添加右键菜单" } else { "移除右键菜单" }, error, cx),
+        }
+    }
+
+    /// Takes `paths` into the outbox, emptied first when no send dialog is open. Returns whether
+    /// a dialog is to open, which `dialog` then stands for.
+    pub fn queue_taildrop_files(&mut self, paths: Vec<PathBuf>, dialog: &std::rc::Rc<()>, cx: &mut Context<Self>) -> bool {
+        let open = self.taildrop_dialog.upgrade().is_some();
+        if !open {
+            self.taildrop_outbox = Default::default();
+        }
+        self.taildrop_outbox.add(paths);
+        cx.notify();
+        if open {
+            return false;
+        }
+        if self.taildrop_outbox.is_empty() {
+            self.show_error(app_state::taildrop_menu::VERB, "没有可发送的文件", cx);
+            return false;
+        }
+        self.taildrop_dialog = std::rc::Rc::downgrade(dialog);
+        true
+    }
+
+    /// Sends the outbox to `peer` of endpoint `tag`; returns whether a file was sent.
+    pub fn send_taildrop_outbox(&mut self, tag: &str, peer: &Peer, cx: &mut Context<Self>) -> bool {
+        let paths = self.taildrop_outbox.take();
+        self.send_taildrop_files(tag, peer, paths, cx)
+    }
+}
