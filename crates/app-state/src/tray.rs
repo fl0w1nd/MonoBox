@@ -24,7 +24,7 @@ pub struct Input<'a> {
     /// Traffic, modes and groups of the running core; empty while none runs.
     pub runtime: &'a Snapshot,
     pub profiles: &'a [Profile],
-    pub selected: Option<ProfileId>,
+    pub selected: ProfileId,
     /// The running core's local proxy port; `None` while no core runs.
     pub proxy_port: Option<u16>,
     /// Group rows show their selected node.
@@ -255,13 +255,13 @@ pub fn menu(input: &Input) -> Vec<Entry> {
     );
 
     entries.push(Entry::Separator);
-    let current = input.profiles.iter().find(|p| Some(p.id) == input.selected);
+    let current = input.profiles.iter().find(|p| p.id == input.selected);
     entries.push(Entry::Submenu(Submenu {
         label: "配置".into(),
         icon: Some(Icon::Profiles),
         value: current.map(|p| p.name.clone()).filter(|name| !name.is_empty()),
         enabled: !input.profiles.is_empty(),
-        entries: input.profiles.iter().map(|p| button(&p.name, true, Action::Profile(p.id)).checked(Some(p.id) == input.selected).into()).collect(),
+        entries: input.profiles.iter().map(|p| button(&p.name, true, Action::Profile(p.id)).checked(p.id == input.selected).into()).collect(),
     }));
     entries.push(button("日志", true, Action::ShowPage(Page::Logs)).icon(Icon::Logs).into());
     entries.push(button("关于", true, Action::ShowPage(Page::About)).icon(Icon::About).into());
@@ -466,7 +466,7 @@ mod tests {
             tun: false,
             runtime,
             profiles,
-            selected: Some(DEFAULT_ID),
+            selected: DEFAULT_ID,
             proxy_port: runtime.traffic.map(|_| 7890),
             group_selection: true,
         }

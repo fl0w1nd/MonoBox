@@ -346,7 +346,8 @@ fn row_usage(lines: &[UsageLine], index: usize, theme: &Theme) -> Option<AnyElem
 
 /// Everything but the current profile, with the list's actions above it.
 fn others(model: &Entity<Model>, m: &Model, rows: &RowFocus, theme: &Theme, window: &Window, cx: &App) -> AnyElement {
-    let visible: Vec<&Profile> = m.list.iter().filter(|p| Some(p.id) != m.settings.selected).collect();
+    let selected = m.selected();
+    let visible: Vec<&Profile> = m.list.iter().filter(|p| p.id != selected).collect();
     let focus = rows.handles(&visible, cx);
     let keyboard = window.last_input_was_keyboard();
     let at: Vec<Keyboard> = focus
@@ -600,7 +601,7 @@ fn menu(model: &Entity<Model>, profile: &Profile, at: &'static str, moves: Optio
         .icon(Icon::new(AppIcon::DotsThree))
         .tooltip("更多")
         .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, cx| {
-            let deleting_running = model.read(cx).running() && model.read(cx).settings.selected == Some(id);
+            let deleting_running = model.read(cx).running() && model.read(cx).selected() == id;
             let action = |label: &'static str, icon: Icon, f: MenuAction| {
                 let model = model.clone();
                 PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| f(&model, id, window, cx))

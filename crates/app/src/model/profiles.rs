@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use app_state::{format, paths, remote};
-use app_state::profiles::{DEFAULT_ID, Place, Profile, ProfileId, Remote, Source};
+use app_state::profiles::{DEFAULT_ID, Place, Profile, ProfileId, Remote, Settings, Source};
 use gpui_kit::{ClipboardItem, Context, PathPromptOptions, Task};
 use helper_api::proto::CoreState;
 
@@ -11,11 +11,6 @@ use super::{Model, NewKind, NewProfile, RemoteSettings, blocking};
 impl Model {
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
         self.list = self.profiles.list();
-        let selected_exists = self.settings.selected.is_some_and(|id| self.list.iter().any(|p| p.id == id));
-        if !selected_exists {
-            self.settings.selected = self.list.first().map(|p| p.id);
-            self.save_settings();
-        }
         self.updates.retain(&self.list);
         self.provider_usages.retain(&self.list);
         self.checks.retain(|id, _| self.list.iter().any(|p| p.id == *id));
@@ -28,40 +23,51 @@ impl Model {
     }
 
     /// The profile a switch starts the core with.
+    pub fn selected(&self) -> ProfileId {
+        self.profiles.selected(&self.settings)
+    }
+
     pub fn selected_profile(&self) -> Option<&Profile> {
-        self.settings.selected.and_then(|id| self.profile(id))
+        self.profile(self.selected())
     }
 
-    /// Whether the settings were saved; a failure is shown.
-    pub(super) fn save_settings(&mut self) -> bool {
-        let result = self.profiles.save_settings(&self.settings);
-        if let Err(error) = &result {
-            self.fail("保存设置", error);
+    /// Makes `change` to the settings once it is saved; a failed save is shown and changes
+    /// nothing. Whether the settings changed.
+    pub(super) fn update_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) -> bool {
+        match self.profiles.update_settings(&self.settings, change) {
+            Ok(Some(settings)) => {
+                self.settings = settings;
+                cx.notify();
+                true
+            }
+            Ok(None) => false,
+            Err(error) => {
+                self.show_error("保存设置", error, cx);
+                false
+            }
         }
-        result.is_ok()
     }
 
-    pub fn select(&mut self, id: ProfileId, cx: &mut Context<Self>) {
-        self.settings.selected = Some(id);
-        self.save_settings();
-        self.refresh_preview(cx);
-        cx.notify();
+    /// Whether `id` became the selected profile.
+    pub fn select(&mut self, id: ProfileId, cx: &mut Context<Self>) -> bool {
+        let selected = self.update_settings(|s| s.selected = Some(id), cx);
+        if selected {
+            self.refresh_preview(cx);
+        }
+        selected
     }
 
     /// Picks the profile a switch runs; a running core switches to it at once, and the pick goes
     /// back to the profile the core runs when that fails.
     pub fn pick_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) {
-        let before = self.settings.selected;
-        if before == Some(id) {
+        let before = self.selected();
+        if before == id {
             return;
         }
-        self.select(id, cx);
-        if self.running() {
+        if self.select(id, cx) && self.running() {
             let name = self.selected_profile().map(|p| p.name.clone()).unwrap_or_default();
             self.apply_then(self.switches(), true, format!("切换配置 {name}"), None, cx, move |m, succeeded, cx| {
-                if let Some(before) = before.filter(|_| !succeeded && m.settings.selected == Some(id))
-                    && m.profile(before).is_some()
-                {
+                if !succeeded && m.selected() == id && m.profile(before).is_some() {
                     m.select(before, cx);
                 }
             });
@@ -362,7 +368,7 @@ impl Model {
 
     /// After a profile's content changed: the core reloads it if it is the one running.
     fn reload_if_running(&mut self, id: ProfileId, changed: bool, operation: String, cx: &mut Context<Self>) {
-        if remote::should_reload(id, self.settings.selected, self.running(), changed) {
+        if remote::should_reload(id, self.selected(), self.running(), changed) {
             self.apply(self.switches(), true, operation, None, cx);
         }
     }
@@ -388,7 +394,7 @@ impl Model {
     }
 
     pub fn remove(&mut self, id: ProfileId, cx: &mut Context<Self>) {
-        if self.running() && self.settings.selected == Some(id) {
+        if self.running() && self.selected() == id {
             return;
         }
         if let Err(error) = self.profiles.remove(id) {

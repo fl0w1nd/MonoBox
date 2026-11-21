@@ -394,8 +394,9 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
             .disabled(m.running())
             .on_click(move |_, window, cx| {
                 let new = profiles::new_secret();
-                model.update(cx, |m, cx| m.set_overrides(|o| o.api.secret = new.clone(), cx));
-                secret.update(cx, |s, cx| s.set_value(new.clone(), window, cx));
+                if model.update(cx, |m, cx| m.set_overrides(|o| o.api.secret = new.clone(), cx)) {
+                    secret.update(cx, |s, cx| s.set_value(new, window, cx));
+                }
             })
     };
     let secret = h_flex()

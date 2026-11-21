@@ -177,8 +177,8 @@ pub fn usage_brief(lines: &[UsageLine]) -> Option<(&UsageLine, &Subscription, us
 }
 
 /// Changed content reloads only the selected profile while the core runs or starts.
-pub fn should_reload(id: ProfileId, selected: Option<ProfileId>, running: bool, changed: bool) -> bool {
-    changed && selected == Some(id) && running
+pub fn should_reload(id: ProfileId, selected: ProfileId, running: bool, changed: bool) -> bool {
+    changed && selected == id && running
 }
 
 #[derive(Clone)]
@@ -446,10 +446,9 @@ mod tests {
     #[test]
     fn update_reload_requires_changed_content_selected_profile_and_running_core() {
         for (selected, running, changed, expected) in [
-            (Some(p(1)), true, true, true), (Some(p(1)), true, false, false),
-            (Some(p(1)), false, true, false), (Some(p(1)), false, false, false),
-            (Some(p(2)), true, true, false), (Some(p(2)), true, false, false),
-            (None, true, true, false), (None, false, true, false),
+            (p(1), true, true, true), (p(1), true, false, false),
+            (p(1), false, true, false), (p(1), false, false, false),
+            (p(2), true, true, false), (p(2), true, false, false),
         ] {
             assert_eq!(should_reload(p(1), selected, running, changed), expected, "selected={selected:?}, running={running}, changed={changed}");
         }

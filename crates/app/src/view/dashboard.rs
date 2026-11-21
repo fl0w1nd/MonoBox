@@ -609,7 +609,7 @@ fn profile_picker(model: &Entity<Model>, m: &Model, profile: &Profile, now: i64,
     )
     .title("配置")
     .width(px(300.))
-    .selected(m.settings.selected.map(|id| id.to_string()))
+    .selected(Some(m.selected().to_string()))
     .items(items.collect::<Vec<_>>())
     .into_any_element()
 }

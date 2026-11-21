@@ -17,7 +17,7 @@ impl Model {
             return;
         };
         let profiles = self.profiles.clone();
-        let selected = self.settings.selected;
+        let selected = self.selected();
         let previous = self.preview.clone();
         let cached = self.digests.iter().map(|(&id, digest)| (id, digest.hash)).collect();
         let prepared = blocking(move || load_previews(&schema, &profiles, selected, previous, &cached));
@@ -83,7 +83,7 @@ impl Model {
 fn load_previews(
     schema: &Schema,
     profiles: &Profiles,
-    selected: Option<ProfileId>,
+    selected: ProfileId,
     previous: Option<Preview>,
     cached: &HashMap<ProfileId, u64>,
 ) -> (Option<Preview>, Vec<(ProfileId, Digest)>) {
@@ -95,7 +95,7 @@ fn load_previews(
             Ok(content) => content.into(),
             Err(error) => {
                 let error = error.to_string();
-                if selected == Some(id) {
+                if selected == id {
                     preview = Some(Preview { id, content: "".into(), hash: 0, outline: Err(error.clone()), check: None });
                 }
                 digests.push((id, Digest { hash: 0, summary: Err(error) }));
@@ -103,7 +103,7 @@ fn load_previews(
             }
         };
         let hash = hash(&content);
-        if selected == Some(id) {
+        if selected == id {
             let current = previous.as_ref().filter(|p| p.id == id && p.content == content).cloned().unwrap_or_else(|| {
                 let outline = schema.outline(&content).map(Arc::new).map_err(|e| e.to_string());
                 Preview { id, content, hash, outline, check: None }
@@ -137,7 +137,7 @@ mod tests {
         let text = r#"{"outbounds":[{"type":"direct","tag":"a"}]}"#;
         let id = profiles.create("a", Source::Local, text).unwrap();
         let schema = schema();
-        let (preview, digests) = load_previews(&schema, &profiles, Some(id), None, &HashMap::new());
+        let (preview, digests) = load_previews(&schema, &profiles, id, None, &HashMap::new());
         let preview = preview.unwrap();
         assert_eq!(preview.content.as_ref(), text);
         let digest = &digests.iter().find(|(key, _)| *key == id).unwrap().1;
@@ -145,11 +145,11 @@ mod tests {
         assert_eq!(digest.summary.as_ref().unwrap(), &preview.outline.as_ref().unwrap().summary());
         let cached = digests.into_iter().map(|(id, digest)| (id, digest.hash)).collect();
         let outline = preview.outline.as_ref().unwrap().clone();
-        let (same, digests) = load_previews(&schema, &profiles, Some(id), Some(preview), &cached);
+        let (same, digests) = load_previews(&schema, &profiles, id, Some(preview), &cached);
         assert!(Arc::ptr_eq(&outline, same.as_ref().unwrap().outline.as_ref().unwrap()));
         assert!(digests.is_empty());
         profiles.write(id, r#"{"outbounds":[]}"#).unwrap();
-        let (changed, digests) = load_previews(&schema, &profiles, Some(id), same, &cached);
+        let (changed, digests) = load_previews(&schema, &profiles, id, same, &cached);
         assert!(!Arc::ptr_eq(&outline, changed.as_ref().unwrap().outline.as_ref().unwrap()));
         assert_eq!(digests.len(), 1);
         assert_eq!(digests[0].1.summary.as_ref().unwrap().outbounds, Some(0));
@@ -163,13 +163,13 @@ mod tests {
         let path = profiles.content_path(id);
         std::fs::write(&path, "{").unwrap();
         let schema = schema();
-        let (preview, digests) = load_previews(&schema, &profiles, Some(id), None, &HashMap::new());
+        let (preview, digests) = load_previews(&schema, &profiles, id, None, &HashMap::new());
         let preview = preview.unwrap();
         let digest = &digests.iter().find(|(key, _)| *key == id).unwrap().1;
         assert_eq!(preview.outline.as_ref().unwrap_err(), digest.summary.as_ref().unwrap_err());
         assert_eq!(preview.hash, digest.hash);
         std::fs::remove_file(path).unwrap();
-        let (preview, digests) = load_previews(&schema, &profiles, Some(id), Some(preview), &HashMap::new());
+        let (preview, digests) = load_previews(&schema, &profiles, id, Some(preview), &HashMap::new());
         let digest = &digests.iter().find(|(key, _)| *key == id).unwrap().1;
         assert_eq!(preview.unwrap().outline.as_ref().unwrap_err(), digest.summary.as_ref().unwrap_err());
         assert_eq!(digest.hash, 0);

@@ -262,7 +262,7 @@ impl Model {
             tun: self.tun_on(),
             runtime: &self.runtime,
             profiles: &self.list,
-            selected: self.settings.selected,
+            selected: self.selected(),
             proxy_port: started.then(|| self.proxy_port()),
             group_selection: self.settings.tray_selection,
         })

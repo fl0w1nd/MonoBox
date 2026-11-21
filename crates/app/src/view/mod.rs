@@ -392,7 +392,7 @@ pub(crate) fn profile_picker(id: &'static str, model: &Entity<Model>, m: &Model,
     )
     .title("配置")
     .width(width)
-    .selected(m.settings.selected.map(|id| id.to_string()))
+    .selected(Some(m.selected().to_string()))
     .items(m.list.iter().map(|p| {
         let kind = format::profile_kind(p);
         PickerItem::new(p.id.to_string()).label(p.name.clone()).detail(if p.builtin { format!("{kind} · 只读") } else { kind.to_owned() })

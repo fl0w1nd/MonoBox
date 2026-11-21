@@ -546,20 +546,32 @@ impl Profiles {
         self.data_dir.join("profiles").join(format!("{id}.json"))
     }
 
-    pub fn settings(&self) -> Settings {
+    /// The profile a switch starts the core with: the selected one, or the built-in profile when
+    /// none is selected or the selected one is gone.
+    pub fn selected(&self, settings: &Settings) -> ProfileId {
+        settings.selected.filter(|&id| self.entry(id).is_ok()).unwrap_or(DEFAULT_ID)
+    }
+
+    /// The saved settings; the defaults when there are none.
+    pub fn settings(&self) -> Result<Settings, Error> {
         let path = self.settings_path();
         match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-                tracing::warn!(%error, "unreadable settings, using defaults");
-                Settings::default()
-            }),
-            Err(_) => Settings::default(),
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| io(&path)(e.into())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
+            Err(e) => Err(io(&path)(e)),
         }
     }
 
-    pub fn save_settings(&self, settings: &Settings) -> Result<(), Error> {
-        let bytes = serde_json::to_vec_pretty(settings).expect("settings serialize");
-        write_atomic(&self.settings_path(), &bytes)
+    /// `settings` with `change` made, once saved; `None` when `change` changes nothing.
+    pub fn update_settings(&self, settings: &Settings, change: impl FnOnce(&mut Settings)) -> Result<Option<Settings>, Error> {
+        let mut changed = settings.clone();
+        change(&mut changed);
+        if changed == *settings {
+            return Ok(None);
+        }
+        let bytes = serde_json::to_vec_pretty(&changed).expect("settings serialize");
+        write_atomic(&self.settings_path(), &bytes)?;
+        Ok(Some(changed))
     }
 
     fn entry(&self, id: ProfileId) -> Result<&Entry, Error> {
@@ -696,7 +708,7 @@ mod tests {
         let mut profiles = Profiles::open(data.path()).unwrap();
         let id = profiles.create("local", Source::Local, "{}").unwrap();
         profiles.write(id, DEFAULT_CONFIG).unwrap();
-        profiles.save_settings(&Settings::default()).unwrap();
+        profiles.update_settings(&Settings::default(), |s| s.events_seen = 1).unwrap();
 
         for path in [profiles.index_path(), profiles.content_path(id), profiles.settings_path()] {
             assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, mode);
@@ -739,8 +751,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(data.path().join("profiles").join(format!("{id}.json"))).unwrap(), "{\"log\": {}}");
         let index: serde_json::Value = serde_json::from_slice(&std::fs::read(profiles.index_path()).unwrap()).unwrap();
         assert_eq!(index, serde_json::json!({"profiles": [{"id": id.to_string(), "name": "a", "source": {"type": "local"}}]}));
-        let settings = Settings { selected: Some(id), ..Settings::default() };
-        profiles.save_settings(&settings).unwrap();
+        profiles.update_settings(&Settings::default(), |s| s.selected = Some(id)).unwrap();
         let text = std::fs::read_to_string(profiles.settings_path()).unwrap();
         assert!(text.contains(&format!(r#""selected": "{id}""#)), "{text}");
     }
@@ -951,17 +962,72 @@ mod tests {
     fn settings_round_trip_and_default() {
         let data = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(data.path()).unwrap();
-        assert_eq!(profiles.settings(), Settings::default());
-        assert!(profiles.settings().overrides.tun.strict_route);
+        assert_eq!(profiles.settings().unwrap(), Settings::default());
+        assert!(profiles.settings().unwrap().overrides.tun.strict_route);
         let mut overrides = Overrides { proxy_port: 2080, proxy_lan: true, api: ApiOverrides { secret: new_secret(), ..Default::default() }, ..Default::default() };
         overrides.tun.strict_route = false;
-        assert_eq!(profiles.settings().quit, QuitAction::Ask);
+        assert_eq!(profiles.settings().unwrap().quit, QuitAction::Ask);
         let settings = Settings { selected: Some(ProfileId::random()), overrides, quit: QuitAction::Keep, menu_bar_rate: MenuBarRate::Split, tray_selection: false, taildrop_menu: false, events_seen: 42 };
-        profiles.save_settings(&settings).unwrap();
-        assert_eq!(Profiles::open(data.path()).unwrap().settings(), settings);
+        let saved = profiles.update_settings(&Settings::default(), |s| *s = settings.clone()).unwrap();
+        assert_eq!(saved.as_ref(), Some(&settings));
+        assert_eq!(Profiles::open(data.path()).unwrap().settings().unwrap(), settings);
         let text = std::fs::read_to_string(data.path().join("settings.json")).unwrap();
         assert!(text.contains(r#""quit": "keep""#), "{text}");
         assert!(text.contains(r#""menu_bar_rate": "split""#), "{text}");
         assert!(text.contains(r#""tray_selection": false"#), "{text}");
+    }
+
+    #[test]
+    fn an_unchanged_setting_is_not_saved() {
+        let data = tempfile::tempdir().unwrap();
+        let profiles = Profiles::open(data.path()).unwrap();
+        assert_eq!(profiles.update_settings(&Settings::default(), |s| s.quit = QuitAction::Ask).unwrap(), None);
+        assert!(!profiles.settings_path().exists());
+    }
+
+    #[test]
+    fn a_setting_that_cannot_be_saved_leaves_the_saved_settings() {
+        let data = tempfile::tempdir().unwrap();
+        let profiles = Profiles::open(data.path()).unwrap();
+        let saved = profiles.update_settings(&Settings::default(), |s| s.events_seen = 1).unwrap().unwrap();
+        // Windows: another process holds the file, so replacing it fails. Elsewhere: the temporary
+        // file cannot be created.
+        #[cfg(windows)]
+        let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 0).open(profiles.settings_path()).unwrap();
+        #[cfg(not(windows))]
+        std::fs::create_dir(profiles.settings_path().with_extension("json.tmp")).unwrap();
+        assert!(matches!(profiles.update_settings(&saved, |s| s.events_seen = 2), Err(Error::Io { .. })));
+        #[cfg(windows)]
+        drop(held);
+        assert_eq!(profiles.settings().unwrap(), saved);
+    }
+
+    #[test]
+    fn a_missing_selection_is_the_built_in_profile() {
+        let data = tempfile::tempdir().unwrap();
+        let mut profiles = Profiles::open(data.path()).unwrap();
+        let id = profiles.create("a", Source::Local, "{}").unwrap();
+        let selected = |id| Settings { selected: id, ..Settings::default() };
+        assert_eq!(profiles.selected(&selected(None)), DEFAULT_ID);
+        assert_eq!(profiles.selected(&selected(Some(DEFAULT_ID))), DEFAULT_ID);
+        assert_eq!(profiles.selected(&selected(Some(id))), id);
+        profiles.remove(id).unwrap();
+        assert_eq!(profiles.selected(&selected(Some(id))), DEFAULT_ID);
+    }
+
+    #[test]
+    fn unreadable_settings_are_an_error() {
+        let data = tempfile::tempdir().unwrap();
+        let profiles = Profiles::open(data.path()).unwrap();
+        std::fs::create_dir(profiles.settings_path()).unwrap();
+        assert!(matches!(profiles.settings(), Err(Error::Io { .. })));
+    }
+
+    #[test]
+    fn unparsable_settings_are_an_error() {
+        let data = tempfile::tempdir().unwrap();
+        let profiles = Profiles::open(data.path()).unwrap();
+        write(data.path(), "settings.json", "{broken");
+        assert!(matches!(profiles.settings(), Err(Error::Io { .. })));
     }
 }

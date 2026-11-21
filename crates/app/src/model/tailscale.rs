@@ -25,7 +25,7 @@ impl Model {
     /// Where endpoint `tag` of the selected profile keeps received files, when the profile names
     /// the folder by absolute path.
     pub fn taildrop_folder(&self, endpoint: &str) -> Option<PathBuf> {
-        let profile = self.profiles.read(self.settings.selected?).ok()?;
+        let profile = self.profiles.read(self.selected()).ok()?;
         app_state::core::tailscale::taildrop_folder(&profile, endpoint)
     }
 
@@ -92,14 +92,12 @@ impl Model {
         }
     }
 
+    /// Saves the setting, then brings Explorer's menu in line with it; every start does so again.
     pub fn set_taildrop_menu(&mut self, on: bool, cx: &mut Context<Self>) {
-        match apply_taildrop_menu(on) {
-            Ok(()) => {
-                self.settings.taildrop_menu = on;
-                self.save_settings();
-                cx.notify();
-            }
-            Err(error) => self.show_error(if on { "添加右键菜单" } else { "移除右键菜单" }, error, cx),
+        if self.update_settings(|s| s.taildrop_menu = on, cx)
+            && let Err(error) = apply_taildrop_menu(on)
+        {
+            self.show_error(if on { "添加右键菜单" } else { "移除右键菜单" }, error, cx);
         }
     }
 

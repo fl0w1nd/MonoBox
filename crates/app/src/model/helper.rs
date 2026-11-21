@@ -60,27 +60,15 @@ impl Model {
     }
 
     pub fn set_quit_action(&mut self, action: QuitAction, cx: &mut Context<Self>) {
-        if self.settings.quit != action {
-            self.settings.quit = action;
-            self.save_settings();
-            cx.notify();
-        }
+        self.update_settings(|s| s.quit = action, cx);
     }
 
     pub fn set_menu_bar_rate(&mut self, rate: MenuBarRate, cx: &mut Context<Self>) {
-        if self.settings.menu_bar_rate != rate {
-            self.settings.menu_bar_rate = rate;
-            self.save_settings();
-            cx.notify();
-        }
+        self.update_settings(|s| s.menu_bar_rate = rate, cx);
     }
 
     pub fn set_tray_selection(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.settings.tray_selection != on {
-            self.settings.tray_selection = on;
-            self.save_settings();
-            cx.notify();
-        }
+        self.update_settings(|s| s.tray_selection = on, cx);
     }
 
     /// With `stop`, quits once the core has stopped and the system settings are restored; the
@@ -159,10 +147,8 @@ impl Model {
         }
         let profile = if !app_state::helper::apply_needs_profile(switches, switch_to, self.running()) {
             Ok(None)
-        } else if let Some(id) = self.settings.selected {
-            self.profiles.read(id).map(Some).map_err(|e| e.to_string())
         } else {
-            Err("未选择配置".to_owned())
+            self.profiles.read(self.selected()).map(Some).map_err(|e| e.to_string())
         };
         match profile {
             Ok(profile) => {
@@ -210,28 +196,17 @@ impl Model {
             return;
         }
         let operation = if on { "允许局域网访问" } else { "禁止局域网访问" }.into();
-        self.apply_then(self.switches(), false, operation, None, cx, move |m, succeeded, _| {
+        self.apply_then(self.switches(), false, operation, None, cx, move |m, succeeded, cx| {
             if !succeeded && m.settings.overrides.proxy_lan == on {
-                m.settings.overrides.proxy_lan = before;
-                m.save_settings();
+                m.update_settings(|s| s.overrides.proxy_lan = before, cx);
             }
         });
     }
 
     /// Takes effect at the next start. While the core runs, only [`Self::set_proxy_lan`] changes
-    /// them. A change that cannot be saved goes back. Whether they changed.
+    /// them. Whether they changed and were saved.
     pub fn set_overrides(&mut self, change: impl FnOnce(&mut Overrides), cx: &mut Context<Self>) -> bool {
-        let before = self.settings.overrides.clone();
-        change(&mut self.settings.overrides);
-        if self.settings.overrides == before {
-            return false;
-        }
-        let saved = self.save_settings();
-        if !saved {
-            self.settings.overrides = before;
-        }
-        cx.notify();
-        saved
+        self.update_settings(|s| change(&mut s.overrides), cx)
     }
 
     pub fn select_outbound(&mut self, group: &str, item: &str, cx: &mut Context<Self>) {

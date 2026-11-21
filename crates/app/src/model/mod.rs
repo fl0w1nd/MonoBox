@@ -178,12 +178,10 @@ impl Model {
             }
             m.tailscale = t;
         });
-        let mut settings = profiles.settings();
-        // Kept from the first launch on, so a dashboard keeps working across starts.
-        let new_secret = settings.overrides.api.secret.is_empty();
-        if new_secret {
-            settings.overrides.api.secret = app_state::profiles::new_secret();
-        }
+        let (settings, unreadable) = match profiles.settings() {
+            Ok(settings) => (settings, None),
+            Err(error) => (Settings::default(), Some(error)),
+        };
         let mut model = Self {
             connection: helper.connection().borrow().clone(),
             proxy: None,
@@ -222,8 +220,12 @@ impl Model {
             events: Events::default(),
             last_panic: last_panic.and_then(app_state::last_panic::parse),
         };
-        if new_secret {
-            model.save_settings();
+        if let Some(error) = unreadable {
+            model.fail("读取设置", error);
+        }
+        // Kept from the first launch on, so a dashboard keeps working across starts.
+        if model.settings.overrides.api.secret.is_empty() {
+            model.update_settings(|s| s.overrides.api.secret = app_state::profiles::new_secret(), cx);
         }
         #[cfg(windows)]
         model.sync_taildrop_menu();
@@ -265,9 +267,7 @@ impl Model {
     /// The list was opened: everything in it has been seen.
     pub fn mark_events_seen(&mut self, cx: &mut Context<Self>) {
         let Some(newest) = self.events.newest().filter(|newest| *newest > self.settings.events_seen) else { return };
-        self.settings.events_seen = newest;
-        self.save_settings();
-        cx.notify();
+        self.update_settings(|s| s.events_seen = newest, cx);
     }
 
     pub fn core_state(&self) -> Option<CoreState> {
