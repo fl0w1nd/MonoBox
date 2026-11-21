@@ -34,4 +34,4 @@ GUI 校验的是用户配置；运行配置由 helperd 在启动前另行校验�
 | 配置中远程 provider 的 URL | GUI，按 provider 的 `url`、`user_agent`、`headers` 请求，只读响应头；与核心是否运行无关 | 内存 |
 | 运行中核心的 provider | 核心（fork），经 `ExtendedService` 上报 | 核心 |
 
-概览的订阅源卡片中，provider 条目只显示核心上报的值，静态节点条目只显示选中远程配置自身 URL 的值；配置页显示 GUI 请求所得的值。
+概览的配置卡中，选中远程配置自身 URL 的值显示在配置一层，没有订阅源时显示在静态节点上；provider 只显示核心上报的值。配置页显示 GUI 请求所得的值。

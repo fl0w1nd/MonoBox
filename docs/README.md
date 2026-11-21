@@ -8,7 +8,7 @@
 |---|---|
 | [architecture.md](design/architecture.md) | 进程、通道、crate、文件位置 |
 | [data-flow.md](design/data-flow.md) | 数据形态、启动时序、GUI 内部数据流、运行期 RPC |
-| [lifecycle.md](design/lifecycle.md) | 核心状态机、开关与 `Apply`、意图、helperd 启停、GUI 连接 |
+| [lifecycle.md](design/lifecycle.md) | 核心状态机、开关与 `Apply`、helperd 启停、GUI 连接 |
 | [runtime-config.md](design/runtime-config.md) | 运行配置改写规则 |
 | [system-proxy.md](design/system-proxy.md) | 系统代理的 journal、恢复与对账；系统 DNS 默认 resolver |
 | [configuration.md](design/configuration.md) | 配置库、写入路径与校验、远程下载、自动更新 |

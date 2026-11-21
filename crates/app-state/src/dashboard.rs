@@ -7,7 +7,7 @@ use crate::subscription::{Standing, Subscription};
 use crate::format;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Card { Upload, Download, Groups, Profile, Providers, Mode, System, Top }
+pub enum Card { Upload, Download, Groups, Lan, System, Mode, Profile, Top }
 
 /// Between cards, across and down.
 pub const GAP: f32 = 16.0;
@@ -28,9 +28,9 @@ impl Row {
     }
 }
 
-/// The overview's rows: the traffic and the groups; the profile, the system and the mode; the
-/// sources and the ranking. Each row has a fixed height and its cards fixed shares; a card
-/// without anything to show leaves its row, and the others share its width.
+/// The overview's rows: the traffic and the groups; LAN access, the system and the mode; the
+/// profile with its node sources, and the ranking. Each row has a fixed height and its cards fixed
+/// shares; a card without anything to show leaves its row, and the others share its width.
 pub fn rows(snapshot: &Snapshot, profile: bool) -> Vec<Row> {
     let row = |height: f32, cards: &[(Card, f32)]| Row {
         height,
@@ -38,8 +38,8 @@ pub fn rows(snapshot: &Snapshot, profile: bool) -> Vec<Row> {
     };
     [
         row(192.0, &[(Card::Upload, 1.0), (Card::Download, 1.0), (Card::Groups, 1.0)]),
-        row(132.0, &[(Card::Profile, 1.0), (Card::System, 1.0), (Card::Mode, 1.0)]),
-        row(276.0, &[(Card::Providers, 1.0), (Card::Top, 1.0)]),
+        row(132.0, &[(Card::Lan, 1.0), (Card::System, 1.0), (Card::Mode, 1.0)]),
+        row(312.0, &[(Card::Profile, 1.0), (Card::Top, 1.0)]),
     ]
     .into_iter()
     .filter(|row| !row.cards.is_empty())
@@ -47,16 +47,52 @@ pub fn rows(snapshot: &Snapshot, profile: bool) -> Vec<Row> {
 }
 
 /// Whether `card` has anything to show: the mode card needs routing modes, the groups card proxy
-/// groups, the providers card outbound providers or nodes the profile defines itself, the profile
-/// card a selected profile (`profile`).
+/// groups, the profile card a selected profile (`profile`).
 fn available(card: Card, snapshot: &Snapshot, profile: bool) -> bool {
     match card {
         Card::Mode => snapshot.modes.is_some(),
         Card::Groups => !snapshot.groups.is_empty(),
-        Card::Providers => !snapshot.providers.is_empty() || !snapshot.static_nodes().is_empty(),
         Card::Profile => profile,
-        Card::Upload | Card::Download | Card::System | Card::Top => true,
+        Card::Upload | Card::Download | Card::Lan | Card::System | Card::Top => true,
     }
+}
+
+/// Whether the profile card has a level of node sources under the profile: when the core runs
+/// providers. Without, the profile's own nodes sit directly under it.
+pub fn layered(snapshot: &Snapshot) -> bool {
+    !snapshot.providers.is_empty()
+}
+
+/// Where other devices reach the local proxy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LanAddress {
+    /// The core that will listen is not up yet.
+    Pending,
+    /// It listens on the LAN, at this address.
+    Lan(String),
+    /// It listens on the LAN, and this computer has no LAN address.
+    NoAddress,
+    /// It listens on this computer only, at this address.
+    LocalOnly(String),
+}
+
+/// The local proxy's address as the LAN sees it, from whether it listens there (`lan`, None while
+/// that is not known), this computer's LAN address and the port.
+pub fn lan_address(lan: Option<bool>, ip: Option<std::net::IpAddr>, port: u16) -> LanAddress {
+    match (lan, ip) {
+        (None, _) => LanAddress::Pending,
+        (Some(false), _) => LanAddress::LocalOnly(format!("127.0.0.1:{port}")),
+        (Some(true), Some(ip)) => LanAddress::Lan(std::net::SocketAddr::new(ip, port).to_string()),
+        (Some(true), None) => LanAddress::NoAddress,
+    }
+}
+
+/// Whether the running core's proxy inbound listens on the LAN, from the core state and the
+/// overrides it was started with: known while it is up, also while a replacement is checked; not
+/// while a core starts or the running one is replaced.
+pub fn proxy_listens_on_lan(state: Option<helper_api::proto::CoreState>, running: Option<&helper_api::proto::Overrides>) -> Option<bool> {
+    use helper_api::proto::CoreState;
+    running.filter(|_| matches!(state, Some(CoreState::Started | CoreState::Checking))).map(|overrides| overrides.proxy_lan)
 }
 
 /// How many rows at least `row` high fit `space` `gap` apart, and the height that makes them fill
@@ -124,7 +160,7 @@ pub fn protocol_summary<'a>(nodes: impl IntoIterator<Item = &'a Item>) -> String
     }
 }
 
-/// One of the two summary tiles at the top of the providers card.
+/// One of the two summary tiles of a node source on the profile card.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SourceFact {
     /// Traffic against a known total, with a fill bar (`0.0..=1.0`) and standing.
@@ -159,7 +195,7 @@ pub enum SourceFact {
     },
 }
 
-/// Summary of a provider or the static node list for the overview card.
+/// Summary of a provider or the profile's own nodes for the profile card.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SourceSummary {
     pub facts: [SourceFact; 2],
@@ -287,10 +323,10 @@ mod tests {
         let rows = rows(&snapshot, true);
         assert_eq!(rows.iter().map(cards).collect::<Vec<_>>(), [
             vec![Upload, Download, Groups],
-            vec![Profile, System, Mode],
-            vec![Providers, Top],
+            vec![Lan, System, Mode],
+            vec![Profile, Top],
         ]);
-        assert_eq!(rows.iter().map(|r| r.height).collect::<Vec<_>>(), [192.0, 132.0, 276.0]);
+        assert_eq!(rows.iter().map(|r| r.height).collect::<Vec<_>>(), [192.0, 132.0, 312.0]);
         // Both three-card rows share equal thirds so their vertical gutters line up.
         let thirds = rows[1].widths(824.0);
         assert_eq!(rows[0].widths(824.0), thirds);
@@ -300,11 +336,44 @@ mod tests {
 
     #[test]
     fn a_card_without_data_leaves_its_row_to_the_others() {
-        let rows = rows(&Snapshot::default(), true);
-        assert_eq!(rows.iter().map(cards).collect::<Vec<_>>(), [vec![Upload, Download], vec![Profile, System], vec![Top]]);
-        // Without the mode, the profile and the system halve their row.
+        let rows = rows(&Snapshot::default(), false);
+        assert_eq!(rows.iter().map(cards).collect::<Vec<_>>(), [vec![Upload, Download], vec![Lan, System], vec![Top]]);
+        // Without the mode, LAN access and the system halve their row.
         assert_eq!(rows[1].widths(824.0), [404.0, 404.0]);
         assert_eq!(rows[2].widths(824.0), [824.0]);
+    }
+
+    #[test]
+    fn the_profile_card_is_layered_with_providers() {
+        use crate::core::Provider;
+        let mut snapshot = Snapshot::default();
+        assert!(!layered(&snapshot));
+        snapshot.providers.push(Provider { tag: "a".into(), kind: "remote".into(), updated_at: None, updating: false, error: None, subscription: None, items: Vec::new() });
+        assert!(layered(&snapshot));
+    }
+
+    #[test]
+    fn lan_address_follows_the_listen_and_the_address() {
+        let ip = Some(std::net::Ipv4Addr::new(192, 168, 1, 23).into());
+        assert_eq!(lan_address(Some(true), ip, 7890), LanAddress::Lan("192.168.1.23:7890".into()));
+        assert_eq!(lan_address(Some(true), None, 7890), LanAddress::NoAddress);
+        assert_eq!(lan_address(Some(false), ip, 7890), LanAddress::LocalOnly("127.0.0.1:7890".into()));
+        assert_eq!(lan_address(None, ip, 7890), LanAddress::Pending);
+        let v6 = Some(std::net::Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1).into());
+        assert_eq!(lan_address(Some(true), v6, 7890), LanAddress::Lan("[fd00::1]:7890".into()));
+    }
+
+    #[test]
+    fn the_listen_is_known_only_while_a_core_is_up() {
+        use helper_api::proto::{CoreState, Overrides};
+        let lan = Overrides { proxy_lan: true, ..Default::default() };
+        assert_eq!(proxy_listens_on_lan(Some(CoreState::Started), Some(&lan)), Some(true));
+        assert_eq!(proxy_listens_on_lan(Some(CoreState::Checking), Some(&lan)), Some(true));
+        assert_eq!(proxy_listens_on_lan(Some(CoreState::Checking), None), None);
+        for state in [CoreState::Starting, CoreState::Replacing, CoreState::Stopped] {
+            assert_eq!(proxy_listens_on_lan(Some(state), Some(&lan)), None, "{state:?}");
+        }
+        assert_eq!(proxy_listens_on_lan(None, Some(&lan)), None);
     }
 
     #[test]

@@ -65,7 +65,7 @@ fn work_dir(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement
     let clean = danger_button("clean-work-dir")
         .icon(Icon::new(AppIcon::Delete))
         .label("清空…")
-        .disabled(known.is_none() || m.busy)
+        .disabled(known.is_none() || m.busy())
         .on_click(move |_, window, cx| confirm_clean(model_.clone(), window, cx));
     setting_card(theme)
         .id("core-work-dir")

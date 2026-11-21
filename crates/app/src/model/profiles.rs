@@ -32,10 +32,13 @@ impl Model {
         self.settings.selected.and_then(|id| self.profile(id))
     }
 
-    pub(super) fn save_settings(&mut self) {
-        if let Err(error) = self.profiles.save_settings(&self.settings) {
+    /// Whether the settings were saved; a failure is shown.
+    pub(super) fn save_settings(&mut self) -> bool {
+        let result = self.profiles.save_settings(&self.settings);
+        if let Err(error) = &result {
             self.fail("保存设置", error);
         }
+        result.is_ok()
     }
 
     pub fn select(&mut self, id: ProfileId, cx: &mut Context<Self>) {
@@ -45,15 +48,23 @@ impl Model {
         cx.notify();
     }
 
-    /// Picks the profile a switch runs; a running core switches to it at once.
+    /// Picks the profile a switch runs; a running core switches to it at once, and the pick goes
+    /// back to the profile the core runs when that fails.
     pub fn pick_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) {
-        if self.settings.selected == Some(id) {
+        let before = self.settings.selected;
+        if before == Some(id) {
             return;
         }
         self.select(id, cx);
         if self.running() {
             let name = self.selected_profile().map(|p| p.name.clone()).unwrap_or_default();
-            self.apply(self.switches(), true, format!("切换配置 {name}"), None, cx);
+            self.apply_then(self.switches(), true, format!("切换配置 {name}"), None, cx, move |m, succeeded, cx| {
+                if let Some(before) = before.filter(|_| !succeeded && m.settings.selected == Some(id))
+                    && m.profile(before).is_some()
+                {
+                    m.select(before, cx);
+                }
+            });
         }
     }
 
@@ -72,8 +83,8 @@ impl Model {
         .detach();
     }
 
-    /// Imports files (picked, or dropped on the window) as local profiles; the first becomes the
-    /// selected one.
+    /// Imports files (picked, or dropped on the window) as local profiles; the first is picked, as
+    /// [`Self::pick_profile`] does.
     pub fn import_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let mut imported = Vec::new();
         for path in paths {
@@ -87,8 +98,7 @@ impl Model {
             self.probe_providers(id, cx);
         }
         if let Some(&first) = imported.first() {
-            self.settings.selected = Some(first);
-            self.save_settings();
+            self.pick_profile(first, cx);
         }
         cx.notify();
     }

@@ -135,6 +135,20 @@ pub fn subscription_facts(subscription: &Subscription, now_ms: i64) -> String {
     [traffic, expiry].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
+/// A subscription in a few characters: the share used (`41%`) or the traffic used (`3.00 GB`),
+/// then the days left (`44 天`, `已到期`).
+pub fn subscription_brief(subscription: &Subscription, now_ms: i64) -> String {
+    let traffic = match subscription.fraction() {
+        Some(fraction) => Some(format!("{}%", (fraction * 100.0).round() as u32)),
+        None => (subscription.used() > 0).then(|| bytes(subscription.used())),
+    };
+    let expiry = subscription.expire.map(|at| match days_left(now_ms, at) {
+        0 => "已到期".to_owned(),
+        days => format!("{days} 天"),
+    });
+    [traffic, expiry].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
 /// Where a usage line comes from and its name: `配置 example.com`, `订阅源 <tag>`.
 pub fn usage_label(line: &UsageLine) -> String {
     let origin = match line.origin {
@@ -488,6 +502,9 @@ mod tests {
         assert_eq!(subscription_facts(&sub(3 * GB, 0, None), 0), "已用 3.00 GB");
         assert_eq!(subscription_facts(&sub(0, 0, Some(DAY)), DAY), "已到期");
         assert_eq!(subscription_facts(&sub(0, 100 * GB, None), 0), "0.0 / 100 GB");
+        assert_eq!(subscription_brief(&sub(41 * GB, 100 * GB, Some(44 * DAY)), 0), "41% · 44 天");
+        assert_eq!(subscription_brief(&sub(3 * GB, 0, None), 0), "3.00 GB");
+        assert_eq!(subscription_brief(&sub(0, 0, Some(DAY)), DAY), "已到期");
     }
 
     #[test]

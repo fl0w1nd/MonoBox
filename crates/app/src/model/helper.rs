@@ -29,7 +29,7 @@ impl Model {
     /// switches off first when `stop`.
     pub fn clean_work_dir(&mut self, stop: bool, cx: &mut Context<Self>) {
         let stopping = stop.then(|| self.helper.apply(None, &self.settings.overrides, Switches::default()));
-        self.busy = true;
+        self.busy += 1;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = async {
@@ -41,7 +41,7 @@ impl Model {
             }
             .await;
             this.update(cx, |m, cx| {
-                m.busy = false;
+                m.busy -= 1;
                 match result {
                     Ok(dir) => m.work_dir = Some(Ok(dir)),
                     Err(error) => m.fail("清空工作目录", error),
@@ -102,7 +102,7 @@ impl Model {
             return;
         }
         self.quitting = true;
-        self.busy = true;
+        self.busy += 1;
         self.message = None;
         cx.notify();
         let call = self.connected().then(|| self.helper.suspend());
@@ -121,7 +121,7 @@ impl Model {
                 Ok(_) => cx.quit(),
                 Err(error) => {
                     m.quitting = false;
-                    m.busy = false;
+                    m.busy -= 1;
                     m.fail("退出", error);
                     cx.notify();
                     let model = cx.entity();
@@ -137,6 +137,19 @@ impl Model {
     /// core runs or starts; otherwise helperd keeps the profile it runs. helperd starts, replaces or
     /// stops the core, and keeps the switches.
     pub(super) fn apply(&mut self, switches: Switches, switch_to: bool, operation: String, proxy_action: Option<ProxyAction>, cx: &mut Context<Self>) {
+        self.apply_then(switches, switch_to, operation, proxy_action, cx, |_, _, _| {});
+    }
+
+    /// [`Self::apply`], then `done` with whether it succeeded; not called while quitting.
+    pub(super) fn apply_then(
+        &mut self,
+        switches: Switches,
+        switch_to: bool,
+        operation: String,
+        proxy_action: Option<ProxyAction>,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
+    ) {
         if self.quitting {
             return;
         }
@@ -154,16 +167,18 @@ impl Model {
         match profile {
             Ok(profile) => {
                 let call = self.helper.apply(profile, &self.settings.overrides, switches);
-                self.run(call, operation, cx, move |m, succeeded| {
+                self.run(call, operation, cx, move |m, succeeded, cx| {
                     if proxy_switch {
                         m.proxy_action = m.proxy_action.take().and_then(|action| action.applied(succeeded, m.proxy.as_ref()));
                     }
+                    done(m, succeeded, cx);
                 });
             }
             Err(error) => {
                 if proxy_switch {
                     self.proxy_action = None;
                 }
+                done(self, false, cx);
                 self.fail(operation, error);
                 cx.notify();
             }
@@ -184,23 +199,39 @@ impl Model {
         self.apply(switches, false, if on { "开启虚拟网卡" } else { "关闭虚拟网卡" }.into(), None, cx);
     }
 
-    /// The tun inbound's settings: a running core with the tun switch on is replaced right away.
-    pub fn set_tun_overrides(&mut self, change: impl FnOnce(&mut app_state::profiles::TunOverrides), cx: &mut Context<Self>) {
-        let before = self.settings.overrides.tun.clone();
-        self.set_overrides(|o| change(&mut o.tun), cx);
-        if self.settings.overrides.tun != before && self.tun_on() && self.running() {
-            self.apply(self.switches(), false, "应用虚拟网卡设置".into(), None, cx);
+    /// Whether the system proxy's inbound listens on the LAN; a running core is replaced right away,
+    /// and the setting goes back when that fails. Ignored while another command runs.
+    pub fn set_proxy_lan(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
         }
+        let before = self.settings.overrides.proxy_lan;
+        if !self.set_overrides(|o| o.proxy_lan = on, cx) || !self.running() {
+            return;
+        }
+        let operation = if on { "允许局域网访问" } else { "禁止局域网访问" }.into();
+        self.apply_then(self.switches(), false, operation, None, cx, move |m, succeeded, _| {
+            if !succeeded && m.settings.overrides.proxy_lan == on {
+                m.settings.overrides.proxy_lan = before;
+                m.save_settings();
+            }
+        });
     }
 
-    /// Takes effect at the next start.
-    pub fn set_overrides(&mut self, change: impl FnOnce(&mut Overrides), cx: &mut Context<Self>) {
+    /// Takes effect at the next start. While the core runs, only [`Self::set_proxy_lan`] changes
+    /// them. A change that cannot be saved goes back. Whether they changed.
+    pub fn set_overrides(&mut self, change: impl FnOnce(&mut Overrides), cx: &mut Context<Self>) -> bool {
         let before = self.settings.overrides.clone();
         change(&mut self.settings.overrides);
-        if self.settings.overrides != before {
-            self.save_settings();
-            cx.notify();
+        if self.settings.overrides == before {
+            return false;
         }
+        let saved = self.save_settings();
+        if !saved {
+            self.settings.overrides = before;
+        }
+        cx.notify();
+        saved
     }
 
     pub fn select_outbound(&mut self, group: &str, item: &str, cx: &mut Context<Self>) {

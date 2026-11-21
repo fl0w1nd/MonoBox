@@ -256,7 +256,7 @@ impl Model {
             status,
             health,
             version: version.as_deref(),
-            can_switch: self.connected() && !self.busy,
+            can_switch: self.connected() && !self.busy(),
             system_proxy: self.system_proxy_on(),
             system_proxy_note: self.proxy_shown().note(),
             tun: self.tun_on(),

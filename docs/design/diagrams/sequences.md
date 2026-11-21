@@ -26,7 +26,9 @@ sequenceDiagram
   D->>X: 设置默认 resolver
   S-->>G: Apply 返回，Status 流
   Note over G,X: 换配置（Started(g)）
-  G->>S: Apply(新配置)
+  G->>G: 写入选中项
+  G->>S: Apply(不带开关)
+  S->>S: 读取选中配置与覆写
   S->>C: sing-box check（Checking，对账不动）
   S->>P: hook Replace(g)：设置保留，g 记为 dead
   S->>D: hook Replace(g)：删除 resolver
@@ -68,6 +70,6 @@ sequenceDiagram
   Note over G,C: helperd 退出（SIGTERM）
   S->>P: hook Shutdown(g)：restore
   S->>D: hook Shutdown(g)：删除 resolver
-  S->>C: SIGTERM，intent 保留开关
+  S->>C: SIGTERM，switches.json 保留开关
   S->>P: proxy.restore()，删除 socket
 ```

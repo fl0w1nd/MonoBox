@@ -9,6 +9,6 @@ mod overrides;
 pub mod rewrite;
 
 pub use config::{CacheFile, Config, Error, Experimental, Inbound, Log, Route, Service};
-pub use overrides::{APNS_PREFIX, ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, DEFAULT_TUN_ADDRESS, DnsMode, Family, Overrides, TunOverrides, is_prefix};
+pub use overrides::{APNS_PREFIX, ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, DEFAULT_TUN_ADDRESS, DnsMode, Family, Overrides, TunOverrides, is_prefix, prefix_contains};
 pub use providers::{RemoteProvider, remote_providers};
 pub use rewrite::Rewrite;

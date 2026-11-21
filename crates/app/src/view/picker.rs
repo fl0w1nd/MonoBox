@@ -85,6 +85,7 @@ pub struct Picker {
     title: Option<SharedString>,
     trigger: Trigger,
     on_pick: OnPick,
+    disabled: bool,
 }
 
 impl Picker {
@@ -102,6 +103,7 @@ impl Picker {
             title: None,
             trigger: Box::new(trigger),
             on_pick: Rc::new(on_pick),
+            disabled: false,
         }
     }
 
@@ -120,6 +122,12 @@ impl Picker {
         self
     }
 
+    /// Dimmed, and does not open: the trigger without its list.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
     /// A small heading over the list.
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = Some(title.into());
@@ -128,8 +136,11 @@ impl Picker {
 }
 
 impl RenderOnce for Picker {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let Picker { id, items, selected, width, title, trigger, on_pick } = self;
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Picker { id, items, selected, width, title, trigger, on_pick, disabled } = self;
+        if disabled {
+            return div().min_w_0().opacity(0.5).child(trigger(false, cx)).into_any_element();
+        }
         let surface_id = ElementId::from(SharedString::from(format!("{id:?}-surface")));
         Popover::new(id)
             .anchor(Anchor::TopLeft)
@@ -230,6 +241,7 @@ impl RenderOnce for Picker {
                         },
                     )
             })
+            .into_any_element()
     }
 }
 

@@ -284,16 +284,18 @@ async fn the_system_proxy_switch_alone_keeps_the_running_core() {
     assert!(status.requests > running.requests);
     assert_eq!(h.intent().switches, TUN);
 
-    // Settings that are not the tun inbound's wait for the next process.
-    let status = h.handle.apply(Some(profile("ok")), prefer(PORT + 1), BOTH).await.unwrap();
-    assert_eq!((status.generation, proxy_port(&status)), (running.generation, proxy_port(&running)));
-    assert_eq!(h.intent().last_good.unwrap().run.overrides, prefer(PORT));
+    // Other overrides take another process: whether the proxy listens on the LAN, the port.
+    let lan = Overrides { proxy_lan: true, ..prefer(PORT) };
+    assert_eq!(h.handle.apply(None, lan.clone(), BOTH).await.unwrap().generation, running.generation + 1);
+    assert_eq!(h.intent().last_good.unwrap().run.overrides, lan);
+    let moved = Overrides { proxy_port: PORT + 1, ..lan.clone() };
+    assert_eq!(h.handle.apply(None, moved.clone(), BOTH).await.unwrap().generation, running.generation + 2);
 
-    // The tun inbound's settings and the profile do not.
-    let mut tun = prefer(PORT);
+    // So do the tun inbound's settings and the profile.
+    let mut tun = moved;
     tun.tun.exclude_apns = true;
-    assert_eq!(h.handle.apply(Some(profile("ok")), tun.clone(), BOTH).await.unwrap().generation, running.generation + 1);
-    assert_eq!(h.handle.apply(Some(profile("slow-ready")), tun, BOTH).await.unwrap().generation, running.generation + 2);
+    assert_eq!(h.handle.apply(Some(profile("ok")), tun.clone(), BOTH).await.unwrap().generation, running.generation + 3);
+    assert_eq!(h.handle.apply(Some(profile("slow-ready")), tun, BOTH).await.unwrap().generation, running.generation + 4);
     assert!(h.fake.world().signals.iter().all(|s| s.1 == "TERM"));
 }
 
@@ -917,6 +919,24 @@ async fn a_taken_preferred_port_steps_up_and_replacing_keeps_it() {
     let second = h.handle.apply(Some(profile("ok")), prefer(port), BOTH).await.unwrap();
     assert!(second.generation > first.generation);
     assert_eq!(proxy_port(&second), Some(fallback), "the port the replaced core gave up");
+}
+
+#[tokio::test(start_paused = true)]
+async fn listening_on_the_lan_steps_past_the_held_port_taken_on_another_address() {
+    let Some(ip) = if_addrs::get_if_addrs().unwrap().into_iter().find_map(|interface| match interface.ip() {
+        std::net::IpAddr::V4(ip) if !ip.is_loopback() => Some(ip),
+        _ => None,
+    }) else {
+        return;
+    };
+    let h = Harness::new().await;
+    let other = std::net::TcpListener::bind((ip, 0)).unwrap();
+    let port = other.local_addr().unwrap().port();
+    let first = h.on(profile("ok"), prefer(port)).await.unwrap();
+    assert_eq!(proxy_port(&first), Some(port), "free on 127.0.0.1");
+
+    let lan = h.on(profile("ok"), Overrides { proxy_lan: true, ..prefer(port) }).await.unwrap();
+    assert!(proxy_port(&lan).unwrap() > port, "{ip}:{port} is taken");
 }
 
 #[tokio::test(start_paused = true)]

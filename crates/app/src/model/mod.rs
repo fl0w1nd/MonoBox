@@ -32,7 +32,7 @@ pub struct Model {
     profiles: Profiles,
     downloader: Downloader,
     pub settings: Settings,
-    /// The default-route interface address, refreshed every ten seconds.
+    /// This computer's LAN address, outside the running tun inbound; refreshed every ten seconds.
     pub lan_ip: Option<std::net::IpAddr>,
     pub list: Vec<Profile>,
     pub connection: Connection,
@@ -47,8 +47,8 @@ pub struct Model {
     pub logs: watch::Receiver<Logs>,
     /// Tailscale endpoints of the running core, and Taildrop sends.
     pub tailscale: Tailscale,
-    /// A command is running; buttons are disabled.
-    pub busy: bool,
+    /// Commands running; buttons are disabled while any is.
+    busy: u32,
     /// Quitting waits for the core to stop.
     quitting: bool,
     /// Alive while the quit dialog is open (the dialog holds the other end).
@@ -197,9 +197,9 @@ impl Model {
             profiles,
             downloader,
             settings,
-            lan_ip: app_state::paths::lan_ip(),
+            lan_ip: app_state::paths::lan_ip(&[]),
             list: Vec::new(),
-            busy: false,
+            busy: 0,
             quitting: false,
             quit_dialog: std::rc::Weak::new(),
             #[cfg(windows)]
@@ -240,7 +240,10 @@ impl Model {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_secs(10)).await;
-                let ip = cx.background_executor().spawn(async { app_state::paths::lan_ip() }).await;
+                let Ok(tunnel) = this.update(cx, |m, _| m.running_tun().map(|tun| tun.address.clone()).unwrap_or_default()) else {
+                    return;
+                };
+                let ip = cx.background_executor().spawn(async move { app_state::paths::lan_ip(&tunnel) }).await;
                 if this.update(cx, |m, cx| {
                     if m.lan_ip != ip {
                         m.lan_ip = ip;
@@ -348,6 +351,11 @@ impl Model {
         self.running_overrides().map_or_else(|| self.preferred_proxy_port(), |o| o.proxy_port as u16)
     }
 
+    /// A command is running; buttons are disabled.
+    pub fn busy(&self) -> bool {
+        self.busy != 0
+    }
+
     /// The core is up or on its way.
     pub fn running(&self) -> bool {
         matches!(
@@ -426,17 +434,17 @@ impl Model {
         call: impl Future<Output = Result<T, String>> + 'static,
         operation: impl Into<SharedString>,
         cx: &mut Context<Self>,
-        done: impl FnOnce(&mut Self, bool) + 'static,
+        done: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
     ) {
         let operation = operation.into();
-        self.busy = true;
+        self.busy += 1;
         self.message = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = call.await;
             this.update(cx, |m, cx| {
-                m.busy = false;
-                done(m, result.is_ok());
+                m.busy -= 1;
+                done(m, result.is_ok(), cx);
                 if let Err(error) = result {
                     m.fail(operation, error);
                 }

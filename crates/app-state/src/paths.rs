@@ -1,5 +1,6 @@
 //! User directories, paths shown in the file manager, and the default-route interface address.
 
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
@@ -98,13 +99,33 @@ pub fn reveal(file: &Path) -> std::io::Result<Child> {
     }
 }
 
-/// This computer's address on the network the default route goes through. Connecting a UDP socket
-/// sends nothing; it only picks the interface.
-pub fn lan_ip() -> Option<std::net::IpAddr> {
-    lan_ip_to("192.0.2.1:9")
+/// This computer's address on its LAN, `tunnel` being the prefixes of the running tun inbound.
+pub fn lan_ip(tunnel: &[String]) -> Option<IpAddr> {
+    let interfaces: Vec<IpAddr> = if_addrs::get_if_addrs().unwrap_or_default().iter().map(|interface| interface.ip()).collect();
+    pick_lan_ip(lan_ip_to("192.0.2.1:9"), &interfaces, tunnel)
 }
 
-fn lan_ip_to(destination: &str) -> Option<std::net::IpAddr> {
+/// The address the default route goes out from (`route`), unless it is loopback, link-local or
+/// inside a `tunnel` prefix; then the first private IPv4 address of `interfaces` that is none of
+/// those, else the first IPv4 one.
+fn pick_lan_ip(route: Option<IpAddr>, interfaces: &[IpAddr], tunnel: &[String]) -> Option<IpAddr> {
+    let usable = |ip: &IpAddr| {
+        let link_local = match ip {
+            IpAddr::V4(v4) => v4.is_link_local(),
+            IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 == 0xfe80,
+        };
+        !ip.is_loopback() && !ip.is_unspecified() && !link_local && !tunnel.iter().any(|prefix| singbox_config::prefix_contains(prefix, *ip))
+    };
+    let v4 = || interfaces.iter().filter(|ip| ip.is_ipv4() && usable(ip));
+    route
+        .filter(usable)
+        .or_else(|| v4().find(|ip| matches!(ip, IpAddr::V4(v4) if v4.is_private())).copied())
+        .or_else(|| v4().next().copied())
+}
+
+/// The source address of a UDP socket connected to `destination`. Connecting sends nothing; it only
+/// picks the interface.
+fn lan_ip_to(destination: &str) -> Option<IpAddr> {
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect(destination).ok()?;
     Some(socket.local_addr().ok()?.ip()).filter(|ip| !ip.is_unspecified())
@@ -131,6 +152,19 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         assert_eq!(lan_ip_to(&listener.local_addr().unwrap().to_string()), Some(std::net::Ipv4Addr::LOCALHOST.into()));
         assert_eq!(listener.recv_from(&mut [0; 1]).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn the_lan_address_is_not_the_tunnel_one() {
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        let tunnel = ["172.19.0.1/30".to_owned(), "fdfe:dcba:9876::1/126".to_owned()];
+        let interfaces = [ip("127.0.0.1"), ip("169.254.3.4"), ip("172.19.0.1"), ip("203.0.113.9"), ip("192.168.1.23"), ip("10.211.55.2")];
+        assert_eq!(pick_lan_ip(Some(ip("192.168.1.23")), &interfaces, &tunnel), Some(ip("192.168.1.23")));
+        assert_eq!(pick_lan_ip(Some(ip("172.19.0.1")), &interfaces, &tunnel), Some(ip("192.168.1.23")), "the default route goes through the tunnel");
+        assert_eq!(pick_lan_ip(None, &interfaces, &tunnel), Some(ip("192.168.1.23")));
+        assert_eq!(pick_lan_ip(Some(ip("172.19.0.1")), &[ip("172.19.0.1"), ip("203.0.113.9")], &tunnel), Some(ip("203.0.113.9")));
+        assert_eq!(pick_lan_ip(Some(ip("172.19.0.1")), &[ip("127.0.0.1"), ip("172.19.0.1")], &tunnel), None);
+        assert_eq!(pick_lan_ip(Some(ip("fd00::1")), &interfaces, &tunnel), Some(ip("fd00::1")));
     }
 
     #[test]

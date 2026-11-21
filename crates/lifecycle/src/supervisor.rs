@@ -209,9 +209,13 @@ pub struct Good {
 }
 
 impl Good {
-    /// Whether running `run` with the tun switch `tun` takes another process.
+    /// Whether running `run` with the tun switch `tun` takes another process: another profile, the
+    /// other tun switch, or other overrides, the tun inbound's only with tun on.
     fn differs(&self, run: &Run, tun: bool) -> bool {
-        self.run.profile != run.profile || self.switches.tun != tun || (tun && self.run.overrides.tun != run.overrides.tun)
+        let outside_tun = |o: &Overrides| Overrides { tun: Default::default(), ..o.clone() };
+        self.run.profile != run.profile
+            || self.switches.tun != tun
+            || if tun { self.run.overrides != run.overrides } else { outside_tun(&self.run.overrides) != outside_tun(&run.overrides) }
     }
 }
 
@@ -733,8 +737,8 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         let preferred = &run.overrides;
         let mut taken: Vec<u16> = config.listen_ports().collect();
         // The core being replaced holds its ports, and gives them up before the new one binds.
-        let held: Vec<u16> = match (&self.running, &self.status.borrow().overrides) {
-            (Some(_), Some(o)) => vec![o.proxy_port, o.api.port],
+        let held: Vec<Held> = match (&self.running, &self.status.borrow().overrides) {
+            (Some(_), Some(o)) => vec![Held { port: o.proxy_port, lan: o.proxy_lan }, Held { port: o.api.port, lan: o.api.lan }],
             _ => Vec::new(),
         };
         let mut overrides = preferred.clone();
@@ -941,12 +945,23 @@ fn or(port: u16, default: u16) -> u16 {
     if port == 0 { default } else { port }
 }
 
-/// `preferred`, or the first port above it that is not `taken` and is `held` by the replaced core
-/// or was free a moment ago. The core may still lose the race to bind it; that shows up as a start
-/// failure.
-fn next_free(preferred: u16, lan: bool, taken: &[u16], held: &[u16]) -> Result<u16, Error> {
+/// A port of the core being replaced, and whether it listens on every interface.
+struct Held {
+    port: u16,
+    lan: bool,
+}
+
+/// `preferred`, or the first port above it that is not `taken` and was free a moment ago. A port
+/// the replaced core holds counts as free where it listens; listening on every interface where it
+/// listened on 127.0.0.1 also needs the port free on each other interface address. The core may
+/// still lose the race to bind it; that shows up as a start failure.
+fn next_free(preferred: u16, lan: bool, taken: &[u16], held: &[Held]) -> Result<u16, Error> {
+    let free = |port: u16| match held.iter().find(|h| h.port == port) {
+        Some(held) => held.lan || !lan || free_beside_loopback(port),
+        None => port_is_free(port, lan),
+    };
     let port = (preferred..=u16::MAX)
-        .find(|port| !taken.contains(port) && (held.contains(port) || port_is_free(*port, lan)))
+        .find(|port| !taken.contains(port) && free(*port))
         .ok_or_else(|| Error::Start(format!("{preferred} 以上没有空闲端口")))?;
     if port != preferred {
         tracing::info!(preferred, port, "preferred port is taken");
@@ -957,6 +972,18 @@ fn next_free(preferred: u16, lan: bool, taken: &[u16], held: &[u16]) -> Result<u
 /// Whether `port` could be bound a moment ago, on every interface or on 127.0.0.1.
 fn port_is_free(port: u16, lan: bool) -> bool {
     TcpListener::bind((if lan { "0.0.0.0" } else { "127.0.0.1" }, port)).is_ok()
+}
+
+/// Whether `port` could be bound a moment ago on each IPv4 interface address but 127.0.0.1.
+fn free_beside_loopback(port: u16) -> bool {
+    let addresses = if_addrs::get_if_addrs().unwrap_or_default();
+    addresses
+        .iter()
+        .filter_map(|interface| match interface.ip() {
+            std::net::IpAddr::V4(ip) if !ip.is_loopback() => Some(ip),
+            _ => None,
+        })
+        .all(|ip| TcpListener::bind((ip, port)).is_ok())
 }
 
 fn random_secret() -> Result<String, Error> {

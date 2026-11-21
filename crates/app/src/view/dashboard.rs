@@ -6,15 +6,17 @@ use std::collections::VecDeque;
 use app_state::core::connections::TopBy;
 use app_state::core::{Group, Item, Modes, Provider, Rate, Traffic};
 use app_state::subscription::{Standing, Subscription};
-use app_state::dashboard::{self, Card, GAP, SourceFact, SourceSummary};
+use app_state::dashboard::{self, Card, GAP, LanAddress, SourceFact, SourceSummary};
 use app_state::profiles::Profile;
 use app_state::{format, process};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Icon, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::dialog::DialogEntrance;
+use gpui_kit::component::{Icon, Sizable, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, BoxShadow, Context, Div, Entity, Font, FontWeight, HighlightStyle, Hsla, InteractiveElement,
+    AnyElement, App, BoxShadow, ClipboardItem, Context, Div, Entity, Font, FontWeight, HighlightStyle, Hsla, InteractiveElement,
     IntoElement, ParentElement, PathBuilder, Role, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement, Styled, StyledText, TextRun, Window, canvas, div, linear_color_stop,
     linear_gradient, point, px, relative,
@@ -23,8 +25,8 @@ use gpui_kit::{
 use super::MainView;
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
-    CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, FOCUS_RING_ROOM, Pressable, RingRoom, Segmented, TILE_RADIUS,
-    TabFocus, avatar, bad_color, card, control_border, control_border_hover, control_hover, control_press,
+    ALERT_HEIGHT, CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, FOCUS_RING_ROOM, Pressable, RingRoom, Segmented, TILE_RADIUS,
+    TabFocus, TactileSwitch, avatar, bad_color, card, centered_top, control_border, control_border_hover, control_hover, control_press,
     delay_color, down_color, fair_color, focus_halo, good_color, hairline, halo_dot, metric, node_background,
     quiet_button, raised_background, raised_hover, raised_shadow, rate_chart, recessed_border, sky_color,
     tab_key, tabular, tag, tint_ink, untested_color, up_color,
@@ -47,6 +49,10 @@ const MODE_ROW_WIDTH: f32 = 72.;
 const MODE_GAP: f32 = 6.;
 /// The picker value and test key of the nodes the profile defines itself.
 const STATIC: &str = "\u{0}static";
+/// The name of the nodes the profile defines itself.
+const STATIC_NAME: &str = "静态节点";
+/// A source's name on the profile card, a step under the profile's.
+const SOURCE_NAME: f32 = 14.;
 const TOP_BY: [(TopBy, &str); 3] = [(TopBy::Host, "域名"), (TopBy::Outbound, "出站"), (TopBy::Process, "进程")];
 /// Between the facts of a card.
 const FACT_GAP: f32 = 6.;
@@ -68,7 +74,7 @@ pub struct Ui<'a> {
     pub top_by: TopBy,
     pub groups_scroll: &'a ScrollHandle,
     pub providers_scroll: &'a ScrollHandle,
-    /// The provider picked on the providers card, or [`STATIC`]; the first one when none.
+    /// The source picked on the profile card: a provider, or [`STATIC`]; the first one when none.
     pub provider: Option<&'a SharedString>,
     pub mode_focus: &'a TabFocus,
 }
@@ -127,11 +133,11 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, t: Traffic, ui: Ui, theme: &T
             Card::Upload => rate_card("upload", "upload-chart", AppIcon::Upload, up_color(), "上传", t.up, t.up_total, |r| r.up, &m.runtime.history, theme),
             Card::Download => rate_card("download", "download-chart", AppIcon::Download, down_color(), "下载", t.down, t.down_total, |r| r.down, &m.runtime.history, theme),
             Card::Groups => groups_card(model, &m.runtime.groups, ui.groups_scroll, theme, cx),
+            Card::Lan => lan_card(model, m, theme),
             Card::Profile => match m.selected_profile() {
-                Some(profile) => profile_card(model, m, profile, theme, cx),
+                Some(profile) => profile_card(model, m, profile, ui.provider, ui.providers_scroll, theme, cx),
                 None => card(theme).id("profile-card"),
             },
-            Card::Providers => providers_card(model, m, ui.provider, ui.providers_scroll, theme, cx),
             Card::Mode => match &m.runtime.modes {
                 Some(modes) => mode_card(model, modes, width, ui.mode_focus, theme, cx),
                 None => card(theme).id("mode-card"),
@@ -239,7 +245,7 @@ fn switcher(id: &'static str, label: &'static str, name: SharedString, theme: &T
         .rounded(px(CHIP_RADIUS))
         .pressable(theme)
         .cursor_pointer()
-        .child(div().min_w_0().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).truncate().child(name))
+        .child(div().min_w_0().text_size(px(SOURCE_NAME)).font_weight(FontWeight::SEMIBOLD).truncate().child(name))
         .child(div().flex_shrink_0().text_color(muted).child(Icon::new(AppIcon::CaretUpDown).size(px(13.))))
         .into_any_element()
 }
@@ -256,7 +262,7 @@ fn source_header(icon: AppIcon, name: AnyElement, second: Option<AnyElement>, ac
                 .flex_1()
                 .min_w_0()
                 .gap_1p5()
-                .child(div().flex_shrink_0().max_w(px(190. + 2. * FOCUS_RING_ROOM)).ring_room().overflow_hidden().child(name))
+                .child(div().min_w_0().max_w(px(190. + 2. * FOCUS_RING_ROOM)).ring_room().overflow_hidden().child(name))
                 .children(second),
         )
         .children(action)
@@ -269,7 +275,7 @@ fn second_line(text: impl Into<SharedString>, color: Hsla) -> Option<AnyElement>
     })
 }
 
-/// The white card of the profile, providers, mode and system cards: [`PAD`] in, parts 8px apart.
+/// The white card of the LAN, profile, mode and system cards: [`PAD`] in, parts 8px apart.
 fn panel(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<Div> {
     card(theme).id(id).role(Role::Group).aria_label(label).p(px(PAD)).gap_2()
 }
@@ -432,6 +438,95 @@ fn groups_card(model: &Entity<Model>, groups: &[Group], scroll: &ScrollHandle, t
         )
 }
 
+/// Asks before replacing the running core to listen on the LAN, or to stop listening there.
+fn confirm_proxy_lan(model: Entity<Model>, on: bool, window: &mut Window, cx: &mut App) {
+    window.open_alert_dialog(cx, move |alert, window, _| {
+        let model = model.clone();
+        alert
+            .confirm()
+            .margin_top(centered_top(window, ALERT_HEIGHT))
+            .entrance(DialogEntrance::FadeSlide)
+            .title(if on { "是否立即重载配置允许局域网访问" } else { "是否立即重载配置禁止局域网访问" })
+            .description(
+                h_flex()
+                    .gap_1p5()
+                    .child(div().flex_shrink_0().text_color(fair_color()).child(Icon::new(AppIcon::Warning).size(px(14.))))
+                    .child("已有的连接会被中断"),
+            )
+            .ok_text("确定")
+            .cancel_text("取消")
+            .on_ok(move |_, _, cx| {
+                model.update(cx, |m, cx| m.set_proxy_lan(on, cx));
+                true
+            })
+    });
+}
+
+/// Where other devices reach the local proxy, as the running core listens, with the switch that
+/// lets it listen on the LAN.
+fn lan_card(model: &Entity<Model>, m: &Model, theme: &Theme) -> Stateful<Div> {
+    let muted = theme.muted_foreground;
+    let preferred = m.overrides().proxy_lan;
+    let listening = dashboard::proxy_listens_on_lan(m.core_state(), m.running_overrides());
+    let toggle = {
+        let model = model.clone();
+        TactileSwitch::new("dashboard-proxy-lan")
+            .checked(preferred)
+            .disabled(m.busy())
+            .accessibility_label("系统代理允许局域网连接")
+            .on_click(move |on: &bool, window, cx| confirm_proxy_lan(model.clone(), *on, window, cx))
+    };
+    let (label, address) = match dashboard::lan_address(listening, m.lan_ip, m.proxy_port()) {
+        LanAddress::Lan(address) => ("HTTP · SOCKS5", Some(address)),
+        LanAddress::LocalOnly(address) => ("HTTP · SOCKS5 · 仅本机", Some(address)),
+        LanAddress::NoAddress => ("无局域网地址", None),
+        LanAddress::Pending => ("HTTP · SOCKS5", None),
+    };
+    let value = match &address {
+        Some(address) => metric(address, 16., theme.foreground, theme).into_any_element(),
+        None => div().text_size(px(15.)).line_height(px(19.)).font_weight(FontWeight::SEMIBOLD).text_color(muted).child("—").into_any_element(),
+    };
+    let address_text = SharedString::from(address.clone().unwrap_or_else(|| "—".into()));
+    let copy = address.map(|address| {
+        square_button("dashboard-copy-address", "复制地址", AppIcon::Copy, false, theme)
+            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(address.clone())))
+    });
+    panel("lan-card", "局域网访问", theme)
+        .gap(px(HEADER_GAP))
+        .child(
+            h_flex()
+                .h(px(HEADER))
+                .flex_shrink_0()
+                .gap_2()
+                .child(div().flex_shrink_0().text_color(muted).child(Icon::new(AppIcon::Network).size(px(15.))))
+                .child(div().flex_1().min_w_0().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).truncate().child("局域网访问"))
+                .child(toggle),
+        )
+        .child(
+            tile(theme)
+                .flex_1()
+                .min_h_0()
+                .pl_3()
+                .pr_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    v_flex()
+                        .id("dashboard-lan-address")
+                        .role(Role::Label)
+                        .aria_label(label)
+                        .aria_value(address_text)
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(div().text_size(px(11.)).text_color(muted).truncate().child(label))
+                        .child(value),
+                )
+                .children(copy),
+        )
+}
+
 /// A profile in the profile list: where it comes from and, for a remote one, how fresh.
 fn profile_detail(profile: &Profile, now: i64) -> String {
     let kind = format::profile_kind(profile);
@@ -442,24 +537,46 @@ fn profile_detail(profile: &Profile, now: i64) -> String {
     }
 }
 
-/// The profile the core runs: switch it from its name, update a remote one, open the profiles
-/// page. When a remote one was updated and is next, or a local file's facts, each on its own tile.
-fn profile_card(model: &Entity<Model>, m: &Model, profile: &Profile, theme: &Theme, cx: &Context<MainView>) -> Stateful<Div> {
-    let now = format::now_ms();
-    let id = profile.id;
-    let muted = theme.muted_foreground;
-    let remote = profile.remote();
-    let updating = m.updates.is_updating(id);
-    let icon = match remote {
-        Some(_) => AppIcon::Cloud,
-        None if profile.builtin => AppIcon::Lock,
-        None => AppIcon::LocalProfile,
-    };
+/// The facts after a profile's name on its card: when a remote one was updated, when a local one
+/// was modified, or that it is built in.
+fn profile_meta(profile: &Profile, now: i64) -> String {
+    match profile.remote() {
+        _ if profile.builtin => "内置".to_owned(),
+        Some(remote) => format::updated_ago(now - remote.last_updated),
+        None => match profile.file.and_then(|file| file.modified) {
+            Some(at) => format!("本地 · {}修改", format::ago(now - at)),
+            None => "本地".to_owned(),
+        },
+    }
+}
 
+/// `剩余 N 天`, or `已到期`.
+fn days_left(now: i64, at: i64) -> String {
+    match format::days_left(now, at) {
+        0 => "已到期".into(),
+        days => format!("剩余 {days} 天"),
+    }
+}
+
+/// The profile's name, opening the list of profiles with each one's subscription.
+fn profile_picker(model: &Entity<Model>, m: &Model, profile: &Profile, now: i64, theme: &Theme) -> AnyElement {
     let name: SharedString = profile.name.clone().into();
     let picker_theme = theme.clone();
     let pick = model.clone();
-    let name = Picker::new(
+    let items = m.list.iter().map(|p| {
+        let mut item = PickerItem::new(p.id.to_string()).label(p.name.clone()).detail(profile_detail(p, now));
+        if let Some(subscription) = p.remote().and_then(|r| r.subscription.as_ref()) {
+            let standing = subscription.standing(now);
+            if let Some(at) = subscription.expire {
+                item = item.trailing(days_left(now, at), standing_ink(standing, theme));
+            }
+            if let Some(fraction) = subscription.fraction() {
+                item = item.meter(fraction, standing_tone(standing).unwrap_or(sky_color()));
+            }
+        }
+        item
+    });
+    Picker::new(
         "dashboard-profile",
         move |open, _| {
             h_flex()
@@ -491,125 +608,199 @@ fn profile_card(model: &Entity<Model>, m: &Model, profile: &Profile, theme: &The
         },
     )
     .title("配置")
-    .width(px(280.))
+    .width(px(300.))
     .selected(m.settings.selected.map(|id| id.to_string()))
-    .items(m.list.iter().map(|p| PickerItem::new(p.id.to_string()).label(p.name.clone()).detail(profile_detail(p, now))))
-    .into_any_element();
-
-    let model_ = model.clone();
-    let action = h_flex()
-        .flex_shrink_0()
-        .gap_1()
-        .children(remote.map(|_| {
-            square_button("dashboard-profile-update", "更新配置", AppIcon::Refresh, updating, theme)
-                .size(px(24.))
-                .when(!updating, |el| el.on_click(move |_, _, cx| model_.update(cx, |m, cx| m.update_remote(id, true, cx))))
-        }))
-        .child(open_page("open-profiles", "打开配置", super::Page::Profiles, cx))
-        .into_any_element();
-
-    let facts = |facts: Vec<Div>| h_flex().gap(px(FACT_GAP)).children(facts);
-    let body = remote.map(|remote| {
-        let last = format::ago(now - remote.last_updated);
-        if updating {
-            let (fill, ink) = sky_accent(theme);
-            return tile(theme)
-                .bg(fill)
-                .px_3()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(ink).child("正在更新"))
-                .child(div().flex_1())
-                .child(div().text_size(px(11.)).text_color(ink.opacity(0.75)).child(format!("上次 {last}")));
-        }
-        // A failed update: when and why, and the last success.
-        if let Some(error) = m.updates.error(id) {
-            let (ink, quiet) = red_ink(theme);
-            let failed = tile(theme)
-                .bg(super::widgets::alert_fill(bad_color()))
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .px_3()
-                .py(px(9.))
-                .flex()
-                .flex_col()
-                .justify_between()
-                .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(ink).truncate().child(format!("更新失败 · {}", format::hour_minute(error.at))))
-                .child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(quiet).truncate().child(error.text.clone()));
-            return facts(vec![failed, fact(last, "上次成功", theme)]);
-        }
-        let next = remote.next_update(None).map(|at| fact(format::hour_minute(at), "下次更新", theme));
-        facts([fact(last, "上次更新", theme)].into_iter().chain(next).collect())
-    });
-
-    // A local or built-in profile does not update: its file instead.
-    let body = body.or_else(|| {
-        let file = profile.file?;
-        let size = format::bytes(file.size);
-        let modified = file.modified.map(|at| format::ago(now - at));
-        Some(if profile.builtin {
-            facts(vec![fact(size, "大小", theme), fact("只读", "权限", theme)])
-        } else {
-            facts(modified.map(|ago| fact(ago, "上次修改", theme)).into_iter().chain([fact(size, "大小", theme)]).collect())
-        })
-    });
-
-    panel("profile-card", "配置文件", theme)
-        .gap(px(HEADER_GAP))
-        .child(
-            h_flex()
-                .h(px(HEADER))
-                .flex_shrink_0()
-                .gap_2()
-                .child(div().flex_shrink_0().text_color(muted).child(Icon::new(icon).size(px(15.))))
-                // A row, so the name's box is as wide as the name.
-                .child(h_flex().flex_1().min_w_0().child(name))
-                .child(action),
-        )
-        .children(body.map(|body| body.flex_1().min_h_0()))
+    .items(items.collect::<Vec<_>>())
+    .into_any_element()
 }
 
-/// One entry of the providers card's list, with the subscription of the URL its nodes came from.
+/// A subscription in the profile's row: a short meter of the traffic used and its brief.
+fn subscription_brief(subscription: &Subscription, now: i64, theme: &Theme) -> Stateful<Div> {
+    let standing = subscription.standing(now);
+    let facts = format::subscription_facts(subscription, now);
+    h_flex()
+        .id("dashboard-profile-usage")
+        .role(Role::Group)
+        .aria_label(SharedString::from(facts.clone()))
+        .flex_shrink_0()
+        .gap_1p5()
+        .tooltip(move |window, cx| Tooltip::new(facts.clone()).build(window, cx))
+        .children(subscription.fraction().map(|fraction| {
+            div()
+                .w(px(28.))
+                .h(px(4.))
+                .rounded_full()
+                .bg(theme.foreground.opacity(if theme.is_dark() { 0.12 } else { 0.08 }))
+                .child(div().h_full().rounded_full().w(relative(fraction.clamp(0.03, 1.))).bg(standing_tone(standing).unwrap_or(sky_color())))
+        }))
+        .child(
+            div()
+                .text_size(px(11.))
+                .font_features(tabular())
+                .text_color(standing_ink(standing, theme).unwrap_or(theme.muted_foreground))
+                .child(format::subscription_brief(subscription, now)),
+        )
+}
+
+/// A failed update across its card: what failed, and why.
+fn failure_strip(id: &'static str, title: impl Into<SharedString>, error: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
+    let (ink, quiet) = red_ink(theme);
+    let (title, error): (SharedString, SharedString) = (title.into(), error.into());
+    tile(theme)
+        .id(id)
+        .role(Role::Status)
+        .aria_label(title.clone())
+        .aria_description(error.clone())
+        .bg(super::widgets::alert_fill(bad_color()))
+        .border_color(bad_color().opacity(if theme.is_dark() { 0.28 } else { 0.20 }))
+        .flex_shrink_0()
+        .h(px(28.))
+        .px(px(11.))
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(div().flex_shrink_0().text_color(bad_color()).child(Icon::new(AppIcon::Warning).size(px(13.))))
+        .child(div().flex_shrink_0().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(ink).child(title))
+        .child(div().flex_1().min_w_0().text_size(px(11.)).text_color(quiet).truncate().child(error))
+}
+
+/// `· 正在更新` after a name.
+fn updating_line(theme: &Theme) -> AnyElement {
+    div().flex_1().min_w_0().text_xs().font_weight(FontWeight::MEDIUM).text_color(sky_accent(theme).1).truncate().child("· 正在更新").into_any_element()
+}
+
+/// The profile the core runs and the nodes it runs. Without providers, one level: the profile's
+/// row over its own nodes, their tiles showing the profile's subscription. With providers, two:
+/// the profile's row with its subscription, then one node source at a time (a provider with the
+/// core's report of its subscription, or the profile's own nodes), picked from the source's name.
+/// Each level has its own update and its own failure.
+fn profile_card(
+    model: &Entity<Model>,
+    m: &Model,
+    profile: &Profile,
+    picked: Option<&SharedString>,
+    scroll: &ScrollHandle,
+    theme: &Theme,
+    cx: &Context<MainView>,
+) -> Stateful<Div> {
+    let now = format::now_ms();
+    let id = profile.id;
+    let remote = profile.remote();
+    let updating = m.updates.is_updating(id);
+    let layered = dashboard::layered(&m.runtime);
+    let own = remote.and_then(|r| r.subscription.as_ref());
+    let statics = m.runtime.static_nodes();
+    let icon = match remote {
+        Some(_) => AppIcon::Cloud,
+        None if profile.builtin => AppIcon::Lock,
+        None => AppIcon::LocalProfile,
+    };
+
+    let meta = if updating { Some(updating_line(theme)) } else { second_line(profile_meta(profile, now), theme.muted_foreground) };
+    let usage = own.filter(|_| layered).map(|subscription| subscription_brief(subscription, now, theme));
+    let test = (!layered && !statics.is_empty()).then(|| static_test(model, m, &statics, theme));
+    let update = remote.map(|_| {
+        let model = model.clone();
+        square_button("dashboard-profile-update", "更新配置", AppIcon::Refresh, updating, theme)
+            .when(layered, |el| el.size(px(24.)))
+            .when(!updating, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.update_remote(id, true, cx))))
+    });
+    let actions = h_flex()
+        .flex_shrink_0()
+        .gap_1p5()
+        .children(usage)
+        .children(test)
+        .children(update)
+        .child(open_page("open-profiles", "打开配置", super::Page::Profiles, cx))
+        .into_any_element();
+    let header = source_header(icon, profile_picker(model, m, profile, now, theme), meta, Some(actions), theme);
+    let failed = m
+        .updates
+        .error(id)
+        .filter(|_| !updating)
+        .map(|error| failure_strip("dashboard-profile-failure", format!("配置更新失败 · {}", format::hour_minute(error.at)), error.text.clone(), theme));
+    let compact = failed.is_some();
+    let card = panel("profile-card", "配置", theme).child(header).children(failed);
+
+    if layered {
+        return card
+            .child(div().flex_shrink_0().h(px(1.)).my(px(3.)).bg(hairline(theme)))
+            .child(source_section(model, m, statics, picked, scroll, theme, cx));
+    }
+    if statics.is_empty() {
+        return card.child(profile_facts(profile, own, m.updates.error(id).map(|e| e.at), now, theme)).child(node_area("", true, &[], false, false, scroll, theme));
+    }
+    let summary = dashboard::summarize_source(own, &statics, now);
+    let ordered = dashboard::ordered_nodes(statics.iter().copied());
+    card.child(source_facts(&summary.facts, if compact { 54. } else { 56. }, theme))
+        .child(spectrum_bar(&summary, if compact { 30. } else { 32. }, theme))
+        .child(node_area("", true, &ordered, compact, false, scroll, theme))
+}
+
+/// Tests the profile's own nodes.
+fn static_test(model: &Entity<Model>, m: &Model, nodes: &[&Item], theme: &Theme) -> AnyElement {
+    let tags: Vec<String> = nodes.iter().map(|i| i.tag.clone()).collect();
+    let testing = m.runtime.testing.contains(STATIC);
+    let model = model.clone();
+    square_button("dashboard-static-test", "测速", AppIcon::Lightning, testing, theme)
+        .when(!testing, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.test_nodes(STATIC, STATIC_NAME, tags.clone(), cx))))
+        .into_any_element()
+}
+
+/// The tiles of a profile without nodes: its subscription when it has one, else its file and, for
+/// a remote one, its next update after the last success or the failure since (`failed_at`).
+fn profile_facts(profile: &Profile, subscription: Option<&Subscription>, failed_at: Option<i64>, now: i64, theme: &Theme) -> Div {
+    if subscription.is_some() {
+        return source_facts(&dashboard::summarize_source(subscription, &[], now).facts, 56., theme);
+    }
+    let size = profile.file.map(|file| fact(format::bytes(file.size), "大小", theme));
+    let second = match profile.remote() {
+        _ if profile.builtin => Some(fact("只读", "权限", theme)),
+        Some(remote) => remote.next_update(failed_at).map(|at| fact(format::hour_minute(at), "下次更新", theme)),
+        None => None,
+    };
+    h_flex().flex_shrink_0().h(px(56.)).gap(px(FACT_GAP)).children(size).children(second)
+}
+
+/// One entry of the profile card's sources.
 enum Source<'a> {
     /// A provider of the running core; its subscription is what the core reported for the
     /// provider's URL.
     Provider(&'a Provider),
-    /// The nodes the profile defines itself; its subscription is what the selected remote
-    /// profile's own URL reported to the GUI's download.
-    Static { nodes: Vec<&'a Item>, subscription: Option<&'a Subscription> },
+    /// The nodes the profile defines itself; the profile's row shows its subscription.
+    Static(Vec<&'a Item>),
 }
 
 impl<'a> Source<'a> {
     fn value(&self) -> SharedString {
         match self {
             Source::Provider(p) => p.tag.clone().into(),
-            Source::Static { .. } => STATIC.into(),
+            Source::Static(_) => STATIC.into(),
         }
     }
 
     fn subscription(&self) -> Option<&'a Subscription> {
         match self {
             Source::Provider(p) => p.subscription.as_ref(),
-            Source::Static { subscription, .. } => *subscription,
+            Source::Static(_) => None,
         }
     }
 
     fn node_count(&self) -> usize {
         match self {
             Source::Provider(p) => p.items.len(),
-            Source::Static { nodes, .. } => nodes.len(),
+            Source::Static(nodes) => nodes.len(),
         }
     }
 }
 
-/// The nodes the core runs, one source at a time: a constant two-tile summary band (quota and
-/// expiry when reported, filled in by node scale and delay otherwise), a proportional delay
-/// spectrum bar, and full-width node rows below.
-fn providers_card(
+/// The profile card's lower level: one node source at a time, a constant two-tile summary band
+/// (quota and expiry when reported, filled in by node scale and delay otherwise), a proportional
+/// delay spectrum bar, and full-width node rows below.
+fn source_section(
     model: &Entity<Model>,
     m: &Model,
+    statics: Vec<&Item>,
     picked: Option<&SharedString>,
     scroll: &ScrollHandle,
     theme: &Theme,
@@ -617,20 +808,19 @@ fn providers_card(
 ) -> Stateful<Div> {
     let now = format::now_ms();
     let muted = theme.muted_foreground;
-    let statics = m.runtime.static_nodes();
     let mut sources: Vec<Source> = m.runtime.providers.iter().map(Source::Provider).collect();
     if !statics.is_empty() {
-        let subscription = m.selected_profile().and_then(|p| p.remote()).and_then(|r| r.subscription.as_ref());
-        sources.push(Source::Static { nodes: statics, subscription });
+        sources.push(Source::Static(statics));
     }
+    let section = v_flex().id("profile-sources").role(Role::Group).aria_label("订阅源").flex_1().min_h_0().gap_2();
     let index = picked.and_then(|v| sources.iter().position(|s| s.value() == *v)).unwrap_or(0);
     let count = sources.len();
-    let Some(source) = sources.get(index) else { return panel("providers-card", "订阅源", theme) };
+    let Some(source) = sources.get(index) else { return section };
     let position = (count > 1).then(|| format!("{} / {count}", index + 1));
 
     let name: SharedString = match source {
         Source::Provider(p) => p.tag.clone().into(),
-        Source::Static { .. } => "静态配置".into(),
+        Source::Static(_) => STATIC_NAME.into(),
     };
     let name = if count > 1 {
         let picker_theme = theme.clone();
@@ -638,16 +828,13 @@ fn providers_card(
         let items = sources.iter().enumerate().map(|(i, s)| {
             let mut item = match s {
                 Source::Provider(p) => PickerItem::new(p.tag.clone()),
-                Source::Static { .. } => PickerItem::new(STATIC).label("静态配置"),
+                Source::Static(_) => PickerItem::new(STATIC).label(STATIC_NAME),
             };
             let mut facts = vec![format!("{} 节点", s.node_count())];
             let mut tone = None;
             if let Some(sub) = s.subscription() {
                 if let Some(at) = sub.expire {
-                    facts.push(match format::days_left(now, at) {
-                        0 => "已到期".into(),
-                        days => format!("剩余 {days} 天"),
-                    });
+                    facts.push(days_left(now, at));
                 }
                 let standing = sub.standing(now);
                 tone = standing_ink(standing, theme);
@@ -656,7 +843,7 @@ fn providers_card(
                 }
             }
             let item = item.trailing(facts.join(" · "), tone);
-            if i > 0 && matches!(s, Source::Static { .. }) { item.apart() } else { item }
+            if i > 0 && matches!(s, Source::Static(_)) { item.apart() } else { item }
         });
         Picker::new(
             "dashboard-provider",
@@ -675,7 +862,7 @@ fn providers_card(
         .items(items.collect::<Vec<_>>())
         .into_any_element()
     } else {
-        div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).truncate().child(name).into_any_element()
+        div().text_size(px(SOURCE_NAME)).font_weight(FontWeight::SEMIBOLD).truncate().child(name).into_any_element()
     };
 
     match source {
@@ -683,7 +870,7 @@ fn providers_card(
             let provider_tag = provider.tag.clone();
             let updating = provider.updating;
             let second = if updating {
-                Some(div().flex_1().min_w_0().text_xs().font_weight(FontWeight::MEDIUM).text_color(sky_accent(theme).1).truncate().child("· 正在更新").into_any_element())
+                Some(updating_line(theme))
             } else {
                 let updated = provider.updated_at.map(|at| format::updated_ago(now - at));
                 let text = [updated, position].into_iter().flatten().collect::<Vec<_>>().join(" · ");
@@ -703,56 +890,26 @@ fn providers_card(
                     el.on_click(move |_, _, cx| refresh_model.update(cx, |m, cx| m.update_provider(&tag, cx)))
                 });
             let actions = h_flex().flex_shrink_0().gap_1p5().children(test).child(refresh).into_any_element();
-            let failed = provider.error.as_ref().filter(|_| !updating).map(|error| {
-                let (ink, quiet) = red_ink(theme);
-                tile(theme)
-                    .bg(super::widgets::alert_fill(bad_color()))
-                    .border_color(bad_color().opacity(if theme.is_dark() { 0.28 } else { 0.20 }))
-                    .flex_shrink_0()
-                    .h(px(32.))
-                    .px(px(11.))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_shrink_0().text_color(bad_color()).child(Icon::new(AppIcon::Warning).size(px(13.))))
-                    .child(div().flex_shrink_0().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(ink).child("更新失败"))
-                    .child(div().flex_1().min_w_0().text_size(px(11.)).text_color(quiet).truncate().child(error.clone()))
-            });
-            let compact = failed.is_some();
+            let failed = provider.error.as_ref().filter(|_| !updating).map(|error| failure_strip("dashboard-provider-failure", "订阅源更新失败", error.clone(), theme));
             let nodes: Vec<&Item> = provider.items.iter().collect();
             let summary = dashboard::summarize_source(source.subscription(), &nodes, now);
             let ordered = dashboard::ordered_nodes(provider.items.iter());
             let header = source_header(AppIcon::Rss, name, second, Some(actions), theme);
-            let facts = source_facts(&summary.facts, if compact { 54. } else { 56. }, theme).when(updating, |el| el.opacity(0.45));
-            let spectrum = (!ordered.is_empty()).then(|| spectrum_bar(&summary, if compact { 30. } else { 32. }, theme).when(updating, |el| el.opacity(0.45)));
-            let list = node_area(&provider.tag, false, &ordered, compact, updating, scroll, theme);
-            panel("providers-card", "订阅源", theme)
-                .child(header)
-                .children(failed)
-                .child(facts)
-                .children(spectrum)
-                .child(list)
+            let facts = source_facts(&summary.facts, 54., theme).when(updating, |el| el.opacity(0.45));
+            let spectrum = (!ordered.is_empty()).then(|| spectrum_bar(&summary, 30., theme).when(updating, |el| el.opacity(0.45)));
+            let list = node_area(&provider.tag, false, &ordered, true, updating, scroll, theme);
+            section.child(header).children(failed).child(facts).children(spectrum).child(list)
         }
-        Source::Static { nodes, .. } => {
-            let profile = m.selected_profile().map(|p| p.name.clone()).filter(|p| !p.is_empty());
-            let text = [profile, position].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-            let tags: Vec<String> = nodes.iter().map(|i| i.tag.clone()).collect();
-            let testing = m.runtime.testing.contains(STATIC);
-            let test = (!tags.is_empty()).then(|| {
-                let model = model.clone();
-                square_button("dashboard-static-test", "测速", AppIcon::Lightning, testing, theme)
-                    .when(!testing, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.test_nodes(STATIC, "静态配置", tags.clone(), cx))))
-                    .into_any_element()
-            });
-            let summary = dashboard::summarize_source(source.subscription(), nodes, now);
+        Source::Static(nodes) => {
+            let summary = dashboard::summarize_source(None, nodes, now);
             let ordered = dashboard::ordered_nodes(nodes.iter().copied());
-            let header = source_header(AppIcon::Server, name, second_line(text, muted), test, theme);
-            let spectrum = (!ordered.is_empty()).then(|| spectrum_bar(&summary, 32., theme));
-            panel("providers-card", "订阅源", theme)
+            let test = static_test(model, m, nodes, theme);
+            let header = source_header(AppIcon::Server, name, second_line(position.unwrap_or_default(), muted), Some(test), theme);
+            section
                 .child(header)
-                .child(source_facts(&summary.facts, 56., theme))
-                .children(spectrum)
-                .child(node_area("", true, &ordered, false, false, scroll, theme))
+                .child(source_facts(&summary.facts, 54., theme))
+                .child(spectrum_bar(&summary, 30., theme))
+                .child(node_area("", true, &ordered, true, false, scroll, theme))
         }
     }
 }
@@ -782,7 +939,7 @@ fn delay_colors(theme: &Theme) -> [Hsla; 4] {
     [good_color(), fair_color(), bad_color(), untested_color(theme)]
 }
 
-/// Two constant-height summary tiles across the top of the providers card.
+/// Two constant-height summary tiles of a node source on the profile card.
 fn source_facts(facts: &[SourceFact; 2], height: f32, theme: &Theme) -> Div {
     h_flex()
         .flex_shrink_0()

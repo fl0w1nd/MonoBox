@@ -15,6 +15,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1"
 tempfile = "3"
+if-addrs = "0.15"
 
 # Patched gpui-pre-windows: on non-Windows hosts build.rs uses precompiled/shaders_bytes.rs instead of fxc;
 # closing a window logs no errors (zed-industries/zed#66369).

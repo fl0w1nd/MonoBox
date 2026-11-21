@@ -602,7 +602,7 @@ impl MainView {
         };
         let (p_bg, p_border, p_active) = pill_hover(proxy_tone);
         let model = self.model.clone();
-        let busy = m.busy;
+        let busy = m.busy();
         let proxy_pill = pill("系统代理", proxy_tone, theme)
             .id("system-proxy")
             .role(Role::Switch)
