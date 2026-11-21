@@ -9,30 +9,30 @@ package gpuibox.helper.v1;
 
 service Helper {
   rpc GetInfo(Empty) returns (Info);
-  // Held open by the GUI while it runs; sends nothing. The core starts only while a session is
-  // open and the owner is present (at the console on macOS, in an active session on Windows): the
-  // first session to open resumes the saved switches with the last good profile. Sessions closing
-  // (the GUI quits or crashes) leave the core running; the owner leaving stops it and keeps the
-  // switches. helperd starting does not start the core.
+  // Held open by the GUI while it runs; sends nothing. A core starts only while a session is open
+  // and the owner is present (at the console on macOS, in an active session on Windows). Opening
+  // a session starts nothing by itself. Sessions closing (the GUI quits or crashes) leave the core
+  // running; the owner leaving stops it and keeps the switches, and their return with a session
+  // open starts the latest config again. helperd starting does not start the core.
   rpc Session(Empty) returns (stream Empty);
-  // Stops the core and keeps the switches, for the GUI quitting with the core stopped. Resolves
-  // once the core is down, the system proxy restored and the system DNS removed. Interrupts a
-  // start in progress, which fails with ABORTED.
+  // Stops the core and keeps the switches, for the GUI quitting with the core stopped. Nothing
+  // starts again until the next Apply. Resolves once the core is down and helperd has restored
+  // the system proxy and removed the system DNS, or failed to (WatchSystemProxy reports it); a
+  // start in progress ends.
   rpc Suspend(Empty) returns (Status);
-  // The current status, then every change.
+  // The current status, then the latest one whenever it changes; changes in quick succession
+  // may arrive as only the last.
   rpc WatchStatus(Empty) returns (stream Status);
-  // Sets the target switches, which Status.switches has from then on. Both off: the core stops.
-  // Otherwise the profile runs with the overrides: started, or replacing the running core when the
-  // profile, the tun switch or (with tun on) the tun overrides differ from what it runs; a change
-  // of the system proxy switch alone does not restart it. Without a profile, the profile of the
-  // running core or of the start in progress; FAILED_PRECONDITION if there is neither. Resolves once the core is up. Interrupts a
-  // start in progress (e.g. a session resuming after install), which fails with ABORTED. A profile
-  // that fails `sing-box check` leaves the running core alone; one that passes but fails to start
-  // rolls back to the last good profile. After a failure the target is what runs: the switches of
-  // the core left running, or both off. Without an open Session only the switches are recorded:
-  // the core does not start, and the profile and overrides are dropped; likewise while the owner
-  // is away.
-  rpc Apply(ApplyRequest) returns (Status);
+  // Changes what helperd pursues and returns once accepted, without waiting for the core: the
+  // outcome is in Status. A request with a switch saves the switches (Status.switches from then
+  // on); INTERNAL if they cannot be saved, and nothing changes. A request with config_json keeps
+  // it in memory as the latest config. Both switches off stops the core and acknowledges a
+  // failure; otherwise, with a session open and the owner present, the latest config runs with
+  // its overrides: started, or replacing the running core when the config, the overrides or the
+  // tun switch differ. A start in progress for another target ends. A failure to start stops the
+  // running core, turns both switches off and leaves FATAL. With a switch on and no config yet
+  // (helperd restarted), the switches wait for one.
+  rpc Apply(ApplyRequest) returns (Empty);
   // Acknowledges the current failure; FATAL becomes STOPPED. Does not stop a running core.
   rpc ClearError(Empty) returns (Status);
   // While the system proxy switch is on, the system proxy points at the running core's proxy
@@ -57,16 +57,17 @@ message Info {
   string build = 3;
 }
 
-// The profile and overrides are unused with both switches off.
+// Fields left unset keep their value in helperd.
 message ApplyRequest {
-  Switches switches = 1;
-  // sing-box JSON.
-  optional string profile = 2;
-  Overrides overrides = 3;
+  optional bool enable_system_proxy = 1;
+  optional bool enable_tun_mode = 2;
+  // sing-box JSON; set together with overrides.
+  optional string config_json = 3;
+  Overrides overrides = 4;
 }
 
-// The core runs while either is on; it starts with a session open and the owner present. helperd
-// keeps them across sessions and its restarts.
+// The core runs while either is on; it starts with a session open, the owner present and a
+// config received. helperd keeps them across sessions and its restarts.
 message Switches {
   bool system_proxy = 1;
   // The running config has a tun inbound.
@@ -119,8 +120,8 @@ enum CoreState {
   CORE_STATE_REPLACING = 4;
   CORE_STATE_STOPPING = 5;
   reserved 6;
-  // Failed to start, or crashed (both switches are off); ClearError acknowledges it, Apply with a
-  // switch on tries again.
+  // Failed to start, or crashed (both switches are off); ClearError or Apply turning both switches
+  // off acknowledges it, Apply with a switch on tries again.
   CORE_STATE_FATAL = 7;
 }
 
@@ -144,10 +145,9 @@ message Status {
   bool crashed = 13;
   // The tun inbound of the current process; unset when it has none.
   optional TunStatus tun = 14;
-  // The target: set by every Apply; after a failed start, those of the core left running or both
-  // off; both off after a crash.
+  // The target: set by every Apply with a switch; both off after a failed start or a crash.
   Switches switches = 15;
-  // Increases with every Apply, including retries with unchanged switches.
+  // Increases with every Apply with a switch, including retries with unchanged switches.
   uint64 requests = 16;
 }
 

@@ -43,19 +43,6 @@ async fn connect(dir: &Path) -> helper_api::HelperClient<tonic::transport::Chann
     panic!("helperd did not come up");
 }
 
-async fn wait_started(client: &mut helper_api::HelperClient<tonic::transport::Channel>) -> proto::Status {
-    let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
-    let wait = async {
-        loop {
-            let status = statuses.next().await.unwrap().unwrap();
-            if status.state() == CoreState::Started {
-                return status;
-            }
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(20), wait).await.expect("core started")
-}
-
 fn alive(pid: u32) -> bool {
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
@@ -66,7 +53,7 @@ async fn terminate(mut helperd: Child) -> std::process::ExitStatus {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sigterm_stops_the_core_and_the_next_start_waits_for_a_session() {
+async fn sigterm_stops_the_core_and_the_next_start_waits_for_the_guis_config() {
     let Some(core) = binary() else {
         eprintln!("skipped: no sing-box binary");
         return;
@@ -85,17 +72,20 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_a_session() {
         "outbounds": [{"type": "direct"}]
     });
     let on = proto::ApplyRequest {
-        switches: Some(proto::Switches { system_proxy: true, tun: false }),
-        profile: Some(profile.to_string()),
-        overrides: None,
+        enable_system_proxy: Some(true),
+        enable_tun_mode: None,
+        config_json: Some(profile.to_string()),
+        overrides: Some(proto::Overrides::default()),
     };
     // Without a session the switches are only recorded.
-    let recorded = client.apply(on.clone()).await.unwrap().into_inner();
+    client.apply(on.clone()).await.unwrap();
+    let recorded = settled(&mut client).await;
     assert_eq!(recorded.state(), CoreState::Stopped);
-    assert_eq!(recorded.switches, on.switches);
+    assert_eq!(recorded.switches, Some(proto::Switches { system_proxy: true, tun: false }));
 
     let session = client.session(proto::Empty {}).await.unwrap().into_inner();
-    let status = client.apply(on).await.unwrap().into_inner();
+    client.apply(on.clone()).await.unwrap();
+    let status = settled(&mut client).await;
     assert_eq!(status.state(), CoreState::Started);
     let first_core = status.pid;
 
@@ -119,24 +109,25 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_a_session() {
     let log = std::fs::read_to_string(log).unwrap();
     assert!(log.contains("helperd starting") && log.contains("bye"), "{log}");
 
-    // launchd restarts helperd (KeepAlive, reboot): the core stays down until a GUI opens a
-    // session, which resumes it.
+    // launchd restarts helperd (KeepAlive, reboot): the switches are kept, and the core stays down
+    // until a GUI opens a session and sends its config.
     let helperd = spawn_helperd(dir.path(), &core);
     let mut client = connect(dir.path()).await;
     // The exit was clean; the proxy failure cleared when the core stopped, within its grace.
     assert_eq!(recorded_kinds(&mut client).await, []);
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
-    let waiting = statuses.next().await.unwrap().unwrap();
-    assert_eq!(waiting.state(), CoreState::Stopped);
-    assert_eq!(waiting.switches, Some(proto::Switches { system_proxy: true, tun: false }));
     let _session = client.session(proto::Empty {}).await.unwrap().into_inner();
-    let resumed = wait_started(&mut client).await;
-    assert_ne!(resumed.pid, first_core);
+    let waiting = settled(&mut client).await;
+    assert_eq!(waiting.state(), CoreState::Stopped, "a session opening starts nothing");
+    assert_eq!(waiting.switches, Some(proto::Switches { system_proxy: true, tun: false }));
+    client.apply(proto::ApplyRequest { enable_system_proxy: None, ..on }).await.unwrap();
+    let restarted = settled(&mut client).await;
+    assert_eq!(restarted.state(), CoreState::Started);
+    assert_ne!(restarted.pid, first_core);
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
 
     // Both switches off is remembered: the next helperd start stays stopped.
-    client.apply(proto::ApplyRequest::default()).await.unwrap();
+    client.apply(proto::ApplyRequest { enable_system_proxy: Some(false), enable_tun_mode: Some(false), ..Default::default() }).await.unwrap();
+    assert_eq!(settled(&mut client).await.state(), CoreState::Stopped);
     assert!(terminate(helperd).await.success());
     let helperd = spawn_helperd(dir.path(), &core);
     let mut client = connect(dir.path()).await;
@@ -153,6 +144,18 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_a_session() {
     let kinds = recorded_kinds(&mut client).await;
     assert_eq!(kinds[0], proto::InterruptionKind::HelperExited, "{kinds:?}");
     assert!(terminate(helperd).await.success());
+}
+
+/// The status once helperd took the requests sent so far and the core settled.
+async fn settled(client: &mut helper_api::HelperClient<tonic::transport::Channel>) -> proto::Status {
+    client.get_working_directory(proto::Empty {}).await.unwrap();
+    let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
+    loop {
+        let status = statuses.next().await.unwrap().unwrap();
+        if matches!(status.state(), CoreState::Started | CoreState::Stopped | CoreState::Fatal) {
+            return status;
+        }
+    }
 }
 
 async fn recorded_kinds(client: &mut helper_api::HelperClient<tonic::transport::Channel>) -> Vec<proto::InterruptionKind> {

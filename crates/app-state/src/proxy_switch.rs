@@ -71,11 +71,6 @@ impl ProxyAction {
     pub fn operation(&self) -> &'static str {
         if self.on { "开启系统代理" } else { "关闭系统代理" }
     }
-
-    /// Drops the action on Apply failure or when its target state is already visible.
-    pub fn applied(self, succeeded: bool, state: Option<&SystemProxyState>) -> Option<Self> {
-        if !succeeded || state.is_some_and(|s| s.settled == self.on) { None } else { Some(self) }
-    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -184,18 +179,5 @@ mod tests {
     #[test]
     fn nothing_pending_settles_to_nothing() {
         assert_eq!(settle(None, Some(&proxy(true, "错误"))), Settled { pending: None, failure: None });
-    }
-
-    #[test]
-    fn apply_completion_drops_failed_or_already_satisfied_actions() {
-        for on in [false, true] {
-            let before = proxy(!on, "系统代理旧错误");
-            let action = ProxyAction::new(on, Some(&before));
-            assert_eq!(action.clone().applied(false, Some(&before)), None);
-            assert_eq!(action.clone().applied(false, None), None);
-            assert_eq!(action.clone().applied(true, Some(&before)), Some(action.clone()));
-            assert_eq!(action.clone().applied(true, None), Some(action.clone()));
-            assert_eq!(action.applied(true, Some(&proxy(on, "系统代理旧错误"))), None);
-        }
     }
 }

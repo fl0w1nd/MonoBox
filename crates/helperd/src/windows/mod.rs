@@ -16,7 +16,7 @@ use lifecycle::supervisor::{Policy, Supervisor};
 
 use crate::core::SingBox;
 use crate::pipe;
-use crate::service::{HelperServer, HelperService};
+use crate::service::HelperService;
 
 pub use scm::dispatch;
 
@@ -177,7 +177,7 @@ pub async fn run(
     let record = Record::open(args.state_dir.join("interruptions.json"), Some(Kind::HelperExited));
     let recording = interruptions::follow_core(record.clone(), core.status());
     let service = HelperService { core: core.clone(), proxy: None, build, interruptions: record.subscribe() };
-    let server = tonic::transport::Server::builder().add_service(HelperServer::new(service)).serve_with_incoming(incoming);
+    let server = tonic::transport::Server::builder().add_service(service.into_server()).serve_with_incoming(incoming);
     tracing::info!(pipe = %args.pipe.display(), "listening");
     ready();
     let result = tokio::select! {

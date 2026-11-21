@@ -13,8 +13,9 @@ sequenceDiagram
   participant C as 核心
   participant X as 系统设置
   Note over G,X: 打开系统代理（Stopped，有会话，属主在场）
-  G->>S: Apply(系统代理 开)
-  S->>S: requests+1，commit 开关，发布 Status（仍 Stopped）
+  G->>S: Apply(系统代理 开，当前配置)
+  S->>S: 写入 helper-settings.json，requests+1，记下配置，发布 Status（仍 Stopped）
+  S-->>G: Apply 返回
   S-->>P: Stopped + 开关开：restore，已释放的 journal 不加标记
   S->>C: sing-box check（Checking）
   S->>C: spawn（Starting，generation=g）
@@ -24,11 +25,11 @@ sequenceDiagram
   P->>X: enable：先写 journal，再写代理（settled）
   S-->>D: Started(g)，tun 回答 DNS
   D->>X: 设置默认 resolver
-  S-->>G: Apply 返回，Status 流
+  S-->>G: Status 流
   Note over G,X: 换配置（Started(g)）
-  G->>G: 写入选中项
-  G->>S: Apply(不带开关)
-  S->>S: 读取选中配置与覆写
+  G->>G: 写入选中项，读取选中配置
+  G->>S: Apply(只带配置)
+  S-->>G: Apply 返回
   S->>C: sing-box check（Checking，对账不动）
   S->>P: hook Replace(g)：设置保留，g 记为 dead
   S->>D: hook Replace(g)：删除 resolver
@@ -36,7 +37,6 @@ sequenceDiagram
   C-->>S: GetVersion 成功
   S-->>P: Started(g+1)：reconcile 改端口
   S-->>D: Started(g+1)：设置 resolver
-  S-->>G: Apply 返回
 ```
 
 ## 停止
@@ -50,7 +50,7 @@ sequenceDiagram
   participant C as 核心
   Note over G,C: 关闭开关：Apply(皆关)
   G->>S: Apply(皆关)
-  S-->>P: commit 开关皆关并发布：release（写回原值，清除标记）
+  S-->>P: 写入开关皆关并发布：release（写回原值，清除标记）
   S->>P: hook Stop(g)：journal 存在时 restore（与 release 先后不定）
   S->>D: hook Stop(g)：删除 resolver
   S->>C: SIGTERM（Stopping），超时 SIGKILL
@@ -65,11 +65,11 @@ sequenceDiagram
   C-->>S: 进程退出
   S->>P: hook Exited(g)：restore
   S->>D: hook Exited(g)：删除 resolver
-  S-->>P: commit 开关皆关，Fatal：release（清除标记）
+  S-->>P: 开关皆关，Fatal：release（清除标记）
   S-->>G: Fatal，last_error
   Note over G,C: helperd 退出（SIGTERM）
   S->>P: hook Shutdown(g)：restore
   S->>D: hook Shutdown(g)：删除 resolver
-  S->>C: SIGTERM，switches.json 保留开关
+  S->>C: SIGTERM，helper-settings.json 保留开关
   S->>P: proxy.restore()，删除 socket
 ```

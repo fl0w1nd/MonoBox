@@ -4,11 +4,13 @@
 
 ## 模型
 
-- 一个 actor 任务持有核心子进程，命令串行处理。
-- 两个开关（系统代理、虚拟网卡）是 helperd 追求的目标：任一为开时核心运行，两者皆关时停止。没有单独的启停命令。
+- 一个 actor 任务持有核心子进程，命令串行处理。期望状态由命令改变，actor 每次改变后按期望状态对账（level-triggered）：
+  - 两个开关（系统代理、虚拟网卡）：任一为开时核心运行，两者皆关时停止。没有单独的启停命令。
+  - 最近接受的配置与覆写，只在内存中。
+  - 属主是否在场；是否因 `Suspend` 停止。
 - 核心只在有会话且属主在场时启动。会话结束不停止核心；属主离开、`Suspend`、两个开关皆关、helperd 退出时停止。helperd 启动时不启动核心。
-- 每次启动时，helperd 读取属主用户数据目录中选中的配置与 GUI 覆写（[启动配置](architecture.md#启动配置)），生成运行配置。核心以工作目录中的运行配置启动（`sing-box run -c running.json -D <工作目录>`），留在 helperd 的进程组（macOS）或 Job Object（Windows）内。
-- 任何启动或替换失败都停止核心。因此核心运行时，运行的就是最近一次启动时磁盘上选中的配置。
+- 每次启动使用 GUI 发来的配置与覆写（[启动配置](architecture.md#启动配置)）生成运行配置。核心以工作目录中的运行配置启动（`sing-box run -c running.json -D <工作目录>`），留在 helperd 的进程组（macOS）或 Job Object（Windows）内。
+- 任何启动或替换失败都停止核心。因此核心运行时，运行的就是 GUI 最近发来且启动成功的配置。
 - `api` 服务是附着式的：只在核心运行时存在。停止、启动失败与退出信息由 helperd 的 `Status` 提供。
 
 ## 状态
@@ -25,31 +27,37 @@
 | `Stopping` | 正在停止进程 |
 | `Fatal` | 启动失败，或运行中的核心自行退出；不自动重启，直到成功启动、`ClearError` 或两个开关皆关 |
 
-`Status` 除状态外报告：开关（`switches`）、`Apply` 计数（`requests`）、进程代号（`generation`，每次创建进程加 1）、核心 API 端点（`api`）、运行事实（实际覆写、tun 事实、核心版本）、上次退出与错误（`last_exit`、`last_error`、`crashed`）。端点与运行事实属于已就绪的进程：进入 `Started` 时一并发布，没有进程时一并清除；替换中旧进程仍在运行时保留旧进程的值。上次退出信息（`last_exit`、`crashed`）在下一次尝试启动（进入 `Checking`）时清除，此后的失败属于这次启动；`last_error` 在启动成功时清除；`ClearError` 清除全部错误。
+`Status` 除状态外报告：开关（`switches`）、`Apply` 计数（`requests`）、进程代号（`generation`，每次创建进程加 1）、核心 API 端点（`api`）、运行事实（实际覆写、tun 事实、核心版本）、上次退出与错误（`last_exit`、`last_error`、`crashed`）。端点与运行事实属于已就绪的进程：进入 `Started` 时一并发布，没有进程时一并清除；替换中旧进程仍在运行时保留旧进程的值。启动失败时 `last_error`、`last_exit` 描述这次启动，`crashed` 为假；被打断的启动不改变它们。启动成功与 `ClearError` 清除全部错误。
 
 ## 开关
 
-helperd 在状态目录中保存 `switches.json`，只含两个开关，不含配置与覆写。`Suspend`、属主离开、helperd 退出不改变它。开关先写入文件再生效；写入失败时 `Apply` 失败，开关与核心都不变。
+helperd 在状态目录中保存 `helper-settings.json`，只含两个开关，不含配置与覆写。`Suspend`、属主离开、helperd 退出不改变它。`Apply` 的开关先写入文件再生效；写入失败时 `Apply` 失败，什么都不变。启动失败与核心退出时开关置为皆关，此时写入失败只记日志。
 
 ## 命令
 
 ### Apply
 
-`ApplyRequest { system_proxy?, tun? }`：只带要改变的开关，未带的保持不变；两者都不带时，按磁盘上的当前配置重新核对。GUI 在配置或覆写写入完成后发送。先写入开关并发布到 `Status.switches`，再按情形处理：
+`ApplyRequest { enable_system_proxy?, enable_tun_mode?, config_json?, overrides? }`：改变期望状态，接受后即返回，不等待核心；结果在 `Status` 中。未带的字段保持不变；配置与覆写同时带或同时不带。
+
+- 带开关：合并后写入文件，`requests` 加 1。合并结果为皆关时清除 `Fatal`。
+- 带配置：替换最近接受的配置，不写文件，不计数，不清除 `Fatal`。
+- 任何 `Apply` 解除 `Suspend` 的停止。
+
+对账：
 
 | 情形 | 处理 |
 |---|---|
-| 两个开关皆关 | 停止进程 |
-| 没有会话，或属主不在场 | 不创建进程；之后按开关恢复 |
-| 读取配置或覆写失败（无选中配置、文件缺失或无法解析） | 失败 |
-| 运行中的进程的配置内容、虚拟网卡开关、覆写都与本次读取的相同 | 不创建进程 |
+| 两个开关皆关、属主不在场或已 `Suspend` | 停止进程 |
+| 没有接受过配置 | 不创建进程，等待配置 |
+| 运行中的进程的配置、覆写、虚拟网卡开关都与期望相同 | 不创建进程 |
+| 没有会话 | 不创建进程 |
 | 其余 | 启动 |
 
-启动：读取选中的配置与覆写 → 生成运行配置（[runtime-config.md](runtime-config.md)）→ `sing-box check` → 停止旧进程（有时）→ 创建进程并轮询 `GetVersion` 直到成功或超时。
+启动：生成运行配置（[runtime-config.md](runtime-config.md)）→ `sing-box check` → 停止旧进程（有时）→ 创建进程并轮询 `GetVersion` 直到成功或超时。
 
-**失败**：读取、校验、创建进程或就绪任一步失败时，停止仍在运行的进程，进入 `Fatal`，两个开关置为皆关。不回滚，不重试。被更新的 `Apply` 打断的启动不算失败，由接手的请求决定结果。
+**失败**：生成运行配置、校验、创建进程或就绪任一步失败时，停止仍在运行的进程，进入 `Fatal`，两个开关置为皆关。不回滚，不重试。
 
-**启动期间的打断**：新的 `Apply`、`Suspend`、属主离开、helperd 退出都打断进行中的启动，原 `Apply` 返回 `ABORTED`。校验期间运行中的核心自行退出时进入 `Fatal`，开关皆关。会话变化不打断启动。
+**启动期间的命令**：命令在启动的每一步之间处理。改变期望的命令（`Apply`、`Suspend`、属主离开、helperd 退出）使启动在下一步之前结束，再按新的期望对账；期望不变的命令不打断启动。改变期望的命令处理完、对账结束后，才取下一个命令。校验期间运行中的核心自行退出时进入 `Fatal`，开关皆关。
 
 ### 端口分配
 
@@ -57,14 +65,13 @@ helperd 在状态目录中保存 `switches.json`，只含两个开关，不含�
 
 ### Suspend
 
-停止进程，不改开关。macOS 上返回前由 helperd 恢复系统代理、删除默认 resolver；Windows 的恢复由 GUI 执行（[system-proxy.md](system-proxy.md#windows)）。GUI 退出并选择停止核心时调用。
+停止进程，不改开关，直到下一个 `Apply`。进程停止后返回；macOS 上此前由 helperd 恢复系统代理、删除默认 resolver，恢复失败经 `WatchSystemProxy` 报告；Windows 的恢复由 GUI 执行（[system-proxy.md](system-proxy.md#windows)）。GUI 退出并选择停止核心时调用。
 
 ### 会话
 
 `Session` 为服务端流，GUI 连接期间保持打开，流结束即会话结束。
 
-- 会话数 0 → 1：属主在场、没有进程且有开关为开时，按 `Apply` 的启动处理，读取当前的配置与覆写。
-- 会话数 1 → 0：不处理，核心继续运行。GUI 重新启动后的会话连接到仍在运行的核心。
+会话只决定能否创建进程，会话数变化不触发对账。GUI 连接后发送配置（[data-flow.md](data-flow.md#gui-发往-helperd-的请求)），由该 `Apply` 对账。会话数 1 → 0 时核心继续运行，GUI 重新启动后的会话连接到仍在运行的核心。
 
 ### 属主在场
 
@@ -75,14 +82,11 @@ helperd 在状态目录中保存 `switches.json`，只含两个开关，不含�
 | macOS | 控制台用户为属主，随 `State:/Users/ConsoleUser` 变更重新读取 |
 | Windows | 属主有一个活动的会话（本地或远程桌面），随 SCM 会话变更重新读取；`run` 前台运行时始终在场 |
 
-锁屏不改变在场；注销、切换到其他用户时属主离开。读取失败时记日志：macOS 保持初值，Windows 按在场处理。
-
-- 在场 → 不在场：按 `Suspend` 处理。
-- 不在场 → 在场：有会话时按会话 0 → 1 处理。
+锁屏不改变在场；注销、切换到其他用户时属主离开。读取失败时记日志：macOS 保持初值；Windows 保持上一次读到的值，此前为不在场。在场变化改变期望：离开时停止核心，开关不变；回来时按最近接受的配置对账。
 
 ### ClearError
 
-清除错误，`Fatal` → `Stopped`。不改开关，不影响运行中的核心。
+清除错误，`Fatal` → `Stopped`。不改开关，不影响进行中的启动与运行中的核心。
 
 ### 工作目录
 
@@ -94,13 +98,13 @@ helperd 在状态目录中保存 `switches.json`，只含两个开关，不含�
 
 ## 钩子
 
-`Hooks::core_going_down(reason, generation)` 在进程停止前（`Stop`、`Replace`、`Shutdown`）或之后（`Exited`）同步调用。macOS 的系统代理在 `Replace` 之外的钩子中恢复，`Replace` 保留接管；默认 resolver 在全部钩子中删除（[system-proxy.md](system-proxy.md)）。
+`Hooks::core_going_down(reason, generation)` 在进程停止前（`Stop`、`Replace`、`Shutdown`）或之后（`Exited`）同步调用。`Replace` 表示新进程紧接着创建：替换在旧进程停止之后、新进程就绪之前结束时，再以 `Stop` 或 `Shutdown` 调用一次。macOS 的系统代理在 `Replace` 之外的钩子中恢复，`Replace` 保留接管；默认 resolver 在全部钩子中删除（[system-proxy.md](system-proxy.md)）。
 
 ## helperd 进程
 
 macOS（Windows 见 [windows-helper.md](windows-helper.md#服务)）：
 
-- 启动：创建状态目录 → 按 journal 恢复系统代理 → 启动 supervisor（`Stopped`，开关取自 `switches.json`）→ 读取属主在场 → 启动系统代理对账与默认 resolver 跟随 → 监听 socket → 打开[中断记录](#中断记录)。
+- 启动：创建状态目录 → 按 journal 恢复系统代理 → 启动 supervisor（`Stopped`，开关取自 `helper-settings.json`）→ 读取属主在场 → 启动系统代理对账与默认 resolver 跟随 → 监听 socket → 打开[中断记录](#中断记录)。
 - 退出（SIGTERM、SIGINT）：停止对账、resolver 跟随与中断记录 → 打断启动并停止核心，开关不变 → 恢复遗留的系统代理 journal → 按此时的状态记录一次并关闭中断记录 → 删除 socket。
 
 ## 中断记录

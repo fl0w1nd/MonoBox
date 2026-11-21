@@ -2,7 +2,6 @@ use app_state::proxy_switch::ProxyAction;
 use app_state::installer;
 use app_state::profiles::{MenuBarRate, Overrides, QuitAction};
 use gpui_kit::Context;
-use helper_api::proto::Switches;
 
 use super::{HelperAction, Model, blocking};
 
@@ -28,18 +27,11 @@ impl Model {
     /// Empties the core's working directory (cache file, downloaded rule sets…), turning both
     /// switches off first when `stop`.
     pub fn clean_work_dir(&mut self, stop: bool, cx: &mut Context<Self>) {
-        let stopping = stop.then(|| self.helper.apply(None, &self.settings.overrides, Switches::default()));
+        let clean = self.helper.clean_working_directory(stop);
         self.busy += 1;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = async {
-                if let Some(stopping) = stopping {
-                    stopping.await?;
-                }
-                let clean = this.update(cx, |m, _| m.helper.clean_working_directory()).map_err(|error| error.to_string())?;
-                clean.await
-            }
-            .await;
+            let result = clean.await;
             this.update(cx, |m, cx| {
                 m.busy -= 1;
                 match result {
@@ -72,8 +64,8 @@ impl Model {
     }
 
     /// With `stop`, quits once the core has stopped and the system settings are restored; the
-    /// switches stay with helperd for the next launch. Without a connection there is nothing to
-    /// stop. A failed stop keeps the app open with the error. Without `stop`, quits at once and
+    /// switches stay with helperd for the next launch. A failed stop keeps the app open with the
+    /// error. Without `stop`, quits at once and
     /// leaves the core and the system proxy as they are.
     pub fn quit(&mut self, stop: bool, cx: &mut Context<Self>) {
         if self.quitting {
@@ -84,22 +76,14 @@ impl Model {
             cx.quit();
             return;
         }
-        #[cfg(not(windows))]
-        if !self.connected() {
-            cx.quit();
-            return;
-        }
         self.quitting = true;
         self.busy += 1;
         self.message = None;
         cx.notify();
-        let call = self.connected().then(|| self.helper.suspend());
+        let call = self.helper.suspend();
         let restore = self.helper.restore_system_proxy();
         cx.spawn(async move |this, cx| {
-            let result = match call {
-                Some(call) => call.await.map(|_| ()),
-                None => Ok(()),
-            };
+            let result = call.await;
             if result.is_ok()
                 && let Err(error) = restore.await
             {
@@ -121,23 +105,8 @@ impl Model {
         .detach();
     }
 
-    /// Sends `switches` with the settings, and with the selected profile when `switch_to` or when no
-    /// core runs or starts; otherwise helperd keeps the profile it runs. helperd starts, replaces or
-    /// stops the core, and keeps the switches.
-    pub(super) fn apply(&mut self, switches: Switches, switch_to: bool, operation: String, proxy_action: Option<ProxyAction>, cx: &mut Context<Self>) {
-        self.apply_then(switches, switch_to, operation, proxy_action, cx, |_, _, _| {});
-    }
-
-    /// [`Self::apply`], then `done` with whether it succeeded; not called while quitting.
-    pub(super) fn apply_then(
-        &mut self,
-        switches: Switches,
-        switch_to: bool,
-        operation: String,
-        proxy_action: Option<ProxyAction>,
-        cx: &mut Context<Self>,
-        done: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
-    ) {
+    /// Sends the switches given; helperd starts, replaces or stops the core, and keeps them.
+    fn switch(&mut self, system_proxy: Option<bool>, tun: Option<bool>, operation: String, proxy_action: Option<ProxyAction>, cx: &mut Context<Self>) {
         if self.quitting {
             return;
         }
@@ -145,66 +114,32 @@ impl Model {
         if proxy_switch {
             self.proxy_action = proxy_action;
         }
-        let profile = if !app_state::helper::apply_needs_profile(switches, switch_to, self.running()) {
-            Ok(None)
-        } else {
-            self.profiles.read(self.selected()).map(Some).map_err(|e| e.to_string())
-        };
-        match profile {
-            Ok(profile) => {
-                let call = self.helper.apply(profile, &self.settings.overrides, switches);
-                self.run(call, operation, cx, move |m, succeeded, cx| {
-                    if proxy_switch {
-                        m.proxy_action = m.proxy_action.take().and_then(|action| action.applied(succeeded, m.proxy.as_ref()));
-                    }
-                    done(m, succeeded, cx);
-                });
-            }
-            Err(error) => {
-                if proxy_switch {
-                    self.proxy_action = None;
-                }
-                done(self, false, cx);
-                self.fail(operation, error);
-                cx.notify();
-            }
-        }
-    }
-
-    /// The system proxy switch; the core runs while it or the tun switch is on.
-    pub fn set_system_proxy(&mut self, on: bool, cx: &mut Context<Self>) {
-        let switches = Switches { system_proxy: on, ..self.switches() };
-        let action = ProxyAction::new(on, self.proxy.as_ref());
-        self.apply(switches, false, action.operation().into(), Some(action), cx);
-    }
-
-    /// The tun switch; a running core is replaced, with the profile it runs and every setting as it
-    /// is now.
-    pub fn set_tun(&mut self, on: bool, cx: &mut Context<Self>) {
-        let switches = Switches { tun: on, ..self.switches() };
-        self.apply(switches, false, if on { "开启虚拟网卡" } else { "关闭虚拟网卡" }.into(), None, cx);
-    }
-
-    /// Whether the system proxy's inbound listens on the LAN; a running core is replaced right away,
-    /// and the setting goes back when that fails. Ignored while another command runs.
-    pub fn set_proxy_lan(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.busy() {
-            return;
-        }
-        let before = self.settings.overrides.proxy_lan;
-        if !self.set_overrides(|o| o.proxy_lan = on, cx) || !self.running() {
-            return;
-        }
-        let operation = if on { "允许局域网访问" } else { "禁止局域网访问" }.into();
-        self.apply_then(self.switches(), false, operation, None, cx, move |m, succeeded, cx| {
-            if !succeeded && m.settings.overrides.proxy_lan == on {
-                m.update_settings(|s| s.overrides.proxy_lan = before, cx);
+        let call = self.helper.switch(system_proxy, tun);
+        self.run(call, operation, cx, move |m, succeeded, _| {
+            // A refused request leaves nothing to wait for.
+            if proxy_switch && !succeeded {
+                m.proxy_action = None;
             }
         });
     }
 
-    /// Takes effect at the next start. While the core runs, only [`Self::set_proxy_lan`] changes
-    /// them. Whether they changed and were saved.
+    /// The system proxy switch; the core runs while it or the tun switch is on.
+    pub fn set_system_proxy(&mut self, on: bool, cx: &mut Context<Self>) {
+        let action = ProxyAction::new(on, self.proxy.as_ref());
+        self.switch(Some(on), None, action.operation().into(), Some(action), cx);
+    }
+
+    /// The tun switch; a running core is replaced.
+    pub fn set_tun(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.switch(None, Some(on), if on { "开启虚拟网卡" } else { "关闭虚拟网卡" }.into(), None, cx);
+    }
+
+    /// Whether the system proxy's inbound listens on the LAN.
+    pub fn set_proxy_lan(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.set_overrides(|o| o.proxy_lan = on, cx);
+    }
+
+    /// A running core is replaced with them. Whether they changed and were saved.
     pub fn set_overrides(&mut self, change: impl FnOnce(&mut Overrides), cx: &mut Context<Self>) -> bool {
         self.update_settings(|s| change(&mut s.overrides), cx)
     }

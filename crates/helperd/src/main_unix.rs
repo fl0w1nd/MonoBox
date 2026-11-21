@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use helper_api::macos::Dirs;
 use helperd::core::SingBox;
-use helperd::service::{HelperServer, HelperService};
+use helperd::service::HelperService;
 use helperd::uds::{incoming, listen};
 use lifecycle::dns::Dns;
 use lifecycle::interruptions::{self, Kind, Record};
@@ -196,7 +196,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let recording = [interruptions::follow_core(record.clone(), core.status()), interruptions::follow_system_proxy(record.clone(), proxy.state())];
     let service = HelperService { core: core.clone(), proxy: Some(proxy.state()), build, interruptions: record.subscribe() };
     let server = tonic::transport::Server::builder()
-        .add_service(HelperServer::new(service))
+        .add_service(service.into_server())
         .serve_with_incoming(incoming(listener, args.owner_uid));
     tracing::info!(socket = %args.socket.display(), "listening");
 
@@ -214,8 +214,8 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         task.abort();
         let _ = task.await;
     }
-    // Stops the core and keeps the running intent; the hooks restore the proxy and remove the
-    // default resolver first.
+    // Stops the core and keeps the switches; the hooks restore the proxy and remove the default
+    // resolver first.
     core.shutdown().await;
     // Restores a journal without a running core, or retries a failed shutdown hook restore.
     if let Some(problem) = proxy.restore() {

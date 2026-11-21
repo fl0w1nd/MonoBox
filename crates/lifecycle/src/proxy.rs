@@ -96,7 +96,7 @@ impl Setting for Proxies {
 
     /// The switch on and the core's proxy inbound bound; APNs bypass the proxy when excluded.
     fn want(status: &Status) -> Option<ProxySpec> {
-        let overrides = status.overrides.as_ref().filter(|_| status.switches.system_proxy)?;
+        let overrides = status.overrides.as_ref().filter(|_| status.switches.enable_system_proxy)?;
         let mut spec = ProxySpec::mixed(overrides.proxy_port);
         if overrides.tun.exclude_apns {
             spec.exceptions.push(APNS_HOST.into());
@@ -164,7 +164,7 @@ mod tests {
     fn wanted_with_the_switch_on_and_a_bound_port() {
         let mut status = crate::supervisor::testing::status(crate::supervisor::CoreState::Started, 1, Some(7890));
         assert_eq!(Proxies::want(&status), None);
-        status.switches.system_proxy = true;
+        status.switches.enable_system_proxy = true;
         assert_eq!(Proxies::want(&status), Some(ProxySpec::mixed(7890)));
         status.overrides.as_mut().unwrap().tun.exclude_apns = true;
         assert_eq!(Proxies::want(&status).unwrap().exceptions, [APNS_HOST]);

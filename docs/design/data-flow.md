@@ -4,9 +4,9 @@
 
 | 名称 | 所有者 | 传递 |
 |---|---|---|
-| 配置（profile）：sing-box JSON 文本；选中项 | GUI | 用户数据目录，helperd 启动核心时读取（[启动配置](architecture.md#启动配置)） |
-| 首选覆写：端口为首选值，`api.secret` 为 GUI 保存的值 | GUI | `settings.json`，同上 |
-| 开关：`Switches { system_proxy, tun }`（[lifecycle.md](lifecycle.md#开关)） | helperd | `ApplyRequest` 中要改变的开关；`Status.switches` |
+| 配置（profile）：sing-box JSON 文本；选中项 | GUI | 用户数据目录；选中配置的内容经 `ApplyRequest.config_json`（[启动配置](architecture.md#启动配置)） |
+| 首选覆写：端口为首选值，`api.secret` 为 GUI 保存的值 | GUI | `settings.json`；`ApplyRequest.overrides` |
+| 开关（[lifecycle.md](lifecycle.md#开关)） | helperd | `ApplyRequest` 中要改变的开关；`Status.switches` |
 | 实际覆写：端口为分配结果 | helperd | `Status.overrides` |
 | 运行配置（[runtime-config.md](runtime-config.md)） | helperd | 核心的 `-c` 参数 |
 | tun 运行事实 | helperd | `Status.tun` |
@@ -59,16 +59,18 @@ GUI 使用 fork 的 ExtendedService RPC：
 | 内核能力 | `GetCapabilities` | — |
 | Tailscale 强制中继（能力 `tailscale_force_relay`） | `SubscribeTailscaleForceRelayStatus` | `SetTailscaleForceRelay` |
 
-## 发送 `Apply` 的 GUI 事件
+## GUI 发往 helperd 的请求
 
-`Apply` 不携带配置与覆写。切换开关时只带被切换的一个；其余事件在写入完成后发送不带开关的 `Apply`，由 helperd 读取磁盘上的当前配置重新核对；核心未运行或配置未变时 helperd 不做任何事。GUI 重新连接 helperd 时也发送一次。GUI 不保存开关，不按请求结果回退设置；界面呈现 helperd 发布的 `Status`。
+改变 helperd 状态的请求（`Apply`、`Suspend`、`ClearError`、`CleanWorkingDirectory`）与配置发布进入 GUI 中同一个任务的队列，按发出顺序发送。相邻的配置发布只发最后一个；紧接着打开开关时随该请求发送。连接上 helperd 后，当前配置在已排队的请求之后重发。GUI 不保存开关，不按请求结果回退设置；界面呈现 helperd 发布的 `Status`。
 
-| 事件 | 条件 |
+当前配置是选中配置的内容加覆写，由 GUI 在一处计算，只在变化时发布：读取设置之后，配置库的每次写入（成功与否）之后，设置更新之后。读取失败时显示错误，不发布，helperd 保留上次接受的配置。
+
+| 事件 | 请求 |
 |---|---|
-| 切换系统代理或虚拟网卡开关 | — |
-| 选中另一个配置、保存选中配置的内容、选中的远程配置更新后内容改变 | 已连接 |
-| 在概览确认切换局域网访问 | 已连接 |
-| 重新连接 helperd | — |
-| 清空工作目录 | 核心运行中；先以两个开关皆关停止核心，成功后再清空 |
+| 连接上 helperd、当前配置变化 | 只带配置的 `Apply` |
+| 打开系统代理或虚拟网卡开关 | 被切换的开关与当前配置 |
+| 关闭开关 | 被切换的开关，不带配置 |
+| 清空工作目录 | 核心运行中时先发两个开关皆关的 `Apply`，再发 `CleanWorkingDirectory` |
+| 退出并停止核心 | 已连接时发 `Suspend`，成功后不再发送任何请求；未连接时直接退出 |
 
-核心运行时网络页的覆写不可修改；核心未运行时修改只写 `settings.json`，在下一次启动时生效。GUI 退出等待 `Suspend` 期间不发送 `Apply`。
+只带配置的 `Apply` 失败时显示错误，不重试，下一次配置变化、打开开关或重新连接时再发。配置正文的上限见 [configuration.md](configuration.md#校验)。

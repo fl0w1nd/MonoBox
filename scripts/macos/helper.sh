@@ -9,10 +9,11 @@
 # The owner defaults to the user running sudo; only that user (and root) may use the socket.
 # install replaces a running helper: bootout sends SIGTERM, the helper restores the system proxy
 # and the system DNS (and flushes the DNS caches) and stops the core, launchd waits up to
-# ExitTimeOut. The running intent survives, so the core comes back after bootstrap.
+# ExitTimeOut. The switches survive; the core starts again once the GUI reconnects and sends
+# its config.
 # uninstall restores what the journals still record (`gpui-box-helper restore`) before removing
 # the binaries; while a journal is left, it keeps the state directory, --purge or not, and fails.
-# --purge also deletes state (last good profile, journals) and logs.
+# --purge also deletes state (switches, journals) and logs.
 set -euo pipefail
 
 LABEL=dev.gpuibox.helper

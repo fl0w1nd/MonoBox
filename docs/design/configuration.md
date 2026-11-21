@@ -13,6 +13,7 @@ GUI 管理用户的 sing-box 配置（profile），只接受 sing-box 原生 JSO
 
 | 层级 | 内容 | 用于 |
 |---|---|---|
+| 大小 | 不超过 16 MiB（`helper_api::MAX_CONFIG_BYTES`）；helperd 的接收上限为它的两倍，覆写在余量之内 | 所有写入 |
 | 解析 | JSON（允许注释）可解析为配置模型 | 所有写入 |
 | check | app 包内的 `sing-box check` | 保存内容、新建或更新远程配置；失败时不写入 |
 
@@ -22,7 +23,7 @@ GUI 校验的是用户配置；运行配置由 helperd 在启动前另行校验�
 
 - 核心 `Started` 时经 helperd 注入的系统代理入站下载，失败后直连重试；否则直连。直连不读取系统代理设置。
 - 自动更新只在 GUI 运行时进行，按各配置的间隔检查（最少 15 分钟）；失败记录在内存中。内容未变时不写文件。
-- 选中的远程配置内容改变且核心运行中时，替换核心（[data-flow.md](data-flow.md#发送-apply-的-gui-事件)）。
+- 选中的远程配置内容改变且核心运行中时，替换核心（[data-flow.md](data-flow.md#gui-发往-helperd-的请求)）。
 
 ## 流量信息
 

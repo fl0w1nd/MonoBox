@@ -27,7 +27,7 @@
 
 - 自动启动；失败后重启（3 次，计数 24 h 重置），正常停止不重启。
 - 接受 Stop、Shutdown 与 SessionChange（[属主在场](lifecycle.md#属主在场)）。
-- 启动：创建状态目录 → 启动 supervisor（`Stopped`，开关取自 `switches.json`）→ 读取属主在场 → 创建管道 → 打开[中断记录](lifecycle.md#中断记录)并报告运行。核心在第一个会话开始时启动。
+- 启动：创建状态目录 → 启动 supervisor（`Stopped`，开关取自 `helper-settings.json`）→ 读取属主在场 → 创建管道 → 打开[中断记录](lifecycle.md#中断记录)并报告运行。核心在 GUI 连接后发来配置时启动。
 - 退出：停止中断记录的跟随，打断进行中的启动，停止核心，开关不变，按此时的核心状态记录一次并关闭中断记录。
 - helperd 不写系统代理和系统 DNS；`WatchSystemProxy` 返回 `UNIMPLEMENTED`，系统代理由 GUI 负责（[system-proxy.md](system-proxy.md#windows)）。
 

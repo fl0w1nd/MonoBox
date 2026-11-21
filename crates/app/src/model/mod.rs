@@ -168,6 +168,11 @@ impl Model {
             }
             m.proxy = p;
         });
+        mirror(helper.config_failure(), cx, |m, failure, _| {
+            if let Some(error) = failure {
+                m.fail("应用配置", error);
+            }
+        });
         mirror(helper.interruptions(), cx, |m, items, _| m.events.set_helper(items.as_ref()));
         mirror(helper.local_interruptions(), cx, |m, items, _| m.events.set_local(&items));
         mirror(core.snapshot(), cx, |m, s, _| m.runtime = s);
@@ -403,7 +408,7 @@ impl Model {
 
     pub fn dismiss_failure(&mut self, cx: &mut Context<Self>) {
         let call = self.helper.clear_error();
-        self.report("关闭", async move { call.await.map(drop) }, cx);
+        self.report("关闭", call, cx);
     }
 
     /// The running core's tun inbound.

@@ -1,8 +1,9 @@
-//! Drives the installed helperd as the GUI would, for development:
+//! Drives the installed helperd as the GUI would, for development. `apply` and `off`
+//! return once helperd accepted them; `watch` follows the outcome:
 //!
-//!     cargo run -p helper-api --example ctl -- status|watch|apply <profile.json> proxy|tun|both [<proxy port>]|switch proxy|tun|both|off|watch-proxy [--socket <path>]
+//!     cargo run -p helper-api --example ctl -- status|watch|apply <profile.json> proxy|tun|both [<proxy port>]|off|watch-proxy [--socket <path>]
 
-use helper_api::proto::{self, ApplyRequest, Switches};
+use helper_api::proto::{self, ApplyRequest};
 use tokio_stream::StreamExt;
 
 fn print(status: &proto::Status) {
@@ -55,33 +56,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("apply") => {
             let path = args.get(1).ok_or("apply needs a profile path")?;
             let profile = tokio::fs::read_to_string(path).await?;
-            let switches = switches(args.get(2))?;
+            let (system_proxy, tun) = switches(args.get(2))?;
             let proxy_port = args.get(3).map(|p| p.parse()).transpose()?.unwrap_or(0);
             let overrides = proto::Overrides { proxy_port, ..Default::default() };
-            let request = ApplyRequest { switches: Some(switches), profile: Some(profile), overrides: Some(overrides) };
-            print(&client.apply(request).await?.into_inner());
+            let request = ApplyRequest {
+                enable_system_proxy: Some(system_proxy),
+                enable_tun_mode: Some(tun),
+                config_json: Some(profile),
+                overrides: Some(overrides),
+            };
+            client.apply(request).await?;
         }
-        Some("switch") => {
-            let request = ApplyRequest { switches: Some(switches(args.get(1))?), ..Default::default() };
-            print(&client.apply(request).await?.into_inner());
+        Some("off") => {
+            let request = ApplyRequest { enable_system_proxy: Some(false), enable_tun_mode: Some(false), ..Default::default() };
+            client.apply(request).await?;
         }
-        Some("off") => print(&client.apply(ApplyRequest::default()).await?.into_inner()),
         Some("watch-proxy") => {
             let mut states = client.watch_system_proxy(empty).await?.into_inner();
             while let Some(state) = states.next().await {
                 print_proxy(&state?);
             }
         }
-        _ => return Err("usage: ctl status|watch|apply <profile.json> proxy|tun|both [<proxy port>]|switch proxy|tun|both|off|watch-proxy [--socket <path>]".into()),
+        _ => return Err("usage: ctl status|watch|apply <profile.json> proxy|tun|both [<proxy port>]|off|watch-proxy [--socket <path>]".into()),
     }
     Ok(())
 }
 
-fn switches(arg: Option<&String>) -> Result<Switches, Box<dyn std::error::Error>> {
+/// The system proxy and tun switches.
+fn switches(arg: Option<&String>) -> Result<(bool, bool), Box<dyn std::error::Error>> {
     Ok(match arg.map(String::as_str) {
-        Some("proxy") => Switches { system_proxy: true, tun: false },
-        Some("tun") => Switches { system_proxy: false, tun: true },
-        Some("both") => Switches { system_proxy: true, tun: true },
+        Some("proxy") => (true, false),
+        Some("tun") => (false, true),
+        Some("both") => (true, true),
         _ => return Err("needs proxy, tun or both".into()),
     })
 }

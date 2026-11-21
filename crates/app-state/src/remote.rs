@@ -176,11 +176,6 @@ pub fn usage_brief(lines: &[UsageLine]) -> Option<(&UsageLine, &Subscription, us
     Some((line, subscription, reported.count()))
 }
 
-/// Changed content reloads only the selected profile while the core runs or starts.
-pub fn should_reload(id: ProfileId, selected: ProfileId, running: bool, changed: bool) -> bool {
-    changed && selected == id && running
-}
-
 #[derive(Clone)]
 pub struct Downloader {
     runtime: Handle,
@@ -206,9 +201,9 @@ impl Downloader {
             with_fallback(proxy.as_deref(), |proxy| {
                 let (url, agent) = (url.clone(), agent.clone());
                 async move {
-                    let response = get(&url, proxy.as_deref(), &agent, &[]).await?;
+                    let response = get(&url, proxy.as_deref(), &agent, &[]).await.map_err(Failure::Request)?;
                     let (subscription, title) = (subscription(response.headers()), title(response.headers()));
-                    let text = response.text().await.map_err(describe)?;
+                    let text = read_limited(response).await?;
                     Ok(Download { text, subscription, title })
                 }
             })
@@ -231,13 +226,53 @@ impl Downloader {
             with_fallback(proxy.as_deref(), |proxy| {
                 let (provider, agent) = (provider.clone(), agent.clone());
                 async move {
-                    let response = get(&provider.url, proxy.as_deref(), &agent, &provider.headers).await?;
+                    let response = get(&provider.url, proxy.as_deref(), &agent, &provider.headers).await.map_err(Failure::Request)?;
                     Ok(subscription(response.headers()))
                 }
             })
             .await
         });
         async move { task.await.map_err(|e| e.to_string())? }
+    }
+}
+
+/// The body as text, decoded as `Response::text` does (a byte order mark, else the `charset` of
+/// `Content-Type`, else UTF-8), stopping once it is over the size limit.
+async fn read_limited(mut response: reqwest::Response) -> Result<String, Failure> {
+    let encoding = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<mime::Mime>().ok())
+        .and_then(|mime| mime.get_param(mime::CHARSET).and_then(|charset| encoding_rs::Encoding::for_label(charset.as_str().as_bytes())))
+        .unwrap_or(encoding_rs::UTF_8);
+    let limit = helper_api::MAX_CONFIG_BYTES;
+    if response.content_length().is_some_and(|length| length > limit as u64) {
+        return Err(Failure::TooLarge);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| Failure::Request(describe(e)))? {
+        if body.len() + chunk.len() > limit {
+            return Err(Failure::TooLarge);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(encoding.decode(&body).0.into_owned())
+}
+
+/// Why a download attempt failed. A response over the size limit is the same without the proxy,
+/// so it is not tried again directly.
+enum Failure {
+    Request(String),
+    TooLarge,
+}
+
+impl From<Failure> for String {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::Request(error) => error,
+            Failure::TooLarge => crate::profiles::Error::TooLarge.to_string(),
+        }
     }
 }
 
@@ -316,16 +351,16 @@ pub fn name_from_url(url: &str) -> Option<String> {
 async fn with_fallback<T, F, Fut>(proxy: Option<&str>, attempt: F) -> Result<T, String>
 where
     F: Fn(Option<String>) -> Fut,
-    Fut: Future<Output = Result<T, String>>,
+    Fut: Future<Output = Result<T, Failure>>,
 {
     tokio::time::timeout(TIMEOUT, async {
         if let Some(proxy) = proxy {
             match attempt(Some(proxy.to_owned())).await {
-                Ok(value) => return Ok(value),
-                Err(error) => tracing::info!(%error, proxy, "download through the proxy failed, trying directly"),
+                Err(Failure::Request(error)) => tracing::info!(%error, proxy, "download through the proxy failed, trying directly"),
+                result => return result.map_err(String::from),
             }
         }
-        attempt(None).await
+        attempt(None).await.map_err(String::from)
     }).await.map_err(|_| "下载超时".to_owned())?
 }
 
@@ -363,6 +398,8 @@ fn describe(error: reqwest::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn p(n: u128) -> ProfileId {
@@ -441,17 +478,6 @@ mod tests {
         updates.clear_error(p(2));
         assert!(updates.error(p(2)).is_none());
         assert!(updates.is_updating(p(2)));
-    }
-
-    #[test]
-    fn update_reload_requires_changed_content_selected_profile_and_running_core() {
-        for (selected, running, changed, expected) in [
-            (p(1), true, true, true), (p(1), true, false, false),
-            (p(1), false, true, false), (p(1), false, false, false),
-            (p(2), true, true, false), (p(2), true, false, false),
-        ] {
-            assert_eq!(should_reload(p(1), selected, running, changed), expected, "selected={selected:?}, running={running}, changed={changed}");
-        }
     }
 
     #[test]
@@ -620,6 +646,86 @@ mod tests {
             let download = downloader.fetch(url, None, None).await.unwrap();
             assert_eq!(download.subscription, Some(Subscription { upload: 1, download: 2, total: 3, expire: Some(1_893_456_000_000) }));
             assert_eq!(download.title.as_deref(), Some("机场"));
+        });
+    }
+
+    #[test]
+    fn a_download_over_the_size_limit_stops_without_reading_it_all() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let downloader = Downloader::new(runtime.handle());
+        let too_large = crate::profiles::Error::TooLarge.to_string();
+        runtime.block_on(async {
+            // Announced by its length.
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/sub", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = vec![0; 4096];
+                let _ = socket.read(&mut request).await;
+                let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", helper_api::MAX_CONFIG_BYTES + 1);
+                let _ = socket.write_all(head.as_bytes()).await;
+            });
+            assert_eq!(downloader.fetch(url, None, None).await.unwrap_err(), too_large);
+
+            // Streamed without a length: the client stops partway.
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/sub", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = vec![0; 4096];
+                let _ = socket.read(&mut request).await;
+                socket.write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n").await.unwrap();
+                let chunk = format!("100000\r\n{}\r\n", " ".repeat(0x100000));
+                let mut sent = 0;
+                while sent < 64 && socket.write_all(chunk.as_bytes()).await.is_ok() {
+                    sent += 1;
+                }
+                sent
+            });
+            assert_eq!(downloader.fetch(url, None, None).await.unwrap_err(), too_large);
+            assert!(server.await.unwrap() < 64, "the rest was not read");
+        });
+    }
+
+    /// Answers each connection with `response`; counts the requests.
+    async fn serve(response: &'static [u8]) -> (std::net::SocketAddr, Arc<AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (address, requests) = (listener.local_addr().unwrap(), Arc::new(AtomicUsize::new(0)));
+        let counted = Arc::clone(&requests);
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = vec![0; 4096];
+                let _ = socket.read(&mut request).await;
+                counted.fetch_add(1, Ordering::SeqCst);
+                let _ = socket.write_all(response).await;
+            }
+        });
+        (address, requests)
+    }
+
+    #[test]
+    fn text_is_decoded_by_its_byte_order_mark_or_declared_charset() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let downloader = Downloader::new(runtime.handle());
+        runtime.block_on(async {
+            let (address, _) = serve(b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\n\xEF\xBB\xBF{}").await;
+            assert_eq!(downloader.fetch(format!("http://{address}/sub"), None, None).await.unwrap().text, "{}");
+            let (address, _) = serve(b"HTTP/1.1 200 OK\r\ncontent-type: text/plain; charset=windows-1252\r\ncontent-length: 3\r\n\r\n\"\xE9\"").await;
+            assert_eq!(downloader.fetch(format!("http://{address}/sub"), None, None).await.unwrap().text, "\"é\"");
+        });
+    }
+
+    #[test]
+    fn a_download_over_the_size_limit_through_the_proxy_is_not_tried_directly() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let downloader = Downloader::new(runtime.handle());
+        runtime.block_on(async {
+            let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", helper_api::MAX_CONFIG_BYTES + 1);
+            let (proxy, through_proxy) = serve(head.leak().as_bytes()).await;
+            let (origin, direct) = serve(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}").await;
+            let result = downloader.fetch(format!("http://{origin}/sub"), Some(format!("http://{proxy}")), None).await;
+            assert_eq!(result.unwrap_err(), crate::profiles::Error::TooLarge.to_string());
+            assert_eq!((through_proxy.load(Ordering::SeqCst), direct.load(Ordering::SeqCst)), (1, 0));
         });
     }
 

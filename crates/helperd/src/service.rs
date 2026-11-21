@@ -4,7 +4,7 @@ use std::pin::Pin;
 
 use helper_api::proto::{self, helper_server::Helper};
 use lifecycle::interruptions::{Interruption, Kind};
-use lifecycle::supervisor::{self, CoreState, Handle, Switches};
+use lifecycle::supervisor::{self, CoreState, Handle};
 use lifecycle::system_setting::SettingState;
 use tokio::sync::watch;
 use tokio_stream::wrappers::WatchStream;
@@ -22,6 +22,14 @@ pub struct HelperService {
     pub build: String,
     /// The ended interruptions of helperd's record.
     pub interruptions: watch::Receiver<Vec<Interruption>>,
+}
+
+impl HelperService {
+    /// The tonic service, accepting an `ApplyRequest` with a config of up to
+    /// [`helper_api::MAX_CONFIG_BYTES`].
+    pub fn into_server(self) -> HelperServer<Self> {
+        HelperServer::new(self).max_decoding_message_size(helper_api::MAX_REQUEST_BYTES)
+    }
 }
 
 /// The build identity of this executable; empty, with the error logged, if it cannot be read.
@@ -44,7 +52,7 @@ impl Helper for HelperService {
 
     /// Never yields; the session ends when the stream is dropped (the GUI hung up or died).
     async fn session(&self, _: Request<proto::Empty>) -> Result<Response<Self::SessionStream>, Status> {
-        let session = self.core.attach().await.map_err(to_status)?;
+        let session = self.core.attach();
         tracing::info!("GUI session opened");
         let stream = tokio_stream::pending().map(move |item| {
             let _ = &session;
@@ -65,13 +73,16 @@ impl Helper for HelperService {
         Ok(Response::new(Box::pin(stream)))
     }
 
-    async fn apply(&self, request: Request<proto::ApplyRequest>) -> Result<Response<proto::Status>, Status> {
+    async fn apply(&self, request: Request<proto::ApplyRequest>) -> Result<Response<proto::Empty>, Status> {
         let request = request.into_inner();
-        let switches = request.switches.unwrap_or_default();
-        let switches = Switches { system_proxy: switches.system_proxy, tun: switches.tun };
-        let overrides = from_proto(request.overrides.unwrap_or_default())?;
-        let status = self.core.apply(request.profile, overrides, switches).await.map_err(to_status)?;
-        Ok(Response::new(to_proto(&status)))
+        let config = match (request.config_json, request.overrides) {
+            (Some(config_json), Some(overrides)) => Some(supervisor::Run { config_json, overrides: from_proto(overrides)? }),
+            (None, None) => None,
+            _ => return Err(Status::invalid_argument("config_json and overrides must be set together")),
+        };
+        let request = supervisor::ApplyRequest { enable_system_proxy: request.enable_system_proxy, enable_tun_mode: request.enable_tun_mode, config };
+        self.core.apply(request).await.map_err(to_status)?;
+        Ok(Response::new(proto::Empty {}))
     }
 
     async fn clear_error(&self, _: Request<proto::Empty>) -> Result<Response<proto::Status>, Status> {
@@ -85,8 +96,8 @@ impl Helper for HelperService {
     }
 
     async fn clean_working_directory(&self, _: Request<proto::Empty>) -> Result<Response<proto::WorkingDirectory>, Status> {
-        self.core.clean_work_dir().await.map_err(to_status)?;
-        self.get_working_directory(Request::new(proto::Empty {})).await
+        let size = self.core.clean_work_dir().await.map_err(to_status)?;
+        Ok(Response::new(proto::WorkingDirectory { path: self.core.work_dir().display().to_string(), size }))
     }
 
     type WatchSystemProxyStream = Stream_<proto::SystemProxyState>;
@@ -150,7 +161,7 @@ fn to_proto(status: &supervisor::Status) -> proto::Status {
         last_error: status.last_error.clone().unwrap_or_default(),
         overrides: status.overrides.as_ref().map(proto::Overrides::from),
         crashed: status.crashed,
-        switches: Some(proto::Switches { system_proxy: status.switches.system_proxy, tun: status.switches.tun }),
+        switches: Some(proto::Switches { system_proxy: status.switches.enable_system_proxy, tun: status.switches.enable_tun_mode }),
         tun: status.tun.as_ref().map(|tun| proto::TunStatus {
             tag: tun.tag.clone().unwrap_or_default(),
             address: tun.address.clone(),
@@ -175,12 +186,20 @@ fn proxy_to_proto(state: &SettingState) -> proto::SystemProxyState {
 
 fn to_status(error: supervisor::Error) -> Status {
     use supervisor::Error as E;
-    let message = error.to_string();
+    let message = chain(&error);
     match error {
-        E::Config(_) | E::Check(_) => Status::invalid_argument(message),
-        E::Start(_) => Status::unavailable(message),
-        E::Aborted | E::Superseded => Status::aborted(message),
-        E::NoConfig | E::Running => Status::failed_precondition(message),
-        E::State(_) | E::WorkDir(_) | E::Gone => Status::internal(message),
+        E::Running => Status::failed_precondition(message),
+        E::StateWriteFailed(_) | E::WorkDir(_) | E::Gone => Status::internal(message),
     }
+}
+
+/// An error and its sources, joined with ": ", for the RPC status message.
+fn chain(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(inner) = source {
+        message = format!("{message}: {inner}");
+        source = inner.source();
+    }
+    message
 }

@@ -32,7 +32,7 @@ pub struct Dirs {
     pub bin: PathBuf,
     /// `%ProgramData%\gpui-box`: SYSTEM and Administrators only.
     pub data: PathBuf,
-    /// `<data>\state`: the intent.
+    /// `<data>\state`: the switches, the journal, the event record.
     pub state: PathBuf,
     /// `<state>\core`: the core's working directory.
     pub core: PathBuf,

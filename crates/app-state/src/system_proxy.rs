@@ -166,7 +166,7 @@ fn reconcile_status(connection: &Connection) -> Option<Status> {
     status.generation = source.generation;
     status.requests = source.requests;
     let switches = source.switches.unwrap_or_default();
-    status.switches = Switches { system_proxy: switches.system_proxy, tun: switches.tun };
+    status.switches = Switches { enable_system_proxy: switches.system_proxy, enable_tun_mode: switches.tun };
     status.overrides = match source.overrides.clone().map(TryInto::try_into).transpose() {
         Ok(overrides) => overrides,
         Err(error) => {
@@ -217,7 +217,7 @@ mod tests {
             let status = reconcile_status(&connected(source, 7)).unwrap();
             assert_eq!(status.state, expected);
             assert_eq!((status.generation, status.requests), (7, 9));
-            assert_eq!(status.switches, Switches { system_proxy: true, tun: true });
+            assert_eq!(status.switches, Switches { enable_system_proxy: true, enable_tun_mode: true });
             assert_eq!(WinInet::want(&status), Some(ProxySpec { port: 2080 }));
         }
         for connection in [Connection::Connecting, Connection::NotInstalled, Connection::Unreachable("断开".into())] {

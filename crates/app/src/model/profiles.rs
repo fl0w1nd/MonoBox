@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use app_state::{format, paths, remote};
+use app_state::helper::RunConfig;
 use app_state::profiles::{DEFAULT_ID, Place, Profile, ProfileId, Remote, Settings, Source};
 use gpui_kit::{ClipboardItem, Context, PathPromptOptions, Task};
 use helper_api::proto::CoreState;
@@ -9,8 +10,10 @@ use helper_api::proto::CoreState;
 use super::{Model, NewKind, NewProfile, RemoteSettings, blocking};
 
 impl Model {
+    /// After the profiles changed on disk, whether or not the change succeeded.
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
         self.list = self.profiles.list();
+        self.publish_config();
         self.updates.retain(&self.list);
         self.provider_usages.retain(&self.list);
         self.checks.retain(|id, _| self.list.iter().any(|p| p.id == *id));
@@ -31,12 +34,22 @@ impl Model {
         self.profile(self.selected())
     }
 
+    /// Publishes the selected profile's content with the overrides, for helperd to run while a
+    /// switch is on.
+    fn publish_config(&mut self) {
+        match self.profiles.read(self.selected()) {
+            Ok(config_json) => self.helper.publish_config(RunConfig { config_json, overrides: self.settings.overrides.clone() }),
+            Err(error) => self.fail("读取配置", error),
+        }
+    }
+
     /// Makes `change` to the settings once it is saved; a failed save is shown and changes
     /// nothing. Whether the settings changed.
     pub(super) fn update_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) -> bool {
         match self.profiles.update_settings(&self.settings, change) {
             Ok(Some(settings)) => {
                 self.settings = settings;
+                self.publish_config();
                 cx.notify();
                 true
             }
@@ -48,29 +61,10 @@ impl Model {
         }
     }
 
-    /// Whether `id` became the selected profile.
-    pub fn select(&mut self, id: ProfileId, cx: &mut Context<Self>) -> bool {
-        let selected = self.update_settings(|s| s.selected = Some(id), cx);
-        if selected {
-            self.refresh_preview(cx);
-        }
-        selected
-    }
-
-    /// Picks the profile a switch runs; a running core switches to it at once, and the pick goes
-    /// back to the profile the core runs when that fails.
+    /// Picks the profile a switch runs; a running core switches to it.
     pub fn pick_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) {
-        let before = self.selected();
-        if before == id {
-            return;
-        }
-        if self.select(id, cx) && self.running() {
-            let name = self.selected_profile().map(|p| p.name.clone()).unwrap_or_default();
-            self.apply_then(self.switches(), true, format!("切换配置 {name}"), None, cx, move |m, succeeded, cx| {
-                if !succeeded && m.selected() == id && m.profile(before).is_some() {
-                    m.select(before, cx);
-                }
-            });
+        if self.update_settings(|s| s.selected = Some(id), cx) {
+            self.refresh_preview(cx);
         }
     }
 
@@ -189,7 +183,6 @@ impl Model {
                 m.updates.clear_error(id);
                 m.edited(id, &name, source(format::now_ms(), download.subscription), Some(&download.text), cx)?;
                 m.probe_providers(id, cx);
-                m.reload_if_running(id, true, "保存".into(), cx);
                 Ok(())
             })
             .map_err(|e| e.to_string())?
@@ -197,10 +190,10 @@ impl Model {
     }
 
     fn edited(&mut self, id: ProfileId, name: &str, source: Source, download: Option<&str>, cx: &mut Context<Self>) -> Result<(), String> {
-        self.profiles.edit(id, name, source, download).map_err(|e| e.to_string())?;
+        let result = self.profiles.edit(id, name, source, download).map(drop).map_err(|e| e.to_string());
         self.reload(cx);
         cx.notify();
-        Ok(())
+        result
     }
 
     pub fn read_profile(&self, id: ProfileId) -> Result<String, String> {
@@ -214,11 +207,11 @@ impl Model {
         cx.spawn(async move |this, cx| {
             let content = blocking(move || check(&content).map(|()| content)).await?;
             this.update(cx, |m, cx| {
-                m.profiles.write(id, &content).map_err(|e| e.to_string())?;
+                let result = m.profiles.write(id, &content).map_err(|e| e.to_string());
                 m.reload(cx);
-                m.probe_providers(id, cx);
-                m.reload_if_running(id, true, "保存".into(), cx);
                 cx.notify();
+                result?;
+                m.probe_providers(id, cx);
                 Ok(())
             })
             .map_err(|e| e.to_string())?
@@ -282,7 +275,6 @@ impl Model {
                     Ok(changed) => {
                         tracing::info!(name, changed, "updated remote profile");
                         m.probe_providers(id, cx);
-                        m.reload_if_running(id, changed, format!("更新 {name}"), cx);
                     }
                     Err(error) => {
                         tracing::warn!(name, %error, "updating remote profile");
@@ -366,22 +358,13 @@ impl Model {
         .detach();
     }
 
-    /// After a profile's content changed: the core reloads it if it is the one running.
-    fn reload_if_running(&mut self, id: ProfileId, changed: bool, operation: String, cx: &mut Context<Self>) {
-        if remote::should_reload(id, self.selected(), self.running(), changed) {
-            self.apply(self.switches(), true, operation, None, cx);
-        }
-    }
-
     /// Copies a profile into a new local one, right after it.
     pub fn duplicate(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         match self.profiles.duplicate(id) {
-            Ok(copy) => {
-                self.reload(cx);
-                self.probe_providers(copy, cx);
-            }
+            Ok(copy) => self.probe_providers(copy, cx),
             Err(error) => self.fail("复制为新配置", error),
         }
+        self.reload(cx);
         cx.notify();
     }
 

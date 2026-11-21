@@ -26,6 +26,13 @@ pub const ENDPOINT: &str = "/var/run/gpui-box/helper.sock";
 #[cfg(windows)]
 pub const ENDPOINT: &str = r"\\.\pipe\gpui-box-helper";
 
+/// The largest sing-box config the GUI saves and sends.
+pub const MAX_CONFIG_BYTES: usize = 16 * 1024 * 1024;
+
+/// The largest message helperd accepts: a config of [`MAX_CONFIG_BYTES`] and the rest of its
+/// `ApplyRequest`.
+pub const MAX_REQUEST_BYTES: usize = 2 * MAX_CONFIG_BYTES;
+
 /// Whether helperd listens on `endpoint`, without connecting to it.
 #[cfg(unix)]
 pub fn listening(endpoint: &std::path::Path) -> bool {

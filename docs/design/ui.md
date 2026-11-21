@@ -45,7 +45,7 @@
 
 ## 设置的生效
 
-网络页的设置写入 `settings.json` 的 `overrides`，helperd 每次启动核心时读取（[runtime-config.md](runtime-config.md)）；核心运行时网络页的设置不可修改，例外是概览局域网访问卡的开关：确认后写入设置并请求 helperd 重新核对，核心随之替换，已有连接中断（[data-flow.md](data-flow.md#发送-apply-的-gui-事件)）。运行中的实际值（`Status.overrides`、`Status.tun`）与设置不同时，界面同时显示运行中的值。
+网络页的设置写入 `settings.json` 的 `overrides`，随当前配置发送给 helperd（[data-flow.md](data-flow.md#gui-发往-helperd-的请求)）；核心运行时网络页的设置不可修改，例外是概览局域网访问卡的开关：确认后写入设置，核心随之替换，已有连接中断。运行中的实际值（`Status.overrides`、`Status.tun`）与设置不同时，界面同时显示运行中的值。
 
 ## 配置预览
 

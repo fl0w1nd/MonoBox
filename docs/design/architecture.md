@@ -76,7 +76,7 @@ helperd ─┬─▶ lifecycle
 | 配置库、GUI 设置 | GUI | 用户数据目录：macOS `~/Library/Application Support/gpui-box`，Windows `%APPDATA%\gpui-box`（属主的漫游 AppData） |
 | Windows 系统代理 journal | GUI | 用户数据目录 |
 | GUI 日志、上次 panic | GUI | 用户日志目录：macOS `~/Library/Logs/gpui-box`，Windows `%LOCALAPPDATA%\gpui-box\Logs` |
-| 开关（`switches.json`）、macOS 系统代理 journal | helperd | Helper 状态目录：macOS 只有 root 可访问，Windows 只有 SYSTEM 与 Administrators 可访问 |
+| 开关（`helper-settings.json`）、macOS 系统代理 journal | helperd | Helper 状态目录：macOS 只有 root 可访问，Windows 只有 SYSTEM 与 Administrators 可访问 |
 | 核心工作目录（运行配置、缓存；配置未指定目录时的 Tailscale 状态与 Taildrop 收到的文件） | helperd、核心 | Helper 状态目录下的 `core/` |
 | helperd 与核心日志 | helperd | Helper 日志目录 |
 
@@ -84,9 +84,10 @@ Helper 的目录见 [macos-helper.md](macos-helper.md#标识)、[windows-helper.
 
 ## 启动配置
 
-核心每次启动的配置只有一个来源：启动时选中的配置文件的当前内容，加上 GUI 设置中的覆写。
+核心每次启动的配置只有一个来源：GUI 读取的选中配置文件的当前内容，加上 GUI 设置中的覆写。
 
-- 任何进程都不保存配置或覆写的副本供之后的启动使用，不存在 last-good 快照。
-- helperd 每次启动核心时，从属主的用户数据目录读取 `settings.json` 中的选中项与覆写，以及选中的配置文件。目录由安装时登记的属主（macOS UID，Windows SID）确定，不取自任何进程的环境变量。
-- helperd 只读该目录，不写入。内置配置的内容在共享代码中，helperd 直接取用。
-- GUI 是该目录唯一的写入方，以原子替换写入；配置或覆写写入完成后才请求 helperd 重新核对（[lifecycle.md](lifecycle.md#apply)）。
+- 只有 GUI 读写用户数据目录。GUI 在 `Apply` 中发送当前配置（[data-flow.md](data-flow.md#gui-发往-helperd-的请求)）。
+- helperd 只在内存中保留最近接受的一份，不写入磁盘；helperd 重启后没有配置，直到 GUI 连接后发送。工作目录中的运行配置只供本次运行的核心读取。
+- 不存在 last-good 快照，启动失败不退回之前的配置。
+
+helperd 不读取用户目录：它以 root 或 SYSTEM 运行，读取普通用户可写的目录时，符号链接可以让它读取只有特权账户可读的文件。核心只在有 GUI 会话时启动，需要配置时 GUI 总在场。

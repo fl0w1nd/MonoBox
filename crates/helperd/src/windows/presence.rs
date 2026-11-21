@@ -51,18 +51,18 @@ fn session_user(id: u32) -> io::Result<Option<String>> {
 }
 
 /// Follows whether `owner_sid` is present, reading again after every session change. Starts with
-/// the current value; a failed read counts as present.
+/// the current value; a failed read keeps the last one read, not present before any.
 pub fn watch(owner_sid: String, mut changes: tokio::sync::watch::Receiver<()>) -> tokio::sync::watch::Receiver<bool> {
-    let read = move || {
+    let read = move |last: bool| {
         present(&owner_sid).unwrap_or_else(|error| {
-            tracing::warn!(%error, "reading the owner's sessions");
-            true
+            tracing::warn!(%error, last, "reading the owner's sessions, keeping the last value");
+            last
         })
     };
-    let (tx, rx) = tokio::sync::watch::channel(read());
+    let (tx, rx) = tokio::sync::watch::channel(read(false));
     tokio::spawn(async move {
         while changes.changed().await.is_ok() {
-            let present = read();
+            let present = read(*tx.borrow());
             tx.send_if_modified(|current| std::mem::replace(current, present) != present);
         }
     });

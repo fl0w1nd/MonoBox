@@ -9,11 +9,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use helper_api::HelperClient;
-use helper_api::proto::{self, ApplyRequest, Empty, Interruptions, Switches, SystemProxyState};
+use helper_api::proto::{self, ApplyRequest, Empty, Interruptions, SystemProxyState};
 use lifecycle::interruptions::Interruption;
 use singbox_config::Overrides;
 use tokio::runtime::Handle;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_stream::StreamExt;
 use tonic::transport::Channel;
 
@@ -65,9 +65,26 @@ pub fn status_line(connection: &Connection) -> (&'static str, Health) {
     }
 }
 
-/// Includes the selected profile when starting or switching, while either switch is on.
-pub fn apply_needs_profile(switches: Switches, switch_to: bool, running: bool) -> bool {
-    (switches.system_proxy || switches.tun) && (switch_to || !running)
+/// What the core runs while a switch is on: the selected profile's content and the overrides.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunConfig {
+    pub config_json: String,
+    pub overrides: Overrides,
+}
+
+/// What the writer takes, in the order it was made.
+enum Input {
+    /// A new current config.
+    Config(RunConfig),
+    Command(Command),
+}
+
+/// A request that changes helperd's state.
+enum Command {
+    Switch { system_proxy: Option<bool>, tun: Option<bool>, reply: oneshot::Sender<Result<(), String>> },
+    ClearError { reply: oneshot::Sender<Result<(), String>> },
+    Clean { stop: bool, reply: oneshot::Sender<Result<proto::WorkingDirectory, String>> },
+    Suspend { reply: oneshot::Sender<Result<(), String>> },
 }
 
 pub struct Helper {
@@ -76,6 +93,10 @@ pub struct Helper {
     interruptions: watch::Receiver<Option<Interruptions>>,
     local_interruptions: watch::Receiver<Vec<Interruption>>,
     client: watch::Receiver<Option<Client>>,
+    /// The config last published, to publish only changes.
+    published: std::sync::Mutex<Option<RunConfig>>,
+    config_failure: watch::Receiver<Option<String>>,
+    commands: mpsc::UnboundedSender<Input>,
     runtime: Handle,
     #[cfg(windows)]
     local_proxy: crate::system_proxy::LocalProxy,
@@ -96,6 +117,9 @@ impl Helper {
         #[cfg(not(windows))]
         let local_interruptions = watch::channel(Vec::new()).1;
         runtime.spawn(connect_loop(socket, bundled_helper, connection_tx, client_tx));
+        let (config_failure_tx, config_failure) = watch::channel(None);
+        let (commands, commands_rx) = mpsc::unbounded_channel();
+        runtime.spawn(write_loop(client.clone(), commands_rx, config_failure_tx));
         #[cfg(not(windows))]
         runtime.spawn(follow(client.clone(), proxy_tx, |mut c| async move { c.watch_system_proxy(Empty {}).await }));
         runtime.spawn(follow(client.clone(), interruptions_tx, |mut c| async move { c.watch_interruptions(Empty {}).await }));
@@ -105,6 +129,9 @@ impl Helper {
             interruptions,
             local_interruptions,
             client,
+            published: Default::default(),
+            config_failure,
+            commands,
             runtime: runtime.clone(),
             #[cfg(windows)]
             local_proxy,
@@ -130,18 +157,32 @@ impl Helper {
         self.local_interruptions.clone()
     }
 
-    /// Sets the target switches (kept by helperd, in `Status.switches`), with the profile and
-    /// overrides to run while either is on; without a profile, helperd keeps the one it runs or is
-    /// starting.
-    pub fn apply(&self, profile: Option<String>, overrides: &Overrides, switches: Switches) -> impl Future<Output = Result<proto::Status, String>> + 'static {
-        let request = ApplyRequest { switches: Some(switches), profile, overrides: Some(proto::Overrides::from(overrides)) };
-        self.call(move |mut c| async move { c.apply(request).await })
+    /// Publishes the config helperd runs while a switch is on, when it differs from the last one
+    /// published; it is sent in order with the other requests, and again on each new connection.
+    pub fn publish_config(&self, config: RunConfig) {
+        let mut published = self.published.lock().unwrap();
+        if published.as_ref() != Some(&config) {
+            *published = Some(config.clone());
+            let _ = self.commands.send(Input::Config(config));
+        }
+    }
+
+    /// Why helperd did not accept the current config; cleared once it does.
+    pub fn config_failure(&self) -> watch::Receiver<Option<String>> {
+        self.config_failure.clone()
+    }
+
+    /// Changes the switches given; turning one on carries the published config. Resolves once
+    /// helperd accepted the request; the outcome is in `Status`.
+    pub fn switch(&self, system_proxy: Option<bool>, tun: Option<bool>) -> impl Future<Output = Result<(), String>> + 'static {
+        self.command(move |reply| Command::Switch { system_proxy, tun, reply })
     }
 
     /// Stops the core and keeps the switches, for quitting; resolves once the core is down and
-    /// helperd's system settings are restored.
-    pub fn suspend(&self) -> impl Future<Output = Result<proto::Status, String>> + 'static {
-        self.call(|mut c| async move { c.suspend(Empty {}).await })
+    /// helperd has restored its system settings or failed to, or at once while not connected. Nothing is sent
+    /// after it succeeds.
+    pub fn suspend(&self) -> impl Future<Output = Result<(), String>> + 'static {
+        self.command(|reply| Command::Suspend { reply })
     }
 
     /// Restores the user-session system proxy before the GUI quits.
@@ -152,17 +193,29 @@ impl Helper {
         return async { Ok(()) };
     }
 
-    pub fn clear_error(&self) -> impl Future<Output = Result<proto::Status, String>> + 'static {
-        self.call(|mut c| async move { c.clear_error(Empty {}).await })
+    pub fn clear_error(&self) -> impl Future<Output = Result<(), String>> + 'static {
+        self.command(|reply| Command::ClearError { reply })
     }
 
     pub fn working_directory(&self) -> impl Future<Output = Result<proto::WorkingDirectory, String>> + 'static {
         self.call(|mut c| async move { c.get_working_directory(Empty {}).await })
     }
 
-    /// Refused unless the core is stopped.
-    pub fn clean_working_directory(&self) -> impl Future<Output = Result<proto::WorkingDirectory, String>> + 'static + use<> {
-        self.call(|mut c| async move { c.clean_working_directory(Empty {}).await })
+    /// Empties the core's working directory, turning both switches off first when `stop`;
+    /// refused unless the core is stopped.
+    pub fn clean_working_directory(&self, stop: bool) -> impl Future<Output = Result<proto::WorkingDirectory, String>> + 'static {
+        self.command(move |reply| Command::Clean { stop, reply })
+    }
+
+    fn command<T: 'static>(&self, command: impl FnOnce(oneshot::Sender<Result<T, String>>) -> Command) -> impl Future<Output = Result<T, String>> + 'static {
+        let (reply, result) = oneshot::channel();
+        let sent = self.commands.send(Input::Command(command(reply))).is_ok();
+        async move {
+            match sent {
+                true => result.await.unwrap_or_else(|_| Err("Helper 不再接受请求".to_owned())),
+                false => Err("Helper 不再接受请求".to_owned()),
+            }
+        }
     }
 
     fn call<T, F, Fut>(&self, call: F) -> impl Future<Output = Result<T, String>> + 'static + use<T, F, Fut>
@@ -238,6 +291,166 @@ async fn connect_loop(socket: PathBuf, bundled_helper: Option<PathBuf>, connecti
     }
 }
 
+/// The one sender of the requests that change helperd's state, in the order they were made.
+/// Configs published one after another go as the last of them. A pending config goes with a
+/// switch turned on right after it, otherwise alone before the next request, or once nothing else
+/// is queued; it goes again on each new connection once nothing is queued. Ends after a `Suspend`
+/// succeeds.
+async fn write_loop(mut client: watch::Receiver<Option<Client>>, mut commands: mpsc::UnboundedReceiver<Input>, failure: watch::Sender<Option<String>>) {
+    let mut writer = Writer { config: None, pending: false, replay: false, failure };
+    let mut queue = std::collections::VecDeque::new();
+    loop {
+        while let Ok(input) = commands.try_recv() {
+            queue.push_back(input);
+        }
+        if let Some(input) = queue.pop_front() {
+            let current = writer.connection(&mut client);
+            match input {
+                Input::Config(config) => {
+                    writer.config = Some(config);
+                    writer.pending = true;
+                }
+                Input::Command(Command::Switch { system_proxy, tun, reply }) if system_proxy == Some(true) || tun == Some(true) => {
+                    let _ = reply.send(writer.switch_on(current, system_proxy, tun).await);
+                }
+                Input::Command(command) => {
+                    if writer.pending {
+                        writer.send_config(current.clone()).await;
+                    }
+                    if write(current, command).await {
+                        return;
+                    }
+                }
+            }
+            continue;
+        }
+        if writer.pending || writer.replay {
+            let current = writer.connection(&mut client);
+            writer.send_config(current).await;
+            continue;
+        }
+        tokio::select! {
+            biased;
+            changed = client.changed() => {
+                if changed.is_err() { return }
+                writer.replay = writer.config.is_some();
+            }
+            input = commands.recv() => match input {
+                Some(input) => queue.push_back(input),
+                None => return,
+            },
+        }
+    }
+}
+
+struct Writer {
+    /// The latest published config.
+    config: Option<RunConfig>,
+    /// `config` was published and is still to be sent.
+    pending: bool,
+    /// `config` is still to be sent on the current connection.
+    replay: bool,
+    failure: watch::Sender<Option<String>>,
+}
+
+impl Writer {
+    /// The current connection; the config is still to be sent on one not seen before.
+    fn connection(&mut self, client: &mut watch::Receiver<Option<Client>>) -> Option<Client> {
+        let current = client.borrow_and_update();
+        if current.has_changed() {
+            self.replay = self.config.is_some();
+        }
+        current.clone()
+    }
+
+    /// Sends the config alone; a failure is published and the config waits for the next change or
+    /// connection.
+    async fn send_config(&mut self, client: Option<Client>) {
+        (self.pending, self.replay) = (false, false);
+        let (Some(mut client), Some(run)) = (client, self.config.clone()) else { return };
+        let request = ApplyRequest { overrides: Some(proto::Overrides::from(&run.overrides)), config_json: Some(run.config_json), ..Default::default() };
+        let result = client.apply(request).await.map(drop).map_err(|status| status.message().to_owned());
+        self.accepted(result.as_ref().err());
+    }
+
+    /// Turns switches on with the config, whatever was sent before; when helperd refuses, the
+    /// config is still to be sent alone.
+    async fn switch_on(&mut self, client: Option<Client>, system_proxy: Option<bool>, tun: Option<bool>) -> Result<(), String> {
+        let mut client = client.ok_or_else(not_connected)?;
+        let run = self.config.clone();
+        let request = ApplyRequest {
+            enable_system_proxy: system_proxy,
+            enable_tun_mode: tun,
+            overrides: run.as_ref().map(|run| proto::Overrides::from(&run.overrides)),
+            config_json: run.as_ref().map(|run| run.config_json.clone()),
+        };
+        let result = client.apply(request).await.map(drop).map_err(|status| status.message().to_owned());
+        if run.is_some() && result.is_ok() {
+            (self.pending, self.replay) = (false, false);
+            self.accepted(None);
+        }
+        result
+    }
+
+    fn accepted(&self, error: Option<&String>) {
+        if let Some(error) = error {
+            tracing::warn!(error, "sending the config");
+        }
+        self.failure.send_if_modified(|failure| {
+            let next = error.cloned();
+            (*failure != next).then(|| *failure = next).is_some() || error.is_some()
+        });
+    }
+}
+
+fn not_connected() -> String {
+    "Helper 未连接".to_owned()
+}
+
+/// Sends a request that carries no config; whether it was a `Suspend` that succeeded.
+async fn write(client: Option<Client>, command: Command) -> bool {
+    let rpc = |status: tonic::Status| status.message().to_owned();
+    match command {
+        Command::Switch { system_proxy, tun, reply } => {
+            let request = ApplyRequest { enable_system_proxy: system_proxy, enable_tun_mode: tun, ..Default::default() };
+            let result = match client {
+                Some(mut client) => client.apply(request).await.map(drop).map_err(rpc),
+                None => Err(not_connected()),
+            };
+            let _ = reply.send(result);
+        }
+        Command::ClearError { reply } => {
+            let result = match client {
+                Some(mut client) => client.clear_error(Empty {}).await.map(drop).map_err(rpc),
+                None => Err(not_connected()),
+            };
+            let _ = reply.send(result);
+        }
+        Command::Clean { stop, reply } => {
+            let result = async {
+                let mut client = client.ok_or_else(not_connected)?;
+                if stop {
+                    let off = ApplyRequest { enable_system_proxy: Some(false), enable_tun_mode: Some(false), ..Default::default() };
+                    client.apply(off).await.map_err(rpc)?;
+                }
+                client.clean_working_directory(Empty {}).await.map(tonic::Response::into_inner).map_err(rpc)
+            }
+            .await;
+            let _ = reply.send(result);
+        }
+        Command::Suspend { reply } => {
+            let result = match client {
+                Some(mut client) => client.suspend(Empty {}).await.map(drop).map_err(rpc),
+                None => Ok(()),
+            };
+            let sealed = result.is_ok();
+            let _ = reply.send(result);
+            return sealed;
+        }
+    }
+    false
+}
+
 /// Follows one of helperd's watch streams (`open`) while connected; `None` while not.
 async fn follow<T, F, Fut>(mut client: watch::Receiver<Option<Client>>, state: watch::Sender<Option<T>>, open: F)
 where
@@ -285,34 +498,4 @@ fn chain(error: &dyn std::error::Error) -> String {
         source = inner.source();
     }
     message
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn apply_profile_follows_gui_events() {
-        let off = Switches::default();
-        let proxy = Switches { system_proxy: true, tun: false };
-        let tun = Switches { system_proxy: false, tun: true };
-        let both = Switches { system_proxy: true, tun: true };
-        for (event, switches, switch_to, running, expected) in [
-            ("enable proxy while stopped", proxy, false, false, true),
-            ("enable proxy while running", both, false, true, false),
-            ("disable proxy with tun on", tun, false, true, false),
-            ("disable last switch", off, false, true, false),
-            ("enable tun while stopped", tun, false, false, true),
-            ("enable tun while running", both, false, true, false),
-            ("select another profile", proxy, true, true, true),
-            ("save selected content", tun, true, true, true),
-            ("update selected remote content", both, true, true, true),
-            ("change tun settings", tun, false, true, false),
-            ("clean working directory", off, false, true, false),
-            ("both switches off while stopped", off, false, false, false),
-            ("switch profile with both switches off", off, true, true, false),
-        ] {
-            assert_eq!(apply_needs_profile(switches, switch_to, running), expected, "{event}");
-        }
-    }
 }

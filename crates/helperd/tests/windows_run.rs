@@ -112,9 +112,22 @@ fn profile(port: u16) -> proto::ApplyRequest {
         "outbounds": [{"type": "direct"}]
     });
     proto::ApplyRequest {
-        switches: Some(proto::Switches { system_proxy: true, tun: false }),
-        profile: Some(profile.to_string()),
+        enable_system_proxy: Some(true),
+        enable_tun_mode: None,
+        config_json: Some(profile.to_string()),
         overrides: Some(proto::Overrides::from(&overrides)),
+    }
+}
+
+/// The status once helperd took the requests sent so far and the core settled.
+async fn settled(client: &mut helper_api::HelperClient<tonic::transport::Channel>) -> proto::Status {
+    client.get_working_directory(proto::Empty {}).await.unwrap();
+    let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
+    loop {
+        let status = statuses.next().await.unwrap().unwrap();
+        if matches!(status.state(), CoreState::Started | CoreState::Stopped | CoreState::Fatal) {
+            return status;
+        }
     }
 }
 
@@ -143,7 +156,8 @@ async fn session_and_job_lifecycle(flags: u32) {
 
     let session = client.session(proto::Empty {}).await.unwrap().into_inner();
     let port = free_port();
-    let status = client.apply(profile(port)).await.unwrap().into_inner();
+    client.apply(profile(port)).await.unwrap();
+    let status = settled(&mut client).await;
     assert_eq!(status.state(), CoreState::Started);
     let first = status.pid;
     assert!(alive(first));
@@ -166,14 +180,15 @@ async fn session_and_job_lifecycle(flags: u32) {
     assert_eq!(exit.signal, None);
     eventually("the first core to exit", || !alive(first)).await;
 
-    let resumed = client.apply(profile(free_port())).await.unwrap().into_inner();
-    assert_eq!(resumed.state(), CoreState::Started);
-    assert_ne!(resumed.pid, first);
+    client.apply(profile(free_port())).await.unwrap();
+    let restarted = settled(&mut client).await;
+    assert_eq!(restarted.state(), CoreState::Started);
+    assert_ne!(restarted.pid, first);
 
     // helperd killed outright: closing its job handle ends the core.
     helperd.start_kill().unwrap();
     helperd.wait().await.unwrap();
-    eventually("the core to die with helperd", || !alive(resumed.pid)).await;
+    eventually("the core to die with helperd", || !alive(restarted.pid)).await;
     assert!(!helper_api::listening(&pipe(dir.path())));
     let log = std::fs::read_dir(dir.path().join("logs")).unwrap().next().unwrap().unwrap().path();
     assert!(std::fs::read_to_string(log).unwrap().contains("helperd starting"));

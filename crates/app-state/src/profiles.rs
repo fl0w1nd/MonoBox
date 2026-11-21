@@ -124,6 +124,8 @@ pub enum Error {
     EmptyName,
     #[error("缺少新 URL 的配置内容")]
     MissingDownload,
+    #[error("配置大小超过上限 {} MiB", helper_api::MAX_CONFIG_BYTES >> 20)]
+    TooLarge,
 }
 
 fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
@@ -384,7 +386,7 @@ impl Profiles {
     /// Adds a profile after checking that its content parses. A name already taken gets " 2",
     /// " 3"… added. Returns the id.
     pub fn create(&mut self, name: &str, source: Source, content: &str) -> Result<ProfileId, Error> {
-        Config::parse(content)?;
+        validate(content)?;
         let name = self.unique_name(name, None)?;
         let id = ProfileId::random();
         let path = self.content_path(id);
@@ -400,7 +402,7 @@ impl Profiles {
 
     /// Imports a JSON file as a local profile named after the file, unless `name` is given.
     pub fn import(&mut self, source: &Path, name: Option<&str>) -> Result<ProfileId, Error> {
-        let text = std::fs::read_to_string(source).map_err(io(source))?;
+        let text = read_limited(source)?;
         let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let name = name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&stem);
         self.create(if name.trim().is_empty() { "配置" } else { name }, Source::Local, &text)
@@ -421,7 +423,7 @@ impl Profiles {
         if entry.source != Source::Local {
             return Err(Error::BuiltIn);
         }
-        Config::parse(content)?;
+        validate(content)?;
         write_atomic(&self.content_path(id), content.as_bytes())
     }
 
@@ -436,7 +438,7 @@ impl Profiles {
             (Source::Remote(old), Source::Remote(new)) if old.url == new.url => (Source::Remote(Remote { last_updated: old.last_updated, subscription: old.subscription.clone(), ..new }), None),
             (Source::Remote(_), Source::Remote(new)) => {
                 let content = download.ok_or(Error::MissingDownload)?;
-                Config::parse(content)?;
+                validate(content)?;
                 (Source::Remote(new), Some(content))
             }
             (Source::Remote(old), Source::Local) => (Source::Remote(old.clone()), None),
@@ -476,7 +478,7 @@ impl Profiles {
         if !matches!(self.entry(id)?.source, Source::Remote(_)) {
             return Err(Error::BuiltIn);
         }
-        Config::parse(content)?;
+        validate(content)?;
         let path = self.content_path(id);
         let changed = std::fs::read_to_string(&path).ok().as_deref() != Some(content);
         if changed {
@@ -625,9 +627,24 @@ impl Profiles {
     }
 }
 
-/// Checks that a profile's content parses (JSON with comments, the parts helperd rewrites in
-/// shape). `sing-box check` does the rest.
+/// Reads `path` as UTF-8 text, stopping once it is over the size limit.
+fn read_limited(path: &Path) -> Result<String, Error> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let limit = helper_api::MAX_CONFIG_BYTES as u64 + 1;
+    std::fs::File::open(path).and_then(|file| file.take(limit).read_to_end(&mut bytes)).map_err(io(path))?;
+    if bytes.len() > helper_api::MAX_CONFIG_BYTES {
+        return Err(Error::TooLarge);
+    }
+    String::from_utf8(bytes).map_err(|e| io(path)(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
+}
+
+/// Checks that a profile's content fits in a request to helperd and parses (JSON with comments,
+/// the parts helperd rewrites in shape). `sing-box check` does the rest.
 pub fn validate(text: &str) -> Result<(), Error> {
+    if text.len() > helper_api::MAX_CONFIG_BYTES {
+        return Err(Error::TooLarge);
+    }
     Config::parse(text).map(drop).map_err(Error::from)
 }
 
@@ -636,6 +653,9 @@ pub fn check_content(text: &str) -> Result<(), String> {
     use std::io::{BufReader, Read};
 
     validate(text).map_err(|error| {
+        if matches!(error, Error::TooLarge) {
+            return error.to_string();
+        }
         let first = BufReader::new(json_comments::StripComments::new(text.as_bytes())).bytes().find(|byte| !byte.as_ref().is_ok_and(u8::is_ascii_whitespace));
         if matches!(first, Some(Ok(b'{'))) { error.to_string() } else { "不是 sing-box 配置".to_owned() }
     })
@@ -695,6 +715,26 @@ mod tests {
         for text in ["{", "/* config */ {\"inbounds\": false}"] {
             assert_eq!(check_content(text), Err(validate(text).unwrap_err().to_string()));
         }
+    }
+
+    #[test]
+    fn content_over_the_request_limit_is_not_written() {
+        let data = tempfile::tempdir().unwrap();
+        let mut profiles = Profiles::open(data.path()).unwrap();
+        let fits = format!("{{\"log\": {{}}}}{}", " ".repeat(helper_api::MAX_CONFIG_BYTES - 11));
+        let id = profiles.create("a", Source::Local, &fits).unwrap();
+        let over = format!("{fits} ");
+        assert_eq!(check_content(&over), Err(Error::TooLarge.to_string()));
+        assert!(matches!(profiles.create("b", Source::Local, &over), Err(Error::TooLarge)));
+        assert!(matches!(profiles.write(id, &over), Err(Error::TooLarge)));
+        let file = data.path().join("over.json");
+        std::fs::write(&file, &over).unwrap();
+        assert!(matches!(profiles.import(&file, None), Err(Error::TooLarge)));
+        // The limit falls inside a character.
+        std::fs::write(&file, format!("{fits}é")).unwrap();
+        assert!(matches!(profiles.import(&file, None), Err(Error::TooLarge)));
+        assert_eq!(profiles.read(id).unwrap(), fits);
+        assert_eq!(profiles.list().len(), 2, "the default and the one that fits");
     }
 
     #[cfg(unix)]
