@@ -15,7 +15,7 @@ pub struct Input<'a> {
     pub health: Health,
     /// The installed core's version.
     pub version: Option<&'a str>,
-    /// helperd is connected and no command runs: the switches can change.
+    /// helperd is connected: the switches can change.
     pub can_switch: bool,
     pub system_proxy: bool,
     /// The system proxy's problem in a few words (`proxy_switch::SystemProxyStatus::note`).

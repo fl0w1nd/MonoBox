@@ -9,7 +9,7 @@ use std::sync::Arc;
 use app_state::core::{Connections, Core, Logs, Snapshot, Tailscale};
 use app_state::events::Events;
 use app_state::last_panic::LastPanic;
-use app_state::proxy_switch::{self, ProxyAction};
+use app_state::proxy_switch;
 use app_state::helper::{Connection, Helper};
 use app_state::installer::Bundled;
 use app_state::outline::{Outline, Schema, Summary};
@@ -38,7 +38,6 @@ pub struct Model {
     pub connection: Connection,
     /// `None` while no system proxy state is available.
     pub proxy: Option<SystemProxyState>,
-    proxy_action: Option<ProxyAction>,
     /// Traffic, groups and mode of the running core; empty while none runs.
     pub runtime: Snapshot,
     /// The core's connection table and log, borrowed when rendering. Their changes notify
@@ -47,8 +46,6 @@ pub struct Model {
     pub logs: watch::Receiver<Logs>,
     /// Tailscale endpoints of the running core, and Taildrop sends.
     pub tailscale: Tailscale,
-    /// Commands running; buttons are disabled while any is.
-    busy: u32,
     /// Quitting waits for the core to stop.
     quitting: bool,
     /// Alive while the quit dialog is open (the dialog holds the other end).
@@ -203,14 +200,7 @@ impl Model {
                 m.refresh_work_dir(cx);
             }
         });
-        mirror(helper.system_proxy(), cx, |m, p, _| {
-            let settled = proxy_switch::settle(m.proxy_action.take(), p.as_ref());
-            m.proxy_action = settled.pending;
-            if let Some((operation, error)) = settled.failure {
-                m.fail(operation, error);
-            }
-            m.proxy = p;
-        });
+        mirror(helper.system_proxy(), cx, |m, p, _| m.proxy = p);
         mirror(helper.config_failure(), cx, |m, failure, _| {
             if let Some(error) = failure {
                 m.fail("应用配置", error);
@@ -233,7 +223,6 @@ impl Model {
         let mut model = Self {
             connection: helper.connection().borrow().clone(),
             proxy: None,
-            proxy_action: None,
             runtime: Snapshot::default(),
             connections: core.connections(),
             logs: core.logs(),
@@ -245,7 +234,6 @@ impl Model {
             settings,
             lan_ip: app_state::paths::lan_ip(&[]),
             list: Vec::new(),
-            busy: 0,
             quitting: false,
             quit_dialog: std::rc::Weak::new(),
             #[cfg(windows)]
@@ -396,11 +384,6 @@ impl Model {
         self.running_overrides().map_or_else(|| self.preferred_proxy_port(), |o| o.proxy_port as u16)
     }
 
-    /// A command is running; buttons are disabled.
-    pub fn busy(&self) -> bool {
-        self.busy != 0
-    }
-
     /// The core is up or on its way.
     pub fn is_starting_or_running(&self) -> bool {
         matches!(
@@ -470,32 +453,6 @@ impl Model {
                 })
                 .ok();
             }
-        })
-        .detach();
-    }
-
-    fn run<T: 'static>(
-        &mut self,
-        call: impl Future<Output = Result<T, String>> + 'static,
-        operation: impl Into<SharedString>,
-        cx: &mut Context<Self>,
-        done: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
-    ) {
-        let operation = operation.into();
-        self.busy += 1;
-        self.message = None;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = call.await;
-            this.update(cx, |m, cx| {
-                m.busy -= 1;
-                done(m, result.is_ok(), cx);
-                if let Err(error) = result {
-                    m.fail(operation, error);
-                }
-                cx.notify();
-            })
-            .ok();
         })
         .detach();
     }

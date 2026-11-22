@@ -1,4 +1,3 @@
-use app_state::proxy_switch::ProxyAction;
 use app_state::installer;
 use app_state::profiles::{MenuBarRate, Overrides, QuitAction};
 use gpui_kit::Context;
@@ -28,12 +27,9 @@ impl Model {
     /// switches off first when `stop`.
     pub fn clear_working_directory_contents(&mut self, stop: bool, cx: &mut Context<Self>) {
         let clean = self.helper.clear_working_directory_contents(stop);
-        self.busy += 1;
-        cx.notify();
         cx.spawn(async move |this, cx| {
             let result = clean.await;
             this.update(cx, |m, cx| {
-                m.busy -= 1;
                 match result {
                     Ok(dir) => m.work_dir = Some(Ok(dir)),
                     Err(error) => m.fail("清空工作目录", error),
@@ -77,7 +73,6 @@ impl Model {
             return;
         }
         self.quitting = true;
-        self.busy += 1;
         self.message = None;
         cx.notify();
         let call = self.helper.stop_core();
@@ -93,7 +88,6 @@ impl Model {
                 Ok(_) => cx.quit(),
                 Err(error) => {
                     m.quitting = false;
-                    m.busy -= 1;
                     m.fail("退出", error);
                     cx.notify();
                     let model = cx.entity();
@@ -106,32 +100,26 @@ impl Model {
     }
 
     /// Sends the switches given; helperd starts, replaces or stops the core, and keeps them.
-    fn switch(&mut self, system_proxy: Option<bool>, tun: Option<bool>, operation: String, proxy_action: Option<ProxyAction>, cx: &mut Context<Self>) {
+    /// The switches' outcome is the state helperd publishes; only a refused request is reported here.
+    /// Sending one closes the toast.
+    fn switch(&mut self, system_proxy: Option<bool>, tun: Option<bool>, operation: &'static str, cx: &mut Context<Self>) {
         if self.quitting {
             return;
         }
-        let proxy_switch = proxy_action.is_some();
-        if proxy_switch {
-            self.proxy_action = proxy_action;
-        }
+        self.message = None;
+        cx.notify();
         let call = self.helper.switch(system_proxy, tun);
-        self.run(call, operation, cx, move |m, succeeded, _| {
-            // A refused request leaves nothing to wait for.
-            if proxy_switch && !succeeded {
-                m.proxy_action = None;
-            }
-        });
+        self.report(operation, call, cx);
     }
 
     /// The system proxy switch; the core runs while it or the tun switch is on.
     pub fn set_system_proxy(&mut self, on: bool, cx: &mut Context<Self>) {
-        let action = ProxyAction::new(on, self.proxy.as_ref());
-        self.switch(Some(on), None, action.operation().into(), Some(action), cx);
+        self.switch(Some(on), None, if on { "开启系统代理" } else { "关闭系统代理" }, cx);
     }
 
     /// The tun switch; a running core is replaced.
     pub fn set_tun(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.switch(None, Some(on), if on { "开启虚拟网卡" } else { "关闭虚拟网卡" }.into(), None, cx);
+        self.switch(None, Some(on), if on { "开启虚拟网卡" } else { "关闭虚拟网卡" }, cx);
     }
 
     /// Whether the system proxy's inbound listens on the LAN.

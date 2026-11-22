@@ -57,8 +57,8 @@ pub fn status_line(connection: &Connection) -> (&'static str, Health) {
             CoreState::Running => ("运行中", Health::Running),
             CoreState::Failed => (failed_text(status), Health::Failed),
             CoreState::CheckingConfig | CoreState::Starting | CoreState::Replacing => ("启动中…", Health::Idle),
-            // The header's button says "停止中…"; a transient blink here only adds noise.
-            CoreState::Stopped | CoreState::Stopping => ("未运行", Health::Idle),
+            CoreState::Stopping => ("停止中…", Health::Idle),
+            CoreState::Stopped => ("未运行", Health::Idle),
         },
         // Only for a moment after launch.
         Connection::Connecting => ("未运行", Health::Idle),

@@ -126,7 +126,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
     let usage = usage(&remote::usage_lines(profile, m.provider_usages.get(id)), theme);
 
     let hero = tile_icon(icon, color, ICON);
-    let running = m.is_starting_or_running().then(|| {
+    let running = (m.core_state() == Some(helper_api::proto::CoreState::Running)).then(|| {
         let green = green_color();
         div()
             .flex_shrink_0()

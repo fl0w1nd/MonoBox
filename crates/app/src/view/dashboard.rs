@@ -33,6 +33,7 @@ use super::widgets::{
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
+use helper_api::proto::CoreState;
 
 /// Inside every card, on every side.
 const PAD: f32 = 18.;
@@ -466,13 +467,15 @@ fn confirm_allow_lan(model: Entity<Model>, on: bool, window: &mut Window, cx: &m
 /// lets it listen on the LAN.
 fn lan_card(model: &Entity<Model>, m: &Model, theme: &Theme) -> Stateful<Div> {
     let muted = theme.muted_foreground;
-    let preferred = m.overrides().allow_lan;
+    let allow_lan = match m.running_overrides() {
+        Some(running) if m.core_state() == Some(CoreState::Running) => running.allow_lan,
+        _ => m.overrides().allow_lan,
+    };
     let listening = dashboard::proxy_listens_on_lan(m.core_state(), m.running_overrides());
     let toggle = {
         let model = model.clone();
         TactileSwitch::new("dashboard-proxy-lan")
-            .checked(preferred)
-            .disabled(m.busy())
+            .checked(allow_lan)
             .accessibility_label("系统代理允许局域网连接")
             .on_click(move |on: &bool, window, cx| confirm_allow_lan(model.clone(), *on, window, cx))
     };
@@ -686,15 +689,22 @@ fn profile_card(
     let now = format::now_ms();
     let id = profile.id;
     let remote = profile.remote();
-    let updating = m.updates.is_updating(id);
-    let layered = dashboard::layered(&m.runtime);
-    let own = remote.and_then(|r| r.subscription.as_ref());
-    let statics = m.runtime.static_nodes();
     let icon = match remote {
         Some(_) => AppIcon::Cloud,
         None if profile.builtin => AppIcon::Lock,
         None => AppIcon::LocalProfile,
     };
+    // Until the core is running, the runtime data is a previous process's, not this profile's.
+    if m.core_state() != Some(CoreState::Running) {
+        let (state, _) = app_state::helper::status_line(&m.connection);
+        return panel("profile-card", "配置", theme)
+            .child(source_header(icon, profile_picker(model, m, profile, now, theme), None, None, theme))
+            .child(placeholder(state, false, theme));
+    }
+    let updating = m.updates.is_updating(id);
+    let layered = dashboard::layered(&m.runtime);
+    let own = remote.and_then(|r| r.subscription.as_ref());
+    let statics = m.runtime.static_nodes();
 
     let meta = if updating { Some(updating_line(theme)) } else { second_line(profile_meta(profile, now), theme.muted_foreground) };
     let usage = own.filter(|_| layered).map(|subscription| subscription_brief(subscription, now, theme));
@@ -1171,6 +1181,21 @@ fn node_label(source_prefix: &str, node_tag: &str, size: f32, weight: FontWeight
     }
 }
 
+/// A node area's tile with one line of text in place of nodes.
+fn placeholder(text: &'static str, dimmed: bool, theme: &Theme) -> AnyElement {
+    tile(theme)
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .when(dimmed, |el| el.opacity(0.45))
+        .child(text)
+        .into_any_element()
+}
+
 /// Adaptive full-width node area: an empty placeholder, a single rich node block when `N == 1`,
 /// two two-line rows when `N == 2` with room, or a scrollable list of `30px` rows.
 fn node_area(
@@ -1187,17 +1212,7 @@ fn node_area(
     let delay_str = |node: &Item| node.delay.map_or_else(|| "—".to_owned(), |d| format!("{d} ms"));
 
     if ordered.is_empty() {
-        return tile(theme)
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_xs()
-            .text_color(muted)
-            .when(dimmed, |el| el.opacity(0.45))
-            .child("暂无节点")
-            .into_any_element();
+        return placeholder("暂无节点", dimmed, theme);
     }
 
     if let [node] = ordered {

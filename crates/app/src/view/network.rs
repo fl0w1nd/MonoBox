@@ -1,7 +1,7 @@
 //! The network page: what every start sets in the profile. The tun inbound (虚拟网卡), the local
 //! proxy the system proxy points at, and the API. Locked while the core runs.
 
-use app_state::profiles::{self, DnsMode, Family, Overrides, TunOverrides};
+use app_state::profiles::{self, DnsMode, Family, Overrides};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -255,14 +255,6 @@ fn switch(id: &'static str, label: &'static str, on: bool, m: &Model, model: &En
     })
 }
 
-fn tun_switch(id: &'static str, label: &'static str, on: bool, m: &Model, model: &Entity<Model>, set: fn(&mut TunOverrides, bool)) -> TactileSwitch {
-    let model = model.clone();
-    TactileSwitch::new(id).checked(on).accessibility_label(label).disabled(m.busy() || m.is_starting_or_running()).on_click(move |on: &bool, _, cx| {
-        let on = *on;
-        model.update(cx, |m, cx| m.set_overrides(|o| set(&mut o.tun, on), cx));
-    })
-}
-
 const UNSET: &str = "不设置";
 
 fn mode_label(mode: Option<DnsMode>) -> &'static str {
@@ -312,7 +304,7 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         .when(cfg!(windows), |card| {
             card.child(setting(
                 "严格路由",
-                lockable("tun-strict-route-lock", tun_switch("tun-strict-route", "严格路由", saved.strict_route, m, model, |t, on| t.strict_route = on), m),
+                lockable("tun-strict-route-lock", switch("tun-strict-route", "严格路由", saved.strict_route, m, model, |o, on| o.tun.strict_route = on), m),
                 applied.filter(|r| r.strict_route != saved.strict_route).map(|r| on_off(r.strict_route)),
                 theme,
             ))
@@ -325,7 +317,7 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         ))
         .when(cfg!(not(windows)), |card| card.child(setting(
             "排除 APNs",
-            lockable("tun-exclude-apns-lock", tun_switch("tun-exclude-apns", "排除 APNs", saved.exclude_apns, m, model, |t, on| t.exclude_apns = on), m),
+            lockable("tun-exclude-apns-lock", switch("tun-exclude-apns", "排除 APNs", saved.exclude_apns, m, model, |o, on| o.tun.exclude_apns = on), m),
             applied.filter(|r| r.exclude_apns != saved.exclude_apns).map(|r| on_off(r.exclude_apns)),
             theme,
         )))

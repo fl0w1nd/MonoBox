@@ -579,8 +579,8 @@ impl MainView {
         let proxy_tone = match system_proxy_status {
             SystemProxyStatus::Off => None,
             SystemProxyStatus::Applied => Some(widgets::good_color()),
-            SystemProxyStatus::Waiting | SystemProxyStatus::Overwritten(_) => Some(widgets::fair_color()),
-            SystemProxyStatus::Failed(_) => Some(widgets::bad_color()),
+            SystemProxyStatus::Waiting | SystemProxyStatus::Problem { error: None, .. } => Some(widgets::fair_color()),
+            SystemProxyStatus::Problem { error: Some(_), .. } => Some(widgets::bad_color()),
         };
         // The pill tells the state by color; the problem is in its name and tooltip.
         let name: SharedString = match (system_proxy_status.note(), system_proxy_status.detail()) {
@@ -598,20 +598,17 @@ impl MainView {
         };
         let (p_bg, p_border, p_active) = pill_hover(proxy_tone);
         let model = self.model.clone();
-        let busy = m.busy();
         let proxy_pill = pill("系统代理", proxy_tone, theme)
             .id("system-proxy")
             .role(Role::Switch)
             .aria_label(name)
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
             .when_some(detail, |el, detail| el.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx)))
-            .when(!busy, |el| {
-                el.pressable(theme)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(p_bg).border_color(p_border))
-                    .active(move |s| s.bg(p_active))
-                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_system_proxy(!on, cx)))
-            });
+            .pressable(theme)
+            .cursor_pointer()
+            .hover(move |s| s.bg(p_bg).border_color(p_border))
+            .active(move |s| s.bg(p_active))
+            .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_system_proxy(!on, cx)));
 
         let tun_on = m.tun_on();
         let tun_up = m.core_state() == Some(CoreState::Running) && m.running_tun().is_some();
@@ -627,13 +624,11 @@ impl MainView {
             .role(Role::Switch)
             .aria_label("虚拟网卡")
             .aria_toggled(if tun_on { Toggled::True } else { Toggled::False })
-            .when(!busy, |el| {
-                el.pressable(theme)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(t_bg).border_color(t_border))
-                    .active(move |s| s.bg(t_active))
-                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_tun(!tun_on, cx)))
-            });
+            .pressable(theme)
+            .cursor_pointer()
+            .hover(move |s| s.bg(t_bg).border_color(t_border))
+            .active(move |s| s.bg(t_active))
+            .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_tun(!tun_on, cx)));
 
         h_flex()
             .gap_2()
