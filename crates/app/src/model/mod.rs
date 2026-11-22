@@ -65,8 +65,8 @@ pub struct Model {
     pub bundled: Option<Bundled>,
     /// The bundled sing-box's version, once known.
     pub bundled_core_version: Option<String>,
-    /// The installed sing-box differs from the bundled one.
-    pub core_outdated: bool,
+    /// The installed sing-box is the bundled file: true only once a comparison shows it.
+    pub installed_core_is_bundled: bool,
     /// The administrator dialog or an elevated helper operation is running.
     pub helper_action: Option<HelperAction>,
     /// Remote downloads in flight and the last failure of each profile.
@@ -95,6 +95,49 @@ pub enum HelperAction {
     Install,
     Uninstall,
     Restart,
+}
+
+/// What installing the bundled helper does, given the helper's connection: the button's label,
+/// the operation's name and the message once it succeeds all follow from it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum InstallKind {
+    Install,
+    Update,
+    Reinstall,
+}
+
+impl InstallKind {
+    pub fn of(connection: &Connection) -> Self {
+        match connection {
+            Connection::EndpointMissing => Self::Install,
+            Connection::ExecutableHashMismatch { .. } => Self::Update,
+            _ => Self::Reinstall,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Install => "安装",
+            Self::Update => "更新",
+            Self::Reinstall => "重新安装",
+        }
+    }
+
+    pub fn operation(self) -> &'static str {
+        match self {
+            Self::Install => "安装 GPUI-Box Helper",
+            Self::Update => "更新 GPUI-Box Helper",
+            Self::Reinstall => "重新安装 GPUI-Box Helper",
+        }
+    }
+
+    pub fn done(self) -> &'static str {
+        match self {
+            Self::Install => "GPUI-Box Helper 已安装",
+            Self::Update => "GPUI-Box Helper 已更新",
+            Self::Reinstall => "GPUI-Box Helper 已重新安装",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -156,7 +199,7 @@ impl Model {
             let reconnected = matches!(c, Connection::Connected { .. }) && !m.connected();
             m.connection = c;
             if reconnected {
-                m.check_core_outdated(cx);
+                m.compare_installed_core(cx);
                 m.refresh_work_dir(cx);
             }
         });
@@ -212,7 +255,7 @@ impl Model {
             message: None,
             bundled: Bundled::locate(),
             bundled_core_version: None,
-            core_outdated: false,
+            installed_core_is_bundled: false,
             helper_action: None,
             updates: Updates::default(),
             provider_usages: ProviderUsages::default(),
@@ -232,7 +275,7 @@ impl Model {
         #[cfg(windows)]
         model.sync_taildrop_menu();
         model.reload(cx);
-        model.check_core_outdated(cx);
+        model.compare_installed_core(cx);
         model.read_bundled_core(cx);
         model.load_schema(cx);
         model.schedule_updates(cx);
@@ -279,12 +322,12 @@ impl Model {
         }
     }
 
-    /// The installed sing-box's version: what the helper reports once it has run a core, else
-    /// the bundled one when the installed binary is the same file.
+    /// The installed sing-box's version: the one the helper reports when it has reported one, else
+    /// the bundled one's when the installed binary is byte-identical to it.
     pub fn core_version(&self) -> Option<String> {
         match &self.connection {
             Connection::Connected { status, .. } if !status.core_version.is_empty() => Some(status.core_version.clone()),
-            Connection::Connected { .. } if !self.core_outdated => self.bundled_core_version.clone(),
+            Connection::Connected { .. } if self.installed_core_is_bundled => self.bundled_core_version.clone(),
             _ => None,
         }
     }

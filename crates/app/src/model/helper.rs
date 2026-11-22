@@ -190,16 +190,16 @@ impl Model {
         self.report("清空日志", call, cx);
     }
 
-    pub(super) fn check_core_outdated(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn compare_installed_core(&mut self, cx: &mut Context<Self>) {
         let Some(bundled) = self.bundled.clone() else { return };
-        let compared = blocking(move || bundled.core_outdated(&installer::installed_bin()));
+        let compared = blocking(move || bundled.core_differs(&installer::installed_bin()));
         cx.spawn(async move |this, cx| {
-            let outdated = compared.await.unwrap_or_else(|error| {
+            let same = compared.await.map(|differs| !differs).unwrap_or_else(|error| {
                 tracing::warn!(%error, "comparing the installed core");
                 false
             });
             this.update(cx, |m, cx| {
-                m.core_outdated = outdated;
+                m.installed_core_is_bundled = same;
                 cx.notify();
             })
             .ok();
@@ -227,16 +227,16 @@ impl Model {
 
     /// Installs or updates the helper (and the core with it) from the bundle (administrator
     /// dialog).
-    pub fn install_helper(&mut self, operation: &'static str, cx: &mut Context<Self>) {
+    pub fn install_helper(&mut self, cx: &mut Context<Self>) {
+        let kind = super::InstallKind::of(&self.connection);
+        let operation = kind.operation();
         let Some(bundled) = &self.bundled else {
             self.fail(operation, installer::NOT_SHIPPED);
             cx.notify();
             return;
         };
         let bundled = bundled.clone();
-        let updating = self.connected() || matches!(self.connection, app_state::helper::Connection::ExecutableHashMismatch { .. });
-        let done = if updating { "GPUI-Box Helper 已更新" } else { "GPUI-Box Helper 已安装" };
-        self.admin(HelperAction::Install, move || bundled.install(operation), operation, done, cx);
+        self.admin(HelperAction::Install, move || bundled.install(operation), operation, kind.done(), cx);
     }
 
     pub fn uninstall_helper(&mut self, cx: &mut Context<Self>) {
@@ -286,7 +286,7 @@ impl Model {
                     Err(installer::Error::Cancelled) => {}
                     Err(error) => m.fail(operation, error),
                 }
-                m.check_core_outdated(cx);
+                m.compare_installed_core(cx);
                 cx.notify();
             })
             .ok();

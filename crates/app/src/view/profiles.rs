@@ -206,7 +206,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
             .child(line)
             .child(div().px_0p5().child(strip(&outline.summary(), preview_view.read(cx).tile(), preview_view, theme)))
             .children(match &preview.check {
-                Some(Err(error)) => Some(div().pt_3().child(problem("sing-box check", error, theme))),
+                Some(Err(error)) => Some(div().pt_3().child(problem("配置校验失败", error, theme))),
                 _ => None,
             }),
         Err(error) => v_flex().child(line).child(div().pt_3().child(problem("无法解析", error, theme))),

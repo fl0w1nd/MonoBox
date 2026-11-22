@@ -11,7 +11,7 @@ use gpui_kit::{
     px,
 };
 
-use super::widgets::{ALERT_HEIGHT, amber_color, centered_top, danger_button, section_header, setting_card, setting_row, sky_color, tag};
+use super::widgets::{ALERT_HEIGHT, amber_color, centered_top, danger_button, section_header, setting_card, setting_row, sky_color};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -39,10 +39,6 @@ fn info(m: &Model, theme: &Theme) -> impl IntoElement {
         (None, Some(v)) if !m.connected() => value(format!("{v}（内置）"), false, theme),
         _ => value("—", true, theme),
     };
-    let update = (m.connected() && m.core_outdated).then(|| match &m.bundled_core_version {
-        Some(v) if installed.as_deref() != Some(v.as_str()) => tag(format!("可更新到 {v}"), sky_color(), theme),
-        _ => tag("可更新", sky_color(), theme),
-    });
     let size = match &m.work_dir {
         Some(Ok(dir)) => value(format::bytes(dir.size_bytes), false, theme),
         Some(Err(error)) => div().text_xs().text_color(theme.danger).child(error.clone()),
@@ -54,7 +50,7 @@ fn info(m: &Model, theme: &Theme) -> impl IntoElement {
         .role(Role::Group)
         .aria_label("sing-box")
         .child(section_header(AppIcon::Core, sky_color(), "sing-box", None))
-        .child(setting_row("版本", h_flex().gap_2().children(update).child(version), theme))
+        .child(setting_row("版本", version, theme))
         .child(setting_row("数据大小", size, theme))
 }
 

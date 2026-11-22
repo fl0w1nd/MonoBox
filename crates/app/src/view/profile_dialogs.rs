@@ -436,8 +436,6 @@ pub struct ContentEditor {
     problem: Option<SharedString>,
     validation: Option<Task<()>>,
     validating: bool,
-    /// What saving reported (the core's check).
-    error: Option<SharedString>,
     busy: bool,
     height: gpui_kit::Pixels,
     /// The body's height, for centering the dialog.
@@ -450,13 +448,12 @@ impl ContentEditor {
         let editor = cx.new(|cx| EditorState::new(window, cx).language("json").default_value(content.clone()));
         cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                this.error = None;
                 this.validate(cx);
                 cx.notify();
             }
         })
         .detach();
-        let mut this = Self { model, id, editor, readonly, original: content, problem: None, validation: None, validating: true, error: None, busy: false, height: px(400.), measured: Rc::new(Cell::new(440.)), task: None };
+        let mut this = Self { model, id, editor, readonly, original: content, problem: None, validation: None, validating: true, busy: false, height: px(400.), measured: Rc::new(Cell::new(440.)), task: None };
         this.validate(cx);
         this
     }
@@ -502,13 +499,25 @@ impl ContentEditor {
                 this.busy = false;
                 match result {
                     Ok(()) => window.close_dialog(cx),
-                    Err(error) => this.error = Some(error.into()),
+                    Err(error) => show_save_failure(error, window, cx),
                 }
                 cx.notify();
             })
             .ok();
         }));
     }
+}
+
+/// Why saving failed, over the editor; closing it returns to the editor.
+fn show_save_failure(error: String, window: &mut Window, cx: &mut App) {
+    window.open_alert_dialog(cx, move |alert, window, _| {
+        alert
+            .margin_top(centered_top(window, ALERT_HEIGHT))
+            .entrance(DialogEntrance::FadeSlide)
+            .title("保存失败")
+            .child(error.clone())
+            .ok_text("确定")
+    });
 }
 
 /// The parse error of `text`, if any: serde's message already ends in "line 3 column 5".
@@ -521,15 +530,14 @@ impl Render for ContentEditor {
         let theme = cx.theme().clone();
         let focused = self.editor.read(cx).focus_handle(cx).contains_focused(window, cx);
         let changed = self.changed(cx);
-        let (status_icon, status_color, status): (AppIcon, _, SharedString) = match (&self.error, &self.problem) {
-            (None, _) if self.validating => (AppIcon::Info, theme.muted_foreground, "解析中…".into()),
-            (Some(error), _) => (AppIcon::XCircle, theme.danger, error.clone()),
-            (None, Some(problem)) => (AppIcon::Warning, theme.danger, problem.clone()),
-            (None, None) if self.readonly => {
+        let (status_icon, status_color, status): (AppIcon, _, SharedString) = match &self.problem {
+            _ if self.validating => (AppIcon::Info, theme.muted_foreground, "解析中…".into()),
+            Some(problem) => (AppIcon::Warning, theme.danger, problem.clone()),
+            None if self.readonly => {
                 let kind = self.model.read(cx).profile(self.id).map(format::profile_kind).unwrap_or_default();
                 (AppIcon::Info, theme.muted_foreground, format!("{kind} · 只读").into())
             },
-            (None, None) => (AppIcon::CheckCircle, theme.success, if changed { "格式正确，尚未保存".into() } else { "格式正确".into() }),
+            None => (AppIcon::CheckCircle, theme.success, if changed { "格式正确，尚未保存".into() } else { "格式正确".into() }),
         };
         let this = cx.entity();
         let format_button = (!self.readonly).then(|| {

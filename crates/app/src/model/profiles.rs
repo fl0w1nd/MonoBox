@@ -131,7 +131,7 @@ impl Model {
         let (name, settings, fetch) = content;
         cx.spawn(async move |this, cx| {
             let download = fetch.await?;
-            let download = blocking(move || check(&download.text).map(|()| download)).await?;
+            let download = blocking(move || check(&download.text).map(|()| download).map_err(check_failed)).await?;
             this.update(cx, |m, cx| {
                 // An empty name: the one the response gives, else the host.
                 let name = match name.is_empty() {
@@ -178,7 +178,7 @@ impl Model {
         let check = self.checker();
         cx.spawn(async move |this, cx| {
             let download = fetch.await?;
-            let download = blocking(move || check(&download.text).map(|()| download)).await?;
+            let download = blocking(move || check(&download.text).map(|()| download).map_err(check_failed)).await?;
             this.update(cx, |m, cx| {
                 m.updates.clear_error(id);
                 m.edited(id, &name, source(format::now_ms(), download.subscription), Some(&download.text), cx)?;
@@ -205,7 +205,7 @@ impl Model {
     pub fn save_content(&mut self, id: ProfileId, content: String, cx: &mut Context<Self>) -> Task<Result<(), String>> {
         let check = self.checker();
         cx.spawn(async move |this, cx| {
-            let content = blocking(move || check(&content).map(|()| content)).await?;
+            let content = blocking(move || check(&content).map(|()| content).map_err(check_failed)).await?;
             this.update(cx, |m, cx| {
                 let result = m.profiles.write(id, &content).map_err(|e| e.to_string());
                 m.reload(cx);
@@ -255,7 +255,7 @@ impl Model {
         cx.spawn(async move |this, cx| {
             let result = async {
                 let download = fetch.await?;
-                blocking(move || check(&download.text).map(|()| download)).await
+                blocking(move || check(&download.text).map(|()| download).map_err(check_failed)).await
             }
             .await;
             this.update(cx, |m, cx| {
@@ -437,4 +437,9 @@ impl Model {
             }
         }
     }
+}
+
+/// A failed check as one message, where nothing else names what failed (dialogs, toasts, rows).
+fn check_failed(error: String) -> String {
+    format!("配置校验失败：{error}")
 }

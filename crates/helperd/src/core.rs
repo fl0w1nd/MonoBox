@@ -86,16 +86,12 @@ impl CoreLauncher for SingBox {
         let output = self.command("check", &path).stdout(Stdio::piped()).stderr(Stdio::piped()).output();
         let output = tokio::time::timeout(CHECK_TIMEOUT, output)
             .await
-            .map_err(|_| "配置校验超时".to_owned())?
+            .map_err(|_| "超时".to_owned())?
             .map_err(|e| format!("执行失败：{}：{e}", self.binary.display()))?;
         if output.status.success() {
             return Ok(());
         }
-        let mut message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        if message.is_empty() {
-            message = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        }
-        Err(message)
+        Err(singbox_config::check_error(&output))
     }
 
     async fn spawn(&self, runtime_config: &str) -> Result<SingBoxProcess, String> {
@@ -412,7 +408,7 @@ mod tests {
         ready(dir.path()).await;
         tokio::time::pause();
         tokio::time::advance(CHECK_TIMEOUT).await;
-        assert_eq!(task.await.unwrap(), Err("配置校验超时".into()));
+        assert_eq!(task.await.unwrap(), Err("超时".into()));
         assert!(!dir.path().join("check.json").exists());
     }
 

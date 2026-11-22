@@ -24,7 +24,7 @@ use super::widgets::{
     setting_card, setting_row, sky_color, teal_color,
 };
 use crate::assets::AppIcon;
-use crate::model::{HelperAction, Model};
+use crate::model::{HelperAction, InstallKind, Model};
 
 pub fn system(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> AnyElement {
     let page = v_flex().gap_4().child(helper(model, m, theme, cx)).child(quit(model, m, theme)).child(menu_bar(model, m, theme));
@@ -115,8 +115,6 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         _ => None,
     };
     let installed = !matches!(m.connection, Connection::EndpointMissing);
-    // Installing replaces the core too.
-    let update = installed && (matches!(m.connection, Connection::ExecutableHashMismatch { .. }) || m.core_outdated);
 
     let value = |text: Option<String>| {
         div()
@@ -148,25 +146,16 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
 
     let busy = m.helper_action.is_some() || m.bundled.is_none() || matches!(m.connection, Connection::Connecting);
     let model_ = model.clone();
-    let needs_primary = !installed || update;
-    let operation = match (installed, update) {
-        (false, _) => "安装 GPUI-Box Helper",
-        (true, true) => "更新 GPUI-Box Helper",
-        (true, false) => "重新安装 GPUI-Box Helper",
-    };
-    let install = if needs_primary {
-        primary_button("helper-install")
-    } else {
+    let kind = InstallKind::of(&m.connection);
+    let install = if kind == InstallKind::Reinstall {
         action_button("helper-install", cx).icon(Icon::new(AppIcon::Refresh))
+    } else {
+        primary_button("helper-install")
     }
-    .label(match (installed, update) {
-        (false, _) => "安装",
-        (true, true) => "更新",
-        (true, false) => "重新安装",
-    })
+    .label(kind.label())
     .loading(m.helper_action == Some(HelperAction::Install))
     .disabled_raised(busy)
-    .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.install_helper(operation, cx)));
+    .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.install_helper(cx)));
 
     let model_ = model.clone();
     let restart = action_button("helper-restart", cx)

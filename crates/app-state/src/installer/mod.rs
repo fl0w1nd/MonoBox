@@ -1,9 +1,7 @@
 //! Installs, updates, restarts and uninstalls GPUI-Box Helper (helperd) from the files shipped with the
 //! app: `gpui-box-helper` and sing-box, plus `helper.sh` on macOS.
 //!
-//! The installed core is outdated when it differs from the bundled one, byte for byte: during
-//! development every build is 0.1.0, so a version string would not notice a rebuilt sing-box. The
-//! helper is matched by its build identity instead (`helper_api::executable_sha256`), at connection.
+//! The helper is matched by its build identity (`helper_api::executable_sha256`), at connection.
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -53,7 +51,7 @@ impl Bundled {
 
     /// Whether the installed sing-box differs from the bundled one; a missing installed file
     /// counts as different.
-    pub fn core_outdated(&self, installed_bin: &Path) -> io::Result<bool> {
+    pub fn core_differs(&self, installed_bin: &Path) -> io::Result<bool> {
         let mut bundled = std::fs::File::open(self.dir.join(CORE))?;
         let mut installed = match std::fs::File::open(installed_bin.join(CORE)) {
             Ok(file) => file,
@@ -125,12 +123,11 @@ impl Bundled {
         };
         let output = run();
         let _ = std::fs::remove_dir_all(&dir);
-        let output = output.map_err(|e| format!("配置校验失败：{e}"))?;
+        let output = output.map_err(|e| e.to_string())?;
         if output.status.success() {
             return Ok(());
         }
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        Err(if stderr.is_empty() { String::from_utf8_lossy(&output.stdout).trim().to_owned() } else { stderr })
+        Err(singbox_config::check_error(&output))
     }
 
     /// Installs (or replaces) the helper for the current user, after the system's administrator
@@ -195,11 +192,11 @@ mod tests {
         }
         let b = Bundled::at(bundle).unwrap();
 
-        assert!(b.core_outdated(&installed).unwrap(), "nothing installed");
+        assert!(b.core_differs(&installed).unwrap(), "nothing installed");
         std::fs::write(installed.join(CORE), "old").unwrap();
-        assert!(b.core_outdated(&installed).unwrap());
+        assert!(b.core_differs(&installed).unwrap());
         std::fs::write(installed.join(CORE), CORE).unwrap();
-        assert!(!b.core_outdated(&installed).unwrap());
+        assert!(!b.core_differs(&installed).unwrap());
     }
 
     #[test]
@@ -213,17 +210,17 @@ mod tests {
         std::fs::write(bundle.join(CORE), &content).unwrap();
         std::fs::write(installed.join(CORE), &content).unwrap();
         let bundled = Bundled { dir: bundle };
-        assert!(!bundled.core_outdated(&installed).unwrap());
+        assert!(!bundled.core_differs(&installed).unwrap());
         for at in [0, 64 * 1024, content.len() - 1] {
             let mut changed = content.clone();
             changed[at] = 43;
             std::fs::write(installed.join(CORE), changed).unwrap();
-            assert!(bundled.core_outdated(&installed).unwrap());
+            assert!(bundled.core_differs(&installed).unwrap());
         }
         std::fs::write(installed.join(CORE), &content[..content.len() - 1]).unwrap();
-        assert!(bundled.core_outdated(&installed).unwrap());
+        assert!(bundled.core_differs(&installed).unwrap());
         std::fs::write(installed.join(CORE), [content.as_slice(), &[1]].concat()).unwrap();
-        assert!(bundled.core_outdated(&installed).unwrap());
+        assert!(bundled.core_differs(&installed).unwrap());
     }
 
     #[test]

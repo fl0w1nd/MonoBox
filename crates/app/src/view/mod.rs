@@ -520,10 +520,6 @@ impl MainView {
                                 .when(!active, |el| el.text_color(theme.foreground.opacity(0.84)))
                                 .child(label),
                         )
-                        // The installed core differs from the bundled one.
-                        .when(page == Page::System && m.connected() && m.core_outdated, |el| {
-                            el.child(div().size(px(7.)).mr_1().rounded_full().bg(theme.primary))
-                        })
                         .children(notice)
                 }))
         });

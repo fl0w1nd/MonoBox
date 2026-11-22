@@ -52,13 +52,13 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         Connection::Unreachable(error) => Some(error.clone()),
         _ => None,
     };
-    let (icon, color, title, action, operation) = match &m.connection {
-        Connection::Connecting => (AppIcon::System, sky_color(), "GPUI-Box Helper 连接中…", "重新安装", "重新安装 GPUI-Box Helper"),
-        Connection::Unreachable(_) => (AppIcon::Warning, theme.warning, "GPUI-Box Helper 未连接", "重新安装", "重新安装 GPUI-Box Helper"),
-        Connection::ExecutableHashMismatch { .. } => (AppIcon::Warning, theme.warning, "GPUI-Box Helper 需要更新", "更新", "更新 GPUI-Box Helper"),
-        _ => (AppIcon::System, sky_color(), "安装 GPUI-Box Helper", "安装", "安装 GPUI-Box Helper"),
+    let (icon, color, title) = match &m.connection {
+        Connection::Connecting => (AppIcon::System, sky_color(), "GPUI-Box Helper 连接中…"),
+        Connection::Unreachable(_) => (AppIcon::Warning, theme.warning, "GPUI-Box Helper 未连接"),
+        Connection::ExecutableHashMismatch { .. } => (AppIcon::Warning, theme.warning, "GPUI-Box Helper 需要更新"),
+        _ => (AppIcon::System, sky_color(), "安装 GPUI-Box Helper"),
     };
-    let label = if m.helper_action == Some(crate::model::HelperAction::Install) { "安装中…" } else { action };
+    let label = if m.helper_action == Some(crate::model::HelperAction::Install) { "安装中…" } else { crate::model::InstallKind::of(&m.connection).label() };
     let can_install = m.helper_action.is_none() && m.bundled.is_some() && !matches!(m.connection, Connection::Connecting);
     let model = model.clone();
     let install = big_button(AppIcon::Import, label, can_install, theme)
@@ -66,7 +66,7 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         .role(Role::Button)
         .aria_label(label)
         .when(can_install, |el| el.pressable(theme).active(|s| s.bg(theme.primary_active)))
-        .when(can_install, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.install_helper(operation, cx))));
+        .when(can_install, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.install_helper(cx))));
 
     let panel = v_flex()
         .w(px(PANEL_WIDTH))

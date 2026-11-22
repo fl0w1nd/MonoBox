@@ -56,4 +56,4 @@
 ## GUI 侧（`app-state/src/installer/windows.rs`）
 
 - 安装、更新、卸载、重启以 UAC 提权（`runas`）执行 `gpui-box.exe` 所在目录 `helper\` 中的 `gpui-box-helper.exe`，参数 `install --client-pid <GUI pid>` 等。用户取消 UAC 视为取消；失败时报告 `install.log` 的内容。包内文件不完整时不提供安装。
-- Helper 构建比对与核心可更新判定与 macOS 相同。
+- Helper 构建比对与 macOS 相同。

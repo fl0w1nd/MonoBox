@@ -704,7 +704,7 @@ impl Render for PreviewView {
                 let Some(outline) = self.outline.clone() else { return div().into_any_element() };
                 let strip = strip(&outline.summary(), self.tile(), &cx.entity(), &theme);
                 let failed = match check {
-                    Some(Err(error)) => Some(div().flex_shrink_0().pt_3().child(problem("sing-box check", &error, &theme))),
+                    Some(Err(error)) => Some(div().flex_shrink_0().pt_3().child(problem("配置校验失败", &error, &theme))),
                     _ => None,
                 };
                 let page = open.map(|outline| panel(self.page_body(&outline, &theme, cx)));
