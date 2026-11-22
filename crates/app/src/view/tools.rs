@@ -2,7 +2,7 @@
 //! and the NAT's behavior), both run through the running core.
 
 use app_state::core::tools::{Nat, NetworkQuality, QUALITY_CONFIG_URL, QUALITY_RUNTIMES, QualityPhase, STUN_SERVER, Stun};
-use app_state::core::Item;
+use app_state::core::{Item, SessionId};
 use app_state::format;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::spinner::Spinner;
@@ -26,8 +26,22 @@ use crate::model::Model;
 const CONTROL_WIDTH: f32 = 256.;
 const RESULT_HEIGHT: f32 = 58.;
 
+/// What the user set on the page, kept when the page is made again for another core session.
+pub(super) struct Carry {
+    quality_url: Entity<InputState>,
+    quality_outbound: String,
+    runtime: usize,
+    serial: bool,
+    http3: bool,
+    stun_server: Entity<InputState>,
+    stun_outbound: String,
+}
+
+/// The tests of one core session: made again when the session changes, so that results and
+/// tests underway stay with that session.
 pub struct ToolsView {
     model: Entity<Model>,
+    session: Option<SessionId>,
     quality_url: Entity<InputState>,
     quality_outbound: String,
     /// Index into [`QUALITY_RUNTIMES`].
@@ -41,28 +55,53 @@ pub struct ToolsView {
 }
 
 impl ToolsView {
-    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Entity<Model>, session: Option<SessionId>, carry: Option<Carry>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
-        let quality_url = cx.new(|cx| InputState::new(window, cx).placeholder(QUALITY_CONFIG_URL).default_value(QUALITY_CONFIG_URL));
-        let stun_server = cx.new(|cx| InputState::new(window, cx).placeholder(STUN_SERVER).default_value(STUN_SERVER));
-        Self {
-            model,
-            quality_url,
+        let carry = carry.unwrap_or_else(|| Carry {
+            quality_url: cx.new(|cx| InputState::new(window, cx).placeholder(QUALITY_CONFIG_URL).default_value(QUALITY_CONFIG_URL)),
             quality_outbound: String::new(),
             runtime: 0,
             serial: false,
             http3: false,
-            quality: None,
-            stun_server,
+            stun_server: cx.new(|cx| InputState::new(window, cx).placeholder(STUN_SERVER).default_value(STUN_SERVER)),
             stun_outbound: String::new(),
+        });
+        Self {
+            model,
+            session,
+            quality_url: carry.quality_url,
+            quality_outbound: carry.quality_outbound,
+            runtime: carry.runtime,
+            serial: carry.serial,
+            http3: carry.http3,
+            quality: None,
+            stun_server: carry.stun_server,
+            stun_outbound: carry.stun_outbound,
             stun: None,
+        }
+    }
+
+    /// The core session the page tests through.
+    pub fn session(&self) -> Option<SessionId> {
+        self.session
+    }
+
+    pub(super) fn carry(&self) -> Carry {
+        Carry {
+            quality_url: self.quality_url.clone(),
+            quality_outbound: self.quality_outbound.clone(),
+            runtime: self.runtime,
+            serial: self.serial,
+            http3: self.http3,
+            stun_server: self.stun_server.clone(),
+            stun_outbound: self.stun_outbound.clone(),
         }
     }
 
     fn start_quality(&mut self, cx: &mut Context<Self>) {
         let url = self.quality_url.read(cx).value().trim().to_owned();
         let url = if url.is_empty() { QUALITY_CONFIG_URL.to_owned() } else { url };
-        let live = self.model.read(cx).network_quality(url, self.quality_outbound.clone(), QUALITY_RUNTIMES[self.runtime], self.serial, self.http3);
+        let live = self.model.read(cx).network_quality(self.session, url, self.quality_outbound.clone(), QUALITY_RUNTIMES[self.runtime], self.serial, self.http3);
         self.quality = Some(Followed::new(live, cx));
         cx.notify();
     }
@@ -70,7 +109,7 @@ impl ToolsView {
     fn start_stun(&mut self, cx: &mut Context<Self>) {
         let server = self.stun_server.read(cx).value().trim().to_owned();
         let server = if server.is_empty() { STUN_SERVER.to_owned() } else { server };
-        let live = self.model.read(cx).stun(server, self.stun_outbound.clone());
+        let live = self.model.read(cx).stun(self.session, server, self.stun_outbound.clone());
         self.stun = Some(Followed::new(live, cx));
         cx.notify();
     }
@@ -153,7 +192,7 @@ impl Render for ToolsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
         let theme = cx.theme();
-        let session = m.core_reachable;
+        let session = self.session.is_some() && m.runtime.session == self.session;
         v_flex().gap_4().child(self.quality_card(m, session, theme, cx)).child(self.stun_card(m, session, theme, cx))
     }
 }

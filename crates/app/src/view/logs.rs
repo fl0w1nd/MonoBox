@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use app_state::core::Logs;
+use app_state::core::{Logs, SessionId};
 use app_state::core::logs::{Level, Line, Query};
 use app_state::format;
 use gpui_kit::base::ScrollBounce;
@@ -23,7 +23,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnimationExt, AnyElement, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, FollowMode, FontWeight, HighlightStyle,
     Hsla, InteractiveElement, IntoElement, KeyBinding, ListAlignment, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement, Render, Rgba, Role, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, StyledText, Task,
+    ParentElement, Render, Rgba, Role, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, StyledText, Subscription, Task,
     WeakEntity, Window, div, list, px,
 };
 use tokio::sync::watch;
@@ -71,8 +71,18 @@ const LEVEL_WIDTH: f32 = 40.;
 /// busy core does not keep the window redrawing every frame.
 const REDRAW_EVERY: Duration = Duration::from_millis(33);
 
+/// What the user set on the page, kept when the page is made again for another core session.
+pub(super) struct Carry {
+    level: Option<Level>,
+    search: Entity<InputState>,
+    wrap: bool,
+}
+
+/// The log of one core session: made again when the session changes, so that the selection,
+/// the pause and what the controls act on stay with that session.
 pub struct LogsView {
     model: Entity<Model>,
+    session: Option<SessionId>,
     logs: watch::Receiver<Logs>,
     /// `None`: the profile's level.
     level: Option<Level>,
@@ -99,18 +109,23 @@ pub struct LogsView {
     dragging: bool,
     focus: FocusHandle,
     _watch: Task<()>,
+    _search_changes: Subscription,
 }
 
 impl LogsView {
-    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Entity<Model>, session: Option<SessionId>, carry: Option<Carry>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索日志").clean_on_escape());
-        cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+        let Carry { level, search, wrap } = carry.unwrap_or_else(|| Carry {
+            level: None,
+            search: cx.new(|cx| InputState::new(window, cx).placeholder("搜索日志").clean_on_escape()),
+            wrap: true,
+        });
+        // Held by the page: the search box outlives it.
+        let search_changes = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
-        })
-        .detach();
+        });
 
         // The log does not go through the model: it would redraw every page on every line.
         let logs = model.read(cx).logs.clone();
@@ -138,12 +153,13 @@ impl LogsView {
 
         Self {
             model,
+            session,
             logs,
-            level: None,
+            level,
             conn: None,
             search,
             paused: false,
-            wrap: true,
+            wrap,
             source: VecDeque::new(),
             synced: None,
             held: 0,
@@ -155,18 +171,41 @@ impl LogsView {
             dragging: false,
             focus: cx.focus_handle().tab_stop(true),
             _watch: watch,
+            _search_changes: search_changes,
         }
+    }
+
+    /// The core session the page shows.
+    pub fn session(&self) -> Option<SessionId> {
+        self.session
+    }
+
+    pub(super) fn carry(&self) -> Carry {
+        Carry { level: self.level, search: self.search.clone(), wrap: self.wrap }
+    }
+
+    /// The level the page's session's profile sets.
+    fn configured_level(&self) -> Option<Level> {
+        let logs = self.logs.borrow();
+        logs.configured_level.filter(|_| logs.session == self.session)
     }
 
     /// The lowest level shown.
     fn threshold(&self) -> Level {
-        self.level.or(self.logs.borrow().configured_level).unwrap_or(Level::Trace)
+        self.level.or(self.configured_level()).unwrap_or(Level::Trace)
     }
 
     /// Brings `source` up to the core's log, unless paused. Returns the lines added, or `None`
     /// when the log started over and everything must be rebuilt.
     fn sync(&mut self) -> Option<Vec<Arc<Line>>> {
         let logs = self.logs.borrow();
+        if logs.session != self.session {
+            // Another session's log: none of it is shown here.
+            drop(logs);
+            let shown = self.synced.take().is_some() || !self.source.is_empty();
+            self.source.clear();
+            return if shown { None } else { Some(Vec::new()) };
+        }
         let key = (logs.epoch, logs.version);
         if self.synced.is_none_or(|(epoch, _)| epoch != logs.epoch) {
             // Cleared, resent by the core, or another core: start over, and stop holding.
@@ -310,8 +349,10 @@ impl LogsView {
         }
     }
 
+    /// When the page's session's core started.
     fn started_at(&self, cx: &App) -> Option<i64> {
-        self.model.read(cx).runtime.started_at
+        let runtime = &self.model.read(cx).runtime;
+        runtime.started_at.filter(|_| runtime.session == self.session)
     }
 
     /// The selected lines, or every line shown when none is selected.
@@ -330,9 +371,15 @@ impl LogsView {
 
     /// Every line shown, to a file the user picks.
     fn export(&mut self, cx: &mut Context<Self>) {
-        let started_at = self.started_at(cx);
         // Everything the core kept, whatever the filters and the pause.
-        let lines: Vec<_> = self.logs.borrow().lines().iter().cloned().collect();
+        let lines: Vec<_> = {
+            let logs = self.logs.borrow();
+            if logs.session != self.session {
+                return;
+            }
+            logs.lines().iter().cloned().collect()
+        };
+        let started_at = self.started_at(cx);
         let text = lines.iter().map(|l| l.to_plain(started_at)).collect::<Vec<_>>().join("\n") + "\n";
         let name = format!("sing-box-{}.log", format::file_stamp(format::now_ms()));
         let path = cx.prompt_for_new_path(&app_state::paths::downloads(), Some(&name));
@@ -478,7 +525,8 @@ impl LogsView {
             .disabled(!running || self.source.is_empty())
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.paused = false;
-                model.update(cx, |m, cx| m.clear_logs(cx));
+                let session = this.session;
+                model.update(cx, |m, cx| m.clear_logs(session, cx));
             }));
 
         h_flex()
@@ -913,14 +961,14 @@ impl Render for LogsView {
         // The list holds the focus; the card's edge shows it, as on the connections page.
         let focus_visible = self.focus.is_focused(window) && window.last_input_was_keyboard();
         let m = self.model.read(cx);
-        let running = m.runtime.traffic.is_some() || !self.source.is_empty();
-        let default = self.logs.borrow().configured_level;
+        let running = (m.runtime.session == self.session && m.runtime.traffic.is_some()) || !self.source.is_empty();
+        let default = self.configured_level();
         let theme = cx.theme().clone();
 
         let body = if self.rows.is_empty() {
             let filtered = !self.source.is_empty();
             let text = if !running {
-                "核心未运行"
+                m.awaiting_core()
             } else if !filtered {
                 "暂无日志"
             } else {

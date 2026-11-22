@@ -72,9 +72,8 @@ impl Outbox {
         self.files.iter().map(|f| f.size).sum()
     }
 
-    /// Empties the outbox, returning the paths it held.
-    pub fn take(&mut self) -> Vec<PathBuf> {
-        std::mem::take(&mut self.files).into_iter().map(|f| f.path).collect()
+    pub fn paths(&self) -> Vec<PathBuf> {
+        self.files.iter().map(|f| f.path.clone()).collect()
     }
 }
 
@@ -106,7 +105,6 @@ mod tests {
         let names: Vec<_> = outbox.files().iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["b.bin", "a.txt"]);
         assert_eq!(outbox.total_size(), 8);
-        assert_eq!(outbox.take(), vec![b, a]);
-        assert!(outbox.is_empty());
+        assert_eq!(outbox.paths(), vec![b, a]);
     }
 }

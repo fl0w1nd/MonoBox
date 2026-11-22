@@ -14,7 +14,7 @@ use app_state::helper::{Connection, Helper};
 use app_state::installer::Bundled;
 use app_state::outline::{Outline, Schema, Summary};
 use app_state::format;
-use app_state::Error;
+use app_state::{Error, ErrorKind};
 use app_state::profiles::{DEFAULT_API_PORT, DEFAULT_PROXY_PORT, Overrides, Profile, ProfileId, Profiles, Settings};
 use app_state::remote::{Downloader, ProviderUsages, Updates};
 use gpui_kit::{Context, SharedString};
@@ -41,8 +41,6 @@ pub struct Model {
     pub proxy: Option<SystemProxyState>,
     /// Traffic, groups and mode of the running core; empty while none runs.
     pub runtime: Snapshot,
-    /// Calls reach the core: a session with it is connected.
-    pub core_reachable: bool,
     /// The core's connection table and log, borrowed when rendering. Their changes notify
     /// the views that watch them, without notifying the model.
     pub connections: watch::Receiver<Connections>,
@@ -213,7 +211,6 @@ impl Model {
         mirror(helper.events(), cx, |m, items, _| m.events.set_helper(items.as_ref()));
         mirror(helper.local_events(), cx, |m, items, _| m.events.set_local(&items));
         mirror(core.snapshot(), cx, |m, s, _| m.runtime = s);
-        mirror(core.reachable(), cx, |m, reachable, _| m.core_reachable = reachable);
         mirror(core.tailscale(), cx, |m, t, _| {
             let failures: Vec<(String, Error)> = t.new_failures(&m.tailscale).filter_map(|s| Some((s.peer.clone(), s.error.clone()?))).collect();
             for (peer, error) in failures {
@@ -229,7 +226,6 @@ impl Model {
             connection: helper.connection().borrow().clone(),
             proxy: None,
             runtime: Snapshot::default(),
-            core_reachable: false,
             connections: core.connections(),
             logs: core.logs(),
             tailscale: Tailscale::default(),
@@ -400,6 +396,11 @@ impl Model {
         self.running_overrides().map_or_else(|| self.preferred_proxy_port(), |o| o.proxy_port as u16)
     }
 
+    /// What a page without data from the core shows: whether a core runs or is on its way.
+    pub fn awaiting_core(&self) -> &'static str {
+        if self.is_starting_or_running() { "加载中…" } else { "核心未运行" }
+    }
+
     /// The core is up or on its way.
     pub fn is_starting_or_running(&self) -> bool {
         matches!(
@@ -426,9 +427,14 @@ impl Model {
         .detach();
     }
 
+    /// A request for a core session that is gone did not run and is not shown.
     fn fail(&mut self, operation: impl Into<SharedString>, error: impl Into<Error>) {
         let operation = operation.into();
         let error = error.into();
+        if error.kind() == &ErrorKind::Superseded {
+            tracing::debug!(%operation, "superseded");
+            return;
+        }
         tracing::warn!(%operation, %error, "action failed");
         self.message = Some(Message::new(format::spaced(&operation, "失败").into(), Some(error)));
     }

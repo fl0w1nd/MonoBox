@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use app_state::core::SessionId;
 use app_state::core::tailscale::{Endpoint, Peer};
 use app_state::format;
 use app_state::taildrop_menu::VERB;
@@ -78,8 +79,9 @@ struct SendDialog {
     model: Entity<Model>,
     /// The endpoint picked; `None` for the first that can send.
     endpoint: Option<String>,
-    /// The device picked: the endpoint's tag and the device's stable ID.
-    peer: Option<(String, String)>,
+    /// The device picked: the core session that listed it, the endpoint's tag and the device's
+    /// stable ID.
+    peer: Option<(Option<SessionId>, String, String)>,
     height: Rc<Cell<f32>>,
     files_scroll: ScrollHandle,
     devices_scroll: ScrollHandle,
@@ -110,23 +112,25 @@ impl SendDialog {
         picked.or_else(|| senders(m).next())
     }
 
-    /// The device picked on endpoint `e`.
-    fn picked(&self, e: &Endpoint) -> Option<&str> {
-        self.peer.as_ref().filter(|(tag, _)| *tag == e.tag).map(|(_, id)| id.as_str())
+    /// The device picked on endpoint `e` of core session `session`.
+    fn picked(&self, session: Option<SessionId>, e: &Endpoint) -> Option<&str> {
+        self.peer.as_ref().filter(|(s, tag, _)| *s == session && *tag == e.tag).map(|(.., id)| id.as_str())
     }
 
     /// The endpoint and the device picked on it, while files wait and the device can take them.
     fn target<'a>(&self, m: &'a Model) -> Option<(&'a Endpoint, &'a Peer)> {
         let e = self.endpoint(m)?;
-        let peer = e.peer(self.picked(e)?).filter(|p| e.can_send_to(p))?;
+        let peer = e.peer(self.picked(m.tailscale.session, e)?).filter(|p| e.can_send_to(p))?;
         (!m.taildrop_outbox.is_empty()).then_some((e, peer))
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.peer.as_ref().and_then(|(s, ..)| *s);
         let Some((tag, peer)) = self.target(self.model.read(cx)).map(|(e, p)| (e.tag.clone(), p.clone())) else { return };
-        if self.model.update(cx, |m, cx| m.send_taildrop_outbox(&tag, &peer, cx))
-            && let Ok(main) = gpui_kit::base::Root::read(window, cx).view().clone().downcast::<MainView>()
-        {
+        if !self.model.update(cx, |m, cx| m.send_taildrop_outbox(session, &tag, &peer, cx)) {
+            return;
+        }
+        if let Ok(main) = gpui_kit::base::Root::read(window, cx).view().clone().downcast::<MainView>() {
             main.update(cx, |main, cx| main.show_taildrop(tag, window, cx));
         }
         window.close_dialog(cx);
@@ -186,16 +190,16 @@ impl SendDialog {
         }))
     }
 
-    /// Device `index` of `peers` on endpoint `tag`; the arrows pick the next, Space or Enter
-    /// this one.
-    fn device(&self, tag: &str, peers: &Rc<[Peer]>, index: usize, focus: &Rc<[FocusHandle]>, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
+    /// Device `index` of `peers` on endpoint `tag` of core session `session`; the arrows pick the
+    /// next, Space or Enter this one.
+    fn device(&self, (session, tag): (Option<SessionId>, &str), peers: &Rc<[Peer]>, index: usize, focus: &Rc<[FocusHandle]>, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let peer = &peers[index];
-        let picked = self.peer.as_ref().is_some_and(|(t, id)| t == tag && *id == peer.stable_id);
+        let picked = self.peer.as_ref().is_some_and(|(s, t, id)| *s == session && t == tag && *id == peer.stable_id);
         let sky = sky_color();
         let ring = theme.ring;
         let (tag, all, keys) = (tag.to_owned(), peers.clone(), focus.clone());
         let select = move |this: &mut Self, index: usize, cx: &mut Context<Self>| {
-            this.peer = Some((tag.clone(), all[index].stable_id.clone()));
+            this.peer = Some((session, tag.clone(), all[index].stable_id.clone()));
             cx.notify();
         };
         let on_click = {
@@ -268,7 +272,7 @@ impl Render for SendDialog {
                 if peers.is_empty() {
                     body = body.child(note("没有可接收文件的设备", false, theme));
                 } else {
-                    let picked = self.picked(e).and_then(|id| peers.iter().position(|p| p.stable_id == id));
+                    let picked = self.picked(m.tailscale.session, e).and_then(|id| peers.iter().position(|p| p.stable_id == id));
                     let focus = self.devices_focus.handles(peers.len(), picked.unwrap_or(0), cx);
                     let shown = peers.len().min(5) as f32;
                     body = body.child(
@@ -282,7 +286,7 @@ impl Render for SendDialog {
                                 .gap(px(3.))
                                 .overflow_y_scroll()
                                 .track_scroll(&self.devices_scroll)
-                                .children((0..peers.len()).map(|i| self.device(&e.tag, &peers, i, &focus, theme, cx))),
+                                .children((0..peers.len()).map(|i| self.device((m.tailscale.session, &e.tag), &peers, i, &focus, theme, cx))),
                         ),
                     );
                 }

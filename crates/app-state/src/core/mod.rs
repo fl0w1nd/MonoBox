@@ -1,11 +1,14 @@
 //! Runtime data from the running core through StartedService and ExtendedService: traffic,
 //! outbound groups, providers and nodes with URL test delays, the clash mode, connections, log
 //! and Tailscale endpoints. Follows helperd's status: every new core process (new invocation ID,
-//! port and secret) gets a fresh session, and the data is cleared while no core runs.
+//! port and secret) gets a fresh session, and what the last process showed is cleared whenever
+//! another takes its place or none runs.
 //!
 //! The small, view-sized data is one [`Snapshot`]; connections, log lines and Tailscale have
-//! their own channels, which views borrow rather than copy. Tests, pings and Taildrop transfers
-//! run while their [`Live`] is held.
+//! their own channels, which views borrow rather than copy. Each names the [`SessionId`] its data
+//! is from, and every command and stream names the session whose data it acts on: it runs only
+//! while that session is the connected one, and ends as [`ErrorKind::Superseded`] otherwise.
+//! Tests, pings and Taildrop transfers run while their [`Live`] is held.
 
 pub mod connections;
 mod delays;
@@ -15,7 +18,7 @@ mod providers;
 pub mod tailscale;
 pub mod tools;
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -39,6 +42,31 @@ pub use providers::Provider;
 pub use tailscale::Tailscale;
 
 type Clients = (core_client::Client, core_client::ExtendedClient);
+
+/// One connection to one core process, numbered by this program; never reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SessionId(u64);
+
+struct Session {
+    id: SessionId,
+    clients: Clients,
+    /// Never sent; dropped with the session, which ends every [`Ended`] taken from it.
+    end: watch::Sender<()>,
+}
+
+/// Resolves once the session it was taken from is no longer the connected one.
+struct Ended(watch::Receiver<()>);
+
+impl Ended {
+    /// Runs `task` until it finishes or the session ends, which gives [`ErrorKind::Superseded`].
+    async fn guard<T>(mut self, task: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+        tokio::select! {
+            biased;
+            _ = self.0.changed() => Err(ErrorKind::Superseded.into()),
+            result = task => result,
+        }
+    }
+}
 
 const RETRY: Duration = Duration::from_secs(1);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -97,6 +125,8 @@ impl<T> Drop for Live<T> {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
+    /// The session the data is from; `None` while none is connected.
+    pub session: Option<SessionId>,
     /// `None` until the first sample arrives.
     pub traffic: Option<Traffic>,
     /// Recent samples, oldest first, at most [`HISTORY`].
@@ -108,8 +138,8 @@ pub struct Snapshot {
     pub outbounds: Vec<Item>,
     /// `None` when the profile defines fewer than two modes (no `clash_mode` rules).
     pub modes: Option<Modes>,
-    /// Groups and node lists with URL test requests in flight.
-    pub testing: BTreeSet<String>,
+    /// Groups and node lists with URL test requests in flight, with the request each waits for.
+    pub testing: BTreeMap<String, u64>,
     /// When the core started, in Unix milliseconds.
     pub started_at: Option<i64>,
 }
@@ -187,6 +217,20 @@ struct Local {
     /// Taildrop sends still running, by id.
     outgoing_transfer_tasks: HashMap<u64, AbortHandle>,
     last_send: u64,
+    last_test: u64,
+    /// The connected session.
+    session: Option<Session>,
+}
+
+impl Local {
+    /// The clients of `session` while it is the connected one, and its end.
+    fn clients(&self, session: Option<SessionId>) -> Result<(Clients, Ended), Error> {
+        match (&self.session, session) {
+            (Some(current), Some(id)) if current.id == id => Ok((current.clients.clone(), Ended(current.end.subscribe()))),
+            (None, None) => Err(not_running()),
+            _ => Err(ErrorKind::Superseded.into()),
+        }
+    }
 }
 
 struct Shared {
@@ -236,20 +280,58 @@ impl Shared {
         });
     }
 
-    /// Stops the sends and forgets what Tailscale showed.
-    fn clear_tailscale(&self) {
-        for (_, send) in self.local.lock().unwrap().outgoing_transfer_tasks.drain() {
+    fn clients(&self, session: Option<SessionId>) -> Result<(Clients, Ended), Error> {
+        self.local.lock().unwrap().clients(session)
+    }
+
+    /// Ends the connected session, forgets everything its core process showed and stops what ran
+    /// with it.
+    fn reset(&self) {
+        let mut local = self.local.lock().unwrap();
+        local.session = None;
+        for (_, send) in local.outgoing_transfer_tasks.drain() {
             send.abort();
         }
+        local.delays = Delays::default();
+        self.snapshot.send_replace(Snapshot::default());
+        self.connections.send_modify(Connections::reset);
+        self.logs.send_modify(Logs::reset);
         self.tailscale.send_replace(Tailscale::default());
     }
 
-    fn retest(&self, key: &str, tags: &BTreeSet<String>) {
-        let now = crate::format::now_ms() / 1000;
+    /// Makes `session` the connected one; the data that follows is its.
+    fn connected(&self, session: Session) {
         let mut local = self.local.lock().unwrap();
+        let id = session.id;
+        local.session = Some(session);
+        self.snapshot.send_modify(|s| s.session = Some(id));
+        self.connections.send_modify(|c| c.session = Some(id));
+        self.logs.send_modify(|l| l.session = Some(id));
+    }
+
+    /// Starts a URL test of `key` on `session`: forgets the delays of the tags `plan` picks from
+    /// what the session shows and marks `key` testing. Returns the clients, the request that ends
+    /// the mark, and the rest of the plan.
+    fn start_test<R>(
+        &self,
+        session: Option<SessionId>,
+        key: &str,
+        plan: impl FnOnce(&Snapshot) -> (BTreeSet<String>, R),
+    ) -> Result<((Clients, Ended), u64, R), Error> {
+        let mut local = self.local.lock().unwrap();
+        let clients = local.clients(session)?;
+        let (tags, rest) = plan(&self.snapshot.borrow());
+        Ok((clients, self.retest(&mut local, key, &tags), rest))
+    }
+
+    /// Marks `key` testing and forgets the delays of `tags`; returns the request that ends it.
+    fn retest(&self, local: &mut Local, key: &str, tags: &BTreeSet<String>) -> u64 {
+        let now = crate::format::now_ms() / 1000;
         local.delays.retest(tags.iter().cloned(), now);
+        local.last_test += 1;
+        let request = local.last_test;
         self.snapshot.send_modify(|s| {
-            s.testing.insert(key.to_owned());
+            s.testing.insert(key.to_owned(), request);
             for item in s.groups.iter_mut().flat_map(|g| g.items.iter_mut())
                 .chain(s.providers.iter_mut().flat_map(|p| p.items.iter_mut()))
                 .chain(s.outbounds.iter_mut())
@@ -258,12 +340,17 @@ impl Shared {
                 item.delay = None;
             }
         });
+        request
+    }
+
+    /// Ends `key`'s testing mark if `request` is the test it waits for.
+    fn tested(&self, key: &str, request: u64) {
+        self.snapshot.send_if_modified(|s| s.testing.get(key) == Some(&request) && s.testing.remove(key).is_some());
     }
 }
 
 pub struct Core {
     shared: Arc<Shared>,
-    client: watch::Receiver<Option<Clients>>,
     runtime: Handle,
 }
 
@@ -277,26 +364,12 @@ impl Core {
             tailscale: watch::channel(Tailscale::default()).0,
             local: Default::default(),
         });
-        let (client_tx, client) = watch::channel(None);
-        runtime.spawn(follow(connection, shared.clone(), client_tx));
-        Self { shared, client, runtime: runtime.clone() }
+        runtime.spawn(follow(connection, shared.clone()));
+        Self { shared, runtime: runtime.clone() }
     }
 
     pub fn snapshot(&self) -> watch::Receiver<Snapshot> {
         self.shared.snapshot.subscribe()
-    }
-
-    /// Whether calls reach a core now: a session with it is connected.
-    pub fn reachable(&self) -> watch::Receiver<bool> {
-        let (tx, rx) = watch::channel(self.client.borrow().is_some());
-        let mut client = self.client.clone();
-        self.runtime.spawn(async move {
-            while client.changed().await.is_ok() && !tx.is_closed() {
-                let reachable = client.borrow_and_update().is_some();
-                tx.send_if_modified(|current| std::mem::replace(current, reachable) != reachable);
-            }
-        });
-        rx
     }
 
     /// Borrow, don't clone: it can hold a thousand connections and changes every second.
@@ -313,164 +386,141 @@ impl Core {
         self.shared.tailscale.subscribe()
     }
 
-    pub fn close_connection(&self, id: String) -> impl Future<Output = Result<(), Error>> + 'static {
-        let call = self.call(move |mut c| async move { c.close_connection(proto::CloseConnectionRequest { id }).await });
+    pub fn close_connection(&self, session: Option<SessionId>, id: String) -> impl Future<Output = Result<(), Error>> + 'static {
+        let call = self.call(session, move |mut c| async move { c.close_connection(proto::CloseConnectionRequest { id }).await });
         async move { call.await.map(drop) }
     }
 
-    pub fn close_all_connections(&self) -> impl Future<Output = Result<(), Error>> + 'static {
-        let call = self.call(|mut c| async move { c.close_all_connections(()).await });
+    pub fn close_all_connections(&self, session: Option<SessionId>) -> impl Future<Output = Result<(), Error>> + 'static {
+        let call = self.call(session, |mut c| async move { c.close_all_connections(()).await });
         async move { call.await.map(drop) }
     }
 
-    /// Empties the core's log buffer, then the lines here once the core has done so. The log
+    /// Empties the core's log buffer, then the lines here if they are still `session`'s. The log
     /// stream's reset clears them too; the core drops it when the stream falls behind.
-    pub fn clear_logs(&self) -> impl Future<Output = Result<(), Error>> + 'static {
-        let call = self.call(|mut c| async move { c.clear_logs(()).await });
+    pub fn clear_logs(&self, session: Option<SessionId>) -> impl Future<Output = Result<(), Error>> + 'static {
+        let call = self.call(session, |mut c| async move { c.clear_logs(()).await });
         let shared = self.shared.clone();
         async move {
             call.await?;
-            shared.logs.send_modify(Logs::clear);
+            shared.logs.send_if_modified(|l| l.session == session && l.clear());
             Ok(())
         }
     }
 
-    pub fn select(&self, group: String, item: String) -> impl Future<Output = Result<(), Error>> + 'static {
+    pub fn select(&self, session: Option<SessionId>, group: String, item: String) -> impl Future<Output = Result<(), Error>> + 'static {
         let request = proto::SelectOutboundRequest { group_tag: group, outbound_tag: item };
-        let call = self.call(move |mut c| async move { c.select_outbound(request).await });
+        let call = self.call(session, move |mut c| async move { c.select_outbound(request).await });
         async move { call.await.map(drop) }
     }
 
     /// Tests a group's members (or a single outbound). Returns once the core has started the
     /// test; delays arrive with the group updates.
-    pub fn url_test(&self, tag: String) -> impl Future<Output = Result<(), Error>> + 'static {
-        let shared = self.shared.clone();
-        // A group's test covers its members, and the group's own delay is its pick's.
-        let mut tested = BTreeSet::from([tag.clone()]);
-        if let Some(group) = shared.snapshot.borrow().groups.iter().find(|g| g.tag == tag) {
-            tested.extend(group.items.iter().map(|i| i.tag.clone()));
-        }
-        shared.retest(&tag, &tested);
+    pub fn url_test(&self, session: Option<SessionId>, tag: String) -> impl Future<Output = Result<(), Error>> + 'static {
+        let started = self.shared.start_test(session, &tag, |s| {
+            // A group's test covers its members, and the group's own delay is its pick's.
+            let mut tested = BTreeSet::from([tag.clone()]);
+            if let Some(group) = s.groups.iter().find(|g| g.tag == tag) {
+                tested.extend(group.items.iter().map(|i| i.tag.clone()));
+            }
+            (tested, ())
+        });
         let request = proto::UrlTestRequest { outbound_tag: tag.clone() };
-        let call = self.call(move |mut c| async move { c.url_test(request).await });
-        async move {
-            let result = call.await;
-            shared.snapshot.send_modify(|s| {
-                s.testing.remove(&tag);
-            });
-            result.map(drop)
-        }
+        self.test(started, tag, move |(mut c, _), ()| async move { c.url_test(request).await })
     }
 
-    pub fn update_provider(&self, tag: String) -> impl Future<Output = Result<(), Error>> + 'static {
-        let call = self.call_extended(move |mut c| async move { c.update_outbound_provider(proto::OutboundProviderRequest { tag }).await });
+    pub fn update_provider(&self, session: Option<SessionId>, tag: String) -> impl Future<Output = Result<(), Error>> + 'static {
+        let call = self.call_extended(session, move |mut c| async move { c.update_outbound_provider(proto::OutboundProviderRequest { tag }).await });
         async move { call.await.map(drop) }
     }
 
     /// Tests each node; streams supply the delays.
-    pub fn test_nodes(&self, key: String, tags: Vec<String>) -> impl Future<Output = Result<(), Error>> + 'static {
-        let shared = self.shared.clone();
-        shared.retest(&key, &tags.iter().cloned().collect());
-        let call = self.call(move |client| url_test_each(client, tags));
-        async move {
-            let result = call.await;
-            shared.snapshot.send_modify(|s| { s.testing.remove(&key); });
-            result
-        }
+    pub fn test_nodes(&self, session: Option<SessionId>, key: String, tags: Vec<String>) -> impl Future<Output = Result<(), Error>> + 'static {
+        let started = self.shared.start_test(session, &key, |_| (tags.iter().cloned().collect(), tags));
+        self.test(started, key, |(client, _), tags| url_test_each(client, tags))
     }
 
     /// Tests every outbound group and its members without testing shared nodes twice.
-    pub fn url_test_all(&self) -> impl Future<Output = Result<(), Error>> + 'static {
-        let shared = self.shared.clone();
-        let (urltests, leaves, retested) = groups::plan_test_all(&shared.snapshot.borrow().groups);
-        shared.retest(groups::ALL_GROUPS_TEST, &retested);
-        let call = self.call(move |client| url_test_each(client, urltests.into_iter().chain(leaves)));
-        async move {
-            let result = call.await;
-            shared.snapshot.send_modify(|s| {
-                s.testing.remove(groups::ALL_GROUPS_TEST);
-            });
-            result
-        }
+    pub fn url_test_all(&self, session: Option<SessionId>) -> impl Future<Output = Result<(), Error>> + 'static {
+        let started = self.shared.start_test(session, groups::ALL_GROUPS_TEST, |s| {
+            let (urltests, leaves, retested) = groups::plan_test_all(&s.groups);
+            (retested, urltests.into_iter().chain(leaves).collect::<Vec<_>>())
+        });
+        self.test(started, groups::ALL_GROUPS_TEST.to_owned(), |(client, _), tags| url_test_each(client, tags))
     }
 
-    pub fn set_mode(&self, mode: String) -> impl Future<Output = Result<(), Error>> + 'static {
+    /// Runs a URL test [`Shared::start_test`] started, then ends its mark.
+    fn test<R, F, Fut>(&self, started: Result<((Clients, Ended), u64, R), Error>, key: String, run: F) -> impl Future<Output = Result<(), Error>> + 'static
+    where
+        R: Send + 'static,
+        F: FnOnce(Clients, R) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<tonic::Response<()>, tonic::Status>> + Send,
+    {
+        let shared = self.shared.clone();
+        let task = self.runtime.spawn(async move {
+            let ((clients, ended), request, rest) = started?;
+            let result = ended.guard(async { run(clients, rest).await.map(drop).map_err(Error::core) }).await;
+            shared.tested(&key, request);
+            result
+        });
+        async move { task.await? }
+    }
+
+    pub fn set_mode(&self, session: Option<SessionId>, mode: String) -> impl Future<Output = Result<(), Error>> + 'static {
         let request = proto::ClashMode { mode };
-        let call = self.call(move |mut c| async move { c.set_clash_mode(request).await });
+        let call = self.call(session, move |mut c| async move { c.set_clash_mode(request).await });
         async move { call.await.map(drop) }
     }
 
-    fn call<T, F, Fut>(&self, call: F) -> impl Future<Output = Result<T, Error>> + 'static
+    fn call<T, F, Fut>(&self, session: Option<SessionId>, call: F) -> impl Future<Output = Result<T, Error>> + 'static
     where
         T: Send + 'static,
         F: FnOnce(core_client::Client) -> Fut + Send + 'static,
         Fut: Future<Output = Result<tonic::Response<T>, tonic::Status>> + Send,
     {
-        self.call_with(|(client, _)| call(client))
+        self.call_with(session, |(client, _)| call(client))
     }
 
-    fn call_extended<T, F, Fut>(&self, call: F) -> impl Future<Output = Result<T, Error>> + 'static
+    fn call_extended<T, F, Fut>(&self, session: Option<SessionId>, call: F) -> impl Future<Output = Result<T, Error>> + 'static
     where
         T: Send + 'static,
         F: FnOnce(core_client::ExtendedClient) -> Fut + Send + 'static,
         Fut: Future<Output = Result<tonic::Response<T>, tonic::Status>> + Send,
     {
-        self.call_with(|(_, client)| call(client))
+        self.call_with(session, |(_, client)| call(client))
     }
 
-    fn call_with<T, F, Fut>(&self, call: F) -> impl Future<Output = Result<T, Error>> + 'static
+    fn call_with<T, F, Fut>(&self, session: Option<SessionId>, call: F) -> impl Future<Output = Result<T, Error>> + 'static
     where
         T: Send + 'static,
         F: FnOnce(Clients) -> Fut + Send + 'static,
         Fut: Future<Output = Result<tonic::Response<T>, tonic::Status>> + Send,
     {
-        let client = self.client.borrow().clone();
+        let clients = self.shared.clients(session);
         let task = self.runtime.spawn(async move {
-            let client = client.ok_or_else(not_running)?;
-            call(client).await.map(tonic::Response::into_inner).map_err(Error::core)
+            let (clients, ended) = clients?;
+            ended.guard(async { call(clients).await.map(tonic::Response::into_inner).map_err(Error::core) }).await
         });
         async move { task.await? }
     }
 
-    /// Runs `run` with this core while the returned [`Live`] is held, which shows how it ended.
-    fn live<T, F, Fut>(&self, initial: T, run: F) -> Live<T>
+    /// Runs `run` on `session` while the returned [`Live`] is held, which shows how it ended; a
+    /// stream that did not start because the session is gone ends without an error.
+    fn live<T, F, Fut>(&self, session: Option<SessionId>, initial: T, run: F) -> Live<T>
     where
         T: Ends + Send + Sync + 'static,
         F: FnOnce(Clients, watch::Sender<T>) -> Fut + Send + 'static,
         Fut: Future<Output = Result<(), Error>> + Send,
     {
-        let client = self.client.borrow().clone();
-        self.spawn_live(initial, |state| async move {
-            match client {
-                Some(client) => run(client, state).await,
-                None => Err(not_running()),
-            }
-        })
-    }
-
-    /// [`Core::live`], carried on with each core that replaces this one.
-    fn live_across<T, F, Fut>(&self, initial: T, run: F) -> Live<T>
-    where
-        T: Ends + Send + Sync + 'static,
-        F: Fn(Clients, watch::Sender<T>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<(), Error>> + Send,
-    {
-        let clients = self.client.clone();
-        self.spawn_live(initial, |state| async move { across_cores(clients, |client| run(client, state.clone())).await })
-    }
-
-    fn spawn_live<T, F, Fut>(&self, initial: T, run: F) -> Live<T>
-    where
-        T: Ends + Send + Sync + 'static,
-        F: FnOnce(watch::Sender<T>) -> Fut,
-        Fut: Future<Output = Result<(), Error>> + Send + 'static,
-    {
+        let clients = self.shared.clients(session);
         let (state, _) = watch::channel(initial);
         let sender = state.clone();
-        let run = run(state.clone());
         let task = self.runtime.spawn(async move {
-            let result = run.await;
-            sender.send_modify(|s| s.end(result.err()));
+            let result = match clients {
+                Ok((clients, ended)) => ended.guard(run(clients, sender.clone())).await,
+                Err(error) => Err(error),
+            };
+            sender.send_modify(|s| s.end(result.err().filter(|e| e.kind() != &ErrorKind::Superseded)));
         });
         Live { state, task: task.abort_handle() }
     }
@@ -498,34 +548,6 @@ async fn url_test_each(client: core_client::Client, tags: impl IntoIterator<Item
     }
 }
 
-/// Runs `run` with the core's clients, and again with each core that replaces it: when the core
-/// goes, or when `run` fails within [`RETRY`] of the core going. Waits while none runs; ends with
-/// `run`'s result otherwise.
-async fn across_cores<C, F, Fut>(mut clients: watch::Receiver<Option<C>>, run: F) -> Result<(), Error>
-where
-    C: Clone,
-    F: Fn(C) -> Fut,
-    Fut: Future<Output = Result<(), Error>>,
-{
-    let Some(mut client) = clients.borrow_and_update().clone() else { return Err(not_running()) };
-    loop {
-        let ended = tokio::select! {
-            result = run(client) => Some(result),
-            _ = clients.changed() => None,
-        };
-        if let Some(result) = ended {
-            let replaced = result.is_err() && matches!(tokio::time::timeout(RETRY, clients.changed()).await, Ok(Ok(())));
-            if !replaced {
-                return result;
-            }
-        }
-        client = match clients.wait_for(Option::is_some).await {
-            Ok(next) => next.clone().expect("waited for a client"),
-            Err(_) => return Err(not_running()),
-        };
-    }
-}
-
 fn not_running() -> Error {
     ErrorKind::CoreNotRunning.into()
 }
@@ -533,9 +555,9 @@ fn not_running() -> Error {
 /// Network tests through the core.
 impl Core {
     /// `outbound`: empty for the core's default outbound.
-    pub fn network_quality(&self, config_url: String, outbound: String, max_runtime: u32, serial: bool, http3: bool) -> Live<tools::NetworkQuality> {
+    pub fn network_quality(&self, session: Option<SessionId>, config_url: String, outbound: String, max_runtime: u32, serial: bool, http3: bool) -> Live<tools::NetworkQuality> {
         let request = proto::NetworkQualityTestRequest { config_url, outbound_tag: outbound, serial, max_runtime_seconds: max_runtime as i32, http3 };
-        self.live(tools::NetworkQuality::started(), move |(mut client, _), state| async move {
+        self.live(session, tools::NetworkQuality::started(), move |(mut client, _), state| async move {
             let mut stream = client.start_network_quality_test(request).await.map_err(Error::core)?.into_inner();
             while let Some(progress) = stream.next().await {
                 let progress = progress.map_err(Error::core)?;
@@ -546,9 +568,9 @@ impl Core {
     }
 
     /// `outbound`: empty for the core's default outbound.
-    pub fn stun(&self, server: String, outbound: String) -> Live<tools::Stun> {
+    pub fn stun(&self, session: Option<SessionId>, server: String, outbound: String) -> Live<tools::Stun> {
         let request = proto::StunTestRequest { server, outbound_tag: outbound };
-        self.live(tools::Stun::started(), move |(mut client, _), state| async move {
+        self.live(session, tools::Stun::started(), move |(mut client, _), state| async move {
             let mut stream = client.start_stun_test(request).await.map_err(Error::core)?.into_inner();
             while let Some(progress) = stream.next().await {
                 let progress = progress.map_err(Error::core)?;
@@ -562,28 +584,28 @@ impl Core {
 /// Tailscale endpoints and Taildrop.
 impl Core {
     /// `stable_id`: empty for none.
-    pub fn set_exit_node(&self, endpoint: String, stable_id: String) -> impl Future<Output = Result<(), Error>> + 'static {
+    pub fn set_exit_node(&self, session: Option<SessionId>, endpoint: String, stable_id: String) -> impl Future<Output = Result<(), Error>> + 'static {
         let request = proto::SetTailscaleExitNodeRequest { endpoint_tag: endpoint, stable_id };
-        let call = self.call(move |mut c| async move { c.set_tailscale_exit_node(request).await });
+        let call = self.call(session, move |mut c| async move { c.set_tailscale_exit_node(request).await });
         async move { call.await.map(drop) }
     }
 
-    pub fn tailscale_logout(&self, endpoint: String) -> impl Future<Output = Result<(), Error>> + 'static {
+    pub fn tailscale_logout(&self, session: Option<SessionId>, endpoint: String) -> impl Future<Output = Result<(), Error>> + 'static {
         let request = proto::TailscaleLogoutRequest { endpoint_tag: endpoint };
-        let call = self.call(move |mut c| async move { c.tailscale_logout(request).await });
+        let call = self.call(session, move |mut c| async move { c.tailscale_logout(request).await });
         async move { call.await.map(drop) }
     }
 
-    pub fn set_force_relay(&self, enabled: bool) -> impl Future<Output = Result<(), Error>> + 'static {
+    pub fn set_force_relay(&self, session: Option<SessionId>, enabled: bool) -> impl Future<Output = Result<(), Error>> + 'static {
         let request = proto::SetTailscaleForceRelayRequest { enabled };
-        let call = self.call_extended(move |mut c| async move { c.set_tailscale_force_relay(request).await });
+        let call = self.call_extended(session, move |mut c| async move { c.set_tailscale_force_relay(request).await });
         async move { call.await.map(drop) }
     }
 
     /// Pings `address` through endpoint `endpoint` once a second.
-    pub fn ping(&self, endpoint: String, address: String) -> Live<tailscale::Ping> {
+    pub fn ping(&self, session: Option<SessionId>, endpoint: String, address: String) -> Live<tailscale::Ping> {
         let request = proto::TailscalePingRequest { endpoint_tag: endpoint, peer_ip: address };
-        self.live(tailscale::Ping::started(), move |(mut client, _), state| async move {
+        self.live(session, tailscale::Ping::started(), move |(mut client, _), state| async move {
             let mut stream = client.start_tailscale_ping(request).await.map_err(Error::core)?.into_inner();
             while let Some(reply) = stream.next().await {
                 let reply = reply.map_err(Error::core)?;
@@ -593,55 +615,52 @@ impl Core {
         })
     }
 
-    /// Follows the inbox on this core and on the cores that replace it.
-    pub fn taildrop_inbox(&self, endpoint: String) -> Live<tailscale::Inbox> {
+    pub fn taildrop_inbox(&self, session: Option<SessionId>, endpoint: String) -> Live<tailscale::Inbox> {
         let request = proto::SubscribeTaildropInboxRequest { endpoint_tag: endpoint };
-        self.live_across(tailscale::Inbox::default(), move |(mut client, _), state| {
-            let request = request.clone();
-            async move {
-                let mut stream = client.subscribe_taildrop_inbox(request).await.map_err(Error::core)?.into_inner();
-                while let Some(inbox) = stream.next().await {
-                    let inbox = inbox.map_err(Error::core)?;
-                    state.send_modify(|s| s.apply(inbox));
-                }
-                Ok(())
+        self.live(session, tailscale::Inbox::default(), move |(mut client, _), state| async move {
+            let mut stream = client.subscribe_taildrop_inbox(request).await.map_err(Error::core)?.into_inner();
+            while let Some(inbox) = stream.next().await {
+                let inbox = inbox.map_err(Error::core)?;
+                state.send_modify(|s| s.apply(inbox));
             }
+            Ok(())
         })
     }
 
     /// The received files have been seen.
-    pub fn mark_taildrop_read(&self, endpoint: String) -> impl Future<Output = Result<(), Error>> + 'static {
+    pub fn mark_taildrop_read(&self, session: Option<SessionId>, endpoint: String) -> impl Future<Output = Result<(), Error>> + 'static {
         let request = proto::MarkTaildropInboxReadRequest { endpoint_tag: endpoint };
-        let call = self.call(move |mut c| async move { c.mark_taildrop_inbox_read(request).await });
+        let call = self.call(session, move |mut c| async move { c.mark_taildrop_inbox_read(request).await });
         async move { call.await.map(drop) }
     }
 
-    pub fn delete_taildrop_file(&self, endpoint: String, name: String) -> impl Future<Output = Result<(), Error>> + 'static {
+    pub fn delete_taildrop_file(&self, session: Option<SessionId>, endpoint: String, name: String) -> impl Future<Output = Result<(), Error>> + 'static {
         let request = proto::DeleteTaildropFileRequest { endpoint_tag: endpoint, name };
-        let call = self.call(move |mut c| async move { c.delete_taildrop_file(request).await });
+        let call = self.call(session, move |mut c| async move { c.delete_taildrop_file(request).await });
         async move { call.await.map(drop) }
     }
 
-    pub fn cancel_taildrop_receiving(&self, endpoint: String, sender_id: String, name: String) -> impl Future<Output = Result<(), Error>> + 'static {
+    pub fn cancel_taildrop_receiving(&self, session: Option<SessionId>, endpoint: String, sender_id: String, name: String) -> impl Future<Output = Result<(), Error>> + 'static {
         let request = proto::CancelTaildropReceivingRequest { endpoint_tag: endpoint, sender_id, name };
-        let call = self.call(move |mut c| async move { c.cancel_taildrop_receiving(request).await });
+        let call = self.call(session, move |mut c| async move { c.cancel_taildrop_receiving(request).await });
         async move { call.await.map(drop) }
     }
 
     /// Copies received file `name` to `path`, through a new file beside it that takes its place
     /// once complete and is removed otherwise, also when the download is dropped.
-    pub fn download_taildrop_file(&self, endpoint: String, name: String, path: PathBuf) -> Live<tailscale::Download> {
+    pub fn download_taildrop_file(&self, session: Option<SessionId>, endpoint: String, name: String, path: PathBuf) -> Live<tailscale::Download> {
         let request = proto::DownloadTaildropFileRequest { endpoint_tag: endpoint, name };
-        self.live(tailscale::Download::started(), move |(mut client, _), state| async move {
+        self.live(session, tailscale::Download::started(), move |(mut client, _), state| async move {
             download(&mut client, request, &path, &state).await?;
             state.send_modify(|s| s.done = true);
             Ok(())
         })
     }
 
-    /// Sends the regular files among `paths` to peer `peer_id` of endpoint `endpoint`, listed
-    /// in [`Tailscale::sends`] as sent to `peer`. Returns whether there was one.
-    pub fn send_files(&self, endpoint: String, peer_id: String, peer: String, paths: Vec<PathBuf>) -> bool {
+    /// Sends the regular files among `paths` to peer `peer_id` of endpoint `endpoint` on
+    /// `session`, listed in [`Tailscale::outgoing_transfers`] as sent to `peer`. Fails as
+    /// [`ErrorKind::NothingToSend`] when there is none.
+    pub fn send_files(&self, session: Option<SessionId>, endpoint: String, peer_id: String, peer: String, paths: Vec<PathBuf>) -> Result<(), Error> {
         let files: Vec<(PathBuf, String, u64)> = paths
             .into_iter()
             .filter_map(|path| {
@@ -651,10 +670,11 @@ impl Core {
             })
             .collect();
         if files.is_empty() {
-            return false;
+            return Err(ErrorKind::NothingToSend.into());
         }
         let shared = self.shared.clone();
         let mut local = shared.local.lock().unwrap();
+        let ((client, _), _) = local.clients(session)?;
         local.last_send += 1;
         let id = local.last_send;
         let session = tailscale::OutgoingTransfer {
@@ -671,20 +691,16 @@ impl Core {
             peer_stable_id: peer_id,
             files: files.iter().map(|(_, name, size)| proto::TaildropOutgoingFile { name: name.clone(), size: *size as i64 }).collect(),
         };
-        let client = self.client.borrow().clone();
         let task = {
             let shared = shared.clone();
             self.runtime.spawn(async move {
-                let result = match client {
-                    Some((client, _)) => send(client, start, files, &shared, id).await,
-                    None => Err(not_running()),
-                };
+                let result = send(client, start, files, &shared, id).await;
                 shared.local.lock().unwrap().outgoing_transfer_tasks.remove(&id);
                 shared.update_send(id, |s| s.end(result.err()));
             })
         };
         local.outgoing_transfer_tasks.insert(id, task.abort_handle());
-        true
+        Ok(())
     }
 
     /// Stops send `id` if it runs, and takes it off the list.
@@ -818,63 +834,38 @@ async fn send(mut client: core_client::Client, start: proto::TaildropSendStart, 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Target {
     invocation_id: u64,
+    /// Tells apart processes of separate helperd runs, whose invocation IDs both start at 1.
+    pid: u32,
     port: u16,
     secret: String,
 }
 
-/// What the pages follow, from helperd's status alone.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Phase {
-    /// A core to connect to.
-    Live(Target),
-    /// helperd is bringing a core up (replacing one): what the last core showed
-    /// stays until the new one reports.
-    Keep,
-    /// No core: nothing to show.
-    Empty,
-}
-
-fn phase(connection: &Connection) -> Phase {
-    let Connection::Connected { status, .. } = connection else { return Phase::Empty };
+/// The core to connect to, from helperd's status alone; `None` when there is none.
+fn target(connection: &Connection) -> Option<Target> {
+    let Connection::Connected { status, .. } = connection else { return None };
     match (status.state(), &status.api) {
         (CoreState::Running | CoreState::CheckingConfig, Some(api)) => {
-            Phase::Live(Target { invocation_id: status.invocation_id, port: api.port as u16, secret: api.secret.clone() })
+            Some(Target { invocation_id: status.invocation_id, pid: status.pid, port: api.port as u16, secret: api.secret.clone() })
         }
-        (CoreState::Replacing | CoreState::Starting, _) => Phase::Keep,
-        _ => Phase::Empty,
+        _ => None,
     }
 }
 
-async fn follow(
-    mut connection: watch::Receiver<Connection>,
-    shared: Arc<Shared>,
-    client: watch::Sender<Option<Clients>>,
-) {
-    let client = Arc::new(client);
-    let mut current = Phase::Empty;
+async fn follow(mut connection: watch::Receiver<Connection>, shared: Arc<Shared>) {
+    let mut current = None;
     let mut session: Option<JoinHandle<()>> = None;
+    let mut sessions = 0;
     loop {
-        let next = phase(&connection.borrow_and_update());
+        let next = target(&connection.borrow_and_update());
         if next != current {
             if let Some(session) = session.take() {
                 session.abort();
                 let _ = session.await;
             }
-            client.send_replace(None);
-            // The connections were the old process's.
-            shared.connections.send_modify(Connections::clear);
-            match &next {
-                Phase::Empty => {
-                    shared.snapshot.send_replace(Snapshot::default());
-                    shared.logs.send_modify(Logs::reset);
-                    shared.local.lock().unwrap().delays = Delays::default();
-                    shared.clear_tailscale();
-                }
-                Phase::Keep => shared.snapshot.send_modify(|s| s.testing.clear()),
-                Phase::Live(target) => {
-                    shared.snapshot.send_modify(|s| s.testing.clear());
-                    session = Some(tokio::spawn(run_session(target.clone(), shared.clone(), client.clone())));
-                }
+            shared.reset();
+            if let Some(target) = &next {
+                sessions += 1;
+                session = Some(tokio::spawn(run_session(target.clone(), SessionId(sessions), shared.clone())));
             }
             current = next;
         }
@@ -889,7 +880,7 @@ async fn follow(
 }
 
 /// Connects and keeps the subscriptions alive until aborted (the core went away).
-async fn run_session(target: Target, shared: Arc<Shared>, client_tx: Arc<watch::Sender<Option<Clients>>>) {
+async fn run_session(target: Target, id: SessionId, shared: Arc<Shared>) {
     let client = loop {
         match core_client::connect_services(target.port, &target.secret, CONNECT_TIMEOUT).await {
             Ok(client) => break client,
@@ -900,7 +891,7 @@ async fn run_session(target: Target, shared: Arc<Shared>, client_tx: Arc<watch::
         }
     };
     tracing::info!(invocation_id = target.invocation_id, port = target.port, "connected to core API");
-    client_tx.send_replace(Some(client.clone()));
+    shared.connected(Session { id, clients: client.clone(), end: watch::channel(()).0 });
     let (client, extended) = client;
     tokio::join!(
         started_at(client.clone(), &shared),
@@ -912,7 +903,7 @@ async fn run_session(target: Target, shared: Arc<Shared>, client_tx: Arc<watch::
         resubscribe("clash mode", || modes(client.clone(), &shared)),
         resubscribe("connections", || connections(client.clone(), &shared)),
         resubscribe("log", || log(client.clone(), &shared)),
-        resubscribe("tailscale", || tailscale_status(client.clone(), &shared)),
+        resubscribe("tailscale", || tailscale_status(client.clone(), &shared, id)),
         force_relay(extended.clone(), &shared),
     );
 }
@@ -1007,15 +998,10 @@ async fn providers(mut client: core_client::ExtendedClient, shared: &Shared) -> 
 async fn modes(mut client: core_client::Client, shared: &Shared) -> Result<(), tonic::Status> {
     let status = match client.get_clash_mode_status(()).await {
         Ok(status) => status.into_inner(),
-        Err(status) if status.code() == tonic::Code::NotFound => {
-            shared.snapshot.send_if_modified(|s| s.modes.take().is_some());
-            return Ok(());
-        }
+        Err(status) if status.code() == tonic::Code::NotFound => return Ok(()),
         Err(status) => return Err(status),
     };
     if status.mode_list.len() < 2 {
-        // The previous core's modes may still be shown.
-        shared.snapshot.send_if_modified(|s| s.modes.take().is_some());
         return Ok(());
     }
     let list = status.mode_list;
@@ -1041,22 +1027,15 @@ async fn connections(mut client: core_client::Client, shared: &Shared) -> Result
     Ok(())
 }
 
-async fn tailscale_status(mut client: core_client::Client, shared: &Shared) -> Result<(), tonic::Status> {
-    let mut stream = match client.subscribe_tailscale_status(()).await {
-        Ok(stream) => stream.into_inner(),
-        Err(status) => {
-            // The previous core's endpoints may still be shown.
-            if status.code() == tonic::Code::Unimplemented {
-                shared.tailscale.send_if_modified(|t| !std::mem::take(&mut t.endpoints).is_empty());
-            }
-            return Err(status);
-        }
-    };
+/// The status names session `id` from its first update on.
+async fn tailscale_status(mut client: core_client::Client, shared: &Shared, id: SessionId) -> Result<(), tonic::Status> {
+    let mut stream = client.subscribe_tailscale_status(()).await?.into_inner();
     while let Some(update) = stream.next().await {
         let endpoints = tailscale::endpoints(update?);
         shared.tailscale.send_if_modified(|t| {
-            let changed = t.endpoints != endpoints;
+            let changed = t.session != Some(id) || t.endpoints != endpoints;
             if changed {
+                t.session = Some(id);
                 t.endpoints = endpoints;
             }
             changed
@@ -1075,7 +1054,6 @@ async fn force_relay(mut client: core_client::ExtendedClient, shared: &Shared) {
         }
     };
     if !offered {
-        shared.tailscale.send_if_modified(|t| t.force_relay.take().is_some());
         return;
     }
     resubscribe("force relay", || {
@@ -1105,49 +1083,6 @@ async fn log(mut client: core_client::Client, shared: &Shared) -> Result<(), ton
 mod tests {
     use super::*;
     use helper_api::proto as helper_proto;
-
-    #[tokio::test(start_paused = true)]
-    async fn a_stream_across_cores_carries_on_with_the_core_that_replaces_its_own() {
-        let (tx, rx) = watch::channel(None::<u32>);
-        assert_eq!(across_cores(rx.clone(), |_| async { Ok(()) }).await, Err(not_running()));
-
-        // Core 1 fails as it goes; core 2 ends cleanly.
-        tx.send_replace(Some(1));
-        let runs = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let replace = {
-            let tx = tx.clone();
-            async move {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                tx.send_replace(None);
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                tx.send_replace(Some(2));
-            }
-        };
-        let (result, ()) = tokio::join!(
-            across_cores(rx.clone(), |core| {
-                runs.lock().unwrap().push(core);
-                async move { if core == 1 { Err(Error::other("gone")) } else { Ok(()) } }
-            }),
-            replace,
-        );
-        assert_eq!(result, Ok(()));
-        assert_eq!(*runs.lock().unwrap(), [1, 2]);
-
-        // A failure with the core staying is the result.
-        let result = across_cores(rx.clone(), |_| async { Err(Error::other("refused")) }).await;
-        assert_eq!(result, Err(Error::other("refused")));
-
-        // A stream still running moves to the next core.
-        let replace = async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            tx.send_replace(Some(3));
-        };
-        let (result, ()) = tokio::join!(
-            across_cores(rx, |core| async move { if core == 3 { Ok(()) } else { std::future::pending().await } }),
-            replace,
-        );
-        assert_eq!(result, Ok(()));
-    }
 
     #[tokio::test]
     async fn a_partial_download_takes_a_new_name_and_goes_unless_finished() {
@@ -1196,15 +1131,19 @@ mod tests {
         assert!(Snapshot::default().static_nodes().is_empty());
     }
 
-    #[test]
-    fn retesting_clears_all_views_and_streams_share_the_last_delay() {
-        let shared = Arc::new(Shared {
+    fn shared() -> Shared {
+        Shared {
             snapshot: watch::channel(Snapshot::default()).0,
             connections: watch::channel(Connections::default()).0,
             logs: watch::channel(Logs::default()).0,
             tailscale: watch::channel(Tailscale::default()).0,
             local: Default::default(),
-        });
+        }
+    }
+
+    #[test]
+    fn retesting_clears_all_views_and_streams_share_the_last_delay() {
+        let shared = shared();
         let node = proto::GroupItem { tag: "node".into(), r#type: "trojan".into(), url_test_delay: 42, url_test_time: 1 };
         shared.set_groups(vec![proto::Group { items: vec![node.clone()], ..Default::default() }]);
         shared.set_providers(vec![proto::OutboundProviderStatus {
@@ -1217,23 +1156,76 @@ mod tests {
             assert_eq!(snapshot.providers[0].items[0].delay, Some(42));
             assert_eq!(snapshot.outbounds[0].delay, Some(42));
         }
-        shared.retest("nodes", &BTreeSet::from(["node".into()]));
+        retest(&shared, "nodes", &["node"]);
         shared.set_outbounds(vec![node]);
         let snapshot = shared.snapshot.borrow();
-        assert!(snapshot.testing.contains("nodes"));
+        assert!(snapshot.testing.contains_key("nodes"));
         assert_eq!(snapshot.groups[0].items[0].delay, None);
         assert_eq!(snapshot.providers[0].items[0].delay, None);
         assert_eq!(snapshot.outbounds[0].delay, None);
     }
 
+    fn retest(shared: &Shared, key: &str, tags: &[&str]) -> u64 {
+        let mut local = shared.local.lock().unwrap();
+        shared.retest(&mut local, key, &tags.iter().map(|t| t.to_string()).collect())
+    }
+
+    #[test]
+    fn a_test_ends_only_its_own_mark() {
+        let shared = shared();
+        let first = retest(&shared, "nodes", &[]);
+        let second = retest(&shared, "nodes", &[]);
+        shared.tested("nodes", first);
+        assert!(shared.snapshot.borrow().testing.contains_key("nodes"));
+        shared.tested("nodes", second);
+        assert!(shared.snapshot.borrow().testing.is_empty());
+    }
+
+    #[test]
+    fn a_new_core_process_starts_from_nothing() {
+        let shared = shared();
+        let node = proto::GroupItem { tag: "node".into(), r#type: "trojan".into(), url_test_delay: 42, url_test_time: 1 };
+        shared.set_groups(vec![proto::Group { items: vec![node.clone()], ..Default::default() }]);
+        let test = retest(&shared, "nodes", &[]);
+        shared.snapshot.send_modify(|s| s.started_at = Some(1));
+        shared.logs.send_modify(|l| l.set_configured_level(logs::Level::Info));
+        shared.reset();
+        assert_eq!(*shared.snapshot.borrow(), Snapshot::default());
+        assert_eq!(shared.logs.borrow().configured_level, None);
+        // The old process's test ends no mark of the new one.
+        let again = retest(&shared, "nodes", &[]);
+        shared.tested("nodes", test);
+        assert!(shared.snapshot.borrow().testing.contains_key("nodes"));
+        shared.tested("nodes", again);
+        // The delay the old process measured is not carried over.
+        shared.set_groups(vec![proto::Group { items: vec![proto::GroupItem { url_test_delay: 0, url_test_time: 0, ..node }], ..Default::default() }]);
+        assert_eq!(shared.snapshot.borrow().groups[0].items[0].delay, None);
+    }
+
     #[tokio::test]
-    async fn clearing_without_a_connected_core_keeps_the_lines() {
+    async fn a_command_runs_only_on_the_session_it_names() {
         let (_connection_tx, connection) = watch::channel(Connection::Connecting);
         let core = Core::spawn(&tokio::runtime::Handle::current(), connection);
-        let line = proto::log::Message { level: proto::LogLevel::Info as i32, message: "kept".into() };
-        core.shared.logs.send_modify(|l| l.apply(proto::Log { reset: true, messages: vec![line] }));
-        assert!(core.clear_logs().await.is_err());
-        assert_eq!(core.logs().borrow().lines().len(), 1);
+        let kind = |result: Result<(), Error>| result.unwrap_err().kind().clone();
+        assert_eq!(kind(core.clear_logs(None).await), ErrorKind::CoreNotRunning);
+        assert_eq!(kind(core.clear_logs(Some(SessionId(1))).await), ErrorKind::Superseded);
+        assert_eq!(kind(core.url_test(Some(SessionId(1)), "a".into()).await), ErrorKind::Superseded);
+        assert!(core.snapshot().borrow().testing.is_empty());
+        // A stream on a session that is gone ends without an error.
+        let live = core.ping(Some(SessionId(1)), "ts".into(), "100.64.0.1".into());
+        let ping = live.subscribe().wait_for(|p| !p.running).await.unwrap().clone();
+        assert_eq!(ping.error, None);
+    }
+
+    #[tokio::test]
+    async fn work_on_a_session_stops_when_the_session_ends() {
+        let (end, _) = watch::channel(());
+        assert_eq!(Ended(end.subscribe()).guard(async { Ok(1) }).await.unwrap(), 1);
+        let pending = tokio::spawn(Ended(end.subscribe()).guard(std::future::pending::<Result<(), Error>>()));
+        let ready = Ended(end.subscribe());
+        drop(end);
+        assert_eq!(pending.await.unwrap().unwrap_err().kind(), &ErrorKind::Superseded);
+        assert_eq!(ready.guard(async { Ok(1) }).await.unwrap_err().kind(), &ErrorKind::Superseded);
     }
 
     fn connected(state: CoreState, api: Option<helper_proto::ApiEndpoint>) -> Connection {
@@ -1242,6 +1234,7 @@ mod tests {
             status: Box::new(helper_proto::Status {
                 state: state.into(),
                 invocation_id: 7,
+                pid: 70,
                 api,
                 ..Default::default()
             }),
@@ -1249,7 +1242,7 @@ mod tests {
     }
 
     #[test]
-    fn phase_follows_core_state_and_api_availability() {
+    fn the_target_follows_core_state_and_api_availability() {
         let api = helper_proto::ApiEndpoint {
             port: 9090,
             secret: "secret".into(),
@@ -1265,15 +1258,15 @@ mod tests {
         ] {
             for endpoint in [Some(api.clone()), None] {
                 let expected = match (state, endpoint.is_some()) {
-                    (CoreState::Running | CoreState::CheckingConfig, true) => Phase::Live(Target {
+                    (CoreState::Running | CoreState::CheckingConfig, true) => Some(Target {
                         invocation_id: 7,
+                        pid: 70,
                         port: 9090,
                         secret: "secret".into(),
                     }),
-                    (CoreState::Replacing | CoreState::Starting, _) => Phase::Keep,
-                    _ => Phase::Empty,
+                    _ => None,
                 };
-                assert_eq!(phase(&connected(state, endpoint)), expected);
+                assert_eq!(target(&connected(state, endpoint)), expected);
             }
         }
         for connection in [
@@ -1281,12 +1274,12 @@ mod tests {
             Connection::EndpointMissing,
             Connection::Unreachable("disconnected".into()),
         ] {
-            assert_eq!(phase(&connection), Phase::Empty);
+            assert_eq!(target(&connection), None);
         }
     }
 
     #[test]
-    fn phase_target_changes_with_invocation_id_port_or_secret() {
+    fn the_target_changes_with_invocation_id_pid_port_or_secret() {
         let original = connected(
             CoreState::Running,
             Some(helper_proto::ApiEndpoint {
@@ -1294,17 +1287,18 @@ mod tests {
                 secret: "secret".into(),
             }),
         );
-        for field in 0..3 {
+        for field in 0..4 {
             let mut next = original.clone();
             let Connection::Connected { status, .. } = &mut next else {
                 unreachable!()
             };
             match field {
                 0 => status.invocation_id += 1,
-                1 => status.api.as_mut().unwrap().port += 1,
+                1 => status.pid += 1,
+                2 => status.api.as_mut().unwrap().port += 1,
                 _ => status.api.as_mut().unwrap().secret.push('2'),
             }
-            assert_ne!(phase(&original), phase(&next));
+            assert_ne!(target(&original), target(&next));
         }
     }
 }

@@ -166,7 +166,7 @@ fn find(entries: &[Entry], (label, icon): &Key) -> Option<usize> {
 /// Picking a node or a profile, copying, closing connections and the window rows close the menu;
 /// a speed test keeps it open to show the delays as they arrive.
 fn closes(action: &Action) -> bool {
-    !matches!(action, Action::UrlTest(_))
+    !matches!(action, Action::UrlTest { .. })
 }
 
 /// Runs `action`, and closes the menu after one that [`closes`] it, or after a row without one.

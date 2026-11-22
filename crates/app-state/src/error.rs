@@ -47,6 +47,8 @@ pub enum ErrorKind {
     Incomplete,
     /// The app runs without the helper and core it installs.
     NotShipped,
+    /// The request was for a core session that is no longer the connected one; it did not run.
+    Superseded,
     Other,
 }
 
@@ -101,6 +103,7 @@ impl Error {
             K::NothingToSend => "没有可发送的文件".into(),
             K::Incomplete => "文件不完整".into(),
             K::NotShipped => crate::installer::NOT_SHIPPED.into(),
+            K::Superseded => "核心已更换".into(),
             K::Other => return None,
         })
     }
@@ -186,6 +189,7 @@ impl fmt::Display for Error {
             K::NothingToSend => f.write_str("no regular files to send"),
             K::Incomplete => f.write_str("incomplete file"),
             K::NotShipped => f.write_str("the helper is not shipped with this build"),
+            K::Superseded => f.write_str("the core session changed"),
             K::Other => f.write_str("error"),
         }
     }

@@ -140,6 +140,8 @@ impl Line {
 
 #[derive(Debug, Clone, Default)]
 pub struct Logs {
+    /// The session the lines are from; `None` while none is connected.
+    pub session: Option<super::SessionId>,
     lines: VecDeque<Arc<Line>>,
     next_seq: u64,
     /// Changes with every change.
@@ -171,15 +173,23 @@ impl Logs {
         self.version += 1;
     }
 
-    pub fn clear(&mut self) {
+    /// Empties the lines; returns whether there were any.
+    pub fn clear(&mut self) -> bool {
+        if self.lines.is_empty() {
+            return false;
+        }
         self.lines.clear();
         self.epoch += 1;
         self.version += 1;
+        true
     }
 
     /// Forgets everything about the last core.
     pub fn reset(&mut self) {
-        self.clear();
+        self.session = None;
+        self.lines.clear();
+        self.epoch += 1;
+        self.version += 1;
         self.configured_level = None;
     }
 

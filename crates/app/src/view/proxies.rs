@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use app_state::core::groups::{self, ALL_GROUPS_TEST, DelayReadout, GroupOrder};
-use app_state::core::{Group, Item, Snapshot};
+use app_state::core::{Group, Item, SessionId, Snapshot};
 use app_state::format;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -115,8 +115,8 @@ impl ProxiesView {
 
     fn master_card(&self, runtime: &Snapshot, active_ix: usize, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let count = runtime.groups.len();
-        let testing_all = runtime.testing.contains(ALL_GROUPS_TEST);
-        let model = self.model.clone();
+        let testing_all = runtime.testing.contains_key(ALL_GROUPS_TEST);
+        let (model, session) = (self.model.clone(), runtime.session);
         let test_all = action_button("url-test-all", cx)
             .xsmall()
             .h(px(26.))
@@ -126,7 +126,7 @@ impl ProxiesView {
             .label("全部测速")
             .loading(testing_all)
             .disabled_raised(testing_all)
-            .on_click(move |_, _, cx| model.update(cx, |m, cx| m.url_test_all_groups(cx)));
+            .on_click(move |_, _, cx| model.update(cx, |m, cx| m.url_test_all_groups(session, cx)));
 
         let header = h_flex()
             .h(px(44.))
@@ -312,8 +312,8 @@ impl ProxiesView {
 
     fn detail_card(&self, runtime: &Snapshot, g: &Group, columns: u16, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let (icon, color) = group_badge(&g.kind);
-        let testing = runtime.testing.contains(&g.tag) || runtime.testing.contains(ALL_GROUPS_TEST);
-        let test_model = self.model.clone();
+        let testing = runtime.testing.contains_key(&g.tag) || runtime.testing.contains_key(ALL_GROUPS_TEST);
+        let (test_model, session) = (self.model.clone(), runtime.session);
         let test_tag = g.tag.clone();
         let test = action_button("group-url-test", cx)
             .icon(Icon::new(AppIcon::Lightning).text_color(sky_color()))
@@ -321,7 +321,7 @@ impl ProxiesView {
             .accessibility_label(SharedString::from(format!("测速 {}", g.tag)))
             .loading(testing)
             .disabled_raised(testing)
-            .on_click(move |_, _, cx| test_model.update(cx, |m, cx| m.url_test(&test_tag, cx)));
+            .on_click(move |_, _, cx| test_model.update(cx, |m, cx| m.url_test(session, &test_tag, cx)));
 
         let order_ix = ORDERS.iter().position(|(o, _)| *o == self.order).unwrap_or(0);
         let sort = Segmented::new(
@@ -463,7 +463,7 @@ impl Render for ProxiesView {
         let m = self.model.read(cx);
         let theme = cx.theme();
         if m.runtime.groups.is_empty() {
-            let text = if m.runtime.traffic.is_some() { "当前配置无代理组" } else { "核心未运行" };
+            let text = if m.runtime.traffic.is_some() { "当前配置无代理组" } else { m.awaiting_core() };
             return v_flex()
                 .w_full()
                 .child(card(theme).child(div().text_sm().text_color(theme.muted_foreground).child(text)))
@@ -599,7 +599,7 @@ fn node(
             .child("—"),
     };
 
-    let (model, group_tag, item_tag) = (model.clone(), g.tag.clone(), item.tag.clone());
+    let (model, session, group_tag, item_tag) = (model.clone(), runtime.session, g.tag.clone(), item.tag.clone());
     v_flex()
         .id(id)
         .role(Role::RadioButton)
@@ -621,7 +621,7 @@ fn node(
                 .hover(move |s| s.bg(hover_bg).border_color(hover_border))
                 .active(move |s| s.bg(active_bg))
                 .on_click(move |_, _, cx: &mut App| {
-                    model.update(cx, |m, cx| m.select_outbound(&group_tag, &item_tag, cx))
+                    model.update(cx, |m, cx| m.select_outbound(session, &group_tag, &item_tag, cx))
                 })
         })
         .child(
@@ -658,10 +658,11 @@ fn node(
         )
 }
 
-/// Opens a centered dialog showing `tag`'s members with search, sort and speed test.
-pub fn open_dialog(model: Entity<Model>, tag: String, window: &mut Window, cx: &mut App) {
+/// Opens a centered dialog showing `tag`'s members of core session `session` with search, sort
+/// and speed test; it closes once that session no longer reports the group.
+pub fn open_dialog(model: Entity<Model>, session: Option<SessionId>, tag: String, window: &mut Window, cx: &mut App) {
     let title = SharedString::from(tag.clone());
-    let view = cx.new(|cx| GroupDialog::new(model.clone(), tag.clone(), window, cx));
+    let view = cx.new(|cx| GroupDialog::new(model.clone(), session, tag.clone(), window, cx));
     window.open_dialog(cx, move |dialog, window, cx| {
         let kind = model
             .read(cx)
@@ -690,6 +691,7 @@ pub fn open_dialog(model: Entity<Model>, tag: String, window: &mut Window, cx: &
 
 struct GroupDialog {
     model: Entity<Model>,
+    session: Option<SessionId>,
     tag: String,
     order: GroupOrder,
     search: Entity<InputState>,
@@ -700,7 +702,7 @@ struct GroupDialog {
 }
 
 impl GroupDialog {
-    fn new(model: Entity<Model>, tag: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(model: Entity<Model>, session: Option<SessionId>, tag: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索节点").clean_on_escape());
         cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
@@ -715,6 +717,7 @@ impl GroupDialog {
         let grid = (rows as f32 * 54. + rows.saturating_sub(1) as f32 * DIALOG_GAP).min(386.);
         Self {
             model,
+            session,
             tag,
             order: GroupOrder::Default,
             search,
@@ -729,7 +732,7 @@ impl Render for GroupDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let m = self.model.read(cx);
-        let Some(g) = m.runtime.groups.iter().find(|g| g.tag == self.tag) else {
+        let Some(g) = m.runtime.groups.iter().find(|g| g.tag == self.tag).filter(|_| m.runtime.session == self.session) else {
             window.defer(cx, |window, cx| window.close_dialog(cx));
             return div().into_any_element();
         };
@@ -746,8 +749,8 @@ impl Render for GroupDialog {
             });
         }
 
-        let testing = m.runtime.testing.contains(&g.tag) || m.runtime.testing.contains(ALL_GROUPS_TEST);
-        let test_model = self.model.clone();
+        let testing = m.runtime.testing.contains_key(&g.tag) || m.runtime.testing.contains_key(ALL_GROUPS_TEST);
+        let (test_model, session) = (self.model.clone(), m.runtime.session);
         let test_tag = g.tag.clone();
         let test = action_button("dialog-url-test", cx)
             .icon(Icon::new(AppIcon::Lightning).text_color(sky_color()))
@@ -755,7 +758,7 @@ impl Render for GroupDialog {
             .accessibility_label(SharedString::from(format!("测速 {}", g.tag)))
             .loading(testing)
             .disabled_raised(testing)
-            .on_click(move |_, _, cx| test_model.update(cx, |m, cx| m.url_test(&test_tag, cx)));
+            .on_click(move |_, _, cx| test_model.update(cx, |m, cx| m.url_test(session, &test_tag, cx)));
 
         let order_ix = ORDERS.iter().position(|(o, _)| *o == self.order).unwrap_or(0);
         let sort = Segmented::new(

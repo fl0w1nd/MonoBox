@@ -205,6 +205,8 @@ impl Usage {
 
 #[derive(Debug, Clone, Default)]
 pub struct Connections {
+    /// The session the connections are from; `None` while none is connected.
+    pub session: Option<super::SessionId>,
     by_id: HashMap<String, Connection>,
     /// Ids, newest first.
     order: Vec<String>,
@@ -311,7 +313,9 @@ impl Connections {
         self.version += 1;
     }
 
-    pub fn clear(&mut self) {
+    /// Forgets everything about the last core.
+    pub fn reset(&mut self) {
+        self.session = None;
         self.by_id.clear();
         self.order.clear();
         self.version += 1;

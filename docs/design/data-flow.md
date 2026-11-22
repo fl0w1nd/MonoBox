@@ -30,8 +30,10 @@ helper-api ──▶ app_state::Helper ──watch<Connection>──┬──▶
 ```
 
 - `Helper`、`Core` 运行在 tokio 运行时；视图只读取 watch 通道，或等待命令返回的 future。
-- `Core` 在核心状态为 `Running` 或 `CheckingConfig` 且有 `Status.api` 时按 `(invocation_id, port, secret)` 建立会话；`Starting`、`Replacing` 期间保留上一会话的数据。核心代号变化，以及停止、`Failed`、Helper 断开时，清空全部进程级数据（延迟、日志、订阅源、出站组等）；新会话建立后重新订阅，不保留旧代数据。
-- `Live<T>` 是视图按需发起的流：视图持有期间运行，丢弃或停止时取消 RPC，保留最后的结果。Taildrop 收件箱在换配置后接到新的核心上继续。Taildrop 发送不属于视图，记在 `Tailscale.outgoing_transfers`，离开页面后继续。
+- `Core` 在核心状态为 `Running` 或 `CheckingConfig` 且有 `Status.api` 时按 `(invocation_id, port, secret)` 与该进程建立会话；会话号由 GUI 分配，不复用。这一目标变化或消失时（换进程、停止、`Failed`、Helper 断开），立即清空全部进程级数据（延迟、日志、订阅源、出站组、Tailscale 等），替换期间不显示旧进程的数据；新会话建立后重新订阅。
+- 各通道的数据标明所属会话。命令与 `Live<T>` 指定其所操作数据的会话；该会话不是当前连接的会话时不执行，结果为 `Superseded`，界面不作为失败显示。
+- 界面上依附会话的状态与操作属于以会话为身份的页面（Tailscale 页以会话与端点为身份）：身份变化时页面重建，只保留用户的输入与筛选；页面只显示本会话的数据，命令带本会话。没有会话状态的界面（概览、策略组、托盘菜单）随所呈现的快照带上其会话。
+- `Live<T>` 是视图按需发起的流：视图持有期间运行，丢弃或停止时取消 RPC，保留最后的结果。Taildrop 发送不属于视图，记在 `Tailscale.outgoing_transfers`，离开页面后继续。
 
 ## 运行数据（`app-state/src/core`）
 

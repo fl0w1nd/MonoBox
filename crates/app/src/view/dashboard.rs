@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 
 use app_state::core::connections::TopBy;
-use app_state::core::{Group, Item, Modes, Provider, Rate};
+use app_state::core::{Group, Item, Modes, Provider, Rate, SessionId};
 use app_state::subscription::{Standing, SubscriptionInfo};
 use app_state::dashboard::{self, Card, GAP, LanAddress, SourceFact, SourceSummary};
 use app_state::profiles::Profile;
@@ -141,10 +141,10 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window
                 let t = traffic?;
                 rate_card("download", "download-chart", AppIcon::Download, down_color(), "下载", t.down, t.down_total, |r| r.down, &m.runtime.history, theme)
             }
-            Card::Groups => groups_card(model, &m.runtime.groups, ui.groups_scroll, theme, cx),
+            Card::Groups => groups_card(model, m.runtime.session, &m.runtime.groups, ui.groups_scroll, theme, cx),
             Card::Lan => lan_card(model, m, m.running_overrides()?, theme),
             Card::Profile => profile_card(model, m, m.selected_profile()?, ui.provider, ui.providers_scroll, theme, cx),
-            Card::Mode => mode_card(model, m.runtime.modes.as_ref()?, width, ui.mode_focus, theme, cx),
+            Card::Mode => mode_card(model, m.runtime.session, m.runtime.modes.as_ref()?, width, ui.mode_focus, theme, cx),
             Card::System => system_card(traffic.map(|t| t.memory), process::resident_memory_bytes(), theme),
             Card::Top => top_card(m, ui.top_by, height, fixed, theme, cx),
         })
@@ -355,7 +355,8 @@ fn rate_card(
 
 /// Every proxy group in one column, scrolling inside the card. The header's chevron opens the
 /// proxies page, a group opens its node selection dialog.
-fn groups_card(model: &Entity<Model>, groups: &[Group], scroll: &ScrollHandle, theme: &Theme, cx: &Context<MainView>) -> Stateful<Div> {
+/// The groups of core session `session`.
+fn groups_card(model: &Entity<Model>, session: Option<SessionId>, groups: &[Group], scroll: &ScrollHandle, theme: &Theme, cx: &Context<MainView>) -> Stateful<Div> {
     let muted = theme.muted_foreground;
     let header = h_flex()
         .h(px(HEADER))
@@ -400,7 +401,7 @@ fn groups_card(model: &Entity<Model>, groups: &[Group], scroll: &ScrollHandle, t
             .cursor_pointer()
             .hover(|s| s.bg(fill.blend(control_hover(theme))))
             .active(|s| s.bg(fill.blend(control_press(theme))))
-            .on_click(move |_, window, cx| super::proxies::open_dialog(model.clone(), tag.clone(), window, cx))
+            .on_click(move |_, window, cx| super::proxies::open_dialog(model.clone(), session, tag.clone(), window, cx))
             .child(
                 v_flex()
                     .flex_1()
@@ -747,10 +748,10 @@ fn profile_card(
 /// Tests the profile's own nodes.
 fn static_test(model: &Entity<Model>, m: &Model, nodes: &[&Item], theme: &Theme) -> AnyElement {
     let tags: Vec<String> = nodes.iter().map(|i| i.tag.clone()).collect();
-    let testing = m.runtime.testing.contains(STATIC);
-    let model = model.clone();
+    let testing = m.runtime.testing.contains_key(STATIC);
+    let (model, session) = (model.clone(), m.runtime.session);
     square_button("dashboard-static-test", "测速", AppIcon::Lightning, testing, theme)
-        .when(!testing, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.test_nodes(STATIC, STATIC_NAME, tags.clone(), cx))))
+        .when(!testing, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.test_nodes(session, STATIC, STATIC_NAME, tags.clone(), cx))))
         .into_any_element()
 }
 
@@ -884,17 +885,17 @@ fn source_section(
                 second_line(text, muted)
             };
             let tags: Vec<String> = provider.items.iter().map(|i| i.tag.clone()).collect();
-            let testing = m.runtime.testing.contains(&provider_tag);
+            let testing = m.runtime.testing.contains_key(&provider_tag);
             let test = (!tags.is_empty()).then(|| {
-                let (model, key, label) = (model.clone(), provider_tag.clone(), provider_tag.clone());
+                let (model, session, key, label) = (model.clone(), m.runtime.session, provider_tag.clone(), provider_tag.clone());
                 square_button("dashboard-provider-test", "测速", AppIcon::Lightning, testing, theme)
-                    .when(!testing, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.test_nodes(&key, &label, tags.clone(), cx))))
+                    .when(!testing, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.test_nodes(session, &key, &label, tags.clone(), cx))))
             });
-            let refresh_model = model.clone();
+            let (refresh_model, session) = (model.clone(), m.runtime.session);
             let refresh = square_button("dashboard-provider-update", "更新订阅源", AppIcon::Refresh, updating, theme)
                 .when(!updating, |el| {
                     let tag = provider_tag.clone();
-                    el.on_click(move |_, _, cx| refresh_model.update(cx, |m, cx| m.update_provider(&tag, cx)))
+                    el.on_click(move |_, _, cx| refresh_model.update(cx, |m, cx| m.update_provider(session, &tag, cx)))
                 });
             let actions = h_flex().flex_shrink_0().gap_1p5().children(test).child(refresh).into_any_element();
             let failed = provider.error.as_ref().filter(|_| !updating).map(|error| failure_strip("dashboard-provider-failure", "订阅源更新失败", error.clone(), theme));
@@ -1373,7 +1374,8 @@ fn mode_icon(mode: &str) -> Icon {
 /// The routing modes the profile defines, the selected one lit, on a card `width` wide. Up to
 /// three, or four of at least [`MODE_ROW_WIDTH`] each: one row of blocks, each icon over name.
 /// More: two rows of chips, each icon beside name.
-fn mode_card(model: &Entity<Model>, modes: &Modes, width: f32, focus: &TabFocus, theme: &Theme, cx: &App) -> Stateful<Div> {
+/// The modes of core session `session`.
+fn mode_card(model: &Entity<Model>, session: Option<SessionId>, modes: &Modes, width: f32, focus: &TabFocus, theme: &Theme, cx: &App) -> Stateful<Div> {
     let selected = sky_color();
     let (active_bg, active_border, active_icon, active_ink): (Hsla, Hsla, Hsla, Hsla) = if theme.is_dark() {
         (selected.opacity(0.18), selected.opacity(0.42), selected.blend(gpui_kit::white().opacity(0.22)), selected.blend(gpui_kit::white().opacity(0.32)))
@@ -1419,7 +1421,7 @@ fn mode_card(model: &Entity<Model>, modes: &Modes, width: f32, focus: &TabFocus,
                     return;
                 }
                 window.focus(&keys[next], cx);
-                key_model.update(cx, |m, cx| m.set_mode(&list[next], cx));
+                key_model.update(cx, |m, cx| m.set_mode(session, &list[next], cx));
             })
             .role(Role::Tab)
             .aria_label(SharedString::from(mode.clone()))
@@ -1439,7 +1441,7 @@ fn mode_card(model: &Entity<Model>, modes: &Modes, width: f32, focus: &TabFocus,
                 el.cursor_pointer()
                     .hover(|s| s.bg(fill.blend(control_hover(theme))))
                     .active(|s| s.bg(fill.blend(control_press(theme))))
-                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_mode(&value, cx)))
+                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_mode(session, &value, cx)))
             })
     });
     let across = if one_row { count.max(1) } else { count.div_ceil(2) };
@@ -1552,7 +1554,11 @@ fn wave(color: Hsla, shape: &'static Wave) -> impl IntoElement {
 fn top_card(m: &Model, top_by: TopBy, height: f32, columns: Columns, theme: &Theme, cx: &Context<MainView>) -> Stateful<Div> {
     let muted = theme.muted_foreground;
     let (count, row_height) = dashboard::fit(body_height(height), TOP_ROW_HEIGHT, TOP_ROW_GAP);
-    let rows = m.connections.borrow().top(top_by, count);
+    let rows = {
+        // Only the connections of the session whose snapshot the overview shows.
+        let table = m.connections.borrow();
+        if table.session == m.runtime.session { table.top(top_by, count) } else { Vec::new() }
+    };
     let max = rows.first().map_or(1, |u| u.total().max(1));
     let header = h_flex()
         .h(px(HEADER))

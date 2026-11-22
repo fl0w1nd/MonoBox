@@ -1,3 +1,4 @@
+use app_state::core::SessionId;
 use app_state::installer;
 use app_state::profiles::{MenuBarRate, Overrides};
 use gpui_kit::Context;
@@ -133,49 +134,52 @@ impl Model {
         self.update_settings(|s| change(&mut s.overrides), cx)
     }
 
-    pub fn select_outbound(&mut self, group: &str, item: &str, cx: &mut Context<Self>) {
-        let call = self.core.select(group.to_owned(), item.to_owned());
+    pub fn select_outbound(&mut self, session: Option<SessionId>, group: &str, item: &str, cx: &mut Context<Self>) {
+        let call = self.core.select(session, group.to_owned(), item.to_owned());
         self.report(format!("选择 {group} {item}"), call, cx);
     }
 
-    pub fn url_test(&mut self, tag: &str, cx: &mut Context<Self>) {
-        let call = self.core.url_test(tag.to_owned());
+    pub fn url_test(&mut self, session: Option<SessionId>, tag: &str, cx: &mut Context<Self>) {
+        let call = self.core.url_test(session, tag.to_owned());
         self.report(format!("测速 {tag}"), call, cx);
     }
 
     /// Tests `tags` as one batch, shown as testing under `key`.
-    pub fn test_nodes(&mut self, key: &str, label: &str, tags: Vec<String>, cx: &mut Context<Self>) {
-        let call = self.core.test_nodes(key.to_owned(), tags);
+    pub fn test_nodes(&mut self, session: Option<SessionId>, key: &str, label: &str, tags: Vec<String>, cx: &mut Context<Self>) {
+        let call = self.core.test_nodes(session, key.to_owned(), tags);
         self.report(format!("测速 {label}"), call, cx);
     }
 
-    pub fn update_provider(&mut self, tag: &str, cx: &mut Context<Self>) {
-        let call = self.core.update_provider(tag.to_owned());
+    pub fn update_provider(&mut self, session: Option<SessionId>, tag: &str, cx: &mut Context<Self>) {
+        let call = self.core.update_provider(session, tag.to_owned());
         self.report(format!("更新 {tag}"), call, cx);
     }
 
-    pub fn url_test_all_groups(&mut self, cx: &mut Context<Self>) {
-        let call = self.core.url_test_all();
+    pub fn url_test_all_groups(&mut self, session: Option<SessionId>, cx: &mut Context<Self>) {
+        let call = self.core.url_test_all(session);
         self.report("全部测速", call, cx);
     }
 
-    pub fn set_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
-        let call = self.core.set_mode(mode.to_owned());
+    pub fn set_mode(&mut self, session: Option<SessionId>, mode: &str, cx: &mut Context<Self>) {
+        let call = self.core.set_mode(session, mode.to_owned());
         self.report("切换模式", call, cx);
     }
 
-    pub fn close_connection(&mut self, id: &str, cx: &mut Context<Self>) {
-        let call = self.core.close_connection(id.to_owned());
+    /// Closes connection `id` of core session `session`.
+    pub fn close_connection(&mut self, session: Option<SessionId>, id: &str, cx: &mut Context<Self>) {
+        let call = self.core.close_connection(session, id.to_owned());
         self.report("断开", call, cx);
     }
 
-    pub fn close_all_connections(&mut self, cx: &mut Context<Self>) {
-        let call = self.core.close_all_connections();
+    /// Closes every connection of core session `session`.
+    pub fn close_all_connections(&mut self, session: Option<SessionId>, cx: &mut Context<Self>) {
+        let call = self.core.close_all_connections(session);
         self.report("全部断开", call, cx);
     }
 
-    pub fn clear_logs(&mut self, cx: &mut Context<Self>) {
-        let call = self.core.clear_logs();
+    /// Clears the log of core session `session`.
+    pub fn clear_logs(&mut self, session: Option<SessionId>, cx: &mut Context<Self>) {
+        let call = self.core.clear_logs(session);
         self.report("清空日志", call, cx);
     }
 

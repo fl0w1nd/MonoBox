@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use app_state::core::Live;
+use app_state::core::{Live, SessionId};
 use app_state::core::tailscale::{Download, Endpoint, Inbox, InboxFile, Incoming, OutgoingFileProgress, OutgoingTransfer, PING_HISTORY, Path as Route, Peer, Ping};
 use app_state::{format, paths};
 use gpui_kit::component::button::ButtonVariant;
@@ -51,8 +51,19 @@ struct Transfer {
     _settle: Task<()>,
 }
 
+/// Taildrop of the endpoint, while shown.
+struct Taildrop {
+    inbox: Followed<Inbox>,
+    /// The unread count last marked read; a mark that failed is repeated when the count changes
+    /// or Taildrop is shown again.
+    marked: Option<u32>,
+}
+
+/// One Tailscale endpoint of one core session: made again when either changes, so that what is
+/// picked here, what runs here and what the controls act on stay with that endpoint and session.
 pub struct TailscaleView {
     model: Entity<Model>,
+    session: Option<SessionId>,
     endpoint: Option<String>,
     /// The page is the one shown.
     shown: bool,
@@ -63,37 +74,43 @@ pub struct TailscaleView {
     master_focus: TabFocus,
     /// The ping to the picked device, by its stable ID.
     ping: Option<(String, Followed<Ping>)>,
-    /// Followed while Taildrop is shown.
-    inbox: Option<Followed<Inbox>>,
-    /// On Windows, the folder the selected profile names for the inbox, read when it is followed.
-    folder: Option<PathBuf>,
+    taildrop: Option<Taildrop>,
+    /// By file name.
     downloads: HashMap<String, Transfer>,
-    /// The unread count marked read while Taildrop is shown, so a mark that failed is repeated
-    /// only when Taildrop is shown again.
-    marked: Option<u32>,
+}
+
+/// What a page passes on to the page made for the same endpoint on another core session.
+pub(super) struct Carry {
+    selected: Option<Selection>,
 }
 
 impl TailscaleView {
-    pub fn new(model: Entity<Model>, _: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Entity<Model>, session: Option<SessionId>, endpoint: Option<String>, shown: bool, carry: Option<Carry>, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |this, _, cx| {
             this.sync(cx);
             cx.notify();
         })
         .detach();
-        Self {
+        let mut view = Self {
             model,
-            endpoint: None,
-            shown: false,
-            selected: None,
+            session,
+            endpoint,
+            shown,
+            selected: carry.and_then(|c| c.selected),
             master_scroll: ScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
             master_focus: TabFocus::default(),
             ping: None,
-            inbox: None,
-            folder: None,
+            taildrop: None,
             downloads: HashMap::new(),
-            marked: None,
-        }
+        };
+        view.sync(cx);
+        view
+    }
+
+    /// The core session the page shows.
+    pub fn session(&self) -> Option<SessionId> {
+        self.session
     }
 
     /// The tag of the endpoint shown.
@@ -101,26 +118,17 @@ impl TailscaleView {
         self.endpoint.as_deref()
     }
 
-    pub fn show(&mut self, tag: String, cx: &mut Context<Self>) {
-        if self.endpoint.as_deref() == Some(tag.as_str()) {
-            return;
-        }
-        self.endpoint = Some(tag);
-        self.selected = None;
-        self.ping = None;
-        self.inbox = None;
-        self.downloads.clear();
-        self.marked = None;
-        self.master_scroll.set_offset(point(px(0.), px(0.)));
-        self.detail_scroll.set_offset(point(px(0.), px(0.)));
-        self.sync(cx);
-        cx.notify();
+    pub fn is_shown(&self) -> bool {
+        self.shown
     }
 
-    /// Shows Taildrop of endpoint `tag`.
+    pub(super) fn carry(&self) -> Carry {
+        Carry { selected: self.selected.clone() }
+    }
+
+    /// Shows Taildrop.
     #[cfg(windows)]
-    pub fn show_taildrop(&mut self, tag: String, cx: &mut Context<Self>) {
-        self.show(tag, cx);
+    pub fn show_taildrop(&mut self, cx: &mut Context<Self>) {
         self.select(Selection::Taildrop, cx);
     }
 
@@ -129,6 +137,11 @@ impl TailscaleView {
             self.shown = shown;
             self.sync(cx);
         }
+    }
+
+    /// The endpoint as the page's session reports it.
+    fn endpoint_in<'a>(&self, m: &'a Model) -> Option<&'a Endpoint> {
+        m.tailscale.endpoint(self.endpoint.as_deref()?).filter(|_| m.tailscale.session == self.session)
     }
 
     fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
@@ -145,9 +158,9 @@ impl TailscaleView {
     /// the page is hidden, and drops it when its device is no longer picked or online.
     fn sync(&mut self, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
-        let endpoint = self.endpoint.as_deref().and_then(|tag| m.tailscale.endpoint(tag));
+        let endpoint = self.endpoint_in(m);
         let offered = endpoint.is_some_and(|e| e.running() && (e.has_taildrop() || m.tailscale.outgoing_transfers_of(&e.tag).next().is_some()));
-        let taildrop = self.shown && offered && self.selected == Some(Selection::Taildrop);
+        let showing = self.shown && offered && self.selected == Some(Selection::Taildrop);
         let unread = endpoint.map_or(0, |e| e.unread_files);
         let pinged_online = self.ping.as_ref().is_some_and(|(id, _)| {
             self.selected.as_ref() == Some(&Selection::Device(id.clone())) && endpoint.and_then(|e| e.peer(id)).is_some_and(|p| p.online)
@@ -160,31 +173,38 @@ impl TailscaleView {
         {
             ping.stop();
         }
-        if !taildrop {
-            self.inbox = None;
-            self.marked = None;
+        let (Some(tag), true) = (self.endpoint.clone(), showing) else {
+            self.taildrop = None;
             return;
+        };
+        if self.taildrop.is_none() {
+            let inbox = m.taildrop_inbox(self.session, &tag);
+            self.taildrop = Some(Taildrop { inbox: Followed::new(inbox, cx), marked: None });
         }
-        let Some(tag) = self.endpoint.clone() else { return };
-        if self.inbox.is_none() {
-            let live = m.taildrop_inbox(&tag);
-            self.folder = if cfg!(windows) { m.taildrop_folder(&tag) } else { None };
-            self.inbox = Some(Followed::new(live, cx));
-        }
+        let Some(taildrop) = &mut self.taildrop else { return };
         if unread == 0 {
-            self.marked = None;
-        } else if self.marked != Some(unread) {
-            self.marked = Some(unread);
-            self.model.update(cx, |m, cx| m.mark_taildrop_read(&tag, cx));
+            taildrop.marked = None;
+        } else if taildrop.marked != Some(unread) {
+            taildrop.marked = Some(unread);
+            let session = self.session;
+            self.model.update(cx, |m, cx| m.mark_taildrop_read(session, &tag, cx));
         }
     }
 
     fn retry_inbox(&mut self, cx: &mut Context<Self>) {
-        self.inbox = None;
-        self.sync(cx);
+        let Some(tag) = self.endpoint.clone() else { return };
+        if self.taildrop.is_none() {
+            return;
+        }
+        let inbox = self.model.read(cx).taildrop_inbox(self.session, &tag);
+        let inbox = Followed::new(inbox, cx);
+        if let Some(taildrop) = &mut self.taildrop {
+            taildrop.inbox = inbox;
+        }
         cx.notify();
     }
 
+    /// Starts or stops pinging `peer`.
     fn toggle_ping(&mut self, peer: &Peer, cx: &mut Context<Self>) {
         let (Some(tag), Some(address)) = (self.endpoint.clone(), peer.address()) else { return };
         if let Some((id, ping)) = &self.ping
@@ -193,7 +213,7 @@ impl TailscaleView {
         {
             ping.stop();
         } else {
-            let live = self.model.read(cx).ping(&tag, address);
+            let live = self.model.read(cx).ping(self.session, &tag, address);
             self.ping = Some((peer.stable_id.clone(), Followed::new(live, cx)));
         }
         cx.notify();
@@ -202,8 +222,9 @@ impl TailscaleView {
     /// Sends `paths` to device `stable_id` and shows the transfer.
     fn send(&mut self, stable_id: &str, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let Some(tag) = self.endpoint.clone() else { return };
-        let Some(peer) = self.model.read(cx).tailscale.endpoint(&tag).and_then(|e| e.peer(stable_id)).cloned() else { return };
-        if self.model.update(cx, |m, cx| m.send_taildrop_files(&tag, &peer, paths, cx)) {
+        let Some(peer) = self.endpoint_in(self.model.read(cx)).and_then(|e| e.peer(stable_id)).cloned() else { return };
+        let session = self.session;
+        if self.model.update(cx, |m, cx| m.send_taildrop_files(session, &tag, &peer, paths, cx)) {
             self.select(Selection::Taildrop, cx);
         }
     }
@@ -217,7 +238,7 @@ impl TailscaleView {
         .detach();
     }
 
-    /// Opens a received file with its app, copied first to a folder of its own.
+    /// Opens received file `name` with its app, copied first to a folder of its own.
     fn open_file(&mut self, name: &str, cx: &mut Context<Self>) {
         let Some(file_name) = Path::new(name).file_name() else { return };
         match paths::create_taildrop_temp_dir() {
@@ -226,15 +247,7 @@ impl TailscaleView {
         }
     }
 
-    /// Shows a received file selected in its folder in Explorer.
-    fn reveal_file(&mut self, name: &str, cx: &mut Context<Self>) {
-        let Some(path) = self.folder.as_ref().zip(Path::new(name).file_name()).map(|(folder, file)| folder.join(file)) else { return };
-        match std::fs::metadata(&path).and_then(|_| paths::reveal(&path)) {
-            Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
-            Err(error) => self.model.update(cx, |m, cx| m.show_error(format!("显示 {name}"), error, cx)),
-        }
-    }
-
+    /// Saves received file `name` where the user picks.
     fn save_file(&mut self, name: &str, cx: &mut Context<Self>) {
         let path = cx.prompt_for_new_path(&paths::downloads(), Some(name));
         let name = name.to_owned();
@@ -251,7 +264,7 @@ impl TailscaleView {
         if self.downloads.contains_key(name) {
             return;
         }
-        let live = self.model.read(cx).download_taildrop_file(&tag, name, path.clone());
+        let live = self.model.read(cx).download_taildrop_file(self.session, &tag, name, path.clone());
         let mut changes = live.subscribe();
         let key = name.to_owned();
         let settle = cx.spawn(async move |this, cx| {
@@ -291,10 +304,10 @@ impl Render for TailscaleView {
         let model = self.model.clone();
         let m = model.read(cx);
         let theme = cx.theme();
-        let Some(e) = self.endpoint.as_deref().and_then(|tag| m.tailscale.endpoint(tag)) else {
+        let Some(e) = self.endpoint_in(m) else {
             return v_flex()
                 .w_full()
-                .child(card(theme).child(div().text_sm().text_color(theme.muted_foreground).child("核心未运行")))
+                .child(card(theme).child(div().text_sm().text_color(theme.muted_foreground).child(m.awaiting_core())))
                 .into_any_element();
         };
         let band = self.band(e, m.tailscale.force_relay, theme, cx);
@@ -337,11 +350,11 @@ impl TailscaleView {
         let login = (!e.auth_url.is_empty()).then(|| {
             let url = e.auth_url.clone();
             let web = url.starts_with("https://") || url.starts_with("http://");
-            let (model, tag) = (self.model.clone(), e.tag.clone());
+            let (model, session, tag) = (self.model.clone(), self.session, e.tag.clone());
             h_flex()
                 .gap_2()
                 .child(action_button("tailscale-login-qr", cx).icon(Icon::new(AppIcon::QrCode)).label("二维码").on_click(move |_, window, cx| {
-                    open_login_code(model.clone(), tag.clone(), window, cx)
+                    open_login_code(model.clone(), session, tag.clone(), window, cx)
                 }))
                 .when(web, |el| {
                     el.child(primary_button("tailscale-login").icon(Icon::new(AppIcon::ExternalLink)).label("登录").on_click(move |_, _, cx| cx.open_url(&url)))
@@ -351,12 +364,12 @@ impl TailscaleView {
             labelled("出口节点", div().w(px(EXIT_PICKER_WIDTH)).child(self.exit_picker(e)), theme)
         });
         let relay = force_relay.filter(|_| e.running()).map(|on| {
-            let model = self.model.clone();
+            let (model, session) = (self.model.clone(), self.session);
             labelled(
                 "强制中继",
                 TactileSwitch::new("tailscale-force-relay").checked(on).accessibility_label("强制中继").on_click(move |on: &bool, _, cx| {
                     let on = *on;
-                    model.update(cx, |m, cx| m.set_force_relay(on, cx));
+                    model.update(cx, |m, cx| m.set_force_relay(session, on, cx));
                 }),
                 theme,
             )
@@ -397,13 +410,13 @@ impl TailscaleView {
         let label = e.exit_node.as_ref().map_or_else(|| "不使用".to_owned(), name);
         // The node in use stays listed after it stops offering.
         let gone = e.exit_node.as_ref().filter(|n| !e.exit_nodes().any(|p| p.stable_id == n.stable_id));
-        let (model, tag) = (self.model.clone(), e.tag.clone());
+        let (model, session, tag) = (self.model.clone(), self.session, e.tag.clone());
         Picker::new(
             "tailscale-exit-node",
             move |open, cx| picker::field("出口节点", AppIcon::Signpost, label, open, cx).into_any_element(),
             move |value, _, cx| {
                 let id = value.to_string();
-                model.update(cx, |m, cx| m.set_exit_node(&tag, &id, cx));
+                model.update(cx, |m, cx| m.set_exit_node(session, &tag, &id, cx));
             },
         )
         .title("出口节点")
@@ -808,10 +821,11 @@ impl TailscaleView {
         };
         let logout = (this_device && !e.key_auth).then(|| {
             let (model, tag, tailnet_name) = (self.model.clone(), e.tag.clone(), if e.tailnet_name.is_empty() { e.tag.clone() } else { e.tailnet_name.clone() });
+            let session = self.session;
             danger_button("tailscale-logout")
                 .icon(Icon::new(AppIcon::SignOut))
                 .label("退出登录")
-                .on_click(move |_, window, cx| confirm_logout(model.clone(), tag.clone(), tailnet_name.clone(), window, cx))
+                .on_click(move |_, window, cx| confirm_logout(model.clone(), session, tag.clone(), tailnet_name.clone(), window, cx))
                 .into_any_element()
         });
         let second = (!peer.dns_name.is_empty()).then(|| peer.dns_name.clone());
@@ -943,7 +957,8 @@ fn ping_bars(ping: &Ping) -> impl IntoElement {
         }))
 }
 
-fn confirm_logout(model: Entity<Model>, tag: String, network: String, window: &mut Window, cx: &mut App) {
+/// Logs out of endpoint `tag` on the session that reported it.
+fn confirm_logout(model: Entity<Model>, session: Option<SessionId>, tag: String, network: String, window: &mut Window, cx: &mut App) {
     window.open_alert_dialog(cx, move |alert, window, _| {
         let (model, tag) = (model.clone(), tag.clone());
         alert
@@ -956,13 +971,14 @@ fn confirm_logout(model: Entity<Model>, tag: String, network: String, window: &m
             .ok_variant(ButtonVariant::Danger)
             .cancel_text("取消")
             .on_ok(move |_, _, cx| {
-                model.update(cx, |m, cx| m.tailscale_logout(&tag, cx));
+                model.update(cx, |m, cx| m.tailscale_logout(session, &tag, cx));
                 true
             })
     });
 }
 
-fn confirm_delete(model: Entity<Model>, tag: String, names: Vec<String>, window: &mut Window, cx: &mut App) {
+/// Deletes received files `names` on the session that listed them.
+fn confirm_delete(model: Entity<Model>, session: Option<SessionId>, tag: String, names: Vec<String>, window: &mut Window, cx: &mut App) {
     let (title, description) = match names.as_slice() {
         [name] => (format!("删除“{name}”？"), "收到的文件会被删除，不能撤销。".to_owned()),
         _ => ("删除全部文件？".to_owned(), format!("{} 个收到的文件会被删除，不能撤销。", names.len())),
@@ -979,7 +995,7 @@ fn confirm_delete(model: Entity<Model>, tag: String, names: Vec<String>, window:
             .ok_variant(ButtonVariant::Danger)
             .cancel_text("取消")
             .on_ok(move |_, _, cx| {
-                model.update(cx, |m, cx| m.delete_taildrop_files(&tag, names.clone(), cx));
+                model.update(cx, |m, cx| m.delete_taildrop_files(session, &tag, names.clone(), cx));
                 true
             })
     });
@@ -988,14 +1004,14 @@ fn confirm_delete(model: Entity<Model>, tag: String, names: Vec<String>, window:
 /// Taildrop.
 impl TailscaleView {
     fn taildrop(&self, e: &Endpoint, m: &Model, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
-        let inbox = self.inbox.as_ref().map(|i| i.get().clone()).unwrap_or_default();
+        let inbox = self.taildrop.as_ref().map(|t| t.inbox.get().clone()).unwrap_or_default();
         let outgoing_transfers: Vec<&OutgoingTransfer> = m.tailscale.outgoing_transfers_of(&e.tag).collect();
-        let delete_all = (!inbox.files.is_empty()).then(|| {
-            let (model, tag, names) = (self.model.clone(), e.tag.clone(), inbox.files.iter().map(|f| f.name.clone()).collect::<Vec<_>>());
+        let delete_all = (self.taildrop.is_some() && !inbox.files.is_empty()).then(|| {
+            let (model, session, tag, names) = (self.model.clone(), self.session, e.tag.clone(), inbox.files.iter().map(|f| f.name.clone()).collect::<Vec<_>>());
             danger_button("taildrop-delete-all")
                 .icon(Icon::new(AppIcon::Delete))
                 .label("全部删除")
-                .on_click(move |_, window, cx| confirm_delete(model.clone(), tag.clone(), names.clone(), window, cx))
+                .on_click(move |_, window, cx| confirm_delete(model.clone(), session, tag.clone(), names.clone(), window, cx))
                 .into_any_element()
         });
         let header = detail_header(AppIcon::TrayArrowDown, up_color(), "Taildrop".to_owned(), None, delete_all, theme);
@@ -1039,13 +1055,13 @@ impl TailscaleView {
         let meta = if file.sender.is_empty() { amount } else { format!("{amount} · 来自 {}", file.sender) };
         let progress = file.size.map(|size| if size == 0 { 0. } else { (file.received as f32 / size as f32).min(1.) });
         let (tag, sender, name) = (tag.to_owned(), file.sender_id.clone(), file.name.clone());
-        let model = self.model.clone();
+        let (model, session) = (self.model.clone(), self.session);
         let cancel = quiet_button(("taildrop-receive", index), cx)
             .xsmall()
             .tooltip("取消接收")
             .accessibility_label("取消接收")
             .icon(Icon::new(AppIcon::Close))
-            .on_click(move |_, _, cx| model.update(cx, |m, cx| m.cancel_taildrop_receiving(&tag, &sender, &name, cx)));
+            .on_click(move |_, _, cx| model.update(cx, |m, cx| m.cancel_taildrop_receiving(session, &tag, &sender, &name, cx)));
         transfer(AppIcon::TrayArrowDown, &file.name, meta, theme.muted_foreground, Some(progress.unwrap_or(0.)), [cancel.into_any_element()], theme)
     }
 
@@ -1063,9 +1079,9 @@ impl TailscaleView {
         let actions: Vec<AnyElement> = if downloading.is_some() {
             vec![Spinner::new().color(theme.muted_foreground).with_size(px(13.)).into_any_element()]
         } else {
-            let (save, open, reveal) = (file.name.clone(), file.name.clone(), file.name.clone());
-            let (model, tag, delete) = (self.model.clone(), tag.to_owned(), file.name.clone());
-            let mut actions = vec![
+            let (model, session, tag, delete) = (self.model.clone(), self.session, tag.to_owned(), file.name.clone());
+            let (save, open) = (file.name.clone(), file.name.clone());
+            vec![
                 quiet_button(("taildrop-open", index), cx)
                     .xsmall()
                     .tooltip("打开")
@@ -1085,19 +1101,9 @@ impl TailscaleView {
                     .tooltip("删除")
                     .accessibility_label("删除")
                     .icon(Icon::new(AppIcon::Delete))
-                    .on_click(move |_, window, cx| confirm_delete(model.clone(), tag.clone(), vec![delete.clone()], window, cx))
+                    .on_click(move |_, window, cx| confirm_delete(model.clone(), session, tag.clone(), vec![delete.clone()], window, cx))
                     .into_any_element(),
-            ];
-            if self.folder.is_some() {
-                let shown = quiet_button(("taildrop-reveal", index), cx)
-                    .xsmall()
-                    .tooltip("在资源管理器中显示")
-                    .accessibility_label("在资源管理器中显示")
-                    .icon(Icon::new(AppIcon::ChooseFile))
-                    .on_click(cx.listener(move |this, _, _, cx| this.reveal_file(&reveal, cx)));
-                actions.insert(1, shown.into_any_element());
-            }
-            actions
+            ]
         };
         transfer(AppIcon::File, &file.name, meta, theme.muted_foreground, downloading, actions, theme)
     }
@@ -1140,9 +1146,10 @@ fn sent_row(send: &OutgoingTransfer, file: &OutgoingFileProgress, theme: &Theme)
     transfer(AppIcon::FileArrowUp, &file.name, meta, color, progress, std::iter::empty(), theme)
 }
 
-/// Shows the login URL of endpoint `tag` as a QR code; closes once the URL is gone.
-fn open_login_code(model: Entity<Model>, tag: String, window: &mut Window, cx: &mut App) {
-    let view = cx.new(|cx| LoginCode::new(model, tag, cx));
+/// Shows the login URL of endpoint `tag` of core session `session` as a QR code; closes once that
+/// session no longer reports the URL.
+fn open_login_code(model: Entity<Model>, session: Option<SessionId>, tag: String, window: &mut Window, cx: &mut App) {
+    let view = cx.new(|cx| LoginCode::new(model, session, tag, cx));
     window.open_dialog(cx, move |dialog, window, cx| {
         let top = centered_top(window, view.read(cx).height.get() + DIALOG_CHROME);
         dialog.title("登录").w(px(QR_SIZE + 112.)).margin_top(top).entrance(DialogEntrance::FadeSlide).child(view.clone())
@@ -1151,6 +1158,7 @@ fn open_login_code(model: Entity<Model>, tag: String, window: &mut Window, cx: &
 
 struct LoginCode {
     model: Entity<Model>,
+    session: Option<SessionId>,
     tag: String,
     /// The URL the code holds.
     url: String,
@@ -1159,15 +1167,16 @@ struct LoginCode {
 }
 
 impl LoginCode {
-    fn new(model: Entity<Model>, tag: String, cx: &mut Context<Self>) -> Self {
+    fn new(model: Entity<Model>, session: Option<SessionId>, tag: String, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
-        Self { model, tag, url: String::new(), code: None, height: Rc::new(std::cell::Cell::new(QR_SIZE + 120.)) }
+        Self { model, session, tag, url: String::new(), code: None, height: Rc::new(std::cell::Cell::new(QR_SIZE + 120.)) }
     }
 }
 
 impl Render for LoginCode {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let url = self.model.read(cx).tailscale.endpoint(&self.tag).map(|e| e.auth_url.clone()).unwrap_or_default();
+        let m = self.model.read(cx);
+        let url = m.tailscale.endpoint(&self.tag).filter(|_| m.tailscale.session == self.session).map(|e| e.auth_url.clone()).unwrap_or_default();
         if url.is_empty() {
             window.defer(cx, |window, cx| window.close_dialog(cx));
             return div().into_any_element();

@@ -16,6 +16,8 @@ const EXPIRY_NOTICE: i64 = 30 * 86_400_000;
 /// What the running core's Tailscale endpoints show, and the sends started from here.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Tailscale {
+    /// The session that reported the endpoints; `None` until one has.
+    pub session: Option<super::SessionId>,
     /// In the core's order; empty while no core runs or its profile has none.
     pub endpoints: Vec<Endpoint>,
     /// Whether peers are reached through DERP relays only, for every endpoint of the core;
@@ -264,20 +266,6 @@ impl Peer {
 
 pub(super) fn endpoints(update: proto::TailscaleStatusUpdate) -> Vec<Endpoint> {
     update.endpoints.into_iter().map(Endpoint::from_proto).collect()
-}
-
-/// The folder where Tailscale endpoint `tag` of `profile` keeps received files, when the profile
-/// names it by absolute path. The core puts any other inside its working directory, and expands
-/// `$` variables in its own environment. An endpoint without a tag is tagged by its index.
-pub fn taildrop_folder(profile: &str, tag: &str) -> Option<std::path::PathBuf> {
-    use serde_json::Value;
-    let config = singbox_config::Config::parse(profile).ok()?;
-    let (_, endpoint) = config.rest.get("endpoints")?.as_array()?.iter().enumerate().find(|(index, e)| {
-        let own = e.get("tag").and_then(Value::as_str).filter(|t| !t.is_empty());
-        e.get("type").and_then(Value::as_str) == Some("tailscale") && own.map_or_else(|| index.to_string() == tag, |own| own == tag)
-    })?;
-    let folder = endpoint.get("taildrop_directory")?.as_str()?;
-    (!folder.contains('$') && std::path::Path::new(folder).is_absolute()).then(|| folder.into())
 }
 
 /// How a ping reached the peer.
@@ -630,27 +618,5 @@ mod tests {
         assert_eq!(inbox.files[0].modified_at, Some(2000));
         assert_eq!(inbox.receiving[0].size, None);
         assert_eq!(inbox.receiving[0].received, 9);
-    }
-
-    #[test]
-    fn the_taildrop_folder_is_known_only_when_named_by_absolute_path() {
-        let absolute = if cfg!(windows) { r"D:\Taildrop" } else { "/srv/Taildrop" };
-        let profile = format!(
-            "// comment\n{}",
-            serde_json::json!({ "endpoints": [
-                { "type": "wireguard", "tag": "ts", "taildrop_directory": "/elsewhere" },
-                { "type": "tailscale", "tag": "ts", "taildrop_directory": absolute },
-                { "type": "tailscale", "taildrop_directory": absolute },
-                { "type": "tailscale", "tag": "relative", "taildrop_directory": "Taildrop" },
-                { "type": "tailscale", "tag": "variable", "taildrop_directory": format!("{absolute}$USER") },
-                { "type": "tailscale", "tag": "unset" },
-            ]})
-        );
-        assert_eq!(taildrop_folder(&profile, "ts"), Some(absolute.into()));
-        assert_eq!(taildrop_folder(&profile, "2"), Some(absolute.into()));
-        for tag in ["relative", "variable", "unset", "missing"] {
-            assert_eq!(taildrop_folder(&profile, tag), None, "{tag}");
-        }
-        assert_eq!(taildrop_folder("{", "ts"), None);
     }
 }

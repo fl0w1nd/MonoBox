@@ -3,7 +3,7 @@
 //! changed, and updating texts and marks in place otherwise. Also the text beside the macOS menu
 //! bar icon and the terminal proxy command.
 
-use crate::core::{Snapshot, Traffic};
+use crate::core::{SessionId, Snapshot, Traffic};
 use crate::format;
 use crate::helper::Health;
 use crate::profiles::{MenuBarRate, Profile, ProfileId};
@@ -147,11 +147,12 @@ pub enum Page {
 pub enum Action {
     SystemProxy(bool),
     Tun(bool),
-    Mode(String),
-    Select { group: String, item: String },
-    UrlTest(String),
+    /// Commands to the core session the menu was made from.
+    Mode { session: Option<SessionId>, mode: String },
+    Select { session: Option<SessionId>, group: String, item: String },
+    UrlTest { session: Option<SessionId>, group: String },
     Profile(ProfileId),
-    CloseConnections,
+    CloseConnections { session: Option<SessionId> },
     /// Copies [`proxy_command`] for this port.
     CopyProxyCommand(u16),
     ShowWindow,
@@ -203,6 +204,7 @@ pub fn delay_text(delay: u32) -> String {
 /// modes and the connection count appear while the running core reports them.
 pub fn menu(input: &Input) -> Vec<Entry> {
     let runtime = input.runtime;
+    let session = runtime.session;
     let mut entries = vec![Entry::Header(Header {
         status: input.status.to_owned(),
         health: input.health,
@@ -214,11 +216,11 @@ pub fn menu(input: &Input) -> Vec<Entry> {
     if !runtime.groups.is_empty() {
         entries.push(Entry::Separator);
         entries.extend(runtime.groups.iter().map(|group| {
-            let testing = runtime.testing.contains(&group.tag);
-            let mut rows = vec![button(if testing { "测速中…" } else { "测速" }, !testing, Action::UrlTest(group.tag.clone())).icon(Icon::UrlTest).into(), Entry::Separator];
+            let testing = runtime.testing.contains_key(&group.tag);
+            let mut rows = vec![button(if testing { "测速中…" } else { "测速" }, !testing, Action::UrlTest { session, group: group.tag.clone() }).icon(Icon::UrlTest).into(), Entry::Separator];
             rows.extend(group.items.iter().map(|item| {
                 // The selected member closes the menu and sends nothing.
-                let action = (group.selectable && item.tag != group.selected).then(|| Action::Select { group: group.tag.clone(), item: item.tag.clone() });
+                let action = (group.selectable && item.tag != group.selected).then(|| Action::Select { session, group: group.tag.clone(), item: item.tag.clone() });
                 // A member that is a group itself shows what it picked.
                 let label = match runtime.groups.iter().find(|g| g.tag == item.tag && !g.selected.is_empty()) {
                     Some(inner) => format!("{} ({})", item.tag, inner.selected),
@@ -243,13 +245,13 @@ pub fn menu(input: &Input) -> Vec<Entry> {
         entries.push(Entry::Choice(Choice {
             label: "出站模式".into(),
             icon: Some(Icon::Mode),
-            options: modes.list.iter().map(|mode| (mode.clone(), Action::Mode(mode.clone()))).collect(),
+            options: modes.list.iter().map(|mode| (mode.clone(), Action::Mode { session, mode: mode.clone() })).collect(),
             selected: modes.list.iter().position(|mode| *mode == modes.current),
         }));
     }
     entries.push(button("复制终端代理命令", input.proxy_port.is_some(), Action::CopyProxyCommand(input.proxy_port.unwrap_or(0))).icon(Icon::ProxyCommand).into());
     entries.push(
-        Item { badge: runtime.traffic.map(|t| format!("{} 活跃", t.connections)), ..button("断开所有连接", runtime.traffic.is_some(), Action::CloseConnections) }
+        Item { badge: runtime.traffic.map(|t| format!("{} 活跃", t.connections)), ..button("断开所有连接", runtime.traffic.is_some(), Action::CloseConnections { session }) }
             .icon(Icon::CloseConnections)
             .into(),
     );
@@ -421,7 +423,7 @@ pub fn cascade(pointer: (f32, f32), menu: (f32, f32), submenu: (f32, f32), margi
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::BTreeMap;
 
     use super::*;
     use crate::core::{Group, Item as Member, Modes};
@@ -450,7 +452,7 @@ mod tests {
                 group("自动", false, "日本", &[("香港", Some(120)), ("日本", Some(1600))]),
             ],
             modes: Some(Modes { list: vec!["Rule".into(), "Global".into()], current: "Rule".into() }),
-            testing: BTreeSet::from(["自动".to_owned()]),
+            testing: BTreeMap::from([("自动".to_owned(), 1)]),
             ..Default::default()
         }
     }
@@ -535,7 +537,7 @@ mod tests {
             &Choice {
                 label: "出站模式".into(),
                 icon: Some(Icon::Mode),
-                options: vec![("Rule".into(), Action::Mode("Rule".into())), ("Global".into(), Action::Mode("Global".into()))],
+                options: vec![("Rule".into(), Action::Mode { session: None, mode: "Rule".into() }), ("Global".into(), Action::Mode { session: None, mode: "Global".into() })],
                 selected: Some(0),
             }
         );
@@ -576,7 +578,7 @@ mod tests {
         assert_eq!(item(&manual.entries, "测速").icon, Some(Icon::UrlTest));
         let picked = item(&manual.entries, "香港");
         assert_eq!((picked.checked, picked.enabled, picked.delay, picked.icon, &picked.action), (Some(true), true, Some(120), None, &None));
-        assert_eq!(item(&manual.entries, "日本").action, Some(Action::Select { group: "节点选择".into(), item: "日本".into() }));
+        assert_eq!(item(&manual.entries, "日本").action, Some(Action::Select { session: None, group: "节点选择".into(), item: "日本".into() }));
         assert_eq!(item(&manual.entries, "美国").delay, None);
 
         let auto = submenu(&menu, "自动");
@@ -613,7 +615,7 @@ mod tests {
         let mut input = input(&runtime, &[]);
         let menu = menu(&input);
         let nested = item(&submenu(&menu, "节点选择").entries, "自动 (日本)");
-        assert_eq!(nested.action, Some(Action::Select { group: "节点选择".into(), item: "自动".into() }));
+        assert_eq!(nested.action, Some(Action::Select { session: None, group: "节点选择".into(), item: "自动".into() }));
 
         input.group_selection = false;
         let menu = super::menu(&input);

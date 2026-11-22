@@ -12,6 +12,8 @@
 use std::borrow::Cow;
 #[cfg(target_os = "macos")]
 use std::collections::HashMap;
+#[cfg(target_os = "macos")]
+use std::sync::{Arc, Mutex};
 
 use app_state::tray::{self as spec, Action, IconState};
 #[cfg(target_os = "macos")]
@@ -45,11 +47,13 @@ pub struct Tray {
     shown: Vec<Entry>,
     #[cfg(target_os = "macos")]
     nodes: Vec<Node>,
+    /// What each item does now; a click takes its item's action at once, so a menu updated before
+    /// the click is handled does not change what it does.
     #[cfg(target_os = "macos")]
-    actions: HashMap<MenuId, Action>,
-    /// Where clicks outside muda's items go, as menu events.
+    actions: Arc<Mutex<HashMap<MenuId, Action>>>,
+    /// Takes a click on an item, muda's or the app's own rows.
     #[cfg(target_os = "macos")]
-    clicks: mpsc::UnboundedSender<MenuId>,
+    clicks: Arc<dyn Fn(MenuId) + Send + Sync>,
     #[cfg(target_os = "macos")]
     header: Option<mac::HeaderCard>,
     #[cfg(target_os = "macos")]
@@ -124,12 +128,20 @@ pub fn install(model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
 
 #[cfg(target_os = "macos")]
 fn mac_install(icon: TrayIcon, model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
-    // Menu events arrive on the main thread's event loop; hand them to a GPUI task.
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let clicks = tx.clone();
-    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-        let _ = tx.send(event.id);
-    }));
+    // Menu events arrive on the main thread's event loop; their actions go to a GPUI task.
+    let (tx, mut rx) = mpsc::unbounded_channel::<Action>();
+    let actions: Arc<Mutex<HashMap<MenuId, Action>>> = Arc::default();
+    let clicks: Arc<dyn Fn(MenuId) + Send + Sync> = {
+        let actions = actions.clone();
+        Arc::new(move |id: MenuId| {
+            let action = actions.lock().expect("tray actions").get(&id).cloned();
+            if let Some(action) = action {
+                let _ = tx.send(action);
+            }
+        })
+    };
+    let events = clicks.clone();
+    MenuEvent::set_event_handler(Some(move |event: MenuEvent| events(event.id)));
 
     // The icon keeps this menu; updates change its items in place, so an open menu stays open.
     let menu = Menu::new();
@@ -143,7 +155,7 @@ fn mac_install(icon: TrayIcon, model: Entity<Model>, cx: &mut App) -> Entity<Tra
             menu,
             shown: Vec::new(),
             nodes: Vec::new(),
-            actions: HashMap::new(),
+            actions,
             clicks,
             header: None,
             rows: mac::Rows::default(),
@@ -155,13 +167,9 @@ fn mac_install(icon: TrayIcon, model: Entity<Model>, cx: &mut App) -> Entity<Tra
 
     let (weak_tray, weak_model) = (tray.downgrade(), model.downgrade());
     cx.spawn(async move |cx| {
-        while let Some(id) = rx.recv().await {
-            let (Some(tray), Some(model)) = (weak_tray.upgrade(), weak_model.upgrade()) else { return };
-            cx.update(|cx| {
-                if let Some(action) = tray.read(cx).actions.get(&id).cloned() {
-                    perform(action, model, cx);
-                }
-            });
+        while let Some(action) = rx.recv().await {
+            let (Some(_), Some(model)) = (weak_tray.upgrade(), weak_model.upgrade()) else { return };
+            cx.update(|cx| perform(action, model, cx));
         }
     })
     .detach();
@@ -225,11 +233,11 @@ fn perform(action: Action, model: Entity<Model>, cx: &mut App) {
     match action {
         Action::SystemProxy(on) => model.update(cx, |m, cx| m.set_system_proxy(on, cx)),
         Action::Tun(on) => model.update(cx, |m, cx| m.set_tun(on, cx)),
-        Action::Mode(mode) => model.update(cx, |m, cx| m.set_mode(&mode, cx)),
-        Action::Select { group, item } => model.update(cx, |m, cx| m.select_outbound(&group, &item, cx)),
-        Action::UrlTest(group) => model.update(cx, |m, cx| m.url_test(&group, cx)),
+        Action::Mode { session, mode } => model.update(cx, |m, cx| m.set_mode(session, &mode, cx)),
+        Action::Select { session, group, item } => model.update(cx, |m, cx| m.select_outbound(session, &group, &item, cx)),
+        Action::UrlTest { session, group } => model.update(cx, |m, cx| m.url_test(session, &group, cx)),
         Action::Profile(id) => model.update(cx, |m, cx| m.switch_profile(id, cx)),
-        Action::CloseConnections => model.update(cx, |m, cx| m.close_all_connections(cx)),
+        Action::CloseConnections { session } => model.update(cx, |m, cx| m.close_all_connections(session, cx)),
         Action::CopyProxyCommand(port) => {
             cx.write_to_clipboard(ClipboardItem::new_string(spec::proxy_command(spec::Shell::CURRENT, port)))
         }
@@ -292,23 +300,22 @@ impl Tray {
         let rebuild = self.shown.is_empty() || !spec::same_shape(&self.shown, &view.menu) || needed > self.width;
         if rebuild {
             self.clear();
-            self.actions.clear();
-            self.nodes = build(&view.menu, &mut self.actions, true);
+            let mut actions = HashMap::new();
+            self.nodes = build(&view.menu, &mut actions, true);
+            *self.actions.lock().expect("tray actions") = actions;
             for node in &self.nodes {
                 for item in node.items() {
                     self.menu.append(item).expect("tray menu");
                 }
             }
             let clicks = self.clicks.clone();
-            let send = move |id: MenuId| {
-                let _ = clicks.send(id);
-            };
+            let send = move |id: MenuId| clicks(id);
             let open = send.clone();
             self.width = needed;
             self.header = mac::add_header(&self.menu, &view.menu, needed, move || open(header_id()));
             self.rows = mac::Rows::add(mac::root(&self.menu), &view.menu, &self.nodes, needed, send);
         } else {
-            patch(&self.shown, &view.menu, &self.nodes, &mut self.actions, true);
+            patch(&self.shown, &view.menu, &self.nodes, &mut self.actions.lock().expect("tray actions"), true);
         }
         mac::set_marks(mac::root(&self.menu), &view.menu, (!rebuild).then_some(self.shown.as_slice()));
         if let (Some(card), Some(Entry::Header(header))) = (&self.header, view.menu.first()) {

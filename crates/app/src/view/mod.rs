@@ -212,13 +212,17 @@ pub struct MainView {
 impl MainView {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
-        // An endpoint's page closes when the endpoint goes.
+        // An endpoint's page closes when no core runs or is on its way, or a core session reports
+        // no such endpoint; it stays while a core is replaced.
         cx.observe_in(&model, window, |this, model, window, cx| {
+            this.follow_sessions(window, cx);
             if this.page != Page::Tailscale {
                 return;
             }
             let shown = this.tailscale.read(cx).endpoint().map(str::to_owned);
-            if shown.is_none_or(|tag| model.read(cx).tailscale.endpoint(&tag).is_none()) {
+            let m = model.read(cx);
+            let gone = shown.is_none_or(|tag| m.tailscale.session.is_some() && m.tailscale.endpoint(&tag).is_none());
+            if gone || !m.is_starting_or_running() {
                 this.show_page(Page::Overview, window, cx);
             }
         })
@@ -238,11 +242,12 @@ impl MainView {
         // Light or dark with the system.
         sync_theme(window, cx);
         cx.observe_window_appearance(window, |_, window, cx| sync_theme(window, cx)).detach();
-        let connections = cx.new(|cx| ConnectionsView::new(model.clone(), window, cx));
-        let logs = cx.new(|cx| LogsView::new(model.clone(), window, cx));
+        let (session, tailscale_session) = (model.read(cx).runtime.session, model.read(cx).tailscale.session);
+        let connections = cx.new(|cx| ConnectionsView::new(model.clone(), session, None, window, cx));
+        let logs = cx.new(|cx| LogsView::new(model.clone(), session, None, window, cx));
         let proxies = cx.new(|cx| ProxiesView::new(model.clone(), window, cx));
-        let tools = cx.new(|cx| ToolsView::new(model.clone(), window, cx));
-        let tailscale = cx.new(|cx| TailscaleView::new(model.clone(), window, cx));
+        let tools = cx.new(|cx| ToolsView::new(model.clone(), session, None, window, cx));
+        let tailscale = cx.new(|cx| TailscaleView::new(model.clone(), tailscale_session, None, false, None, cx));
         let network_inputs = network::Inputs::new(&model, window, cx);
         let preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Overview, cx));
         let profile_preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Profiles, cx));
@@ -276,6 +281,43 @@ impl MainView {
         cx.notify();
     }
 
+    /// Makes the pages that show one core session's data again when the model reports another
+    /// session, carrying over what the user set on them.
+    fn follow_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (session, tailscale) = {
+            let m = self.model.read(cx);
+            (m.runtime.session, m.tailscale.session)
+        };
+        let model = self.model.clone();
+        if self.connections.read(cx).session() != session {
+            let carry = self.connections.read(cx).carry();
+            self.connections = cx.new(|cx| ConnectionsView::new(model.clone(), session, Some(carry), window, cx));
+        }
+        if self.logs.read(cx).session() != session {
+            let carry = self.logs.read(cx).carry();
+            self.logs = cx.new(|cx| LogsView::new(model.clone(), session, Some(carry), window, cx));
+        }
+        if self.tools.read(cx).session() != session {
+            let carry = self.tools.read(cx).carry();
+            self.tools = cx.new(|cx| ToolsView::new(model.clone(), session, Some(carry), window, cx));
+        }
+        let page = self.tailscale.read(cx);
+        if page.session() != tailscale {
+            let (endpoint, shown, carry) = (page.endpoint().map(str::to_owned), page.is_shown(), page.carry());
+            self.tailscale = cx.new(|cx| TailscaleView::new(model, tailscale, endpoint, shown, Some(carry), cx));
+        }
+    }
+
+    /// Makes the Tailscale page again for endpoint `tag`, unless it shows it.
+    fn show_endpoint(&mut self, tag: String, cx: &mut Context<Self>) {
+        let page = self.tailscale.read(cx);
+        if page.endpoint() == Some(tag.as_str()) {
+            return;
+        }
+        let (session, shown, model) = (self.model.read(cx).tailscale.session, page.is_shown(), self.model.clone());
+        self.tailscale = cx.new(|cx| TailscaleView::new(model, session, Some(tag), shown, None, cx));
+    }
+
     /// The sidebar row of the page shown.
     fn current_entry(&self, cx: &gpui_kit::App) -> Entry {
         let endpoint = (self.page == Page::Tailscale).then(|| self.tailscale.read(cx).endpoint().map(|tag| SharedString::from(tag.to_owned()))).flatten();
@@ -285,13 +327,14 @@ impl MainView {
     /// Shows Taildrop of endpoint `tag`.
     #[cfg(windows)]
     pub(crate) fn show_taildrop(&mut self, tag: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.tailscale.update(cx, |view, cx| view.show_taildrop(tag, cx));
+        self.show_endpoint(tag, cx);
+        self.tailscale.update(cx, |view, cx| view.show_taildrop(cx));
         self.show_page(Page::Tailscale, window, cx);
     }
 
     fn show_entry(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tag) = &entry.endpoint {
-            self.tailscale.update(cx, |view, cx| view.show(tag.to_string(), cx));
+            self.show_endpoint(tag.to_string(), cx);
         }
         self.show_page(entry.page, window, cx);
     }

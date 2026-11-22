@@ -155,20 +155,20 @@ async fn follows_a_real_core() {
     let (connection_tx, connection) = watch::channel(Connection::Connecting);
     let core = Core::spawn(&tokio::runtime::Handle::current(), connection);
     let mut snapshot = core.snapshot();
-    let mut reachable = core.reachable();
 
     // Not started yet: nothing, and commands say so.
     assert_eq!(*snapshot.borrow(), Snapshot::default());
-    assert_eq!(core.set_mode("Global".into()).await, Err(ErrorKind::CoreNotRunning.into()));
+    assert_eq!(core.set_mode(None, "Global".into()).await, Err(ErrorKind::CoreNotRunning.into()));
 
-    // Running, by helperd's status, but with no API answering on its port: not reachable.
+    // Running, by helperd's status, but with no API answering on its port: no session.
     connection_tx.send_replace(connected(CoreState::Running, 1, Some((free_port(), "s3cret"))));
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(!*reachable.borrow());
+    assert_eq!(snapshot.borrow().session, None);
 
     connection_tx.send_replace(connected(CoreState::Running, 1, Some((api_port, "s3cret"))));
     let s = wait(&mut snapshot, "groups", |s| s.groups.len() == 2).await;
-    wait_for(&mut reachable, "reachable", |r| r.then_some(())).await;
+    let session = s.session;
+    assert!(session.is_some());
     let proxy = s.groups.iter().find(|g| g.tag == "proxy").unwrap();
     assert!(proxy.selectable);
     assert_eq!(proxy.selected, "a");
@@ -184,15 +184,15 @@ async fn follows_a_real_core() {
     assert_eq!(modes.list, ["Rule", "Global", "Direct"]);
     assert_eq!(modes.current, "Rule");
 
-    core.select("proxy".into(), "b".into()).await.unwrap();
+    core.select(session, "proxy".into(), "b".into()).await.unwrap();
     wait(&mut snapshot, "selection", |s| s.groups.iter().any(|g| g.tag == "proxy" && g.selected == "b")).await;
-    assert!(core.select("proxy".into(), "nope".into()).await.is_err());
+    assert!(core.select(session, "proxy".into(), "nope".into()).await.is_err());
 
-    core.set_mode("Direct".into()).await.unwrap();
+    core.set_mode(session, "Direct".into()).await.unwrap();
     wait(&mut snapshot, "mode", |s| s.modes.as_ref().is_some_and(|m| m.current == "Direct")).await;
 
     http_204(test_port);
-    core.url_test_all().await.unwrap();
+    core.url_test_all(session).await.unwrap();
     let s = wait(&mut snapshot, "delays", |s| {
         s.groups.iter().any(|g| g.tag == "auto" && g.items.iter().all(|i| i.delay.is_some()))
     })
@@ -201,6 +201,7 @@ async fn follows_a_real_core() {
 
     // A request through the core shows up as a connection, then closes.
     let mut connections = core.connections();
+    assert_eq!(connections.borrow().session, session);
     let mut stream = TcpStream::connect(("127.0.0.1", mixed_port)).unwrap();
     write!(stream, "GET http://127.0.0.1:{test_port}/ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
     let mut response = String::new();
@@ -223,62 +224,44 @@ async fn follows_a_real_core() {
     let _server_side = held.accept().unwrap();
     let held_destination = format!("127.0.0.1:{held_port}");
     wait_for(&mut connections, "open tunnel", |t| t.iter().find(|c| c.destination == held_destination && c.is_active()).map(drop)).await;
-    core.close_all_connections().await.unwrap();
+    core.close_all_connections(session).await.unwrap();
     wait_for(&mut connections, "tunnel closed", |t| t.iter().find(|c| c.destination == held_destination && !c.is_active()).map(drop)).await;
 
-    // The log has the core's lines; clearing empties it here and in the core.
+    // The log has the core's lines; clearing empties it in the core, and so here.
     let mut logs = core.logs();
+    assert_eq!(logs.borrow().session, session);
     let line = wait_for(&mut logs, "log lines", |l| l.lines().iter().find(|l| l.text.contains("inbound connection")).cloned()).await;
     assert!(line.elapsed.is_some() && line.conn.is_some(), "{line:#?}");
     assert_eq!(&line.text[line.tag.clone().unwrap()], "inbound/mixed[mixed-in]", "{line:#?}");
     // Every level comes through the API; the profile's level is what to show by default.
     assert_eq!(logs.borrow().configured_level, Some(app_state::core::logs::Level::Info));
-    core.clear_logs().await.unwrap();
+    core.clear_logs(session).await.unwrap();
     wait_for(&mut logs, "cleared log", |l| l.lines().is_empty().then_some(())).await;
 
     assert!(!snapshot.borrow().history.is_empty());
 
     // Checking a new profile leaves the running core connected.
     connection_tx.send_replace(connected(CoreState::CheckingConfig, 1, Some((api_port, "s3cret"))));
-    core.select("proxy".into(), "a".into()).await.unwrap();
-    // Replacing it: what the old core showed stays, and the new one takes over.
+    core.select(session, "proxy".into(), "a".into()).await.unwrap();
+    // Replacing it: what the old core showed goes, at once.
     connection_tx.send_replace(connected(CoreState::Replacing, 1, None));
-    wait_for(&mut connections, "no connections", |t| t.is_empty().then_some(())).await;
-    wait_for(&mut reachable, "unreachable while replacing", |r| (!r).then_some(())).await;
+    wait(&mut snapshot, "cleared while replacing", |s| *s == Snapshot::default()).await;
+    wait_for(&mut connections, "no connections", |t| (t.session.is_none() && t.is_empty()).then_some(())).await;
+    wait_for(&mut logs, "no lines", |l| (l.session.is_none() && l.lines().is_empty() && l.configured_level.is_none()).then_some(())).await;
+    // The new core takes over in a session of its own; what was for the old one does not run.
     connection_tx.send_replace(connected(CoreState::Starting, 2, None));
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let kept = snapshot.borrow().clone();
-    assert_eq!((kept.groups.len(), kept.modes.is_some()), (2, true), "{kept:#?}");
     connection_tx.send_replace(connected(CoreState::Running, 2, Some((api_port, "s3cret"))));
-    tokio::time::timeout(Duration::from_secs(15), async {
-        while core.select("proxy".into(), "b".into()).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("the new session connects");
-    wait_for(&mut reachable, "reachable again", |r| r.then_some(())).await;
+    let new = wait(&mut snapshot, "the new session", |s| s.session.is_some()).await.session;
+    assert_ne!(new, session);
+    assert_eq!(core.select(session, "proxy".into(), "b".into()).await, Err(ErrorKind::Superseded.into()));
+    core.select(new, "proxy".into(), "b".into()).await.unwrap();
     wait(&mut snapshot, "the new session's groups", |s| s.groups.iter().any(|g| g.tag == "proxy" && g.selected == "b")).await;
 
     // The core goes away: everything clears.
     connection_tx.send_replace(connected(CoreState::Stopped, 1, None));
     wait(&mut snapshot, "cleared", |s| *s == Snapshot::default()).await;
     wait_for(&mut connections, "no connections", |t| t.is_empty().then_some(())).await;
-    wait_for(&mut reachable, "unreachable once stopped", |r| (!r).then_some(())).await;
-    assert!(core.url_test("auto".into()).await.is_err());
-
-    // A replace that ends without a core (failed, both switches off, helperd gone) clears too.
-    for end in [connected(CoreState::Failed, 3, None), connected(CoreState::Stopped, 3, None), Connection::Connecting] {
-        connection_tx.send_replace(connected(CoreState::Running, 2, Some((api_port, "s3cret"))));
-        wait(&mut snapshot, "the session's groups", |s| !s.groups.is_empty()).await;
-        connection_tx.send_replace(connected(CoreState::Replacing, 2, None));
-        connection_tx.send_replace(connected(CoreState::Starting, 3, None));
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(!snapshot.borrow().groups.is_empty(), "kept while coming up");
-        connection_tx.send_replace(end.clone());
-        wait(&mut snapshot, "cleared after the replace ended", |s| *s == Snapshot::default()).await;
-        assert!(logs.borrow().lines().is_empty(), "{end:?}");
-    }
+    assert_eq!(core.url_test(new, "auto".into()).await, Err(ErrorKind::Superseded.into()));
 }
 
 #[test]
@@ -314,7 +297,7 @@ async fn runs_tests_and_force_relay_through_a_real_core() {
     let core = Core::spawn(&tokio::runtime::Handle::current(), connection);
 
     // Without a core a test ends at once, saying so.
-    let live = core.stun("127.0.0.1:1".into(), String::new());
+    let live = core.stun(None, "127.0.0.1:1".into(), String::new());
     let mut stun = live.subscribe();
     let ended = wait_for(&mut stun, "no core", |t| (!t.running).then(|| t.clone())).await;
     assert_eq!(ended.error, Some(ErrorKind::CoreNotRunning.into()));
@@ -322,16 +305,19 @@ async fn runs_tests_and_force_relay_through_a_real_core() {
     connection_tx.send_replace(connected(CoreState::Running, 1, Some((api_port, "s3cret"))));
     let mut tailscale = core.tailscale();
     // The profile has no endpoint; the core offers force relay, off.
-    assert_eq!(wait_for(&mut tailscale, "force relay", |t| t.force_relay).await, false);
+    let reported = wait_for(&mut tailscale, "status", |t| t.session).await;
+    assert!(!wait_for(&mut tailscale, "force relay", |t| t.force_relay).await);
     assert!(tailscale.borrow().endpoints.is_empty());
-    core.set_force_relay(true).await.unwrap();
+    core.set_force_relay(Some(reported), true).await.unwrap();
     wait_for(&mut tailscale, "force relay on", |t| (t.force_relay == Some(true)).then_some(())).await;
-    core.set_force_relay(false).await.unwrap();
+    core.set_force_relay(Some(reported), false).await.unwrap();
     wait_for(&mut tailscale, "force relay off", |t| (t.force_relay == Some(false)).then_some(())).await;
 
     // A STUN server that tells the address but not the NAT's behavior. Named by host: the core
     // fails to send to a server given by IP address on macOS.
-    let live = core.stun(format!("localhost:{}", stun_server()), "a".into());
+    let session = core.snapshot().borrow().session;
+    assert_eq!(session, Some(reported));
+    let live = core.stun(session, format!("localhost:{}", stun_server()), "a".into());
     let mut stun = live.subscribe();
     let done = wait_for(&mut stun, "STUN result", |t| (!t.running).then(|| t.clone())).await;
     assert_eq!(done.error, None, "{done:#?}");
@@ -339,13 +325,13 @@ async fn runs_tests_and_force_relay_through_a_real_core() {
     assert_eq!((done.nat_detectable, done.mapping, done.filtering), (Some(false), None, None));
 
     // A configuration URL that answers with nothing fails the network quality test.
-    let live = core.network_quality(format!("http://127.0.0.1:{test_port}/"), String::new(), 20, false, false);
+    let live = core.network_quality(session, format!("http://127.0.0.1:{test_port}/"), String::new(), 20, false, false);
     let mut quality = live.subscribe();
     let failed = wait_for(&mut quality, "network quality failure", |t| (!t.running).then(|| t.clone())).await;
     assert!(failed.error.is_some() && failed.accuracy.is_none(), "{failed:#?}");
 
     // Stopping a test ends it and keeps what it showed.
-    let live = core.stun("192.0.2.1:3478".into(), String::new());
+    let live = core.stun(session, "192.0.2.1:3478".into(), String::new());
     live.stop();
     let stopped = live.get().clone();
     assert!(!stopped.running && stopped.error.is_none(), "{stopped:#?}");

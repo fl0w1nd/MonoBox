@@ -5,6 +5,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use app_state::core::SessionId;
+use app_state::core::Connections;
 use app_state::core::connections::{self as table, Connection, SortBy};
 use app_state::format;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -13,7 +15,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, HighlightStyle, StyledText, AppContext, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollStrategy, SharedString, SpringAnimation,
-    StatefulInteractiveElement, Styled, Task, UniformListScrollHandle, Window, canvas, div, point, px, uniform_list,
+    StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window, canvas, div, point, px, uniform_list,
 };
 
 use super::picker::{Picker, PickerItem};
@@ -76,8 +78,18 @@ const DETAILS_MAX_HEIGHT: f32 = 360.;
 /// Rows newer than this fade in.
 const FRESH_MS: i64 = 1500;
 
+/// What the user set on the page, kept when the page is made again for another core session.
+pub(super) struct Carry {
+    filter: Filter,
+    sort: SortBy,
+    search: Entity<InputState>,
+}
+
+/// The connections of one core session: made again when the session changes, so that what is
+/// picked here and what its controls act on stay with that session.
 pub struct ConnectionsView {
     model: Entity<Model>,
+    session: Option<SessionId>,
     filter: Filter,
     sort: SortBy,
     search: Entity<InputState>,
@@ -99,18 +111,23 @@ pub struct ConnectionsView {
     /// Redraws on every whole second of the clock, so running durations step together.
     _tick: Task<()>,
     _watch: Task<()>,
+    _search_changes: Subscription,
 }
 
 impl ConnectionsView {
-    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Entity<Model>, session: Option<SessionId>, carry: Option<Carry>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索域名、地址、出站、规则、进程").clean_on_escape());
-        cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+        let Carry { filter, sort, search } = carry.unwrap_or_else(|| Carry {
+            filter: Filter::Active,
+            sort: SortBy::Date,
+            search: cx.new(|cx| InputState::new(window, cx).placeholder("搜索域名、地址、出站、规则、进程").clean_on_escape()),
+        });
+        // Held by the page: the search box outlives it.
+        let search_changes = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
-        })
-        .detach();
+        });
         let mut changes = model.read(cx).connections.clone();
         let watch = cx.spawn(async move |this, cx| {
             while changes.changed().await.is_ok() {
@@ -136,8 +153,9 @@ impl ConnectionsView {
         });
         Self {
             model,
-            filter: Filter::Active,
-            sort: SortBy::Date,
+            session,
+            filter,
+            sort,
             search,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle().tab_stop(true),
@@ -150,13 +168,32 @@ impl ConnectionsView {
             fold: None,
             _tick: tick,
             _watch: watch,
+            _search_changes: search_changes,
         }
+    }
+
+    /// The core session the page shows.
+    pub fn session(&self) -> Option<SessionId> {
+        self.session
+    }
+
+    pub(super) fn carry(&self) -> Carry {
+        Carry { filter: self.filter, sort: self.sort, search: self.search.clone() }
+    }
+
+    /// The connection table, while it is the page's session's.
+    fn table<'a>(&self, m: &'a Model) -> Option<tokio::sync::watch::Ref<'a, Connections>> {
+        Some(m.connections.borrow()).filter(|t| t.session == self.session)
     }
 
     /// Rebuilds the rows when the table, the filter or the query changed.
     fn refresh_rows(&mut self, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value();
-        let table = self.model.read(cx).connections.borrow();
+        let Some(table) = self.table(self.model.read(cx)) else {
+            self.rows = Rc::default();
+            self.rows_key = None;
+            return;
+        };
         let key = (table.version, self.filter, self.sort, query.clone());
         if self.rows_key.as_ref() == Some(&key) {
             return;
@@ -272,7 +309,7 @@ impl ConnectionsView {
         let muted = theme.muted_foreground;
         let id = c.id.clone();
         let close = active.then(|| {
-            let (model, id) = (self.model.clone(), c.id.clone());
+            let (model, session, id) = (self.model.clone(), self.session, c.id.clone());
             widgets::quiet_button("close", cx)
                 .accessibility_label("断开")
                 .xsmall()
@@ -280,7 +317,7 @@ impl ConnectionsView {
                 .tooltip("断开")
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
-                    model.update(cx, |m, cx| m.close_connection(&id, cx));
+                    model.update(cx, |m, cx| m.close_connection(session, &id, cx));
                 })
         });
         let status = match (active, c.is_transferring()) {
@@ -347,7 +384,7 @@ impl ConnectionsView {
     fn details(&self, c: &Connection, now: i64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let muted = theme.muted_foreground;
         let active = c.is_active();
-        let model = self.model.clone();
+        let (model, session) = (self.model.clone(), self.session);
         let id = c.id.clone();
 
         let subtitle = [c.process_name().unwrap_or_default(), c.inbound.as_str(), c.source.as_str()]
@@ -369,7 +406,7 @@ impl ConnectionsView {
             .child(if active { widgets::tag("活跃", theme.success, theme) } else { widgets::tag("已关闭", muted, theme) })
             .when(active, |el| {
                 el.child(widgets::danger_button("details-close-connection").label("断开").on_click(move |_, _, cx| {
-                    model.update(cx, |m, cx| m.close_connection(&id, cx));
+                    model.update(cx, |m, cx| m.close_connection(session, &id, cx));
                 }))
             })
             .child(
@@ -536,13 +573,14 @@ impl Render for ConnectionsView {
         self.show_protocol = fits_protocol(f32::from(super::content_width(window)) - 2.);
         let now = format::now_ms();
         let m = self.model.read(cx);
-        let running = m.runtime.traffic.is_some();
-        let rate = m.runtime.traffic.map(|t| (t.up, t.down));
-        let (total, active) = {
-            let table = m.connections.borrow();
-            (table.len(), table.active())
+        let traffic = m.runtime.traffic.filter(|_| m.runtime.session == self.session);
+        let running = traffic.is_some();
+        let awaiting = m.awaiting_core();
+        let rate = traffic.map(|t| (t.up, t.down));
+        let (total, active, current) = match self.table(m) {
+            Some(table) => (table.len(), table.active(), self.selected.as_ref().and_then(|id| table.get(id).cloned())),
+            None => (0, 0, None),
         };
-        let current = self.selected.as_ref().and_then(|id| m.connections.borrow().get(id).cloned());
         if current.is_some() {
             self.shown = current.clone();
         } else if self.selected.take().is_some() {
@@ -552,7 +590,7 @@ impl Render for ConnectionsView {
         let open = current.is_some();
         let theme = cx.theme().clone();
 
-        let model = self.model.clone();
+        let (model, session) = (self.model.clone(), self.session);
         let toolbar = h_flex()
             .gap_2()
             .child(widgets::Segmented::new(
@@ -572,7 +610,7 @@ impl Render for ConnectionsView {
                     .px_3()
                     .label("全部断开")
                     .disabled(!running || active == 0)
-                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.close_all_connections(cx))),
+                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.close_all_connections(session, cx))),
             );
 
         let searching = !self.search.read(cx).value().trim().is_empty();
@@ -600,7 +638,7 @@ impl Render for ConnectionsView {
 
         let list = if self.rows.is_empty() {
             let text = if !running {
-                "核心未运行"
+                awaiting
             } else if total == 0 {
                 "暂无连接"
             } else {
