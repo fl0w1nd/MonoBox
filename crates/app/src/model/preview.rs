@@ -17,7 +17,7 @@ impl Model {
             return;
         };
         let profiles = self.profiles.clone();
-        let selected = self.selected();
+        let selected = self.selected_profile_id();
         let previous = self.preview.clone();
         let cached = self.digests.iter().map(|(&id, digest)| (id, digest.hash)).collect();
         let prepared = blocking(move || load_previews(&schema, &profiles, selected, previous, &cached));

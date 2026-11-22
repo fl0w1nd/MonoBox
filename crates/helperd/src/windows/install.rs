@@ -30,8 +30,8 @@ const ERROR_SERVICE_CANNOT_ACCEPT_CTRL: i32 = 1061;
 const ERROR_SERVICE_NOT_ACTIVE: i32 = 1062;
 const ERROR_SERVICE_MARKED_FOR_DELETE: i32 = 1072;
 
-pub fn install(owner_pid: u32) -> Result<String, String> {
-    let owner = process_sid(owner_pid).map_err(|e| format!("读取进程 {owner_pid} 的账户失败：{e}"))?;
+pub fn install(client_pid: u32) -> Result<String, String> {
+    let user_sid = process_sid(client_pid).map_err(|e| format!("读取进程 {client_pid} 的账户失败：{e}"))?;
     let dirs = Dirs::get().map_err(|e| format!("读取系统目录失败：{e}"))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let source = exe.parent().ok_or("gpui-box-helper.exe 没有所在目录")?;
@@ -58,7 +58,7 @@ pub fn install(owner_pid: u32) -> Result<String, String> {
         start_type: ServiceStartType::AutoStart,
         error_control: ServiceErrorControl::Normal,
         executable_path: dirs.bin.join(HELPER),
-        launch_arguments: ["service", "--owner-sid", owner.as_str()].map(OsString::from).to_vec(),
+        launch_arguments: ["service", "--user-sid", user_sid.as_str()].map(OsString::from).to_vec(),
         dependencies: Vec::new(),
         account_name: None,
         account_password: None,
@@ -75,7 +75,7 @@ pub fn install(owner_pid: u32) -> Result<String, String> {
     }
     wait_running(&service)?;
     wait_listening()?;
-    Ok(format!("{SERVICE_DISPLAY_NAME} 已安装：{}，所有者 {owner}", dirs.bin.display()))
+    Ok(format!("{SERVICE_DISPLAY_NAME} 已安装：{}，所有者 {owner}", dirs.bin.display(), owner = user_sid))
 }
 
 /// Deletes the service and the binaries; the state and logs stay unless `purge`.
@@ -215,7 +215,7 @@ fn wait_running(service: &Service) -> Result<(), String> {
 
 fn wait_listening() -> Result<(), String> {
     let start = Instant::now();
-    while !helper_api::listening(helper_api::ENDPOINT.as_ref()) {
+    while !helper_api::endpoint_exists(helper_api::ENDPOINT.as_ref()) {
         if start.elapsed() > TIMEOUT {
             return Err(format!("{} 不存在", helper_api::ENDPOINT));
         }

@@ -25,7 +25,7 @@ impl Model {
     /// Where endpoint `tag` of the selected profile keeps received files, when the profile names
     /// the folder by absolute path.
     pub fn taildrop_folder(&self, endpoint: &str) -> Option<PathBuf> {
-        let profile = self.profiles.read(self.selected()).ok()?;
+        let profile = self.profiles.read(self.selected_profile_id()).ok()?;
         app_state::core::tailscale::taildrop_folder(&profile, endpoint)
     }
 
@@ -73,7 +73,7 @@ impl Model {
 
     /// Stops a send if it runs and takes it off the list.
     pub fn close_taildrop_send(&mut self, id: u64) {
-        self.core.close_send(id);
+        self.core.remove_transfer(id);
     }
 }
 

@@ -47,8 +47,8 @@ pub fn installed_logs() -> PathBuf {
 
 /// The helper registers the service for this process's account.
 pub fn install(dir: &Path, _prompt: &str) -> Result<String, Error> {
-    let pid = std::process::id().to_string();
-    run_elevated(&dir.join(HELPER), &["install", "--owner-pid", &pid])
+    let client_pid = std::process::id().to_string();
+    run_elevated(&dir.join(HELPER), &["install", "--client-pid", &client_pid])
 }
 
 pub fn uninstall(dir: &Path, _prompt: &str) -> Result<String, Error> {

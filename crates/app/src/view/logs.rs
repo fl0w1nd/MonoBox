@@ -160,7 +160,7 @@ impl LogsView {
 
     /// The lowest level shown.
     fn threshold(&self) -> Level {
-        self.level.or(self.logs.borrow().default_level).unwrap_or(Level::Trace)
+        self.level.or(self.logs.borrow().configured_level).unwrap_or(Level::Trace)
     }
 
     /// Brings `source` up to the core's log, unless paused. Returns the lines added, or `None`
@@ -914,7 +914,7 @@ impl Render for LogsView {
         let focus_visible = self.focus.is_focused(window) && window.last_input_was_keyboard();
         let m = self.model.read(cx);
         let running = m.runtime.traffic.is_some() || !self.source.is_empty();
-        let default = self.logs.borrow().default_level;
+        let default = self.logs.borrow().configured_level;
         let theme = cx.theme().clone();
 
         let body = if self.rows.is_empty() {

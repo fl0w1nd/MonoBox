@@ -47,11 +47,11 @@ impl Drop for Instance {
 }
 
 /// A reopen request: the files to send, none for a plain reopen.
-pub type Reopen = Vec<PathBuf>;
+pub type ActivationArgs = Vec<PathBuf>;
 
 /// `None` means an existing instance accepted the reopen request, with `paths`. No GUI state may
 /// be opened then.
-pub fn acquire(paths: &[PathBuf]) -> io::Result<Option<(Instance, UnboundedReceiver<Reopen>)>> {
+pub fn acquire(paths: &[PathBuf]) -> io::Result<Option<(Instance, UnboundedReceiver<ActivationArgs>)>> {
     acquire_named(ID, paths)
 }
 
@@ -84,7 +84,7 @@ impl Gate for WindowsGate<'_> {
     }
 }
 
-fn acquire_named(id: &str, paths: &[PathBuf]) -> io::Result<Option<(Instance, UnboundedReceiver<Reopen>)>> {
+fn acquire_named(id: &str, paths: &[PathBuf]) -> io::Result<Option<(Instance, UnboundedReceiver<ActivationArgs>)>> {
     let Some(mutex) = claim(&WindowsGate { id, paths })? else {
         return Ok(None);
     };
@@ -117,7 +117,7 @@ fn encode(paths: &[PathBuf]) -> Vec<u16> {
     paths.iter().flat_map(|p| p.as_os_str().encode_wide().chain([0])).collect()
 }
 
-fn decode(data: &[u16]) -> Reopen {
+fn decode(data: &[u16]) -> ActivationArgs {
     data.split(|c| *c == 0).filter(|p| !p.is_empty()).map(|p| PathBuf::from(OsString::from_wide(p))).collect()
 }
 
@@ -170,7 +170,7 @@ fn notify(id: &str, paths: &[PathBuf]) -> io::Result<()> {
     ))
 }
 
-fn listen(id: &str, requests: UnboundedSender<Reopen>, ready: mpsc::SyncSender<io::Result<usize>>) {
+fn listen(id: &str, requests: UnboundedSender<ActivationArgs>, ready: mpsc::SyncSender<io::Result<usize>>) {
     let name = wide(id);
     // SAFETY: the class and window are created and destroyed on this thread. The sender stays
     // on this stack until after the window is destroyed and no callback can access it.
@@ -245,7 +245,7 @@ unsafe extern "system" fn window_proc(
                 } else {
                     decode(std::slice::from_raw_parts(data.lpData as *const u16, data.cbData as usize / 2))
                 };
-                let sender = GetWindowLongPtrW(window, GWLP_USERDATA) as *const UnboundedSender<Reopen>;
+                let sender = GetWindowLongPtrW(window, GWLP_USERDATA) as *const UnboundedSender<ActivationArgs>;
                 return sender
                     .as_ref()
                     .is_some_and(|sender| sender.send(paths).is_ok())

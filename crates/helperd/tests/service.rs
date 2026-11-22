@@ -13,12 +13,12 @@ use helper_api::proto::{self, CoreState};
 use helperd::core::SingBox;
 use helperd::service::HelperService;
 use helperd::uds::{incoming, listen};
-use lifecycle::interruptions::{self, Kind, Record};
+use lifecycle::events::{self, EventKind, EventLog};
 use lifecycle::proxy::Proxies;
 use lifecycle::service_settings::{Controller, Dict, NetworkService, SettingsStore, StoreError};
 use lifecycle::state_file::JsonFile;
 use lifecycle::supervisor::{Handle, Policy, Supervisor};
-use lifecycle::system_setting::SystemSetting;
+use lifecycle::system_setting::SystemSettingsController;
 use serde_json::json;
 use tokio_stream::StreamExt;
 
@@ -65,7 +65,7 @@ fn uid() -> u32 {
 fn serve(dir: &Path, socket: &Path, owner: u32, binary: PathBuf) -> (Store, Handle) {
     let store = Store::default();
     store.0.lock().unwrap().insert("wifi".into(), Dict::new());
-    let proxy = SystemSetting::<Proxies, _, _>::new(Controller::new(store.clone(), JsonFile::new(dir.join("proxy-journal.json"))));
+    let proxy = SystemSettingsController::<Proxies, _, _>::new(Controller::new(store.clone(), JsonFile::new(dir.join("proxy-journal.json"))));
     let core = Supervisor::spawn(
         SingBox { binary, work_dir: dir.to_owned() },
         proxy.hooks(),
@@ -74,15 +74,15 @@ fn serve(dir: &Path, socket: &Path, owner: u32, binary: PathBuf) -> (Store, Hand
         dir.join("core"),
     );
     proxy.spawn(core.status());
-    let record = Record::open(dir.join("interruptions.json"), Some(Kind::HelperExited));
-    interruptions::follow_core(record.clone(), core.status());
-    interruptions::follow_system_proxy(record.clone(), proxy.state());
+    let record = EventLog::open(dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
+    events::follow_core(record.clone(), core.status());
+    events::follow_system_proxy(record.clone(), proxy.state());
     let listener = listen(socket, owner).unwrap();
     let service = HelperService {
         core: core.clone(),
         proxy: Some(proxy.state()),
-        build: "build".into(),
-        interruptions: record.subscribe(),
+        executable_sha256: "build".into(),
+        events: record.subscribe(),
     }
     .into_server();
     tokio::spawn(tonic::transport::Server::builder().add_service(service).serve_with_incoming(incoming(listener, owner)));
@@ -131,7 +131,7 @@ async fn settled(client: &mut Client) -> proto::Status {
     let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
     loop {
         let status = statuses.next().await.unwrap().unwrap();
-        if matches!(status.state(), CoreState::Started | CoreState::Stopped | CoreState::Fatal) {
+        if matches!(status.state(), CoreState::Running | CoreState::Stopped | CoreState::Failed) {
             return status;
         }
     }
@@ -156,9 +156,9 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     let mut client = helper_api::connect(&socket).await.unwrap();
     let info = client.get_info(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(info.pid, std::process::id());
-    assert_eq!(info.build, "build");
+    assert_eq!(info.executable_sha256, "build");
 
-    let session = client.session(proto::Empty {}).await.unwrap().into_inner();
+    let session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
     let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(statuses.next().await.unwrap().unwrap().state(), CoreState::Stopped);
 
@@ -167,8 +167,8 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     let (own, preferred) = (free_port(), free_port());
     let overrides = proto::Overrides { proxy_port: preferred.into(), ..Default::default() };
     let status = apply(&mut client, proxy_on(profile(own), overrides.clone())).await;
-    assert_eq!(status.state(), CoreState::Started);
-    assert_eq!(status.switches, Some(proto::Switches { system_proxy: true, tun: false }));
+    assert_eq!(status.state(), CoreState::Running);
+    assert_eq!(status.desired_switches, Some(proto::Switches { system_proxy: true, tun: false }));
     assert_eq!(status.overrides.as_ref().unwrap().proxy_port, u32::from(preferred));
     assert!(TcpListener::bind(("127.0.0.1", preferred)).is_err(), "the core listens on the proxy port");
     let api = status.api.clone().unwrap();
@@ -184,7 +184,7 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     // A config without its overrides comes back as InvalidArgument and changes nothing.
     let error = client.apply(proto::ApplyRequest { config_json: Some(profile(own)), ..Default::default() }).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
-    assert_eq!(settled(&mut client).await.generation, status.generation);
+    assert_eq!(settled(&mut client).await.invocation_id, status.invocation_id);
     assert_eq!(store.http_port(), Some(preferred.into()));
 
     // The GUI going away leaves the core running and the proxy on it; the next GUI finds both.
@@ -192,46 +192,46 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(store.http_port(), Some(preferred.into()));
     let mut client = helper_api::connect(&socket).await.unwrap();
-    let _session = client.session(proto::Empty {}).await.unwrap().into_inner();
+    let _session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
     let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
     let left = statuses.next().await.unwrap().unwrap();
-    assert_eq!((left.state(), left.generation, left.pid), (CoreState::Started, status.generation, status.pid));
+    assert_eq!((left.state(), left.invocation_id, left.pid), (CoreState::Running, status.invocation_id, status.pid));
 
     // The owner leaving stops the core, which restores the proxy first; the switches stay, and
     // their return with a session open starts the latest config.
-    core.set_present(false).await.unwrap();
+    core.set_user_session_active(false).await.unwrap();
     eventually("proxy restored", || store.http_port().is_none()).await;
     let away = statuses.next().await.unwrap().unwrap();
-    assert_eq!(away.switches, Some(proto::Switches { system_proxy: true, tun: false }));
-    core.set_present(true).await.unwrap();
+    assert_eq!(away.desired_switches, Some(proto::Switches { system_proxy: true, tun: false }));
+    core.set_user_session_active(true).await.unwrap();
     eventually("proxy applied again", || store.http_port() == Some(preferred.into())).await;
 
-    // Suspend (the GUI quitting) stops it again and keeps the switches.
-    let suspended = client.suspend(proto::Empty {}).await.unwrap().into_inner();
+    // StopCore (the GUI quitting) stops it again and keeps the switches.
+    let suspended = client.stop_core(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(suspended.state(), CoreState::Stopped);
-    assert_eq!(suspended.switches, Some(proto::Switches { system_proxy: true, tun: false }));
-    assert_eq!(store.http_port(), None, "restored before Suspend returned");
-    assert_eq!(apply(&mut client, proxy_on(profile(own), overrides.clone())).await.state(), CoreState::Started);
+    assert_eq!(suspended.desired_switches, Some(proto::Switches { system_proxy: true, tun: false }));
+    assert_eq!(store.http_port(), None, "restored before StopCore returned");
+    assert_eq!(apply(&mut client, proxy_on(profile(own), overrides.clone())).await.state(), CoreState::Running);
 
     // Both switches off stop the core, which restores it first.
     let stopped = apply(&mut client, both_off()).await;
     assert_eq!(stopped.state(), CoreState::Stopped);
-    assert_eq!(stopped.switches, Some(proto::Switches::default()));
+    assert_eq!(stopped.desired_switches, Some(proto::Switches::default()));
     assert_eq!(store.http_port(), None, "restored before the core went away");
     let mut states = client.watch_system_proxy(proto::Empty {}).await.unwrap().into_inner();
     let state = states.next().await.unwrap().unwrap();
     assert!(!state.settled && state.applied.is_empty(), "{state:?}");
 
-    // The owner leaving, Suspend and the switches going off are not interruptions.
-    let mut recorded = client.watch_interruptions(proto::Empty {}).await.unwrap().into_inner();
+    // The owner leaving, StopCore and the switches going off are not events.
+    let mut recorded = client.watch_events(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(recorded.next().await.unwrap().unwrap().items, []);
 
     // A config that cannot be parsed fails the start, with the proxy restored.
     apply(&mut client, proxy_on(profile(own), overrides.clone())).await;
     eventually("proxy applied once more", || store.http_port() == Some(preferred.into())).await;
     let failed = apply(&mut client, proxy_on("{".into(), overrides)).await;
-    assert_eq!(failed.state(), CoreState::Fatal);
-    assert_eq!(failed.switches, Some(proto::Switches::default()));
+    assert_eq!(failed.state(), CoreState::Failed);
+    assert_eq!(failed.desired_switches, Some(proto::Switches::default()));
     assert_eq!(store.http_port(), None);
 }
 
@@ -245,8 +245,8 @@ async fn a_core_exit_is_recorded_once_acknowledged() {
     let socket = dir.path().join("helperd.sock");
     let _core = serve(dir.path(), &socket, uid(), binary);
     let mut client = helper_api::connect(&socket).await.unwrap();
-    let _session = client.session(proto::Empty {}).await.unwrap().into_inner();
-    let mut recorded = client.watch_interruptions(proto::Empty {}).await.unwrap().into_inner();
+    let _session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
+    let mut recorded = client.watch_events(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(recorded.next().await.unwrap().unwrap().items, []);
     let overrides = proto::Overrides { proxy_port: free_port().into(), api_port: free_port().into(), ..Default::default() };
     let started = apply(&mut client, proxy_on(profile(free_port()), overrides)).await;
@@ -254,13 +254,13 @@ async fn a_core_exit_is_recorded_once_acknowledged() {
     // SAFETY: plain kill(2) on the core this test started.
     unsafe { libc::kill(started.pid as i32, libc::SIGKILL) };
     let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
-    while !statuses.next().await.unwrap().unwrap().crashed {}
-    client.clear_error(proto::Empty {}).await.unwrap();
+    while !statuses.next().await.unwrap().unwrap().exited_unexpectedly {}
+    client.reset_failed(proto::Empty {}).await.unwrap();
 
     let items = tokio::time::timeout(Duration::from_secs(5), recorded.next()).await.unwrap().unwrap().unwrap().items;
     assert_eq!(items.len(), 1);
-    assert_eq!(items[0].kind(), proto::InterruptionKind::CoreExited);
-    assert!(items[0].since <= items[0].until && !items[0].detail.is_empty(), "{:?}", items[0]);
+    assert_eq!(items[0].kind(), proto::EventKind::CoreExitedUnexpectedly);
+    assert!(items[0].start_time_ms <= items[0].end_time_ms && !items[0].detail.is_empty(), "{:?}", items[0]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -278,17 +278,17 @@ async fn acknowledged_failure_stays_cleared_after_the_gui_reconnects() {
     let mut client = helper_api::connect(&socket).await.unwrap();
 
     for _ in 0..2 {
-        let session = client.session(proto::Empty {}).await.unwrap().into_inner();
+        let session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
         let overrides = proto::Overrides { proxy_port: free_port().into(), api_port: free_port().into(), ..Default::default() };
         let failed = apply(&mut client, proxy_on(profile.clone(), overrides)).await;
         let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
         assert_eq!(statuses.next().await.unwrap().unwrap(), failed);
-        assert_eq!(failed.state(), CoreState::Fatal);
+        assert_eq!(failed.state(), CoreState::Failed);
         assert!(!failed.last_error.is_empty());
 
-        let cleared = client.clear_error(proto::Empty {}).await.unwrap().into_inner();
+        let cleared = client.reset_failed(proto::Empty {}).await.unwrap().into_inner();
         assert_eq!(cleared.state(), CoreState::Stopped);
-        assert!(cleared.last_error.is_empty() && cleared.last_exit.is_none() && !cleared.crashed);
+        assert!(cleared.last_error.is_empty() && cleared.last_exit.is_none() && !cleared.exited_unexpectedly);
         let published = tokio::time::timeout(Duration::from_secs(5), statuses.next()).await.unwrap().unwrap().unwrap();
         assert_eq!(published, cleared, "the open GUI receives the cleared state");
         drop((client, session, statuses));

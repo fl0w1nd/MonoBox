@@ -44,7 +44,7 @@ struct Downs(Arc<Mutex<Vec<DownReason>>>);
 
 #[cfg(target_os = "macos")]
 impl Hooks for Downs {
-    fn core_going_down(&mut self, reason: DownReason, _generation: u64) {
+    fn core_going_down(&mut self, reason: DownReason, _invocation_id: u64) {
         self.0.lock().unwrap().push(reason);
     }
 }
@@ -77,7 +77,7 @@ async fn apply(handle: &lifecycle::supervisor::Handle, request: ApplyRequest) ->
     handle.apply(request).await.unwrap();
     // Taken once the actor reconciled or is starting.
     handle.work_dir_size().await.unwrap();
-    wait(handle, |s| matches!(s.state, CoreState::Started | CoreState::Stopped | CoreState::Fatal)).await
+    wait(handle, |s| matches!(s.state, CoreState::Running | CoreState::Stopped | CoreState::Failed)).await
 }
 
 #[cfg(target_os = "macos")]
@@ -125,12 +125,12 @@ async fn lifecycle_against_real_sing_box() {
         dir.path(),
         dir.path().join("core"),
     );
-    let _session = handle.attach();
+    let _session = handle.open_gui_session();
 
     // Start: API answers with the injected secret only, the profile's inbound is served.
     let (port, proxy) = (free_port(), free_port());
     let status = apply(&handle, on(profile(port, "direct"), prefer(proxy))).await;
-    assert_eq!(status.state, CoreState::Started);
+    assert_eq!(status.state, CoreState::Running);
     assert_eq!(status.core_version.as_deref(), Some(expected.as_str()));
     let endpoint = status.endpoint.clone().unwrap();
     let version = core_client::version(endpoint.port, &endpoint.secret, Duration::from_secs(1)).await.unwrap();
@@ -144,7 +144,7 @@ async fn lifecycle_against_real_sing_box() {
 
     // A config sing-box rejects: the running core stops, both switches off.
     let rejected = apply(&handle, on(profile(port, "no-such-type"), prefer(proxy))).await;
-    assert_eq!((rejected.state.clone(), rejected.switches), (CoreState::Fatal, Switches::OFF));
+    assert_eq!((rejected.state.clone(), rejected.desired_switches), (CoreState::Failed, Switches::OFF));
     assert!(rejected.last_error.as_deref().unwrap().contains("no-such-type"), "{rejected:?}");
     assert!(!pid_alive(status.pid.unwrap()), "old core is gone");
     assert!(!serving(port));
@@ -153,15 +153,15 @@ async fn lifecycle_against_real_sing_box() {
     let taken = TcpListener::bind("127.0.0.1:0").unwrap();
     let taken_port = taken.local_addr().unwrap().port();
     let failed = apply(&handle, on(profile(taken_port, "direct"), prefer(proxy))).await;
-    assert_eq!((failed.state.clone(), failed.generation), (CoreState::Fatal, 2));
+    assert_eq!((failed.state.clone(), failed.invocation_id), (CoreState::Failed, 2));
     assert!(failed.last_error.as_deref().unwrap().contains("address already in use"), "{failed:?}");
     drop(taken);
 
     // Crash: SIGKILL the core; it stays down and both switches are off.
     let running = apply(&handle, on(profile(port, "direct"), prefer(proxy))).await;
-    assert_eq!(running.state, CoreState::Started);
+    assert_eq!(running.state, CoreState::Running);
     unsafe { libc::kill(running.pid.unwrap() as libc::pid_t, libc::SIGKILL) };
-    let crashed = wait(&handle, |s| s.state == CoreState::Fatal).await;
+    let crashed = wait(&handle, |s| s.state == CoreState::Failed).await;
     assert_eq!(crashed.last_exit.as_ref().unwrap().signal, Some(9));
     assert!(crashed.endpoint.is_none());
     assert!(!serving(port));
@@ -170,7 +170,7 @@ async fn lifecycle_against_real_sing_box() {
 
     // A switch on brings the config back; no secret was set, so it gets a new one.
     let restarted = apply(&handle, on(profile(port, "direct"), prefer(proxy))).await;
-    assert_eq!(restarted.state, CoreState::Started);
+    assert_eq!(restarted.state, CoreState::Running);
     assert_ne!(restarted.endpoint, running.endpoint);
     assert!(serving(port));
 
@@ -202,7 +202,7 @@ async fn api_settings_go_over_the_profiles_api_service() {
         dir.path(),
         dir.path().join("core"),
     );
-    let _session = handle.attach();
+    let _session = handle.open_gui_session();
     let (own, api) = (free_port(), free_port());
     let profile = json!({
         "services": [{"type": "api", "tag": "remote", "listen": "127.0.0.1", "listen_port": own, "secret": "mine"}],
@@ -242,7 +242,7 @@ async fn tun_runtime_config_passes_check() {
         "route": {"rules": [{"inbound": ["tun-a", "tun-b"], "action": "sniff"}], "default_interface": "", "auto_detect_interface": false}
     });
     let mut overrides = Overrides { proxy_port: free_port(), api: ApiOverrides { port: free_port(), secret: "s".into(), ..Default::default() }, ..Default::default() };
-    overrides.tun.exclude_address = vec!["192.168.0.0/16".into()];
+    overrides.tun.route_exclude_address = vec!["192.168.0.0/16".into()];
     overrides.tun.exclude_apns = true;
     overrides.tun.dns_mode = Some(DnsMode::Native);
     let dir = tempfile::tempdir().unwrap();

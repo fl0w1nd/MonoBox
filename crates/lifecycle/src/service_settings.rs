@@ -34,7 +34,7 @@ pub trait Setting: Send + 'static {
     /// The original with proxies pointing at our own port turned off.
     fn restore_target(original: &Dict, spec: &Self::Spec) -> Dict;
     /// What the core of `status` needs in place; `None`: nothing.
-    fn want(status: &Status) -> Option<Self::Spec>;
+    fn desired_settings(status: &Status) -> Option<Self::Spec>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,7 +114,7 @@ pub struct RestoreReport {
     /// Newly marked services and the first key of each changed group; left as they are.
     pub conflicts: Vec<(String, Vec<String>)>,
     /// Services that disappeared; never recreated.
-    pub gone: Vec<String>,
+    pub missing_services: Vec<String>,
 }
 
 pub struct Controller<T, S, J> {
@@ -313,7 +313,7 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
         let mut retained = Vec::new();
         for mut entry in journal.entries.drain(..) {
             let Some(current) = self.read(&entry.service_id)? else {
-                report.gone.push(entry.service_name.clone());
+                report.missing_services.push(entry.service_name.clone());
                 continue;
             };
             if entry.overwritten {
@@ -649,7 +649,7 @@ mod tests {
         Proxy::new(&mut store, &mut journal).enable(&spec()).unwrap();
         store.services.remove("eth");
         let report = Proxy::new(&mut store, &mut journal).restore().unwrap();
-        assert_eq!(report.gone, ["Ethernet"]);
+        assert_eq!(report.missing_services, ["Ethernet"]);
         assert!(!store.services.contains_key("eth"));
     }
 

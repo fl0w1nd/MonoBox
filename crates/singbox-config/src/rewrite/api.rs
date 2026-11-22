@@ -35,7 +35,7 @@ pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
 /// The keys the settings set; every one of them, so the profile's own go.
 fn keys(api: &ApiOverrides) -> Map<String, Value> {
     let mut keys = Map::new();
-    keys.insert("listen".into(), listen(api.lan).into());
+    keys.insert("listen".into(), listen(api.allow_lan).into());
     keys.insert("listen_port".into(), api.port.into());
     keys.insert("secret".into(), api.secret.clone().into());
     if !api.allow_origin.is_empty() {
@@ -79,8 +79,8 @@ mod tests {
     #[test]
     fn lan_and_access_settings_reach_both_listeners() {
         let mut overrides = overrides();
-        overrides.proxy_lan = true;
-        overrides.api.lan = true;
+        overrides.allow_lan = true;
+        overrides.api.allow_lan = true;
         overrides.api.allow_origin = vec!["*".into()];
         overrides.api.allow_private_network = true;
         let (out, _) = rewrite_with(r#"{"services": [{"type": "resolved", "tag": "gpui-box-api"}]}"#, &overrides);

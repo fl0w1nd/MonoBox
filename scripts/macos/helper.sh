@@ -1,7 +1,7 @@
 #!/bin/bash
 # Installs GPUI-Box Helper (helperd, the privileged lifecycle daemon) as a root LaunchDaemon.
 #
-#   sudo scripts/macos/helper.sh install <gpui-box-helper> <sing-box> [owner-uid]
+#   sudo scripts/macos/helper.sh install <gpui-box-helper> <sing-box> [uid]
 #   sudo scripts/macos/helper.sh uninstall [--purge]
 #   sudo scripts/macos/helper.sh restart
 #   scripts/macos/helper.sh status
@@ -11,7 +11,7 @@
 # and the system DNS (and flushes the DNS caches) and stops the core, launchd waits up to
 # ExitTimeOut. The switches survive; the core starts again once the GUI reconnects and sends
 # its config.
-# uninstall restores what the journals still record (`gpui-box-helper restore`) before removing
+# uninstall restores what the journals still record (`gpui-box-helper restore-system-proxy`) before removing
 # the binaries; while a journal is left, it keeps the state directory, --purge or not, and fails.
 # --purge also deletes state (switches, journals) and logs.
 set -euo pipefail
@@ -62,7 +62,7 @@ write_plist() {
 	<key>ProgramArguments</key>
 	<array>
 		<string>$BIN/$EXE</string>
-		<string>--owner-uid</string>
+		<string>--uid</string>
 		<string>$owner</string>
 	</array>
 	<key>RunAtLoad</key>
@@ -106,7 +106,7 @@ bootout() {
 case "${1:-}" in
 install)
 	need_root
-	[ $# -ge 3 ] || die "usage: sudo $0 install <gpui-box-helper> <sing-box> [owner-uid]"
+	[ $# -ge 3 ] || die "usage: sudo $0 install <gpui-box-helper> <sing-box> [uid]"
 	helper=$2 singbox=$3 owner=${4:-${SUDO_UID:-}}
 	[[ "$owner" =~ ^[0-9]+$ ]] && [ "$owner" != 0 ] || die "owner uid missing or root; pass it explicitly"
 	id -un "$owner" >/dev/null 2>&1 || die "no user with uid $owner"
@@ -135,7 +135,7 @@ uninstall)
 	bootout
 	if [ -e "$STATE/proxy-journal.json" ]; then
 		[ -x "$BIN/$EXE" ] || die "settings not restored; journals in $STATE, no $BIN/$EXE to restore them"
-		"$BIN/$EXE" restore "$STATE" || die "settings not restored; $BIN and $STATE kept"
+		"$BIN/$EXE" restore-system-proxy "$STATE" || die "settings not restored; $BIN and $STATE kept"
 	fi
 	rm -f "$PLIST"
 	rm -rf "$BIN" "$RUN"
@@ -155,7 +155,7 @@ status)
 	fi
 	;;
 *)
-	echo "usage: sudo $0 install <gpui-box-helper> <sing-box> [owner-uid] | sudo $0 uninstall [--purge] | sudo $0 restart | $0 status" >&2
+	echo "usage: sudo $0 install <gpui-box-helper> <sing-box> [uid] | sudo $0 uninstall [--purge] | sudo $0 restart | $0 status" >&2
 	exit 2
 	;;
 esac

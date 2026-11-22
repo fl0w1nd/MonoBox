@@ -26,8 +26,8 @@ impl Model {
 
     /// Empties the core's working directory (cache file, downloaded rule sets…), turning both
     /// switches off first when `stop`.
-    pub fn clean_work_dir(&mut self, stop: bool, cx: &mut Context<Self>) {
-        let clean = self.helper.clean_working_directory(stop);
+    pub fn clear_working_directory_contents(&mut self, stop: bool, cx: &mut Context<Self>) {
+        let clean = self.helper.clear_working_directory_contents(stop);
         self.busy += 1;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -48,7 +48,7 @@ impl Model {
     /// What quitting does now: stop the core (`Some(true)`), keep it running (`Some(false)`), or
     /// ask (`None`). With no core running there is nothing to keep.
     pub fn quit_choice(&self) -> Option<bool> {
-        app_state::profiles::quit_choice(self.quitting, self.running(), self.settings.quit)
+        app_state::profiles::quit_choice(self.quitting, self.is_starting_or_running(), self.settings.quit)
     }
 
     pub fn set_quit_action(&mut self, action: QuitAction, cx: &mut Context<Self>) {
@@ -80,7 +80,7 @@ impl Model {
         self.busy += 1;
         self.message = None;
         cx.notify();
-        let call = self.helper.suspend();
+        let call = self.helper.stop_core();
         let restore = self.helper.restore_system_proxy();
         cx.spawn(async move |this, cx| {
             let result = call.await;
@@ -135,8 +135,8 @@ impl Model {
     }
 
     /// Whether the system proxy's inbound listens on the LAN.
-    pub fn set_proxy_lan(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.set_overrides(|o| o.proxy_lan = on, cx);
+    pub fn set_allow_lan(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.set_overrides(|o| o.allow_lan = on, cx);
     }
 
     /// A running core is replaced with them. Whether they changed and were saved.
@@ -213,7 +213,7 @@ impl Model {
         cx.spawn(async move |this, cx| match version.await {
             Ok(version) => this
                 .update(cx, |m, cx| {
-                    m.bundled_core = Some(version);
+                    m.bundled_core_version = Some(version);
                     cx.notify();
                 })
                 .ok(),
@@ -234,7 +234,7 @@ impl Model {
             return;
         };
         let bundled = bundled.clone();
-        let updating = self.connected() || matches!(self.connection, app_state::helper::Connection::Outdated { .. });
+        let updating = self.connected() || matches!(self.connection, app_state::helper::Connection::ExecutableHashMismatch { .. });
         let done = if updating { "GPUI-Box Helper 已更新" } else { "GPUI-Box Helper 已安装" };
         self.admin(HelperAction::Install, move || bundled.install(operation), operation, done, cx);
     }

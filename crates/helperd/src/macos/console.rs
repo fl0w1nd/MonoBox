@@ -11,7 +11,7 @@ use system_configuration::sys::dynamic_store_copy_specific::SCDynamicStoreCopyCo
 use tokio::sync::watch;
 
 /// Whether `owner` is the console user now; with nobody logged in (or the login window) it is not.
-pub fn present(owner: u32) -> bool {
+pub fn is_console_user(owner: u32) -> bool {
     let mut uid: libc::uid_t = libc::uid_t::MAX;
     // SAFETY: a NULL store opens a temporary session; the name is +1 or NULL.
     let name = unsafe { SCDynamicStoreCopyConsoleUser(std::ptr::null_mut(), &mut uid, std::ptr::null_mut()) };
@@ -26,7 +26,7 @@ pub fn present(owner: u32) -> bool {
 /// Follows whether `owner` is the console user, on a thread of its own running the notification's
 /// run loop for the life of the process. Starts with the current value.
 pub fn watch(owner: u32) -> watch::Receiver<bool> {
-    let (tx, rx) = watch::channel(present(owner));
+    let (tx, rx) = watch::channel(is_console_user(owner));
     let spawned = std::thread::Builder::new().name("console-user".into()).spawn(move || {
         if let Err(error) = run(owner, tx) {
             tracing::error!(error, "following the console user");
@@ -44,8 +44,8 @@ struct Watch {
 }
 
 fn changed(_: SCDynamicStore, _: CFArray<CFString>, watch: &mut Watch) {
-    let present = present(watch.owner);
-    watch.tx.send_if_modified(|current| std::mem::replace(current, present) != present);
+    let user_session_active = is_console_user(watch.owner);
+    watch.tx.send_if_modified(|current| std::mem::replace(current, user_session_active) != user_session_active);
 }
 
 /// Never returns unless setting up the notification fails.
@@ -65,8 +65,8 @@ fn run(owner: u32, tx: watch::Sender<bool>) -> Result<(), &'static str> {
     // SAFETY: the default mode is a valid run loop mode.
     CFRunLoop::get_current().add_source(&source, unsafe { kCFRunLoopDefaultMode });
     // Re-read after registration to cover a change since the first read.
-    let present = present(owner);
-    tx.send_if_modified(|current| std::mem::replace(current, present) != present);
+    let user_session_active = is_console_user(owner);
+    tx.send_if_modified(|current| std::mem::replace(current, user_session_active) != user_session_active);
     CFRunLoop::run_current();
     drop((source, store));
     Ok(())
@@ -78,7 +78,7 @@ mod tests {
 
     #[test]
     fn a_stranger_is_never_the_console_user() {
-        assert!(!present(u32::MAX - 1));
+        assert!(!is_console_user(u32::MAX - 1));
     }
 
     #[tokio::test]
@@ -86,6 +86,6 @@ mod tests {
         let uid = unsafe { libc::getuid() };
         let rx = watch(uid);
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        assert_eq!(*rx.borrow(), present(uid));
+        assert_eq!(*rx.borrow(), is_console_user(uid));
     }
 }

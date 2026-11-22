@@ -1,14 +1,14 @@
-//! What the event capsule at the top of the window lists: interruptions that ended, from helperd's
+//! What the event capsule at the top of the window lists: events that ended, from helperd's
 //! record and, on Windows, the GUI's own (the system proxy it manages), newest first by their end.
 
 use helper_api::proto;
-use lifecycle::interruptions::{Interruption, Kind};
+use lifecycle::events::EventKind;
 
 use crate::format;
 
 /// Whose log directory has more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Logs {
+pub enum LogSource {
     /// The helper's and the core's.
     Helper,
     App,
@@ -16,39 +16,39 @@ pub enum Logs {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
-    pub interruption: Interruption,
+    pub event: lifecycle::events::Event,
     /// Where the process that recorded it logs.
-    pub logs: Logs,
+    pub log_source: LogSource,
 }
 
 impl Event {
     pub fn title(&self) -> &'static str {
-        match self.interruption.kind {
-            Kind::CoreExited => "核心意外退出",
-            Kind::HelperExited => "Helper 意外退出",
-            Kind::SystemProxyOverwritten => "系统代理被其他程序修改",
-            Kind::SystemProxyFailed => "系统代理出错",
+        match self.event.kind {
+            EventKind::CoreExitedUnexpectedly => "核心意外退出",
+            EventKind::HelperExitedUnexpectedly => "Helper 意外退出",
+            EventKind::SystemProxyOverwritten => "系统代理被其他程序修改",
+            EventKind::SystemProxyFailed => "系统代理出错",
         }
     }
 
     /// Unix ms.
-    pub fn until(&self) -> i64 {
-        self.interruption.until.unwrap_or(self.interruption.since)
+    pub fn end_time_ms(&self) -> i64 {
+        self.event.end_time_ms.unwrap_or(self.event.start_time_ms)
     }
 
     /// How long it lasted, in ms; `None` for a point in time.
-    pub fn lasted(&self) -> Option<i64> {
-        Some(self.until() - self.interruption.since).filter(|ms| *ms > 0)
+    pub fn duration_ms(&self) -> Option<i64> {
+        Some(self.end_time_ms() - self.event.start_time_ms).filter(|ms| *ms > 0)
     }
 
     /// When, as a row shows it, in minutes: the time, or the span and how long it lasted. A time
     /// of another day than `now` (unix ms) has its date, of another year also the year; the end
     /// of a span has its date only on another day than its start.
     pub fn when(&self, now: i64) -> String {
-        let since = self.interruption.since;
-        match self.lasted() {
-            None => stamp(self.until(), now),
-            Some(lasted) => format!("{} – {} · {}", stamp(since, now), stamp(self.until(), since), format::duration(lasted)),
+        let start_time_ms = self.event.start_time_ms;
+        match self.duration_ms() {
+            None => stamp(self.end_time_ms(), now),
+            Some(duration_ms) => format!("{} – {} · {}", stamp(start_time_ms, now), stamp(self.end_time_ms(), start_time_ms), format::duration(duration_ms)),
         }
     }
 }
@@ -72,57 +72,57 @@ fn stamp(unix_ms: i64, reference: i64) -> String {
 /// Both records as last received.
 #[derive(Debug, Default)]
 pub struct Events {
-    helper: Vec<Interruption>,
-    local: Vec<Interruption>,
+    helper: Vec<lifecycle::events::Event>,
+    local: Vec<lifecycle::events::Event>,
 }
 
 impl Events {
     /// helperd's record; `None` (not connected) keeps the last one received.
-    pub fn set_helper(&mut self, items: Option<&proto::Interruptions>) {
+    pub fn set_helper(&mut self, items: Option<&proto::Events>) {
         if let Some(items) = items {
             self.helper = items.items.iter().filter_map(from_proto).collect();
         }
     }
 
-    pub fn set_local(&mut self, items: &[Interruption]) {
+    pub fn set_local(&mut self, items: &[lifecycle::events::Event]) {
         self.local = items.to_vec();
     }
 
     pub fn list(&self) -> Vec<Event> {
-        let helper = self.helper.iter().map(|i| Event { interruption: i.clone(), logs: Logs::Helper });
-        let local = self.local.iter().map(|i| Event { interruption: i.clone(), logs: Logs::App });
+        let helper = self.helper.iter().map(|i| Event { event: i.clone(), log_source: LogSource::Helper });
+        let local = self.local.iter().map(|i| Event { event: i.clone(), log_source: LogSource::App });
         let mut events: Vec<Event> = helper.chain(local).collect();
-        events.sort_by_key(|event| std::cmp::Reverse(event.until()));
+        events.sort_by_key(|event| std::cmp::Reverse(event.end_time_ms()));
         events
     }
 
     /// Events that ended after `seen` (unix ms).
     pub fn unread(&self, seen: i64) -> usize {
-        self.list().iter().filter(|event| event.until() > seen).count()
+        self.list().iter().filter(|event| event.end_time_ms() > seen).count()
     }
 
     /// When the newest event ended; `seen` once the list has been opened.
-    pub fn newest(&self) -> Option<i64> {
-        self.list().first().map(Event::until)
+    pub fn latest_end_time_ms(&self) -> Option<i64> {
+        self.list().first().map(Event::end_time_ms)
     }
 }
 
-fn from_proto(item: &proto::Interruption) -> Option<Interruption> {
-    use proto::InterruptionKind as P;
+fn from_proto(item: &proto::Event) -> Option<lifecycle::events::Event> {
+    use proto::EventKind as P;
     let kind = match item.kind() {
-        P::CoreExited => Kind::CoreExited,
-        P::HelperExited => Kind::HelperExited,
-        P::SystemProxyOverwritten => Kind::SystemProxyOverwritten,
-        P::SystemProxyFailed => Kind::SystemProxyFailed,
+        P::CoreExitedUnexpectedly => EventKind::CoreExitedUnexpectedly,
+        P::HelperExitedUnexpectedly => EventKind::HelperExitedUnexpectedly,
+        P::SystemProxyOverwritten => EventKind::SystemProxyOverwritten,
+        P::SystemProxyFailed => EventKind::SystemProxyFailed,
         P::Unspecified => return None,
     };
-    Some(Interruption {
+    Some(lifecycle::events::Event {
         id: item.id,
         kind,
-        since: item.since,
-        until: Some(item.until),
+        start_time_ms: item.start_time_ms,
+        end_time_ms: Some(item.end_time_ms),
         detail: item.detail.clone(),
-        log: Some(item.log.clone()).filter(|log| !log.is_empty()),
+        process_output_excerpt: Some(item.process_output_excerpt.clone()).filter(|log| !log.is_empty()),
     })
 }
 
@@ -130,35 +130,35 @@ fn from_proto(item: &proto::Interruption) -> Option<Interruption> {
 mod tests {
     use super::*;
 
-    fn remote(id: u64, kind: proto::InterruptionKind, since: i64, until: i64) -> proto::Interruption {
-        proto::Interruption { id, kind: kind.into(), since, until, detail: "d".into(), log: String::new() }
+    fn remote(id: u64, kind: proto::EventKind, start_time_ms: i64, end_time_ms: i64) -> proto::Event {
+        proto::Event { id, kind: kind.into(), start_time_ms, end_time_ms, detail: "d".into(), process_output_excerpt: String::new() }
     }
 
-    fn local(id: u64, since: i64, until: i64) -> Interruption {
-        Interruption { id, kind: Kind::SystemProxyOverwritten, since, until: Some(until), detail: "Wi-Fi".into(), log: None }
+    fn local(id: u64, start_time_ms: i64, end_time_ms: i64) -> lifecycle::events::Event {
+        lifecycle::events::Event { id, kind: EventKind::SystemProxyOverwritten, start_time_ms, end_time_ms: Some(end_time_ms), detail: "Wi-Fi".into(), process_output_excerpt: None }
     }
 
     #[test]
     fn both_records_merge_newest_end_first_and_disconnects_keep_the_last() {
         let mut events = Events::default();
-        let items = proto::Interruptions {
+        let items = proto::Events {
             items: vec![
-                remote(1, proto::InterruptionKind::HelperExited, 5_000, 5_000),
-                remote(0, proto::InterruptionKind::CoreExited, 1_000, 3_000),
-                remote(2, proto::InterruptionKind::Unspecified, 0, 9_000),
+                remote(1, proto::EventKind::HelperExitedUnexpectedly, 5_000, 5_000),
+                remote(0, proto::EventKind::CoreExitedUnexpectedly, 1_000, 3_000),
+                remote(2, proto::EventKind::Unspecified, 0, 9_000),
             ],
         };
         events.set_helper(Some(&items));
         events.set_local(&[local(0, 2_000, 4_000)]);
         events.set_helper(None);
         let list = events.list();
-        let shown: Vec<_> = list.iter().map(|e| (e.title(), e.logs, e.lasted())).collect();
+        let shown: Vec<_> = list.iter().map(|e| (e.title(), e.log_source, e.duration_ms())).collect();
         assert_eq!(
             shown,
-            [("Helper 意外退出", Logs::Helper, None), ("系统代理被其他程序修改", Logs::App, Some(2_000)), ("核心意外退出", Logs::Helper, Some(2_000))]
+            [("Helper 意外退出", LogSource::Helper, None), ("系统代理被其他程序修改", LogSource::App, Some(2_000)), ("核心意外退出", LogSource::Helper, Some(2_000))]
         );
-        assert_eq!(list[0].interruption.log, None);
-        assert_eq!(events.newest(), Some(5_000));
+        assert_eq!(list[0].event.process_output_excerpt, None);
+        assert_eq!(events.latest_end_time_ms(), Some(5_000));
         assert_eq!((events.unread(0), events.unread(3_000), events.unread(5_000)), (3, 2, 0));
     }
 
@@ -166,7 +166,7 @@ mod tests {
     fn times_are_in_minutes_with_the_date_only_where_it_differs() {
         use chrono::{Local, TimeZone};
         let at = |y, mo, d, h, mi| Local.with_ymd_and_hms(y, mo, d, h, mi, 0).unwrap().timestamp_millis();
-        let event = |since, until| Event { interruption: local(0, since, until), logs: Logs::App };
+        let event = |start_time_ms, end_time_ms| Event { event: local(0, start_time_ms, end_time_ms), log_source: LogSource::App };
         let now = at(2026, 6, 15, 12, 0);
         assert_eq!(event(at(2026, 6, 15, 11, 57), at(2026, 6, 15, 11, 59)).when(now), "11:57 – 11:59 · 2m 00s");
         assert_eq!(event(at(2026, 6, 15, 11, 59), at(2026, 6, 15, 11, 59)).when(now), "11:59");

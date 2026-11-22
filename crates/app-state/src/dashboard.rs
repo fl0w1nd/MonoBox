@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::core::{Item, Snapshot};
-use crate::subscription::{Standing, Subscription};
+use crate::subscription::{Standing, SubscriptionInfo};
 use crate::format;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -92,7 +92,7 @@ pub fn lan_address(lan: Option<bool>, ip: Option<std::net::IpAddr>, port: u16) -
 /// while a core starts or the running one is replaced.
 pub fn proxy_listens_on_lan(state: Option<helper_api::proto::CoreState>, running: Option<&helper_api::proto::Overrides>) -> Option<bool> {
     use helper_api::proto::CoreState;
-    running.filter(|_| matches!(state, Some(CoreState::Started | CoreState::Checking))).map(|overrides| overrides.proxy_lan)
+    running.filter(|_| matches!(state, Some(CoreState::Running | CoreState::CheckingConfig))).map(|overrides| overrides.allow_lan)
 }
 
 /// How many rows at least `row` high fit `space` `gap` apart, and the height that makes them fill
@@ -106,16 +106,16 @@ pub fn fit(space: f32, row: f32, gap: f32) -> (usize, f32) {
 /// Counts of nodes with good (`< 800 ms`), fair (`800..1500 ms`), poor (`>= 1500 ms`) and
 /// missing (`None`) delays.
 pub fn delay_counts<'a>(nodes: impl IntoIterator<Item = &'a Item>) -> [usize; 4] {
-    let mut counts = [0usize; 4];
+    let mut delay_bucket_counts = [0usize; 4];
     for node in nodes {
-        counts[match node.delay {
+        delay_bucket_counts[match node.delay {
             Some(0..800) => 0,
             Some(800..1500) => 1,
             Some(_) => 2,
             None => 3,
         }] += 1;
     }
-    counts
+    delay_bucket_counts
 }
 
 /// Orders `nodes` by ascending delay when any node has one, keeping untested nodes last and
@@ -203,23 +203,23 @@ pub struct SourceSummary {
     pub spectrum_count: Option<usize>,
     /// Shown on the right of the spectrum bar when `spectrum_count` is present and tested.
     pub spectrum_lowest: Option<u32>,
-    pub counts: [usize; 4],
+    pub delay_bucket_counts: [usize; 4],
 }
 
 /// Builds the two top tiles and spectrum bar summary for a source. Missing traffic or expiry
 /// slots are filled by node scale and delay so the card keeps a constant two-tile header band.
-pub fn summarize_source(subscription: Option<&Subscription>, nodes: &[&Item], now_ms: i64) -> SourceSummary {
+pub fn summarize_source(subscription: Option<&SubscriptionInfo>, nodes: &[&Item], now_ms: i64) -> SourceSummary {
     let total_nodes = nodes.len();
-    let counts = delay_counts(nodes.iter().copied());
+    let delay_bucket_counts = delay_counts(nodes.iter().copied());
     let lowest = nodes.iter().filter_map(|n| n.delay).min();
-    let reachable = total_nodes - counts[3];
+    let reachable = total_nodes - delay_bucket_counts[3];
     let protocols = protocol_summary(nodes.iter().copied());
 
     let traffic = subscription.and_then(|sub| {
         if let Some(fraction) = sub.fraction() {
             Some(SourceFact::Quota {
                 used_percent: (fraction * 100.0).round() as u32,
-                value: format::quota(sub.used(), sub.total),
+                value: format::quota(sub.used(), sub.quota_bytes),
                 fraction,
                 standing: sub.traffic_standing(),
             })
@@ -231,7 +231,7 @@ pub fn summarize_source(subscription: Option<&Subscription>, nodes: &[&Item], no
     });
 
     let expiry = subscription.and_then(|sub| {
-        let at = sub.expire?;
+        let at = sub.expire_time_ms?;
         let value = match format::days_left(now_ms, at) {
             0 => "已到期".into(),
             days => format!("剩余 {days} 天"),
@@ -254,19 +254,19 @@ pub fn summarize_source(subscription: Option<&Subscription>, nodes: &[&Item], no
             facts: [t, e],
             spectrum_count: Some(total_nodes),
             spectrum_lowest: lowest,
-            counts,
+            delay_bucket_counts,
         },
         (Some(t), None) => SourceSummary {
             facts: [t, scale_with_delay()],
             spectrum_count: None,
             spectrum_lowest: None,
-            counts,
+            delay_bucket_counts,
         },
         (None, Some(e)) => SourceSummary {
             facts: [scale_with_delay(), e],
             spectrum_count: None,
             spectrum_lowest: None,
-            counts,
+            delay_bucket_counts,
         },
         (None, None) => {
             let scale = SourceFact::Scale {
@@ -293,7 +293,7 @@ pub fn summarize_source(subscription: Option<&Subscription>, nodes: &[&Item], no
                 facts: [scale, delay],
                 spectrum_count: None,
                 spectrum_lowest: None,
-                counts,
+                delay_bucket_counts,
             }
         }
     }
@@ -366,10 +366,10 @@ mod tests {
     #[test]
     fn the_listen_is_known_only_while_a_core_is_up() {
         use helper_api::proto::{CoreState, Overrides};
-        let lan = Overrides { proxy_lan: true, ..Default::default() };
-        assert_eq!(proxy_listens_on_lan(Some(CoreState::Started), Some(&lan)), Some(true));
-        assert_eq!(proxy_listens_on_lan(Some(CoreState::Checking), Some(&lan)), Some(true));
-        assert_eq!(proxy_listens_on_lan(Some(CoreState::Checking), None), None);
+        let lan = Overrides { allow_lan: true, ..Default::default() };
+        assert_eq!(proxy_listens_on_lan(Some(CoreState::Running), Some(&lan)), Some(true));
+        assert_eq!(proxy_listens_on_lan(Some(CoreState::CheckingConfig), Some(&lan)), Some(true));
+        assert_eq!(proxy_listens_on_lan(Some(CoreState::CheckingConfig), None), None);
         for state in [CoreState::Starting, CoreState::Replacing, CoreState::Stopped] {
             assert_eq!(proxy_listens_on_lan(Some(state), Some(&lan)), None, "{state:?}");
         }
@@ -436,7 +436,7 @@ mod tests {
         let none = summarize_source(None, &refs, 0);
         assert_eq!(none.spectrum_count, None);
         assert_eq!(none.spectrum_lowest, None);
-        assert_eq!(none.counts, [1, 0, 0, 1]);
+        assert_eq!(none.delay_bucket_counts, [1, 0, 0, 1]);
         assert_eq!(none.facts, [
             SourceFact::Scale { protocol_note: "SOCKS".into(), lowest_note: None, count: 2 },
             SourceFact::Delay { label: "最低延迟", reachable: Some((1, 2)), untested_note: false, lowest: Some(34) },
@@ -450,7 +450,7 @@ mod tests {
         ]);
 
         // Traffic without expiry: Quota on the left, Scale (with lowest delay) on the right.
-        let traffic_only = Subscription { upload: 90, download: 100, total: 200, expire: None };
+        let traffic_only = SubscriptionInfo { upload: 90, download: 100, quota_bytes: 200, expire_time_ms: None };
         let partial = summarize_source(Some(&traffic_only), &refs, 0);
         assert_eq!(partial.spectrum_count, None);
         assert_eq!(partial.facts[0], SourceFact::Quota {
@@ -466,12 +466,12 @@ mod tests {
         });
 
         // Usage without a total cap (`total == 0`) still renders as UsedTraffic rather than being dropped.
-        let uncapped = Subscription { upload: 512, download: 512, total: 0, expire: None };
+        let uncapped = SubscriptionInfo { upload: 512, download: 512, quota_bytes: 0, expire_time_ms: None };
         let used = summarize_source(Some(&uncapped), &refs, 0);
         assert_eq!(used.facts[0], SourceFact::UsedTraffic { value: "1.00 KB".into() });
 
         // Full subscription: Quota + Expiry on the tiles, count + lowest delay on the spectrum bar.
-        let full_sub = Subscription { upload: 20, download: 30, total: 100, expire: Some(10 * DAY) };
+        let full_sub = SubscriptionInfo { upload: 20, download: 30, quota_bytes: 100, expire_time_ms: Some(10 * DAY) };
         let full = summarize_source(Some(&full_sub), &refs, 0);
         assert_eq!(full.spectrum_count, Some(2));
         assert_eq!(full.spectrum_lowest, Some(34));

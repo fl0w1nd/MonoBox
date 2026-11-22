@@ -14,7 +14,7 @@ pub use singbox_config::rewrite::tun_dns_address;
 pub use singbox_config::{ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, DnsMode, Family, Overrides, TunOverrides, is_prefix};
 use singbox_config::Config;
 
-use crate::subscription::Subscription;
+use crate::subscription::SubscriptionInfo;
 
 /// A profile's id: a random UUID (version 4), written in its hyphenated form, so ids from
 /// different machines do not collide and a removed profile's id is never given out again.
@@ -135,7 +135,7 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     /// The profile a switch starts the core with.
-    pub selected: Option<ProfileId>,
+    pub selected_profile_id: Option<ProfileId>,
     /// The local proxy (the inbound helperd adds for the system proxy), the `api` service and the
     /// tun inbound, as every start sets them. Ports 0: the defaults.
     #[serde(default)]
@@ -164,7 +164,7 @@ fn yes() -> bool {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            selected: None,
+            selected_profile_id: None,
             overrides: Overrides::default(),
             quit: QuitAction::default(),
             menu_bar_rate: MenuBarRate::default(),
@@ -240,7 +240,7 @@ pub struct Remote {
     /// What the last download's `subscription-userinfo` reported for this URL; None when it
     /// reported nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subscription: Option<Subscription>,
+    pub subscription: Option<SubscriptionInfo>,
 }
 
 impl Remote {
@@ -272,9 +272,9 @@ impl Remote {
     }
 }
 
-/// Where [`Profiles::place`] puts a profile: next to another one.
+/// Where [`Profiles::reorder_profile`] puts a profile: next to another one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Place {
+pub enum ReorderPosition {
     Before(ProfileId),
     After(ProfileId),
 }
@@ -287,11 +287,11 @@ pub struct Profile {
     pub builtin: bool,
     pub source: Source,
     /// Its content's size and last change; the built-in one has no file and no change time.
-    pub file: Option<File>,
+    pub file_metadata: Option<FileMetadata>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct File {
+pub struct FileMetadata {
     pub size: u64,
     /// Unix milliseconds.
     pub modified: Option<i64>,
@@ -360,14 +360,14 @@ impl Profiles {
             name: DEFAULT.into(),
             builtin: true,
             source: Source::Local,
-            file: Some(File { size: DEFAULT_CONFIG.len() as u64, modified: None }),
+            file_metadata: Some(FileMetadata { size: DEFAULT_CONFIG.len() as u64, modified: None }),
         };
         let others = self.index.profiles.iter().map(|entry| Profile {
             id: entry.id,
             name: entry.name.clone(),
             builtin: false,
             source: entry.source.clone(),
-            file: std::fs::metadata(self.content_path(entry.id)).ok().map(|meta| File {
+            file_metadata: std::fs::metadata(self.content_path(entry.id)).ok().map(|meta| FileMetadata {
                 size: meta.len(),
                 modified: meta
                     .modified()
@@ -474,7 +474,7 @@ impl Profiles {
     /// Stores a remote profile's freshly downloaded content (after checking that it parses), the
     /// time and the download's subscription, replacing the previous one. Returns whether the
     /// content changed.
-    pub fn store_download(&mut self, id: ProfileId, content: &str, subscription: Option<Subscription>, now_ms: i64) -> Result<bool, Error> {
+    pub fn store_download(&mut self, id: ProfileId, content: &str, subscription: Option<SubscriptionInfo>, now_ms: i64) -> Result<bool, Error> {
         if !matches!(self.entry(id)?.source, Source::Remote(_)) {
             return Err(Error::BuiltIn);
         }
@@ -505,17 +505,17 @@ impl Profiles {
     }
 
     /// Moves a profile next to another; the built-in one stays first.
-    pub fn place(&mut self, id: ProfileId, place: Place) -> Result<(), Error> {
+    pub fn reorder_profile(&mut self, id: ProfileId, place: ReorderPosition) -> Result<(), Error> {
         let from = self.position(id)?;
-        let (Place::Before(target) | Place::After(target)) = place;
+        let (ReorderPosition::Before(target) | ReorderPosition::After(target)) = place;
         if target == id {
             return Ok(());
         }
         let entry = self.index.profiles.remove(from);
         let to = match place {
             _ if target == DEFAULT_ID => Ok(0),
-            Place::Before(target) => self.position(target),
-            Place::After(target) => self.position(target).map(|at| at + 1),
+            ReorderPosition::Before(target) => self.position(target),
+            ReorderPosition::After(target) => self.position(target).map(|at| at + 1),
         };
         match to {
             Ok(to) => {
@@ -550,8 +550,8 @@ impl Profiles {
 
     /// The profile a switch starts the core with: the selected one, or the built-in profile when
     /// none is selected or the selected one is gone.
-    pub fn selected(&self, settings: &Settings) -> ProfileId {
-        settings.selected.filter(|&id| self.entry(id).is_ok()).unwrap_or(DEFAULT_ID)
+    pub fn selected_profile_id(&self, settings: &Settings) -> ProfileId {
+        settings.selected_profile_id.filter(|&id| self.entry(id).is_ok()).unwrap_or(DEFAULT_ID)
     }
 
     /// The saved settings; the defaults when there are none.
@@ -791,9 +791,9 @@ mod tests {
         assert_eq!(std::fs::read_to_string(data.path().join("profiles").join(format!("{id}.json"))).unwrap(), "{\"log\": {}}");
         let index: serde_json::Value = serde_json::from_slice(&std::fs::read(profiles.index_path()).unwrap()).unwrap();
         assert_eq!(index, serde_json::json!({"profiles": [{"id": id.to_string(), "name": "a", "source": {"type": "local"}}]}));
-        profiles.update_settings(&Settings::default(), |s| s.selected = Some(id)).unwrap();
+        profiles.update_settings(&Settings::default(), |s| s.selected_profile_id = Some(id)).unwrap();
         let text = std::fs::read_to_string(profiles.settings_path()).unwrap();
-        assert!(text.contains(&format!(r#""selected": "{id}""#)), "{text}");
+        assert!(text.contains(&format!(r#""selected_profile_id": "{id}""#)), "{text}");
     }
 
     #[test]
@@ -897,7 +897,7 @@ mod tests {
         assert_eq!(profiles.get(a).unwrap().source, Source::Local);
 
         const SUB: &str = "https://example.com/sub";
-        let used = |download| Subscription::from_counts(0, download, 100, 0);
+        let used = |download| SubscriptionInfo::from_counts(0, download, 100, 0);
         assert!(profiles.store_download(b, "{\"outbounds\": []}", used(10), 1_000).unwrap());
         assert_eq!(profiles.get(b).unwrap().remote().unwrap().subscription, used(10));
         // A download without the header drops the previous report; unchanged content still records it.
@@ -930,28 +930,28 @@ mod tests {
     }
 
     #[test]
-    fn place_next_to_another_after_the_built_in_one() {
+    fn reorder_profile_next_to_another_after_the_built_in_one() {
         let data = tempfile::tempdir().unwrap();
         let mut profiles = Profiles::open(data.path()).unwrap();
         let [a, b, c] = ["a", "b", "c"].map(|n| profiles.create(n, Source::Local, "{}").unwrap());
-        profiles.place(c, Place::Before(b)).unwrap();
+        profiles.reorder_profile(c, ReorderPosition::Before(b)).unwrap();
         assert_eq!(names(&profiles), [DEFAULT, "a", "c", "b"]);
-        profiles.place(a, Place::After(b)).unwrap();
+        profiles.reorder_profile(a, ReorderPosition::After(b)).unwrap();
         assert_eq!(names(&profiles), [DEFAULT, "c", "b", "a"]);
         // Past one in between, as when the selected one is not listed.
-        profiles.place(a, Place::Before(c)).unwrap();
+        profiles.reorder_profile(a, ReorderPosition::Before(c)).unwrap();
         assert_eq!(names(&profiles), [DEFAULT, "a", "c", "b"]);
         // Before or after the built-in one: first after it.
-        profiles.place(b, Place::Before(DEFAULT_ID)).unwrap();
+        profiles.reorder_profile(b, ReorderPosition::Before(DEFAULT_ID)).unwrap();
         assert_eq!(names(&profiles), [DEFAULT, "b", "a", "c"]);
-        profiles.place(c, Place::After(DEFAULT_ID)).unwrap();
+        profiles.reorder_profile(c, ReorderPosition::After(DEFAULT_ID)).unwrap();
         assert_eq!(names(&profiles), [DEFAULT, "c", "b", "a"]);
-        profiles.place(c, Place::After(c)).unwrap();
+        profiles.reorder_profile(c, ReorderPosition::After(c)).unwrap();
         assert_eq!(names(&profiles), [DEFAULT, "c", "b", "a"]);
         assert_eq!(Profiles::open(data.path()).unwrap().list(), profiles.list());
-        assert!(matches!(profiles.place(DEFAULT_ID, Place::After(a)), Err(Error::BuiltIn)));
+        assert!(matches!(profiles.reorder_profile(DEFAULT_ID, ReorderPosition::After(a)), Err(Error::BuiltIn)));
         let missing = ProfileId::random();
-        assert!(matches!(profiles.place(a, Place::After(missing)), Err(Error::NotFound(id)) if id == missing));
+        assert!(matches!(profiles.reorder_profile(a, ReorderPosition::After(missing)), Err(Error::NotFound(id)) if id == missing));
         assert_eq!(names(&profiles), [DEFAULT, "c", "b", "a"]);
     }
 
@@ -990,7 +990,7 @@ mod tests {
     #[test]
     fn settings_without_strict_route_enable_it() {
         let settings: Settings = serde_json::from_str(
-            r#"{"overrides":{"proxy_port":0,"proxy_lan":false,"api":{"port":0,"secret":"","lan":false,"allow_origin":[],"allow_private_network":false},"tun":{"exclude_apns":true}}}"#,
+            r#"{"overrides":{"proxy_port":0,"allow_lan":false,"api":{"port":0,"secret":"","allow_lan":false,"allow_origin":[],"allow_private_network":false},"tun":{"exclude_apns":true}}}"#,
         )
         .unwrap();
         assert!(settings.overrides.tun.strict_route);
@@ -1004,10 +1004,10 @@ mod tests {
         let profiles = Profiles::open(data.path()).unwrap();
         assert_eq!(profiles.settings().unwrap(), Settings::default());
         assert!(profiles.settings().unwrap().overrides.tun.strict_route);
-        let mut overrides = Overrides { proxy_port: 2080, proxy_lan: true, api: ApiOverrides { secret: new_secret(), ..Default::default() }, ..Default::default() };
+        let mut overrides = Overrides { proxy_port: 2080, allow_lan: true, api: ApiOverrides { secret: new_secret(), ..Default::default() }, ..Default::default() };
         overrides.tun.strict_route = false;
         assert_eq!(profiles.settings().unwrap().quit, QuitAction::Ask);
-        let settings = Settings { selected: Some(ProfileId::random()), overrides, quit: QuitAction::Keep, menu_bar_rate: MenuBarRate::Split, tray_selection: false, taildrop_menu: false, events_seen: 42 };
+        let settings = Settings { selected_profile_id: Some(ProfileId::random()), overrides, quit: QuitAction::Keep, menu_bar_rate: MenuBarRate::Split, tray_selection: false, taildrop_menu: false, events_seen: 42 };
         let saved = profiles.update_settings(&Settings::default(), |s| *s = settings.clone()).unwrap();
         assert_eq!(saved.as_ref(), Some(&settings));
         assert_eq!(Profiles::open(data.path()).unwrap().settings().unwrap(), settings);
@@ -1047,12 +1047,12 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let mut profiles = Profiles::open(data.path()).unwrap();
         let id = profiles.create("a", Source::Local, "{}").unwrap();
-        let selected = |id| Settings { selected: id, ..Settings::default() };
-        assert_eq!(profiles.selected(&selected(None)), DEFAULT_ID);
-        assert_eq!(profiles.selected(&selected(Some(DEFAULT_ID))), DEFAULT_ID);
-        assert_eq!(profiles.selected(&selected(Some(id))), id);
+        let selected = |id| Settings { selected_profile_id: id, ..Settings::default() };
+        assert_eq!(profiles.selected_profile_id(&selected(None)), DEFAULT_ID);
+        assert_eq!(profiles.selected_profile_id(&selected(Some(DEFAULT_ID))), DEFAULT_ID);
+        assert_eq!(profiles.selected_profile_id(&selected(Some(id))), id);
         profiles.remove(id).unwrap();
-        assert_eq!(profiles.selected(&selected(Some(id))), DEFAULT_ID);
+        assert_eq!(profiles.selected_profile_id(&selected(Some(id))), DEFAULT_ID);
     }
 
     #[test]

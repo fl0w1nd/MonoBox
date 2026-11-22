@@ -55,7 +55,7 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
     let (icon, color, title, action, operation) = match &m.connection {
         Connection::Connecting => (AppIcon::System, sky_color(), "GPUI-Box Helper 连接中…", "重新安装", "重新安装 GPUI-Box Helper"),
         Connection::Unreachable(_) => (AppIcon::Warning, theme.warning, "GPUI-Box Helper 未连接", "重新安装", "重新安装 GPUI-Box Helper"),
-        Connection::Outdated { .. } => (AppIcon::Warning, theme.warning, "GPUI-Box Helper 需要更新", "更新", "更新 GPUI-Box Helper"),
+        Connection::ExecutableHashMismatch { .. } => (AppIcon::Warning, theme.warning, "GPUI-Box Helper 需要更新", "更新", "更新 GPUI-Box Helper"),
         _ => (AppIcon::System, sky_color(), "安装 GPUI-Box Helper", "安装", "安装 GPUI-Box Helper"),
     };
     let label = if m.helper_action == Some(crate::model::HelperAction::Install) { "安装中…" } else { action };
@@ -158,7 +158,7 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
     let summary = m.selected_profile().map(summary).unwrap_or_default();
 
     let address = format!("127.0.0.1:{}", m.preferred_proxy_port());
-    let detail: SharedString = if m.overrides().proxy_lan {
+    let detail: SharedString = if m.overrides().allow_lan {
         match m.lan_ip {
             Some(ip) => format!("HTTP · SOCKS5 · 局域网 {ip}:{}", m.preferred_proxy_port()).into(),
             None => "HTTP · SOCKS5 · 局域网".into(),

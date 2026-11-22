@@ -6,7 +6,7 @@
 |---|---|---|
 | 配置（profile）：sing-box JSON 文本；选中项 | GUI | 用户数据目录；选中配置的内容经 `ApplyRequest.config_json`（[启动配置](architecture.md#启动配置)） |
 | 首选覆写：端口为首选值，`api.secret` 为 GUI 保存的值 | GUI | `settings.json`；`ApplyRequest.overrides` |
-| 开关（[lifecycle.md](lifecycle.md#开关)） | helperd | `ApplyRequest` 中要改变的开关；`Status.switches` |
+| 开关（[lifecycle.md](lifecycle.md#开关)） | helperd | `ApplyRequest` 中要改变的开关；`Status.desired_switches` |
 | 实际覆写：端口为分配结果 | helperd | `Status.overrides` |
 | 运行配置（[runtime-config.md](runtime-config.md)） | helperd | 核心的 `-c` 参数 |
 | tun 运行事实 | helperd | `Status.tun` |
@@ -21,7 +21,7 @@ helper-api ──▶ app_state::Helper ──watch<Connection>──┬──▶
                                 └─watch<SystemProxyState>┘
                                       │
                                       ▼
-                   app_state::core::Core（按 generation 建会话）
+                   app_state::core::Core（按 invocation_id 建会话）
                         ├─ watch<Snapshot>     ──▶ Model ──▶ 视图
                         ├─ watch<Connections>  ──▶ 连接页、概览页
                         ├─ watch<Logs>         ──▶ 日志页
@@ -30,8 +30,8 @@ helper-api ──▶ app_state::Helper ──watch<Connection>──┬──▶
 ```
 
 - `Helper`、`Core` 运行在 tokio 运行时；视图只读取 watch 通道，或等待命令返回的 future。
-- `Core` 在核心有 API 端点时按 `(generation, port, secret)` 建立会话。核心代号变化，以及停止、`Fatal`、Helper 断开时，清空全部进程级数据（延迟、日志、订阅源、出站组等）；新会话建立后重新订阅，不保留旧代数据。
-- `Live<T>` 是视图按需发起的流：视图持有期间运行，丢弃或停止时取消 RPC，保留最后的结果。Taildrop 收件箱在换配置后接到新的核心上继续。Taildrop 发送不属于视图，记在 `Tailscale.sends`，离开页面后继续。
+- `Core` 在核心有 API 端点时按 `(invocation_id, port, secret)` 建立会话。核心代号变化，以及停止、`Failed`、Helper 断开时，清空全部进程级数据（延迟、日志、订阅源、出站组等）；新会话建立后重新订阅，不保留旧代数据。
+- `Live<T>` 是视图按需发起的流：视图持有期间运行，丢弃或停止时取消 RPC，保留最后的结果。Taildrop 收件箱在换配置后接到新的核心上继续。Taildrop 发送不属于视图，记在 `Tailscale.outgoing_transfers`，离开页面后继续。
 
 ## 运行数据（`app-state/src/core`）
 
@@ -61,7 +61,7 @@ GUI 使用 fork 的 ExtendedService RPC：
 
 ## GUI 发往 helperd 的请求
 
-改变 helperd 状态的请求（`Apply`、`Suspend`、`ClearError`、`CleanWorkingDirectory`）与配置发布进入 GUI 中同一个任务的队列，按发出顺序发送。相邻的配置发布只发最后一个；紧接着打开开关时随该请求发送。连接上 helperd 后，当前配置在已排队的请求之后重发。GUI 不保存开关，不按请求结果回退设置；界面呈现 helperd 发布的 `Status`。
+改变 helperd 状态的请求（`Apply`、`StopCore`、`ResetFailed`、`ClearWorkingDirectoryContents`）与配置发布进入 GUI 中同一个任务的队列，按发出顺序发送。相邻的配置发布只发最后一个；紧接着打开开关时随该请求发送。连接上 helperd 后，当前配置在已排队的请求之后重发。GUI 不保存开关，不按请求结果回退设置；界面呈现 helperd 发布的 `Status`。
 
 当前配置是选中配置的内容加覆写，由 GUI 在一处计算，只在变化时发布：读取设置之后，配置库的每次写入（成功与否）之后，设置更新之后。读取失败时显示错误，不发布，helperd 保留上次接受的配置。
 
@@ -70,7 +70,7 @@ GUI 使用 fork 的 ExtendedService RPC：
 | 连接上 helperd、当前配置变化 | 只带配置的 `Apply` |
 | 打开系统代理或虚拟网卡开关 | 被切换的开关与当前配置 |
 | 关闭开关 | 被切换的开关，不带配置 |
-| 清空工作目录 | 核心运行中时先发两个开关皆关的 `Apply`，再发 `CleanWorkingDirectory` |
-| 退出并停止核心 | 已连接时发 `Suspend`，成功后不再发送任何请求；未连接时直接退出 |
+| 清空工作目录 | 核心运行中时先发两个开关皆关的 `Apply`，再发 `ClearWorkingDirectoryContents` |
+| 退出并停止核心 | 已连接时发 `StopCore`，成功后不再发送任何请求；未连接时直接退出 |
 
 只带配置的 `Apply` 失败时显示错误，不重试，下一次配置变化、打开开关或重新连接时再发。配置正文的上限见 [configuration.md](configuration.md#校验)。

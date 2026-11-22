@@ -36,7 +36,7 @@ use app_state::format;
 use app_state::core::connections::TopBy;
 use app_state::core::{Ends, Live};
 use app_state::helper::{Connection, Health};
-use app_state::proxy_switch::Shown;
+use app_state::proxy_switch::SystemProxyStatus;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, ThemeToken, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -386,13 +386,13 @@ pub(crate) fn profile_picker(id: &'static str, model: &Entity<Model>, m: &Model,
         move |open, cx| picker::field("配置", AppIcon::LocalProfile, current, open, cx).h(px(32.)).px_3().rounded(px(widgets::CONTROL_RADIUS)).into_any_element(),
         move |value, _, cx| {
             if let Ok(id) = value.parse() {
-                model.update(cx, |m, cx| m.pick_profile(id, cx))
+                model.update(cx, |m, cx| m.switch_profile(id, cx))
             }
         },
     )
     .title("配置")
     .width(width)
-    .selected(Some(m.selected().to_string()))
+    .selected(Some(m.selected_profile_id().to_string()))
     .items(m.list.iter().map(|p| {
         let kind = format::profile_kind(p);
         PickerItem::new(p.id.to_string()).label(p.name.clone()).detail(if p.builtin { format!("{kind} · 只读") } else { kind.to_owned() })
@@ -440,7 +440,7 @@ fn core_badge(connection: &Connection, theme: &Theme) -> (&'static str, Hsla, Op
         Health::Failed => theme.danger,
         Health::Idle => theme.muted_foreground.opacity(0.5),
     };
-    let link = matches!(connection, Connection::NotInstalled | Connection::Unreachable(_) | Connection::Outdated { .. }).then_some(Page::System);
+    let link = matches!(connection, Connection::EndpointMissing | Connection::Unreachable(_) | Connection::ExecutableHashMismatch { .. }).then_some(Page::System);
     (text, color, link)
 }
 
@@ -552,7 +552,7 @@ impl MainView {
         let uptime = m
             .runtime
             .started_at
-            .filter(|_| m.core_state() == Some(CoreState::Started))
+            .filter(|_| m.core_state() == Some(CoreState::Running))
             .map(|at| app_state::format::uptime(app_state::format::now_ms() - at));
         h_flex()
             .id("core-status")
@@ -579,19 +579,19 @@ impl MainView {
     /// Page title, and on the right the tun and system proxy switches.
     fn page_header(&self, page: Page, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {
         let on = m.system_proxy_on();
-        let shown = m.proxy_shown();
-        let proxy_tone = match shown {
-            Shown::Off => None,
-            Shown::Applied => Some(widgets::good_color()),
-            Shown::Waiting | Shown::Overwritten(_) => Some(widgets::fair_color()),
-            Shown::Failed(_) => Some(widgets::bad_color()),
+        let system_proxy_status = m.system_proxy_status();
+        let proxy_tone = match system_proxy_status {
+            SystemProxyStatus::Off => None,
+            SystemProxyStatus::Applied => Some(widgets::good_color()),
+            SystemProxyStatus::Waiting | SystemProxyStatus::Overwritten(_) => Some(widgets::fair_color()),
+            SystemProxyStatus::Failed(_) => Some(widgets::bad_color()),
         };
         // The pill tells the state by color; the problem is in its name and tooltip.
-        let name: SharedString = match (shown.note(), shown.detail()) {
+        let name: SharedString = match (system_proxy_status.note(), system_proxy_status.detail()) {
             (Some(note), Some(detail)) => format!("系统代理 · {note}：{detail}").into(),
             _ => "系统代理".into(),
         };
-        let detail = shown.detail();
+        let detail = system_proxy_status.detail();
         let pill_hover = |tone: Option<Hsla>| {
             let (bg, border) = match tone {
                 Some(t) => (widgets::tint(t, theme).blend(t.opacity(0.06)), t.opacity(if theme.is_dark() { 0.45 } else { 0.38 })),
@@ -618,7 +618,7 @@ impl MainView {
             });
 
         let tun_on = m.tun_on();
-        let tun_up = m.core_state() == Some(CoreState::Started) && m.running_tun().is_some();
+        let tun_up = m.core_state() == Some(CoreState::Running) && m.running_tun().is_some();
         let tun_tone = match (tun_on, tun_up) {
             (false, _) => None,
             (true, true) => Some(widgets::good_color()),

@@ -17,26 +17,26 @@ sequenceDiagram
   S->>S: 写入 helper-settings.json，requests+1，记下配置，发布 Status（仍 Stopped）
   S-->>G: Apply 返回
   S-->>P: Stopped + 开关开：restore，已释放的 journal 不加标记
-  S->>C: sing-box check（Checking）
-  S->>C: spawn（Starting，generation=g）
+  S->>C: sing-box check（CheckingConfig）
+  S->>C: spawn（Starting，invocation_id=g）
   S->>C: GetVersion 轮询
   C-->>S: 版本
-  S-->>P: Started(g)
+  S-->>P: Running(g)
   P->>X: enable：先写 journal，再写代理（settled）
-  S-->>D: Started(g)，tun 回答 DNS
+  S-->>D: Running(g)，tun 回答 DNS
   D->>X: 设置默认 resolver
   S-->>G: Status 流
-  Note over G,X: 换配置（Started(g)）
+  Note over G,X: 换配置（Running(g)）
   G->>G: 写入选中项，读取选中配置
   G->>S: Apply(只带配置)
   S-->>G: Apply 返回
-  S->>C: sing-box check（Checking，对账不动）
+  S->>C: sing-box check（CheckingConfig，对账不动）
   S->>P: hook Replace(g)：设置保留，g 记为 dead
   S->>D: hook Replace(g)：删除 resolver
   S->>C: 终止旧进程（Replacing），spawn（g+1）
   C-->>S: GetVersion 成功
-  S-->>P: Started(g+1)：reconcile 改端口
-  S-->>D: Started(g+1)：设置 resolver
+  S-->>P: Running(g+1)：reconcile 改端口
+  S-->>D: Running(g+1)：设置 resolver
 ```
 
 ## 停止
@@ -55,8 +55,8 @@ sequenceDiagram
   S->>D: hook Stop(g)：删除 resolver
   S->>C: SIGTERM（Stopping），超时 SIGKILL
   S-->>G: settle：Stopped
-  Note over G,C: Suspend · 属主离开：开关保留
-  G->>S: Suspend（退出时选择停止）
+  Note over G,C: StopCore · 属主离开：开关保留
+  G->>S: StopCore（退出时选择停止）
   S->>P: hook Stop(g)：restore（外部改动加标记）
   S->>D: hook Stop(g)：删除 resolver
   S->>C: SIGTERM（Stopping）
@@ -65,8 +65,8 @@ sequenceDiagram
   C-->>S: 进程退出
   S->>P: hook Exited(g)：restore
   S->>D: hook Exited(g)：删除 resolver
-  S-->>P: 开关皆关，Fatal：release（清除标记）
-  S-->>G: Fatal，last_error
+  S-->>P: 开关皆关，Failed：release（清除标记）
+  S-->>G: Failed，last_error
   Note over G,C: helperd 退出（SIGTERM）
   S->>P: hook Shutdown(g)：restore
   S->>D: hook Shutdown(g)：删除 resolver

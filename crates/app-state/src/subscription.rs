@@ -9,13 +9,13 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Subscription {
+pub struct SubscriptionInfo {
     pub upload: u64,
     pub download: u64,
     /// 0 when unknown.
-    pub total: u64,
+    pub quota_bytes: u64,
     /// Unix ms; None when it does not expire or is unknown.
-    pub expire: Option<i64>,
+    pub expire_time_ms: Option<i64>,
 }
 
 /// How near a subscription is to its end, by traffic or by date.
@@ -28,17 +28,17 @@ pub enum Standing {
     Out,
 }
 
-impl Subscription {
+impl SubscriptionInfo {
     /// Byte counts and an expiry in Unix seconds, negatives as 0 and expiry 0 as none. None when
     /// every value is 0: nothing was reported.
-    pub fn from_counts(upload: i64, download: i64, total: i64, expire_secs: i64) -> Option<Self> {
+    pub fn from_counts(upload: i64, download: i64, quota_bytes: i64, expire_secs: i64) -> Option<Self> {
         let subscription = Self {
             upload: upload.max(0) as u64,
             download: download.max(0) as u64,
-            total: total.max(0) as u64,
-            expire: (expire_secs > 0).then(|| expire_secs.saturating_mul(1000)),
+            quota_bytes: quota_bytes.max(0) as u64,
+            expire_time_ms: (expire_secs > 0).then(|| expire_secs.saturating_mul(1000)),
         };
-        (subscription.upload != 0 || subscription.download != 0 || subscription.total != 0 || subscription.expire.is_some())
+        (subscription.upload != 0 || subscription.download != 0 || subscription.quota_bytes != 0 || subscription.expire_time_ms.is_some())
             .then_some(subscription)
     }
 
@@ -80,7 +80,7 @@ impl Subscription {
 
     pub fn expiry_standing(&self, now_ms: i64) -> Standing {
         const LOW: i64 = 3 * 86_400_000;
-        match self.expire {
+        match self.expire_time_ms {
             Some(at) if at <= now_ms => Standing::Out,
             Some(at) if at - now_ms <= LOW => Standing::Low,
             _ => Standing::Fine,
@@ -101,7 +101,7 @@ impl Subscription {
     }
 
     pub fn fraction(&self) -> Option<f32> {
-        (self.total != 0).then(|| (self.used() as f32 / self.total as f32).clamp(0.0, 1.0))
+        (self.quota_bytes != 0).then(|| (self.used() as f32 / self.quota_bytes as f32).clamp(0.0, 1.0))
     }
 }
 
@@ -125,11 +125,11 @@ mod tests {
     #[test]
     fn standing_turns_low_then_out() {
         const DAY: i64 = 86_400_000;
-        let at = |used, expire| Subscription { upload: 0, download: used, total: 100, expire };
+        let at = |used, expire_time_ms| SubscriptionInfo { upload: 0, download: used, quota_bytes: 100, expire_time_ms };
         assert_eq!(at(89, None).traffic_standing(), Standing::Fine);
         assert_eq!(at(90, None).traffic_standing(), Standing::Low);
         assert_eq!(at(100, None).traffic_standing(), Standing::Out);
-        assert_eq!(Subscription { total: 0, ..at(5, None) }.traffic_standing(), Standing::Fine);
+        assert_eq!(SubscriptionInfo { quota_bytes: 0, ..at(5, None) }.traffic_standing(), Standing::Fine);
         assert_eq!(at(0, None).expiry_standing(0), Standing::Fine);
         assert_eq!(at(0, Some(4 * DAY)).expiry_standing(0), Standing::Fine);
         assert_eq!(at(0, Some(3 * DAY)).expiry_standing(0), Standing::Low);
@@ -141,22 +141,22 @@ mod tests {
 
     #[test]
     fn subscription_fraction_uses_both_directions_and_caps_at_total() {
-        let mut subscription = Subscription { upload: 20, download: 30, total: 100, expire: None };
+        let mut subscription = SubscriptionInfo { upload: 20, download: 30, quota_bytes: 100, expire_time_ms: None };
         assert_eq!(subscription.used(), 50);
         assert_eq!(subscription.fraction(), Some(0.5));
-        subscription.total = 40;
+        subscription.quota_bytes = 40;
         assert_eq!(subscription.fraction(), Some(1.0));
-        subscription.total = 0;
+        subscription.quota_bytes = 0;
         assert_eq!(subscription.fraction(), None);
         subscription.upload = 0;
         subscription.download = 0;
-        subscription.total = 100;
+        subscription.quota_bytes = 100;
         assert_eq!(subscription.fraction(), Some(0.0));
     }
 
     #[test]
     fn userinfo_parses_like_the_core() {
-        let full = Subscription { upload: 1, download: 2, total: 3, expire: Some(1_893_456_000_000) };
+        let full = SubscriptionInfo { upload: 1, download: 2, quota_bytes: 3, expire_time_ms: Some(1_893_456_000_000) };
         for value in [
             "upload=1; download=2; total=3; expire=1893456000",
             "Upload = 1;Download=2 ; TOTAL=3; expire=1893456000;",
@@ -166,22 +166,22 @@ mod tests {
             "upload=9; download=2; total=3; expire=1893456000; upload=1",
             "upload=1; download=2; total=3; expire=1893456000; total=99999999999999999999",
         ] {
-            assert_eq!(Subscription::from_userinfo(value), Some(full.clone()), "{value}");
+            assert_eq!(SubscriptionInfo::from_userinfo(value), Some(full.clone()), "{value}");
         }
         assert_eq!(
-            Subscription::from_userinfo("upload=-5; download=7; total=0; expire=0"),
-            Some(Subscription { upload: 0, download: 7, total: 0, expire: None }),
+            SubscriptionInfo::from_userinfo("upload=-5; download=7; total=0; expire=0"),
+            Some(SubscriptionInfo { upload: 0, download: 7, quota_bytes: 0, expire_time_ms: None }),
         );
         for value in ["", "plan=pro", "upload=; total=x", "upload=0; download=0; total=0; expire=0", "upload=99999999999999999999"] {
-            assert_eq!(Subscription::from_userinfo(value), None, "{value}");
+            assert_eq!(SubscriptionInfo::from_userinfo(value), None, "{value}");
         }
     }
 
     #[test]
     fn counts_of_zero_are_nothing_reported() {
-        assert_eq!(Subscription::from_counts(0, 0, 0, 0), None);
-        assert_eq!(Subscription::from_counts(0, 0, 100, 0).unwrap().expire, None);
-        assert_eq!(Subscription::from_counts(0, 0, 0, 42).unwrap().expire, Some(42_000));
-        assert_eq!(Subscription::from_counts(-1, -1, -1, -1), None);
+        assert_eq!(SubscriptionInfo::from_counts(0, 0, 0, 0), None);
+        assert_eq!(SubscriptionInfo::from_counts(0, 0, 100, 0).unwrap().expire_time_ms, None);
+        assert_eq!(SubscriptionInfo::from_counts(0, 0, 0, 42).unwrap().expire_time_ms, Some(42_000));
+        assert_eq!(SubscriptionInfo::from_counts(-1, -1, -1, -1), None);
     }
 }

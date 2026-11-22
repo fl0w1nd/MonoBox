@@ -7,22 +7,22 @@ use helper_api::macos::Dirs;
 use helperd::core::SingBox;
 use helperd::service::HelperService;
 use helperd::uds::{incoming, listen};
-use lifecycle::dns::Dns;
-use lifecycle::interruptions::{self, Kind, Record};
+use lifecycle::dns::DnsConfigurationController;
+use lifecycle::events::{self, EventKind, EventLog};
 use lifecycle::proxy::Proxies;
 use lifecycle::service_settings::{Controller, SettingsStore};
 use lifecycle::state_file::JsonFile;
 use lifecycle::supervisor::{Policy, Supervisor};
-use lifecycle::system_setting::SystemSetting;
+use lifecycle::system_setting::SystemSettingsController;
 use tokio::signal::unix::{SignalKind, signal};
 
-const USAGE: &str = "usage: gpui-box-helper --owner-uid <uid> [--socket <path>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>]
+const USAGE: &str = "usage: gpui-box-helper --uid <uid> [--socket <path>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>]
        gpui-box-helper ping [<socket>]
-       gpui-box-helper restore [<state-dir>]";
+       gpui-box-helper restore-system-proxy [<state-dir>]";
 
 #[derive(Debug, PartialEq, Eq)]
 struct Args {
-    owner_uid: u32,
+    uid: u32,
     socket: PathBuf,
     state_dir: PathBuf,
     log_dir: PathBuf,
@@ -47,7 +47,7 @@ impl Command {
         }
         let dirs = Dirs::get();
         let mut args = Args {
-            owner_uid: u32::MAX,
+            uid: u32::MAX,
             socket: helper_api::ENDPOINT.into(),
             state_dir: dirs.state,
             log_dir: dirs.logs,
@@ -57,21 +57,21 @@ impl Command {
         while let Some(flag) = iter.next() {
             if !matches!(
                 flag.as_str(),
-                "--owner-uid" | "--socket" | "--state-dir" | "--log-dir" | "--core"
+                "--uid" | "--socket" | "--state-dir" | "--log-dir" | "--core"
             ) {
                 return Err(format!("unknown argument {flag}"));
             }
             let value = iter.next().ok_or(format!("{flag} needs a value"))?;
             match flag.as_str() {
-                "--owner-uid" => args.owner_uid = value.parse().map_err(|_| format!("bad uid {value}"))?,
+                "--uid" => args.uid = value.parse().map_err(|_| format!("bad uid {value}"))?,
                 "--socket" => args.socket = value.into(),
                 "--state-dir" => args.state_dir = value.into(),
                 "--log-dir" => args.log_dir = value.into(),
                 _ => args.core = value.into(),
             }
         }
-        if args.owner_uid == u32::MAX {
-            return Err("--owner-uid is required".into());
+        if args.uid == u32::MAX {
+            return Err("--uid is required".into());
         }
         Ok(Self::Run(args))
     }
@@ -80,7 +80,7 @@ impl Command {
 pub fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
         Some("ping") => return ping(),
-        Some("restore") => return restore(),
+        Some("restore-system-proxy") => return restore_system_proxy(),
         _ => {}
     }
     let args = match Command::parse(std::env::args().skip(1)) {
@@ -128,7 +128,7 @@ fn ping() -> ExitCode {
 
 /// For the uninstall script, with helperd stopped: puts back the proxy settings the journal in
 /// the state directory records, then discards the journal.
-fn restore() -> ExitCode {
+fn restore_system_proxy() -> ExitCode {
     let dir = std::env::args()
         .nth(2)
         .map_or_else(|| Dirs::get().state, PathBuf::from);
@@ -157,20 +157,20 @@ fn settings_store() -> helperd::macos::settings_store::ScPreferencesStore {
 }
 
 async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
-    let build = helperd::service::own_build();
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), build, pid = std::process::id(), owner = args.owner_uid, "helperd starting");
+    let executable_sha256 = helperd::service::own_executable_sha256();
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), executable_sha256, pid = std::process::id(), owner = args.uid, "helperd starting");
     let work_dir = args.state_dir.join("core");
     create_private_dir(&args.state_dir)?;
     create_private_dir(&work_dir)?;
 
     // Crash recovery restores owned services before accepting connections.
     let proxy_journal = JsonFile::new(args.state_dir.join("proxy-journal.json"));
-    let proxy = SystemSetting::<Proxies, _, _>::new(Controller::new(settings_store(), proxy_journal));
+    let proxy = SystemSettingsController::<Proxies, _, _>::new(Controller::new(settings_store(), proxy_journal));
     if let Some(problem) = proxy.restore() {
         tracing::warn!(problem, "startup recovery");
     }
 
-    let dns = Dns::new(helperd::macos::dns::DynamicStoreResolver::default());
+    let dns = DnsConfigurationController::new(helperd::macos::dns::DynamicStoreResolver::default());
     let core = Supervisor::spawn(
         SingBox { binary: args.core.clone(), work_dir: work_dir.clone() },
         (proxy.hooks(), dns.hooks()),
@@ -179,7 +179,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         work_dir.clone(),
     );
     // The owner's presence is known before any session can open.
-    helperd::follow_presence(core.clone(), helperd::macos::console::watch(args.owner_uid)).await;
+    helperd::watch_user_session_activity(core.clone(), helperd::macos::console::watch(args.uid)).await;
     let proxy_task = proxy.spawn(core.status());
     let dns_task = dns.spawn(core.status());
 
@@ -187,17 +187,17 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         std::fs::create_dir_all(dir)?;
         std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
     }
-    let listener = listen(&args.socket, args.owner_uid)?;
+    let listener = listen(&args.socket, args.uid)?;
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;
     // Opened once nothing can fail before serving, so only a process that died while serving
     // leaves it open.
-    let record = Record::open(args.state_dir.join("interruptions.json"), Some(Kind::HelperExited));
-    let recording = [interruptions::follow_core(record.clone(), core.status()), interruptions::follow_system_proxy(record.clone(), proxy.state())];
-    let service = HelperService { core: core.clone(), proxy: Some(proxy.state()), build, interruptions: record.subscribe() };
+    let record = EventLog::open(args.state_dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
+    let recording = [events::follow_core(record.clone(), core.status()), events::follow_system_proxy(record.clone(), proxy.state())];
+    let service = HelperService { core: core.clone(), proxy: Some(proxy.state()), executable_sha256, events: record.subscribe() };
     let server = tonic::transport::Server::builder()
         .add_service(service.into_server())
-        .serve_with_incoming(incoming(listener, args.owner_uid));
+        .serve_with_incoming(incoming(listener, args.uid));
     tracing::info!(socket = %args.socket.display(), "listening");
 
     let result = tokio::select! {
@@ -222,8 +222,8 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         tracing::warn!(problem, "shutdown restore");
     }
     // What the shutdown left, including a restore that failed.
-    interruptions::record_core(&record, &core.status().borrow());
-    interruptions::record_system_proxy(&record, &proxy.state().borrow());
+    events::record_core(&record, &core.status().borrow());
+    events::record_system_proxy(&record, &proxy.state().borrow());
     record.close();
     let _ = std::fs::remove_file(&args.socket);
     tracing::info!("bye");
@@ -249,8 +249,8 @@ mod tests {
     fn version_is_only_accepted_alone() {
         assert_eq!(parse(&["--version"]), Ok(Command::Version));
         for args in [
-            vec!["--version", "--owner-uid", "501"],
-            vec!["--owner-uid", "501", "--version"],
+            vec!["--version", "--uid", "501"],
+            vec!["--uid", "501", "--version"],
             vec!["--socket", "--version"],
         ] {
             assert!(parse(&args).unwrap_err().contains("only argument"));
@@ -259,9 +259,9 @@ mod tests {
 
     #[test]
     fn run_requires_an_owner_and_rejects_missing_values_and_unknown_arguments() {
-        assert!(parse(&[]).unwrap_err().contains("--owner-uid is required"));
+        assert!(parse(&[]).unwrap_err().contains("--uid is required"));
         for flag in [
-            "--owner-uid",
+            "--uid",
             "--socket",
             "--state-dir",
             "--log-dir",
@@ -274,15 +274,15 @@ mod tests {
             "unknown argument --unknown"
         );
         assert!(
-            parse(&["--owner-uid", "invalid"])
+            parse(&["--uid", "invalid"])
                 .unwrap_err()
                 .contains("bad uid")
         );
-        let Command::Run(args) = parse(&["--owner-uid", "501"]).unwrap() else {
+        let Command::Run(args) = parse(&["--uid", "501"]).unwrap() else {
             panic!()
         };
         let dirs = Dirs::get();
-        assert_eq!(args.owner_uid, 501);
+        assert_eq!(args.uid, 501);
         assert_eq!(args.state_dir, dirs.state);
         assert_eq!(args.state_dir.join("core"), dirs.core);
         assert_eq!(args.log_dir, dirs.logs);

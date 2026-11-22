@@ -53,9 +53,9 @@ helperd ─┬─▶ lifecycle
 | `singbox-config` | 配置的 serde 模型；生成运行配置（[runtime-config.md](runtime-config.md)）；按 `sing-box schema` 解析配置结构 |
 | `core-client` | StartedService 与 fork 的 ExtendedService 客户端 |
 | `helper-api` | Helper 服务的 proto、端点与连接；覆写的转换与校验 |
-| `lifecycle` | 核心状态机与中断记录（[lifecycle.md](lifecycle.md)）；系统设置的 journal 与对账、默认 resolver（[system-proxy.md](system-proxy.md)） |
+| `lifecycle` | 核心状态机与事件记录（[lifecycle.md](lifecycle.md)）；系统设置的 journal 与对账、默认 resolver（[system-proxy.md](system-proxy.md)） |
 | `helperd` | 进程入口、gRPC 服务、核心启动器、平台系统接口与服务管理 |
-| `app-state` | GUI 的逻辑：配置库与远程更新、helperd 连接与 Helper 安装、核心运行数据、事件列表的合并；Windows 的系统代理读写、对账与中断记录 |
+| `app-state` | GUI 的逻辑：配置库与远程更新、helperd 连接与 Helper 安装、核心运行数据、事件列表的合并；Windows 的系统代理读写、对账与事件记录 |
 | `logfile` | GUI 与 helperd 的按日轮转日志 |
 | `winres` | Windows exe 资源生成（`app`、`helperd` 的构建依赖） |
 | `app` | GPUI 视图、托盘、`Model`（`app-state` 到视图的映射） |

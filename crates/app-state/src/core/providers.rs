@@ -1,7 +1,7 @@
 use core_client::proto;
 
 use super::{Item, delays::Delays};
-use crate::subscription::Subscription;
+use crate::subscription::SubscriptionInfo;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Provider {
@@ -14,14 +14,14 @@ pub struct Provider {
     pub error: Option<String>,
     /// What the core read from the provider URL's `subscription-userinfo`; None when it reported
     /// no traffic or expiry.
-    pub subscription: Option<Subscription>,
+    pub subscription: Option<SubscriptionInfo>,
     pub items: Vec<Item>,
 }
 
 impl Provider {
     pub(super) fn from_proto(provider: proto::OutboundProviderStatus, delays: &mut Delays) -> Self {
         let subscription = provider.subscription_info
-            .and_then(|info| Subscription::from_counts(info.upload, info.download, info.total, info.expire_time));
+            .and_then(|info| SubscriptionInfo::from_counts(info.upload, info.download, info.total, info.expire_time));
         Self {
             tag: provider.tag,
             kind: provider.r#type,
@@ -62,8 +62,8 @@ mod tests {
         assert_eq!(provider.updated_at, Some(1_800_000_123_000));
         assert!(provider.updating);
         assert_eq!(provider.error.as_deref(), Some("download failed"));
-        assert_eq!(provider.subscription, Some(Subscription {
-            upload: 20, download: 30, total: 100, expire: Some(1_900_000_123_000),
+        assert_eq!(provider.subscription, Some(SubscriptionInfo {
+            upload: 20, download: 30, quota_bytes: 100, expire_time_ms: Some(1_900_000_123_000),
         }));
         assert_eq!(provider.items, vec![Item { tag: "node".into(), kind: "shadowsocks".into(), delay: Some(42) }]);
     }
@@ -82,11 +82,11 @@ mod tests {
             subscription_info: Some(proto::OutboundProviderSubscriptionInfo { total: 100, ..Default::default() }),
             ..Default::default()
         }, &mut Delays::default());
-        assert_eq!(provider.subscription.unwrap().expire, None);
+        assert_eq!(provider.subscription.unwrap().expire_time_ms, None);
         let provider = Provider::from_proto(proto::OutboundProviderStatus {
             subscription_info: Some(proto::OutboundProviderSubscriptionInfo { expire_time: 42, ..Default::default() }),
             ..Default::default()
         }, &mut Delays::default());
-        assert_eq!(provider.subscription.unwrap().expire, Some(42_000));
+        assert_eq!(provider.subscription.unwrap().expire_time_ms, Some(42_000));
     }
 }

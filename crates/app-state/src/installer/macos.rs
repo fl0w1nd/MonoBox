@@ -50,10 +50,10 @@ fn restart_command(dir: &Path) -> String {
     format!("/bin/bash {} restart", sh_quote(&dir.join(SCRIPT).to_string_lossy()))
 }
 
-/// The root shell command installing (or replacing) the helper for `owner_uid`.
-fn install_command(dir: &Path, owner_uid: u32) -> String {
+/// The root shell command installing (or replacing) the helper for `uid`.
+fn install_command(dir: &Path, uid: u32) -> String {
     let file = |name| sh_quote(&dir.join(name).to_string_lossy());
-    format!("/bin/bash {} install {} {} {owner_uid}", file(SCRIPT), file(HELPER), file(CORE))
+    format!("/bin/bash {} install {} {} {uid}", file(SCRIPT), file(HELPER), file(CORE))
 }
 
 /// The root shell command uninstalling the helper; state and logs stay.

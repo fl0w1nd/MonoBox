@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 
 use app_state::core::connections::TopBy;
 use app_state::core::{Group, Item, Modes, Provider, Rate, Traffic};
-use app_state::subscription::{Standing, Subscription};
+use app_state::subscription::{Standing, SubscriptionInfo};
 use app_state::dashboard::{self, Card, GAP, LanAddress, SourceFact, SourceSummary};
 use app_state::profiles::Profile;
 use app_state::{format, process};
@@ -142,7 +142,7 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, t: Traffic, ui: Ui, theme: &T
                 Some(modes) => mode_card(model, modes, width, ui.mode_focus, theme, cx),
                 None => card(theme).id("mode-card"),
             },
-            Card::System => system_card(t.memory, process::memory(), theme),
+            Card::System => system_card(t.memory, process::resident_memory_bytes(), theme),
             Card::Top => top_card(m, ui.top_by, height, fixed, theme, cx),
         }
     };
@@ -439,7 +439,7 @@ fn groups_card(model: &Entity<Model>, groups: &[Group], scroll: &ScrollHandle, t
 }
 
 /// Asks before replacing the running core to listen on the LAN, or to stop listening there.
-fn confirm_proxy_lan(model: Entity<Model>, on: bool, window: &mut Window, cx: &mut App) {
+fn confirm_allow_lan(model: Entity<Model>, on: bool, window: &mut Window, cx: &mut App) {
     window.open_alert_dialog(cx, move |alert, window, _| {
         let model = model.clone();
         alert
@@ -456,7 +456,7 @@ fn confirm_proxy_lan(model: Entity<Model>, on: bool, window: &mut Window, cx: &m
             .ok_text("确定")
             .cancel_text("取消")
             .on_ok(move |_, _, cx| {
-                model.update(cx, |m, cx| m.set_proxy_lan(on, cx));
+                model.update(cx, |m, cx| m.set_allow_lan(on, cx));
                 true
             })
     });
@@ -466,7 +466,7 @@ fn confirm_proxy_lan(model: Entity<Model>, on: bool, window: &mut Window, cx: &m
 /// lets it listen on the LAN.
 fn lan_card(model: &Entity<Model>, m: &Model, theme: &Theme) -> Stateful<Div> {
     let muted = theme.muted_foreground;
-    let preferred = m.overrides().proxy_lan;
+    let preferred = m.overrides().allow_lan;
     let listening = dashboard::proxy_listens_on_lan(m.core_state(), m.running_overrides());
     let toggle = {
         let model = model.clone();
@@ -474,7 +474,7 @@ fn lan_card(model: &Entity<Model>, m: &Model, theme: &Theme) -> Stateful<Div> {
             .checked(preferred)
             .disabled(m.busy())
             .accessibility_label("系统代理允许局域网连接")
-            .on_click(move |on: &bool, window, cx| confirm_proxy_lan(model.clone(), *on, window, cx))
+            .on_click(move |on: &bool, window, cx| confirm_allow_lan(model.clone(), *on, window, cx))
     };
     let (label, address) = match dashboard::lan_address(listening, m.lan_ip, m.proxy_port()) {
         LanAddress::Lan(address) => ("HTTP · SOCKS5", Some(address)),
@@ -543,7 +543,7 @@ fn profile_meta(profile: &Profile, now: i64) -> String {
     match profile.remote() {
         _ if profile.builtin => "内置".to_owned(),
         Some(remote) => format::updated_ago(now - remote.last_updated),
-        None => match profile.file.and_then(|file| file.modified) {
+        None => match profile.file_metadata.and_then(|file| file.modified) {
             Some(at) => format!("本地 · {}修改", format::ago(now - at)),
             None => "本地".to_owned(),
         },
@@ -567,7 +567,7 @@ fn profile_picker(model: &Entity<Model>, m: &Model, profile: &Profile, now: i64,
         let mut item = PickerItem::new(p.id.to_string()).label(p.name.clone()).detail(profile_detail(p, now));
         if let Some(subscription) = p.remote().and_then(|r| r.subscription.as_ref()) {
             let standing = subscription.standing(now);
-            if let Some(at) = subscription.expire {
+            if let Some(at) = subscription.expire_time_ms {
                 item = item.trailing(days_left(now, at), standing_ink(standing, theme));
             }
             if let Some(fraction) = subscription.fraction() {
@@ -603,19 +603,19 @@ fn profile_picker(model: &Entity<Model>, m: &Model, profile: &Profile, now: i64,
         },
         move |value, _, cx| {
             if let Ok(id) = value.parse() {
-                pick.update(cx, |m, cx| m.pick_profile(id, cx))
+                pick.update(cx, |m, cx| m.switch_profile(id, cx))
             }
         },
     )
     .title("配置")
     .width(px(300.))
-    .selected(Some(m.selected().to_string()))
+    .selected(Some(m.selected_profile_id().to_string()))
     .items(items.collect::<Vec<_>>())
     .into_any_element()
 }
 
 /// A subscription in the profile's row: a short meter of the traffic used and its brief.
-fn subscription_brief(subscription: &Subscription, now: i64, theme: &Theme) -> Stateful<Div> {
+fn subscription_brief(subscription: &SubscriptionInfo, now: i64, theme: &Theme) -> Stateful<Div> {
     let standing = subscription.standing(now);
     let facts = format::subscription_facts(subscription, now);
     h_flex()
@@ -749,11 +749,11 @@ fn static_test(model: &Entity<Model>, m: &Model, nodes: &[&Item], theme: &Theme)
 
 /// The tiles of a profile without nodes: its subscription when it has one, else its file and, for
 /// a remote one, its next update after the last success or the failure since (`failed_at`).
-fn profile_facts(profile: &Profile, subscription: Option<&Subscription>, failed_at: Option<i64>, now: i64, theme: &Theme) -> Div {
+fn profile_facts(profile: &Profile, subscription: Option<&SubscriptionInfo>, failed_at: Option<i64>, now: i64, theme: &Theme) -> Div {
     if subscription.is_some() {
         return source_facts(&dashboard::summarize_source(subscription, &[], now).facts, 56., theme);
     }
-    let size = profile.file.map(|file| fact(format::bytes(file.size), "大小", theme));
+    let size = profile.file_metadata.map(|file| fact(format::bytes(file.size), "大小", theme));
     let second = match profile.remote() {
         _ if profile.builtin => Some(fact("只读", "权限", theme)),
         Some(remote) => remote.next_update(failed_at).map(|at| fact(format::hour_minute(at), "下次更新", theme)),
@@ -779,7 +779,7 @@ impl<'a> Source<'a> {
         }
     }
 
-    fn subscription(&self) -> Option<&'a Subscription> {
+    fn subscription(&self) -> Option<&'a SubscriptionInfo> {
         match self {
             Source::Provider(p) => p.subscription.as_ref(),
             Source::Static(_) => None,
@@ -833,7 +833,7 @@ fn source_section(
             let mut facts = vec![format!("{} 节点", s.node_count())];
             let mut tone = None;
             if let Some(sub) = s.subscription() {
-                if let Some(at) = sub.expire {
+                if let Some(at) = sub.expire_time_ms {
                     facts.push(days_left(now, at));
                 }
                 let standing = sub.standing(now);
@@ -1111,9 +1111,9 @@ fn source_fact_tile(fact_item: &SourceFact, theme: &Theme) -> Div {
 }
 
 /// A dot and count for each delay bucket that some node falls in.
-fn legend(counts: [usize; 4], theme: &Theme) -> Div {
+fn legend(delay_bucket_counts: [usize; 4], theme: &Theme) -> Div {
     let alpha = if theme.is_dark() { 0.85 } else { 0.82 };
-    h_flex().flex_shrink_0().gap_2().children(counts.into_iter().zip(delay_colors(theme)).filter(|(n, _)| *n > 0).map(|(n, color)| {
+    h_flex().flex_shrink_0().gap_2().children(delay_bucket_counts.into_iter().zip(delay_colors(theme)).filter(|(n, _)| *n > 0).map(|(n, color)| {
         h_flex()
             .gap_1()
             .child(div().size(px(5.5)).rounded_full().bg(color.opacity(alpha)))
@@ -1124,7 +1124,7 @@ fn legend(counts: [usize; 4], theme: &Theme) -> Div {
 /// Proportional delay health spectrum across all nodes of the source.
 fn spectrum_bar(summary: &SourceSummary, height: f32, theme: &Theme) -> Div {
     let muted = theme.muted_foreground;
-    let segments = summary.counts.into_iter().zip(delay_colors(theme)).filter(|(n, _)| *n > 0).map(|(n, color)| {
+    let segments = summary.delay_bucket_counts.into_iter().zip(delay_colors(theme)).filter(|(n, _)| *n > 0).map(|(n, color)| {
         let mut seg = div().h_full().min_w(px(4.)).rounded_full().bg(color);
         seg.style().flex_grow = Some(n as f32);
         seg.style().flex_basis = Some(relative(0.).into());
@@ -1136,7 +1136,7 @@ fn spectrum_bar(summary: &SourceSummary, height: f32, theme: &Theme) -> Div {
             None => div().flex_shrink_0().text_size(px(11.)).text_color(muted).child("未测速").into_any_element(),
         }
     } else {
-        legend(summary.counts, theme).into_any_element()
+        legend(summary.delay_bucket_counts, theme).into_any_element()
     };
     tile(theme)
         .flex_shrink_0()

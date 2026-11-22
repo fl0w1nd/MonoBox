@@ -27,24 +27,24 @@
 | 条件 | 动作 |
 |---|---|
 | 系统代理开关为关（优先于核心状态） | `release` |
-| 开关为开，核心 `Stopping`、`Stopped`、`Fatal` | journal 存在时 `restore` |
-| 开关为开，核心 `Replacing`、`Checking`、`Starting` | 保持现状：换配置不撤销接管 |
-| 核心 `Started`，尚未接管 | 接管 |
+| 开关为开，核心 `Stopping`、`Stopped`、`Failed` | journal 存在时 `restore` |
+| 开关为开，核心 `Replacing`、`CheckingConfig`、`Starting` | 保持现状：换配置不撤销接管 |
+| 核心 `Running`，尚未接管 | 接管 |
 | 已接管 | 检测外部修改、更新端口、接管新服务 |
 
-接管失败按（核心代号、`Status.requests`）计次，重试 3 次后等待核心换代或下一次带开关的 `Apply`。已停止的代迟到的 `Started` 不接管。
+接管失败按（核心代号、`Status.switch_request_count`）计次，重试 3 次后等待核心换代或下一次带开关的 `Apply`。已停止的代迟到的 `Running` 不接管。
 
 helperd 被强制结束且不再启动时，系统代理保持写入值，直到下次 helperd 启动时恢复。
 
 ## 状态上报
 
-`SystemProxyState { applied, overwritten, settled, error }`：仍属于自己的服务、被其他程序修改的服务、是否已完成接管、最近一次设置失败。macOS 经 `WatchSystemProxy` 提供；Windows 由 GUI 本地对账提供。GUI 的展示见 [ui.md](ui.md#结果与异常)；被修改与出错的时段记入写入者的[中断记录](lifecycle.md#中断记录)。
+`SystemProxyState { applied, overwritten, settled, error }`：仍属于自己的服务、被其他程序修改的服务、是否已完成接管、最近一次设置失败。macOS 经 `WatchSystemProxy` 提供；Windows 由 GUI 本地对账提供。GUI 的展示见 [ui.md](ui.md#结果与异常)；被修改与出错的时段记入写入者的[事件记录](lifecycle.md#事件记录)。
 
 ## 系统 DNS
 
 macOS 上，虚拟网卡运行且核心应答 DNS 时（`Status.tun` 的 `dns_mode` 不是 `disabled` 且有 DNS 地址），helperd 在 SCDynamicStore 中写入一个不属于任何网络服务的默认 resolver，指向 `Status.tun.dns_address`。
 
-- 每代核心进入 `Started` 时写入一次，停止钩子中删除；键为 session key，helperd 进程结束时由 configd 删除。
+- 每代核心进入 `Running` 时写入一次，停止钩子中删除；键为 session key，helperd 进程结束时由 configd 删除。
 - 写入和删除后刷新系统解析缓存。
 - 物理网络服务的 DNS 不变；核心的 `local` DNS 服务器仍读取网络下发的 DNS。
 
@@ -53,5 +53,5 @@ macOS 上，虚拟网卡运行且核心应答 DNS 时（`Status.tun` 的 `dns_mo
 GUI 在用户会话中写入当前用户的连接设置（HKCU），不需要提权；helperd 以 LocalSystem 运行，不写用户的系统代理。journal 位于 GUI 数据目录。
 
 - GUI 启动时先按 journal 恢复；恢复失败时在首次连接 Helper 之前重试。连接后以 helperd 的 `Status` 驱动本地对账；断开按核心 `Stopped` 处理，保留最后已知的开关。
-- GUI 退出并停止核心：等待 `Suspend` 成功后恢复，再退出。
+- GUI 退出并停止核心：等待 `StopCore` 成功后恢复，再退出。
 - GUI 退出并保留核心、GUI 崩溃或被系统结束：不恢复，系统代理继续指向核心。此后核心停止时，代理指向已关闭的端口，直到下次 GUI 启动时恢复。

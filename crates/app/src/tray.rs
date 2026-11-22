@@ -229,7 +229,7 @@ fn perform(action: Action, model: Entity<Model>, cx: &mut App) {
         Action::Mode(mode) => model.update(cx, |m, cx| m.set_mode(&mode, cx)),
         Action::Select { group, item } => model.update(cx, |m, cx| m.select_outbound(&group, &item, cx)),
         Action::UrlTest(group) => model.update(cx, |m, cx| m.url_test(&group, cx)),
-        Action::Profile(id) => model.update(cx, |m, cx| m.pick_profile(id, cx)),
+        Action::Profile(id) => model.update(cx, |m, cx| m.switch_profile(id, cx)),
         Action::CloseConnections => model.update(cx, |m, cx| m.close_all_connections(cx)),
         Action::CopyProxyCommand(port) => {
             cx.write_to_clipboard(ClipboardItem::new_string(spec::proxy_command(spec::Shell::CURRENT, port)))
@@ -250,7 +250,7 @@ impl Model {
     /// The menu's rows.
     fn tray_menu(&self) -> Vec<spec::Entry> {
         let (status, health) = app_state::helper::status_line(&self.connection);
-        let started = self.core_state() == Some(CoreState::Started);
+        let started = self.core_state() == Some(CoreState::Running);
         let version = self.core_version();
         spec::menu(&spec::Input {
             status,
@@ -258,11 +258,11 @@ impl Model {
             version: version.as_deref(),
             can_switch: self.connected() && !self.busy(),
             system_proxy: self.system_proxy_on(),
-            system_proxy_note: self.proxy_shown().note(),
+            system_proxy_note: self.system_proxy_status().note(),
             tun: self.tun_on(),
             runtime: &self.runtime,
             profiles: &self.list,
-            selected: self.selected(),
+            selected_profile_id: self.selected_profile_id(),
             proxy_port: started.then(|| self.proxy_port()),
             group_selection: self.settings.tray_selection,
         })

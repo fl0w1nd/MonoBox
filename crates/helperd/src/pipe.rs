@@ -19,9 +19,9 @@ use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 
-/// Full access for `owner_sid`, SYSTEM and Administrators; the DACL is protected from inheritance.
-pub fn sddl(owner_sid: &str) -> String {
-    format!("D:P(A;;GA;;;{owner_sid})(A;;GA;;;SY)(A;;GA;;;BA)")
+/// Full access for `user_sid`, SYSTEM and Administrators; the DACL is protected from inheritance.
+pub fn sddl(user_sid: &str) -> String {
+    format!("D:P(A;;GA;;;{user_sid})(A;;GA;;;SY)(A;;GA;;;BA)")
 }
 
 /// A security descriptor built from SDDL, freed on drop.
@@ -65,10 +65,10 @@ impl Drop for Descriptor {
     }
 }
 
-/// Creates the pipe for `owner_sid` and yields each connected instance; a new instance waits for
+/// Creates the pipe for `user_sid` and yields each connected instance; a new instance waits for
 /// the next client after each. Fails if the pipe already exists.
-pub fn incoming(name: &Path, owner_sid: &str) -> io::Result<ReceiverStream<io::Result<Pipe>>> {
-    let descriptor = Arc::new(Descriptor::new(&sddl(owner_sid))?);
+pub fn incoming(name: &Path, user_sid: &str) -> io::Result<ReceiverStream<io::Result<Pipe>>> {
+    let descriptor = Arc::new(Descriptor::new(&sddl(user_sid))?);
     let mut server = descriptor.create(name, true)?;
     let (tx, rx) = tokio::sync::mpsc::channel(1);
     let name = name.to_owned();

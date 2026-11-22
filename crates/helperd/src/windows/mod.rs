@@ -11,7 +11,7 @@ use std::future::Future;
 use std::path::PathBuf;
 
 use helper_api::windows::Dirs;
-use lifecycle::interruptions::{self, Kind, Record};
+use lifecycle::events::{self, EventKind, EventLog};
 use lifecycle::supervisor::{Policy, Supervisor};
 
 use crate::core::SingBox;
@@ -20,9 +20,9 @@ use crate::service::HelperService;
 
 pub use scm::dispatch;
 
-pub const USAGE: &str = "usage: gpui-box-helper service --owner-sid <sid>
-       gpui-box-helper run --owner-sid <sid> [--pipe <name>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>]
-       gpui-box-helper install --owner-pid <pid>
+pub const USAGE: &str = "usage: gpui-box-helper service --user-sid <sid>
+       gpui-box-helper run --user-sid <sid> [--pipe <name>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>]
+       gpui-box-helper install --client-pid <pid>
        gpui-box-helper uninstall [--purge]
        gpui-box-helper restart
        gpui-box-helper ctrl-break <pid>
@@ -34,7 +34,7 @@ pub enum Command {
     Service(Args),
     /// In the foreground until Ctrl-C.
     Run(Args),
-    Install { owner_pid: u32 },
+    Install { client_pid: u32 },
     Uninstall { purge: bool },
     Restart,
     Ping { pipe: String },
@@ -44,7 +44,7 @@ pub enum Command {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Args {
-    pub owner_sid: String,
+    pub user_sid: String,
     pub pipe: PathBuf,
     pub state_dir: PathBuf,
     pub log_dir: PathBuf,
@@ -74,9 +74,9 @@ impl Command {
             }
             "service" | "run" => {
                 let allowed: &[&str] =
-                    if command == "service" { &["--owner-sid"] } else { &["--owner-sid", "--pipe", "--state-dir", "--log-dir", "--core"] };
+                    if command == "service" { &["--user-sid"] } else { &["--user-sid", "--pipe", "--state-dir", "--log-dir", "--core"] };
                 let mut args = Args {
-                    owner_sid: String::new(),
+                    user_sid: String::new(),
                     pipe: helper_api::ENDPOINT.into(),
                     state_dir: dirs.state.clone(),
                     log_dir: dirs.logs.clone(),
@@ -84,21 +84,21 @@ impl Command {
                 };
                 for (flag, value) in flags(allowed)? {
                     match flag.as_str() {
-                        "--owner-sid" => args.owner_sid = value,
+                        "--user-sid" => args.user_sid = value,
                         "--pipe" => args.pipe = value.into(),
                         "--state-dir" => args.state_dir = value.into(),
                         "--log-dir" => args.log_dir = value.into(),
                         _ => args.core = value.into(),
                     }
                 }
-                if !is_sid(&args.owner_sid) {
-                    return Err("--owner-sid <sid> is required".into());
+                if !is_sid(&args.user_sid) {
+                    return Err("--user-sid <sid> is required".into());
                 }
                 Ok(if command == "service" { Command::Service(args) } else { Command::Run(args) })
             }
-            "install" => match flags(&["--owner-pid"])?.as_slice() {
-                [(_, pid)] => pid.parse().ok().filter(|&p| p != 0).map(|owner_pid| Command::Install { owner_pid }).ok_or(format!("bad pid {pid}")),
-                _ => Err("install takes --owner-pid <pid>".into()),
+            "install" => match flags(&["--client-pid"])?.as_slice() {
+                [(_, pid)] => pid.parse().ok().filter(|&p| p != 0).map(|client_pid| Command::Install { client_pid }).ok_or(format!("bad pid {pid}")),
+                _ => Err("install takes --client-pid <pid>".into()),
             },
             "uninstall" => match rest {
                 [] => Ok(Command::Uninstall { purge: false }),
@@ -157,8 +157,8 @@ pub async fn run(
     shutdown: impl Future<Output = ()>,
     ready: impl FnOnce(),
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let build = crate::service::own_build();
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), build, pid = std::process::id(), owner = args.owner_sid, "helperd starting");
+    let executable_sha256 = crate::service::own_executable_sha256();
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), executable_sha256, pid = std::process::id(), owner = args.user_sid, "helperd starting");
     let work_dir = args.state_dir.join("core");
     std::fs::create_dir_all(&work_dir)?;
     let core = Supervisor::spawn(
@@ -169,14 +169,14 @@ pub async fn run(
         work_dir,
     );
     if let Some(changes) = session_changes {
-        crate::follow_presence(core.clone(), presence::watch(args.owner_sid.clone(), changes)).await;
+        crate::watch_user_session_activity(core.clone(), presence::watch(args.user_sid.clone(), changes)).await;
     }
-    let incoming = pipe::incoming(&args.pipe, &args.owner_sid)?;
+    let incoming = pipe::incoming(&args.pipe, &args.user_sid)?;
     // Opened once nothing can fail before serving, so only a process that died while serving
     // leaves it open.
-    let record = Record::open(args.state_dir.join("interruptions.json"), Some(Kind::HelperExited));
-    let recording = interruptions::follow_core(record.clone(), core.status());
-    let service = HelperService { core: core.clone(), proxy: None, build, interruptions: record.subscribe() };
+    let record = EventLog::open(args.state_dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
+    let recording = events::follow_core(record.clone(), core.status());
+    let service = HelperService { core: core.clone(), proxy: None, executable_sha256, events: record.subscribe() };
     let server = tonic::transport::Server::builder().add_service(service.into_server()).serve_with_incoming(incoming);
     tracing::info!(pipe = %args.pipe.display(), "listening");
     ready();
@@ -188,7 +188,7 @@ pub async fn run(
     recording.abort();
     let _ = recording.await;
     core.shutdown().await;
-    interruptions::record_core(&record, &core.status().borrow());
+    events::record_core(&record, &core.status().borrow());
     record.close();
     tracing::info!("bye");
     result
@@ -216,28 +216,28 @@ mod tests {
 
     #[test]
     fn the_service_takes_only_its_owner_and_the_installed_paths() {
-        let Command::Service(args) = parse(&["service", "--owner-sid", SID]).unwrap() else { panic!() };
-        assert_eq!(args.owner_sid, SID);
+        let Command::Service(args) = parse(&["service", "--user-sid", SID]).unwrap() else { panic!() };
+        assert_eq!(args.user_sid, SID);
         assert_eq!(args.pipe, PathBuf::from(helper_api::ENDPOINT));
         assert_eq!(args.core, PathBuf::from(r"C:\PF\gpui-box\bin\sing-box.exe"));
         assert_eq!(args.state_dir, PathBuf::from(r"C:\PD\gpui-box\state"));
-        assert!(parse(&["service", "--owner-sid", SID, "--core", "x.exe"]).is_err());
+        assert!(parse(&["service", "--user-sid", SID, "--core", "x.exe"]).is_err());
         assert!(parse(&["service"]).is_err());
     }
 
     #[test]
     fn run_takes_its_paths() {
-        let Command::Run(args) = parse(&["run", "--owner-sid", SID, "--pipe", r"\\.\pipe\t", "--core", "c.exe"]).unwrap() else { panic!() };
+        let Command::Run(args) = parse(&["run", "--user-sid", SID, "--pipe", r"\\.\pipe\t", "--core", "c.exe"]).unwrap() else { panic!() };
         assert_eq!((args.pipe, args.core), (PathBuf::from(r"\\.\pipe\t"), PathBuf::from("c.exe")));
     }
 
     #[test]
     fn owners_must_be_sids_and_pids() {
         for sid in ["", "alice", "S-1-", "S-1-5-x", "S-2-5-18", "S-1-5-18 "] {
-            assert!(parse(&["service", "--owner-sid", sid]).is_err(), "{sid:?}");
+            assert!(parse(&["service", "--user-sid", sid]).is_err(), "{sid:?}");
         }
-        assert_eq!(parse(&["install", "--owner-pid", "42"]), Ok(Command::Install { owner_pid: 42 }));
-        for args in [&["install"][..], &["install", "--owner-pid", "0"], &["install", "--owner-pid", "x"], &["install", "42"]] {
+        assert_eq!(parse(&["install", "--client-pid", "42"]), Ok(Command::Install { client_pid: 42 }));
+        for args in [&["install"][..], &["install", "--client-pid", "0"], &["install", "--client-pid", "x"], &["install", "42"]] {
             assert!(parse(args).is_err(), "{args:?}");
         }
     }

@@ -9,9 +9,9 @@ use windows_sys::Win32::System::RemoteDesktop::{
     WTS_CURRENT_SERVER_HANDLE, WTS_SESSION_INFOW, WTSActive, WTSEnumerateSessionsW, WTSFreeMemory, WTSQueryUserToken,
 };
 
-/// Whether `owner_sid` has an active session. Needs LocalSystem (`WTSQueryUserToken`). An error
+/// Whether `user_sid` has an active session. Needs LocalSystem (`WTSQueryUserToken`). An error
 /// reading any active session's user, unless another is the owner's, is an error.
-pub fn present(owner_sid: &str) -> io::Result<bool> {
+pub fn has_active_session(user_sid: &str) -> io::Result<bool> {
     let mut sessions: *mut WTS_SESSION_INFOW = std::ptr::null_mut();
     let mut count = 0;
     // SAFETY: the array is allocated by WTS and freed below.
@@ -28,7 +28,7 @@ pub fn present(owner_sid: &str) -> io::Result<bool> {
     let mut failed = None;
     for id in active {
         match session_user(id) {
-            Ok(Some(sid)) if sid.eq_ignore_ascii_case(owner_sid) => return Ok(true),
+            Ok(Some(sid)) if sid.eq_ignore_ascii_case(user_sid) => return Ok(true),
             Ok(_) => {}
             Err(error) => failed = Some(error),
         }
@@ -50,11 +50,11 @@ fn session_user(id: u32) -> io::Result<Option<String>> {
     sid.map(Some)
 }
 
-/// Follows whether `owner_sid` is present, reading again after every session change. Starts with
+/// Follows whether `user_sid` is present, reading again after every session change. Starts with
 /// the current value; a failed read keeps the last one read, not present before any.
-pub fn watch(owner_sid: String, mut changes: tokio::sync::watch::Receiver<()>) -> tokio::sync::watch::Receiver<bool> {
+pub fn watch(user_sid: String, mut changes: tokio::sync::watch::Receiver<()>) -> tokio::sync::watch::Receiver<bool> {
     let read = move |last: bool| {
-        present(&owner_sid).unwrap_or_else(|error| {
+        has_active_session(&user_sid).unwrap_or_else(|error| {
             tracing::warn!(%error, last, "reading the owner's sessions, keeping the last value");
             last
         })
@@ -62,8 +62,8 @@ pub fn watch(owner_sid: String, mut changes: tokio::sync::watch::Receiver<()>) -
     let (tx, rx) = tokio::sync::watch::channel(read(false));
     tokio::spawn(async move {
         while changes.changed().await.is_ok() {
-            let present = read(*tx.borrow());
-            tx.send_if_modified(|current| std::mem::replace(current, present) != present);
+            let user_session_active = read(*tx.borrow());
+            tx.send_if_modified(|current| std::mem::replace(current, user_session_active) != user_session_active);
         }
     });
     rx

@@ -2,7 +2,7 @@
 
 /// Resident memory of the current process, in bytes.
 #[cfg(target_os = "macos")]
-pub fn memory() -> Option<u64> {
+pub fn resident_memory_bytes() -> Option<u64> {
     let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
     let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
     // proc_pidinfo fills the task info when it returns the requested size.
@@ -14,7 +14,7 @@ pub fn memory() -> Option<u64> {
 
 /// Resident memory of the current process, in bytes.
 #[cfg(windows)]
-pub fn memory() -> Option<u64> {
+pub fn resident_memory_bytes() -> Option<u64> {
     use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -27,7 +27,7 @@ pub fn memory() -> Option<u64> {
 
 /// Resident memory is unavailable on other platforms.
 #[cfg(not(any(target_os = "macos", windows)))]
-pub fn memory() -> Option<u64> {
+pub fn resident_memory_bytes() -> Option<u64> {
     None
 }
 
@@ -35,6 +35,6 @@ pub fn memory() -> Option<u64> {
 mod tests {
     #[test]
     fn current_process_has_resident_memory() {
-        assert!(super::memory().is_some_and(|bytes| bytes > 0));
+        assert!(super::resident_memory_bytes().is_some_and(|bytes| bytes > 0));
     }
 }

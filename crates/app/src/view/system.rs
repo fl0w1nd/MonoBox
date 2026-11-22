@@ -6,7 +6,7 @@
 
 
 use app_state::helper::Connection;
-use app_state::events::Logs;
+use app_state::events::LogSource;
 use app_state::{format, installer};
 use app_state::profiles::{MenuBarRate, QuitAction};
 use gpui_kit::component::{Disableable, Icon, Theme, h_flex, v_flex};
@@ -105,18 +105,18 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
     let muted = theme.muted_foreground;
     let (state, color): (&str, Hsla) = match &m.connection {
         Connection::Connecting => ("连接中…", theme.muted_foreground),
-        Connection::NotInstalled => ("未安装", theme.muted_foreground),
+        Connection::EndpointMissing => ("未安装", theme.muted_foreground),
         Connection::Unreachable(_) => ("未连接", theme.danger),
-        Connection::Outdated { .. } => ("需要更新", theme.warning),
+        Connection::ExecutableHashMismatch { .. } => ("需要更新", theme.warning),
         Connection::Connected { .. } => ("运行中", theme.success),
     };
     let version = match &m.connection {
-        Connection::Connected { version, .. } | Connection::Outdated { version } => Some(version.clone()),
+        Connection::Connected { version, .. } | Connection::ExecutableHashMismatch { version } => Some(version.clone()),
         _ => None,
     };
-    let installed = !matches!(m.connection, Connection::NotInstalled);
+    let installed = !matches!(m.connection, Connection::EndpointMissing);
     // Installing replaces the core too.
-    let update = installed && (matches!(m.connection, Connection::Outdated { .. }) || m.core_outdated);
+    let update = installed && (matches!(m.connection, Connection::ExecutableHashMismatch { .. }) || m.core_outdated);
 
     let value = |text: Option<String>| {
         div()
@@ -137,7 +137,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .bg(super::widgets::word_fill(color))
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
-        .text_color(if matches!(m.connection, Connection::Connected { .. } | Connection::Unreachable(_) | Connection::Outdated { .. }) {
+        .text_color(if matches!(m.connection, Connection::Connected { .. } | Connection::Unreachable(_) | Connection::ExecutableHashMismatch { .. }) {
             super::widgets::tint_ink(color, theme)
         } else {
             theme.muted_foreground
@@ -217,8 +217,8 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
 
 fn logs(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {
     let entries = [
-        ("app-logs", "应用", app_state::paths::shown(&log_dir(Logs::App)), log_dir(Logs::App)),
-        ("helper-logs", "Helper 与内核", installer::installed_logs().display().to_string(), log_dir(Logs::Helper)),
+        ("app-logs", "应用", app_state::paths::display_path(&log_dir(LogSource::App)), log_dir(LogSource::App)),
+        ("helper-logs", "Helper 与内核", installer::installed_logs().display().to_string(), log_dir(LogSource::Helper)),
     ];
     setting_card(theme)
         .id("logs")
@@ -248,7 +248,7 @@ fn logs(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> 
                 title: "gpui-box 上次运行时崩溃".into(),
                 reason: panic.detail.clone().into(),
                 log: Some(panic.log.clone().into()),
-                logs: Logs::App,
+                logs: LogSource::App,
             };
             let model = model.clone();
             setting_row(

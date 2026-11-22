@@ -74,7 +74,7 @@ fn set_fields(rest: &mut Map<String, Value>, tun: &TunOverrides) -> Vec<TunChang
         changes.push(TunChange::ReplacedAddress(tun.address.clone()));
     }
     let mut exclude = list(rest.get("route_exclude_address"));
-    for prefix in tun.exclude_address.iter().map(String::as_str).chain(tun.exclude_apns.then_some(APNS_PREFIX)) {
+    for prefix in tun.route_exclude_address.iter().map(String::as_str).chain(tun.exclude_apns.then_some(APNS_PREFIX)) {
         if !exclude.iter().any(|p| p == prefix) {
             exclude.push(prefix.to_owned());
         }
@@ -278,7 +278,7 @@ mod tests {
     #[test]
     fn excluded_prefixes_join_the_profiles_own_once() {
         let mut overrides = overrides();
-        overrides.tun.exclude_address = vec!["192.168.0.0/16".into(), "10.0.0.0/8".into()];
+        overrides.tun.route_exclude_address = vec!["192.168.0.0/16".into(), "10.0.0.0/8".into()];
         overrides.tun.exclude_apns = true;
         let (out, rewrites) = rewrite_with(r#"{"inbounds": [{"type": "tun", "route_exclude_address": "10.0.0.0/8"}]}"#, &overrides);
         assert_eq!(out["inbounds"][0]["route_exclude_address"], json!(["10.0.0.0/8", "192.168.0.0/16", "17.0.0.0/8"]));

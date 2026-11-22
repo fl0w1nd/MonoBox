@@ -2,7 +2,7 @@
 //! new lines; an empty reset when the log is cleared.
 //!
 //! The attached API service gets every level, whatever `log.level` says (that only filters the
-//! console); [`Logs::default_level`] is the profile's `log.level`, the level shown by default.
+//! console); [`Logs::configured_level`] is the profile's `log.level`, the level shown by default.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -148,7 +148,7 @@ pub struct Logs {
     /// runs), so a reader that mirrors them knows to rebuild rather than append.
     pub epoch: u64,
     /// The profile's `log.level`; `None` until the core says.
-    pub default_level: Option<Level>,
+    pub configured_level: Option<Level>,
 }
 
 impl Logs {
@@ -180,11 +180,11 @@ impl Logs {
     /// Forgets everything about the last core.
     pub fn reset(&mut self) {
         self.clear();
-        self.default_level = None;
+        self.configured_level = None;
     }
 
-    pub fn set_default_level(&mut self, level: Level) {
-        self.default_level = Some(level);
+    pub fn set_configured_level(&mut self, level: Level) {
+        self.configured_level = Some(level);
         self.version += 1;
     }
 }

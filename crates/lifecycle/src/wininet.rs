@@ -57,8 +57,8 @@ impl Setting for WinInet {
         target
     }
 
-    fn want(status: &Status) -> Option<ProxySpec> {
-        let overrides = status.overrides.as_ref().filter(|_| status.switches.enable_system_proxy)?;
+    fn desired_settings(status: &Status) -> Option<ProxySpec> {
+        let overrides = status.overrides.as_ref().filter(|_| status.desired_switches.enable_system_proxy)?;
         Some(ProxySpec { port: overrides.proxy_port })
     }
 }
@@ -141,11 +141,11 @@ mod tests {
 
     #[test]
     fn wanted_only_with_switch_and_overrides() {
-        let mut status = crate::supervisor::testing::status(crate::supervisor::CoreState::Started, 1, Some(7890));
-        assert_eq!(WinInet::want(&status), None);
-        status.switches.enable_system_proxy = true;
-        assert_eq!(WinInet::want(&status), Some(ProxySpec { port: 7890 }));
+        let mut status = crate::supervisor::testing::status(crate::supervisor::CoreState::Running, 1, Some(7890));
+        assert_eq!(WinInet::desired_settings(&status), None);
+        status.desired_switches.enable_system_proxy = true;
+        assert_eq!(WinInet::desired_settings(&status), Some(ProxySpec { port: 7890 }));
         status.overrides = None;
-        assert_eq!(WinInet::want(&status), None);
+        assert_eq!(WinInet::desired_settings(&status), None);
     }
 }

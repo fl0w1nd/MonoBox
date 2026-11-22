@@ -18,7 +18,7 @@ fn binary() -> Option<PathBuf> {
 
 fn spawn_helperd(dir: &Path, core: &Path) -> Child {
     Command::new(env!("CARGO_BIN_EXE_gpui-box-helper"))
-        .arg("--owner-uid")
+        .arg("--uid")
         .arg(unsafe { libc::getuid() }.to_string())
         .arg("--socket")
         .arg(dir.join("run/helper.sock"))
@@ -81,12 +81,12 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_the_guis_config() {
     client.apply(on.clone()).await.unwrap();
     let recorded = settled(&mut client).await;
     assert_eq!(recorded.state(), CoreState::Stopped);
-    assert_eq!(recorded.switches, Some(proto::Switches { system_proxy: true, tun: false }));
+    assert_eq!(recorded.desired_switches, Some(proto::Switches { system_proxy: true, tun: false }));
 
-    let session = client.session(proto::Empty {}).await.unwrap().into_inner();
+    let session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
     client.apply(on.clone()).await.unwrap();
     let status = settled(&mut client).await;
-    assert_eq!(status.state(), CoreState::Started);
+    assert_eq!(status.state(), CoreState::Running);
     let first_core = status.pid;
 
     // Without root the settings cannot be written: the state reports why, nothing is left over.
@@ -115,13 +115,13 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_the_guis_config() {
     let mut client = connect(dir.path()).await;
     // The exit was clean; the proxy failure cleared when the core stopped, within its grace.
     assert_eq!(recorded_kinds(&mut client).await, []);
-    let _session = client.session(proto::Empty {}).await.unwrap().into_inner();
+    let _session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
     let waiting = settled(&mut client).await;
     assert_eq!(waiting.state(), CoreState::Stopped, "a session opening starts nothing");
-    assert_eq!(waiting.switches, Some(proto::Switches { system_proxy: true, tun: false }));
+    assert_eq!(waiting.desired_switches, Some(proto::Switches { system_proxy: true, tun: false }));
     client.apply(proto::ApplyRequest { enable_system_proxy: None, ..on }).await.unwrap();
     let restarted = settled(&mut client).await;
-    assert_eq!(restarted.state(), CoreState::Started);
+    assert_eq!(restarted.state(), CoreState::Running);
     assert_ne!(restarted.pid, first_core);
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
 
@@ -131,7 +131,7 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_the_guis_config() {
     assert!(terminate(helperd).await.success());
     let helperd = spawn_helperd(dir.path(), &core);
     let mut client = connect(dir.path()).await;
-    let _session = client.session(proto::Empty {}).await.unwrap().into_inner();
+    let _session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
     tokio::time::sleep(Duration::from_millis(500)).await;
     let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(statuses.next().await.unwrap().unwrap().state(), CoreState::Stopped);
@@ -142,7 +142,7 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_the_guis_config() {
     let helperd = spawn_helperd(dir.path(), &core);
     let mut client = connect(dir.path()).await;
     let kinds = recorded_kinds(&mut client).await;
-    assert_eq!(kinds[0], proto::InterruptionKind::HelperExited, "{kinds:?}");
+    assert_eq!(kinds[0], proto::EventKind::HelperExitedUnexpectedly, "{kinds:?}");
     assert!(terminate(helperd).await.success());
 }
 
@@ -152,13 +152,13 @@ async fn settled(client: &mut helper_api::HelperClient<tonic::transport::Channel
     let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
     loop {
         let status = statuses.next().await.unwrap().unwrap();
-        if matches!(status.state(), CoreState::Started | CoreState::Stopped | CoreState::Fatal) {
+        if matches!(status.state(), CoreState::Running | CoreState::Stopped | CoreState::Failed) {
             return status;
         }
     }
 }
 
-async fn recorded_kinds(client: &mut helper_api::HelperClient<tonic::transport::Channel>) -> Vec<proto::InterruptionKind> {
-    let mut recorded = client.watch_interruptions(proto::Empty {}).await.unwrap().into_inner();
+async fn recorded_kinds(client: &mut helper_api::HelperClient<tonic::transport::Channel>) -> Vec<proto::EventKind> {
+    let mut recorded = client.watch_events(proto::Empty {}).await.unwrap().into_inner();
     recorded.next().await.unwrap().unwrap().items.iter().map(|item| item.kind()).collect()
 }

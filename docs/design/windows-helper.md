@@ -17,8 +17,8 @@
 
 | 子命令 | 用途 |
 |---|---|
-| `service --owner-sid <sid>` | 由 SCM 启动 |
-| `run --owner-sid <sid> …` | 前台运行，供测试 |
+| `service --user-sid <sid>` | 由 SCM 启动 |
+| `run --user-sid <sid> …` | 前台运行，供测试 |
 | `install`、`uninstall`、`restart` | 安装与服务管理，需要管理员权限 |
 | `ctrl-break <pid>` | 向核心发送停止事件（见[核心进程](#核心进程)） |
 | `ping` | 等待管道就绪 |
@@ -27,8 +27,8 @@
 
 - 自动启动；失败后重启（3 次，计数 24 h 重置），正常停止不重启。
 - 接受 Stop、Shutdown 与 SessionChange（[属主在场](lifecycle.md#属主在场)）。
-- 启动：创建状态目录 → 启动 supervisor（`Stopped`，开关取自 `helper-settings.json`）→ 读取属主在场 → 创建管道 → 打开[中断记录](lifecycle.md#中断记录)并报告运行。核心在 GUI 连接后发来配置时启动。
-- 退出：停止中断记录的跟随，打断进行中的启动，停止核心，开关不变，按此时的核心状态记录一次并关闭中断记录。
+- 启动：创建状态目录 → 启动 supervisor（`Stopped`，开关取自 `helper-settings.json`）→ 读取属主在场 → 创建管道 → 打开[事件记录](lifecycle.md#事件记录)并报告运行。核心在 GUI 连接后发来配置时启动。
+- 退出：停止事件记录的跟随，打断进行中的启动，停止核心，开关不变，按此时的核心状态记录一次并关闭事件记录。
 - helperd 不写系统代理和系统 DNS；`WatchSystemProxy` 返回 `UNIMPLEMENTED`，系统代理由 GUI 负责（[system-proxy.md](system-proxy.md#windows)）。
 
 ## 管道
@@ -47,7 +47,7 @@
 
 ## 安装
 
-`install --owner-pid <pid>`：以 `<pid>` 进程的用户为 owner（提权账户可能是另一个管理员）；停止并删除旧服务（核心随之停止），复制二进制，创建数据目录并设置受保护的 DACL（SYSTEM、Administrators 完全控制；`Logs\` 另允许 Users 读取），创建并启动服务，等待管道就绪。更新即重新安装；不保留旧二进制，失败不回滚。
+`install --client-pid <pid>`：以 `<pid>` 进程的用户为 owner（提权账户可能是另一个管理员）；停止并删除旧服务（核心随之停止），复制二进制，创建数据目录并设置受保护的 DACL（SYSTEM、Administrators 完全控制；`Logs\` 另允许 Users 读取），创建并启动服务，等待管道就绪。更新即重新安装；不保留旧二进制，失败不回滚。
 
 `uninstall [--purge]`：停止并删除服务，删除安装目录。默认保留状态与日志，`--purge` 一并删除。
 
@@ -55,5 +55,5 @@
 
 ## GUI 侧（`app-state/src/installer/windows.rs`）
 
-- 安装、更新、卸载、重启以 UAC 提权（`runas`）执行 `gpui-box.exe` 所在目录 `helper\` 中的 `gpui-box-helper.exe`，参数 `install --owner-pid <GUI pid>` 等。用户取消 UAC 视为取消；失败时报告 `install.log` 的内容。包内文件不完整时不提供安装。
+- 安装、更新、卸载、重启以 UAC 提权（`runas`）执行 `gpui-box.exe` 所在目录 `helper\` 中的 `gpui-box-helper.exe`，参数 `install --client-pid <GUI pid>` 等。用户取消 UAC 视为取消；失败时报告 `install.log` 的内容。包内文件不完整时不提供安装。
 - Helper 构建比对与核心可更新判定与 macOS 相同。

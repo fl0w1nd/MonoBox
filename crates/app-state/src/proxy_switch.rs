@@ -4,10 +4,10 @@
 
 use helper_api::proto::SystemProxyState;
 
-/// What the switch shows. A problem shows whatever the switch is: services overwritten by another
+/// What the switch shows. A problem shows whatever the switch is: services changed by another
 /// program first, then an error.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Shown {
+pub enum SystemProxyStatus {
     Off,
     /// On, and our settings are on at least one service.
     Applied,
@@ -17,31 +17,31 @@ pub enum Shown {
     Overwritten(Vec<String>),
 }
 
-impl Shown {
+impl SystemProxyStatus {
     pub fn new(on: bool, state: Option<&SystemProxyState>) -> Self {
-        let Some(state) = state else { return if on { Shown::Waiting } else { Shown::Off } };
+        let Some(state) = state else { return if on { SystemProxyStatus::Waiting } else { SystemProxyStatus::Off } };
         if !state.overwritten.is_empty() {
-            Shown::Overwritten(state.overwritten.clone())
+            SystemProxyStatus::Overwritten(state.overwritten.clone())
         } else if !state.error.is_empty() {
-            Shown::Failed(state.error.clone())
+            SystemProxyStatus::Failed(state.error.clone())
         } else if !on {
-            Shown::Off
+            SystemProxyStatus::Off
         } else if state.applied.is_empty() {
-            Shown::Waiting
+            SystemProxyStatus::Waiting
         } else {
-            Shown::Applied
+            SystemProxyStatus::Applied
         }
     }
 
     pub fn problem(&self) -> bool {
-        matches!(self, Shown::Failed(_) | Shown::Overwritten(_))
+        matches!(self, SystemProxyStatus::Failed(_) | SystemProxyStatus::Overwritten(_))
     }
 
     /// The problem in a few words, for the tray row.
     pub fn note(&self) -> Option<&'static str> {
         match self {
-            Shown::Overwritten(_) => Some("被修改"),
-            Shown::Failed(_) => Some("出错"),
+            SystemProxyStatus::Overwritten(_) => Some("被修改"),
+            SystemProxyStatus::Failed(_) => Some("出错"),
             _ => None,
         }
     }
@@ -49,8 +49,8 @@ impl Shown {
     /// The problem in full: the services, or the error.
     pub fn detail(&self) -> Option<String> {
         match self {
-            Shown::Overwritten(services) => Some(format!("{} 被其他程序修改", services.join("、"))),
-            Shown::Failed(error) => Some(error.clone()),
+            SystemProxyStatus::Overwritten(services) => Some(format!("{} 被其他程序修改", services.join("、"))),
+            SystemProxyStatus::Failed(error) => Some(error.clone()),
             _ => None,
         }
     }
@@ -107,21 +107,21 @@ mod tests {
     }
 
     #[test]
-    fn shown_puts_problems_first_whatever_the_switch() {
+    fn system_proxy_status_puts_problems_first_whatever_the_switch() {
         for on in [false, true] {
-            let overwritten = Shown::new(on, Some(&state(&[], &["Wi-Fi", "以太网"], "错误")));
-            assert_eq!(overwritten, Shown::Overwritten(vec!["Wi-Fi".into(), "以太网".into()]));
+            let overwritten = SystemProxyStatus::new(on, Some(&state(&[], &["Wi-Fi", "以太网"], "错误")));
+            assert_eq!(overwritten, SystemProxyStatus::Overwritten(vec!["Wi-Fi".into(), "以太网".into()]));
             assert_eq!((overwritten.note(), overwritten.detail().as_deref()), (Some("被修改"), Some("Wi-Fi、以太网 被其他程序修改")));
-            let failed = Shown::new(on, Some(&state(&["Wi-Fi"], &[], "系统代理设置错误：失败")));
+            let failed = SystemProxyStatus::new(on, Some(&state(&["Wi-Fi"], &[], "系统代理设置错误：失败")));
             assert_eq!((failed.note(), failed.detail().as_deref()), (Some("出错"), Some("系统代理设置错误：失败")));
             assert!(failed.problem() && overwritten.problem());
         }
-        assert_eq!(Shown::new(false, Some(&state(&[], &[], ""))), Shown::Off);
-        assert_eq!(Shown::new(false, None), Shown::Off);
-        assert_eq!(Shown::new(true, None), Shown::Waiting);
-        assert_eq!(Shown::new(true, Some(&state(&[], &[], ""))), Shown::Waiting);
-        let applied = Shown::new(true, Some(&state(&["Wi-Fi"], &[], "")));
-        assert_eq!(applied, Shown::Applied);
+        assert_eq!(SystemProxyStatus::new(false, Some(&state(&[], &[], ""))), SystemProxyStatus::Off);
+        assert_eq!(SystemProxyStatus::new(false, None), SystemProxyStatus::Off);
+        assert_eq!(SystemProxyStatus::new(true, None), SystemProxyStatus::Waiting);
+        assert_eq!(SystemProxyStatus::new(true, Some(&state(&[], &[], ""))), SystemProxyStatus::Waiting);
+        let applied = SystemProxyStatus::new(true, Some(&state(&["Wi-Fi"], &[], "")));
+        assert_eq!(applied, SystemProxyStatus::Applied);
         assert!(!applied.problem());
         assert_eq!((applied.note(), applied.detail()), (None, None));
     }

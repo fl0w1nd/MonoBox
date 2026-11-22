@@ -33,16 +33,16 @@ pub const MAX_CONFIG_BYTES: usize = 16 * 1024 * 1024;
 /// `ApplyRequest`.
 pub const MAX_REQUEST_BYTES: usize = 2 * MAX_CONFIG_BYTES;
 
-/// Whether helperd listens on `endpoint`, without connecting to it.
+/// Whether `endpoint` exists, without connecting to it.
 #[cfg(unix)]
-pub fn listening(endpoint: &std::path::Path) -> bool {
+pub fn endpoint_exists(endpoint: &std::path::Path) -> bool {
     endpoint.exists()
 }
 
-/// Whether helperd listens on `endpoint`, without connecting to it: a pipe whose instances are all
+/// Whether the pipe `endpoint` exists, without connecting to it; a pipe whose instances are all
 /// busy exists too.
 #[cfg(windows)]
-pub fn listening(endpoint: &std::path::Path) -> bool {
+pub fn endpoint_exists(endpoint: &std::path::Path) -> bool {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, GetLastError};
     use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
@@ -53,7 +53,7 @@ pub fn listening(endpoint: &std::path::Path) -> bool {
 
 /// The build identity of an executable: the SHA-256 of its contents, in hex. helperd reports its own
 /// as it started; the GUI talks only to the build it ships.
-pub fn build_id(executable: &std::path::Path) -> std::io::Result<String> {
+pub fn executable_sha256(executable: &std::path::Path) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
     let mut file = std::fs::File::open(executable)?;
     let mut hasher = Sha256::new();

@@ -43,7 +43,7 @@ pub fn downloads() -> PathBuf {
 
 /// A new, empty folder for a received file opened with its app: under
 /// `<temp>/gpui-box-taildrop`, which the first call of each run clears.
-pub fn taildrop_open_dir() -> std::io::Result<PathBuf> {
+pub fn create_taildrop_temp_dir() -> std::io::Result<PathBuf> {
     static CLEARED: std::sync::Once = std::sync::Once::new();
     let root = std::env::temp_dir().join("gpui-box-taildrop");
     CLEARED.call_once(|| {
@@ -68,7 +68,7 @@ fn fresh_dir(root: &Path) -> std::io::Result<PathBuf> {
 }
 
 /// `path` as shown in the UI: under the home directory as `~/…` on macOS, in full on Windows.
-pub fn shown(path: &Path) -> String {
+pub fn display_path(path: &Path) -> String {
     match path.strip_prefix(home()) {
         Ok(rest) if cfg!(not(windows)) && !home().as_os_str().is_empty() => format!("~/{}", rest.display()),
         _ => path.display().to_string(),
@@ -168,13 +168,13 @@ mod tests {
     }
 
     #[test]
-    fn shown_abbreviates_the_home_directory_on_macos() {
+    fn display_path_abbreviates_the_home_directory_on_macos() {
         let path = home().join("Library/Logs/gpui-box");
         if cfg!(windows) {
-            assert_eq!(shown(&path), path.display().to_string());
+            assert_eq!(display_path(&path), path.display().to_string());
         } else {
-            assert_eq!(shown(&path), "~/Library/Logs/gpui-box");
+            assert_eq!(display_path(&path), "~/Library/Logs/gpui-box");
         }
-        assert_eq!(shown(Path::new("/Library/Logs/gpui-box")), "/Library/Logs/gpui-box");
+        assert_eq!(display_path(Path::new("/Library/Logs/gpui-box")), "/Library/Logs/gpui-box");
     }
 }

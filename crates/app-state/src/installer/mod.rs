@@ -3,7 +3,7 @@
 //!
 //! The installed core is outdated when it differs from the bundled one, byte for byte: during
 //! development every build is 0.1.0, so a version string would not notice a rebuilt sing-box. The
-//! helper is matched by its build identity instead (`helper_api::build_id`), at connection.
+//! helper is matched by its build identity instead (`helper_api::executable_sha256`), at connection.
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};

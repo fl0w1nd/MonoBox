@@ -1,10 +1,10 @@
 //! The user-session system proxy, following helperd's core status.
 
 use helper_api::proto;
-use lifecycle::interruptions::{self, Interruption, Record};
+use lifecycle::events::{self, Event, EventLog};
 use lifecycle::service_settings::{JournalStore, SettingsStore};
 use lifecycle::supervisor::{CoreState, Status, Switches};
-use lifecycle::system_setting::SystemSetting;
+use lifecycle::system_setting::SystemSettingsController;
 use lifecycle::wininet::{ProxySpec, WinInet};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -18,7 +18,7 @@ pub(crate) struct LocalProxy {
     shutdown: watch::Sender<bool>,
     finished: watch::Receiver<Option<Result<(), String>>>,
     /// Problems of the system proxy this process manages.
-    record: Record,
+    record: EventLog,
 }
 
 impl LocalProxy {
@@ -31,15 +31,15 @@ impl LocalProxy {
         if let Err(error) = std::fs::create_dir_all(&dir) {
             tracing::error!(%error, "creating system proxy journal directory failed");
         }
-        let setting = SystemSetting::new(Controller::new(windows::WinInetStore, JsonFile::new(dir.join("proxy-journal.json"))));
-        Self::start(runtime, setting, Record::open(dir.join("interruptions.json"), None), connection, state)
+        let setting = SystemSettingsController::new(Controller::new(windows::WinInetStore, JsonFile::new(dir.join("proxy-journal.json"))));
+        Self::start(runtime, setting, EventLog::open(dir.join("events.json"), None), connection, state)
     }
 
     /// Records `setting`'s problems in `record` until the final restore, then closes it.
     fn start<S, J>(
         runtime: &Handle,
-        setting: SystemSetting<WinInet, S, J>,
-        record: Record,
+        setting: SystemSettingsController<WinInet, S, J>,
+        record: EventLog,
         mut connection: watch::Receiver<Connection>,
         state: watch::Sender<Option<proto::SystemProxyState>>,
     ) -> Self
@@ -51,7 +51,7 @@ impl LocalProxy {
         let (finished_tx, finished) = watch::channel(None);
         let recorded = record.clone();
         runtime.spawn(async move {
-            let recording = interruptions::follow_system_proxy(recorded.clone(), setting.state());
+            let recording = events::follow_system_proxy(recorded.clone(), setting.state());
             let mut restore_failed = setting.restore().is_some();
             let mut states = setting.state();
             state.send_replace(Some(proxy_state(&states.borrow_and_update())));
@@ -99,7 +99,7 @@ impl LocalProxy {
             let _ = recording.await;
             let result = setting.restore().map_or(Ok(()), Err);
             // A failure of the final restore outlives this process.
-            interruptions::record_system_proxy(&recorded, &setting.state().borrow());
+            events::record_system_proxy(&recorded, &setting.state().borrow());
             recorded.close();
             state.send_replace(Some(proxy_state(&setting.state().borrow())));
             finished_tx.send_replace(Some(result));
@@ -107,8 +107,8 @@ impl LocalProxy {
         Self { shutdown, finished, record }
     }
 
-    /// The ended interruptions of the system proxy this process manages.
-    pub(crate) fn interruptions(&self) -> watch::Receiver<Vec<Interruption>> {
+    /// The ended events of the system proxy this process manages.
+    pub(crate) fn events(&self) -> watch::Receiver<Vec<Event>> {
         self.record.subscribe()
     }
 
@@ -139,9 +139,9 @@ fn update_status(status: &watch::Sender<Status>, connection: &Connection) {
 fn reconcile_status(connection: &Connection) -> Option<Status> {
     let mut status = Status {
         state: CoreState::Stopped,
-        switches: Switches::OFF,
-        generation: 0,
-        requests: 0,
+        desired_switches: Switches::OFF,
+        invocation_id: 0,
+        switch_request_count: 0,
         overrides: None,
         endpoint: None,
         core_version: None,
@@ -149,24 +149,24 @@ fn reconcile_status(connection: &Connection) -> Option<Status> {
         tun: None,
         last_exit: None,
         last_error: None,
-        crashed: false,
+        exited_unexpectedly: false,
     };
     let Connection::Connected { status: source, .. } = connection else {
         return None;
     };
     status.state = match source.state() {
         proto::CoreState::Stopped => CoreState::Stopped,
-        proto::CoreState::Checking => CoreState::Checking,
+        proto::CoreState::CheckingConfig => CoreState::CheckingConfig,
         proto::CoreState::Starting => CoreState::Starting,
-        proto::CoreState::Started => CoreState::Started,
+        proto::CoreState::Running => CoreState::Running,
         proto::CoreState::Replacing => CoreState::Replacing,
         proto::CoreState::Stopping => CoreState::Stopping,
-        proto::CoreState::Fatal => CoreState::Fatal,
+        proto::CoreState::Failed => CoreState::Failed,
     };
-    status.generation = source.generation;
-    status.requests = source.requests;
-    let switches = source.switches.unwrap_or_default();
-    status.switches = Switches { enable_system_proxy: switches.system_proxy, enable_tun_mode: switches.tun };
+    status.invocation_id = source.invocation_id;
+    status.switch_request_count = source.switch_request_count;
+    let desired_switches = source.desired_switches.unwrap_or_default();
+    status.desired_switches = Switches { enable_system_proxy: desired_switches.system_proxy, enable_tun_mode: desired_switches.tun };
     status.overrides = match source.overrides.clone().map(TryInto::try_into).transpose() {
         Ok(overrides) => overrides,
         Err(error) => {
@@ -189,14 +189,14 @@ mod tests {
 
     use super::*;
 
-    fn connected(state: proto::CoreState, generation: u64) -> Connection {
+    fn connected(state: proto::CoreState, invocation_id: u64) -> Connection {
         Connection::Connected {
             version: "1".into(),
             status: Box::new(proto::Status {
                 state: state.into(),
-                generation,
-                requests: 9,
-                switches: Some(proto::Switches { system_proxy: true, tun: true }),
+                invocation_id,
+                switch_request_count: 9,
+                desired_switches: Some(proto::Switches { system_proxy: true, tun: true }),
                 overrides: Some(proto::Overrides::from(&singbox_config::Overrides { proxy_port: 2080, ..Default::default() })),
                 ..Default::default()
             }),
@@ -207,48 +207,48 @@ mod tests {
     fn status_copies_reconciliation_fields_and_preserves_each_core_state() {
         for (source, expected) in [
             (proto::CoreState::Stopped, CoreState::Stopped),
-            (proto::CoreState::Checking, CoreState::Checking),
+            (proto::CoreState::CheckingConfig, CoreState::CheckingConfig),
             (proto::CoreState::Starting, CoreState::Starting),
-            (proto::CoreState::Started, CoreState::Started),
+            (proto::CoreState::Running, CoreState::Running),
             (proto::CoreState::Replacing, CoreState::Replacing),
             (proto::CoreState::Stopping, CoreState::Stopping),
-            (proto::CoreState::Fatal, CoreState::Fatal),
+            (proto::CoreState::Failed, CoreState::Failed),
         ] {
             let status = reconcile_status(&connected(source, 7)).unwrap();
             assert_eq!(status.state, expected);
-            assert_eq!((status.generation, status.requests), (7, 9));
-            assert_eq!(status.switches, Switches { enable_system_proxy: true, enable_tun_mode: true });
-            assert_eq!(WinInet::want(&status), Some(ProxySpec { port: 2080 }));
+            assert_eq!((status.invocation_id, status.switch_request_count), (7, 9));
+            assert_eq!(status.desired_switches, Switches { enable_system_proxy: true, enable_tun_mode: true });
+            assert_eq!(WinInet::desired_settings(&status), Some(ProxySpec { port: 2080 }));
         }
-        for connection in [Connection::Connecting, Connection::NotInstalled, Connection::Unreachable("断开".into())] {
+        for connection in [Connection::Connecting, Connection::EndpointMissing, Connection::Unreachable("断开".into())] {
             assert!(reconcile_status(&connection).is_none());
         }
-        let Connection::Connected { mut status, version } = connected(proto::CoreState::Started, 1) else { unreachable!() };
-        status.switches = None;
+        let Connection::Connected { mut status, version } = connected(proto::CoreState::Running, 1) else { unreachable!() };
+        status.desired_switches = None;
         status.overrides = None;
-        assert_eq!(WinInet::want(&reconcile_status(&Connection::Connected { status, version }).unwrap()), None);
+        assert_eq!(WinInet::desired_settings(&reconcile_status(&Connection::Connected { status, version }).unwrap()), None);
     }
 
     #[test]
-    fn disconnect_keeps_last_known_switches_overrides_and_generation() {
-        let previous = reconcile_status(&connected(proto::CoreState::Started, 7)).unwrap();
+    fn disconnect_keeps_last_known_switches_overrides_and_invocation_id() {
+        let previous = reconcile_status(&connected(proto::CoreState::Running, 7)).unwrap();
         let (status, current) = watch::channel(previous.clone());
         update_status(&status, &Connection::Unreachable("断开".into()));
         let current = current.borrow();
         assert_eq!(current.state, CoreState::Stopped);
-        assert_eq!(current.switches, previous.switches);
+        assert_eq!(current.desired_switches, previous.desired_switches);
         assert_eq!(current.overrides, previous.overrides);
-        assert_eq!(current.generation, previous.generation);
+        assert_eq!(current.invocation_id, previous.invocation_id);
     }
 
     #[test]
     fn invalid_overrides_preserve_the_last_known_intent_as_stopped() {
-        let previous = reconcile_status(&connected(proto::CoreState::Started, 7)).unwrap();
+        let previous = reconcile_status(&connected(proto::CoreState::Running, 7)).unwrap();
         for invalid in 0..3 {
             let Connection::Connected {
                 mut status,
                 version,
-            } = connected(proto::CoreState::Started, 8)
+            } = connected(proto::CoreState::Running, 8)
             else {
                 unreachable!()
             };
@@ -317,10 +317,10 @@ mod tests {
         Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)).enable(&ProxySpec { port: 2080 }).unwrap();
         let failing = Arc::new(AtomicBool::new(true));
         let reads = Arc::new(AtomicUsize::new(0));
-        let setting = SystemSetting::new(Controller::<WinInet, _, _>::new(FailingStore { store: store.clone(), failing: failing.clone(), reads: reads.clone() }, JsonFile::new(&path)));
+        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(FailingStore { store: store.clone(), failing: failing.clone(), reads: reads.clone() }, JsonFile::new(&path)));
         let (_connection_tx, connection) = watch::channel(Connection::Unreachable("断开".into()));
         let (state_tx, mut state) = watch::channel(None);
-        let local = LocalProxy::start(&Handle::current(), setting, Record::open(dir.path().join("interruptions.json"), None), connection, state_tx);
+        let local = LocalProxy::start(&Handle::current(), setting, EventLog::open(dir.path().join("events.json"), None), connection, state_tx);
         tokio::time::timeout(Duration::from_secs(2), state.wait_for(|s| s.as_ref().is_some_and(|s| !s.error.is_empty()))).await.unwrap().unwrap();
         assert!(path.exists());
         failing.store(false, Ordering::SeqCst);
@@ -331,7 +331,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(1100)).await;
         assert_eq!(reads.load(Ordering::SeqCst), restored_reads);
         local.restore().await.unwrap();
-        assert!(local.interruptions().borrow().is_empty(), "a failure that cleared within its grace");
+        assert!(local.events().borrow().is_empty(), "a failure that cleared within its grace");
     }
 
     async fn settled(state: &mut watch::Receiver<Option<proto::SystemProxyState>>, expected: bool) {
@@ -343,24 +343,24 @@ mod tests {
     async fn initial_invalid_overrides_wait_for_a_valid_status() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store(Arc::new(Mutex::new(Dict::new())));
-        let setting = SystemSetting::new(Controller::<WinInet, _, _>::new(
+        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(
             store.clone(),
             JsonFile::new(dir.path().join("proxy-journal.json")),
         ));
         let Connection::Connected {
             mut status,
             version,
-        } = connected(proto::CoreState::Started, 1)
+        } = connected(proto::CoreState::Running, 1)
         else {
             unreachable!()
         };
         status.overrides.as_mut().unwrap().proxy_port = 65_536;
         let (connection_tx, connection) = watch::channel(Connection::Connected { status, version });
         let (state_tx, mut state) = watch::channel(None);
-        let local = LocalProxy::start(&Handle::current(), setting, Record::open(dir.path().join("interruptions.json"), None), connection, state_tx);
+        let local = LocalProxy::start(&Handle::current(), setting, EventLog::open(dir.path().join("events.json"), None), connection, state_tx);
         settled(&mut state, false).await;
         assert!(store.0.lock().unwrap().is_empty());
-        connection_tx.send_replace(connected(proto::CoreState::Started, 2));
+        connection_tx.send_replace(connected(proto::CoreState::Running, 2));
         settled(&mut state, true).await;
         assert_eq!(store.0.lock().unwrap()["server"], "127.0.0.1:2080");
         local.restore().await.unwrap();
@@ -376,14 +376,14 @@ mod tests {
         controller.enable(&ProxySpec { port: 2080 }).unwrap();
         store.0.lock().unwrap().insert("server".into(), json!("other:80"));
         controller.reconcile(&ProxySpec { port: 2080 }).unwrap();
-        let setting = SystemSetting::new(Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)));
+        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)));
         let (connection_tx, connection) = watch::channel(Connection::Connecting);
         let (state_tx, mut state) = watch::channel(None);
-        let local = LocalProxy::start(&Handle::current(), setting, Record::open(dir.path().join("interruptions.json"), None), connection, state_tx);
+        let local = LocalProxy::start(&Handle::current(), setting, EventLog::open(dir.path().join("events.json"), None), connection, state_tx);
         settled(&mut state, false).await;
         let journal = JsonFile::<lifecycle::service_settings::Journal<ProxySpec>>::new(&path);
         assert!(journal.load().unwrap().unwrap().entries[0].overwritten);
-        connection_tx.send_replace(connected(proto::CoreState::Started, 1));
+        connection_tx.send_replace(connected(proto::CoreState::Running, 1));
         settled(&mut state, true).await;
         assert_eq!(state.borrow().as_ref().unwrap().overwritten, ["局域网"]);
         connection_tx.send_replace(Connection::Unreachable("断开".into()));
@@ -391,10 +391,10 @@ mod tests {
         assert!(state.borrow().as_ref().unwrap().overwritten.is_empty());
         assert!(journal.load().unwrap().unwrap().entries[0].overwritten);
         assert_eq!(store.0.lock().unwrap()["server"], "other:80");
-        let Connection::Connected { mut status, version } = connected(proto::CoreState::Fatal, 1) else {
+        let Connection::Connected { mut status, version } = connected(proto::CoreState::Failed, 1) else {
             unreachable!()
         };
-        status.switches.as_mut().unwrap().system_proxy = false;
+        status.desired_switches.as_mut().unwrap().system_proxy = false;
         connection_tx.send_replace(Connection::Connected { status, version });
         tokio::time::timeout(Duration::from_secs(2), state.wait_for(|_| {
             !journal.load().unwrap().unwrap().entries[0].overwritten
@@ -412,20 +412,20 @@ mod tests {
         let store = Store(Arc::new(Mutex::new(original.clone())));
         let mut stale = Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path));
         stale.enable(&ProxySpec { port: 1111 }).unwrap();
-        let setting = SystemSetting::new(Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)));
+        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)));
         let (connection_tx, connection) = watch::channel(Connection::Connecting);
         let (state_tx, mut state) = watch::channel(None);
-        let local = LocalProxy::start(&Handle::current(), setting, Record::open(dir.path().join("interruptions.json"), None), connection, state_tx);
+        let local = LocalProxy::start(&Handle::current(), setting, EventLog::open(dir.path().join("events.json"), None), connection, state_tx);
         settled(&mut state, false).await;
         assert_eq!(*store.0.lock().unwrap(), original);
         assert!(!path.exists());
 
         for stopped in [
-            connected(proto::CoreState::Fatal, 1),
+            connected(proto::CoreState::Failed, 1),
             connected(proto::CoreState::Stopped, 1),
             Connection::Unreachable("断开".into()),
         ] {
-            connection_tx.send_replace(connected(proto::CoreState::Started, 1));
+            connection_tx.send_replace(connected(proto::CoreState::Running, 1));
             settled(&mut state, true).await;
             assert_eq!(state.borrow().as_ref().unwrap().applied, ["局域网"]);
             assert_eq!(store.0.lock().unwrap()["server"], "127.0.0.1:2080");
@@ -435,21 +435,21 @@ mod tests {
             assert!(!path.exists());
         }
 
-        connection_tx.send_replace(connected(proto::CoreState::Started, 1));
+        connection_tx.send_replace(connected(proto::CoreState::Running, 1));
         settled(&mut state, true).await;
-        let Connection::Connected { mut status, version } = connected(proto::CoreState::Started, 1) else { unreachable!() };
-        status.switches.as_mut().unwrap().system_proxy = false;
+        let Connection::Connected { mut status, version } = connected(proto::CoreState::Running, 1) else { unreachable!() };
+        status.desired_switches.as_mut().unwrap().system_proxy = false;
         connection_tx.send_replace(Connection::Connected { status, version });
         settled(&mut state, false).await;
         assert_eq!(*store.0.lock().unwrap(), original);
 
-        connection_tx.send_replace(connected(proto::CoreState::Started, 2));
+        connection_tx.send_replace(connected(proto::CoreState::Running, 2));
         settled(&mut state, true).await;
         local.restore().await.unwrap();
         assert_eq!(*store.0.lock().unwrap(), original);
         assert!(!path.exists());
         assert!(!state.borrow().as_ref().unwrap().settled);
-        assert!(connection_tx.send(connected(proto::CoreState::Started, 3)).is_err());
+        assert!(connection_tx.send(connected(proto::CoreState::Running, 3)).is_err());
         local.restore().await.unwrap();
     }
 }

@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use app_state::events::Logs;
+use app_state::events::LogSource;
 use app_state::installer;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
@@ -25,13 +25,13 @@ pub struct Details {
     pub title: SharedString,
     pub reason: SharedString,
     pub log: Option<SharedString>,
-    pub logs: Logs,
+    pub logs: LogSource,
 }
 
-pub fn log_dir(logs: Logs) -> PathBuf {
+pub fn log_dir(logs: LogSource) -> PathBuf {
     match logs {
-        Logs::Helper => installer::installed_logs(),
-        Logs::App => app_state::paths::log_dir(),
+        LogSource::Helper => installer::installed_logs(),
+        LogSource::App => app_state::paths::log_dir(),
     }
 }
 

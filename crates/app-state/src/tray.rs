@@ -18,13 +18,13 @@ pub struct Input<'a> {
     /// helperd is connected and no command runs: the switches can change.
     pub can_switch: bool,
     pub system_proxy: bool,
-    /// The system proxy's problem in a few words (`proxy_switch::Shown::note`).
+    /// The system proxy's problem in a few words (`proxy_switch::SystemProxyStatus::note`).
     pub system_proxy_note: Option<&'static str>,
     pub tun: bool,
     /// Traffic, modes and groups of the running core; empty while none runs.
     pub runtime: &'a Snapshot,
     pub profiles: &'a [Profile],
-    pub selected: ProfileId,
+    pub selected_profile_id: ProfileId,
     /// The running core's local proxy port; `None` while no core runs.
     pub proxy_port: Option<u16>,
     /// Group rows show their selected node.
@@ -255,13 +255,13 @@ pub fn menu(input: &Input) -> Vec<Entry> {
     );
 
     entries.push(Entry::Separator);
-    let current = input.profiles.iter().find(|p| p.id == input.selected);
+    let current = input.profiles.iter().find(|p| p.id == input.selected_profile_id);
     entries.push(Entry::Submenu(Submenu {
         label: "配置".into(),
         icon: Some(Icon::Profiles),
         value: current.map(|p| p.name.clone()).filter(|name| !name.is_empty()),
         enabled: !input.profiles.is_empty(),
-        entries: input.profiles.iter().map(|p| button(&p.name, true, Action::Profile(p.id)).checked(p.id == input.selected).into()).collect(),
+        entries: input.profiles.iter().map(|p| button(&p.name, true, Action::Profile(p.id)).checked(p.id == input.selected_profile_id).into()).collect(),
     }));
     entries.push(button("日志", true, Action::ShowPage(Page::Logs)).icon(Icon::Logs).into());
     entries.push(button("关于", true, Action::ShowPage(Page::About)).icon(Icon::About).into());
@@ -429,7 +429,7 @@ mod tests {
 
     fn profile(n: u128, name: &str) -> Profile {
         let id = ProfileId::test(n);
-        Profile { id, name: name.into(), builtin: id == DEFAULT_ID, source: Source::Local, file: None }
+        Profile { id, name: name.into(), builtin: id == DEFAULT_ID, source: Source::Local, file_metadata: None }
     }
 
     fn group(tag: &str, selectable: bool, selected: &str, items: &[(&str, Option<u32>)]) -> Group {
@@ -466,7 +466,7 @@ mod tests {
             tun: false,
             runtime,
             profiles,
-            selected: DEFAULT_ID,
+            selected_profile_id: DEFAULT_ID,
             proxy_port: runtime.traffic.map(|_| 7890),
             group_selection: true,
         }

@@ -15,7 +15,7 @@ pub const DEFAULT_API_PORT: u16 = 9090;
 pub struct Overrides {
     pub proxy_port: u16,
     /// Listen on every interface, not only 127.0.0.1.
-    pub proxy_lan: bool,
+    pub allow_lan: bool,
     pub api: ApiOverrides,
     #[serde(default)]
     pub tun: TunOverrides,
@@ -26,7 +26,7 @@ pub struct ApiOverrides {
     pub port: u16,
     /// Empty: helperd makes one up.
     pub secret: String,
-    pub lan: bool,
+    pub allow_lan: bool,
     pub allow_origin: Vec<String>,
     pub allow_private_network: bool,
 }
@@ -39,7 +39,7 @@ pub struct TunOverrides {
     /// The inbound's `address`: an IPv4 prefix, an IPv6 prefix, or both, IPv4 first.
     pub address: Vec<String>,
     /// Prefixes added to `route_exclude_address`.
-    pub exclude_address: Vec<String>,
+    pub route_exclude_address: Vec<String>,
     /// Adds [`APNS_PREFIX`] to `route_exclude_address`.
     pub exclude_apns: bool,
     /// The inbound's `strict_route`.
@@ -52,7 +52,7 @@ impl Default for TunOverrides {
     fn default() -> Self {
         Self {
             address: DEFAULT_TUN_ADDRESS.map(str::to_owned).to_vec(),
-            exclude_address: Vec::new(),
+            route_exclude_address: Vec::new(),
             exclude_apns: false,
             strict_route: true,
             dns_mode: None,
@@ -207,7 +207,7 @@ mod tests {
 
     #[test]
     fn settings_without_tun_read_as_off() {
-        let overrides: Overrides = serde_json::from_str(r#"{"proxy_port": 0, "proxy_lan": false, "api": {"port": 0, "secret": "", "lan": false, "allow_origin": [], "allow_private_network": false}}"#).unwrap();
+        let overrides: Overrides = serde_json::from_str(r#"{"proxy_port": 0, "allow_lan": false, "api": {"port": 0, "secret": "", "allow_lan": false, "allow_origin": [], "allow_private_network": false}}"#).unwrap();
         assert_eq!(overrides.tun, TunOverrides::default());
     }
 }

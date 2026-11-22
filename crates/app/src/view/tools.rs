@@ -154,7 +154,7 @@ impl Render for ToolsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
         let theme = cx.theme();
-        let started = m.core_state() == Some(CoreState::Started);
+        let started = m.core_state() == Some(CoreState::Running);
         v_flex().gap_4().child(self.quality_card(m, started, theme, cx)).child(self.stun_card(m, started, theme, cx))
     }
 }

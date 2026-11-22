@@ -182,7 +182,7 @@ impl SendDialog {
         .selected(Some(current.to_owned()))
         .items(senders(m).map(|e| {
             let item = PickerItem::new(e.tag.clone());
-            if e.network.is_empty() { item } else { item.detail(e.network.clone()) }
+            if e.tailnet_name.is_empty() { item } else { item.detail(e.tailnet_name.clone()) }
         }))
     }
 
@@ -252,7 +252,7 @@ impl Render for SendDialog {
         let mut body = v_flex().relative().gap_3().child(measure(self.height.clone())).child(self.files(m, theme));
         match endpoint {
             None => {
-                let text = if m.running() { "没有可发送文件的 Tailscale 端点" } else { "核心未运行" };
+                let text = if m.is_starting_or_running() { "没有可发送文件的 Tailscale 端点" } else { "核心未运行" };
                 body = body.child(note(text, false, theme));
             }
             Some(e) => {

@@ -111,9 +111,9 @@ fn start_core(binary: &PathBuf, api_port: u16, mixed_port: u16, test_port: u16) 
     Running { child, _dir: dir }
 }
 
-fn connected(state: CoreState, generation: u64, api: Option<(u16, &str)>) -> Connection {
+fn connected(state: CoreState, invocation_id: u64, api: Option<(u16, &str)>) -> Connection {
     let mut status = proto::Status {
-        generation,
+        invocation_id,
         api: api.map(|(port, secret)| ApiEndpoint { port: port.into(), secret: secret.into() }),
         ..Default::default()
     };
@@ -159,7 +159,7 @@ async fn follows_a_real_core() {
     assert_eq!(*snapshot.borrow(), Snapshot::default());
     assert_eq!(core.set_mode("Global".into()).await, Err("核心未运行".into()));
 
-    connection_tx.send_replace(connected(CoreState::Started, 1, Some((api_port, "s3cret"))));
+    connection_tx.send_replace(connected(CoreState::Running, 1, Some((api_port, "s3cret"))));
     let s = wait(&mut snapshot, "groups", |s| s.groups.len() == 2).await;
     let proxy = s.groups.iter().find(|g| g.tag == "proxy").unwrap();
     assert!(proxy.selectable);
@@ -224,14 +224,14 @@ async fn follows_a_real_core() {
     assert!(line.elapsed.is_some() && line.conn.is_some(), "{line:#?}");
     assert_eq!(&line.text[line.tag.clone().unwrap()], "inbound/mixed[mixed-in]", "{line:#?}");
     // Every level comes through the API; the profile's level is what to show by default.
-    assert_eq!(logs.borrow().default_level, Some(app_state::core::logs::Level::Info));
+    assert_eq!(logs.borrow().configured_level, Some(app_state::core::logs::Level::Info));
     core.clear_logs().await.unwrap();
     wait_for(&mut logs, "cleared log", |l| l.lines().is_empty().then_some(())).await;
 
     assert!(!snapshot.borrow().history.is_empty());
 
     // Checking a new profile leaves the running core connected.
-    connection_tx.send_replace(connected(CoreState::Checking, 1, Some((api_port, "s3cret"))));
+    connection_tx.send_replace(connected(CoreState::CheckingConfig, 1, Some((api_port, "s3cret"))));
     core.select("proxy".into(), "a".into()).await.unwrap();
     // Replacing it: what the old core showed stays, and the new one takes over.
     connection_tx.send_replace(connected(CoreState::Replacing, 1, None));
@@ -240,7 +240,7 @@ async fn follows_a_real_core() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     let kept = snapshot.borrow().clone();
     assert_eq!((kept.groups.len(), kept.modes.is_some()), (2, true), "{kept:#?}");
-    connection_tx.send_replace(connected(CoreState::Started, 2, Some((api_port, "s3cret"))));
+    connection_tx.send_replace(connected(CoreState::Running, 2, Some((api_port, "s3cret"))));
     tokio::time::timeout(Duration::from_secs(15), async {
         while core.select("proxy".into(), "b".into()).await.is_err() {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -257,8 +257,8 @@ async fn follows_a_real_core() {
     assert!(core.url_test("auto".into()).await.is_err());
 
     // A replace that ends without a core (failed, both switches off, helperd gone) clears too.
-    for end in [connected(CoreState::Fatal, 3, None), connected(CoreState::Stopped, 3, None), Connection::Connecting] {
-        connection_tx.send_replace(connected(CoreState::Started, 2, Some((api_port, "s3cret"))));
+    for end in [connected(CoreState::Failed, 3, None), connected(CoreState::Stopped, 3, None), Connection::Connecting] {
+        connection_tx.send_replace(connected(CoreState::Running, 2, Some((api_port, "s3cret"))));
         wait(&mut snapshot, "the session's groups", |s| !s.groups.is_empty()).await;
         connection_tx.send_replace(connected(CoreState::Replacing, 2, None));
         connection_tx.send_replace(connected(CoreState::Starting, 3, None));
@@ -308,7 +308,7 @@ async fn runs_tests_and_force_relay_through_a_real_core() {
     let ended = wait_for(&mut stun, "no core", |t| (!t.running).then(|| t.clone())).await;
     assert_eq!(ended.error.as_deref(), Some("核心未运行"));
 
-    connection_tx.send_replace(connected(CoreState::Started, 1, Some((api_port, "s3cret"))));
+    connection_tx.send_replace(connected(CoreState::Running, 1, Some((api_port, "s3cret"))));
     let mut tailscale = core.tailscale();
     // The profile has no endpoint; the core offers force relay, off.
     assert_eq!(wait_for(&mut tailscale, "force relay", |t| t.force_relay).await, false);

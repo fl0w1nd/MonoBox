@@ -1,7 +1,7 @@
 //! Drives the installed helperd as the GUI would, for development. `apply` and `off`
 //! return once helperd accepted them; `watch` follows the outcome:
 //!
-//!     cargo run -p helper-api --example ctl -- status|watch|apply <profile.json> proxy|tun|both [<proxy port>]|off|watch-proxy [--socket <path>]
+//!     cargo run -p helper-api --example ctl -- status|watch|apply <profile.json> proxy|tun|both [<proxy port>]|off|watch-proxy [--helper-endpoint <path>]
 
 use helper_api::proto::{self, ApplyRequest};
 use tokio_stream::StreamExt;
@@ -9,17 +9,17 @@ use tokio_stream::StreamExt;
 fn print(status: &proto::Status) {
     let api = status.api.as_ref().map(|a| format!("127.0.0.1:{} secret={}", a.port, a.secret)).unwrap_or_default();
     println!(
-        "{:?} switches={:?} gen={} pid={} core={} api={api} proxy_port={} error={:?}",
+        "{:?} desired_switches={:?} invocation_id={} pid={} core={} api={api} proxy_port={} error={:?}",
         status.state(),
-        status.switches.unwrap_or_default(),
-        status.generation,
+        status.desired_switches.unwrap_or_default(),
+        status.invocation_id,
         status.pid,
         status.core_version,
         status.overrides.as_ref().map_or(0, |o| o.proxy_port),
         status.last_error
     );
     if let Some(exit) = &status.last_exit {
-        println!("  last exit: code={:?} signal={:?}\n{}", exit.code, exit.signal, exit.stderr_tail);
+        println!("  last exit: code={:?} signal={:?}\n{}", exit.code, exit.signal, exit.process_output_excerpt);
     }
 }
 
@@ -30,7 +30,7 @@ fn print_proxy(state: &proto::SystemProxyState) {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let socket = match args.iter().position(|a| a == "--socket") {
+    let helper_endpoint = match args.iter().position(|a| a == "--helper-endpoint") {
         Some(i) => {
             let path = args.remove(i + 1);
             args.remove(i);
@@ -38,7 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => helper_api::ENDPOINT.into(),
     };
-    let mut client = helper_api::connect(socket).await?;
+    let mut client = helper_api::connect(helper_endpoint).await?;
     let empty = proto::Empty {};
     match args.first().map(String::as_str) {
         Some("status") => {
@@ -77,7 +77,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 print_proxy(&state?);
             }
         }
-        _ => return Err("usage: ctl status|watch|apply <profile.json> proxy|tun|both [<proxy port>]|off|watch-proxy [--socket <path>]".into()),
+        _ => return Err("usage: ctl status|watch|apply <profile.json> proxy|tun|both [<proxy port>]|off|watch-proxy [--helper-endpoint <path>]".into()),
     }
     Ok(())
 }

@@ -14,27 +14,27 @@ service Helper {
   // a session starts nothing by itself. Sessions closing (the GUI quits or crashes) leave the core
   // running; the owner leaving stops it and keeps the switches, and their return with a session
   // open starts the latest config again. helperd starting does not start the core.
-  rpc Session(Empty) returns (stream Empty);
+  rpc OpenGuiSession(Empty) returns (stream Empty);
   // Stops the core and keeps the switches, for the GUI quitting with the core stopped. Nothing
   // starts again until the next Apply. Resolves once the core is down and helperd has restored
   // the system proxy and removed the system DNS, or failed to (WatchSystemProxy reports it); a
   // start in progress ends.
-  rpc Suspend(Empty) returns (Status);
+  rpc StopCore(Empty) returns (Status);
   // The current status, then the latest one whenever it changes; changes in quick succession
   // may arrive as only the last.
   rpc WatchStatus(Empty) returns (stream Status);
   // Changes what helperd pursues and returns once accepted, without waiting for the core: the
-  // outcome is in Status. A request with a switch saves the switches (Status.switches from then
+  // outcome is in Status. A request with a switch saves the switches (Status.desired_switches from then
   // on); INTERNAL if they cannot be saved, and nothing changes. A request with config_json keeps
   // it in memory as the latest config. Both switches off stops the core and acknowledges a
   // failure; otherwise, with a session open and the owner present, the latest config runs with
   // its overrides: started, or replacing the running core when the config, the overrides or the
   // tun switch differ. A start in progress for another target ends. A failure to start stops the
-  // running core, turns both switches off and leaves FATAL. With a switch on and no config yet
+  // running core, turns both switches off and leaves FAILED. With a switch on and no config yet
   // (helperd restarted), the switches wait for one.
   rpc Apply(ApplyRequest) returns (Empty);
-  // Acknowledges the current failure; FATAL becomes STOPPED. Does not stop a running core.
-  rpc ClearError(Empty) returns (Status);
+  // Acknowledges the current failure; FAILED becomes STOPPED. Does not stop a running core.
+  rpc ResetFailed(Empty) returns (Status);
   // While the system proxy switch is on, the system proxy points at the running core's proxy
   // inbound; it is restored when the core stops or the switch goes off.
   // The current proxy state, then every change.
@@ -42,9 +42,9 @@ service Helper {
   // The core's working directory (its cache file and the like), which only root can read.
   rpc GetWorkingDirectory(Empty) returns (WorkingDirectory);
   // Empties it; FAILED_PRECONDITION unless the core is stopped.
-  rpc CleanWorkingDirectory(Empty) returns (WorkingDirectory);
-  // The ended interruptions helperd recorded, newest first, then the list again on every change.
-  rpc WatchInterruptions(Empty) returns (stream Interruptions);
+  rpc ClearWorkingDirectoryContents(Empty) returns (WorkingDirectory);
+  // The ended events helperd recorded, newest first, then the list again on every change.
+  rpc WatchEvents(Empty) returns (stream Events);
 }
 
 message Empty {}
@@ -54,7 +54,7 @@ message Info {
   uint32 pid = 2;
   // The SHA-256 of helperd's executable as it started, in hex (empty if it could not be read). The
   // GUI opens a session only with the build it ships.
-  string build = 3;
+  string executable_sha256 = 3;
 }
 
 // Fields left unset keep their value in helperd.
@@ -81,11 +81,11 @@ message Switches {
 message Overrides {
   uint32 proxy_port = 1;
   // Listen on every interface instead of 127.0.0.1.
-  bool proxy_lan = 2;
+  bool allow_lan = 2;
   uint32 api_port = 3;
   // Empty: helperd makes one up.
   string api_secret = 4;
-  bool api_lan = 5;
+  bool api_allow_lan = 5;
   repeated string api_allow_origin = 6;
   bool api_allow_private_network = 7;
   TunOverrides tun = 8;
@@ -97,7 +97,7 @@ message TunOverrides {
   // The inbound's `address`; empty: helperd's default.
   repeated string address = 5;
   // Prefixes (`10.0.0.0/8`) added to `route_exclude_address`.
-  repeated string exclude_address = 2;
+  repeated string route_exclude_address = 2;
   // Adds 17.0.0.0/8 to `route_exclude_address`.
   bool exclude_apns = 3;
   // UNSET: the profile's `dns_mode`.
@@ -114,41 +114,41 @@ enum DnsMode {
 
 enum CoreState {
   CORE_STATE_STOPPED = 0;
-  CORE_STATE_CHECKING = 1;
+  CORE_STATE_CHECKING_CONFIG = 1;
   CORE_STATE_STARTING = 2;
-  CORE_STATE_STARTED = 3;
+  CORE_STATE_RUNNING = 3;
   CORE_STATE_REPLACING = 4;
   CORE_STATE_STOPPING = 5;
   reserved 6;
-  // Failed to start, or crashed (both switches are off); ClearError or Apply turning both switches
+  // Failed to start, or crashed (both switches are off); ResetFailed or Apply turning both switches
   // off acknowledges it, Apply with a switch on tries again.
-  CORE_STATE_FATAL = 7;
+  CORE_STATE_FAILED = 7;
 }
 
 message Status {
   CoreState state = 1;
   // Increases with every core process within one helperd run (it restarts at 1 when helperd
   // does, which also ends WatchStatus); the API endpoint changes with it.
-  uint64 generation = 2;
-  // Set while started, including while a replacement is checked.
+  uint64 invocation_id = 2;
+  // Set while RUNNING, including while a replacement is checked.
   optional ApiEndpoint api = 3;
   string core_version = 4;
   uint32 pid = 5;
-  // How this generation's process ended; unset when acknowledged or a start is tried.
+  // How this invocation ended; unset when acknowledged or a start is tried.
   optional ExitInfo last_exit = 7;
   string last_error = 8;
   reserved 6, 9, 10, 11;
   // The overrides of the current process, ports as bound (unset before the first start).
   optional Overrides overrides = 12;
-  // FATAL because the running core exited on its own, not because a start failed. Its stderr is
+  // FAILED because the running core exited on its own, not because a start failed. Its process output excerpt is
   // in last_exit; last_error is only how it ended.
-  bool crashed = 13;
+  bool exited_unexpectedly = 13;
   // The tun inbound of the current process; unset when it has none.
   optional TunStatus tun = 14;
   // The target: set by every Apply with a switch; both off after a failed start or a crash.
-  Switches switches = 15;
+  Switches desired_switches = 15;
   // Increases with every Apply with a switch, including retries with unchanged switches.
-  uint64 requests = 16;
+  uint64 switch_request_count = 16;
 }
 
 message TunStatus {
@@ -170,10 +170,10 @@ message ApiEndpoint {
 message ExitInfo {
   optional int32 code = 1;
   optional int32 signal = 2;
-  string stderr_tail = 3;
+  string process_output_excerpt = 3;
 }
 
-// The switch is Status.switches.system_proxy.
+// The switch is Status.desired_switches.system_proxy.
 message SystemProxyState {
   reserved 1;
   // Network services our settings are on.
@@ -186,35 +186,35 @@ message SystemProxyState {
 
 message WorkingDirectory {
   string path = 1;
-  uint64 size = 2;
+  uint64 size_bytes = 2;
 }
 
 // What the switches ask for, interrupted by something other than the user, from when the condition
 // began to when it ended. helperd keeps the latest 100 across its restarts.
-message Interruptions {
-  repeated Interruption items = 1;
+message Events {
+  repeated Event items = 1;
 }
 
-message Interruption {
+message Event {
   uint64 id = 1;
-  InterruptionKind kind = 2;
+  EventKind kind = 2;
   // Unix ms.
-  int64 since = 3;
-  int64 until = 4;
+  int64 start_time_ms = 3;
+  int64 end_time_ms = 4;
   // How the core ended, the services changed, or the error.
   string detail = 5;
-  // The core's stderr tail.
-  string log = 6;
+  // The core's stdout and stderr excerpt.
+  string process_output_excerpt = 6;
 }
 
-enum InterruptionKind {
-  INTERRUPTION_KIND_UNSPECIFIED = 0;
+enum EventKind {
+  EVENT_KIND_UNSPECIFIED = 0;
   // The core exited on its own; until the failure was acknowledged or a start was tried.
-  INTERRUPTION_KIND_CORE_EXITED = 1;
+  EVENT_KIND_CORE_EXITED_UNEXPECTEDLY = 1;
   // The previous helperd process ended without a clean shutdown; a point in time.
-  INTERRUPTION_KIND_HELPER_EXITED = 2;
+  EVENT_KIND_HELPER_EXITED_UNEXPECTEDLY = 2;
   // Another program changed the system proxy on services ours was on.
-  INTERRUPTION_KIND_SYSTEM_PROXY_OVERWRITTEN = 3;
+  EVENT_KIND_SYSTEM_PROXY_OVERWRITTEN = 3;
   // Applying, keeping or restoring the system proxy failed.
-  INTERRUPTION_KIND_SYSTEM_PROXY_FAILED = 4;
+  EVENT_KIND_SYSTEM_PROXY_FAILED = 4;
 }

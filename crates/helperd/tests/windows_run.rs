@@ -33,7 +33,7 @@ fn pipe(dir: &Path) -> PathBuf {
 fn spawn_helperd(dir: &Path, core: &Path, flags: u32) -> Child {
     Command::new(profile_dir().join("gpui-box-helper.exe"))
         .arg("run")
-        .arg("--owner-sid")
+        .arg("--user-sid")
         .arg(helper_api::windows::current_sid().unwrap())
         .arg("--pipe")
         .arg(pipe(dir))
@@ -125,7 +125,7 @@ async fn settled(client: &mut helper_api::HelperClient<tonic::transport::Channel
     let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
     loop {
         let status = statuses.next().await.unwrap().unwrap();
-        if matches!(status.state(), CoreState::Started | CoreState::Stopped | CoreState::Fatal) {
+        if matches!(status.state(), CoreState::Running | CoreState::Stopped | CoreState::Failed) {
             return status;
         }
     }
@@ -154,26 +154,26 @@ async fn session_and_job_lifecycle(flags: u32) {
     let refused = client.watch_system_proxy(proto::Empty {}).await.unwrap_err();
     assert_eq!(refused.code(), tonic::Code::Unimplemented);
 
-    let session = client.session(proto::Empty {}).await.unwrap().into_inner();
+    let session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
     let port = free_port();
     client.apply(profile(port)).await.unwrap();
     let status = settled(&mut client).await;
-    assert_eq!(status.state(), CoreState::Started);
+    assert_eq!(status.state(), CoreState::Running);
     let first = status.pid;
     assert!(alive(first));
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
 
     // The GUI goes away: the core keeps running, and the next session finds it.
     drop(session);
-    let _session = client.session(proto::Empty {}).await.unwrap().into_inner();
-    let status = wait_for(&mut client, CoreState::Started).await;
+    let _session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
+    let status = wait_for(&mut client, CoreState::Running).await;
     assert_eq!(status.pid, first);
     assert!(alive(first));
 
-    // Suspend (the GUI quitting with a stop) stops it, the switches stay for the next session.
-    let stopped = client.suspend(proto::Empty {}).await.unwrap().into_inner();
+    // StopCore (the GUI quitting with a stop) stops it, the switches stay for the next session.
+    let stopped = client.stop_core(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(stopped.state(), CoreState::Stopped);
-    assert_eq!(stopped.switches, Some(proto::Switches { system_proxy: true, tun: false }));
+    assert_eq!(stopped.desired_switches, Some(proto::Switches { system_proxy: true, tun: false }));
     let exit = stopped.last_exit.as_ref().expect("core exit status");
     eprintln!("core stopped: {exit:?}");
     assert_eq!(exit.code, Some(0), "{exit:?}");
@@ -182,14 +182,14 @@ async fn session_and_job_lifecycle(flags: u32) {
 
     client.apply(profile(free_port())).await.unwrap();
     let restarted = settled(&mut client).await;
-    assert_eq!(restarted.state(), CoreState::Started);
+    assert_eq!(restarted.state(), CoreState::Running);
     assert_ne!(restarted.pid, first);
 
     // helperd killed outright: closing its job handle ends the core.
     helperd.start_kill().unwrap();
     helperd.wait().await.unwrap();
     eventually("the core to die with helperd", || !alive(restarted.pid)).await;
-    assert!(!helper_api::listening(&pipe(dir.path())));
+    assert!(!helper_api::endpoint_exists(&pipe(dir.path())));
     let log = std::fs::read_dir(dir.path().join("logs")).unwrap().next().unwrap().unwrap().path();
     assert!(std::fs::read_to_string(log).unwrap().contains("helperd starting"));
 }

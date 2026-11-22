@@ -1,6 +1,6 @@
 //! Runtime data from the running core through StartedService and ExtendedService: traffic,
 //! outbound groups, providers and nodes with URL test delays, the clash mode, connections, log
-//! and Tailscale endpoints. Follows helperd's status: every new core process (new generation,
+//! and Tailscale endpoints. Follows helperd's status: every new core process (new invocation ID,
 //! port and secret) gets a fresh session, and the data is cleared while no core runs.
 //!
 //! The small, view-sized data is one [`Snapshot`]; connections, log lines and Tailscale have
@@ -185,7 +185,7 @@ struct Local {
     /// For this core process only.
     delays: Delays,
     /// Taildrop sends still running, by id.
-    sends: HashMap<u64, AbortHandle>,
+    outgoing_transfer_tasks: HashMap<u64, AbortHandle>,
     last_send: u64,
 }
 
@@ -226,8 +226,8 @@ impl Shared {
         self.snapshot.send_modify(|s| s.providers = providers);
     }
 
-    fn update_send(&self, id: u64, update: impl FnOnce(&mut tailscale::Send)) {
-        self.tailscale.send_if_modified(|t| match t.sends.iter_mut().find(|s| s.id == id) {
+    fn update_send(&self, id: u64, update: impl FnOnce(&mut tailscale::OutgoingTransfer)) {
+        self.tailscale.send_if_modified(|t| match t.outgoing_transfers.iter_mut().find(|s| s.id == id) {
             Some(send) => {
                 update(send);
                 true
@@ -238,7 +238,7 @@ impl Shared {
 
     /// Stops the sends and forgets what Tailscale showed.
     fn clear_tailscale(&self) {
-        for (_, send) in self.local.lock().unwrap().sends.drain() {
+        for (_, send) in self.local.lock().unwrap().outgoing_transfer_tasks.drain() {
             send.abort();
         }
         self.tailscale.send_replace(Tailscale::default());
@@ -657,15 +657,15 @@ impl Core {
         let mut local = shared.local.lock().unwrap();
         local.last_send += 1;
         let id = local.last_send;
-        let session = tailscale::Send {
+        let session = tailscale::OutgoingTransfer {
             id,
             endpoint: endpoint.clone(),
             peer,
-            files: files.iter().map(|(_, name, size)| tailscale::SendFile { name: name.clone(), size: *size, sent: 0, done: false }).collect(),
+            files: files.iter().map(|(_, name, size)| tailscale::OutgoingFileProgress { name: name.clone(), size: *size, sent: 0, done: false }).collect(),
             finished: false,
             error: None,
         };
-        shared.tailscale.send_modify(|t| t.sends.push(session));
+        shared.tailscale.send_modify(|t| t.outgoing_transfers.push(session));
         let start = proto::TaildropSendStart {
             endpoint_tag: endpoint,
             peer_stable_id: peer_id,
@@ -679,23 +679,23 @@ impl Core {
                     Some((client, _)) => send(client, start, files, &shared, id).await,
                     None => Err(NOT_RUNNING.to_owned()),
                 };
-                shared.local.lock().unwrap().sends.remove(&id);
+                shared.local.lock().unwrap().outgoing_transfer_tasks.remove(&id);
                 shared.update_send(id, |s| s.end(result.err()));
             })
         };
-        local.sends.insert(id, task.abort_handle());
+        local.outgoing_transfer_tasks.insert(id, task.abort_handle());
         true
     }
 
     /// Stops send `id` if it runs, and takes it off the list.
-    pub fn close_send(&self, id: u64) {
-        if let Some(task) = self.shared.local.lock().unwrap().sends.remove(&id) {
+    pub fn remove_transfer(&self, id: u64) {
+        if let Some(task) = self.shared.local.lock().unwrap().outgoing_transfer_tasks.remove(&id) {
             task.abort();
         }
         self.shared.tailscale.send_if_modified(|t| {
-            let before = t.sends.len();
-            t.sends.retain(|s| s.id != id);
-            t.sends.len() != before
+            let before = t.outgoing_transfers.len();
+            t.outgoing_transfers.retain(|s| s.id != id);
+            t.outgoing_transfers.len() != before
         });
     }
 }
@@ -817,7 +817,7 @@ async fn send(mut client: core_client::Client, start: proto::TaildropSendStart, 
 /// being checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Target {
-    generation: u64,
+    invocation_id: u64,
     port: u16,
     secret: String,
 }
@@ -837,8 +837,8 @@ enum Phase {
 fn phase(connection: &Connection) -> Phase {
     let Connection::Connected { status, .. } = connection else { return Phase::Empty };
     match (status.state(), &status.api) {
-        (CoreState::Started | CoreState::Checking, Some(api)) => {
-            Phase::Live(Target { generation: status.generation, port: api.port as u16, secret: api.secret.clone() })
+        (CoreState::Running | CoreState::CheckingConfig, Some(api)) => {
+            Phase::Live(Target { invocation_id: status.invocation_id, port: api.port as u16, secret: api.secret.clone() })
         }
         (CoreState::Replacing | CoreState::Starting, _) => Phase::Keep,
         _ => Phase::Empty,
@@ -899,7 +899,7 @@ async fn run_session(target: Target, shared: Arc<Shared>, client_tx: Arc<watch::
             }
         }
     };
-    tracing::info!(generation = target.generation, port = target.port, "connected to core API");
+    tracing::info!(invocation_id = target.invocation_id, port = target.port, "connected to core API");
     client_tx.send_replace(Some(client.clone()));
     let (client, extended) = client;
     tokio::join!(
@@ -951,7 +951,7 @@ async fn started_at(mut client: core_client::Client, shared: &Shared) {
 /// The profile's `log.level`, which the log view filters by unless told otherwise.
 async fn default_log_level(mut client: core_client::Client, shared: &Shared) {
     match client.get_default_log_level(()).await {
-        Ok(level) => shared.logs.send_modify(|l| l.set_default_level(logs::Level::from_proto(level.into_inner().level()))),
+        Ok(level) => shared.logs.send_modify(|l| l.set_configured_level(logs::Level::from_proto(level.into_inner().level()))),
         Err(status) => tracing::warn!(code = ?status.code(), message = status.message(), "default log level"),
     }
 }
@@ -1231,7 +1231,7 @@ mod tests {
             version: "1".into(),
             status: Box::new(helper_proto::Status {
                 state: state.into(),
-                generation: 7,
+                invocation_id: 7,
                 api,
                 ..Default::default()
             }),
@@ -1245,18 +1245,18 @@ mod tests {
             secret: "secret".into(),
         };
         for state in [
-            CoreState::Started,
-            CoreState::Checking,
+            CoreState::Running,
+            CoreState::CheckingConfig,
             CoreState::Replacing,
             CoreState::Starting,
             CoreState::Stopped,
             CoreState::Stopping,
-            CoreState::Fatal,
+            CoreState::Failed,
         ] {
             for endpoint in [Some(api.clone()), None] {
                 let expected = match (state, endpoint.is_some()) {
-                    (CoreState::Started | CoreState::Checking, true) => Phase::Live(Target {
-                        generation: 7,
+                    (CoreState::Running | CoreState::CheckingConfig, true) => Phase::Live(Target {
+                        invocation_id: 7,
                         port: 9090,
                         secret: "secret".into(),
                     }),
@@ -1268,7 +1268,7 @@ mod tests {
         }
         for connection in [
             Connection::Connecting,
-            Connection::NotInstalled,
+            Connection::EndpointMissing,
             Connection::Unreachable("disconnected".into()),
         ] {
             assert_eq!(phase(&connection), Phase::Empty);
@@ -1276,9 +1276,9 @@ mod tests {
     }
 
     #[test]
-    fn phase_target_changes_with_generation_port_or_secret() {
+    fn phase_target_changes_with_invocation_id_port_or_secret() {
         let original = connected(
-            CoreState::Started,
+            CoreState::Running,
             Some(helper_proto::ApiEndpoint {
                 port: 9090,
                 secret: "secret".into(),
@@ -1290,7 +1290,7 @@ mod tests {
                 unreachable!()
             };
             match field {
-                0 => status.generation += 1,
+                0 => status.invocation_id += 1,
                 1 => status.api.as_mut().unwrap().port += 1,
                 _ => status.api.as_mut().unwrap().secret.push('2'),
             }

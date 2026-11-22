@@ -3,7 +3,7 @@
 use std::pin::Pin;
 
 use helper_api::proto::{self, helper_server::Helper};
-use lifecycle::interruptions::{Interruption, Kind};
+use lifecycle::events::{Event, EventKind};
 use lifecycle::supervisor::{self, CoreState, Handle};
 use lifecycle::system_setting::SettingState;
 use tokio::sync::watch;
@@ -18,10 +18,10 @@ pub struct HelperService {
     /// What helperd does with the system proxy; `None` where it leaves it alone (Windows), and
     /// `WatchSystemProxy` answers `Unimplemented`.
     pub proxy: Option<watch::Receiver<SettingState>>,
-    /// `Info.build`: from `own_build`, at start.
-    pub build: String,
-    /// The ended interruptions of helperd's record.
-    pub interruptions: watch::Receiver<Vec<Interruption>>,
+    /// `Info.executable_sha256`: from `own_executable_sha256`, at start.
+    pub executable_sha256: String,
+    /// The ended events of helperd's record.
+    pub events: watch::Receiver<Vec<Event>>,
 }
 
 impl HelperService {
@@ -33,8 +33,8 @@ impl HelperService {
 }
 
 /// The build identity of this executable; empty, with the error logged, if it cannot be read.
-pub fn own_build() -> String {
-    std::env::current_exe().and_then(|exe| helper_api::build_id(&exe)).unwrap_or_else(|error| {
+pub fn own_executable_sha256() -> String {
+    std::env::current_exe().and_then(|exe| helper_api::executable_sha256(&exe)).unwrap_or_else(|error| {
         tracing::error!(%error, "reading own executable for the build identity");
         String::new()
     })
@@ -45,14 +45,14 @@ type Stream_<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 #[tonic::async_trait]
 impl Helper for HelperService {
     async fn get_info(&self, _: Request<proto::Empty>) -> Result<Response<proto::Info>, Status> {
-        Ok(Response::new(proto::Info { version: env!("CARGO_PKG_VERSION").into(), pid: std::process::id(), build: self.build.clone() }))
+        Ok(Response::new(proto::Info { version: env!("CARGO_PKG_VERSION").into(), pid: std::process::id(), executable_sha256: self.executable_sha256.clone() }))
     }
 
-    type SessionStream = Stream_<proto::Empty>;
+    type OpenGuiSessionStream = Stream_<proto::Empty>;
 
     /// Never yields; the session ends when the stream is dropped (the GUI hung up or died).
-    async fn session(&self, _: Request<proto::Empty>) -> Result<Response<Self::SessionStream>, Status> {
-        let session = self.core.attach();
+    async fn open_gui_session(&self, _: Request<proto::Empty>) -> Result<Response<Self::OpenGuiSessionStream>, Status> {
+        let session = self.core.open_gui_session();
         tracing::info!("GUI session opened");
         let stream = tokio_stream::pending().map(move |item| {
             let _ = &session;
@@ -61,8 +61,8 @@ impl Helper for HelperService {
         Ok(Response::new(Box::pin(stream)))
     }
 
-    async fn suspend(&self, _: Request<proto::Empty>) -> Result<Response<proto::Status>, Status> {
-        let status = self.core.suspend().await.map_err(to_status)?;
+    async fn stop_core(&self, _: Request<proto::Empty>) -> Result<Response<proto::Status>, Status> {
+        let status = self.core.stop_core().await.map_err(to_status)?;
         Ok(Response::new(to_proto(&status)))
     }
 
@@ -85,19 +85,19 @@ impl Helper for HelperService {
         Ok(Response::new(proto::Empty {}))
     }
 
-    async fn clear_error(&self, _: Request<proto::Empty>) -> Result<Response<proto::Status>, Status> {
-        let status = self.core.clear_error().await.map_err(to_status)?;
+    async fn reset_failed(&self, _: Request<proto::Empty>) -> Result<Response<proto::Status>, Status> {
+        let status = self.core.reset_failed().await.map_err(to_status)?;
         Ok(Response::new(to_proto(&status)))
     }
 
     async fn get_working_directory(&self, _: Request<proto::Empty>) -> Result<Response<proto::WorkingDirectory>, Status> {
-        let size = self.core.work_dir_size().await.map_err(to_status)?;
-        Ok(Response::new(proto::WorkingDirectory { path: self.core.work_dir().display().to_string(), size }))
+        let size_bytes = self.core.work_dir_size().await.map_err(to_status)?;
+        Ok(Response::new(proto::WorkingDirectory { path: self.core.work_dir().display().to_string(), size_bytes }))
     }
 
-    async fn clean_working_directory(&self, _: Request<proto::Empty>) -> Result<Response<proto::WorkingDirectory>, Status> {
-        let size = self.core.clean_work_dir().await.map_err(to_status)?;
-        Ok(Response::new(proto::WorkingDirectory { path: self.core.work_dir().display().to_string(), size }))
+    async fn clear_working_directory_contents(&self, _: Request<proto::Empty>) -> Result<Response<proto::WorkingDirectory>, Status> {
+        let size_bytes = self.core.clear_working_directory_contents().await.map_err(to_status)?;
+        Ok(Response::new(proto::WorkingDirectory { path: self.core.work_dir().display().to_string(), size_bytes }))
     }
 
     type WatchSystemProxyStream = Stream_<proto::SystemProxyState>;
@@ -108,30 +108,30 @@ impl Helper for HelperService {
         Ok(Response::new(Box::pin(stream)))
     }
 
-    type WatchInterruptionsStream = Stream_<proto::Interruptions>;
+    type WatchEventsStream = Stream_<proto::Events>;
 
-    async fn watch_interruptions(&self, _: Request<proto::Empty>) -> Result<Response<Self::WatchInterruptionsStream>, Status> {
-        let stream = WatchStream::new(self.interruptions.clone())
-            .map(|entries| Ok(proto::Interruptions { items: entries.iter().map(interruption_to_proto).collect() }));
+    async fn watch_events(&self, _: Request<proto::Empty>) -> Result<Response<Self::WatchEventsStream>, Status> {
+        let stream = WatchStream::new(self.events.clone())
+            .map(|entries| Ok(proto::Events { items: entries.iter().map(event_to_proto).collect() }));
         Ok(Response::new(Box::pin(stream)))
     }
 }
 
-fn interruption_to_proto(entry: &Interruption) -> proto::Interruption {
-    use proto::InterruptionKind as P;
+fn event_to_proto(entry: &Event) -> proto::Event {
+    use proto::EventKind as P;
     let kind = match entry.kind {
-        Kind::CoreExited => P::CoreExited,
-        Kind::HelperExited => P::HelperExited,
-        Kind::SystemProxyOverwritten => P::SystemProxyOverwritten,
-        Kind::SystemProxyFailed => P::SystemProxyFailed,
+        EventKind::CoreExitedUnexpectedly => P::CoreExitedUnexpectedly,
+        EventKind::HelperExitedUnexpectedly => P::HelperExitedUnexpectedly,
+        EventKind::SystemProxyOverwritten => P::SystemProxyOverwritten,
+        EventKind::SystemProxyFailed => P::SystemProxyFailed,
     };
-    proto::Interruption {
+    proto::Event {
         id: entry.id,
         kind: kind.into(),
-        since: entry.since,
-        until: entry.until.unwrap_or(entry.since),
+        start_time_ms: entry.start_time_ms,
+        end_time_ms: entry.end_time_ms.unwrap_or(entry.start_time_ms),
         detail: entry.detail.clone(),
-        log: entry.log.clone().unwrap_or_default(),
+        process_output_excerpt: entry.process_output_excerpt.clone().unwrap_or_default(),
     }
 }
 
@@ -139,29 +139,29 @@ fn to_proto(status: &supervisor::Status) -> proto::Status {
     use proto::CoreState as P;
     let state = match &status.state {
         CoreState::Stopped => P::Stopped,
-        CoreState::Checking => P::Checking,
+        CoreState::CheckingConfig => P::CheckingConfig,
         CoreState::Starting => P::Starting,
-        CoreState::Started => P::Started,
+        CoreState::Running => P::Running,
         CoreState::Replacing => P::Replacing,
         CoreState::Stopping => P::Stopping,
-        CoreState::Fatal => P::Fatal,
+        CoreState::Failed => P::Failed,
     };
     proto::Status {
         state: state.into(),
-        generation: status.generation,
-        requests: status.requests,
+        invocation_id: status.invocation_id,
+        switch_request_count: status.switch_request_count,
         api: status.endpoint.as_ref().map(|e| proto::ApiEndpoint { port: e.port.into(), secret: e.secret.clone() }),
         core_version: status.core_version.clone().unwrap_or_default(),
         pid: status.pid.unwrap_or_default(),
         last_exit: status.last_exit.as_ref().map(|e| proto::ExitInfo {
             code: e.code,
             signal: e.signal,
-            stderr_tail: e.stderr_tail.clone(),
+            process_output_excerpt: e.process_output_excerpt.clone(),
         }),
         last_error: status.last_error.clone().unwrap_or_default(),
         overrides: status.overrides.as_ref().map(proto::Overrides::from),
-        crashed: status.crashed,
-        switches: Some(proto::Switches { system_proxy: status.switches.enable_system_proxy, tun: status.switches.enable_tun_mode }),
+        exited_unexpectedly: status.exited_unexpectedly,
+        desired_switches: Some(proto::Switches { system_proxy: status.desired_switches.enable_system_proxy, tun: status.desired_switches.enable_tun_mode }),
         tun: status.tun.as_ref().map(|tun| proto::TunStatus {
             tag: tun.tag.clone().unwrap_or_default(),
             address: tun.address.clone(),
@@ -188,8 +188,8 @@ fn to_status(error: supervisor::Error) -> Status {
     use supervisor::Error as E;
     let message = chain(&error);
     match error {
-        E::Running => Status::failed_precondition(message),
-        E::StateWriteFailed(_) | E::WorkDir(_) | E::Gone => Status::internal(message),
+        E::FailedPrecondition => Status::failed_precondition(message),
+        E::StateWriteFailed(_) | E::WorkDir(_) | E::Disconnected => Status::internal(message),
     }
 }
 

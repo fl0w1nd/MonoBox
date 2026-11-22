@@ -140,7 +140,7 @@ fn tun_address(model: &Entity<Model>, window: &mut Window, cx: &mut Context<Main
     cx.subscribe_in(&state, window, move |this, state, event: &InputEvent, window, cx| {
         if let InputEvent::Blur | InputEvent::PressEnter { .. } = event {
             let mut changed = this.model.read(cx).overrides().tun.clone();
-            if !this.model.read(cx).running() && changed.set_address_of(family, &state.read(cx).value()) {
+            if !this.model.read(cx).is_starting_or_running() && changed.set_address_of(family, &state.read(cx).value()) {
                 this.model.update(cx, |m, cx| m.set_overrides(|o| o.tun = changed, cx));
             }
             set_text(state, read(this.model.read(cx)), window, cx);
@@ -153,14 +153,14 @@ fn tun_address(model: &Entity<Model>, window: &mut Window, cx: &mut Context<Main
 /// The tun inbound's excluded prefixes, comma separated, committed on Enter or blur; a list with an
 /// invalid prefix goes back.
 fn tun_exclude(model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>) -> Entity<InputState> {
-    let read = |m: &Model| m.overrides().tun.exclude_address.join(", ");
+    let read = |m: &Model| m.overrides().tun.route_exclude_address.join(", ");
     let value = read(model.read(cx));
     let state = cx.new(|cx| InputState::new(window, cx).placeholder("例如：192.168.0.0/16, 10.0.0.0/8").default_value(value));
     cx.subscribe_in(&state, window, move |this, state, event: &InputEvent, window, cx| {
         if let InputEvent::Blur | InputEvent::PressEnter { .. } = event {
             let prefixes = list(&state.read(cx).value());
-            if !this.model.read(cx).running() && prefixes.iter().all(|p| profiles::is_prefix(p)) {
-                this.model.update(cx, |m, cx| m.set_overrides(|o| o.tun.exclude_address = prefixes, cx));
+            if !this.model.read(cx).is_starting_or_running() && prefixes.iter().all(|p| profiles::is_prefix(p)) {
+                this.model.update(cx, |m, cx| m.set_overrides(|o| o.tun.route_exclude_address = prefixes, cx));
             }
             set_text(state, read(this.model.read(cx)), window, cx);
         }
@@ -184,7 +184,7 @@ fn set_text(state: &Entity<InputState>, value: String, window: &mut Window, cx: 
 /// `control` as it is; while the core runs, covered by a surface that takes the pointer but the
 /// scroll wheel, and tells why it is disabled.
 fn lockable(id: &'static str, control: impl IntoElement, m: &Model) -> AnyElement {
-    if !m.running() {
+    if !m.is_starting_or_running() {
         return control.into_any_element();
     }
     div()
@@ -249,7 +249,7 @@ fn facts(values: &[String], theme: &Theme) -> impl IntoElement {
 
 fn switch(id: &'static str, label: &'static str, on: bool, m: &Model, model: &Entity<Model>, set: fn(&mut Overrides, bool)) -> TactileSwitch {
     let model = model.clone();
-    TactileSwitch::new(id).checked(on).accessibility_label(label).disabled(m.running()).on_click(move |on: &bool, _, cx| {
+    TactileSwitch::new(id).checked(on).accessibility_label(label).disabled(m.is_starting_or_running()).on_click(move |on: &bool, _, cx| {
         let on = *on;
         model.update(cx, |m, cx| m.set_overrides(|o| set(o, on), cx));
     })
@@ -257,7 +257,7 @@ fn switch(id: &'static str, label: &'static str, on: bool, m: &Model, model: &En
 
 fn tun_switch(id: &'static str, label: &'static str, on: bool, m: &Model, model: &Entity<Model>, set: fn(&mut TunOverrides, bool)) -> TactileSwitch {
     let model = model.clone();
-    TactileSwitch::new(id).checked(on).accessibility_label(label).disabled(m.busy() || m.running()).on_click(move |on: &bool, _, cx| {
+    TactileSwitch::new(id).checked(on).accessibility_label(label).disabled(m.busy() || m.is_starting_or_running()).on_click(move |on: &bool, _, cx| {
         let on = *on;
         model.update(cx, |m, cx| m.set_overrides(|o| set(&mut o.tun, on), cx));
     })
@@ -281,7 +281,7 @@ fn dns_mode_picker(model: &Entity<Model>, m: &Model) -> Picker {
         },
     )
     .title("DNS 模式")
-    .disabled(m.running())
+    .disabled(m.is_starting_or_running())
     .width(px(CONTROL_WIDTH))
     .selected(Some(mode_label(current)))
     .items(std::iter::once(None).chain(DnsMode::ALL.map(Some)).map(|mode| PickerItem::new(mode_label(mode))))
@@ -294,7 +294,7 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
     // The settings of the running tun inbound, when there is one.
     let applied = running.and(m.running_overrides()).and_then(|r| r.tun.as_ref());
     let prefix_input = |id, state, label| {
-        lockable(id, div().w(px(CONTROL_WIDTH)).child(text_input(state, cx).disabled(m.running()).aria_label(label).font_family(theme.mono_font_family.clone()).text_xs()), m)
+        lockable(id, div().w(px(CONTROL_WIDTH)).child(text_input(state, cx).disabled(m.is_starting_or_running()).aria_label(label).font_family(theme.mono_font_family.clone()).text_xs()), m)
     };
     let mut card = setting_card(theme)
         .id("tun")
@@ -320,7 +320,7 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         .child(setting(
             "排除网段",
             prefix_input("tun-exclude-lock", &inputs.tun_exclude, "排除网段"),
-            applied.filter(|r| r.exclude_address != saved.exclude_address).map(|r| none_or_joined(&r.exclude_address)),
+            applied.filter(|r| r.route_exclude_address != saved.route_exclude_address).map(|r| none_or_joined(&r.route_exclude_address)),
             theme,
         ))
         .when(cfg!(not(windows)), |card| card.child(setting(
@@ -354,7 +354,7 @@ fn local_proxy(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme,
     let o = m.overrides();
     let running = m.running_overrides();
     let port = m.proxy_port();
-    let lan = running.map_or(o.proxy_lan, |r| r.proxy_lan);
+    let lan = running.map_or(o.allow_lan, |r| r.allow_lan);
     let lan_ip = if lan { m.lan_ip } else { None };
     setting_card(theme)
         .id("local-proxy")
@@ -366,7 +366,7 @@ fn local_proxy(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme,
             "端口",
             lockable(
                 "proxy-port-lock",
-                div().w(px(CONTROL_WIDTH)).child(text_input(&inputs.proxy_port, cx).disabled(m.running()).aria_label("系统代理端口").font_family(theme.mono_font_family.clone()).text_xs()),
+                div().w(px(CONTROL_WIDTH)).child(text_input(&inputs.proxy_port, cx).disabled(m.is_starting_or_running()).aria_label("系统代理端口").font_family(theme.mono_font_family.clone()).text_xs()),
                 m,
             ),
             running.filter(|r| r.proxy_port as u16 != m.preferred_proxy_port()).map(|r| r.proxy_port.to_string()),
@@ -374,8 +374,8 @@ fn local_proxy(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme,
         ))
         .child(setting(
             "允许局域网连接",
-            lockable("proxy-lan-lock", switch("proxy-lan", "系统代理允许局域网连接", o.proxy_lan, m, model, |o, on| o.proxy_lan = on), m),
-            running.filter(|r| r.proxy_lan != o.proxy_lan).map(|r| on_off(r.proxy_lan)),
+            lockable("proxy-lan-lock", switch("proxy-lan", "系统代理允许局域网连接", o.allow_lan, m, model, |o, on| o.allow_lan = on), m),
+            running.filter(|r| r.allow_lan != o.allow_lan).map(|r| on_off(r.allow_lan)),
             theme,
         ))
 }
@@ -384,14 +384,14 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
     let o = m.overrides();
     let running = m.running_overrides();
     let port = running.map_or_else(|| m.preferred_api_port(), |r| r.api_port as u16);
-    let lan = running.map_or(o.api.lan, |r| r.api_lan);
+    let lan = running.map_or(o.api.allow_lan, |r| r.api_allow_lan);
     let lan_ip = if lan { m.lan_ip } else { None };
     let regenerate = {
         let (model, secret) = (model.clone(), inputs.api_secret.clone());
         action_button("new-secret", cx)
             .icon(Icon::new(AppIcon::Refresh))
             .label("重新生成")
-            .disabled(m.running())
+            .disabled(m.is_starting_or_running())
             .on_click(move |_, window, cx| {
                 let new = profiles::new_secret();
                 if model.update(cx, |m, cx| m.set_overrides(|o| o.api.secret = new.clone(), cx)) {
@@ -405,7 +405,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
             "api-secret-lock",
             div().w(px(CONTROL_WIDTH)).child(
                 text_input(&inputs.api_secret, cx)
-                    .disabled(m.running())
+                    .disabled(m.is_starting_or_running())
                     .aria_label("密钥")
                     .font_family(theme.mono_font_family.clone())
                     .text_xs()
@@ -438,7 +438,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
             "端口",
             lockable(
                 "api-port-lock",
-                div().w(px(CONTROL_WIDTH)).child(text_input(&inputs.api_port, cx).disabled(m.running()).aria_label("API 端口").font_family(theme.mono_font_family.clone()).text_xs()),
+                div().w(px(CONTROL_WIDTH)).child(text_input(&inputs.api_port, cx).disabled(m.is_starting_or_running()).aria_label("API 端口").font_family(theme.mono_font_family.clone()).text_xs()),
                 m,
             ),
             running.filter(|r| r.api_port as u16 != m.preferred_api_port()).map(|r| r.api_port.to_string()),
@@ -452,15 +452,15 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         ))
         .child(setting(
             "允许局域网连接",
-            lockable("api-lan-lock", switch("api-lan", "API 允许局域网连接", o.api.lan, m, model, |o, on| o.api.lan = on), m),
-            running.filter(|r| r.api_lan != o.api.lan).map(|r| on_off(r.api_lan)),
+            lockable("api-lan-lock", switch("api-lan", "API 允许局域网连接", o.api.allow_lan, m, model, |o, on| o.api.allow_lan = on), m),
+            running.filter(|r| r.api_allow_lan != o.api.allow_lan).map(|r| on_off(r.api_allow_lan)),
             theme,
         ))
         .child(setting(
             "允许的来源",
             lockable(
                 "api-origin-lock",
-                div().w(px(CONTROL_WIDTH)).child(text_input(&inputs.api_origin, cx).disabled(m.running()).aria_label("允许的来源").font_family(theme.mono_font_family.clone()).text_xs()),
+                div().w(px(CONTROL_WIDTH)).child(text_input(&inputs.api_origin, cx).disabled(m.is_starting_or_running()).aria_label("允许的来源").font_family(theme.mono_font_family.clone()).text_xs()),
                 m,
             ),
             running.filter(|r| r.api_allow_origin != o.api.allow_origin).map(|r| none_or_joined(&r.api_allow_origin)),

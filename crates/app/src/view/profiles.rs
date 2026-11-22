@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use app_state::format;
-use app_state::profiles::{DEFAULT_ID, Place, Profile, ProfileId};
+use app_state::profiles::{DEFAULT_ID, Profile, ProfileId, ReorderPosition};
 use app_state::remote::{self, UsageLine, UsageOrigin};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
@@ -126,7 +126,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
     let usage = usage(&remote::usage_lines(profile, m.provider_usages.get(id)), theme);
 
     let hero = tile_icon(icon, color, ICON);
-    let running = m.running().then(|| {
+    let running = m.is_starting_or_running().then(|| {
         let green = green_color();
         div()
             .flex_shrink_0()
@@ -346,7 +346,7 @@ fn row_usage(lines: &[UsageLine], index: usize, theme: &Theme) -> Option<AnyElem
 
 /// Everything but the current profile, with the list's actions above it.
 fn others(model: &Entity<Model>, m: &Model, rows: &RowFocus, theme: &Theme, window: &Window, cx: &App) -> AnyElement {
-    let selected = m.selected();
+    let selected = m.selected_profile_id();
     let visible: Vec<&Profile> = m.list.iter().filter(|p| p.id != selected).collect();
     let focus = rows.handles(&visible, cx);
     let keyboard = window.last_input_was_keyboard();
@@ -498,7 +498,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
         .gap_3()
         .track_focus(&pick_focus)
         .cursor_pointer()
-        .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.pick_profile(id, cx)))
+        .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.switch_profile(id, cx)))
         .when(!profile.builtin, |el| {
             let dragged = DraggedProfile { id, index, profile: profile.clone() };
             el.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| DragPreview(dragged.profile.clone())))
@@ -532,8 +532,8 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
         .on_click(move |_, window, cx| open_content(model_.clone(), id, window, cx));
 
     // Up and down among the rows shown; the built-in one stays first.
-    let up = index.checked_sub(1).map(|i| visible[i]).filter(|p| !p.builtin).map(|p| Place::Before(p.id));
-    let down = visible.get(index + 1).map(|p| Place::After(p.id));
+    let up = index.checked_sub(1).map(|i| visible[i]).filter(|p| !p.builtin).map(|p| ReorderPosition::Before(p.id));
+    let down = visible.get(index + 1).map(|p| ReorderPosition::After(p.id));
 
     h_flex()
         .id(("profile", index))
@@ -565,11 +565,11 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
             .on_drop(move |dragged: &DraggedProfile, _, cx| {
                 // From above it goes after this row; from below, before it.
                 let place = match dragged.index {
-                    from if from < index => Place::After(id),
-                    from if from > index => Place::Before(id),
+                    from if from < index => ReorderPosition::After(id),
+                    from if from > index => ReorderPosition::Before(id),
                     _ => return,
                 };
-                model.update(cx, |m, cx| m.place(dragged.id, place, cx));
+                model.update(cx, |m, cx| m.reorder_profile(dragged.id, place, cx));
             })
         })
         // No divider against a ring.
@@ -591,7 +591,7 @@ type MenuAction = Box<dyn Fn(&Entity<Model>, ProfileId, &mut Window, &mut App)>;
 
 /// The "⋯": everything that is not choosing or updating a profile. `moves`: where up and down
 /// put it, for a row of the list.
-fn menu(model: &Entity<Model>, profile: &Profile, at: &'static str, moves: Option<(Option<Place>, Option<Place>)>, cx: &App) -> impl IntoElement {
+fn menu(model: &Entity<Model>, profile: &Profile, at: &'static str, moves: Option<(Option<ReorderPosition>, Option<ReorderPosition>)>, cx: &App) -> impl IntoElement {
     let id = profile.id;
     let builtin = profile.builtin;
     let remote = profile.remote().is_some();
@@ -601,15 +601,15 @@ fn menu(model: &Entity<Model>, profile: &Profile, at: &'static str, moves: Optio
         .icon(Icon::new(AppIcon::DotsThree))
         .tooltip("更多")
         .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, cx| {
-            let deleting_running = model.read(cx).running() && model.read(cx).selected() == id;
+            let deleting_running = model.read(cx).is_starting_or_running() && model.read(cx).selected_profile_id() == id;
             let action = |label: &'static str, icon: Icon, f: MenuAction| {
                 let model = model.clone();
                 PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| f(&model, id, window, cx))
             };
-            let place = |label: &'static str, icon: Icon, place: Option<Place>| {
+            let reorder_profile = |label: &'static str, icon: Icon, place: Option<ReorderPosition>| {
                 action(label, icon, Box::new(move |m, id, _, cx| {
                     if let Some(place) = place {
-                        m.update(cx, |m, cx| m.place(id, place, cx));
+                        m.update(cx, |m, cx| m.reorder_profile(id, place, cx));
                     }
                 }))
                 .disabled(place.is_none())
@@ -629,8 +629,8 @@ fn menu(model: &Entity<Model>, profile: &Profile, at: &'static str, moves: Optio
                     let menu = match moves {
                         Some((up, down)) => menu
                             .separator()
-                            .item(place("上移", Icon::new(AppIcon::ArrowUp), up))
-                            .item(place("下移", Icon::new(AppIcon::ArrowDown), down)),
+                            .item(reorder_profile("上移", Icon::new(AppIcon::ArrowUp), up))
+                            .item(reorder_profile("下移", Icon::new(AppIcon::ArrowDown), down)),
                         None => menu,
                     };
                     menu.separator().item(action("删除…", Icon::new(AppIcon::Delete), Box::new(|m, id, w, cx| confirm_remove(m.clone(), id, w, cx))).disabled(deleting_running))

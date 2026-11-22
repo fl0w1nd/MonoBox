@@ -259,7 +259,7 @@ impl ProfileForm {
                     cx.notify();
                     return;
                 }
-                (false, false, _) => NewKind::Blank,
+                (false, false, _) => NewKind::Default,
             };
             let task = self.model.update(cx, |m, cx| m.create(NewProfile { name, kind }, cx));
             cx.spawn(async move |_, _| task.await.map(|_| ()))

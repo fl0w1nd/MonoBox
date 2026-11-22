@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use helper_api::HelperClient;
-use helper_api::proto::{self, ApplyRequest, Empty, Interruptions, SystemProxyState};
-use lifecycle::interruptions::Interruption;
+use helper_api::proto::{self, ApplyRequest, Empty, Events, SystemProxyState};
+use lifecycle::events::Event;
 use singbox_config::Overrides;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -24,12 +24,12 @@ type Client = HelperClient<Channel>;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Connection {
     Connecting,
-    /// No socket: helperd is not installed, or launchd has not started it.
-    NotInstalled,
+    /// The endpoint does not exist: helperd is not installed or not running.
+    EndpointMissing,
     Unreachable(String),
     /// helperd answers, but is not the build the GUI ships: no session is opened, so the core does
     /// not start until the bundled helper is installed.
-    Outdated { version: String },
+    ExecutableHashMismatch { version: String },
     Connected { version: String, status: Box<proto::Status> },
 }
 
@@ -42,21 +42,21 @@ pub enum Health {
 }
 
 /// What a failed core did: crashed after starting, or never started.
-pub fn fatal_text(status: &proto::Status) -> &'static str {
-    if status.crashed { "核心崩溃" } else { "启动失败" }
+pub fn failed_text(status: &proto::Status) -> &'static str {
+    if status.exited_unexpectedly { "核心崩溃" } else { "启动失败" }
 }
 
 /// The one-line status the sidebar and the tray show.
 pub fn status_line(connection: &Connection) -> (&'static str, Health) {
     use proto::CoreState;
     match connection {
-        Connection::NotInstalled => ("Helper 未安装", Health::Idle),
+        Connection::EndpointMissing => ("Helper 未安装", Health::Idle),
         Connection::Unreachable(_) => ("Helper 未连接", Health::Failed),
-        Connection::Outdated { .. } => ("Helper 需要更新", Health::Failed),
+        Connection::ExecutableHashMismatch { .. } => ("Helper 需要更新", Health::Failed),
         Connection::Connected { status, .. } => match status.state() {
-            CoreState::Started => ("运行中", Health::Running),
-            CoreState::Fatal => (fatal_text(status), Health::Failed),
-            CoreState::Checking | CoreState::Starting | CoreState::Replacing => ("启动中…", Health::Idle),
+            CoreState::Running => ("运行中", Health::Running),
+            CoreState::Failed => (failed_text(status), Health::Failed),
+            CoreState::CheckingConfig | CoreState::Starting | CoreState::Replacing => ("启动中…", Health::Idle),
             // The header's button says "停止中…"; a transient blink here only adds noise.
             CoreState::Stopped | CoreState::Stopping => ("未运行", Health::Idle),
         },
@@ -82,16 +82,16 @@ enum Input {
 /// A request that changes helperd's state.
 enum Command {
     Switch { system_proxy: Option<bool>, tun: Option<bool>, reply: oneshot::Sender<Result<(), String>> },
-    ClearError { reply: oneshot::Sender<Result<(), String>> },
+    ResetFailed { reply: oneshot::Sender<Result<(), String>> },
     Clean { stop: bool, reply: oneshot::Sender<Result<proto::WorkingDirectory, String>> },
-    Suspend { reply: oneshot::Sender<Result<(), String>> },
+    StopCore { reply: oneshot::Sender<Result<(), String>> },
 }
 
 pub struct Helper {
     connection: watch::Receiver<Connection>,
     proxy: watch::Receiver<Option<SystemProxyState>>,
-    interruptions: watch::Receiver<Option<Interruptions>>,
-    local_interruptions: watch::Receiver<Vec<Interruption>>,
+    events: watch::Receiver<Option<Events>>,
+    local_events: watch::Receiver<Vec<Event>>,
     client: watch::Receiver<Option<Client>>,
     /// The config last published, to publish only changes.
     published: std::sync::Mutex<Option<RunConfig>>,
@@ -103,31 +103,31 @@ pub struct Helper {
 }
 
 impl Helper {
-    /// Starts connecting to `socket`. With `bundled_helper`, only to a helperd of that executable's
-    /// build.
-    pub fn spawn(runtime: &Handle, socket: PathBuf, bundled_helper: Option<PathBuf>) -> Self {
+    /// Starts connecting to `endpoint`. With `bundled_helper`, only to a helperd whose executable has the same
+    /// SHA-256.
+    pub fn spawn(runtime: &Handle, endpoint: PathBuf, bundled_helper: Option<PathBuf>) -> Self {
         let (connection_tx, connection) = watch::channel(Connection::Connecting);
         let (client_tx, client) = watch::channel(None);
         let (proxy_tx, proxy) = watch::channel(None);
-        let (interruptions_tx, interruptions) = watch::channel(None);
+        let (events_tx, events) = watch::channel(None);
         #[cfg(windows)]
         let local_proxy = crate::system_proxy::LocalProxy::spawn(runtime, connection.clone(), proxy_tx);
         #[cfg(windows)]
-        let local_interruptions = local_proxy.interruptions();
+        let local_events = local_proxy.events();
         #[cfg(not(windows))]
-        let local_interruptions = watch::channel(Vec::new()).1;
-        runtime.spawn(connect_loop(socket, bundled_helper, connection_tx, client_tx));
+        let local_events = watch::channel(Vec::new()).1;
+        runtime.spawn(connect_loop(endpoint, bundled_helper, connection_tx, client_tx));
         let (config_failure_tx, config_failure) = watch::channel(None);
         let (commands, commands_rx) = mpsc::unbounded_channel();
         runtime.spawn(write_loop(client.clone(), commands_rx, config_failure_tx));
         #[cfg(not(windows))]
         runtime.spawn(follow(client.clone(), proxy_tx, |mut c| async move { c.watch_system_proxy(Empty {}).await }));
-        runtime.spawn(follow(client.clone(), interruptions_tx, |mut c| async move { c.watch_interruptions(Empty {}).await }));
+        runtime.spawn(follow(client.clone(), events_tx, |mut c| async move { c.watch_events(Empty {}).await }));
         Self {
             connection,
             proxy,
-            interruptions,
-            local_interruptions,
+            events,
+            local_events,
             client,
             published: Default::default(),
             config_failure,
@@ -148,13 +148,13 @@ impl Helper {
     }
 
     /// helperd's interruption record; `None` while not connected.
-    pub fn interruptions(&self) -> watch::Receiver<Option<Interruptions>> {
-        self.interruptions.clone()
+    pub fn events(&self) -> watch::Receiver<Option<Events>> {
+        self.events.clone()
     }
 
     /// The GUI's own interruption record: the system proxy it manages on Windows; empty elsewhere.
-    pub fn local_interruptions(&self) -> watch::Receiver<Vec<Interruption>> {
-        self.local_interruptions.clone()
+    pub fn local_events(&self) -> watch::Receiver<Vec<Event>> {
+        self.local_events.clone()
     }
 
     /// Publishes the config helperd runs while a switch is on, when it differs from the last one
@@ -181,8 +181,8 @@ impl Helper {
     /// Stops the core and keeps the switches, for quitting; resolves once the core is down and
     /// helperd has restored its system settings or failed to, or at once while not connected. Nothing is sent
     /// after it succeeds.
-    pub fn suspend(&self) -> impl Future<Output = Result<(), String>> + 'static {
-        self.command(|reply| Command::Suspend { reply })
+    pub fn stop_core(&self) -> impl Future<Output = Result<(), String>> + 'static {
+        self.command(|reply| Command::StopCore { reply })
     }
 
     /// Restores the user-session system proxy before the GUI quits.
@@ -193,8 +193,8 @@ impl Helper {
         return async { Ok(()) };
     }
 
-    pub fn clear_error(&self) -> impl Future<Output = Result<(), String>> + 'static {
-        self.command(|reply| Command::ClearError { reply })
+    pub fn reset_failed(&self) -> impl Future<Output = Result<(), String>> + 'static {
+        self.command(|reply| Command::ResetFailed { reply })
     }
 
     pub fn working_directory(&self) -> impl Future<Output = Result<proto::WorkingDirectory, String>> + 'static {
@@ -203,7 +203,7 @@ impl Helper {
 
     /// Empties the core's working directory, turning both switches off first when `stop`;
     /// refused unless the core is stopped.
-    pub fn clean_working_directory(&self, stop: bool) -> impl Future<Output = Result<proto::WorkingDirectory, String>> + 'static {
+    pub fn clear_working_directory_contents(&self, stop: bool) -> impl Future<Output = Result<proto::WorkingDirectory, String>> + 'static {
         self.command(move |reply| Command::Clean { stop, reply })
     }
 
@@ -235,10 +235,10 @@ impl Helper {
 
 /// Connect, check helperd's build against `bundled_helper`'s, open a session and follow WatchStatus
 /// until it ends (helperd exited), then start over. A helperd of another build gets no session.
-async fn connect_loop(socket: PathBuf, bundled_helper: Option<PathBuf>, connection: watch::Sender<Connection>, client_tx: watch::Sender<Option<Client>>) {
+async fn connect_loop(endpoint: PathBuf, bundled_helper: Option<PathBuf>, connection: watch::Sender<Connection>, client_tx: watch::Sender<Option<Client>>) {
     let expected = match bundled_helper {
         Some(path) => Some(
-            tokio::task::spawn_blocking(move || helper_api::build_id(&path))
+            tokio::task::spawn_blocking(move || helper_api::executable_sha256(&path))
                 .await
                 .map_err(|e| e.to_string())
                 .and_then(|read| read.map_err(|e| e.to_string()))
@@ -247,21 +247,21 @@ async fn connect_loop(socket: PathBuf, bundled_helper: Option<PathBuf>, connecti
         None => None,
     };
     loop {
-        if !helper_api::listening(&socket) {
-            connection.send_if_modified(|c| std::mem::replace(c, Connection::NotInstalled) != Connection::NotInstalled);
+        if !helper_api::endpoint_exists(&endpoint) {
+            connection.send_if_modified(|c| std::mem::replace(c, Connection::EndpointMissing) != Connection::EndpointMissing);
             tokio::time::sleep(RETRY).await;
             continue;
         }
         let result: Result<Option<String>, String> = async {
-            let mut client = helper_api::connect(&socket).await.map_err(|e| chain(&e))?;
+            let mut client = helper_api::connect(&endpoint).await.map_err(|e| chain(&e))?;
             let info = client.get_info(Empty {}).await.map_err(|s| s.message().to_owned())?.into_inner();
             if let Some(expected) = &expected
-                && *expected.as_ref()? != info.build
+                && *expected.as_ref()? != info.executable_sha256
             {
                 return Ok(Some(info.version));
             }
-            // Held for as long as this connection: helperd stops the core once it closes.
-            let _session = client.session(Empty {}).await.map_err(|s| s.message().to_owned())?.into_inner();
+            // Held for as long as this connection: helperd starts the core only while a GUI session is open.
+            let _session = client.open_gui_session(Empty {}).await.map_err(|s| s.message().to_owned())?.into_inner();
             let mut statuses = client.watch_status(Empty {}).await.map_err(|s| s.message().to_owned())?.into_inner();
             tracing::info!(version = info.version, pid = info.pid, "connected to helperd");
             client_tx.send_replace(Some(client));
@@ -274,7 +274,7 @@ async fn connect_loop(socket: PathBuf, bundled_helper: Option<PathBuf>, connecti
         client_tx.send_replace(None);
         match result {
             Ok(Some(version)) => {
-                let outdated = Connection::Outdated { version };
+                let outdated = Connection::ExecutableHashMismatch { version };
                 if connection.send_if_modified(|c| (*c != outdated).then(|| *c = outdated.clone()).is_some()) {
                     tracing::warn!("helperd is not the bundled build");
                 }
@@ -294,7 +294,7 @@ async fn connect_loop(socket: PathBuf, bundled_helper: Option<PathBuf>, connecti
 /// The one sender of the requests that change helperd's state, in the order they were made.
 /// Configs published one after another go as the last of them. A pending config goes with a
 /// switch turned on right after it, otherwise alone before the next request, or once nothing else
-/// is queued; it goes again on each new connection once nothing is queued. Ends after a `Suspend`
+/// is queued; it goes again on each new connection once nothing is queued. Ends after a `StopCore`
 /// succeeds.
 async fn write_loop(mut client: watch::Receiver<Option<Client>>, mut commands: mpsc::UnboundedReceiver<Input>, failure: watch::Sender<Option<String>>) {
     let mut writer = Writer { config: None, pending: false, replay: false, failure };
@@ -407,7 +407,7 @@ fn not_connected() -> String {
     "Helper 未连接".to_owned()
 }
 
-/// Sends a request that carries no config; whether it was a `Suspend` that succeeded.
+/// Sends a request that carries no config; whether it was a `StopCore` that succeeded.
 async fn write(client: Option<Client>, command: Command) -> bool {
     let rpc = |status: tonic::Status| status.message().to_owned();
     match command {
@@ -419,9 +419,9 @@ async fn write(client: Option<Client>, command: Command) -> bool {
             };
             let _ = reply.send(result);
         }
-        Command::ClearError { reply } => {
+        Command::ResetFailed { reply } => {
             let result = match client {
-                Some(mut client) => client.clear_error(Empty {}).await.map(drop).map_err(rpc),
+                Some(mut client) => client.reset_failed(Empty {}).await.map(drop).map_err(rpc),
                 None => Err(not_connected()),
             };
             let _ = reply.send(result);
@@ -433,14 +433,14 @@ async fn write(client: Option<Client>, command: Command) -> bool {
                     let off = ApplyRequest { enable_system_proxy: Some(false), enable_tun_mode: Some(false), ..Default::default() };
                     client.apply(off).await.map_err(rpc)?;
                 }
-                client.clean_working_directory(Empty {}).await.map(tonic::Response::into_inner).map_err(rpc)
+                client.clear_working_directory_contents(Empty {}).await.map(tonic::Response::into_inner).map_err(rpc)
             }
             .await;
             let _ = reply.send(result);
         }
-        Command::Suspend { reply } => {
+        Command::StopCore { reply } => {
             let result = match client {
-                Some(mut client) => client.suspend(Empty {}).await.map(drop).map_err(rpc),
+                Some(mut client) => client.stop_core(Empty {}).await.map(drop).map_err(rpc),
                 None => Ok(()),
             };
             let sealed = result.is_ok();

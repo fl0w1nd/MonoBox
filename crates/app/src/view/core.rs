@@ -34,17 +34,17 @@ fn value(text: impl Into<gpui_kit::SharedString>, muted: bool, theme: &Theme) ->
 fn info(m: &Model, theme: &Theme) -> impl IntoElement {
     let installed = m.core_version();
     // Without a helper connection, show the bundled core's version.
-    let version = match (&installed, &m.bundled_core) {
+    let version = match (&installed, &m.bundled_core_version) {
         (Some(v), _) => value(v.clone(), false, theme),
         (None, Some(v)) if !m.connected() => value(format!("{v}（内置）"), false, theme),
         _ => value("—", true, theme),
     };
-    let update = (m.connected() && m.core_outdated).then(|| match &m.bundled_core {
+    let update = (m.connected() && m.core_outdated).then(|| match &m.bundled_core_version {
         Some(v) if installed.as_deref() != Some(v.as_str()) => tag(format!("可更新到 {v}"), sky_color(), theme),
         _ => tag("可更新", sky_color(), theme),
     });
     let size = match &m.work_dir {
-        Some(Ok(dir)) => value(format::bytes(dir.size), false, theme),
+        Some(Ok(dir)) => value(format::bytes(dir.size_bytes), false, theme),
         Some(Err(error)) => div().text_xs().text_color(theme.danger).child(error.clone()),
         None if m.connected() => value("…", true, theme),
         None => value("Helper 未连接", true, theme),
@@ -95,7 +95,7 @@ fn work_dir(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement
 
 /// A running core has to stop first, which the alert offers.
 fn confirm_clean(model: Entity<Model>, window: &mut Window, cx: &mut App) {
-    let running = model.read(cx).running();
+    let running = model.read(cx).is_starting_or_running();
     window.open_alert_dialog(cx, move |alert, window, _| {
         let model = model.clone();
         alert
@@ -108,7 +108,7 @@ fn confirm_clean(model: Entity<Model>, window: &mut Window, cx: &mut App) {
             .ok_variant(ButtonVariant::Danger)
             .cancel_text("取消")
             .on_ok(move |_, _, cx| {
-                model.update(cx, |m, cx| m.clean_work_dir(running, cx));
+                model.update(cx, |m, cx| m.clear_working_directory_contents(running, cx));
                 true
             })
     });

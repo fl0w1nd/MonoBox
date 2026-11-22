@@ -23,7 +23,7 @@ pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
 fn system_proxy_inbound(inbounds: &[Inbound], overrides: &Overrides) -> Inbound {
     let tag = free_tag(SYSTEM_PROXY_TAG, |tag| inbounds.iter().any(|inbound| inbound.tag.as_deref() == Some(tag)));
     let mut rest = Map::new();
-    rest.insert("listen".into(), listen(overrides.proxy_lan).into());
+    rest.insert("listen".into(), listen(overrides.allow_lan).into());
     rest.insert("listen_port".into(), overrides.proxy_port.into());
     Inbound { kind: "mixed".into(), tag: Some(tag), set_system_proxy: None, rest }
 }

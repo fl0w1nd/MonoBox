@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use app_state::core::Live;
-use app_state::core::tailscale::{Download, Endpoint, Inbox, InboxFile, Incoming, PING_HISTORY, Path as Route, Peer, Ping, Send as Sending, SendFile};
+use app_state::core::tailscale::{Download, Endpoint, Inbox, InboxFile, Incoming, OutgoingFileProgress, OutgoingTransfer, PING_HISTORY, Path as Route, Peer, Ping};
 use app_state::{format, paths};
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::dialog::DialogEntrance;
@@ -146,7 +146,7 @@ impl TailscaleView {
     fn sync(&mut self, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
         let endpoint = self.endpoint.as_deref().and_then(|tag| m.tailscale.endpoint(tag));
-        let offered = endpoint.is_some_and(|e| e.running() && (e.has_taildrop() || m.tailscale.sends_of(&e.tag).next().is_some()));
+        let offered = endpoint.is_some_and(|e| e.running() && (e.has_taildrop() || m.tailscale.outgoing_transfers_of(&e.tag).next().is_some()));
         let taildrop = self.shown && offered && self.selected == Some(Selection::Taildrop);
         let unread = endpoint.map_or(0, |e| e.unread_files);
         let pinged_online = self.ping.as_ref().is_some_and(|(id, _)| {
@@ -220,7 +220,7 @@ impl TailscaleView {
     /// Opens a received file with its app, copied first to a folder of its own.
     fn open_file(&mut self, name: &str, cx: &mut Context<Self>) {
         let Some(file_name) = Path::new(name).file_name() else { return };
-        match paths::taildrop_open_dir() {
+        match paths::create_taildrop_temp_dir() {
             Ok(folder) => self.download(name, folder.join(file_name), true, cx),
             Err(error) => self.model.update(cx, |m, cx| m.show_error(format!("打开 {name}"), error, cx)),
         }
@@ -301,12 +301,12 @@ impl Render for TailscaleView {
         if !e.running() {
             return v_flex().w_full().child(band).into_any_element();
         }
-        let taildrop = e.has_taildrop() || m.tailscale.sends_of(&e.tag).next().is_some();
+        let taildrop = e.has_taildrop() || m.tailscale.outgoing_transfers_of(&e.tag).next().is_some();
         // A device that went away leaves this device picked.
         let selection = match &self.selected {
             Some(Selection::Taildrop) if taildrop => Selection::Taildrop,
             Some(Selection::Device(id)) if e.peer(id).is_some() => Selection::Device(id.clone()),
-            _ => match e.this.as_ref().or_else(|| e.peers().next()) {
+            _ => match e.self_peer.as_ref().or_else(|| e.peers().next()) {
                 Some(peer) => Selection::Device(peer.stable_id.clone()),
                 None if taildrop => Selection::Taildrop,
                 None => return v_flex().w_full().child(band).into_any_element(),
@@ -333,7 +333,7 @@ impl Render for TailscaleView {
 impl TailscaleView {
     fn band(&self, e: &Endpoint, force_relay: Option<bool>, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let color = e.state.grade().map_or(theme.muted_foreground, grade_color);
-        let second = if e.network.is_empty() { e.tag.clone() } else { e.network.clone() };
+        let second = if e.tailnet_name.is_empty() { e.tag.clone() } else { e.tailnet_name.clone() };
         let login = (!e.auth_url.is_empty()).then(|| {
             let url = e.auth_url.clone();
             let web = url.starts_with("https://") || url.starts_with("http://");
@@ -430,11 +430,11 @@ impl TailscaleView {
         if taildrop {
             order.push(Selection::Taildrop);
         }
-        order.extend(e.this.iter().chain(e.peers()).map(|p| Selection::Device(p.stable_id.clone())));
+        order.extend(e.self_peer.iter().chain(e.peers()).map(|p| Selection::Device(p.stable_id.clone())));
         let order: Rc<[Selection]> = order.into();
         let active = order.iter().position(|s| s == selection).unwrap_or(0);
         let focus = self.master_focus.handles(order.len(), active, cx);
-        let count = e.peers().count() + e.this.iter().count();
+        let count = e.peers().count() + e.self_peer.iter().count();
 
         let row = |index: usize, label: SharedString, content: Div, drop_to: Option<String>| {
             let item = order[index].clone();
@@ -515,9 +515,9 @@ impl TailscaleView {
             )
             .into_any_element()
         };
-        if let Some(this) = &e.this {
+        if let Some(self_peer) = &e.self_peer {
             rows.push(heading("本机", theme).into_any_element());
-            rows.push(device(this, true, index));
+            rows.push(device(self_peer, true, index));
             index += 1;
         }
         for user in &e.users {
@@ -634,7 +634,7 @@ fn count_badge(count: usize, theme: &Theme) -> Div {
 
 /// What Taildrop is doing, and what waits there: a failed send, else files not yet seen.
 fn taildrop_status(e: &Endpoint, m: &Model) -> (String, Option<(String, Hsla)>) {
-    let sending = m.tailscale.sends_of(&e.tag).any(|s| !s.finished);
+    let sending = m.tailscale.outgoing_transfers_of(&e.tag).any(|s| !s.finished);
     let status = if e.receiving_files > 0 {
         "接收中".to_owned()
     } else if sending {
@@ -797,7 +797,7 @@ fn section_button(id: impl Into<ElementId>, icon: AppIcon, label: &'static str, 
 /// A device's details.
 impl TailscaleView {
     fn device(&self, e: &Endpoint, peer: &Peer, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
-        let this_device = e.this.as_ref().is_some_and(|t| t.stable_id == peer.stable_id);
+        let this_device = e.self_peer.as_ref().is_some_and(|t| t.stable_id == peer.stable_id);
         let now = format::now_ms();
         let state = if this_device {
             tag("本机", sky_color(), theme)
@@ -807,11 +807,11 @@ impl TailscaleView {
             tag("离线", theme.muted_foreground, theme)
         };
         let logout = (this_device && !e.key_auth).then(|| {
-            let (model, tag, network) = (self.model.clone(), e.tag.clone(), if e.network.is_empty() { e.tag.clone() } else { e.network.clone() });
+            let (model, tag, tailnet_name) = (self.model.clone(), e.tag.clone(), if e.tailnet_name.is_empty() { e.tag.clone() } else { e.tailnet_name.clone() });
             danger_button("tailscale-logout")
                 .icon(Icon::new(AppIcon::SignOut))
                 .label("退出登录")
-                .on_click(move |_, window, cx| confirm_logout(model.clone(), tag.clone(), network.clone(), window, cx))
+                .on_click(move |_, window, cx| confirm_logout(model.clone(), tag.clone(), tailnet_name.clone(), window, cx))
                 .into_any_element()
         });
         let second = (!peer.dns_name.is_empty()).then(|| peer.dns_name.clone());
@@ -819,8 +819,8 @@ impl TailscaleView {
         let header = detail_header(device_icon(&peer.os), color, peer.name().to_owned(), second, [state.into_any_element()].into_iter().chain(logout), theme);
 
         let mut body = v_flex();
-        if this_device && !e.network.is_empty() {
-            body = body.child(section("网络", None, rows([fact("名称", e.network.clone(), theme)], theme), theme));
+        if this_device && !e.tailnet_name.is_empty() {
+            body = body.child(section("网络", None, rows([fact("名称", e.tailnet_name.clone(), theme)], theme), theme));
         }
         let mut addresses = Vec::new();
         if !peer.dns_name.is_empty() {
@@ -853,7 +853,7 @@ impl TailscaleView {
         if let Some(at) = peer.last_seen.filter(|_| !peer.online) {
             details.push(fact("最后在线", format!("{} · {}", format::date_time(at), format::relative(now, at)), theme));
         }
-        if peer.exit_node_option {
+        if peer.advertises_exit_node {
             details.push(fact("出口节点", if peer.exit_node { "使用中" } else { "可用" }, theme));
         }
         if peer.shared {
@@ -989,7 +989,7 @@ fn confirm_delete(model: Entity<Model>, tag: String, names: Vec<String>, window:
 impl TailscaleView {
     fn taildrop(&self, e: &Endpoint, m: &Model, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let inbox = self.inbox.as_ref().map(|i| i.get().clone()).unwrap_or_default();
-        let sends: Vec<&Sending> = m.tailscale.sends_of(&e.tag).collect();
+        let outgoing_transfers: Vec<&OutgoingTransfer> = m.tailscale.outgoing_transfers_of(&e.tag).collect();
         let delete_all = (!inbox.files.is_empty()).then(|| {
             let (model, tag, names) = (self.model.clone(), e.tag.clone(), inbox.files.iter().map(|f| f.name.clone()).collect::<Vec<_>>());
             danger_button("taildrop-delete-all")
@@ -1001,7 +1001,7 @@ impl TailscaleView {
         let header = detail_header(AppIcon::TrayArrowDown, up_color(), "Taildrop".to_owned(), None, delete_all, theme);
 
         let mut body = v_flex();
-        for send in &sends {
+        for send in &outgoing_transfers {
             let id = send.id;
             let (icon, label) = if send.finished { (AppIcon::Close, "关闭") } else { (AppIcon::Stop, "取消") };
             let close = section_button(SharedString::from(format!("taildrop-send-{id}")), icon, label, cx).on_click(cx.listener(move |this, _, _, cx| {
@@ -1025,7 +1025,7 @@ impl TailscaleView {
             body = body.child(section("收件箱", Some(retry.into_any_element()), failure("读取失败", error.clone(), theme), theme));
         } else if !inbox.loaded {
             body = body.child(note("正在读取", true, theme));
-        } else if sends.is_empty() && inbox.receiving.is_empty() && inbox.files.is_empty() {
+        } else if outgoing_transfers.is_empty() && inbox.receiving.is_empty() && inbox.files.is_empty() {
             body = body.child(note("无文件", false, theme));
         }
         detail_card("tailscale-taildrop", header, body, &self.detail_scroll, theme)
@@ -1130,7 +1130,7 @@ fn transfer(icon: AppIcon, name: &str, meta: String, meta_color: Hsla, progress:
         .child(h_flex().flex_shrink_0().gap_0p5().children(actions))
 }
 
-fn sent_row(send: &Sending, file: &SendFile, theme: &Theme) -> Div {
+fn sent_row(send: &OutgoingTransfer, file: &OutgoingFileProgress, theme: &Theme) -> Div {
     let (meta, color) = match &send.error {
         Some(error) if !file.done => (format!("发送失败：{error}"), bad_color()),
         _ if file.done => (format!("{} · 已发送", format::bytes(file.size)), theme.muted_foreground),

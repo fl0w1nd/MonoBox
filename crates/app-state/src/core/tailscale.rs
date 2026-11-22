@@ -21,7 +21,7 @@ pub struct Tailscale {
     /// `None` when the core cannot force it.
     pub force_relay: Option<bool>,
     /// File sends, oldest first, until closed.
-    pub sends: Vec<Send>,
+    pub outgoing_transfers: Vec<OutgoingTransfer>,
 }
 
 impl Tailscale {
@@ -30,19 +30,19 @@ impl Tailscale {
     }
 
     /// Sends through endpoint `tag`.
-    pub fn sends_of<'a>(&'a self, tag: &'a str) -> impl Iterator<Item = &'a Send> {
-        self.sends.iter().filter(move |s| s.endpoint == tag)
+    pub fn outgoing_transfers_of<'a>(&'a self, tag: &'a str) -> impl Iterator<Item = &'a OutgoingTransfer> {
+        self.outgoing_transfers.iter().filter(move |s| s.endpoint == tag)
     }
 
     /// A send through endpoint `tag` failed and is still listed.
     pub fn send_failed(&self, tag: &str) -> bool {
-        self.sends_of(tag).any(|s| s.error.is_some())
+        self.outgoing_transfers_of(tag).any(|s| s.error.is_some())
     }
 
     /// Sends that failed in `self` but not in `before`.
-    pub fn new_failures<'a>(&'a self, before: &'a Tailscale) -> impl Iterator<Item = &'a Send> {
-        self.sends.iter().filter(|s| {
-            s.error.is_some() && !before.sends.iter().any(|b| b.id == s.id && b.error.is_some())
+    pub fn new_failures<'a>(&'a self, before: &'a Tailscale) -> impl Iterator<Item = &'a OutgoingTransfer> {
+        self.outgoing_transfers.iter().filter(|s| {
+            s.error.is_some() && !before.outgoing_transfers.iter().any(|b| b.id == s.id && b.error.is_some())
         })
     }
 }
@@ -104,9 +104,9 @@ pub struct Endpoint {
     /// Where to log in or have this device approved; empty when not needed.
     pub auth_url: String,
     /// The tailnet's name.
-    pub network: String,
+    pub tailnet_name: String,
     /// This device.
-    pub this: Option<Peer>,
+    pub self_peer: Option<Peer>,
     /// Peers by their owner, in the core's order; owners without peers left out.
     pub users: Vec<User>,
     /// The exit node in use.
@@ -127,8 +127,8 @@ impl Endpoint {
             tag: e.endpoint_tag,
             state: State::parse(&e.backend_state),
             auth_url: e.auth_url,
-            network: e.network_name,
-            this: e.self_.map(Peer::from_proto),
+            tailnet_name: e.network_name,
+            self_peer: e.self_.map(Peer::from_proto),
             users: e
                 .user_groups
                 .into_iter()
@@ -159,12 +159,12 @@ impl Endpoint {
 
     /// A peer or this device.
     pub fn peer(&self, stable_id: &str) -> Option<&Peer> {
-        self.this.iter().chain(self.peers()).find(|p| p.stable_id == stable_id)
+        self.self_peer.iter().chain(self.peers()).find(|p| p.stable_id == stable_id)
     }
 
     /// Peers that offer to be the exit node.
     pub fn exit_nodes(&self) -> impl Iterator<Item = &Peer> {
-        self.peers().filter(|p| p.exit_node_option)
+        self.peers().filter(|p| p.advertises_exit_node)
     }
 
     /// Taildrop can send files to `peer` now.
@@ -195,12 +195,12 @@ pub struct Peer {
     pub dns_name: String,
     pub os: String,
     /// Its Tailscale addresses, IPv4 first.
-    pub addresses: Vec<String>,
+    pub tailscale_ips: Vec<String>,
     pub online: bool,
     /// The exit node in use.
     pub exit_node: bool,
     /// Offers to be an exit node.
-    pub exit_node_option: bool,
+    pub advertises_exit_node: bool,
     /// Unix ms; `None` when its key does not expire.
     pub key_expiry: Option<i64>,
     pub expired: bool,
@@ -221,10 +221,10 @@ impl Peer {
             stable_id: p.stable_id,
             host_name: p.host_name,
             os: p.os,
-            addresses: p.tailscale_i_ps,
+            tailscale_ips: p.tailscale_i_ps,
             online: p.online,
             exit_node: p.exit_node,
-            exit_node_option: p.exit_node_option,
+            advertises_exit_node: p.exit_node_option,
             key_expiry: ms(p.key_expiry),
             expired: p.expired,
             ssh: !p.ssh_host_keys.is_empty(),
@@ -243,16 +243,16 @@ impl Peer {
     }
 
     pub fn ipv4(&self) -> Option<&str> {
-        self.addresses.iter().find(|a| !a.contains(':')).map(String::as_str)
+        self.tailscale_ips.iter().find(|a| !a.contains(':')).map(String::as_str)
     }
 
     pub fn ipv6(&self) -> Option<&str> {
-        self.addresses.iter().find(|a| a.contains(':')).map(String::as_str)
+        self.tailscale_ips.iter().find(|a| a.contains(':')).map(String::as_str)
     }
 
     /// The address pings go to.
     pub fn address(&self) -> Option<&str> {
-        self.addresses.first().map(String::as_str)
+        self.tailscale_ips.first().map(String::as_str)
     }
 
     /// When its key expires, if that is within 30 days and has not happened.
@@ -426,26 +426,26 @@ pub struct Incoming {
 
 /// Files sent to one peer in one go.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Send {
+pub struct OutgoingTransfer {
     pub id: u64,
     pub endpoint: String,
     /// The peer's name.
     pub peer: String,
-    pub files: Vec<SendFile>,
+    pub files: Vec<OutgoingFileProgress>,
     /// Ended, sent or failed.
     pub finished: bool,
     pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct SendFile {
+pub struct OutgoingFileProgress {
     pub name: String,
     pub size: u64,
     pub sent: u64,
     pub done: bool,
 }
 
-impl Send {
+impl OutgoingTransfer {
     pub(super) fn apply(&mut self, progress: proto::TaildropSendProgress) {
         let Some(file) = usize::try_from(progress.file_index).ok().and_then(|i| self.files.get_mut(i)) else { return };
         if progress.file_completed {
@@ -599,8 +599,8 @@ mod tests {
 
     #[test]
     fn sends_follow_progress_and_report_each_failure_once() {
-        let file = |name: &str, size| SendFile { name: name.into(), size, sent: 0, done: false };
-        let mut send = Send { id: 1, endpoint: "ts".into(), peer: "p".into(), files: vec![file("a", 10), file("b", 20)], finished: false, error: None };
+        let file = |name: &str, size| OutgoingFileProgress { name: name.into(), size, sent: 0, done: false };
+        let mut send = OutgoingTransfer { id: 1, endpoint: "ts".into(), peer: "p".into(), files: vec![file("a", 10), file("b", 20)], finished: false, error: None };
         send.apply(proto::TaildropSendProgress { file_index: 1, sent_bytes: 50, file_completed: false });
         assert_eq!(send.files[1].sent, 20);
         send.apply(proto::TaildropSendProgress { file_index: 0, sent_bytes: 3, file_completed: true });
@@ -608,9 +608,9 @@ mod tests {
         assert_eq!(send.files[0].sent, 10);
         send.apply(proto::TaildropSendProgress { file_index: 7, sent_bytes: 3, file_completed: true });
 
-        let before = Tailscale { sends: vec![send.clone()], ..Default::default() };
+        let before = Tailscale { outgoing_transfers: vec![send.clone()], ..Default::default() };
         send.end(Some("peer went away".into()));
-        let after = Tailscale { sends: vec![send], ..Default::default() };
+        let after = Tailscale { outgoing_transfers: vec![send], ..Default::default() };
         assert!(after.send_failed("ts"));
         assert!(!after.send_failed("other"));
         assert_eq!(after.new_failures(&before).count(), 1);

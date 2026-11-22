@@ -64,7 +64,7 @@ pub struct Model {
     /// The helper, sing-box and the install script inside the app bundle.
     pub bundled: Option<Bundled>,
     /// The bundled sing-box's version, once known.
-    pub bundled_core: Option<String>,
+    pub bundled_core_version: Option<String>,
     /// The installed sing-box differs from the bundled one.
     pub core_outdated: bool,
     /// The administrator dialog or an elevated helper operation is running.
@@ -84,7 +84,7 @@ pub struct Model {
     pub digests: HashMap<ProfileId, Digest>,
     /// The last `sing-box check` of each profile, by content hash.
     checks: HashMap<ProfileId, (u64, Result<(), String>)>,
-    /// Interruptions that ended (the event capsule).
+    /// Events that ended (the event capsule).
     pub events: Events,
     /// The GUI's panic in its last run, if it had one (system page).
     pub last_panic: Option<LastPanic>,
@@ -122,7 +122,7 @@ pub struct NewProfile {
 
 pub enum NewKind {
     /// Local, starting from the built-in profile.
-    Blank,
+    Default,
     File(PathBuf),
     Remote(RemoteSettings),
 }
@@ -173,8 +173,8 @@ impl Model {
                 m.fail("应用配置", error);
             }
         });
-        mirror(helper.interruptions(), cx, |m, items, _| m.events.set_helper(items.as_ref()));
-        mirror(helper.local_interruptions(), cx, |m, items, _| m.events.set_local(&items));
+        mirror(helper.events(), cx, |m, items, _| m.events.set_helper(items.as_ref()));
+        mirror(helper.local_events(), cx, |m, items, _| m.events.set_local(&items));
         mirror(core.snapshot(), cx, |m, s, _| m.runtime = s);
         mirror(core.tailscale(), cx, |m, t, _| {
             let failures: Vec<(String, String)> = t.new_failures(&m.tailscale).filter_map(|s| Some((s.peer.clone(), s.error.clone()?))).collect();
@@ -211,7 +211,7 @@ impl Model {
             taildrop_dialog: std::rc::Weak::new(),
             message: None,
             bundled: Bundled::locate(),
-            bundled_core: None,
+            bundled_core_version: None,
             core_outdated: false,
             helper_action: None,
             updates: Updates::default(),
@@ -271,8 +271,8 @@ impl Model {
 
     /// The list was opened: everything in it has been seen.
     pub fn mark_events_seen(&mut self, cx: &mut Context<Self>) {
-        let Some(newest) = self.events.newest().filter(|newest| *newest > self.settings.events_seen) else { return };
-        self.update_settings(|s| s.events_seen = newest, cx);
+        let Some(latest_end_time_ms) = self.events.latest_end_time_ms().filter(|end| *end > self.settings.events_seen) else { return };
+        self.update_settings(|s| s.events_seen = latest_end_time_ms, cx);
     }
 
     pub fn core_state(&self) -> Option<CoreState> {
@@ -287,7 +287,7 @@ impl Model {
     pub fn core_version(&self) -> Option<String> {
         match &self.connection {
             Connection::Connected { status, .. } if !status.core_version.is_empty() => Some(status.core_version.clone()),
-            Connection::Connected { .. } if !self.core_outdated => self.bundled_core.clone(),
+            Connection::Connected { .. } if !self.core_outdated => self.bundled_core_version.clone(),
             _ => None,
         }
     }
@@ -295,7 +295,7 @@ impl Model {
     /// The core version a provider request's default User-Agent names, as the core would send
     /// it: the installed core's when known, else the bundled one's.
     pub fn probe_core_version(&self) -> Option<String> {
-        self.core_version().or_else(|| self.bundled_core.clone())
+        self.core_version().or_else(|| self.bundled_core_version.clone())
     }
 
     pub fn connected(&self) -> bool {
@@ -303,30 +303,30 @@ impl Model {
     }
 
     /// The target switches helperd keeps; both off while not connected.
-    pub fn switches(&self) -> Switches {
+    pub fn desired_switches(&self) -> Switches {
         match &self.connection {
-            Connection::Connected { status, .. } => status.switches.unwrap_or_default(),
+            Connection::Connected { status, .. } => status.desired_switches.unwrap_or_default(),
             _ => Switches::default(),
         }
     }
 
     pub fn system_proxy_on(&self) -> bool {
-        self.switches().system_proxy
+        self.desired_switches().system_proxy
     }
 
     /// What the tray icon shows.
     pub fn tray_icon(&self) -> app_state::tray::IconState {
         let (_, health) = app_state::helper::status_line(&self.connection);
-        app_state::tray::IconState::new(health, self.running(), self.proxy_shown().problem())
+        app_state::tray::IconState::new(health, self.is_starting_or_running(), self.system_proxy_status().problem())
     }
 
     /// What the system proxy switch shows.
-    pub fn proxy_shown(&self) -> proxy_switch::Shown {
-        proxy_switch::Shown::new(self.system_proxy_on(), self.proxy.as_ref())
+    pub fn system_proxy_status(&self) -> proxy_switch::SystemProxyStatus {
+        proxy_switch::SystemProxyStatus::new(self.system_proxy_on(), self.proxy.as_ref())
     }
 
     pub fn tun_on(&self) -> bool {
-        self.switches().tun
+        self.desired_switches().tun
     }
 
     /// What the next start sets, ports as preferred.
@@ -346,7 +346,7 @@ impl Model {
     /// What the running core was started with, ports as bound.
     pub fn running_overrides(&self) -> Option<&helper_api::proto::Overrides> {
         match &self.connection {
-            Connection::Connected { status, .. } if self.running() => status.overrides.as_ref(),
+            Connection::Connected { status, .. } if self.is_starting_or_running() => status.overrides.as_ref(),
             _ => None,
         }
     }
@@ -362,10 +362,10 @@ impl Model {
     }
 
     /// The core is up or on its way.
-    pub fn running(&self) -> bool {
+    pub fn is_starting_or_running(&self) -> bool {
         matches!(
             self.core_state(),
-            Some(CoreState::Started | CoreState::Starting | CoreState::Checking | CoreState::Replacing)
+            Some(CoreState::Running | CoreState::Starting | CoreState::CheckingConfig | CoreState::Replacing)
         )
     }
 
@@ -407,14 +407,14 @@ impl Model {
     }
 
     pub fn dismiss_failure(&mut self, cx: &mut Context<Self>) {
-        let call = self.helper.clear_error();
+        let call = self.helper.reset_failed();
         self.report("关闭", call, cx);
     }
 
     /// The running core's tun inbound.
     pub fn running_tun(&self) -> Option<&helper_api::proto::TunStatus> {
         match &self.connection {
-            Connection::Connected { status, .. } if self.running() => status.tun.as_ref(),
+            Connection::Connected { status, .. } if self.is_starting_or_running() => status.tun.as_ref(),
             _ => None,
         }
     }

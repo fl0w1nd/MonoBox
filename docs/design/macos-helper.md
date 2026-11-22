@@ -17,7 +17,7 @@ GUI 与 helperd 共用 `helper_api::macos::Dirs` 中的路径。
 
 ## helperd
 
-`gpui-box-helper --owner-uid <uid>` 为服务入口。另有子命令：`ping`（等待 socket 就绪）、`restore`（helperd 停止后按 journal 恢复系统代理，供卸载使用；恢复失败时保留 journal，以非零退出）。
+`gpui-box-helper --uid <uid>` 为服务入口。另有子命令：`ping`（等待 socket 就绪）、`restore-system-proxy`（helperd 停止后按 journal 恢复系统代理，供卸载使用；恢复失败时保留 journal，以非零退出）。
 
 ## launchd 任务
 
@@ -32,7 +32,7 @@ GUI 与 helperd 共用 `helper_api::macos::Dirs` 中的路径。
 | 子命令 | 行为 |
 |---|---|
 | `install` | 卸下旧任务，复制二进制到安装目录并清除 quarantine，写 plist，bootstrap，等待就绪。更新即重新安装；不保留旧二进制，失败不回滚 |
-| `uninstall [--purge]` | 卸下任务；仍有系统代理 journal 时先执行 `restore`，恢复失败则保留安装并以非零退出。默认保留状态与日志，`--purge` 一并删除 |
+| `uninstall [--purge]` | 卸下任务；仍有系统代理 journal 时先执行 `restore-system-proxy`，恢复失败则保留安装并以非零退出。默认保留状态与日志，`--purge` 一并删除 |
 | `restart` | `launchctl kickstart -k`，等待就绪；核心是否恢复取决于 GUI 会话 |
 | `status` | 打印 launchd 状态并 `ping` |
 

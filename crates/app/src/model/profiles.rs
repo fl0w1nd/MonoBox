@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use app_state::{format, paths, remote};
 use app_state::helper::RunConfig;
-use app_state::profiles::{DEFAULT_ID, Place, Profile, ProfileId, Remote, Settings, Source};
+use app_state::profiles::{DEFAULT_ID, Profile, ProfileId, ReorderPosition, Remote, Settings, Source};
 use gpui_kit::{ClipboardItem, Context, PathPromptOptions, Task};
 use helper_api::proto::CoreState;
 
@@ -26,18 +26,18 @@ impl Model {
     }
 
     /// The profile a switch starts the core with.
-    pub fn selected(&self) -> ProfileId {
-        self.profiles.selected(&self.settings)
+    pub fn selected_profile_id(&self) -> ProfileId {
+        self.profiles.selected_profile_id(&self.settings)
     }
 
     pub fn selected_profile(&self) -> Option<&Profile> {
-        self.profile(self.selected())
+        self.profile(self.selected_profile_id())
     }
 
     /// Publishes the selected profile's content with the overrides, for helperd to run while a
     /// switch is on.
     fn publish_config(&mut self) {
-        match self.profiles.read(self.selected()) {
+        match self.profiles.read(self.selected_profile_id()) {
             Ok(config_json) => self.helper.publish_config(RunConfig { config_json, overrides: self.settings.overrides.clone() }),
             Err(error) => self.fail("读取配置", error),
         }
@@ -62,8 +62,8 @@ impl Model {
     }
 
     /// Picks the profile a switch runs; a running core switches to it.
-    pub fn pick_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) {
-        if self.update_settings(|s| s.selected = Some(id), cx) {
+    pub fn switch_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) {
+        if self.update_settings(|s| s.selected_profile_id = Some(id), cx) {
             self.refresh_preview(cx);
         }
     }
@@ -84,7 +84,7 @@ impl Model {
     }
 
     /// Imports files (picked, or dropped on the window) as local profiles; the first is picked, as
-    /// [`Self::pick_profile`] does.
+    /// [`Self::switch_profile`] does.
     pub fn import_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let mut imported = Vec::new();
         for path in paths {
@@ -98,7 +98,7 @@ impl Model {
             self.probe_providers(id, cx);
         }
         if let Some(&first) = imported.first() {
-            self.pick_profile(first, cx);
+            self.switch_profile(first, cx);
         }
         cx.notify();
     }
@@ -110,7 +110,7 @@ impl Model {
         let name = request.name.trim().to_owned();
         let check = self.checker();
         let content = match request.kind {
-            NewKind::Blank => {
+            NewKind::Default => {
                 let name = if name.is_empty() { "新配置".to_owned() } else { name };
                 let result = self.profiles.create(&name, Source::Local, app_state::profiles::DEFAULT_CONFIG).map_err(|e| e.to_string());
                 return Task::ready(self.created(result, cx));
@@ -151,7 +151,7 @@ impl Model {
         let id = result?;
         self.reload(cx);
         self.probe_providers(id, cx);
-        self.pick_profile(id, cx);
+        self.switch_profile(id, cx);
         cx.notify();
         Ok(id)
     }
@@ -234,7 +234,7 @@ impl Model {
     /// The running core's own proxy, for downloads while it runs; otherwise the downloader
     /// connects directly.
     fn download_proxy(&self) -> Option<String> {
-        if self.core_state() != Some(CoreState::Started) {
+        if self.core_state() != Some(CoreState::Running) {
             return None;
         }
         Some(format!("http://127.0.0.1:{}", self.proxy_port()))
@@ -340,7 +340,7 @@ impl Model {
         let (proxy, core_version) = (self.download_proxy(), self.probe_core_version());
         let probes: Vec<_> = providers
             .into_iter()
-            .map(|provider| (provider.tag.clone(), provider.url.clone(), self.downloader.probe(provider, proxy.clone(), core_version.clone())))
+            .map(|provider| (provider.tag.clone(), provider.url.clone(), self.downloader.fetch_subscription_info(provider, proxy.clone(), core_version.clone())))
             .collect();
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -368,8 +368,8 @@ impl Model {
         cx.notify();
     }
 
-    pub fn place(&mut self, id: ProfileId, place: Place, cx: &mut Context<Self>) {
-        if let Err(error) = self.profiles.place(id, place) {
+    pub fn reorder_profile(&mut self, id: ProfileId, place: ReorderPosition, cx: &mut Context<Self>) {
+        if let Err(error) = self.profiles.reorder_profile(id, place) {
             self.fail("移动", error);
         }
         self.reload(cx);
@@ -377,7 +377,7 @@ impl Model {
     }
 
     pub fn remove(&mut self, id: ProfileId, cx: &mut Context<Self>) {
-        if self.running() && self.selected() == id {
+        if self.is_starting_or_running() && self.selected_profile_id() == id {
             return;
         }
         if let Err(error) = self.profiles.remove(id) {

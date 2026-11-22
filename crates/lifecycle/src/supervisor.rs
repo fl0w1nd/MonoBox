@@ -7,15 +7,15 @@
 //!
 //! After every command that changes the desired state the actor reconciles: both switches off, the
 //! owner away or `suspended` stops the core; otherwise, with a GUI session open
-//! ([`Handle::attach`]), the latest config runs with its overrides and the tun switch, started or
+//! ([`Handle::open_gui_session`]), the latest config runs with its overrides and the tun switch, started or
 //! replacing a core that runs anything else. Sessions only gate starting: closing them leaves the
 //! core and a start in progress alone. Commands keep being handled during a start; one that changes
 //! the target ends the start, and the next command waits until the actor reconciled to the new
-//! target. Every process start gets a new generation.
+//! target. Every process start gets a new invocation ID.
 //!
 //! A start that fails (config, `sing-box check`, spawn, readiness) stops the running core, turns
-//! both switches off and leaves `Fatal`; so does the running core exiting on its own. Nothing
-//! brings the core back on its own afterwards. `Fatal` is acknowledged by [`Handle::clear_error`],
+//! both switches off and leaves `Failed`; so does the running core exiting on its own. Nothing
+//! brings the core back on its own afterwards. `Failed` is acknowledged by [`Handle::reset_failed`],
 //! by an Apply turning both switches off, or by the next successful start.
 //!
 //! Every config also gets the GUI's overrides (see `singbox_config`): the system proxy inbound and
@@ -47,7 +47,7 @@ pub struct ExitInfo {
     pub signal: Option<i32>,
     /// Last lines of the core's output, or its Go crash report from the header on: startup errors
     /// and crashes never reach the API.
-    pub stderr_tail: String,
+    pub process_output_excerpt: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,10 +75,10 @@ pub trait CoreProcess: Send + 'static {
 }
 
 /// Called before the core goes away and after it went away unexpectedly, so helperd restores the
-/// system proxy while the proxy port is still served when possible. `generation` is the process
+/// system proxy while the proxy port is still served when possible. `invocation_id` identifies the process
 /// going down; a later start always has a higher one.
 pub trait Hooks: Send + 'static {
-    fn core_going_down(&mut self, reason: DownReason, generation: u64);
+    fn core_going_down(&mut self, reason: DownReason, invocation_id: u64);
 }
 
 /// None: nothing in the system follows the core.
@@ -88,9 +88,9 @@ impl Hooks for () {
 
 /// Both, in order.
 impl<A: Hooks, B: Hooks> Hooks for (A, B) {
-    fn core_going_down(&mut self, reason: DownReason, generation: u64) {
-        self.0.core_going_down(reason, generation);
-        self.1.core_going_down(reason, generation);
+    fn core_going_down(&mut self, reason: DownReason, invocation_id: u64) {
+        self.0.core_going_down(reason, invocation_id);
+        self.1.core_going_down(reason, invocation_id);
     }
 }
 
@@ -124,12 +124,12 @@ impl Default for Policy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreState {
     Stopped,
-    Checking,
+    CheckingConfig,
     Starting,
-    Started,
+    Running,
     Replacing,
     Stopping,
-    Fatal,
+    Failed,
 }
 
 /// The GUI's switches; the core runs while either is on. Saved in `helper-settings.json`.
@@ -152,11 +152,11 @@ impl Switches {
 pub struct Status {
     pub state: CoreState,
     /// The target: set by every Apply with a switch; both off after a failed start or a crash.
-    pub switches: Switches,
+    pub desired_switches: Switches,
     /// Increases with every Apply with a switch, which also retries settings that failed to apply.
-    pub requests: u64,
+    pub switch_request_count: u64,
     /// Increases with every process start; results tagged with an older one are stale.
-    pub generation: u64,
+    pub invocation_id: u64,
     /// The running core's API, retained while checking a replacement config.
     pub endpoint: Option<ApiEndpoint>,
     pub core_version: Option<String>,
@@ -165,23 +165,23 @@ pub struct Status {
     pub overrides: Option<Overrides>,
     /// The tun inbound of that process, if it has one.
     pub tun: Option<TunFacts>,
-    /// How the current generation's process ended; cleared when acknowledged or a start is tried.
+    /// How the current invocation ended; cleared when acknowledged or a start is tried.
     pub last_exit: Option<ExitInfo>,
     pub last_error: Option<String>,
-    /// `Fatal` because the running core exited on its own, not because a start failed.
-    pub crashed: bool,
+    /// `Failed` because the running core exited on its own, not because a start failed.
+    pub exited_unexpectedly: bool,
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum Error {
     #[error("核心仍在运行")]
-    Running,
+    FailedPrecondition,
     #[error("工作目录错误：{0}")]
     WorkDir(String),
     #[error("failed to save helper settings")]
     StateWriteFailed(#[source] Arc<std::io::Error>),
     #[error("核心管理服务不可用")]
-    Gone,
+    Disconnected,
 }
 
 /// Why a start failed; published in `Status.last_error`.
@@ -220,11 +220,11 @@ impl ApplyRequest {
 
 enum Command {
     Apply { request: ApplyRequest, reply: oneshot::Sender<Result<(), Error>> },
-    ClearError { reply: oneshot::Sender<Status> },
+    ResetFailed { reply: oneshot::Sender<Status> },
     /// Stops the core and keeps the switches until the next Apply (the GUI quitting).
-    Suspend { reply: oneshot::Sender<Status> },
+    StopCore { reply: oneshot::Sender<Status> },
     /// Whether the owner is present: at the console on macOS, in an active session on Windows.
-    Presence(bool),
+    UserSessionActive(bool),
     Shutdown { reply: oneshot::Sender<()> },
     /// The working directory's size, or with `clean` emptying it first.
     WorkDir { clean: bool, reply: oneshot::Sender<Result<u64, Error>> },
@@ -238,12 +238,12 @@ pub struct Handle {
     sessions: Arc<AtomicUsize>,
 }
 
-/// A GUI attached to helperd; dropping it detaches. See [`Handle::attach`].
-pub struct Session {
+/// A GUI attached to helperd; dropping it detaches. See [`Handle::open_gui_session`].
+pub struct GuiSession {
     sessions: Arc<AtomicUsize>,
 }
 
-impl Drop for Session {
+impl Drop for GuiSession {
     fn drop(&mut self) {
         self.sessions.fetch_sub(1, Ordering::SeqCst);
     }
@@ -252,21 +252,21 @@ impl Drop for Session {
 impl Handle {
     /// Attaches a GUI. A core starts only while one is attached; attaching starts nothing and
     /// dropping the last one leaves the core running.
-    pub fn attach(&self) -> Session {
+    pub fn open_gui_session(&self) -> GuiSession {
         self.sessions.fetch_add(1, Ordering::SeqCst);
-        Session { sessions: Arc::clone(&self.sessions) }
+        GuiSession { sessions: Arc::clone(&self.sessions) }
     }
 
     /// Whether the owner is present. Leaving stops the core and keeps the switches; returning with
     /// a session open starts the latest config. Present until told otherwise.
-    pub async fn set_present(&self, present: bool) -> Result<(), Error> {
-        self.tx.send(Command::Presence(present)).await.map_err(|_| Error::Gone)
+    pub async fn set_user_session_active(&self, user_session_active: bool) -> Result<(), Error> {
+        self.tx.send(Command::UserSessionActive(user_session_active)).await.map_err(|_| Error::Disconnected)
     }
 
     /// Stops the core and keeps the switches, for the GUI quitting; nothing starts again until the
     /// next Apply. Resolves once the core is down and the hooks ran. A start in progress ends.
-    pub async fn suspend(&self) -> Result<Status, Error> {
-        self.call(|reply| Command::Suspend { reply }).await
+    pub async fn stop_core(&self) -> Result<Status, Error> {
+        self.call(|reply| Command::StopCore { reply }).await
     }
 
     /// Changes the desired state and resolves once it is accepted: switches saved, config kept.
@@ -278,8 +278,8 @@ impl Handle {
 
     /// Acknowledges the failure without changing the running core, a start in progress, or the
     /// switches.
-    pub async fn clear_error(&self) -> Result<Status, Error> {
-        self.call(|reply| Command::ClearError { reply }).await
+    pub async fn reset_failed(&self) -> Result<Status, Error> {
+        self.call(|reply| Command::ResetFailed { reply }).await
     }
 
     /// The bytes in the core's working directory (its cache file and whatever else it keeps).
@@ -289,7 +289,7 @@ impl Handle {
 
     /// Empties the core's working directory and returns its size after. Refused unless the core is
     /// stopped.
-    pub async fn clean_work_dir(&self) -> Result<u64, Error> {
+    pub async fn clear_working_directory_contents(&self) -> Result<u64, Error> {
         self.call(|reply| Command::WorkDir { clean: true, reply }).await?
     }
 
@@ -308,8 +308,8 @@ impl Handle {
 
     async fn call<T>(&self, command: impl FnOnce(oneshot::Sender<T>) -> Command) -> Result<T, Error> {
         let (reply, rx) = oneshot::channel();
-        self.tx.send(command(reply)).await.map_err(|_| Error::Gone)?;
-        rx.await.map_err(|_| Error::Gone)
+        self.tx.send(command(reply)).await.map_err(|_| Error::Disconnected)?;
+        rx.await.map_err(|_| Error::Disconnected)
     }
 }
 
@@ -322,7 +322,7 @@ struct Running<P> {
 
 /// How a start ended.
 enum Outcome {
-    Started,
+    Running,
     Failed,
     /// The target changed or helperd is closing; the actor reconciles again.
     Interrupted,
@@ -332,12 +332,12 @@ pub struct Supervisor<L: CoreLauncher, H> {
     launcher: Arc<L>,
     hooks: H,
     policy: Policy,
-    switches: Switches,
+    desired_switches: Switches,
     settings_file: JsonFile<Switches>,
     /// The latest config accepted; none until the GUI sends one.
     config: Option<Run>,
-    /// The owner is present; see [`Handle::set_present`].
-    present: bool,
+    /// The owner is present; see [`Handle::set_user_session_active`].
+    user_session_active: bool,
     /// The GUI quit with the core stopped; cleared by the next Apply.
     suspended: bool,
     /// GUI sessions open, counted by the handles.
@@ -348,9 +348,9 @@ pub struct Supervisor<L: CoreLauncher, H> {
     status: watch::Sender<Status>,
     running: Option<Running<L::Process>>,
     /// The last start or the running core failed, and nothing has come up or been acknowledged since.
-    fatal: bool,
-    /// Suspends answered once the core is down.
-    suspends: Vec<oneshot::Sender<Status>>,
+    failed: bool,
+    /// StopCore calls answered once the core is down.
+    stop_core_replies: Vec<oneshot::Sender<Status>>,
     /// Shutdown arrived (or every handle is gone).
     closing: bool,
     closed: Option<oneshot::Sender<()>>,
@@ -361,7 +361,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
     /// pinned.
     pub fn spawn(launcher: L, hooks: H, policy: Policy, state_dir: &std::path::Path, work_dir: std::path::PathBuf) -> Handle {
         let settings_file = JsonFile::new(state_dir.join("helper-settings.json"));
-        let switches = settings_file
+        let desired_switches = settings_file
             .load()
             .unwrap_or_else(|error| {
                 tracing::error!(%error, "unreadable helper settings, both switches off");
@@ -371,9 +371,9 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         let (tx, rx) = mpsc::channel(16);
         let (status, status_rx) = watch::channel(Status {
             state: CoreState::Stopped,
-            switches,
-            requests: 0,
-            generation: 0,
+            desired_switches,
+            switch_request_count: 0,
+            invocation_id: 0,
             endpoint: None,
             core_version: None,
             pid: None,
@@ -381,7 +381,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             tun: None,
             last_exit: None,
             last_error: None,
-            crashed: false,
+            exited_unexpectedly: false,
         });
         let sessions = Arc::new(AtomicUsize::new(0));
         let handle = Handle { tx, status: status_rx, work_dir: work_dir.clone(), sessions: Arc::clone(&sessions) };
@@ -389,18 +389,18 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             launcher: Arc::new(launcher),
             hooks,
             policy,
-            switches,
+            desired_switches,
             settings_file,
             config: None,
-            present: true,
+            user_session_active: true,
             suspended: false,
             sessions,
             work_dir,
             rx,
             status,
             running: None,
-            fatal: false,
-            suspends: Vec::new(),
+            failed: false,
+            stop_core_replies: Vec::new(),
             closing: false,
             closed: None,
         };
@@ -445,22 +445,22 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 let _ = reply.send(result);
                 accepted
             }
-            Command::ClearError { reply } => {
-                self.clear_error();
+            Command::ResetFailed { reply } => {
+                self.reset_failed();
                 let _ = reply.send(self.status.borrow().clone());
                 false
             }
-            Command::Suspend { reply } => {
+            Command::StopCore { reply } => {
                 self.suspended = true;
-                self.suspends.push(reply);
+                self.stop_core_replies.push(reply);
                 true
             }
-            Command::Presence(present) => {
-                if present == self.present {
+            Command::UserSessionActive(user_session_active) => {
+                if user_session_active == self.user_session_active {
                     return false;
                 }
-                tracing::info!(present, "owner presence changed");
-                self.present = present;
+                tracing::info!(user_session_active, "owner presence changed");
+                self.user_session_active = user_session_active;
                 true
             }
             Command::Shutdown { reply } => {
@@ -478,21 +478,21 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
     /// nothing changes.
     fn accept(&mut self, request: ApplyRequest) -> Result<(), Error> {
         if request.sets_switches() {
-            let switches = Switches {
-                enable_system_proxy: request.enable_system_proxy.unwrap_or(self.switches.enable_system_proxy),
-                enable_tun_mode: request.enable_tun_mode.unwrap_or(self.switches.enable_tun_mode),
+            let desired_switches = Switches {
+                enable_system_proxy: request.enable_system_proxy.unwrap_or(self.desired_switches.enable_system_proxy),
+                enable_tun_mode: request.enable_tun_mode.unwrap_or(self.desired_switches.enable_tun_mode),
             };
-            if let Err(error) = self.settings_file.save(&switches) {
+            if let Err(error) = self.settings_file.save(&desired_switches) {
                 tracing::warn!(%error, "saving helper settings");
                 return Err(Error::StateWriteFailed(Arc::new(error)));
             }
-            self.switches = switches;
+            self.desired_switches = desired_switches;
             self.set(|s| {
-                s.switches = switches;
-                s.requests += 1;
+                s.desired_switches = desired_switches;
+                s.switch_request_count += 1;
             });
-            if !switches.any() {
-                self.clear_error();
+            if !desired_switches.any() {
+                self.reset_failed();
             }
         }
         if let Some(run) = request.config {
@@ -504,12 +504,12 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
 
     /// Whether the desired state has a core running `run` with the tun switch `tun`.
     fn pursues(&self, run: &Run, tun: bool) -> bool {
-        self.wants_core() && self.switches.enable_tun_mode == tun && self.config.as_ref() == Some(run)
+        self.wants_core() && self.desired_switches.enable_tun_mode == tun && self.config.as_ref() == Some(run)
     }
 
     /// Whether the desired state has a core running at all.
     fn wants_core(&self) -> bool {
-        self.switches.any() && self.present && !self.suspended && !self.closing
+        self.desired_switches.any() && self.user_session_active && !self.suspended && !self.closing
     }
 
     /// Brings the core to the desired state. A start interrupted by a newer target starts over.
@@ -523,7 +523,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 tracing::info!("switches on, waiting for a config");
                 break;
             };
-            let tun = self.switches.enable_tun_mode;
+            let tun = self.desired_switches.enable_tun_mode;
             if self.running.as_ref().is_some_and(|r| r.run == run && r.tun == tun) {
                 break;
             }
@@ -532,34 +532,34 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 break;
             }
             match self.start(run, tun).await {
-                Outcome::Started | Outcome::Failed => break,
+                Outcome::Running | Outcome::Failed => break,
                 Outcome::Interrupted => {}
             }
         }
         self.settle();
-        for reply in self.suspends.drain(..) {
+        for reply in self.stop_core_replies.drain(..) {
             let _ = reply.send(self.status.borrow().clone());
         }
     }
 
-    /// Started with a core, else Fatal after an unacknowledged failure, else Stopped.
+    /// Running with a core, else Failed after an unacknowledged failure, else Stopped.
     fn settle(&self) {
-        let state = match (&self.running, self.fatal) {
-            (Some(_), _) => CoreState::Started,
-            (None, true) => CoreState::Fatal,
+        let state = match (&self.running, self.failed) {
+            (Some(_), _) => CoreState::Running,
+            (None, true) => CoreState::Failed,
             (None, false) => CoreState::Stopped,
         };
         self.set(|s| s.state = state);
     }
 
     /// Acknowledges a failure; a start in progress keeps its state.
-    fn clear_error(&mut self) {
-        self.fatal = false;
+    fn reset_failed(&mut self) {
+        self.failed = false;
         self.set(|s| {
             s.last_error = None;
             s.last_exit = None;
-            s.crashed = false;
-            if s.state == CoreState::Fatal {
+            s.exited_unexpectedly = false;
+            if s.state == CoreState::Failed {
                 s.state = CoreState::Stopped;
             }
         });
@@ -568,8 +568,8 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
     fn work_dir(&self, clean: bool) -> Result<u64, Error> {
         let error = |e: std::io::Error| Error::WorkDir(e.to_string());
         if clean {
-            if !matches!(self.status.borrow().state, CoreState::Stopped | CoreState::Fatal) {
-                return Err(Error::Running);
+            if !matches!(self.status.borrow().state, CoreState::Stopped | CoreState::Failed) {
+                return Err(Error::FailedPrecondition);
             }
             empty_dir(&self.work_dir).map_err(error)?;
             tracing::info!("working directory cleaned");
@@ -601,7 +601,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             Ok(runtime) => runtime,
             Err(error) => return self.fail_start(error, None).await,
         };
-        self.set(|s| s.state = CoreState::Checking);
+        self.set(|s| s.state = CoreState::CheckingConfig);
         let checked = {
             let launcher = Arc::clone(&self.launcher);
             let check = launcher.check(&runtime.config);
@@ -658,13 +658,13 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         let mut taken: Vec<u16> = config.listen_ports().collect();
         // The core being replaced holds its ports, and gives them up before the new one binds.
         let held: Vec<Held> = match (&self.running, &self.status.borrow().overrides) {
-            (Some(_), Some(o)) => vec![Held { port: o.proxy_port, lan: o.proxy_lan }, Held { port: o.api.port, lan: o.api.lan }],
+            (Some(_), Some(o)) => vec![Held { port: o.proxy_port, lan: o.allow_lan }, Held { port: o.api.port, lan: o.api.allow_lan }],
             _ => Vec::new(),
         };
         let mut overrides = preferred.clone();
-        overrides.proxy_port = next_free(or(preferred.proxy_port, DEFAULT_PROXY_PORT), preferred.proxy_lan, &taken, &held)?;
+        overrides.proxy_port = next_free(or(preferred.proxy_port, DEFAULT_PROXY_PORT), preferred.allow_lan, &taken, &held)?;
         taken.push(overrides.proxy_port);
-        overrides.api.port = next_free(or(preferred.api.port, DEFAULT_API_PORT), preferred.api.lan, &taken, &held)?;
+        overrides.api.port = next_free(or(preferred.api.port, DEFAULT_API_PORT), preferred.api.allow_lan, &taken, &held)?;
         if overrides.api.secret.is_empty() {
             overrides.api.secret = random_secret()?;
         }
@@ -683,10 +683,10 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
 
     /// Spawns and waits for readiness; a command changing the target ends it first.
     async fn launch(&mut self, runtime: Prepared, run: Run, tun: bool) -> Outcome {
-        let generation = self.status.borrow().generation + 1;
+        let invocation_id = self.status.borrow().invocation_id + 1;
         self.set(|s| {
             s.state = CoreState::Starting;
-            s.generation = generation;
+            s.invocation_id = invocation_id;
             s.endpoint = None;
             s.core_version = None;
             s.pid = None;
@@ -741,28 +741,28 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         };
 
         self.running = Some(Running { process, run, tun });
-        self.fatal = false;
+        self.failed = false;
         self.set(|s| {
-            s.state = CoreState::Started;
+            s.state = CoreState::Running;
             s.endpoint = Some(runtime.endpoint);
             s.core_version = Some(version);
             s.last_error = None;
             s.last_exit = None;
-            s.crashed = false;
+            s.exited_unexpectedly = false;
         });
-        Outcome::Started
+        Outcome::Running
     }
 
-    /// A start failed: the running core, if any, stops; both switches go off; `Fatal`.
+    /// A start failed: the running core, if any, stops; both switches go off; `Failed`.
     async fn fail_start(&mut self, error: Failure, exit: Option<ExitInfo>) -> Outcome {
         tracing::warn!(%error, "start failed");
         self.stop_core(DownReason::Stop).await;
-        self.fatal = true;
+        self.failed = true;
         self.turn_off();
         self.set(|s| {
-            s.state = CoreState::Fatal;
+            s.state = CoreState::Failed;
             s.pid = None;
-            s.crashed = false;
+            s.exited_unexpectedly = false;
             s.last_exit = exit;
             s.last_error = Some(error.to_string());
         });
@@ -774,25 +774,25 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         self.running.take();
         self.down(DownReason::Exited);
         tracing::warn!(?exit, "core exited");
-        self.fatal = true;
+        self.failed = true;
         self.turn_off();
         self.set(|s| {
-            s.state = CoreState::Fatal;
+            s.state = CoreState::Failed;
             s.endpoint = None;
             s.pid = None;
             s.last_error = Some(exit_reason(&exit));
             s.last_exit = Some(exit);
-            s.crashed = true;
+            s.exited_unexpectedly = true;
         });
     }
 
     /// Both switches off after a failure; off in memory even when saving fails.
     fn turn_off(&mut self) {
-        self.switches = Switches::OFF;
+        self.desired_switches = Switches::OFF;
         if let Err(error) = self.settings_file.save(&Switches::OFF) {
             tracing::error!(%error, "saving helper settings with both switches off");
         }
-        self.set(|s| s.switches = Switches::OFF);
+        self.set(|s| s.desired_switches = Switches::OFF);
     }
 
     async fn stop_core(&mut self, reason: DownReason) {
@@ -810,8 +810,8 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
     }
 
     fn down(&mut self, reason: DownReason) {
-        let generation = self.status.borrow().generation;
-        self.hooks.core_going_down(reason, generation);
+        let invocation_id = self.status.borrow().invocation_id;
+        self.hooks.core_going_down(reason, invocation_id);
     }
 
     fn set(&self, change: impl FnOnce(&mut Status)) {
@@ -845,7 +845,7 @@ async fn terminate<P: CoreProcess>(process: &mut P, timeout: Duration) -> ExitIn
     }
 }
 
-/// How the core ended. Its stderr stays in [`ExitInfo`]; after a crash it is mostly ordinary log.
+/// How the core ended. Its output excerpt stays in [`ExitInfo`]; after a crash it is mostly ordinary log.
 fn exit_reason(exit: &ExitInfo) -> String {
     match (exit.code, exit.signal) {
         (_, Some(signal)) => format!("核心被信号 {signal} 终止"),
@@ -858,7 +858,7 @@ fn exit_reason(exit: &ExitInfo) -> String {
 /// (`FATAL[0000] start service: … address already in use`).
 fn start_error(exit: &ExitInfo) -> String {
     let how = exit_reason(exit);
-    match exit.stderr_tail.lines().map(str::trim).rfind(|line| !line.is_empty()) {
+    match exit.process_output_excerpt.lines().map(str::trim).rfind(|line| !line.is_empty()) {
         Some(last) => format!("{how}: {last}"),
         None => how,
     }
@@ -951,12 +951,12 @@ pub(crate) mod testing {
     use super::{CoreState, Overrides, Status, Switches};
 
     /// A status with the proxy port bound, or none bound yet.
-    pub fn status(state: CoreState, generation: u64, port: Option<u16>) -> Status {
+    pub fn status(state: CoreState, invocation_id: u64, port: Option<u16>) -> Status {
         Status {
             state,
-            switches: Switches::OFF,
-            requests: 0,
-            generation,
+            desired_switches: Switches::OFF,
+            switch_request_count: 0,
+            invocation_id,
             endpoint: None,
             core_version: None,
             pid: None,
@@ -964,7 +964,7 @@ pub(crate) mod testing {
             tun: None,
             last_exit: None,
             last_error: None,
-            crashed: false,
+            exited_unexpectedly: false,
         }
     }
 }

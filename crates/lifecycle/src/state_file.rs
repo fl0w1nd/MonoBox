@@ -40,7 +40,7 @@ impl<T: Serialize + DeserializeOwned> JsonFile<T> {
         write_atomic(&self.path, &serde_json::to_vec_pretty(value).map_err(io::Error::other)?, &tmp, &options, |_, error| error)
     }
 
-    pub fn clear(&self) -> io::Result<()> {
+    pub fn remove(&self) -> io::Result<()> {
         match fs::remove_file(&self.path) {
             Ok(()) => sync_dir(&self.path),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -106,7 +106,7 @@ impl<Spec: Serialize + DeserializeOwned> JournalStore<Spec> for JsonFile<Journal
         Ok(JsonFile::save(self, journal)?)
     }
     fn clear(&mut self) -> Result<(), StoreError> {
-        Ok(JsonFile::clear(self)?)
+        Ok(JsonFile::remove(self)?)
     }
 }
 
@@ -115,7 +115,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn save_load_clear() {
+    fn save_load_remove() {
         let dir = tempfile::tempdir().unwrap();
         let file = JsonFile::<Vec<u32>>::new(dir.path().join("state.json"));
         assert_eq!(file.load().unwrap(), None);
@@ -123,8 +123,8 @@ mod tests {
         file.save(&vec![3]).unwrap();
         assert_eq!(file.load().unwrap(), Some(vec![3]));
         assert!(!dir.path().join("state.tmp").exists());
-        file.clear().unwrap();
-        file.clear().unwrap();
+        file.remove().unwrap();
+        file.remove().unwrap();
         assert_eq!(file.load().unwrap(), None);
     }
 

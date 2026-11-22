@@ -99,7 +99,7 @@ impl CoreLauncher for SingBox {
     }
 
     async fn spawn(&self, runtime_config: &str) -> Result<SingBoxProcess, String> {
-        let path = self.write_config("running.json", runtime_config).await?;
+        let path = self.write_config("config.json", runtime_config).await?;
         let mut child = self
             .command("run", &path)
             .stdout(Stdio::piped())
@@ -219,9 +219,9 @@ impl CoreProcess for SingBoxProcess {
                 let signal = std::os::unix::process::ExitStatusExt::signal(&status);
                 #[cfg(windows)]
                 let signal = None;
-                ExitInfo { code: status.code(), signal, stderr_tail: tail }
+                ExitInfo { code: status.code(), signal, process_output_excerpt: tail }
             }
-            Err(e) => ExitInfo { code: None, signal: None, stderr_tail: format!("核心退出状态获取失败：{e}\n{tail}") },
+            Err(e) => ExitInfo { code: None, signal: None, process_output_excerpt: format!("核心退出状态获取失败：{e}\n{tail}") },
         };
         tracing::info!(pid = self.pid, ?exit.code, ?exit.signal, "core exited");
         self.exit = Some(exit.clone());

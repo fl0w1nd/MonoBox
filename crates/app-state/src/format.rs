@@ -2,7 +2,7 @@
 
 use crate::core::connections::Connection;
 use crate::remote::{UsageLine, UsageOrigin};
-use crate::subscription::Subscription;
+use crate::subscription::SubscriptionInfo;
 
 pub use lifecycle::service_settings::spaced;
 
@@ -122,13 +122,13 @@ pub fn quota(used: u64, total: u64) -> String {
 
 /// A subscription in one line: the quota (`42.1 / 100 GB`) or the traffic used (`已用 3.2 GB`),
 /// then the days left (`剩余 12 天`, `已到期`).
-pub fn subscription_facts(subscription: &Subscription, now_ms: i64) -> String {
-    let traffic = match (subscription.total, subscription.used()) {
+pub fn subscription_facts(subscription: &SubscriptionInfo, now_ms: i64) -> String {
+    let traffic = match (subscription.quota_bytes, subscription.used()) {
         (0, 0) => None,
         (0, used) => Some(format!("已用 {}", bytes(used))),
         (total, used) => Some(quota(used, total)),
     };
-    let expiry = subscription.expire.map(|at| match days_left(now_ms, at) {
+    let expiry = subscription.expire_time_ms.map(|at| match days_left(now_ms, at) {
         0 => "已到期".to_owned(),
         days => format!("剩余 {days} 天"),
     });
@@ -137,12 +137,12 @@ pub fn subscription_facts(subscription: &Subscription, now_ms: i64) -> String {
 
 /// A subscription in a few characters: the share used (`41%`) or the traffic used (`3.00 GB`),
 /// then the days left (`44 天`, `已到期`).
-pub fn subscription_brief(subscription: &Subscription, now_ms: i64) -> String {
+pub fn subscription_brief(subscription: &SubscriptionInfo, now_ms: i64) -> String {
     let traffic = match subscription.fraction() {
         Some(fraction) => Some(format!("{}%", (fraction * 100.0).round() as u32)),
         None => (subscription.used() > 0).then(|| bytes(subscription.used())),
     };
-    let expiry = subscription.expire.map(|at| match days_left(now_ms, at) {
+    let expiry = subscription.expire_time_ms.map(|at| match days_left(now_ms, at) {
         0 => "已到期".to_owned(),
         days => format!("{days} 天"),
     });
@@ -169,7 +169,7 @@ pub fn usage_facts(line: &UsageLine, now_ms: i64) -> String {
 
 /// A profile's usage on one line: the name and facts of [`crate::remote::usage_brief`]'s line,
 /// and `+N` for the others that reported one.
-pub fn usage_brief(line: &UsageLine, subscription: &Subscription, others: usize, now_ms: i64) -> String {
+pub fn usage_brief(line: &UsageLine, subscription: &SubscriptionInfo, others: usize, now_ms: i64) -> String {
     let text = format!("{} {}", line.label, subscription_facts(subscription, now_ms));
     if others == 0 { text } else { format!("{text} +{others}") }
 }
@@ -413,7 +413,7 @@ mod tests {
     #[test]
     fn profile_kinds() {
         use crate::profiles::{DEFAULT_ID, Profile, ProfileId, Remote, Source};
-        let profile = |id, source| Profile { id, name: "p".into(), builtin: id == DEFAULT_ID, source, file: None };
+        let profile = |id, source| Profile { id, name: "p".into(), builtin: id == DEFAULT_ID, source, file_metadata: None };
         assert_eq!(profile_kind(&profile(DEFAULT_ID, Source::Local)), "内置");
         assert_eq!(profile_kind(&profile(ProfileId::random(), Source::Local)), "本地");
         assert_eq!(profile_kind(&profile(ProfileId::random(), Source::Remote(Remote::new("https://example.com", true, 60, 0)))), "远程");
@@ -497,7 +497,7 @@ mod tests {
     fn subscription_facts_show_traffic_then_days() {
         const DAY: i64 = 86_400_000;
         const GB: u64 = 1 << 30;
-        let sub = |used, total, expire| Subscription { upload: 0, download: used, total, expire };
+        let sub = |used, quota_bytes, expire_time_ms| SubscriptionInfo { upload: 0, download: used, quota_bytes, expire_time_ms };
         assert_eq!(subscription_facts(&sub(42 * GB, 100 * GB, Some(12 * DAY)), 0), "42.0 / 100 GB · 剩余 12 天");
         assert_eq!(subscription_facts(&sub(3 * GB, 0, None), 0), "已用 3.00 GB");
         assert_eq!(subscription_facts(&sub(0, 0, Some(DAY)), DAY), "已到期");
@@ -510,7 +510,7 @@ mod tests {
     #[test]
     fn usage_text_names_each_origin() {
         const GB: u64 = 1 << 30;
-        let quota = Subscription { upload: 0, download: 42 * GB, total: 100 * GB, expire: None };
+        let quota = SubscriptionInfo { upload: 0, download: 42 * GB, quota_bytes: 100 * GB, expire_time_ms: None };
         let line = |origin, label: &str, subscription| UsageLine { origin, label: label.into(), subscription };
         let lines = [
             line(UsageOrigin::Profile, "same", Ok(Some(quota.clone()))),

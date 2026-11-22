@@ -11,15 +11,15 @@ pub mod windows;
 
 /// Gives the supervisor whether the owner is present: the current value before returning, then
 /// every change from a task of its own.
-pub async fn follow_presence(core: lifecycle::supervisor::Handle, mut present: tokio::sync::watch::Receiver<bool>) {
-    let now = *present.borrow_and_update();
-    tracing::info!(present = now, "owner presence");
-    let _ = core.set_present(now).await;
+pub async fn watch_user_session_activity(core: lifecycle::supervisor::Handle, mut user_session_active: tokio::sync::watch::Receiver<bool>) {
+    let now = *user_session_active.borrow_and_update();
+    tracing::info!(user_session_active = now, "owner presence");
+    let _ = core.set_user_session_active(now).await;
     tokio::spawn(async move {
-        while present.changed().await.is_ok() {
-            let now = *present.borrow_and_update();
-            tracing::info!(present = now, "owner presence");
-            if core.set_present(now).await.is_err() {
+        while user_session_active.changed().await.is_ok() {
+            let now = *user_session_active.borrow_and_update();
+            tracing::info!(user_session_active = now, "owner presence");
+            if core.set_user_session_active(now).await.is_err() {
                 return;
             }
         }
