@@ -40,6 +40,8 @@ pub struct Model {
     pub proxy: Option<SystemProxyState>,
     /// Traffic, groups and mode of the running core; empty while none runs.
     pub runtime: Snapshot,
+    /// Calls reach the core: a session with it is connected.
+    pub core_reachable: bool,
     /// The core's connection table and log, borrowed when rendering. Their changes notify
     /// the views that watch them, without notifying the model.
     pub connections: watch::Receiver<Connections>,
@@ -209,6 +211,7 @@ impl Model {
         mirror(helper.events(), cx, |m, items, _| m.events.set_helper(items.as_ref()));
         mirror(helper.local_events(), cx, |m, items, _| m.events.set_local(&items));
         mirror(core.snapshot(), cx, |m, s, _| m.runtime = s);
+        mirror(core.reachable(), cx, |m, reachable, _| m.core_reachable = reachable);
         mirror(core.tailscale(), cx, |m, t, _| {
             let failures: Vec<(String, String)> = t.new_failures(&m.tailscale).filter_map(|s| Some((s.peer.clone(), s.error.clone()?))).collect();
             for (peer, error) in failures {
@@ -224,6 +227,7 @@ impl Model {
             connection: helper.connection().borrow().clone(),
             proxy: None,
             runtime: Snapshot::default(),
+            core_reachable: false,
             connections: core.connections(),
             logs: core.logs(),
             tailscale: Tailscale::default(),

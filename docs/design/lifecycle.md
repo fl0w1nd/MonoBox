@@ -65,7 +65,7 @@ helperd 在状态目录中保存 `helper-settings.json`，只含两个开关，�
 
 ### StopCore
 
-停止进程，不改开关，直到下一个 `Apply`。进程停止后返回；macOS 上此前由 helperd 恢复系统代理、删除默认 resolver，恢复失败经 `WatchSystemProxy` 报告；Windows 的恢复由 GUI 执行（[system-proxy.md](system-proxy.md#windows)）。GUI 退出并选择停止核心时调用。
+停止进程，不改开关，直到下一个 `Apply`。进程停止后返回；macOS 上此前由 helperd 恢复系统代理、删除默认 resolver，恢复失败经 `WatchSystemProxy` 报告；Windows 的恢复由 GUI 执行（[system-proxy.md](system-proxy.md#windows)）。GUI 退出时调用（[GUI 连接](#gui-连接)）。
 
 ### 会话
 
@@ -133,8 +133,7 @@ GUI 退出（托盘、应用菜单或 ⌘Q）：
 
 | 条件 | 处理 |
 |---|---|
-| 核心运行中，`Settings.quit` 为 `ask` | 显示窗口和退出对话框（[ui.md](ui.md#窗口与退出)） |
-| 核心运行中，`Settings.quit` 为 `keep` | 不调用 `StopCore`，不恢复系统代理，直接退出；核心继续运行 |
-| 核心运行中且 `Settings.quit` 为 `stop`，或核心未运行 | 已连接时调用 `StopCore`，失败时不退出；Windows 上随后恢复 GUI 写入的系统代理。未连接时直接退出，不恢复系统代理 |
+| 核心运行中 | 显示窗口和退出对话框（[ui.md](ui.md#窗口与退出)），选择停止并退出后按下一行处理 |
+| 核心未运行，或在对话框中选择停止并退出 | 已连接时调用 `StopCore`，失败时不退出；Windows 上随后恢复 GUI 写入的系统代理。未连接时直接退出，不恢复系统代理 |
 
 GUI 崩溃或被系统结束时会话随之结束，核心继续运行，直到属主离开或 helperd 退出。

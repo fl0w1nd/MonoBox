@@ -286,6 +286,19 @@ impl Core {
         self.shared.snapshot.subscribe()
     }
 
+    /// Whether calls reach a core now: a session with it is connected.
+    pub fn reachable(&self) -> watch::Receiver<bool> {
+        let (tx, rx) = watch::channel(self.client.borrow().is_some());
+        let mut client = self.client.clone();
+        self.runtime.spawn(async move {
+            while client.changed().await.is_ok() && !tx.is_closed() {
+                let reachable = client.borrow_and_update().is_some();
+                tx.send_if_modified(|current| std::mem::replace(current, reachable) != reachable);
+            }
+        });
+        rx
+    }
+
     /// Borrow, don't clone: it can hold a thousand connections and changes every second.
     pub fn connections(&self) -> watch::Receiver<Connections> {
         self.shared.connections.subscribe()

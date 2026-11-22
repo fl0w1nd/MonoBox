@@ -4,7 +4,7 @@ GUI 管理用户的 sing-box 配置（profile），只接受 sing-box 原生 JSO
 
 ## 存储
 
-配置库位于用户数据目录（[architecture.md](architecture.md#数据所有权)）：索引 `profiles.json`、内容 `profiles/<id>.json`、GUI 设置 `settings.json`（选中配置、网络覆写、退出选择、托盘显示选项）。
+配置库位于用户数据目录（[architecture.md](architecture.md#数据所有权)）：索引 `profiles.json`、内容 `profiles/<id>.json`、GUI 设置 `settings.json`（选中配置、网络覆写、托盘显示选项）。
 
 - 配置分本地、远程、内置三种。内置配置的内容在代码中，只读，始终排在第一。
 - 文件以原子替换写入。索引无法解析时备份为 `profiles.json.bad`，以空索引继续，内容文件保留。
@@ -21,7 +21,7 @@ GUI 校验的是用户配置；运行配置由 helperd 在启动前另行校验�
 
 ## 远程配置
 
-- 核心 `Running` 时经 helperd 注入的系统代理入站下载，失败后直连重试；否则直连。直连不读取系统代理设置。
+- 有运行中的核心进程（`Status.overrides`）时经 helperd 注入的系统代理入站下载，失败后直连重试；否则直连。直连不读取系统代理设置。
 - 自动更新只在 GUI 运行时进行，按各配置的间隔检查（最少 15 分钟）；失败记录在内存中。内容未变时不写文件。
 - 选中的远程配置内容改变且核心运行中时，替换核心（[data-flow.md](data-flow.md#gui-发往-helperd-的请求)）。
 

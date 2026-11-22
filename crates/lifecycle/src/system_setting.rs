@@ -139,17 +139,14 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
         self.inner.lock().unwrap().state.subscribe()
     }
 
-    /// Reconciles on every change of `status` as `observe` reads it, and periodically to cover new
-    /// services; nothing is written while `observe` gives `None` (the status is unknown).
-    pub fn spawn<O: Send + Sync + 'static>(&self, mut status: watch::Receiver<O>, observe: fn(&O) -> Option<CoreStatus>) -> JoinHandle<()> {
+    /// Reconciles on every status change, and every [`RECONCILE_INTERVAL`] to cover new services.
+    pub fn spawn(&self, mut status: watch::Receiver<Status>) -> JoinHandle<()> {
         let this = self.clone();
         tokio::spawn(async move {
             let mut cover = tokio::time::interval(RECONCILE_INTERVAL);
             loop {
-                let current = observe(&status.borrow_and_update());
-                if let Some(current) = current {
-                    this.reconcile(&current);
-                }
+                let current = CoreStatus::of(&status.borrow_and_update());
+                this.reconcile(&current);
                 tokio::select! {
                     changed = status.changed() => {
                         if changed.is_err() {
@@ -162,7 +159,8 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
         })
     }
 
-    fn reconcile(&self, status: &CoreStatus) {
+    /// Brings the setting to what `status` asks for.
+    pub fn reconcile(&self, status: &CoreStatus) {
         let mut inner = self.inner.lock().unwrap();
         let invocation_id = status.invocation_id;
         if !status.system_proxy {
@@ -336,7 +334,7 @@ mod tests {
         let journal = MemJournal::default();
         let proxy = SystemSettingsController::new(Controller::new(store.clone(), journal.clone()));
         let (status, rx) = watch::channel(status(CoreState::Stopped, 0, None));
-        proxy.spawn(rx, |s| Some(CoreStatus::of(s)));
+        proxy.spawn(rx);
         let state = proxy.state();
         Fixture { store, journal, proxy, status, state }
     }
@@ -410,7 +408,7 @@ mod tests {
         store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
         let proxy = SystemSettingsController::<Proxies, _, _>::new(Controller::new(store.clone(), MemJournal::default()));
         let (status_tx, rx) = watch::channel(on(status(CoreState::Starting, 1, Some(7890))));
-        proxy.spawn(rx, |s| Some(CoreStatus::of(s)));
+        proxy.spawn(rx);
         let mut state = proxy.state();
         settle().await;
         assert_eq!(store.http_port("wifi"), None, "not before the core is up");

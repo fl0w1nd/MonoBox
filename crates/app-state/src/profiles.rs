@@ -141,8 +141,6 @@ pub struct Settings {
     /// The local proxy (the inbound helperd adds for the system proxy), the `api` service and the
     /// tun inbound, as every start sets them. Ports 0: the defaults.
     pub overrides: Overrides,
-    /// What quitting with the core running does.
-    pub quit: QuitAction,
     /// What the macOS menu bar shows beside the icon while the core runs.
     pub menu_bar_rate: MenuBarRate,
     /// The tray menu's outbound group rows show their selected node.
@@ -158,7 +156,6 @@ impl Default for Settings {
         Self {
             selected_profile_id: None,
             overrides: Overrides::default(),
-            quit: QuitAction::default(),
             menu_bar_rate: MenuBarRate::default(),
             tray_selection: true,
             taildrop_menu: true,
@@ -178,31 +175,6 @@ pub enum MenuBarRate {
     Split,
     /// Upload plus download on one line.
     Total,
-}
-
-/// What quitting does while the core runs.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum QuitAction {
-    /// The quit dialog chooses.
-    #[default]
-    Ask,
-    /// Stop the core, then quit.
-    Stop,
-    /// Quit; the core keeps running.
-    Keep,
-}
-
-/// Stops, keeps the core, or asks according to the current quit state and saved action.
-pub fn quit_choice(quitting: bool, running: bool, action: QuitAction) -> Option<bool> {
-    if quitting || !running {
-        return Some(true);
-    }
-    match action {
-        QuitAction::Ask => None,
-        QuitAction::Stop => Some(true),
-        QuitAction::Keep => Some(false),
-    }
 }
 
 /// A secret for the `api` service: 24 random bytes in hex.
@@ -680,15 +652,6 @@ mod tests {
     }
 
     #[test]
-    fn quit_choice_covers_saved_actions_and_runtime_states() {
-        for (action, running_choice) in [(QuitAction::Ask, None), (QuitAction::Stop, Some(true)), (QuitAction::Keep, Some(false))] {
-            for (quitting, running, expected) in [(false, true, running_choice), (false, false, Some(true)), (true, true, Some(true)), (true, false, Some(true))] {
-                assert_eq!(quit_choice(quitting, running, action), expected, "{action:?}, quitting={quitting}, running={running}");
-            }
-        }
-    }
-
-    #[test]
     fn content_check_accepts_leading_comments() {
         for text in ["// subscription\n{}", " /* profile */ \n // local\n{}", "{}"] {
             assert_eq!(check_content(text), Ok(()));
@@ -982,10 +945,10 @@ mod tests {
     #[test]
     fn settings_missing_fields_take_their_defaults_and_keep_the_rest() {
         let settings: Settings = serde_json::from_str(
-            r#"{"selected":"x","overrides":{"proxy_port":2080,"proxy_lan":true,"api":{"port":9091,"secret":"s","lan":true},"tun":{"strict_route":false}},"quit":"keep","tray_selection":false}"#,
+            r#"{"selected":"x","overrides":{"proxy_port":2080,"proxy_lan":true,"api":{"port":9091,"secret":"s","lan":true},"tun":{"strict_route":false}},"tray_selection":false}"#,
         )
         .unwrap();
-        let mut expected = Settings { quit: QuitAction::Keep, tray_selection: false, ..Settings::default() };
+        let mut expected = Settings { tray_selection: false, ..Settings::default() };
         expected.overrides.proxy_port = 2080;
         expected.overrides.api.port = 9091;
         expected.overrides.api.secret = "s".into();
@@ -1012,13 +975,11 @@ mod tests {
         assert!(profiles.settings().unwrap().overrides.tun.strict_route);
         let mut overrides = Overrides { proxy_port: 2080, allow_lan: true, api: ApiOverrides { secret: new_secret(), ..Default::default() }, ..Default::default() };
         overrides.tun.strict_route = false;
-        assert_eq!(profiles.settings().unwrap().quit, QuitAction::Ask);
-        let settings = Settings { selected_profile_id: Some(ProfileId::random()), overrides, quit: QuitAction::Keep, menu_bar_rate: MenuBarRate::Split, tray_selection: false, taildrop_menu: false, events_seen: 42 };
+        let settings = Settings { selected_profile_id: Some(ProfileId::random()), overrides, menu_bar_rate: MenuBarRate::Split, tray_selection: false, taildrop_menu: false, events_seen: 42 };
         let saved = profiles.update_settings(&Settings::default(), |s| *s = settings.clone()).unwrap();
         assert_eq!(saved.as_ref(), Some(&settings));
         assert_eq!(Profiles::open(data.path()).unwrap().settings().unwrap(), settings);
         let text = std::fs::read_to_string(data.path().join("settings.json")).unwrap();
-        assert!(text.contains(r#""quit": "keep""#), "{text}");
         assert!(text.contains(r#""menu_bar_rate": "split""#), "{text}");
         assert!(text.contains(r#""tray_selection": false"#), "{text}");
     }
@@ -1027,7 +988,7 @@ mod tests {
     fn an_unchanged_setting_is_not_saved() {
         let data = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(data.path()).unwrap();
-        assert_eq!(profiles.update_settings(&Settings::default(), |s| s.quit = QuitAction::Ask).unwrap(), None);
+        assert_eq!(profiles.update_settings(&Settings::default(), |s| s.tray_selection = true).unwrap(), None);
         assert!(!profiles.settings_path().exists());
     }
 

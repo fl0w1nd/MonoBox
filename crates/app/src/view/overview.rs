@@ -41,7 +41,7 @@ pub fn overview(
     if m.running_api().is_none() {
         return page.child(stopped(model, m, preview, theme, cx)).into_any_element();
     }
-    dashboard::dashboard(model, m, m.runtime.traffic, ui, theme, window, cx)
+    dashboard::dashboard(model, m, ui, theme, window, cx)
 }
 
 /// GPUI-Box Helper is not installed (first run, or after uninstalling), does not answer, or is not

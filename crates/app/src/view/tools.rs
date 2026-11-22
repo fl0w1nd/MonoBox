@@ -7,7 +7,6 @@ use app_state::format;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, h_flex, v_flex};
-use helper_api::proto::CoreState;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
@@ -76,10 +75,10 @@ impl ToolsView {
         cx.notify();
     }
 
-    fn quality_card(&self, m: &Model, started: bool, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
+    fn quality_card(&self, m: &Model, session: bool, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let test = self.quality.as_ref().map(|f| f.get().clone());
         let running = test.as_ref().is_some_and(|t| t.running);
-        let button = run_button("quality-run", "网络质量", running, started, cx, |this: &mut Self, cx| {
+        let button = run_button("quality-run", "网络质量", running, session, cx, |this: &mut Self, cx| {
             match &this.quality {
                 Some(test) if test.get().running => test.stop(),
                 _ => this.start_quality(cx),
@@ -126,10 +125,10 @@ impl ToolsView {
             .children(test.map(|t| quality_results(&t, theme)))
     }
 
-    fn stun_card(&self, m: &Model, started: bool, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
+    fn stun_card(&self, m: &Model, session: bool, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let test = self.stun.as_ref().map(|f| f.get().clone());
         let running = test.as_ref().is_some_and(|t| t.running);
-        let button = run_button("stun-run", "STUN", running, started, cx, |this: &mut Self, cx| {
+        let button = run_button("stun-run", "STUN", running, session, cx, |this: &mut Self, cx| {
             match &this.stun {
                 Some(test) if test.get().running => test.stop(),
                 _ => this.start_stun(cx),
@@ -154,8 +153,8 @@ impl Render for ToolsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
         let theme = cx.theme();
-        let started = m.core_state() == Some(CoreState::Running);
-        v_flex().gap_4().child(self.quality_card(m, started, theme, cx)).child(self.stun_card(m, started, theme, cx))
+        let session = m.core_reachable;
+        v_flex().gap_4().child(self.quality_card(m, session, theme, cx)).child(self.stun_card(m, session, theme, cx))
     }
 }
 
@@ -177,7 +176,7 @@ fn run_button(
     id: &'static str,
     name: &'static str,
     running: bool,
-    started: bool,
+    session: bool,
     cx: &Context<ToolsView>,
     toggle: fn(&mut ToolsView, &mut Context<ToolsView>),
 ) -> AnyElement {
@@ -194,7 +193,7 @@ fn run_button(
             .icon(Icon::new(AppIcon::Play))
             .label("开始测试")
             .accessibility_label(SharedString::from(format!("开始 {name}")))
-            .disabled_raised(!started)
+            .disabled_raised(!session)
             .on_click(click)
             .into_any_element()
     }

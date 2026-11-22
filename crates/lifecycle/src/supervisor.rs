@@ -424,8 +424,8 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 exit = wait_for(&mut self.running) => self.exited(exit),
             }
         }
-        self.stop_core(DownReason::Shutdown).await;
-        self.settle();
+        let stopped = self.stop_core(DownReason::Shutdown).await;
+        self.settle(stopped);
         if let Some(reply) = self.closed.take() {
             let _ = reply.send(());
         }
@@ -516,9 +516,10 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
 
     /// Brings the core to the desired state. A start interrupted by a newer target starts over.
     async fn reconcile(&mut self) {
+        let mut stopped = None;
         while !self.closing {
             if !self.wants_core() {
-                self.stop_core(DownReason::Stop).await;
+                stopped = self.stop_core(DownReason::Stop).await;
                 break;
             }
             let Some(run) = self.config.clone() else {
@@ -538,20 +539,33 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 Outcome::Interrupted => {}
             }
         }
-        self.settle();
+        // Closing: the core stops next, and the state follows from that.
+        if !self.closing {
+            self.settle(stopped);
+        }
         for reply in self.stop_core_replies.drain(..) {
             let _ = reply.send(self.status.borrow().clone());
         }
     }
 
-    /// Running with a core, else Failed after an unacknowledged failure, else Stopped.
-    fn settle(&self) {
+    /// Running with a core, else Failed after an unacknowledged failure, else Stopped; published
+    /// with the exit of the core `stopped` here, and only when something changed.
+    fn settle(&self, stopped: Option<ExitInfo>) {
         let state = match (&self.running, self.failed) {
             (Some(_), _) => CoreState::Running,
             (None, true) => CoreState::Failed,
             (None, false) => CoreState::Stopped,
         };
-        self.set(|s| s.state = state);
+        if self.status.borrow().state == state && stopped.is_none() {
+            return;
+        }
+        self.set(|s| {
+            s.state = state;
+            if let Some(exit) = stopped {
+                s.running = None;
+                s.last_exit = Some(exit);
+            }
+        });
     }
 
     /// Acknowledges a failure; a start in progress keeps its state.
@@ -630,7 +644,11 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         let replaced = self.running.is_some();
         if replaced {
             self.set(|s| s.state = CoreState::Replacing);
-            self.stop_core(DownReason::Replace).await;
+            let exit = self.stop_core(DownReason::Replace).await;
+            self.set(|s| {
+                s.running = None;
+                s.last_exit = exit;
+            });
         }
         // Commands that queued while the old core stopped.
         while self.pursues(&run, tun) {
@@ -747,19 +765,11 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         Outcome::Running
     }
 
-    /// A start failed: the running core, if any, stops; both switches go off; `Failed`.
+    /// A start failed: the running core, if any, stops, then [`Self::fail`].
     async fn fail_start(&mut self, error: Failure, exit: Option<ExitInfo>) -> Outcome {
         tracing::warn!(%error, "start failed");
         self.stop_core(DownReason::Stop).await;
-        self.failed = true;
-        self.turn_off();
-        self.set(|s| {
-            s.state = CoreState::Failed;
-            s.desired_switches = Switches::OFF;
-            s.exited_unexpectedly = false;
-            s.last_exit = exit;
-            s.last_error = Some(error.to_string());
-        });
+        self.fail(error.to_string(), exit, false);
         Outcome::Failed
     }
 
@@ -768,38 +778,36 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         self.running.take();
         self.down(DownReason::Exited);
         tracing::warn!(?exit, "core exited");
-        self.failed = true;
-        self.turn_off();
-        self.set(|s| {
-            s.state = CoreState::Failed;
-            s.desired_switches = Switches::OFF;
-            s.running = None;
-            s.last_error = Some(exit_reason(&exit));
-            s.last_exit = Some(exit);
-            s.exited_unexpectedly = true;
-        });
+        self.fail(exit_reason(&exit), Some(exit), true);
     }
 
-    /// Both switches off after a failure, saved; off in memory even when saving fails. The caller
-    /// publishes them with `Failed`.
-    fn turn_off(&mut self) {
+    /// With no core left: both switches off, saved (off in memory even when saving fails), and
+    /// published with `Failed` and no running core in one update.
+    fn fail(&mut self, error: String, exit: Option<ExitInfo>, exited_unexpectedly: bool) {
+        self.failed = true;
         self.desired_switches = Switches::OFF;
         if let Err(error) = self.settings_file.save(&Switches::OFF) {
             tracing::error!(%error, "saving helper settings with both switches off");
         }
+        self.set(|s| {
+            s.state = CoreState::Failed;
+            s.desired_switches = Switches::OFF;
+            s.running = None;
+            s.last_error = Some(error);
+            s.last_exit = exit;
+            s.exited_unexpectedly = exited_unexpectedly;
+        });
     }
 
-    async fn stop_core(&mut self, reason: DownReason) {
-        let Some(mut running) = self.running.take() else { return };
+    /// Stops the running core, if any, and returns its exit; `Stopping` while it exits, except when
+    /// replaced. The caller publishes that it is gone with the state that follows.
+    async fn stop_core(&mut self, reason: DownReason) -> Option<ExitInfo> {
+        let mut running = self.running.take()?;
         self.down(reason);
         if reason != DownReason::Replace {
             self.set(|s| s.state = CoreState::Stopping);
         }
-        let exit = terminate(&mut running.process, self.policy.stop_timeout).await;
-        self.set(|s| {
-            s.running = None;
-            s.last_exit = Some(exit);
-        });
+        Some(terminate(&mut running.process, self.policy.stop_timeout).await)
     }
 
     fn down(&mut self, reason: DownReason) {
@@ -808,7 +816,19 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
     }
 
     fn set(&self, change: impl FnOnce(&mut Status)) {
-        self.status.send_modify(change);
+        self.status.send_modify(|s| {
+            change(s);
+            debug_assert!(
+                match s.state {
+                    CoreState::Running | CoreState::Stopping => s.running.is_some(),
+                    CoreState::Stopped | CoreState::Failed | CoreState::Starting => s.running.is_none(),
+                    CoreState::CheckingConfig | CoreState::Replacing => true,
+                },
+                "{:?} published with running {:?}",
+                s.state,
+                s.running.is_some(),
+            );
+        });
     }
 }
 

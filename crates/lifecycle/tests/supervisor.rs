@@ -1,6 +1,6 @@
 //! Supervisor behavior against a fake sing-box. A config picks the fake's behavior through the
 //! tag of its first outbound: "ok", "bad-check", "slow-check" (checks for 60 s), "dies-on-start",
-//! "never-ready", "slow-ready" (answers 2 s after spawning), "slow-probe" (each probe takes
+//! "fails-to-spawn" (cannot be executed), "never-ready", "slow-ready" (answers 2 s after spawning), "slow-probe" (each probe takes
 //! 200 ms), "gated" (answers once the test opens the gate), "ignores-sigterm", "no-tun" (dies on start with a tun inbound).
 
 use std::collections::HashMap;
@@ -108,6 +108,9 @@ impl CoreLauncher for Fake {
     }
 
     async fn spawn(&self, runtime_config: &str) -> Result<FakeProcess, String> {
+        if behavior(runtime_config) == "fails-to-spawn" {
+            return Err("permission denied".into());
+        }
         let mut world = self.world();
         world.next_pid += 1;
         let (tx, rx) = watch::channel(None);
@@ -402,6 +405,14 @@ async fn a_replacement_that_fails_to_start_is_fatal() {
     assert!(!status.exited_unexpectedly, "a failed start, not a crash");
     assert!(!h.fake.live(core(&running).pid));
     assert_eq!(h.saved(), Some(Switches::OFF));
+    assert_eq!(h.downs.take(), [DownReason::Replace, DownReason::Exited]);
+
+    // Nothing to run at all is the same failure.
+    let running = h.apply(proxy_on(run("ok"))).await.unwrap();
+    let status = h.apply(config(run("fails-to-spawn"))).await.unwrap();
+    assert_eq!((status.state, status.desired_switches, &status.running), (CoreState::Failed, Switches::OFF, &None));
+    assert!(status.last_error.unwrap().contains("permission denied"));
+    assert!(!h.fake.live(core(&running).pid));
     assert_eq!(h.downs.take(), [DownReason::Replace, DownReason::Exited]);
 }
 

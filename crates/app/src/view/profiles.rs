@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 
 use super::dashboard::{standing_ink, standing_tone};
-use super::preview::{PreviewView, green_color, measure_height, problem};
+use super::preview::{PreviewView, measure_height, problem};
 use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
 use super::summary::{check_capsule, strip};
 use super::widgets::RaisedButton as _;
@@ -126,19 +126,6 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
     let usage = usage(&remote::usage_lines(profile, m.provider_usages.get(id)), theme);
 
     let hero = tile_icon(icon, color, ICON);
-    let running = (m.core_state() == Some(helper_api::proto::CoreState::Running)).then(|| {
-        let green = green_color();
-        div()
-            .flex_shrink_0()
-            .px_2()
-            .py_0p5()
-            .rounded_full()
-            .bg(super::widgets::word_fill(green))
-            .text_color(super::widgets::tint_ink(green, theme))
-            .text_size(px(11.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child("运行中")
-    });
 
     // The one labeled action: what is done most with this kind of profile.
     let model_ = model.clone();
@@ -181,12 +168,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
                 .flex_1()
                 .min_w_0()
                 .gap_0p5()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(div().min_w_0().text_size(px(16.5)).font_weight(FontWeight::SEMIBOLD).truncate().child(name.clone()))
-                        .children(running),
-                )
+                .child(div().min_w_0().text_size(px(16.5)).font_weight(FontWeight::SEMIBOLD).truncate().child(name.clone()))
                 .child(source(m, profile, theme)),
         )
         .child(

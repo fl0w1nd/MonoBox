@@ -1,6 +1,6 @@
 //! The tray icon and its menu, made from [`app_state::tray::menu`]. The app keeps running here
-//! after its window is closed; quitting follows the saved action or the user's choice. Rows carry
-//! the app's icons.
+//! after its window is closed; quitting while the core runs asks first. Rows carry the app's
+//! icons.
 //!
 //! On macOS the menu is native, mirrored into muda's items: the header is a card of the status
 //! and the running core's figures, the switches and the modes are rows of controls that keep the

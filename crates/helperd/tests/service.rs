@@ -18,7 +18,7 @@ use lifecycle::proxy::Proxies;
 use lifecycle::service_settings::{Controller, Dict, NetworkService, SettingsStore, StoreError};
 use lifecycle::state_file::JsonFile;
 use lifecycle::supervisor::{Handle, Policy, Supervisor};
-use lifecycle::system_setting::{CoreStatus, SystemSettingsController};
+use lifecycle::system_setting::SystemSettingsController;
 use serde_json::json;
 use tokio_stream::StreamExt;
 
@@ -73,7 +73,7 @@ fn serve(dir: &Path, socket: &Path, owner: u32, binary: PathBuf) -> (Store, Hand
         dir,
         dir.join("core"),
     );
-    proxy.spawn(core.status(), |s| Some(CoreStatus::of(s)));
+    proxy.spawn(core.status());
     let record = EventLog::open(dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
     events::follow_core(record.clone(), core.status());
     events::follow_system_proxy(record.clone(), proxy.state());
@@ -137,8 +137,10 @@ async fn settled(client: &mut Client) -> proto::Status {
     }
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+/// Distinct free ports: each is held until all are picked.
+fn free_ports<const N: usize>() -> [u16; N] {
+    let held: [TcpListener; N] = std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").unwrap());
+    held.each_ref().map(|listener| listener.local_addr().unwrap().port())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -164,14 +166,18 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
 
     // The system proxy switch starts the core: the endpoint in the status reaches its API, and
     // the proxy inbound helperd added listens on the preferred port, next to the profile's own.
-    let (own, preferred) = (free_port(), free_port());
-    let overrides = proto::Overrides { proxy_port: preferred.into(), ..Default::default() };
+    // The API port and secret asked for are the endpoint's, and not repeated in the overrides.
+    let [own, preferred, api_port] = free_ports();
+    let overrides = proto::Overrides { proxy_port: preferred.into(), api_port: api_port.into(), api_secret: "secret-asked-for".into(), ..Default::default() };
     let status = apply(&mut client, proxy_on(profile(own), overrides.clone())).await;
     assert_eq!(status.state(), CoreState::Running);
     assert_eq!(status.desired_switches, Some(proto::Switches { system_proxy: true, tun: false }));
     assert_eq!(status.overrides.as_ref().unwrap().proxy_port, u32::from(preferred));
     assert!(TcpListener::bind(("127.0.0.1", preferred)).is_err(), "the core listens on the proxy port");
     let api = status.api.clone().unwrap();
+    assert_eq!((api.port, api.secret.as_str()), (u32::from(api_port), "secret-asked-for"));
+    let running = status.overrides.as_ref().unwrap();
+    assert_eq!((running.api_port, running.api_secret.as_str()), (0, ""));
     let version = core_client::version(api.port as u16, &api.secret, Duration::from_secs(1)).await.unwrap();
     assert_eq!(version.version, status.core_version);
 
@@ -248,8 +254,9 @@ async fn a_core_exit_is_recorded_once_acknowledged() {
     let _session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
     let mut recorded = client.watch_events(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(recorded.next().await.unwrap().unwrap().items, []);
-    let overrides = proto::Overrides { proxy_port: free_port().into(), api_port: free_port().into(), ..Default::default() };
-    let started = apply(&mut client, proxy_on(profile(free_port()), overrides)).await;
+    let [proxy_port, api_port, own] = free_ports();
+    let overrides = proto::Overrides { proxy_port: proxy_port.into(), api_port: api_port.into(), ..Default::default() };
+    let started = apply(&mut client, proxy_on(profile(own), overrides)).await;
 
     // SAFETY: plain kill(2) on the core this test started.
     unsafe { libc::kill(started.pid as i32, libc::SIGKILL) };
@@ -279,7 +286,8 @@ async fn acknowledged_failure_stays_cleared_after_the_gui_reconnects() {
 
     for _ in 0..2 {
         let session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
-        let overrides = proto::Overrides { proxy_port: free_port().into(), api_port: free_port().into(), ..Default::default() };
+        let [proxy_port, api_port] = free_ports();
+        let overrides = proto::Overrides { proxy_port: proxy_port.into(), api_port: api_port.into(), ..Default::default() };
         let failed = apply(&mut client, proxy_on(profile.clone(), overrides)).await;
         let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
         assert_eq!(statuses.next().await.unwrap().unwrap(), failed);

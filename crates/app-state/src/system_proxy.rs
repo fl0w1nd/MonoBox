@@ -4,18 +4,23 @@ use helper_api::proto;
 use lifecycle::events::{self, Event, EventLog};
 use lifecycle::service_settings::{JournalStore, SettingsStore};
 use lifecycle::supervisor::CoreState;
-use lifecycle::system_setting::{CoreStatus, SystemSettingsController};
+use lifecycle::system_setting::{CoreStatus, RECONCILE_INTERVAL, SystemSettingsController};
 use lifecycle::wininet::{ProxySpec, WinInet};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
+use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::helper::Connection;
 
 #[cfg(windows)]
 mod windows;
 
+/// How often the restore of what a previous run left is tried again until it succeeds.
+const RESTORE_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+
 pub(crate) struct LocalProxy {
-    shutdown: watch::Sender<bool>,
+    /// The end asked for: with the final restore (`true`) or without.
+    shutdown: watch::Sender<Option<bool>>,
     finished: watch::Receiver<Option<Result<(), String>>>,
     /// Problems of the system proxy this process manages.
     record: EventLog,
@@ -35,7 +40,13 @@ impl LocalProxy {
         Self::start(runtime, setting, EventLog::open(dir.join("events.json"), None), connection, state)
     }
 
-    /// Records `setting`'s problems in `record` until the final restore, then closes it.
+    /// One task owns every write to the system proxy, in order: the restore of what a previous run
+    /// left, tried every second until it succeeds or helperd is first seen connected; reconciling
+    /// with each status helperd publishes, and every [`RECONCILE_INTERVAL`] to cover new services,
+    /// nothing while not connected; and the final restore, only on [`LocalProxy::restore`]. On
+    /// [`LocalProxy::leave`], once dropped, or once the connection ends, nothing more is written
+    /// and the system proxy stays as it is. Either way `setting`'s problems are recorded in
+    /// `record` until the end, then it is closed.
     fn start<S, J>(
         runtime: &Handle,
         setting: SystemSettingsController<WinInet, S, J>,
@@ -47,58 +58,71 @@ impl LocalProxy {
         S: SettingsStore + Send + 'static,
         J: JournalStore<ProxySpec> + Send + 'static,
     {
-        let (shutdown, mut stopping) = watch::channel(false);
+        let (shutdown, mut stopping) = watch::channel(None);
         let (finished_tx, finished) = watch::channel(None);
         let recorded = record.clone();
         runtime.spawn(async move {
             let recording = events::follow_system_proxy(recorded.clone(), setting.state());
-            let mut restore_failed = setting.restore().is_some();
-            let mut states = setting.state();
-            state.send_replace(Some(proxy_state(&states.borrow_and_update())));
-            let connected = loop {
-                if matches!(*connection.borrow_and_update(), Connection::Connected { .. }) {
-                    break true;
-                }
-                tokio::select! {
-                    biased;
-                    _ = stopping.wait_for(|stop| *stop) => break false,
-                    changed = connection.changed() => {
-                        if changed.is_err() { break false; }
-                    },
-                    _ = tokio::time::sleep(std::time::Duration::from_secs(1)), if restore_failed => {
-                        restore_failed = setting.restore().is_some();
-                        state.send_replace(Some(proxy_state(&states.borrow_and_update())));
-                    },
-                }
+            let states = setting.state();
+            let publish = || {
+                let current = Some(proxy_state(&states.borrow()));
+                state.send_if_modified(|published| {
+                    let changed = *published != current;
+                    *published = current;
+                    changed
+                });
             };
-            if connected {
-                let mut reconcile = setting.spawn(connection, core_status);
-                let ended = loop {
-                    state.send_replace(Some(proxy_state(&states.borrow_and_update())));
+            let requested = 'run: {
+                if let Some(requested) = ended(&stopping, &connection) {
+                    break 'run requested;
+                }
+                let mut restore_pending = setting.restore().is_some();
+                let mut retry = tokio::time::interval_at(Instant::now() + RESTORE_RETRY, RESTORE_RETRY);
+                retry.set_missed_tick_behavior(MissedTickBehavior::Delay);
+                let mut cover = tokio::time::interval_at(Instant::now() + RECONCILE_INTERVAL, RECONCILE_INTERVAL);
+                cover.set_missed_tick_behavior(MissedTickBehavior::Delay);
+                let (mut seen_connected, mut retry_due) = (false, false);
+                loop {
+                    if let Some(requested) = ended(&stopping, &connection) {
+                        break 'run requested;
+                    }
+                    let (connected, status) = {
+                        let current = connection.borrow_and_update();
+                        (matches!(*current, Connection::Connected { .. }), core_status(&current))
+                    };
+                    seen_connected |= connected;
+                    if let Some(status) = status {
+                        setting.reconcile(&status);
+                    }
+                    if retry_due {
+                        retry_due = false;
+                        if restore_pending && !seen_connected {
+                            restore_pending = setting.restore().is_some();
+                        }
+                    }
+                    publish();
+                    // Each branch only wakes the loop; its top acts on the latest connection, after
+                    // checking that the task has not ended.
                     tokio::select! {
                         biased;
-                        _ = stopping.wait_for(|stop| *stop) => break false,
-                        _ = &mut reconcile => break true,
-                        changed = states.changed() => {
-                            if changed.is_err() {
-                                break false;
-                            }
-                        },
+                        _ = stopping.changed() => {}
+                        _ = retry.tick(), if restore_pending && !seen_connected => retry_due = true,
+                        _ = connection.changed() => {}
+                        _ = cover.tick() => {}
                     }
-                };
-                if !ended {
-                    reconcile.abort();
-                    let _ = reconcile.await;
                 }
-            }
+            };
             recording.abort();
             let _ = recording.await;
-            let result = setting.restore().map_or(Ok(()), Err);
+            let result = if requested { setting.restore().map_or(Ok(()), Err) } else { Ok(()) };
             // A failure of the final restore outlives this process.
             events::record_system_proxy(&recorded, &setting.state().borrow());
             recorded.close();
-            state.send_replace(Some(proxy_state(&setting.state().borrow())));
-            finished_tx.send_replace(Some(result));
+            publish();
+            // Answers `restore` and `leave`; with neither asked, no one waits.
+            if stopping.borrow().is_some() {
+                finished_tx.send_replace(Some(result));
+            }
         });
         Self { shutdown, finished, record }
     }
@@ -110,13 +134,33 @@ impl LocalProxy {
 
     /// Stops reconciliation before restoring, so a queued status cannot apply the proxy again.
     pub(crate) fn restore(&self) -> impl Future<Output = Result<(), String>> + Send + 'static {
+        self.end(true)
+    }
+
+    /// Stops reconciliation and leaves the system proxy as it is; resolves once the events are
+    /// recorded.
+    pub(crate) fn leave(&self) -> impl Future<Output = Result<(), String>> + Send + 'static {
+        self.end(false)
+    }
+
+    fn end(&self, restore: bool) -> impl Future<Output = Result<(), String>> + Send + 'static {
         let shutdown = self.shutdown.clone();
         let mut finished = self.finished.clone();
         async move {
-            shutdown.send_replace(true);
+            // The first end asked for is the one taken.
+            shutdown.send_if_modified(|end| end.is_none() && end.insert(restore) == &restore);
             finished.wait_for(|result| result.is_some()).await.map_err(|_| "系统代理恢复任务已结束".to_owned())?.as_ref().unwrap().clone()
         }
     }
+}
+
+/// Whether the task ends, and with the final restore: as [`LocalProxy::restore`] or
+/// [`LocalProxy::leave`] asked; without it once [`LocalProxy`] is dropped or the connection ends.
+fn ended(stopping: &watch::Receiver<Option<bool>>, connection: &watch::Receiver<Connection>) -> Option<bool> {
+    if let Some(restore) = *stopping.borrow() {
+        return Some(restore);
+    }
+    (stopping.has_changed().is_err() || connection.has_changed().is_err()).then_some(false)
 }
 
 fn proxy_state(state: &lifecycle::system_setting::SettingState) -> proto::SystemProxyState {
@@ -230,10 +274,18 @@ mod tests {
         }
     }
 
+    /// Fails writes while `failing`; counts reads.
+    #[derive(Clone)]
     struct FailingStore {
         store: Store,
         failing: Arc<std::sync::atomic::AtomicBool>,
         reads: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl FailingStore {
+        fn new(store: &Store) -> Self {
+            Self { store: store.clone(), failing: Arc::new(true.into()), reads: Default::default() }
+        }
     }
 
     impl SettingsStore for FailingStore {
@@ -252,16 +304,16 @@ mod tests {
 
     #[tokio::test]
     async fn startup_restore_retries_without_a_helper_connection_and_stops_after_success() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::atomic::Ordering;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("proxy-journal.json");
         let original = json!({"flags": 1, "server": "", "bypass": "intranet"}).as_object().unwrap().clone();
         let store = Store(Arc::new(Mutex::new(original.clone())));
         Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)).enable(&ProxySpec { port: 2080 }).unwrap();
-        let failing = Arc::new(AtomicBool::new(true));
-        let reads = Arc::new(AtomicUsize::new(0));
-        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(FailingStore { store: store.clone(), failing: failing.clone(), reads: reads.clone() }, JsonFile::new(&path)));
+        let failing_store = FailingStore::new(&store);
+        let (failing, reads) = (failing_store.failing.clone(), failing_store.reads.clone());
+        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(failing_store, JsonFile::new(&path)));
         let (_connection_tx, connection) = watch::channel(Connection::Unreachable("断开".into()));
         let (state_tx, mut state) = watch::channel(None);
         let local = LocalProxy::start(&Handle::current(), setting, EventLog::open(dir.path().join("events.json"), None), connection, state_tx);
@@ -276,6 +328,74 @@ mod tests {
         assert_eq!(reads.load(Ordering::SeqCst), restored_reads);
         local.restore().await.unwrap();
         assert!(local.events().borrow().is_empty(), "a failure that cleared within its grace");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn startup_restore_ends_once_helperd_is_seen_connected() {
+        use std::sync::atomic::Ordering;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("proxy-journal.json");
+        let store = Store(Arc::new(Mutex::new(json!({"flags": 1}).as_object().unwrap().clone())));
+        Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)).enable(&ProxySpec { port: 2080 }).unwrap();
+        let failing = FailingStore::new(&store);
+        let reads = failing.reads.clone();
+        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(failing, JsonFile::new(&path)));
+        let (connection_tx, connection) = watch::channel(Connection::Unreachable("断开".into()));
+        let (state_tx, mut state) = watch::channel(None);
+        let _local = LocalProxy::start(&Handle::current(), setting, EventLog::open(dir.path().join("events.json"), None), connection, state_tx);
+        state.wait_for(|s| s.as_ref().is_some_and(|s| !s.error.is_empty())).await.unwrap();
+        let first = reads.load(Ordering::SeqCst);
+        // Statuses arriving faster than the retry do not hold it off.
+        for _ in 0..5 {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            connection_tx.send_replace(Connection::Unreachable("断开".into()));
+        }
+        assert!(reads.load(Ordering::SeqCst) > first, "retried while helperd is unknown");
+        connection_tx.send_replace(connected(proto::CoreState::Stopped, 1));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        connection_tx.send_replace(Connection::Unreachable("断开".into()));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let after = reads.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(reads.load(Ordering::SeqCst), after, "the status decides once helperd was connected");
+        assert!(path.exists());
+    }
+
+    /// Ends without writing on `leave`, once `LocalProxy` is dropped, or once the connection is
+    /// dropped, even with a status still unread; the events are closed each time.
+    #[tokio::test]
+    async fn ended_without_restore_leaves_the_proxy() {
+        for end in ["leave", "drop", "disconnect"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("proxy-journal.json");
+            let store = Store(Arc::new(Mutex::new(Dict::new())));
+            let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)));
+            let (connection_tx, connection) = watch::channel(connected(proto::CoreState::Running, 1));
+            let (state_tx, mut state) = watch::channel(None);
+            let events = dir.path().join("events.json");
+            let local = LocalProxy::start(&Handle::current(), setting, EventLog::open(events.clone(), None), connection, state_tx);
+            settled(&mut state, true).await;
+            let Connection::Connected { mut status, version } = connected(proto::CoreState::Running, 2) else { unreachable!() };
+            status.overrides.as_mut().unwrap().proxy_port = 3080;
+            connection_tx.send_replace(Connection::Connected { status, version });
+            match end {
+                "leave" => local.leave().await.unwrap(),
+                "drop" => {
+                    drop(local);
+                    tokio::time::timeout(Duration::from_secs(2), connection_tx.closed()).await.unwrap();
+                }
+                _ => {
+                    drop(connection_tx);
+                    tokio::time::timeout(Duration::from_secs(2), async { while state.changed().await.is_ok() {} }).await.unwrap();
+                    assert!(local.restore().await.is_err(), "no final restore once the task ended");
+                }
+            }
+            assert_eq!(store.0.lock().unwrap()["server"], "127.0.0.1:2080", "{end}");
+            assert!(path.exists(), "{end}");
+            let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&events).unwrap()).unwrap();
+            assert_eq!(saved["clean_shutdown"], true, "{end}");
+        }
     }
 
     async fn settled(state: &mut watch::Receiver<Option<proto::SystemProxyState>>, expected: bool) {

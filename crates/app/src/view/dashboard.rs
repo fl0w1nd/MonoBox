@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 
 use app_state::core::connections::TopBy;
-use app_state::core::{Group, Item, Modes, Provider, Rate, Traffic};
+use app_state::core::{Group, Item, Modes, Provider, Rate};
 use app_state::subscription::{Standing, SubscriptionInfo};
 use app_state::dashboard::{self, Card, GAP, LanAddress, SourceFact, SourceSummary};
 use app_state::profiles::Profile;
@@ -124,37 +124,30 @@ impl Columns {
     }
 }
 
-pub fn dashboard(model: &Entity<Model>, m: &Model, traffic: Option<Traffic>, ui: Ui, theme: &Theme, window: &Window, cx: &Context<MainView>) -> AnyElement {
+pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window: &Window, cx: &Context<MainView>) -> AnyElement {
     let ruler = Ruler { window, font: window.text_style().font() };
     let fixed = Columns::new(&ruler);
     let rows = dashboard::rows(&m.runtime, m.selected_profile().is_some());
 
-    let render = |which: Card, width: f32, height: f32| -> Stateful<Div> {
-        match which {
-            Card::Upload => match traffic {
-                Some(t) => rate_card("upload", "upload-chart", AppIcon::Upload, up_color(), "上传", t.up, t.up_total, |r| r.up, &m.runtime.history, theme),
-                None => card(theme).id("upload"),
-            },
-            Card::Download => match traffic {
-                Some(t) => rate_card("download", "download-chart", AppIcon::Download, down_color(), "下载", t.down, t.down_total, |r| r.down, &m.runtime.history, theme),
-                None => card(theme).id("download"),
-            },
+    let traffic = m.runtime.traffic;
+    // `rows` lists a card only when what it shows is in `m`; each `?` below reads the same value.
+    let render = |which: Card, width: f32, height: f32| -> Option<Stateful<Div>> {
+        Some(match which {
+            Card::Upload => {
+                let t = traffic?;
+                rate_card("upload", "upload-chart", AppIcon::Upload, up_color(), "上传", t.up, t.up_total, |r| r.up, &m.runtime.history, theme)
+            }
+            Card::Download => {
+                let t = traffic?;
+                rate_card("download", "download-chart", AppIcon::Download, down_color(), "下载", t.down, t.down_total, |r| r.down, &m.runtime.history, theme)
+            }
             Card::Groups => groups_card(model, &m.runtime.groups, ui.groups_scroll, theme, cx),
-            Card::Lan => match m.running_overrides() {
-                Some(running) => lan_card(model, m, running, theme),
-                None => card(theme).id("lan-card"),
-            },
-            Card::Profile => match m.selected_profile() {
-                Some(profile) => profile_card(model, m, profile, ui.provider, ui.providers_scroll, theme, cx),
-                None => card(theme).id("profile-card"),
-            },
-            Card::Mode => match &m.runtime.modes {
-                Some(modes) => mode_card(model, modes, width, ui.mode_focus, theme, cx),
-                None => card(theme).id("mode-card"),
-            },
+            Card::Lan => lan_card(model, m, m.running_overrides()?, theme),
+            Card::Profile => profile_card(model, m, m.selected_profile()?, ui.provider, ui.providers_scroll, theme, cx),
+            Card::Mode => mode_card(model, m.runtime.modes.as_ref()?, width, ui.mode_focus, theme, cx),
             Card::System => system_card(traffic.map(|t| t.memory), process::resident_memory_bytes(), theme),
             Card::Top => top_card(m, ui.top_by, height, fixed, theme, cx),
-        }
+        })
     };
     v_flex()
         .flex_shrink_0()
@@ -165,7 +158,7 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, traffic: Option<Traffic>, ui:
                 .flex_shrink_0()
                 .h(px(row.height))
                 .gap(px(GAP))
-                .children(row.cards.iter().zip(widths).map(|(&(which, _), width)| render(which, width, row.height).flex_shrink_0().w(px(width)).h_full()))
+                .children(row.cards.iter().zip(widths).filter_map(|(&(which, _), width)| Some(render(which, width, row.height)?.flex_shrink_0().w(px(width)).h_full())))
         }))
         .into_any_element()
 }

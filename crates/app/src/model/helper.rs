@@ -1,5 +1,5 @@
 use app_state::installer;
-use app_state::profiles::{MenuBarRate, Overrides, QuitAction};
+use app_state::profiles::{MenuBarRate, Overrides};
 use gpui_kit::Context;
 
 use super::{HelperAction, Model, blocking};
@@ -41,14 +41,9 @@ impl Model {
         .detach();
     }
 
-    /// What quitting does now: stop the core (`Some(true)`), keep it running (`Some(false)`), or
-    /// ask (`None`). With no core running there is nothing to keep.
-    pub fn quit_choice(&self) -> Option<bool> {
-        app_state::profiles::quit_choice(self.quitting, self.is_starting_or_running(), self.settings.quit)
-    }
-
-    pub fn set_quit_action(&mut self, action: QuitAction, cx: &mut Context<Self>) {
-        self.update_settings(|s| s.quit = action, cx);
+    /// Whether quitting asks first: the core runs, and no quit is under way.
+    pub fn quit_asks(&self) -> bool {
+        !self.quitting && self.is_starting_or_running()
     }
 
     pub fn set_menu_bar_rate(&mut self, rate: MenuBarRate, cx: &mut Context<Self>) {
@@ -59,20 +54,26 @@ impl Model {
         self.update_settings(|s| s.tray_selection = on, cx);
     }
 
-    /// With `stop` while connected, quits once the core has stopped and the system settings are
-    /// restored; the switches stay with helperd for the next launch. A failed stop keeps the app
-    /// open with the error. Otherwise quits at once and leaves the core and the system proxy as
-    /// they are.
-    pub fn quit(&mut self, stop: bool, cx: &mut Context<Self>) {
+    /// While connected, quits once the core has stopped and the system settings are restored;
+    /// the switches stay with helperd for the next launch. A failed stop keeps the app open with
+    /// the error. While not connected, quits leaving the system proxy as it is.
+    pub fn quit(&mut self, cx: &mut Context<Self>) {
         if self.quitting {
             return;
         }
-        if !stop || !self.connected() {
-            tracing::info!(stop, connected = self.connected(), "quitting without stopping the core");
-            cx.quit();
+        self.quitting = true;
+        if !self.connected() {
+            tracing::info!("quitting while not connected to the helper");
+            let leave = self.helper.leave_system_proxy();
+            cx.spawn(async move |_, cx| {
+                if let Err(error) = leave.await {
+                    tracing::error!(%error, "ending the system proxy task before quit failed");
+                }
+                cx.update(crate::quit_app);
+            })
+            .detach();
             return;
         }
-        self.quitting = true;
         self.message = None;
         cx.notify();
         let call = self.helper.stop_core();
@@ -85,7 +86,7 @@ impl Model {
                 tracing::error!(%error, "restoring system proxy before quit failed");
             }
             this.update(cx, |m, cx| match result {
-                Ok(_) => cx.quit(),
+                Ok(_) => crate::quit_app(cx),
                 Err(error) => {
                     m.quitting = false;
                     m.fail("退出", error);

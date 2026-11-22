@@ -179,8 +179,8 @@ impl Helper {
     }
 
     /// Stops the core and keeps the switches, for quitting; resolves once the core is down and
-    /// helperd has restored its system settings or failed to, or at once while not connected. Nothing is sent
-    /// after it succeeds.
+    /// helperd has restored its system settings or failed to. Queued behind the requests before
+    /// it, and fails if not connected when its turn comes. Nothing is sent after it succeeds.
     pub fn stop_core(&self) -> impl Future<Output = Result<(), String>> + 'static {
         self.command(|reply| Command::StopCore { reply })
     }
@@ -189,6 +189,15 @@ impl Helper {
     pub fn restore_system_proxy(&self) -> impl Future<Output = Result<(), String>> + 'static {
         #[cfg(windows)]
         return self.local_proxy.restore();
+        #[cfg(not(windows))]
+        return async { Ok(()) };
+    }
+
+    /// Leaves the user-session system proxy as it is before the GUI quits, with its events
+    /// recorded.
+    pub fn leave_system_proxy(&self) -> impl Future<Output = Result<(), String>> + 'static {
+        #[cfg(windows)]
+        return self.local_proxy.leave();
         #[cfg(not(windows))]
         return async { Ok(()) };
     }

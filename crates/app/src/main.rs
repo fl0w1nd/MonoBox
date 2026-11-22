@@ -4,6 +4,8 @@
 
 mod assets;
 mod model;
+#[cfg(target_os = "macos")]
+mod terminate;
 mod tray;
 mod view;
 
@@ -72,7 +74,7 @@ fn install_macos_menus(cx: &mut App) {
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &Quit, cx| match cx.try_global::<AppModel>().map(|m| m.0.clone()) {
         Some(model) => request_quit(model, cx),
-        None => cx.quit(),
+        None => quit_app(cx),
     });
     cx.bind_keys([
         KeyBinding::new("cmd-h", Hide, None),
@@ -110,11 +112,17 @@ pub(crate) fn main_window(cx: &App) -> Option<AnyWindowHandle> {
     cx.windows().contains(&window).then_some(window)
 }
 
-/// Quits as the setting says, or with the core running and the setting asking, shows the window
-/// with the quit dialog.
+/// Ends the application; the end of every quit.
+pub(crate) fn quit_app(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    terminate::allow();
+    cx.quit();
+}
+
+/// Quits, or with the core running, shows the window with the quit dialog.
 pub fn request_quit(model: Entity<Model>, cx: &mut App) {
-    if let Some(stop) = model.read(cx).quit_choice() {
-        model.update(cx, |m, cx| m.quit(stop, cx));
+    if !model.read(cx).quit_asks() {
+        model.update(cx, |m, cx| m.quit(cx));
         return;
     }
     show_window(model.clone(), cx);
@@ -197,6 +205,8 @@ fn main() {
         // Closing the window leaves the application running in the tray.
         cx.set_quit_mode(QuitMode::Explicit);
         install_menus(cx);
+        #[cfg(target_os = "macos")]
+        terminate::install(cx);
         view::init(cx);
         let model = cx.new(|cx| Model::new(helper, core, profiles, downloader, last_panic.as_deref(), cx));
         let tray = tray::install(model.clone(), cx);

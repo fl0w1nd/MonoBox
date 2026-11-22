@@ -31,6 +31,7 @@ impl Row {
 /// The overview's rows: the traffic and the groups; LAN access, the system and the mode; the
 /// profile with its node sources, and the ranking. Each row has a fixed height and its cards fixed
 /// shares; a card without anything to show leaves its row, and the others share its width.
+/// `profile`: a profile is selected.
 pub fn rows(snapshot: &Snapshot, profile: bool) -> Vec<Row> {
     let row = |height: f32, cards: &[(Card, f32)]| Row {
         height,
@@ -47,7 +48,7 @@ pub fn rows(snapshot: &Snapshot, profile: bool) -> Vec<Row> {
 }
 
 /// Whether `card` has anything to show: the rate cards need a traffic sample, the mode card
-/// routing modes, the groups card proxy groups, the profile card a selected profile (`profile`).
+/// routing modes, the groups card proxy groups, the profile card a selected profile.
 fn available(card: Card, snapshot: &Snapshot, profile: bool) -> bool {
     match card {
         Card::Mode => snapshot.modes.is_some(),
