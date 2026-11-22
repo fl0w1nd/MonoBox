@@ -323,12 +323,16 @@ impl Core {
         async move { call.await.map(drop) }
     }
 
-    /// Empties the core's log buffer too, so it stays empty after a reconnect. The lines go at
-    /// once, without waiting for the core's reset.
+    /// Empties the core's log buffer, then the lines here once the core has done so. The log
+    /// stream's reset clears them too; the core drops it when the stream falls behind.
     pub fn clear_logs(&self) -> impl Future<Output = Result<(), String>> + 'static {
-        self.shared.logs.send_modify(Logs::clear);
         let call = self.call(|mut c| async move { c.clear_logs(()).await });
-        async move { call.await.map(drop) }
+        let shared = self.shared.clone();
+        async move {
+            call.await?;
+            shared.logs.send_modify(Logs::clear);
+            Ok(())
+        }
     }
 
     pub fn select(&self, group: String, item: String) -> impl Future<Output = Result<(), String>> + 'static {
@@ -363,30 +367,11 @@ impl Core {
         async move { call.await.map(drop) }
     }
 
-    /// Tests each node with at most eight requests in flight; streams supply the delays.
+    /// Tests each node; streams supply the delays.
     pub fn test_nodes(&self, key: String, tags: Vec<String>) -> impl Future<Output = Result<(), String>> + 'static {
         let shared = self.shared.clone();
         shared.retest(&key, &tags.iter().cloned().collect());
-        let call = self.call(move |client| async move {
-            let mut tags = tags.into_iter();
-            let mut tasks = tokio::task::JoinSet::new();
-            let mut error = None;
-            loop {
-                while tasks.len() < 8 {
-                    let Some(tag) = tags.next() else { break };
-                    let mut client = client.clone();
-                    tasks.spawn(async move { client.url_test(proto::UrlTestRequest { outbound_tag: tag }).await });
-                }
-                let Some(result) = tasks.join_next().await else { break };
-                if let Err(status) = result.map_err(|e| tonic::Status::internal(e.to_string())).and_then(|r| r) {
-                    error.get_or_insert(status);
-                }
-            }
-            match error {
-                Some(error) => Err(error),
-                None => Ok(tonic::Response::new(())),
-            }
-        });
+        let call = self.call(move |client| url_test_each(client, tags));
         async move {
             let result = call.await;
             shared.snapshot.send_modify(|s| { s.testing.remove(&key); });
@@ -399,26 +384,7 @@ impl Core {
         let shared = self.shared.clone();
         let (urltests, leaves, retested) = groups::plan_test_all(&shared.snapshot.borrow().groups);
         shared.retest(groups::ALL_GROUPS_TEST, &retested);
-        let call = self.call(move |client| async move {
-            let mut tags = urltests.into_iter().chain(leaves);
-            let mut tasks = tokio::task::JoinSet::new();
-            let mut error = None;
-            loop {
-                while tasks.len() < 8 {
-                    let Some(tag) = tags.next() else { break };
-                    let mut client = client.clone();
-                    tasks.spawn(async move { client.url_test(proto::UrlTestRequest { outbound_tag: tag }).await });
-                }
-                let Some(result) = tasks.join_next().await else { break };
-                if let Err(status) = result.map_err(|e| tonic::Status::internal(e.to_string())).and_then(|r| r) {
-                    error.get_or_insert(status);
-                }
-            }
-            match error {
-                Some(error) => Err(error),
-                None => Ok(tonic::Response::new(())),
-            }
-        });
+        let call = self.call(move |client| url_test_each(client, urltests.into_iter().chain(leaves)));
         async move {
             let result = call.await;
             shared.snapshot.send_modify(|s| {
@@ -507,6 +473,28 @@ impl Core {
             sender.send_modify(|s| s.end(result.err()));
         });
         Live { state, task: task.abort_handle() }
+    }
+}
+
+/// Tests each of `tags` with at most eight requests in flight; the first error, after all ran.
+async fn url_test_each(client: core_client::Client, tags: impl IntoIterator<Item = String>) -> Result<tonic::Response<()>, tonic::Status> {
+    let mut tags = tags.into_iter();
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut error = None;
+    loop {
+        while tasks.len() < 8 {
+            let Some(tag) = tags.next() else { break };
+            let mut client = client.clone();
+            tasks.spawn(async move { client.url_test(proto::UrlTestRequest { outbound_tag: tag }).await });
+        }
+        let Some(result) = tasks.join_next().await else { break };
+        if let Err(status) = result.map_err(|e| tonic::Status::internal(e.to_string())).and_then(|r| r) {
+            error.get_or_insert(status);
+        }
+    }
+    match error {
+        Some(error) => Err(error),
+        None => Ok(tonic::Response::new(())),
     }
 }
 
@@ -1237,6 +1225,16 @@ mod tests {
         assert_eq!(snapshot.groups[0].items[0].delay, None);
         assert_eq!(snapshot.providers[0].items[0].delay, None);
         assert_eq!(snapshot.outbounds[0].delay, None);
+    }
+
+    #[tokio::test]
+    async fn clearing_without_a_connected_core_keeps_the_lines() {
+        let (_connection_tx, connection) = watch::channel(Connection::Connecting);
+        let core = Core::spawn(&tokio::runtime::Handle::current(), connection);
+        let line = proto::log::Message { level: proto::LogLevel::Info as i32, message: "kept".into() };
+        core.shared.logs.send_modify(|l| l.apply(proto::Log { reset: true, messages: vec![line] }));
+        assert!(core.clear_logs().await.is_err());
+        assert_eq!(core.logs().borrow().lines().len(), 1);
     }
 
     fn connected(state: CoreState, api: Option<helper_proto::ApiEndpoint>) -> Connection {
