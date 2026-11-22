@@ -132,33 +132,25 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
     move |source| Error::Io { path: path.to_owned(), source }
 }
 
+/// Each field missing from the file takes its default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     /// The profile a switch starts the core with.
     pub selected_profile_id: Option<ProfileId>,
     /// The local proxy (the inbound helperd adds for the system proxy), the `api` service and the
     /// tun inbound, as every start sets them. Ports 0: the defaults.
-    #[serde(default)]
     pub overrides: Overrides,
     /// What quitting with the core running does.
-    #[serde(default)]
     pub quit: QuitAction,
     /// What the macOS menu bar shows beside the icon while the core runs.
-    #[serde(default)]
     pub menu_bar_rate: MenuBarRate,
     /// The tray menu's outbound group rows show their selected node.
-    #[serde(default = "yes")]
     pub tray_selection: bool,
     /// Windows: Explorer's menu offers to send files with Taildrop.
-    #[serde(default = "yes")]
     pub taildrop_menu: bool,
     /// Events that ended by then (unix ms) have been listed.
-    #[serde(default)]
     pub events_seen: i64,
-}
-
-fn yes() -> bool {
-    true
 }
 
 impl Default for Settings {
@@ -985,6 +977,20 @@ mod tests {
             assert_eq!(remote.next_update(None), None);
             assert_eq!(remote.next_update(Some(30 * minute)), None);
         }
+    }
+
+    #[test]
+    fn settings_missing_fields_take_their_defaults_and_keep_the_rest() {
+        let settings: Settings = serde_json::from_str(
+            r#"{"selected":"x","overrides":{"proxy_port":2080,"proxy_lan":true,"api":{"port":9091,"secret":"s","lan":true},"tun":{"strict_route":false}},"quit":"keep","tray_selection":false}"#,
+        )
+        .unwrap();
+        let mut expected = Settings { quit: QuitAction::Keep, tray_selection: false, ..Settings::default() };
+        expected.overrides.proxy_port = 2080;
+        expected.overrides.api.port = 9091;
+        expected.overrides.api.secret = "s".into();
+        expected.overrides.tun.strict_route = false;
+        assert_eq!(settings, expected);
     }
 
     #[test]

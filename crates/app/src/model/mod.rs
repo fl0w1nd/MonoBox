@@ -183,10 +183,10 @@ impl Model {
             }
             m.tailscale = t;
         });
-        let (settings, unreadable) = match profiles.settings() {
-            Ok(settings) => (settings, None),
-            Err(error) => (Settings::default(), Some(error)),
-        };
+        let settings = profiles.settings().unwrap_or_else(|error| {
+            tracing::warn!(%error, "settings not readable; using the defaults");
+            Settings::default()
+        });
         let mut model = Self {
             connection: helper.connection().borrow().clone(),
             proxy: None,
@@ -225,9 +225,6 @@ impl Model {
             events: Events::default(),
             last_panic: last_panic.and_then(app_state::last_panic::parse),
         };
-        if let Some(error) = unreadable {
-            model.fail("读取设置", error);
-        }
         // Kept from the first launch on, so a dashboard keeps working across starts.
         if model.settings.overrides.api.secret.is_empty() {
             model.update_settings(|s| s.overrides.api.secret = app_state::profiles::new_secret(), cx);

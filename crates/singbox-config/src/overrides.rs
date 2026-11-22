@@ -12,16 +12,17 @@ pub const DEFAULT_API_PORT: u16 = 9090;
 /// `api` service and the tun inbound. With the ports preferred (0: the default) in an Apply, as
 /// bound in a status.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Overrides {
     pub proxy_port: u16,
     /// Listen on every interface, not only 127.0.0.1.
     pub allow_lan: bool,
     pub api: ApiOverrides,
-    #[serde(default)]
     pub tun: TunOverrides,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ApiOverrides {
     pub port: u16,
     /// Empty: helperd makes one up.
