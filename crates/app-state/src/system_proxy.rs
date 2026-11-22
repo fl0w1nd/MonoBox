@@ -3,8 +3,8 @@
 use helper_api::proto;
 use lifecycle::events::{self, Event, EventLog};
 use lifecycle::service_settings::{JournalStore, SettingsStore};
-use lifecycle::supervisor::{CoreState, Status, Switches};
-use lifecycle::system_setting::SystemSettingsController;
+use lifecycle::supervisor::CoreState;
+use lifecycle::system_setting::{CoreStatus, SystemSettingsController};
 use lifecycle::wininet::{ProxySpec, WinInet};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -55,15 +55,15 @@ impl LocalProxy {
             let mut restore_failed = setting.restore().is_some();
             let mut states = setting.state();
             state.send_replace(Some(proxy_state(&states.borrow_and_update())));
-            let initial = loop {
-                if let Some(current) = reconcile_status(&connection.borrow_and_update()) {
-                    break Some(current);
+            let connected = loop {
+                if matches!(*connection.borrow_and_update(), Connection::Connected { .. }) {
+                    break true;
                 }
                 tokio::select! {
                     biased;
-                    _ = stopping.wait_for(|stop| *stop) => break None,
+                    _ = stopping.wait_for(|stop| *stop) => break false,
                     changed = connection.changed() => {
-                        if changed.is_err() { break None; }
+                        if changed.is_err() { break false; }
                     },
                     _ = tokio::time::sleep(std::time::Duration::from_secs(1)), if restore_failed => {
                         restore_failed = setting.restore().is_some();
@@ -71,29 +71,25 @@ impl LocalProxy {
                     },
                 }
             };
-            if let Some(initial) = initial {
-                let (status_tx, status) = watch::channel(initial);
-                let reconcile = setting.spawn(status);
-                loop {
+            if connected {
+                let mut reconcile = setting.spawn(connection, core_status);
+                let ended = loop {
                     state.send_replace(Some(proxy_state(&states.borrow_and_update())));
                     tokio::select! {
                         biased;
-                        _ = stopping.wait_for(|stop| *stop) => break,
-                        changed = connection.changed() => {
-                            if changed.is_err() {
-                                break;
-                            }
-                            update_status(&status_tx, &connection.borrow_and_update());
-                        }
+                        _ = stopping.wait_for(|stop| *stop) => break false,
+                        _ = &mut reconcile => break true,
                         changed = states.changed() => {
                             if changed.is_err() {
-                                break;
+                                break false;
                             }
                         },
                     }
+                };
+                if !ended {
+                    reconcile.abort();
+                    let _ = reconcile.await;
                 }
-                reconcile.abort();
-                let _ = reconcile.await;
             }
             recording.abort();
             let _ = recording.await;
@@ -127,34 +123,20 @@ fn proxy_state(state: &lifecycle::system_setting::SettingState) -> proto::System
     proto::SystemProxyState { applied: state.applied.clone(), error: state.error.clone().unwrap_or_default(), overwritten: state.overwritten.clone(), settled: state.settled }
 }
 
-/// Updates connected status and preserves the last known intent across disconnects.
-fn update_status(status: &watch::Sender<Status>, connection: &Connection) {
-    match reconcile_status(connection) {
-        Some(current) => { status.send_replace(current); }
-        None => status.send_modify(|current| current.state = CoreState::Stopped),
-    }
-}
-
-/// Copies connected status; a disconnect leaves the last known intent in the status watch.
-fn reconcile_status(connection: &Connection) -> Option<Status> {
-    let mut status = Status {
-        state: CoreState::Stopped,
-        desired_switches: Switches::OFF,
-        invocation_id: 0,
-        switch_request_count: 0,
-        overrides: None,
-        endpoint: None,
-        core_version: None,
-        pid: None,
-        tun: None,
-        last_exit: None,
-        last_error: None,
-        exited_unexpectedly: false,
-    };
-    let Connection::Connected { status: source, .. } = connection else {
+/// What reconciling reads from helperd's status; `None` while it is unknown: not connected, or
+/// with overrides that are not valid.
+fn core_status(connection: &Connection) -> Option<CoreStatus> {
+    let Connection::Connected { status, .. } = connection else {
         return None;
     };
-    status.state = match source.state() {
+    let overrides = match status.overrides.clone().map(TryInto::try_into).transpose() {
+        Ok(overrides) => overrides,
+        Err(error) => {
+            tracing::warn!(%error, "invalid overrides in the helper status");
+            return None;
+        }
+    };
+    let state = match status.state() {
         proto::CoreState::Stopped => CoreState::Stopped,
         proto::CoreState::CheckingConfig => CoreState::CheckingConfig,
         proto::CoreState::Starting => CoreState::Starting,
@@ -163,19 +145,13 @@ fn reconcile_status(connection: &Connection) -> Option<Status> {
         proto::CoreState::Stopping => CoreState::Stopping,
         proto::CoreState::Failed => CoreState::Failed,
     };
-    status.invocation_id = source.invocation_id;
-    status.switch_request_count = source.switch_request_count;
-    let desired_switches = source.desired_switches.unwrap_or_default();
-    status.desired_switches = Switches { enable_system_proxy: desired_switches.system_proxy, enable_tun_mode: desired_switches.tun };
-    status.overrides = match source.overrides.clone().map(TryInto::try_into).transpose() {
-        Ok(overrides) => overrides,
-        Err(error) => {
-            tracing::warn!(%error, "invalid helper overrides; preserving the last known proxy intent");
-            return None;
-        }
-    };
-
-    Some(status)
+    Some(CoreStatus {
+        state,
+        invocation_id: status.invocation_id,
+        switch_request_count: status.switch_request_count,
+        system_proxy: status.desired_switches.unwrap_or_default().system_proxy,
+        overrides,
+    })
 }
 
 #[cfg(test)]
@@ -183,7 +159,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use lifecycle::service_settings::{Controller, Dict, NetworkService, Setting, StoreError};
+    use lifecycle::service_settings::{Controller, Dict, NetworkService, StoreError};
     use lifecycle::state_file::JsonFile;
     use serde_json::json;
 
@@ -204,7 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn status_copies_reconciliation_fields_and_preserves_each_core_state() {
+    fn copies_what_reconciling_reads_in_each_core_state() {
         for (source, expected) in [
             (proto::CoreState::Stopped, CoreState::Stopped),
             (proto::CoreState::CheckingConfig, CoreState::CheckingConfig),
@@ -214,57 +190,25 @@ mod tests {
             (proto::CoreState::Stopping, CoreState::Stopping),
             (proto::CoreState::Failed, CoreState::Failed),
         ] {
-            let status = reconcile_status(&connected(source, 7)).unwrap();
-            assert_eq!(status.state, expected);
-            assert_eq!((status.invocation_id, status.switch_request_count), (7, 9));
-            assert_eq!(status.desired_switches, Switches { enable_system_proxy: true, enable_tun_mode: true });
-            assert_eq!(WinInet::desired_settings(&status), Some(ProxySpec { port: 2080 }));
+            let status = core_status(&connected(source, 7)).unwrap();
+            assert_eq!((status.state, status.invocation_id, status.switch_request_count, status.system_proxy), (expected, 7, 9, true));
+            assert_eq!(status.overrides.map(|o| o.proxy_port), Some(2080));
         }
+    }
+
+    #[test]
+    fn unknown_while_not_connected_or_with_invalid_overrides() {
         for connection in [Connection::Connecting, Connection::EndpointMissing, Connection::Unreachable("断开".into())] {
-            assert!(reconcile_status(&connection).is_none());
+            assert_eq!(core_status(&connection), None);
         }
-        let Connection::Connected { mut status, version } = connected(proto::CoreState::Running, 1) else { unreachable!() };
-        status.desired_switches = None;
-        status.overrides = None;
-        assert_eq!(WinInet::desired_settings(&reconcile_status(&Connection::Connected { status, version }).unwrap()), None);
-    }
-
-    #[test]
-    fn disconnect_keeps_last_known_switches_overrides_and_invocation_id() {
-        let previous = reconcile_status(&connected(proto::CoreState::Running, 7)).unwrap();
-        let (status, current) = watch::channel(previous.clone());
-        update_status(&status, &Connection::Unreachable("断开".into()));
-        let current = current.borrow();
-        assert_eq!(current.state, CoreState::Stopped);
-        assert_eq!(current.desired_switches, previous.desired_switches);
-        assert_eq!(current.overrides, previous.overrides);
-        assert_eq!(current.invocation_id, previous.invocation_id);
-    }
-
-    #[test]
-    fn invalid_overrides_preserve_the_last_known_intent_as_stopped() {
-        let previous = reconcile_status(&connected(proto::CoreState::Running, 7)).unwrap();
-        for invalid in 0..3 {
-            let Connection::Connected {
-                mut status,
-                version,
-            } = connected(proto::CoreState::Running, 8)
-            else {
-                unreachable!()
-            };
+        for invalid in 0..2 {
+            let Connection::Connected { mut status, version } = connected(proto::CoreState::Running, 8) else { unreachable!() };
             let overrides = status.overrides.as_mut().unwrap();
             match invalid {
                 0 => overrides.proxy_port = 65_536,
-                1 => overrides.api_port = 65_536,
                 _ => overrides.tun.as_mut().unwrap().address = vec!["invalid".into()],
             }
-            let connection = Connection::Connected { status, version };
-            assert!(reconcile_status(&connection).is_none());
-            let (status, current) = watch::channel(previous.clone());
-            update_status(&status, &connection);
-            let mut expected = previous.clone();
-            expected.state = CoreState::Stopped;
-            assert_eq!(*current.borrow(), expected);
+            assert_eq!(core_status(&Connection::Connected { status, version }), None);
         }
     }
 
@@ -367,7 +311,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn startup_and_disconnect_keep_foreign_marks_until_a_known_switch_off() {
+    async fn startup_and_a_disconnect_keep_foreign_marks_until_a_known_switch_off() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("proxy-journal.json");
         let original = json!({"flags": 1, "server": "", "bypass": "intranet"}).as_object().unwrap().clone();
@@ -386,9 +330,10 @@ mod tests {
         connection_tx.send_replace(connected(proto::CoreState::Running, 1));
         settled(&mut state, true).await;
         assert_eq!(state.borrow().as_ref().unwrap().overwritten, ["局域网"]);
+        // Not connected: the status is unknown and nothing is written or restored.
         connection_tx.send_replace(Connection::Unreachable("断开".into()));
-        settled(&mut state, false).await;
-        assert!(state.borrow().as_ref().unwrap().overwritten.is_empty());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(state.borrow().as_ref().unwrap().overwritten, ["局域网"]);
         assert!(journal.load().unwrap().unwrap().entries[0].overwritten);
         assert_eq!(store.0.lock().unwrap()["server"], "other:80");
         let Connection::Connected { mut status, version } = connected(proto::CoreState::Failed, 1) else {
@@ -405,7 +350,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn local_proxy_recovers_startup_disconnect_stop_and_shutdown() {
+    async fn local_proxy_recovers_startup_stop_and_shutdown_and_waits_out_a_disconnect() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("proxy-journal.json");
         let original = json!({"flags": 9, "server": "old:80", "bypass": "intranet", "autoconfig_url": "https://proxy/pac"}).as_object().unwrap().clone();
@@ -420,11 +365,7 @@ mod tests {
         assert_eq!(*store.0.lock().unwrap(), original);
         assert!(!path.exists());
 
-        for stopped in [
-            connected(proto::CoreState::Failed, 1),
-            connected(proto::CoreState::Stopped, 1),
-            Connection::Unreachable("断开".into()),
-        ] {
+        for stopped in [connected(proto::CoreState::Failed, 1), connected(proto::CoreState::Stopped, 1)] {
             connection_tx.send_replace(connected(proto::CoreState::Running, 1));
             settled(&mut state, true).await;
             assert_eq!(state.borrow().as_ref().unwrap().applied, ["局域网"]);
@@ -434,6 +375,17 @@ mod tests {
             assert_eq!(*store.0.lock().unwrap(), original);
             assert!(!path.exists());
         }
+
+        // A disconnect leaves the proxy in place; the status after it decides.
+        connection_tx.send_replace(connected(proto::CoreState::Running, 1));
+        settled(&mut state, true).await;
+        connection_tx.send_replace(Connection::Unreachable("断开".into()));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(store.0.lock().unwrap()["server"], "127.0.0.1:2080");
+        assert!(state.borrow().as_ref().unwrap().settled);
+        connection_tx.send_replace(connected(proto::CoreState::Stopped, 1));
+        settled(&mut state, false).await;
+        assert_eq!(*store.0.lock().unwrap(), original);
 
         connection_tx.send_replace(connected(proto::CoreState::Running, 1));
         settled(&mut state, true).await;

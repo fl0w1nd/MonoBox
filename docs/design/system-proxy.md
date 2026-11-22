@@ -52,6 +52,6 @@ macOS 上，虚拟网卡运行且核心应答 DNS 时（`Status.tun` 的 `dns_mo
 
 GUI 在用户会话中写入当前用户的连接设置（HKCU），不需要提权；helperd 以 LocalSystem 运行，不写用户的系统代理。journal 位于 GUI 数据目录。
 
-- GUI 启动时先按 journal 恢复；恢复失败时在首次连接 Helper 之前重试。连接后以 helperd 的 `Status` 驱动本地对账；断开按核心 `Stopped` 处理，保留最后已知的开关。
+- GUI 启动时先按 journal 恢复；恢复失败时在首次连接 Helper 之前重试。连接后以 helperd 的 `Status` 驱动本地对账；断开期间状态未知，不写入也不恢复，重新连接后按当时的 `Status` 对账。
 - GUI 退出并停止核心：等待 `StopCore` 成功后恢复，再退出。
 - GUI 退出并保留核心、GUI 崩溃或被系统结束：不恢复，系统代理继续指向核心。此后核心停止时，代理指向已关闭的端口，直到下次 GUI 启动时恢复。

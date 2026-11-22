@@ -131,14 +131,14 @@ async fn lifecycle_against_real_sing_box() {
     let (port, proxy) = (free_port(), free_port());
     let status = apply(&handle, on(profile(port, "direct"), prefer(proxy))).await;
     assert_eq!(status.state, CoreState::Running);
-    assert_eq!(status.core_version.as_deref(), Some(expected.as_str()));
-    let endpoint = status.endpoint.clone().unwrap();
+    assert_eq!(status.running.as_ref().unwrap().core_version, expected);
+    let endpoint = status.running.as_ref().unwrap().endpoint.clone();
     let version = core_client::version(endpoint.port, &endpoint.secret, Duration::from_secs(1)).await.unwrap();
     assert_eq!(version.version, expected);
     let wrong = core_client::version(endpoint.port, "wrong", Duration::from_secs(1)).await.unwrap_err();
     assert!(matches!(&wrong, core_client::Error::Status(s) if s.code() == tonic::Code::Unauthenticated), "{wrong}");
     assert!(serving(port));
-    assert_eq!(status.overrides.as_ref().map(|o| o.proxy_port), Some(proxy));
+    assert_eq!(status.running.as_ref().map(|r| r.overrides.proxy_port), Some(proxy));
     assert!(serving(proxy), "the injected proxy inbound is served");
     assert!(!dir.path().join("box.log").exists(), "log.output was dropped");
 
@@ -146,7 +146,7 @@ async fn lifecycle_against_real_sing_box() {
     let rejected = apply(&handle, on(profile(port, "no-such-type"), prefer(proxy))).await;
     assert_eq!((rejected.state.clone(), rejected.desired_switches), (CoreState::Failed, Switches::OFF));
     assert!(rejected.last_error.as_deref().unwrap().contains("no-such-type"), "{rejected:?}");
-    assert!(!pid_alive(status.pid.unwrap()), "old core is gone");
+    assert!(!pid_alive(status.running.as_ref().unwrap().pid), "old core is gone");
     assert!(!serving(port));
 
     // Passes check but cannot bind: a failed start.
@@ -160,10 +160,10 @@ async fn lifecycle_against_real_sing_box() {
     // Crash: SIGKILL the core; it stays down and both switches are off.
     let running = apply(&handle, on(profile(port, "direct"), prefer(proxy))).await;
     assert_eq!(running.state, CoreState::Running);
-    unsafe { libc::kill(running.pid.unwrap() as libc::pid_t, libc::SIGKILL) };
+    unsafe { libc::kill(running.running.as_ref().unwrap().pid as libc::pid_t, libc::SIGKILL) };
     let crashed = wait(&handle, |s| s.state == CoreState::Failed).await;
     assert_eq!(crashed.last_exit.as_ref().unwrap().signal, Some(9));
-    assert!(crashed.endpoint.is_none());
+    assert!(crashed.running.is_none());
     assert!(!serving(port));
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join("helper-settings.json")).unwrap()).unwrap();
     assert_eq!(saved, json!({"enable_system_proxy": false, "enable_tun_mode": false}));
@@ -171,13 +171,13 @@ async fn lifecycle_against_real_sing_box() {
     // A switch on brings the config back; no secret was set, so it gets a new one.
     let restarted = apply(&handle, on(profile(port, "direct"), prefer(proxy))).await;
     assert_eq!(restarted.state, CoreState::Running);
-    assert_ne!(restarted.endpoint, running.endpoint);
+    assert_ne!(restarted.running.as_ref().unwrap().endpoint, running.running.as_ref().unwrap().endpoint);
     assert!(serving(port));
 
     // Both off: SIGTERM, reaped, port released.
     let stopped = apply(&handle, off()).await;
     assert_eq!(stopped.state, CoreState::Stopped);
-    assert!(!pid_alive(restarted.pid.unwrap()));
+    assert!(!pid_alive(restarted.running.as_ref().unwrap().pid));
     assert!(!serving(port));
     assert_eq!(stopped.last_exit.as_ref().unwrap().code, Some(0));
 
@@ -214,7 +214,7 @@ async fn api_settings_go_over_the_profiles_api_service() {
         ..Default::default()
     };
     let status = apply(&handle, on(profile.to_string(), overrides)).await;
-    let endpoint = status.endpoint.clone().unwrap();
+    let endpoint = status.running.as_ref().unwrap().endpoint.clone();
     assert_eq!((endpoint.port, endpoint.secret.as_str()), (api, "s3cret"));
     core_client::version(api, "s3cret", Duration::from_secs(1)).await.unwrap();
     assert!(!serving(own), "the profile's own port is replaced");

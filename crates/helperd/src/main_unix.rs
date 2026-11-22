@@ -13,7 +13,7 @@ use lifecycle::proxy::Proxies;
 use lifecycle::service_settings::{Controller, SettingsStore};
 use lifecycle::state_file::JsonFile;
 use lifecycle::supervisor::{Policy, Supervisor};
-use lifecycle::system_setting::SystemSettingsController;
+use lifecycle::system_setting::{CoreStatus, SystemSettingsController};
 use tokio::signal::unix::{SignalKind, signal};
 
 const USAGE: &str = "usage: gpui-box-helper --uid <uid> [--socket <path>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>]
@@ -180,7 +180,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     );
     // The owner's presence is known before any session can open.
     helperd::watch_user_session_activity(core.clone(), helperd::macos::console::watch(args.uid)).await;
-    let proxy_task = proxy.spawn(core.status());
+    let proxy_task = proxy.spawn(core.status(), |s| Some(CoreStatus::of(s)));
     let dns_task = dns.spawn(core.status());
 
     if let Some(dir) = args.socket.parent() {

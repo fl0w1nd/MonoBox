@@ -441,7 +441,7 @@ async fn write(client: Option<Client>, command: Command) -> bool {
         Command::StopCore { reply } => {
             let result = match client {
                 Some(mut client) => client.stop_core(Empty {}).await.map(drop).map_err(rpc),
-                None => Ok(()),
+                None => Err(not_connected()),
             };
             let sealed = result.is_ok();
             let _ = reply.send(result);

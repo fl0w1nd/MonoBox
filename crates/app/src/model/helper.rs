@@ -59,16 +59,16 @@ impl Model {
         self.update_settings(|s| s.tray_selection = on, cx);
     }
 
-    /// With `stop`, quits once the core has stopped and the system settings are restored; the
-    /// switches stay with helperd for the next launch. A failed stop keeps the app open with the
-    /// error. Without `stop`, quits at once and
-    /// leaves the core and the system proxy as they are.
+    /// With `stop` while connected, quits once the core has stopped and the system settings are
+    /// restored; the switches stay with helperd for the next launch. A failed stop keeps the app
+    /// open with the error. Otherwise quits at once and leaves the core and the system proxy as
+    /// they are.
     pub fn quit(&mut self, stop: bool, cx: &mut Context<Self>) {
         if self.quitting {
             return;
         }
-        if !stop {
-            tracing::info!("quitting, the core keeps running");
+        if !stop || !self.connected() {
+            tracing::info!(stop, connected = self.connected(), "quitting without stopping the core");
             cx.quit();
             return;
         }

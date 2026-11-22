@@ -18,7 +18,7 @@ use lifecycle::proxy::Proxies;
 use lifecycle::service_settings::{Controller, Dict, NetworkService, SettingsStore, StoreError};
 use lifecycle::state_file::JsonFile;
 use lifecycle::supervisor::{Handle, Policy, Supervisor};
-use lifecycle::system_setting::SystemSettingsController;
+use lifecycle::system_setting::{CoreStatus, SystemSettingsController};
 use serde_json::json;
 use tokio_stream::StreamExt;
 
@@ -73,7 +73,7 @@ fn serve(dir: &Path, socket: &Path, owner: u32, binary: PathBuf) -> (Store, Hand
         dir,
         dir.join("core"),
     );
-    proxy.spawn(core.status());
+    proxy.spawn(core.status(), |s| Some(CoreStatus::of(s)));
     let record = EventLog::open(dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
     events::follow_core(record.clone(), core.status());
     events::follow_system_proxy(record.clone(), proxy.state());

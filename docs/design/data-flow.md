@@ -7,7 +7,7 @@
 | 配置（profile）：sing-box JSON 文本；选中项 | GUI | 用户数据目录；选中配置的内容经 `ApplyRequest.config_json`（[启动配置](architecture.md#启动配置)） |
 | 首选覆写：端口为首选值，`api.secret` 为 GUI 保存的值 | GUI | `settings.json`；`ApplyRequest.overrides` |
 | 开关（[lifecycle.md](lifecycle.md#开关)） | helperd | `ApplyRequest` 中要改变的开关；`Status.desired_switches` |
-| 实际覆写：端口为分配结果 | helperd | `Status.overrides` |
+| 实际覆写：端口为分配结果，不含 API 端点 | helperd | `Status.overrides`；端点在 `Status.api` |
 | 运行配置（[runtime-config.md](runtime-config.md)） | helperd | 核心的 `-c` 参数 |
 | tun 运行事实 | helperd | `Status.tun` |
 | 核心状态 | helperd | `WatchStatus` |
@@ -30,7 +30,7 @@ helper-api ──▶ app_state::Helper ──watch<Connection>──┬──▶
 ```
 
 - `Helper`、`Core` 运行在 tokio 运行时；视图只读取 watch 通道，或等待命令返回的 future。
-- `Core` 在核心有 API 端点时按 `(invocation_id, port, secret)` 建立会话。核心代号变化，以及停止、`Failed`、Helper 断开时，清空全部进程级数据（延迟、日志、订阅源、出站组等）；新会话建立后重新订阅，不保留旧代数据。
+- `Core` 在核心状态为 `Running` 或 `CheckingConfig` 且有 `Status.api` 时按 `(invocation_id, port, secret)` 建立会话；`Starting`、`Replacing` 期间保留上一会话的数据。核心代号变化，以及停止、`Failed`、Helper 断开时，清空全部进程级数据（延迟、日志、订阅源、出站组等）；新会话建立后重新订阅，不保留旧代数据。
 - `Live<T>` 是视图按需发起的流：视图持有期间运行，丢弃或停止时取消 RPC，保留最后的结果。Taildrop 收件箱在换配置后接到新的核心上继续。Taildrop 发送不属于视图，记在 `Tailscale.outgoing_transfers`，离开页面后继续。
 
 ## 运行数据（`app-state/src/core`）

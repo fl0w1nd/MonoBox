@@ -20,7 +20,6 @@ use gpui_kit::assets::IconNamed;
 #[cfg(any(target_os = "macos", test))]
 use gpui_kit::AssetSource;
 use gpui_kit::{App, AppContext, ClipboardItem, Context, Entity};
-use helper_api::proto::CoreState;
 use tokio::sync::mpsc;
 #[cfg(target_os = "macos")]
 use tray_icon::menu::{IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
@@ -250,7 +249,6 @@ impl Model {
     /// The menu's rows.
     fn tray_menu(&self) -> Vec<spec::Entry> {
         let (status, health) = app_state::helper::status_line(&self.connection);
-        let started = self.core_state() == Some(CoreState::Running);
         let version = self.core_version();
         spec::menu(&spec::Input {
             status,
@@ -263,7 +261,7 @@ impl Model {
             runtime: &self.runtime,
             profiles: &self.list,
             selected_profile_id: self.selected_profile_id(),
-            proxy_port: started.then(|| self.proxy_port()),
+            proxy_port: self.running_overrides().map(|o| o.proxy_port as u16),
             group_selection: self.settings.tray_selection,
         })
     }

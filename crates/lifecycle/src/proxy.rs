@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::service_settings::{Dict, Setting};
-use crate::supervisor::Status;
+use crate::supervisor::Overrides;
 
 /// Host that APNs exclusion adds to the bypass list.
 pub const APNS_HOST: &str = "push.apple.com";
@@ -94,14 +94,13 @@ impl Setting for Proxies {
         target
     }
 
-    /// The switch on and the core's proxy inbound bound; APNs bypass the proxy when excluded.
-    fn desired_settings(status: &Status) -> Option<ProxySpec> {
-        let overrides = status.overrides.as_ref().filter(|_| status.desired_switches.enable_system_proxy)?;
+    /// The core's proxy inbound; APNs bypass the proxy when excluded.
+    fn desired_settings(overrides: &Overrides) -> ProxySpec {
         let mut spec = ProxySpec::mixed(overrides.proxy_port);
         if overrides.tun.exclude_apns {
             spec.exceptions.push(APNS_HOST.into());
         }
-        Some(spec)
+        spec
     }
 }
 
@@ -161,14 +160,10 @@ mod tests {
     }
 
     #[test]
-    fn wanted_with_the_switch_on_and_a_bound_port() {
-        let mut status = crate::supervisor::testing::status(crate::supervisor::CoreState::Running, 1, Some(7890));
-        assert_eq!(Proxies::desired_settings(&status), None);
-        status.desired_switches.enable_system_proxy = true;
-        assert_eq!(Proxies::desired_settings(&status), Some(ProxySpec::mixed(7890)));
-        status.overrides.as_mut().unwrap().tun.exclude_apns = true;
-        assert_eq!(Proxies::desired_settings(&status).unwrap().exceptions, [APNS_HOST]);
-        status.overrides = None;
-        assert_eq!(Proxies::desired_settings(&status), None);
+    fn the_bound_port_and_apns_when_excluded() {
+        let mut overrides = Overrides { proxy_port: 7890, ..Default::default() };
+        assert_eq!(Proxies::desired_settings(&overrides), ProxySpec::mixed(7890));
+        overrides.tun.exclude_apns = true;
+        assert_eq!(Proxies::desired_settings(&overrides).exceptions, [APNS_HOST]);
     }
 }

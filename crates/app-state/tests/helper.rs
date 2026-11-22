@@ -544,11 +544,11 @@ async fn nothing_is_sent_after_a_stop_core_succeeds() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn quitting_while_not_connected_sends_nothing() {
+async fn stopping_the_core_while_not_connected_fails() {
     let dir = tempfile::tempdir().unwrap();
     let helper = Helper::spawn(&tokio::runtime::Handle::current(), transport::endpoint(dir.path()), None);
     until("not installed", || *helper.connection().borrow() == Connection::EndpointMissing).await;
-    helper.stop_core().await.unwrap();
+    assert!(helper.stop_core().await.is_err());
 }
 
 #[cfg(not(windows))]

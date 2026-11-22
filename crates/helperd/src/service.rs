@@ -146,23 +146,25 @@ fn to_proto(status: &supervisor::Status) -> proto::Status {
         CoreState::Stopping => P::Stopping,
         CoreState::Failed => P::Failed,
     };
+    let running = status.running.as_ref();
     proto::Status {
         state: state.into(),
         invocation_id: status.invocation_id,
         switch_request_count: status.switch_request_count,
-        api: status.endpoint.as_ref().map(|e| proto::ApiEndpoint { port: e.port.into(), secret: e.secret.clone() }),
-        core_version: status.core_version.clone().unwrap_or_default(),
-        pid: status.pid.unwrap_or_default(),
+        api: running.map(|r| proto::ApiEndpoint { port: r.endpoint.port.into(), secret: r.endpoint.secret.clone() }),
+        core_version: running.map(|r| r.core_version.clone()).unwrap_or_default(),
+        pid: running.map_or(0, |r| r.pid),
         last_exit: status.last_exit.as_ref().map(|e| proto::ExitInfo {
             code: e.code,
             signal: e.signal,
             process_output_excerpt: e.process_output_excerpt.clone(),
         }),
         last_error: status.last_error.clone().unwrap_or_default(),
-        overrides: status.overrides.as_ref().map(proto::Overrides::from),
+        // The endpoint is `api`; input-only in `Overrides`.
+        overrides: running.map(|r| proto::Overrides { api_port: 0, api_secret: String::new(), ..proto::Overrides::from(&r.overrides) }),
         exited_unexpectedly: status.exited_unexpectedly,
         desired_switches: Some(proto::Switches { system_proxy: status.desired_switches.enable_system_proxy, tun: status.desired_switches.enable_tun_mode }),
-        tun: status.tun.as_ref().map(|tun| proto::TunStatus {
+        tun: running.and_then(|r| r.tun.as_ref()).map(|tun| proto::TunStatus {
             tag: tun.tag.clone().unwrap_or_default(),
             address: tun.address.clone(),
             dns_mode: proto::DnsMode::from(tun.dns_mode).into(),

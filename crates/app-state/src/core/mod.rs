@@ -827,7 +827,7 @@ struct Target {
 enum Phase {
     /// A core to connect to.
     Live(Target),
-    /// helperd is bringing a core up (replacing one, rolling back): what the last core showed
+    /// helperd is bringing a core up (replacing one): what the last core showed
     /// stays until the new one reports.
     Keep,
     /// No core: nothing to show.

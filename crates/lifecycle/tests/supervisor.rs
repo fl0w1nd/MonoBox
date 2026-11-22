@@ -9,14 +9,18 @@ use std::time::Duration;
 
 use lifecycle::supervisor::{
     ApiEndpoint, ApplyRequest, CoreLauncher, CoreProcess, CoreState, DnsMode, DownReason, Error, ExitInfo, Handle, Hooks, Overrides, Policy, Run,
-    GuiSession, Status, Supervisor, Switches,
+    GuiSession, RunningCore, Status, Supervisor, Switches,
 };
 use lifecycle::state_file::JsonFile;
 use serde_json::Value;
 use tokio::sync::watch;
 
 fn proxy_port(status: &Status) -> Option<u16> {
-    status.overrides.as_ref().map(|o| o.proxy_port)
+    status.running.as_ref().map(|r| r.overrides.proxy_port)
+}
+
+fn core(status: &Status) -> &RunningCore {
+    status.running.as_ref().expect("a running core")
 }
 
 #[derive(Default)]
@@ -277,6 +281,13 @@ impl Harness {
     fn fix_saving(&self) {
         std::fs::remove_dir(self.dir.path().join("helper-settings.tmp")).unwrap();
     }
+    /// Once the fake has spawned its `n`th process; that process's pid.
+    async fn spawned(&self, n: u32) -> u32 {
+        while self.fake.spawned() < n {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        1000 + n
+    }
     async fn wait_state(&self, want: impl Fn(&CoreState) -> bool) -> Status {
         self.wait_status(|s| want(&s.state)).await
     }
@@ -296,18 +307,18 @@ async fn a_switch_on_brings_the_core_up_with_fresh_credentials() {
     let status = h.apply(proxy_on(run("ok"))).await.unwrap();
     assert_eq!(status.state, CoreState::Running);
     assert_eq!((status.invocation_id, status.desired_switches, status.switch_request_count), (1, PROXY, 1));
-    assert_eq!(status.core_version.as_deref(), Some("1.14.0-fake"));
-    assert_eq!(status.tun, None);
-    let first = status.endpoint.clone().unwrap();
-    assert!(h.fake.live(status.pid.unwrap()));
+    assert_eq!(core(&status).core_version, "1.14.0-fake");
+    assert_eq!(core(&status).tun, None);
+    let first = core(&status).endpoint.clone();
+    assert!(h.fake.live(core(&status).pid));
     assert_eq!(h.saved(), Some(PROXY));
 
     // The tun switch changes the runtime config: a new process.
     let again = h.apply(tun(true, Some(run("ok")))).await.unwrap();
     assert_eq!((again.invocation_id, again.desired_switches), (2, BOTH));
-    assert!(again.tun.is_some());
-    assert_ne!(first.secret, again.endpoint.unwrap().secret);
-    assert!(!h.fake.live(status.pid.unwrap()), "old process stopped");
+    assert!(core(&again).tun.is_some());
+    assert_ne!(first.secret, core(&again).endpoint.secret);
+    assert!(!h.fake.live(core(&status).pid), "old process stopped");
     assert_eq!(h.downs.take(), [DownReason::Replace]);
     assert_eq!(h.saved(), Some(BOTH));
 }
@@ -320,7 +331,7 @@ async fn only_another_config_overrides_or_tun_switch_replaces_the_running_core()
 
     // The system proxy switch alone, and the same config again, keep the process.
     let status = h.apply(ApplyRequest { enable_system_proxy: Some(false), ..Default::default() }).await.unwrap();
-    assert_eq!((status.invocation_id, status.pid, status.desired_switches), (running.invocation_id, running.pid, TUN));
+    assert_eq!((status.invocation_id, core(&status).pid, status.desired_switches), (running.invocation_id, core(&running).pid, TUN));
     assert_eq!(status.switch_request_count, running.switch_request_count + 1);
     assert_eq!(h.apply(config(run("ok"))).await.unwrap().invocation_id, running.invocation_id);
 
@@ -333,7 +344,7 @@ async fn only_another_config_overrides_or_tun_switch_replaces_the_running_core()
     // So does another config.
     let other = h.apply(config(with(profile("slow-ready"), apns))).await.unwrap();
     assert_eq!(other.invocation_id, running.invocation_id + 3);
-    assert!(other.overrides.unwrap().tun.exclude_apns);
+    assert!(core(&other).overrides.tun.exclude_apns);
     assert_eq!(h.downs.take(), [DownReason::Replace; 3]);
     assert!(h.fake.world().signals.iter().all(|s| s.1 == "TERM"));
 }
@@ -352,7 +363,7 @@ async fn a_config_alone_is_kept_in_memory_without_saving_or_counting() {
     // A switch alone runs the latest config.
     let status = h.apply(ApplyRequest { enable_system_proxy: Some(true), ..Default::default() }).await.unwrap();
     assert_eq!(status.state, CoreState::Running);
-    assert_eq!(h.fake.behavior_of(status.pid.unwrap()), "slow-ready");
+    assert_eq!(h.fake.behavior_of(core(&status).pid), "slow-ready");
 }
 
 #[tokio::test(start_paused = true)]
@@ -363,7 +374,7 @@ async fn a_switch_on_without_a_config_waits_for_one() {
     assert_eq!(h.fake.spawned(), 0);
     let status = h.apply(config(run("ok"))).await.unwrap();
     assert_eq!(status.state, CoreState::Running);
-    assert!(status.tun.is_some());
+    assert!(core(&status).tun.is_some());
 }
 
 #[tokio::test(start_paused = true)]
@@ -375,7 +386,7 @@ async fn a_failed_check_stops_the_running_core_and_turns_the_switches_off() {
     assert!(status.last_error.unwrap().contains("unknown type"));
     assert_eq!(status.last_exit, None, "the check failed, the old core did not");
     assert!(!status.exited_unexpectedly);
-    assert!(!h.fake.live(running.pid.unwrap()));
+    assert!(!h.fake.live(core(&running).pid));
     assert_eq!(h.saved(), Some(Switches::OFF));
     assert_eq!(h.downs.take(), [DownReason::Stop]);
 }
@@ -389,7 +400,7 @@ async fn a_replacement_that_fails_to_start_is_fatal() {
     assert!(status.last_exit.unwrap().process_output_excerpt.contains("bind"));
     assert!(status.last_error.unwrap().contains("address already in use"), "its last line names the cause");
     assert!(!status.exited_unexpectedly, "a failed start, not a crash");
-    assert!(!h.fake.live(running.pid.unwrap()));
+    assert!(!h.fake.live(core(&running).pid));
     assert_eq!(h.saved(), Some(Switches::OFF));
     assert_eq!(h.downs.take(), [DownReason::Replace, DownReason::Exited]);
 }
@@ -400,7 +411,7 @@ async fn a_crash_during_a_check_ends_the_start_once() {
     let running = h.apply(proxy_on(run("ok"))).await.unwrap();
     h.handle.apply(config(run("slow-check"))).await.unwrap();
     h.wait_state(|s| *s == CoreState::CheckingConfig).await;
-    h.fake.crash(running.pid.unwrap());
+    h.fake.crash(core(&running).pid);
     let status = h.settled().await;
     assert_eq!((status.state, status.desired_switches, status.exited_unexpectedly), (CoreState::Failed, Switches::OFF, true));
     assert_eq!(h.fake.spawned(), 1, "the checked config never ran");
@@ -411,7 +422,7 @@ async fn a_crash_during_a_check_ends_the_start_once() {
 async fn tun_on_reports_the_kept_inbound() {
     let h = Harness::new();
     let status = h.apply(tun(true, Some(run("ok")))).await.unwrap();
-    let facts = status.tun.unwrap();
+    let facts = core(&status).tun.clone().unwrap();
     assert_eq!(facts.tag.as_deref(), Some("tun-in"));
     assert_eq!(facts.dns_address, ["172.19.0.2", "fdfe:dcba:9876::2"]);
     assert_eq!(h.saved(), Some(TUN));
@@ -426,15 +437,16 @@ async fn a_tun_address_without_room_for_dns_is_fatal_and_stops_the_running_core(
     let status = h.apply(tun(true, Some(with(profile("ok"), overrides.clone())))).await.unwrap();
     assert_eq!((status.state, status.desired_switches), (CoreState::Failed, Switches::OFF));
     assert!(status.last_error.unwrap().contains("DNS"));
-    assert!(!h.fake.live(running.pid.unwrap()));
+    assert!(!h.fake.live(core(&running).pid));
     assert_eq!(h.fake.world().checks, 1, "nothing was checked");
 
     overrides.tun.address = vec!["172.19.0.1/32".into(), "fdfe:dcba:9876::1/126".into()];
     let status = h.apply(tun(true, Some(with(profile("ok"), overrides.clone())))).await.unwrap();
-    assert_eq!(status.tun.unwrap().dns_address, ["fdfe:dcba:9876::2"]);
+    assert_eq!(core(&status).tun.as_ref().unwrap().dns_address, ["fdfe:dcba:9876::2"]);
     overrides.tun.address = vec!["172.19.0.1/32".into()];
     overrides.tun.dns_mode = Some(DnsMode::Disabled);
-    assert!(h.apply(config(with(profile("ok"), overrides))).await.unwrap().tun.unwrap().dns_address.is_empty());
+    let status = h.apply(config(with(profile("ok"), overrides))).await.unwrap();
+    assert!(core(&status).tun.as_ref().unwrap().dns_address.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -451,10 +463,10 @@ async fn an_unparsable_config_is_fatal_before_anything_runs() {
 async fn a_crash_is_final_and_turns_the_switches_off() {
     let h = Harness::new();
     let first = h.apply(proxy_on(run("ok"))).await.unwrap();
-    h.fake.crash(first.pid.unwrap());
+    h.fake.crash(core(&first).pid);
     let status = h.wait_state(|s| *s == CoreState::Failed).await;
     assert!(status.exited_unexpectedly);
-    assert_eq!((status.desired_switches, status.endpoint, status.pid), (Switches::OFF, None, None));
+    assert_eq!((status.desired_switches, &status.running), (Switches::OFF, &None));
     let exit = status.last_exit.unwrap();
     assert_eq!((exit.code, exit.process_output_excerpt.as_str()), (Some(2), "panic: boom"));
     assert_eq!(h.saved(), Some(Switches::OFF));
@@ -487,7 +499,7 @@ async fn a_crash_is_final_and_turns_the_switches_off() {
 async fn a_failure_is_acknowledged_by_reset_failed_turning_both_off_or_the_next_start() {
     let h = Harness::new();
     let first = h.apply(proxy_on(run("ok"))).await.unwrap();
-    h.fake.crash(first.pid.unwrap());
+    h.fake.crash(core(&first).pid);
     h.wait_state(|s| *s == CoreState::Failed).await;
     let status = h.handle.reset_failed().await.unwrap();
     assert_eq!((status.state, status.last_error, status.last_exit, status.exited_unexpectedly), (CoreState::Stopped, None, None, false));
@@ -504,11 +516,34 @@ async fn a_failure_is_acknowledged_by_reset_failed_turning_both_off_or_the_next_
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_running_core_is_published_only_while_its_process_is_up() {
+    let h = Harness::new();
+    let old = h.apply(proxy_on(run("ok"))).await.unwrap();
+
+    // Checking a replacement: the old process still runs and is still the one published.
+    h.handle.apply(config(run("slow-check"))).await.unwrap();
+    let checking = h.wait_state(|s| *s == CoreState::CheckingConfig).await;
+    assert_eq!(checking.running, old.running);
+
+    // Once the old process is stopped, nothing is published until the new one answers.
+    h.handle.apply(config(run("slow-ready"))).await.unwrap();
+    let pid = h.spawned(2).await;
+    let starting = h.status();
+    assert_eq!((starting.state, starting.running), (CoreState::Starting, None));
+    let status = h.settled().await;
+    assert_eq!((core(&status).pid, status.invocation_id), (pid, 2));
+
+    // A failed start publishes none.
+    let status = h.apply(config(run("never-ready"))).await.unwrap();
+    assert_eq!((status.state, status.running), (CoreState::Failed, None));
+}
+
+#[tokio::test(start_paused = true)]
 async fn acknowledging_during_a_start_leaves_it_going() {
     let h = Harness::new();
     h.apply(proxy_on(run("dies-on-start"))).await.unwrap();
     h.handle.apply(proxy_on(run("slow-ready"))).await.unwrap();
-    h.wait_status(|s| s.pid.is_some()).await;
+    h.spawned(2).await;
     let status = h.handle.reset_failed().await.unwrap();
     assert_eq!((status.state, status.last_error), (CoreState::Starting, None));
     assert_eq!(h.settled().await.state, CoreState::Running);
@@ -519,8 +554,8 @@ async fn both_off_stops_the_core_and_records_the_switches() {
     let h = Harness::new();
     let running = h.apply(proxy_on(run("ok"))).await.unwrap();
     let status = h.apply(off()).await.unwrap();
-    assert_eq!((status.state, status.desired_switches, status.pid, status.endpoint), (CoreState::Stopped, Switches::OFF, None, None));
-    assert!(!h.fake.live(running.pid.unwrap()));
+    assert_eq!((status.state, status.desired_switches, &status.running), (CoreState::Stopped, Switches::OFF, &None));
+    assert!(!h.fake.live(core(&running).pid));
     assert_eq!(h.saved(), Some(Switches::OFF));
     assert_eq!(h.downs.take(), [DownReason::Stop]);
 }
@@ -529,7 +564,7 @@ async fn both_off_stops_the_core_and_records_the_switches() {
 async fn core_ignoring_sigterm_is_killed_after_the_timeout() {
     let h = Harness::new();
     let status = h.apply(proxy_on(run("ignores-sigterm"))).await.unwrap();
-    let pid = status.pid.unwrap();
+    let pid = core(&status).pid;
     let started = tokio::time::Instant::now();
     h.apply(off()).await.unwrap();
     assert!(started.elapsed() >= Duration::from_secs(3));
@@ -565,10 +600,10 @@ async fn a_hung_probe_is_killed_at_the_readiness_deadline() {
 async fn both_off_during_a_start_ends_it() {
     let h = Harness::new();
     h.handle.apply(proxy_on(run("slow-ready"))).await.unwrap();
-    let starting = h.wait_status(|s| s.pid.is_some()).await;
+    let starting = h.spawned(1).await;
     let status = h.apply(off()).await.unwrap();
-    assert_eq!((status.state, status.desired_switches, status.pid), (CoreState::Stopped, Switches::OFF, None));
-    assert!(!h.fake.live(starting.pid.unwrap()));
+    assert_eq!((status.state, status.desired_switches, status.running.is_some()), (CoreState::Stopped, Switches::OFF, false));
+    assert!(!h.fake.live(starting));
     assert_eq!(h.downs.take(), [DownReason::Stop]);
 }
 
@@ -590,10 +625,10 @@ async fn another_target_during_a_start_ends_it_and_the_same_one_does_not() {
 
     // Another config during readiness: the new process gives way.
     h.handle.apply(config(run("never-ready"))).await.unwrap();
-    let starting = h.wait_status(|s| s.invocation_id == 2 && s.pid.is_some()).await;
+    let starting = h.spawned(2).await;
     let status = h.apply(tun(true, None)).await.unwrap();
     assert_eq!((status.state, status.desired_switches), (CoreState::Failed, Switches::OFF), "the tun switch with the latest config");
-    assert!(!h.fake.live(starting.pid.unwrap()));
+    assert!(!h.fake.live(starting));
     // The process given way to went down as stopped: the next one is checked before it spawns.
     assert_eq!(h.downs.take(), [DownReason::Replace, DownReason::Stop, DownReason::Exited]);
 }
@@ -602,7 +637,7 @@ async fn another_target_during_a_start_ends_it_and_the_same_one_does_not() {
 async fn commands_during_readiness_do_not_restart_the_probe() {
     let h = Harness::new();
     h.handle.apply(proxy_on(run("slow-probe"))).await.unwrap();
-    h.wait_status(|s| s.pid.is_some()).await;
+    h.spawned(1).await;
     // A status query every 50 ms, past the readiness deadline.
     for _ in 0..120 {
         h.handle.work_dir_size().await.unwrap();
@@ -620,20 +655,20 @@ async fn switches_that_cannot_be_saved_change_nothing() {
     assert!(matches!(error, Error::StateWriteFailed(_)));
     assert!(std::error::Error::source(&error).is_some(), "the I/O error is the source");
     let status = h.settled().await;
-    assert_eq!((status.invocation_id, status.pid, status.desired_switches, status.switch_request_count), (running.invocation_id, running.pid, PROXY, 1));
+    assert_eq!((status.invocation_id, core(&status).pid, status.desired_switches, status.switch_request_count), (running.invocation_id, core(&running).pid, PROXY, 1));
     assert_eq!(h.saved(), Some(PROXY));
 
     // The config that came with it was not taken either.
     h.fix_saving();
     let status = h.apply(tun(true, None)).await.unwrap();
-    assert_eq!(h.fake.behavior_of(status.pid.unwrap()), "ok");
+    assert_eq!(h.fake.behavior_of(core(&status).pid), "ok");
 }
 
 #[tokio::test(start_paused = true)]
 async fn switches_that_cannot_be_saved_leave_a_start_in_progress_alone() {
     let h = Harness::new();
     h.handle.apply(proxy_on(run("slow-ready"))).await.unwrap();
-    h.wait_status(|s| s.pid.is_some()).await;
+    h.spawned(1).await;
     h.break_saving();
     assert!(matches!(h.handle.apply(off()).await, Err(Error::StateWriteFailed(_))));
     let status = h.settled().await;
@@ -646,7 +681,7 @@ async fn helperd_restarting_keeps_the_switches_and_waits_for_a_config() {
     let h = Harness::new();
     let running = h.apply(proxy_on(run("ok"))).await.unwrap();
     h.handle.shutdown().await;
-    assert!(!h.fake.live(running.pid.unwrap()));
+    assert!(!h.fake.live(core(&running).pid));
     assert_eq!(h.downs.take(), [DownReason::Shutdown]);
     assert_eq!(h.saved(), Some(PROXY));
 
@@ -676,14 +711,14 @@ async fn sessions_only_gate_starting() {
     drop(session);
     let status = h.apply(config(run("slow-ready"))).await.unwrap();
     assert_eq!((status.state, status.invocation_id), (CoreState::Running, running.invocation_id));
-    assert!(h.fake.live(running.pid.unwrap()));
+    assert!(h.fake.live(core(&running).pid));
 }
 
 #[tokio::test(start_paused = true)]
 async fn the_last_session_closing_during_a_start_lets_it_finish() {
     let mut h = Harness::new();
     h.handle.apply(proxy_on(run("slow-ready"))).await.unwrap();
-    h.wait_status(|s| s.pid.is_some()).await;
+    h.spawned(1).await;
     h._session = None;
     assert_eq!(h.settled().await.state, CoreState::Running);
 }
@@ -693,8 +728,8 @@ async fn stop_core_stops_the_core_and_keeps_the_switches_until_the_next_apply() 
     let h = Harness::new();
     let running = h.apply(proxy_on(run("ok"))).await.unwrap();
     let status = h.handle.stop_core().await.unwrap();
-    assert_eq!((status.state, status.desired_switches, status.pid), (CoreState::Stopped, PROXY, None));
-    assert!(!h.fake.live(running.pid.unwrap()));
+    assert_eq!((status.state, status.desired_switches, status.running.is_some()), (CoreState::Stopped, PROXY, false));
+    assert!(!h.fake.live(core(&running).pid));
     assert_eq!(h.downs.take(), [DownReason::Stop]);
     assert_eq!(h.saved(), Some(PROXY));
 
@@ -713,10 +748,10 @@ async fn stop_core_stops_the_core_and_keeps_the_switches_until_the_next_apply() 
 async fn stop_core_during_a_start_answers_once_the_core_is_down() {
     let h = Harness::new();
     h.handle.apply(proxy_on(run("slow-ready"))).await.unwrap();
-    let starting = h.wait_status(|s| s.pid.is_some()).await;
+    let starting = h.spawned(1).await;
     let status = h.handle.stop_core().await.unwrap();
-    assert_eq!((status.state, status.desired_switches, status.pid), (CoreState::Stopped, PROXY, None));
-    assert!(!h.fake.live(starting.pid.unwrap()));
+    assert_eq!((status.state, status.desired_switches, status.running.is_some()), (CoreState::Stopped, PROXY, false));
+    assert!(!h.fake.live(starting));
     assert_eq!(h.downs.take(), [DownReason::Stop]);
 }
 
@@ -727,15 +762,15 @@ async fn the_owner_leaving_stops_the_core_and_returning_starts_the_latest_config
     h.handle.set_user_session_active(false).await.unwrap();
     let status = h.settled().await;
     assert_eq!((status.state, status.desired_switches), (CoreState::Stopped, PROXY));
-    assert!(!h.fake.live(running.pid.unwrap()));
+    assert!(!h.fake.live(core(&running).pid));
     assert_eq!(h.downs.take(), [DownReason::Stop]);
 
     // A config sent while away is kept.
     assert_eq!(h.apply(config(run("slow-ready"))).await.unwrap().state, CoreState::Stopped);
     h.handle.set_user_session_active(true).await.unwrap();
     let status = h.settled().await;
+    assert_eq!(h.fake.behavior_of(core(&status).pid), "slow-ready");
     assert_eq!((status.state, status.invocation_id), (CoreState::Running, 2));
-    assert_eq!(h.fake.behavior_of(status.pid.unwrap()), "slow-ready");
 }
 
 #[tokio::test(start_paused = true)]
@@ -753,11 +788,11 @@ async fn the_owner_returning_without_a_session_starts_nothing() {
 async fn the_owner_leaving_during_a_start_ends_it() {
     let h = Harness::new();
     h.handle.apply(proxy_on(run("slow-ready"))).await.unwrap();
-    let starting = h.wait_status(|s| s.pid.is_some()).await;
+    let starting = h.spawned(1).await;
     h.handle.set_user_session_active(false).await.unwrap();
     let status = h.settled().await;
     assert_eq!((status.state, status.desired_switches), (CoreState::Stopped, PROXY));
-    assert!(!h.fake.live(starting.pid.unwrap()));
+    assert!(!h.fake.live(starting));
     assert_eq!(h.downs.take(), [DownReason::Stop]);
 }
 
@@ -781,7 +816,7 @@ async fn a_replacement_abandoned_before_its_spawn_restores_the_system_settings_b
     h.handle.apply(config(run("ok"))).await.unwrap();
     h.wait_state(|s| *s == CoreState::Replacing).await;
     h.handle.apply(config(run("slow-check"))).await.unwrap();
-    h.wait_status(|s| s.state == CoreState::CheckingConfig && s.pid.is_none()).await;
+    h.wait_status(|s| s.state == CoreState::CheckingConfig && s.running.is_none()).await;
     assert_eq!(h.downs.take(), [DownReason::Replace, DownReason::Stop], "restored while the next config is checked");
     let status = h.handle.stop_core().await.unwrap();
     assert_eq!(status.state, CoreState::Stopped);
@@ -794,14 +829,14 @@ async fn the_owner_leaving_as_the_replacement_becomes_ready_stops_it() {
     let h = Harness::new();
     let old = h.apply(proxy_on(run("ok"))).await.unwrap();
     h.handle.apply(config(run("gated"))).await.unwrap();
-    let starting = h.wait_status(|s| s.invocation_id == 2 && s.pid.is_some()).await;
+    let starting = h.spawned(2).await;
     // The departure and the API answering are ready together; the departure wins.
     h.handle.set_user_session_active(false).await.unwrap();
     h.fake.world().gate.send_replace(true);
     let status = h.settled().await;
-    // No version: terminated while starting, not stopped after it started.
-    assert_eq!((status.state, status.invocation_id, status.core_version), (CoreState::Stopped, 2, None));
-    assert!(!h.fake.live(old.pid.unwrap()) && !h.fake.live(starting.pid.unwrap()));
+    // Never running: terminated while starting, not stopped after it started.
+    assert_eq!((status.state, status.invocation_id, status.running.is_some()), (CoreState::Stopped, 2, false));
+    assert!(!h.fake.live(core(&old).pid) && !h.fake.live(starting));
     assert_eq!(h.downs.take_with_generations(), [(DownReason::Replace, 1), (DownReason::Stop, 2)]);
 }
 
@@ -818,9 +853,9 @@ async fn shutdown_during_a_start_ends_it_and_keeps_the_switches() {
     let h = Harness::new();
     let running = h.apply(proxy_on(run("ok"))).await.unwrap();
     h.handle.apply(config(run("slow-ready"))).await.unwrap();
-    let starting = h.wait_status(|s| s.invocation_id == 2 && s.pid.is_some()).await;
+    let starting = h.spawned(2).await;
     h.handle.shutdown().await;
-    assert!(!h.fake.live(running.pid.unwrap()) && !h.fake.live(starting.pid.unwrap()));
+    assert!(!h.fake.live(core(&running).pid) && !h.fake.live(starting));
     assert_eq!(h.downs.take_with_generations(), [(DownReason::Replace, 1), (DownReason::Shutdown, 2)]);
     assert_eq!(h.saved(), Some(PROXY));
 }
@@ -914,9 +949,9 @@ async fn the_api_service_gets_the_settings_and_steps_around_the_proxy_port() {
         ..Default::default()
     };
     let status = h.apply(proxy_on(with(profile("ok"), overrides))).await.unwrap();
-    let endpoint = status.endpoint.clone().unwrap();
+    let endpoint = core(&status).endpoint.clone();
     assert_eq!(proxy_port(&status), Some(port));
     assert!(endpoint.port > port, "the proxy inbound has the port");
     assert_eq!(endpoint.secret, "a".repeat(48));
-    assert_eq!(status.overrides.unwrap().api.port, endpoint.port);
+    assert_eq!(core(&status).overrides.api.port, endpoint.port);
 }

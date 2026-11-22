@@ -611,7 +611,7 @@ impl MainView {
             .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_system_proxy(!on, cx)));
 
         let tun_on = m.tun_on();
-        let tun_up = m.core_state() == Some(CoreState::Running) && m.running_tun().is_some();
+        let tun_up = m.running_tun().is_some();
         let tun_tone = match (tun_on, tun_up) {
             (false, _) => None,
             (true, true) => Some(widgets::good_color()),

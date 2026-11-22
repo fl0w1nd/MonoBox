@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::service_settings::{Dict, Setting};
-use crate::supervisor::Status;
+use crate::supervisor::Overrides;
 
 pub const FLAGS: &str = "flags";
 pub const SERVER: &str = "server";
@@ -57,9 +57,8 @@ impl Setting for WinInet {
         target
     }
 
-    fn desired_settings(status: &Status) -> Option<ProxySpec> {
-        let overrides = status.overrides.as_ref().filter(|_| status.desired_switches.enable_system_proxy)?;
-        Some(ProxySpec { port: overrides.proxy_port })
+    fn desired_settings(overrides: &Overrides) -> ProxySpec {
+        ProxySpec { port: overrides.proxy_port }
     }
 }
 
@@ -137,15 +136,5 @@ mod tests {
         assert_eq!(store.dict("")[FLAGS], DIRECT);
         assert_eq!(store.dict("")[SERVER], "");
         assert!(journal.0.is_none());
-    }
-
-    #[test]
-    fn wanted_only_with_switch_and_overrides() {
-        let mut status = crate::supervisor::testing::status(crate::supervisor::CoreState::Running, 1, Some(7890));
-        assert_eq!(WinInet::desired_settings(&status), None);
-        status.desired_switches.enable_system_proxy = true;
-        assert_eq!(WinInet::desired_settings(&status), Some(ProxySpec { port: 7890 }));
-        status.overrides = None;
-        assert_eq!(WinInet::desired_settings(&status), None);
     }
 }

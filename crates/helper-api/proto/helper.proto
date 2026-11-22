@@ -82,6 +82,8 @@ message Overrides {
   uint32 proxy_port = 1;
   // Listen on every interface instead of 127.0.0.1.
   bool allow_lan = 2;
+  // api_port and api_secret are input only (AIP-203): unset in Status.overrides, where the bound
+  // endpoint is Status.api.
   uint32 api_port = 3;
   // Empty: helperd makes one up.
   string api_secret = 4;
@@ -130,7 +132,8 @@ message Status {
   // Increases with every core process within one helperd run (it restarts at 1 when helperd
   // does, which also ends WatchStatus); the API endpoint changes with it.
   uint64 invocation_id = 2;
-  // Set while RUNNING, including while a replacement is checked.
+  // api, core_version, pid, overrides and tun describe the process whose API answered: set on
+  // entering RUNNING, kept while a replacement config is checked, unset once the process is gone.
   optional ApiEndpoint api = 3;
   string core_version = 4;
   uint32 pid = 5;
@@ -138,12 +141,12 @@ message Status {
   optional ExitInfo last_exit = 7;
   string last_error = 8;
   reserved 6, 9, 10, 11;
-  // The overrides of the current process, ports as bound (unset before the first start).
+  // Ports as bound.
   optional Overrides overrides = 12;
   // FAILED because the running core exited on its own, not because a start failed. Its process output excerpt is
   // in last_exit; last_error is only how it ended.
   bool exited_unexpectedly = 13;
-  // The tun inbound of the current process; unset when it has none.
+  // Unset also when the process has no tun inbound.
   optional TunStatus tun = 14;
   // The target: set by every Apply with a switch; both off after a failed start or a crash.
   Switches desired_switches = 15;

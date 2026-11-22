@@ -157,19 +157,25 @@ pub struct Status {
     pub switch_request_count: u64,
     /// Increases with every process start; results tagged with an older one are stale.
     pub invocation_id: u64,
-    /// The running core's API, retained while checking a replacement config.
-    pub endpoint: Option<ApiEndpoint>,
-    pub core_version: Option<String>,
-    pub pid: Option<u32>,
-    /// The overrides with the ports bound, from the start of a process until it is replaced.
-    pub overrides: Option<Overrides>,
-    /// The tun inbound of that process, if it has one.
-    pub tun: Option<TunFacts>,
+    /// The process whose API answered: set on entering `Running`, kept while a replacement config
+    /// is checked, cleared once the process is gone.
+    pub running: Option<RunningCore>,
     /// How the current invocation ended; cleared when acknowledged or a start is tried.
     pub last_exit: Option<ExitInfo>,
     pub last_error: Option<String>,
     /// `Failed` because the running core exited on its own, not because a start failed.
     pub exited_unexpectedly: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningCore {
+    pub endpoint: ApiEndpoint,
+    pub core_version: String,
+    pub pid: u32,
+    /// The overrides with the ports bound.
+    pub overrides: Overrides,
+    /// Its tun inbound, if it has one.
+    pub tun: Option<TunFacts>,
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -374,11 +380,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             desired_switches,
             switch_request_count: 0,
             invocation_id: 0,
-            endpoint: None,
-            core_version: None,
-            pid: None,
-            overrides: None,
-            tun: None,
+            running: None,
             last_exit: None,
             last_error: None,
             exited_unexpectedly: false,
@@ -657,8 +659,8 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         let preferred = &run.overrides;
         let mut taken: Vec<u16> = config.listen_ports().collect();
         // The core being replaced holds its ports, and gives them up before the new one binds.
-        let held: Vec<Held> = match (&self.running, &self.status.borrow().overrides) {
-            (Some(_), Some(o)) => vec![Held { port: o.proxy_port, lan: o.allow_lan }, Held { port: o.api.port, lan: o.api.allow_lan }],
+        let held: Vec<Held> = match self.status.borrow().running.as_ref().map(|r| &r.overrides) {
+            Some(o) => vec![Held { port: o.proxy_port, lan: o.allow_lan }, Held { port: o.api.port, lan: o.api.allow_lan }],
             _ => Vec::new(),
         };
         let mut overrides = preferred.clone();
@@ -687,11 +689,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         self.set(|s| {
             s.state = CoreState::Starting;
             s.invocation_id = invocation_id;
-            s.endpoint = None;
-            s.core_version = None;
-            s.pid = None;
-            s.overrides = Some(runtime.overrides.clone());
-            s.tun = runtime.tun.clone();
         });
         let mut process = match self.launcher.spawn(&runtime.config).await {
             Ok(process) => process,
@@ -701,7 +698,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             }
         };
         let pid = process.pid();
-        self.set(|s| s.pid = Some(pid));
 
         let deadline = sleep_until(Instant::now() + self.policy.ready_timeout);
         // One probe-and-retry run for the whole wait: commands handled in between do not restart it.
@@ -723,7 +719,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 command = self.rx.recv() => if self.interrupts(command, &run, tun) {
                     self.down(self.interruption());
                     terminate(&mut process, self.policy.stop_timeout).await;
-                    self.set(|s| s.pid = None);
                     return Outcome::Interrupted;
                 },
                 exit = process.wait() => {
@@ -744,8 +739,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         self.failed = false;
         self.set(|s| {
             s.state = CoreState::Running;
-            s.endpoint = Some(runtime.endpoint);
-            s.core_version = Some(version);
+            s.running = Some(RunningCore { endpoint: runtime.endpoint, core_version: version, pid, overrides: runtime.overrides, tun: runtime.tun });
             s.last_error = None;
             s.last_exit = None;
             s.exited_unexpectedly = false;
@@ -761,7 +755,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         self.turn_off();
         self.set(|s| {
             s.state = CoreState::Failed;
-            s.pid = None;
+            s.desired_switches = Switches::OFF;
             s.exited_unexpectedly = false;
             s.last_exit = exit;
             s.last_error = Some(error.to_string());
@@ -778,21 +772,21 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         self.turn_off();
         self.set(|s| {
             s.state = CoreState::Failed;
-            s.endpoint = None;
-            s.pid = None;
+            s.desired_switches = Switches::OFF;
+            s.running = None;
             s.last_error = Some(exit_reason(&exit));
             s.last_exit = Some(exit);
             s.exited_unexpectedly = true;
         });
     }
 
-    /// Both switches off after a failure; off in memory even when saving fails.
+    /// Both switches off after a failure, saved; off in memory even when saving fails. The caller
+    /// publishes them with `Failed`.
     fn turn_off(&mut self) {
         self.desired_switches = Switches::OFF;
         if let Err(error) = self.settings_file.save(&Switches::OFF) {
             tracing::error!(%error, "saving helper settings with both switches off");
         }
-        self.set(|s| s.desired_switches = Switches::OFF);
     }
 
     async fn stop_core(&mut self, reason: DownReason) {
@@ -803,8 +797,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         }
         let exit = terminate(&mut running.process, self.policy.stop_timeout).await;
         self.set(|s| {
-            s.endpoint = None;
-            s.pid = None;
+            s.running = None;
             s.last_exit = Some(exit);
         });
     }
@@ -948,20 +941,22 @@ fn empty_dir(dir: &std::path::Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 pub(crate) mod testing {
-    use super::{CoreState, Overrides, Status, Switches};
+    use super::{ApiEndpoint, CoreState, Overrides, RunningCore, Status, Switches};
 
-    /// A status with the proxy port bound, or none bound yet.
+    /// A status with a running process whose proxy port is `port`, or with none.
     pub fn status(state: CoreState, invocation_id: u64, port: Option<u16>) -> Status {
         Status {
             state,
             desired_switches: Switches::OFF,
             switch_request_count: 0,
             invocation_id,
-            endpoint: None,
-            core_version: None,
-            pid: None,
-            overrides: port.map(|proxy_port| Overrides { proxy_port, ..Default::default() }),
-            tun: None,
+            running: port.map(|proxy_port| RunningCore {
+                endpoint: ApiEndpoint { port: 9090, secret: String::new() },
+                core_version: String::new(),
+                pid: 1,
+                overrides: Overrides { proxy_port, ..Default::default() },
+                tun: None,
+            }),
             last_exit: None,
             last_error: None,
             exited_unexpectedly: false,

@@ -124,17 +124,26 @@ impl Columns {
     }
 }
 
-pub fn dashboard(model: &Entity<Model>, m: &Model, t: Traffic, ui: Ui, theme: &Theme, window: &Window, cx: &Context<MainView>) -> AnyElement {
+pub fn dashboard(model: &Entity<Model>, m: &Model, traffic: Option<Traffic>, ui: Ui, theme: &Theme, window: &Window, cx: &Context<MainView>) -> AnyElement {
     let ruler = Ruler { window, font: window.text_style().font() };
     let fixed = Columns::new(&ruler);
     let rows = dashboard::rows(&m.runtime, m.selected_profile().is_some());
 
     let render = |which: Card, width: f32, height: f32| -> Stateful<Div> {
         match which {
-            Card::Upload => rate_card("upload", "upload-chart", AppIcon::Upload, up_color(), "上传", t.up, t.up_total, |r| r.up, &m.runtime.history, theme),
-            Card::Download => rate_card("download", "download-chart", AppIcon::Download, down_color(), "下载", t.down, t.down_total, |r| r.down, &m.runtime.history, theme),
+            Card::Upload => match traffic {
+                Some(t) => rate_card("upload", "upload-chart", AppIcon::Upload, up_color(), "上传", t.up, t.up_total, |r| r.up, &m.runtime.history, theme),
+                None => card(theme).id("upload"),
+            },
+            Card::Download => match traffic {
+                Some(t) => rate_card("download", "download-chart", AppIcon::Download, down_color(), "下载", t.down, t.down_total, |r| r.down, &m.runtime.history, theme),
+                None => card(theme).id("download"),
+            },
             Card::Groups => groups_card(model, &m.runtime.groups, ui.groups_scroll, theme, cx),
-            Card::Lan => lan_card(model, m, theme),
+            Card::Lan => match m.running_overrides() {
+                Some(running) => lan_card(model, m, running, theme),
+                None => card(theme).id("lan-card"),
+            },
             Card::Profile => match m.selected_profile() {
                 Some(profile) => profile_card(model, m, profile, ui.provider, ui.providers_scroll, theme, cx),
                 None => card(theme).id("profile-card"),
@@ -143,7 +152,7 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, t: Traffic, ui: Ui, theme: &T
                 Some(modes) => mode_card(model, modes, width, ui.mode_focus, theme, cx),
                 None => card(theme).id("mode-card"),
             },
-            Card::System => system_card(t.memory, process::resident_memory_bytes(), theme),
+            Card::System => system_card(traffic.map(|t| t.memory), process::resident_memory_bytes(), theme),
             Card::Top => top_card(m, ui.top_by, height, fixed, theme, cx),
         }
     };
@@ -465,13 +474,9 @@ fn confirm_allow_lan(model: Entity<Model>, on: bool, window: &mut Window, cx: &m
 
 /// Where other devices reach the local proxy, as the running core listens, with the switch that
 /// lets it listen on the LAN.
-fn lan_card(model: &Entity<Model>, m: &Model, theme: &Theme) -> Stateful<Div> {
+fn lan_card(model: &Entity<Model>, m: &Model, running: &helper_api::proto::Overrides, theme: &Theme) -> Stateful<Div> {
     let muted = theme.muted_foreground;
-    let allow_lan = match m.running_overrides() {
-        Some(running) if m.core_state() == Some(CoreState::Running) => running.allow_lan,
-        _ => m.overrides().allow_lan,
-    };
-    let listening = dashboard::proxy_listens_on_lan(m.core_state(), m.running_overrides());
+    let allow_lan = running.allow_lan;
     let toggle = {
         let model = model.clone();
         TactileSwitch::new("dashboard-proxy-lan")
@@ -479,11 +484,10 @@ fn lan_card(model: &Entity<Model>, m: &Model, theme: &Theme) -> Stateful<Div> {
             .accessibility_label("系统代理允许局域网连接")
             .on_click(move |on: &bool, window, cx| confirm_allow_lan(model.clone(), *on, window, cx))
     };
-    let (label, address) = match dashboard::lan_address(listening, m.lan_ip, m.proxy_port()) {
+    let (label, address) = match dashboard::lan_address(allow_lan, m.lan_ip, running.proxy_port as u16) {
         LanAddress::Lan(address) => ("HTTP · SOCKS5", Some(address)),
         LanAddress::LocalOnly(address) => ("HTTP · SOCKS5 · 仅本机", Some(address)),
         LanAddress::NoAddress => ("无局域网地址", None),
-        LanAddress::Pending => ("HTTP · SOCKS5", None),
     };
     let value = match &address {
         Some(address) => metric(address, 16., theme.foreground, theme).into_any_element(),
@@ -1461,13 +1465,13 @@ fn mode_card(model: &Entity<Model>, modes: &Modes, width: f32, focus: &TabFocus,
 }
 
 /// Memory of the core and of this app, each on a tile over a wave of its color.
-fn system_card(core: u64, app: Option<u64>, theme: &Theme) -> Stateful<Div> {
+fn system_card(core: Option<u64>, app: Option<u64>, theme: &Theme) -> Stateful<Div> {
     panel("system-card", "系统信息", theme).gap(px(HEADER_GAP)).child(card_header(AppIcon::Cpu, "系统信息", theme)).child(
         h_flex()
             .flex_1()
             .min_h_0()
             .gap_2()
-            .child(memory_tile("核心内存", Some(core), sky_color(), &CORE_WAVE, theme))
+            .child(memory_tile("核心内存", core, sky_color(), &CORE_WAVE, theme))
             .child(memory_tile("应用内存", app, down_color(), &APP_WAVE, theme)),
     )
 }

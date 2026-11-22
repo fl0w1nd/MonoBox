@@ -5,7 +5,6 @@ use app_state::{format, paths, remote};
 use app_state::helper::RunConfig;
 use app_state::profiles::{DEFAULT_ID, Profile, ProfileId, ReorderPosition, Remote, Settings, Source};
 use gpui_kit::{ClipboardItem, Context, PathPromptOptions, Task};
-use helper_api::proto::CoreState;
 
 use super::{Model, NewKind, NewProfile, RemoteSettings, blocking};
 
@@ -231,13 +230,10 @@ impl Model {
         }
     }
 
-    /// The running core's own proxy, for downloads while it runs; otherwise the downloader
-    /// connects directly.
+    /// The running core's own proxy, for downloads while its process is up; otherwise the
+    /// downloader connects directly.
     fn download_proxy(&self) -> Option<String> {
-        if self.core_state() != Some(CoreState::Running) {
-            return None;
-        }
-        Some(format!("http://127.0.0.1:{}", self.proxy_port()))
+        self.running_overrides().map(|o| format!("http://127.0.0.1:{}", o.proxy_port))
     }
 
     /// Downloads a remote profile again. `manual` reports a failure as a toast; an automatic

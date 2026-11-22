@@ -375,7 +375,8 @@ fn local_proxy(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme,
 fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &App) -> impl IntoElement {
     let o = m.overrides();
     let running = m.running_overrides();
-    let port = running.map_or_else(|| m.preferred_api_port(), |r| r.api_port as u16);
+    let endpoint = m.running_api();
+    let port = endpoint.map_or_else(|| m.preferred_api_port(), |e| e.port as u16);
     let lan = running.map_or(o.api.allow_lan, |r| r.api_allow_lan);
     let lan_ip = if lan { m.lan_ip } else { None };
     let regenerate = {
@@ -413,7 +414,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
                 .icon(Icon::new(AppIcon::Copy))
                 .tooltip("复制密钥")
                 .on_click({
-                    let text = o.api.secret.clone();
+                    let text = endpoint.map_or_else(|| o.api.secret.clone(), |e| e.secret.clone());
                     move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                     }
@@ -433,13 +434,13 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
                 div().w(px(CONTROL_WIDTH)).child(text_input(&inputs.api_port, cx).disabled(m.is_starting_or_running()).aria_label("API 端口").font_family(theme.mono_font_family.clone()).text_xs()),
                 m,
             ),
-            running.filter(|r| r.api_port as u16 != m.preferred_api_port()).map(|r| r.api_port.to_string()),
+            endpoint.filter(|e| e.port as u16 != m.preferred_api_port()).map(|e| e.port.to_string()),
             theme,
         ))
         .child(setting(
             "密钥",
             secret,
-            running.filter(|r| r.api_secret != o.api.secret).map(|r| format!("…{}", tail(&r.api_secret))),
+            endpoint.filter(|e| e.secret != o.api.secret).map(|e| format!("…{}", tail(&e.secret))),
             theme,
         ))
         .child(setting(

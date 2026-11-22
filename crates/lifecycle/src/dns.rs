@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use crate::supervisor::{CoreState, DnsMode, DownReason, Hooks, Status};
+use crate::supervisor::{DnsMode, DownReason, Hooks, Status};
 
 /// Sets and removes the default resolver; on macOS a key of helperd's in the dynamic store.
 pub trait DefaultResolver: Send + 'static {
@@ -36,8 +36,8 @@ impl<R: DefaultResolver> DnsConfigurationController<R> {
         DnsHooks { inner: self.inner.clone() }
     }
 
-    /// Sets the resolver once per invocation that reaches `Running` with its tun inbound
-    /// answering DNS; failures are logged.
+    /// Sets the resolver once per invocation whose process is up with its tun inbound answering
+    /// DNS; failures are logged.
     pub fn spawn(&self, mut status: watch::Receiver<Status>) -> JoinHandle<()> {
         let inner = self.inner.clone();
         tokio::spawn(async move {
@@ -54,10 +54,10 @@ impl<R: DefaultResolver> DnsConfigurationController<R> {
 
 fn started<R: DefaultResolver>(inner: &mut Inner<R>, status: &Status) {
     let invocation_id = status.invocation_id;
-    if status.state != CoreState::Running || inner.stopped.is_some_and(|stopped| invocation_id <= stopped) || inner.set_for == Some(invocation_id) {
+    if inner.stopped.is_some_and(|stopped| invocation_id <= stopped) || inner.set_for == Some(invocation_id) {
         return;
     }
-    let Some(tun) = status.tun.as_ref().filter(|tun| tun.dns_mode != DnsMode::Disabled && !tun.dns_address.is_empty()) else {
+    let Some(tun) = status.running.as_ref().and_then(|r| r.tun.as_ref()).filter(|tun| tun.dns_mode != DnsMode::Disabled && !tun.dns_address.is_empty()) else {
         return;
     };
     inner.set_for = Some(invocation_id);
@@ -87,7 +87,7 @@ impl<R: DefaultResolver> Hooks for DnsHooks<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::supervisor::TunFacts;
+    use crate::supervisor::{CoreState, TunFacts};
     use crate::supervisor::testing::status;
 
     /// Records `set` as its servers and `remove` as an empty list; fails both when `.1`.
@@ -110,8 +110,8 @@ mod tests {
     }
 
     fn up(invocation_id: u64) -> Status {
-        let mut s = status(CoreState::Running, invocation_id, None);
-        s.tun = Some(TunFacts { tag: None, address: vec![], dns_mode: DnsMode::Hijack, dns_address: servers() });
+        let mut s = status(CoreState::Running, invocation_id, Some(7890));
+        s.running.as_mut().unwrap().tun = Some(TunFacts { tag: None, address: vec![], dns_mode: DnsMode::Hijack, dns_address: servers() });
         s
     }
 
@@ -146,26 +146,27 @@ mod tests {
     }
 
     #[test]
-    fn set_only_while_started_with_the_tun_inbound_answering_dns() {
+    fn set_for_a_process_up_with_the_tun_inbound_answering_dns() {
         let resolver = Resolver::default();
         let calls = resolver.0.clone();
         let dns = DnsConfigurationController::new(resolver);
         let mut inner = dns.inner.lock().unwrap();
         let mut s = up(1);
-        s.state = CoreState::Starting;
+        s.state = CoreState::CheckingConfig;
         started(&mut inner, &s);
-        started(&mut inner, &status(CoreState::Running, 2, None));
+        assert_eq!(*calls.lock().unwrap(), [servers()], "first seen while a replacement config is checked");
+        started(&mut inner, &status(CoreState::Starting, 2, None));
         s = up(3);
-        s.tun.as_mut().unwrap().dns_mode = DnsMode::Disabled;
+        s.running.as_mut().unwrap().tun.as_mut().unwrap().dns_mode = DnsMode::Disabled;
         started(&mut inner, &s);
         s = up(4);
-        s.tun.as_mut().unwrap().dns_address.clear();
-        started(&mut inner, &s);
-        assert!(calls.lock().unwrap().is_empty());
-        s = up(5);
-        s.tun.as_mut().unwrap().dns_mode = DnsMode::Native;
+        s.running.as_mut().unwrap().tun.as_mut().unwrap().dns_address.clear();
         started(&mut inner, &s);
         assert_eq!(*calls.lock().unwrap(), [servers()]);
+        s = up(5);
+        s.running.as_mut().unwrap().tun.as_mut().unwrap().dns_mode = DnsMode::Native;
+        started(&mut inner, &s);
+        assert_eq!(*calls.lock().unwrap(), [servers(), servers()]);
     }
 
     #[test]

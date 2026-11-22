@@ -371,12 +371,22 @@ impl Model {
         or(self.settings.overrides.api.port, DEFAULT_API_PORT)
     }
 
-    /// What the running core was started with, ports as bound.
-    pub fn running_overrides(&self) -> Option<&helper_api::proto::Overrides> {
+    /// The helper's status while connected.
+    fn status(&self) -> Option<&helper_api::proto::Status> {
         match &self.connection {
-            Connection::Connected { status, .. } if self.is_starting_or_running() => status.overrides.as_ref(),
+            Connection::Connected { status, .. } => Some(status),
             _ => None,
         }
+    }
+
+    /// What the running core was started with, ports as bound; its API endpoint is
+    /// [`Self::running_api`].
+    pub fn running_overrides(&self) -> Option<&helper_api::proto::Overrides> {
+        self.status()?.overrides.as_ref()
+    }
+
+    pub fn running_api(&self) -> Option<&helper_api::proto::ApiEndpoint> {
+        self.status()?.api.as_ref()
     }
 
     /// Where the local proxy listens: the running core's port, else the preferred one.
@@ -436,10 +446,7 @@ impl Model {
 
     /// The running core's tun inbound.
     pub fn running_tun(&self) -> Option<&helper_api::proto::TunStatus> {
-        match &self.connection {
-            Connection::Connected { status, .. } if self.is_starting_or_running() => status.tun.as_ref(),
-            _ => None,
-        }
+        self.status()?.tun.as_ref()
     }
 
     /// Runs a quick core command; only a failure is worth a message.

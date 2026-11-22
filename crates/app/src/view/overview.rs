@@ -1,4 +1,4 @@
-//! The overview page: the dashboard while the core runs. While it is stopped, what a switch starts
+//! The overview page: the dashboard while a core process is up. Otherwise, what a switch starts
 //! it with: the profile and the local proxy's port, then what the profile holds.
 
 use app_state::{format, installer};
@@ -38,10 +38,10 @@ pub fn overview(
     if !m.connected() {
         return page.child(onboarding(model, m, theme)).into_any_element();
     }
-    let Some(t) = m.runtime.traffic else {
+    if m.running_api().is_none() {
         return page.child(stopped(model, m, preview, theme, cx)).into_any_element();
-    };
-    dashboard::dashboard(model, m, t, ui, theme, window, cx)
+    }
+    dashboard::dashboard(model, m, m.runtime.traffic, ui, theme, window, cx)
 }
 
 /// GPUI-Box Helper is not installed (first run, or after uninstalling), does not answer, or is not
@@ -110,7 +110,7 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         .child(panel)
 }
 
-/// The core is not running: what a switch starts it with. The switches are in the page header, as
+/// No core process is up: what a switch starts it with. The switches are in the page header, as
 /// on every other page; a failure is the banner over every page.
 fn stopped(
     model: &Entity<Model>,

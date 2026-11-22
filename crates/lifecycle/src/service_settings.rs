@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::supervisor::Status;
+use crate::supervisor::Overrides;
 
 /// A service's raw dictionary of one settings entity (platform keys such as `HTTPEnable`,
 /// `ServerAddresses`, `flags`). An empty map means the service has none of it.
@@ -33,8 +33,8 @@ pub trait Setting: Send + 'static {
     fn apply(original: &Dict, spec: &Self::Spec) -> Dict;
     /// The original with proxies pointing at our own port turned off.
     fn restore_target(original: &Dict, spec: &Self::Spec) -> Dict;
-    /// What the core of `status` needs in place; `None`: nothing.
-    fn desired_settings(status: &Status) -> Option<Self::Spec>;
+    /// What a core running with `overrides` needs in place while the switch is on.
+    fn desired_settings(overrides: &Overrides) -> Self::Spec;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

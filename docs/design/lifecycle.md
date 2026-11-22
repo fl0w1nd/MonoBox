@@ -27,7 +27,7 @@
 | `Stopping` | 正在停止进程 |
 | `Failed` | 启动失败，或运行中的核心自行退出；不自动重启，直到成功启动、`ResetFailed` 或两个开关皆关 |
 
-`Status` 除状态外报告：开关（`desired_switches`）、带开关的 `Apply` 计数（`switch_request_count`）、进程代号（`invocation_id`，每次创建进程前加 1，创建失败也计入）、核心 API 端点（`api`）、运行事实（实际覆写、tun 事实、核心版本）、上次退出与错误（`last_exit`、`last_error`、`exited_unexpectedly`）。端点与运行事实属于已就绪的进程：进入 `Running` 时一并发布，没有进程时一并清除；替换中旧进程仍在运行时保留旧进程的值。启动失败时 `last_error`、`last_exit` 描述这次启动，`exited_unexpectedly` 为假；被打断的启动不改变它们。启动成功与 `ResetFailed` 清除全部错误。
+`Status` 除状态外报告：开关（`desired_switches`）、带开关的 `Apply` 计数（`switch_request_count`）、进程代号（`invocation_id`，每次创建进程前加 1，创建失败也计入）、核心 API 端点（`api`）、运行事实（实际覆写、tun 事实、核心版本、进程号）、上次退出与错误（`last_exit`、`last_error`、`exited_unexpectedly`）。端点与运行事实属于已就绪的进程：进入 `Running` 时一并发布，没有进程时一并清除；替换中旧进程仍在运行时保留旧进程的值。启动失败时 `last_error`、`last_exit` 描述这次启动，`exited_unexpectedly` 为假；被打断的启动不改变它们。启动成功与 `ResetFailed` 清除全部错误。
 
 ## 开关
 
@@ -135,6 +135,6 @@ GUI 退出（托盘、应用菜单或 ⌘Q）：
 |---|---|
 | 核心运行中，`Settings.quit` 为 `ask` | 显示窗口和退出对话框（[ui.md](ui.md#窗口与退出)） |
 | 核心运行中，`Settings.quit` 为 `keep` | 不调用 `StopCore`，不恢复系统代理，直接退出；核心继续运行 |
-| 核心运行中且 `Settings.quit` 为 `stop`，或核心未运行 | 已连接时调用 `StopCore`，失败时不退出；Windows 上随后恢复 GUI 写入的系统代理 |
+| 核心运行中且 `Settings.quit` 为 `stop`，或核心未运行 | 已连接时调用 `StopCore`，失败时不退出；Windows 上随后恢复 GUI 写入的系统代理。未连接时直接退出，不恢复系统代理 |
 
 GUI 崩溃或被系统结束时会话随之结束，核心继续运行，直到属主离开或 helperd 退出。
