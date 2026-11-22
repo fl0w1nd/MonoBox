@@ -31,17 +31,17 @@ impl TryFrom<proto::Overrides> for Overrides {
     type Error = String;
 
     fn try_from(o: proto::Overrides) -> Result<Self, String> {
-        let port = |port: u32| u16::try_from(port).map_err(|_| format!("端口 {port} 超出范围"));
+        let port = |port: u32| u16::try_from(port).map_err(|_| format!("port {port} out of range"));
         let tun = o.tun.unwrap_or(proto::TunOverrides { strict_route: true, ..Default::default() });
         let prefixes = |what: &str, list: &[String]| match list.iter().find(|prefix| !is_prefix(prefix)) {
-            Some(bad) => Err(format!("{what} {bad} 无效")),
+            Some(bad) => Err(format!("invalid {what} {bad}")),
             None => Ok(()),
         };
-        prefixes("地址", &tun.address)?;
-        prefixes("排除网段", &tun.route_exclude_address)?;
+        prefixes("tun address", &tun.address)?;
+        prefixes("route_exclude_address", &tun.route_exclude_address)?;
         let dns_mode = match proto::DnsMode::try_from(tun.dns_mode) {
             Ok(mode) => dns_mode(mode),
-            Err(_) => return Err(format!("DNS 模式 {} 无效", tun.dns_mode)),
+            Err(_) => return Err(format!("invalid DNS mode {}", tun.dns_mode)),
         };
         Ok(Self {
             proxy_port: port(o.proxy_port)?,
@@ -113,10 +113,10 @@ mod tests {
     fn invalid_values_are_named() {
         let tun = |tun: proto::TunOverrides| Overrides::try_from(proto::Overrides { tun: Some(tun), ..Default::default() }).unwrap_err();
         let exclude = |prefix: &str| vec![prefix.to_owned()];
-        assert_eq!(tun(proto::TunOverrides { address: exclude("172.19.0.1"), ..Default::default() }), "地址 172.19.0.1 无效");
-        assert_eq!(tun(proto::TunOverrides { route_exclude_address: exclude("10.0.0.0/33"), ..Default::default() }), "排除网段 10.0.0.0/33 无效");
-        assert_eq!(tun(proto::TunOverrides { dns_mode: 9, ..Default::default() }), "DNS 模式 9 无效");
+        assert_eq!(tun(proto::TunOverrides { address: exclude("172.19.0.1"), ..Default::default() }), "invalid tun address 172.19.0.1");
+        assert_eq!(tun(proto::TunOverrides { route_exclude_address: exclude("10.0.0.0/33"), ..Default::default() }), "invalid route_exclude_address 10.0.0.0/33");
+        assert_eq!(tun(proto::TunOverrides { dns_mode: 9, ..Default::default() }), "invalid DNS mode 9");
         let port = Overrides::try_from(proto::Overrides { proxy_port: 70000, ..Default::default() }).unwrap_err();
-        assert_eq!(port, "端口 70000 超出范围");
+        assert_eq!(port, "port 70000 out of range");
     }
 }

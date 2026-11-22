@@ -31,6 +31,7 @@ use tokio::task::{AbortHandle, JoinHandle};
 use tokio_stream::StreamExt;
 
 use crate::helper::Connection;
+use crate::{Error, ErrorKind};
 pub use connections::Connections;
 use delays::Delays;
 pub use logs::Logs;
@@ -39,7 +40,6 @@ pub use tailscale::Tailscale;
 
 type Clients = (core_client::Client, core_client::ExtendedClient);
 
-const NOT_RUNNING: &str = "核心未运行";
 const RETRY: Duration = Duration::from_secs(1);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Traffic samples; the core reports bytes per interval, so one second gives bytes per second.
@@ -64,7 +64,7 @@ pub enum Grade {
 /// The state of a stream from the core, told how the stream ended.
 pub trait Ends {
     /// `error` says why, when it failed.
-    fn end(&mut self, error: Option<String>);
+    fn end(&mut self, error: Option<Error>);
 }
 
 /// What a stream from the core has shown. The stream runs while this is held.
@@ -313,19 +313,19 @@ impl Core {
         self.shared.tailscale.subscribe()
     }
 
-    pub fn close_connection(&self, id: String) -> impl Future<Output = Result<(), String>> + 'static {
+    pub fn close_connection(&self, id: String) -> impl Future<Output = Result<(), Error>> + 'static {
         let call = self.call(move |mut c| async move { c.close_connection(proto::CloseConnectionRequest { id }).await });
         async move { call.await.map(drop) }
     }
 
-    pub fn close_all_connections(&self) -> impl Future<Output = Result<(), String>> + 'static {
+    pub fn close_all_connections(&self) -> impl Future<Output = Result<(), Error>> + 'static {
         let call = self.call(|mut c| async move { c.close_all_connections(()).await });
         async move { call.await.map(drop) }
     }
 
     /// Empties the core's log buffer, then the lines here once the core has done so. The log
     /// stream's reset clears them too; the core drops it when the stream falls behind.
-    pub fn clear_logs(&self) -> impl Future<Output = Result<(), String>> + 'static {
+    pub fn clear_logs(&self) -> impl Future<Output = Result<(), Error>> + 'static {
         let call = self.call(|mut c| async move { c.clear_logs(()).await });
         let shared = self.shared.clone();
         async move {
@@ -335,7 +335,7 @@ impl Core {
         }
     }
 
-    pub fn select(&self, group: String, item: String) -> impl Future<Output = Result<(), String>> + 'static {
+    pub fn select(&self, group: String, item: String) -> impl Future<Output = Result<(), Error>> + 'static {
         let request = proto::SelectOutboundRequest { group_tag: group, outbound_tag: item };
         let call = self.call(move |mut c| async move { c.select_outbound(request).await });
         async move { call.await.map(drop) }
@@ -343,7 +343,7 @@ impl Core {
 
     /// Tests a group's members (or a single outbound). Returns once the core has started the
     /// test; delays arrive with the group updates.
-    pub fn url_test(&self, tag: String) -> impl Future<Output = Result<(), String>> + 'static {
+    pub fn url_test(&self, tag: String) -> impl Future<Output = Result<(), Error>> + 'static {
         let shared = self.shared.clone();
         // A group's test covers its members, and the group's own delay is its pick's.
         let mut tested = BTreeSet::from([tag.clone()]);
@@ -362,13 +362,13 @@ impl Core {
         }
     }
 
-    pub fn update_provider(&self, tag: String) -> impl Future<Output = Result<(), String>> + 'static {
+    pub fn update_provider(&self, tag: String) -> impl Future<Output = Result<(), Error>> + 'static {
         let call = self.call_extended(move |mut c| async move { c.update_outbound_provider(proto::OutboundProviderRequest { tag }).await });
         async move { call.await.map(drop) }
     }
 
     /// Tests each node; streams supply the delays.
-    pub fn test_nodes(&self, key: String, tags: Vec<String>) -> impl Future<Output = Result<(), String>> + 'static {
+    pub fn test_nodes(&self, key: String, tags: Vec<String>) -> impl Future<Output = Result<(), Error>> + 'static {
         let shared = self.shared.clone();
         shared.retest(&key, &tags.iter().cloned().collect());
         let call = self.call(move |client| url_test_each(client, tags));
@@ -380,7 +380,7 @@ impl Core {
     }
 
     /// Tests every outbound group and its members without testing shared nodes twice.
-    pub fn url_test_all(&self) -> impl Future<Output = Result<(), String>> + 'static {
+    pub fn url_test_all(&self) -> impl Future<Output = Result<(), Error>> + 'static {
         let shared = self.shared.clone();
         let (urltests, leaves, retested) = groups::plan_test_all(&shared.snapshot.borrow().groups);
         shared.retest(groups::ALL_GROUPS_TEST, &retested);
@@ -394,13 +394,13 @@ impl Core {
         }
     }
 
-    pub fn set_mode(&self, mode: String) -> impl Future<Output = Result<(), String>> + 'static {
+    pub fn set_mode(&self, mode: String) -> impl Future<Output = Result<(), Error>> + 'static {
         let request = proto::ClashMode { mode };
         let call = self.call(move |mut c| async move { c.set_clash_mode(request).await });
         async move { call.await.map(drop) }
     }
 
-    fn call<T, F, Fut>(&self, call: F) -> impl Future<Output = Result<T, String>> + 'static
+    fn call<T, F, Fut>(&self, call: F) -> impl Future<Output = Result<T, Error>> + 'static
     where
         T: Send + 'static,
         F: FnOnce(core_client::Client) -> Fut + Send + 'static,
@@ -409,7 +409,7 @@ impl Core {
         self.call_with(|(client, _)| call(client))
     }
 
-    fn call_extended<T, F, Fut>(&self, call: F) -> impl Future<Output = Result<T, String>> + 'static
+    fn call_extended<T, F, Fut>(&self, call: F) -> impl Future<Output = Result<T, Error>> + 'static
     where
         T: Send + 'static,
         F: FnOnce(core_client::ExtendedClient) -> Fut + Send + 'static,
@@ -418,7 +418,7 @@ impl Core {
         self.call_with(|(_, client)| call(client))
     }
 
-    fn call_with<T, F, Fut>(&self, call: F) -> impl Future<Output = Result<T, String>> + 'static
+    fn call_with<T, F, Fut>(&self, call: F) -> impl Future<Output = Result<T, Error>> + 'static
     where
         T: Send + 'static,
         F: FnOnce(Clients) -> Fut + Send + 'static,
@@ -426,10 +426,10 @@ impl Core {
     {
         let client = self.client.borrow().clone();
         let task = self.runtime.spawn(async move {
-            let client = client.ok_or_else(|| NOT_RUNNING.to_owned())?;
-            call(client).await.map(tonic::Response::into_inner).map_err(|status| status.message().to_owned())
+            let client = client.ok_or_else(not_running)?;
+            call(client).await.map(tonic::Response::into_inner).map_err(Error::core)
         });
-        async move { task.await.map_err(|e| e.to_string())? }
+        async move { task.await? }
     }
 
     /// Runs `run` with this core while the returned [`Live`] is held, which shows how it ended.
@@ -437,13 +437,13 @@ impl Core {
     where
         T: Ends + Send + Sync + 'static,
         F: FnOnce(Clients, watch::Sender<T>) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), String>> + Send,
+        Fut: Future<Output = Result<(), Error>> + Send,
     {
         let client = self.client.borrow().clone();
         self.spawn_live(initial, |state| async move {
             match client {
                 Some(client) => run(client, state).await,
-                None => Err(NOT_RUNNING.to_owned()),
+                None => Err(not_running()),
             }
         })
     }
@@ -453,7 +453,7 @@ impl Core {
     where
         T: Ends + Send + Sync + 'static,
         F: Fn(Clients, watch::Sender<T>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<(), String>> + Send,
+        Fut: Future<Output = Result<(), Error>> + Send,
     {
         let clients = self.client.clone();
         self.spawn_live(initial, |state| async move { across_cores(clients, |client| run(client, state.clone())).await })
@@ -463,7 +463,7 @@ impl Core {
     where
         T: Ends + Send + Sync + 'static,
         F: FnOnce(watch::Sender<T>) -> Fut,
-        Fut: Future<Output = Result<(), String>> + Send + 'static,
+        Fut: Future<Output = Result<(), Error>> + Send + 'static,
     {
         let (state, _) = watch::channel(initial);
         let sender = state.clone();
@@ -501,13 +501,13 @@ async fn url_test_each(client: core_client::Client, tags: impl IntoIterator<Item
 /// Runs `run` with the core's clients, and again with each core that replaces it: when the core
 /// goes, or when `run` fails within [`RETRY`] of the core going. Waits while none runs; ends with
 /// `run`'s result otherwise.
-async fn across_cores<C, F, Fut>(mut clients: watch::Receiver<Option<C>>, run: F) -> Result<(), String>
+async fn across_cores<C, F, Fut>(mut clients: watch::Receiver<Option<C>>, run: F) -> Result<(), Error>
 where
     C: Clone,
     F: Fn(C) -> Fut,
-    Fut: Future<Output = Result<(), String>>,
+    Fut: Future<Output = Result<(), Error>>,
 {
-    let Some(mut client) = clients.borrow_and_update().clone() else { return Err(NOT_RUNNING.to_owned()) };
+    let Some(mut client) = clients.borrow_and_update().clone() else { return Err(not_running()) };
     loop {
         let ended = tokio::select! {
             result = run(client) => Some(result),
@@ -521,14 +521,13 @@ where
         }
         client = match clients.wait_for(Option::is_some).await {
             Ok(next) => next.clone().expect("waited for a client"),
-            Err(_) => return Err(NOT_RUNNING.to_owned()),
+            Err(_) => return Err(not_running()),
         };
     }
 }
 
-/// A failed call's message, else its code's description.
-fn message(status: tonic::Status) -> String {
-    if status.message().is_empty() { status.code().description().to_owned() } else { status.message().to_owned() }
+fn not_running() -> Error {
+    ErrorKind::CoreNotRunning.into()
 }
 
 /// Network tests through the core.
@@ -537,9 +536,9 @@ impl Core {
     pub fn network_quality(&self, config_url: String, outbound: String, max_runtime: u32, serial: bool, http3: bool) -> Live<tools::NetworkQuality> {
         let request = proto::NetworkQualityTestRequest { config_url, outbound_tag: outbound, serial, max_runtime_seconds: max_runtime as i32, http3 };
         self.live(tools::NetworkQuality::started(), move |(mut client, _), state| async move {
-            let mut stream = client.start_network_quality_test(request).await.map_err(message)?.into_inner();
+            let mut stream = client.start_network_quality_test(request).await.map_err(Error::core)?.into_inner();
             while let Some(progress) = stream.next().await {
-                let progress = progress.map_err(message)?;
+                let progress = progress.map_err(Error::core)?;
                 state.send_modify(|s| s.apply(progress));
             }
             Ok(())
@@ -550,9 +549,9 @@ impl Core {
     pub fn stun(&self, server: String, outbound: String) -> Live<tools::Stun> {
         let request = proto::StunTestRequest { server, outbound_tag: outbound };
         self.live(tools::Stun::started(), move |(mut client, _), state| async move {
-            let mut stream = client.start_stun_test(request).await.map_err(message)?.into_inner();
+            let mut stream = client.start_stun_test(request).await.map_err(Error::core)?.into_inner();
             while let Some(progress) = stream.next().await {
-                let progress = progress.map_err(message)?;
+                let progress = progress.map_err(Error::core)?;
                 state.send_modify(|s| s.apply(progress));
             }
             Ok(())
@@ -563,19 +562,19 @@ impl Core {
 /// Tailscale endpoints and Taildrop.
 impl Core {
     /// `stable_id`: empty for none.
-    pub fn set_exit_node(&self, endpoint: String, stable_id: String) -> impl Future<Output = Result<(), String>> + 'static {
+    pub fn set_exit_node(&self, endpoint: String, stable_id: String) -> impl Future<Output = Result<(), Error>> + 'static {
         let request = proto::SetTailscaleExitNodeRequest { endpoint_tag: endpoint, stable_id };
         let call = self.call(move |mut c| async move { c.set_tailscale_exit_node(request).await });
         async move { call.await.map(drop) }
     }
 
-    pub fn tailscale_logout(&self, endpoint: String) -> impl Future<Output = Result<(), String>> + 'static {
+    pub fn tailscale_logout(&self, endpoint: String) -> impl Future<Output = Result<(), Error>> + 'static {
         let request = proto::TailscaleLogoutRequest { endpoint_tag: endpoint };
         let call = self.call(move |mut c| async move { c.tailscale_logout(request).await });
         async move { call.await.map(drop) }
     }
 
-    pub fn set_force_relay(&self, enabled: bool) -> impl Future<Output = Result<(), String>> + 'static {
+    pub fn set_force_relay(&self, enabled: bool) -> impl Future<Output = Result<(), Error>> + 'static {
         let request = proto::SetTailscaleForceRelayRequest { enabled };
         let call = self.call_extended(move |mut c| async move { c.set_tailscale_force_relay(request).await });
         async move { call.await.map(drop) }
@@ -585,9 +584,9 @@ impl Core {
     pub fn ping(&self, endpoint: String, address: String) -> Live<tailscale::Ping> {
         let request = proto::TailscalePingRequest { endpoint_tag: endpoint, peer_ip: address };
         self.live(tailscale::Ping::started(), move |(mut client, _), state| async move {
-            let mut stream = client.start_tailscale_ping(request).await.map_err(message)?.into_inner();
+            let mut stream = client.start_tailscale_ping(request).await.map_err(Error::core)?.into_inner();
             while let Some(reply) = stream.next().await {
-                let reply = reply.map_err(message)?;
+                let reply = reply.map_err(Error::core)?;
                 state.send_modify(|s| s.apply(reply));
             }
             Ok(())
@@ -600,9 +599,9 @@ impl Core {
         self.live_across(tailscale::Inbox::default(), move |(mut client, _), state| {
             let request = request.clone();
             async move {
-                let mut stream = client.subscribe_taildrop_inbox(request).await.map_err(message)?.into_inner();
+                let mut stream = client.subscribe_taildrop_inbox(request).await.map_err(Error::core)?.into_inner();
                 while let Some(inbox) = stream.next().await {
-                    let inbox = inbox.map_err(message)?;
+                    let inbox = inbox.map_err(Error::core)?;
                     state.send_modify(|s| s.apply(inbox));
                 }
                 Ok(())
@@ -611,19 +610,19 @@ impl Core {
     }
 
     /// The received files have been seen.
-    pub fn mark_taildrop_read(&self, endpoint: String) -> impl Future<Output = Result<(), String>> + 'static {
+    pub fn mark_taildrop_read(&self, endpoint: String) -> impl Future<Output = Result<(), Error>> + 'static {
         let request = proto::MarkTaildropInboxReadRequest { endpoint_tag: endpoint };
         let call = self.call(move |mut c| async move { c.mark_taildrop_inbox_read(request).await });
         async move { call.await.map(drop) }
     }
 
-    pub fn delete_taildrop_file(&self, endpoint: String, name: String) -> impl Future<Output = Result<(), String>> + 'static {
+    pub fn delete_taildrop_file(&self, endpoint: String, name: String) -> impl Future<Output = Result<(), Error>> + 'static {
         let request = proto::DeleteTaildropFileRequest { endpoint_tag: endpoint, name };
         let call = self.call(move |mut c| async move { c.delete_taildrop_file(request).await });
         async move { call.await.map(drop) }
     }
 
-    pub fn cancel_taildrop_receiving(&self, endpoint: String, sender_id: String, name: String) -> impl Future<Output = Result<(), String>> + 'static {
+    pub fn cancel_taildrop_receiving(&self, endpoint: String, sender_id: String, name: String) -> impl Future<Output = Result<(), Error>> + 'static {
         let request = proto::CancelTaildropReceivingRequest { endpoint_tag: endpoint, sender_id, name };
         let call = self.call(move |mut c| async move { c.cancel_taildrop_receiving(request).await });
         async move { call.await.map(drop) }
@@ -678,7 +677,7 @@ impl Core {
             self.runtime.spawn(async move {
                 let result = match client {
                     Some((client, _)) => send(client, start, files, &shared, id).await,
-                    None => Err(NOT_RUNNING.to_owned()),
+                    None => Err(not_running()),
                 };
                 shared.local.lock().unwrap().outgoing_transfer_tasks.remove(&id);
                 shared.update_send(id, |s| s.end(result.err()));
@@ -706,12 +705,12 @@ async fn download(
     request: proto::DownloadTaildropFileRequest,
     path: &Path,
     state: &watch::Sender<tailscale::Download>,
-) -> Result<(), String> {
-    let mut stream = client.download_taildrop_file(request).await.map_err(message)?.into_inner();
-    let (partial, mut file) = Partial::create(path).await.map_err(|e| e.to_string())?;
+) -> Result<(), Error> {
+    let mut stream = client.download_taildrop_file(request).await.map_err(Error::core)?.into_inner();
+    let (partial, mut file) = Partial::create(path).await.map_err(|e| Error::io(path, &e))?;
     let (mut size, mut received) = (None, 0u64);
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(message)?;
+        let chunk = chunk.map_err(Error::core)?;
         if size.is_none() {
             size = Some(chunk.size.max(0) as u64);
             state.send_modify(|s| s.size = size);
@@ -719,17 +718,17 @@ async fn download(
         if chunk.data.is_empty() {
             continue;
         }
-        file.write_all(&chunk.data).await.map_err(|e| e.to_string())?;
+        file.write_all(&chunk.data).await.map_err(|e| Error::io(path, &e))?;
         received += chunk.data.len() as u64;
         state.send_modify(|s| s.received = received);
     }
-    file.flush().await.map_err(|e| e.to_string())?;
+    file.flush().await.map_err(|e| Error::io(path, &e))?;
     drop(file);
     let size = size.unwrap_or(0);
     if received != size {
-        return Err(format!("文件不完整：{} / {}", crate::format::bytes(received), crate::format::bytes(size)));
+        return Err(Error::new(ErrorKind::Incomplete, format!("received {received} of {size} bytes")));
     }
-    partial.finish(path).await.map_err(|e| e.to_string())
+    partial.finish(path).await.map_err(|e| Error::io(path, &e))
 }
 
 /// A file this process created beside a destination, removed when dropped unless it took the
@@ -773,18 +772,18 @@ impl Drop for Partial {
 
 /// Streams `files` after `start`, each up to its size as listed; the core reports progress per
 /// file. HTTP/2 flow control holds the reading back to the core's pace.
-async fn send(mut client: core_client::Client, start: proto::TaildropSendStart, files: Vec<(PathBuf, String, u64)>, shared: &Shared, id: u64) -> Result<(), String> {
+async fn send(mut client: core_client::Client, start: proto::TaildropSendStart, files: Vec<(PathBuf, String, u64)>, shared: &Shared, id: u64) -> Result<(), Error> {
     use proto::taildrop_send_client_message::Message;
     let wrap = |m: Message| proto::TaildropSendClientMessage { message: Some(m) };
     let (tx, rx) = mpsc::channel(8);
     let _ = tx.send(wrap(Message::Start(start))).await;
     let feed = async move {
         for (path, _, size) in files {
-            let file = tokio::fs::File::open(&path).await.map_err(|e| format!("{}: {e}", path.display()))?;
+            let file = tokio::fs::File::open(&path).await.map_err(|e| Error::io(&path, &e))?;
             let mut file = file.take(size);
             let mut buffer = vec![0; TAILDROP_CHUNK];
             loop {
-                let n = file.read(&mut buffer).await.map_err(|e| format!("{}: {e}", path.display()))?;
+                let n = file.read(&mut buffer).await.map_err(|e| Error::io(&path, &e))?;
                 if n == 0 {
                     break;
                 }
@@ -800,9 +799,9 @@ async fn send(mut client: core_client::Client, start: proto::TaildropSendStart, 
         Ok(())
     };
     let receive = async {
-        let mut stream = client.send_taildrop_files(tokio_stream::wrappers::ReceiverStream::new(rx)).await.map_err(message)?.into_inner();
+        let mut stream = client.send_taildrop_files(tokio_stream::wrappers::ReceiverStream::new(rx)).await.map_err(Error::core)?.into_inner();
         while let Some(reply) = stream.next().await {
-            if let Some(proto::taildrop_send_server_message::Message::Progress(progress)) = reply.map_err(message)?.message {
+            if let Some(proto::taildrop_send_server_message::Message::Progress(progress)) = reply.map_err(Error::core)?.message {
                 shared.update_send(id, |s| s.apply(progress));
             }
         }
@@ -1110,7 +1109,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_stream_across_cores_carries_on_with_the_core_that_replaces_its_own() {
         let (tx, rx) = watch::channel(None::<u32>);
-        assert_eq!(across_cores(rx.clone(), |_| async { Ok(()) }).await, Err(NOT_RUNNING.to_owned()));
+        assert_eq!(across_cores(rx.clone(), |_| async { Ok(()) }).await, Err(not_running()));
 
         // Core 1 fails as it goes; core 2 ends cleanly.
         tx.send_replace(Some(1));
@@ -1127,7 +1126,7 @@ mod tests {
         let (result, ()) = tokio::join!(
             across_cores(rx.clone(), |core| {
                 runs.lock().unwrap().push(core);
-                async move { if core == 1 { Err("gone".to_owned()) } else { Ok(()) } }
+                async move { if core == 1 { Err(Error::other("gone")) } else { Ok(()) } }
             }),
             replace,
         );
@@ -1135,8 +1134,8 @@ mod tests {
         assert_eq!(*runs.lock().unwrap(), [1, 2]);
 
         // A failure with the core staying is the result.
-        let result = across_cores(rx.clone(), |_| async { Err("refused".to_owned()) }).await;
-        assert_eq!(result, Err("refused".to_owned()));
+        let result = across_cores(rx.clone(), |_| async { Err(Error::other("refused")) }).await;
+        assert_eq!(result, Err(Error::other("refused")));
 
         // A stream still running moves to the next core.
         let replace = async {

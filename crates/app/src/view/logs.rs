@@ -342,7 +342,7 @@ impl LogsView {
                 Ok(Ok(Some(path))) => path,
                 Ok(Ok(None)) | Err(_) => return,
                 Ok(Err(error)) => {
-                    model.update(cx, |m, cx| m.show_error("导出", error, cx));
+                    model.update(cx, |m, cx| m.show_error("导出", app_state::Error::other(error.to_string()), cx));
                     return;
                 }
             };

@@ -725,7 +725,7 @@ fn profile_card(
         .updates
         .error(id)
         .filter(|_| !updating)
-        .map(|error| failure_strip("dashboard-profile-failure", format!("配置更新失败 · {}", format::hour_minute(error.at)), error.text.clone(), theme));
+        .map(|error| failure_strip("dashboard-profile-failure", format!("配置更新失败 · {}", format::hour_minute(error.at)), error.error.text(), theme));
     let compact = failed.is_some();
     let card = panel("profile-card", "配置", theme).child(header).children(failed);
 

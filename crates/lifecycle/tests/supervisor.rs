@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use lifecycle::supervisor::{
-    ApiEndpoint, ApplyRequest, CoreLauncher, CoreProcess, CoreState, DnsMode, DownReason, Error, ExitInfo, Handle, Hooks, Overrides, Policy, Run,
+    ApiEndpoint, ApplyRequest, CoreLauncher, CoreProcess, CoreState, DnsMode, DownReason, Error, ExitInfo, FailureReason, Handle, Hooks, Overrides, Policy, Run,
     GuiSession, RunningCore, Status, Supervisor, Switches,
 };
 use lifecycle::state_file::JsonFile;
@@ -388,7 +388,7 @@ async fn a_failed_check_stops_the_running_core_and_turns_the_switches_off() {
     assert_eq!((status.state, status.desired_switches), (CoreState::Failed, Switches::OFF));
     assert!(status.last_error.unwrap().contains("unknown type"));
     assert_eq!(status.last_exit, None, "the check failed, the old core did not");
-    assert!(!status.exited_unexpectedly);
+    assert_eq!(status.failure_reason, Some(FailureReason::ConfigCheckFailed));
     assert!(!h.fake.live(core(&running).pid));
     assert_eq!(h.saved(), Some(Switches::OFF));
     assert_eq!(h.downs.take(), [DownReason::Stop]);
@@ -402,7 +402,7 @@ async fn a_replacement_that_fails_to_start_is_fatal() {
     assert_eq!((status.state, status.desired_switches), (CoreState::Failed, Switches::OFF));
     assert!(status.last_exit.unwrap().process_output_excerpt.contains("bind"));
     assert!(status.last_error.unwrap().contains("address already in use"), "its last line names the cause");
-    assert!(!status.exited_unexpectedly, "a failed start, not a crash");
+    assert_eq!(status.failure_reason, Some(FailureReason::StartFailed), "a failed start, not a crash");
     assert!(!h.fake.live(core(&running).pid));
     assert_eq!(h.saved(), Some(Switches::OFF));
     assert_eq!(h.downs.take(), [DownReason::Replace, DownReason::Exited]);
@@ -424,7 +424,7 @@ async fn a_crash_during_a_check_ends_the_start_once() {
     h.wait_state(|s| *s == CoreState::CheckingConfig).await;
     h.fake.crash(core(&running).pid);
     let status = h.settled().await;
-    assert_eq!((status.state, status.desired_switches, status.exited_unexpectedly), (CoreState::Failed, Switches::OFF, true));
+    assert_eq!((status.state, status.desired_switches, status.failure_reason), (CoreState::Failed, Switches::OFF, Some(FailureReason::ExitedUnexpectedly)));
     assert_eq!(h.fake.spawned(), 1, "the checked config never ran");
     assert_eq!(h.downs.take(), [DownReason::Exited]);
 }
@@ -448,6 +448,7 @@ async fn a_tun_address_without_room_for_dns_is_fatal_and_stops_the_running_core(
     let status = h.apply(tun(true, Some(with(profile("ok"), overrides.clone())))).await.unwrap();
     assert_eq!((status.state, status.desired_switches), (CoreState::Failed, Switches::OFF));
     assert!(status.last_error.unwrap().contains("DNS"));
+    assert_eq!(status.failure_reason, Some(FailureReason::ConfigInvalid));
     assert!(!h.fake.live(core(&running).pid));
     assert_eq!(h.fake.world().checks, 1, "nothing was checked");
 
@@ -465,7 +466,7 @@ async fn an_unparsable_config_is_fatal_before_anything_runs() {
     let h = Harness::new();
     let status = h.apply(proxy_on(with("{".into(), prefer(PORT)))).await.unwrap();
     assert_eq!((status.state, status.desired_switches), (CoreState::Failed, Switches::OFF));
-    assert!(status.last_error.unwrap().contains("配置无效"));
+    assert_eq!(status.failure_reason, Some(FailureReason::ConfigInvalid));
     assert_eq!(h.fake.world().checks, 0);
     assert_eq!(h.fake.spawned(), 0);
 }
@@ -476,7 +477,7 @@ async fn a_crash_is_final_and_turns_the_switches_off() {
     let first = h.apply(proxy_on(run("ok"))).await.unwrap();
     h.fake.crash(core(&first).pid);
     let status = h.wait_state(|s| *s == CoreState::Failed).await;
-    assert!(status.exited_unexpectedly);
+    assert_eq!(status.failure_reason, Some(FailureReason::ExitedUnexpectedly));
     assert_eq!((status.desired_switches, &status.running), (Switches::OFF, &None));
     let exit = status.last_exit.unwrap();
     assert_eq!((exit.code, exit.process_output_excerpt.as_str()), (Some(2), "panic: boom"));
@@ -488,7 +489,7 @@ async fn a_crash_is_final_and_turns_the_switches_off() {
     h.handle.set_user_session_active(false).await.unwrap();
     h.handle.set_user_session_active(true).await.unwrap();
     let status = h.settled().await;
-    assert_eq!((status.state, status.exited_unexpectedly), (CoreState::Failed, true));
+    assert_eq!((status.state, status.failure_reason), (CoreState::Failed, Some(FailureReason::ExitedUnexpectedly)));
     assert_eq!(h.fake.spawned(), 1);
 
     // A retry the owner's departure ends leaves the crash as it was.
@@ -496,14 +497,13 @@ async fn a_crash_is_final_and_turns_the_switches_off() {
     h.wait_state(|s| *s == CoreState::CheckingConfig).await;
     h.handle.set_user_session_active(false).await.unwrap();
     let status = h.settled().await;
-    assert_eq!((status.state, status.exited_unexpectedly, status.last_exit.is_some()), (CoreState::Failed, true, true));
+    assert_eq!((status.state, status.failure_reason, status.last_exit.is_some()), (CoreState::Failed, Some(FailureReason::ExitedUnexpectedly), true));
     h.handle.set_user_session_active(true).await.unwrap();
     h.apply(off()).await.unwrap();
 
     // A start that fails after it is that start's failure, not the crash.
     let status = h.apply(proxy_on(with("{".into(), prefer(PORT)))).await.unwrap();
-    assert_eq!((status.state, status.exited_unexpectedly, status.last_exit), (CoreState::Failed, false, None));
-    assert!(status.last_error.unwrap().starts_with("配置无效"));
+    assert_eq!((status.state, status.failure_reason, status.last_exit), (CoreState::Failed, Some(FailureReason::ConfigInvalid), None));
 }
 
 #[tokio::test(start_paused = true)]
@@ -513,7 +513,7 @@ async fn a_failure_is_acknowledged_by_reset_failed_turning_both_off_or_the_next_
     h.fake.crash(core(&first).pid);
     h.wait_state(|s| *s == CoreState::Failed).await;
     let status = h.handle.reset_failed().await.unwrap();
-    assert_eq!((status.state, status.last_error, status.last_exit, status.exited_unexpectedly), (CoreState::Stopped, None, None, false));
+    assert_eq!((status.state, status.last_error, status.last_exit, status.failure_reason), (CoreState::Stopped, None, None, None));
     // A new observer sees the acknowledged state.
     assert_eq!(h.status().state, CoreState::Stopped);
 
@@ -588,7 +588,8 @@ async fn core_that_never_answers_is_killed_and_fatal() {
     let h = Harness::new();
     let status = h.apply(proxy_on(run("never-ready"))).await.unwrap();
     assert_eq!((status.state, status.desired_switches), (CoreState::Failed, Switches::OFF));
-    assert!(status.last_error.unwrap().contains("API 就绪超时"));
+    assert_eq!(status.failure_reason, Some(FailureReason::StartFailed));
+    assert!(status.last_error.unwrap().contains("did not answer"));
     assert_eq!(h.fake.world().signals.iter().map(|s| s.1).collect::<Vec<_>>(), ["TERM"]);
 }
 

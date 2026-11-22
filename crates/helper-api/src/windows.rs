@@ -148,7 +148,7 @@ pub(crate) fn check_pipe_owner(pipe: &impl AsRawHandle) -> io::Result<()> {
     if owner == SYSTEM_SID || owner == ADMINISTRATORS_SID || owner == current_sid()? {
         return Ok(());
     }
-    Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("管道所有者为 {owner}")))
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("pipe owned by {owner}")))
 }
 
 /// # Safety

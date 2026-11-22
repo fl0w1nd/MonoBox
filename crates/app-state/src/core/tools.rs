@@ -4,6 +4,7 @@
 use core_client::proto;
 
 use super::Grade;
+use crate::Error;
 
 pub const QUALITY_CONFIG_URL: &str = "https://mensura.cdn-apple.com/api/v1/gm/config";
 pub const STUN_SERVER: &str = "stun.voipgate.com:3478";
@@ -78,7 +79,7 @@ pub struct NetworkQuality {
     pub elapsed_ms: u64,
     /// With the final result.
     pub accuracy: Option<Accuracies>,
-    pub error: Option<String>,
+    pub error: Option<Error>,
 }
 
 impl NetworkQuality {
@@ -94,7 +95,7 @@ impl NetworkQuality {
     pub(super) fn apply(&mut self, p: proto::NetworkQualityTestProgress) {
         // A failure carries no figures: the last ones stay.
         if !p.error.is_empty() {
-            self.error = Some(p.error);
+            self.error = Some(Error::other(p.error));
             return;
         }
         self.reported = true;
@@ -126,7 +127,7 @@ impl NetworkQuality {
 }
 
 impl super::Ends for NetworkQuality {
-    fn end(&mut self, error: Option<String>) {
+    fn end(&mut self, error: Option<Error>) {
         self.running = false;
         if error.is_some() {
             self.error = error;
@@ -197,7 +198,7 @@ pub struct Stun {
     pub filtering: Option<Nat>,
     /// With the final result: whether the server can tell how the NAT behaves.
     pub nat_detectable: Option<bool>,
-    pub error: Option<String>,
+    pub error: Option<Error>,
 }
 
 impl Stun {
@@ -207,7 +208,7 @@ impl Stun {
 
     pub(super) fn apply(&mut self, p: proto::StunTestProgress) {
         if !p.error.is_empty() {
-            self.error = Some(p.error);
+            self.error = Some(Error::other(p.error));
             return;
         }
         self.reported = true;
@@ -228,7 +229,7 @@ impl Stun {
 }
 
 impl super::Ends for Stun {
-    fn end(&mut self, error: Option<String>) {
+    fn end(&mut self, error: Option<Error>) {
         self.running = false;
         if error.is_some() {
             self.error = error;
@@ -263,10 +264,10 @@ mod tests {
         assert!(!test.measuring(QualityPhase::Done));
         test.apply(proto::NetworkQualityTestProgress { is_final: true, error: "timeout".into(), ..Default::default() });
         assert_eq!(test.download, 90_000_000);
-        assert_eq!(test.error.as_deref(), Some("timeout"));
+        assert_eq!(test.error.as_ref().and_then(Error::detail), Some("timeout"));
         test.end(None);
         assert!(!test.running);
-        assert_eq!(test.error.as_deref(), Some("timeout"));
+        assert_eq!(test.error.as_ref().and_then(Error::detail), Some("timeout"));
     }
 
     #[test]

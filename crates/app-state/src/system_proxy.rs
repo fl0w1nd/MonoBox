@@ -10,6 +10,7 @@ use tokio::runtime::Handle;
 use tokio::sync::watch;
 use tokio::time::{Instant, MissedTickBehavior};
 
+use crate::Error;
 use crate::helper::Connection;
 
 #[cfg(windows)]
@@ -21,7 +22,7 @@ const RESTORE_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 pub(crate) struct LocalProxy {
     /// The end asked for: with the final restore (`true`) or without.
     shutdown: watch::Sender<Option<bool>>,
-    finished: watch::Receiver<Option<Result<(), String>>>,
+    finished: watch::Receiver<Option<Result<(), Error>>>,
     /// Problems of the system proxy this process manages.
     record: EventLog,
 }
@@ -114,7 +115,7 @@ impl LocalProxy {
             };
             recording.abort();
             let _ = recording.await;
-            let result = if requested { setting.restore().map_or(Ok(()), Err) } else { Ok(()) };
+            let result = if requested { setting.restore().map_or(Ok(()), |error| Err(Error::other(error))) } else { Ok(()) };
             // A failure of the final restore outlives this process.
             events::record_system_proxy(&recorded, &setting.state().borrow());
             recorded.close();
@@ -133,23 +134,23 @@ impl LocalProxy {
     }
 
     /// Stops reconciliation before restoring, so a queued status cannot apply the proxy again.
-    pub(crate) fn restore(&self) -> impl Future<Output = Result<(), String>> + Send + 'static {
+    pub(crate) fn restore(&self) -> impl Future<Output = Result<(), Error>> + Send + 'static {
         self.end(true)
     }
 
     /// Stops reconciliation and leaves the system proxy as it is; resolves once the events are
     /// recorded.
-    pub(crate) fn leave(&self) -> impl Future<Output = Result<(), String>> + Send + 'static {
+    pub(crate) fn leave(&self) -> impl Future<Output = Result<(), Error>> + Send + 'static {
         self.end(false)
     }
 
-    fn end(&self, restore: bool) -> impl Future<Output = Result<(), String>> + Send + 'static {
+    fn end(&self, restore: bool) -> impl Future<Output = Result<(), Error>> + Send + 'static {
         let shutdown = self.shutdown.clone();
         let mut finished = self.finished.clone();
         async move {
             // The first end asked for is the one taken.
             shutdown.send_if_modified(|end| end.is_none() && end.insert(restore) == &restore);
-            finished.wait_for(|result| result.is_some()).await.map_err(|_| "系统代理恢复任务已结束".to_owned())?.as_ref().unwrap().clone()
+            finished.wait_for(|result| result.is_some()).await.map_err(|_| Error::other("the system proxy task has ended"))?.as_ref().unwrap().clone()
         }
     }
 }

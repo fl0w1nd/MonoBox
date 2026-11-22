@@ -66,7 +66,7 @@ impl Model {
     pub fn send_taildrop_files(&mut self, endpoint: &str, peer: &Peer, paths: Vec<PathBuf>, cx: &mut Context<Self>) -> bool {
         let sent = self.core.send_files(endpoint.to_owned(), peer.stable_id.clone(), peer.name().to_owned(), paths);
         if !sent {
-            self.show_error(format!("发送到 {}", peer.name()), "没有可发送的文件", cx);
+            self.show_error(format!("发送到 {}", peer.name()), app_state::ErrorKind::NothingToSend, cx);
         }
         sent
     }
@@ -114,7 +114,7 @@ impl Model {
             return false;
         }
         if self.taildrop_outbox.is_empty() {
-            self.show_error(app_state::taildrop_menu::VERB, "没有可发送的文件", cx);
+            self.show_error(app_state::taildrop_menu::VERB, app_state::ErrorKind::NothingToSend, cx);
             return false;
         }
         self.taildrop_dialog = std::rc::Rc::downgrade(dialog);

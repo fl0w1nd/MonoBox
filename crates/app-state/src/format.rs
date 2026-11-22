@@ -4,8 +4,6 @@ use crate::core::connections::Connection;
 use crate::remote::{UsageLine, UsageOrigin};
 use crate::subscription::SubscriptionInfo;
 
-pub use lifecycle::service_settings::spaced;
-
 /// `1023 B`, `1.0 KB`, `12.3 MB`, `1.50 GB`: three significant digits, binary units.
 pub fn bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
@@ -340,9 +338,24 @@ pub fn route(c: &Connection) -> String {
     if c.chain.is_empty() { c.outbound.clone() } else { c.chain.join(" → ") }
 }
 
+/// `label` and `text`, with a space where Latin meets CJK: `切换模式失败`, `导入 a.json 失败`.
+pub fn spaced(label: &str, text: &str) -> String {
+    let (Some(end), Some(start)) = (label.chars().last(), text.chars().next()) else { return format!("{label}{text}") };
+    let meet = (end.is_ascii_alphanumeric() && !start.is_ascii()) || (!end.is_ascii() && start.is_ascii_alphanumeric());
+    if meet { format!("{label} {text}") } else { format!("{label}{text}") }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spaces_where_latin_meets_cjk() {
+        assert_eq!(spaced("切换模式", "失败"), "切换模式失败");
+        assert_eq!(spaced("导入 a.json", "失败"), "导入 a.json 失败");
+        assert_eq!(spaced("Wi-Fi", "的代理设置"), "Wi-Fi 的代理设置");
+        assert_eq!(spaced("", "失败"), "失败");
+    }
 
     fn connection() -> Connection {
         Connection {
@@ -515,7 +528,7 @@ mod tests {
         let lines = [
             line(UsageOrigin::Profile, "same", Ok(Some(quota.clone()))),
             line(UsageOrigin::Provider, "same", Ok(None)),
-            line(UsageOrigin::Provider, "b", Err("timeout".into())),
+            line(UsageOrigin::Provider, "b", Err(crate::Error::other("timeout"))),
         ];
         assert_eq!(usage_lines(&lines, 0), "配置 same：42.0 / 100 GB\n订阅源 same：无流量信息\n订阅源 b：请求失败");
         assert_eq!(usage_brief(&lines[0], &quota, 0, 0), "same 42.0 / 100 GB");

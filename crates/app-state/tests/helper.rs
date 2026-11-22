@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app_state::helper::{Connection, Helper, RunConfig};
+use app_state::{Error, ErrorKind};
 use app_state::profiles::Overrides;
 use helper_api::proto::helper_server::{Helper as HelperRpc, HelperServer};
 use helper_api::proto::{self, Empty};
@@ -139,7 +140,7 @@ impl HelperRpc for Mock {
     async fn clear_working_directory_contents(&self, _: Request<Empty>) -> Result<Response<proto::WorkingDirectory>, Status> {
         self.seen.writes.lock().unwrap().push(Write::Clean);
         if self.seen.status.borrow().state() != proto::CoreState::Stopped {
-            return Err(Status::failed_precondition("核心仍在运行"));
+            return Err(Status::failed_precondition("the core is running"));
         }
         Ok(Response::new(proto::WorkingDirectory { path: "/work".into(), size_bytes: 0 }))
     }
@@ -316,7 +317,7 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket.clone(), None);
 
     until("not installed", || *helper.connection().borrow() == Connection::EndpointMissing).await;
-    assert!(helper.switch(Some(true), None).await.unwrap_err().contains("Helper 未连接"));
+    assert_eq!(helper.switch(Some(true), None).await.unwrap_err().kind(), &ErrorKind::HelperNotConnected);
     let idle_proxy = if cfg!(windows) { Some(0) } else { None };
     until("proxy initialized", || proxy_applied(&helper) == idle_proxy).await;
 
@@ -330,7 +331,7 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     seen.status.send_modify(|status| status.state = proto::CoreState::Running.into());
     seen.proxy.send_replace(proto::SystemProxyState { settled: true, applied: vec!["Wi-Fi".into()], ..Default::default() });
     assert_eq!(helper.working_directory().await.unwrap().size_bytes, 4096);
-    assert_eq!(helper.clear_working_directory_contents(false).await.unwrap_err(), "核心仍在运行");
+    assert_eq!(helper.clear_working_directory_contents(false).await.unwrap_err(), Error::new(ErrorKind::CoreRunning, "the core is running"));
 
     // The switches are helperd's; the status and the proxy state follow them.
     // The mock has no bound overrides; Windows keeps its local proxy inactive.
@@ -410,7 +411,7 @@ async fn the_config_goes_alone_on_each_connection_and_each_change_latest_only() 
     // A config helperd refuses is reported until one is accepted.
     helper.publish_config(config("bad"));
     until("reported", || helper.config_failure().borrow().is_some()).await;
-    assert_eq!(helper.config_failure().borrow().as_deref(), Some("config_json and overrides must be set together"));
+    assert_eq!(helper.config_failure().borrow().as_ref().and_then(Error::detail), Some("config_json and overrides must be set together"));
     helper.publish_config(config("d"));
     until("cleared", || helper.config_failure().borrow().is_none()).await;
 }
@@ -532,14 +533,14 @@ async fn nothing_is_sent_after_a_stop_core_succeeds() {
     let seen = Seen::new(PROXY);
     let (_dir, _helperd, helper) = connected(&seen).await;
     *seen.stop_core_error.lock().unwrap() = Some("busy".into());
-    assert_eq!(helper.stop_core().await.unwrap_err(), "busy");
+    assert_eq!(helper.stop_core().await.unwrap_err().detail(), Some("busy"));
     // A failed one leaves the writer going.
     helper.switch(Some(true), None).await.unwrap();
     *seen.stop_core_error.lock().unwrap() = None;
     helper.stop_core().await.unwrap();
     // The writer has ended: these are refused without reaching helperd.
     helper.publish_config(config("a"));
-    assert_eq!(helper.switch(Some(false), None).await.unwrap_err(), "Helper 不再接受请求");
+    assert_eq!(helper.switch(Some(false), None).await.unwrap_err().detail(), Some("the request queue is closed"));
     assert_eq!(writes(&seen), [Write::StopCore, apply(Some(true), None, None), Write::StopCore]);
 }
 
@@ -591,7 +592,7 @@ async fn a_helperd_of_another_build_gets_no_session_until_the_bundled_one_runs()
     until("outdated", || *helper.connection().borrow() == Connection::ExecutableHashMismatch { version: "1".into() }).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(seen.sessions.load(Ordering::SeqCst), 0, "the saved switches are not resumed");
-    assert_eq!(helper.switch(Some(false), Some(false)).await.unwrap_err(), "Helper 未连接");
+    assert_eq!(helper.switch(Some(false), Some(false)).await.unwrap_err(), ErrorKind::HelperNotConnected.into());
 
     // The update restarts helperd from the bundled executable.
     old.kill(&socket);
@@ -607,7 +608,7 @@ async fn an_unreadable_bundled_helper_opens_no_session() {
     let seen = Seen::new(OFF);
     let _helperd = MockHelperd::start(&socket, &seen, "1");
     let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket.clone(), Some(dir.path().join("missing")));
-    until("unreachable", || matches!(&*helper.connection().borrow(), Connection::Unreachable(e) if e.starts_with("读取内置 Helper 失败"))).await;
+    until("unreachable", || matches!(&*helper.connection().borrow(), Connection::Unreachable(e) if e.starts_with("reading the bundled helper"))).await;
     assert_eq!(seen.sessions.load(Ordering::SeqCst), 0);
 }
 

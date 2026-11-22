@@ -31,24 +31,24 @@ const ERROR_SERVICE_NOT_ACTIVE: i32 = 1062;
 const ERROR_SERVICE_MARKED_FOR_DELETE: i32 = 1072;
 
 pub fn install(client_pid: u32) -> Result<String, String> {
-    let user_sid = process_sid(client_pid).map_err(|e| format!("读取进程 {client_pid} 的账户失败：{e}"))?;
-    let dirs = Dirs::get().map_err(|e| format!("读取系统目录失败：{e}"))?;
+    let user_sid = process_sid(client_pid).map_err(|e| format!("failed to read the account of process {client_pid}: {e}"))?;
+    let dirs = Dirs::get().map_err(|e| format!("failed to read the system directories: {e}"))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let source = exe.parent().ok_or("gpui-box-helper.exe 没有所在目录")?;
+    let source = exe.parent().ok_or("gpui-box-helper.exe has no parent directory")?;
     if !source.join(CORE).is_file() {
-        return Err(format!("{} 不存在", source.join(CORE).display()));
+        return Err(format!("{} does not exist", source.join(CORE).display()));
     }
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE)
-        .map_err(|e| format!("打开服务管理器失败：{}", winapi(&e)))?;
+        .map_err(|e| format!("failed to open the service control manager: {}", winapi(&e)))?;
     remove_service(&manager)?;
 
-    std::fs::create_dir_all(&dirs.bin).map_err(|e| format!("创建 {} 失败：{e}", dirs.bin.display()))?;
+    std::fs::create_dir_all(&dirs.bin).map_err(|e| format!("failed to create {}: {e}", dirs.bin.display()))?;
     for name in [HELPER, CORE] {
         publish(&source.join(name), &dirs.bin.join(name))?;
     }
     for (dir, sddl) in [(&dirs.data, acl::DATA), (&dirs.logs, acl::LOGS)] {
-        std::fs::create_dir_all(dir).map_err(|e| format!("创建 {} 失败：{e}", dir.display()))?;
-        acl::protect(dir, sddl).map_err(|e| format!("设置 {} 的权限失败：{e}", dir.display()))?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
+        acl::protect(dir, sddl).map_err(|e| format!("failed to set the DACL of {}: {e}", dir.display()))?;
     }
 
     let info = ServiceInfo {
@@ -65,24 +65,24 @@ pub fn install(client_pid: u32) -> Result<String, String> {
     };
     let service = manager
         .create_service(&info, ServiceAccess::QUERY_STATUS | ServiceAccess::START | ServiceAccess::CHANGE_CONFIG)
-        .map_err(|e| format!("创建服务失败：{}", winapi(&e)))?;
-    let _ = service.set_description("gpui-box 的特权服务：运行 sing-box 核心");
-    service.update_failure_actions(restart_on_failure()).map_err(|e| format!("设置服务恢复失败：{}", winapi(&e)))?;
+        .map_err(|e| format!("failed to create the service: {}", winapi(&e)))?;
+    let _ = service.set_description("Runs the sing-box core for gpui-box");
+    service.update_failure_actions(restart_on_failure()).map_err(|e| format!("failed to set the service recovery actions: {}", winapi(&e)))?;
     if let Err(error) = service.start::<&OsStr>(&[])
         && !has_code(&error, ERROR_SERVICE_ALREADY_RUNNING)
     {
-        return Err(format!("启动服务失败：{}", winapi(&error)));
+        return Err(format!("failed to start the service: {}", winapi(&error)));
     }
     wait_running(&service)?;
     wait_listening()?;
-    Ok(format!("{SERVICE_DISPLAY_NAME} 已安装：{}，所有者 {owner}", dirs.bin.display(), owner = user_sid))
+    Ok(format!("{SERVICE_DISPLAY_NAME} installed in {} for {user_sid}", dirs.bin.display()))
 }
 
 /// Deletes the service and the binaries; the state and logs stay unless `purge`.
 pub fn uninstall(purge: bool) -> Result<String, String> {
-    let dirs = Dirs::get().map_err(|e| format!("读取系统目录失败：{e}"))?;
+    let dirs = Dirs::get().map_err(|e| format!("failed to read the system directories: {e}"))?;
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
-        .map_err(|e| format!("打开服务管理器失败：{}", winapi(&e)))?;
+        .map_err(|e| format!("failed to open the service control manager: {}", winapi(&e)))?;
     remove_service(&manager)?;
     remove_dir(&dirs.bin)?;
     if let Some(parent) = dirs.bin.parent() {
@@ -92,21 +92,21 @@ pub fn uninstall(purge: bool) -> Result<String, String> {
     if purge {
         remove_dir(&dirs.data)?;
     }
-    Ok(format!("{SERVICE_DISPLAY_NAME} 已卸载"))
+    Ok(format!("{SERVICE_DISPLAY_NAME} uninstalled"))
 }
 
 /// Stops the installed service, starts it, and waits for its named pipe.
 pub fn restart() -> Result<String, String> {
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
-        .map_err(|e| format!("打开服务管理器失败：{}", winapi(&e)))?;
+        .map_err(|e| format!("failed to open the service control manager: {}", winapi(&e)))?;
     let service = manager
         .open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::START)
-        .map_err(|e| format!("打开服务失败：{}", winapi(&e)))?;
+        .map_err(|e| format!("failed to open the service: {}", winapi(&e)))?;
     stop(&service)?;
-    service.start::<&OsStr>(&[]).map_err(|e| format!("启动服务失败：{}", winapi(&e)))?;
+    service.start::<&OsStr>(&[]).map_err(|e| format!("failed to start the service: {}", winapi(&e)))?;
     wait_running(&service)?;
     wait_listening()?;
-    Ok(format!("{SERVICE_DISPLAY_NAME} 已重启"))
+    Ok(format!("{SERVICE_DISPLAY_NAME} restarted"))
 }
 
 /// Copies through a staged file, so the target is the old or the new binary, never part of one.
@@ -117,7 +117,7 @@ fn publish(source: &Path, target: &Path) -> Result<(), String> {
     let staged = target.with_extension("exe.new");
     std::fs::copy(source, &staged)
         .and_then(|_| std::fs::rename(&staged, target))
-        .map_err(|e| format!("复制 {} 到 {} 失败：{e}", source.display(), target.display()))
+        .map_err(|e| format!("failed to copy {} to {}: {e}", source.display(), target.display()))
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -126,7 +126,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 fn remove_dir(dir: &Path) -> Result<(), String> {
     match std::fs::remove_dir_all(dir) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("删除 {} 失败：{e}", dir.display())),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("failed to remove {}: {e}", dir.display())),
         _ => Ok(()),
     }
 }
@@ -150,13 +150,13 @@ fn remove_service(manager: &ServiceManager) -> Result<(), String> {
         Ok(service) => service,
         Err(e) if has_code(&e, ERROR_SERVICE_DOES_NOT_EXIST) => return Ok(()),
         Err(e) if has_code(&e, ERROR_SERVICE_MARKED_FOR_DELETE) => return wait_deleted(manager),
-        Err(e) => return Err(format!("打开服务失败：{}", winapi(&e))),
+        Err(e) => return Err(format!("failed to open the service: {}", winapi(&e))),
     };
     stop(&service)?;
     if let Err(e) = service.delete()
         && !has_code(&e, ERROR_SERVICE_MARKED_FOR_DELETE)
     {
-        return Err(format!("删除服务失败：{}", winapi(&e)));
+        return Err(format!("failed to delete the service: {}", winapi(&e)));
     }
     drop(service);
     wait_deleted(manager)
@@ -165,7 +165,7 @@ fn remove_service(manager: &ServiceManager) -> Result<(), String> {
 fn stop(service: &Service) -> Result<(), String> {
     let start = Instant::now();
     loop {
-        let state = service.query_status().map_err(|e| format!("查询服务失败：{}", winapi(&e)))?.current_state;
+        let state = service.query_status().map_err(|e| format!("failed to query the service: {}", winapi(&e)))?.current_state;
         if state == ServiceState::Stopped {
             return Ok(());
         }
@@ -176,11 +176,11 @@ fn stop(service: &Service) -> Result<(), String> {
                 return Ok(());
             }
             if !has_code(&e, ERROR_SERVICE_CANNOT_ACCEPT_CTRL) {
-                return Err(format!("停止服务失败：{}", winapi(&e)));
+                return Err(format!("failed to stop the service: {}", winapi(&e)));
             }
         }
         if start.elapsed() > TIMEOUT {
-            return Err(format!("服务未停止：{state:?}"));
+            return Err(format!("the service did not stop: {state:?}"));
         }
         sleep(POLL);
     }
@@ -191,11 +191,11 @@ fn wait_deleted(manager: &ServiceManager) -> Result<(), String> {
     loop {
         match manager.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS) {
             Err(e) if has_code(&e, ERROR_SERVICE_DOES_NOT_EXIST) => return Ok(()),
-            Err(e) if !has_code(&e, ERROR_SERVICE_MARKED_FOR_DELETE) => return Err(format!("查询服务失败：{}", winapi(&e))),
+            Err(e) if !has_code(&e, ERROR_SERVICE_MARKED_FOR_DELETE) => return Err(format!("failed to query the service: {}", winapi(&e))),
             _ => {}
         }
         if start.elapsed() > TIMEOUT {
-            return Err("服务未删除".into());
+            return Err("the service was not deleted".into());
         }
         sleep(POLL);
     }
@@ -204,10 +204,10 @@ fn wait_deleted(manager: &ServiceManager) -> Result<(), String> {
 fn wait_running(service: &Service) -> Result<(), String> {
     let start = Instant::now();
     loop {
-        match service.query_status().map_err(|e| format!("查询服务失败：{}", winapi(&e)))?.current_state {
+        match service.query_status().map_err(|e| format!("failed to query the service: {}", winapi(&e)))?.current_state {
             ServiceState::Running => return Ok(()),
-            ServiceState::Stopped => return Err("服务启动后停止".into()),
-            state if start.elapsed() > TIMEOUT => return Err(format!("服务未启动：{state:?}")),
+            ServiceState::Stopped => return Err("the service stopped after starting".into()),
+            state if start.elapsed() > TIMEOUT => return Err(format!("the service did not start: {state:?}")),
             _ => sleep(POLL),
         }
     }
@@ -217,7 +217,7 @@ fn wait_listening() -> Result<(), String> {
     let start = Instant::now();
     while !helper_api::endpoint_exists(helper_api::ENDPOINT.as_ref()) {
         if start.elapsed() > TIMEOUT {
-            return Err(format!("{} 不存在", helper_api::ENDPOINT));
+            return Err(format!("{} does not exist", helper_api::ENDPOINT));
         }
         sleep(POLL);
     }

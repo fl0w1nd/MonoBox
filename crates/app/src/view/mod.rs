@@ -649,9 +649,11 @@ impl MainView {
     /// A success goes away by itself; an error stays until closed.
     fn toasts(&self, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> Option<impl IntoElement> {
         m.message.as_ref()?;
-        let toast = |id: SharedString, text: SharedString, error: bool, detail: Option<SharedString>, controls: Option<AnyElement>| {
-            let label = detail.as_ref().map_or_else(|| text.clone(), |error| format!("{text}\n{error}").into());
-            let (icon, color) = if error { (AppIcon::XCircle, theme.danger) } else { (AppIcon::CheckCircle, theme.success) };
+        let toast = |id: SharedString, text: SharedString, error: Option<&app_state::Error>, controls: Option<AnyElement>| {
+            let (summary, detail): (Option<SharedString>, Option<SharedString>) =
+                error.map_or((None, None), |e| (e.summary().map(Into::into), e.detail().map(|d| d.to_owned().into())));
+            let label: SharedString = [Some(&text), summary.as_ref(), detail.as_ref()].into_iter().flatten().map(|s| s.as_ref()).collect::<Vec<&str>>().join("\n").into();
+            let (icon, color) = if error.is_some() { (AppIcon::XCircle, theme.danger) } else { (AppIcon::CheckCircle, theme.success) };
             h_flex()
                 .id(id.clone())
                 .role(Role::Status)
@@ -668,8 +670,14 @@ impl MainView {
                 .shadow(widgets::popover_shadow(theme))
                 .text_sm()
                 .child(div().flex_shrink_0().text_color(color).child(Icon::new(icon).size(px(16.))))
-                .child(v_flex().min_w_0().gap_1().child(div().font_weight(FontWeight::NORMAL).child(text))
-                    .children(detail.map(|error| div().text_color(theme.muted_foreground).child(error))))
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .gap_1()
+                        .child(div().font_weight(FontWeight::NORMAL).child(text))
+                        .children(summary.map(|summary| div().child(summary)))
+                        .children(detail.map(|detail| div().text_xs().text_color(theme.muted_foreground).child(detail))),
+                )
                 .children(controls)
                 .with_animation(
                     id,
@@ -679,13 +687,14 @@ impl MainView {
         };
         let message = m.message.as_ref().map(|msg| {
             let controls = msg.error.as_ref().map(|error| {
-                let error = error.clone();
+                // The error's own words, else the summary.
+                let copied = error.detail().map(str::to_owned).or_else(|| error.summary()).unwrap_or_default();
                 let model = self.model.clone();
                 let copy = widgets::quiet_button("toast-copy", cx)
                     .xsmall()
                     .accessibility_label("复制")
                     .icon(Icon::new(AppIcon::Copy))
-                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(error.to_string())));
+                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone())));
                 let close = widgets::quiet_button("toast-close", cx)
                     .xsmall()
                     .accessibility_label("关闭")
@@ -693,7 +702,7 @@ impl MainView {
                     .on_click(move |_, _, cx| model.update(cx, |m, cx| m.dismiss_message(cx)));
                 h_flex().flex_shrink_0().gap_0p5().child(copy).child(close).into_any_element()
             });
-            toast(SharedString::from(format!("toast-{}", msg.id)), msg.text.clone(), msg.error.is_some(), msg.error.clone(), controls)
+            toast(SharedString::from(format!("toast-{}", msg.id)), msg.text.clone(), msg.error.as_ref(), controls)
         });
         Some(
             v_flex()

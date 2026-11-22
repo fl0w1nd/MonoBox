@@ -98,7 +98,7 @@ impl<Spec: Serialize + DeserializeOwned> JournalStore<Spec> for JsonFile<Journal
         if let Some(journal) = &journal
             && journal.version != JOURNAL_VERSION
         {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("不支持的恢复记录版本：{}", journal.version)).into());
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("unsupported journal version {}", journal.version)).into());
         }
         Ok(journal)
     }

@@ -24,7 +24,7 @@ pub struct ProxySpec {
 
 impl Setting for WinInet {
     const ENTITY: &'static str = "WinINet";
-    const LABEL: &'static str = "系统代理";
+    const LABEL: &'static str = "system proxy";
     const GROUPS: &'static [&'static [&'static str]] = &[&[FLAGS, SERVER], &[BYPASS]];
     type Spec = ProxySpec;
 

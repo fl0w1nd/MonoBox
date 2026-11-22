@@ -37,7 +37,7 @@ impl ProxySpec {
 
 impl Setting for Proxies {
     const ENTITY: &'static str = "Proxies";
-    const LABEL: &'static str = "系统代理";
+    const LABEL: &'static str = "system proxy";
     /// An endpoint is only meaningful with its enable flag.
     const GROUPS: &'static [&'static [&'static str]] = &[
         &["HTTPEnable", "HTTPProxy", "HTTPPort"],

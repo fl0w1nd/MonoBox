@@ -881,12 +881,12 @@ impl TailscaleView {
                     _ => {}
                 }
                 if let Some(error) = &ping.error {
-                    lines.push(h_flex().min_h(px(36.)).px_3().text_size(px(12.5)).text_color(bad_color()).child(error.clone()));
+                    lines.push(h_flex().min_h(px(36.)).px_3().text_size(px(12.5)).text_color(bad_color()).child(error.text()));
                 }
                 lines.push(div().px_3().pt_2p5().pb_2().child(ping_bars(ping)));
                 rows(lines, theme).into_any_element()
             }
-            Some(ping) if ping.error.is_some() => failure("Ping 失败", ping.error.clone().unwrap_or_default(), theme).into_any_element(),
+            Some(Ping { error: Some(error), .. }) => failure("Ping 失败", error, theme).into_any_element(),
             Some(ping) if ping.running => note("正在连接", true, theme).into_any_element(),
             _ => note("无数据", false, theme).into_any_element(),
         };
@@ -1022,7 +1022,7 @@ impl TailscaleView {
         }
         if let Some(error) = &inbox.error {
             let retry = section_button("taildrop-retry", AppIcon::Refresh, "重试", cx).on_click(cx.listener(|this, _, _, cx| this.retry_inbox(cx)));
-            body = body.child(section("收件箱", Some(retry.into_any_element()), failure("读取失败", error.clone(), theme), theme));
+            body = body.child(section("收件箱", Some(retry.into_any_element()), failure("读取失败", error, theme), theme));
         } else if !inbox.loaded {
             body = body.child(note("正在读取", true, theme));
         } else if outgoing_transfers.is_empty() && inbox.receiving.is_empty() && inbox.files.is_empty() {

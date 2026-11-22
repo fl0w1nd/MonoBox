@@ -127,6 +127,19 @@ enum CoreState {
   CORE_STATE_FAILED = 7;
 }
 
+// Why the core is FAILED.
+enum FailureReason {
+  FAILURE_REASON_UNSPECIFIED = 0;
+  // The config could not be prepared to run.
+  FAILURE_REASON_CONFIG_INVALID = 1;
+  // sing-box check rejected the config.
+  FAILURE_REASON_CONFIG_CHECK_FAILED = 2;
+  // The process did not start or did not become ready.
+  FAILURE_REASON_START_FAILED = 3;
+  // The running core exited on its own; its process output excerpt is in last_exit.
+  FAILURE_REASON_EXITED_UNEXPECTEDLY = 4;
+}
+
 message Status {
   CoreState state = 1;
   // Increases with every core process within one helperd run (it restarts at 1 when helperd
@@ -139,19 +152,19 @@ message Status {
   uint32 pid = 5;
   // How this invocation ended; unset when acknowledged or a start is tried.
   optional ExitInfo last_exit = 7;
+  // What went wrong, in English, in the words of whatever failed.
   string last_error = 8;
-  reserved 6, 9, 10, 11;
+  reserved 6, 9, 10, 11, 13;
   // Ports as bound.
   optional Overrides overrides = 12;
-  // FAILED because the running core exited on its own, not because a start failed. Its process output excerpt is
-  // in last_exit; last_error is only how it ended.
-  bool exited_unexpectedly = 13;
   // Unset also when the process has no tun inbound.
   optional TunStatus tun = 14;
   // The target: set by every Apply with a switch; both off after a failed start or a crash.
   Switches desired_switches = 15;
   // Increases with every Apply with a switch, including retries with unchanged switches.
   uint64 switch_request_count = 16;
+  // Set while FAILED.
+  FailureReason failure_reason = 17;
 }
 
 message TunStatus {

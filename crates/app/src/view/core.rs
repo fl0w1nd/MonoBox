@@ -41,7 +41,7 @@ fn info(m: &Model, theme: &Theme) -> impl IntoElement {
     };
     let size = match &m.work_dir {
         Some(Ok(dir)) => value(format::bytes(dir.size_bytes), false, theme),
-        Some(Err(error)) => div().text_xs().text_color(theme.danger).child(error.clone()),
+        Some(Err(error)) => div().text_xs().text_color(theme.danger).child(error.text()),
         None if m.connected() => value("…", true, theme),
         None => value("Helper 未连接", true, theme),
     };

@@ -68,9 +68,9 @@ fn run_elevated(program: &Path, args: &[&str]) -> Result<String, Error> {
     };
     match shell_execute_runas(program, &args.join(" ")) {
         Ok(0) => Ok(outcome().unwrap_or_default()),
-        Ok(code) => Err(Error::Failed(outcome().unwrap_or_else(|| format!("{} 退出码 {code}", program.display())))),
+        Ok(code) => Err(Error::Failed(outcome().unwrap_or_else(|| format!("{} exited with code {code}", program.display())))),
         Err(code) if code == ERROR_CANCELLED => Err(Error::Cancelled),
-        Err(code) => Err(Error::Failed(format!("管理员授权失败：{}", std::io::Error::from_raw_os_error(code as i32)))),
+        Err(code) => Err(Error::Failed(format!("ShellExecuteExW failed: {}", std::io::Error::from_raw_os_error(code as i32)))),
     }
 }
 

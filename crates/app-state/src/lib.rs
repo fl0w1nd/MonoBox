@@ -3,6 +3,7 @@
 
 pub mod core;
 pub mod dashboard;
+pub mod error;
 pub mod events;
 pub mod format;
 pub mod helper;
@@ -22,4 +23,5 @@ mod system_proxy;
 #[cfg(any(windows, test))]
 pub mod taildrop_menu;
 
+pub use error::{Error, ErrorKind};
 pub use singbox_config::outline;

@@ -635,16 +635,22 @@ pub fn tile(theme: &Theme) -> Div {
     div().rounded(px(TILE_RADIUS)).bg(node_background(theme))
 }
 
-/// What went wrong: a red label over the message, on a faint red tile.
-pub fn failure(label: impl Into<SharedString>, text: impl Into<SharedString>, theme: &Theme) -> Div {
+/// What went wrong, on a faint red tile: a red label, the error's summary unless the label says
+/// the same, then its detail.
+pub fn failure(label: impl Into<SharedString>, error: &app_state::Error, theme: &Theme) -> Div {
     let danger = theme.danger;
+    let label = label.into();
+    let summary = error.summary().filter(|summary| *summary != label.as_ref());
     v_flex()
         .p_3()
         .gap_1()
         .rounded(px(TILE_RADIUS))
         .bg(alert_fill(danger))
-        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(danger).child(label.into()))
-        .child(div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.foreground.opacity(0.8)).whitespace_normal().child(text.into()))
+        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(danger).child(label))
+        .children(summary.map(|summary| div().text_xs().text_color(theme.foreground).whitespace_normal().child(summary)))
+        .children(error.detail().map(|detail| {
+            div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.foreground.opacity(0.8)).whitespace_normal().child(detail.to_owned())
+        }))
 }
 
 /// A white panel on the grey page, framed by a subtle hairline border and ambient shadow.

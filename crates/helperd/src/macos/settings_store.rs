@@ -35,14 +35,14 @@ unsafe extern "C" {
     fn SCErrorString(status: c_int) -> *const c_char;
 }
 
-/// The last SystemConfiguration error, as "`what`: message (code)".
+/// The last SystemConfiguration error, as "`what` failed: message (code)".
 fn sc_error(what: &str) -> StoreError {
     // SAFETY: SCErrorString returns a static C string for any status.
     let (code, message) = unsafe {
         let code = SCError();
         (code, CStr::from_ptr(SCErrorString(code)).to_string_lossy().into_owned())
     };
-    format!("{what} 失败：{message}（{code}）").into()
+    format!("{what} failed: {message} ({code})").into()
 }
 
 fn sc_ok(ok: Boolean, what: &str) -> Result<(), StoreError> {
@@ -112,7 +112,7 @@ impl SettingsStore for ScPreferencesStore {
         let set = prefs
             .value("CurrentSet")
             .and_then(|v| v.downcast::<CFString>())
-            .ok_or("系统网络配置缺少 CurrentSet")?
+            .ok_or("network preferences have no CurrentSet")?
             .to_string();
         let Some(members) = prefs.path_json(&format!("{set}/Network/Service"))? else {
             return Ok(Vec::new());
@@ -194,7 +194,7 @@ fn dict_to_json(dict: &CFDictionary) -> Result<Map<String, Value>, StoreError> {
     for (key, value) in keys.into_iter().zip(values) {
         // SAFETY: borrowed from the live dictionary; wrapping retains them.
         let (key, value) = unsafe { (CFType::wrap_under_get_rule(key), CFType::wrap_under_get_rule(value)) };
-        let key = key.downcast::<CFString>().ok_or("系统代理配置包含非字符串键")?.to_string();
+        let key = key.downcast::<CFString>().ok_or("proxy settings have a non-string key")?.to_string();
         map.insert(key, to_json(&value)?);
     }
     Ok(map)
@@ -212,7 +212,7 @@ fn to_json(value: &CFType) -> Result<Value, StoreError> {
     if let Some(n) = value.downcast::<CFNumber>() {
         let float = unsafe { CFNumberIsFloatType(n.as_concrete_TypeRef()) } != 0;
         let number = if float { n.to_f64().and_then(Number::from_f64) } else { n.to_i64().map(Number::from) };
-        return number.map(Value::Number).ok_or_else(|| "系统代理配置包含无效数值".into());
+        return number.map(Value::Number).ok_or_else(|| "proxy settings have an unrepresentable number".into());
     }
     if let Some(array) = value.downcast::<CFArray>() {
         return array
@@ -224,7 +224,7 @@ fn to_json(value: &CFType) -> Result<Value, StoreError> {
     if let Some(dict) = value.downcast::<CFDictionary>() {
         return dict_to_json(&dict).map(Value::Object);
     }
-    Err(format!("不支持的系统代理配置类型：{}", value.type_of()).into())
+    Err(format!("unsupported property list type {}", value.type_of()).into())
 }
 
 fn json_to_dict(map: &Map<String, Value>) -> Result<CFDictionary<CFString, CFType>, StoreError> {
@@ -241,14 +241,14 @@ fn to_cf(value: &Value) -> Result<CFType, StoreError> {
         Value::Bool(b) => CFBoolean::from(*b).into_CFType(),
         Value::Number(n) => match n.as_i64() {
             Some(i) => CFNumber::from(i).into_CFType(),
-            None => CFNumber::from(n.as_f64().ok_or("系统代理配置数值超出范围")?).into_CFType(),
+            None => CFNumber::from(n.as_f64().ok_or("number out of range")?).into_CFType(),
         },
         Value::Array(items) => {
             let items = items.iter().map(to_cf).collect::<Result<Vec<_>, _>>()?;
             CFArray::from_CFTypes(&items).into_CFType()
         }
         Value::Object(map) => json_to_dict(map)?.into_CFType(),
-        Value::Null => return Err("系统代理配置包含不支持的空值".into()),
+        Value::Null => return Err("null is not a property list value".into()),
     })
 }
 

@@ -220,7 +220,7 @@ impl Model {
         let kind = super::InstallKind::of(&self.connection);
         let operation = kind.operation();
         let Some(bundled) = &self.bundled else {
-            self.fail(operation, installer::NOT_SHIPPED);
+            self.fail(operation, app_state::ErrorKind::NotShipped);
             cx.notify();
             return;
         };
@@ -230,7 +230,7 @@ impl Model {
 
     pub fn uninstall_helper(&mut self, cx: &mut Context<Self>) {
         let Some(bundled) = &self.bundled else {
-            self.fail("卸载 GPUI-Box Helper", installer::NOT_SHIPPED);
+            self.fail("卸载 GPUI-Box Helper", app_state::ErrorKind::NotShipped);
             cx.notify();
             return;
         };
@@ -240,7 +240,7 @@ impl Model {
 
     pub fn restart_helper(&mut self, cx: &mut Context<Self>) {
         let Some(bundled) = &self.bundled else {
-            self.fail("重启 GPUI-Box Helper", installer::NOT_SHIPPED);
+            self.fail("重启 GPUI-Box Helper", app_state::ErrorKind::NotShipped);
             cx.notify();
             return;
         };

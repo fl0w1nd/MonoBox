@@ -92,24 +92,25 @@ impl Bundled {
 
     /// The configuration schema of the bundled sing-box's build (`sing-box schema`). Runs it.
     pub fn schema(&self) -> Result<singbox_config::outline::Schema, String> {
-        let output = self.core().arg("schema").output().map_err(|e| format!("生成配置 schema 失败：{e}"))?;
+        let output = self.core().arg("schema").output().map_err(|e| format!("failed to run sing-box schema: {e}"))?;
         if !output.status.success() {
-            return Err(format!("生成配置 schema 失败：{}", String::from_utf8_lossy(&output.stderr).trim()));
+            return Err(format!("sing-box schema failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
         }
-        singbox_config::outline::Schema::parse(&String::from_utf8_lossy(&output.stdout)).map_err(|e| format!("配置 schema 无效：{e}"))
+        singbox_config::outline::Schema::parse(&String::from_utf8_lossy(&output.stdout)).map_err(|e| format!("invalid sing-box schema: {e}"))
     }
 
     /// Runs the bundled sing-box's `check` on a profile, as helperd does before starting one, so
     /// a downloaded or edited profile the core would refuse is caught before it is saved.
-    /// Blocks; returns the core's complaint.
-    pub fn check_config(&self, content: &str) -> Result<(), String> {
+    /// Blocks; a refusal is `CheckFailed` with the core's complaint.
+    pub fn check_config(&self, content: &str) -> Result<(), crate::Error> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("gpui-box-check-{}-{n}", std::process::id()));
         let path = dir.join("config.json");
-        let run = || -> io::Result<std::process::Output> {
-            std::fs::create_dir_all(&dir)?;
-            std::fs::write(&path, content)?;
+        let run = || -> Result<std::process::Output, crate::Error> {
+            std::fs::create_dir_all(&dir).map_err(|e| crate::Error::io(&dir, &e))?;
+            std::fs::write(&path, content).map_err(|e| crate::Error::io(&path, &e))?;
+            let core = self.dir.join(CORE);
             self.core()
                 .arg("check")
                 .arg("-c")
@@ -120,14 +121,15 @@ impl Bundled {
                 .current_dir(&dir)
                 .stdin(std::process::Stdio::null())
                 .output()
+                .map_err(|e| crate::Error::io(&core, &e))
         };
         let output = run();
         let _ = std::fs::remove_dir_all(&dir);
-        let output = output.map_err(|e| e.to_string())?;
+        let output = output?;
         if output.status.success() {
             return Ok(());
         }
-        Err(singbox_config::check_error(&output))
+        Err(crate::Error::new(crate::ErrorKind::CheckFailed, singbox_config::check_error(&output)))
     }
 
     /// Installs (or replaces) the helper for the current user, after the system's administrator
@@ -149,10 +151,16 @@ impl Bundled {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
-    #[error("已取消")]
+    #[error("cancelled")]
     Cancelled,
     #[error("{0}")]
     Failed(String),
+}
+
+impl From<Error> for crate::Error {
+    fn from(error: Error) -> Self {
+        Self::other(error.to_string())
+    }
 }
 
 /// `sing-box version 1.14.3\n\nEnvironment: …` -> `1.14.3`.

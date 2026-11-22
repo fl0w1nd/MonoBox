@@ -162,9 +162,23 @@ pub struct Status {
     pub running: Option<RunningCore>,
     /// How the current invocation ended; cleared when acknowledged or a start is tried.
     pub last_exit: Option<ExitInfo>,
+    /// What went wrong, in the words of whatever failed.
     pub last_error: Option<String>,
-    /// `Failed` because the running core exited on its own, not because a start failed.
-    pub exited_unexpectedly: bool,
+    /// Why the current invocation is `Failed`.
+    pub failure_reason: Option<FailureReason>,
+}
+
+/// Why the core is `Failed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureReason {
+    /// The config could not be prepared to run.
+    ConfigInvalid,
+    /// `sing-box check` rejected the config.
+    ConfigCheckFailed,
+    /// The process did not start or did not become ready.
+    StartFailed,
+    /// The running core exited on its own.
+    ExitedUnexpectedly,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,25 +194,35 @@ pub struct RunningCore {
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum Error {
-    #[error("核心仍在运行")]
+    #[error("the core is running")]
     FailedPrecondition,
-    #[error("工作目录错误：{0}")]
-    WorkDir(String),
+    #[error("working directory")]
+    WorkDir(#[source] Arc<std::io::Error>),
     #[error("failed to save helper settings")]
     StateWriteFailed(#[source] Arc<std::io::Error>),
-    #[error("核心管理服务不可用")]
+    #[error("supervisor stopped")]
     Disconnected,
 }
 
 /// Why a start failed; published in `Status.last_error`.
 #[derive(Debug, thiserror::Error)]
 enum Failure {
-    #[error("配置无效：{0}")]
+    #[error("{0}")]
     Config(String),
-    #[error("配置校验失败：{0}")]
+    #[error("{0}")]
     Check(String),
-    #[error("核心启动失败：{0}")]
+    #[error("{0}")]
     Start(String),
+}
+
+impl Failure {
+    fn reason(&self) -> FailureReason {
+        match self {
+            Failure::Config(_) => FailureReason::ConfigInvalid,
+            Failure::Check(_) => FailureReason::ConfigCheckFailed,
+            Failure::Start(_) => FailureReason::StartFailed,
+        }
+    }
 }
 
 /// A config and the overrides it runs with, ports as preferred.
@@ -383,7 +407,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             running: None,
             last_exit: None,
             last_error: None,
-            exited_unexpectedly: false,
+            failure_reason: None,
         });
         let sessions = Arc::new(AtomicUsize::new(0));
         let handle = Handle { tx, status: status_rx, work_dir: work_dir.clone(), sessions: Arc::clone(&sessions) };
@@ -574,7 +598,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         self.set(|s| {
             s.last_error = None;
             s.last_exit = None;
-            s.exited_unexpectedly = false;
+            s.failure_reason = None;
             if s.state == CoreState::Failed {
                 s.state = CoreState::Stopped;
             }
@@ -582,7 +606,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
     }
 
     fn work_dir(&self, clean: bool) -> Result<u64, Error> {
-        let error = |e: std::io::Error| Error::WorkDir(e.to_string());
+        let error = |e: std::io::Error| Error::WorkDir(Arc::new(e));
         if clean {
             if !matches!(self.status.borrow().state, CoreState::Stopped | CoreState::Failed) {
                 return Err(Error::FailedPrecondition);
@@ -693,7 +717,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         let report = output.report;
         // The core does not start (or panics) answering DNS with no address to answer on.
         if report.facts.tun.as_ref().is_some_and(|tun| tun.dns_mode != DnsMode::Disabled && tun.dns_address.is_empty()) {
-            return Err(Failure::Config("虚拟网卡地址没有可用的 DNS 地址".into()));
+            return Err(Failure::Config("the tun inbound's addresses leave no DNS address".into()));
         }
         for rewrite in &report.rewrites {
             tracing::info!(%rewrite, "runtime config rewrite");
@@ -747,7 +771,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 _ = &mut deadline => {
                     self.down(DownReason::Exited);
                     let exit = terminate(&mut process, self.policy.stop_timeout).await;
-                    return self.fail_start(Failure::Start("核心 API 就绪超时".into()), Some(exit)).await;
+                    return self.fail_start(Failure::Start(format!("the core API did not answer within {} s", self.policy.ready_timeout.as_secs())), Some(exit)).await;
                 },
                 version = &mut ready => break version,
             }
@@ -760,7 +784,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             s.running = Some(RunningCore { endpoint: runtime.endpoint, core_version: version, pid, overrides: runtime.overrides, tun: runtime.tun });
             s.last_error = None;
             s.last_exit = None;
-            s.exited_unexpectedly = false;
+            s.failure_reason = None;
         });
         Outcome::Running
     }
@@ -769,7 +793,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
     async fn fail_start(&mut self, error: Failure, exit: Option<ExitInfo>) -> Outcome {
         tracing::warn!(%error, "start failed");
         self.stop_core(DownReason::Stop).await;
-        self.fail(error.to_string(), exit, false);
+        self.fail(error.to_string(), exit, error.reason());
         Outcome::Failed
     }
 
@@ -778,12 +802,12 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         self.running.take();
         self.down(DownReason::Exited);
         tracing::warn!(?exit, "core exited");
-        self.fail(exit_reason(&exit), Some(exit), true);
+        self.fail(exit_reason(&exit), Some(exit), FailureReason::ExitedUnexpectedly);
     }
 
     /// With no core left: both switches off, saved (off in memory even when saving fails), and
     /// published with `Failed` and no running core in one update.
-    fn fail(&mut self, error: String, exit: Option<ExitInfo>, exited_unexpectedly: bool) {
+    fn fail(&mut self, error: String, exit: Option<ExitInfo>, reason: FailureReason) {
         self.failed = true;
         self.desired_switches = Switches::OFF;
         if let Err(error) = self.settings_file.save(&Switches::OFF) {
@@ -795,7 +819,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             s.running = None;
             s.last_error = Some(error);
             s.last_exit = exit;
-            s.exited_unexpectedly = exited_unexpectedly;
+            s.failure_reason = Some(reason);
         });
     }
 
@@ -861,9 +885,9 @@ async fn terminate<P: CoreProcess>(process: &mut P, timeout: Duration) -> ExitIn
 /// How the core ended. Its output excerpt stays in [`ExitInfo`]; after a crash it is mostly ordinary log.
 fn exit_reason(exit: &ExitInfo) -> String {
     match (exit.code, exit.signal) {
-        (_, Some(signal)) => format!("核心被信号 {signal} 终止"),
-        (Some(code), None) => format!("核心已退出，退出码 {code}"),
-        (None, None) => "核心已退出".to_owned(),
+        (_, Some(signal)) => format!("the core was killed by signal {signal}"),
+        (Some(code), None) => format!("the core exited with code {code}"),
+        (None, None) => "the core exited".to_owned(),
     }
 }
 
@@ -898,7 +922,7 @@ fn next_free(preferred: u16, lan: bool, taken: &[u16], held: &[Held]) -> Result<
     };
     let port = (preferred..=u16::MAX)
         .find(|port| !taken.contains(port) && free(*port))
-        .ok_or_else(|| Failure::Start(format!("{preferred} 以上没有空闲端口")))?;
+        .ok_or_else(|| Failure::Start(format!("no free port from {preferred} up")))?;
     if port != preferred {
         tracing::info!(preferred, port, "preferred port is taken");
     }
@@ -924,7 +948,7 @@ fn free_beside_loopback(port: u16) -> bool {
 
 fn random_secret() -> Result<String, Failure> {
     let mut bytes = [0u8; 24];
-    getrandom::fill(&mut bytes).map_err(|e| Failure::Start(format!("随机数生成失败：{e}")))?;
+    getrandom::fill(&mut bytes).map_err(|e| Failure::Start(format!("generating the API secret: {e}")))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -979,7 +1003,7 @@ pub(crate) mod testing {
             }),
             last_exit: None,
             last_error: None,
-            exited_unexpectedly: false,
+            failure_reason: None,
         }
     }
 }

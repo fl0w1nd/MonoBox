@@ -3,18 +3,8 @@ use serde_json::{Map, Value};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("{}", describe(.0))]
+    #[error(transparent)]
     Json(#[from] serde_json::Error),
-}
-
-/// `trailing characters at line 21 column 2` -> `第 21 行第 2 列：trailing characters`.
-fn describe(e: &serde_json::Error) -> String {
-    let text = e.to_string();
-    if e.line() == 0 {
-        return format!("配置有误：{text}");
-    }
-    let message = text.strip_suffix(&format!(" at line {} column {}", e.line(), e.column())).unwrap_or(&text);
-    format!("第 {} 行第 {} 列：{message}", e.line(), e.column())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -133,7 +123,7 @@ mod tests {
     #[test]
     fn errors_name_the_place() {
         let e = Config::parse("{\n  \"log\": {}\n},").unwrap_err();
-        assert_eq!(e.to_string(), "第 3 行第 2 列：trailing characters");
+        assert_eq!(e.to_string(), "trailing characters at line 3 column 2");
     }
 
     #[test]

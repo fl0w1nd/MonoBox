@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use app_state::{format, paths, remote};
+use app_state::{Error, format, paths, remote};
 use app_state::helper::RunConfig;
 use app_state::profiles::{DEFAULT_ID, Profile, ProfileId, ReorderPosition, Remote, Settings, Source};
 use gpui_kit::{ClipboardItem, Context, PathPromptOptions, Task};
@@ -105,17 +105,17 @@ impl Model {
     /// Creates a profile; a remote one is downloaded first and not created if that fails. The new
     /// profile becomes the selected one (switched to if the core runs, like picking it). Resolves
     /// with what went wrong, for the dialog to show.
-    pub fn create(&mut self, request: NewProfile, cx: &mut Context<Self>) -> Task<Result<ProfileId, String>> {
+    pub fn create(&mut self, request: NewProfile, cx: &mut Context<Self>) -> Task<Result<ProfileId, Error>> {
         let name = request.name.trim().to_owned();
         let check = self.checker();
         let content = match request.kind {
             NewKind::Default => {
                 let name = if name.is_empty() { "新配置".to_owned() } else { name };
-                let result = self.profiles.create(&name, Source::Local, app_state::profiles::DEFAULT_CONFIG).map_err(|e| e.to_string());
+                let result = self.profiles.create(&name, Source::Local, app_state::profiles::DEFAULT_CONFIG).map_err(Error::from);
                 return Task::ready(self.created(result, cx));
             }
             NewKind::File(path) => {
-                let result = self.profiles.import(&path, Some(&name)).map_err(|e| e.to_string());
+                let result = self.profiles.import(&path, Some(&name)).map_err(Error::from);
                 return Task::ready(self.created(result, cx));
             }
             NewKind::Remote(settings) => {
@@ -130,7 +130,7 @@ impl Model {
         let (name, settings, fetch) = content;
         cx.spawn(async move |this, cx| {
             let download = fetch.await?;
-            let download = blocking(move || check(&download.text).map(|()| download).map_err(check_failed)).await?;
+            let download = blocking(move || check(&download.text).map(|()| download)).await?;
             this.update(cx, |m, cx| {
                 // An empty name: the one the response gives, else the host.
                 let name = match name.is_empty() {
@@ -140,13 +140,13 @@ impl Model {
                 let mut remote = Remote::new(settings.url, settings.auto_update, settings.interval_minutes, format::now_ms());
                 remote.subscription = download.subscription;
                 let result = m.profiles.create(&name, Source::Remote(remote), &download.text);
-                m.created(result.map_err(|e| e.to_string()), cx)
+                m.created(result.map_err(Error::from), cx)
             })
-            .map_err(|e| e.to_string())?
+            .map_err(|e| Error::other(e.to_string()))?
         })
     }
 
-    fn created(&mut self, result: Result<ProfileId, String>, cx: &mut Context<Self>) -> Result<ProfileId, String> {
+    fn created(&mut self, result: Result<ProfileId, Error>, cx: &mut Context<Self>) -> Result<ProfileId, Error> {
         let id = result?;
         self.reload(cx);
         self.probe_providers(id, cx);
@@ -157,7 +157,7 @@ impl Model {
 
     /// Renames a profile and changes its remote settings. A new URL is downloaded first and
     /// nothing changes if that fails. Resolves with what went wrong, for the dialog to show.
-    pub fn edit(&mut self, id: ProfileId, name: String, remote: Option<RemoteSettings>, cx: &mut Context<Self>) -> Task<Result<(), String>> {
+    pub fn edit(&mut self, id: ProfileId, name: String, remote: Option<RemoteSettings>, cx: &mut Context<Self>) -> Task<Result<(), Error>> {
         let old = self.profile(id).and_then(Profile::remote).cloned();
         let (Some(old), Some(settings)) = (old, remote) else {
             return Task::ready(self.edited(id, &name, Source::Local, None, cx));
@@ -177,49 +177,49 @@ impl Model {
         let check = self.checker();
         cx.spawn(async move |this, cx| {
             let download = fetch.await?;
-            let download = blocking(move || check(&download.text).map(|()| download).map_err(check_failed)).await?;
+            let download = blocking(move || check(&download.text).map(|()| download)).await?;
             this.update(cx, |m, cx| {
                 m.updates.clear_error(id);
                 m.edited(id, &name, source(format::now_ms(), download.subscription), Some(&download.text), cx)?;
                 m.probe_providers(id, cx);
                 Ok(())
             })
-            .map_err(|e| e.to_string())?
+            .map_err(|e| Error::other(e.to_string()))?
         })
     }
 
-    fn edited(&mut self, id: ProfileId, name: &str, source: Source, download: Option<&str>, cx: &mut Context<Self>) -> Result<(), String> {
-        let result = self.profiles.edit(id, name, source, download).map(drop).map_err(|e| e.to_string());
+    fn edited(&mut self, id: ProfileId, name: &str, source: Source, download: Option<&str>, cx: &mut Context<Self>) -> Result<(), Error> {
+        let result = self.profiles.edit(id, name, source, download).map(drop).map_err(Error::from);
         self.reload(cx);
         cx.notify();
         result
     }
 
-    pub fn read_profile(&self, id: ProfileId) -> Result<String, String> {
-        self.profiles.read(id).map_err(|e| e.to_string())
+    pub fn read_profile(&self, id: ProfileId) -> Result<String, Error> {
+        self.profiles.read(id).map_err(Error::from)
     }
 
     /// Checks and saves a local profile's content; the running core reloads if it is the
     /// selected one.
-    pub fn save_content(&mut self, id: ProfileId, content: String, cx: &mut Context<Self>) -> Task<Result<(), String>> {
+    pub fn save_content(&mut self, id: ProfileId, content: String, cx: &mut Context<Self>) -> Task<Result<(), Error>> {
         let check = self.checker();
         cx.spawn(async move |this, cx| {
-            let content = blocking(move || check(&content).map(|()| content).map_err(check_failed)).await?;
+            let content = blocking(move || check(&content).map(|()| content)).await?;
             this.update(cx, |m, cx| {
-                let result = m.profiles.write(id, &content).map_err(|e| e.to_string());
+                let result = m.profiles.write(id, &content).map_err(Error::from);
                 m.reload(cx);
                 cx.notify();
                 result?;
                 m.probe_providers(id, cx);
                 Ok(())
             })
-            .map_err(|e| e.to_string())?
+            .map_err(|e| Error::other(e.to_string()))?
         })
     }
 
     /// Checks a profile's content the way a start would: it parses, and the bundled sing-box (when
     /// there is one) accepts it.
-    pub(super) fn checker(&self) -> impl FnOnce(&str) -> Result<(), String> + Send + 'static {
+    pub(super) fn checker(&self) -> impl FnOnce(&str) -> Result<(), Error> + Send + 'static {
         let bundled = self.bundled.clone();
         move |content| {
             app_state::profiles::check_content(content)?;
@@ -251,7 +251,7 @@ impl Model {
         cx.spawn(async move |this, cx| {
             let result = async {
                 let download = fetch.await?;
-                blocking(move || check(&download.text).map(|()| download).map_err(check_failed)).await
+                blocking(move || check(&download.text).map(|()| download)).await
             }
             .await;
             this.update(cx, |m, cx| {
@@ -262,10 +262,10 @@ impl Model {
                     return;
                 }
                 let result = result.and_then(|download| {
-                    m.profiles.store_download(id, &download.text, download.subscription, format::now_ms()).map_err(|e| e.to_string())
+                    m.profiles.store_download(id, &download.text, download.subscription, format::now_ms()).map_err(Error::from)
                 });
                 m.reload(cx);
-                m.updates.finish(id, result.as_ref().err().map(String::as_str), format::now_ms());
+                m.updates.finish(id, result.as_ref().err(), format::now_ms());
                 let name = m.profile(id).map(|p| p.name.clone()).unwrap_or_default();
                 match result {
                     Ok(changed) => {
@@ -433,9 +433,4 @@ impl Model {
             }
         }
     }
-}
-
-/// A failed check as one message, where nothing else names what failed (dialogs, toasts, rows).
-fn check_failed(error: String) -> String {
-    format!("配置校验失败：{error}")
 }

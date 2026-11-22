@@ -100,8 +100,9 @@ fn restore_problem<T: Setting>(result: &Result<RestoreReport, Error>) -> Option<
             None
         }
         Err(error) => {
-            tracing::error!(setting = T::ENTITY, %error, "restoring failed");
-            Some(error.to_string())
+            let error = crate::error::chain(error);
+            tracing::error!(setting = T::ENTITY, error, "restoring failed");
+            Some(error)
         }
     }
 }
@@ -197,8 +198,9 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
                     state.error = None;
                 }),
                 Err(error) => {
-                    tracing::warn!(setting = T::ENTITY, %error, "reconciling settings failed");
-                    inner.state.send_modify(|state| state.error = Some(error.to_string()));
+                    let error = crate::error::chain(&error);
+                    tracing::warn!(setting = T::ENTITY, error, "reconciling settings failed");
+                    inner.state.send_modify(|state| state.error = Some(error));
                 }
             }
             return;
@@ -224,11 +226,12 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
                 });
             }
             Err(error) => {
-                tracing::error!(setting = T::ENTITY, %error, attempt = attempts + 1, "applying failed");
+                let error = crate::error::chain(&error);
+                tracing::error!(setting = T::ENTITY, error, attempt = attempts + 1, "applying failed");
                 inner.failed = Some((at, attempts + 1));
                 inner.state.send_modify(|state| {
                     state.applied.clear();
-                    state.error = Some(error.to_string());
+                    state.error = Some(error);
                 });
             }
         }

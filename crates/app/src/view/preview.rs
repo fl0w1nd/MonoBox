@@ -270,7 +270,7 @@ fn distribution<'a>(items: impl IntoIterator<Item = &'a Item>) -> Vec<(String, u
 }
 
 /// What the view shows of the model's preview; anything else the model changes is not its business.
-type Seen = Option<(ProfileId, Result<usize, String>, Option<Result<(), String>>)>;
+type Seen = Option<(ProfileId, Result<usize, app_state::Error>, Option<Result<(), app_state::Error>>)>;
 
 fn seen(model: &Model) -> Seen {
     model.preview.as_ref().map(|p| {
@@ -699,7 +699,7 @@ impl Render for PreviewView {
             Host::Overview => {
                 let card = card(&theme).id("preview").role(Role::Group).aria_label("配置内容").min_h_0().max_h_full().p_0().gap_0().overflow_hidden();
                 if let Some(error) = error {
-                    return card.pt_3().child(problem("无法解析", &error, &theme)).into_any_element();
+                    return card.pt_3().child(problem(unreadable(&error), &error, &theme)).into_any_element();
                 }
                 let Some(outline) = self.outline.clone() else { return div().into_any_element() };
                 let strip = strip(&outline.summary(), self.tile(), &cx.entity(), &theme);
@@ -1130,7 +1130,13 @@ fn chip(id: impl Into<gpui_kit::ElementId>, color: Option<Hsla>, name: SharedStr
         .child(div().font_features(tabular()).text_color(if selected { sky } else { theme.muted_foreground }).child(count.to_string()))
 }
 
+/// What kept a profile from being shown: content that does not parse, or a file that could not be
+/// read.
+pub(super) fn unreadable(error: &app_state::Error) -> &'static str {
+    if *error.kind() == app_state::ErrorKind::InvalidProfile { "无法解析" } else { "无法读取" }
+}
+
 /// What went wrong, under the strip.
-pub(super) fn problem(label: &'static str, text: &str, theme: &Theme) -> AnyElement {
-    super::widgets::failure(label, text.to_owned(), theme).mx_4().mb_3().into_any_element()
+pub(super) fn problem(label: &'static str, error: &app_state::Error, theme: &Theme) -> AnyElement {
+    super::widgets::failure(label, error, theme).mx_4().mb_3().into_any_element()
 }

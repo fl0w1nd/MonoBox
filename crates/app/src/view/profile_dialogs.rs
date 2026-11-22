@@ -273,7 +273,7 @@ impl ProfileForm {
                 this.busy = false;
                 match result {
                     Ok(_) => window.close_dialog(cx),
-                    Err(error) => this.show_error(error.into(), cx),
+                    Err(error) => this.show_error(error.text().into(), cx),
                 }
                 cx.notify();
             })
@@ -367,7 +367,7 @@ impl ProfileForm {
             let text = format!("{}（{}）", format::ago(format::now_ms() - at), format::date_time(at));
             fields.push(field("上次更新", div().text_sm().child(text), cx).into_any_element());
             if let Some(failure) = failure {
-                let text = format!("{} 更新失败：{}", format::date_time(failure.at), failure.text);
+                let text = format!("{} 更新失败：{}", format::date_time(failure.at), failure.error.text());
                 fields.push(field("", div().text_xs().text_color(cx.theme().danger).child(text), cx).into_any_element());
             }
         }
@@ -509,7 +509,8 @@ impl ContentEditor {
 }
 
 /// Why saving failed, over the editor; closing it returns to the editor.
-fn show_save_failure(error: String, window: &mut Window, cx: &mut App) {
+fn show_save_failure(error: app_state::Error, window: &mut Window, cx: &mut App) {
+    let error = [error.summary(), error.detail().map(str::to_owned)].into_iter().flatten().collect::<Vec<_>>().join("\n");
     window.open_alert_dialog(cx, move |alert, window, _| {
         alert
             .margin_top(centered_top(window, ALERT_HEIGHT))
@@ -522,7 +523,7 @@ fn show_save_failure(error: String, window: &mut Window, cx: &mut App) {
 
 /// The parse error of `text`, if any: serde's message already ends in "line 3 column 5".
 fn problem(text: &str) -> Option<SharedString> {
-    profiles::validate(text).err().map(|e| e.to_string().into())
+    profiles::validate(text).err().map(|e| app_state::Error::from(e).text().into())
 }
 
 impl Render for ContentEditor {

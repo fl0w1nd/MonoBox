@@ -27,7 +27,7 @@ impl SettingsStore for WinInetStore {
                 continue;
             }
             if error != 0 {
-                return Err(format!("RAS 连接枚举失败：{}", io::Error::from_raw_os_error(error as i32)).into());
+                return Err(format!("RasEnumEntriesW failed: {}", io::Error::from_raw_os_error(error as i32)).into());
             }
             for entry in entries.iter().take(count as usize) {
                 let end = entry.szEntryName.iter().position(|c| *c == 0).unwrap_or(entry.szEntryName.len());
@@ -50,9 +50,9 @@ impl SettingsStore for WinInetStore {
     fn write(&mut self, _: &str, changes: &[(String, Dict)]) -> Result<(), StoreError> {
         for (id, dict) in changes {
             let mut connection = wide(id)?;
-            let mut server = wide(dict.get(SERVER).and_then(|v| v.as_str()).ok_or("代理服务器值无效")?)?;
-            let mut bypass = wide(dict.get(BYPASS).and_then(|v| v.as_str()).ok_or("代理绕过列表无效")?)?;
-            let flags = dict.get(FLAGS).and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok()).ok_or("代理标志值无效")?;
+            let mut server = wide(dict.get(SERVER).and_then(|v| v.as_str()).ok_or("invalid proxy server value")?)?;
+            let mut bypass = wide(dict.get(BYPASS).and_then(|v| v.as_str()).ok_or("invalid proxy bypass value")?)?;
+            let flags = dict.get(FLAGS).and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok()).ok_or("invalid proxy flags value")?;
             let mut options = [
                 INTERNET_PER_CONN_OPTIONW { dwOption: INTERNET_PER_CONN_FLAGS, Value: INTERNET_PER_CONN_OPTIONW_0 { dwValue: flags } },
                 INTERNET_PER_CONN_OPTIONW { dwOption: INTERNET_PER_CONN_PROXY_SERVER, Value: INTERNET_PER_CONN_OPTIONW_0 { pszValue: server.as_mut_ptr() } },
@@ -61,13 +61,13 @@ impl SettingsStore for WinInetStore {
             let mut list = option_list(id, &mut connection, &mut options);
             // SAFETY: list, options, and their NUL-terminated string buffers outlive the call.
             if unsafe { InternetSetOptionW(null_mut(), INTERNET_OPTION_PER_CONNECTION_OPTION, (&mut list as *mut INTERNET_PER_CONN_OPTION_LISTW).cast(), size_of::<INTERNET_PER_CONN_OPTION_LISTW>() as u32) } == 0 {
-                return Err(wininet_error("代理设置写入失败"));
+                return Err(wininet_error("InternetSetOptionW"));
             }
         }
         for option in [INTERNET_OPTION_SETTINGS_CHANGED, INTERNET_OPTION_REFRESH] {
             // SAFETY: these notification options take no buffer and apply to the current user.
             if unsafe { InternetSetOptionW(null_mut(), option, null(), 0) } == 0 {
-                return Err(wininet_error("代理设置通知失败"));
+                return Err(wininet_error("InternetSetOptionW"));
             }
         }
         Ok(())
@@ -76,7 +76,7 @@ impl SettingsStore for WinInetStore {
 
 fn wide(value: &str) -> Result<Vec<u16>, StoreError> {
     if value.contains('\0') {
-        return Err("代理设置包含空字符".into());
+        return Err("proxy setting contains a NUL character".into());
     }
     Ok(value.encode_utf16().chain([0]).collect())
 }
@@ -110,7 +110,7 @@ fn query(id: &str, flags_option: u32) -> Result<Dict, StoreError> {
     let mut size = size_of::<INTERNET_PER_CONN_OPTION_LISTW>() as u32;
     // SAFETY: list and options are initialized and writable, and connection outlives the call.
     if unsafe { InternetQueryOptionW(null_mut(), INTERNET_OPTION_PER_CONNECTION_OPTION, (&mut list as *mut INTERNET_PER_CONN_OPTION_LISTW).cast(), &mut size) } == 0 {
-        return Err(wininet_error("代理设置读取失败"));
+        return Err(wininet_error("InternetQueryOptionW"));
     }
     let mut dict = Dict::new();
     // SAFETY: the first option was requested as a DWORD flag value.
@@ -135,8 +135,8 @@ fn query(id: &str, flags_option: u32) -> Result<Dict, StoreError> {
     Ok(dict)
 }
 
-fn wininet_error(action: &str) -> StoreError {
-    format!("{action}：{}", io::Error::last_os_error()).into()
+fn wininet_error(function: &str) -> StoreError {
+    format!("{function} failed: {}", io::Error::last_os_error()).into()
 }
 
 #[cfg(test)]

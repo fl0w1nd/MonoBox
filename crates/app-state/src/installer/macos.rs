@@ -72,7 +72,7 @@ fn run_as_admin(command: &str, prompt: &str) -> Result<String, Error> {
     let output = Command::new("/usr/bin/osascript")
         .args(["-e", &script])
         .output()
-        .map_err(|e| Error::Failed(format!("管理员授权失败：{e}")))?;
+        .map_err(|e| Error::Failed(format!("failed to run osascript: {e}")))?;
     if output.status.success() {
         // AppleScript turns the output's line breaks into carriage returns.
         return Ok(String::from_utf8_lossy(&output.stdout).replace('\r', "\n").trim().to_owned());

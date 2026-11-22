@@ -261,7 +261,7 @@ async fn a_core_exit_is_recorded_once_acknowledged() {
     // SAFETY: plain kill(2) on the core this test started.
     unsafe { libc::kill(started.pid as i32, libc::SIGKILL) };
     let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
-    while !statuses.next().await.unwrap().unwrap().exited_unexpectedly {}
+    while statuses.next().await.unwrap().unwrap().failure_reason() != proto::FailureReason::ExitedUnexpectedly {}
     client.reset_failed(proto::Empty {}).await.unwrap();
 
     let items = tokio::time::timeout(Duration::from_secs(5), recorded.next()).await.unwrap().unwrap().unwrap().items;
@@ -296,7 +296,7 @@ async fn acknowledged_failure_stays_cleared_after_the_gui_reconnects() {
 
         let cleared = client.reset_failed(proto::Empty {}).await.unwrap().into_inner();
         assert_eq!(cleared.state(), CoreState::Stopped);
-        assert!(cleared.last_error.is_empty() && cleared.last_exit.is_none() && !cleared.exited_unexpectedly);
+        assert!(cleared.last_error.is_empty() && cleared.last_exit.is_none() && cleared.failure_reason() == proto::FailureReason::Unspecified);
         let published = tokio::time::timeout(Duration::from_secs(5), statuses.next()).await.unwrap().unwrap().unwrap();
         assert_eq!(published, cleared, "the open GUI receives the cleared state");
         drop((client, session, statuses));

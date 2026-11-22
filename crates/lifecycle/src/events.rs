@@ -196,7 +196,7 @@ impl Inner {
 
 /// The core's exit while it is unacknowledged.
 pub fn core_exited_unexpectedly(status: &Status) -> Option<Condition> {
-    (status.state == CoreState::Failed && status.exited_unexpectedly).then(|| Condition {
+    (status.state == CoreState::Failed && status.failure_reason == Some(crate::supervisor::FailureReason::ExitedUnexpectedly)).then(|| Condition {
         detail: status.last_error.clone().unwrap_or_default(),
         process_output_excerpt: status.last_exit.as_ref().map(|exit| exit.process_output_excerpt.clone()).filter(|tail| !tail.is_empty()),
     })
@@ -388,12 +388,12 @@ mod tests {
     #[test]
     fn only_a_crash_is_a_core_exit_condition() {
         let mut crashed = status(CoreState::Failed, 3, None);
-        crashed.exited_unexpectedly = true;
+        crashed.failure_reason = Some(crate::supervisor::FailureReason::ExitedUnexpectedly);
         crashed.last_error = Some("exit code 1".into());
         crashed.last_exit = Some(ExitInfo { code: Some(1), signal: None, process_output_excerpt: "FATAL".into() });
         assert_eq!(core_exited_unexpectedly(&crashed), Some(Condition { detail: "exit code 1".into(), process_output_excerpt: Some("FATAL".into()) }));
         let mut failed_start = crashed.clone();
-        failed_start.exited_unexpectedly = false;
+        failed_start.failure_reason = Some(crate::supervisor::FailureReason::StartFailed);
         assert_eq!(core_exited_unexpectedly(&failed_start), None);
         assert_eq!(core_exited_unexpectedly(&status(CoreState::Stopped, 3, None)), None);
     }

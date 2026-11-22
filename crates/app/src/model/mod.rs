@@ -14,6 +14,7 @@ use app_state::helper::{Connection, Helper};
 use app_state::installer::Bundled;
 use app_state::outline::{Outline, Schema, Summary};
 use app_state::format;
+use app_state::Error;
 use app_state::profiles::{DEFAULT_API_PORT, DEFAULT_PROXY_PORT, Overrides, Profile, ProfileId, Profiles, Settings};
 use app_state::remote::{Downloader, ProviderUsages, Updates};
 use gpui_kit::{Context, SharedString};
@@ -73,7 +74,7 @@ pub struct Model {
     /// What each profile's remote providers report to the GUI's own requests.
     pub provider_usages: ProviderUsages,
     /// The core's working directory, once asked (core page).
-    pub work_dir: Option<Result<WorkingDirectory, String>>,
+    pub work_dir: Option<Result<WorkingDirectory, Error>>,
     /// The bundled core's configuration schema, once generated.
     schema: Option<Arc<Schema>>,
     /// The selected profile laid out by that schema, and whether the core accepts it.
@@ -82,7 +83,7 @@ pub struct Model {
     /// What each profile holds, by that schema.
     pub digests: HashMap<ProfileId, Digest>,
     /// The last `sing-box check` of each profile, by content hash.
-    checks: HashMap<ProfileId, (u64, Result<(), String>)>,
+    checks: HashMap<ProfileId, (u64, Result<(), Error>)>,
     /// Events that ended (the event capsule).
     pub events: Events,
     /// The GUI's panic in its last run, if it had one (system page).
@@ -144,15 +145,15 @@ pub struct Preview {
     pub id: ProfileId,
     content: Arc<str>,
     hash: u64,
-    pub outline: Result<Arc<Outline>, String>,
+    pub outline: Result<Arc<Outline>, Error>,
     /// `None` while `sing-box check` runs.
-    pub check: Option<Result<(), String>>,
+    pub check: Option<Result<(), Error>>,
 }
 
 pub struct Digest {
     /// Of the content it was made from.
     hash: u64,
-    pub summary: Result<Summary, String>,
+    pub summary: Result<Summary, Error>,
 }
 
 /// What the new-profile dialog asks for.
@@ -178,14 +179,15 @@ pub struct RemoteSettings {
 
 #[derive(Clone)]
 pub struct Message {
+    /// A success, or `{operation}失败`.
     pub text: SharedString,
-    pub error: Option<SharedString>,
+    pub error: Option<Error>,
     /// Tells a message from an earlier one with the same text, so the toast enters again.
     pub id: u64,
 }
 
 impl Message {
-    fn new(text: SharedString, error: Option<SharedString>) -> Self {
+    fn new(text: SharedString, error: Option<Error>) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Self { text, error, id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
     }
@@ -213,7 +215,7 @@ impl Model {
         mirror(core.snapshot(), cx, |m, s, _| m.runtime = s);
         mirror(core.reachable(), cx, |m, reachable, _| m.core_reachable = reachable);
         mirror(core.tailscale(), cx, |m, t, _| {
-            let failures: Vec<(String, String)> = t.new_failures(&m.tailscale).filter_map(|s| Some((s.peer.clone(), s.error.clone()?))).collect();
+            let failures: Vec<(String, Error)> = t.new_failures(&m.tailscale).filter_map(|s| Some((s.peer.clone(), s.error.clone()?))).collect();
             for (peer, error) in failures {
                 m.fail(format!("发送到 {peer}"), error);
             }
@@ -424,15 +426,15 @@ impl Model {
         .detach();
     }
 
-    fn fail(&mut self, operation: impl Into<SharedString>, error: impl ToString) {
+    fn fail(&mut self, operation: impl Into<SharedString>, error: impl Into<Error>) {
         let operation = operation.into();
-        let error = error.to_string();
+        let error = error.into();
         tracing::warn!(%operation, %error, "action failed");
-        self.message = Some(Message::new(format::spaced(&operation, "失败").into(), Some(error.into())));
+        self.message = Some(Message::new(format::spaced(&operation, "失败").into(), Some(error)));
     }
 
     /// Shows an error until it is closed.
-    pub fn show_error(&mut self, operation: impl Into<SharedString>, error: impl ToString, cx: &mut Context<Self>) {
+    pub fn show_error(&mut self, operation: impl Into<SharedString>, error: impl Into<Error>, cx: &mut Context<Self>) {
         self.fail(operation, error);
         cx.notify();
     }
@@ -454,7 +456,7 @@ impl Model {
     }
 
     /// Runs a quick core command; only a failure is worth a message.
-    fn report(&mut self, operation: impl Into<SharedString>, call: impl Future<Output = Result<(), String>> + 'static, cx: &mut Context<Self>) {
+    fn report(&mut self, operation: impl Into<SharedString>, call: impl Future<Output = Result<(), Error>> + 'static, cx: &mut Context<Self>) {
         let operation = operation.into();
         cx.spawn(async move |this, cx| {
             if let Err(error) = call.await {

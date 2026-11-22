@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use core_client::proto;
 
 use super::Grade;
+use crate::Error;
 
 /// Replies a ping keeps, oldest first.
 pub const PING_HISTORY: usize = 30;
@@ -313,7 +314,7 @@ pub struct Ping {
     /// The last [`PING_HISTORY`] replies, oldest first.
     pub replies: VecDeque<Reply>,
     /// The last ping's failure; cleared by a reply.
-    pub error: Option<String>,
+    pub error: Option<Error>,
 }
 
 impl Ping {
@@ -327,7 +328,7 @@ impl Ping {
 
     pub(super) fn apply(&mut self, r: proto::TailscalePingResponse) {
         if !r.error.is_empty() {
-            self.error = Some(r.error);
+            self.error = Some(Error::other(r.error));
             return;
         }
         self.error = None;
@@ -346,7 +347,7 @@ impl Ping {
 }
 
 impl super::Ends for Ping {
-    fn end(&mut self, error: Option<String>) {
+    fn end(&mut self, error: Option<Error>) {
         self.running = false;
         if error.is_some() {
             self.error = error;
@@ -364,7 +365,7 @@ pub struct Inbox {
     /// Files arriving, in the order they started.
     pub receiving: Vec<Incoming>,
     /// Why it cannot be followed.
-    pub error: Option<String>,
+    pub error: Option<Error>,
 }
 
 impl Inbox {
@@ -396,7 +397,7 @@ impl Inbox {
 }
 
 impl super::Ends for Inbox {
-    fn end(&mut self, error: Option<String>) {
+    fn end(&mut self, error: Option<Error>) {
         if error.is_some() {
             self.error = error;
         }
@@ -434,7 +435,7 @@ pub struct OutgoingTransfer {
     pub files: Vec<OutgoingFileProgress>,
     /// Ended, sent or failed.
     pub finished: bool,
-    pub error: Option<String>,
+    pub error: Option<Error>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -456,7 +457,7 @@ impl OutgoingTransfer {
         }
     }
 
-    pub(super) fn end(&mut self, error: Option<String>) {
+    pub(super) fn end(&mut self, error: Option<Error>) {
         self.finished = true;
         if error.is_some() {
             self.error = error;
@@ -473,7 +474,7 @@ pub struct Download {
     pub size: Option<u64>,
     /// Every byte arrived and was written.
     pub done: bool,
-    pub error: Option<String>,
+    pub error: Option<Error>,
 }
 
 impl Download {
@@ -488,7 +489,7 @@ impl Download {
 }
 
 impl super::Ends for Download {
-    fn end(&mut self, error: Option<String>) {
+    fn end(&mut self, error: Option<Error>) {
         self.running = false;
         if error.is_some() {
             self.error = error;
@@ -585,7 +586,7 @@ mod tests {
         assert_eq!(ping.replies.len(), PING_HISTORY);
         assert_eq!(ping.replies.front().map(|r| r.latency_ms), Some(2.));
         ping.apply(proto::TailscalePingResponse { error: "timeout".into(), ..Default::default() });
-        assert_eq!(ping.error.as_deref(), Some("timeout"));
+        assert_eq!(ping.error.as_ref().and_then(Error::detail), Some("timeout"));
         assert_eq!(ping.replies.len(), PING_HISTORY);
         ping.apply(proto::TailscalePingResponse { peer_relay: "relay:1".into(), derp_region_code: "sfo".into(), ..Default::default() });
         assert_eq!(ping.error, None);
@@ -609,7 +610,7 @@ mod tests {
         send.apply(proto::TaildropSendProgress { file_index: 7, sent_bytes: 3, file_completed: true });
 
         let before = Tailscale { outgoing_transfers: vec![send.clone()], ..Default::default() };
-        send.end(Some("peer went away".into()));
+        send.end(Some(Error::other("peer went away")));
         let after = Tailscale { outgoing_transfers: vec![send], ..Default::default() };
         assert!(after.send_failed("ts"));
         assert!(!after.send_failed("other"));

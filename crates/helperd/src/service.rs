@@ -4,7 +4,7 @@ use std::pin::Pin;
 
 use helper_api::proto::{self, helper_server::Helper};
 use lifecycle::events::{Event, EventKind};
-use lifecycle::supervisor::{self, CoreState, Handle};
+use lifecycle::supervisor::{self, CoreState, FailureReason, Handle};
 use lifecycle::system_setting::SettingState;
 use tokio::sync::watch;
 use tokio_stream::wrappers::WatchStream;
@@ -103,7 +103,7 @@ impl Helper for HelperService {
     type WatchSystemProxyStream = Stream_<proto::SystemProxyState>;
 
     async fn watch_system_proxy(&self, _: Request<proto::Empty>) -> Result<Response<Self::WatchSystemProxyStream>, Status> {
-        let Some(state) = self.proxy.clone() else { return Err(Status::unimplemented("helperd 不管理系统代理")) };
+        let Some(state) = self.proxy.clone() else { return Err(Status::unimplemented("the helper does not manage the system proxy")) };
         let stream = WatchStream::new(state).map(|state| Ok(proxy_to_proto(&state)));
         Ok(Response::new(Box::pin(stream)))
     }
@@ -162,7 +162,12 @@ fn to_proto(status: &supervisor::Status) -> proto::Status {
         last_error: status.last_error.clone().unwrap_or_default(),
         // The endpoint is `api`; input-only in `Overrides`.
         overrides: running.map(|r| proto::Overrides { api_port: 0, api_secret: String::new(), ..proto::Overrides::from(&r.overrides) }),
-        exited_unexpectedly: status.exited_unexpectedly,
+        failure_reason: status.failure_reason.map_or(proto::FailureReason::Unspecified, |reason| match reason {
+            FailureReason::ConfigInvalid => proto::FailureReason::ConfigInvalid,
+            FailureReason::ConfigCheckFailed => proto::FailureReason::ConfigCheckFailed,
+            FailureReason::StartFailed => proto::FailureReason::StartFailed,
+            FailureReason::ExitedUnexpectedly => proto::FailureReason::ExitedUnexpectedly,
+        }).into(),
         desired_switches: Some(proto::Switches { system_proxy: status.desired_switches.enable_system_proxy, tun: status.desired_switches.enable_tun_mode }),
         tun: running.and_then(|r| r.tun.as_ref()).map(|tun| proto::TunStatus {
             tag: tun.tag.clone().unwrap_or_default(),
@@ -188,20 +193,9 @@ fn proxy_to_proto(state: &SettingState) -> proto::SystemProxyState {
 
 fn to_status(error: supervisor::Error) -> Status {
     use supervisor::Error as E;
-    let message = chain(&error);
+    let message = lifecycle::error::chain(&error);
     match error {
         E::FailedPrecondition => Status::failed_precondition(message),
         E::StateWriteFailed(_) | E::WorkDir(_) | E::Disconnected => Status::internal(message),
     }
-}
-
-/// An error and its sources, joined with ": ", for the RPC status message.
-fn chain(error: &dyn std::error::Error) -> String {
-    let mut message = error.to_string();
-    let mut source = error.source();
-    while let Some(inner) = source {
-        message = format!("{message}: {inner}");
-        source = inner.source();
-    }
-    message
 }

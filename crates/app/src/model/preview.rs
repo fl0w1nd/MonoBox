@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use gpui_kit::Context;
 use app_state::outline::Schema;
+use app_state::{Error, ErrorKind};
 use app_state::profiles::{ProfileId, Profiles};
 use std::collections::HashMap;
 
@@ -94,7 +95,7 @@ fn load_previews(
         let content: Arc<str> = match profiles.read(id) {
             Ok(content) => content.into(),
             Err(error) => {
-                let error = error.to_string();
+                let error = Error::from(error);
                 if selected == id {
                     preview = Some(Preview { id, content: "".into(), hash: 0, outline: Err(error.clone()), check: None });
                 }
@@ -104,8 +105,8 @@ fn load_previews(
         };
         let hash = hash(&content);
         if selected == id {
-            let current = previous.as_ref().filter(|p| p.id == id && p.content == content).cloned().unwrap_or_else(|| {
-                let outline = schema.outline(&content).map(Arc::new).map_err(|e| e.to_string());
+            let current = previous.as_ref().filter(|p| p.id == id && p.hash == hash && p.content == content).cloned().unwrap_or_else(|| {
+                let outline = schema.outline(&content).map(Arc::new).map_err(invalid);
                 Preview { id, content, hash, outline, check: None }
             });
             if cached.get(&id) != Some(&hash) {
@@ -114,11 +115,16 @@ fn load_previews(
             }
             preview = Some(current);
         } else if cached.get(&id) != Some(&hash) {
-            let summary = schema.outline(&content).map(|o| o.summary()).map_err(|e| e.to_string());
+            let summary = schema.outline(&content).map(|o| o.summary()).map_err(invalid);
             digests.push((id, Digest { hash, summary }));
         }
     }
     (preview, digests)
+}
+
+/// Content that does not parse.
+fn invalid(error: impl std::fmt::Display) -> Error {
+    Error::new(ErrorKind::InvalidProfile, error.to_string())
 }
 
 #[cfg(test)]
@@ -168,10 +174,17 @@ mod tests {
         let digest = &digests.iter().find(|(key, _)| *key == id).unwrap().1;
         assert_eq!(preview.outline.as_ref().unwrap_err(), digest.summary.as_ref().unwrap_err());
         assert_eq!(preview.hash, digest.hash);
-        std::fs::remove_file(path).unwrap();
+        assert_eq!(preview.outline.as_ref().unwrap_err().kind(), &ErrorKind::InvalidProfile);
+        std::fs::remove_file(&path).unwrap();
         let (preview, digests) = load_previews(&schema, &profiles, id, Some(preview), &HashMap::new());
+        let preview = preview.unwrap();
         let digest = &digests.iter().find(|(key, _)| *key == id).unwrap().1;
-        assert_eq!(preview.unwrap().outline.as_ref().unwrap_err(), digest.summary.as_ref().unwrap_err());
+        assert_eq!(preview.outline.as_ref().unwrap_err(), digest.summary.as_ref().unwrap_err());
+        assert_eq!(preview.outline.as_ref().unwrap_err().kind(), &ErrorKind::FileNotFound);
         assert_eq!(digest.hash, 0);
+        // Recreated empty, the file no longer fails to read but to parse.
+        std::fs::write(&path, "").unwrap();
+        let (preview, _) = load_previews(&schema, &profiles, id, Some(preview), &HashMap::new());
+        assert_eq!(preview.unwrap().outline.as_ref().unwrap_err().kind(), &ErrorKind::InvalidProfile);
     }
 }

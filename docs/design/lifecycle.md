@@ -27,7 +27,7 @@
 | `Stopping` | 正在停止进程 |
 | `Failed` | 启动失败，或运行中的核心自行退出；不自动重启，直到成功启动、`ResetFailed` 或两个开关皆关 |
 
-`Status` 除状态外报告：开关（`desired_switches`）、带开关的 `Apply` 计数（`switch_request_count`）、进程代号（`invocation_id`，每次创建进程前加 1，创建失败也计入）、核心 API 端点（`api`）、运行事实（实际覆写、tun 事实、核心版本、进程号）、上次退出与错误（`last_exit`、`last_error`、`exited_unexpectedly`）。端点与运行事实属于已就绪的进程：进入 `Running` 时一并发布，没有进程时一并清除；替换中旧进程仍在运行时保留旧进程的值。启动失败时 `last_error`、`last_exit` 描述这次启动，`exited_unexpectedly` 为假；被打断的启动不改变它们。启动成功与 `ResetFailed` 清除全部错误。
+`Status` 除状态外报告：开关（`desired_switches`）、带开关的 `Apply` 计数（`switch_request_count`）、进程代号（`invocation_id`，每次创建进程前加 1，创建失败也计入）、核心 API 端点（`api`）、运行事实（实际覆写、tun 事实、核心版本、进程号）、上次退出与错误（`last_exit`、`last_error`、`failure_reason`）。端点与运行事实属于已就绪的进程：进入 `Running` 时一并发布，没有进程时一并清除；替换中旧进程仍在运行时保留旧进程的值。`failure_reason` 区分配置无效、配置校验失败、启动失败与就绪后意外退出。启动失败时 `last_error`、`last_exit` 描述这次启动；被打断的启动不改变它们。启动成功与 `ResetFailed` 清除全部错误。
 
 ## 开关
 
@@ -113,7 +113,7 @@ macOS（Windows 见 [windows-helper.md](windows-helper.md#服务)）：
 
 | 事件 | 记录者 | 结束 |
 |---|---|---|
-| 核心意外退出（`Failed` 且 `exited_unexpectedly`） | helperd | `ResetFailed` 或再次尝试启动 |
+| 核心意外退出（`Failed` 且 `failure_reason` 为意外退出） | helperd | `ResetFailed` 或再次尝试启动 |
 | 系统代理被其他程序修改、系统代理出错 | 系统代理的写入者：macOS 为 helperd，Windows 为 GUI | 条件消失；短时间内自行消失的不记录 |
 | helperd 上次未正常退出 | helperd | 时间点，下次启动时记录 |
 

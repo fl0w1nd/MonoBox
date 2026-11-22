@@ -158,7 +158,7 @@ fn notify(id: &str, paths: &[PathBuf]) -> io::Result<()> {
                 return if accepted == 1 {
                     Ok(())
                 } else {
-                    Err(io::Error::other("运行中的应用未接受窗口请求"))
+                    Err(io::Error::other("the running instance did not accept the request"))
                 };
             }
         }
@@ -166,7 +166,7 @@ fn notify(id: &str, paths: &[PathBuf]) -> io::Result<()> {
     }
     Err(io::Error::new(
         io::ErrorKind::TimedOut,
-        "运行中的应用未就绪",
+        "the running instance did not respond",
     ))
 }
 

@@ -11,6 +11,7 @@ pub use singbox_config::{RemoteProvider, remote_providers};
 use tokio::runtime::Handle;
 
 use crate::profiles::{Profile, ProfileId};
+use crate::{Error, ErrorKind};
 use crate::subscription::SubscriptionInfo;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -18,7 +19,7 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateError {
     pub at: i64,
-    pub text: String,
+    pub error: Error,
 }
 
 /// In-flight updates and the last failure of each profile, kept for the GUI's run.
@@ -47,10 +48,10 @@ impl Updates {
     }
 
     /// Ends an update, recording its failure or clearing the previous failure on success.
-    pub fn finish(&mut self, id: ProfileId, error: Option<&str>, now_ms: i64) {
+    pub fn finish(&mut self, id: ProfileId, error: Option<&Error>, now_ms: i64) {
         self.updating.remove(&id);
         match error {
-            Some(text) => { self.errors.insert(id, UpdateError { at: now_ms, text: text.to_owned() }); }
+            Some(error) => { self.errors.insert(id, UpdateError { at: now_ms, error: error.clone() }); }
             None => self.clear_error(id),
         }
     }
@@ -76,7 +77,7 @@ pub struct ProviderUsage {
     pub url: String,
     /// The provider's `subscription-userinfo`, None when it reported nothing; or why the request
     /// failed.
-    pub subscription: Result<Option<SubscriptionInfo>, String>,
+    pub subscription: Result<Option<SubscriptionInfo>, Error>,
 }
 
 /// The GUI's own requests of each profile's remote providers, kept for the GUI's run: the last
@@ -137,7 +138,7 @@ pub struct UsageLine {
     /// The URL's host for the profile's own, the tag for a provider.
     pub label: String,
     /// None: nothing reported; Err: the request failed.
-    pub subscription: Result<Option<SubscriptionInfo>, String>,
+    pub subscription: Result<Option<SubscriptionInfo>, Error>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,7 +196,7 @@ impl Downloader {
         url: String,
         proxy: Option<String>,
         core_version: Option<String>,
-    ) -> impl Future<Output = Result<Download, String>> + 'static {
+    ) -> impl Future<Output = Result<Download, Error>> + 'static {
         let task = self.runtime.spawn(async move {
             let agent = user_agent(core_version.as_deref());
             with_fallback(proxy.as_deref(), |proxy| {
@@ -209,7 +210,7 @@ impl Downloader {
             })
             .await
         });
-        async move { task.await.map_err(|e| e.to_string())? }
+        async move { task.await? }
     }
 
     /// Requests a remote provider's URL as the core does, with its User-Agent (the core's own,
@@ -220,7 +221,7 @@ impl Downloader {
         provider: RemoteProvider,
         proxy: Option<String>,
         core_version: Option<String>,
-    ) -> impl Future<Output = Result<Option<SubscriptionInfo>, String>> + 'static {
+    ) -> impl Future<Output = Result<Option<SubscriptionInfo>, Error>> + 'static {
         let task = self.runtime.spawn(async move {
             let agent = provider.user_agent.clone().unwrap_or_else(|| core_agent(core_version.as_deref()));
             with_fallback(proxy.as_deref(), |proxy| {
@@ -232,7 +233,7 @@ impl Downloader {
             })
             .await
         });
-        async move { task.await.map_err(|e| e.to_string())? }
+        async move { task.await? }
     }
 }
 
@@ -263,15 +264,15 @@ async fn read_limited(mut response: reqwest::Response) -> Result<String, Failure
 /// Why a download attempt failed. A response over the size limit is the same without the proxy,
 /// so it is not tried again directly.
 enum Failure {
-    Request(String),
+    Request(Error),
     TooLarge,
 }
 
-impl From<Failure> for String {
+impl From<Failure> for Error {
     fn from(failure: Failure) -> Self {
         match failure {
             Failure::Request(error) => error,
-            Failure::TooLarge => crate::profiles::Error::TooLarge.to_string(),
+            Failure::TooLarge => ErrorKind::TooLarge.into(),
         }
     }
 }
@@ -333,10 +334,10 @@ fn title(headers: &HeaderMap) -> Option<String> {
 }
 
 /// Checks that `url` is something to download: http(s) with a host.
-pub fn check_url(url: &str) -> Result<(), String> {
-    let parsed = reqwest::Url::parse(url.trim()).map_err(|e| format!("URL 无效：{e}"))?;
+pub fn check_url(url: &str) -> Result<(), Error> {
+    let parsed = reqwest::Url::parse(url.trim()).map_err(|e| Error::new(ErrorKind::InvalidUrl, e.to_string()))?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none_or(str::is_empty) {
-        return Err("URL 无效".into());
+        return Err(ErrorKind::InvalidUrl.into());
     }
     Ok(())
 }
@@ -348,7 +349,7 @@ pub fn name_from_url(url: &str) -> Option<String> {
 
 /// Runs `attempt` through `proxy` when given, then directly if that fails, all within one
 /// [`TIMEOUT`].
-async fn with_fallback<T, F, Fut>(proxy: Option<&str>, attempt: F) -> Result<T, String>
+async fn with_fallback<T, F, Fut>(proxy: Option<&str>, attempt: F) -> Result<T, Error>
 where
     F: Fn(Option<String>) -> Fut,
     Fut: Future<Output = Result<T, Failure>>,
@@ -357,21 +358,21 @@ where
         if let Some(proxy) = proxy {
             match attempt(Some(proxy.to_owned())).await {
                 Err(Failure::Request(error)) => tracing::info!(%error, proxy, "download through the proxy failed, trying directly"),
-                result => return result.map_err(String::from),
+                result => return result.map_err(Error::from),
             }
         }
-        attempt(None).await.map_err(String::from)
-    }).await.map_err(|_| "下载超时".to_owned())?
+        attempt(None).await.map_err(Error::from)
+    }).await.map_err(|_| Error::new(ErrorKind::DownloadTimeout, format!("download did not finish within {} s", TIMEOUT.as_secs())))?
 }
 
 /// A successful GET of `url`; other statuses are errors.
-async fn get(url: &str, proxy: Option<&str>, agent: &str, headers: &[(String, String)]) -> Result<reqwest::Response, String> {
+async fn get(url: &str, proxy: Option<&str>, agent: &str, headers: &[(String, String)]) -> Result<reqwest::Response, Error> {
     let mut builder = reqwest::Client::builder().user_agent(agent).timeout(TIMEOUT);
     builder = match proxy {
-        Some(proxy) => builder.proxy(reqwest::Proxy::all(proxy).map_err(|e| e.to_string())?),
+        Some(proxy) => builder.proxy(reqwest::Proxy::all(proxy).map_err(|e| Error::other(lifecycle::error::chain(&e)))?),
         None => builder.no_proxy(),
     };
-    let client = builder.build().map_err(|e| e.to_string())?;
+    let client = builder.build().map_err(|e| Error::other(lifecycle::error::chain(&e)))?;
     let mut request = client.get(url.trim());
     for (name, value) in headers {
         request = request.header(name, value);
@@ -379,20 +380,20 @@ async fn get(url: &str, proxy: Option<&str>, agent: &str, headers: &[(String, St
     let response = request.send().await.map_err(describe)?;
     let status = response.status();
     if !status.is_success() {
-        return Err(format!("服务器返回 {status}"));
+        return Err(Error::new(ErrorKind::ServerStatus(status.as_u16()), status.to_string()));
     }
     Ok(response)
 }
 
 /// reqwest's own text plus the underlying cause, which says what actually went wrong.
-fn describe(error: reqwest::Error) -> String {
-    let mut text = if error.is_timeout() { "下载超时".to_owned() } else { error.to_string() };
-    let mut source = std::error::Error::source(&error);
-    while let Some(cause) = source {
-        text = format!("{text}: {cause}");
-        source = cause.source();
+fn describe(error: reqwest::Error) -> Error {
+    let detail = lifecycle::error::chain(&error);
+    let host = error.url().and_then(|url| url.host_str()).map(str::to_owned);
+    match host {
+        _ if error.is_timeout() => Error::new(ErrorKind::DownloadTimeout, detail),
+        Some(host) if error.is_connect() => Error::new(ErrorKind::CannotConnect { host }, detail),
+        _ => Error::other(detail),
     }
-    text
 }
 
 #[cfg(test)]
@@ -416,8 +417,8 @@ mod tests {
         assert!(updates.start(p(1)));
         assert!(!updates.start(p(1)));
         assert!(updates.start(p(2)));
-        updates.finish(p(1), Some("download failed"), 42);
-        assert_eq!(updates.error(p(1)), Some(&UpdateError { at: 42, text: "download failed".into() }));
+        updates.finish(p(1), Some(&Error::other("download failed")), 42);
+        assert_eq!(updates.error(p(1)), Some(&UpdateError { at: 42, error: Error::other("download failed") }));
         assert!(!updates.is_updating(p(1)));
         assert!(updates.is_updating(p(2)));
         assert!(updates.start(p(1)));
@@ -434,7 +435,7 @@ mod tests {
         let profiles = [profile(p(1), true, 15, 0)];
         assert_eq!(updates.due(&profiles, 15 * minute), [p(1)]);
         assert!(updates.start(p(1)));
-        updates.finish(p(1), Some("failed"), 16 * minute);
+        updates.finish(p(1), Some(&Error::other("failed")), 16 * minute);
         for (now, expected) in [(16, vec![]), (30, vec![]), (31, vec![p(1)])] {
             assert_eq!(updates.due(&profiles, now * minute), expected, "minute {now}");
         }
@@ -451,7 +452,7 @@ mod tests {
             (15, 20, None, 19, false),
         ] {
             let mut updates = Updates::default();
-            if let Some(failed) = failure { updates.finish(p(1), Some("failed"), failed * minute); }
+            if let Some(failed) = failure { updates.finish(p(1), Some(&Error::other("failed")), failed * minute); }
             let profiles = [profile(p(1), true, interval, updated * minute)];
             assert_eq!(!updates.due(&profiles, now * minute).is_empty(), expected, "interval={interval}, updated={updated}, failure={failure:?}, now={now}");
         }
@@ -467,7 +468,7 @@ mod tests {
     fn update_state_retains_only_existing_profiles() {
         let mut updates = Updates::default();
         for id in [p(1), p(2)] {
-            updates.finish(id, Some("failed"), 0);
+            updates.finish(id, Some(&Error::other("failed")), 0);
             updates.start(id);
         }
         updates.retain(&[profile(p(2), true, 15, 0)]);
@@ -490,7 +491,7 @@ mod tests {
         let second = usages.start(p(1), &named(&["a", "b"]));
         assert!(!usages.finish(p(1), first, vec![usage("a", 1)]));
         assert!(usages.get(p(1)).is_empty());
-        let failed = ProviderUsage { tag: "b".into(), url: "https://b".into(), subscription: Err("failed".into()) };
+        let failed = ProviderUsage { tag: "b".into(), url: "https://b".into(), subscription: Err(Error::other("failed")) };
         assert!(usages.finish(p(1), second, vec![usage("a", 2), failed]));
         assert_eq!(usages.get(p(1))[0], usage("a", 2));
         assert_eq!(usages.get(p(1)).len(), 2);
@@ -515,7 +516,7 @@ mod tests {
         let used = |download| SubscriptionInfo::from_counts(0, download, 100, 0);
         let providers = [
             ProviderUsage { tag: "a".into(), url: "https://a".into(), subscription: Ok(used(1)) },
-            ProviderUsage { tag: "b".into(), url: "https://b".into(), subscription: Err("failed".into()) },
+            ProviderUsage { tag: "b".into(), url: "https://b".into(), subscription: Err(Error::other("failed")) },
         ];
         let mut remote = profile(p(1), true, 0, 0);
         let lines = usage_lines(&remote, &providers);
@@ -526,7 +527,7 @@ mod tests {
         let lines = usage_lines(&remote, &providers);
         assert_eq!(lines[0], UsageLine { origin: UsageOrigin::Profile, label: "example.com".into(), subscription: Ok(used(7)) });
         assert_eq!(lines[1].subscription, Ok(used(1)));
-        assert_eq!(lines[2].subscription, Err("failed".into()));
+        assert_eq!(lines[2].subscription, Err(Error::other("failed")));
         assert!(usage_lines(&remote, &[]).len() == 1);
     }
 
@@ -537,7 +538,7 @@ mod tests {
         assert!(usage_brief(&[]).is_none());
         let lines = [
             line(UsageOrigin::Provider, "a", Ok(None)),
-            line(UsageOrigin::Provider, "b", Err("failed".into())),
+            line(UsageOrigin::Provider, "b", Err(Error::other("failed"))),
             line(UsageOrigin::Provider, "c", Ok(used(3))),
             line(UsageOrigin::Provider, "d", Ok(used(4))),
         ];
@@ -607,7 +608,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(11)).await;
         for _ in 0..10 { tokio::task::yield_now().await; }
         assert!(fetch.is_finished(), "the direct attempt shares the original deadline");
-        assert_eq!(fetch.await.unwrap(), Err("下载超时".into()));
+        assert_eq!(fetch.await.unwrap().unwrap_err().kind(), &ErrorKind::DownloadTimeout);
         proxy.abort();
         direct.abort();
     }
@@ -630,7 +631,7 @@ mod tests {
             let url = format!("http://{}/sub", listener.local_addr().unwrap());
             tokio::spawn(serve_once(listener, "404 Not Found", ""));
             let error = downloader.fetch(url, None, None).await.unwrap_err();
-            assert!(error.contains("404"), "{error}");
+            assert_eq!(error.kind(), &ErrorKind::ServerStatus(404), "{error}");
         });
     }
 
@@ -653,7 +654,7 @@ mod tests {
     fn a_download_over_the_size_limit_stops_without_reading_it_all() {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
         let downloader = Downloader::new(runtime.handle());
-        let too_large = crate::profiles::Error::TooLarge.to_string();
+        let too_large = Error::from(ErrorKind::TooLarge);
         runtime.block_on(async {
             // Announced by its length.
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -724,7 +725,7 @@ mod tests {
             let (proxy, through_proxy) = serve(head.leak().as_bytes()).await;
             let (origin, direct) = serve(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}").await;
             let result = downloader.fetch(format!("http://{origin}/sub"), Some(format!("http://{proxy}")), None).await;
-            assert_eq!(result.unwrap_err(), crate::profiles::Error::TooLarge.to_string());
+            assert_eq!(result.unwrap_err().kind(), &ErrorKind::TooLarge);
             assert_eq!((through_proxy.load(Ordering::SeqCst), direct.load(Ordering::SeqCst)), (1, 0));
         });
     }

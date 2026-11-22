@@ -203,5 +203,5 @@ async fn ctrl_break_fails_for_a_nonexistent_pid() {
         .await
         .unwrap();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("附加控制台失败"), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("AttachConsole failed"), "{output:?}");
 }

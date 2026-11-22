@@ -36,7 +36,7 @@ impl DefaultResolver for DynamicStoreResolver {
             (CFString::new("SupplementalMatchDomains"), CFArray::from_CFTypes(&[CFString::new("")]).as_CFType()),
         ]);
         if !self.0.set(KEY, value.into_untyped()) {
-            return Err("写入系统 DNS 失败".into());
+            return Err("SCDynamicStoreSetValue failed".into());
         }
         flush_dns_caches();
         Ok(())
@@ -44,7 +44,7 @@ impl DefaultResolver for DynamicStoreResolver {
 
     fn remove(&mut self) -> Result<(), String> {
         if !self.0.remove(KEY) {
-            return Err("删除系统 DNS 失败".into());
+            return Err("SCDynamicStoreRemoveValue failed".into());
         }
         flush_dns_caches();
         Ok(())

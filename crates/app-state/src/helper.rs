@@ -17,6 +17,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_stream::StreamExt;
 use tonic::transport::Channel;
 
+use crate::{Error, ErrorKind};
+
 const RETRY: Duration = Duration::from_secs(2);
 
 type Client = HelperClient<Channel>;
@@ -41,9 +43,15 @@ pub enum Health {
     Failed,
 }
 
-/// What a failed core did: crashed after starting, or never started.
+/// What a failed core did: which step of starting failed, or that it crashed after starting.
 pub fn failed_text(status: &proto::Status) -> &'static str {
-    if status.exited_unexpectedly { "核心崩溃" } else { "启动失败" }
+    use proto::FailureReason as R;
+    match status.failure_reason() {
+        R::ConfigInvalid => "无效的配置",
+        R::ConfigCheckFailed => "配置校验失败",
+        R::ExitedUnexpectedly => "核心崩溃",
+        R::StartFailed | R::Unspecified => "启动失败",
+    }
 }
 
 /// The one-line status the sidebar and the tray show.
@@ -81,10 +89,10 @@ enum Input {
 
 /// A request that changes helperd's state.
 enum Command {
-    Switch { system_proxy: Option<bool>, tun: Option<bool>, reply: oneshot::Sender<Result<(), String>> },
-    ResetFailed { reply: oneshot::Sender<Result<(), String>> },
-    Clean { stop: bool, reply: oneshot::Sender<Result<proto::WorkingDirectory, String>> },
-    StopCore { reply: oneshot::Sender<Result<(), String>> },
+    Switch { system_proxy: Option<bool>, tun: Option<bool>, reply: oneshot::Sender<Result<(), Error>> },
+    ResetFailed { reply: oneshot::Sender<Result<(), Error>> },
+    Clean { stop: bool, reply: oneshot::Sender<Result<proto::WorkingDirectory, Error>> },
+    StopCore { reply: oneshot::Sender<Result<(), Error>> },
 }
 
 pub struct Helper {
@@ -95,7 +103,7 @@ pub struct Helper {
     client: watch::Receiver<Option<Client>>,
     /// The config last published, to publish only changes.
     published: std::sync::Mutex<Option<RunConfig>>,
-    config_failure: watch::Receiver<Option<String>>,
+    config_failure: watch::Receiver<Option<Error>>,
     commands: mpsc::UnboundedSender<Input>,
     runtime: Handle,
     #[cfg(windows)]
@@ -168,25 +176,25 @@ impl Helper {
     }
 
     /// Why helperd did not accept the current config; cleared once it does.
-    pub fn config_failure(&self) -> watch::Receiver<Option<String>> {
+    pub fn config_failure(&self) -> watch::Receiver<Option<Error>> {
         self.config_failure.clone()
     }
 
     /// Changes the switches given; turning one on carries the published config. Resolves once
     /// helperd accepted the request; the outcome is in `Status`.
-    pub fn switch(&self, system_proxy: Option<bool>, tun: Option<bool>) -> impl Future<Output = Result<(), String>> + 'static {
+    pub fn switch(&self, system_proxy: Option<bool>, tun: Option<bool>) -> impl Future<Output = Result<(), Error>> + 'static {
         self.command(move |reply| Command::Switch { system_proxy, tun, reply })
     }
 
     /// Stops the core and keeps the switches, for quitting; resolves once the core is down and
     /// helperd has restored its system settings or failed to. Queued behind the requests before
     /// it, and fails if not connected when its turn comes. Nothing is sent after it succeeds.
-    pub fn stop_core(&self) -> impl Future<Output = Result<(), String>> + 'static {
+    pub fn stop_core(&self) -> impl Future<Output = Result<(), Error>> + 'static {
         self.command(|reply| Command::StopCore { reply })
     }
 
     /// Restores the user-session system proxy before the GUI quits.
-    pub fn restore_system_proxy(&self) -> impl Future<Output = Result<(), String>> + 'static {
+    pub fn restore_system_proxy(&self) -> impl Future<Output = Result<(), Error>> + 'static {
         #[cfg(windows)]
         return self.local_proxy.restore();
         #[cfg(not(windows))]
@@ -195,39 +203,39 @@ impl Helper {
 
     /// Leaves the user-session system proxy as it is before the GUI quits, with its events
     /// recorded.
-    pub fn leave_system_proxy(&self) -> impl Future<Output = Result<(), String>> + 'static {
+    pub fn leave_system_proxy(&self) -> impl Future<Output = Result<(), Error>> + 'static {
         #[cfg(windows)]
         return self.local_proxy.leave();
         #[cfg(not(windows))]
         return async { Ok(()) };
     }
 
-    pub fn reset_failed(&self) -> impl Future<Output = Result<(), String>> + 'static {
+    pub fn reset_failed(&self) -> impl Future<Output = Result<(), Error>> + 'static {
         self.command(|reply| Command::ResetFailed { reply })
     }
 
-    pub fn working_directory(&self) -> impl Future<Output = Result<proto::WorkingDirectory, String>> + 'static {
+    pub fn working_directory(&self) -> impl Future<Output = Result<proto::WorkingDirectory, Error>> + 'static {
         self.call(|mut c| async move { c.get_working_directory(Empty {}).await })
     }
 
     /// Empties the core's working directory, turning both switches off first when `stop`;
     /// refused unless the core is stopped.
-    pub fn clear_working_directory_contents(&self, stop: bool) -> impl Future<Output = Result<proto::WorkingDirectory, String>> + 'static {
+    pub fn clear_working_directory_contents(&self, stop: bool) -> impl Future<Output = Result<proto::WorkingDirectory, Error>> + 'static {
         self.command(move |reply| Command::Clean { stop, reply })
     }
 
-    fn command<T: 'static>(&self, command: impl FnOnce(oneshot::Sender<Result<T, String>>) -> Command) -> impl Future<Output = Result<T, String>> + 'static {
+    fn command<T: 'static>(&self, command: impl FnOnce(oneshot::Sender<Result<T, Error>>) -> Command) -> impl Future<Output = Result<T, Error>> + 'static {
         let (reply, result) = oneshot::channel();
         let sent = self.commands.send(Input::Command(command(reply))).is_ok();
         async move {
             match sent {
-                true => result.await.unwrap_or_else(|_| Err("Helper 不再接受请求".to_owned())),
-                false => Err("Helper 不再接受请求".to_owned()),
+                true => result.await.unwrap_or_else(|_| Err(queue_closed())),
+                false => Err(queue_closed()),
             }
         }
     }
 
-    fn call<T, F, Fut>(&self, call: F) -> impl Future<Output = Result<T, String>> + 'static + use<T, F, Fut>
+    fn call<T, F, Fut>(&self, call: F) -> impl Future<Output = Result<T, Error>> + 'static + use<T, F, Fut>
     where
         T: Send + 'static,
         F: FnOnce(Client) -> Fut + Send + 'static,
@@ -235,10 +243,10 @@ impl Helper {
     {
         let client = self.client.borrow().clone();
         let task = self.runtime.spawn(async move {
-            let client = client.ok_or_else(|| "Helper 未连接".to_owned())?;
-            call(client).await.map(tonic::Response::into_inner).map_err(|status| status.message().to_owned())
+            let client = client.ok_or_else(not_connected)?;
+            call(client).await.map(tonic::Response::into_inner).map_err(Error::helper)
         });
-        async move { task.await.map_err(|e| e.to_string())? }
+        async move { task.await? }
     }
 }
 
@@ -251,7 +259,7 @@ async fn connect_loop(endpoint: PathBuf, bundled_helper: Option<PathBuf>, connec
                 .await
                 .map_err(|e| e.to_string())
                 .and_then(|read| read.map_err(|e| e.to_string()))
-                .map_err(|error| format!("读取内置 Helper 失败：{error}")),
+                .map_err(|error| format!("reading the bundled helper: {error}")),
         ),
         None => None,
     };
@@ -262,7 +270,7 @@ async fn connect_loop(endpoint: PathBuf, bundled_helper: Option<PathBuf>, connec
             continue;
         }
         let result: Result<Option<String>, String> = async {
-            let mut client = helper_api::connect(&endpoint).await.map_err(|e| chain(&e))?;
+            let mut client = helper_api::connect(&endpoint).await.map_err(|e| lifecycle::error::chain(&e))?;
             let info = client.get_info(Empty {}).await.map_err(|s| s.message().to_owned())?.into_inner();
             if let Some(expected) = &expected
                 && *expected.as_ref()? != info.executable_sha256
@@ -277,7 +285,7 @@ async fn connect_loop(endpoint: PathBuf, bundled_helper: Option<PathBuf>, connec
             while let Some(Ok(status)) = statuses.next().await {
                 connection.send_replace(Connection::Connected { version: info.version.clone(), status: Box::new(status) });
             }
-            Err("Helper 连接已断开".to_owned())
+            Err("the status stream ended".to_owned())
         }
         .await;
         client_tx.send_replace(None);
@@ -305,7 +313,7 @@ async fn connect_loop(endpoint: PathBuf, bundled_helper: Option<PathBuf>, connec
 /// switch turned on right after it, otherwise alone before the next request, or once nothing else
 /// is queued; it goes again on each new connection once nothing is queued. Ends after a `StopCore`
 /// succeeds.
-async fn write_loop(mut client: watch::Receiver<Option<Client>>, mut commands: mpsc::UnboundedReceiver<Input>, failure: watch::Sender<Option<String>>) {
+async fn write_loop(mut client: watch::Receiver<Option<Client>>, mut commands: mpsc::UnboundedReceiver<Input>, failure: watch::Sender<Option<Error>>) {
     let mut writer = Writer { config: None, pending: false, replay: false, failure };
     let mut queue = std::collections::VecDeque::new();
     loop {
@@ -359,7 +367,7 @@ struct Writer {
     pending: bool,
     /// `config` is still to be sent on the current connection.
     replay: bool,
-    failure: watch::Sender<Option<String>>,
+    failure: watch::Sender<Option<Error>>,
 }
 
 impl Writer {
@@ -378,13 +386,13 @@ impl Writer {
         (self.pending, self.replay) = (false, false);
         let (Some(mut client), Some(run)) = (client, self.config.clone()) else { return };
         let request = ApplyRequest { overrides: Some(proto::Overrides::from(&run.overrides)), config_json: Some(run.config_json), ..Default::default() };
-        let result = client.apply(request).await.map(drop).map_err(|status| status.message().to_owned());
+        let result = client.apply(request).await.map(drop).map_err(Error::helper);
         self.accepted(result.as_ref().err());
     }
 
     /// Turns switches on with the config, whatever was sent before; when helperd refuses, the
     /// config is still to be sent alone.
-    async fn switch_on(&mut self, client: Option<Client>, system_proxy: Option<bool>, tun: Option<bool>) -> Result<(), String> {
+    async fn switch_on(&mut self, client: Option<Client>, system_proxy: Option<bool>, tun: Option<bool>) -> Result<(), Error> {
         let mut client = client.ok_or_else(not_connected)?;
         let run = self.config.clone();
         let request = ApplyRequest {
@@ -393,7 +401,7 @@ impl Writer {
             overrides: run.as_ref().map(|run| proto::Overrides::from(&run.overrides)),
             config_json: run.as_ref().map(|run| run.config_json.clone()),
         };
-        let result = client.apply(request).await.map(drop).map_err(|status| status.message().to_owned());
+        let result = client.apply(request).await.map(drop).map_err(Error::helper);
         if run.is_some() && result.is_ok() {
             (self.pending, self.replay) = (false, false);
             self.accepted(None);
@@ -401,9 +409,9 @@ impl Writer {
         result
     }
 
-    fn accepted(&self, error: Option<&String>) {
+    fn accepted(&self, error: Option<&Error>) {
         if let Some(error) = error {
-            tracing::warn!(error, "sending the config");
+            tracing::warn!(%error, "sending the config");
         }
         self.failure.send_if_modified(|failure| {
             let next = error.cloned();
@@ -412,13 +420,18 @@ impl Writer {
     }
 }
 
-fn not_connected() -> String {
-    "Helper 未连接".to_owned()
+fn not_connected() -> Error {
+    ErrorKind::HelperNotConnected.into()
+}
+
+/// The writer has ended: after a `StopCore`, or with the runtime.
+fn queue_closed() -> Error {
+    Error::new(ErrorKind::HelperNotConnected, "the request queue is closed")
 }
 
 /// Sends a request that carries no config; whether it was a `StopCore` that succeeded.
 async fn write(client: Option<Client>, command: Command) -> bool {
-    let rpc = |status: tonic::Status| status.message().to_owned();
+    let rpc = Error::helper;
     match command {
         Command::Switch { system_proxy, tun, reply } => {
             let request = ApplyRequest { enable_system_proxy: system_proxy, enable_tun_mode: tun, ..Default::default() };
@@ -496,15 +509,4 @@ where
             changed = client.changed() => if changed.is_err() { return },
         }
     }
-}
-
-/// An error with its sources, since tonic's top-level message is just "transport error".
-fn chain(error: &dyn std::error::Error) -> String {
-    let mut message = error.to_string();
-    let mut source = error.source();
-    while let Some(inner) = source {
-        message = format!("{message}: {inner}");
-        source = inner.source();
-    }
-    message
 }

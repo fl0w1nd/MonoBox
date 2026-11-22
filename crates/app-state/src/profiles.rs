@@ -57,7 +57,7 @@ impl std::str::FromStr for ProfileId {
 
     /// Accepts the hyphenated form only, in either case.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let invalid = || format!("无效的配置 ID：{s}");
+        let invalid = || format!("invalid profile ID {s}");
         let bytes = s.as_bytes();
         if bytes.len() != 36 {
             return Err(invalid());
@@ -114,18 +114,34 @@ pub const DEFAULT_CONFIG: &str = r#"{
 pub enum Error {
     #[error("{path}: {source}")]
     Io { path: PathBuf, source: std::io::Error },
-    #[error("{0}")]
+    #[error(transparent)]
     Invalid(#[from] singbox_config::Error),
-    #[error("配置不存在")]
+    #[error("profile {0} not found")]
     NotFound(ProfileId),
-    #[error("配置只读")]
+    #[error("the built-in profile cannot be changed")]
     BuiltIn,
-    #[error("名称为空")]
+    #[error("empty name")]
     EmptyName,
-    #[error("缺少新 URL 的配置内容")]
+    #[error("no content downloaded from the new URL")]
     MissingDownload,
-    #[error("配置大小超过上限 {} MiB", helper_api::MAX_CONFIG_BYTES >> 20)]
+    #[error("content over {} MiB", helper_api::MAX_CONFIG_BYTES >> 20)]
     TooLarge,
+}
+
+impl From<Error> for crate::Error {
+    fn from(error: Error) -> Self {
+        use crate::ErrorKind as K;
+        let kind = match &error {
+            Error::Io { source, .. } => return crate::Error::new(crate::error::io_kind(source), error.to_string()),
+            Error::Invalid(_) => K::InvalidProfile,
+            Error::NotFound(_) => K::ProfileNotFound,
+            Error::BuiltIn => K::BuiltInProfile,
+            Error::EmptyName => return K::EmptyName.into(),
+            Error::MissingDownload => K::Other,
+            Error::TooLarge => return K::TooLarge.into(),
+        };
+        crate::Error::new(kind, error.to_string())
+    }
 }
 
 fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
@@ -613,15 +629,15 @@ pub fn validate(text: &str) -> Result<(), Error> {
 }
 
 /// Parses content, preserving parse errors for objects and identifying other input.
-pub fn check_content(text: &str) -> Result<(), String> {
+pub fn check_content(text: &str) -> Result<(), crate::Error> {
     use std::io::{BufReader, Read};
 
     validate(text).map_err(|error| {
         if matches!(error, Error::TooLarge) {
-            return error.to_string();
+            return error.into();
         }
         let first = BufReader::new(json_comments::StripComments::new(text.as_bytes())).bytes().find(|byte| !byte.as_ref().is_ok_and(u8::is_ascii_whitespace));
-        if matches!(first, Some(Ok(b'{'))) { error.to_string() } else { "不是 sing-box 配置".to_owned() }
+        if matches!(first, Some(Ok(b'{'))) { error.into() } else { crate::ErrorKind::NotAProfile.into() }
     })
 }
 
@@ -661,14 +677,14 @@ mod tests {
     #[test]
     fn content_check_identifies_non_configuration_input() {
         for text in ["<html>error</html>", "// error\n<html>error</html>", "/* error */ []", ""] {
-            assert_eq!(check_content(text), Err("不是 sing-box 配置".into()));
+            assert_eq!(check_content(text), Err(crate::ErrorKind::NotAProfile.into()));
         }
     }
 
     #[test]
     fn content_check_keeps_object_parse_errors() {
         for text in ["{", "/* config */ {\"inbounds\": false}"] {
-            assert_eq!(check_content(text), Err(validate(text).unwrap_err().to_string()));
+            assert_eq!(check_content(text), Err(validate(text).unwrap_err().into()));
         }
     }
 
@@ -679,7 +695,7 @@ mod tests {
         let fits = format!("{{\"log\": {{}}}}{}", " ".repeat(helper_api::MAX_CONFIG_BYTES - 11));
         let id = profiles.create("a", Source::Local, &fits).unwrap();
         let over = format!("{fits} ");
-        assert_eq!(check_content(&over), Err(Error::TooLarge.to_string()));
+        assert_eq!(check_content(&over), Err(crate::ErrorKind::TooLarge.into()));
         assert!(matches!(profiles.create("b", Source::Local, &over), Err(Error::TooLarge)));
         assert!(matches!(profiles.write(id, &over), Err(Error::TooLarge)));
         let file = data.path().join("over.json");

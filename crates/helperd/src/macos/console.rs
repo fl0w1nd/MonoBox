@@ -59,7 +59,7 @@ fn run(owner: u32, tx: watch::Sender<bool>) -> Result<(), &'static str> {
     let keys = CFArray::from_CFTypes(&[CFString::from_static_string("State:/Users/ConsoleUser")]);
     let patterns = CFArray::<CFString>::from_CFTypes(&[]);
     if !store.set_notification_keys(&keys, &patterns) {
-        return Err("SCDynamicStoreSetNotificationKeys 失败");
+        return Err("SCDynamicStoreSetNotificationKeys failed");
     }
     let source = store.create_run_loop_source();
     // SAFETY: the default mode is a valid run loop mode.

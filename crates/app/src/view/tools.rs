@@ -287,7 +287,7 @@ fn words(text: impl Into<SharedString>, color: Hsla) -> AnyElement {
 
 /// The results under a test's settings: a line while the test sets up, the figures as they come,
 /// and why it failed.
-fn results(waiting: Option<&'static str>, figures: Option<Div>, error: Option<&str>, theme: &Theme) -> Div {
+fn results(waiting: Option<&'static str>, figures: Option<Div>, error: Option<&app_state::Error>, theme: &Theme) -> Div {
     v_flex()
         .mt_1()
         .pt_3()
@@ -306,7 +306,7 @@ fn results(waiting: Option<&'static str>, figures: Option<Div>, error: Option<&s
                 .child(text)
         }))
         .children(figures)
-        .children(error.map(|error| failure("测试失败", error.to_owned(), theme)))
+        .children(error.map(|error| failure("测试失败", error, theme)))
 }
 
 fn quality_results(t: &NetworkQuality, theme: &Theme) -> Div {
@@ -332,7 +332,7 @@ fn quality_results(t: &NetworkQuality, theme: &Theme) -> Div {
             .child(result("用时", figure(positive(t.elapsed_ms, |ms| format!("{:.1} s", ms as f64 / 1000.)), theme), None, false, theme))
     });
     let waiting = (t.running && !t.reported).then_some("正在获取配置");
-    results(waiting, figures, t.error.as_deref(), theme)
+    results(waiting, figures, t.error.as_ref(), theme)
 }
 
 fn stun_results(t: &Stun, theme: &Theme, cx: &App) -> Div {
@@ -374,5 +374,5 @@ fn stun_results(t: &Stun, theme: &Theme, cx: &App) -> Div {
         }
     });
     let waiting = (t.running && !t.reported).then_some("正在绑定");
-    results(waiting, figures, t.error.as_deref(), theme)
+    results(waiting, figures, t.error.as_ref(), theme)
 }

@@ -8,6 +8,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use app_state::core::{Core, Snapshot};
+use app_state::ErrorKind;
 use app_state::helper::Connection;
 use helper_api::proto::{self, ApiEndpoint, CoreState};
 use serde_json::json;
@@ -158,7 +159,7 @@ async fn follows_a_real_core() {
 
     // Not started yet: nothing, and commands say so.
     assert_eq!(*snapshot.borrow(), Snapshot::default());
-    assert_eq!(core.set_mode("Global".into()).await, Err("核心未运行".into()));
+    assert_eq!(core.set_mode("Global".into()).await, Err(ErrorKind::CoreNotRunning.into()));
 
     // Running, by helperd's status, but with no API answering on its port: not reachable.
     connection_tx.send_replace(connected(CoreState::Running, 1, Some((free_port(), "s3cret"))));
@@ -316,7 +317,7 @@ async fn runs_tests_and_force_relay_through_a_real_core() {
     let live = core.stun("127.0.0.1:1".into(), String::new());
     let mut stun = live.subscribe();
     let ended = wait_for(&mut stun, "no core", |t| (!t.running).then(|| t.clone())).await;
-    assert_eq!(ended.error.as_deref(), Some("核心未运行"));
+    assert_eq!(ended.error, Some(ErrorKind::CoreNotRunning.into()));
 
     connection_tx.send_replace(connected(CoreState::Running, 1, Some((api_port, "s3cret"))));
     let mut tailscale = core.tailscale();

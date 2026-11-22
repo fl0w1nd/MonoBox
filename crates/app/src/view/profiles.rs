@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 
 use super::dashboard::{standing_ink, standing_tone};
-use super::preview::{PreviewView, measure_height, problem};
+use super::preview::{PreviewView, measure_height, problem, unreadable};
 use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
 use super::summary::{check_capsule, strip};
 use super::widgets::RaisedButton as _;
@@ -191,7 +191,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
                 Some(Err(error)) => Some(div().pt_3().child(problem("配置校验失败", error, theme))),
                 _ => None,
             }),
-        Err(error) => v_flex().child(line).child(div().pt_3().child(problem("无法解析", error, theme))),
+        Err(error) => v_flex().child(line).child(div().pt_3().child(problem(unreadable(error), error, theme))),
     });
 
     let model_ = model.clone();
@@ -236,7 +236,7 @@ fn source(m: &Model, profile: &Profile, theme: &Theme) -> AnyElement {
         match (m.updates.is_updating(id), m.updates.error(id)) {
             (true, _) => div().child("更新中…"),
             (false, Some(failure)) => {
-                let reason = failure.text.clone();
+                let reason = failure.error.text();
                 div().child(
                     div()
                         .id("current-update-failure")
@@ -286,7 +286,7 @@ fn usage(lines: &[UsageLine], theme: &Theme) -> Option<AnyElement> {
             Ok(None) => (muted, None),
             Err(_) => (theme.danger, None),
         };
-        let error: Option<SharedString> = line.subscription.as_ref().err().map(|e| e.clone().into());
+        let error: Option<SharedString> = line.subscription.as_ref().err().map(|e| e.text().into());
         h_flex()
             .id(("usage", i))
             .role(Role::ListItem)
@@ -424,7 +424,8 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
             div().child(std::iter::once(kind.to_owned()).chain(facts.into_iter().flatten()).collect::<Vec<_>>().join(" · "))
         }
         Some(Err(error)) => {
-            let error: SharedString = error.clone().into();
+            let label = unreadable(error);
+            let error: SharedString = error.text().into();
             h_flex()
                 .child(format!("{kind} · "))
                 .child(
@@ -432,7 +433,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
                         .id(("profile-unparsed", index))
                         .text_color(theme.danger)
                         .tooltip(move |window, cx| Tooltip::new(error.clone()).build(window, cx))
-                        .child("无法解析"),
+                        .child(label),
                 )
         }
         None => div().child(kind),
@@ -446,7 +447,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
             (false, None) => (format::updated_ago(format::now_ms() - remote.last_updated), muted),
         };
         let tooltip: SharedString = match failure {
-            Some(failure) => failure.text.clone().into(),
+            Some(failure) => failure.error.text().into(),
             None => format!("上次更新：{}", format::date_time(remote.last_updated)).into(),
         };
         div()

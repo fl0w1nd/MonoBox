@@ -100,7 +100,7 @@ pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<Preview
 }
 
 /// Whether the bundled core is still checking the profile or rejected it; nothing once it passes.
-pub fn check_capsule(check: Option<&Result<(), String>>, theme: &Theme) -> Option<AnyElement> {
+pub fn check_capsule(check: Option<&Result<(), app_state::Error>>, theme: &Theme) -> Option<AnyElement> {
     let (icon, label, color): (Icon, &'static str, Hsla) = match check {
         None => (Icon::new(AppIcon::Clock), "校验中", grey_color()),
         Some(Ok(())) => return None,

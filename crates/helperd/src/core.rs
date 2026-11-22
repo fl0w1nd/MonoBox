@@ -48,11 +48,11 @@ impl SingBox {
         options.write(true).create(true).truncate(true);
         #[cfg(target_os = "macos")]
         options.mode(0o600);
-        let file = options.open(&path).map_err(|e| format!("写入失败：{}：{e}", path.display()))?;
+        let file = options.open(&path).map_err(|e| format!("failed to write {}: {e}", path.display()))?;
         let mut file = tokio::fs::File::from_std(file);
         tokio::io::AsyncWriteExt::write_all(&mut file, config.as_bytes())
             .await
-            .map_err(|e| format!("写入失败：{}：{e}", path.display()))?;
+            .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
         Ok(path)
     }
 
@@ -86,8 +86,8 @@ impl CoreLauncher for SingBox {
         let output = self.command("check", &path).stdout(Stdio::piped()).stderr(Stdio::piped()).output();
         let output = tokio::time::timeout(CHECK_TIMEOUT, output)
             .await
-            .map_err(|_| "超时".to_owned())?
-            .map_err(|e| format!("执行失败：{}：{e}", self.binary.display()))?;
+            .map_err(|_| "timed out".to_owned())?
+            .map_err(|e| format!("failed to run {}: {e}", self.binary.display()))?;
         if output.status.success() {
             return Ok(());
         }
@@ -101,14 +101,14 @@ impl CoreLauncher for SingBox {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("启动失败：{}：{e}", self.binary.display()))?;
-        let pid = child.id().ok_or("核心已退出")?;
+            .map_err(|e| format!("failed to start {}: {e}", self.binary.display()))?;
+        let pid = child.id().ok_or("the core exited")?;
         #[cfg(windows)]
         let job = match job::Job::bind(&child) {
             Ok(job) => job,
             Err(error) => {
                 let _ = child.start_kill();
-                return Err(format!("核心放入 job object 失败：{error}"));
+                return Err(format!("failed to add the core to a job object: {error}"));
             }
         };
         let tail = Arc::new(Mutex::new(Tail::default()));
@@ -217,7 +217,7 @@ impl CoreProcess for SingBoxProcess {
                 let signal = None;
                 ExitInfo { code: status.code(), signal, process_output_excerpt: tail }
             }
-            Err(e) => ExitInfo { code: None, signal: None, process_output_excerpt: format!("核心退出状态获取失败：{e}\n{tail}") },
+            Err(e) => ExitInfo { code: None, signal: None, process_output_excerpt: format!("failed to get the core's exit status: {e}\n{tail}") },
         };
         tracing::info!(pid = self.pid, ?exit.code, ?exit.signal, "core exited");
         self.exit = Some(exit.clone());
@@ -247,7 +247,7 @@ async fn request_ctrl_break(pid: u32) {
     use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
     let result = async {
-        let helper = std::env::current_exe().map_err(|e| format!("获取程序路径失败：{e}"))?;
+        let helper = std::env::current_exe().map_err(|e| format!("failed to get the executable path: {e}"))?;
         let output = Command::new(helper)
             .arg("ctrl-break")
             .arg(pid.to_string())
@@ -259,10 +259,10 @@ async fn request_ctrl_break(pid: u32) {
             .output();
         let output = tokio::time::timeout(Duration::from_secs(2), output)
             .await
-            .map_err(|_| "发送 Ctrl+Break 超时".to_owned())?
-            .map_err(|e| format!("执行 ctrl-break 失败：{e}"))?;
+            .map_err(|_| "ctrl-break timed out".to_owned())?
+            .map_err(|e| format!("failed to run ctrl-break: {e}"))?;
         if !output.status.success() {
-            return Err(format!("ctrl-break 退出状态 {}：{}", output.status, String::from_utf8_lossy(&output.stderr).trim()));
+            return Err(format!("ctrl-break exited with {}: {}", output.status, String::from_utf8_lossy(&output.stderr).trim()));
         }
         Ok(())
     }
@@ -290,7 +290,7 @@ mod job {
 
     impl Job {
         pub fn bind(child: &tokio::process::Child) -> io::Result<Self> {
-            let process = child.raw_handle().ok_or_else(|| io::Error::other("核心已退出"))?;
+            let process = child.raw_handle().ok_or_else(|| io::Error::other("the core exited"))?;
             // SAFETY: plain kernel32 calls on handles this process owns; the job handle is closed
             // by Drop and the process handle stays with `child`.
             unsafe {
@@ -408,7 +408,7 @@ mod tests {
         ready(dir.path()).await;
         tokio::time::pause();
         tokio::time::advance(CHECK_TIMEOUT).await;
-        assert_eq!(task.await.unwrap(), Err("超时".into()));
+        assert_eq!(task.await.unwrap(), Err("timed out".into()));
         assert!(!dir.path().join("check.json").exists());
     }
 
@@ -427,7 +427,7 @@ mod tests {
     async fn failed_check_execution_removes_configuration() {
         let dir = tempfile::tempdir().unwrap();
         let core = SingBox { binary: dir.path().join("missing"), work_dir: dir.path().to_owned() };
-        assert!(core.check("{}").await.unwrap_err().starts_with("执行失败："));
+        assert!(core.check("{}").await.unwrap_err().starts_with("failed to run "));
         assert!(!dir.path().join("check.json").exists());
     }
 }

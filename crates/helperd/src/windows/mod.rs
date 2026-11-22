@@ -70,7 +70,7 @@ impl Command {
         match command.as_str() {
             "--version" if rest.is_empty() => Ok(Command::Version),
             "restart" => {
-                if rest.is_empty() { Ok(Command::Restart) } else { Err("restart 不接受参数".into()) }
+                if rest.is_empty() { Ok(Command::Restart) } else { Err("restart takes no arguments".into()) }
             }
             "service" | "run" => {
                 let allowed: &[&str] =
@@ -111,8 +111,8 @@ impl Command {
                 _ => Err("ping takes at most a pipe name".into()),
             },
             "ctrl-break" => match rest {
-                [pid] => pid.parse().ok().filter(|&p| p != 0).map(|pid| Command::CtrlBreak { pid }).ok_or(format!("进程 ID 无效：{pid}")),
-                _ => Err("ctrl-break 需要一个进程 ID".into()),
+                [pid] => pid.parse().ok().filter(|&p| p != 0).map(|pid| Command::CtrlBreak { pid }).ok_or(format!("bad pid {pid}")),
+                _ => Err("ctrl-break takes a pid".into()),
             },
             other => Err(format!("unknown command {other}")),
         }
@@ -128,16 +128,16 @@ pub fn ctrl_break(pid: u32) -> Result<(), String> {
     // the event to the process group identified by pid. No pointers are passed to handlers.
     unsafe {
         if FreeConsole() == 0 {
-            return Err(format!("分离控制台失败：{}", std::io::Error::last_os_error()));
+            return Err(format!("FreeConsole failed: {}", std::io::Error::last_os_error()));
         }
         if AttachConsole(pid) == 0 {
-            return Err(format!("附加控制台失败：{}", std::io::Error::last_os_error()));
+            return Err(format!("AttachConsole failed: {}", std::io::Error::last_os_error()));
         }
         if SetConsoleCtrlHandler(None, TRUE) == 0 {
-            return Err(format!("设置控制台处理程序失败：{}", std::io::Error::last_os_error()));
+            return Err(format!("SetConsoleCtrlHandler failed: {}", std::io::Error::last_os_error()));
         }
         if GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) == 0 {
-            return Err(format!("发送 Ctrl+Break 失败：{}", std::io::Error::last_os_error()));
+            return Err(format!("GenerateConsoleCtrlEvent failed: {}", std::io::Error::last_os_error()));
         }
     }
     Ok(())

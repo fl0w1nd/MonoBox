@@ -80,32 +80,16 @@ pub struct JournalEntry {
 
 pub const JOURNAL_VERSION: u32 = 1;
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum Error {
-    Store { label: &'static str, error: StoreError },
-    Journal { label: &'static str, error: StoreError },
+    #[error("{label} settings store")]
+    Store { label: &'static str, #[source] error: StoreError },
+    #[error("{label} journal")]
+    Journal { label: &'static str, #[source] error: StoreError },
+    #[error("{label} settings did not take effect on {}", services.join(", "))]
     NotApplied { label: &'static str, services: Vec<String> },
+    #[error("{label} settings on {service} differ from the original after restoring")]
     Unverified { label: &'static str, service: String },
-}
-
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Store { label, error } => write!(f, "{}{error}", spaced(label, "设置错误：")),
-            Self::Journal { label, error } => write!(f, "{}{error}", spaced(label, "恢复记录错误：")),
-            Self::NotApplied { label, services } => write!(f, "{}{}", spaced(label, "未生效："), services.join("、")),
-            Self::Unverified { label, service } => write!(f, "{}{service}", spaced(label, "恢复校验失败：")),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
-
-/// `label` and `text`, with a space where Latin meets CJK: `系统代理未恢复完成`, `Wi-Fi 的代理设置`.
-pub fn spaced(label: &str, text: &str) -> String {
-    let (Some(end), Some(start)) = (label.chars().last(), text.chars().next()) else { return format!("{label}{text}") };
-    let meet = (end.is_ascii_alphanumeric() && !start.is_ascii()) || (!end.is_ascii() && start.is_ascii_alphanumeric());
-    if meet { format!("{label} {text}") } else { format!("{label}{text}") }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -744,7 +728,7 @@ mod tests {
             let next = ProxySpec::mixed(2081);
             let error = Proxy::new(&mut store, &mut journal).reconcile(&next).unwrap_err();
             assert!(matches!(error, Error::NotApplied { .. }));
-            assert_eq!(error.to_string(), "系统代理未生效：Wi-Fi");
+            assert_eq!(error.to_string(), "system proxy settings did not take effect on Wi-Fi");
             let saved = journal.0.as_ref().unwrap();
             assert_eq!(saved.spec, previous.spec);
             assert_eq!(saved.entries.iter().find(|e| e.service_id == "wifi").unwrap().applied["HTTPPort"], 2080);
@@ -812,14 +796,5 @@ mod tests {
         assert_eq!(store.dict("wifi"), external);
         assert_eq!(store.dict("eth")["HTTPPort"], 2081);
         assert_eq!(store.dict("eth")["ExceptionsList"], json!(["*.local", "push.apple.com"]));
-    }
-
-    #[test]
-    fn messages_read_as_text() {
-        let error = Error::NotApplied { label: "系统代理", services: vec!["Wi-Fi".into(), "以太网".into()] };
-        assert_eq!(error.to_string(), "系统代理未生效：Wi-Fi、以太网");
-        assert_eq!(spaced("系统代理", "未恢复完成"), "系统代理未恢复完成");
-        assert_eq!(spaced("Wi-Fi 的", "代理设置"), "Wi-Fi 的代理设置");
-        assert_eq!(spaced("以太网的", "代理设置"), "以太网的代理设置");
     }
 }
