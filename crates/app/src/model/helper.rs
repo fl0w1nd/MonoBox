@@ -24,10 +24,10 @@ impl Model {
         .detach();
     }
 
-    /// Empties the core's working directory (cache file, downloaded rule sets…), turning both
-    /// switches off first when `stop`.
-    pub fn clear_working_directory_contents(&mut self, stop: bool, cx: &mut Context<Self>) {
-        let clean = self.helper.clear_working_directory_contents(stop);
+    /// Turns both switches off, stops the core and empties its working directory (cache file,
+    /// downloaded rule sets…).
+    pub fn clear_working_directory_contents(&mut self, cx: &mut Context<Self>) {
+        let clean = self.helper.clear_working_directory_contents();
         cx.spawn(async move |this, cx| {
             let result = clean.await;
             this.update(cx, |m, cx| {

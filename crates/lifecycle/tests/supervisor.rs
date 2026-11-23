@@ -13,7 +13,7 @@ use lifecycle::supervisor::{
 };
 use lifecycle::state_file::JsonFile;
 use serde_json::Value;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 fn proxy_port(status: &Status) -> Option<u16> {
     status.running.as_ref().map(|r| r.overrides.proxy_port)
@@ -29,6 +29,8 @@ struct World {
     /// Live processes by API port.
     by_port: HashMap<u16, Proc>,
     checks: usize,
+    /// Checks whose future is still running.
+    checking: usize,
     signals: Vec<(u32, &'static str)>,
     /// Opens the API of "gated" cores.
     gate: watch::Sender<bool>,
@@ -95,13 +97,18 @@ fn api_port(runtime_config: &str) -> u16 {
 impl CoreLauncher for Fake {
     type Process = FakeProcess;
 
-    async fn check(&self, runtime_config: &str) -> Result<(), String> {
+    async fn check(&self, runtime_config: &str, stop: oneshot::Receiver<()>) -> Result<(), String> {
         self.world().checks += 1;
         match behavior(runtime_config).as_str() {
             "bad-check" => Err("outbound[0]: unknown type".into()),
             "slow-check" => {
-                tokio::time::sleep(Duration::from_secs(60)).await;
-                Ok(())
+                self.world().checking += 1;
+                let result = tokio::select! {
+                    () = tokio::time::sleep(Duration::from_secs(60)) => Ok(()),
+                    _ = stop => Err("stopped".into()),
+                };
+                self.world().checking -= 1;
+                result
             }
             _ => Ok(()),
         }
@@ -877,24 +884,56 @@ async fn shutdown_during_a_start_ends_it_and_keeps_the_switches() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn cleans_the_working_directory_only_while_stopped() {
+async fn clearing_the_working_directory_turns_both_switches_off_and_stops_the_core_first() {
     let h = Harness::new();
     let work = h.dir.path().join("core");
-    std::fs::create_dir_all(work.join("sub")).unwrap();
-    std::fs::write(work.join("cache.db"), [0u8; 100]).unwrap();
-    std::fs::write(work.join("sub/rule-set.srs"), [0u8; 20]).unwrap();
+    let fill = || {
+        std::fs::create_dir_all(work.join("sub")).unwrap();
+        std::fs::write(work.join("cache.db"), [0u8; 100]).unwrap();
+        std::fs::write(work.join("sub/rule-set.srs"), [0u8; 20]).unwrap();
+    };
+    fill();
     assert_eq!(h.handle.work_dir_size().await.unwrap(), 120);
 
-    h.apply(proxy_on(run("ok"))).await.unwrap();
-    assert!(matches!(h.handle.clear_working_directory_contents().await, Err(Error::FailedPrecondition)));
-    assert_eq!(h.handle.work_dir_size().await.unwrap(), 120, "untouched while running");
-
-    // Right after both switches go off, the core is down.
-    h.handle.apply(off()).await.unwrap();
-    h.handle.clear_working_directory_contents().await.unwrap();
+    let running = h.apply(proxy_on(run("ok"))).await.unwrap();
+    assert_eq!(h.handle.clear_working_directory_contents().await.unwrap(), 0);
+    assert!(!h.fake.live(core(&running).pid));
+    assert_eq!(h.saved(), Some(Switches::OFF));
+    assert_eq!(h.handle.status().borrow().state, CoreState::Stopped);
     assert_eq!(h.handle.work_dir_size().await.unwrap(), 0);
     assert!(work.is_dir(), "the directory itself stays");
     assert!(h.dir.path().join("helper-settings.json").exists(), "state outside it stays");
+
+    // A start in progress ends.
+    fill();
+    h.handle.apply(proxy_on(run("slow-ready"))).await.unwrap();
+    let starting = h.spawned(2).await;
+    h.handle.clear_working_directory_contents().await.unwrap();
+    assert!(!h.fake.live(starting));
+    assert_eq!(h.handle.work_dir_size().await.unwrap(), 0);
+
+    // So does a check in progress, before the directory is emptied.
+    fill();
+    h.handle.apply(proxy_on(run("slow-check"))).await.unwrap();
+    h.wait_state(|s| *s == CoreState::CheckingConfig).await;
+    assert_eq!(h.fake.world().checking, 1);
+    h.handle.clear_working_directory_contents().await.unwrap();
+    assert_eq!(h.fake.world().checking, 0);
+    assert_eq!(h.handle.work_dir_size().await.unwrap(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn switches_that_cannot_be_saved_leave_the_core_and_the_working_directory() {
+    let h = Harness::new();
+    let work = h.dir.path().join("core");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("cache.db"), [0u8; 100]).unwrap();
+    let running = h.apply(proxy_on(run("ok"))).await.unwrap();
+    h.break_saving();
+    assert!(matches!(h.handle.clear_working_directory_contents().await, Err(Error::StateWriteFailed(_))));
+    assert!(h.fake.live(core(&running).pid));
+    assert_eq!(h.handle.status().borrow().desired_switches, PROXY);
+    assert_eq!(h.handle.work_dir_size().await.unwrap(), 100);
 }
 
 /// A port something else is listening on for as long as the listener lives.

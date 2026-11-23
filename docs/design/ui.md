@@ -10,7 +10,7 @@
 
 ## 开关
 
-系统代理、虚拟网卡两个开关位于页头和托盘菜单，任一为开时核心运行（[lifecycle.md](lifecycle.md#apply)）。开关取自 helperd 的 `Status.desired_switches`，GUI 不保存。核心运行中清空工作目录时，先关闭两个开关。
+系统代理、虚拟网卡两个开关位于页头和托盘菜单，任一为开时核心运行（[lifecycle.md](lifecycle.md#apply)）。开关取自 helperd 的 `Status.desired_switches`，GUI 不保存。清空工作目录同时关闭两个开关（[lifecycle.md](lifecycle.md#工作目录)）。
 
 ## 结果与异常
 

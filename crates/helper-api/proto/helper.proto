@@ -41,7 +41,8 @@ service Helper {
   rpc WatchSystemProxy(Empty) returns (stream SystemProxyState);
   // The core's working directory (its cache file and the like), which only root can read.
   rpc GetWorkingDirectory(Empty) returns (WorkingDirectory);
-  // Empties it; FAILED_PRECONDITION unless the core is stopped.
+  // Turns both switches off, stops the core, then empties it. When the switches cannot be saved
+  // nothing changes.
   rpc ClearWorkingDirectoryContents(Empty) returns (WorkingDirectory);
   // The ended events helperd recorded, newest first, then the list again on every change.
   rpc WatchEvents(Empty) returns (stream Events);

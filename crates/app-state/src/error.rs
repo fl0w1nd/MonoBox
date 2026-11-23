@@ -22,8 +22,6 @@ pub enum ErrorKind {
     Timeout,
     /// The running core does not offer the call.
     Unsupported,
-    /// helperd refused because the core runs.
-    CoreRunning,
     DiskFull,
     PermissionDenied,
     FileNotFound,
@@ -89,7 +87,6 @@ impl Error {
             K::CoreUnavailable => "核心不可用".into(),
             K::Timeout => "请求超时".into(),
             K::Unsupported => "当前核心不支持此功能".into(),
-            K::CoreRunning => "核心仍在运行".into(),
             K::DiskFull => "磁盘已满".into(),
             K::PermissionDenied => "没有权限".into(),
             K::FileNotFound => "文件不存在".into(),
@@ -127,7 +124,6 @@ impl Error {
     /// A failed helperd call.
     pub(crate) fn helper(status: tonic::Status) -> Self {
         let kind = match status.code() {
-            tonic::Code::FailedPrecondition => ErrorKind::CoreRunning,
             tonic::Code::Unavailable => ErrorKind::HelperNotConnected,
             _ => ErrorKind::Other,
         };
@@ -177,7 +173,6 @@ impl fmt::Display for Error {
             K::CoreUnavailable => f.write_str("the core is unavailable"),
             K::Timeout => f.write_str("the request timed out"),
             K::Unsupported => f.write_str("unsupported by the core"),
-            K::CoreRunning => f.write_str("the core is running"),
             K::DiskFull => f.write_str("no space left on device"),
             K::PermissionDenied => f.write_str("permission denied"),
             K::FileNotFound => f.write_str("file not found"),
@@ -235,7 +230,6 @@ mod tests {
         assert_eq!(Error::core(tonic::Status::unimplemented("")).kind(), &ErrorKind::Unsupported);
         assert_eq!(Error::core(tonic::Status::unavailable("broken pipe")).kind(), &ErrorKind::CoreUnavailable);
         assert_eq!(Error::core(tonic::Status::deadline_exceeded("")).kind(), &ErrorKind::Timeout);
-        assert_eq!(Error::helper(tonic::Status::failed_precondition("the core is running")).kind(), &ErrorKind::CoreRunning);
         let other = Error::core(tonic::Status::not_found("outbound not found: a"));
         assert_eq!((other.kind(), other.summary(), other.detail()), (&ErrorKind::Other, None, Some("outbound not found: a")));
     }

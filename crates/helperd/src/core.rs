@@ -16,8 +16,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use lifecycle::supervisor::{ApiEndpoint, CoreLauncher, CoreProcess, ExitInfo};
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 const TAIL_LINES: usize = 20;
@@ -50,9 +51,12 @@ impl SingBox {
         options.mode(0o600);
         let file = options.open(&path).map_err(|e| format!("failed to write {}: {e}", path.display()))?;
         let mut file = tokio::fs::File::from_std(file);
-        tokio::io::AsyncWriteExt::write_all(&mut file, config.as_bytes())
-            .await
-            .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+        // The write is done once flushed, before the core reads the file.
+        let written = async {
+            tokio::io::AsyncWriteExt::write_all(&mut file, config.as_bytes()).await?;
+            tokio::io::AsyncWriteExt::flush(&mut file).await
+        };
+        written.await.map_err(|e| format!("failed to write {}: {e}", path.display()))?;
         Ok(path)
     }
 
@@ -80,14 +84,32 @@ impl SingBox {
 impl CoreLauncher for SingBox {
     type Process = SingBoxProcess;
 
-    async fn check(&self, runtime_config: &str) -> Result<(), String> {
+    async fn check(&self, runtime_config: &str, stop: oneshot::Receiver<()>) -> Result<(), String> {
         let _file = CheckFile(self.work_dir.join("check.json"));
         let path = self.write_config("check.json", runtime_config).await?;
-        let output = self.command("check", &path).stdout(Stdio::piped()).stderr(Stdio::piped()).output();
-        let output = tokio::time::timeout(CHECK_TIMEOUT, output)
-            .await
-            .map_err(|_| "timed out".to_owned())?
-            .map_err(|e| format!("failed to run {}: {e}", self.binary.display()))?;
+        let failed = |e: std::io::Error| format!("failed to run {}: {e}", self.binary.display());
+        let mut child = self.command("check", &path).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(failed)?;
+        let (mut out, mut err) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
+        let output = async {
+            let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+            let (status, _, _) = tokio::try_join!(child.wait(), out.read_to_end(&mut stdout), err.read_to_end(&mut stderr))?;
+            Ok(std::process::Output { status, stdout, stderr })
+        };
+        let ended = tokio::select! {
+            output = tokio::time::timeout(CHECK_TIMEOUT, output) => match output {
+                Ok(output) => output.map_err(failed),
+                Err(_) => Err("timed out".to_owned()),
+            },
+            _ = stop => Err("stopped".to_owned()),
+        };
+        let output = match ended {
+            Ok(output) => output,
+            Err(message) => {
+                // Waits for the exit, so the process no longer holds its files.
+                let _ = child.kill().await;
+                return Err(message);
+            }
+        };
         if output.status.success() {
             return Ok(());
         }
@@ -404,7 +426,8 @@ mod tests {
     async fn timed_out_check_removes_configuration() {
         let dir = tempfile::tempdir().unwrap();
         let core = slow_checker(dir.path());
-        let task = tokio::spawn(async move { core.check("{\"secret\":\"private\"}").await });
+        let (_stop, stopped) = oneshot::channel();
+        let task = tokio::spawn(async move { core.check("{\"secret\":\"private\"}", stopped).await });
         ready(dir.path()).await;
         tokio::time::pause();
         tokio::time::advance(CHECK_TIMEOUT).await;
@@ -413,10 +436,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stopped_check_ends_and_removes_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = slow_checker(dir.path());
+        let (stop, stopped) = oneshot::channel();
+        let task = tokio::spawn(async move { core.check("{\"secret\":\"private\"}", stopped).await });
+        ready(dir.path()).await;
+        stop.send(()).unwrap();
+        assert_eq!(task.await.unwrap(), Err("stopped".into()));
+        assert!(!dir.path().join("check.json").exists());
+    }
+
+    #[tokio::test]
     async fn cancelled_check_removes_configuration() {
         let dir = tempfile::tempdir().unwrap();
         let core = slow_checker(dir.path());
-        let task = tokio::spawn(async move { core.check("{\"secret\":\"private\"}").await });
+        let (_stop, stopped) = oneshot::channel();
+        let task = tokio::spawn(async move { core.check("{\"secret\":\"private\"}", stopped).await });
         ready(dir.path()).await;
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
@@ -427,7 +463,8 @@ mod tests {
     async fn failed_check_execution_removes_configuration() {
         let dir = tempfile::tempdir().unwrap();
         let core = SingBox { binary: dir.path().join("missing"), work_dir: dir.path().to_owned() };
-        assert!(core.check("{}").await.unwrap_err().starts_with("failed to run "));
+        let (_stop, stopped) = oneshot::channel();
+        assert!(core.check("{}", stopped).await.unwrap_err().starts_with("failed to run "));
         assert!(!dir.path().join("check.json").exists());
     }
 }

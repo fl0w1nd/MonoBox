@@ -209,7 +209,6 @@ fn to_status(error: supervisor::Error) -> Status {
     use supervisor::Error as E;
     let message = lifecycle::error::chain(&error);
     match error {
-        E::FailedPrecondition => Status::failed_precondition(message),
         E::StateWriteFailed(_) | E::WorkDir(_) | E::Disconnected => Status::internal(message),
     }
 }

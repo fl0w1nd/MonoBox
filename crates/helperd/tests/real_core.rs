@@ -249,5 +249,6 @@ async fn tun_runtime_config_passes_check() {
     let output = rewrite::apply(Config::parse(&profile.to_string()).unwrap(), &Context { overrides: &overrides, tun: true, cache_file: &dir.path().join("cache.db") });
     let core = SingBox { binary, work_dir: dir.path().to_owned() };
     assert_eq!(output.config.inbounds.iter().find(|i| i.kind == "tun").unwrap().rest["strict_route"], true);
-    core.check(&output.config.to_json()).await.unwrap();
+    let (_stop, stopped) = tokio::sync::oneshot::channel();
+    core.check(&output.config.to_json(), stopped).await.unwrap();
 }

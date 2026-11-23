@@ -59,8 +59,9 @@ pub struct ApiEndpoint {
 /// Starts sing-box. The real one runs the pinned binary; tests use a fake.
 pub trait CoreLauncher: Send + Sync + 'static {
     type Process: CoreProcess;
-    /// `sing-box check` on the runtime config.
-    fn check(&self, runtime_config: &str) -> impl Future<Output = Result<(), String>> + Send;
+    /// `sing-box check` on the runtime config. Once `stop` resolves, the check ends early; the
+    /// future resolves only after its process has exited.
+    fn check(&self, runtime_config: &str, stop: oneshot::Receiver<()>) -> impl Future<Output = Result<(), String>> + Send;
     fn spawn(&self, runtime_config: &str) -> impl Future<Output = Result<Self::Process, String>> + Send;
     /// Authenticated call to the core's API (GetVersion); returns the core version.
     fn probe(&self, endpoint: &ApiEndpoint) -> impl Future<Output = Result<String, String>> + Send;
@@ -195,8 +196,6 @@ pub struct RunningCore {
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum Error {
-    #[error("the core is running")]
-    FailedPrecondition,
     #[error("working directory")]
     WorkDir(#[source] Arc<std::io::Error>),
     #[error("failed to save helper settings")]
@@ -257,8 +256,10 @@ enum Command {
     /// Whether the owner is present: at the console on macOS, in an active session on Windows.
     UserSessionActive(bool),
     Shutdown { reply: oneshot::Sender<()> },
-    /// The working directory's size, or with `clean` emptying it first.
-    WorkDir { clean: bool, reply: oneshot::Sender<Result<u64, Error>> },
+    /// The working directory's size.
+    WorkDirSize { reply: oneshot::Sender<Result<u64, Error>> },
+    /// Both switches off, the core down, then the working directory emptied.
+    ClearWorkDir { reply: oneshot::Sender<Result<u64, Error>> },
 }
 
 #[derive(Clone)]
@@ -316,13 +317,14 @@ impl Handle {
 
     /// The bytes in the core's working directory (its cache file and whatever else it keeps).
     pub async fn work_dir_size(&self) -> Result<u64, Error> {
-        self.call(|reply| Command::WorkDir { clean: false, reply }).await?
+        self.call(|reply| Command::WorkDirSize { reply }).await?
     }
 
-    /// Empties the core's working directory and returns its size after. Refused unless the core is
-    /// stopped.
+    /// Turns both switches off, stops the core and empties its working directory, returning the
+    /// size after. [`Error::StateWriteFailed`] when the switches cannot be saved; then nothing
+    /// changes. A start in progress ends.
     pub async fn clear_working_directory_contents(&self) -> Result<u64, Error> {
-        self.call(|reply| Command::WorkDir { clean: true, reply }).await?
+        self.call(|reply| Command::ClearWorkDir { reply }).await?
     }
 
     /// Stops the core but keeps the switches (helperd exiting). A start in progress ends.
@@ -383,6 +385,8 @@ pub struct Supervisor<L: CoreLauncher, H> {
     failed: bool,
     /// StopCore calls answered once the core is down.
     stop_core_replies: Vec<oneshot::Sender<Status>>,
+    /// The working directory clear done and answered once the core is down.
+    clear_work_dir_reply: Option<oneshot::Sender<Result<u64, Error>>>,
     /// The hooks ran since the first StopCore not answered yet arrived.
     down_since_stop_core: bool,
     /// Shutdown arrived (or every handle is gone).
@@ -431,6 +435,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             running: None,
             failed: false,
             stop_core_replies: Vec::new(),
+            clear_work_dir_reply: None,
             down_since_stop_core: false,
             closing: false,
             closed: None,
@@ -501,9 +506,18 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 self.close(Some(reply));
                 true
             }
-            Command::WorkDir { clean, reply } => {
-                let _ = reply.send(self.work_dir(clean));
+            Command::WorkDirSize { reply } => {
+                let _ = reply.send(dir_size(&self.work_dir).map_err(|e| Error::WorkDir(Arc::new(e))));
                 false
+            }
+            Command::ClearWorkDir { reply } => {
+                let off = ApplyRequest { enable_system_proxy: Some(false), enable_tun_mode: Some(false), config: None };
+                if let Err(error) = self.accept(off) {
+                    let _ = reply.send(Err(error));
+                    return false;
+                }
+                self.clear_work_dir_reply = Some(reply);
+                true
             }
         }
     }
@@ -583,6 +597,11 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         for reply in self.stop_core_replies.drain(..) {
             let _ = reply.send(self.status.borrow().clone());
         }
+        // Both switches are off since the clear was accepted, and no command is taken until here,
+        // so the core is down.
+        if let Some(reply) = self.clear_work_dir_reply.take() {
+            let _ = reply.send(self.clear_work_dir());
+        }
     }
 
     /// Running with a core, else Failed after an unacknowledged failure, else Stopped; published
@@ -618,17 +637,10 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         });
     }
 
-    fn work_dir(&self, clean: bool) -> Result<u64, Error> {
-        let error = |e: std::io::Error| Error::WorkDir(Arc::new(e));
-        if clean {
-            if !matches!(self.status.borrow().state, CoreState::Stopped | CoreState::Failed) {
-                return Err(Error::FailedPrecondition);
-            }
-            empty_dir(&self.work_dir).map_err(error)?;
-            tracing::info!("working directory cleaned");
-            return Ok(0);
-        }
-        dir_size(&self.work_dir).map_err(error)
+    fn clear_work_dir(&self) -> Result<u64, Error> {
+        empty_dir(&self.work_dir).map_err(|e| Error::WorkDir(Arc::new(e)))?;
+        tracing::info!("working directory cleaned");
+        Ok(0)
     }
 
     /// A command that arrived during a start of `run`: handled, and whether it ends the start.
@@ -657,22 +669,30 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         self.set(|s| s.state = CoreState::CheckingConfig);
         let checked = {
             let launcher = Arc::clone(&self.launcher);
-            let check = launcher.check(&runtime.config);
+            let (stop, stopped) = oneshot::channel();
+            let check = launcher.check(&runtime.config, stopped);
             tokio::pin!(check);
-            loop {
+            let checked = loop {
                 tokio::select! {
                     biased;
                     command = self.rx.recv() => if self.interrupts(command, &run, tun) {
-                        // The running core, if any, is untouched.
-                        return Outcome::Interrupted;
+                        break None;
                     },
                     exit = wait_for(&mut self.running) => {
                         self.exited(exit);
-                        return Outcome::Interrupted;
+                        break None;
                     },
-                    result = &mut check => break result,
+                    result = &mut check => break Some(result),
                 }
-            }
+            };
+            let Some(checked) = checked else {
+                // The check's process is gone before the next command runs; the running core, if
+                // any, is untouched.
+                let _ = stop.send(());
+                let _ = check.await;
+                return Outcome::Interrupted;
+            };
+            checked
         };
         if let Err(message) = checked {
             return self.fail_start(Failure::Check(message), None).await;

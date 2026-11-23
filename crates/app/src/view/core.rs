@@ -89,22 +89,20 @@ fn work_dir(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement
         )
 }
 
-/// A running core has to stop first, which the alert offers.
 fn confirm_clean(model: Entity<Model>, window: &mut Window, cx: &mut App) {
-    let running = model.read(cx).is_starting_or_running();
     window.open_alert_dialog(cx, move |alert, window, _| {
         let model = model.clone();
         alert
             .confirm()
             .margin_top(centered_top(window, ALERT_HEIGHT))
             .entrance(DialogEntrance::FadeSlide)
-            .title(if running { "核心正在运行" } else { "清空工作目录？" })
-            .description("清空工作目录内的节点选择、规则集缓存、Tailscale 登录状态与收到的文件，不可撤销")
-            .ok_text(if running { "停止并清空" } else { "清空" })
+            .title("清空工作目录？")
+            .description("关闭系统代理与虚拟网卡，停止核心，清空工作目录内的节点选择、规则集缓存、Tailscale 登录状态与收到的文件，不可撤销")
+            .ok_text("关闭并清空")
             .ok_variant(ButtonVariant::Danger)
             .cancel_text("取消")
             .on_ok(move |_, _, cx| {
-                model.update(cx, |m, cx| m.clear_working_directory_contents(running, cx));
+                model.update(cx, |m, cx| m.clear_working_directory_contents(cx));
                 true
             })
     });

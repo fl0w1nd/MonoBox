@@ -143,9 +143,10 @@ impl HelperRpc for Mock {
     }
     async fn clear_working_directory_contents(&self, _: Request<Empty>) -> Result<Response<proto::WorkingDirectory>, Status> {
         self.seen.writes.lock().unwrap().push(Write::Clean);
-        if self.seen.status.borrow().state() != proto::CoreState::Stopped {
-            return Err(Status::failed_precondition("the core is running"));
-        }
+        self.seen.status.send_modify(|status| {
+            status.desired_switches = Some(OFF);
+            status.state = proto::CoreState::Stopped.into();
+        });
         Ok(Response::new(proto::WorkingDirectory { path: "/work".into(), size_bytes: 0 }))
     }
     type WatchSystemProxyStream = Stream_<proto::SystemProxyState>;
@@ -336,7 +337,6 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     seen.status.send_modify(|status| status.state = proto::CoreState::Running.into());
     seen.proxy.send_replace(proto::SystemProxyState { settled: true, applied: vec!["Wi-Fi".into()], ..Default::default() });
     assert_eq!(helper.working_directory().await.unwrap().size_bytes, 4096);
-    assert_eq!(helper.clear_working_directory_contents(false).await.unwrap_err(), Error::new(ErrorKind::CoreRunning, "the core is running"));
 
     // The switches are helperd's; the status and the proxy state follow them.
     // The mock has no bound overrides; Windows keeps its local proxy inactive.
@@ -470,8 +470,10 @@ async fn a_switch_turned_on_carries_the_config_and_one_turned_off_does_not() {
     until("config sent", || writes(&seen).len() == 2).await;
     helper.switch(None, Some(true)).await.unwrap();
     helper.switch(Some(false), None).await.unwrap();
-    seen.status.send_modify(|status| status.state = proto::CoreState::Stopped.into());
-    helper.clear_working_directory_contents(true).await.unwrap();
+    // Clearing with a switch on is one request; helperd turns the switches off.
+    seen.status.send_modify(|status| status.state = proto::CoreState::Running.into());
+    helper.clear_working_directory_contents().await.unwrap();
+    until("switched off", || desired_switches(&helper) == Some(OFF)).await;
     assert_eq!(
         writes(&seen),
         [
@@ -479,7 +481,6 @@ async fn a_switch_turned_on_carries_the_config_and_one_turned_off_does_not() {
             apply(None, None, Some("a")),
             apply(None, Some(true), Some("a")),
             apply(Some(false), None, None),
-            apply(Some(false), Some(false), None),
             Write::Clean,
         ]
     );

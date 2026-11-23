@@ -90,7 +90,7 @@ helperd 在状态目录中保存 `helper-settings.json`，只含两个开关，�
 
 ### 工作目录
 
-`GetWorkingDirectory` 返回路径和大小。`ClearWorkingDirectoryContents` 只在 `Stopped`、`Failed` 时清空目录内容。
+`GetWorkingDirectory` 返回路径和大小。`ClearWorkingDirectoryContents` 是一次操作：保存两个开关皆关，停止核心（进行中的启动随之结束），再清空目录内容。开关保存失败时不做任何改变。
 
 ## 终止进程
 

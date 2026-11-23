@@ -17,7 +17,7 @@ use app_state::format;
 use app_state::{Error, ErrorKind};
 use app_state::profiles::{DEFAULT_API_PORT, DEFAULT_PROXY_PORT, Overrides, Profile, ProfileId, Profiles, Settings};
 use app_state::remote::{Downloader, ProviderUsages, Updates};
-use gpui_kit::{Context, SharedString};
+use gpui_kit::{Context, SharedString, Task};
 use helper_api::proto::{CoreState, Switches, SystemProxyState, WorkingDirectory};
 use tokio::sync::watch;
 
@@ -68,7 +68,7 @@ pub struct Model {
     /// The administrator dialog or an elevated helper operation is running.
     pub helper_action: Option<HelperAction>,
     /// Remote downloads in flight and the last failure of each profile.
-    pub updates: Updates,
+    pub updates: Updates<Task<()>>,
     /// What each profile's remote providers report to the GUI's own requests.
     pub provider_usages: ProviderUsages,
     /// The core's working directory, once asked (core page).

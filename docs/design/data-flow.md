@@ -72,7 +72,7 @@ GUI 使用 fork 的 ExtendedService RPC：
 | 连接上 helperd、当前配置变化 | 只带配置的 `Apply` |
 | 打开系统代理或虚拟网卡开关 | 被切换的开关与当前配置 |
 | 关闭开关 | 被切换的开关，不带配置 |
-| 清空工作目录 | 核心运行中时先发两个开关皆关的 `Apply`，再发 `ClearWorkingDirectoryContents` |
+| 清空工作目录 | `ClearWorkingDirectoryContents`（[lifecycle.md](lifecycle.md#工作目录)） |
 | 退出（[lifecycle.md](lifecycle.md#gui-连接)） | 已连接时发 `StopCore`，成功后不再发送任何请求 |
 
 只带配置的 `Apply` 失败时显示错误，不重试，下一次配置变化、打开开关或重新连接时再发。配置正文的上限见 [configuration.md](configuration.md#校验)。

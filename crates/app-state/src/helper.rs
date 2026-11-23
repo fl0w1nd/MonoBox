@@ -91,7 +91,7 @@ enum Input {
 enum Command {
     Switch { system_proxy: Option<bool>, tun: Option<bool>, reply: oneshot::Sender<Result<(), Error>> },
     ResetFailed { reply: oneshot::Sender<Result<(), Error>> },
-    Clean { stop: bool, reply: oneshot::Sender<Result<proto::WorkingDirectory, Error>> },
+    Clean { reply: oneshot::Sender<Result<proto::WorkingDirectory, Error>> },
     StopCore {
         /// Restores the system proxy this process sets, once the core is down.
         #[cfg(windows)]
@@ -221,10 +221,9 @@ impl Helper {
         self.call(|mut c| async move { c.get_working_directory(Empty {}).await })
     }
 
-    /// Empties the core's working directory, turning both switches off first when `stop`;
-    /// refused unless the core is stopped.
-    pub fn clear_working_directory_contents(&self, stop: bool) -> impl Future<Output = Result<proto::WorkingDirectory, Error>> + 'static {
-        self.command(move |reply| Command::Clean { stop, reply })
+    /// Turns both switches off, stops the core and empties its working directory, in one request.
+    pub fn clear_working_directory_contents(&self) -> impl Future<Output = Result<proto::WorkingDirectory, Error>> + 'static {
+        self.command(|reply| Command::Clean { reply })
     }
 
     fn command<T: 'static>(&self, command: impl FnOnce(oneshot::Sender<Result<T, Error>>) -> Command) -> impl Future<Output = Result<T, Error>> + 'static {
@@ -451,16 +450,11 @@ async fn write(client: Option<Client>, command: Command) -> bool {
             };
             let _ = reply.send(result);
         }
-        Command::Clean { stop, reply } => {
-            let result = async {
-                let mut client = client.ok_or_else(not_connected)?;
-                if stop {
-                    let off = ApplyRequest { enable_system_proxy: Some(false), enable_tun_mode: Some(false), ..Default::default() };
-                    client.apply(off).await.map_err(rpc)?;
-                }
-                client.clear_working_directory_contents(Empty {}).await.map(tonic::Response::into_inner).map_err(rpc)
-            }
-            .await;
+        Command::Clean { reply } => {
+            let result = match client {
+                Some(mut client) => client.clear_working_directory_contents(Empty {}).await.map(tonic::Response::into_inner).map_err(rpc),
+                None => Err(not_connected()),
+            };
             let _ = reply.send(result);
         }
         Command::StopCore {

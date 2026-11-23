@@ -179,8 +179,9 @@ impl Model {
             let download = fetch.await?;
             let download = blocking(move || check(&download.text).map(|()| download)).await?;
             this.update(cx, |m, cx| {
-                m.updates.clear_error(id);
                 m.edited(id, &name, source(format::now_ms(), download.subscription), Some(&download.text), cx)?;
+                m.updates.reset(id);
+                cx.notify();
                 m.probe_providers(id, cx);
                 Ok(())
             })
@@ -237,38 +238,36 @@ impl Model {
     }
 
     /// Downloads a remote profile again. `manual` reports a failure as a toast; an automatic
-    /// update only records a failure, shown on its row. A download whose URL the profile no longer
-    /// has by the time it ends (edited or removed meanwhile) is dropped, failed or not.
+    /// update only records a failure, shown on its row. The update is cancelled when the profile's
+    /// URL changes or the profile is removed. Its content is stored first; the update time and
+    /// subscription follow in the index, whose save failure is reported on its own.
     pub fn update_remote(&mut self, id: ProfileId, manual: bool, cx: &mut Context<Self>) {
         let Some(remote) = self.profile(id).and_then(Profile::remote).cloned() else { return };
-        if !self.updates.start(id) {
+        if self.updates.is_updating(id) {
             return;
         }
-        cx.notify();
-        let url = remote.url;
-        let fetch = self.downloader.fetch(url.clone(), self.download_proxy(), self.core_version());
+        let fetch = self.downloader.fetch(remote.url, self.download_proxy(), self.core_version());
         let check = self.checker();
-        cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let result = async {
                 let download = fetch.await?;
                 blocking(move || check(&download.text).map(|()| download)).await
             }
             .await;
             this.update(cx, |m, cx| {
-                if !m.profiles.has_url(id, &url) {
-                    tracing::info!("dropped the download of a URL the profile no longer has");
-                    m.updates.finish(id, None, format::now_ms());
-                    cx.notify();
-                    return;
-                }
+                let now = format::now_ms();
                 let result = result.and_then(|download| {
-                    m.profiles.store_download(id, &download.text, download.subscription, format::now_ms()).map_err(Error::from)
+                    let changed = m.profiles.store_download(id, &download.text).map_err(Error::from)?;
+                    Ok((changed, download.subscription))
                 });
+                let recorded = result.as_ref().ok().map(|(_, subscription)| m.profiles.record_download(id, subscription.clone(), now));
                 m.reload(cx);
-                m.updates.finish(id, result.as_ref().err(), format::now_ms());
+                if let Some(task) = m.updates.finish(id, result.as_ref().err(), now) {
+                    task.detach();
+                }
                 let name = m.profile(id).map(|p| p.name.clone()).unwrap_or_default();
                 match result {
-                    Ok(changed) => {
+                    Ok((changed, _)) => {
                         tracing::info!(name, changed, "updated remote profile");
                         m.probe_providers(id, cx);
                     }
@@ -279,11 +278,15 @@ impl Model {
                         }
                     }
                 }
+                if let Some(Err(error)) = recorded {
+                    m.fail("保存配置列表", error);
+                }
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        });
+        self.updates.start(id, task);
+        cx.notify();
     }
 
     /// Updates every remote profile.

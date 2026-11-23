@@ -1,7 +1,7 @@
 //! Remote profile update state, scheduling and downloads. Downloads run on the tokio runtime;
 //! the returned futures can be awaited from any executor.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::time::Duration;
 
@@ -22,42 +22,57 @@ pub struct UpdateError {
     pub error: Error,
 }
 
-/// In-flight updates and the last failure of each profile, kept for the GUI's run.
-#[derive(Default)]
-pub struct Updates {
-    updating: HashSet<ProfileId>,
+/// The in-flight update of each profile, held as its task `T`, and the last failure, kept for the
+/// GUI's run. Dropping a task cancels the update.
+pub struct Updates<T = ()> {
+    updating: HashMap<ProfileId, T>,
     errors: HashMap<ProfileId, UpdateError>,
 }
 
-impl Updates {
-    /// Starts an update unless the same profile already has one in flight.
-    pub fn start(&mut self, id: ProfileId) -> bool {
-        self.updating.insert(id)
+impl<T> Default for Updates<T> {
+    fn default() -> Self {
+        Self { updating: HashMap::new(), errors: HashMap::new() }
+    }
+}
+
+impl<T> Updates<T> {
+    /// Holds a profile's update while it runs; one that profile already had is dropped.
+    pub fn start(&mut self, id: ProfileId, task: T) {
+        self.updating.insert(id, task);
     }
 
     pub fn is_updating(&self, id: ProfileId) -> bool {
-        self.updating.contains(&id)
+        self.updating.contains_key(&id)
     }
 
     pub fn error(&self, id: ProfileId) -> Option<&UpdateError> {
         self.errors.get(&id)
     }
 
-    pub fn clear_error(&mut self, id: ProfileId) {
+    fn clear_error(&mut self, id: ProfileId) {
         self.errors.remove(&id);
     }
 
-    /// Ends an update, recording its failure or clearing the previous failure on success.
-    pub fn finish(&mut self, id: ProfileId, error: Option<&Error>, now_ms: i64) {
-        self.updating.remove(&id);
+    /// Ends an update, recording its failure or clearing the previous failure on success. Returns
+    /// its task.
+    pub fn finish(&mut self, id: ProfileId, error: Option<&Error>, now_ms: i64) -> Option<T> {
         match error {
             Some(error) => { self.errors.insert(id, UpdateError { at: now_ms, error: error.clone() }); }
             None => self.clear_error(id),
         }
+        self.updating.remove(&id)
     }
 
+    /// Drops a profile's update in flight and its last failure: both were for a URL it no longer
+    /// has.
+    pub fn reset(&mut self, id: ProfileId) {
+        self.updating.remove(&id);
+        self.errors.remove(&id);
+    }
+
+    /// Drops the updates and failures of profiles not in `profiles`.
     pub fn retain(&mut self, profiles: &[Profile]) {
-        self.updating.retain(|id| profiles.iter().any(|p| p.id == *id));
+        self.updating.retain(|id, _| profiles.iter().any(|p| p.id == *id));
         self.errors.retain(|id, _| profiles.iter().any(|p| p.id == *id));
     }
 
@@ -414,18 +429,30 @@ mod tests {
     #[test]
     fn updates_deduplicate_per_profile_and_clear_failures_on_success() {
         let mut updates = Updates::default();
-        assert!(updates.start(p(1)));
-        assert!(!updates.start(p(1)));
-        assert!(updates.start(p(2)));
-        updates.finish(p(1), Some(&Error::other("download failed")), 42);
+        updates.start(p(1), 1);
+        updates.start(p(2), 2);
+        assert_eq!(updates.finish(p(1), Some(&Error::other("download failed")), 42), Some(1));
         assert_eq!(updates.error(p(1)), Some(&UpdateError { at: 42, error: Error::other("download failed") }));
         assert!(!updates.is_updating(p(1)));
         assert!(updates.is_updating(p(2)));
-        assert!(updates.start(p(1)));
+        updates.start(p(1), 3);
         assert!(updates.error(p(1)).is_some());
-        updates.finish(p(1), None, 43);
+        assert_eq!(updates.finish(p(1), None, 43), Some(3));
         assert!(updates.error(p(1)).is_none());
-        assert!(updates.start(p(1)));
+    }
+
+    #[test]
+    fn a_reset_drops_the_update_in_flight_and_the_failure() {
+        let task = std::rc::Rc::new(());
+        let mut updates = Updates::default();
+        updates.finish(p(1), Some(&Error::other("failed")), 0);
+        updates.start(p(1), task.clone());
+        updates.start(p(2), task.clone());
+        updates.reset(p(1));
+        assert!(!updates.is_updating(p(1)) && updates.error(p(1)).is_none());
+        assert!(updates.is_updating(p(2)));
+        assert_eq!(std::rc::Rc::strong_count(&task), 2);
+        assert_eq!(updates.finish(p(1), None, 1), None);
     }
 
     #[test]
@@ -434,7 +461,7 @@ mod tests {
         let mut updates = Updates::default();
         let profiles = [profile(p(1), true, 15, 0)];
         assert_eq!(updates.due(&profiles, 15 * minute), [p(1)]);
-        assert!(updates.start(p(1)));
+        updates.start(p(1), ());
         updates.finish(p(1), Some(&Error::other("failed")), 16 * minute);
         for (now, expected) in [(16, vec![]), (30, vec![]), (31, vec![p(1)])] {
             assert_eq!(updates.due(&profiles, now * minute), expected, "minute {now}");
@@ -451,7 +478,7 @@ mod tests {
             (15, 20, Some(10), 34, false), (15, 20, Some(10), 35, true),
             (15, 20, None, 19, false),
         ] {
-            let mut updates = Updates::default();
+            let mut updates = Updates::<()>::default();
             if let Some(failed) = failure { updates.finish(p(1), Some(&Error::other("failed")), failed * minute); }
             let profiles = [profile(p(1), true, interval, updated * minute)];
             assert_eq!(!updates.due(&profiles, now * minute).is_empty(), expected, "interval={interval}, updated={updated}, failure={failure:?}, now={now}");
@@ -460,7 +487,7 @@ mod tests {
         let mut local = profile(p(2), true, 15, 0);
         local.source = crate::profiles::Source::Local;
         let profiles = [profile(p(4), true, 15, 0), profile(p(1), false, 15, 0), local, profile(p(3), true, 15, 0)];
-        assert!(updates.start(p(3)));
+        updates.start(p(3), ());
         assert_eq!(updates.due(&profiles, 60 * minute), [p(4)]);
     }
 
@@ -469,7 +496,7 @@ mod tests {
         let mut updates = Updates::default();
         for id in [p(1), p(2)] {
             updates.finish(id, Some(&Error::other("failed")), 0);
-            updates.start(id);
+            updates.start(id, ());
         }
         updates.retain(&[profile(p(2), true, 15, 0)]);
         assert!(!updates.is_updating(p(1)));
