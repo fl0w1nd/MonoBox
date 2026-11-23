@@ -165,8 +165,8 @@ impl HelperRpc for Mock {
     }
 }
 
-/// A helperd on its own runtime; `kill` drops every task and socket (or pipe) at once, like a
-/// dead process.
+/// A helperd on its own runtime; `kill` waits up to 5 s for that runtime to shut down, dropping its
+/// tasks with their sockets (or pipes).
 struct MockHelperd {
     runtime: Option<tokio::runtime::Runtime>,
 }
@@ -195,8 +195,9 @@ impl MockHelperd {
         Self { runtime: Some(runtime) }
     }
 
-    fn kill(self, socket: &Path) {
-        drop(self);
+    async fn kill(mut self, socket: &Path) {
+        let runtime = self.runtime.take().unwrap();
+        tokio::task::spawn_blocking(move || runtime.shutdown_timeout(Duration::from_secs(5))).await.unwrap();
         let _ = std::fs::remove_file(socket);
     }
 }
@@ -347,7 +348,7 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     seen.events.send_replace(proto::Events { items: vec![crash] });
     until("record update", || events(&helper) == Some(1)).await;
     // helperd dies and comes back (launchd KeepAlive) with the switches it saved.
-    helperd.kill(&socket);
+    helperd.kill(&socket).await;
     until("noticed", || connected_version(&helper).is_none() && proxy_applied(&helper) == idle_proxy && events(&helper).is_none()).await;
     let after = Seen::new(PROXY);
     let _helperd = MockHelperd::start(&socket, &after, "2");
@@ -407,7 +408,7 @@ async fn the_config_goes_alone_on_each_connection_and_each_change_latest_only() 
     assert_eq!(writes(&seen)[1], apply(None, None, Some("c")));
 
     // A new helperd gets the latest config on connecting.
-    helperd.kill(&socket);
+    helperd.kill(&socket).await;
     let next = Seen::new(OFF);
     let _helperd = MockHelperd::start(&socket, &next, "2");
     until("sent again", || writes(&next) == [apply(None, None, Some("c"))]).await;
@@ -615,7 +616,7 @@ async fn a_helperd_of_another_build_gets_no_session_until_the_bundled_one_runs()
     assert_eq!(helper.switch(Some(false), Some(false)).await.unwrap_err(), ErrorKind::HelperNotConnected.into());
 
     // The update restarts helperd from the bundled executable.
-    old.kill(&socket);
+    old.kill(&socket).await;
     let _helperd = MockHelperd::of_build(&socket, &seen, "2", &executable_sha256);
     until("connected", || connected_version(&helper).as_deref() == Some("2")).await;
     assert_eq!(seen.sessions.load(Ordering::SeqCst), 1);
@@ -640,7 +641,7 @@ async fn a_client_never_reaches_the_next_helperd_on_the_same_endpoint() {
     let first = MockHelperd::start(&socket, &seen, "1");
     let mut client = helper_api::connect(&socket).await.unwrap();
     assert_eq!(client.get_info(Empty {}).await.unwrap().into_inner().version, "1");
-    first.kill(&socket);
+    first.kill(&socket).await;
     let next = Seen::new(OFF);
     let _next = MockHelperd::start(&socket, &next, "2");
     for _ in 0..3 {
