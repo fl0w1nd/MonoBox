@@ -22,6 +22,8 @@ struct Seen {
     writes: Arc<Mutex<Vec<Write>>>,
     /// StopCore fails with this message.
     stop_core_error: Arc<Mutex<Option<String>>>,
+    /// StopCore leaves the system proxy with this error.
+    restore_error: Arc<Mutex<Option<String>>>,
     /// While false, Apply waits.
     gate: Arc<watch::Sender<bool>>,
     /// The status with the switches helperd keeps.
@@ -63,6 +65,7 @@ impl Seen {
         Self {
             writes: Default::default(),
             stop_core_error: Default::default(),
+            restore_error: Default::default(),
             gate: Arc::new(watch::channel(true).0),
             status: Arc::new(watch::channel(status).0),
             status_opens: Default::default(),
@@ -98,14 +101,15 @@ impl HelperRpc for Mock {
             item
         }))))
     }
-    async fn stop_core(&self, _: Request<Empty>) -> Result<Response<proto::Status>, Status> {
+    async fn stop_core(&self, _: Request<Empty>) -> Result<Response<proto::StopCoreReply>, Status> {
         self.seen.writes.lock().unwrap().push(Write::StopCore);
         if let Some(error) = self.seen.stop_core_error.lock().unwrap().clone() {
             return Err(Status::internal(error));
         }
         self.seen.status.send_modify(|status| status.state = proto::CoreState::Stopped.into());
-        self.seen.proxy.send_replace(proto::SystemProxyState::default());
-        Ok(Response::new(self.seen.status.borrow().clone()))
+        let error = self.seen.restore_error.lock().unwrap().clone().unwrap_or_default();
+        self.seen.proxy.send_replace(proto::SystemProxyState { error, ..Default::default() });
+        Ok(Response::new(proto::StopCoreReply { status: Some(self.seen.status.borrow().clone()), system_proxy: Some(self.seen.proxy.borrow().clone()) }))
     }
     type WatchStatusStream = Stream_<proto::Status>;
     async fn watch_status(&self, _: Request<Empty>) -> Result<Response<Self::WatchStatusStream>, Status> {
@@ -542,6 +546,22 @@ async fn nothing_is_sent_after_a_stop_core_succeeds() {
     helper.publish_config(config("a"));
     assert_eq!(helper.switch(Some(false), None).await.unwrap_err().detail(), Some("the request queue is closed"));
     assert_eq!(writes(&seen), [Write::StopCore, apply(Some(true), None, None), Write::StopCore]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_that_leaves_the_system_proxy_or_dns_fails_and_can_be_tried_again() {
+    let seen = Seen::new(PROXY);
+    let (_dir, _helperd, helper) = connected(&seen).await;
+    *seen.restore_error.lock().unwrap() = Some("SCPreferencesCommitChanges failed".into());
+    let error = helper.stop_core().await.unwrap_err();
+    assert_eq!((error.kind(), error.detail()), (&ErrorKind::SystemProxyNotRestored, Some("SCPreferencesCommitChanges failed")));
+    *seen.restore_error.lock().unwrap() = None;
+    seen.status.send_modify(|s| s.system_dns_failure = Some(proto::SystemDnsFailure { removing: true, error: "SCDynamicStoreRemoveValue failed".into() }));
+    assert_eq!(helper.stop_core().await.unwrap_err().kind(), &ErrorKind::SystemDnsNotRestored);
+    // A failure to set the system DNS does not outlive the core.
+    seen.status.send_modify(|s| s.system_dns_failure.as_mut().unwrap().removing = false);
+    helper.stop_core().await.unwrap();
+    assert_eq!(writes(&seen), [Write::StopCore, Write::StopCore, Write::StopCore]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

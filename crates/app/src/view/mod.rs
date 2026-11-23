@@ -655,18 +655,25 @@ impl MainView {
 
         let tun_on = m.tun_on();
         let tun_up = m.running_tun().is_some();
+        let dns_problem = m.system_dns_problem();
         let tun_tone = match (tun_on, tun_up) {
+            _ if dns_problem.is_some() => Some(widgets::bad_color()),
             (false, _) => None,
             (true, true) => Some(widgets::good_color()),
             (true, false) => Some(widgets::fair_color()),
+        };
+        let tun_name: SharedString = match &dns_problem {
+            Some(detail) => format!("虚拟网卡 · 出错：{detail}").into(),
+            None => "虚拟网卡".into(),
         };
         let (t_bg, t_border, t_active) = pill_hover(tun_tone);
         let model = self.model.clone();
         let tun_pill = pill("虚拟网卡", tun_tone, theme)
             .id("tun")
             .role(Role::Switch)
-            .aria_label("虚拟网卡")
+            .aria_label(tun_name)
             .aria_toggled(if tun_on { Toggled::True } else { Toggled::False })
+            .when_some(dns_problem, |el, detail| el.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx)))
             .pressable(theme)
             .cursor_pointer()
             .hover(move |s| s.bg(t_bg).border_color(t_border))

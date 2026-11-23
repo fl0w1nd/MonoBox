@@ -7,11 +7,11 @@ use lifecycle::supervisor::CoreState;
 use lifecycle::system_setting::{CoreStatus, RECONCILE_INTERVAL, SystemSettingsController};
 use lifecycle::wininet::{ProxySpec, WinInet};
 use tokio::runtime::Handle;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior};
 
-use crate::Error;
 use crate::helper::Connection;
+use crate::{Error, ErrorKind};
 
 #[cfg(windows)]
 mod windows;
@@ -19,12 +19,18 @@ mod windows;
 /// How often the restore of what a previous run left is tried again until it succeeds.
 const RESTORE_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 
+#[derive(Clone)]
 pub(crate) struct LocalProxy {
-    /// The end asked for: with the final restore (`true`) or without.
-    shutdown: watch::Sender<Option<bool>>,
-    finished: watch::Receiver<Option<Result<(), Error>>>,
+    ends: mpsc::UnboundedSender<(End, oneshot::Sender<Result<(), Error>>)>,
     /// Problems of the system proxy this process manages.
     record: EventLog,
+}
+
+enum End {
+    /// The core of this invocation is down: restore now, and end once restored.
+    Restore(u64),
+    /// End, leaving the system proxy as it is.
+    Leave,
 }
 
 impl LocalProxy {
@@ -42,12 +48,13 @@ impl LocalProxy {
     }
 
     /// One task owns every write to the system proxy, in order: the restore of what a previous run
-    /// left, tried every second until it succeeds or helperd is first seen connected; reconciling
-    /// with each status helperd publishes, and every [`RECONCILE_INTERVAL`] to cover new services,
-    /// nothing while not connected; and the final restore, only on [`LocalProxy::restore`]. On
-    /// [`LocalProxy::leave`], once dropped, or once the connection ends, nothing more is written
-    /// and the system proxy stays as it is. Either way `setting`'s problems are recorded in
-    /// `record` until the end, then it is closed.
+    /// left, tried every second until it succeeds or helperd is first seen connected; and
+    /// reconciling with each status helperd publishes, and every [`RECONCILE_INTERVAL`] to cover
+    /// new services, nothing while not connected. [`LocalProxy::restore`] restores at once and
+    /// ends the task once that succeeds; a failure is answered and the task goes on, taking the
+    /// core of that invocation and earlier ones as stopped until the connection ends. On [`LocalProxy::leave`], once every handle is dropped, or once the connection
+    /// ends, nothing more is written and the system proxy stays as it is. Either way `setting`'s
+    /// problems are recorded in `record` until the end, then it is closed.
     fn start<S, J>(
         runtime: &Handle,
         setting: SystemSettingsController<WinInet, S, J>,
@@ -59,8 +66,7 @@ impl LocalProxy {
         S: SettingsStore + Send + 'static,
         J: JournalStore<ProxySpec> + Send + 'static,
     {
-        let (shutdown, mut stopping) = watch::channel(None);
-        let (finished_tx, finished) = watch::channel(None);
+        let (ends, mut ending) = mpsc::unbounded_channel();
         let recorded = record.clone();
         runtime.spawn(async move {
             let recording = events::follow_system_proxy(recorded.clone(), setting.state());
@@ -73,9 +79,10 @@ impl LocalProxy {
                     changed
                 });
             };
-            let requested = 'run: {
-                if let Some(requested) = ended(&stopping, &connection) {
-                    break 'run requested;
+            // Who asked for the end, if anyone.
+            let reply: Option<oneshot::Sender<Result<(), Error>>> = 'run: {
+                if connection.has_changed().is_err() {
+                    break 'run None;
                 }
                 let mut restore_pending = setting.restore().is_some();
                 let mut retry = tokio::time::interval_at(Instant::now() + RESTORE_RETRY, RESTORE_RETRY);
@@ -83,16 +90,25 @@ impl LocalProxy {
                 let mut cover = tokio::time::interval_at(Instant::now() + RECONCILE_INTERVAL, RECONCILE_INTERVAL);
                 cover.set_missed_tick_behavior(MissedTickBehavior::Delay);
                 let (mut seen_connected, mut retry_due) = (false, false);
+                // The last invocation a restore was asked for, on this connection.
+                let mut stopped: Option<u64> = None;
                 loop {
-                    if let Some(requested) = ended(&stopping, &connection) {
-                        break 'run requested;
+                    if connection.has_changed().is_err() {
+                        break 'run None;
                     }
                     let (connected, status) = {
                         let current = connection.borrow_and_update();
                         (matches!(*current, Connection::Connected { .. }), core_status(&current))
                     };
                     seen_connected |= connected;
-                    if let Some(status) = status {
+                    if !connected {
+                        stopped = None;
+                    }
+                    if let Some(mut status) = status {
+                        // Invocation IDs grow within one helperd run, which outlasts the connection.
+                        if stopped.is_some_and(|stopped| status.invocation_id <= stopped) {
+                            status.state = CoreState::Stopped;
+                        }
                         setting.reconcile(&status);
                     }
                     if retry_due {
@@ -102,11 +118,25 @@ impl LocalProxy {
                         }
                     }
                     publish();
-                    // Each branch only wakes the loop; its top acts on the latest connection, after
-                    // checking that the task has not ended.
+                    // Each branch other than an end only wakes the loop; its top acts on the latest
+                    // connection, after checking that it has not ended.
                     tokio::select! {
                         biased;
-                        _ = stopping.changed() => {}
+                        end = ending.recv() => match end {
+                            None => break 'run None,
+                            Some((End::Leave, reply)) => break 'run Some(reply),
+                            Some((End::Restore(invocation_id), reply)) => {
+                                stopped = Some(invocation_id);
+                                let error = setting.restore();
+                                publish();
+                                match error {
+                                    None => break 'run Some(reply),
+                                    Some(error) => {
+                                        let _ = reply.send(Err(Error::new(ErrorKind::SystemProxyNotRestored, error)));
+                                    }
+                                }
+                            }
+                        },
                         _ = retry.tick(), if restore_pending && !seen_connected => retry_due = true,
                         _ = connection.changed() => {}
                         _ = cover.tick() => {}
@@ -115,17 +145,14 @@ impl LocalProxy {
             };
             recording.abort();
             let _ = recording.await;
-            let result = if requested { setting.restore().map_or(Ok(()), |error| Err(Error::other(error))) } else { Ok(()) };
-            // A failure of the final restore outlives this process.
             events::record_system_proxy(&recorded, &setting.state().borrow());
             recorded.close();
             publish();
-            // Answers `restore` and `leave`; with neither asked, no one waits.
-            if stopping.borrow().is_some() {
-                finished_tx.send_replace(Some(result));
+            if let Some(reply) = reply {
+                let _ = reply.send(Ok(()));
             }
         });
-        Self { shutdown, finished, record }
+        Self { ends, record }
     }
 
     /// The ended events of the system proxy this process manages.
@@ -133,35 +160,29 @@ impl LocalProxy {
         self.record.subscribe()
     }
 
-    /// Stops reconciliation before restoring, so a queued status cannot apply the proxy again.
-    pub(crate) fn restore(&self) -> impl Future<Output = Result<(), Error>> + Send + 'static {
-        self.end(true)
+    /// Restores for the core of `invocation_id` on the current connection, which is down, ahead of
+    /// any status still queued. Nothing more is written once it succeeds.
+    pub(crate) fn restore(&self, invocation_id: u64) -> impl Future<Output = Result<(), Error>> + Send + 'static {
+        self.end(End::Restore(invocation_id))
     }
 
     /// Stops reconciliation and leaves the system proxy as it is; resolves once the events are
     /// recorded.
     pub(crate) fn leave(&self) -> impl Future<Output = Result<(), Error>> + Send + 'static {
-        self.end(false)
+        self.end(End::Leave)
     }
 
-    fn end(&self, restore: bool) -> impl Future<Output = Result<(), Error>> + Send + 'static {
-        let shutdown = self.shutdown.clone();
-        let mut finished = self.finished.clone();
+    fn end(&self, end: End) -> impl Future<Output = Result<(), Error>> + Send + 'static {
+        let (reply, result) = oneshot::channel();
+        let sent = self.ends.send((end, reply)).is_ok();
         async move {
-            // The first end asked for is the one taken.
-            shutdown.send_if_modified(|end| end.is_none() && end.insert(restore) == &restore);
-            finished.wait_for(|result| result.is_some()).await.map_err(|_| Error::other("the system proxy task has ended"))?.as_ref().unwrap().clone()
+            let ended = || Error::other("the system proxy task has ended");
+            if !sent {
+                return Err(ended());
+            }
+            result.await.unwrap_or_else(|_| Err(ended()))
         }
     }
-}
-
-/// Whether the task ends, and with the final restore: as [`LocalProxy::restore`] or
-/// [`LocalProxy::leave`] asked; without it once [`LocalProxy`] is dropped or the connection ends.
-fn ended(stopping: &watch::Receiver<Option<bool>>, connection: &watch::Receiver<Connection>) -> Option<bool> {
-    if let Some(restore) = *stopping.borrow() {
-        return Some(restore);
-    }
-    (stopping.has_changed().is_err() || connection.has_changed().is_err()).then_some(false)
 }
 
 fn proxy_state(state: &lifecycle::system_setting::SettingState) -> proto::SystemProxyState {
@@ -327,8 +348,65 @@ mod tests {
         let restored_reads = reads.load(Ordering::SeqCst);
         tokio::time::sleep(Duration::from_millis(1100)).await;
         assert_eq!(reads.load(Ordering::SeqCst), restored_reads);
-        local.restore().await.unwrap();
+        local.restore(1).await.unwrap();
         assert!(local.events().borrow().is_empty(), "a failure that cleared within its grace");
+    }
+
+    #[tokio::test]
+    async fn a_failed_restore_is_answered_and_the_proxy_still_follows_the_core() {
+        use std::sync::atomic::Ordering;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("proxy-journal.json");
+        let original = json!({"flags": 1, "server": "", "bypass": "intranet"}).as_object().unwrap().clone();
+        let store = Store(Arc::new(Mutex::new(original.clone())));
+        let failing_store = FailingStore::new(&store);
+        let failing = failing_store.failing.clone();
+        failing.store(false, Ordering::SeqCst);
+        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(failing_store, JsonFile::new(&path)));
+        let (connection_tx, connection) = watch::channel(connected(proto::CoreState::Running, 1));
+        let (state_tx, mut state) = watch::channel(None);
+        let local = LocalProxy::start(&Handle::current(), setting, EventLog::open(dir.path().join("events.json"), None), connection, state_tx);
+        settled(&mut state, true).await;
+        failing.store(true, Ordering::SeqCst);
+        assert_eq!(local.restore(1).await.unwrap_err().kind(), &ErrorKind::SystemProxyNotRestored);
+        failing.store(false, Ordering::SeqCst);
+
+        // A status of the stopped core still queued restores instead of applying.
+        connection_tx.send_replace(connected(proto::CoreState::Running, 1));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while path.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(*store.0.lock().unwrap(), original);
+
+        // Still following the core: a new one is applied, and its stop restored.
+        let Connection::Connected { mut status, version } = connected(proto::CoreState::Running, 2) else { unreachable!() };
+        status.overrides.as_mut().unwrap().proxy_port = 3080;
+        connection_tx.send_replace(Connection::Connected { status, version });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while store.0.lock().unwrap()["server"] != "127.0.0.1:3080" {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        connection_tx.send_replace(connected(proto::CoreState::Stopped, 2));
+        settled(&mut state, false).await;
+        assert_eq!(*store.0.lock().unwrap(), original);
+
+        // Another helperd run counts invocations from 1 again.
+        connection_tx.send_replace(Connection::Unreachable("the status stream ended".into()));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        connection_tx.send_replace(connected(proto::CoreState::Running, 1));
+        settled(&mut state, true).await;
+        local.restore(1).await.unwrap();
+        assert_eq!(*store.0.lock().unwrap(), original);
+        assert!(!path.exists());
     }
 
     #[tokio::test(start_paused = true)]
@@ -389,7 +467,7 @@ mod tests {
                 _ => {
                     drop(connection_tx);
                     tokio::time::timeout(Duration::from_secs(2), async { while state.changed().await.is_ok() {} }).await.unwrap();
-                    assert!(local.restore().await.is_err(), "no final restore once the task ended");
+                    assert!(local.restore(1).await.is_err(), "no final restore once the task ended");
                 }
             }
             assert_eq!(store.0.lock().unwrap()["server"], "127.0.0.1:2080", "{end}");
@@ -428,7 +506,7 @@ mod tests {
         connection_tx.send_replace(connected(proto::CoreState::Running, 2));
         settled(&mut state, true).await;
         assert_eq!(store.0.lock().unwrap()["server"], "127.0.0.1:2080");
-        local.restore().await.unwrap();
+        local.restore(1).await.unwrap();
     }
 
     #[tokio::test]
@@ -462,12 +540,9 @@ mod tests {
         };
         status.desired_switches.as_mut().unwrap().system_proxy = false;
         connection_tx.send_replace(Connection::Connected { status, version });
-        tokio::time::timeout(Duration::from_secs(2), state.wait_for(|_| {
-            !journal.load().unwrap().unwrap().entries[0].overwritten
-        })).await.unwrap().unwrap();
-        assert!(!journal.load().unwrap().unwrap().entries[0].overwritten);
-        assert_eq!(journal.load().unwrap().unwrap().entries[0].original, original);
-        local.restore().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), state.wait_for(|_| journal.load().unwrap().is_none())).await.unwrap().unwrap();
+        assert_eq!(store.0.lock().unwrap()["server"], "other:80");
+        local.restore(1).await.unwrap();
     }
 
     #[tokio::test]
@@ -518,11 +593,11 @@ mod tests {
 
         connection_tx.send_replace(connected(proto::CoreState::Running, 2));
         settled(&mut state, true).await;
-        local.restore().await.unwrap();
+        local.restore(1).await.unwrap();
         assert_eq!(*store.0.lock().unwrap(), original);
         assert!(!path.exists());
         assert!(!state.borrow().as_ref().unwrap().settled);
         assert!(connection_tx.send(connected(proto::CoreState::Running, 3)).is_err());
-        local.restore().await.unwrap();
+        assert!(local.restore(1).await.is_err(), "nothing more once restored");
     }
 }

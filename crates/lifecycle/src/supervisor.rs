@@ -75,8 +75,9 @@ pub trait CoreProcess: Send + 'static {
 }
 
 /// Called before the core goes away and after it went away unexpectedly, so helperd restores the
-/// system proxy while the proxy port is still served when possible. `invocation_id` identifies the process
-/// going down; a later start always has a higher one.
+/// system proxy while the proxy port is still served when possible; again for the last process on
+/// a StopCore with none running. `invocation_id` identifies the process going down; a later start
+/// always has a higher one.
 pub trait Hooks: Send + 'static {
     fn core_going_down(&mut self, reason: DownReason, invocation_id: u64);
 }
@@ -294,7 +295,8 @@ impl Handle {
     }
 
     /// Stops the core and keeps the switches, for the GUI quitting; nothing starts again until the
-    /// next Apply. Resolves once the core is down and the hooks ran. A start in progress ends.
+    /// next Apply. Resolves once the core is down and the hooks ran, for the last core when none
+    /// was running. A start in progress ends.
     pub async fn stop_core(&self) -> Result<Status, Error> {
         self.call(|reply| Command::StopCore { reply }).await
     }
@@ -381,6 +383,8 @@ pub struct Supervisor<L: CoreLauncher, H> {
     failed: bool,
     /// StopCore calls answered once the core is down.
     stop_core_replies: Vec<oneshot::Sender<Status>>,
+    /// The hooks ran since the first StopCore not answered yet arrived.
+    down_since_stop_core: bool,
     /// Shutdown arrived (or every handle is gone).
     closing: bool,
     closed: Option<oneshot::Sender<()>>,
@@ -427,6 +431,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             running: None,
             failed: false,
             stop_core_replies: Vec::new(),
+            down_since_stop_core: false,
             closing: false,
             closed: None,
         };
@@ -477,6 +482,9 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 false
             }
             Command::StopCore { reply } => {
+                if self.stop_core_replies.is_empty() {
+                    self.down_since_stop_core = false;
+                }
                 self.suspended = true;
                 self.stop_core_replies.push(reply);
                 true
@@ -565,6 +573,11 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         }
         // Closing: the core stops next, and the state follows from that.
         if !self.closing {
+            // A StopCore with no core to stop runs the hooks again, so what they failed to put
+            // back for the last core is tried again.
+            if !self.stop_core_replies.is_empty() && !self.down_since_stop_core {
+                self.down(DownReason::Stop);
+            }
             self.settle(stopped);
         }
         for reply in self.stop_core_replies.drain(..) {
@@ -835,6 +848,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
     }
 
     fn down(&mut self, reason: DownReason) {
+        self.down_since_stop_core = true;
         let invocation_id = self.status.borrow().invocation_id;
         self.hooks.core_going_down(reason, invocation_id);
     }

@@ -17,9 +17,9 @@ service Helper {
   rpc OpenGuiSession(Empty) returns (stream Empty);
   // Stops the core and keeps the switches, for the GUI quitting with the core stopped. Nothing
   // starts again until the next Apply. Resolves once the core is down and helperd has restored
-  // the system proxy and removed the system DNS, or failed to (WatchSystemProxy reports it); a
-  // start in progress ends.
-  rpc StopCore(Empty) returns (Status);
+  // the system proxy and removed the system DNS, or failed to; with no core to stop, both are
+  // tried again for the last one. A start in progress ends.
+  rpc StopCore(Empty) returns (StopCoreReply);
   // The current status, then the latest one whenever it changes; changes in quick succession
   // may arrive as only the last.
   rpc WatchStatus(Empty) returns (stream Status);
@@ -165,6 +165,21 @@ message Status {
   uint64 switch_request_count = 16;
   // Set while FAILED.
   FailureReason failure_reason = 17;
+  // The last attempt to set or remove the system DNS for the tun inbound failed (macOS); tried
+  // again with the next status and every few seconds.
+  optional SystemDnsFailure system_dns_failure = 18;
+}
+
+message SystemDnsFailure {
+  // Removing failed: the system DNS points at a core that went down.
+  bool removing = 1;
+  string error = 2;
+}
+
+message StopCoreReply {
+  Status status = 1;
+  // As the stop left it; unset where helperd leaves the system proxy alone (Windows).
+  optional SystemProxyState system_proxy = 2;
 }
 
 message TunStatus {

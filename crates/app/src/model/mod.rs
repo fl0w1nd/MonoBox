@@ -347,7 +347,12 @@ impl Model {
     /// What the tray icon shows.
     pub fn tray_icon(&self) -> app_state::tray::IconState {
         let (_, health) = app_state::helper::status_line(&self.connection);
-        app_state::tray::IconState::new(health, self.is_starting_or_running(), self.system_proxy_status().problem())
+        app_state::tray::IconState::new(health, self.is_starting_or_running(), self.system_proxy_status().problem() || self.status().is_some_and(|s| s.system_dns_failure.is_some()))
+    }
+
+    /// What the tun switch shows of the system DNS helperd sets.
+    pub fn system_dns_problem(&self) -> Option<String> {
+        app_state::tun_switch::system_dns_problem(self.status()?.system_dns_failure.as_ref())
     }
 
     /// What the system proxy switch shows.

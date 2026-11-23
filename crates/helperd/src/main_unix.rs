@@ -194,7 +194,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     // leaves it open.
     let record = EventLog::open(args.state_dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
     let recording = [events::follow_core(record.clone(), core.status()), events::follow_system_proxy(record.clone(), proxy.state())];
-    let service = HelperService { core: core.clone(), proxy: Some(proxy.state()), executable_sha256, events: record.subscribe() };
+    let service = HelperService { core: core.clone(), proxy: Some(proxy.state()), dns: Some(dns.failure()), executable_sha256, events: record.subscribe() };
     let server = tonic::transport::Server::builder()
         .add_service(service.into_server())
         .serve_with_incoming(incoming(listener, args.uid));
@@ -327,7 +327,6 @@ mod tests {
             Controller::<Proxies, _, _>::new(&mut store, JsonFile::new(&path))
                 .enable(&ProxySpec::mixed(2080))
                 .unwrap();
-            let bytes = std::fs::read(&path).unwrap();
             let applied = store.dict.clone();
             store.fail = fail;
             assert_eq!(
@@ -340,7 +339,9 @@ mod tests {
             );
             assert_eq!(path.exists(), fail);
             if fail {
-                assert_eq!(std::fs::read(&path).unwrap(), bytes);
+                // Kept, with the original pending so the next restore writes it again.
+                let journal: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                assert_eq!(journal["entries"][0]["pending"], serde_json::json!([{}]));
                 assert_eq!(store.dict, applied);
             } else {
                 assert_eq!(store.dict, Dict::new());

@@ -745,6 +745,10 @@ async fn stop_core_stops_the_core_and_keeps_the_switches_until_the_next_apply() 
     assert_eq!(h.downs.take(), [DownReason::Stop]);
     assert_eq!(h.saved(), Some(PROXY));
 
+    // Another StopCore runs the hooks again for the last core.
+    assert_eq!(h.handle.stop_core().await.unwrap().state, CoreState::Stopped);
+    assert_eq!(h.downs.take_with_generations(), [(DownReason::Stop, 1)]);
+
     // The owner's return starts nothing while suspended.
     h.handle.set_user_session_active(false).await.unwrap();
     h.handle.set_user_session_active(true).await.unwrap();
@@ -833,7 +837,7 @@ async fn a_replacement_abandoned_before_its_spawn_restores_the_system_settings_b
     let status = h.handle.stop_core().await.unwrap();
     assert_eq!(status.state, CoreState::Stopped);
     assert_eq!(h.fake.spawned(), 1);
-    assert!(h.downs.take().is_empty());
+    assert_eq!(h.downs.take(), [DownReason::Stop], "run again for the last core");
 }
 
 #[tokio::test(start_paused = true)]

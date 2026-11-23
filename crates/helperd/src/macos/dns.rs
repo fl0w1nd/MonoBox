@@ -36,15 +36,16 @@ impl DefaultResolver for DynamicStoreResolver {
             (CFString::new("SupplementalMatchDomains"), CFArray::from_CFTypes(&[CFString::new("")]).as_CFType()),
         ]);
         if !self.0.set(KEY, value.into_untyped()) {
-            return Err("SCDynamicStoreSetValue failed".into());
+            return Err(super::sc_error("SCDynamicStoreSetValue"));
         }
         flush_dns_caches();
         Ok(())
     }
 
+    /// A key that is already gone counts as removed.
     fn remove(&mut self) -> Result<(), String> {
-        if !self.0.remove(KEY) {
-            return Err("SCDynamicStoreRemoveValue failed".into());
+        if !self.0.remove(KEY) && super::sc_status() != super::SC_STATUS_NO_KEY {
+            return Err(super::sc_error("SCDynamicStoreRemoveValue"));
         }
         flush_dns_caches();
         Ok(())

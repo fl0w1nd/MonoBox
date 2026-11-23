@@ -49,6 +49,10 @@ pub enum ErrorKind {
     NotShipped,
     /// The request was for a core session that is no longer the connected one; it did not run.
     Superseded,
+    /// Restoring the system proxy after the core stopped failed.
+    SystemProxyNotRestored,
+    /// Removing the system DNS set for the core failed after it stopped.
+    SystemDnsNotRestored,
     Other,
 }
 
@@ -104,6 +108,8 @@ impl Error {
             K::Incomplete => "文件不完整".into(),
             K::NotShipped => crate::installer::NOT_SHIPPED.into(),
             K::Superseded => "核心已更换".into(),
+            K::SystemProxyNotRestored => "系统代理未能恢复".into(),
+            K::SystemDnsNotRestored => "系统 DNS 未能恢复".into(),
             K::Other => return None,
         })
     }
@@ -190,6 +196,8 @@ impl fmt::Display for Error {
             K::Incomplete => f.write_str("incomplete file"),
             K::NotShipped => f.write_str("the helper is not shipped with this build"),
             K::Superseded => f.write_str("the core session changed"),
+            K::SystemProxyNotRestored => f.write_str("the system proxy was not restored"),
+            K::SystemDnsNotRestored => f.write_str("the system DNS was not restored"),
             K::Other => f.write_str("error"),
         }
     }

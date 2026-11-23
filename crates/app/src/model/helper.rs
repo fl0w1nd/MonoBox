@@ -78,14 +78,8 @@ impl Model {
         self.message = None;
         cx.notify();
         let call = self.helper.stop_core();
-        let restore = self.helper.restore_system_proxy();
         cx.spawn(async move |this, cx| {
             let result = call.await;
-            if result.is_ok()
-                && let Err(error) = restore.await
-            {
-                tracing::error!(%error, "restoring system proxy before quit failed");
-            }
             this.update(cx, |m, cx| match result {
                 Ok(_) => crate::quit_app(cx),
                 Err(error) => {

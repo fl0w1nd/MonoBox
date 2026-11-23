@@ -92,7 +92,12 @@ enum Command {
     Switch { system_proxy: Option<bool>, tun: Option<bool>, reply: oneshot::Sender<Result<(), Error>> },
     ResetFailed { reply: oneshot::Sender<Result<(), Error>> },
     Clean { stop: bool, reply: oneshot::Sender<Result<proto::WorkingDirectory, Error>> },
-    StopCore { reply: oneshot::Sender<Result<(), Error>> },
+    StopCore {
+        /// Restores the system proxy this process sets, once the core is down.
+        #[cfg(windows)]
+        local_proxy: crate::system_proxy::LocalProxy,
+        reply: oneshot::Sender<Result<(), Error>>,
+    },
 }
 
 pub struct Helper {
@@ -187,18 +192,16 @@ impl Helper {
     }
 
     /// Stops the core and keeps the switches, for quitting; resolves once the core is down and
-    /// helperd has restored its system settings or failed to. Queued behind the requests before
-    /// it, and fails if not connected when its turn comes. Nothing is sent after it succeeds.
+    /// the system proxy and DNS are restored: by helperd, and on Windows the system proxy here. A
+    /// restore that failed fails it, and the next one tries again. Queued behind the requests
+    /// before it, and fails if not connected when its turn comes. Nothing is sent after it
+    /// succeeds.
     pub fn stop_core(&self) -> impl Future<Output = Result<(), Error>> + 'static {
-        self.command(|reply| Command::StopCore { reply })
-    }
-
-    /// Restores the user-session system proxy before the GUI quits.
-    pub fn restore_system_proxy(&self) -> impl Future<Output = Result<(), Error>> + 'static {
-        #[cfg(windows)]
-        return self.local_proxy.restore();
-        #[cfg(not(windows))]
-        return async { Ok(()) };
+        self.command(|reply| Command::StopCore {
+            #[cfg(windows)]
+            local_proxy: self.local_proxy.clone(),
+            reply,
+        })
     }
 
     /// Leaves the user-session system proxy as it is before the GUI quits, with its events
@@ -460,11 +463,26 @@ async fn write(client: Option<Client>, command: Command) -> bool {
             .await;
             let _ = reply.send(result);
         }
-        Command::StopCore { reply } => {
-            let result = match client {
-                Some(mut client) => client.stop_core(Empty {}).await.map(drop).map_err(rpc),
-                None => Err(not_connected()),
-            };
+        Command::StopCore {
+            #[cfg(windows)]
+            local_proxy,
+            reply,
+        } => {
+            let result = async {
+                let mut client = client.ok_or_else(not_connected)?;
+                let stopped = client.stop_core(Empty {}).await.map_err(rpc)?.into_inner();
+                if let Some(error) = stopped.system_proxy.map(|p| p.error).filter(|e| !e.is_empty()) {
+                    return Err(Error::new(ErrorKind::SystemProxyNotRestored, error));
+                }
+                let status = stopped.status.unwrap_or_default();
+                if let Some(dns) = status.system_dns_failure.filter(|dns| dns.removing) {
+                    return Err(Error::new(ErrorKind::SystemDnsNotRestored, dns.error));
+                }
+                #[cfg(windows)]
+                local_proxy.restore(status.invocation_id).await?;
+                Ok(())
+            }
+            .await;
             let sealed = result.is_ok();
             let _ = reply.send(result);
             return sealed;

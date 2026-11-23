@@ -8,7 +8,6 @@
 //! Every call opens a fresh session: SCPreferences caches the plist, and a stale session cannot
 //! be locked.
 
-use std::ffi::{CStr, c_char, c_int};
 
 use lifecycle::service_settings::{Dict, NetworkService, SettingsStore, StoreError};
 use serde_json::{Map, Number, Value};
@@ -31,22 +30,10 @@ unsafe extern "C" {
     fn SCPreferencesPathGetValue(prefs: SCPreferencesRef, path: CFStringRef) -> CFDictionaryRef;
     fn SCPreferencesPathSetValue(prefs: SCPreferencesRef, path: CFStringRef, value: CFDictionaryRef) -> Boolean;
     fn SCPreferencesPathRemoveValue(prefs: SCPreferencesRef, path: CFStringRef) -> Boolean;
-    fn SCError() -> c_int;
-    fn SCErrorString(status: c_int) -> *const c_char;
-}
-
-/// The last SystemConfiguration error, as "`what` failed: message (code)".
-fn sc_error(what: &str) -> StoreError {
-    // SAFETY: SCErrorString returns a static C string for any status.
-    let (code, message) = unsafe {
-        let code = SCError();
-        (code, CStr::from_ptr(SCErrorString(code)).to_string_lossy().into_owned())
-    };
-    format!("{what} failed: {message} ({code})").into()
 }
 
 fn sc_ok(ok: Boolean, what: &str) -> Result<(), StoreError> {
-    if ok != 0 { Ok(()) } else { Err(sc_error(what)) }
+    if ok != 0 { Ok(()) } else { Err(super::sc_error(what).into()) }
 }
 
 struct Session(SCPreferences);
@@ -57,7 +44,7 @@ impl Session {
         // SAFETY: Create returns a +1 reference (or NULL), owned by SCPreferences from here on.
         let prefs = unsafe { SCPreferencesCreate(kCFAllocatorDefault, name.as_concrete_TypeRef(), std::ptr::null()) };
         if prefs.is_null() {
-            return Err(sc_error("SCPreferencesCreate"));
+            return Err(super::sc_error("SCPreferencesCreate").into());
         }
         Ok(Self(unsafe { SCPreferences::wrap_under_create_rule(prefs) }))
     }

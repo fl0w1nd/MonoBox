@@ -81,6 +81,7 @@ fn serve(dir: &Path, socket: &Path, owner: u32, binary: PathBuf) -> (Store, Hand
     let service = HelperService {
         core: core.clone(),
         proxy: Some(proxy.state()),
+        dns: None,
         executable_sha256: "build".into(),
         events: record.subscribe(),
     }
@@ -213,7 +214,9 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     eventually("proxy applied again", || store.http_port() == Some(preferred.into())).await;
 
     // StopCore (the GUI quitting) stops it again and keeps the switches.
-    let suspended = client.stop_core(proto::Empty {}).await.unwrap().into_inner();
+    let reply = client.stop_core(proto::Empty {}).await.unwrap().into_inner();
+    assert_eq!(reply.system_proxy.as_ref().map(|p| p.error.as_str()), Some(""), "restored without error");
+    let suspended = reply.status.unwrap();
     assert_eq!(suspended.state(), CoreState::Stopped);
     assert_eq!(suspended.desired_switches, Some(proto::Switches { system_proxy: true, tun: false }));
     assert_eq!(store.http_port(), None, "restored before StopCore returned");

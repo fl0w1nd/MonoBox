@@ -176,7 +176,7 @@ pub async fn run(
     // leaves it open.
     let record = EventLog::open(args.state_dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
     let recording = events::follow_core(record.clone(), core.status());
-    let service = HelperService { core: core.clone(), proxy: None, executable_sha256, events: record.subscribe() };
+    let service = HelperService { core: core.clone(), proxy: None, dns: None, executable_sha256, events: record.subscribe() };
     let server = tonic::transport::Server::builder().add_service(service.into_server()).serve_with_incoming(incoming);
     tracing::info!(pipe = %args.pipe.display(), "listening");
     ready();

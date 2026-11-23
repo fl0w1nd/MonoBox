@@ -48,10 +48,13 @@ impl Setting for WinInet {
     fn restore_target(original: &Dict, spec: &ProxySpec) -> Dict {
         let mut target = original.clone();
         let endpoint = format!("127.0.0.1:{}", spec.port);
-        if original.get(SERVER).and_then(Value::as_str).is_some_and(|server| {
-            server.split(';').any(|part| part.trim().rsplit_once('=').map_or(part.trim(), |(_, value)| value.trim()) == endpoint)
-        }) {
-            target.insert(FLAGS.into(), DIRECT.into());
+        let flags = original.get(FLAGS).and_then(Value::as_u64).unwrap_or(0);
+        if flags & u64::from(PROXY) != 0
+            && original.get(SERVER).and_then(Value::as_str).is_some_and(|server| {
+                server.split(';').any(|part| part.trim().rsplit_once('=').map_or(part.trim(), |(_, value)| value.trim()) == endpoint)
+            })
+        {
+            target.insert(FLAGS.into(), (flags & !u64::from(PROXY) | u64::from(DIRECT)).into());
             target.insert(SERVER.into(), "".into());
         }
         target
@@ -136,5 +139,17 @@ mod tests {
         assert_eq!(store.dict("")[FLAGS], DIRECT);
         assert_eq!(store.dict("")[SERVER], "");
         assert!(journal.0.is_none());
+    }
+
+    #[test]
+    fn a_self_proxy_switched_to_pac_is_left_as_it_is() {
+        let mut store = FakeStore::with(&[("", "局域网", json!({"flags":3,"server":"127.0.0.1:2080","bypass":""}))]);
+        let mut journal = MemJournal::default();
+        Controller::<WinInet, _, _>::new(&mut store, &mut journal).enable(&ProxySpec { port: 2080 }).unwrap();
+        store.set("", FLAGS, json!(5));
+        Controller::<WinInet, _, _>::new(&mut store, &mut journal).restore().unwrap();
+        assert_eq!(store.dict("")[FLAGS], 5);
+        assert_eq!(store.dict("")[SERVER], "127.0.0.1:2080");
+        assert_eq!(store.dict("")[BYPASS], "");
     }
 }
