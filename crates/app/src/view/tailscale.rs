@@ -288,8 +288,13 @@ impl TailscaleView {
     fn pick_files(&mut self, stable_id: String, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("发送".into()) });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else { return };
-            this.update(cx, |this, cx| this.send(&stable_id, paths, cx)).ok();
+            let answer = crate::model::dialog_answer(paths, cx).await;
+            this.update(cx, |this, cx| match answer {
+                Ok(Some(paths)) => this.send(&stable_id, paths, cx),
+                Ok(None) => {}
+                Err(error) => this.model.update(cx, |m, cx| m.show_error("发送", error, cx)),
+            })
+            .ok();
         })
         .detach();
     }
@@ -308,8 +313,13 @@ impl TailscaleView {
         let path = cx.prompt_for_new_path(&paths::downloads(), Some(name));
         let name = name.to_owned();
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = path.await else { return };
-            this.update(cx, |this, cx| this.download(&name, path, false, cx)).ok();
+            let answer = crate::model::dialog_answer(path, cx).await;
+            this.update(cx, |this, cx| match answer {
+                Ok(Some(path)) => this.download(&name, path, false, cx),
+                Ok(None) => {}
+                Err(error) => this.model.update(cx, |m, cx| m.show_error(format!("保存 {name}"), error, cx)),
+            })
+            .ok();
         })
         .detach();
     }

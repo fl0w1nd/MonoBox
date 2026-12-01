@@ -385,11 +385,11 @@ impl LogsView {
         let path = cx.prompt_for_new_path(&app_state::paths::downloads(), Some(&name));
         let model = self.model.clone();
         cx.spawn(async move |_, cx| {
-            let path = match path.await {
-                Ok(Ok(Some(path))) => path,
-                Ok(Ok(None)) | Err(_) => return,
-                Ok(Err(error)) => {
-                    model.update(cx, |m, cx| m.show_error("导出", app_state::Error::other(error.to_string()), cx));
+            let path = match crate::model::dialog_answer(path, cx).await {
+                Ok(Some(path)) => path,
+                Ok(None) => return,
+                Err(error) => {
+                    model.update(cx, |m, cx| m.show_error("导出", error, cx));
                     return;
                 }
             };

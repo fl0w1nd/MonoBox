@@ -103,8 +103,13 @@ impl Model {
             prompt: Some("导入".into()),
         });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else { return };
-            this.update(cx, |m, cx| m.import_paths(paths, cx)).ok();
+            let answer = super::dialog_answer(paths, cx).await;
+            this.update(cx, |m, cx| match answer {
+                Ok(Some(paths)) => m.import_paths(paths, cx),
+                Ok(None) => {}
+                Err(error) => m.show_error("导入", error, cx),
+            })
+            .ok();
         })
         .detach();
     }
@@ -413,7 +418,14 @@ impl Model {
         let (Some(profile), Ok(content)) = (self.profile(id), self.profiles.read(id)) else { return };
         let path = cx.prompt_for_new_path(&paths::downloads(), Some(&format!("{}.json", profile.name)));
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = path.await else { return };
+            let path = match super::dialog_answer(path, cx).await {
+                Ok(Some(path)) => path,
+                Ok(None) => return,
+                Err(error) => {
+                    this.update(cx, |m, cx| m.show_error("导出", error, cx)).ok();
+                    return;
+                }
+            };
             let result = std::fs::write(&path, content);
             this.update(cx, |m, cx| {
                 if let Err(error) = result {

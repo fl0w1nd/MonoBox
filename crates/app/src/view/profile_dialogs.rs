@@ -208,7 +208,15 @@ impl ProfileForm {
     fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("选择".into()) });
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(mut paths))) = paths.await else { return };
+            let mut paths = match crate::model::dialog_answer(paths, cx).await {
+                Ok(Some(paths)) => paths,
+                Ok(None) => return,
+                Err(error) => {
+                    tracing::warn!(%error, "choosing a profile file");
+                    this.update(cx, |this, cx| this.show_error(format!("选择文件失败：{}", error.text()).into(), cx)).ok();
+                    return;
+                }
+            };
             let Some(path) = paths.pop() else { return };
             this.update(cx, |this, cx| {
                 this.file = Some(path);

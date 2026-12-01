@@ -506,6 +506,26 @@ impl Model {
     }
 }
 
+/// What a file dialog answers: the pick, or `None` when it was cancelled or went away. A dialog
+/// the system could not show is an error; one that ended because the main window closed (on
+/// Windows, the window owns it) is a cancellation.
+pub async fn dialog_answer<T, E: std::fmt::Display, C>(
+    answer: impl Future<Output = Result<Result<Option<T>, E>, C>>,
+    cx: &gpui_kit::AsyncApp,
+) -> Result<Option<T>, Error> {
+    let answer = answer.await;
+    let window_open = cx.update(|cx| crate::main_window(cx).is_some());
+    dialog_pick(answer, window_open)
+}
+
+fn dialog_pick<T, E: std::fmt::Display, C>(answer: Result<Result<Option<T>, E>, C>, window_open: bool) -> Result<Option<T>, Error> {
+    match answer {
+        Ok(Ok(pick)) => Ok(pick),
+        Ok(Err(error)) if window_open => Err(Error::other(error.to_string())),
+        Ok(Err(_)) | Err(_) => Ok(None),
+    }
+}
+
 fn hash(text: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -547,4 +567,20 @@ fn mirror<T: Clone + Send + Sync + 'static>(
 /// `port`, or `default` for 0.
 fn or(port: u16, default: u16) -> u16 {
     if port == 0 { default } else { port }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dialog_that_failed_is_an_error_and_a_cancelled_one_is_nothing() {
+        type Answer = Result<Result<Option<u8>, &'static str>, ()>;
+        assert_eq!(dialog_pick(Answer::Ok(Ok(Some(1))), true).unwrap(), Some(1));
+        assert_eq!(dialog_pick(Answer::Ok(Ok(None)), true).unwrap(), None);
+        assert_eq!(dialog_pick(Answer::Err(()), true).unwrap(), None);
+        assert_eq!(dialog_pick(Answer::Ok(Err("COM failure")), true).unwrap_err().text(), "COM failure");
+        // Its window closed.
+        assert_eq!(dialog_pick(Answer::Ok(Err("dialog owner has closed")), false).unwrap(), None);
+    }
 }
