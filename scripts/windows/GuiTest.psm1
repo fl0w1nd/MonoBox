@@ -2,12 +2,13 @@
 # coordinate clicks only as a fallback. Windows PowerShell 5.1; keep this file ASCII.
 #
 #   Import-Module .\scripts\windows\GuiTest.psm1 -Force
-#   $app = Start-TestApp .\target\x86_64-pc-windows-msvc\release\gpui-hello.exe
-#   Show-UiaTree $app.Window
-#   Find-UiaElement $app.Window -ControlType Button -NameLike 'Clicked*' | Invoke-UiaElement
-#   Find-UiaElement $app.Window -Name 'Clicked 1 times' -TimeoutMs 3000   # read back
+#   $app = Start-TestApp .\target\x86_64-pc-windows-msvc\debug\gpui-box\gpui-box.exe
+#   Show-UiaTree $app.Window                                    # control types and names
+#   $e = Find-UiaElement $app.Window -ControlType <type> -Name <name>
+#   $e | Invoke-UiaElement
+#   $e | Get-UiaState                                           # read back
 #   Save-Screenshot -Element $app.Window -Name after-click
-#   Stop-TestApp gpui-hello
+#   Stop-TestApp gpui-box
 #
 # Must run in the interactive desktop session; ssh sessions are in session 0 and see no windows.
 # GPUI elements only reach the UIA tree with .role() and .aria_label().
@@ -33,7 +34,12 @@ $script:ShotDir = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\target\
 # ------------------------------------------------------------------ app lifecycle
 
 function Start-TestApp {
-    <# Copies the exe to C:\test\<name>\, starts it with stdout/stderr logged there, and waits for its window. #>
+    <#
+      Copies the exe, and the helper\ directory beside it when there is one, to C:\test\<name>\,
+      starts it with stdout/stderr logged there, and waits for its window. Throws when a process of
+      the same name runs elsewhere in this session: gpui-box allows one instance per login session,
+      and a second one hands over to it and exits.
+    #>
     param(
         [Parameter(Mandatory)][string]$Exe,
         [string[]]$ArgumentList,
@@ -42,9 +48,17 @@ function Start-TestApp {
     )
     $name = [IO.Path]::GetFileNameWithoutExtension($Exe)
     Stop-TestApp $name
+    $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+    $running = @(Get-Process $name -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session })
+    if ($running) {
+        throw ("$name is already running in this session: {0}" -f (($running | ForEach-Object { "pid $($_.Id) $($_.Path)" }) -join '; '))
+    }
     $dir = Join-Path $script:TestRoot $name
     New-Item -ItemType Directory -Force $dir | Out-Null
     Copy-Item $Exe (Join-Path $dir "$name.exe") -Force
+    Remove-Item (Join-Path $dir 'helper') -Recurse -Force -ErrorAction SilentlyContinue
+    $helper = Join-Path (Split-Path -Parent (Resolve-Path $Exe).Path) 'helper'
+    if (Test-Path $helper -PathType Container) { Copy-Item $helper $dir -Recurse -Force }
     foreach ($k in $Environment.Keys) { Set-Item "env:$k" $Environment[$k] }
     $start = @{
         FilePath = Join-Path $dir "$name.exe"; WorkingDirectory = $dir; PassThru = $true
@@ -61,8 +75,12 @@ function Start-TestApp {
 }
 
 function Stop-TestApp {
+    <# Ends the processes named <name> that run from C:\test\<name>\. #>
     param([Parameter(Mandatory)][string]$Name)
-    Get-Process $Name -ErrorAction SilentlyContinue | Stop-Process -Force
+    $dir = (Join-Path $script:TestRoot $Name) + '\'
+    Get-Process $Name -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and $_.Path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) } |
+        Stop-Process -Force
     Start-Sleep -Milliseconds 200
 }
 
