@@ -1,15 +1,15 @@
-# GUI verification helpers for the Windows VM: UI Automation first, screenshots second,
+# GUI verification helpers for Windows: UI Automation first, screenshots second,
 # coordinate clicks only as a fallback. Windows PowerShell 5.1; keep this file ASCII.
 #
-#   Import-Module \\Mac\Home\Documents\Project\gpui-box\scripts\windows\GuiTest.psm1 -Force
-#   $app = Start-TestApp \\Mac\Home\...\release\gpui-hello.exe
+#   Import-Module .\scripts\windows\GuiTest.psm1 -Force
+#   $app = Start-TestApp .\target\x86_64-pc-windows-msvc\release\gpui-hello.exe
 #   Show-UiaTree $app.Window
 #   Find-UiaElement $app.Window -ControlType Button -NameLike 'Clicked*' | Invoke-UiaElement
 #   Find-UiaElement $app.Window -Name 'Clicked 1 times' -TimeoutMs 3000   # read back
 #   Save-Screenshot -Element $app.Window -Name after-click
 #   Stop-TestApp gpui-hello
 #
-# Must run in the interactive desktop session (the app-server started from the desktop does).
+# Must run in the interactive desktop session; ssh sessions are in session 0 and see no windows.
 # GPUI elements only reach the UIA tree with .role() and .aria_label().
 
 $ErrorActionPreference = 'Stop'
@@ -28,7 +28,7 @@ if (-not [GuiTest.Native]::SetProcessDpiAwarenessContext([IntPtr]::new(-4))) { [
 
 $script:AE = [System.Windows.Automation.AutomationElement]
 $script:TestRoot = 'C:\test'
-$script:ShotDir = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\target\shots'))   # on the \\Mac share, so the Mac sees it
+$script:ShotDir = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\target\shots'))
 
 # ------------------------------------------------------------------ app lifecycle
 
@@ -235,7 +235,7 @@ function Send-Keys {
 function Save-Screenshot {
     <#
       A PNG of the whole desktop, or of -Element's rectangle, in physical pixels. Saved as
-      target\shots\<Name>.png in the repo (seen on the Mac), or at -Path. Returns the path.
+      target\shots\<Name>.png in the repo, or at -Path. Returns the path.
     #>
     param([string]$Name = (Get-Date -Format 'HHmmss'), [string]$Path, $Element)
     if (-not $Path) {

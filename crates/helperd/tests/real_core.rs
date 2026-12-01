@@ -21,8 +21,10 @@ fn binary() -> Option<PathBuf> {
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             if cfg!(windows) {
+                // `<repository>\target\<triple>\<profile>\deps\<test>.exe`
                 let exe = std::env::current_exe().unwrap();
-                exe.ancestors().nth(5).expect("repository above target").join(".cache/bin/aarch64-pc-windows-msvc/sing-box.exe")
+                let triple = exe.ancestors().nth(3).and_then(|p| p.file_name()).expect("target triple directory");
+                exe.ancestors().nth(5).expect("repository above target").join(".cache/bin").join(triple).join("sing-box.exe")
             } else {
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.cache/bin/sing-box")
             }

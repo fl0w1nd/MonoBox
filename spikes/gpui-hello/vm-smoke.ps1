@@ -1,9 +1,9 @@
-# Smoke test of scripts/windows/GuiTest.psm1 against the release gpui-hello, run on the VM:
+# Smoke test of scripts/windows/GuiTest.psm1 against the release gpui-hello, run on Windows:
 # start it, dump its UIA tree, click the button twice through UIA and once with the mouse, read the label back, screenshot.
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot '..\..\scripts\windows\GuiTest.psm1') -Force
 
-$app = Start-TestApp (Join-Path $PSScriptRoot 'target\aarch64-pc-windows-msvc\release\gpui-hello.exe') -Environment @{ RUST_LOG = 'info' }
+$app = Start-TestApp (Join-Path $PSScriptRoot 'target\x86_64-pc-windows-msvc\release\gpui-hello.exe') -Environment @{ RUST_LOG = 'info' }
 "started pid=$($app.Pid)"
 '--- tree:'
 Show-UiaTree $app.Window

@@ -1,6 +1,6 @@
 //! The helperd binary on Windows in the foreground (`run`), as the SCM runs it minus LocalSystem:
-//! its own pipe and directories. Needs `.cache\bin\aarch64-pc-windows-msvc\sing-box.exe` beside the
-//! target directory (or `SING_BOX_BIN`); skipped otherwise.
+//! its own pipe and directories. Needs `.cache\bin\<triple>\sing-box.exe` beside the target
+//! directory (or `SING_BOX_BIN`); skipped otherwise.
 
 #![cfg(windows)]
 
@@ -21,7 +21,8 @@ fn profile_dir() -> PathBuf {
 
 fn core() -> Option<PathBuf> {
     let path = std::env::var_os("SING_BOX_BIN").map(PathBuf::from).unwrap_or_else(|| {
-        profile_dir().join(r"..\..\..\.cache\bin\aarch64-pc-windows-msvc\sing-box.exe")
+        let triple = profile_dir().parent().unwrap().to_owned();
+        triple.join(r"..\..\.cache\bin").join(triple.file_name().unwrap()).join("sing-box.exe")
     });
     path.exists().then_some(path)
 }

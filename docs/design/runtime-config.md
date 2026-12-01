@@ -27,7 +27,7 @@ helperd 不直接运行用户的配置，而是运行由 `rewrite::apply`（`cra
 
 ### Windows
 
-- Windows ARM64 的核心内嵌 Wintun，不随包提供 `wintun.dll`。
+- Windows 的核心内嵌 Wintun，不随包提供 `wintun.dll`。
 - GUI 与 helperd 不写 Windows 的系统 DNS，也不修改物理网卡的 DNS；tun 网卡的 DNS 由核心设置。
 - `strict_route` 在 Windows 上生效，macOS 核心不使用。开启时核心在 Windows 10 及以上添加 WFP 规则；只有 `dns_mode=hijack` 时才阻断其他接口的 53 端口，防止多宿主 DNS 泄露。
 - 核心进程结束（含强制结束）时，Wintun 设备与 WFP 动态会话随之撤销，因此 Job Object 结束核心不会遗留 tun 路由与过滤规则。唯一例外是核心在自动路由期间关闭的其他接口的 `WeakHostSend`：只在正常停止时恢复。
