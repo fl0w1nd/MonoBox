@@ -103,7 +103,7 @@ fn facts(inbound: &Inbound) -> TunFacts {
 
 /// The address after the first IPv4 and after the first IPv6 address, where the prefix has room
 /// for it: the addresses the core answers DNS on.
-pub fn dns_address(address: &[String]) -> Vec<String> {
+fn dns_address(address: &[String]) -> Vec<String> {
     let prefixes: Vec<(IpAddr, u8)> = address.iter().filter_map(|text| prefix(text)).collect();
     let first = |v4: bool| prefixes.iter().find(|(address, _)| address.is_ipv4() == v4);
     [first(true), first(false)].into_iter().flatten().filter_map(|&(address, length)| next_in(address, length)).map(|a| a.to_string()).collect()

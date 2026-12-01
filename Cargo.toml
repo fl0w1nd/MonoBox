@@ -1,8 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-# The spike carries its own [patch] for the vendored gpui-pre-windows.
-exclude = ["spikes", "vendor"]
+exclude = ["vendor"]
 
 [workspace.package]
 edition = "2024"

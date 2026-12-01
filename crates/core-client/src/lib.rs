@@ -38,14 +38,8 @@ impl Interceptor for Bearer {
 pub type Client = StartedServiceClient<InterceptedService<Channel, Bearer>>;
 pub type ExtendedClient = ExtendedServiceClient<InterceptedService<Channel, Bearer>>;
 
-/// Connects to the core's API on `127.0.0.1:<port>`. Requests have no deadline, since the
-/// subscriptions are streams that last as long as the core.
-pub async fn connect(port: u16, secret: &str, connect_timeout: Duration) -> Result<Client, Error> {
-    let endpoint = endpoint(port)?.connect_timeout(connect_timeout);
-    client(endpoint, secret).await
-}
-
-/// Connects both services on one channel with the same Bearer secret.
+/// Connects both services on `127.0.0.1:<port>`, on one channel with the same Bearer secret.
+/// Requests have no deadline, since the subscriptions are streams that last as long as the core.
 pub async fn connect_services(port: u16, secret: &str, connect_timeout: Duration) -> Result<(Client, ExtendedClient), Error> {
     let endpoint = endpoint(port)?.connect_timeout(connect_timeout);
     let (channel, bearer) = transport(endpoint, secret).await?;
