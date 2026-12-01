@@ -33,6 +33,9 @@ pub struct Model {
     profiles: Profiles,
     downloader: Downloader,
     pub settings: Settings,
+    /// `settings.json` could not be read or is not a JSON object: the defaults are in use, the
+    /// file is left as it is and nothing is saved over it until the next launch. Shown until then.
+    pub settings_error: Option<Error>,
     /// This computer's interface addresses ([`app_state::paths::interface_addresses`]); refreshed
     /// every ten seconds.
     interface_addresses: Vec<app_state::paths::InterfaceAddress>,
@@ -219,10 +222,21 @@ impl Model {
             }
             m.tailscale = t;
         });
-        let settings = profiles.settings().unwrap_or_else(|error| {
-            tracing::warn!(%error, "settings not readable; using the defaults");
-            Settings::default()
-        });
+        let (settings, settings_error) = match profiles.settings() {
+            Ok(loaded) => {
+                for field in &loaded.defaulted {
+                    tracing::warn!(%field, "settings field not readable; using its default");
+                }
+                (loaded.settings, None)
+            }
+            Err(error) => {
+                match &error {
+                    app_state::profiles::Error::MalformedSettings { .. } => tracing::error!(%error, "settings file malformed; using the defaults, not saving over it"),
+                    _ => tracing::error!(%error, "settings file not readable; using the defaults, not saving over it"),
+                }
+                (Settings::default(), Some(Error::from(error)))
+            }
+        };
         let mut model = Self {
             connection: helper.connection().borrow().clone(),
             proxy: None,
@@ -235,6 +249,7 @@ impl Model {
             profiles,
             downloader,
             settings,
+            settings_error,
             interface_addresses: app_state::paths::interface_addresses(),
             list: Vec::new(),
             quitting: false,
@@ -260,7 +275,7 @@ impl Model {
             last_panic: last_panic.and_then(app_state::last_panic::parse),
         };
         // Kept from the first launch on, so a dashboard keeps working across starts.
-        if model.settings.overrides.api.secret.is_empty() {
+        if model.settings_error.is_none() && model.settings.overrides.api.secret.is_empty() {
             model.update_settings(|s| s.overrides.api.secret = app_state::profiles::new_secret(), cx);
         }
         #[cfg(windows)]

@@ -698,9 +698,12 @@ impl MainView {
     }
 
     /// The last action's result, floating at the bottom right of the page.
-    /// A success goes away by itself; an error stays until closed.
+    /// A success goes away by itself; an error stays until closed. Above it, the settings file's
+    /// reading error, for as long as the app runs.
     fn toasts(&self, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> Option<impl IntoElement> {
-        m.message.as_ref()?;
+        if m.message.is_none() && m.settings_error.is_none() {
+            return None;
+        }
         let toast = |id: SharedString, text: SharedString, error: Option<&app_state::Error>, controls: Option<AnyElement>| {
             let (summary, detail): (Option<SharedString>, Option<SharedString>) =
                 error.map_or((None, None), |e| (e.summary().map(Into::into), e.detail().map(|d| d.to_owned().into())));
@@ -737,16 +740,23 @@ impl MainView {
                     |toast, delta| toast.top(px(8. * (1. - delta))).opacity(delta),
                 )
         };
+        // The error's own words, else the summary.
+        let copy = |id: &'static str, error: &app_state::Error| {
+            let copied = error.detail().map(str::to_owned).or_else(|| error.summary()).unwrap_or_default();
+            widgets::quiet_button(id, cx)
+                .xsmall()
+                .accessibility_label("复制")
+                .icon(Icon::new(AppIcon::Copy))
+                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone())))
+        };
+        let settings = m.settings_error.as_ref().map(|error| {
+            let controls = h_flex().flex_shrink_0().child(copy("toast-settings-copy", error)).into_any_element();
+            toast("toast-settings".into(), "读取设置失败".into(), Some(error), Some(controls))
+        });
         let message = m.message.as_ref().map(|msg| {
             let controls = msg.error.as_ref().map(|error| {
-                // The error's own words, else the summary.
-                let copied = error.detail().map(str::to_owned).or_else(|| error.summary()).unwrap_or_default();
+                let copy = copy("toast-copy", error);
                 let model = self.model.clone();
-                let copy = widgets::quiet_button("toast-copy", cx)
-                    .xsmall()
-                    .accessibility_label("复制")
-                    .icon(Icon::new(AppIcon::Copy))
-                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone())));
                 let close = widgets::quiet_button("toast-close", cx)
                     .xsmall()
                     .accessibility_label("关闭")
@@ -764,6 +774,7 @@ impl MainView {
                 .bottom_10()
                 .items_end()
                 .gap_2()
+                .children(settings)
                 .children(message),
         )
     }

@@ -61,8 +61,17 @@ impl Model {
     }
 
     /// Makes `change` to the settings once it is saved; a failed save is shown and changes
-    /// nothing. Whether the settings changed.
+    /// nothing. While the settings file could not be read, a change is not saved over it: the
+    /// reading error is shown and nothing changes. Whether the settings changed.
     pub(super) fn update_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) -> bool {
+        if let Some(error) = self.settings_error.clone() {
+            let mut changed = self.settings.clone();
+            change(&mut changed);
+            if changed != self.settings {
+                self.show_error("保存设置", error, cx);
+            }
+            return false;
+        }
         match self.profiles.update_settings(&self.settings, change) {
             Ok(Some(settings)) => {
                 self.settings = settings;

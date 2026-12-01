@@ -37,6 +37,8 @@ pub enum ErrorKind {
     InvalidProfile,
     /// Content that is not a JSON object.
     NotAProfile,
+    /// `settings.json` is not a JSON object.
+    MalformedSettings,
     /// `sing-box check` refused the content.
     CheckFailed,
     InvalidUrl,
@@ -99,6 +101,7 @@ impl Error {
             K::TooLarge => format!("配置超过 {} MiB", helper_api::MAX_CONFIG_BYTES >> 20),
             K::InvalidProfile => "无效的配置".into(),
             K::NotAProfile => "不是 sing-box 配置".into(),
+            K::MalformedSettings => "设置文件格式错误".into(),
             K::CheckFailed => "配置校验失败".into(),
             K::InvalidUrl => "无效的 URL".into(),
             K::NothingToSend => "没有可发送的文件".into(),
@@ -185,6 +188,7 @@ impl fmt::Display for Error {
             K::TooLarge => write!(f, "content over {} MiB", helper_api::MAX_CONFIG_BYTES >> 20),
             K::InvalidProfile => f.write_str("invalid configuration"),
             K::NotAProfile => f.write_str("not a sing-box configuration"),
+            K::MalformedSettings => f.write_str("the settings file is not a JSON object"),
             K::CheckFailed => f.write_str("sing-box check failed"),
             K::InvalidUrl => f.write_str("invalid URL"),
             K::NothingToSend => f.write_str("no regular files to send"),
