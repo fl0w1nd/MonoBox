@@ -641,9 +641,9 @@ fn profile_picker(model: &Entity<Model>, m: &Model, profile: &Profile, now: i64,
                 )
                 .into_any_element()
         },
-        move |value, _, cx| {
+        move |value, window, cx| {
             if let Ok(id) = value.parse() {
-                pick.update(cx, |m, cx| m.switch_profile(id, cx))
+                super::request_switch_profile(&pick, id, window, cx);
             }
         },
     )

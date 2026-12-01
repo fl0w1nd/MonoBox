@@ -481,7 +481,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
         .gap_3()
         .track_focus(&pick_focus)
         .cursor_pointer()
-        .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.switch_profile(id, cx)))
+        .on_click(move |_, window, cx| super::request_switch_profile(&model_, id, window, cx))
         .when(!profile.builtin, |el| {
             let dragged = DraggedProfile { id, index, profile: profile.clone() };
             el.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| DragPreview(dragged.profile.clone())))

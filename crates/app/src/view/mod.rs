@@ -36,9 +36,11 @@ use app_state::format;
 use app_state::core::connections::TopBy;
 use app_state::core::{Ends, Live};
 use app_state::helper::{Connection, Health};
+use app_state::profiles::ProfileId;
 use app_state::proxy_switch::SystemProxyStatus;
+use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, ThemeToken, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, ThemeToken, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, AppContext, ClipboardItem, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render,
@@ -421,17 +423,57 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
     theme.motion.distance_short = gpui_kit::rems(0.45);
 }
 
-/// The profile a switch starts the core with, as a field that opens the list of profiles. Picking one while the
-/// core runs switches to it.
+/// Selects profile `id` from the main window: directly while no core is up or on its way, after
+/// a confirmation otherwise, since the running core is replaced. The selected one is left alone.
+pub(crate) fn request_switch_profile(model: &Entity<Model>, id: ProfileId, window: &mut Window, cx: &mut gpui_kit::App) {
+    let m = model.read(cx);
+    if id == m.selected_profile_id() {
+        return;
+    }
+    let Some(name) = m.profile(id).map(|p| p.name.clone()) else { return };
+    if !m.is_starting_or_running() {
+        model.update(cx, |m, cx| m.switch_profile(id, cx));
+        return;
+    }
+    let model = model.clone();
+    window.open_alert_dialog(cx, move |alert, window, _| {
+        let model = model.clone();
+        alert
+            .confirm()
+            .margin_top(widgets::centered_top(window, widgets::ALERT_HEIGHT))
+            .entrance(DialogEntrance::FadeSlide)
+            .title(format!("是否切换到配置“{name}”"))
+            .description(
+                h_flex()
+                    .gap_1p5()
+                    .child(div().flex_shrink_0().text_color(widgets::fair_color()).child(Icon::new(AppIcon::Warning).size(px(14.))))
+                    .child("已有的连接会被中断"),
+            )
+            .ok_text("确定")
+            .cancel_text("取消")
+            .on_ok(move |_, _, cx| {
+                // Removed while the dialog was open: nothing to switch to.
+                model.update(cx, |m, cx| {
+                    if m.profile(id).is_some() {
+                        m.switch_profile(id, cx);
+                    }
+                });
+                true
+            })
+    });
+}
+
+/// The profile a switch starts the core with, as a field that opens the list of profiles. Picking one goes
+/// through [`request_switch_profile`].
 pub(crate) fn profile_picker(id: &'static str, model: &Entity<Model>, m: &Model, width: gpui_kit::Pixels) -> Picker {
     let current = m.selected_profile().map(|p| p.name.clone()).unwrap_or_default();
     let model = model.clone();
     Picker::new(
         id,
         move |open, cx| picker::field("配置", AppIcon::LocalProfile, current, open, cx).h(px(32.)).px_3().rounded(px(widgets::CONTROL_RADIUS)).into_any_element(),
-        move |value, _, cx| {
+        move |value, window, cx| {
             if let Ok(id) = value.parse() {
-                model.update(cx, |m, cx| m.switch_profile(id, cx))
+                request_switch_profile(&model, id, window, cx);
             }
         },
     )

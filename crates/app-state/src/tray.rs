@@ -24,6 +24,8 @@ pub struct Input<'a> {
     /// Traffic, modes and groups of the running core; empty while none runs.
     pub runtime: &'a Snapshot,
     pub profiles: &'a [Profile],
+    /// No core is up or on its way: picking a profile selects it without replacing a core.
+    pub can_switch_profile: bool,
     pub selected_profile_id: ProfileId,
     /// The profile the running core runs, while a process is up (also while a replacement is
     /// checked); the menu's runtime data is its.
@@ -267,8 +269,12 @@ pub fn menu(input: &Input) -> Vec<Entry> {
         label: "配置".into(),
         icon: Some(Icon::Profiles),
         value: current.map(|p| p.name.clone()).filter(|name| !name.is_empty()),
-        enabled: !input.profiles.is_empty(),
-        entries: input.profiles.iter().map(|p| button(&p.name, true, Action::Profile(p.id)).checked(p.id == input.selected_profile_id).into()).collect(),
+        enabled: !input.profiles.is_empty() && input.can_switch_profile,
+        entries: input
+            .profiles
+            .iter()
+            .map(|p| button(&p.name, input.can_switch_profile, Action::Profile(p.id)).checked(p.id == input.selected_profile_id).into())
+            .collect(),
     }));
     entries.push(button("日志", true, Action::ShowPage(Page::Logs)).icon(Icon::Logs).into());
     entries.push(button("关于", true, Action::ShowPage(Page::About)).icon(Icon::About).into());
@@ -473,6 +479,7 @@ mod tests {
             tun: false,
             runtime,
             profiles,
+            can_switch_profile: true,
             selected_profile_id: DEFAULT_ID,
             running_profile_id: None,
             proxy_port: runtime.traffic.map(|_| 7890),
@@ -589,6 +596,26 @@ mod tests {
         // A running profile that is not listed is not named.
         let unlisted = menu(&Input { running_profile_id: Some(ProfileId::test(9)), ..input(&runtime, &profiles) });
         assert_eq!(submenu(&unlisted, "配置").value, None);
+    }
+
+    #[test]
+    fn profiles_can_be_picked_only_while_no_core_is_up_or_on_its_way() {
+        let runtime = running();
+        let profiles = [profile(0, "默认配置"), profile(1, "订阅")];
+        // Running, starting or checking a config.
+        let running = menu(&Input { can_switch_profile: false, running_profile_id: Some(DEFAULT_ID), ..input(&runtime, &profiles) });
+        let profiles_menu = submenu(&running, "配置");
+        assert!(!profiles_menu.enabled);
+        assert_eq!(profiles_menu.value.as_deref(), Some("默认配置"), "still named");
+        assert!(profiles_menu.entries.iter().all(|entry| matches!(entry, Entry::Item(item) if !item.enabled)));
+        // Stopped or failed.
+        let idle = Snapshot::default();
+        let stopped = menu(&Input { status: "未运行", ..input(&idle, &profiles) });
+        let profiles_menu = submenu(&stopped, "配置");
+        assert!(profiles_menu.enabled);
+        assert!(item(&profiles_menu.entries, "订阅").enabled);
+        // Nothing to pick.
+        assert!(!submenu(&menu(&input(&idle, &[])), "配置").enabled);
     }
 
     #[test]

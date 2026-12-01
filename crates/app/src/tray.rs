@@ -236,7 +236,15 @@ fn perform(action: Action, model: Entity<Model>, cx: &mut App) {
         Action::Mode { session, mode } => model.update(cx, |m, cx| m.set_mode(session, &mode, cx)),
         Action::Select { session, group, item } => model.update(cx, |m, cx| m.select_outbound(session, &group, &item, cx)),
         Action::UrlTest { session, group } => model.update(cx, |m, cx| m.url_test(session, &group, cx)),
-        Action::Profile(id) => model.update(cx, |m, cx| m.switch_profile(id, cx)),
+        Action::Profile(id) => model.update(cx, |m, cx| {
+            // A pick from a menu shown before a core came up: switching would replace the core
+            // with no confirmation.
+            if m.is_starting_or_running() {
+                tracing::info!(%id, "tray profile pick ignored: a core is up or on its way");
+                return;
+            }
+            m.switch_profile(id, cx);
+        }),
         Action::CloseConnections { session } => model.update(cx, |m, cx| m.close_all_connections(session, cx)),
         Action::CopyProxyCommand(port) => {
             cx.write_to_clipboard(ClipboardItem::new_string(spec::proxy_command(spec::Shell::CURRENT, port)))
@@ -268,6 +276,7 @@ impl Model {
             tun: self.tun_on(),
             runtime: &self.runtime,
             profiles: &self.list,
+            can_switch_profile: !self.is_starting_or_running(),
             selected_profile_id: self.selected_profile_id(),
             running_profile_id: self.running_profile_id(),
             proxy_port: self.running_overrides().map(|o| o.proxy_port as u16),

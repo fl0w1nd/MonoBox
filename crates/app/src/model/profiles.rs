@@ -109,8 +109,8 @@ impl Model {
         .detach();
     }
 
-    /// Imports files (picked, or dropped on the window) as local profiles; the first is picked, as
-    /// [`Self::switch_profile`] does.
+    /// Imports files (picked, or dropped on the window) as local profiles; the selected profile
+    /// stays as it is.
     pub fn import_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let mut imported = Vec::new();
         for path in paths {
@@ -120,18 +120,14 @@ impl Model {
             }
         }
         self.reload(cx);
-        for &id in &imported {
+        for id in imported {
             self.probe_providers(id, cx);
-        }
-        if let Some(&first) = imported.first() {
-            self.switch_profile(first, cx);
         }
         cx.notify();
     }
 
-    /// Creates a profile; a remote one is downloaded first and not created if that fails. The new
-    /// profile becomes the selected one (switched to if the core runs, like picking it). Resolves
-    /// with what went wrong, for the dialog to show.
+    /// Creates a profile; a remote one is downloaded first and not created if that fails. The
+    /// selected profile stays as it is. Resolves with what went wrong, for the dialog to show.
     pub fn create(&mut self, request: NewProfile, cx: &mut Context<Self>) -> Task<Result<ProfileId, Error>> {
         let name = request.name.trim().to_owned();
         let check = self.checker();
@@ -177,7 +173,6 @@ impl Model {
         let id = result?;
         self.reload(cx);
         self.probe_providers(id, cx);
-        self.switch_profile(id, cx);
         cx.notify();
         Ok(id)
     }
@@ -384,7 +379,7 @@ impl Model {
         .detach();
     }
 
-    /// Copies a profile into a new local one, right after it.
+    /// Copies a profile into a new local one, right after it; the selected profile stays as it is.
     pub fn duplicate(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         match self.profiles.duplicate(id) {
             Ok(copy) => self.probe_providers(copy, cx),
