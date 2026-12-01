@@ -126,9 +126,9 @@ fn stopped(
         .children(preview)
 }
 
-/// What a switch starts the core with, as rows of a settings group: the profile, and the address of the local
-/// proxy the system proxy points at (a click on the icon copies it; the row leads to its settings
-/// on the core page).
+/// What a switch starts the core with, as rows of a settings group: the profile, and the address
+/// of the local proxy the system proxy points at (its copy button copies it; the row leads to its
+/// settings on the network page).
 fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView>) -> impl IntoElement {
     let muted = theme.muted_foreground;
     let row = |icon: AppIcon, color: Hsla, title: &'static str, detail: SharedString, control: AnyElement| {

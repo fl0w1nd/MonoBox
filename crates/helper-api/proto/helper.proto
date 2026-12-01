@@ -1,5 +1,7 @@
-// GUI ↔ helperd control plane, over a Unix socket only the installing user (and root) may use.
-// The two switches that run the core, config replacement, the system proxy, crash info.
+// GUI ↔ helperd control plane, over a Unix socket (macOS) or a named pipe (Windows) that only the
+// installing user may use, besides root (macOS) or SYSTEM and Administrators (Windows).
+// The two switches that run the core, the config it runs, its status, the system proxy (macOS),
+// the working directory and the events.
 // Runtime data (groups, traffic, logs) comes from the core's own StartedService API, reached with
 // the endpoint in Status.
 

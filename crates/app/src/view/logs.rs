@@ -369,9 +369,8 @@ impl LogsView {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 
-    /// Every line shown, to a file the user picks.
+    /// Every line the core kept, whatever the filters and the pause, to a file the user picks.
     fn export(&mut self, cx: &mut Context<Self>) {
-        // Everything the core kept, whatever the filters and the pause.
         let lines: Vec<_> = {
             let logs = self.logs.borrow();
             if logs.session != self.session {

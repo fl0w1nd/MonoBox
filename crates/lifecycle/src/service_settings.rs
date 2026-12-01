@@ -26,7 +26,7 @@ pub type StoreError = Box<dyn std::error::Error + Send + Sync>;
 pub trait Setting: Send + 'static {
     /// The settings entity's identifier.
     const ENTITY: &'static str;
-    /// What messages call it: `系统代理`.
+    /// What messages call it: `system proxy`.
     const LABEL: &'static str;
     /// Keys compared and restored together.
     const GROUPS: &'static [&'static [&'static str]];

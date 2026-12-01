@@ -8,7 +8,6 @@
 //! Every call opens a fresh session: SCPreferences caches the plist, and a stale session cannot
 //! be locked.
 
-
 use lifecycle::service_settings::{Dict, NetworkService, SettingsStore, StoreError};
 use serde_json::{Map, Number, Value};
 use system_configuration::core_foundation::array::CFArray;

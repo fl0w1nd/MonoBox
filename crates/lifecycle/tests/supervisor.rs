@@ -1,8 +1,9 @@
 //! Supervisor behavior against a fake sing-box. A config picks the fake's behavior through the
 //! tag of its first outbound: "ok", "bad-check", "slow-check" (checks for 60 s), "dies-on-start",
-//! "fails-to-spawn" (cannot be executed), "never-ready", "slow-ready" (answers 2 s after spawning), "slow-probe" (each probe takes
-//! 200 ms), "gated" (answers once the test opens the gate), "ignores-sigterm", "stuck-starting" (never ready and
-//! ignores SIGTERM), "no-tun" (dies on start with a tun inbound).
+//! "fails-to-spawn" (cannot be executed), "never-ready", "slow-ready" (answers 2 s after
+//! spawning), "slow-probe" (each probe takes 200 ms), "gated" (answers once the test opens the
+//! gate), "ignores-sigterm", "stuck-starting" (never ready and ignores SIGTERM), "no-tun" (dies on
+//! start with a tun inbound).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

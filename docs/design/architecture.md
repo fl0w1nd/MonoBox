@@ -26,7 +26,7 @@ Windows 上 GUI 经命名管道连接 helperd，自己写系统代理；其余�
 
 | 通道 | 协议 | 认证 | 内容 |
 |---|---|---|---|
-| GUI → helperd | gRPC（`crates/helper-api/proto/helper.proto`）；macOS UDS，Windows 命名管道 | 只接受属主与特权账户：macOS 校验 peer UID，Windows 用管道 DACL（[windows-helper.md](windows-helper.md#管道)） | 开关、会话、状态、工作目录；macOS 另有系统代理状态 |
+| GUI → helperd | gRPC（`crates/helper-api/proto/helper.proto`）；macOS UDS，Windows 命名管道 | 只接受属主与特权账户：macOS 校验 peer UID，Windows 用管道 DACL（[windows-helper.md](windows-helper.md#管道)） | 开关、会话、状态、工作目录、事件记录；macOS 另有系统代理状态 |
 | GUI → 核心 | gRPC over h2c（`crates/core-client/proto/started_service.proto`、`extended_service.proto`） | Bearer secret | 运行数据 |
 | helperd → 核心 | 同上，只调用 `GetVersion` | 同上 | 就绪探测 |
 

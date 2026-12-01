@@ -7,11 +7,11 @@
 //!
 //! After every command that changes the desired state the actor reconciles: both switches off or
 //! the owner away stops the core; otherwise, with a GUI session open
-//! ([`Handle::open_gui_session`]), the latest config runs with its overrides and the tun switch, started or
-//! replacing a core that runs anything else. Sessions only gate starting: closing them leaves the
-//! core and a start in progress alone. Commands keep being handled during a start; one that changes
-//! the target ends the start, and the next command waits until the actor reconciled to the new
-//! target. Every process start gets a new invocation ID.
+//! ([`Handle::open_gui_session`]), the latest config runs with its overrides and the tun switch,
+//! started or replacing a core that runs anything else. Sessions only gate starting: closing them
+//! leaves the core and a start in progress alone. Commands keep being handled during a start; one
+//! that changes the target ends the start, and the next command waits until the actor reconciled
+//! to the new target. Every process start gets a new invocation ID.
 //!
 //! A start that fails (config, `sing-box check`, spawn, readiness) stops the running core, turns
 //! both switches off and leaves `Failed`; so does the running core exiting on its own. Nothing
@@ -944,7 +944,8 @@ async fn terminate<P: CoreProcess>(process: &mut P, timeout: Duration) -> ExitIn
     }
 }
 
-/// How the core ended. Its output excerpt stays in [`ExitInfo`]; after a crash it is mostly ordinary log.
+/// How the core ended. Its output excerpt stays in [`ExitInfo`]; after a crash it is mostly
+/// ordinary log.
 fn exit_reason(exit: &ExitInfo) -> String {
     match (exit.code, exit.signal) {
         (_, Some(signal)) => format!("the core was killed by signal {signal}"),

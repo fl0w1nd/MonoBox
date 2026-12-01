@@ -1,6 +1,6 @@
-//! Inbounds: `set_system_proxy` is forced off, since helperd owns the system proxy and its
-//! journal; the inbound the system proxy points at is added (a mixed inbound on the bound proxy
-//! port). Tun inbounds are the `tun` rule's.
+//! Inbounds: `set_system_proxy` is removed, since the system proxy and its journal are kept
+//! outside the core (by helperd on macOS, by the GUI on Windows); the inbound the system proxy
+//! points at is added (a mixed inbound on the bound proxy port). Tun inbounds are the `tun` rule's.
 
 use serde_json::Map;
 

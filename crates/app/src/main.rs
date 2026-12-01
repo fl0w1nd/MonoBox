@@ -25,7 +25,7 @@ use gpui_kit::{Menu, MenuItem, SystemMenuType, point};
 use crate::model::Model;
 use crate::view::MainView;
 
-/// Where the panic hook leaves the panic for the next run's event list.
+/// Where the panic hook leaves the panic for the next run's system page.
 fn panic_file() -> PathBuf {
     app_state::paths::log_dir().join("last-panic.txt")
 }

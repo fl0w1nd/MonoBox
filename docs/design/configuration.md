@@ -4,7 +4,7 @@ GUI 管理用户的 sing-box 配置（profile），只接受 sing-box 原生 JSO
 
 ## 存储
 
-配置库位于用户数据目录（[architecture.md](architecture.md#数据所有权)）：索引 `profiles.json`、内容 `profiles/<id>.json`、GUI 设置 `settings.json`（选中配置、网络覆写、托盘显示选项）。
+配置库位于用户数据目录（[architecture.md](architecture.md#数据所有权)）：索引 `profiles.json`、内容 `profiles/<id>.json`、GUI 设置 `settings.json`。
 
 - 配置分本地、远程、内置三种。内置配置的内容在代码中，只读，始终排在第一。
 - 文件以原子替换写入。索引无法解析时备份为 `profiles.json.bad`，以空索引继续，内容文件保留。

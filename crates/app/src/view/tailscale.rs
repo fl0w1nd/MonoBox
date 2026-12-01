@@ -1005,7 +1005,7 @@ fn ping_bars(ping: &Ping) -> impl IntoElement {
         }))
 }
 
-/// Logs out of endpoint `tag` on the session that reported it.
+/// Asks before logging out of endpoint `tag` on the session that reported it.
 fn confirm_logout(model: Entity<Model>, session: Option<SessionId>, tag: String, network: String, window: &mut Window, cx: &mut App) {
     window.open_alert_dialog(cx, move |alert, window, _| {
         let (model, tag) = (model.clone(), tag.clone());
@@ -1025,7 +1025,7 @@ fn confirm_logout(model: Entity<Model>, session: Option<SessionId>, tag: String,
     });
 }
 
-/// Deletes received files `names` on the session that listed them.
+/// Asks before deleting received files `names` on the session that listed them.
 fn confirm_delete(model: Entity<Model>, session: Option<SessionId>, tag: String, names: Vec<String>, window: &mut Window, cx: &mut App) {
     let (title, description) = match names.as_slice() {
         [name] => (format!("删除“{name}”？"), "收到的文件会被删除，不能撤销。".to_owned()),

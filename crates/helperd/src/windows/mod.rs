@@ -1,5 +1,6 @@
 //! helperd on Windows: an SCM service running as LocalSystem, serving the GUI of the user named
-//! at install on a named pipe. It leaves the system proxy and DNS to the GUI.
+//! at install on a named pipe. It leaves the system proxy to the GUI and the tun interface's DNS
+//! to the core.
 
 pub mod acl;
 pub mod install;

@@ -60,8 +60,8 @@ struct Inner<T: Setting, S, J> {
     controller: Controller<T, S, J>,
     /// Highest invocation ID of a process that went down; never applied again.
     dead: Option<u64>,
-    /// Enabling failed for this (invocation ID, [`CoreStatus::switch_request_count`]) this many times; after
-    /// [`ENABLE_FAILURE_THRESHOLD`] not retried until either changes.
+    /// Enabling failed for this (invocation ID, [`CoreStatus::switch_request_count`]) this many
+    /// times; after [`ENABLE_FAILURE_THRESHOLD`] not retried until either changes.
     failed: Option<((u64, u64), u32)>,
     state: watch::Sender<SettingState>,
 }

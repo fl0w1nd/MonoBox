@@ -55,7 +55,7 @@ const CLOSE_WIDTH: f32 = 20.;
 const ROW_PADDING: f32 = 12.;
 const ROW_GAP: f32 = 12.;
 
-/// The card's narrowest width that keeps the protocol column with host and outbound at their minimum.
+/// Whether a card this wide keeps the protocol column with host and outbound at their minimum.
 fn fits_protocol(card_width: f32) -> bool {
     let fixed: f32 = COLUMNS[PROTOCOL..].iter().map(|(_, width)| width).sum();
     // The dot, six columns and the close button.

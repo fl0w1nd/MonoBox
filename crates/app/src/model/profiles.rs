@@ -227,7 +227,7 @@ impl Model {
         self.profiles.read(id).map_err(Error::from)
     }
 
-    /// Checks and saves a local profile's content; the running core reloads if it is the
+    /// Checks and saves a local profile's content; a running core is replaced when it is the
     /// selected one.
     pub fn save_content(&mut self, id: ProfileId, content: String, cx: &mut Context<Self>) -> Task<Result<(), Error>> {
         let check = self.checker();

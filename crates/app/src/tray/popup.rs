@@ -2,13 +2,14 @@
 //! on the side with room, the open submenu beside it. The rows are the macOS menu's. The header is
 //! a card of the status and the running core's figures; the switches and the modes are rows of
 //! controls that keep the menu open. A submenu opens while the pointer is on its row, or on a
-//! click; it closes when the pointer reaches another row of the menu, or 180 ms after the pointer
-//! leaves the submenu or the window without coming back. The menu closes when it loses
+//! click; it closes when the pointer reaches another row of the menu, or [`CLOSE_DELAY`] after
+//! the pointer leaves the submenu or the window without coming back. The menu closes when it loses
 //! activation, on a click outside the panels, on Esc with no submenu open, and after a row that
 //! acts.
 
 use std::time::Duration;
 
+use app_state::core::Grade;
 use app_state::tray::{self as spec, Action, Entry, Header, Item, Side, Submenu};
 use gpui_kit::component::{ActiveTheme, Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -532,7 +533,7 @@ fn icon_slot(icon: Option<Icon>, enabled: bool, theme: &Theme) -> impl IntoEleme
 
 fn row_icon(icon: spec::Icon) -> Icon {
     let icon_view = Icon::default().path(super::icon_path(icon));
-    // The speed test is orange, as on the groups page.
+    // The speed test is orange, as in the macOS menu.
     if icon == spec::Icon::UrlTest { icon_view.text_color(amber_color()) } else { icon_view }
 }
 

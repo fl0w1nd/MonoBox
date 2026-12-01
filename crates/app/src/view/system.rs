@@ -3,7 +3,6 @@
 //! the macOS menu bar icon, the group rows' selected node), on Windows the Taildrop verb in
 //! Explorer's menu, where the logs are, and the GUI's panic in its last run.
 
-
 use app_state::helper::Connection;
 use app_state::events::LogSource;
 use app_state::{format, installer};

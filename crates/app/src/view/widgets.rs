@@ -677,6 +677,7 @@ pub trait RingRoom: Styled + Sized {
 }
 
 impl<E: Styled> RingRoom for E {}
+
 /// An alert: a title, a line or two and its buttons.
 pub const ALERT_HEIGHT: f32 = 120.;
 
@@ -1150,7 +1151,6 @@ pub fn avatar(name: &str, size: f32) -> Div {
         .child(letter)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1163,6 +1163,7 @@ mod tests {
         assert_eq!(chart_ceiling(1080 * 1024), 2 * 1024 * 1024);
         assert_eq!(chart_ceiling(30 * 1024 * 1024), 40 * 1024 * 1024);
     }
+
     #[test]
     fn tab_keys_move_along_the_list_and_wrap() {
         assert_eq!(tab_key("right", 0, 3, false), Some(1));

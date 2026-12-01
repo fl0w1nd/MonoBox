@@ -1576,8 +1576,8 @@ mod mac {
     const TRAILING: f64 = 4.0;
 
     thread_local! {
-        /// The menu bar template at 2x, without and with the attention dot. Rates
-        /// show only while the core runs.
+        /// The menu bar template at 2x and full strength, without and with the attention dot:
+        /// the rates, and so this image, show only while the core runs.
         static LOGOS: [Retained<NSImage>; 2] = [false, true].map(|attention| {
             let mut pixmap = super::state_logo(super::ICON_SIZE, super::ICON_INSET, super::IconState { running: true, attention });
             for pixel in pixmap.pixels_mut() {
@@ -1607,9 +1607,10 @@ mod mac {
         title
     }
 
-    /// Shows `lines` beside the logo (with the attention dot when `attention`), as one template image so the system colors it for the menu
-    /// bar and the highlighted item: two lines are the upload and download rates, each after its
-    /// arrow, the arrows in one column and the rates right-aligned; one line is the total rate.
+    /// Shows `lines` beside the logo (with the attention dot when `attention`), as one template
+    /// image so the system colors it for the menu bar and the highlighted item: two lines are the
+    /// upload and download rates, each after its arrow, the arrows in one column and the rates
+    /// right-aligned; one line is the total rate.
     pub fn set_bar(tray: &TrayIcon, lines: &[String], attention: bool) {
         let Some(item) = tray.ns_status_item() else { return };
         let mtm = mtm();

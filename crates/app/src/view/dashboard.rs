@@ -355,9 +355,8 @@ fn rate_card(
         .child(div().flex_1().min_h_0().w_full().px(px(10.)).pb(px(8.)).child(rate_chart(chart_id, label, color, history, select)))
 }
 
-/// Every proxy group in one column, scrolling inside the card. The header's chevron opens the
-/// proxies page, a group opens its node selection dialog.
-/// The groups of core session `session`.
+/// Every proxy group of core session `session` in one column, scrolling inside the card. The
+/// header's chevron opens the proxies page, a group opens its node selection dialog.
 fn groups_card(model: &Entity<Model>, session: Option<SessionId>, groups: &[Group], scroll: &ScrollHandle, theme: &Theme, cx: &Context<MainView>) -> Stateful<Div> {
     let muted = theme.muted_foreground;
     let header = h_flex()
@@ -1406,10 +1405,9 @@ fn mode_icon(mode: &str) -> Icon {
     }
 }
 
-/// The routing modes the profile defines, the selected one lit, on a card `width` wide. Up to
-/// three, or four of at least [`MODE_ROW_WIDTH`] each: one row of blocks, each icon over name.
+/// The routing modes of core session `session`, the selected one lit, on a card `width` wide. Up
+/// to three, or four of at least [`MODE_ROW_WIDTH`] each: one row of blocks, each icon over name.
 /// More: two rows of chips, each icon beside name.
-/// The modes of core session `session`.
 fn mode_card(model: &Entity<Model>, session: Option<SessionId>, modes: &Modes, width: f32, focus: &TabFocus, theme: &Theme, cx: &App) -> Stateful<Div> {
     let selected = sky_color();
     let (active_bg, active_border, active_icon, active_ink): (Hsla, Hsla, Hsla, Hsla) = if theme.is_dark() {

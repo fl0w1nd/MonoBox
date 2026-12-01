@@ -217,7 +217,8 @@ fn copy_button(id: &'static str, text: String, cx: &App) -> Button {
     })
 }
 
-/// `127.0.0.1:port`, and the LAN addresses when it listens there too, each in a recessed slot with a copy button.
+/// `127.0.0.1:port`, and the LAN addresses when it listens there too, each in a recessed slot with
+/// a copy button.
 fn addresses(id: &'static str, scheme: &str, port: u16, lan_ips: &[app_state::paths::InterfaceAddress], theme: &Theme, cx: &App) -> impl IntoElement {
     let mut list = vec![format!("{scheme}127.0.0.1:{port}")];
     list.extend(lan_ips.iter().map(|address| format!("{scheme}{}:{port}", address.ip)));
@@ -277,7 +278,7 @@ fn dns_mode_picker(model: &Entity<Model>, m: &Model) -> Picker {
     .items(std::iter::once(None).chain(DnsMode::ALL.map(Some)).map(|mode| PickerItem::new(mode_label(mode))))
 }
 
-/// What the GUI writes in the tun inbound. Turned on and off in the header while the core runs.
+/// What the GUI writes in the tun inbound; the switch that turns it on and off is in the page header.
 fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &App) -> impl IntoElement {
     let saved = &m.overrides().tun;
     let running = m.running_tun();

@@ -3,8 +3,8 @@
 //! one is added; the others go, since several tun inbounds with `auto_route` replace each other's
 //! routes. The kept one gets `auto_route`, the GUI's `strict_route`, `address`, excluded prefixes
 //! and DNS mode when set, and loses `interface_name` (macOS only accepts `utunN`), `platform`
-//! (system proxy settings are managed outside the core) and `dns_address` (the core only answers DNS on
-//! the addresses it derives from `address`).
+//! (system proxy settings are managed outside the core) and `dns_address` (the core only answers
+//! DNS on the addresses it derives from `address`).
 
 use std::net::IpAddr;
 

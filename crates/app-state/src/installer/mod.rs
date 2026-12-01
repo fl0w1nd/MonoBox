@@ -233,7 +233,7 @@ mod tests {
 
     #[test]
     fn core_versions() {
-        let output = "sing-box version 1.14.3\n\nEnvironment: go1.25.1 darwin/arm64\nTags: with_gvisor\n";
+        let output = "sing-box version 1.14.3\n\nEnvironment: go1.25.1 darwin/arm64\nTags: with_quic\n";
         assert_eq!(parse_core_version(output).as_deref(), Some("1.14.3"));
         assert_eq!(parse_core_version("sing-box: command not found"), None);
     }

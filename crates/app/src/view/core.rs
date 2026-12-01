@@ -1,5 +1,5 @@
-//! The core page, after sing-box for Apple's (Settings → Core): the sing-box version and the
-//! working directory.
+//! The core page: the sing-box version, the size of its working directory, and the directory
+//! with the button that clears it.
 
 use app_state::{format, installer};
 use gpui_kit::component::button::ButtonVariant;
