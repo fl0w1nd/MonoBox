@@ -10,7 +10,7 @@ use std::net::IpAddr;
 
 use serde_json::{Map, Value};
 
-use super::{Context, Report, Rewrite, TunChange, TunFacts, free_tag};
+use super::{Context, Report, Rewrite, TunChange, TunFacts, free_tag, list};
 use crate::{APNS_PREFIX, Config, DnsMode, Inbound, TunOverrides};
 
 /// Tag of the tun inbound added to a profile without one; suffixed when the profile uses it.
@@ -126,15 +126,6 @@ fn next_in(address: IpAddr, length: u8) -> Option<IpAddr> {
             let mask = u128::MAX.checked_shl(128 - u32::from(length.min(128))).unwrap_or(0);
             (next & mask == bits & mask).then(|| IpAddr::V6(next.into()))
         }
-    }
-}
-
-/// A sing-box listable: one string or an array of them.
-fn list(value: Option<&Value>) -> Vec<String> {
-    match value {
-        Some(Value::String(one)) => vec![one.clone()],
-        Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
-        _ => Vec::new(),
     }
 }
 

@@ -73,6 +73,7 @@ pub fn apply(mut config: Config, ctx: &Context) -> Output {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rewrite {
     RemovedApiTls { service: usize },
+    ApiField { service: usize, change: ApiChange },
     /// Every tun inbound with the tun switch off; all but the first with it on.
     RemovedTun { inbound: usize },
     TunField { inbound: usize, change: TunChange },
@@ -80,6 +81,19 @@ pub enum Rewrite {
     DisabledSetSystemProxy { inbound: usize },
     RemovedLogOutput,
     MovedCacheFile { had_path: bool, to: String },
+}
+
+/// A value of the profile's first `api` service that the GUI's settings replace or remove.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApiChange {
+    ReplacedListen(String),
+    ReplacedListenPort(u16),
+    /// Without the new secret, which must not reach a log.
+    ReplacedSecret,
+    ReplacedAllowOrigin(Vec<String>),
+    RemovedAllowOrigin,
+    EnabledAllowPrivateNetwork,
+    RemovedAllowPrivateNetwork,
 }
 
 /// A value of the profile's tun inbound that the kept inbound does not keep.
@@ -96,11 +110,23 @@ pub enum TunChange {
 
 /// One line per change: an operation and a JSON Pointer into the profile as written, then the new
 /// value, if any: `remove /inbounds/0`, `replace /experimental/cache_file/path "/…/cache.db"`.
-/// Pointers are not adjusted for earlier removals; the lines are a record, not a patch to apply.
+/// A replaced API secret has no value. Pointers are not adjusted for earlier removals; the lines
+/// are a record, not a patch to apply.
 impl std::fmt::Display for Rewrite {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::RemovedApiTls { service } => write!(f, "remove /services/{service}/tls"),
+            Self::ApiField { service, change } => match change {
+                ApiChange::ReplacedListen(listen) => write!(f, "replace /services/{service}/listen {}", Value::from(listen.as_str())),
+                ApiChange::ReplacedListenPort(port) => write!(f, "replace /services/{service}/listen_port {port}"),
+                ApiChange::ReplacedSecret => write!(f, "replace /services/{service}/secret"),
+                ApiChange::ReplacedAllowOrigin(origins) => {
+                    write!(f, "replace /services/{service}/access_control_allow_origin {}", Value::from(origins.clone()))
+                }
+                ApiChange::RemovedAllowOrigin => write!(f, "remove /services/{service}/access_control_allow_origin"),
+                ApiChange::EnabledAllowPrivateNetwork => write!(f, "replace /services/{service}/access_control_allow_private_network true"),
+                ApiChange::RemovedAllowPrivateNetwork => write!(f, "remove /services/{service}/access_control_allow_private_network"),
+            },
             Self::RemovedTun { inbound } => write!(f, "remove /inbounds/{inbound}"),
             Self::TunField { inbound, change } => match change {
                 TunChange::EnabledAutoRoute => write!(f, "replace /inbounds/{inbound}/auto_route true"),
@@ -129,6 +155,15 @@ fn free_tag(base: &str, taken: impl Fn(&str) -> bool) -> String {
 
 fn listen(lan: bool) -> &'static str {
     if lan { "0.0.0.0" } else { "127.0.0.1" }
+}
+
+/// A listable string field: one string or an array of them.
+fn list(value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::String(one)) => vec![one.clone()],
+        Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+        _ => Vec::new(),
+    }
 }
 
 #[cfg(test)]
