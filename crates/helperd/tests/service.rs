@@ -110,10 +110,18 @@ fn profile(port: u16) -> String {
 
 type Client = helper_api::HelperClient<tonic::transport::Channel>;
 
-/// The system proxy switch on with `profile`.
+/// The system proxy switch on with `profile`, which the GUI calls `PROFILE_ID`.
 fn proxy_on(profile: String, overrides: proto::Overrides) -> proto::ApplyRequest {
-    proto::ApplyRequest { enable_system_proxy: Some(true), enable_tun_mode: None, config_json: Some(profile), overrides: Some(overrides) }
+    proto::ApplyRequest {
+        enable_system_proxy: Some(true),
+        enable_tun_mode: None,
+        config_json: Some(profile),
+        overrides: Some(overrides),
+        profile_id: PROFILE_ID.into(),
+    }
 }
+
+const PROFILE_ID: &str = "profile-1";
 
 fn both_off() -> proto::ApplyRequest {
     proto::ApplyRequest { enable_system_proxy: Some(false), enable_tun_mode: Some(false), ..Default::default() }
@@ -173,6 +181,7 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     let status = apply(&mut client, proxy_on(profile(own), overrides.clone())).await;
     assert_eq!(status.state(), CoreState::Running);
     assert_eq!(status.desired_switches, Some(proto::Switches { system_proxy: true, tun: false }));
+    assert_eq!(status.profile_id, PROFILE_ID);
     assert_eq!(status.overrides.as_ref().unwrap().proxy_port, u32::from(preferred));
     assert!(TcpListener::bind(("127.0.0.1", preferred)).is_err(), "the core listens on the proxy port");
     let api = status.api.clone().unwrap();
@@ -190,6 +199,9 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
 
     // A config without its overrides comes back as InvalidArgument and changes nothing.
     let error = client.apply(proto::ApplyRequest { config_json: Some(profile(own)), ..Default::default() }).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    // So does a profile ID without a config.
+    let error = client.apply(proto::ApplyRequest { profile_id: "other".into(), ..Default::default() }).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
     assert_eq!(settled(&mut client).await.invocation_id, status.invocation_id);
     assert_eq!(store.http_port(), Some(preferred.into()));
@@ -226,6 +238,7 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     let stopped = apply(&mut client, both_off()).await;
     assert_eq!(stopped.state(), CoreState::Stopped);
     assert_eq!(stopped.desired_switches, Some(proto::Switches::default()));
+    assert_eq!(stopped.profile_id, "", "no process, no profile");
     assert_eq!(store.http_port(), None, "restored before the core went away");
     let mut states = client.watch_system_proxy(proto::Empty {}).await.unwrap().into_inner();
     let state = states.next().await.unwrap().unwrap();

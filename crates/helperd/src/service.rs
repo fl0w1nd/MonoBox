@@ -83,8 +83,9 @@ impl Helper for HelperService {
     async fn apply(&self, request: Request<proto::ApplyRequest>) -> Result<Response<proto::Empty>, Status> {
         let request = request.into_inner();
         let config = match (request.config_json, request.overrides) {
-            (Some(config_json), Some(overrides)) => Some(supervisor::Run { config_json, overrides: from_proto(overrides)? }),
-            (None, None) => None,
+            (Some(config_json), Some(overrides)) => Some(supervisor::Run { config_json, overrides: from_proto(overrides)?, profile_id: request.profile_id }),
+            (None, None) if request.profile_id.is_empty() => None,
+            (None, None) => return Err(Status::invalid_argument("profile_id is set only with config_json")),
             _ => return Err(Status::invalid_argument("config_json and overrides must be set together")),
         };
         let request = supervisor::ApplyRequest { enable_system_proxy: request.enable_system_proxy, enable_tun_mode: request.enable_tun_mode, config };
@@ -167,6 +168,7 @@ fn to_proto(status: &supervisor::Status, dns: Option<&DnsFailure>) -> proto::Sta
         api: running.map(|r| proto::ApiEndpoint { port: r.endpoint.port.into(), secret: r.endpoint.secret.clone() }),
         core_version: running.map(|r| r.core_version.clone()).unwrap_or_default(),
         pid: running.map_or(0, |r| r.pid),
+        profile_id: running.map(|r| r.profile_id.clone()).unwrap_or_default(),
         last_exit: status.last_exit.as_ref().map(|e| proto::ExitInfo {
             code: e.code,
             signal: e.signal,

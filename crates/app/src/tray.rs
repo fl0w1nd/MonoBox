@@ -269,6 +269,7 @@ impl Model {
             runtime: &self.runtime,
             profiles: &self.list,
             selected_profile_id: self.selected_profile_id(),
+            running_profile_id: self.running_profile_id(),
             proxy_port: self.running_overrides().map(|o| o.proxy_port as u16),
             group_selection: self.settings.tray_selection,
         })

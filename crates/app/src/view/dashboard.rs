@@ -129,7 +129,7 @@ impl Columns {
 pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window: &Window, cx: &Context<MainView>) -> AnyElement {
     let ruler = Ruler { window, font: window.text_style().font() };
     let fixed = Columns::new(&ruler);
-    let rows = dashboard::rows(&m.runtime, m.selected_profile().is_some());
+    let rows = dashboard::rows(&m.runtime, m.card_profile().is_some());
 
     let traffic = m.runtime.traffic;
     // `rows` lists a card only when what it shows is in `m`; each `?` below reads the same value.
@@ -145,7 +145,7 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window
             }
             Card::Groups => groups_card(model, m.runtime.session, &m.runtime.groups, ui.groups_scroll, theme, cx),
             Card::Lan => lan_card(model, m, m.running_overrides()?, ui.lan_address, theme, cx),
-            Card::Profile => profile_card(model, m, m.selected_profile()?, ui.provider, ui.providers_scroll, theme, cx),
+            Card::Profile => profile_card(model, m, m.card_profile()?, ui.provider, ui.providers_scroll, theme, cx),
             Card::Mode => mode_card(model, m.runtime.session, m.runtime.modes.as_ref()?, width, ui.mode_focus, theme, cx),
             Card::System => system_card(traffic.map(|t| t.memory), process::resident_memory_bytes(), theme),
             Card::Top => top_card(m, ui.top_by, height, fixed, theme, cx),

@@ -4,7 +4,8 @@
 
 | 名称 | 所有者 | 传递 |
 |---|---|---|
-| 配置（profile）：sing-box JSON 文本；选中项 | GUI | 用户数据目录；选中配置的内容经 `ApplyRequest.config_json`（[启动配置](architecture.md#启动配置)） |
+| 配置（profile）：sing-box JSON 文本；选中项 | GUI | 用户数据目录；选中配置的内容经 `ApplyRequest.config_json`（[启动配置](architecture.md#启动配置)），其标识经 `ApplyRequest.profile_id` |
+| 运行中的配置标识 | helperd | `Status.profile_id`，与其他运行事实同时设置与清除（[lifecycle.md](lifecycle.md#状态)） |
 | 首选覆写：端口为首选值，`api.secret` 为 GUI 保存的值 | GUI | `settings.json`；`ApplyRequest.overrides` |
 | 开关（[lifecycle.md](lifecycle.md#开关)） | helperd | `ApplyRequest` 中要改变的开关；`Status.desired_switches` |
 | 实际覆写：端口为分配结果，不含 API 端点 | helperd | `Status.overrides`；端点在 `Status.api` |

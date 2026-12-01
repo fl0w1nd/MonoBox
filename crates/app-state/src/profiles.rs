@@ -532,11 +532,19 @@ impl Profiles {
         settings.selected_profile_id.filter(|&id| self.entry(id).is_ok()).unwrap_or(DEFAULT_ID)
     }
 
+    /// Whether `id` is in use and cannot be removed: the profile the core runs (`running`), or
+    /// the selected one while a core is up or on its way (`starting_or_running`), which may be a
+    /// replacement still being checked.
+    pub fn in_use(&self, id: ProfileId, settings: &Settings, running: Option<ProfileId>, starting_or_running: bool) -> bool {
+        running == Some(id) || (starting_or_running && self.selected_profile_id(settings) == id)
+    }
+
     /// What a switch turned on runs: the selected profile's content as it is on disk now, with
     /// the overrides of `settings`.
     pub fn run_config(&self, settings: &Settings) -> Result<crate::helper::RunConfig, Error> {
-        let config_json = self.read(self.selected_profile_id(settings))?;
-        Ok(crate::helper::RunConfig { config_json, overrides: settings.overrides.clone() })
+        let profile_id = self.selected_profile_id(settings);
+        let config_json = self.read(profile_id)?;
+        Ok(crate::helper::RunConfig { config_json, overrides: settings.overrides.clone(), profile_id })
     }
 
     /// The saved settings; the defaults when there are none.
@@ -787,6 +795,21 @@ mod tests {
     }
 
     #[test]
+    fn the_running_profile_and_a_selected_one_on_its_way_are_in_use() {
+        let data = tempfile::tempdir().unwrap();
+        let mut profiles = Profiles::open(data.path()).unwrap();
+        let (a, b, c) = (profiles.create("a", Source::Local, "{}").unwrap(), profiles.create("b", Source::Local, "{}").unwrap(), profiles.create("c", Source::Local, "{}").unwrap());
+        let selected_b = Settings { selected_profile_id: Some(b), ..Settings::default() };
+        // a runs while b, selected, is checked.
+        let in_use = |id, running, on_its_way| profiles.in_use(id, &selected_b, running, on_its_way);
+        assert_eq!([a, b, c].map(|id| in_use(id, Some(a), true)), [true, true, false]);
+        // b runs.
+        assert_eq!([a, b, c].map(|id| in_use(id, Some(b), true)), [false, true, false]);
+        // Stopped or failed: no process, nothing on its way.
+        assert_eq!([a, b, c].map(|id| in_use(id, None, false)), [false, false, false]);
+    }
+
+    #[test]
     fn the_run_config_is_the_selected_profiles_content_on_disk_now() {
         let data = tempfile::tempdir().unwrap();
         let mut profiles = Profiles::open(data.path()).unwrap();
@@ -796,7 +819,7 @@ mod tests {
         // Edited by another program.
         std::fs::write(profiles.content_path(id), r#"{"log": {}}"#).unwrap();
         let run = profiles.run_config(&settings).unwrap();
-        assert_eq!((run.config_json.as_str(), &run.overrides), (r#"{"log": {}}"#, &settings.overrides));
+        assert_eq!((run.config_json.as_str(), &run.overrides, run.profile_id), (r#"{"log": {}}"#, &settings.overrides, id));
         std::fs::remove_file(profiles.content_path(id)).unwrap();
         assert!(profiles.run_config(&settings).is_err());
     }

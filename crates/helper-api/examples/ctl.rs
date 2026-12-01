@@ -64,6 +64,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 enable_tun_mode: Some(tun),
                 config_json: Some(profile),
                 overrides: Some(overrides),
+                profile_id: path.clone(),
             };
             client.apply(request).await?;
         }

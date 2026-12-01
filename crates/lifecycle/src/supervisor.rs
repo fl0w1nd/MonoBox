@@ -194,6 +194,8 @@ pub struct RunningCore {
     pub overrides: Overrides,
     /// Its tun inbound, if it has one.
     pub tun: Option<TunFacts>,
+    /// [`Run::profile_id`] of the config it runs.
+    pub profile_id: String,
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -233,6 +235,9 @@ pub struct Run {
     /// sing-box JSON.
     pub config_json: String,
     pub overrides: Overrides,
+    /// The GUI's identifier of the profile the config was read from; opaque here. A config that
+    /// differs only in it is another config.
+    pub profile_id: String,
 }
 
 /// What an Apply changes; a field left `None` keeps its value.
@@ -814,11 +819,19 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             }
         };
 
+        let profile_id = run.profile_id.clone();
         self.running = Some(Running { process, run, tun });
         self.failed = false;
         self.set(|s| {
             s.state = CoreState::Running;
-            s.running = Some(RunningCore { endpoint: runtime.endpoint, core_version: version, pid, overrides: runtime.overrides, tun: runtime.tun });
+            s.running = Some(RunningCore {
+                endpoint: runtime.endpoint,
+                core_version: version,
+                pid,
+                overrides: runtime.overrides,
+                tun: runtime.tun,
+                profile_id,
+            });
             s.last_error = None;
             s.last_exit = None;
             s.failure_reason = None;
@@ -1092,6 +1105,7 @@ pub(crate) mod testing {
                 pid: 1,
                 overrides: Overrides { proxy_port, ..Default::default() },
                 tun: None,
+                profile_id: String::new(),
             }),
             last_exit: None,
             last_error: None,

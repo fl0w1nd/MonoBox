@@ -17,6 +17,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_stream::StreamExt;
 use tonic::transport::Channel;
 
+use crate::profiles::ProfileId;
 use crate::{Error, ErrorKind};
 
 const RETRY: Duration = Duration::from_secs(2);
@@ -78,6 +79,8 @@ pub fn status_line(connection: &Connection) -> (&'static str, Health) {
 pub struct RunConfig {
     pub config_json: String,
     pub overrides: Overrides,
+    /// The profile `config_json` was read from; helperd publishes it while this config runs.
+    pub profile_id: ProfileId,
 }
 
 /// What the writer takes, in the order it was made.
@@ -396,7 +399,12 @@ impl Writer {
     async fn send_config(&mut self, client: Option<Client>) {
         (self.pending, self.replay) = (false, false);
         let (Some(mut client), Some(run)) = (client, self.config.clone()) else { return };
-        let request = ApplyRequest { overrides: Some(proto::Overrides::from(&run.overrides)), config_json: Some(run.config_json), ..Default::default() };
+        let request = ApplyRequest {
+            overrides: Some(proto::Overrides::from(&run.overrides)),
+            config_json: Some(run.config_json),
+            profile_id: run.profile_id.to_string(),
+            ..Default::default()
+        };
         let result = client.apply(request).await.map(drop).map_err(Error::helper);
         self.accepted(result.as_ref().err());
     }
@@ -412,6 +420,7 @@ impl Writer {
             enable_tun_mode: tun,
             overrides: Some(proto::Overrides::from(&run.overrides)),
             config_json: Some(run.config_json),
+            profile_id: run.profile_id.to_string(),
         };
         let result = client.apply(request).await.map(drop).map_err(Error::helper);
         if result.is_ok() {

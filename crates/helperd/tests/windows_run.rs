@@ -117,6 +117,7 @@ fn profile(port: u16) -> proto::ApplyRequest {
         enable_tun_mode: None,
         config_json: Some(profile.to_string()),
         overrides: Some(proto::Overrides::from(&overrides)),
+        profile_id: String::new(),
     }
 }
 

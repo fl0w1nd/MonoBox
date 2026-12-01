@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use app_state::{Error, format, paths, remote};
+use helper_api::proto::CoreState;
 use app_state::profiles::{DEFAULT_ID, Profile, ProfileId, ReorderPosition, Remote, Settings, Source};
 use gpui_kit::{ClipboardItem, Context, PathPromptOptions, Task};
 
@@ -30,6 +31,24 @@ impl Model {
 
     pub fn selected_profile(&self) -> Option<&Profile> {
         self.profile(self.selected_profile_id())
+    }
+
+    /// The profile the core runs, as helperd publishes it; `None` without a process. While a
+    /// replacement is checked, still the old process's.
+    pub fn running_profile_id(&self) -> Option<ProfileId> {
+        self.status()?.profile_id.parse().ok()
+    }
+
+    /// The profile the overview's profile card shows: the one the core runs while it is running,
+    /// whose data the card shows; otherwise the selected one, which the core is started with.
+    pub fn card_profile(&self) -> Option<&Profile> {
+        if self.core_state() == Some(CoreState::Running) { self.profile(self.running_profile_id()?) } else { self.selected_profile() }
+    }
+
+    /// Whether `id` cannot be removed: the core runs it, or it is selected while a core is up or
+    /// on its way.
+    pub fn in_use(&self, id: ProfileId) -> bool {
+        self.profiles.in_use(id, &self.settings, self.running_profile_id(), self.is_starting_or_running())
     }
 
     /// Publishes the selected profile's content with the overrides, for helperd to run while a
@@ -375,7 +394,7 @@ impl Model {
     }
 
     pub fn remove(&mut self, id: ProfileId, cx: &mut Context<Self>) {
-        if self.is_starting_or_running() && self.selected_profile_id() == id {
+        if self.in_use(id) {
             return;
         }
         if let Err(error) = self.profiles.remove(id) {

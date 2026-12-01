@@ -216,7 +216,12 @@ fn profile(behavior: &str) -> String {
 }
 
 fn with(config_json: String, overrides: Overrides) -> Run {
-    Run { config_json, overrides }
+    Run { config_json, overrides, profile_id: String::new() }
+}
+
+/// `behavior`'s config as read from the GUI's profile `profile_id`.
+fn of(profile_id: &str, behavior: &str) -> Run {
+    Run { profile_id: profile_id.into(), ..run(behavior) }
 }
 
 /// `behavior`'s config on the preferred port.
@@ -555,6 +560,29 @@ async fn the_running_core_is_published_only_while_its_process_is_up() {
     // A failed start publishes none.
     let status = h.apply(config(run("never-ready"))).await.unwrap();
     assert_eq!((status.state, status.running), (CoreState::Failed, None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_running_core_carries_the_profile_id_of_its_config() {
+    let h = Harness::new();
+    let a = h.apply(proxy_on(of("a", "ok"))).await.unwrap();
+    assert_eq!(core(&a).profile_id, "a");
+
+    // Checking b: the old process and its profile ID are still the ones published.
+    h.handle.apply(config(of("b", "slow-check"))).await.unwrap();
+    let checking = h.wait_state(|s| *s == CoreState::CheckingConfig).await;
+    assert_eq!(core(&checking).profile_id, "a");
+    let b = h.settled().await;
+    assert_eq!((core(&b).profile_id.as_str(), b.invocation_id), ("b", 2));
+
+    // The same content from another profile is another config.
+    let c = h.apply(config(of("c", "slow-check"))).await.unwrap();
+    assert_eq!((core(&c).profile_id.as_str(), c.invocation_id), ("c", 3));
+
+    // Stopped or failed: no process, no profile ID.
+    assert_eq!(h.apply(off()).await.unwrap().running, None);
+    let failed = h.apply(proxy_on(of("d", "never-ready"))).await.unwrap();
+    assert_eq!((failed.state, failed.running), (CoreState::Failed, None));
 }
 
 #[tokio::test(start_paused = true)]

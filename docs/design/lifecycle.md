@@ -11,6 +11,7 @@
 - 核心只在有会话且属主在场时启动。会话结束不停止核心；属主离开、`StopCore`、两个开关皆关、helperd 退出时停止。helperd 启动时不启动核心。
 - 每次启动使用 GUI 发来的配置与覆写（[启动配置](architecture.md#启动配置)）生成运行配置。核心以工作目录中的运行配置启动（`sing-box run -c config.json -D <工作目录>`），留在 helperd 的进程组（macOS）或 Job Object（Windows）内。
 - 任何启动或替换失败都停止核心。因此核心运行时，运行的就是 GUI 最近发来且启动成功的配置。
+- 配置带 GUI 给出的配置标识（`profile_id`），helperd 不解读，随运行事实发布；界面据此标明运行中的配置。
 - `api` 服务是附着式的：只在核心运行时存在。停止、启动失败与退出信息由 helperd 的 `Status` 提供。
 
 ## 状态
@@ -27,7 +28,7 @@
 | `Stopping` | 正在停止进程 |
 | `Failed` | 启动失败，或运行中的核心自行退出；不自动重启，直到成功启动、`ResetFailed` 或两个开关皆关 |
 
-`Status` 除状态外报告：开关（`desired_switches`）、开关的保存次数（`switch_request_count`）、进程代号（`invocation_id`，每次创建进程前加 1，创建失败也计入）、核心 API 端点（`api`）、运行事实（实际覆写、tun 事实、核心版本、进程号）、上次退出与错误（`last_exit`、`last_error`、`failure_reason`）。端点与运行事实属于已就绪的进程：进入 `Running` 时一并发布，没有进程时一并清除；替换中旧进程仍在运行时保留旧进程的值。`failure_reason` 区分配置无效、配置校验失败、启动失败与就绪后意外退出。启动失败时 `last_error`、`last_exit` 描述这次启动；被打断的启动不改变它们。启动成功与 `ResetFailed` 清除全部错误。
+`Status` 除状态外报告：开关（`desired_switches`）、开关的保存次数（`switch_request_count`）、进程代号（`invocation_id`，每次创建进程前加 1，创建失败也计入）、核心 API 端点（`api`）、运行事实（实际覆写、tun 事实、核心版本、进程号、配置标识 `profile_id`）、上次退出与错误（`last_exit`、`last_error`、`failure_reason`）。端点与运行事实属于已就绪的进程：进入 `Running` 时一并发布，没有进程时一并清除；替换中旧进程仍在运行时保留旧进程的值。`failure_reason` 区分配置无效、配置校验失败、启动失败与就绪后意外退出。启动失败时 `last_error`、`last_exit` 描述这次启动；被打断的启动不改变它们。启动成功与 `ResetFailed` 清除全部错误。
 
 ## 开关
 
@@ -37,10 +38,10 @@ helperd 在状态目录中保存 `helper-settings.json`，只含两个开关，�
 
 ### Apply
 
-`ApplyRequest { enable_system_proxy?, enable_tun_mode?, config_json?, overrides? }`：改变期望状态，接受后即返回，不等待核心；结果在 `Status` 中。未带的字段保持不变；配置与覆写同时带或同时不带。
+`ApplyRequest { enable_system_proxy?, enable_tun_mode?, config_json?, overrides?, profile_id? }`：改变期望状态，接受后即返回，不等待核心；结果在 `Status` 中。未带的字段保持不变；配置与覆写同时带或同时不带。
 
 - 带开关：合并后写入文件，`switch_request_count` 加 1。合并结果为皆关时清除 `Failed`。
-- 带配置：替换最近接受的配置，不写文件，不计数，不清除 `Failed`。
+- 带配置：替换最近接受的配置，不写文件，不计数，不清除 `Failed`。配置标识不同即为另一份配置，内容相同也替换进程。`profile_id` 只能随配置发送。
 
 对账：
 

@@ -66,6 +66,9 @@ message ApplyRequest {
   // sing-box JSON; set together with overrides.
   optional string config_json = 3;
   Overrides overrides = 4;
+  // The GUI's identifier of the profile config_json was read from; opaque to helperd, which
+  // publishes it as Status.profile_id while that config runs. Set only with config_json.
+  string profile_id = 5;
 }
 
 // The core runs while either is on; it starts with a session open, the owner present and a
@@ -147,8 +150,9 @@ message Status {
   // Increases with every core process within one helperd run (it restarts at 1 when helperd
   // does, which also ends WatchStatus); the API endpoint changes with it.
   uint64 invocation_id = 2;
-  // api, core_version, pid, overrides and tun describe the process whose API answered: set on
-  // entering RUNNING, kept while a replacement config is checked, unset once the process is gone.
+  // api, core_version, pid, overrides, tun and profile_id describe the process whose API answered:
+  // set on entering RUNNING, kept while a replacement config is checked, unset once the process is
+  // gone.
   optional ApiEndpoint api = 3;
   string core_version = 4;
   uint32 pid = 5;
@@ -172,6 +176,8 @@ message Status {
   // The last attempt to set or remove the system DNS for the tun inbound failed (macOS); tried
   // again with the next status and every few seconds.
   optional SystemDnsFailure system_dns_failure = 18;
+  // ApplyRequest.profile_id of the config the process runs; empty without a process.
+  string profile_id = 19;
 }
 
 message SystemDnsFailure {

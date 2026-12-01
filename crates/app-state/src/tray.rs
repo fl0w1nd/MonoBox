@@ -25,6 +25,9 @@ pub struct Input<'a> {
     pub runtime: &'a Snapshot,
     pub profiles: &'a [Profile],
     pub selected_profile_id: ProfileId,
+    /// The profile the running core runs, while a process is up (also while a replacement is
+    /// checked); the menu's runtime data is its.
+    pub running_profile_id: Option<ProfileId>,
     /// The running core's local proxy port; `None` while no core runs.
     pub proxy_port: Option<u16>,
     /// Group rows show their selected node.
@@ -257,7 +260,9 @@ pub fn menu(input: &Input) -> Vec<Entry> {
     );
 
     entries.push(Entry::Separator);
-    let current = input.profiles.iter().find(|p| p.id == input.selected_profile_id);
+    // Named after the profile the runtime data above belongs to; nothing when it is not listed.
+    let shown = input.running_profile_id.unwrap_or(input.selected_profile_id);
+    let current = input.profiles.iter().find(|p| p.id == shown);
     entries.push(Entry::Submenu(Submenu {
         label: "配置".into(),
         icon: Some(Icon::Profiles),
@@ -469,6 +474,7 @@ mod tests {
             runtime,
             profiles,
             selected_profile_id: DEFAULT_ID,
+            running_profile_id: None,
             proxy_port: runtime.traffic.map(|_| 7890),
             group_selection: true,
         }
@@ -565,6 +571,24 @@ mod tests {
         assert_eq!((profiles_menu.icon, profiles_menu.value.as_deref()), (Some(Icon::Profiles), Some("默认配置")));
         assert_eq!(item(&profiles_menu.entries, "订阅").action, Some(Action::Profile(ProfileId::test(1))));
         assert_eq!(item(&profiles_menu.entries, "默认配置").checked, Some(true));
+    }
+
+    #[test]
+    fn the_profiles_value_names_the_profile_the_running_core_runs() {
+        let runtime = running();
+        let profiles = [profile(0, "默认配置"), profile(1, "订阅")];
+        // 默认配置 runs while 订阅, selected, is checked: the runtime data is 默认配置's.
+        let checking = menu(&Input { status: "启动中…", selected_profile_id: ProfileId::test(1), running_profile_id: Some(DEFAULT_ID), ..input(&runtime, &profiles) });
+        let profiles_menu = submenu(&checking, "配置");
+        assert_eq!(profiles_menu.value.as_deref(), Some("默认配置"));
+        assert_eq!(item(&profiles_menu.entries, "订阅").checked, Some(true));
+        // Without a process, the selected one.
+        let idle = Snapshot::default();
+        let stopped = menu(&Input { selected_profile_id: ProfileId::test(1), ..input(&idle, &profiles) });
+        assert_eq!(submenu(&stopped, "配置").value.as_deref(), Some("订阅"));
+        // A running profile that is not listed is not named.
+        let unlisted = menu(&Input { running_profile_id: Some(ProfileId::test(9)), ..input(&runtime, &profiles) });
+        assert_eq!(submenu(&unlisted, "配置").value, None);
     }
 
     #[test]

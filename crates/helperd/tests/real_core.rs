@@ -65,7 +65,7 @@ fn prefer(proxy: u16) -> Overrides {
 /// The system proxy switch on with `config`; nothing here writes the system settings.
 #[cfg(target_os = "macos")]
 fn on(config_json: String, overrides: Overrides) -> ApplyRequest {
-    ApplyRequest { enable_system_proxy: Some(true), enable_tun_mode: None, config: Some(Run { config_json, overrides }) }
+    ApplyRequest { enable_system_proxy: Some(true), enable_tun_mode: None, config: Some(Run { config_json, overrides, profile_id: String::new() }) }
 }
 
 #[cfg(target_os = "macos")]

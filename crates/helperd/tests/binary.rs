@@ -76,6 +76,7 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_the_guis_config() {
         enable_tun_mode: None,
         config_json: Some(profile.to_string()),
         overrides: Some(proto::Overrides::default()),
+        profile_id: String::new(),
     };
     // Without a session the switches are only recorded.
     client.apply(on.clone()).await.unwrap();

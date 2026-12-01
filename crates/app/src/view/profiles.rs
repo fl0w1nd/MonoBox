@@ -584,7 +584,7 @@ fn menu(model: &Entity<Model>, profile: &Profile, at: &'static str, moves: Optio
         .icon(Icon::new(AppIcon::DotsThree))
         .tooltip("更多")
         .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, cx| {
-            let deleting_running = model.read(cx).is_starting_or_running() && model.read(cx).selected_profile_id() == id;
+            let deleting_running = model.read(cx).in_use(id);
             let action = |label: &'static str, icon: Icon, f: MenuAction| {
                 let model = model.clone();
                 PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| f(&model, id, window, cx))

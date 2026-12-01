@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use app_state::helper::{Connection, Helper, RunConfig};
 use app_state::{Error, ErrorKind};
-use app_state::profiles::{Overrides, Profiles, Settings, Source};
+use app_state::profiles::{DEFAULT_ID, Overrides, Profiles, Settings, Source};
 use helper_api::proto::helper_server::{Helper as HelperRpc, HelperServer};
 use helper_api::proto::{self, Empty};
 use tokio::sync::watch;
@@ -20,6 +20,8 @@ use tonic::{Request, Response, Status};
 struct Seen {
     /// The requests that change helperd's state, in the order they arrived.
     writes: Arc<Mutex<Vec<Write>>>,
+    /// The profile ID of each Apply, in the order they arrived.
+    profile_ids: Arc<Mutex<Vec<String>>>,
     /// StopCore fails with this message.
     stop_core_error: Arc<Mutex<Option<String>>>,
     /// StopCore leaves the system proxy with this error.
@@ -64,6 +66,7 @@ impl Seen {
         let status = proto::Status { invocation_id: 7, desired_switches: Some(desired_switches), ..Default::default() };
         Self {
             writes: Default::default(),
+            profile_ids: Default::default(),
             stop_core_error: Default::default(),
             restore_error: Default::default(),
             gate: Arc::new(watch::channel(true).0),
@@ -126,6 +129,7 @@ impl HelperRpc for Mock {
         let request = request.into_inner();
         let config = request.config_json.clone();
         self.seen.writes.lock().unwrap().push(Write::Apply(request.enable_system_proxy, request.enable_tun_mode, config.clone()));
+        self.seen.profile_ids.lock().unwrap().push(request.profile_id.clone());
         let _ = self.seen.gate.subscribe().wait_for(|open| *open).await;
         if config.as_deref() == Some("bad") {
             return Err(Status::invalid_argument("config_json and overrides must be set together"));
@@ -372,7 +376,7 @@ fn core_state(helper: &Helper) -> Option<proto::CoreState> {
 }
 
 fn config(text: &str) -> RunConfig {
-    RunConfig { config_json: text.into(), overrides: Overrides { proxy_port: 2080, ..Default::default() } }
+    RunConfig { config_json: text.into(), overrides: Overrides { proxy_port: 2080, ..Default::default() }, profile_id: DEFAULT_ID }
 }
 
 fn apply(system_proxy: Option<bool>, tun: Option<bool>, config: Option<&str>) -> Write {
@@ -489,6 +493,9 @@ async fn a_switch_turned_on_carries_its_own_config_and_one_turned_off_none() {
             Write::Clean,
         ]
     );
+    // A config goes with its profile ID; a switch turned off with none.
+    let id = DEFAULT_ID.to_string();
+    assert_eq!(*seen.profile_ids.lock().unwrap(), [id.clone(), id.clone(), id, String::new()]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -505,6 +512,8 @@ async fn a_switch_turned_on_runs_the_profile_as_it_is_on_disk() {
     std::fs::write(profiles.content_path(id), r#"{"log": {}}"#).unwrap();
     helper.switch_on(Some(true), None, profiles.run_config(&settings).unwrap()).await.unwrap();
     assert_eq!(writes(&seen), [apply(None, None, Some("{}")), apply(Some(true), None, Some(r#"{"log": {}}"#))]);
+    // Each config goes with the ID of the profile it was read from.
+    assert_eq!(*seen.profile_ids.lock().unwrap(), [id.to_string(), id.to_string()]);
     // Unreadable: there is no config to turn a switch on with.
     std::fs::remove_file(profiles.content_path(id)).unwrap();
     assert!(profiles.run_config(&settings).is_err());
