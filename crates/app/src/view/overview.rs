@@ -159,9 +159,11 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
 
     let address = format!("127.0.0.1:{}", m.preferred_proxy_port());
     let detail: SharedString = if m.overrides().allow_lan {
-        match m.lan_ip {
-            Some(ip) => format!("HTTP · SOCKS5 · 局域网 {ip}:{}", m.preferred_proxy_port()).into(),
-            None => "HTTP · SOCKS5 · 局域网".into(),
+        // Each one is on the network page.
+        match m.lan_addresses().as_slice() {
+            [] => "HTTP · SOCKS5 · 局域网".into(),
+            [address] => format!("HTTP · SOCKS5 · 局域网 {}:{}", address.ip, m.preferred_proxy_port()).into(),
+            addresses => format!("HTTP · SOCKS5 · 局域网 {} 个地址", addresses.len()).into(),
         }
     } else {
         "HTTP · SOCKS5".into()

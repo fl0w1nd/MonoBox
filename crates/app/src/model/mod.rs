@@ -33,8 +33,9 @@ pub struct Model {
     profiles: Profiles,
     downloader: Downloader,
     pub settings: Settings,
-    /// This computer's LAN address, outside the running tun inbound; refreshed every ten seconds.
-    pub lan_ip: Option<std::net::IpAddr>,
+    /// This computer's interface addresses ([`app_state::paths::interface_addresses`]); refreshed
+    /// every ten seconds.
+    interface_addresses: Vec<app_state::paths::InterfaceAddress>,
     pub list: Vec<Profile>,
     pub connection: Connection,
     /// `None` while no system proxy state is available.
@@ -234,7 +235,7 @@ impl Model {
             profiles,
             downloader,
             settings,
-            lan_ip: app_state::paths::lan_ip(&[]),
+            interface_addresses: app_state::paths::interface_addresses(),
             list: Vec::new(),
             quitting: false,
             quit_dialog: std::rc::Weak::new(),
@@ -269,21 +270,18 @@ impl Model {
         model.read_bundled_core(cx);
         model.load_schema(cx);
         model.schedule_updates(cx);
-        model.watch_lan_ip(cx);
+        model.watch_interface_addresses(cx);
         model
     }
 
-    fn watch_lan_ip(&self, cx: &mut Context<Self>) {
+    fn watch_interface_addresses(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_secs(10)).await;
-                let Ok(tunnel) = this.update(cx, |m, _| m.running_tun().map(|tun| tun.address.clone()).unwrap_or_default()) else {
-                    return;
-                };
-                let ip = cx.background_executor().spawn(async move { app_state::paths::lan_ip(&tunnel) }).await;
+                let addresses = cx.background_executor().spawn(async { app_state::paths::interface_addresses() }).await;
                 if this.update(cx, |m, cx| {
-                    if m.lan_ip != ip {
-                        m.lan_ip = ip;
+                    if m.interface_addresses != addresses {
+                        m.interface_addresses = addresses;
                         cx.notify();
                     }
                 }).is_err() {
@@ -292,6 +290,13 @@ impl Model {
             }
         })
         .detach();
+    }
+
+    /// The addresses other devices reach this computer at: its interface addresses outside the
+    /// running tun inbound.
+    pub fn lan_addresses(&self) -> Vec<app_state::paths::InterfaceAddress> {
+        let tunnel = self.running_tun().map_or(&[][..], |tun| tun.address.as_slice());
+        app_state::paths::lan_addresses(&self.interface_addresses, tunnel)
     }
 
     /// Events that ended since the list was last opened.

@@ -1,6 +1,6 @@
-//! User directories, paths shown in the file manager, and the default-route interface address.
+//! User directories, paths shown in the file manager, and the interface addresses.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
@@ -99,36 +99,58 @@ pub fn reveal(file: &Path) -> std::io::Result<Child> {
     }
 }
 
-/// This computer's address on its LAN, `tunnel` being the prefixes of the running tun inbound.
-pub fn lan_ip(tunnel: &[String]) -> Option<IpAddr> {
-    let interfaces: Vec<IpAddr> = if_addrs::get_if_addrs().unwrap_or_default().iter().map(|interface| interface.ip()).collect();
-    pick_lan_ip(lan_ip_to("192.0.2.1:9"), &interfaces, tunnel)
+/// An IPv4 address of an interface, with the interface's name as the system shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceAddress {
+    /// The network service's name on macOS ("Wi-Fi"), else the BSD name ("vnic0"); the adapter's
+    /// friendly name on Windows.
+    pub name: String,
+    pub ip: Ipv4Addr,
 }
 
-/// The address the default route goes out from (`route`), unless it is loopback, link-local or
-/// inside a `tunnel` prefix; then the first private IPv4 address of `interfaces` that is none of
-/// those, else the first IPv4 one.
-fn pick_lan_ip(route: Option<IpAddr>, interfaces: &[IpAddr], tunnel: &[String]) -> Option<IpAddr> {
-    let usable = |ip: &IpAddr| {
-        let link_local = match ip {
-            IpAddr::V4(v4) => v4.is_link_local(),
-            IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 == 0xfe80,
-        };
-        !ip.is_loopback() && !ip.is_unspecified() && !link_local && !tunnel.iter().any(|prefix| singbox_config::prefix_contains(prefix, *ip))
+/// The IPv4 addresses of the interfaces that are up, other than loopback and link-local ones, in
+/// the system's order; none when they cannot be listed.
+pub fn interface_addresses() -> Vec<InterfaceAddress> {
+    let interfaces = match if_addrs::get_if_addrs() {
+        Ok(interfaces) => interfaces,
+        Err(error) => {
+            tracing::warn!(%error, "listing the interface addresses");
+            return Vec::new();
+        }
     };
-    let v4 = || interfaces.iter().filter(|ip| ip.is_ipv4() && usable(ip));
-    route
-        .filter(usable)
-        .or_else(|| v4().find(|ip| matches!(ip, IpAddr::V4(v4) if v4.is_private())).copied())
-        .or_else(|| v4().next().copied())
+    let names = display_names();
+    interfaces
+        .into_iter()
+        .filter(|interface| interface.is_oper_up())
+        .filter_map(|interface| match interface.ip() {
+            IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_link_local() => {
+                let name = names.get(&interface.name).cloned().unwrap_or(interface.name);
+                Some(InterfaceAddress { name, ip })
+            }
+            _ => None,
+        })
+        .collect()
 }
 
-/// The source address of a UDP socket connected to `destination`. Connecting sends nothing; it only
-/// picks the interface.
-fn lan_ip_to(destination: &str) -> Option<IpAddr> {
-    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.connect(destination).ok()?;
-    Some(socket.local_addr().ok()?.ip()).filter(|ip| !ip.is_unspecified())
+/// The network services' interface names by BSD name.
+#[cfg(target_os = "macos")]
+fn display_names() -> std::collections::HashMap<String, String> {
+    system_configuration::network_configuration::get_interfaces()
+        .iter()
+        .filter_map(|interface| Some((interface.bsd_name()?.to_string(), interface.display_name()?.to_string())))
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn display_names() -> std::collections::HashMap<String, String> {
+    std::collections::HashMap::new()
+}
+
+/// The `addresses` other devices can reach this computer at: all but the running tun inbound's
+/// own, `tunnel` being its prefixes.
+pub fn lan_addresses(addresses: &[InterfaceAddress], tunnel: &[String]) -> Vec<InterfaceAddress> {
+    let own = |ip: Ipv4Addr| tunnel.iter().any(|prefix| prefix.split_once('/').is_some_and(|(address, _)| address.parse() == Ok(ip)));
+    addresses.iter().filter(|address| !own(address.ip)).cloned().collect()
 }
 
 #[cfg(test)]
@@ -147,24 +169,20 @@ mod tests {
     }
 
     #[test]
-    fn lan_probe_returns_interface_address_without_sending_a_datagram() {
-        let listener = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        assert_eq!(lan_ip_to(&listener.local_addr().unwrap().to_string()), Some(std::net::Ipv4Addr::LOCALHOST.into()));
-        assert_eq!(listener.recv_from(&mut [0; 1]).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    fn interface_addresses_leave_out_loopback_and_link_local() {
+        assert!(interface_addresses().iter().all(|a| !a.ip.is_loopback() && !a.ip.is_link_local() && !a.name.is_empty()));
     }
 
     #[test]
-    fn the_lan_address_is_not_the_tunnel_one() {
-        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
-        let tunnel = ["172.19.0.1/30".to_owned(), "fdfe:dcba:9876::1/126".to_owned()];
-        let interfaces = [ip("127.0.0.1"), ip("169.254.3.4"), ip("172.19.0.1"), ip("203.0.113.9"), ip("192.168.1.23"), ip("10.211.55.2")];
-        assert_eq!(pick_lan_ip(Some(ip("192.168.1.23")), &interfaces, &tunnel), Some(ip("192.168.1.23")));
-        assert_eq!(pick_lan_ip(Some(ip("172.19.0.1")), &interfaces, &tunnel), Some(ip("192.168.1.23")), "the default route goes through the tunnel");
-        assert_eq!(pick_lan_ip(None, &interfaces, &tunnel), Some(ip("192.168.1.23")));
-        assert_eq!(pick_lan_ip(Some(ip("172.19.0.1")), &[ip("172.19.0.1"), ip("203.0.113.9")], &tunnel), Some(ip("203.0.113.9")));
-        assert_eq!(pick_lan_ip(Some(ip("172.19.0.1")), &[ip("127.0.0.1"), ip("172.19.0.1")], &tunnel), None);
-        assert_eq!(pick_lan_ip(Some(ip("fd00::1")), &interfaces, &tunnel), Some(ip("fd00::1")));
+    fn lan_addresses_are_all_but_the_tunnels_own() {
+        let address = |name: &str, ip: &str| InterfaceAddress { name: name.into(), ip: ip.parse().unwrap() };
+        let wifi = address("Wi-Fi", "10.1.2.3");
+        let vm = address("vnic0", "10.211.55.2");
+        let tun = address("utun4", "10.200.0.1");
+        let tunnel = ["10.200.0.1/8".to_owned(), "fdfe:dcba:9876::1/126".to_owned()];
+        // Inside the tunnel's prefix, yet another interface's.
+        assert_eq!(lan_addresses(&[wifi.clone(), tun.clone(), vm.clone()], &tunnel), [wifi.clone(), vm.clone()]);
+        assert_eq!(lan_addresses(&[wifi.clone(), tun.clone()], &[]), [wifi, tun]);
     }
 
     #[test]

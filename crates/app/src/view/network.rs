@@ -217,12 +217,10 @@ fn copy_button(id: &'static str, text: String, cx: &App) -> Button {
     })
 }
 
-/// `127.0.0.1:port`, and the LAN address when it listens there too, each in a recessed slot with a copy button.
-fn addresses(id: &'static str, scheme: &str, port: u16, lan_ip: Option<std::net::IpAddr>, theme: &Theme, cx: &App) -> impl IntoElement {
+/// `127.0.0.1:port`, and the LAN addresses when it listens there too, each in a recessed slot with a copy button.
+fn addresses(id: &'static str, scheme: &str, port: u16, lan_ips: &[app_state::paths::InterfaceAddress], theme: &Theme, cx: &App) -> impl IntoElement {
     let mut list = vec![format!("{scheme}127.0.0.1:{port}")];
-    if let Some(ip) = lan_ip {
-        list.push(format!("{scheme}{ip}:{port}"));
-    }
+    list.extend(lan_ips.iter().map(|address| format!("{scheme}{}:{port}", address.ip)));
     v_flex().items_end().gap_1p5().children(list.into_iter().enumerate().map(|(i, address)| {
         h_flex()
             .id((id, i))
@@ -331,14 +329,15 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
                 .map(|mode| mode.as_str().to_owned()),
             theme,
         ));
-    // As the settings make it; unset, the DNS mode is the profile's.
-    let dns_address = if saved.dns_mode == Some(DnsMode::Disabled) { Vec::new() } else { profiles::tun_dns_address(&saved.address) };
-    card = card.child(setting(
-        "DNS 地址",
-        if dns_address.is_empty() { div().text_sm().child("无").into_any_element() } else { facts(&dns_address, theme).into_any_element() },
-        running.filter(|t| t.dns_address != dns_address).map(|t| none_or_joined(&t.dns_address)),
-        theme,
-    ));
+    // What the running tun inbound answers DNS on.
+    if let Some(tun) = running {
+        card = card.child(setting(
+            "DNS 地址",
+            if tun.dns_address.is_empty() { div().text_sm().child("无").into_any_element() } else { facts(&tun.dns_address, theme).into_any_element() },
+            None,
+            theme,
+        ));
+    }
     card
 }
 
@@ -347,13 +346,13 @@ fn local_proxy(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme,
     let running = m.running_overrides();
     let port = m.proxy_port();
     let lan = running.map_or(o.allow_lan, |r| r.allow_lan);
-    let lan_ip = if lan { m.lan_ip } else { None };
+    let lan_ips = if lan { m.lan_addresses() } else { Vec::new() };
     setting_card(theme)
         .id("local-proxy")
         .role(Role::Group)
         .aria_label("系统代理")
         .child(section_header(AppIcon::Globe, sky_color(), "系统代理", None))
-        .child(setting_row("地址", addresses("proxy-address", "", port, lan_ip, theme, cx), theme))
+        .child(setting_row("地址", addresses("proxy-address", "", port, &lan_ips, theme, cx), theme))
         .child(setting(
             "端口",
             lockable(
@@ -378,7 +377,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
     let endpoint = m.running_api();
     let port = endpoint.map_or_else(|| m.preferred_api_port(), |e| e.port as u16);
     let lan = running.map_or(o.api.allow_lan, |r| r.api_allow_lan);
-    let lan_ip = if lan { m.lan_ip } else { None };
+    let lan_ips = if lan { m.lan_addresses() } else { Vec::new() };
     let regenerate = {
         let (model, secret) = (model.clone(), inputs.api_secret.clone());
         action_button("new-secret", cx)
@@ -426,7 +425,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         .role(Role::Group)
         .aria_label("API")
         .child(section_header(AppIcon::Key, up_color(), "API", None))
-        .child(setting_row("地址", addresses("api-address", "http://", port, lan_ip, theme, cx), theme))
+        .child(setting_row("地址", addresses("api-address", "http://", port, &lan_ips, theme, cx), theme))
         .child(setting(
             "端口",
             lockable(

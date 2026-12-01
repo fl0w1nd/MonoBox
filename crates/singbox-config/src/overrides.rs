@@ -130,24 +130,6 @@ pub fn is_prefix(text: &str) -> bool {
     prefix_family(text).is_some()
 }
 
-/// Whether `ip` is inside the prefix `text`; false when `text` is not a prefix or is of the other
-/// family.
-pub fn prefix_contains(text: &str, ip: IpAddr) -> bool {
-    let Some((address, length)) = text.split_once('/') else { return false };
-    let (Ok(address), Ok(length)) = (address.parse::<IpAddr>(), length.parse::<u32>()) else { return false };
-    match (address, ip) {
-        (IpAddr::V4(prefix), IpAddr::V4(ip)) if length <= 32 => {
-            let mask = u32::MAX.checked_shl(32 - length).unwrap_or(0);
-            u32::from(prefix) & mask == u32::from(ip) & mask
-        }
-        (IpAddr::V6(prefix), IpAddr::V6(ip)) if length <= 128 => {
-            let mask = u128::MAX.checked_shl(128 - length).unwrap_or(0);
-            u128::from(prefix) & mask == u128::from(ip) & mask
-        }
-        _ => false,
-    }
-}
-
 /// The family of `text` if it is a prefix.
 pub fn prefix_family(text: &str) -> Option<Family> {
     let (address, length) = text.split_once('/')?;
@@ -159,19 +141,6 @@ pub fn prefix_family(text: &str) -> Option<Family> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn prefix_contains_compares_the_leading_bits_of_one_family() {
-        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
-        assert!(prefix_contains("172.19.0.1/30", ip("172.19.0.2")));
-        assert!(!prefix_contains("172.19.0.1/30", ip("172.19.0.4")));
-        assert!(prefix_contains("0.0.0.0/0", ip("8.8.8.8")));
-        assert!(prefix_contains("10.0.0.5/32", ip("10.0.0.5")));
-        assert!(prefix_contains("fdfe:dcba:9876::1/126", ip("fdfe:dcba:9876::2")));
-        assert!(!prefix_contains("fdfe:dcba:9876::1/126", ip("172.19.0.1")));
-        assert!(!prefix_contains("172.19.0.1/33", ip("172.19.0.1")));
-        assert!(!prefix_contains("172.19.0.1", ip("172.19.0.1")));
-    }
 
     #[test]
     fn strict_route_defaults_to_true_and_preserves_false() {

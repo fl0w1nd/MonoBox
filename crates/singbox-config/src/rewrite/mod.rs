@@ -14,8 +14,6 @@ use serde_json::Value;
 
 use crate::{Config, DnsMode, Overrides};
 
-pub use tun::dns_address as tun_dns_address;
-
 /// What one process start decides.
 #[derive(Debug, Clone)]
 pub struct Context<'a> {

@@ -200,6 +200,8 @@ pub struct MainView {
     pub(crate) providers_scroll: ScrollHandle,
     /// The source picked on the overview's providers card.
     pub(crate) provider: Option<SharedString>,
+    /// The IP address the overview's LAN card shows; the first one when none.
+    pub(crate) lan_address: Option<SharedString>,
     page_scroll: [ScrollHandle; PAGES],
     nav_focus: widgets::TabFocus,
     /// The overview's mode tabs.
@@ -253,7 +255,7 @@ impl MainView {
         let profile_preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Profiles, cx));
         Self {
             model, page: Page::Overview, top_by: TopBy::Host, connections, logs, proxies, tools, tailscale, network_inputs, preview, profile_preview,
-            groups_scroll: ScrollHandle::new(), providers_scroll: ScrollHandle::new(), provider: None,
+            groups_scroll: ScrollHandle::new(), providers_scroll: ScrollHandle::new(), provider: None, lan_address: None,
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             nav_focus: Default::default(), mode_focus: Default::default(), profile_rows: Default::default(),
             visible_pages: vec![Page::Overview], page_transition: None,
@@ -787,7 +789,7 @@ impl Render for MainView {
             let active = page == self.page;
             let content = match page {
                 Page::Overview => {
-                    let ui = dashboard::Ui { width: f32::from(content_width), top_by: self.top_by, groups_scroll: &self.groups_scroll, providers_scroll: &self.providers_scroll, provider: self.provider.as_ref(), mode_focus: &self.mode_focus };
+                    let ui = dashboard::Ui { width: f32::from(content_width), top_by: self.top_by, groups_scroll: &self.groups_scroll, providers_scroll: &self.providers_scroll, provider: self.provider.as_ref(), lan_address: self.lan_address.as_ref(), mode_focus: &self.mode_focus };
                     let content = overview::overview(&self.model, m, ui, &self.preview, theme, window, cx);
                     if m.connected() && m.runtime.traffic.is_none() {
                         v_flex().h_full().min_h_0().pb_5().child(content).into_any_element()

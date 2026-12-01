@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use app_state::core::connections::TopBy;
 use app_state::core::{Group, Item, Modes, Provider, Rate, SessionId};
 use app_state::subscription::{Standing, SubscriptionInfo};
-use app_state::dashboard::{self, Card, GAP, LanAddress, SourceFact, SourceSummary};
+use app_state::dashboard::{self, Card, GAP, SourceFact, SourceSummary};
 use app_state::profiles::Profile;
 use app_state::{format, process};
 use gpui_kit::component::button::Button;
@@ -16,7 +16,7 @@ use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::{Icon, Sizable, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, BoxShadow, ClipboardItem, Context, Div, Entity, Font, FontWeight, HighlightStyle, Hsla, InteractiveElement,
+    AnyElement, App, BoxShadow, ClipboardItem, Context, Div, ElementId, Entity, Font, FontWeight, HighlightStyle, Hsla, InteractiveElement,
     IntoElement, ParentElement, PathBuilder, Role, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement, Styled, StyledText, TextRun, Window, canvas, div, linear_color_stop,
     linear_gradient, point, px, relative,
@@ -77,6 +77,8 @@ pub struct Ui<'a> {
     pub providers_scroll: &'a ScrollHandle,
     /// The source picked on the profile card: a provider, or [`STATIC`]; the first one when none.
     pub provider: Option<&'a SharedString>,
+    /// The IP address picked on the LAN card; the first one when none.
+    pub lan_address: Option<&'a SharedString>,
     pub mode_focus: &'a TabFocus,
 }
 
@@ -142,7 +144,7 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window
                 rate_card("download", "download-chart", AppIcon::Download, down_color(), "下载", t.down, t.down_total, |r| r.down, &m.runtime.history, theme)
             }
             Card::Groups => groups_card(model, m.runtime.session, &m.runtime.groups, ui.groups_scroll, theme, cx),
-            Card::Lan => lan_card(model, m, m.running_overrides()?, theme),
+            Card::Lan => lan_card(model, m, m.running_overrides()?, ui.lan_address, theme, cx),
             Card::Profile => profile_card(model, m, m.selected_profile()?, ui.provider, ui.providers_scroll, theme, cx),
             Card::Mode => mode_card(model, m.runtime.session, m.runtime.modes.as_ref()?, width, ui.mode_focus, theme, cx),
             Card::System => system_card(traffic.map(|t| t.memory), process::resident_memory_bytes(), theme),
@@ -192,7 +194,7 @@ fn red_ink(theme: &Theme) -> (Hsla, Hsla) {
 }
 
 /// A 26px raised square action at the top right of a card; spinning while `busy`.
-fn square_button(id: &'static str, label: &'static str, icon: impl Into<Icon>, busy: bool, theme: &Theme) -> Stateful<Div> {
+fn square_button(id: impl Into<ElementId>, label: &'static str, icon: impl Into<Icon>, busy: bool, theme: &Theme) -> Stateful<Div> {
     let (busy_fill, busy_ink) = sky_accent(theme);
     let hover_bg = raised_hover(theme);
     let hover_border = control_border_hover(theme);
@@ -468,7 +470,7 @@ fn confirm_allow_lan(model: Entity<Model>, on: bool, window: &mut Window, cx: &m
 
 /// Where other devices reach the local proxy, as the running core listens, with the switch that
 /// lets it listen on the LAN.
-fn lan_card(model: &Entity<Model>, m: &Model, running: &helper_api::proto::Overrides, theme: &Theme) -> Stateful<Div> {
+fn lan_card(model: &Entity<Model>, m: &Model, running: &helper_api::proto::Overrides, picked: Option<&SharedString>, theme: &Theme, cx: &Context<MainView>) -> Stateful<Div> {
     let muted = theme.muted_foreground;
     let allow_lan = running.allow_lan;
     let toggle = {
@@ -478,14 +480,51 @@ fn lan_card(model: &Entity<Model>, m: &Model, running: &helper_api::proto::Overr
             .accessibility_label("系统代理允许局域网连接")
             .on_click(move |on: &bool, window, cx| confirm_allow_lan(model.clone(), *on, window, cx))
     };
-    let (label, address) = match dashboard::lan_address(allow_lan, m.lan_ip, running.proxy_port as u16) {
-        LanAddress::Lan(address) => ("HTTP · SOCKS5", Some(address)),
-        LanAddress::LocalOnly(address) => ("HTTP · SOCKS5 · 仅本机", Some(address)),
-        LanAddress::NoAddress => ("无局域网地址", None),
+    let port = running.proxy_port as u16;
+    let lan = if allow_lan { m.lan_addresses() } else { Vec::new() };
+    let shown = dashboard::shown_lan_address(&lan, picked.map(SharedString::as_ref));
+    let (label, address): (SharedString, Option<String>) = match shown {
+        _ if !allow_lan => ("HTTP · SOCKS5 · 仅本机".into(), Some(format!("127.0.0.1:{port}"))),
+        Some(shown) => (format!("HTTP · SOCKS5 · {}", shown.name).into(), Some(format!("{}:{port}", shown.ip))),
+        None => ("无局域网地址".into(), None),
     };
-    let value = match &address {
-        Some(address) => metric(address, 16., theme.foreground, theme).into_any_element(),
-        None => div().text_size(px(15.)).line_height(px(19.)).font_weight(FontWeight::SEMIBOLD).text_color(muted).child("—").into_any_element(),
+    let value = match (&address, shown) {
+        (None, _) => div().text_size(px(15.)).line_height(px(19.)).font_weight(FontWeight::SEMIBOLD).text_color(muted).child("—").into_any_element(),
+        // More than one: the address switches to another interface's, as the profile card's sources do.
+        (Some(text), Some(shown)) if lan.len() > 1 => {
+            let trigger_theme = theme.clone();
+            let text = text.clone();
+            let view = cx.entity();
+            Picker::new(
+                "dashboard-lan-address-picker",
+                move |_, _| {
+                    h_flex()
+                        .id("dashboard-lan-address-switch")
+                        .role(Role::ComboBox)
+                        .aria_label(SharedString::from(format!("局域网地址 {text}")))
+                        .min_w_0()
+                        .gap_1()
+                        .rounded(px(CHIP_RADIUS))
+                        .pressable(&trigger_theme)
+                        .cursor_pointer()
+                        .child(metric(&text, 16., trigger_theme.foreground, &trigger_theme).min_w_0())
+                        .child(div().flex_shrink_0().text_color(trigger_theme.muted_foreground).child(Icon::new(AppIcon::CaretUpDown).size(px(13.))))
+                        .into_any_element()
+                },
+                move |ip, _, cx| {
+                    view.update(cx, |this, cx| {
+                        this.lan_address = Some(ip.clone());
+                        cx.notify();
+                    })
+                },
+            )
+            .title("局域网地址")
+            .width(px(300.))
+            .selected(Some(shown.ip.to_string()))
+            .items(lan.iter().map(|address| PickerItem::new(address.ip.to_string()).label(format!("{}:{port}", address.ip)).trailing(address.name.clone(), None)))
+            .into_any_element()
+        }
+        (Some(text), _) => metric(text, 16., theme.foreground, theme).into_any_element(),
     };
     let address_text = SharedString::from(address.clone().unwrap_or_else(|| "—".into()));
     let copy = address.map(|address| {
@@ -516,7 +555,7 @@ fn lan_card(model: &Entity<Model>, m: &Model, running: &helper_api::proto::Overr
                     v_flex()
                         .id("dashboard-lan-address")
                         .role(Role::Label)
-                        .aria_label(label)
+                        .aria_label(label.clone())
                         .aria_value(address_text)
                         .flex_1()
                         .min_w_0()

@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use crate::core::{Item, Snapshot};
 use crate::subscription::{Standing, SubscriptionInfo};
 use crate::format;
+use crate::paths::InterfaceAddress;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Card { Upload, Download, Groups, Lan, System, Mode, Profile, Top }
@@ -65,25 +66,9 @@ pub fn layered(snapshot: &Snapshot) -> bool {
     !snapshot.providers.is_empty()
 }
 
-/// Where other devices reach the local proxy.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LanAddress {
-    /// It listens on the LAN, at this address.
-    Lan(String),
-    /// It listens on the LAN, and this computer has no LAN address.
-    NoAddress,
-    /// It listens on this computer only, at this address.
-    LocalOnly(String),
-}
-
-/// The local proxy's address as the LAN sees it, from whether it listens there (`lan`), this
-/// computer's LAN address and the port.
-pub fn lan_address(lan: bool, ip: Option<std::net::IpAddr>, port: u16) -> LanAddress {
-    match (lan, ip) {
-        (false, _) => LanAddress::LocalOnly(format!("127.0.0.1:{port}")),
-        (true, Some(ip)) => LanAddress::Lan(std::net::SocketAddr::new(ip, port).to_string()),
-        (true, None) => LanAddress::NoAddress,
-    }
+/// The LAN address the overview shows: the `picked` IP address, else the first.
+pub fn shown_lan_address<'a>(addresses: &'a [InterfaceAddress], picked: Option<&str>) -> Option<&'a InterfaceAddress> {
+    picked.and_then(|ip| addresses.iter().find(|address| address.ip.to_string() == ip)).or(addresses.first())
 }
 
 /// How many rows at least `row` high fit `space` `gap` apart, and the height that makes them fill
@@ -345,13 +330,15 @@ mod tests {
     }
 
     #[test]
-    fn lan_address_follows_the_listen_and_the_address() {
-        let ip = Some(std::net::Ipv4Addr::new(192, 168, 1, 23).into());
-        assert_eq!(lan_address(true, ip, 7890), LanAddress::Lan("192.168.1.23:7890".into()));
-        assert_eq!(lan_address(true, None, 7890), LanAddress::NoAddress);
-        assert_eq!(lan_address(false, ip, 7890), LanAddress::LocalOnly("127.0.0.1:7890".into()));
-        let v6 = Some(std::net::Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1).into());
-        assert_eq!(lan_address(true, v6, 7890), LanAddress::Lan("[fd00::1]:7890".into()));
+    fn the_lan_address_shown_is_the_picked_one_else_the_first() {
+        let address = |name: &str, ip: &str| InterfaceAddress { name: name.into(), ip: ip.parse().unwrap() };
+        // Two addresses on one interface can each be picked.
+        let addresses = [address("Wi-Fi", "192.168.1.23"), address("Wi-Fi", "192.168.1.24"), address("vnic0", "10.211.55.2")];
+        assert_eq!(shown_lan_address(&addresses, None), Some(&addresses[0]));
+        assert_eq!(shown_lan_address(&addresses, Some("192.168.1.24")), Some(&addresses[1]));
+        assert_eq!(shown_lan_address(&addresses, Some("10.211.55.2")), Some(&addresses[2]));
+        assert_eq!(shown_lan_address(&addresses, Some("192.168.1.99")), Some(&addresses[0]));
+        assert_eq!(shown_lan_address(&[], Some("10.211.55.2")), None);
     }
 
     #[test]

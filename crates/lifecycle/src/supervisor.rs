@@ -24,7 +24,7 @@
 //! in the status.
 
 use std::future::Future;
-use std::net::TcpListener;
+use std::net::{Ipv4Addr, TcpListener};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -734,14 +734,16 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         let preferred = &run.overrides;
         let mut taken: Vec<u16> = config.listen_ports().collect();
         // The core being replaced holds its ports, and gives them up before the new one binds.
-        let held: Vec<Held> = match self.status.borrow().running.as_ref().map(|r| &r.overrides) {
-            Some(o) => vec![Held { port: o.proxy_port, lan: o.allow_lan }, Held { port: o.api.port, lan: o.api.allow_lan }],
-            _ => Vec::new(),
+        let replaced = self.status.borrow().running.as_ref().map(|r| r.overrides.clone());
+        let held = |port: u16| {
+            let o = replaced.as_ref()?;
+            [(o.proxy_port, o.allow_lan), (o.api.port, o.api.allow_lan)].into_iter().find(|(p, _)| *p == port).map(|(_, lan)| lan)
         };
+        let interfaces = if preferred.allow_lan || preferred.api.allow_lan { interface_addresses()? } else { Vec::new() };
         let mut overrides = preferred.clone();
-        overrides.proxy_port = next_free(or(preferred.proxy_port, DEFAULT_PROXY_PORT), preferred.allow_lan, &taken, &held)?;
+        overrides.proxy_port = next_free(or(preferred.proxy_port, DEFAULT_PROXY_PORT), preferred.allow_lan, &taken, held, &interfaces)?;
         taken.push(overrides.proxy_port);
-        overrides.api.port = next_free(or(preferred.api.port, DEFAULT_API_PORT), preferred.api.allow_lan, &taken, &held)?;
+        overrides.api.port = next_free(or(preferred.api.port, DEFAULT_API_PORT), preferred.api.allow_lan, &taken, held, &interfaces)?;
         if overrides.api.secret.is_empty() {
             overrides.api.secret = random_secret()?;
         }
@@ -939,23 +941,12 @@ fn or(port: u16, default: u16) -> u16 {
     if port == 0 { default } else { port }
 }
 
-/// A port of the core being replaced, and whether it listens on every interface.
-struct Held {
-    port: u16,
-    lan: bool,
-}
-
-/// `preferred`, or the first port above it that is not `taken` and was free a moment ago. A port
-/// the replaced core holds counts as free where it listens; listening on every interface where it
-/// listened on 127.0.0.1 also needs the port free on each other interface address. The core may
-/// still lose the race to bind it; that shows up as a start failure.
-fn next_free(preferred: u16, lan: bool, taken: &[u16], held: &[Held]) -> Result<u16, Failure> {
-    let free = |port: u16| match held.iter().find(|h| h.port == port) {
-        Some(held) => held.lan || !lan || free_beside_loopback(port),
-        None => port_is_free(port, lan),
-    };
+/// `preferred`, or the first port above it that is not `taken` and was free a moment ago (see
+/// [`port_is_free`]); `held` tells whether the replaced core listens on a port, on every interface
+/// or on 127.0.0.1. The core may still lose the race to bind it; that shows up as a start failure.
+fn next_free(preferred: u16, lan: bool, taken: &[u16], held: impl Fn(u16) -> Option<bool>, interfaces: &[Ipv4Addr]) -> Result<u16, Failure> {
     let port = (preferred..=u16::MAX)
-        .find(|port| !taken.contains(port) && free(*port))
+        .find(|port| !taken.contains(port) && port_is_free(*port, lan, held(*port), interfaces))
         .ok_or_else(|| Failure::Start(format!("no free port from {preferred} up")))?;
     if port != preferred {
         tracing::info!(preferred, port, "preferred port is taken");
@@ -963,21 +954,33 @@ fn next_free(preferred: u16, lan: bool, taken: &[u16], held: &[Held]) -> Result<
     Ok(port)
 }
 
-/// Whether `port` could be bound a moment ago, on every interface or on 127.0.0.1.
-fn port_is_free(port: u16, lan: bool) -> bool {
-    TcpListener::bind((if lan { "0.0.0.0" } else { "127.0.0.1" }, port)).is_ok()
+/// Whether `port` could be bound a moment ago where the core would listen: on 127.0.0.1, or with
+/// `lan` on every interface and on each of `interfaces`, since a listener on one address can share
+/// the port with one on every interface. The address the replaced core listens on (`held`: every
+/// interface, or 127.0.0.1) is not tried; it gives it up first. An interface address gone since it
+/// was listed is not tried either.
+fn port_is_free(port: u16, lan: bool, held: Option<bool>, interfaces: &[Ipv4Addr]) -> bool {
+    let mut addresses = if lan { [&[Ipv4Addr::UNSPECIFIED][..], interfaces].concat() } else { vec![Ipv4Addr::LOCALHOST] };
+    if let Some(held_lan) = held {
+        let own = if held_lan { Ipv4Addr::UNSPECIFIED } else { Ipv4Addr::LOCALHOST };
+        addresses.retain(|ip| *ip != own);
+    }
+    addresses.into_iter().all(|ip| match TcpListener::bind((ip, port)) {
+        Ok(_) => true,
+        Err(error) => error.kind() == std::io::ErrorKind::AddrNotAvailable,
+    })
 }
 
-/// Whether `port` could be bound a moment ago on each IPv4 interface address but 127.0.0.1.
-fn free_beside_loopback(port: u16) -> bool {
-    let addresses = if_addrs::get_if_addrs().unwrap_or_default();
-    addresses
-        .iter()
+/// The IPv4 addresses of every interface, loopback included.
+fn interface_addresses() -> Result<Vec<Ipv4Addr>, Failure> {
+    let interfaces = if_addrs::get_if_addrs().map_err(|e| Failure::Start(format!("listing the interface addresses: {e}")))?;
+    Ok(interfaces
+        .into_iter()
         .filter_map(|interface| match interface.ip() {
-            std::net::IpAddr::V4(ip) if !ip.is_loopback() => Some(ip),
-            _ => None,
+            std::net::IpAddr::V4(ip) => Some(ip),
+            std::net::IpAddr::V6(_) => None,
         })
-        .all(|ip| TcpListener::bind((ip, port)).is_ok())
+        .collect())
 }
 
 fn random_secret() -> Result<String, Failure> {
@@ -1015,6 +1018,59 @@ fn empty_dir(dir: &std::path::Path) -> std::io::Result<()> {
         if entry.file_type()?.is_dir() { std::fs::remove_dir_all(entry.path())? } else { std::fs::remove_file(entry.path())? }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LOOPBACK: &[Ipv4Addr] = &[Ipv4Addr::LOCALHOST];
+
+    fn listening(ip: Ipv4Addr, port: u16) -> TcpListener {
+        TcpListener::bind((ip, port)).unwrap()
+    }
+
+    fn free_port() -> u16 {
+        listening(Ipv4Addr::LOCALHOST, 0).local_addr().unwrap().port()
+    }
+
+    #[test]
+    fn with_no_core_to_replace_the_port_is_tried_on_each_address() {
+        let port = free_port();
+        assert!(port_is_free(port, false, None, LOOPBACK));
+        assert!(port_is_free(port, true, None, LOOPBACK));
+        let _other = listening(Ipv4Addr::LOCALHOST, port);
+        assert!(!port_is_free(port, false, None, LOOPBACK));
+        // Every interface could share the port with the listener on 127.0.0.1.
+        assert!(!port_is_free(port, true, None, LOOPBACK));
+    }
+
+    #[test]
+    fn an_interface_address_gone_since_it_was_listed_is_not_tried() {
+        // 192.0.2.0/24 is reserved for documentation (RFC 5737); no interface has it.
+        assert!(port_is_free(free_port(), true, None, &[Ipv4Addr::LOCALHOST, Ipv4Addr::new(192, 0, 2, 1)]));
+    }
+
+    #[test]
+    fn the_replaced_cores_own_address_is_the_only_one_not_tried() {
+        // The replaced core on 127.0.0.1: every interface can be bound beside it.
+        let port = free_port();
+        let _core = listening(Ipv4Addr::LOCALHOST, port);
+        assert!(port_is_free(port, false, Some(false), LOOPBACK));
+        assert!(port_is_free(port, true, Some(false), LOOPBACK));
+        // Something else on every interface is found.
+        let _other = listening(Ipv4Addr::UNSPECIFIED, port);
+        assert!(!port_is_free(port, true, Some(false), LOOPBACK));
+
+        // The replaced core on every interface: 127.0.0.1 can be bound beside it.
+        let port = free_port();
+        let _core = listening(Ipv4Addr::UNSPECIFIED, port);
+        assert!(port_is_free(port, false, Some(true), LOOPBACK));
+        assert!(port_is_free(port, true, Some(true), LOOPBACK));
+        // Something else on 127.0.0.1 is found.
+        let _other = listening(Ipv4Addr::LOCALHOST, port);
+        assert!(!port_is_free(port, false, Some(true), LOOPBACK));
+    }
 }
 
 #[cfg(test)]
