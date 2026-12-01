@@ -151,7 +151,7 @@ impl Model {
                     return Task::ready(Err(error));
                 }
                 let url = settings.url.trim().to_owned();
-                let fetch = self.downloader.fetch(url.clone(), self.download_proxy(), self.core_version());
+                let fetch = self.downloader.fetch(url.clone(), self.download_proxy(), self.agent_core_version());
                 (name, RemoteSettings { url, ..settings }, fetch)
             }
         };
@@ -194,7 +194,7 @@ impl Model {
         }
         let url = settings.url.trim().to_owned();
         let changed = url != old.url;
-        let fetch = changed.then(|| self.downloader.fetch(url.clone(), self.download_proxy(), self.core_version()));
+        let fetch = changed.then(|| self.downloader.fetch(url.clone(), self.download_proxy(), self.agent_core_version()));
         let source = move |last_updated, subscription| {
             Source::Remote(Remote { subscription, ..Remote::new(url.clone(), settings.auto_update, settings.interval_minutes, last_updated) })
         };
@@ -273,7 +273,7 @@ impl Model {
         if self.updates.is_updating(id) {
             return;
         }
-        let fetch = self.downloader.fetch(remote.url, self.download_proxy(), self.core_version());
+        let fetch = self.downloader.fetch(remote.url, self.download_proxy(), self.agent_core_version());
         let check = self.checker();
         let task = cx.spawn(async move |this, cx| {
             let result = async {
@@ -363,7 +363,7 @@ impl Model {
     pub(super) fn probe_providers(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         let providers = self.profiles.read(id).ok().and_then(|text| remote::remote_providers(&text).ok()).unwrap_or_default();
         let round = self.provider_usages.start(id, &providers);
-        let (proxy, core_version) = (self.download_proxy(), self.probe_core_version());
+        let (proxy, core_version) = (self.download_proxy(), self.agent_core_version());
         let probes: Vec<_> = providers
             .into_iter()
             .map(|provider| (provider.tag.clone(), provider.url.clone(), self.downloader.fetch_subscription_info(provider, proxy.clone(), core_version.clone())))

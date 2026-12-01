@@ -342,9 +342,9 @@ impl Model {
         }
     }
 
-    /// The core version a provider request's default User-Agent names, as the core would send
-    /// it: the installed core's when known, else the bundled one's.
-    pub fn probe_core_version(&self) -> Option<String> {
+    /// The core version the User-Agent of a profile download or a provider request names: the
+    /// installed core's when known, else the bundled one's, which is what the helper installs.
+    pub fn agent_core_version(&self) -> Option<String> {
         self.core_version().or_else(|| self.bundled_core_version.clone())
     }
 
