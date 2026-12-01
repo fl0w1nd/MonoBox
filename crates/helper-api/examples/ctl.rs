@@ -1,5 +1,7 @@
-//! Drives the installed helperd as the GUI would, for development. `apply` and `off`
-//! return once helperd accepted them; `watch` follows the outcome:
+//! Drives the installed helperd as the GUI would, for development. `apply` holds a GUI session,
+//! without which helperd starts no core, and prints the status once the core settles; leaving
+//! the session leaves the core running. `off` returns once helperd accepted it; `watch` follows
+//! the outcome:
 //!
 //!     cargo run -p helper-api --example ctl -- status|watch|apply <profile.json> proxy|tun|both [<proxy port>]|off|watch-proxy [--helper-endpoint <path>]
 
@@ -66,7 +68,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 overrides: Some(overrides),
                 profile_id: path.clone(),
             };
+            let _session = client.open_gui_session(proto::Empty {}).await?.into_inner();
             client.apply(request).await?;
+            // Answered once helperd has taken the request and reconciled, or while it starts; only
+            // the order matters, so an unreadable working directory does not stop here.
+            let _ = client.get_working_directory(proto::Empty {}).await;
+            let mut statuses = client.watch_status(proto::Empty {}).await?.into_inner();
+            loop {
+                let status = statuses.next().await.ok_or("helperd ended the status stream before the core settled")??;
+                if matches!(status.state(), proto::CoreState::Running | proto::CoreState::Stopped | proto::CoreState::Failed) {
+                    print(&status);
+                    break;
+                }
+            }
         }
         Some("off") => {
             let request = ApplyRequest { enable_system_proxy: Some(false), enable_tun_mode: Some(false), ..Default::default() };
