@@ -137,13 +137,8 @@ fn restore_system_proxy() -> ExitCode {
 
 fn restore_from(dir: &Path, store: impl SettingsStore) -> ExitCode {
     let journal = dir.join("proxy-journal.json");
-    match Controller::<Proxies, _, _>::new(store, JsonFile::new(journal.clone())).uninstall() {
-        Ok(report) => {
-            for (service, keys) in report.conflicts {
-                println!("proxy: {service} changed by another program, left alone ({})", keys.join(", "));
-            }
-        }
-        Err(error) => eprintln!("proxy: {error}"),
+    if let Err(error) = Controller::<Proxies, _, _>::new(store, JsonFile::new(journal.clone())).restore() {
+        eprintln!("proxy: {error}");
     }
     if journal.exists() {
         eprintln!("proxy: not restored, {} kept", journal.display());

@@ -510,39 +510,56 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn startup_and_a_disconnect_keep_foreign_marks_until_a_known_switch_off() {
+    async fn a_proxy_another_program_changed_is_reported_while_running_and_restored_at_each_end() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("proxy-journal.json");
         let original = json!({"flags": 1, "server": "", "bypass": "intranet"}).as_object().unwrap().clone();
         let store = Store(Arc::new(Mutex::new(original.clone())));
-        let mut controller = Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path));
-        controller.enable(&ProxySpec { port: 2080 }).unwrap();
-        store.0.lock().unwrap().insert("server".into(), json!("other:80"));
-        controller.reconcile(&ProxySpec { port: 2080 }).unwrap();
+        let changed_by_another_program = || {
+            store.0.lock().unwrap().insert("server".into(), json!("other:80"));
+        };
+        // What a previous run left, changed since by another program.
+        Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)).enable(&ProxySpec { port: 2080 }).unwrap();
+        changed_by_another_program();
         let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)));
         let (connection_tx, connection) = watch::channel(Connection::Connecting);
         let (state_tx, mut state) = watch::channel(None);
         let local = LocalProxy::start(&Handle::current(), setting, EventLog::open(dir.path().join("events.json"), None), connection, state_tx);
         settled(&mut state, false).await;
-        let journal = JsonFile::<lifecycle::service_settings::Journal<ProxySpec>>::new(&path);
-        assert!(journal.load().unwrap().unwrap().entries[0].overwritten);
-        connection_tx.send_replace(connected(proto::CoreState::Running, 1));
-        settled(&mut state, true).await;
-        assert_eq!(state.borrow().as_ref().unwrap().overwritten, ["局域网"]);
-        // Not connected: the status is unknown and nothing is written or restored.
-        connection_tx.send_replace(Connection::Unreachable("断开".into()));
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert_eq!(state.borrow().as_ref().unwrap().overwritten, ["局域网"]);
-        assert!(journal.load().unwrap().unwrap().entries[0].overwritten);
-        assert_eq!(store.0.lock().unwrap()["server"], "other:80");
-        let Connection::Connected { mut status, version } = connected(proto::CoreState::Failed, 1) else {
-            unreachable!()
+        assert_eq!(*store.0.lock().unwrap(), original);
+        assert!(!path.exists());
+
+        let running = |invocation_id| connected(proto::CoreState::Running, invocation_id);
+        let switched_off = || {
+            let Connection::Connected { mut status, version } = connected(proto::CoreState::Running, 1) else { unreachable!() };
+            status.desired_switches.as_mut().unwrap().system_proxy = false;
+            Connection::Connected { status, version }
         };
-        status.desired_switches.as_mut().unwrap().system_proxy = false;
-        connection_tx.send_replace(Connection::Connected { status, version });
-        tokio::time::timeout(Duration::from_secs(2), state.wait_for(|_| journal.load().unwrap().is_none())).await.unwrap().unwrap();
-        assert_eq!(store.0.lock().unwrap()["server"], "other:80");
-        local.restore(1).await.unwrap();
+        for end in [switched_off(), connected(proto::CoreState::Failed, 1), connected(proto::CoreState::Stopped, 1)] {
+            connection_tx.send_replace(running(1));
+            settled(&mut state, true).await;
+            changed_by_another_program();
+            connection_tx.send_replace(running(1));
+            tokio::time::timeout(Duration::from_secs(2), state.wait_for(|s| s.as_ref().is_some_and(|s| s.overwritten == ["局域网"]))).await.unwrap().unwrap();
+            // Not connected: the status is unknown and nothing is written or restored.
+            connection_tx.send_replace(Connection::Unreachable("断开".into()));
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(state.borrow().as_ref().unwrap().overwritten, ["局域网"]);
+            assert_eq!(store.0.lock().unwrap()["server"], "other:80");
+            assert!(path.exists());
+            connection_tx.send_replace(end);
+            settled(&mut state, false).await;
+            assert_eq!(*store.0.lock().unwrap(), original);
+            assert!(state.borrow().as_ref().unwrap().overwritten.is_empty());
+            assert!(!path.exists());
+        }
+
+        connection_tx.send_replace(running(2));
+        settled(&mut state, true).await;
+        changed_by_another_program();
+        local.restore(2).await.unwrap();
+        assert_eq!(*store.0.lock().unwrap(), original);
+        assert!(!path.exists());
     }
 
     #[tokio::test]

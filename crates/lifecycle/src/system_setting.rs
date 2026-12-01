@@ -1,7 +1,8 @@
 //! Reconciles network settings against core status and the system proxy switch.
 //!
-//! Ownership is compared per whole service; external changes have a persisted journal mark.
-//! Replace preserves settings and terminal states restore. Switching off releases every service.
+//! Ownership is compared per whole service; services another program changed are reported while
+//! the settings are in place. Replace preserves settings; terminal states and switching off
+//! restore every service.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -68,15 +69,6 @@ struct Inner<T: Setting, S, J> {
 impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Inner<T, S, J> {
     fn restore(&mut self) {
         let result = self.controller.restore();
-        self.restored(result);
-    }
-
-    fn release(&mut self) {
-        let result = self.controller.release();
-        self.restored(result);
-    }
-
-    fn restored(&mut self, result: Result<RestoreReport, Error>) {
         self.state.send_modify(|state| {
             state.applied.clear();
             state.overwritten.clear();
@@ -88,14 +80,10 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Inner<T, S, J> {
 
 fn restore_problem<T: Setting>(result: &Result<RestoreReport, Error>) -> Option<String> {
     match result {
-        Ok(report) if report.conflicts.is_empty() => {
+        Ok(report) => {
             if !report.restored.is_empty() {
                 tracing::info!(setting = T::ENTITY, services = ?report.restored, missing_services = ?report.missing_services, "restored");
             }
-            None
-        }
-        Ok(report) => {
-            tracing::warn!(setting = T::ENTITY, conflicts = ?report.conflicts, "settings changed by another program were left alone");
             None
         }
         Err(error) => {
@@ -168,7 +156,7 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
                 inner.state.send_modify(|state| state.error = None);
             }
             if inner.controller.owning() {
-                inner.release();
+                inner.restore();
             }
             return;
         }
@@ -566,14 +554,15 @@ mod tests {
         tokio::time::sleep(RECONCILE_INTERVAL).await;
         settle().await;
         assert_eq!(f.store.http_port("wifi"), None);
+        // Already back at its original: nothing left to write.
+        let writes = f.store.2.load(Ordering::SeqCst);
         f.proxy.restore();
-        let journal = f.journal.0.lock().unwrap().clone().unwrap();
-        assert!(journal.entries[0].overwritten);
-        assert_eq!(journal.entries[0].original, ProxyDict::new());
+        assert_eq!(f.store.2.load(Ordering::SeqCst), writes);
+        assert!(f.journal.0.lock().unwrap().is_none());
     }
 
     #[test]
-    fn external_changes_survive_replacement_restart_and_an_off_on_cycle() {
+    fn external_changes_are_left_while_running_and_replacing() {
         let store = Store::default();
         store.0.lock().unwrap().insert("Wi-Fi".into(), ProxyDict::new());
         store.0.lock().unwrap().insert("Ethernet".into(), ProxyDict::new());
@@ -584,12 +573,12 @@ mod tests {
         let applied = store.0.lock().unwrap()["Wi-Fi"].clone();
         // Restoring the original while running is an external change too.
         store.0.lock().unwrap().insert("Wi-Fi".into(), ProxyDict::new());
-        proxy.reconcile(&CoreStatus::of(&status));
-        assert_eq!(proxy.state().borrow().overwritten, ["Wi-Fi"]);
+        let writes = store.2.load(Ordering::SeqCst);
         for _ in 0..3 {
             proxy.reconcile(&CoreStatus::of(&status));
         }
-        assert_eq!(store.http_port("Wi-Fi"), None);
+        assert_eq!(proxy.state().borrow().overwritten, ["Wi-Fi"]);
+        assert_eq!(store.2.load(Ordering::SeqCst), writes);
         assert!(proxy.state().borrow().error.is_none());
         let before = journal.0.lock().unwrap().clone();
         proxy.hooks().core_going_down(DownReason::Replace, 1);
@@ -604,75 +593,56 @@ mod tests {
         proxy.reconcile(&CoreStatus::of(&status));
         assert_eq!(store.http_port("Ethernet"), Some(json!(7891)));
         assert_eq!(store.http_port("Wi-Fi"), None);
+        // Holding ours again, it follows the core again.
         store.0.lock().unwrap().insert("Wi-Fi".into(), applied);
         proxy.reconcile(&CoreStatus::of(&status));
         assert!(proxy.state().borrow().overwritten.is_empty());
         assert_eq!(store.http_port("Wi-Fi"), Some(json!(7891)));
-        store.0.lock().unwrap().insert("Wi-Fi".into(), ProxyDict::new());
-        proxy.reconcile(&CoreStatus::of(&status));
-        proxy.restore();
-        assert!(journal.0.lock().unwrap().as_ref().unwrap().entries[0].overwritten);
-        let restarted = SystemSettingsController::<Proxies, _, _>::new(Controller::new(store.clone(), journal.clone()));
-        restarted.restore();
-        restarted.reconcile(&CoreStatus::of(&status));
-        assert_eq!(store.http_port("Wi-Fi"), None);
-        assert_eq!(restarted.state().borrow().overwritten, ["Wi-Fi"]);
-        status.desired_switches.enable_system_proxy = false;
-        restarted.reconcile(&CoreStatus::of(&status));
-        assert!(journal.0.lock().unwrap().is_none());
-        store.0.lock().unwrap().get_mut("Wi-Fi").unwrap().insert("HTTPPort".into(), json!(9999));
-        status.desired_switches.enable_system_proxy = true;
-        restarted.reconcile(&CoreStatus::of(&status));
-        assert_eq!(store.http_port("Wi-Fi"), Some(json!(7891)));
-        assert_eq!(journal.0.lock().unwrap().as_ref().unwrap().entries.iter().find(|e| e.service_id == "Wi-Fi").unwrap().original.get("HTTPPort"), Some(&json!(9999)));
-        // A failed replacement with no running core publishes both switches off.
-        restarted.hooks().core_going_down(DownReason::Replace, 2);
-        status.state = CoreState::Failed;
-        status.desired_switches = crate::supervisor::Switches::OFF;
-        restarted.reconcile(&CoreStatus::of(&status));
-        assert_eq!(store.http_port("Wi-Fi"), None);
-        assert!(journal.0.lock().unwrap().is_none());
     }
 
     #[test]
-    fn switching_off_forgets_a_foreign_entry_without_writing() {
-        let store = Store::default();
-        store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
-        let journal = MemJournal::default();
-        let proxy = SystemSettingsController::<Proxies, _, _>::new(Controller::new(store.clone(), journal.clone()));
-        let mut status = on(status(CoreState::Running, 1, Some(7890)));
-        proxy.reconcile(&CoreStatus::of(&status));
-        store.0.lock().unwrap().get_mut("wifi").unwrap().insert("HTTPPort".into(), json!(9999));
-        proxy.reconcile(&CoreStatus::of(&status));
-        assert_eq!(proxy.state().borrow().overwritten, ["wifi"]);
-        let writes = store.2.load(Ordering::SeqCst);
-        status.desired_switches.enable_system_proxy = false;
-        for _ in 0..5 {
+    fn every_restore_puts_back_a_service_another_program_changed() {
+        for (way, restore) in [
+            "switching off",
+            "stop hook",
+            "crash hook",
+            "stopped core",
+            "failed core",
+            "process start or exit",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, way)| (way, i))
+        {
+            let store = Store::default();
+            let original = json!({"HTTPEnable": 1, "HTTPProxy": "proxy.corp", "HTTPPort": 3128}).as_object().unwrap().clone();
+            store.0.lock().unwrap().insert("wifi".into(), original.clone());
+            let journal = MemJournal::default();
+            let proxy = SystemSettingsController::<Proxies, _, _>::new(Controller::new(store.clone(), journal.clone()));
+            let mut status = on(status(CoreState::Running, 1, Some(7890)));
             proxy.reconcile(&CoreStatus::of(&status));
+            store.0.lock().unwrap().get_mut("wifi").unwrap().insert("HTTPPort".into(), json!(9999));
+            proxy.reconcile(&CoreStatus::of(&status));
+            assert_eq!(proxy.state().borrow().overwritten, ["wifi"], "{way}");
+            let writes = store.2.load(Ordering::SeqCst);
+            match restore {
+                0 => status.desired_switches.enable_system_proxy = false,
+                1 => proxy.hooks().core_going_down(DownReason::Stop, 1),
+                2 => proxy.hooks().core_going_down(DownReason::Exited, 1),
+                3 => status.state = CoreState::Stopped,
+                4 => status.state = CoreState::Failed,
+                _ => assert_eq!(proxy.restore(), None),
+            }
+            if restore < 5 {
+                for _ in 0..3 {
+                    proxy.reconcile(&CoreStatus::of(&status));
+                }
+            }
+            assert_eq!(store.0.lock().unwrap()["wifi"], original, "{way}");
+            assert_eq!(store.2.load(Ordering::SeqCst), writes + 1, "{way}: written once");
+            assert!(journal.0.lock().unwrap().is_none(), "{way}");
+            assert!(proxy.state().borrow().overwritten.is_empty(), "{way}");
         }
-        assert_eq!(store.2.load(Ordering::SeqCst), writes);
-        assert!(journal.0.lock().unwrap().is_none());
-        assert_eq!(store.http_port("wifi"), Some(json!(9999)));
-        assert!(proxy.state().borrow().overwritten.is_empty());
-    }
-
-    #[test]
-    fn restoring_an_already_marked_service_does_not_write_or_report_it_again() {
-        let store = Store::default();
-        store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
-        let journal = MemJournal::default();
-        let mut controller = Controller::<Proxies, _, _>::new(store.clone(), journal.clone());
-        controller.enable(&ProxySpec::mixed(7890)).unwrap();
-        store.0.lock().unwrap().get_mut("wifi").unwrap().insert("HTTPPort".into(), json!(9999));
-        let before = journal.1.load(Ordering::SeqCst);
-        assert_eq!(controller.restore().unwrap().conflicts.len(), 1);
-        assert_eq!(journal.1.load(Ordering::SeqCst), before + 1);
-        for _ in 0..5 {
-            assert!(controller.restore().unwrap().conflicts.is_empty());
-        }
-        assert_eq!(journal.1.load(Ordering::SeqCst), before + 1);
-        assert!(journal.0.lock().unwrap().as_ref().unwrap().entries[0].overwritten);
-        assert_eq!(store.http_port("wifi"), Some(json!(9999)));
     }
 
     #[test]
@@ -693,7 +663,7 @@ mod tests {
     }
 
     #[test]
-    fn a_release_ends_ownership_and_the_next_takeover_starts_from_the_settings_then() {
+    fn switching_off_restores_and_the_next_takeover_starts_from_the_settings_then() {
         let store = Store::default();
         store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
         let journal = MemJournal::default();
@@ -701,11 +671,13 @@ mod tests {
         let mut status = on(status(CoreState::Running, 1, Some(7890)));
         proxy.reconcile(&CoreStatus::of(&status));
         assert!(proxy.state().borrow().settled);
-        store.0.lock().unwrap().get_mut("wifi").unwrap().insert("HTTPPort".into(), json!(9999));
         status.desired_switches.enable_system_proxy = false;
         proxy.reconcile(&CoreStatus::of(&status));
         drop(proxy);
         assert!(journal.0.lock().unwrap().is_none());
+        assert_eq!(store.http_port("wifi"), None);
+        // The user sets a proxy of their own while the switch is off.
+        store.0.lock().unwrap().get_mut("wifi").unwrap().extend([("HTTPEnable".into(), json!(1)), ("HTTPPort".into(), json!(9999))]);
         let writes = store.2.load(Ordering::SeqCst);
         let restarted = SystemSettingsController::<Proxies, _, _>::new(Controller::new(store.clone(), journal.clone()));
         assert_eq!(restarted.restore(), None);
@@ -719,11 +691,11 @@ mod tests {
         assert_eq!(original.get("HTTPPort"), Some(&json!(9999)));
         status.desired_switches.enable_system_proxy = false;
         restarted.reconcile(&CoreStatus::of(&status));
-        assert_eq!(store.0.lock().unwrap()["wifi"].get("HTTPPort"), Some(&json!(9999)));
+        assert_eq!(store.http_port("wifi"), Some(json!(9999)));
     }
 
     #[test]
-    fn after_a_release_terminal_restores_and_stop_hooks_write_nothing() {
+    fn after_switching_off_terminal_restores_and_stop_hooks_write_nothing() {
         for terminal in [CoreState::Stopped, CoreState::Failed] {
             let store = Store::default();
             store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
@@ -734,6 +706,7 @@ mod tests {
             store.0.lock().unwrap().get_mut("wifi").unwrap().insert("HTTPPort".into(), json!(9999));
             status.desired_switches.enable_system_proxy = false;
             proxy.reconcile(&CoreStatus::of(&status));
+            assert!(journal.0.lock().unwrap().is_none());
             let saves = journal.1.load(Ordering::SeqCst);
             let writes = store.2.load(Ordering::SeqCst);
             status.desired_switches.enable_system_proxy = true;
@@ -745,12 +718,12 @@ mod tests {
             assert_eq!(journal.1.load(Ordering::SeqCst), saves);
             assert_eq!(store.2.load(Ordering::SeqCst), writes);
             assert!(journal.0.lock().unwrap().is_none());
-            assert_eq!(store.http_port("wifi"), Some(json!(9999)));
+            assert_eq!(store.http_port("wifi"), None);
         }
     }
 
     #[test]
-    fn a_release_while_stopping_lets_the_next_start_take_over() {
+    fn switching_off_while_stopping_lets_the_next_start_take_over() {
         for hook_first in [false, true] {
             let store = Store::default();
             store.0.lock().unwrap().insert("Wi-Fi".into(), ProxyDict::new());
@@ -772,7 +745,7 @@ mod tests {
             }
             status.state = CoreState::Stopped;
             proxy.reconcile(&CoreStatus::of(&status));
-            assert_eq!(store.http_port("Wi-Fi"), Some(json!(9999)));
+            assert_eq!(store.http_port("Wi-Fi"), None);
             assert!(journal.0.lock().unwrap().is_none());
 
             // The switch on again is published while the core is still stopped.
@@ -785,11 +758,5 @@ mod tests {
             assert_eq!(store.http_port("Wi-Fi"), Some(json!(7890)));
             assert!(proxy.state().borrow().overwritten.is_empty());
         }
-    }
-
-    #[test]
-    fn conflicts_are_warnings() {
-        let report = RestoreReport { conflicts: vec![("Wi-Fi".into(), vec![])], ..Default::default() };
-        assert_eq!(restore_problem::<Proxies>(&Ok(report)), None);
     }
 }

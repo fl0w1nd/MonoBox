@@ -2,8 +2,9 @@
 //!
 //! A value is journaled as pending before it is written, and recorded as applied once the write
 //! succeeded and the service reads back holding it. A service holding the applied value or a
-//! pending one is ours. External changes are retained with a persisted mark until released; a
-//! release forgets every service once ours are back. Core replacement keeps settings.
+//! pending one is ours; one another program changed is reported and not written while the
+//! settings are in place. A restore puts every journaled service back at its original, whatever
+//! it holds by then. Core replacement keeps settings.
 
 use std::collections::BTreeSet;
 use std::fmt::Debug;
@@ -79,7 +80,6 @@ pub struct JournalEntry {
     pub applied: Dict,
     /// Values written, or about to be, since the last confirmed write.
     pub pending: Vec<Dict>,
-    pub overwritten: bool,
 }
 
 pub const JOURNAL_VERSION: u32 = 1;
@@ -99,8 +99,6 @@ pub enum Error {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RestoreReport {
     pub restored: Vec<String>,
-    /// Newly marked services and the first key of each changed group; left as they are.
-    pub conflicts: Vec<(String, Vec<String>)>,
     /// Services that disappeared; never recreated.
     pub missing_services: Vec<String>,
 }
@@ -128,36 +126,28 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
         self.store.read(T::ENTITY, id).map_err(Self::store_error)
     }
 
-    /// Takes over unmarked services, preserving the journaled originals of those still ours; one
-    /// no longer ours is taken over again from its settings now. Restores everything if that
-    /// fails. The journal is kept even with no services, so services that appear later are covered.
+    /// Takes over every service. One still in the journal (a restore of it failed) keeps its
+    /// original, whatever it holds now; the others are journaled from their settings now. Restores
+    /// everything if that fails. The journal is kept even with no services, so services that
+    /// appear later are covered.
     pub fn enable(&mut self, spec: &T::Spec) -> Result<Vec<String>, Error> {
         let mut journal = self.journal.load().map_err(Self::journal_error)?.unwrap_or(Journal { version: JOURNAL_VERSION, spec: spec.clone(), entries: Vec::new() });
         journal.spec = spec.clone();
         let mut changes = Vec::new();
-        let mut retaken = BTreeSet::new();
         for entry in &mut journal.entries {
-            if entry.overwritten {
-                continue;
-            }
             let Some(current) = self.read(&entry.service_id)? else {
                 continue;
             };
-            if !ours::<T>(entry, &current) {
-                retaken.insert(entry.service_id.clone());
-                continue;
-            }
             let value = value::<T>(entry, &current, spec);
             let dict = target::<T>(entry, &current, &value);
             changes.push((entry.service_id.clone(), value, dict));
         }
-        journal.entries.retain(|entry| !retaken.contains(&entry.service_id));
         let result = self.commit(&mut journal, changes).and_then(|()| self.add_services(&mut journal));
         if result.is_err() {
             let _ = self.restore();
         }
         result?;
-        Ok(journal.entries.iter().filter(|e| !e.overwritten).map(|e| e.service_name.clone()).collect())
+        Ok(journal.entries.iter().map(|e| e.service_name.clone()).collect())
     }
 
     /// Journals the value of each `(service, value, dictionary)` as pending, writes the
@@ -199,20 +189,22 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
         Ok(())
     }
 
-    /// Observes ownership, then writes the specification to owned services that do not have it
-    /// applied and covers new services. A failure is reported and leaves ownership as observed.
+    /// Writes the specification to the services still ours that do not have it applied and covers
+    /// new services; services another program changed are left as they are. Returns the services
+    /// ours and those changed by another program.
     pub fn reconcile(&mut self, spec: &T::Spec) -> Result<(Vec<String>, Vec<String>), Error> {
         let Some(mut journal) = self.journal.load().map_err(Self::journal_error)? else {
             return Ok((Vec::new(), Vec::new()));
         };
         let previous = journal.clone();
         let mut changes = Vec::new();
+        let mut foreign = BTreeSet::new();
         for entry in &mut journal.entries {
             let Some(current) = self.read(&entry.service_id)? else {
                 continue;
             };
-            entry.overwritten = !ours::<T>(entry, &current);
-            if entry.overwritten {
+            if !ours::<T>(entry, &current) {
+                foreign.insert(entry.service_id.clone());
                 continue;
             }
             let value = value::<T>(entry, &current, spec);
@@ -232,20 +224,13 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
             if self.read(&entry.service_id)?.is_none() {
                 continue;
             }
-            if entry.overwritten {
+            if foreign.contains(&entry.service_id) {
                 overwritten.push(entry.service_name.clone());
             } else {
                 applied.push(entry.service_name.clone());
             }
         }
         Ok((applied, overwritten))
-    }
-
-    /// Uninstall leaves externally owned services alone and discards their originals.
-    pub fn uninstall(&mut self) -> Result<RestoreReport, Error> {
-        let report = self.restore()?;
-        self.journal.clear().map_err(Self::journal_error)?;
-        Ok(report)
     }
 
     /// A journal is left (or unreadable): settings of ours may be in place, and the next
@@ -267,7 +252,7 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
             };
             let value = T::apply(&original, &journal.spec);
             changes.push((service.id.clone(), value.clone(), value));
-            journal.entries.push(JournalEntry { service_id: service.id, service_name: service.name, applied: original.clone(), original, pending: Vec::new(), overwritten: false });
+            journal.entries.push(JournalEntry { service_id: service.id, service_name: service.name, applied: original.clone(), original, pending: Vec::new() });
         }
         if changes.is_empty() {
             return Ok(());
@@ -275,22 +260,13 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
         self.commit(journal, changes)
     }
 
-    /// Puts back owned originals and keeps foreign services marked. Idempotent; a no-op without a
-    /// journal.
+    /// Puts every journaled service back at its original, also one another program changed; groups
+    /// never written keep what they hold now. The original is journaled as pending before it is
+    /// written, and a service holding a pending original is written again. A service leaves the
+    /// journal once it is gone, back at its original without a write pending, or restored and read
+    /// back; the others stay for the next restore, and the journal goes once none is left.
+    /// Idempotent; a no-op without a journal.
     pub fn restore(&mut self) -> Result<RestoreReport, Error> {
-        self.restore_settings(false)
-    }
-
-    /// Puts back owned originals and forgets every service once they are back.
-    pub fn release(&mut self) -> Result<RestoreReport, Error> {
-        self.restore_settings(true)
-    }
-
-    /// The original is journaled as pending before it is written, and a service holding a pending
-    /// original is written again. A service leaves the journal once it is gone, back at its
-    /// original without a write pending, restored and read back, or, on `release`, foreign; the
-    /// others stay for the next restore.
-    fn restore_settings(&mut self, release: bool) -> Result<RestoreReport, Error> {
         let Some(mut journal) = self.journal.load().map_err(Self::journal_error)? else {
             return Ok(RestoreReport::default());
         };
@@ -304,25 +280,6 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
                 forget.insert(entry.service_id.clone());
                 continue;
             };
-            if entry.overwritten {
-                if release {
-                    forget.insert(entry.service_id.clone());
-                }
-                continue;
-            }
-            if !ours::<T>(entry, &current) {
-                let back = touched::<T>(entry).all(|keys| group(&current, keys) == group(&entry.original, keys));
-                if back || release {
-                    forget.insert(entry.service_id.clone());
-                } else {
-                    let keys = touched::<T>(entry)
-                        .filter(|keys| group(&current, keys) != group(&entry.applied, keys))
-                        .map(|keys| keys[0].to_owned()).collect();
-                    report.conflicts.push((entry.service_name.clone(), keys));
-                    entry.overwritten = true;
-                }
-                continue;
-            }
             let untouched: Vec<_> = T::GROUPS.iter().copied().filter(|keys| !touched::<T>(entry).any(|t| t == *keys)).collect();
             rebase(entry, &current, &untouched);
             let original = T::restore_target(&entry.original, &journal.spec);
@@ -570,7 +527,6 @@ mod tests {
 
         let report = proxy.restore().unwrap();
         assert_eq!(report.restored, ["Ethernet", "Wi-Fi"]);
-        assert!(report.conflicts.is_empty());
         assert!(journal.0.is_none());
         // Keys we added (HTTPSProxy, SOCKSPort, ...) are removed again, not left behind as "off".
         assert_eq!((store.dict("wifi"), store.dict("eth")), before);
@@ -610,7 +566,6 @@ mod tests {
                     applied: original.clone(),
                     pending: vec![Proxies::apply(&original, &spec())],
                     original,
-                    overwritten: false,
                 }
             })
             .collect();
@@ -619,57 +574,53 @@ mod tests {
         let mut proxy = Proxy::new(&mut store, &mut journal);
         let report = proxy.restore().unwrap();
         assert!(report.restored.is_empty());
-        assert!(report.conflicts.is_empty());
         assert!(journal.0.is_none());
         assert_eq!(store.dict("eth"), before);
         assert_eq!(store.writes, 0);
     }
 
     #[test]
-    fn restore_leaves_entire_services_another_program_changed() {
+    fn a_service_another_program_changed_is_reported_left_alone_and_restored_at_the_end() {
         let mut store = machine();
+        let originals = (store.dict("wifi"), store.dict("eth"));
         let mut journal = MemJournal::default();
         Proxy::new(&mut store, &mut journal).enable(&spec()).unwrap();
-        // Another client takes over SOCKS on Wi-Fi.
+        // Another client takes over SOCKS on Wi-Fi and turns PAC on, a group never written.
         store.set("wifi", "SOCKSProxy", "10.0.0.1".into());
+        store.set("wifi", "ProxyAutoConfigEnable", json!(1));
+        let changed = store.dict("wifi");
+        let writes = store.writes;
+        let (applied, overwritten) = Proxy::new(&mut store, &mut journal).reconcile(&ProxySpec::mixed(2081)).unwrap();
+        assert_eq!((applied, overwritten), (vec!["Ethernet".to_owned()], vec!["Wi-Fi".to_owned()]));
+        assert_eq!(store.dict("wifi"), changed, "not written while the settings are in place");
+        assert_eq!(store.writes, writes + 1, "only Ethernet gets the new port");
 
-        assert!(!journal.0.as_ref().unwrap().entries.iter().any(|e| e.overwritten));
         let report = Proxy::new(&mut store, &mut journal).restore().unwrap();
-        assert_eq!(report.conflicts, [("Wi-Fi".to_string(), vec!["SOCKSEnable".to_string()])]);
+        assert_eq!(report.restored, ["Ethernet", "Wi-Fi"]);
         let wifi = store.dict("wifi");
-        assert_eq!(wifi["SOCKSProxy"], "10.0.0.1");
-        assert_eq!(wifi["SOCKSEnable"], 1);
-        assert_eq!(wifi["HTTPEnable"], 1, "the entire service is left alone");
-        assert!(journal.0.as_ref().unwrap().entries[0].overwritten);
-    }
-
-    #[test]
-    fn a_release_forgets_every_service_and_the_next_takeover_starts_from_the_settings_then() {
-        let mut store = machine();
-        let mut journal = MemJournal::default();
-        Proxy::new(&mut store, &mut journal).enable(&spec()).unwrap();
-        store.set("wifi", "HTTPPort", json!(9999));
-        assert!(Proxy::new(&mut store, &mut journal).release().unwrap().conflicts.is_empty());
+        assert_eq!(wifi.get("SOCKSProxy"), None);
+        assert_eq!(wifi.get("HTTPEnable"), None);
+        assert_eq!(wifi["ProxyAutoConfigEnable"], 1, "a group never written keeps the change");
+        assert_eq!(store.dict("eth"), originals.1);
         assert!(journal.0.is_none());
-
-        Proxy::new(&mut store, &mut journal).enable(&spec()).unwrap();
-        assert_eq!(store.dict("wifi")["HTTPPort"], 2080);
-        Proxy::new(&mut store, &mut journal).restore().unwrap();
-        let wifi = store.dict("wifi");
-        assert_eq!((&wifi["HTTPEnable"], &wifi["HTTPPort"]), (&json!(1), &json!(9999)));
-        // What was left of ours when released is turned off, not taken as another program's.
-        assert_eq!((&wifi["HTTPSEnable"], &wifi["SOCKSEnable"]), (&json!(0), &json!(0)));
     }
 
     #[test]
-    fn a_marked_service_is_forgotten_on_release() {
+    fn a_service_turned_off_or_back_by_another_program_is_restored_too() {
         let mut store = machine();
+        let originals = (store.dict("wifi"), store.dict("eth"));
         let mut journal = MemJournal::default();
         Proxy::new(&mut store, &mut journal).enable(&spec()).unwrap();
-        store.set("wifi", "HTTPPort", json!(9999));
-        Proxy::new(&mut store, &mut journal).restore().unwrap();
-        assert!(journal.0.as_ref().unwrap().entries[0].overwritten);
-        Proxy::new(&mut store, &mut journal).release().unwrap();
+        // Wi-Fi's proxies turned off; Ethernet put back as it was.
+        for key in ["HTTPEnable", "HTTPSEnable", "SOCKSEnable"] {
+            store.set("wifi", key, json!(0));
+        }
+        store.services.get_mut("eth").unwrap().1 = originals.1.as_object().unwrap().clone();
+        let writes = store.writes;
+        let report = Proxy::new(&mut store, &mut journal).restore().unwrap();
+        assert_eq!(report.restored, ["Wi-Fi"]);
+        assert_eq!(store.writes, writes + 1);
+        assert_eq!((store.dict("wifi"), store.dict("eth")), originals);
         assert!(journal.0.is_none());
     }
 
@@ -703,21 +654,21 @@ mod tests {
     }
 
     #[test]
-    fn a_service_no_longer_ours_is_taken_over_from_its_settings_then() {
+    fn a_service_left_in_the_journal_keeps_its_original_when_taken_over_again() {
         let mut store = machine();
+        let original = store.dict("eth");
         let mut journal = MemJournal::default();
         Proxy::new(&mut store, &mut journal).enable(&spec()).unwrap();
-        // A release restores Ethernet and is cut short; the user then edits Ethernet.
+        // A restore writes Ethernet and is cut short; the user then edits Ethernet.
         store.fail_after_writing = Some("eth".into());
-        assert!(Proxy::new(&mut store, &mut journal).release().is_err());
+        assert!(Proxy::new(&mut store, &mut journal).restore().is_err());
         store.fail_after_writing = None;
         store.set("eth", "HTTPPort", json!(9999));
-        let edited = store.dict("eth");
 
         Proxy::new(&mut store, &mut journal).enable(&spec()).unwrap();
         assert_eq!(store.dict("eth")["HTTPPort"], 2080);
-        Proxy::new(&mut store, &mut journal).release().unwrap();
-        assert_eq!(store.dict("eth"), edited);
+        Proxy::new(&mut store, &mut journal).restore().unwrap();
+        assert_eq!(store.dict("eth"), original);
         assert!(journal.0.is_none());
     }
 
@@ -740,8 +691,7 @@ mod tests {
             store.fail_writes = false;
             store.die_after_next_write = false;
 
-            let report = Proxy::new(&mut store, &mut journal).restore().unwrap();
-            assert!(report.conflicts.is_empty());
+            Proxy::new(&mut store, &mut journal).restore().unwrap();
             assert_eq!((store.dict("wifi"), store.dict("eth")), originals);
             assert!(journal.0.is_none());
         }
@@ -820,8 +770,7 @@ mod tests {
         store.fail_writes = true;
         let mut journal = MemJournal::default();
         assert!(Proxy::new(&mut store, &mut journal).enable(&spec()).is_err());
-        let report = Proxy::new(&mut store, &mut journal).restore().unwrap();
-        assert!(report.conflicts.is_empty());
+        Proxy::new(&mut store, &mut journal).restore().unwrap();
         assert!(journal.0.is_none());
         store.fail_writes = false;
         Proxy::new(&mut store, &mut journal).enable(&spec()).unwrap();
@@ -829,17 +778,16 @@ mod tests {
     }
 
     #[test]
-    fn restore_filters_self_ports_and_uninstall_discards_conflicts() {
+    fn restore_filters_self_ports_also_on_a_service_another_program_changed() {
         let mut store = FakeStore::with(&[("wifi", "Wi-Fi", json!({"HTTPEnable":1,"HTTPProxy":"127.0.0.1","HTTPPort":2080}))]);
         let mut journal = MemJournal::default();
         Proxy::new(&mut store, &mut journal).enable(&spec()).unwrap();
-        Proxy::new(&mut store, &mut journal).restore().unwrap();
-        assert_eq!(store.dict("wifi")["HTTPEnable"], 0);
-        Proxy::new(&mut store, &mut journal).enable(&spec()).unwrap();
-        store.set("wifi", "HTTPPort", json!(9999));
-        let before = store.dict("wifi");
-        Proxy::new(&mut store, &mut journal).uninstall().unwrap();
-        assert_eq!(store.dict("wifi"), before);
+        store.set("wifi", "SOCKSPort", json!(9999));
+        let report = Proxy::new(&mut store, &mut journal).restore().unwrap();
+        assert_eq!(report.restored, ["Wi-Fi"]);
+        let wifi = store.dict("wifi");
+        assert_eq!((&wifi["HTTPEnable"], &wifi["HTTPProxy"], &wifi["HTTPPort"]), (&json!(0), &json!("127.0.0.1"), &json!(2080)));
+        assert!(wifi.get("SOCKSPort").is_none() && wifi.get("HTTPSEnable").is_none());
         assert!(journal.0.is_none());
     }
 
@@ -853,7 +801,7 @@ mod tests {
             store.fail_writes = true;
             assert!(Proxy::new(&mut store, &mut journal).reconcile(&ProxySpec::mixed(2081)).is_err());
             let wifi = journal.0.as_ref().unwrap().entries.iter().find(|e| e.service_id == "wifi").unwrap().clone();
-            assert_eq!((&wifi.applied["HTTPPort"], wifi.pending.len(), wifi.overwritten), (&json!(2080), 1, false));
+            assert_eq!((&wifi.applied["HTTPPort"], wifi.pending.len()), (&json!(2080), 1));
             store.fail_writes = false;
             if restore {
                 Proxy::new(&mut store, &mut journal).restore().unwrap();
@@ -886,7 +834,6 @@ mod tests {
             assert_eq!((&eth.applied["HTTPPort"], eth.pending.is_empty()), (&json!(2081), true));
 
             assert!(Proxy::new(&mut store, &mut journal).reconcile(&next).is_err());
-            assert!(journal.0.as_ref().unwrap().entries.iter().all(|e| !e.overwritten));
             store.ignore_writes_to = None;
             if retry {
                 let (applied, overwritten) = Proxy::new(&mut store, &mut journal).reconcile(&next).unwrap();
@@ -894,8 +841,7 @@ mod tests {
                 assert!(overwritten.is_empty());
                 assert_eq!(store.dict("wifi")["HTTPPort"], 2081);
             }
-            let report = Proxy::new(&mut store, &mut journal).restore().unwrap();
-            assert!(report.conflicts.is_empty());
+            Proxy::new(&mut store, &mut journal).restore().unwrap();
             assert_eq!((store.dict("wifi"), store.dict("eth")), originals);
             assert!(journal.0.is_none());
         }
@@ -924,7 +870,7 @@ mod tests {
         let next = ProxySpec::mixed(2081);
         assert!(Proxy::new(&mut store, &mut journal).reconcile(&next).is_err());
         assert_eq!(store.dict("wifi")["HTTPPort"], 2081);
-        assert!(journal.0.as_ref().unwrap().entries.iter().all(|e| !e.overwritten && e.applied["HTTPPort"] == 2080));
+        assert!(journal.0.as_ref().unwrap().entries.iter().all(|e| e.applied["HTTPPort"] == 2080));
         store.fail_writes = false;
         store.die_after_next_write = false;
         let writes = store.writes;

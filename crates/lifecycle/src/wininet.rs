@@ -101,7 +101,7 @@ mod tests {
     }
 
     #[test]
-    fn restore_keeps_entire_service_when_endpoint_changes() {
+    fn restore_puts_back_an_endpoint_another_program_changed_and_keeps_its_autoconfig_url() {
         let mut store = machine();
         let original = store.dict("");
         let mut journal = MemJournal::default();
@@ -109,25 +109,26 @@ mod tests {
         store.set("", SERVER, "other:8080".into());
         store.set("", AUTOCONFIG_URL, "https://other/proxy.pac".into());
         let report = Controller::<WinInet, _, _>::new(&mut store, &mut journal).restore().unwrap();
-        assert_eq!(report.conflicts, [("局域网".into(), vec![FLAGS.into()])]);
-        assert_eq!(store.dict("")[FLAGS], 3);
-        assert_eq!(store.dict("")[SERVER], "other:8080");
-        assert_ne!(store.dict("")[BYPASS], original[BYPASS]);
+        assert_eq!(report.restored, ["局域网"]);
+        assert_eq!(store.dict("")[FLAGS], original[FLAGS]);
+        assert_eq!(store.dict("")[SERVER], original[SERVER]);
+        assert_eq!(store.dict("")[BYPASS], original[BYPASS]);
         assert_eq!(store.dict("")[AUTOCONFIG_URL], "https://other/proxy.pac");
+        assert!(journal.0.is_none());
     }
 
     #[test]
-    fn restore_keeps_entire_service_when_bypass_changes() {
-        let mut store = machine();
-        let original = store.dict("");
-        let mut journal = MemJournal::default();
-        Controller::<WinInet, _, _>::new(&mut store, &mut journal).enable(&ProxySpec { port: 2080 }).unwrap();
-        store.set("", BYPASS, "other".into());
-        let report = Controller::<WinInet, _, _>::new(&mut store, &mut journal).restore().unwrap();
-        assert_eq!(report.conflicts, [("局域网".into(), vec![BYPASS.into()])]);
-        assert_ne!(store.dict("")[FLAGS], original[FLAGS]);
-        assert_ne!(store.dict("")[SERVER], original[SERVER]);
-        assert_eq!(store.dict("")[BYPASS], "other");
+    fn restore_puts_back_a_bypass_or_flags_another_program_changed() {
+        for (key, value) in [(BYPASS, json!("other")), (FLAGS, json!(DIRECT))] {
+            let mut store = machine();
+            let original = store.dict("");
+            let mut journal = MemJournal::default();
+            Controller::<WinInet, _, _>::new(&mut store, &mut journal).enable(&ProxySpec { port: 2080 }).unwrap();
+            store.set("", key, value);
+            Controller::<WinInet, _, _>::new(&mut store, &mut journal).restore().unwrap();
+            assert_eq!(store.dict(""), original, "{key}");
+            assert!(journal.0.is_none(), "{key}");
+        }
     }
 
     #[test]
@@ -138,6 +139,19 @@ mod tests {
         Controller::<WinInet, _, _>::new(&mut store, &mut journal).restore().unwrap();
         assert_eq!(store.dict("")[FLAGS], DIRECT);
         assert_eq!(store.dict("")[SERVER], "");
+        assert!(journal.0.is_none());
+    }
+
+    #[test]
+    fn self_proxy_original_restores_to_direct_after_another_program_changed_it() {
+        let mut store = FakeStore::with(&[("", "局域网", json!({"flags":3,"server":"127.0.0.1:2080","bypass":""}))]);
+        let mut journal = MemJournal::default();
+        Controller::<WinInet, _, _>::new(&mut store, &mut journal).enable(&ProxySpec { port: 2080 }).unwrap();
+        store.set("", BYPASS, "other".into());
+        Controller::<WinInet, _, _>::new(&mut store, &mut journal).restore().unwrap();
+        assert_eq!(store.dict("")[FLAGS], DIRECT);
+        assert_eq!(store.dict("")[SERVER], "");
+        assert_eq!(store.dict("")[BYPASS], "");
         assert!(journal.0.is_none());
     }
 

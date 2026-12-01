@@ -170,8 +170,6 @@ mod tests {
             assert!(matches!(controller.enable(&spec), Err(Error::Journal { .. })));
             assert!(matches!(controller.reconcile(&spec), Err(Error::Journal { .. })));
             assert!(matches!(controller.restore(), Err(Error::Journal { .. })));
-            assert!(matches!(controller.release(), Err(Error::Journal { .. })));
-            assert!(matches!(controller.uninstall(), Err(Error::Journal { .. })));
             assert_eq!(fs::read(&path).unwrap(), bytes);
             assert_eq!(store.dict("wifi"), settings);
             assert_eq!(store.writes, writes);

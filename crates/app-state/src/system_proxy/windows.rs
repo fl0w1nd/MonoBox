@@ -178,7 +178,7 @@ mod tests {
         for (id, original) in &restore.originals {
             assert_eq!(WinInetStore.read(WinInet::ENTITY, id).unwrap().unwrap(), WinInet::apply(original, &ProxySpec { port: 17890 }));
         }
-        assert!(controller.restore().unwrap().conflicts.is_empty());
+        controller.restore().unwrap();
         for (id, original) in &restore.originals {
             assert_eq!(WinInetStore.read(WinInet::ENTITY, id).unwrap().as_ref(), Some(original));
         }
