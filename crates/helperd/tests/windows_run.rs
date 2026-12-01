@@ -171,12 +171,12 @@ async fn session_and_job_lifecycle(flags: u32) {
     assert_eq!(status.pid, first);
     assert!(alive(first));
 
-    // StopCore (the GUI quitting with a stop) stops it, the switches stay for the next session.
+    // StopCore (the GUI quitting with a stop) stops it and saves both switches off.
     let reply = client.stop_core(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(reply.system_proxy, None);
     let stopped = reply.status.unwrap();
     assert_eq!(stopped.state(), CoreState::Stopped);
-    assert_eq!(stopped.desired_switches, Some(proto::Switches { system_proxy: true, tun: false }));
+    assert_eq!(stopped.desired_switches, Some(proto::Switches::default()));
     let exit = stopped.last_exit.as_ref().expect("core exit status");
     eprintln!("core stopped: {exit:?}");
     assert_eq!(exit.code, Some(0), "{exit:?}");

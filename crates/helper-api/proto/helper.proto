@@ -15,10 +15,11 @@ service Helper {
   // running; the owner leaving stops it and keeps the switches, and their return with a session
   // open starts the latest config again. helperd starting does not start the core.
   rpc OpenGuiSession(Empty) returns (stream Empty);
-  // Stops the core and keeps the switches, for the GUI quitting with the core stopped. Nothing
-  // starts again until the next Apply. Resolves once the core is down and helperd has restored
-  // the system proxy and removed the system DNS, or failed to; with no core to stop, both are
-  // tried again for the last one. A start in progress ends.
+  // Saves both switches off and stops the core, for the GUI quitting with the core stopped; the
+  // next session starts nothing until a switch is turned on. INTERNAL if the switches cannot be
+  // saved, and nothing changes. Resolves once the core is down and helperd has restored the
+  // system proxy and removed the system DNS, or failed to; with no core to stop, both are tried
+  // again for the last one. A start in progress ends.
   rpc StopCore(Empty) returns (StopCoreReply);
   // The current status, then the latest one whenever it changes; changes in quick succession
   // may arrive as only the last.
@@ -160,9 +161,11 @@ message Status {
   optional Overrides overrides = 12;
   // Unset also when the process has no tun inbound.
   optional TunStatus tun = 14;
-  // The target: set by every Apply with a switch; both off after a failed start or a crash.
+  // The target: set by every Apply with a switch; both off after StopCore, clearing the working
+  // directory, a failed start or a crash.
   Switches desired_switches = 15;
-  // Increases with every Apply with a switch, including retries with unchanged switches.
+  // Increases each time the switches are saved (an Apply with a switch, StopCore, clearing the
+  // working directory), including retries with unchanged switches.
   uint64 switch_request_count = 16;
   // Set while FAILED.
   FailureReason failure_reason = 17;

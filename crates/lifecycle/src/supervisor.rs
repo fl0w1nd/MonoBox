@@ -1,12 +1,12 @@
 //! Core lifecycle owned by helperd.
 //!
 //! One actor task owns the sing-box child and pursues a desired state: the GUI's two switches
-//! (saved in `helper-settings.json`), the latest config the GUI sent (kept in memory only), whether
-//! the owner is present, and whether the GUI quit with the core stopped (`suspended`). An Apply
-//! changes the desired state and returns once accepted; the outcome is published in [`Status`].
+//! (saved in `helper-settings.json`), the latest config the GUI sent (kept in memory only) and
+//! whether the owner is present. An Apply changes the desired state and returns once accepted; the
+//! outcome is published in [`Status`]. StopCore (the GUI quitting) saves both switches off.
 //!
-//! After every command that changes the desired state the actor reconciles: both switches off, the
-//! owner away or `suspended` stops the core; otherwise, with a GUI session open
+//! After every command that changes the desired state the actor reconciles: both switches off or
+//! the owner away stops the core; otherwise, with a GUI session open
 //! ([`Handle::open_gui_session`]), the latest config runs with its overrides and the tun switch, started or
 //! replacing a core that runs anything else. Sessions only gate starting: closing them leaves the
 //! core and a start in progress alone. Commands keep being handled during a start; one that changes
@@ -16,7 +16,8 @@
 //! A start that fails (config, `sing-box check`, spawn, readiness) stops the running core, turns
 //! both switches off and leaves `Failed`; so does the running core exiting on its own. Nothing
 //! brings the core back on its own afterwards. `Failed` is acknowledged by [`Handle::reset_failed`],
-//! by an Apply turning both switches off, or by the next successful start.
+//! by saving both switches off (an Apply, StopCore, clearing the working directory), or by the next
+//! successful start.
 //!
 //! Every config also gets the GUI's overrides (see `singbox_config`): the system proxy inbound and
 //! the `api` service, each on the port the GUI prefers or the next free one up (a port the
@@ -155,7 +156,8 @@ pub struct Status {
     pub state: CoreState,
     /// The target: set by every Apply with a switch; both off after a failed start or a crash.
     pub desired_switches: Switches,
-    /// Increases with every Apply with a switch, which also retries settings that failed to apply.
+    /// Increases each time the switches are saved (an Apply with a switch, StopCore, clearing the
+    /// working directory), which also retries settings that failed to apply.
     pub switch_request_count: u64,
     /// Increases with every process start; results tagged with an older one are stale.
     pub invocation_id: u64,
@@ -251,8 +253,8 @@ impl ApplyRequest {
 enum Command {
     Apply { request: ApplyRequest, reply: oneshot::Sender<Result<(), Error>> },
     ResetFailed { reply: oneshot::Sender<Status> },
-    /// Stops the core and keeps the switches until the next Apply (the GUI quitting).
-    StopCore { reply: oneshot::Sender<Status> },
+    /// Saves both switches off and stops the core (the GUI quitting).
+    StopCore { reply: oneshot::Sender<Result<Status, Error>> },
     /// Whether the owner is present: at the console on macOS, in an active session on Windows.
     UserSessionActive(bool),
     Shutdown { reply: oneshot::Sender<()> },
@@ -295,11 +297,11 @@ impl Handle {
         self.tx.send(Command::UserSessionActive(user_session_active)).await.map_err(|_| Error::Disconnected)
     }
 
-    /// Stops the core and keeps the switches, for the GUI quitting; nothing starts again until the
-    /// next Apply. Resolves once the core is down and the hooks ran, for the last core when none
-    /// was running. A start in progress ends.
+    /// Saves both switches off and stops the core, for the GUI quitting. Resolves once the core is
+    /// down and the hooks ran, for the last core when none was running. A start in progress ends.
+    /// [`Error::StateWriteFailed`] when the switches cannot be saved; then nothing changes.
     pub async fn stop_core(&self) -> Result<Status, Error> {
-        self.call(|reply| Command::StopCore { reply }).await
+        self.call(|reply| Command::StopCore { reply }).await?
     }
 
     /// Changes the desired state and resolves once it is accepted: switches saved, config kept.
@@ -372,8 +374,6 @@ pub struct Supervisor<L: CoreLauncher, H> {
     config: Option<Run>,
     /// The owner is present; see [`Handle::set_user_session_active`].
     user_session_active: bool,
-    /// The GUI quit with the core stopped; cleared by the next Apply.
-    suspended: bool,
     /// GUI sessions open, counted by the handles.
     sessions: Arc<AtomicUsize>,
     /// The core's working directory; its cache file is pinned in it.
@@ -384,7 +384,7 @@ pub struct Supervisor<L: CoreLauncher, H> {
     /// The last start or the running core failed, and nothing has come up or been acknowledged since.
     failed: bool,
     /// StopCore calls answered once the core is down.
-    stop_core_replies: Vec<oneshot::Sender<Status>>,
+    stop_core_replies: Vec<oneshot::Sender<Result<Status, Error>>>,
     /// The working directory clear done and answered once the core is down.
     clear_work_dir_reply: Option<oneshot::Sender<Result<u64, Error>>>,
     /// The hooks ran since the first StopCore not answered yet arrived.
@@ -427,7 +427,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             settings_file,
             config: None,
             user_session_active: true,
-            suspended: false,
             sessions,
             work_dir,
             rx,
@@ -487,10 +486,14 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 false
             }
             Command::StopCore { reply } => {
+                let off = ApplyRequest { enable_system_proxy: Some(false), enable_tun_mode: Some(false), config: None };
+                if let Err(error) = self.accept(off) {
+                    let _ = reply.send(Err(error));
+                    return false;
+                }
                 if self.stop_core_replies.is_empty() {
                     self.down_since_stop_core = false;
                 }
-                self.suspended = true;
                 self.stop_core_replies.push(reply);
                 true
             }
@@ -546,7 +549,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         if let Some(run) = request.config {
             self.config = Some(run);
         }
-        self.suspended = false;
         Ok(())
     }
 
@@ -557,7 +559,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
 
     /// Whether the desired state has a core running at all.
     fn wants_core(&self) -> bool {
-        self.desired_switches.any() && self.user_session_active && !self.suspended && !self.closing
+        self.desired_switches.any() && self.user_session_active && !self.closing
     }
 
     /// Brings the core to the desired state. A start interrupted by a newer target starts over.
@@ -595,7 +597,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             self.settle(stopped);
         }
         for reply in self.stop_core_replies.drain(..) {
-            let _ = reply.send(self.status.borrow().clone());
+            let _ = reply.send(Ok(self.status.borrow().clone()));
         }
         // Both switches are off since the clear was accepted, and no command is taken until here,
         // so the core is down.

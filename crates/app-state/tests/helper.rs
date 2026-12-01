@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use app_state::helper::{Connection, Helper, RunConfig};
 use app_state::{Error, ErrorKind};
-use app_state::profiles::Overrides;
+use app_state::profiles::{Overrides, Profiles, Settings, Source};
 use helper_api::proto::helper_server::{Helper as HelperRpc, HelperServer};
 use helper_api::proto::{self, Empty};
 use tokio::sync::watch;
@@ -106,7 +106,10 @@ impl HelperRpc for Mock {
         if let Some(error) = self.seen.stop_core_error.lock().unwrap().clone() {
             return Err(Status::internal(error));
         }
-        self.seen.status.send_modify(|status| status.state = proto::CoreState::Stopped.into());
+        self.seen.status.send_modify(|status| {
+            status.state = proto::CoreState::Stopped.into();
+            status.desired_switches = Some(proto::Switches::default());
+        });
         let error = self.seen.restore_error.lock().unwrap().clone().unwrap_or_default();
         self.seen.proxy.send_replace(proto::SystemProxyState { error, ..Default::default() });
         Ok(Response::new(proto::StopCoreReply { status: Some(self.seen.status.borrow().clone()), system_proxy: Some(self.seen.proxy.borrow().clone()) }))
@@ -323,7 +326,7 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket.clone(), None);
 
     until("not installed", || *helper.connection().borrow() == Connection::EndpointMissing).await;
-    assert_eq!(helper.switch(Some(true), None).await.unwrap_err().kind(), &ErrorKind::HelperNotConnected);
+    assert_eq!(helper.switch_on(Some(true), None, config("a")).await.unwrap_err().kind(), &ErrorKind::HelperNotConnected);
     let idle_proxy = if cfg!(windows) { Some(0) } else { None };
     until("proxy initialized", || proxy_applied(&helper) == idle_proxy).await;
 
@@ -333,7 +336,7 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     assert_eq!(seen.sessions.load(Ordering::SeqCst), 1, "a session is held while connected");
 
     // Commands go through; helperd's errors come back as their message.
-    helper.switch(Some(true), None).await.unwrap();
+    helper.switch_on(Some(true), None, config("a")).await.unwrap();
     seen.status.send_modify(|status| status.state = proto::CoreState::Running.into());
     seen.proxy.send_replace(proto::SystemProxyState { settled: true, applied: vec!["Wi-Fi".into()], ..Default::default() });
     assert_eq!(helper.working_directory().await.unwrap().size_bytes, 4096);
@@ -356,9 +359,9 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     until("switches read again", || desired_switches(&helper) == Some(PROXY)).await;
     until("session opened again", || after.sessions.load(Ordering::SeqCst) == 1).await;
 
-    // Quitting: the core stops, the switches stay.
+    // Quitting: the core stops and helperd saves both switches off.
     helper.stop_core().await.unwrap();
-    until("suspended", || core_state(&helper) == Some(proto::CoreState::Stopped) && desired_switches(&helper) == Some(PROXY)).await;
+    until("quit", || core_state(&helper) == Some(proto::CoreState::Stopped) && desired_switches(&helper) == Some(OFF)).await;
 }
 
 fn core_state(helper: &Helper) -> Option<proto::CoreState> {
@@ -429,7 +432,7 @@ async fn a_new_connection_gets_only_the_latest_config() {
     until("sent", || writes(&seen).len() == 1).await;
     // The writer is held on a request while the connection is replaced and another config is published.
     seen.gate.send_replace(false);
-    let on = helper.switch(Some(true), None);
+    let on = helper.switch_on(Some(true), None, config("a"));
     until("in flight", || writes(&seen).len() == 2).await;
     seen.status_end.send_replace(());
     until("reconnected", || seen.status_opens.load(Ordering::SeqCst) == 2 && connected_version(&helper).is_some()).await;
@@ -448,7 +451,7 @@ async fn a_new_connection_does_not_put_the_config_ahead_of_a_queued_request() {
     helper.publish_config(config("a"));
     until("sent", || writes(&seen).len() == 1).await;
     seen.gate.send_replace(false);
-    let on = helper.switch(Some(true), None);
+    let on = helper.switch_on(Some(true), None, config("a"));
     until("in flight", || writes(&seen).len() == 2).await;
     seen.status_end.send_replace(());
     until("reconnected", || seen.status_opens.load(Ordering::SeqCst) == 2 && connected_version(&helper).is_some()).await;
@@ -461,15 +464,17 @@ async fn a_new_connection_does_not_put_the_config_ahead_of_a_queued_request() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_switch_turned_on_carries_the_config_and_one_turned_off_does_not() {
+async fn a_switch_turned_on_carries_its_own_config_and_one_turned_off_none() {
     let seen = Seen::new(OFF);
     let (_dir, _helperd, helper) = connected(&seen).await;
-    // Nothing published yet: the switch goes alone.
-    helper.switch(Some(true), None).await.unwrap();
+    helper.switch_on(Some(true), None, config("a")).await.unwrap();
+    // The config it carried is the published one: the same again sends nothing.
     helper.publish_config(config("a"));
+    helper.publish_config(config("b"));
     until("config sent", || writes(&seen).len() == 2).await;
-    helper.switch(None, Some(true)).await.unwrap();
-    helper.switch(Some(false), None).await.unwrap();
+    // The config read for the switch goes, not the one published before it.
+    helper.switch_on(None, Some(true), config("c")).await.unwrap();
+    helper.switch_off(Some(false), None).await.unwrap();
     // Clearing with a switch on is one request; helperd turns the switches off.
     seen.status.send_modify(|status| status.state = proto::CoreState::Running.into());
     helper.clear_working_directory_contents().await.unwrap();
@@ -477,13 +482,32 @@ async fn a_switch_turned_on_carries_the_config_and_one_turned_off_does_not() {
     assert_eq!(
         writes(&seen),
         [
-            apply(Some(true), None, None),
-            apply(None, None, Some("a")),
-            apply(None, Some(true), Some("a")),
+            apply(Some(true), None, Some("a")),
+            apply(None, None, Some("b")),
+            apply(None, Some(true), Some("c")),
             apply(Some(false), None, None),
             Write::Clean,
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_turned_on_runs_the_profile_as_it_is_on_disk() {
+    let data = tempfile::tempdir().unwrap();
+    let mut profiles = Profiles::open(data.path()).unwrap();
+    let id = profiles.create("a", Source::Local, "{}").unwrap();
+    let settings = Settings { selected_profile_id: Some(id), ..Settings::default() };
+    let seen = Seen::new(OFF);
+    let (_dir, _helperd, helper) = connected(&seen).await;
+    helper.publish_config(profiles.run_config(&settings).unwrap());
+    until("published", || writes(&seen).len() == 1).await;
+    // Edited by another program, then a switch turned on.
+    std::fs::write(profiles.content_path(id), r#"{"log": {}}"#).unwrap();
+    helper.switch_on(Some(true), None, profiles.run_config(&settings).unwrap()).await.unwrap();
+    assert_eq!(writes(&seen), [apply(None, None, Some("{}")), apply(Some(true), None, Some(r#"{"log": {}}"#))]);
+    // Unreadable: there is no config to turn a switch on with.
+    std::fs::remove_file(profiles.content_path(id)).unwrap();
+    assert!(profiles.run_config(&settings).is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -492,14 +516,14 @@ async fn requests_and_configs_go_in_the_order_they_were_made() {
     let (_dir, _helperd, helper) = connected(&seen).await;
     // Hold the writer on a request in flight while the next ones queue.
     seen.gate.send_replace(false);
-    let first = helper.switch(Some(true), None);
+    let first = helper.switch_on(Some(true), None, config("a"));
     until("in flight", || writes(&seen).len() == 1).await;
-    let off = helper.switch(Some(false), None);
-    helper.publish_config(config("a"));
+    let off = helper.switch_off(Some(false), None);
     helper.publish_config(config("b"));
-    let on = helper.switch(None, Some(true));
-    let clear = helper.reset_failed();
     helper.publish_config(config("c"));
+    let on = helper.switch_on(None, Some(true), config("d"));
+    let clear = helper.reset_failed();
+    helper.publish_config(config("e"));
     seen.gate.send_replace(true);
     // Awaited in the reverse order.
     let results = tokio::join!(clear, on, off, first);
@@ -508,12 +532,12 @@ async fn requests_and_configs_go_in_the_order_they_were_made() {
     assert_eq!(
         writes(&seen),
         [
-            apply(Some(true), None, None),
+            apply(Some(true), None, Some("a")),
             apply(Some(false), None, None),
-            // The configs before the switch go with it, once.
-            apply(None, Some(true), Some("b")),
+            // The configs published before the switch are replaced by the one it carries.
+            apply(None, Some(true), Some("d")),
             Write::ResetFailed,
-            apply(None, None, Some("c")),
+            apply(None, None, Some("e")),
         ]
     );
 }
@@ -523,15 +547,15 @@ async fn a_config_before_a_request_without_one_goes_first() {
     let seen = Seen::new(OFF);
     let (_dir, _helperd, helper) = connected(&seen).await;
     seen.gate.send_replace(false);
-    let first = helper.switch(Some(true), None);
+    let first = helper.switch_on(Some(true), None, config("a"));
     until("in flight", || writes(&seen).len() == 1).await;
-    helper.publish_config(config("a"));
+    helper.publish_config(config("b"));
     let clear = helper.reset_failed();
-    let off = helper.switch(Some(false), None);
+    let off = helper.switch_off(Some(false), None);
     seen.gate.send_replace(true);
     let results = tokio::join!(first, clear, off);
     assert_eq!(results, (Ok(()), Ok(()), Ok(())));
-    assert_eq!(writes(&seen), [apply(Some(true), None, None), apply(None, None, Some("a")), Write::ResetFailed, apply(Some(false), None, None)]);
+    assert_eq!(writes(&seen), [apply(Some(true), None, Some("a")), apply(None, None, Some("b")), Write::ResetFailed, apply(Some(false), None, None)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -541,13 +565,13 @@ async fn nothing_is_sent_after_a_stop_core_succeeds() {
     *seen.stop_core_error.lock().unwrap() = Some("busy".into());
     assert_eq!(helper.stop_core().await.unwrap_err().detail(), Some("busy"));
     // A failed one leaves the writer going.
-    helper.switch(Some(true), None).await.unwrap();
+    helper.switch_on(Some(true), None, config("a")).await.unwrap();
     *seen.stop_core_error.lock().unwrap() = None;
     helper.stop_core().await.unwrap();
     // The writer has ended: these are refused without reaching helperd.
-    helper.publish_config(config("a"));
-    assert_eq!(helper.switch(Some(false), None).await.unwrap_err().detail(), Some("the request queue is closed"));
-    assert_eq!(writes(&seen), [Write::StopCore, apply(Some(true), None, None), Write::StopCore]);
+    helper.publish_config(config("b"));
+    assert_eq!(helper.switch_off(Some(false), None).await.unwrap_err().detail(), Some("the request queue is closed"));
+    assert_eq!(writes(&seen), [Write::StopCore, apply(Some(true), None, Some("a")), Write::StopCore]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -614,7 +638,7 @@ async fn a_helperd_of_another_build_gets_no_session_until_the_bundled_one_runs()
     until("outdated", || *helper.connection().borrow() == Connection::ExecutableHashMismatch { version: "1".into() }).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(seen.sessions.load(Ordering::SeqCst), 0, "the saved switches are not resumed");
-    assert_eq!(helper.switch(Some(false), Some(false)).await.unwrap_err(), ErrorKind::HelperNotConnected.into());
+    assert_eq!(helper.switch_off(Some(false), Some(false)).await.unwrap_err(), ErrorKind::HelperNotConnected.into());
 
     // The update restarts helperd from the bundled executable.
     old.kill(&socket).await;

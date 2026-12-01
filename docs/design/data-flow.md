@@ -63,16 +63,16 @@ GUI 使用 fork 的 ExtendedService RPC：
 
 ## GUI 发往 helperd 的请求
 
-改变 helperd 状态的请求（`Apply`、`StopCore`、`ResetFailed`、`ClearWorkingDirectoryContents`）与配置发布进入 GUI 中同一个任务的队列，按发出顺序发送。相邻的配置发布只发最后一个；紧接着打开开关时随该请求发送。连接上 helperd 后，当前配置在已排队的请求之后重发。GUI 不保存开关，不按请求结果回退设置；界面呈现 helperd 发布的 `Status`。
+改变 helperd 状态的请求（`Apply`、`StopCore`、`ResetFailed`、`ClearWorkingDirectoryContents`）与配置发布进入 GUI 中同一个任务的队列，按发出顺序发送。相邻的配置发布只发最后一个。打开开关的请求带上此时读取的配置，取代此前尚未发出的配置发布。连接上 helperd 后，当前配置在已排队的请求之后重发。GUI 不保存开关，不按请求结果回退设置；界面呈现 helperd 发布的 `Status`。
 
 当前配置是选中配置的内容加覆写，由 GUI 在一处计算，只在变化时发布：读取设置之后，配置库的每次写入（成功与否）之后，设置更新之后。读取失败时显示错误，不发布，helperd 保留上次接受的配置。
 
 | 事件 | 请求 |
 |---|---|
 | 连接上 helperd、当前配置变化 | 只带配置的 `Apply` |
-| 打开系统代理或虚拟网卡开关 | 被切换的开关与当前配置 |
+| 打开系统代理或虚拟网卡开关 | 被切换的开关与此时从磁盘读取的选中配置加覆写；读取失败时显示错误，不发送 |
 | 关闭开关 | 被切换的开关，不带配置 |
 | 清空工作目录 | `ClearWorkingDirectoryContents`（[lifecycle.md](lifecycle.md#工作目录)） |
-| 退出（[lifecycle.md](lifecycle.md#gui-连接)） | 已连接时发 `StopCore`，成功后不再发送任何请求 |
+| 退出（[lifecycle.md](lifecycle.md#gui-连接)） | 已连接时发 `StopCore`（helperd 保存两个开关皆关），成功后不再发送任何请求 |
 
 只带配置的 `Apply` 失败时显示错误，不重试，下一次配置变化、打开开关或重新连接时再发。配置正文的上限见 [configuration.md](configuration.md#校验)。

@@ -213,12 +213,12 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     core.set_user_session_active(true).await.unwrap();
     eventually("proxy applied again", || store.http_port() == Some(preferred.into())).await;
 
-    // StopCore (the GUI quitting) stops it again and keeps the switches.
+    // StopCore (the GUI quitting) stops it again and saves both switches off.
     let reply = client.stop_core(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(reply.system_proxy.as_ref().map(|p| p.error.as_str()), Some(""), "restored without error");
-    let suspended = reply.status.unwrap();
-    assert_eq!(suspended.state(), CoreState::Stopped);
-    assert_eq!(suspended.desired_switches, Some(proto::Switches { system_proxy: true, tun: false }));
+    let quit = reply.status.unwrap();
+    assert_eq!(quit.state(), CoreState::Stopped);
+    assert_eq!(quit.desired_switches, Some(proto::Switches::default()));
     assert_eq!(store.http_port(), None, "restored before StopCore returned");
     assert_eq!(apply(&mut client, proxy_on(profile(own), overrides.clone())).await.state(), CoreState::Running);
 

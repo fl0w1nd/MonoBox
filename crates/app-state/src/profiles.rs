@@ -532,6 +532,13 @@ impl Profiles {
         settings.selected_profile_id.filter(|&id| self.entry(id).is_ok()).unwrap_or(DEFAULT_ID)
     }
 
+    /// What a switch turned on runs: the selected profile's content as it is on disk now, with
+    /// the overrides of `settings`.
+    pub fn run_config(&self, settings: &Settings) -> Result<crate::helper::RunConfig, Error> {
+        let config_json = self.read(self.selected_profile_id(settings))?;
+        Ok(crate::helper::RunConfig { config_json, overrides: settings.overrides.clone() })
+    }
+
     /// The saved settings; the defaults when there are none.
     pub fn settings(&self) -> Result<Settings, Error> {
         let path = self.settings_path();
@@ -777,6 +784,21 @@ mod tests {
         profiles.create("new", Source::Local, "{}").unwrap();
         assert_eq!(names(&Profiles::open(data.path()).unwrap()), [DEFAULT, "new"]);
         assert_eq!(std::fs::read_to_string(data.path().join("profiles.json.bad")).unwrap(), "{broken");
+    }
+
+    #[test]
+    fn the_run_config_is_the_selected_profiles_content_on_disk_now() {
+        let data = tempfile::tempdir().unwrap();
+        let mut profiles = Profiles::open(data.path()).unwrap();
+        let id = profiles.create("a", Source::Local, "{}").unwrap();
+        let settings = Settings { selected_profile_id: Some(id), ..Settings::default() };
+        assert_eq!(profiles.run_config(&settings).unwrap().config_json, "{}");
+        // Edited by another program.
+        std::fs::write(profiles.content_path(id), r#"{"log": {}}"#).unwrap();
+        let run = profiles.run_config(&settings).unwrap();
+        assert_eq!((run.config_json.as_str(), &run.overrides), (r#"{"log": {}}"#, &settings.overrides));
+        std::fs::remove_file(profiles.content_path(id)).unwrap();
+        assert!(profiles.run_config(&settings).is_err());
     }
 
     #[test]

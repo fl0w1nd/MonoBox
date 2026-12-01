@@ -13,7 +13,8 @@ sequenceDiagram
   participant C as 核心
   participant X as 系统设置
   Note over G,X: 打开系统代理（Stopped，有会话，属主在场）
-  G->>S: Apply(系统代理 开，当前配置)
+  G->>G: 读取选中配置
+  G->>S: Apply(系统代理 开，读取的配置)
   S->>S: 写入 helper-settings.json，requests+1，记下配置，发布 Status（仍 Stopped）
   S-->>G: Apply 返回
   S-->>P: Stopped + 开关开：restore，已释放的 journal 不加标记
@@ -48,15 +49,14 @@ sequenceDiagram
   participant P as 系统代理对账
   participant D as 默认 resolver
   participant C as 核心
-  Note over G,C: 关闭开关：Apply(皆关)
-  G->>S: Apply(皆关)
+  Note over G,C: 关闭开关：Apply(皆关) · StopCore
+  G->>S: Apply(皆关) 或 StopCore（退出）
   S-->>P: 写入开关皆关并发布：release（写回原值，清除标记）
   S->>P: hook Stop(g)：journal 存在时 restore（与 release 先后不定）
   S->>D: hook Stop(g)：删除 resolver
   S->>C: SIGTERM（Stopping），超时 SIGKILL
-  S-->>G: settle：Stopped
-  Note over G,C: StopCore · 属主离开：开关保留
-  G->>S: StopCore（退出时选择停止）
+  S-->>G: settle：Stopped；StopCore 此时返回
+  Note over G,C: 属主离开：开关保留
   S->>P: hook Stop(g)：restore（外部改动加标记）
   S->>D: hook Stop(g)：删除 resolver
   S->>C: SIGTERM（Stopping）

@@ -2,7 +2,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use app_state::{Error, format, paths, remote};
-use app_state::helper::RunConfig;
 use app_state::profiles::{DEFAULT_ID, Profile, ProfileId, ReorderPosition, Remote, Settings, Source};
 use gpui_kit::{ClipboardItem, Context, PathPromptOptions, Task};
 
@@ -36,8 +35,8 @@ impl Model {
     /// Publishes the selected profile's content with the overrides, for helperd to run while a
     /// switch is on.
     fn publish_config(&mut self) {
-        match self.profiles.read(self.selected_profile_id()) {
-            Ok(config_json) => self.helper.publish_config(RunConfig { config_json, overrides: self.settings.overrides.clone() }),
+        match self.profiles.run_config(&self.settings) {
+            Ok(run) => self.helper.publish_config(run),
             Err(error) => self.fail("读取配置", error),
         }
     }

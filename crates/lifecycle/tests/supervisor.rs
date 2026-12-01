@@ -205,6 +205,7 @@ const PORT: u16 = 7890;
 const PROXY: Switches = Switches { enable_system_proxy: true, enable_tun_mode: false };
 const TUN: Switches = Switches { enable_system_proxy: false, enable_tun_mode: true };
 const BOTH: Switches = Switches { enable_system_proxy: true, enable_tun_mode: true };
+const OFF: Switches = Switches { enable_system_proxy: false, enable_tun_mode: false };
 
 fn prefer(proxy_port: u16) -> Overrides {
     Overrides { proxy_port, ..Default::default() }
@@ -743,28 +744,60 @@ async fn the_last_session_closing_during_a_start_lets_it_finish() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn stop_core_stops_the_core_and_keeps_the_switches_until_the_next_apply() {
-    let h = Harness::new();
+async fn stop_core_saves_both_switches_off_and_stops_the_core() {
+    let mut h = Harness::new();
     let running = h.apply(proxy_on(run("ok"))).await.unwrap();
     let status = h.handle.stop_core().await.unwrap();
-    assert_eq!((status.state, status.desired_switches, status.running.is_some()), (CoreState::Stopped, PROXY, false));
+    assert_eq!((status.state, status.desired_switches, status.running.is_some()), (CoreState::Stopped, OFF, false));
+    assert_eq!(status.switch_request_count, 2);
     assert!(!h.fake.live(core(&running).pid));
     assert_eq!(h.downs.take(), [DownReason::Stop]);
-    assert_eq!(h.saved(), Some(PROXY));
+    assert_eq!(h.saved(), Some(OFF));
 
     // Another StopCore runs the hooks again for the last core.
     assert_eq!(h.handle.stop_core().await.unwrap().state, CoreState::Stopped);
     assert_eq!(h.downs.take_with_generations(), [(DownReason::Stop, 1)]);
 
-    // The owner's return starts nothing while suspended.
+    // Nothing starts the core again but a switch: not a config alone, a new session or the
+    // owner's return.
+    assert_eq!(h.apply(config(run("ok"))).await.unwrap().state, CoreState::Stopped);
+    h._session = Some(h.handle.open_gui_session());
     h.handle.set_user_session_active(false).await.unwrap();
     h.handle.set_user_session_active(true).await.unwrap();
     assert_eq!(h.settled().await.state, CoreState::Stopped);
     assert_eq!(h.fake.spawned(), 1);
-
-    // The next Apply does, even one with only a config.
-    let status = h.apply(config(run("ok"))).await.unwrap();
+    let status = h.apply(ApplyRequest { enable_system_proxy: Some(true), ..Default::default() }).await.unwrap();
     assert_eq!((status.state, status.invocation_id), (CoreState::Running, 2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_core_that_cannot_save_the_switches_changes_nothing() {
+    let h = Harness::new();
+    let running = h.apply(proxy_on(run("ok"))).await.unwrap();
+    h.break_saving();
+    let error = h.handle.stop_core().await.unwrap_err();
+    assert!(matches!(error, Error::StateWriteFailed(_)));
+    let status = h.settled().await;
+    assert_eq!((status.state, status.desired_switches, status.switch_request_count), (CoreState::Running, PROXY, 1));
+    assert!(h.fake.live(core(&running).pid));
+    assert_eq!(h.downs.take(), []);
+    assert_eq!(h.saved(), Some(PROXY));
+
+    h.fix_saving();
+    assert_eq!(h.handle.stop_core().await.unwrap().desired_switches, OFF);
+    assert!(!h.fake.live(core(&running).pid));
+}
+
+#[tokio::test(start_paused = true)]
+async fn sessions_closing_and_opening_keep_the_switches() {
+    let mut h = Harness::new();
+    let running = h.apply(proxy_on(run("ok"))).await.unwrap();
+    h._session = None;
+    h._session = Some(h.handle.open_gui_session());
+    h.apply(config(run("ok"))).await.unwrap();
+    let status = h.settled().await;
+    assert_eq!((status.state, status.desired_switches, status.invocation_id), (CoreState::Running, PROXY, running.invocation_id));
+    assert_eq!(h.saved(), Some(PROXY));
 }
 
 #[tokio::test(start_paused = true)]
@@ -773,7 +806,7 @@ async fn stop_core_during_a_start_answers_once_the_core_is_down() {
     h.handle.apply(proxy_on(run("slow-ready"))).await.unwrap();
     let starting = h.spawned(1).await;
     let status = h.handle.stop_core().await.unwrap();
-    assert_eq!((status.state, status.desired_switches, status.running.is_some()), (CoreState::Stopped, PROXY, false));
+    assert_eq!((status.state, status.desired_switches, status.running.is_some()), (CoreState::Stopped, OFF, false));
     assert!(!h.fake.live(starting));
     assert_eq!(h.downs.take(), [DownReason::Stop]);
 }

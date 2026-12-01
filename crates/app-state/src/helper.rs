@@ -89,7 +89,8 @@ enum Input {
 
 /// A request that changes helperd's state.
 enum Command {
-    Switch { system_proxy: Option<bool>, tun: Option<bool>, reply: oneshot::Sender<Result<(), Error>> },
+    /// With `config` when it turns a switch on.
+    Switch { system_proxy: Option<bool>, tun: Option<bool>, config: Option<RunConfig>, reply: oneshot::Sender<Result<(), Error>> },
     ResetFailed { reply: oneshot::Sender<Result<(), Error>> },
     Clean { reply: oneshot::Sender<Result<proto::WorkingDirectory, Error>> },
     StopCore {
@@ -185,13 +186,21 @@ impl Helper {
         self.config_failure.clone()
     }
 
-    /// Changes the switches given; turning one on carries the published config. Resolves once
-    /// helperd accepted the request; the outcome is in `Status`.
-    pub fn switch(&self, system_proxy: Option<bool>, tun: Option<bool>) -> impl Future<Output = Result<(), Error>> + 'static {
-        self.command(move |reply| Command::Switch { system_proxy, tun, reply })
+    /// Turns off the switches given. Resolves once helperd accepted the request; the outcome is in
+    /// `Status`.
+    pub fn switch_off(&self, system_proxy: Option<bool>, tun: Option<bool>) -> impl Future<Output = Result<(), Error>> + 'static {
+        self.command(move |reply| Command::Switch { system_proxy, tun, config: None, reply })
     }
 
-    /// Stops the core and keeps the switches, for quitting; resolves once the core is down and
+    /// Changes the switches given, at least one turned on, with `config`: the selected profile as
+    /// read for this request, which becomes the published config. Resolves once helperd accepted
+    /// the request; the outcome is in `Status`.
+    pub fn switch_on(&self, system_proxy: Option<bool>, tun: Option<bool>, config: RunConfig) -> impl Future<Output = Result<(), Error>> + 'static {
+        *self.published.lock().unwrap() = Some(config.clone());
+        self.command(move |reply| Command::Switch { system_proxy, tun, config: Some(config), reply })
+    }
+
+    /// Saves both switches off and stops the core, for quitting; resolves once the core is down and
     /// the system proxy and DNS are restored: by helperd, and on Windows the system proxy here. A
     /// restore that failed fails it, and the next one tries again. Queued behind the requests
     /// before it, and fails if not connected when its turn comes. Nothing is sent after it
@@ -329,8 +338,8 @@ async fn write_loop(mut client: watch::Receiver<Option<Client>>, mut commands: m
                     writer.config = Some(config);
                     writer.pending = true;
                 }
-                Input::Command(Command::Switch { system_proxy, tun, reply }) if system_proxy == Some(true) || tun == Some(true) => {
-                    let _ = reply.send(writer.switch_on(current, system_proxy, tun).await);
+                Input::Command(Command::Switch { system_proxy, tun, config: Some(config), reply }) => {
+                    let _ = reply.send(writer.switch_on(current, system_proxy, tun, config).await);
                 }
                 Input::Command(command) => {
                     if writer.pending {
@@ -392,19 +401,20 @@ impl Writer {
         self.accepted(result.as_ref().err());
     }
 
-    /// Turns switches on with the config, whatever was sent before; when helperd refuses, the
-    /// config is still to be sent alone.
-    async fn switch_on(&mut self, client: Option<Client>, system_proxy: Option<bool>, tun: Option<bool>) -> Result<(), Error> {
+    /// Turns switches on with `run`, which becomes the current config whatever was sent before;
+    /// when helperd refuses, it is still to be sent alone.
+    async fn switch_on(&mut self, client: Option<Client>, system_proxy: Option<bool>, tun: Option<bool>, run: RunConfig) -> Result<(), Error> {
+        self.config = Some(run.clone());
+        self.pending = true;
         let mut client = client.ok_or_else(not_connected)?;
-        let run = self.config.clone();
         let request = ApplyRequest {
             enable_system_proxy: system_proxy,
             enable_tun_mode: tun,
-            overrides: run.as_ref().map(|run| proto::Overrides::from(&run.overrides)),
-            config_json: run.as_ref().map(|run| run.config_json.clone()),
+            overrides: Some(proto::Overrides::from(&run.overrides)),
+            config_json: Some(run.config_json),
         };
         let result = client.apply(request).await.map(drop).map_err(Error::helper);
-        if run.is_some() && result.is_ok() {
+        if result.is_ok() {
             (self.pending, self.replay) = (false, false);
             self.accepted(None);
         }
@@ -435,7 +445,7 @@ fn queue_closed() -> Error {
 async fn write(client: Option<Client>, command: Command) -> bool {
     let rpc = Error::helper;
     match command {
-        Command::Switch { system_proxy, tun, reply } => {
+        Command::Switch { system_proxy, tun, config: _, reply } => {
             let request = ApplyRequest { enable_system_proxy: system_proxy, enable_tun_mode: tun, ..Default::default() };
             let result = match client {
                 Some(mut client) => client.apply(request).await.map(drop).map_err(rpc),

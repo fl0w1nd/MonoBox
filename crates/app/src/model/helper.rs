@@ -55,9 +55,9 @@ impl Model {
         self.update_settings(|s| s.tray_selection = on, cx);
     }
 
-    /// While connected, quits once the core has stopped and the system settings are restored;
-    /// the switches stay with helperd for the next launch. A failed stop keeps the app open with
-    /// the error. While not connected, quits leaving the system proxy as it is.
+    /// While connected, quits once helperd saved both switches off, the core has stopped and the
+    /// system settings are restored. A failed stop keeps the app open with the error. While not
+    /// connected, quits leaving the system proxy and helperd's switches as they are.
     pub fn quit(&mut self, cx: &mut Context<Self>) {
         if self.quitting {
             return;
@@ -96,16 +96,27 @@ impl Model {
     }
 
     /// Sends the switches given; helperd starts, replaces or stops the core, and keeps them.
-    /// The switches' outcome is the state helperd publishes; only a refused request is reported here.
-    /// Sending one closes the toast.
+    /// Turning one on carries the selected profile read from disk now; when it cannot be read,
+    /// that is shown and nothing is sent. The switches' outcome is the state helperd publishes;
+    /// only a refused request is reported here. Sending one closes the toast.
     fn switch(&mut self, system_proxy: Option<bool>, tun: Option<bool>, operation: &'static str, cx: &mut Context<Self>) {
         if self.quitting {
             return;
         }
         self.message = None;
         cx.notify();
-        let call = self.helper.switch(system_proxy, tun);
-        self.report(operation, call, cx);
+        if system_proxy != Some(true) && tun != Some(true) {
+            let call = self.helper.switch_off(system_proxy, tun);
+            self.report(operation, call, cx);
+            return;
+        }
+        match self.profiles.run_config(&self.settings) {
+            Ok(run) => {
+                let call = self.helper.switch_on(system_proxy, tun, run);
+                self.report(operation, call, cx);
+            }
+            Err(error) => self.fail("读取配置", error),
+        }
     }
 
     /// The system proxy switch; the core runs while it or the tun switch is on.
