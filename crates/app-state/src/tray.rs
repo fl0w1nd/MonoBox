@@ -133,14 +133,6 @@ pub struct Submenu {
     pub entries: Vec<Entry>,
 }
 
-/// A delay under 800 ms, under 1500 ms, or longer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tone {
-    Good,
-    Medium,
-    Bad,
-}
-
 /// A page of the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -191,22 +183,14 @@ fn button(label: impl Into<String>, enabled: bool, action: Action) -> Item {
     Item::new(label, enabled, Some(action))
 }
 
-pub fn tone(delay: u32) -> Tone {
-    match delay {
-        0..800 => Tone::Good,
-        800..1500 => Tone::Medium,
-        _ => Tone::Bad,
-    }
-}
-
 /// `42 ms`.
 pub fn delay_text(delay: u32) -> String {
     format!("{delay} ms")
 }
 
 /// From top to bottom: the header (opens the window); the outbound groups; the switches, modes,
-/// proxy command and closing connections; profiles, logs and about; the main window and quitting. Figures, groups,
-/// modes and the connection count appear while the running core reports them.
+/// proxy command and closing connections; profiles, logs and about; the main window and quitting.
+/// Figures, groups, modes and the connection count appear while the running core reports them.
 pub fn menu(input: &Input) -> Vec<Entry> {
     let runtime = input.runtime;
     let session = runtime.session;
@@ -637,11 +621,6 @@ mod tests {
         assert!(!item(&auto.entries, "测速中…").enabled);
         let chosen = item(&auto.entries, "日本");
         assert_eq!((chosen.checked, chosen.enabled, &chosen.action), (Some(true), false, &None));
-    }
-
-    #[test]
-    fn delays_are_toned_like_the_groups_page() {
-        assert_eq!([tone(120), tone(800), tone(1499), tone(1500)], [Tone::Good, Tone::Medium, Tone::Medium, Tone::Bad]);
     }
 
     #[test]

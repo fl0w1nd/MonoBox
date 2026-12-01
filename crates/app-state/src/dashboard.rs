@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::core::{Item, Snapshot};
+use crate::core::{Grade, Item, Snapshot};
 use crate::subscription::{Standing, SubscriptionInfo};
 use crate::format;
 use crate::paths::InterfaceAddress;
@@ -79,15 +79,14 @@ pub fn fit(space: f32, row: f32, gap: f32) -> (usize, f32) {
     (count, height)
 }
 
-/// Counts of nodes with good (`< 800 ms`), fair (`800..1500 ms`), poor (`>= 1500 ms`) and
-/// missing (`None`) delays.
+/// Counts of nodes with good, fair and bad ([`Grade::of_delay`]) and missing delays.
 pub fn delay_counts<'a>(nodes: impl IntoIterator<Item = &'a Item>) -> [usize; 4] {
     let mut delay_bucket_counts = [0usize; 4];
     for node in nodes {
-        delay_bucket_counts[match node.delay {
-            Some(0..800) => 0,
-            Some(800..1500) => 1,
-            Some(_) => 2,
+        delay_bucket_counts[match node.delay.map(Grade::of_delay) {
+            Some(Grade::Good) => 0,
+            Some(Grade::Fair) => 1,
+            Some(Grade::Bad) => 2,
             None => 3,
         }] += 1;
     }
@@ -208,13 +207,9 @@ pub fn summarize_source(subscription: Option<&SubscriptionInfo>, nodes: &[&Item]
 
     let expiry = subscription.and_then(|sub| {
         let at = sub.expire_time_ms?;
-        let value = match format::days_left(now_ms, at) {
-            0 => "已到期".into(),
-            days => format!("剩余 {days} 天"),
-        };
         Some(SourceFact::Expiry {
             date: format::date(at),
-            value,
+            value: format::remaining(now_ms, at),
             standing: sub.expiry_standing(now_ms),
         })
     });

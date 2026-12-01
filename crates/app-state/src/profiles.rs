@@ -295,11 +295,9 @@ pub enum MenuBarRate {
     Total,
 }
 
-/// A secret for the `api` service: 24 random bytes in hex.
+/// A secret for the `api` service, as helperd makes one up.
 pub fn new_secret() -> String {
-    let mut bytes = [0u8; 24];
-    getrandom::fill(&mut bytes).expect("system randomness");
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    lifecycle::supervisor::random_secret().expect("system randomness")
 }
 
 /// Where a profile's content comes from.

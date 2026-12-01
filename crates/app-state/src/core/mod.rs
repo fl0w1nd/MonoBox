@@ -89,6 +89,17 @@ pub enum Grade {
     Bad,
 }
 
+impl Grade {
+    /// A URL test delay in milliseconds: under 800 good, under 1500 fair, otherwise bad.
+    pub fn of_delay(delay: u32) -> Self {
+        match delay {
+            0..800 => Self::Good,
+            800..1500 => Self::Fair,
+            _ => Self::Bad,
+        }
+    }
+}
+
 /// The state of a stream from the core, told how the stream ended.
 pub trait Ends {
     /// `error` says why, when it failed.
@@ -151,8 +162,7 @@ impl Snapshot {
             .chain(self.providers.iter().flat_map(|p| p.items.iter().map(|i| i.tag.as_str())))
             .collect();
         self.outbounds.iter().filter(|i| {
-            !matches!(i.kind.as_str(), "direct" | "block" | "dns" | "selector" | "urltest")
-                && !excluded.contains(i.tag.as_str())
+            !groups::builtin_kind(&i.kind) && !excluded.contains(i.tag.as_str())
         }).collect()
     }
 }
@@ -677,7 +687,7 @@ impl Core {
         let ((client, _), _) = local.clients(session)?;
         local.last_send += 1;
         let id = local.last_send;
-        let session = tailscale::OutgoingTransfer {
+        let transfer = tailscale::OutgoingTransfer {
             id,
             endpoint: endpoint.clone(),
             peer,
@@ -685,7 +695,7 @@ impl Core {
             finished: false,
             error: None,
         };
-        shared.tailscale.send_modify(|t| t.outgoing_transfers.push(session));
+        shared.tailscale.send_modify(|t| t.outgoing_transfers.push(transfer));
         let start = proto::TaildropSendStart {
             endpoint_tag: endpoint,
             peer_stable_id: peer_id,
@@ -1102,6 +1112,11 @@ mod tests {
         assert_eq!(names(), BTreeSet::from([theirs.clone(), "report.pdf".to_owned()]));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "done");
         assert_eq!(std::fs::read_to_string(dir.path().join(&theirs)).unwrap(), "theirs");
+    }
+
+    #[test]
+    fn delays_are_graded_at_800_and_1500_ms() {
+        assert_eq!([120, 800, 1499, 1500].map(Grade::of_delay), [Grade::Good, Grade::Fair, Grade::Fair, Grade::Bad]);
     }
 
     fn item(tag: &str, kind: &str) -> Item {

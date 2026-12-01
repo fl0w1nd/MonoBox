@@ -52,11 +52,7 @@ pub fn bitrate(bits_per_second: u64) -> (String, &'static str) {
 
 /// Local wall-clock time of a Unix millisecond timestamp: `14:03:22`.
 pub fn clock(unix_ms: i64) -> String {
-    use chrono::{Local, TimeZone};
-    match Local.timestamp_millis_opt(unix_ms) {
-        chrono::LocalResult::Single(t) | chrono::LocalResult::Ambiguous(t, _) => t.format("%H:%M:%S").to_string(),
-        chrono::LocalResult::None => "—".into(),
-    }
+    local(unix_ms, "%H:%M:%S")
 }
 
 /// Local time for a file name: `2026-10-21-140322`.
@@ -70,11 +66,7 @@ pub fn file_stamp(unix_ms: i64) -> String {
 
 /// Local date and time: `2026-10-21 14:03`.
 pub fn date_time(unix_ms: i64) -> String {
-    use chrono::{Local, TimeZone};
-    match Local.timestamp_millis_opt(unix_ms) {
-        chrono::LocalResult::Single(t) | chrono::LocalResult::Ambiguous(t, _) => t.format("%Y-%m-%d %H:%M").to_string(),
-        chrono::LocalResult::None => "—".into(),
-    }
+    local(unix_ms, "%Y-%m-%d %H:%M")
 }
 
 /// Local time of day without seconds: `18:40`.
@@ -99,6 +91,14 @@ fn local(unix_ms: i64, pattern: &str) -> String {
 pub fn days_left(now_ms: i64, at_ms: i64) -> i64 {
     const DAY: i64 = 86_400_000;
     ((at_ms - now_ms).max(0) + DAY - 1) / DAY
+}
+
+/// The days left until `at_ms`: `剩余 12 天`, `已到期`.
+pub fn remaining(now_ms: i64, at_ms: i64) -> String {
+    match days_left(now_ms, at_ms) {
+        0 => "已到期".into(),
+        days => format!("剩余 {days} 天"),
+    }
 }
 
 /// Used of total in the total's unit: `42.1 / 100 GB`.
@@ -126,10 +126,7 @@ pub fn subscription_facts(subscription: &SubscriptionInfo, now_ms: i64) -> Strin
         (0, used) => Some(format!("已用 {}", bytes(used))),
         (total, used) => Some(quota(used, total)),
     };
-    let expiry = subscription.expire_time_ms.map(|at| match days_left(now_ms, at) {
-        0 => "已到期".to_owned(),
-        days => format!("剩余 {days} 天"),
-    });
+    let expiry = subscription.expire_time_ms.map(|at| remaining(now_ms, at));
     [traffic, expiry].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 

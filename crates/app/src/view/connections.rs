@@ -15,7 +15,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, HighlightStyle, StyledText, AppContext, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollStrategy, SharedString, SpringAnimation,
-    StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window, canvas, div, point, px, uniform_list,
+    StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window, div, point, px, uniform_list,
 };
 
 use super::picker::{Picker, PickerItem};
@@ -492,20 +492,7 @@ impl ConnectionsView {
             .child(tiles)
             .child(h_flex().items_start().gap_4().child(routing).child(target).child(source))
             .when(!wide.is_empty(), |el| el.child(v_flex().gap_1().children(wide)))
-            .child(
-                canvas(
-                    move |bounds, window, _| {
-                        let height = f32::from(bounds.size.height);
-                        if (measured.get() - height).abs() > 0.5 {
-                            measured.set(height);
-                            window.refresh();
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
+            .child(widgets::measure(measured))
             .with_animation(
                 ElementId::Name(format!("details-{}", c.id).into()),
                 Animation::new(Duration::from_millis(180)).with_easing(|t: f32| 1. - (1. - t).powi(3)),

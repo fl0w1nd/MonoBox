@@ -585,7 +585,8 @@ mod mac {
     use std::rc::Rc;
 
     use app_state::helper::Health;
-    use app_state::tray::{Choice, Entry, Header, Icon, Item, Stat, Submenu, Tone, WIDEST_RATE, delay_text, tone};
+    use app_state::core::Grade;
+    use app_state::tray::{Choice, Entry, Header, Icon, Item, Stat, Submenu, WIDEST_RATE, delay_text};
     use gpui_kit::assets::IconNamed;
 
     use objc2::rc::Retained;
@@ -631,11 +632,11 @@ mod mac {
         text.encode_utf16().count()
     }
 
-    fn delay_color(tone: Tone) -> Retained<NSColor> {
-        match tone {
-            Tone::Good => NSColor::systemGreenColor(),
-            Tone::Medium => NSColor::systemOrangeColor(),
-            Tone::Bad => NSColor::systemRedColor(),
+    fn delay_color(grade: Grade) -> Retained<NSColor> {
+        match grade {
+            Grade::Good => NSColor::systemGreenColor(),
+            Grade::Fair => NSColor::systemOrangeColor(),
+            Grade::Bad => NSColor::systemRedColor(),
         }
     }
 
@@ -874,7 +875,7 @@ mod mac {
             let all = NSRange::new(0, utf16(&text));
             let trailing_range = NSRange::new(utf16(label) + 1, utf16(&trailing_text));
             let color = match (&trailing, enabled) {
-                (Trailing::Delay(delay), true) => delay_color(tone(*delay)),
+                (Trailing::Delay(delay), true) => delay_color(Grade::of_delay(*delay)),
                 (Trailing::Value(_), true) => NSColor::secondaryLabelColor(),
                 _ => NSColor::tertiaryLabelColor(),
             };

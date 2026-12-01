@@ -447,8 +447,8 @@ impl Model {
         cx.notify();
     }
 
-    /// Shows a log directory in Finder or Explorer.
-    pub fn reveal(&mut self, dir: std::path::PathBuf, cx: &mut Context<Self>) {
+    /// Opens a directory in Finder or Explorer.
+    pub fn open_dir(&mut self, dir: std::path::PathBuf, cx: &mut Context<Self>) {
         match paths::open(&dir) {
             // Reaped off the UI thread; `open` returns once Finder has the request.
             Ok(mut child) => drop(std::thread::spawn(move || child.wait())),

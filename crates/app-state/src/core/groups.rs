@@ -22,10 +22,19 @@ pub enum DelayReadout {
     Dash,
 }
 
+/// Outbound types the core provides rather than a profile's servers: built-ins and groups.
+pub(super) fn builtin_kind(kind: &str) -> bool {
+    matches!(kind, "direct" | "block" | "dns" | "selector" | "urltest")
+}
+
+/// Outbound types that carry no traffic to measure.
+fn unmeasured_kind(kind: &str) -> bool {
+    matches!(kind, "block" | "dns")
+}
+
 /// Built-in outbounds and outbound groups sit in the policy section rather than the server list.
 pub fn is_builtin_policy(item: &Item, groups: &[Group]) -> bool {
-    matches!(item.kind.as_str(), "direct" | "block" | "dns" | "selector" | "urltest")
-        || groups.iter().any(|g| g.tag == item.tag)
+    builtin_kind(&item.kind) || groups.iter().any(|g| g.tag == item.tag)
 }
 
 /// Follows a group's `selected` chain to a leaf outbound's delay, stopping on cycles or built-ins
@@ -42,7 +51,7 @@ pub fn resolved_delay(snapshot: &Snapshot, tag: &str) -> Option<u32> {
                 return None;
             }
             if let Some(member) = group.items.iter().find(|i| i.tag == group.selected) {
-                if matches!(member.kind.as_str(), "block" | "dns") {
+                if unmeasured_kind(&member.kind) {
                     return None;
                 }
                 if snapshot.groups.iter().any(|g| g.tag == member.tag) {
@@ -60,7 +69,7 @@ pub fn resolved_delay(snapshot: &Snapshot, tag: &str) -> Option<u32> {
             continue;
         }
         let item = snapshot.outbounds.iter().find(|o| o.tag == current)?;
-        if matches!(item.kind.as_str(), "block" | "dns") {
+        if unmeasured_kind(&item.kind) {
             return None;
         }
         return item.delay;
@@ -73,7 +82,7 @@ pub fn group_delay(snapshot: &Snapshot, group: &Group) -> Option<u32> {
 }
 
 fn effective_item_delay(snapshot: &Snapshot, item: &Item) -> Option<u32> {
-    if matches!(item.kind.as_str(), "block" | "dns") {
+    if unmeasured_kind(&item.kind) {
         return None;
     }
     item.delay.or_else(|| {
@@ -169,7 +178,7 @@ pub fn plan_test_all(groups: &[Group]) -> (Vec<String>, Vec<String>, BTreeSet<St
             urltests.push(g.tag.clone());
             for item in &g.items {
                 covered.insert(item.tag.as_str());
-                if !matches!(item.kind.as_str(), "block" | "dns") {
+                if !unmeasured_kind(&item.kind) {
                     retested.insert(item.tag.clone());
                 }
             }
@@ -179,11 +188,11 @@ pub fn plan_test_all(groups: &[Group]) -> (Vec<String>, Vec<String>, BTreeSet<St
     let mut seen = BTreeSet::new();
     let mut leaves = Vec::new();
     for item in groups.iter().flat_map(|g| g.items.iter()) {
-        if !matches!(item.kind.as_str(), "block" | "dns") {
+        if !unmeasured_kind(&item.kind) {
             retested.insert(item.tag.clone());
         }
         if !covered.contains(item.tag.as_str())
-            && !matches!(item.kind.as_str(), "direct" | "block" | "dns" | "selector" | "urltest")
+            && !builtin_kind(&item.kind)
             && seen.insert(item.tag.as_str())
         {
             leaves.push(item.tag.clone());

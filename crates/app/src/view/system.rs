@@ -208,7 +208,7 @@ fn logs(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> 
                             .px_2p5()
                             .icon(Icon::new(AppIcon::ChooseFile))
                             .label("显示")
-                            .on_click(move |_, _, cx| model.update(cx, |m, cx| m.reveal(dir.clone(), cx))),
+                            .on_click(move |_, _, cx| model.update(cx, |m, cx| m.open_dir(dir.clone(), cx))),
                     ),
                 theme,
             )

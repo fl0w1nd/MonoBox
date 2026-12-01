@@ -25,7 +25,7 @@ use super::Followed;
 use super::picker::{self, Picker, PickerItem};
 use super::widgets::{
     ALERT_HEIGHT, DIALOG_CHROME, Pressable, TILE_RADIUS, TabFocus, TactileSwitch, action_button, badge,
-    bad_color, card, centered_top, control_press, danger_button, failure, focus_halo, good_color, grade_color, hairline,
+    bad_color, card, centered_top, control_press, count_badge, danger_button, failure, focus_halo, good_color, grade_color, hairline,
     halo_dot, measure, node_background, primary_button, quiet_button, recessed_border, sky_color, tabular, tag, tint,
     tint_ink, untested_color, up_color,
 };
@@ -681,24 +681,6 @@ fn count_chip(text: String, color: Hsla) -> Div {
         .font_features(tabular())
         .text_color(gpui_kit::white())
         .child(text)
-}
-
-/// A quiet count beside a card's title.
-fn count_badge(count: usize, theme: &Theme) -> Div {
-    div()
-        .h(px(18.))
-        .min_w(px(18.))
-        .px(px(6.))
-        .rounded_full()
-        .bg(theme.foreground.opacity(0.055))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(11.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .font_features(tabular())
-        .text_color(theme.muted_foreground)
-        .child(count.to_string())
 }
 
 /// What Taildrop is doing, and what waits there: a failed send, else files not yet seen.

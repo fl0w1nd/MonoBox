@@ -304,8 +304,7 @@ pub struct Download {
 
 /// `gpui-box/0.1.0 (sing-box 1.14.3)`; without a core version, `gpui-box/0.1.0 (sing-box)`.
 fn user_agent(core_version: Option<&str>) -> String {
-    let core = core_version.map(|v| format!("sing-box {v}")).unwrap_or_else(|| "sing-box".into());
-    format!("gpui-box/{} ({core})", env!("CARGO_PKG_VERSION"))
+    format!("gpui-box/{} ({})", env!("CARGO_PKG_VERSION"), core_agent(core_version))
 }
 
 /// The User-Agent the core sends for a provider without one: `sing-box 1.14.3`.

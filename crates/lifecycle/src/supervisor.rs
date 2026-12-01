@@ -251,6 +251,9 @@ pub struct ApplyRequest {
 }
 
 impl ApplyRequest {
+    /// Both switches off, the config kept.
+    const SWITCHES_OFF: Self = Self { enable_system_proxy: Some(false), enable_tun_mode: Some(false), config: None };
+
     fn sets_switches(&self) -> bool {
         self.enable_system_proxy.is_some() || self.enable_tun_mode.is_some()
     }
@@ -493,8 +496,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 false
             }
             Command::StopCore { reply } => {
-                let off = ApplyRequest { enable_system_proxy: Some(false), enable_tun_mode: Some(false), config: None };
-                if let Err(error) = self.accept(off) {
+                if let Err(error) = self.accept(ApplyRequest::SWITCHES_OFF) {
                     let _ = reply.send(Err(error));
                     return false;
                 }
@@ -521,8 +523,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 false
             }
             Command::ClearWorkDir { reply } => {
-                let off = ApplyRequest { enable_system_proxy: Some(false), enable_tun_mode: Some(false), config: None };
-                if let Err(error) = self.accept(off) {
+                if let Err(error) = self.accept(ApplyRequest::SWITCHES_OFF) {
                     let _ = reply.send(Err(error));
                     return false;
                 }
@@ -762,7 +763,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         taken.push(overrides.proxy_port);
         overrides.api.port = next_free(or(preferred.api.port, DEFAULT_API_PORT), preferred.api.allow_lan, &taken, held, &interfaces)?;
         if overrides.api.secret.is_empty() {
-            overrides.api.secret = random_secret()?;
+            overrides.api.secret = random_secret().map_err(|e| Failure::Start(format!("generating the API secret: {e}")))?;
         }
         let endpoint = ApiEndpoint { port: overrides.api.port, secret: overrides.api.secret.clone() };
         let output = rewrite::apply(config, &Context { overrides: &overrides, tun, cache_file: &self.work_dir.join("cache.db") });
@@ -1008,9 +1009,10 @@ fn interface_addresses() -> Result<Vec<Ipv4Addr>, Failure> {
         .collect())
 }
 
-fn random_secret() -> Result<String, Failure> {
+/// A secret for the `api` service: 24 random bytes in hex.
+pub fn random_secret() -> Result<String, getrandom::Error> {
     let mut bytes = [0u8; 24];
-    getrandom::fill(&mut bytes).map_err(|e| Failure::Start(format!("generating the API secret: {e}")))?;
+    getrandom::fill(&mut bytes)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 

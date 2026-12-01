@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use app_state::core::groups::{self, ALL_GROUPS_TEST, DelayReadout, GroupOrder};
-use app_state::core::{Group, Item, SessionId, Snapshot};
+use app_state::core::{Grade, Group, Item, SessionId, Snapshot};
 use app_state::format;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -22,7 +22,7 @@ use gpui_kit::{
 use super::widgets::RaisedButton as _;
 use super::widgets::{
     CONTROL_RADIUS, DIALOG_CHROME, FOCUS_RING_ROOM, Pressable, Segmented, TILE_RADIUS, TabFocus,
-    action_button, badge, card, control_border, control_border_hover, control_hover, control_press,
+    action_button, badge, card, control_border, count_badge, control_border_hover, control_hover, control_press,
     centered_top, delay_color, focus_halo, good_color, hairline, measure, node_background,
     raised_background, raised_hover, raised_shadow, recessed_border, sky_color, sky_top, tab_key,
     tabular, tint, tint_ink, untested_color, up_color,
@@ -141,22 +141,7 @@ impl ProxiesView {
                     .items_center()
                     .gap_1p5()
                     .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child("策略组"))
-                    .child(
-                        div()
-                            .h(px(18.))
-                            .min_w(px(18.))
-                            .px(px(6.))
-                            .rounded_full()
-                            .bg(theme.foreground.opacity(0.055))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .font_features(tabular())
-                            .text_color(theme.muted_foreground)
-                            .child(count.to_string()),
-                    ),
+                    .child(count_badge(count, theme)),
             )
             .child(test_all);
 
@@ -500,7 +485,7 @@ impl Render for ProxiesView {
 }
 
 fn delay_label(delay: u32, on_sky: bool, theme: &Theme) -> gpui_kit::Div {
-    let color = if on_sky && delay < 800 && !theme.is_dark() {
+    let color = if on_sky && Grade::of_delay(delay) == Grade::Good && !theme.is_dark() {
         tint_ink(good_color(), theme)
     } else {
         delay_color(delay)

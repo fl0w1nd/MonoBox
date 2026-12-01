@@ -591,13 +591,9 @@ pub fn untested_color(theme: &Theme) -> Hsla {
     if theme.is_dark() { theme.foreground.opacity(0.25) } else { gpui_kit::rgb(0xcbd5e1).into() }
 }
 
-/// Under 800 ms good, under 1500 ms fair, otherwise bad.
+/// The color of a URL test delay's grade.
 pub fn delay_color(delay: u32) -> Hsla {
-    match delay {
-        0..800 => good_color(),
-        800..1500 => fair_color(),
-        _ => bad_color(),
-    }
+    grade_color(core_state::Grade::of_delay(delay))
 }
 
 /// The fill behind an icon in its color: badges, card headers, avatars.
@@ -690,8 +686,8 @@ pub fn centered_top(window: &Window, height: f32) -> Pixels {
     ((window.viewport_size().height - px(height)) / 2.).max(px(16.))
 }
 
-/// Records the height of the element it is laid over (absolutely), so a dialog can center
-/// itself on its body; a change redraws once more.
+/// Records the height of the element it is laid over (absolutely), without taking part in its
+/// layout or its input; a change redraws once more.
 pub fn measure(height: Rc<Cell<f32>>) -> impl IntoElement {
     canvas(
         move |bounds, window, _| {
@@ -957,7 +953,25 @@ pub fn tabular() -> FontFeatures {
     FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }
 
-/// A plain colored dot, for legends.
+/// A quiet count beside a card's title.
+pub fn count_badge(count: usize, theme: &Theme) -> Div {
+    div()
+        .h(px(18.))
+        .min_w(px(18.))
+        .px(px(6.))
+        .rounded_full()
+        .bg(theme.foreground.opacity(0.055))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .font_features(tabular())
+        .text_color(theme.muted_foreground)
+        .child(count.to_string())
+}
+
+/// A plain colored dot.
 pub fn dot(color: Hsla) -> Div {
     div().flex_shrink_0().size(px(8.)).rounded_full().bg(color)
 }

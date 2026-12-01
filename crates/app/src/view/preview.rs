@@ -20,11 +20,11 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, Context, Div, ElementId, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement,
     IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListSizingBehavior, ListState, ParentElement, Render, Role, SharedString,
-    SpringAnimation, StatefulInteractiveElement, Styled, Toggled, Window, canvas, div, hsla, list, px, radians, relative,
+    SpringAnimation, StatefulInteractiveElement, Styled, Toggled, Window, div, hsla, list, px, radians, relative,
 };
 
 use super::summary::{Tile, strip};
-use super::widgets::{FOCUS_RING_ROOM, Pressable, RingRoom, amber_color, avatar, badge, card, dot, name_color, sky_color, tabular, teal_color, ui_spring, up_color};
+use super::widgets::{FOCUS_RING_ROOM, Pressable, RingRoom, amber_color, avatar, badge, card, dot, measure, name_color, sky_color, tabular, teal_color, ui_spring, up_color};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -709,7 +709,7 @@ impl Render for PreviewView {
         let panel = |body: Div| {
             v_flex().min_h_0().h(px(height.max(0.))).overflow_hidden().child(
                 v_flex().flex_shrink_0().w_full().h(px(limit)).child(
-                    body.relative().min_h_0().max_h_full().opacity(opacity).child(measure_height(self.page_height.clone())),
+                    body.relative().min_h_0().max_h_full().opacity(opacity).child(measure(self.page_height.clone())),
                 ),
             )
         };
@@ -728,7 +728,7 @@ impl Render for PreviewView {
                 };
                 let page = open.map(|outline| panel(self.page_body(&outline, &theme, cx)));
                 let summary = v_flex().relative().flex_shrink_0().child(strip).children(failed)
-                    .child(measure_height(self.strip_height.clone()));
+                    .child(measure(self.strip_height.clone()));
                 root(card.child(summary).children(page), cx).into_any_element()
             }
             Host::Profiles => {
@@ -743,7 +743,7 @@ impl Render for PreviewView {
         v_flex().relative().min_h_0().w_full()
             .when(overview, |el| el.flex_1())
             .child(content)
-            .when(overview, |el| el.child(measure_height(self.available_height.clone())))
+            .when(overview, |el| el.child(measure(self.available_height.clone())))
             .into_any_element()
     }
 }
@@ -754,17 +754,6 @@ impl PreviewView {
     pub fn measures(&self) -> (Rc<Cell<f32>>, Rc<Cell<f32>>) {
         (self.available_height.clone(), self.strip_height.clone())
     }
-}
-
-/// Read the laid-out height without adding a layout child or intercepting input.
-pub(super) fn measure_height(height: Rc<Cell<f32>>) -> impl IntoElement {
-    canvas(move |bounds, window, _| {
-        let measured = f32::from(bounds.size.height);
-        if (height.get() - measured).abs() > 0.5 {
-            height.set(measured);
-            window.refresh();
-        }
-    }, |_, _, _, _| {}).absolute().inset_0()
 }
 
 impl PreviewView {
@@ -837,6 +826,7 @@ impl PreviewView {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn item(&self, item: &Item, at: Location, ix: usize, edge: Edge, outline: &Outline, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let label = item.tag.clone().or_else(|| item.kind.clone()).unwrap_or_default();
         // What says most about it: required values, then the other plain values in order; for a
@@ -872,6 +862,7 @@ impl PreviewView {
         self.row(label.into(), line, &item.fields, at, ix, edge, outline, theme, window, cx)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn rule(&self, rule: &Rule, at: Location, ix: usize, edge: Edge, outline: &Outline, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let matches: Vec<AnyElement> = if rule.matches.is_empty() {
             vec![div().text_xs().text_color(theme.muted_foreground).child("任意").into_any_element()]

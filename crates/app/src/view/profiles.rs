@@ -18,11 +18,11 @@ use gpui_kit::{
 };
 
 use super::dashboard::{standing_ink, standing_tone};
-use super::preview::{PreviewView, measure_height, problem, unreadable};
+use super::preview::{PreviewView, problem, unreadable};
 use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
 use super::summary::{check_capsule, strip};
 use super::widgets::RaisedButton as _;
-use super::widgets::{TILE_RADIUS, action_button, badge, card, control_press, hairline, inbound_color, quiet_button, sky_color, tile_icon};
+use super::widgets::{TILE_RADIUS, action_button, badge, card, control_press, hairline, inbound_color, measure, quiet_button, sky_color, tile_icon};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -107,7 +107,7 @@ pub fn profiles(model: &Entity<Model>, m: &Model, preview: &Entity<PreviewView>,
     let current = m.selected_profile().map(|profile| current(model, m, profile, preview, open, theme, cx));
     let (available, _) = preview.read(cx).measures();
     v_flex()
-        .when(open, |el| el.relative().flex_1().min_h_0().overflow_hidden().child(measure_height(available)))
+        .when(open, |el| el.relative().flex_1().min_h_0().overflow_hidden().child(measure(available)))
         .gap_4()
         .children(current)
         .child(div().flex_shrink_0().child(others(model, m, rows, theme, window, cx)))
@@ -215,7 +215,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
                 .child(header)
                 .children(usage)
                 .children(body)
-                .child(measure_height(preview_view.read(cx).measures().1))
+                .child(measure(preview_view.read(cx).measures().1))
                 .with_animation(SharedString::from(format!("current-profile-{id}")), Animation::new(Duration::from_millis(150)), |el, t| el.opacity(t)),
         )
         .when(open, |el| el.child(preview_view.clone()))

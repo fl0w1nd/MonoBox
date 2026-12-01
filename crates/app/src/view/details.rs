@@ -68,7 +68,7 @@ pub fn open(model: Entity<Model>, details: Details, window: &mut Window, cx: &mu
         let (model, logs) = (model.clone(), details.logs);
         let reveal = action_button("details-logs", cx)
             .label("打开日志目录")
-            .on_click(move |_, _, cx| model.update(cx, |m, cx| m.reveal(log_dir(logs), cx)));
+            .on_click(move |_, _, cx| model.update(cx, |m, cx| m.open_dir(log_dir(logs), cx)));
         let close = primary_button("details-close").label("关闭").on_click(|_, window, cx| window.close_dialog(cx));
         let footer = h_flex().gap_2().child(reveal).child(div().flex_1()).children(copy).child(close);
         let top = centered_top(window, height.get() + DIALOG_CHROME + FOOTER);

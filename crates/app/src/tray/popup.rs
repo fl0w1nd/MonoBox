@@ -581,10 +581,10 @@ fn item_row(id: impl Into<gpui_kit::ElementId>, item: &Item, width: f32, model: 
     };
     let trailing = match (item.delay, &item.badge) {
         (Some(delay), _) => {
-            let color = match spec::tone(delay) {
-                spec::Tone::Good => theme.success,
-                spec::Tone::Medium => theme.warning,
-                spec::Tone::Bad => theme.danger,
+            let color = match Grade::of_delay(delay) {
+                Grade::Good => theme.success,
+                Grade::Fair => theme.warning,
+                Grade::Bad => theme.danger,
             };
             let color = if item.enabled { color } else { color.opacity(0.6) };
             Some(div().flex_shrink_0().text_size(px(VALUE_SIZE)).font_features(tabular()).text_color(color).child(spec::delay_text(delay)).into_any_element())

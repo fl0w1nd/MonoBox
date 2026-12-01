@@ -26,7 +26,7 @@ use super::MainView;
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
     ALERT_HEIGHT, CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, FOCUS_RING_ROOM, Pressable, RingRoom, Segmented, TILE_RADIUS,
-    TabFocus, TactileSwitch, avatar, bad_color, card, centered_top, control_border, control_border_hover, control_hover, control_press,
+    TabFocus, TactileSwitch, avatar, bad_color, card, centered_top, control_border, count_badge, control_border_hover, control_hover, control_press,
     delay_color, down_color, fair_color, focus_halo, good_color, hairline, halo_dot, metric, node_background,
     quiet_button, raised_background, raised_hover, raised_shadow, rate_chart, recessed_border, sky_color,
     tab_key, tabular, tag, tint_ink, untested_color, up_color,
@@ -366,22 +366,7 @@ fn groups_card(model: &Entity<Model>, session: Option<SessionId>, groups: &[Grou
         .gap_2()
         .child(div().text_color(muted).child(Icon::new(AppIcon::Proxies).size(px(15.))))
         .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child("策略组"))
-        .child(
-            div()
-                .flex_shrink_0()
-                .h(px(18.))
-                .min_w(px(18.))
-                .px(px(6.))
-                .rounded_full()
-                .bg(theme.foreground.opacity(0.055))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(muted)
-                .child(groups.len().to_string()),
-        )
+        .child(count_badge(groups.len(), theme).flex_shrink_0())
         .child(div().flex_1())
         .child(open_page("open-proxies", "打开策略组", super::Page::Proxies, cx).mr(px(-4.)));
     let row = |i: usize, group: &Group| {
@@ -590,14 +575,6 @@ fn profile_meta(profile: &Profile, now: i64) -> String {
     }
 }
 
-/// `剩余 N 天`, or `已到期`.
-fn days_left(now: i64, at: i64) -> String {
-    match format::days_left(now, at) {
-        0 => "已到期".into(),
-        days => format!("剩余 {days} 天"),
-    }
-}
-
 /// The profile's name, opening the list of profiles with each one's subscription.
 fn profile_picker(model: &Entity<Model>, m: &Model, profile: &Profile, now: i64, theme: &Theme) -> AnyElement {
     let name: SharedString = profile.name.clone().into();
@@ -608,7 +585,7 @@ fn profile_picker(model: &Entity<Model>, m: &Model, profile: &Profile, now: i64,
         if let Some(subscription) = p.remote().and_then(|r| r.subscription.as_ref()) {
             let standing = subscription.standing(now);
             if let Some(at) = subscription.expire_time_ms {
-                item = item.trailing(days_left(now, at), standing_ink(standing, theme));
+                item = item.trailing(format::remaining(now, at), standing_ink(standing, theme));
             }
             if let Some(fraction) = subscription.fraction() {
                 item = item.meter(fraction, standing_tone(standing).unwrap_or(sky_color()));
@@ -882,7 +859,7 @@ fn source_section(
             let mut tone = None;
             if let Some(sub) = s.subscription() {
                 if let Some(at) = sub.expire_time_ms {
-                    facts.push(days_left(now, at));
+                    facts.push(format::remaining(now, at));
                 }
                 let standing = sub.standing(now);
                 tone = standing_ink(standing, theme);
