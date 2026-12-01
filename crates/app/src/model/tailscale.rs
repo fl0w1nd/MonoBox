@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use app_state::core::{Live, SessionId};
 use app_state::core::tailscale::{Download, Inbox, Peer, Ping};
-use gpui_kit::Context;
+use gpui_kit::{Context, Task};
 
 use super::Model;
 
@@ -38,9 +38,10 @@ impl Model {
         self.report(if on { "开启强制中继" } else { "关闭强制中继" }, call, cx);
     }
 
-    pub fn mark_taildrop_read(&mut self, session: Option<SessionId>, endpoint: &str, cx: &mut Context<Self>) {
+    /// Marks the endpoint's Taildrop inbox read; the task ends with whether the core did.
+    pub fn mark_taildrop_read(&mut self, session: Option<SessionId>, endpoint: &str, cx: &mut Context<Self>) -> Task<bool> {
         let call = self.core.mark_taildrop_read(session, endpoint.to_owned());
-        self.report("将 Taildrop 文件标记为已读", call, cx);
+        self.reported("将 Taildrop 文件标记为已读", call, cx)
     }
 
     pub fn delete_taildrop_files(&mut self, session: Option<SessionId>, endpoint: &str, names: Vec<String>, cx: &mut Context<Self>) {

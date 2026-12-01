@@ -269,6 +269,17 @@ fn distribution<'a>(items: impl IntoIterator<Item = &'a Item>) -> Vec<(String, u
     counts
 }
 
+/// Whether the list offers to filter by kind: when it has more than one.
+fn filters_kinds(kinds: &[(String, usize)]) -> bool {
+    kinds.len() > 1
+}
+
+/// The kind filter after the preview changes: none for another profile, or once the list no
+/// longer offers `kind` among `kinds`.
+fn kept_kind(kind: Option<String>, same_profile: bool, kinds: &[(String, usize)]) -> Option<String> {
+    kind.filter(|kind| same_profile && filters_kinds(kinds) && kinds.iter().any(|(k, _)| k == kind))
+}
+
 /// What the view shows of the model's preview; anything else the model changes is not its business.
 type Seen = Option<(ProfileId, Result<usize, app_state::Error>, Option<Result<(), app_state::Error>>)>;
 
@@ -371,10 +382,10 @@ impl PreviewView {
             return;
         };
         let (id, outline) = (preview.id, preview.outline.as_ref().ok().cloned());
-        if self.profile != Some(id) {
+        let same = self.profile == Some(id);
+        if !same {
             self.profile = Some(id);
             self.tab.clear();
-            self.kind = None;
             self.open.clear();
             self.flash = None;
             self.next = None;
@@ -390,6 +401,8 @@ impl PreviewView {
             self.closing = false;
             self.next = None;
         }
+        let kinds = self.outline.as_ref().map(|outline| self.list_kinds(outline)).unwrap_or_default();
+        self.kind = kept_kind(self.kind.take(), same, &kinds);
     }
 
     /// A page is open, in place of what is under the strip.
@@ -601,17 +614,23 @@ impl PreviewView {
         (tabs.is_some() || kinds.is_some()).then(|| v_flex().flex_shrink_0().px_4().pt_3().gap_2p5().children(tabs).children(kinds))
     }
 
-    /// The current list's kinds, above its rows.
-    fn kinds(&self, outline: &Outline, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The kinds of the one list shown, most first; none when it is not one list of items.
+    fn list_kinds(&self, outline: &Outline) -> Vec<(String, usize)> {
         let (_, shown, _) = self.shown(outline);
-        let kinds: Vec<(String, usize)> = match shown.as_slice() {
+        match shown.as_slice() {
             [Part::List(s, l)] => match &outline.sections[*s].lists[*l].entries {
                 Entries::Items(items) => distribution(items),
                 Entries::Rules(_) => Vec::new(),
             },
             _ => Vec::new(),
-        };
-        let chips = (kinds.len() > 1).then(|| {
+        }
+    }
+
+    /// The current list's kinds, above its rows.
+    fn kinds(&self, outline: &Outline, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (_, shown, _) = self.shown(outline);
+        let kinds = self.list_kinds(outline);
+        let chips = filters_kinds(&kinds).then(|| {
             let total = match shown.as_slice() {
                 [part] => part_count(outline, *part),
                 _ => 0,
@@ -1139,4 +1158,32 @@ pub(super) fn unreadable(error: &app_state::Error) -> &'static str {
 /// What went wrong, under the strip.
 pub(super) fn problem(label: &'static str, error: &app_state::Error, theme: &Theme) -> AnyElement {
     super::widgets::failure(label, error, theme).mx_4().mb_3().into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kinds(names: &[&str]) -> Vec<(String, usize)> {
+        names.iter().map(|k| ((*k).to_owned(), 1)).collect()
+    }
+
+    #[test]
+    fn another_profile_clears_the_kind() {
+        assert_eq!(kept_kind(Some("vless".into()), false, &kinds(&["vless", "trojan"])), None);
+    }
+
+    #[test]
+    fn a_kind_gone_from_the_list_is_cleared() {
+        assert_eq!(kept_kind(Some("vless".into()), true, &kinds(&["trojan", "direct"])), None);
+        // One kind left: the filter bar is gone, so is the filter.
+        assert_eq!(kept_kind(Some("vless".into()), true, &kinds(&["vless"])), None);
+        assert_eq!(kept_kind(Some("vless".into()), true, &[]), None);
+    }
+
+    #[test]
+    fn a_kind_still_offered_is_kept() {
+        assert_eq!(kept_kind(Some("vless".into()), true, &kinds(&["trojan", "vless"])), Some("vless".into()));
+        assert_eq!(kept_kind(None, true, &kinds(&["trojan", "vless"])), None);
+    }
 }

@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use app_state::core::{Live, SessionId};
 use app_state::core::tailscale::{Download, Endpoint, Inbox, InboxFile, Incoming, OutgoingFileProgress, OutgoingTransfer, PING_HISTORY, Path as Route, Peer, Ping};
@@ -54,9 +55,26 @@ struct Transfer {
 /// Taildrop of the endpoint, while shown.
 struct Taildrop {
     inbox: Followed<Inbox>,
-    /// The unread count last marked read; a mark that failed is repeated when the count changes
-    /// or Taildrop is shown again.
-    marked: Option<u32>,
+    mark: Mark,
+    /// Marks failed in a row.
+    failures: u32,
+}
+
+/// Marking the inbox read.
+enum Mark {
+    /// Nothing marked since the inbox last had nothing unread.
+    Idle,
+    /// A mark in flight.
+    Sending { _task: Task<()> },
+    /// The core marked this many unread read; the inbox has not said so yet.
+    Marked(u32),
+    /// The last mark failed; another may be sent once the task ends.
+    Backoff { _timer: Task<()> },
+}
+
+/// How long to wait after `failures` failed marks in a row before marking again.
+fn mark_backoff(failures: u32) -> Duration {
+    Duration::from_secs((1_u64 << failures.min(6)).min(60))
 }
 
 /// One Tailscale endpoint of one core session: made again when either changes, so that what is
@@ -179,16 +197,54 @@ impl TailscaleView {
         };
         if self.taildrop.is_none() {
             let inbox = m.taildrop_inbox(self.session, &tag);
-            self.taildrop = Some(Taildrop { inbox: Followed::new(inbox, cx), marked: None });
+            self.taildrop = Some(Taildrop { inbox: Followed::new(inbox, cx), mark: Mark::Idle, failures: 0 });
         }
         let Some(taildrop) = &mut self.taildrop else { return };
-        if unread == 0 {
-            taildrop.marked = None;
-        } else if taildrop.marked != Some(unread) {
-            taildrop.marked = Some(unread);
+        let send = match taildrop.mark {
+            Mark::Sending { .. } => false,
+            _ if unread == 0 => {
+                taildrop.mark = Mark::Idle;
+                taildrop.failures = 0;
+                false
+            }
+            Mark::Idle => true,
+            Mark::Marked(marked) => marked != unread,
+            Mark::Backoff { .. } => false,
+        };
+        if send {
             let session = self.session;
-            self.model.update(cx, |m, cx| m.mark_taildrop_read(session, &tag, cx));
+            let call = self.model.update(cx, |m, cx| m.mark_taildrop_read(session, &tag, cx));
+            let task = cx.spawn(async move |this, cx| {
+                let done = call.await;
+                this.update(cx, |this, cx| this.mark_settled(unread, done, cx)).ok();
+            });
+            taildrop.mark = Mark::Sending { _task: task };
         }
+    }
+
+    /// Takes the outcome of marking `unread` files read: on success waits for the inbox to say
+    /// so, on failure waits [`mark_backoff`] before another mark may be sent.
+    fn mark_settled(&mut self, unread: u32, done: bool, cx: &mut Context<Self>) {
+        let Some(taildrop) = &mut self.taildrop else { return };
+        if done {
+            taildrop.failures = 0;
+            taildrop.mark = Mark::Marked(unread);
+        } else {
+            taildrop.failures += 1;
+            let wait = mark_backoff(taildrop.failures);
+            let timer = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |this, cx| {
+                    if let Some(taildrop) = &mut this.taildrop {
+                        taildrop.mark = Mark::Idle;
+                    }
+                    this.sync(cx);
+                })
+                .ok();
+            });
+            taildrop.mark = Mark::Backoff { _timer: timer };
+        }
+        self.sync(cx);
     }
 
     fn retry_inbox(&mut self, cx: &mut Context<Self>) {
@@ -1252,4 +1308,15 @@ fn qr(code: Rc<qrcodegen::QrCode>, side: f32) -> impl IntoElement {
         },
     )
     .size(px(side))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mark_backoff_doubles_up_to_a_minute() {
+        let waits: Vec<u64> = (1..=8).map(|n| mark_backoff(n).as_secs()).collect();
+        assert_eq!(waits, [2, 4, 8, 16, 32, 60, 60, 60]);
+    }
 }

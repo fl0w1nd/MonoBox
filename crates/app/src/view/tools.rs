@@ -56,7 +56,11 @@ pub struct ToolsView {
 
 impl ToolsView {
     pub fn new(model: Entity<Model>, session: Option<SessionId>, carry: Option<Carry>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe(&model, |_, _, cx| cx.notify()).detach();
+        cx.observe(&model, |this, _, cx| {
+            this.drop_missing_outbounds(cx);
+            cx.notify();
+        })
+        .detach();
         let carry = carry.unwrap_or_else(|| Carry {
             quality_url: cx.new(|cx| InputState::new(window, cx).placeholder(QUALITY_CONFIG_URL).default_value(QUALITY_CONFIG_URL)),
             quality_outbound: String::new(),
@@ -66,7 +70,7 @@ impl ToolsView {
             stun_server: cx.new(|cx| InputState::new(window, cx).placeholder(STUN_SERVER).default_value(STUN_SERVER)),
             stun_outbound: String::new(),
         });
-        Self {
+        let mut view = Self {
             model,
             session,
             quality_url: carry.quality_url,
@@ -78,7 +82,9 @@ impl ToolsView {
             stun_server: carry.stun_server,
             stun_outbound: carry.stun_outbound,
             stun: None,
-        }
+        };
+        view.drop_missing_outbounds(cx);
+        view
     }
 
     /// The core session the page tests through.
@@ -95,6 +101,22 @@ impl ToolsView {
             http3: self.http3,
             stun_server: self.stun_server.clone(),
             stun_outbound: self.stun_outbound.clone(),
+        }
+    }
+
+    /// Puts each test whose chosen outbound the session no longer runs back on the default
+    /// outbound, unless that test runs.
+    fn drop_missing_outbounds(&mut self, cx: &mut Context<Self>) {
+        let m = self.model.read(cx);
+        if self.session.is_none() || m.runtime.session != self.session {
+            return;
+        }
+        let outbounds = &m.runtime.outbounds;
+        if !self.quality.as_ref().is_some_and(|t| t.get().running) && missing_outbound(&self.quality_outbound, outbounds) {
+            self.quality_outbound.clear();
+        }
+        if !self.stun.as_ref().is_some_and(|t| t.get().running) && missing_outbound(&self.stun_outbound, outbounds) {
+            self.stun_outbound.clear();
         }
     }
 
@@ -238,6 +260,17 @@ fn run_button(
     }
 }
 
+/// Whether a test can go through outbound `o`: any that carries traffic.
+fn selectable(o: &Item) -> bool {
+    !matches!(o.kind.as_str(), "dns" | "block")
+}
+
+/// Whether `current` names an outbound missing from `outbounds`: false for the default outbound
+/// (empty) and while `outbounds` is empty, before the core has listed them.
+fn missing_outbound(current: &str, outbounds: &[Item]) -> bool {
+    !current.is_empty() && !outbounds.is_empty() && !outbounds.iter().any(|o| selectable(o) && o.tag == current)
+}
+
 /// The outbound a test goes through: the default one (empty), or any outbound of the core that
 /// carries traffic.
 fn outbound_picker(
@@ -268,7 +301,7 @@ fn outbound_picker(
         std::iter::once(PickerItem::new("").label("默认")).chain(
             outbounds
                 .iter()
-                .filter(|o| !matches!(o.kind.as_str(), "dns" | "block"))
+                .filter(|o| selectable(o))
                 .enumerate()
                 .map(|(i, o)| {
                     let item = PickerItem::new(o.tag.clone()).detail(format::outbound_kind(&o.kind));
@@ -414,4 +447,27 @@ fn stun_results(t: &Stun, theme: &Theme, cx: &App) -> Div {
     });
     let waiting = (t.running && !t.reported).then_some("正在绑定");
     results(waiting, figures, t.error.as_ref(), theme)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(tag: &str, kind: &str) -> Item {
+        Item { tag: tag.into(), kind: kind.into(), delay: None }
+    }
+
+    #[test]
+    fn missing_outbound_once_listed() {
+        let outbounds = [item("direct", "direct"), item("a", "vless"), item("dns-out", "dns")];
+        assert!(!missing_outbound("", &outbounds));
+        assert!(!missing_outbound("a", &outbounds));
+        assert!(missing_outbound("b", &outbounds));
+        assert!(missing_outbound("dns-out", &outbounds));
+    }
+
+    #[test]
+    fn nothing_missing_before_the_core_lists_outbounds() {
+        assert!(!missing_outbound("a", &[]));
+    }
 }

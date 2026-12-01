@@ -488,17 +488,21 @@ impl Model {
 
     /// Runs a quick core command; only a failure is worth a message.
     fn report(&mut self, operation: impl Into<SharedString>, call: impl Future<Output = Result<(), Error>> + 'static, cx: &mut Context<Self>) {
+        self.reported(operation, call, cx).detach();
+    }
+
+    /// Runs a quick core command as [`Self::report`] does; the task ends with whether it succeeded.
+    fn reported(&mut self, operation: impl Into<SharedString>, call: impl Future<Output = Result<(), Error>> + 'static, cx: &mut Context<Self>) -> Task<bool> {
         let operation = operation.into();
         cx.spawn(async move |this, cx| {
-            if let Err(error) = call.await {
-                this.update(cx, |m, cx| {
-                    m.fail(operation, error);
-                    cx.notify();
-                })
-                .ok();
-            }
+            let Err(error) = call.await else { return true };
+            this.update(cx, |m, cx| {
+                m.fail(operation, error);
+                cx.notify();
+            })
+            .ok();
+            false
         })
-        .detach();
     }
 }
 

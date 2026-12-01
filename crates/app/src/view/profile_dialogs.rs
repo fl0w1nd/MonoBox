@@ -436,6 +436,7 @@ pub struct ContentEditor {
     problem: Option<SharedString>,
     validation: Option<Task<()>>,
     validating: bool,
+    /// Saving: the text and formatting are locked until the save ends.
     busy: bool,
     height: gpui_kit::Pixels,
     /// The body's height, for centering the dialog.
@@ -477,6 +478,9 @@ impl ContentEditor {
     }
 
     fn format(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.readonly {
+            return;
+        }
         let text = self.editor.read(cx).value();
         match profiles::pretty(&text) {
             Ok(pretty) => self.editor.update(cx, |e, cx| e.set_value(pretty, window, cx)),
@@ -546,7 +550,7 @@ impl Render for ContentEditor {
             action_button("content-format", cx)
                 .label("格式化")
                 .tooltip("格式化，不保留注释")
-                .disabled_raised(self.validating || self.problem.is_some())
+                .disabled_raised(self.busy || self.validating || self.problem.is_some())
                 .on_click(move |_, window, cx| this.update(cx, |e, cx| e.format(window, cx)))
         });
         let save = (!self.readonly).then(|| {
@@ -571,7 +575,7 @@ impl Render for ContentEditor {
                     .border_1()
                     .border_color(if focused { theme.ring } else { super::widgets::recessed_border(&theme) })
                     .overflow_hidden()
-                    .child(Editor::new(&self.editor).h_full().bordered(false).readonly(self.readonly).aria_label("配置内容")),
+                    .child(Editor::new(&self.editor).h_full().bordered(false).readonly(self.readonly || self.busy).aria_label("配置内容")),
             )
             .child(
                 h_flex()

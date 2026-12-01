@@ -772,16 +772,16 @@ fn profile_card(
     if layered {
         return card
             .child(div().flex_shrink_0().h(px(1.)).my(px(3.)).bg(hairline(theme)))
-            .child(source_section(model, m, statics, picked, scroll, theme, cx));
+            .child(source_section(model, m, picked, compact, scroll, theme, cx));
     }
     if statics.is_empty() {
-        return card.child(profile_facts(profile, own, m.updates.error(id).map(|e| e.at), now, theme)).child(node_area("", true, &[], false, false, scroll, theme));
+        return card.child(profile_facts(profile, own, m.updates.error(id).map(|e| e.at), now, theme)).child(node_area("", true, &[], Room::Full, false, scroll, theme));
     }
     let summary = dashboard::summarize_source(own, &statics, now);
     let ordered = dashboard::ordered_nodes(statics.iter().copied());
     card.child(source_facts(&summary.facts, if compact { 54. } else { 56. }, theme))
         .child(spectrum_bar(&summary, if compact { 30. } else { 32. }, theme))
-        .child(node_area("", true, &ordered, compact, false, scroll, theme))
+        .child(node_area("", true, &ordered, if compact { Room::Compact } else { Room::Full }, false, scroll, theme))
 }
 
 /// Tests the profile's own nodes.
@@ -847,8 +847,8 @@ impl<'a> Source<'a> {
 fn source_section(
     model: &Entity<Model>,
     m: &Model,
-    statics: Vec<&Item>,
     picked: Option<&SharedString>,
+    profile_failed: bool,
     scroll: &ScrollHandle,
     theme: &Theme,
     cx: &Context<MainView>,
@@ -856,6 +856,7 @@ fn source_section(
     let now = format::now_ms();
     let muted = theme.muted_foreground;
     let mut sources: Vec<Source> = m.runtime.providers.iter().map(Source::Provider).collect();
+    let statics = m.runtime.static_nodes();
     if !statics.is_empty() {
         sources.push(Source::Static(statics));
     }
@@ -943,8 +944,11 @@ fn source_section(
             let ordered = dashboard::ordered_nodes(provider.items.iter());
             let header = source_header(AppIcon::Rss, name, second, Some(actions), theme);
             let facts = source_facts(&summary.facts, 54., theme).when(updating, |el| el.opacity(0.45));
-            let spectrum = (!ordered.is_empty()).then(|| spectrum_bar(&summary, 30., theme).when(updating, |el| el.opacity(0.45)));
-            let list = node_area(&provider.tag, false, &ordered, true, updating, scroll, theme);
+            // Under two failure strips the nodes get the spectrum's height, and their rows only.
+            let squeezed = profile_failed && failed.is_some();
+            let spectrum = (!ordered.is_empty() && !squeezed).then(|| spectrum_bar(&summary, 30., theme).when(updating, |el| el.opacity(0.45)));
+            let room = if squeezed { Room::Rows } else { Room::Compact };
+            let list = node_area(&provider.tag, false, &ordered, room, updating, scroll, theme);
             section.child(header).children(failed).child(facts).children(spectrum).child(list)
         }
         Source::Static(nodes) => {
@@ -956,7 +960,7 @@ fn source_section(
                 .child(header)
                 .child(source_facts(&summary.facts, 54., theme))
                 .child(spectrum_bar(&summary, 30., theme))
-                .child(node_area("", true, &ordered, true, false, scroll, theme))
+                .child(node_area("", true, &ordered, Room::Compact, false, scroll, theme))
         }
     }
 }
@@ -1233,13 +1237,25 @@ fn placeholder(text: &'static str, dimmed: bool, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// Adaptive full-width node area: an empty placeholder, a single rich node block when `N == 1`,
-/// two two-line rows when `N == 2` with room, or a scrollable list of `30px` rows.
+/// How much height a node area has.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Room {
+    /// Under the profile's own header and tiles alone.
+    Full,
+    /// Less: a single node's block is tighter, and two nodes go in the list.
+    Compact,
+    /// Too little for a single node's block: any number of nodes go in the list.
+    Rows,
+}
+
+/// Adaptive full-width node area: an empty placeholder, a single rich node block when `N == 1`
+/// and there is room, two two-line rows when `N == 2` with full room, or a scrollable list of
+/// `30px` rows.
 fn node_area(
     source_prefix: &str,
     is_static: bool,
     ordered: &[&Item],
-    compact: bool,
+    room: Room,
     dimmed: bool,
     scroll: &ScrollHandle,
     theme: &Theme,
@@ -1252,7 +1268,10 @@ fn node_area(
         return placeholder("暂无节点", dimmed, theme);
     }
 
-    if let [node] = ordered {
+    let compact = room != Room::Full;
+    if let [node] = ordered
+        && room != Room::Rows
+    {
         let kind = format::outbound_kind(&node.kind);
         let origin = if is_static { "配置内置出站" } else { "订阅出站" };
         let badge_el = match node.delay {
