@@ -504,23 +504,99 @@ async fn a_crash_is_final_and_turns_the_switches_off() {
     let status = h.settled().await;
     assert_eq!((status.state, status.failure_reason), (CoreState::Failed, Some(FailureReason::ExitedUnexpectedly)));
     assert_eq!(h.fake.spawned(), 1);
+}
 
-    // A retry the owner's departure ends leaves the crash as it was.
+/// The failure a status carries: `last_error`, `last_exit`, `failure_reason`.
+fn errors(status: &Status) -> (Option<String>, Option<ExitInfo>, Option<FailureReason>) {
+    (status.last_error.clone(), status.last_exit.clone(), status.failure_reason)
+}
+
+const NO_ERRORS: (Option<String>, Option<ExitInfo>, Option<FailureReason>) = (None, None, None);
+
+#[tokio::test(start_paused = true)]
+async fn trying_a_start_clears_the_failure_before_the_core_comes_up() {
+    // After a failed start.
+    let h = Harness::new();
+    let failed = h.apply(proxy_on(run("bad-check"))).await.unwrap();
+    assert_eq!((failed.state, failed.failure_reason), (CoreState::Failed, Some(FailureReason::ConfigCheckFailed)));
+    h.handle.apply(proxy_on(run("slow-check"))).await.unwrap();
+    let checking = h.wait_state(|s| *s == CoreState::CheckingConfig).await;
+    assert_eq!(errors(&checking), NO_ERRORS);
+    assert_eq!(h.settled().await.state, CoreState::Running);
+
+    // After a crash, with the crashed core's exit.
+    let h = Harness::new();
+    let first = h.apply(proxy_on(run("ok"))).await.unwrap();
+    h.fake.crash(core(&first).pid);
+    let crashed = h.wait_state(|s| *s == CoreState::Failed).await;
+    assert!(crashed.last_exit.is_some());
+    h.handle.apply(proxy_on(run("slow-check"))).await.unwrap();
+    let checking = h.wait_state(|s| *s == CoreState::CheckingConfig).await;
+    assert_eq!(errors(&checking), NO_ERRORS);
+    let status = h.settled().await;
+    assert_eq!((&status.state, errors(&status)), (&CoreState::Running, NO_ERRORS));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retry_ended_unfinished_settles_without_the_old_failure() {
+    let h = Harness::new();
+    let first = h.apply(proxy_on(run("ok"))).await.unwrap();
+    h.fake.crash(core(&first).pid);
+    h.wait_state(|s| *s == CoreState::Failed).await;
+
+    // The owner leaving keeps the switches, so nothing else acknowledges the crash.
     h.handle.apply(proxy_on(run("slow-check"))).await.unwrap();
     h.wait_state(|s| *s == CoreState::CheckingConfig).await;
     h.handle.set_user_session_active(false).await.unwrap();
     let status = h.settled().await;
-    assert_eq!((status.state, status.failure_reason, status.last_exit.is_some()), (CoreState::Failed, Some(FailureReason::ExitedUnexpectedly), true));
-    h.handle.set_user_session_active(true).await.unwrap();
+    assert_eq!((&status.state, status.desired_switches, errors(&status)), (&CoreState::Stopped, PROXY, NO_ERRORS));
+    assert_eq!(h.fake.spawned(), 1, "the retry never ran");
     h.apply(off()).await.unwrap();
+    h.handle.set_user_session_active(true).await.unwrap();
 
-    // A start that fails after it is that start's failure, not the crash.
-    let status = h.apply(proxy_on(with("{".into(), prefer(PORT)))).await.unwrap();
-    assert_eq!((status.state, status.failure_reason, status.last_exit), (CoreState::Failed, Some(FailureReason::ConfigInvalid), None));
+    h.apply(proxy_on(run("dies-on-start"))).await.unwrap();
+    h.handle.apply(proxy_on(run("slow-ready"))).await.unwrap();
+    let starting = h.spawned(3).await;
+    assert_eq!(errors(&h.wait_state(|s| *s == CoreState::Starting).await), NO_ERRORS);
+    h.handle.set_user_session_active(false).await.unwrap();
+    let status = h.settled().await;
+    assert_eq!((&status.state, status.desired_switches, errors(&status)), (&CoreState::Stopped, PROXY, NO_ERRORS));
+    assert!(!h.fake.live(starting));
+
+    // Switching off ends it the same way.
+    h.apply(off()).await.unwrap();
+    h.handle.set_user_session_active(true).await.unwrap();
+    h.apply(proxy_on(run("bad-check"))).await.unwrap();
+    h.handle.apply(proxy_on(run("slow-check"))).await.unwrap();
+    h.wait_state(|s| *s == CoreState::CheckingConfig).await;
+    let status = h.apply(off()).await.unwrap();
+    assert_eq!((&status.state, errors(&status)), (&CoreState::Stopped, NO_ERRORS));
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_failure_is_acknowledged_by_reset_failed_turning_both_off_or_the_next_start() {
+async fn a_retry_that_fails_again_publishes_its_own_failure() {
+    let h = Harness::new();
+    let first = h.apply(proxy_on(run("ok"))).await.unwrap();
+    h.fake.crash(core(&first).pid);
+    h.wait_state(|s| *s == CoreState::Failed).await;
+
+    let status = h.apply(proxy_on(run("bad-check"))).await.unwrap();
+    assert_eq!((status.state, status.failure_reason, &status.last_exit), (CoreState::Failed, Some(FailureReason::ConfigCheckFailed), &None));
+    assert!(status.last_error.unwrap().contains("unknown type"));
+
+    let status = h.apply(proxy_on(run("dies-on-start"))).await.unwrap();
+    assert_eq!((status.state, status.failure_reason), (CoreState::Failed, Some(FailureReason::StartFailed)));
+    assert!(status.last_error.unwrap().contains("address already in use"));
+    assert!(status.last_exit.unwrap().process_output_excerpt.contains("bind"));
+
+    // A config that cannot be prepared fails before the check, and still replaces the last exit.
+    let status = h.apply(proxy_on(with("{".into(), prefer(PORT)))).await.unwrap();
+    assert_eq!((status.state, status.failure_reason, &status.last_exit), (CoreState::Failed, Some(FailureReason::ConfigInvalid), &None));
+    assert!(!status.last_error.unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failure_is_acknowledged_by_reset_failed_turning_both_off_or_trying_a_start() {
     let h = Harness::new();
     let first = h.apply(proxy_on(run("ok"))).await.unwrap();
     h.fake.crash(core(&first).pid);

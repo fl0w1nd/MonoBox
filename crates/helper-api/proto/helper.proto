@@ -127,8 +127,9 @@ enum CoreState {
   CORE_STATE_REPLACING = 4;
   CORE_STATE_STOPPING = 5;
   reserved 6;
-  // Failed to start, or crashed (both switches are off); ResetFailed or Apply turning both switches
-  // off acknowledges it, Apply with a switch on tries again.
+  // Failed to start, or crashed (both switches are off). ResetFailed, saving both switches off
+  // (Apply, StopCore, clearing the working directory) or trying a start acknowledges it with its
+  // errors; a start a command then ends settles to RUNNING or STOPPED.
   CORE_STATE_FAILED = 7;
 }
 
@@ -158,7 +159,7 @@ message Status {
   uint32 pid = 5;
   // How this invocation ended; unset when acknowledged or a start is tried.
   optional ExitInfo last_exit = 7;
-  // What went wrong, in English, in the words of whatever failed.
+  // What went wrong, in English, in the words of whatever failed; set exactly while FAILED.
   string last_error = 8;
   reserved 6, 9, 10, 11, 13;
   // Ports as bound.
@@ -171,7 +172,7 @@ message Status {
   // Increases each time the switches are saved (an Apply with a switch, StopCore, clearing the
   // working directory), including retries with unchanged switches.
   uint64 switch_request_count = 16;
-  // Set while FAILED.
+  // Set exactly while FAILED.
   FailureReason failure_reason = 17;
   // The last attempt to set or remove the system DNS for the tun inbound failed (macOS); tried
   // again with the next status and every few seconds.

@@ -15,9 +15,10 @@
 //!
 //! A start that fails (config, `sing-box check`, spawn, readiness) stops the running core, turns
 //! both switches off and leaves `Failed`; so does the running core exiting on its own. Nothing
-//! brings the core back on its own afterwards. `Failed` is acknowledged by [`Handle::reset_failed`],
-//! by saving both switches off (an Apply, StopCore, clearing the working directory), or by the next
-//! successful start.
+//! brings the core back on its own afterwards. `Failed` and its errors are acknowledged by
+//! [`Handle::reset_failed`], by saving both switches off (an Apply, StopCore, clearing the working
+//! directory), or by trying a start; a start a command then ends settles to the running core or
+//! `Stopped`, not back to the earlier failure.
 //!
 //! Every config also gets the GUI's overrides (see `singbox_config`): the system proxy inbound and
 //! the `api` service, each on the port the GUI prefers or the next free one up (a port the
@@ -166,9 +167,9 @@ pub struct Status {
     pub running: Option<RunningCore>,
     /// How the current invocation ended; cleared when acknowledged or a start is tried.
     pub last_exit: Option<ExitInfo>,
-    /// What went wrong, in the words of whatever failed.
+    /// What went wrong, in the words of whatever failed; set exactly while `Failed`.
     pub last_error: Option<String>,
-    /// Why the current invocation is `Failed`.
+    /// Why the current invocation is `Failed`; set exactly while `Failed`.
     pub failure_reason: Option<FailureReason>,
 }
 
@@ -386,7 +387,8 @@ pub struct Supervisor<L: CoreLauncher, H> {
     rx: mpsc::Receiver<Command>,
     status: watch::Sender<Status>,
     running: Option<Running<L::Process>>,
-    /// The last start or the running core failed, and nothing has come up or been acknowledged since.
+    /// The last start or the running core failed, and no start was tried nor the failure
+    /// acknowledged since.
     failed: bool,
     /// StopCore calls answered once the core is down.
     stop_core_replies: Vec<oneshot::Sender<Result<Status, Error>>>,
@@ -673,7 +675,15 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             Ok(runtime) => runtime,
             Err(error) => return self.fail_start(error, None).await,
         };
-        self.set(|s| s.state = CoreState::CheckingConfig);
+        // Trying a start acknowledges an earlier failure: a start a command ends settles to the
+        // running core or `Stopped`.
+        self.failed = false;
+        self.set(|s| {
+            s.state = CoreState::CheckingConfig;
+            s.last_error = None;
+            s.last_exit = None;
+            s.failure_reason = None;
+        });
         let checked = {
             let launcher = Arc::clone(&self.launcher);
             let (stop, stopped) = oneshot::channel();
@@ -821,7 +831,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
 
         let profile_id = run.profile_id.clone();
         self.running = Some(Running { process, run, tun });
-        self.failed = false;
         self.set(|s| {
             s.state = CoreState::Running;
             s.running = Some(RunningCore {
@@ -832,9 +841,8 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 tun: runtime.tun,
                 profile_id,
             });
-            s.last_error = None;
+            // The replaced core's exit.
             s.last_exit = None;
-            s.failure_reason = None;
         });
         Outcome::Running
     }

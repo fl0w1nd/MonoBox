@@ -12,9 +12,8 @@ use super::widgets::{action_button, card_shadow, quiet_button};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
-/// The banner over every page while the core is `Failed` (a failed start or a crash) or an error is
-/// unacknowledged: what went wrong, on one line; the details open in a dialog, closing it
-/// acknowledges the error.
+/// The banner over every page while the core is `Failed` (a failed start or a crash): what went
+/// wrong, on one line; the details open in a dialog, closing it acknowledges the failure.
 pub fn banner(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView>) -> Option<impl IntoElement> {
     let Connection::Connected { status, .. } = &m.connection else { return None };
     let details = details(status)?;
@@ -62,14 +61,12 @@ pub fn banner(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<Main
     )
 }
 
-/// What went wrong last, if anything: a crash, a failed start, a config that failed the check.
+/// What went wrong while `Failed`: a crash, a failed start, a config that failed the check.
 fn details(status: &proto::Status) -> Option<Details> {
-    let failed = status.state() == CoreState::Failed;
-    if !failed && status.last_error.is_empty() {
+    if status.state() != CoreState::Failed {
         return None;
     }
-    // Only a failure of the current invocation has a process output excerpt.
-    let log = status.last_exit.as_ref().filter(|_| failed).map(|e| e.process_output_excerpt.trim()).filter(|tail| !tail.is_empty());
+    let log = status.last_exit.as_ref().map(|e| e.process_output_excerpt.trim()).filter(|tail| !tail.is_empty());
     Some(Details {
         title: app_state::helper::failed_text(status).into(),
         reason: status.last_error.clone().into(),
