@@ -25,7 +25,7 @@
 
 ## 服务
 
-- 自动启动；失败后重启（3 次，计数 24 h 重置），正常停止不重启。
+- 自动启动；进程崩溃或服务以错误停止（退出码非 0，例如管道无法创建新实例）后重启（3 次，计数 24 h 重置），正常停止不重启。
 - 接受 Stop、Shutdown 与 SessionChange（[属主在场](lifecycle.md#属主在场)）。
 - 启动：创建状态目录 → 启动 supervisor（`Stopped`，开关取自 `helper-settings.json`）→ 读取属主在场 → 创建管道 → 打开[事件记录](lifecycle.md#事件记录)并报告运行。核心在 GUI 连接后发来配置时启动。
 - 退出：停止事件记录的跟随，打断进行中的启动，停止核心，开关不变，按此时的核心状态记录一次并关闭事件记录。
@@ -55,5 +55,5 @@
 
 ## GUI 侧（`app-state/src/installer/windows.rs`）
 
-- 安装、更新、卸载、重启以 UAC 提权（`runas`）执行 `gpui-box.exe` 所在目录 `helper\` 中的 `gpui-box-helper.exe`，参数 `install --client-pid <GUI pid>` 等。用户取消 UAC 视为取消；失败时报告 `install.log` 的内容。包内文件不完整时不提供安装。
+- 安装、更新、卸载、重启以 UAC 提权（`runas`）执行 `gpui-box.exe` 所在目录 `helper\` 中的 `gpui-box-helper.exe`，参数 `install --client-pid <GUI pid>` 等。用户取消 UAC 视为取消；失败时报告 `install.log` 的内容。卸载前先恢复 GUI 写入的系统代理（[system-proxy.md](system-proxy.md#windows)）。包内文件不完整时不提供安装。
 - Helper 构建比对与 macOS 相同。

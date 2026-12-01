@@ -675,6 +675,10 @@ impl MainView {
             _ => "系统代理".into(),
         };
         let detail = system_proxy_status.detail();
+        let connected = m.connected();
+        // A switch while connected; otherwise only its problem shows, which on Windows is the
+        // system proxy this process sets.
+        let show_proxy = connected || system_proxy_status.problem();
         let pill_hover = |tone: Option<Hsla>| {
             let (bg, border) = match tone {
                 Some(t) => (widgets::tint(t, theme).blend(t.opacity(0.06)), t.opacity(if theme.is_dark() { 0.45 } else { 0.38 })),
@@ -687,15 +691,18 @@ impl MainView {
         let model = self.model.clone();
         let proxy_pill = pill("系统代理", proxy_tone, theme)
             .id("system-proxy")
-            .role(Role::Switch)
             .aria_label(name)
-            .aria_toggled(if on { Toggled::True } else { Toggled::False })
             .when_some(detail, |el, detail| el.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx)))
-            .pressable(theme)
-            .cursor_pointer()
-            .hover(move |s| s.bg(p_bg).border_color(p_border))
-            .active(move |s| s.bg(p_active))
-            .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_system_proxy(!on, cx)));
+            .when(!connected, |el| el.role(Role::Status))
+            .when(connected, |el| {
+                el.role(Role::Switch)
+                    .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                    .pressable(theme)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(p_bg).border_color(p_border))
+                    .active(move |s| s.bg(p_active))
+                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_system_proxy(!on, cx)))
+            });
 
         let tun_on = m.tun_on();
         let tun_up = m.running_tun().is_some();
@@ -727,8 +734,8 @@ impl MainView {
         h_flex()
             .gap_2()
             .child(div().flex_1().min_w_0().truncate().text_2xl().font_weight(FontWeight::BOLD).child(self.title(page, m, cx)))
-            .children(m.connected().then_some(tun_pill))
-            .children(m.connected().then_some(proxy_pill))
+            .children(connected.then_some(tun_pill))
+            .children(show_proxy.then_some(proxy_pill))
     }
 
     /// A page's title; with more than one Tailscale endpoint, an endpoint's page names it.

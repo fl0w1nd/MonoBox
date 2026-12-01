@@ -812,6 +812,8 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 biased;
                 command = self.rx.recv() => if self.interrupts(command, &run, tun) {
                     self.down(self.interruption());
+                    // Never ready, so no running core is published with it.
+                    self.set(|s| s.state = CoreState::Stopping);
                     terminate(&mut process, self.policy.stop_timeout).await;
                     return Outcome::Interrupted;
                 },
@@ -903,9 +905,9 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             change(s);
             debug_assert!(
                 match s.state {
-                    CoreState::Running | CoreState::Stopping => s.running.is_some(),
+                    CoreState::Running => s.running.is_some(),
                     CoreState::Stopped | CoreState::Failed | CoreState::Starting => s.running.is_none(),
-                    CoreState::CheckingConfig | CoreState::Replacing => true,
+                    CoreState::CheckingConfig | CoreState::Replacing | CoreState::Stopping => true,
                 },
                 "{:?} published with running {:?}",
                 s.state,

@@ -68,6 +68,10 @@ pub fn install(client_pid: u32) -> Result<String, String> {
         .map_err(|e| format!("failed to create the service: {}", winapi(&e)))?;
     let _ = service.set_description("Runs the sing-box core for gpui-box");
     service.update_failure_actions(restart_on_failure()).map_err(|e| format!("failed to set the service recovery actions: {}", winapi(&e)))?;
+    // Also when the service stops with an error, not only when its process dies.
+    service
+        .set_failure_actions_on_non_crash_failures(true)
+        .map_err(|e| format!("failed to set the service recovery actions: {}", winapi(&e)))?;
     if let Err(error) = service.start::<&OsStr>(&[])
         && !has_code(&error, ERROR_SERVICE_ALREADY_RUNNING)
     {

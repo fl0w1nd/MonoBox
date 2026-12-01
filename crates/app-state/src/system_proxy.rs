@@ -21,14 +21,15 @@ const RESTORE_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Clone)]
 pub(crate) struct LocalProxy {
-    ends: mpsc::UnboundedSender<(End, oneshot::Sender<Result<(), Error>>)>,
+    requests: mpsc::UnboundedSender<(Request, oneshot::Sender<Result<(), Error>>)>,
     /// Problems of the system proxy this process manages.
     record: EventLog,
 }
 
-enum End {
-    /// The core of this invocation is down: restore now, and end once restored.
-    Restore(u64),
+enum Request {
+    /// Restore now, the core of this invocation, if any, being down; and end once restored when
+    /// `end`.
+    Restore { invocation_id: Option<u64>, end: bool },
     /// End, leaving the system proxy as it is.
     Leave,
 }
@@ -52,8 +53,10 @@ impl LocalProxy {
     /// reconciling with each status helperd publishes, and every [`RECONCILE_INTERVAL`] to cover
     /// new services, nothing while not connected. [`LocalProxy::restore`] restores at once and
     /// ends the task once that succeeds; a failure is answered and the task goes on, taking the
-    /// core of that invocation and earlier ones as stopped until the connection ends. On [`LocalProxy::leave`], once every handle is dropped, or once the connection
-    /// ends, nothing more is written and the system proxy stays as it is. Either way `setting`'s
+    /// core of that invocation and earlier ones as stopped until the connection ends.
+    /// [`LocalProxy::restore_and_follow`] does the same without ending the task. On
+    /// [`LocalProxy::leave`], once every handle is dropped, or once the connection ends, nothing
+    /// more is written and the system proxy stays as it is. Either way `setting`'s
     /// problems are recorded in `record` until the end, then it is closed.
     fn start<S, J>(
         runtime: &Handle,
@@ -66,7 +69,7 @@ impl LocalProxy {
         S: SettingsStore + Send + 'static,
         J: JournalStore<ProxySpec> + Send + 'static,
     {
-        let (ends, mut ending) = mpsc::unbounded_channel();
+        let (requests, mut requested) = mpsc::unbounded_channel();
         let recorded = record.clone();
         runtime.spawn(async move {
             let recording = events::follow_system_proxy(recorded.clone(), setting.state());
@@ -118,19 +121,25 @@ impl LocalProxy {
                         }
                     }
                     publish();
-                    // Each branch other than an end only wakes the loop; its top acts on the latest
-                    // connection, after checking that it has not ended.
+                    // Each branch other than a request only wakes the loop; its top acts on the
+                    // latest connection, after checking that it has not ended.
                     tokio::select! {
                         biased;
-                        end = ending.recv() => match end {
+                        request = requested.recv() => match request {
                             None => break 'run None,
-                            Some((End::Leave, reply)) => break 'run Some(reply),
-                            Some((End::Restore(invocation_id), reply)) => {
-                                stopped = Some(invocation_id);
+                            Some((Request::Leave, reply)) => break 'run Some(reply),
+                            Some((Request::Restore { invocation_id, end }, reply)) => {
+                                if invocation_id.is_some() {
+                                    stopped = invocation_id;
+                                }
                                 let error = setting.restore();
                                 publish();
                                 match error {
-                                    None => break 'run Some(reply),
+                                    None if end => break 'run Some(reply),
+                                    None => {
+                                        restore_pending = false;
+                                        let _ = reply.send(Ok(()));
+                                    }
                                     Some(error) => {
                                         let _ = reply.send(Err(Error::new(ErrorKind::SystemProxyNotRestored, error)));
                                     }
@@ -152,7 +161,7 @@ impl LocalProxy {
                 let _ = reply.send(Ok(()));
             }
         });
-        Self { ends, record }
+        Self { requests, record }
     }
 
     /// The ended events of the system proxy this process manages.
@@ -163,18 +172,24 @@ impl LocalProxy {
     /// Restores for the core of `invocation_id` on the current connection, which is down, ahead of
     /// any status still queued. Nothing more is written once it succeeds.
     pub(crate) fn restore(&self, invocation_id: u64) -> impl Future<Output = Result<(), Error>> + Send + 'static {
-        self.end(End::Restore(invocation_id))
+        self.request(Request::Restore { invocation_id: Some(invocation_id), end: true })
+    }
+
+    /// Restores now, taking the core of `invocation_id` on the current connection, if given, as
+    /// down, ahead of any status still queued; reconciling goes on after it either way.
+    pub(crate) fn restore_and_follow(&self, invocation_id: Option<u64>) -> impl Future<Output = Result<(), Error>> + Send + 'static {
+        self.request(Request::Restore { invocation_id, end: false })
     }
 
     /// Stops reconciliation and leaves the system proxy as it is; resolves once the events are
     /// recorded.
     pub(crate) fn leave(&self) -> impl Future<Output = Result<(), Error>> + Send + 'static {
-        self.end(End::Leave)
+        self.request(Request::Leave)
     }
 
-    fn end(&self, end: End) -> impl Future<Output = Result<(), Error>> + Send + 'static {
+    fn request(&self, request: Request) -> impl Future<Output = Result<(), Error>> + Send + 'static {
         let (reply, result) = oneshot::channel();
-        let sent = self.ends.send((end, reply)).is_ok();
+        let sent = self.requests.send((request, reply)).is_ok();
         async move {
             let ended = || Error::other("the system proxy task has ended");
             if !sent {
@@ -560,6 +575,58 @@ mod tests {
         local.restore(2).await.unwrap();
         assert_eq!(*store.0.lock().unwrap(), original);
         assert!(!path.exists());
+    }
+
+    /// The restore before the Helper is uninstalled, connected or not: the task goes on, and a
+    /// later core is taken over.
+    #[tokio::test]
+    async fn a_restore_that_follows_on_keeps_the_task_and_takes_over_the_next_core() {
+        use std::sync::atomic::Ordering;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("proxy-journal.json");
+        let original = json!({"flags": 1, "server": "", "bypass": "intranet"}).as_object().unwrap().clone();
+        let store = Store(Arc::new(Mutex::new(original.clone())));
+        let failing_store = FailingStore::new(&store);
+        let failing = failing_store.failing.clone();
+        failing.store(false, Ordering::SeqCst);
+        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(failing_store, JsonFile::new(&path)));
+        let (connection_tx, connection) = watch::channel(connected(proto::CoreState::Running, 1));
+        let (state_tx, mut state) = watch::channel(None);
+        let local = LocalProxy::start(&Handle::current(), setting, EventLog::open(dir.path().join("events.json"), None), connection, state_tx);
+        settled(&mut state, true).await;
+
+        // Connected: the core of invocation 1 is down, and a status of it still queued restores.
+        local.restore_and_follow(Some(1)).await.unwrap();
+        assert_eq!(*store.0.lock().unwrap(), original);
+        assert!(!path.exists());
+        assert!(!state.borrow().as_ref().unwrap().settled);
+        connection_tx.send_replace(connected(proto::CoreState::Running, 1));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(*store.0.lock().unwrap(), original);
+        connection_tx.send_replace(connected(proto::CoreState::Running, 2));
+        settled(&mut state, true).await;
+        assert_eq!(store.0.lock().unwrap()["server"], "127.0.0.1:2080");
+
+        // Not connected: the proxy left in place is restored; a failure is answered and kept.
+        connection_tx.send_replace(Connection::Unreachable("断开".into()));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(store.0.lock().unwrap()["server"], "127.0.0.1:2080");
+        failing.store(true, Ordering::SeqCst);
+        assert_eq!(local.restore_and_follow(None).await.unwrap_err().kind(), &ErrorKind::SystemProxyNotRestored);
+        assert!(path.exists());
+        failing.store(false, Ordering::SeqCst);
+        local.restore_and_follow(None).await.unwrap();
+        assert_eq!(*store.0.lock().unwrap(), original);
+        assert!(!path.exists());
+
+        // Connected again to a running core: taken over, and the final restore still ends the task.
+        connection_tx.send_replace(connected(proto::CoreState::Running, 2));
+        settled(&mut state, true).await;
+        assert_eq!(store.0.lock().unwrap()["server"], "127.0.0.1:2080");
+        local.restore(2).await.unwrap();
+        assert_eq!(*store.0.lock().unwrap(), original);
+        assert!(local.restore_and_follow(None).await.is_err(), "nothing more once ended");
     }
 
     #[tokio::test]

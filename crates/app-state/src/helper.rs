@@ -100,6 +100,9 @@ enum Command {
         /// Restores the system proxy this process sets, once the core is down.
         #[cfg(windows)]
         local_proxy: crate::system_proxy::LocalProxy,
+        /// For quitting: once it succeeds nothing more is sent, and on Windows the system proxy
+        /// task ends.
+        quit: bool,
         reply: oneshot::Sender<Result<(), Error>>,
     },
 }
@@ -212,8 +215,26 @@ impl Helper {
         self.command(|reply| Command::StopCore {
             #[cfg(windows)]
             local_proxy: self.local_proxy.clone(),
+            quit: true,
             reply,
         })
+    }
+
+    /// Before helperd is uninstalled on Windows: restores the system proxy this process sets, and
+    /// with `stop_core` first saves both switches off and stops the core as [`Self::stop_core`]
+    /// does. Requests and the system proxy go on as before afterwards. Resolves once restored;
+    /// fails if not connected when the stop's turn comes.
+    #[cfg(windows)]
+    pub fn restore_system_proxy(&self, stop_core: bool) -> impl Future<Output = Result<(), Error>> + 'static {
+        let local_proxy = self.local_proxy.clone();
+        let stopping = local_proxy.clone();
+        let stopped = stop_core.then(|| self.command(move |reply| Command::StopCore { local_proxy: stopping, quit: false, reply }));
+        async move {
+            match stopped {
+                Some(stopped) => stopped.await,
+                None => local_proxy.restore_and_follow(None).await,
+            }
+        }
     }
 
     /// Leaves the user-session system proxy as it is before the GUI quits, with its events
@@ -326,7 +347,7 @@ async fn connect_loop(endpoint: PathBuf, bundled_helper: Option<PathBuf>, connec
 /// Configs published one after another go as the last of them. A pending config goes with a
 /// switch turned on right after it, otherwise alone before the next request, or once nothing else
 /// is queued; it goes again on each new connection once nothing is queued. Ends after a `StopCore`
-/// succeeds.
+/// for quitting succeeds.
 async fn write_loop(mut client: watch::Receiver<Option<Client>>, mut commands: mpsc::UnboundedReceiver<Input>, failure: watch::Sender<Option<Error>>) {
     let mut writer = Writer { config: None, pending: false, replay: false, failure };
     let mut queue = std::collections::VecDeque::new();
@@ -445,12 +466,12 @@ fn not_connected() -> Error {
     ErrorKind::HelperNotConnected.into()
 }
 
-/// The writer has ended: after a `StopCore`, or with the runtime.
+/// The writer has ended: after a `StopCore` for quitting, or with the runtime.
 fn queue_closed() -> Error {
     Error::new(ErrorKind::HelperNotConnected, "the request queue is closed")
 }
 
-/// Sends a request that carries no config; whether it was a `StopCore` that succeeded.
+/// Sends a request that carries no config; whether it was a `StopCore` for quitting that succeeded.
 async fn write(client: Option<Client>, command: Command) -> bool {
     let rpc = Error::helper;
     match command {
@@ -479,6 +500,7 @@ async fn write(client: Option<Client>, command: Command) -> bool {
         Command::StopCore {
             #[cfg(windows)]
             local_proxy,
+            quit,
             reply,
         } => {
             let result = async {
@@ -492,11 +514,15 @@ async fn write(client: Option<Client>, command: Command) -> bool {
                     return Err(Error::new(ErrorKind::SystemDnsNotRestored, dns.error));
                 }
                 #[cfg(windows)]
-                local_proxy.restore(status.invocation_id).await?;
+                if quit {
+                    local_proxy.restore(status.invocation_id).await?;
+                } else {
+                    local_proxy.restore_and_follow(Some(status.invocation_id)).await?;
+                }
                 Ok(())
             }
             .await;
-            let sealed = result.is_ok();
+            let sealed = result.is_ok() && quit;
             let _ = reply.send(result);
             return sealed;
         }

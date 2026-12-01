@@ -1,7 +1,8 @@
 //! Supervisor behavior against a fake sing-box. A config picks the fake's behavior through the
 //! tag of its first outbound: "ok", "bad-check", "slow-check" (checks for 60 s), "dies-on-start",
 //! "fails-to-spawn" (cannot be executed), "never-ready", "slow-ready" (answers 2 s after spawning), "slow-probe" (each probe takes
-//! 200 ms), "gated" (answers once the test opens the gate), "ignores-sigterm", "no-tun" (dies on start with a tun inbound).
+//! 200 ms), "gated" (answers once the test opens the gate), "ignores-sigterm", "stuck-starting" (never ready and
+//! ignores SIGTERM), "no-tun" (dies on start with a tun inbound).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -149,7 +150,7 @@ impl CoreLauncher for Fake {
                 Ok("1.14.0-fake".into())
             }
             Some(p) if p.behavior == "slow-ready" && p.spawned.elapsed() < Duration::from_secs(2) => Err("connection refused".into()),
-            Some(p) if p.exit.borrow().is_none() && p.behavior != "never-ready" => Ok("1.14.0-fake".into()),
+            Some(p) if p.exit.borrow().is_none() && !matches!(p.behavior.as_str(), "never-ready" | "stuck-starting") => Ok("1.14.0-fake".into()),
             _ => Err("connection refused".into()),
         }
     }
@@ -170,7 +171,7 @@ impl CoreProcess for FakeProcess {
     }
     fn terminate(&mut self) {
         self.fake.world().signals.push((self.proc.pid, "TERM"));
-        if self.proc.behavior != "ignores-sigterm" {
+        if !matches!(self.proc.behavior.as_str(), "ignores-sigterm" | "stuck-starting") {
             self.proc.exit(Some(0), None, "");
         }
     }
@@ -729,6 +730,29 @@ async fn both_off_during_a_start_ends_it() {
     assert_eq!((status.state, status.desired_switches, status.running.is_some()), (CoreState::Stopped, Switches::OFF, false));
     assert!(!h.fake.live(starting));
     assert_eq!(h.downs.take(), [DownReason::Stop]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_start_ended_during_readiness_is_stopping_until_its_process_is_gone() {
+    for owner_leaves in [false, true] {
+        let h = Harness::new();
+        h.handle.apply(proxy_on(run("stuck-starting"))).await.unwrap();
+        let starting = h.spawned(1).await;
+        h.wait_state(|s| *s == CoreState::Starting).await;
+        if owner_leaves {
+            h.handle.set_user_session_active(false).await.unwrap();
+        } else {
+            h.handle.apply(off()).await.unwrap();
+        }
+        let stopping = h.wait_state(|s| *s != CoreState::Starting).await;
+        assert_eq!((stopping.state, stopping.running.is_some()), (CoreState::Stopping, false), "owner leaves: {owner_leaves}");
+        assert!(h.fake.live(starting), "published before the process is gone");
+        let status = h.settled().await;
+        assert_eq!((status.state, status.running.is_some()), (CoreState::Stopped, false));
+        assert!(!h.fake.live(starting));
+        assert_eq!(h.fake.world().signals, [(starting, "TERM"), (starting, "KILL")]);
+        assert_eq!(h.downs.take(), [DownReason::Stop]);
+    }
 }
 
 #[tokio::test(start_paused = true)]

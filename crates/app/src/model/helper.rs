@@ -237,6 +237,9 @@ impl Model {
         self.admin(HelperAction::Install, move || bundled.install(operation), operation, kind.done(), cx);
     }
 
+    /// Uninstalls the helper (administrator dialog). On Windows it first restores the system proxy
+    /// this process sets, stopping the core before when it is starting or running; nothing is
+    /// uninstalled when that fails.
     pub fn uninstall_helper(&mut self, cx: &mut Context<Self>) {
         let Some(bundled) = &self.bundled else {
             self.fail("卸载 GPUI-Box Helper", app_state::ErrorKind::NotShipped);
@@ -244,7 +247,34 @@ impl Model {
             return;
         };
         let bundled = bundled.clone();
-        self.admin(HelperAction::Uninstall, move || bundled.uninstall("卸载 GPUI-Box Helper"), "卸载 GPUI-Box Helper", "GPUI-Box Helper 已卸载", cx);
+        let uninstall = move || bundled.uninstall("卸载 GPUI-Box Helper");
+        #[cfg(windows)]
+        {
+            if self.helper_action.is_some() {
+                return;
+            }
+            self.helper_action = Some(HelperAction::Uninstall);
+            self.message = None;
+            cx.notify();
+            let restored = self.helper.restore_system_proxy(self.connected() && self.is_starting_or_running());
+            cx.spawn(async move |this, cx| {
+                let result = restored.await;
+                this.update(cx, |m, cx| {
+                    m.helper_action = None;
+                    match result {
+                        Ok(()) => m.admin(HelperAction::Uninstall, uninstall, "卸载 GPUI-Box Helper", "GPUI-Box Helper 已卸载", cx),
+                        Err(error) => {
+                            m.fail("卸载 GPUI-Box Helper", error);
+                            cx.notify();
+                        }
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+        #[cfg(not(windows))]
+        self.admin(HelperAction::Uninstall, uninstall, "卸载 GPUI-Box Helper", "GPUI-Box Helper 已卸载", cx);
     }
 
     pub fn restart_helper(&mut self, cx: &mut Context<Self>) {

@@ -31,6 +31,17 @@ fn panic_file() -> PathBuf {
 }
 
 fn init_logging() {
+    init_log_writer();
+    std::panic::set_hook(Box::new(|info| {
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        tracing::error!(%info, %backtrace, "panic");
+        eprintln!("{info}\n{backtrace}");
+        let _ = std::fs::write(panic_file(), format!("{}\n{info}\n", app_state::format::now_ms()));
+    }));
+}
+
+/// The daily GUI log, which another GUI process of the user may write too.
+fn init_log_writer() {
     let dir = app_state::paths::log_dir();
     let appender = logfile::Daily::new(&dir, "app").ok();
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
@@ -39,12 +50,22 @@ fn init_logging() {
         Some(appender) => builder.with_writer(appender).init(),
         None => builder.init(),
     }
-    std::panic::set_hook(Box::new(|info| {
-        let backtrace = std::backtrace::Backtrace::force_capture();
-        tracing::error!(%info, %backtrace, "panic");
-        eprintln!("{info}\n{backtrace}");
-        let _ = std::fs::write(panic_file(), format!("{}\n{info}\n", app_state::format::now_ms()));
-    }));
+}
+
+/// Logs why this process could not become or reach the GUI of the login session, shows it, and
+/// exits with a failure. The panic file stays the running instance's.
+#[cfg(windows)]
+fn admission_failed(error: &std::io::Error) -> ! {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+
+    init_log_writer();
+    tracing::error!(%error, "single instance");
+    eprintln!("{error}");
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (text, caption) = (wide(&format!("gpui-box 未能启动\n\n{error}")), wide("gpui-box"));
+    // SAFETY: both strings are NUL-terminated and outlive the call; no owner window.
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_OK | MB_ICONERROR) };
+    std::process::exit(1);
 }
 
 gpui_kit::actions!(gpui_box, [Hide, HideOthers, ShowAll, CloseWindow, Quit]);
@@ -179,7 +200,7 @@ fn main() {
     #[cfg(windows)]
     let taildrop = app_state::taildrop_menu::send_paths(std::env::args_os().skip(1), &std::env::current_dir().unwrap_or_default());
     #[cfg(windows)]
-    let Some((_instance, mut reopen)) = app_state::single_instance::acquire(&taildrop).expect("single instance") else { return };
+    let Some((_instance, mut reopen)) = app_state::single_instance::acquire(&taildrop).unwrap_or_else(|error| admission_failed(&error)) else { return };
     let last_panic = std::fs::read_to_string(panic_file()).ok();
     let _ = std::fs::remove_file(panic_file());
     init_logging();

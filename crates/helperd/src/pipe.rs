@@ -14,6 +14,7 @@ use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+use tokio::sync::oneshot;
 use tokio_stream::wrappers::ReceiverStream;
 use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
@@ -66,11 +67,13 @@ impl Drop for Descriptor {
 }
 
 /// Creates the pipe for `user_sid` and yields each connected instance; a new instance waits for
-/// the next client after each. Fails if the pipe already exists.
-pub fn incoming(name: &Path, user_sid: &str) -> io::Result<ReceiverStream<io::Result<Pipe>>> {
+/// the next client after each. Fails if the pipe already exists. Once a new instance cannot be
+/// created, its error is sent on the receiver returned with the stream, then the stream ends.
+pub fn incoming(name: &Path, user_sid: &str) -> io::Result<(ReceiverStream<io::Result<Pipe>>, oneshot::Receiver<io::Error>)> {
     let descriptor = Arc::new(Descriptor::new(&sddl(user_sid))?);
     let mut server = descriptor.create(name, true)?;
     let (tx, rx) = tokio::sync::mpsc::channel(1);
+    let (failed_tx, failed) = oneshot::channel();
     let name = name.to_owned();
     tokio::spawn(async move {
         loop {
@@ -79,7 +82,7 @@ pub fn incoming(name: &Path, user_sid: &str) -> io::Result<ReceiverStream<io::Re
                 Ok(next) => next,
                 Err(error) => {
                     tracing::error!(%error, "creating the next pipe instance");
-                    let _ = tx.send(Err(error)).await;
+                    let _ = failed_tx.send(error);
                     return;
                 }
             };
@@ -89,7 +92,7 @@ pub fn incoming(name: &Path, user_sid: &str) -> io::Result<ReceiverStream<io::Re
             }
         }
     });
-    Ok(ReceiverStream::new(rx))
+    Ok((ReceiverStream::new(rx), failed))
 }
 
 /// A connected pipe instance, as tonic serves it.

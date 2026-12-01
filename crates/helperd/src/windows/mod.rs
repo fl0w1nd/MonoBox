@@ -171,7 +171,7 @@ pub async fn run(
     if let Some(changes) = session_changes {
         crate::watch_user_session_activity(core.clone(), presence::watch(args.user_sid.clone(), changes)).await;
     }
-    let incoming = pipe::incoming(&args.pipe, &args.user_sid)?;
+    let (incoming, listener_failed) = pipe::incoming(&args.pipe, &args.user_sid)?;
     // Opened once nothing can fail before serving, so only a process that died while serving
     // leaves it open.
     let record = EventLog::open(args.state_dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
@@ -180,10 +180,7 @@ pub async fn run(
     let server = tonic::transport::Server::builder().add_service(service.into_server()).serve_with_incoming(incoming);
     tracing::info!(pipe = %args.pipe.display(), "listening");
     ready();
-    let result = tokio::select! {
-        result = server => result.map_err(Into::into),
-        () = shutdown => Ok(()),
-    };
+    let result = crate::serve(server, listener_failed, shutdown).await;
     tracing::info!("shutting down");
     recording.abort();
     let _ = recording.await;
