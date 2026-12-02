@@ -16,7 +16,7 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Div, ElementId, Entity, ExternalPaths, FontWeight, Hsla,
+    AnyElement, App, AppContext, Bounds, Context, Div, ElementId, Entity, ExternalPaths, FontWeight, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PathPromptOptions, Render, Role, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, Task, Window, canvas, div, fill, point, px, size,
 };
@@ -25,7 +25,7 @@ use super::Followed;
 use super::picker::{self, Picker, PickerItem};
 use super::widgets::{
     ALERT_HEIGHT, DIALOG_CHROME, Pressable, TILE_RADIUS, TabFocus, TactileSwitch, action_button, badge, compact_button,
-    bad_color, card, centered_top, control_press, count_badge, danger_button, failure, focus_halo, good_color, grade_color, hairline,
+    bad_color, card, centered_top, control_press, copy, copy_button, copy_icon, count_badge, danger_button, failure, focus_halo, good_color, grade_color, hairline,
     halo_dot, measure, node_background, primary_button, quiet_button, recessed_border, sky_color, tabular, tag, tint,
     tint_ink, untested_color, up_color,
 };
@@ -820,17 +820,12 @@ fn fact(name: impl Into<SharedString>, value: impl Into<SharedString>, theme: &T
         .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).font_features(tabular()).child(value.into()))
 }
 
-/// A [`fact`] worth pasting, with a copy button.
+/// A [`fact`] worth pasting, with a copy button keyed by the fact and its value.
 fn copyable(id: &'static str, name: &'static str, value: impl Into<SharedString>, theme: &Theme, cx: &App) -> Div {
     let value: SharedString = value.into();
     let label = SharedString::from(format!("复制{name}"));
     fact(name, value.clone(), theme).child(
-        quiet_button(id, cx)
-            .xsmall()
-            .tooltip(label.clone())
-            .accessibility_label(label)
-            .icon(Icon::new(AppIcon::Copy))
-            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(value.to_string()))),
+        copy_button(format!("{id}-{value}"), value, cx).tooltip(label.clone()).accessibility_label(label),
     )
 }
 
@@ -1237,7 +1232,7 @@ impl Render for LoginCode {
         let web = url.starts_with("https://") || url.starts_with("http://");
         let copy = {
             let url = url.clone();
-            action_button("login-copy", cx).icon(Icon::new(AppIcon::Copy)).label("复制链接").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone())))
+            action_button("login-copy", cx).icon(copy_icon("login-copy", cx)).label("复制链接").on_click(move |_, _, cx| copy("login-copy", url.to_string(), cx))
         };
         let open = web.then(|| {
             let url = url.clone();

@@ -44,7 +44,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, ThemeToken, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, AppContext, ClipboardItem, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render,
+    Animation, AnimationExt, AnyElement, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render,
     Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Task, Toggled, Window, div, linear_color_stop, linear_gradient, px,
 };
 use helper_api::proto::CoreState;
@@ -817,21 +817,17 @@ impl MainView {
                 )
         };
         // The error's own words, else the summary.
-        let copy = |id: &'static str, error: &app_state::Error| {
+        let copy = |key: SharedString, error: &app_state::Error| {
             let copied = error.detail().map(str::to_owned).or_else(|| error.summary()).unwrap_or_default();
-            widgets::quiet_button(id, cx)
-                .xsmall()
-                .accessibility_label("复制")
-                .icon(Icon::new(AppIcon::Copy))
-                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone())))
+            widgets::copy_button(key, copied, cx).accessibility_label("复制")
         };
         let settings = m.settings_error.as_ref().map(|error| {
-            let controls = h_flex().flex_shrink_0().child(copy("toast-settings-copy", error)).into_any_element();
+            let controls = h_flex().flex_shrink_0().child(copy("toast-settings-copy".into(), error)).into_any_element();
             toast("toast-settings".into(), "读取设置失败".into(), Some(error), Some(controls))
         });
         let message = m.message.as_ref().map(|msg| {
             let controls = msg.error.as_ref().map(|error| {
-                let copy = copy("toast-copy", error);
+                let copy = copy(format!("toast-copy-{}", msg.id).into(), error);
                 let model = self.model.clone();
                 let close = widgets::quiet_button("toast-close", cx)
                     .xsmall()

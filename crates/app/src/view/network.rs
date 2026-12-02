@@ -2,13 +2,12 @@
 //! proxy the system proxy points at, and the API. Locked while the core runs.
 
 use app_state::profiles::{self, DnsMode, Family, Overrides};
-use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::{Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
@@ -16,7 +15,7 @@ use super::MainView;
 use super::picker::{self, Picker, PickerItem};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    TactileSwitch, action_button, inbound_color, quiet_button, recessed_border, section_header, setting_card,
+    TactileSwitch, action_button, copy, copy_button, copy_icon, inbound_color, recessed_border, section_header, setting_card,
     setting_row, sky_color, text_input, up_color,
 };
 use crate::assets::AppIcon;
@@ -223,12 +222,6 @@ fn none_or_joined(list: &[String]) -> String {
     if list.is_empty() { "无".to_owned() } else { list.join(", ") }
 }
 
-fn copy_button(id: &'static str, text: String, cx: &App) -> Button {
-    quiet_button(id, cx).accessibility_label("复制").xsmall().icon(Icon::new(AppIcon::Copy)).on_click(move |_, _, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-    })
-}
-
 /// `127.0.0.1:port`, and the LAN addresses when it listens there too, each in a recessed slot with
 /// a copy button.
 fn addresses(id: &'static str, scheme: &str, port: u16, lan_ips: &[app_state::paths::InterfaceAddress], theme: &Theme, cx: &App) -> impl IntoElement {
@@ -247,7 +240,7 @@ fn addresses(id: &'static str, scheme: &str, port: u16, lan_ips: &[app_state::pa
             .border_1()
             .border_color(recessed_border(theme))
             .child(div().flex_1().min_w_0().truncate().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(address.clone()))
-            .child(copy_button(if i == 0 { "copy-local" } else { "copy-lan" }, address, cx))
+            .child(copy_button(format!("{id}-copy-{i}"), address, cx).accessibility_label("复制"))
     }))
 }
 
@@ -423,13 +416,11 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
                 .accessibility_label("复制")
                 .w(px(29.))
                 .px_0()
-                .icon(Icon::new(AppIcon::Copy))
+                .icon(copy_icon("copy-secret", cx))
                 .tooltip("复制密钥")
                 .on_click({
                     let text = endpoint.map_or_else(|| o.api.secret.clone(), |e| e.secret.clone());
-                    move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                    }
+                    move |_, _, cx| copy("copy-secret", text.clone(), cx)
                 }),
         )
         .child(lockable("new-secret-lock", regenerate, m));

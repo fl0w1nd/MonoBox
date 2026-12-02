@@ -9,7 +9,7 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
@@ -17,7 +17,7 @@ use super::Followed;
 use super::picker::{self, Picker, PickerItem};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    Segmented, TactileSwitch, action_button, delay_color, failure, grade_color, hairline, primary_button, quiet_button,
+    Segmented, TactileSwitch, action_button, copy_button, delay_color, failure, grade_color, hairline, primary_button,
     recessed_border, section_header, setting_card, setting_row, sky_color, tag, teal_color, text_input, tile,
 };
 use crate::assets::AppIcon;
@@ -416,13 +416,9 @@ fn stun_results(t: &Stun, theme: &Theme, cx: &App) -> Div {
         None => dash(theme),
     };
     let copy = (!t.address.is_empty()).then(|| {
-        let address = t.address.clone();
-        quiet_button("stun-copy-address", cx)
-            .xsmall()
+        copy_button("stun-copy-address", t.address.clone(), cx)
             .tooltip("复制外部地址")
             .accessibility_label("复制外部地址")
-            .icon(Icon::new(AppIcon::Copy))
-            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(address.clone())))
             .into_any_element()
     });
     let address = if t.address.is_empty() {

@@ -10,11 +10,11 @@ use app_state::installer;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
 use gpui_kit::{
-    App, ClipboardItem, Entity, InteractiveElement, ParentElement, Role, SharedString,
+    App, Entity, InteractiveElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::widgets::{DIALOG_CHROME, action_button, centered_top, measure, primary_button};
+use super::widgets::{DIALOG_CHROME, action_button, centered_top, copy, copy_icon, measure, primary_button};
 use crate::model::Model;
 
 /// The footer's buttons and the gap above them.
@@ -61,9 +61,10 @@ pub fn open(model: Entity<Model>, details: Details, window: &mut Window, cx: &mu
                     .child(log)
             }));
         let copy = details.log.clone().map(|log| {
-            action_button("details-copy", cx).label("复制日志").on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(log.to_string()));
-            })
+            action_button("details-copy", cx)
+                .icon(copy_icon("details-copy", cx))
+                .label("复制日志")
+                .on_click(move |_, _, cx| copy("details-copy", log.to_string(), cx))
         });
         let (model, logs) = (model.clone(), details.logs);
         let reveal = action_button("details-logs", cx)

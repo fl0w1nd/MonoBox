@@ -21,7 +21,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnimationExt, AnyElement, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, FollowMode, FontWeight, HighlightStyle,
+    AnimationExt, AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FollowMode, FontWeight, HighlightStyle,
     Hsla, InteractiveElement, IntoElement, KeyBinding, ListAlignment, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
     ParentElement, Render, Rgba, Role, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, StyledText, Subscription, Task,
     WeakEntity, Window, div, list, px,
@@ -366,7 +366,7 @@ impl LogsView {
         }
         let started_at = self.started_at(cx);
         let text = lines.iter().map(|l| l.to_plain(started_at)).collect::<Vec<_>>().join("\n");
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        widgets::copy("log-copy", text, cx);
     }
 
     /// Every line the core kept, whatever the filters and the pause, to a file the user picks.
@@ -506,7 +506,7 @@ impl LogsView {
             }));
         let copy = widgets::quiet_button("log-copy", cx)
             .accessibility_label("复制")
-            .icon(Icon::new(AppIcon::Copy))
+            .icon(widgets::copy_icon("log-copy", cx))
             .tooltip(if self.selection.is_some() { "复制选中的行" } else { "复制显示的全部行" })
             .disabled(!has_rows)
             .on_click(cx.listener(|this, _, _, cx| this.copy(cx)));

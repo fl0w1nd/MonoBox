@@ -16,7 +16,7 @@ use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::{Icon, Sizable, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, BoxShadow, ClipboardItem, Context, Div, ElementId, Entity, Font, FontWeight, HighlightStyle, Hsla, InteractiveElement,
+    AnyElement, App, BoxShadow, Context, Div, ElementId, Entity, Font, FontWeight, HighlightStyle, Hsla, InteractiveElement,
     IntoElement, ParentElement, PathBuilder, Role, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement, Styled, StyledText, TextRun, Window, canvas, div, linear_color_stop,
     linear_gradient, point, px, relative,
@@ -27,7 +27,7 @@ use super::picker::{Picker, PickerItem};
 use super::widgets::{
     ALERT_HEIGHT, CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, Pressable, RingRoom, Segmented, TILE_RADIUS,
     TabFocus, TactileSwitch, avatar, bad_color, card, centered_top, control_border, count_badge, control_border_hover, control_hover, control_press,
-    delay_color, down_color, fair_color, focus_halo, good_color, hairline, halo_dot, metric, node_background,
+    copy, copy_icon, delay_color, down_color, fair_color, focus_halo, good_color, hairline, halo_dot, metric, node_background,
     quiet_button, raised_background, raised_hover, raised_shadow, rate_chart, recessed_border, sky_color,
     tab_key, tabular, tag, tint_ink, untested_color, up_color,
 };
@@ -486,8 +486,8 @@ fn lan_card(model: &Entity<Model>, m: &Model, running: &helper_api::proto::Overr
     };
     let address_text = SharedString::from(address.clone().unwrap_or_else(|| "—".into()));
     let copy = address.map(|address| {
-        square_button("dashboard-copy-address", "复制地址", AppIcon::Copy, false, theme)
-            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(address.clone())))
+        square_button("dashboard-copy-address", "复制地址", copy_icon("dashboard-copy-address", cx), false, theme)
+            .on_click(move |_, _, cx| copy("dashboard-copy-address", address.clone(), cx))
     });
     panel("lan-card", "局域网访问", theme)
         .gap(px(HEADER_GAP))

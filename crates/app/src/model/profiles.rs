@@ -473,7 +473,6 @@ impl Model {
     pub fn copy_url(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         let Some(url) = self.profile(id).and_then(Profile::remote).map(|r| r.url.clone()) else { return };
         cx.write_to_clipboard(ClipboardItem::new_string(url));
-        cx.notify();
     }
 
     /// Opens a directory in Finder or Explorer.

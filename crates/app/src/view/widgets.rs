@@ -15,7 +15,8 @@ use gpui_kit::component::{Icon, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnimationExt, App, Background, BoxShadow, Div, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Hsla, InteractiveElement,
+    AnimationExt, App, Background, BoxShadow, ClipboardItem, Div, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Global, Hsla,
+    InteractiveElement,
     IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, SpringAnimation, SpringConfig,
     StatefulInteractiveElement, Styled, TextRun, Window, canvas, div, hsla, linear_color_stop, linear_gradient, px,
 };
@@ -98,6 +99,60 @@ pub fn action_button(id: impl Into<ElementId>, cx: &App) -> Button {
 /// An [`action_button`] for a card's or a section's title line: 26px high.
 pub fn compact_button(id: impl Into<ElementId>, cx: &App) -> Button {
     action_button(id, cx).xsmall().h(px(26.)).px_2()
+}
+
+/// The copy button pressed last, until [`COPIED_FOR`] has passed since the press.
+#[derive(Default)]
+struct Copied {
+    key: Option<SharedString>,
+    serial: u64,
+}
+
+impl Global for Copied {}
+
+/// How long a copy button shows a check after its press.
+const COPIED_FOR: std::time::Duration = std::time::Duration::from_millis(1200);
+
+/// Puts `text` on the clipboard and marks the copy button `key` as just pressed: [`copy_icon`]
+/// gives it a check for [`COPIED_FOR`], or until another copy.
+pub fn copy(key: impl Into<SharedString>, text: impl Into<String>, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+    let copied = cx.default_global::<Copied>();
+    copied.key = Some(key.into());
+    copied.serial += 1;
+    let serial = copied.serial;
+    cx.refresh_windows();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(COPIED_FOR).await;
+        cx.update(|cx| {
+            let copied = cx.default_global::<Copied>();
+            if copied.serial == serial {
+                copied.key = None;
+                cx.refresh_windows();
+            }
+        });
+    })
+    .detach();
+}
+
+/// A check in the success color while `key` is marked by [`copy`], else the copy icon.
+pub fn copy_icon(key: &str, cx: &App) -> Icon {
+    if cx.try_global::<Copied>().and_then(|copied| copied.key.as_deref()) == Some(key) {
+        let theme = gpui_kit::component::ActiveTheme::theme(cx);
+        Icon::new(AppIcon::Check).text_color(tint_ink(good_color(), theme))
+    } else {
+        Icon::new(AppIcon::Copy)
+    }
+}
+
+/// A small [`quiet_button`] that [`copy`]s `text`. `key` is its element id and its mark, so it is
+/// unique among the copy buttons on screen. The click stops at the button.
+pub fn copy_button(key: impl Into<SharedString>, text: impl Into<SharedString>, cx: &App) -> Button {
+    let (key, text) = (key.into(), text.into());
+    quiet_button(key.clone(), cx).xsmall().icon(copy_icon(&key, cx)).on_click(move |_, _, cx| {
+        cx.stop_propagation();
+        copy(key.clone(), text.to_string(), cx);
+    })
 }
 
 /// Disabling for [`action_button`] and [`primary_button`]: the shadow they are given is the

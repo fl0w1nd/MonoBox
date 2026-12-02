@@ -5,13 +5,13 @@ use app_state::{format, installer};
 use app_state::helper::Connection;
 use app_state::profiles::Profile;
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::component::{Icon, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::{Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::widgets::{Pressable, badge, big_button, card, inbound_color, quiet_button, recessed_border, sky_color};
+use super::widgets::{Pressable, badge, big_button, card, copy_button, inbound_color, recessed_border, sky_color};
 use super::dashboard;
 use super::preview::PreviewView;
 use super::{MainView, Page, profile_picker};
@@ -170,14 +170,8 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
     };
     let copy = {
         let address = address.clone();
-        quiet_button("copy-proxy-address", cx)
+        copy_button("copy-proxy-address", address.clone(), cx)
             .accessibility_label(SharedString::from(format!("复制系统代理地址 {address}")))
-            .xsmall()
-            .icon(Icon::new(AppIcon::Copy))
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(address.clone()));
-            })
     };
     // Same width and height as the profile trigger above it, recessed to read as a value slot.
     let port = h_flex()
