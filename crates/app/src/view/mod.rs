@@ -210,7 +210,7 @@ pub struct MainView {
     profile_preview: Entity<PreviewView>,
     groups_scroll: ScrollHandle,
     pub(crate) providers_scroll: ScrollHandle,
-    /// The source picked on the overview's providers card.
+    /// The node source picked on the overview's profile card.
     pub(crate) provider: Option<SharedString>,
     /// The IP address the overview's LAN card shows; the first one when none.
     pub(crate) lan_address: Option<SharedString>,
