@@ -10,7 +10,7 @@ use app_state::core::tailscale::{Endpoint, Peer};
 use app_state::format;
 use app_state::taildrop_menu::VERB;
 use gpui_kit::component::dialog::DialogEntrance;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Theme, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, FocusHandle, InteractiveElement, KeyDownEvent, IntoElement, ParentElement, Render, Role, ScrollHandle,
