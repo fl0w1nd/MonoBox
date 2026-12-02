@@ -602,7 +602,7 @@ mod mac {
 
     use app_state::helper::Health;
     use app_state::core::Grade;
-    use app_state::tray::{Choice, Entry, Header, Icon, Item, Stat, Submenu, WIDEST_RATE, delay_text};
+    use app_state::tray::{Choice, Entry, Header, Icon, Item, Stat, Submenu, WIDEST_RATE};
     use gpui_kit::assets::IconNamed;
 
     use objc2::rc::Retained;
@@ -789,7 +789,7 @@ mod mac {
     impl Trailing {
         fn text(&self) -> String {
             match self {
-                Trailing::Delay(delay) => delay_text(*delay),
+                Trailing::Delay(delay) => app_state::format::delay(*delay),
                 Trailing::Value(value) => value.clone(),
             }
         }

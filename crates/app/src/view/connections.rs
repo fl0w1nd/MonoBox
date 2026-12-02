@@ -636,7 +636,7 @@ impl Render for ConnectionsView {
             } else if total == 0 {
                 ("暂无连接", false)
             } else {
-                ("没有符合条件的连接。", searching || self.filter != Filter::default())
+                ("没有符合条件的连接", searching || self.filter != Filter::default())
             };
             let on_clear = filtered.then(|| cx.listener(|this, _, window, cx| this.reset_filters(window, cx)));
             widgets::empty_list(text, on_clear, cx).into_any_element()

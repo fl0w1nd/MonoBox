@@ -112,7 +112,7 @@ pub fn confirm_remove(model: Entity<Model>, id: ProfileId, window: &mut Window, 
             .margin_top(centered_top(window, ALERT_HEIGHT))
             .entrance(DialogEntrance::FadeSlide)
             .title(format!("删除“{name}”？"))
-            .description("配置文件会一起删除，不能撤销。")
+            .description("配置文件会一起删除，不能撤销")
             .ok_text("删除")
             .ok_variant(ButtonVariant::Danger)
             .cancel_text("取消")

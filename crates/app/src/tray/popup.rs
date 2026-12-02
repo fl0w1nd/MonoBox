@@ -604,7 +604,7 @@ fn item_row(id: impl Into<gpui_kit::ElementId>, item: &Item, width: f32, model: 
                 Grade::Bad => theme.danger,
             };
             let color = if item.enabled { color } else { color.opacity(0.6) };
-            Some(div().flex_shrink_0().text_size(px(VALUE_SIZE)).font_features(tabular()).text_color(color).child(spec::delay_text(delay)).into_any_element())
+            Some(div().flex_shrink_0().text_size(px(VALUE_SIZE)).font_features(tabular()).text_color(color).child(app_state::format::delay(delay)).into_any_element())
         }
         (None, Some(badge)) => Some(value_text(badge, width, item.enabled, theme).into_any_element()),
         (None, None) => None,

@@ -467,7 +467,7 @@ pub(crate) fn request_switch_profile(model: &Entity<Model>, id: ProfileId, windo
             .confirm()
             .margin_top(widgets::centered_top(window, widgets::ALERT_HEIGHT))
             .entrance(DialogEntrance::FadeSlide)
-            .title(format!("是否切换到配置“{name}”"))
+            .title(format!("是否切换到配置“{name}”？"))
             .description(
                 h_flex()
                     .gap_1p5()

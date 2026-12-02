@@ -971,7 +971,7 @@ impl Render for LogsView {
             } else if !filtered {
                 "暂无日志"
             } else {
-                "没有符合条件的日志。"
+                "没有符合条件的日志"
             };
             let on_clear = filtered.then(|| cx.listener(|this, _, window, cx| this.reset_filters(window, cx)));
             widgets::empty_list(text, on_clear, cx).into_any_element()

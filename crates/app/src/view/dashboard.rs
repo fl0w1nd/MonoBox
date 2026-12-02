@@ -410,7 +410,7 @@ fn confirm_allow_lan(model: Entity<Model>, on: bool, window: &mut Window, cx: &m
             .confirm()
             .margin_top(centered_top(window, ALERT_HEIGHT))
             .entrance(DialogEntrance::FadeSlide)
-            .title(if on { "是否立即重载配置允许局域网访问" } else { "是否立即重载配置禁止局域网访问" })
+            .title(if on { "是否立即重载配置允许局域网访问？" } else { "是否立即重载配置禁止局域网访问？" })
             .description(
                 h_flex()
                     .gap_1p5()
@@ -999,7 +999,7 @@ fn source_fact_tile(fact_item: &SourceFact, theme: &Theme) -> Div {
         }
         SourceFact::Scale { protocol_note, lowest_note, count } => {
             let note = if let Some(ms) = lowest_note {
-                Some(div().flex_shrink_0().text_size(px(11.)).font_weight(FontWeight::MEDIUM).font_features(tabular()).text_color(delay_ink(*ms, theme)).child(format!("{ms} ms")))
+                Some(div().flex_shrink_0().text_size(px(11.)).font_weight(FontWeight::MEDIUM).font_features(tabular()).text_color(delay_ink(*ms, theme)).child(format::delay(*ms)))
             } else if !protocol_note.is_empty() {
                 Some(div().min_w_0().text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(muted).truncate().child(protocol_note.clone()))
             } else {
@@ -1035,7 +1035,7 @@ fn source_fact_tile(fact_item: &SourceFact, theme: &Theme) -> Div {
             let figure = match lowest {
                 Some(ms) => {
                     let ink = if *label == "当前延迟" { delay_ink(*ms, theme) } else { theme.foreground };
-                    metric(&format!("{ms} ms"), 16., ink, theme).into_any_element()
+                    metric(&format::delay(*ms), 16., ink, theme).into_any_element()
                 }
                 None => div().text_size(px(15.)).line_height(px(19.)).font_weight(FontWeight::SEMIBOLD).text_color(muted).child("—").into_any_element(),
             };
@@ -1082,7 +1082,7 @@ fn spectrum_bar(summary: &SourceSummary, height: f32, theme: &Theme) -> Div {
     });
     let trailing = if summary.spectrum_count.is_some() {
         match summary.spectrum_lowest {
-            Some(ms) => div().flex_shrink_0().text_size(px(11.)).text_color(muted).font_features(tabular()).child(format!("最低 {ms} ms")).into_any_element(),
+            Some(ms) => div().flex_shrink_0().text_size(px(11.)).text_color(muted).font_features(tabular()).child(format!("最低 {}", format::delay(ms))).into_any_element(),
             None => div().flex_shrink_0().text_size(px(11.)).text_color(muted).child("未测速").into_any_element(),
         }
     } else {
@@ -1161,7 +1161,7 @@ fn node_area(
 ) -> AnyElement {
     let muted = theme.muted_foreground;
     let dot_color = |node: &Item| node.delay.map_or(untested_color(theme), delay_color);
-    let delay_str = |node: &Item| node.delay.map_or_else(|| "—".to_owned(), |d| format!("{d} ms"));
+    let delay_str = |node: &Item| node.delay.map_or_else(|| "—".to_owned(), format::delay);
 
     if ordered.is_empty() {
         return placeholder("暂无节点", dimmed, theme);
@@ -1174,7 +1174,7 @@ fn node_area(
         let kind = format::outbound_kind(&node.kind);
         let origin = if is_static { "配置内置出站" } else { "订阅出站" };
         let badge_el = match node.delay {
-            Some(ms) => tag(format!("{ms} ms"), delay_color(ms), theme).font_features(tabular()),
+            Some(ms) => tag(format::delay(ms), delay_color(ms), theme).font_features(tabular()),
             None => div().text_xs().text_color(muted).child("—"),
         };
         return tile(theme)

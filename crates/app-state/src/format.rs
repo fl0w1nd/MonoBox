@@ -30,6 +30,11 @@ pub fn rate(bytes_per_second: u64) -> String {
     format!("{}/s", bytes(bytes_per_second))
 }
 
+/// A measured delay: `42 ms`.
+pub fn delay(ms: u32) -> String {
+    format!("{ms} ms")
+}
+
 /// A bit rate as a number and its unit, three significant digits in decimal units: `850`
 /// `bps`, `12.3` `Mbps`, `1.20` `Gbps`.
 pub fn bitrate(bits_per_second: u64) -> (String, &'static str) {
@@ -345,6 +350,11 @@ pub fn spaced(label: &str, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delays_read_in_milliseconds() {
+        assert_eq!(delay(42), "42 ms");
+    }
 
     #[test]
     fn spaces_where_latin_meets_cjk() {

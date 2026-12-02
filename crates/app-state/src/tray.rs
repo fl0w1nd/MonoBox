@@ -187,11 +187,6 @@ fn button(label: impl Into<String>, enabled: bool, action: Action) -> Item {
     Item::new(label, enabled, Some(action))
 }
 
-/// `42 ms`.
-pub fn delay_text(delay: u32) -> String {
-    format!("{delay} ms")
-}
-
 /// From top to bottom: the header (opens the window); the outbound groups; the switches, modes,
 /// proxy command and closing connections; profiles, logs and about; the main window and quitting.
 /// Figures, groups, modes and the connection count appear while the running core reports them.
@@ -688,11 +683,6 @@ mod tests {
         runtime.modes = None;
         let menu = menu(&input(&runtime, &[]));
         assert!(!menu.iter().any(|e| matches!(e, Entry::Choice(_))));
-    }
-
-    #[test]
-    fn delays_read_in_milliseconds() {
-        assert_eq!(delay_text(42), "42 ms");
     }
 
     #[test]

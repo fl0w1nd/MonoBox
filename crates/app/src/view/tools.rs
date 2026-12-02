@@ -291,7 +291,7 @@ fn outbound_picker(
                 .map(|(i, o)| {
                     let item = PickerItem::new(o.tag.clone()).detail(format::outbound_kind(&o.kind));
                     let item = match o.delay {
-                        Some(ms) => item.trailing(format!("{ms}ms"), Some(delay_color(ms))),
+                        Some(ms) => item.trailing(format::delay(ms), Some(delay_color(ms))),
                         None => item,
                     };
                     if i == 0 { item.apart() } else { item }
@@ -383,7 +383,7 @@ fn quality_results(t: &NetworkQuality, theme: &Theme) -> Div {
             .gap_2()
             .child(result("下载", figure(positive(t.download, bitrate), theme), accuracy(a.map(|a| a.download), t.download > 0), t.measuring(QualityPhase::Download), theme))
             .child(result("上传", figure(positive(t.upload, bitrate), theme), accuracy(a.map(|a| a.upload), t.upload > 0), t.measuring(QualityPhase::Upload), theme))
-            .child(result("空闲延迟", figure(positive(t.idle_latency_ms.into(), |ms| format!("{ms} ms")), theme), None, false, theme))
+            .child(result("空闲延迟", figure((t.idle_latency_ms > 0).then(|| format::delay(t.idle_latency_ms)), theme), None, false, theme))
             .child(result("下载 RPM", figure(positive(t.download_rpm.into(), |n| n.to_string()), theme), accuracy(a.map(|a| a.download_rpm), t.download_rpm > 0), t.measuring(QualityPhase::Download), theme))
             .child(result("上传 RPM", figure(positive(t.upload_rpm.into(), |n| n.to_string()), theme), accuracy(a.map(|a| a.upload_rpm), t.upload_rpm > 0), t.measuring(QualityPhase::Upload), theme))
             .child(result("用时", figure(positive(t.elapsed_ms, |ms| format!("{:.1} s", ms as f64 / 1000.)), theme), None, false, theme))
@@ -418,7 +418,7 @@ fn stun_results(t: &Stun, theme: &Theme, cx: &App) -> Div {
             .grid_cols(2)
             .gap_2()
             .child(result("外部地址", address, copy, false, theme))
-            .child(result("延迟", figure((t.latency_ms > 0).then(|| format!("{} ms", t.latency_ms)), theme), None, false, theme));
+            .child(result("延迟", figure((t.latency_ms > 0).then(|| format::delay(t.latency_ms)), theme), None, false, theme));
         if t.nat_detectable == Some(false) {
             grid.child(result("NAT 类型", words("服务器不支持检测", theme.muted_foreground), None, false, theme).col_span(2))
         } else {

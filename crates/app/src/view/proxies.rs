@@ -492,7 +492,7 @@ fn delay_label(delay: u32, on_sky: bool, theme: &Theme) -> gpui_kit::Div {
         .font_weight(FontWeight::SEMIBOLD)
         .font_features(tabular())
         .text_color(color)
-        .child(format!("{delay}ms"))
+        .child(format::delay(delay))
 }
 
 /// A member card inside the focused group pane or the quick-switch dialog.

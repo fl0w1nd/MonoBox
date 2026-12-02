@@ -97,7 +97,7 @@ fn confirm_clean(model: Entity<Model>, window: &mut Window, cx: &mut App) {
             .margin_top(centered_top(window, ALERT_HEIGHT))
             .entrance(DialogEntrance::FadeSlide)
             .title("清空工作目录？")
-            .description("关闭系统代理与虚拟网卡，停止核心，清空工作目录内的节点选择、规则集缓存、Tailscale 登录状态与收到的文件，不可撤销")
+            .description("关闭系统代理与虚拟网卡，停止核心，清空工作目录内的节点选择、规则集缓存、Tailscale 登录状态与收到的文件，不能撤销")
             .ok_text("关闭并清空")
             .ok_variant(ButtonVariant::Danger)
             .cancel_text("取消")

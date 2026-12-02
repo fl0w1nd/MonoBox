@@ -1009,7 +1009,7 @@ fn confirm_logout(model: Entity<Model>, session: Option<SessionId>, tag: String,
             .margin_top(centered_top(window, ALERT_HEIGHT))
             .entrance(DialogEntrance::FadeSlide)
             .title("退出登录？")
-            .description(format!("本机会离开 {network}。"))
+            .description(format!("本机会离开 {network}"))
             .ok_text("退出登录")
             .ok_variant(ButtonVariant::Danger)
             .cancel_text("取消")
@@ -1023,8 +1023,8 @@ fn confirm_logout(model: Entity<Model>, session: Option<SessionId>, tag: String,
 /// Asks before deleting received files `names` on the session that listed them.
 fn confirm_delete(model: Entity<Model>, session: Option<SessionId>, tag: String, names: Vec<String>, window: &mut Window, cx: &mut App) {
     let (title, description) = match names.as_slice() {
-        [name] => (format!("删除“{name}”？"), "收到的文件会被删除，不能撤销。".to_owned()),
-        _ => ("删除全部文件？".to_owned(), format!("{} 个收到的文件会被删除，不能撤销。", names.len())),
+        [name] => (format!("删除“{name}”？"), "收到的文件会被删除，不能撤销".to_owned()),
+        _ => ("删除全部文件？".to_owned(), format!("{} 个收到的文件会被删除，不能撤销", names.len())),
     };
     window.open_alert_dialog(cx, move |alert, window, _| {
         let (model, tag, names) = (model.clone(), tag.clone(), names.clone());
