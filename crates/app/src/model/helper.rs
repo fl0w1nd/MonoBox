@@ -6,22 +6,20 @@ use gpui_kit::Context;
 use super::{HelperAction, Model, blocking};
 
 impl Model {
-    /// Asks the helper how big the core's working directory is.
+    /// Asks the helper how big the core's working directory is; nothing while not connected.
     pub fn refresh_work_dir(&mut self, cx: &mut Context<Self>) {
         if !self.connected() {
-            self.work_dir = None;
             return;
         }
         let call = self.helper.working_directory();
-        cx.spawn(async move |this, cx| {
+        self.work_dir_request = Some(cx.spawn(async move |this, cx| {
             let result = call.await;
             this.update(cx, |m, cx| {
                 m.work_dir = Some(result);
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        }));
     }
 
     /// Turns both switches off, stops the core and empties its working directory (cache file,
@@ -30,12 +28,19 @@ impl Model {
         let clean = self.helper.clear_working_directory_contents();
         cx.spawn(async move |this, cx| {
             let result = clean.await;
-            this.update(cx, |m, cx| {
-                match result {
-                    Ok(dir) => m.work_dir = Some(Ok(dir)),
-                    Err(error) => m.fail("清空工作目录", error),
+            this.update(cx, |m, cx| match result {
+                // A size request still on the way may have been read before the directory was
+                // emptied, so it is dropped.
+                Ok(dir) if m.connected() => {
+                    m.work_dir = Some(Ok(dir));
+                    m.work_dir_request = None;
+                    cx.notify();
                 }
-                cx.notify();
+                Ok(_) => {}
+                Err(error) => {
+                    m.fail("清空工作目录", error);
+                    cx.notify();
+                }
             })
             .ok();
         })

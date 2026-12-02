@@ -77,8 +77,11 @@ pub struct Model {
     pub updates: Updates<Task<()>>,
     /// What each profile's remote providers report to the GUI's own requests.
     pub provider_usages: ProviderUsages,
-    /// The core's working directory, once asked (core page).
+    /// The core's working directory, once asked (core page); `None` while not connected.
     pub work_dir: Option<Result<WorkingDirectory, Error>>,
+    /// The request for `work_dir` in flight, replaced by the next and dropped on connecting or
+    /// disconnecting: a dropped one changes nothing.
+    work_dir_request: Option<Task<()>>,
     /// Taken in turn by exports, so writes to one file land in the order they were asked for.
     export_lock: Arc<tokio::sync::Mutex<()>>,
     /// The bundled core's configuration schema, once generated.
@@ -208,11 +211,15 @@ impl Model {
     /// `last_panic`: what the panic hook left from the last run.
     pub fn new(helper: Helper, core: Core, profiles: Profiles, downloader: Downloader, last_panic: Option<&str>, cx: &mut Context<Self>) -> Self {
         mirror(helper.connection(), cx, |m, c, cx| {
-            let reconnected = matches!(c, Connection::Connected { .. }) && !m.connected();
+            let was_connected = m.connected();
             m.connection = c;
-            if reconnected {
-                m.compare_installed_core(cx);
-                m.refresh_work_dir(cx);
+            if m.connected() != was_connected {
+                m.work_dir = None;
+                m.work_dir_request = None;
+                if m.connected() {
+                    m.compare_installed_core(cx);
+                    m.refresh_work_dir(cx);
+                }
             }
         });
         mirror(helper.system_proxy(), cx, |m, p, _| m.proxy = p);
@@ -276,6 +283,7 @@ impl Model {
             updates: Updates::default(),
             provider_usages: ProviderUsages::default(),
             work_dir: None,
+            work_dir_request: None,
             export_lock: Arc::default(),
             schema: None,
             preview: None,
