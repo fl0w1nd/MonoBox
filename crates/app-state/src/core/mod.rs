@@ -164,6 +164,11 @@ impl Snapshot {
             !groups::builtin_kind(&i.kind) && !excluded.contains(i.tag.as_str())
         }).collect()
     }
+
+    /// Whether group `tag` is being tested, on its own or with every group.
+    pub fn is_group_testing(&self, tag: &str) -> bool {
+        self.testing.contains_key(tag) || self.testing.contains_key(groups::ALL_GROUPS_TEST)
+    }
 }
 
 /// The core's traffic samples, one a second.

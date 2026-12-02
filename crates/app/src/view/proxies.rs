@@ -297,7 +297,7 @@ impl ProxiesView {
 
     fn detail_card(&self, runtime: &Snapshot, g: &Group, columns: u16, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let (icon, color) = group_badge(&g.kind);
-        let testing = runtime.testing.contains_key(&g.tag) || runtime.testing.contains_key(ALL_GROUPS_TEST);
+        let testing = runtime.is_group_testing(&g.tag);
         let (test_model, session) = (self.model.clone(), runtime.session);
         let test_tag = g.tag.clone();
         let test = action_button("group-url-test", cx)
@@ -734,7 +734,7 @@ impl Render for GroupDialog {
             });
         }
 
-        let testing = m.runtime.testing.contains_key(&g.tag) || m.runtime.testing.contains_key(ALL_GROUPS_TEST);
+        let testing = m.runtime.is_group_testing(&g.tag);
         let (test_model, session) = (self.model.clone(), m.runtime.session);
         let test_tag = g.tag.clone();
         let test = action_button("dialog-url-test", cx)

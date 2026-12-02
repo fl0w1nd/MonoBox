@@ -209,7 +209,7 @@ pub fn menu(input: &Input) -> Vec<Entry> {
     if !runtime.groups.is_empty() {
         entries.push(Entry::Separator);
         entries.extend(runtime.groups.iter().map(|group| {
-            let testing = runtime.testing.contains_key(&group.tag);
+            let testing = runtime.is_group_testing(&group.tag);
             let mut rows = vec![button(if testing { "测速中…" } else { "测速" }, !testing, Action::UrlTest { session, group: group.tag.clone() }).icon(Icon::UrlTest).into(), Entry::Separator];
             rows.extend(group.items.iter().map(|item| {
                 // The selected member closes the menu and sends nothing.
@@ -636,6 +636,21 @@ mod tests {
         assert!(!item(&auto.entries, "测速中…").enabled);
         let chosen = item(&auto.entries, "日本");
         assert_eq!((chosen.checked, chosen.enabled, &chosen.action), (Some(true), false, &None));
+    }
+
+    #[test]
+    fn testing_every_group_holds_each_groups_own_test() {
+        let mut runtime = running();
+        runtime.testing = BTreeMap::from([(crate::core::groups::ALL_GROUPS_TEST.to_owned(), 1)]);
+        let menu = menu(&input(&runtime, &[]));
+        for label in ["节点选择", "自动"] {
+            let entries = &submenu(&menu, label).entries;
+            assert_eq!(labels(entries)[0], "测速中…", "{label}");
+            assert!(!item(entries, "测速中…").enabled, "{label}");
+        }
+        runtime.testing.clear();
+        let idle = super::menu(&input(&runtime, &[]));
+        assert!(item(&submenu(&idle, "节点选择").entries, "测速").enabled);
     }
 
     #[test]
