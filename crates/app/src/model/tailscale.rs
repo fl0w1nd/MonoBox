@@ -78,11 +78,17 @@ fn apply_taildrop_menu(on: bool) -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
+fn taildrop_menu_operation(on: bool) -> &'static str {
+    if on { "添加右键菜单" } else { "移除右键菜单" }
+}
+
+#[cfg(windows)]
 impl Model {
-    /// Brings Explorer's menu in line with the setting.
-    pub(super) fn sync_taildrop_menu(&self) {
-        if let Err(error) = apply_taildrop_menu(self.settings.taildrop_menu) {
-            tracing::warn!(%error, "Taildrop menu");
+    /// Brings Explorer's menu in line with the setting; a failure shows as the switch's does.
+    pub(super) fn sync_taildrop_menu(&mut self, cx: &mut Context<Self>) {
+        let on = self.settings.taildrop_menu;
+        if let Err(error) = apply_taildrop_menu(on) {
+            self.show_error(taildrop_menu_operation(on), error, cx);
         }
     }
 
@@ -91,7 +97,7 @@ impl Model {
         if self.update_settings(|s| s.taildrop_menu = on, cx)
             && let Err(error) = apply_taildrop_menu(on)
         {
-            self.show_error(if on { "添加右键菜单" } else { "移除右键菜单" }, error, cx);
+            self.show_error(taildrop_menu_operation(on), error, cx);
         }
     }
 

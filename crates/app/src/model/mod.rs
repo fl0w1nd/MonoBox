@@ -290,7 +290,7 @@ impl Model {
             model.update_settings(|s| s.overrides.api.secret = app_state::profiles::new_secret(), cx);
         }
         #[cfg(windows)]
-        model.sync_taildrop_menu();
+        model.sync_taildrop_menu(cx);
         model.reload(cx);
         model.compare_installed_core(cx);
         model.read_bundled_core(cx);
