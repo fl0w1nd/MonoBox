@@ -165,24 +165,18 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
     pub fn reconcile(&self, status: &CoreStatus) {
         let mut inner = self.inner.lock().unwrap();
         let invocation_id = status.invocation_id;
-        if !status.system_proxy {
-            if inner.failed.take().is_some() {
-                inner.report(Operation::Apply, None);
-            }
-            if inner.controller.owning() {
-                inner.restore();
-            }
-            return;
-        }
-        match status.state {
-            CoreState::Stopping | CoreState::Stopped | CoreState::Failed => {
+        match (status.system_proxy, &status.state) {
+            (false, _) | (true, CoreState::Stopping | CoreState::Stopped | CoreState::Failed) => {
+                if inner.failed.take().is_some() {
+                    inner.report(Operation::Apply, None);
+                }
                 if inner.controller.owning() {
                     inner.restore();
                 }
                 return;
             }
-            CoreState::Replacing | CoreState::CheckingConfig | CoreState::Starting => return,
-            CoreState::Running => {}
+            (true, CoreState::Replacing | CoreState::CheckingConfig | CoreState::Starting) => return,
+            (true, CoreState::Running) => {}
         }
         if inner.dead.is_some_and(|dead| invocation_id <= dead) {
             return;
@@ -601,6 +595,22 @@ mod tests {
         f.status.send_modify(|s| s.switch_request_count += 1);
         f.state.wait_for(|s| s.settled).await.unwrap();
         assert_eq!(f.store.http_port("wifi"), Some(json!(7891)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_enable_ends_when_the_core_stops_with_the_switch_on() {
+        for state in [CoreState::Stopping, CoreState::Stopped, CoreState::Failed] {
+            let f = fixture();
+            f.store.1.store(1, Ordering::SeqCst);
+            let mut status = CoreStatus::of(&on(status(CoreState::Running, 1, Some(7890))));
+            f.proxy.reconcile(&status);
+            assert_eq!(failing(&f.proxy), [Operation::Apply]);
+            assert!(f.journal.0.lock().unwrap().is_none(), "the rollback restored the proxy");
+
+            status.state = state;
+            f.proxy.reconcile(&status);
+            assert!(failing_in(&f.events.borrow()).is_empty(), "{:?}", status.state);
+        }
     }
 
     #[tokio::test(start_paused = true)]
