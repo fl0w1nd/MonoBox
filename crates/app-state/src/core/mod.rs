@@ -263,6 +263,18 @@ struct Shared {
 }
 
 impl Shared {
+    /// Sets the snapshot's `field` to `value`; a value equal to the one there is not published.
+    fn set<T: PartialEq>(&self, field: impl FnOnce(&mut Snapshot) -> &mut T, value: T) {
+        self.snapshot.send_if_modified(|s| {
+            let field = field(s);
+            if *field == value {
+                return false;
+            }
+            *field = value;
+            true
+        });
+    }
+
     fn set_groups(&self, groups: Vec<proto::Group>) {
         let mut local = self.local.lock().unwrap();
         let local = &mut *local;
@@ -276,19 +288,19 @@ impl Shared {
                 items: g.items.into_iter().map(|i| Item::from_proto(i, &mut local.delays)).collect(),
             })
             .collect();
-        self.snapshot.send_modify(|s| s.groups = groups);
+        self.set(|s| &mut s.groups, groups);
     }
 
     fn set_outbounds(&self, outbounds: Vec<proto::GroupItem>) {
         let mut local = self.local.lock().unwrap();
         let outbounds = outbounds.into_iter().map(|i| Item::from_proto(i, &mut local.delays)).collect();
-        self.snapshot.send_modify(|s| s.outbounds = outbounds);
+        self.set(|s| &mut s.outbounds, outbounds);
     }
 
     fn set_providers(&self, providers: Vec<proto::OutboundProviderStatus>) {
         let mut local = self.local.lock().unwrap();
         let providers = providers.into_iter().map(|p| Provider::from_proto(p, &mut local.delays)).collect();
-        self.snapshot.send_modify(|s| s.providers = providers);
+        self.set(|s| &mut s.providers, providers);
     }
 
     fn update_send(&self, id: u64, update: impl FnOnce(&mut tailscale::OutgoingTransfer)) {
@@ -959,7 +971,7 @@ async fn started_at(mut client: core_client::Client, shared: &Shared) {
         // Zero time (not started) comes out far below zero.
         Ok(at) => {
             let at = at.into_inner().started_at;
-            shared.snapshot.send_modify(|s| s.started_at = (at > 0).then_some(at));
+            shared.set(|s| &mut s.started_at, (at > 0).then_some(at));
         }
         Err(status) => {
             tracing::warn!(code = ?status.code(), message = status.message(), "started at");
@@ -1035,13 +1047,13 @@ async fn modes(mut client: core_client::Client, shared: &Shared) -> Result<(), t
         return Ok(());
     }
     let list = status.mode_list;
-    shared.snapshot.send_modify(|s| s.modes = Some(Modes { list: list.clone(), current: status.current_mode }));
+    shared.set(|s| &mut s.modes, Some(Modes { list: list.clone(), current: status.current_mode }));
     let mut stream = client.subscribe_clash_mode(()).await?.into_inner();
     while let Some(mode) = stream.next().await {
         let mode = mode?.mode;
         // An empty mode is sent while the core is not started.
         if !mode.is_empty() {
-            shared.snapshot.send_modify(|s| s.modes = Some(Modes { list: list.clone(), current: mode }));
+            shared.set(|s| &mut s.modes, Some(Modes { list: list.clone(), current: mode }));
         }
     }
     Ok(())
@@ -1204,6 +1216,35 @@ mod tests {
     fn retest(shared: &Shared, key: &str, tags: &[&str]) -> u64 {
         let mut local = shared.local.lock().unwrap();
         shared.retest(&mut local, key, &tags.iter().map(|t| t.to_string()).collect())
+    }
+
+    #[test]
+    fn a_value_equal_to_the_shown_one_is_not_published() {
+        let shared = shared();
+        let mut snapshot = shared.snapshot.subscribe();
+        let node = proto::GroupItem { tag: "node".into(), r#type: "trojan".into(), url_test_delay: 42, url_test_time: 1 };
+        let groups = || vec![proto::Group { tag: "proxy".into(), items: vec![node.clone()], ..Default::default() }];
+        let providers = || vec![proto::OutboundProviderStatus { tag: "provider".into(), items: vec![proto::OutboundProviderItem { tag: "node".into(), ..Default::default() }], ..Default::default() }];
+        shared.set_groups(groups());
+        shared.set_outbounds(vec![node.clone()]);
+        shared.set_providers(providers());
+        shared.set(|s| &mut s.modes, Some(Modes { list: vec!["Rule".into(), "Global".into()], current: "Rule".into() }));
+        assert!(snapshot.has_changed().unwrap());
+        snapshot.borrow_and_update();
+
+        shared.set_groups(groups());
+        shared.set_outbounds(vec![node.clone()]);
+        shared.set_providers(providers());
+        shared.set(|s| &mut s.modes, Some(Modes { list: vec!["Rule".into(), "Global".into()], current: "Rule".into() }));
+        assert!(!snapshot.has_changed().unwrap());
+
+        // A change is.
+        shared.set(|s| &mut s.modes, Some(Modes { list: vec!["Rule".into(), "Global".into()], current: "Global".into() }));
+        assert!(snapshot.has_changed().unwrap());
+        snapshot.borrow_and_update();
+        shared.set_outbounds(vec![proto::GroupItem { url_test_delay: 50, url_test_time: 2, ..node }]);
+        assert!(snapshot.has_changed().unwrap());
+        assert_eq!(snapshot.borrow().outbounds[0].delay, Some(50));
     }
 
     #[test]
