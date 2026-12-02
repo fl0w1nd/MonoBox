@@ -3,6 +3,8 @@
 
 #![cfg(target_os = "macos")]
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -21,6 +23,8 @@ use lifecycle::supervisor::{Handle, Policy, Supervisor};
 use lifecycle::system_setting::SystemSettingsController;
 use serde_json::json;
 use tokio_stream::StreamExt;
+
+use common::{Client, eventually, settled};
 
 fn binary() -> Option<PathBuf> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.cache/bin/sing-box");
@@ -88,16 +92,6 @@ fn serve(dir: &Path, socket: &Path, owner: u32, binary: PathBuf) -> (Store, Hand
     (store, core)
 }
 
-async fn eventually(what: &str, check: impl Fn() -> bool) {
-    for _ in 0..100 {
-        if check() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("timed out waiting for {what}");
-}
-
 fn profile(port: u16) -> String {
     json!({
         "inbounds": [{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": port, "set_system_proxy": true}],
@@ -105,8 +99,6 @@ fn profile(port: u16) -> String {
     })
     .to_string()
 }
-
-type Client = helper_api::HelperClient<tonic::transport::Channel>;
 
 /// The system proxy switch on with `profile`, which the GUI calls `PROFILE_ID`.
 fn proxy_on(profile: String, overrides: proto::Overrides) -> proto::ApplyRequest {
@@ -129,19 +121,6 @@ fn both_off() -> proto::ApplyRequest {
 async fn apply(client: &mut Client, request: proto::ApplyRequest) -> proto::Status {
     client.apply(request).await.unwrap();
     settled(client).await
-}
-
-/// The status once helperd took the requests sent so far and the core settled.
-async fn settled(client: &mut Client) -> proto::Status {
-    // Answered once the actor reconciled, or while it is starting.
-    client.get_working_directory(proto::Empty {}).await.unwrap();
-    let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
-    loop {
-        let status = statuses.next().await.unwrap().unwrap();
-        if matches!(status.state(), CoreState::Running | CoreState::Stopped | CoreState::Failed) {
-            return status;
-        }
-    }
 }
 
 /// Distinct free ports: each is held until all are picked.

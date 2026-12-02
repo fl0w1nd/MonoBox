@@ -6,7 +6,6 @@ use crate::subscription::SubscriptionInfo;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Provider {
     pub tag: String,
-    pub kind: String,
     /// Unix ms of the last successful update; None when never.
     pub updated_at: Option<i64>,
     pub updating: bool,
@@ -24,7 +23,6 @@ impl Provider {
             .and_then(|info| SubscriptionInfo::from_counts(info.upload, info.download, info.total, info.expire_time));
         Self {
             tag: provider.tag,
-            kind: provider.r#type,
             updated_at: (provider.updated_at != 0).then(|| provider.updated_at * 1000),
             updating: provider.updating,
             error: (!provider.last_error.is_empty()).then_some(provider.last_error),
@@ -58,7 +56,6 @@ mod tests {
             }],
         }, &mut Delays::default());
         assert_eq!(provider.tag, "remote");
-        assert_eq!(provider.kind, "remote");
         assert_eq!(provider.updated_at, Some(1_800_000_123_000));
         assert!(provider.updating);
         assert_eq!(provider.error.as_deref(), Some("download failed"));

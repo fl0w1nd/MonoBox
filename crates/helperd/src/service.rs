@@ -189,7 +189,6 @@ fn to_proto(status: &supervisor::Status) -> proto::Status {
         }).into(),
         desired_switches: Some(proto::Switches { system_proxy: status.desired_switches.enable_system_proxy, tun: status.desired_switches.enable_tun_mode }),
         tun: running.and_then(|r| r.tun.as_ref()).map(|tun| proto::TunStatus {
-            tag: tun.tag.clone().unwrap_or_default(),
             address: tun.address.clone(),
             dns_mode: proto::DnsMode::from(tun.dns_mode).into(),
             dns_address: tun.dns_address.clone(),

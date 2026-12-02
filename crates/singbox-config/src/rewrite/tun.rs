@@ -98,7 +98,7 @@ fn facts(inbound: &Inbound) -> TunFacts {
     // Unset, the core runs `hijack`.
     let dns_mode = inbound.rest.get("dns_mode").and_then(Value::as_str).and_then(DnsMode::parse).unwrap_or(DnsMode::Hijack);
     let dns_address = if dns_mode == DnsMode::Disabled { Vec::new() } else { dns_address(&address) };
-    TunFacts { tag: inbound.tag.clone(), address, dns_mode, dns_address }
+    TunFacts { address, dns_mode, dns_address }
 }
 
 /// The address after the first IPv4 and after the first IPv6 address, where the prefix has room
@@ -188,7 +188,6 @@ mod tests {
         );
         assert_eq!(output.report.rewrites[3].to_string(), r#"replace /inbounds/1/address ["172.19.0.1/30","fdfe:dcba:9876::1/126"]"#);
         let facts = output.report.facts.tun.unwrap();
-        assert_eq!(facts.tag.as_deref(), Some("tun-a"));
         assert_eq!(facts.address, DEFAULT_TUN_ADDRESS);
         assert_eq!(facts.dns_mode, DnsMode::Hijack);
         assert_eq!(facts.dns_address, ["172.19.0.2", "fdfe:dcba:9876::2"]);

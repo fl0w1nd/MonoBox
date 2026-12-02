@@ -202,14 +202,13 @@ enum SystemSetting {
 }
 
 message TunStatus {
-  string tag = 1;
   // Prefixes, as in the inbound's `address`.
   repeated string address = 2;
   // As the core runs it: never UNSET.
   DnsMode dns_mode = 3;
   // What the core answers DNS on.
   repeated string dns_address = 4;
-  reserved 5;
+  reserved 1, 5;
 }
 
 message ApiEndpoint {

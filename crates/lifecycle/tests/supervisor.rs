@@ -448,11 +448,10 @@ async fn a_crash_during_a_check_ends_the_start_once() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn tun_on_reports_the_kept_inbound() {
+async fn tun_on_reports_the_dns_address() {
     let h = Harness::new();
     let status = h.apply(tun(true, Some(run("ok")))).await.unwrap();
     let facts = core(&status).tun.clone().unwrap();
-    assert_eq!(facts.tag.as_deref(), Some("tun-in"));
     assert_eq!(facts.dns_address, ["172.19.0.2", "fdfe:dcba:9876::2"]);
     assert_eq!(h.saved(), Some(TUN));
 }

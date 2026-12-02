@@ -3,13 +3,16 @@
 
 #![cfg(target_os = "macos")]
 
-use std::net::TcpListener;
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use helper_api::proto::{self, CoreState};
 use tokio::process::{Child, Command};
 use tokio_stream::StreamExt;
+
+use common::{free_port, settled};
 
 fn binary() -> Option<PathBuf> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.cache/bin/sing-box");
@@ -66,7 +69,7 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_the_guis_config() {
     let helperd = spawn_helperd(dir.path(), &core);
     let mut client = connect(dir.path()).await;
 
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_port();
     let profile = serde_json::json!({
         "inbounds": [{"type": "mixed", "listen": "127.0.0.1", "listen_port": port}],
         "outbounds": [{"type": "direct"}]
@@ -147,18 +150,6 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_the_guis_config() {
     let kinds = recorded_kinds(&mut client).await;
     assert_eq!(kinds[0], proto::EventKind::HelperExitedUnexpectedly, "{kinds:?}");
     assert!(terminate(helperd).await.success());
-}
-
-/// The status once helperd took the requests sent so far and the core settled.
-async fn settled(client: &mut helper_api::HelperClient<tonic::transport::Channel>) -> proto::Status {
-    client.get_working_directory(proto::Empty {}).await.unwrap();
-    let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
-    loop {
-        let status = statuses.next().await.unwrap().unwrap();
-        if matches!(status.state(), CoreState::Running | CoreState::Stopped | CoreState::Failed) {
-            return status;
-        }
-    }
 }
 
 async fn recorded_kinds(client: &mut helper_api::HelperClient<tonic::transport::Channel>) -> Vec<proto::EventKind> {

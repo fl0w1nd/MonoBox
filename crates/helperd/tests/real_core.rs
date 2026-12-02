@@ -1,9 +1,10 @@
 //! The supervisor and runtime config against a real sing-box. `SING_BOX_BIN` overrides the
 //! platform binary in `.cache/bin/`; skipped when it is missing.
 
-use std::net::TcpListener;
+mod common;
+
 #[cfg(target_os = "macos")]
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::sync::{Arc, Mutex};
@@ -17,6 +18,8 @@ use lifecycle::events::NotRestored;
 #[cfg(target_os = "macos")]
 use lifecycle::supervisor::{ApplyRequest, CoreState, DownReason, Hooks, Policy, Run, Status, Supervisor, Switches};
 use serde_json::json;
+
+use common::free_port;
 
 fn binary() -> Option<PathBuf> {
     let path = std::env::var_os("SING_BOX_BIN")
@@ -52,10 +55,6 @@ impl Hooks for Downs {
         self.0.lock().unwrap().push(reason);
         Vec::new()
     }
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 /// The proxy inbound on `proxy`; the API on helperd's default port or the next free one, with a

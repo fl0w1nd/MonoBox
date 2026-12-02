@@ -319,7 +319,7 @@ mod tests {
         use crate::core::Provider;
         let mut snapshot = Snapshot::default();
         assert!(!layered(&snapshot));
-        snapshot.providers.push(Provider { tag: "a".into(), kind: "remote".into(), updated_at: None, updating: false, error: None, subscription: None, items: Vec::new() });
+        snapshot.providers.push(Provider { tag: "a".into(), updated_at: None, updating: false, error: None, subscription: None, items: Vec::new() });
         assert!(layered(&snapshot));
     }
 

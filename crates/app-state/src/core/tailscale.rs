@@ -138,8 +138,7 @@ impl Endpoint {
                 .filter(|g| !g.peers.is_empty())
                 .map(|g| User {
                     id: g.user_id,
-                    name: if g.display_name.is_empty() { g.login_name.clone() } else { g.display_name },
-                    login: g.login_name,
+                    name: if g.display_name.is_empty() { g.login_name } else { g.display_name },
                     peers: g.peers.into_iter().map(Peer::from_proto).collect(),
                 })
                 .collect(),
@@ -186,7 +185,6 @@ pub struct User {
     pub id: i64,
     /// The display name, else the login name.
     pub name: String,
-    pub login: String,
     pub peers: Vec<Peer>,
 }
 

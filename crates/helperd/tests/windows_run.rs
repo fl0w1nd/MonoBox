@@ -4,7 +4,8 @@
 
 #![cfg(windows)]
 
-use std::net::TcpListener;
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -12,6 +13,8 @@ use helper_api::proto::{self, CoreState};
 use lifecycle::supervisor::{ApiOverrides, Overrides};
 use tokio::process::{Child, Command};
 use tokio_stream::StreamExt;
+
+use common::{eventually, free_port, settled};
 
 /// `target\<triple>\<profile>\deps\<test>.exe`: the helper is in `<profile>`, the repository three
 /// levels up. The paths compiled in are the build machine's.
@@ -90,20 +93,6 @@ fn alive(pid: u32) -> bool {
     }
 }
 
-async fn eventually(what: &str, check: impl Fn() -> bool) {
-    for _ in 0..100 {
-        if check() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("timed out waiting for {what}");
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 /// The system proxy switch on, the profile's inbound on `port`, and the proxy inbound and the API
 /// on ports of their own, so that tests running side by side do not share helperd's defaults.
 fn profile(port: u16) -> proto::ApplyRequest {
@@ -118,18 +107,6 @@ fn profile(port: u16) -> proto::ApplyRequest {
         config_json: Some(profile.to_string()),
         overrides: Some(proto::Overrides::from(&overrides)),
         profile_id: String::new(),
-    }
-}
-
-/// The status once helperd took the requests sent so far and the core settled.
-async fn settled(client: &mut helper_api::HelperClient<tonic::transport::Channel>) -> proto::Status {
-    client.get_working_directory(proto::Empty {}).await.unwrap();
-    let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
-    loop {
-        let status = statuses.next().await.unwrap().unwrap();
-        if matches!(status.state(), CoreState::Running | CoreState::Stopped | CoreState::Failed) {
-            return status;
-        }
     }
 }
 

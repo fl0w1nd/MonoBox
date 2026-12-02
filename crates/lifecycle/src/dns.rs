@@ -187,7 +187,7 @@ mod tests {
 
     fn up(invocation_id: u64) -> Status {
         let mut s = status(CoreState::Running, invocation_id, Some(7890));
-        s.running.as_mut().unwrap().tun = Some(TunFacts { tag: None, address: vec![], dns_mode: DnsMode::Hijack, dns_address: servers() });
+        s.running.as_mut().unwrap().tun = Some(TunFacts { address: vec![], dns_mode: DnsMode::Hijack, dns_address: servers() });
         s
     }
 

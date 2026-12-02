@@ -40,7 +40,6 @@ pub struct Facts {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TunFacts {
-    pub tag: Option<String>,
     /// Prefixes, as in the inbound's `address`.
     pub address: Vec<String>,
     pub dns_mode: DnsMode,

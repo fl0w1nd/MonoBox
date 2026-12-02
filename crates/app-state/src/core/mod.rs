@@ -1174,7 +1174,7 @@ mod tests {
                 selected: "first".into(), items: vec![item("first", "shadowsocks")],
             }],
             providers: vec![Provider {
-                tag: "provider".into(), kind: "remote".into(), updated_at: None, updating: false,
+                tag: "provider".into(), updated_at: None, updating: false,
                 error: None, subscription: None, items: vec![item("remote", "shadowsocks")],
             }],
             ..Default::default()

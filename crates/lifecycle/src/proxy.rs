@@ -23,7 +23,6 @@ pub struct ProxySpec {
     pub http: Option<Endpoint>,
     pub socks: Option<Endpoint>,
     /// Added to the bypass list, after the entries it has.
-    #[serde(default)]
     pub exceptions: Vec<String>,
 }
 
