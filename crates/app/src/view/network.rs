@@ -106,19 +106,19 @@ fn field(
     let value = read(model.read(cx));
     let state = cx.new(|cx| InputState::new(window, cx).placeholder(example).default_value(value).validate(move |text, _| validate(text)));
     cx.subscribe_in(&state, window, move |this, state, event: &InputEvent, window, cx| match event {
+        InputEvent::Change if locked(&this.model, cx) => revert(state, read, this, window, cx),
         InputEvent::Change => {
             let text = state.read(cx).value().to_string();
-            this.model.update(cx, |m, cx| {
-                m.set_overrides(
-                    |o| {
-                        let mut changed = o.clone();
-                        if commit(&text, &mut changed) {
-                            *o = changed;
-                        }
-                    },
-                    cx,
-                )
-            });
+            save(
+                &this.model,
+                |o| {
+                    let mut changed = o.clone();
+                    if commit(&text, &mut changed) {
+                        *o = changed;
+                    }
+                },
+                cx,
+            );
         }
         InputEvent::Blur | InputEvent::PressEnter { .. } => revert(state, read, this, window, cx),
         InputEvent::Focus => {}
@@ -140,8 +140,8 @@ fn tun_address(model: &Entity<Model>, window: &mut Window, cx: &mut Context<Main
     cx.subscribe_in(&state, window, move |this, state, event: &InputEvent, window, cx| {
         if let InputEvent::Blur | InputEvent::PressEnter { .. } = event {
             let mut changed = this.model.read(cx).overrides().tun.clone();
-            if !this.model.read(cx).is_starting_or_running() && changed.set_address_of(family, &state.read(cx).value()) {
-                this.model.update(cx, |m, cx| m.set_overrides(|o| o.tun = changed, cx));
+            if changed.set_address_of(family, &state.read(cx).value()) {
+                save(&this.model, |o| o.tun = changed, cx);
             }
             set_text(state, read(this.model.read(cx)), window, cx);
         }
@@ -159,14 +159,25 @@ fn tun_exclude(model: &Entity<Model>, window: &mut Window, cx: &mut Context<Main
     cx.subscribe_in(&state, window, move |this, state, event: &InputEvent, window, cx| {
         if let InputEvent::Blur | InputEvent::PressEnter { .. } = event {
             let prefixes = list(&state.read(cx).value());
-            if !this.model.read(cx).is_starting_or_running() && prefixes.iter().all(|p| profiles::is_prefix(p)) {
-                this.model.update(cx, |m, cx| m.set_overrides(|o| o.tun.route_exclude_address = prefixes, cx));
+            if prefixes.iter().all(|p| profiles::is_prefix(p)) {
+                save(&this.model, |o| o.tun.route_exclude_address = prefixes, cx);
             }
             set_text(state, read(this.model.read(cx)), window, cx);
         }
     })
     .detach();
     state
+}
+
+/// Whether the page is locked: the core is starting or running.
+fn locked(model: &Entity<Model>, cx: &App) -> bool {
+    model.read(cx).is_starting_or_running()
+}
+
+/// Every change the page makes to the overrides: refused while it is locked, whatever the state
+/// its controls were last drawn in. Whether they changed and were saved.
+fn save(model: &Entity<Model>, change: impl FnOnce(&mut Overrides), cx: &mut App) -> bool {
+    !locked(model, cx) && model.update(cx, |m, cx| m.set_overrides(change, cx))
 }
 
 /// Shows the saved value again when the text is not it.
@@ -250,7 +261,7 @@ fn switch(id: &'static str, label: &'static str, on: bool, m: &Model, model: &En
     let model = model.clone();
     TactileSwitch::new(id).checked(on).accessibility_label(label).disabled(m.is_starting_or_running()).on_click(move |on: &bool, _, cx| {
         let on = *on;
-        model.update(cx, |m, cx| m.set_overrides(|o| set(o, on), cx));
+        save(&model, |o| set(o, on), cx);
     })
 }
 
@@ -268,7 +279,7 @@ fn dns_mode_picker(model: &Entity<Model>, m: &Model) -> Picker {
         move |open, cx| picker::field("DNS 模式", AppIcon::Globe, mode_label(current), open, cx).into_any_element(),
         move |value, _, cx| {
             let mode = DnsMode::parse(value);
-            model.update(cx, |m, cx| m.set_overrides(|o| o.tun.dns_mode = mode, cx));
+            save(&model, |o| o.tun.dns_mode = mode, cx);
         },
     )
     .title("DNS 模式")
@@ -387,7 +398,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
             .disabled(m.is_starting_or_running())
             .on_click(move |_, window, cx| {
                 let new = profiles::new_secret();
-                if model.update(cx, |m, cx| m.set_overrides(|o| o.api.secret = new.clone(), cx)) {
+                if save(&model, |o| o.api.secret = new.clone(), cx) {
                     secret.update(cx, |s, cx| s.set_value(new, window, cx));
                 }
             })
