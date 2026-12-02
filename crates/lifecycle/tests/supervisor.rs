@@ -1085,6 +1085,38 @@ async fn clearing_the_working_directory_turns_both_switches_off_and_stops_the_co
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_clear_sent_while_another_is_in_progress_runs_after_it() {
+    let h = Harness::new();
+    let work = h.dir.path().join("core");
+    let fill = || {
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join("cache.db"), [0u8; 100]).unwrap();
+    };
+
+    // The first waits for a core slow to stop; the second arrives meanwhile.
+    let running = h.apply(proxy_on(run("ignores-sigterm"))).await.unwrap();
+    let second = async {
+        h.wait_state(|s| *s == CoreState::Stopping).await;
+        fill();
+        h.handle.clear_working_directory_contents().await
+    };
+    let (first, second) = tokio::join!(h.handle.clear_working_directory_contents(), second);
+    assert_eq!((first.unwrap(), second.unwrap()), (0, 0));
+    assert!(!h.fake.live(core(&running).pid));
+    assert_eq!(h.handle.work_dir_size().await.unwrap(), 0);
+
+    // The first ends a check in progress; the second arrives before it.
+    fill();
+    h.handle.apply(proxy_on(run("slow-check"))).await.unwrap();
+    h.wait_state(|s| *s == CoreState::CheckingConfig).await;
+    let (first, second) = tokio::join!(h.handle.clear_working_directory_contents(), h.handle.clear_working_directory_contents());
+    assert_eq!((first.unwrap(), second.unwrap()), (0, 0));
+    assert_eq!(h.fake.world().checking, 0);
+    assert_eq!(h.handle.work_dir_size().await.unwrap(), 0);
+    assert_eq!(h.saved(), Some(Switches::OFF));
+}
+
+#[tokio::test(start_paused = true)]
 async fn switches_that_cannot_be_saved_leave_the_core_and_the_working_directory() {
     let h = Harness::new();
     let work = h.dir.path().join("core");
