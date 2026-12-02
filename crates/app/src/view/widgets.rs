@@ -235,6 +235,7 @@ pub struct Segmented {
     on_select: SegmentHandler,
     compact: bool,
     squared: bool,
+    disabled: bool,
 }
 
 impl Segmented {
@@ -251,6 +252,7 @@ impl Segmented {
             on_select: Rc::new(on_select),
             compact: false,
             squared: false,
+            disabled: false,
         }
     }
 
@@ -263,6 +265,12 @@ impl Segmented {
     /// 29px tall with [`CONTROL_RADIUS`] corners, matching adjacent fields and push buttons.
     pub fn squared(mut self) -> Self {
         self.squared = true;
+        self
+    }
+
+    /// Dimmed, out of the tab order, and deaf to the pointer and the keys.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 }
@@ -313,6 +321,7 @@ impl RenderOnce for Segmented {
             x
         }).collect::<Vec<_>>();
         let pill_widths = widths.clone();
+        let disabled = self.disabled;
         let focus_state = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
             (0..count).map(|_| cx.focus_handle()).collect::<Vec<_>>()
         });
@@ -331,6 +340,7 @@ impl RenderOnce for Segmented {
             .bg(track_bg)
             .border_1()
             .border_color(track_edge)
+            .when(disabled, |el| el.opacity(0.5))
             .children((count > 0).then(|| {
                 div().absolute().top(px(inset)).h(px(height - 2. * (edge + inset))).rounded(px(inner))
                     .bg(pill_bg)
@@ -357,22 +367,25 @@ impl RenderOnce for Segmented {
                     .role(Role::Tab)
                     .aria_label(label.clone())
                     .aria_selected(is_selected)
-                    .track_focus(&focus[index])
                     .w(widths[index]).h_full().justify_center().gap(px(5.)).rounded(px(inner))
                     .text_size(px(text))
                     .when(is_selected, |el| el.font_weight(FontWeight::MEDIUM).text_color(ink))
-                    .when(!is_selected, |el| el.text_color(muted).hover(move |s| s.text_color(ink)))
-                    .active(move |s| s.bg(press))
-                    .focus_visible(move |s| s.shadow(focus_halo(ring)))
-                    .on_click(move |_, window, cx| {
-                        window.focus(&clicked_focus, cx);
-                        on_click(&index, window, cx);
-                    })
-                    .on_key_down(move |event, window, cx| {
-                        let Some(next) = tab_key(&event.keystroke.key, index, count, false) else { return };
-                        window.focus(&key_focus[next], cx);
-                        on_key(&next, window, cx);
-                        cx.stop_propagation();
+                    .when(!is_selected, |el| el.text_color(muted))
+                    .when(!disabled, |el| {
+                        el.track_focus(&focus[index])
+                            .when(!is_selected, |el| el.hover(move |s| s.text_color(ink)))
+                            .active(move |s| s.bg(press))
+                            .focus_visible(move |s| s.shadow(focus_halo(ring)))
+                            .on_click(move |_, window, cx| {
+                                window.focus(&clicked_focus, cx);
+                                on_click(&index, window, cx);
+                            })
+                            .on_key_down(move |event, window, cx| {
+                                let Some(next) = tab_key(&event.keystroke.key, index, count, false) else { return };
+                                window.focus(&key_focus[next], cx);
+                                on_key(&next, window, cx);
+                                cx.stop_propagation();
+                            })
                     })
                     .child(label)
             }))

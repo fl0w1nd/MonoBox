@@ -7,7 +7,6 @@ use app_state::format;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
@@ -153,16 +152,13 @@ impl ToolsView {
             "quality-runtime",
             QUALITY_RUNTIMES.map(|s| format!("{s} 秒")),
             self.runtime,
-            // The keyboard still reaches it while the test runs.
             cx.listener(|this, index: &usize, _, cx| {
-                if this.quality.as_ref().is_some_and(|q| q.get().running) {
-                    return;
-                }
                 this.runtime = *index;
                 cx.notify();
             }),
         )
-        .squared();
+        .squared()
+        .disabled(running);
         let switch = |id: &'static str, label: &'static str, on: bool, set: fn(&mut Self, bool)| {
             let view = cx.entity();
             TactileSwitch::new(id).checked(on).disabled(running).accessibility_label(label).on_click(move |on: &bool, _, cx| {
@@ -180,7 +176,7 @@ impl ToolsView {
             .child(section_header(AppIcon::Gauge, sky_color(), "网络质量", Some(button)))
             .child(setting_row("配置地址", control(text_input(&self.quality_url, cx).aria_label("配置地址").disabled(running).font_family(theme.mono_font_family.clone()).text_xs()), theme))
             .child(setting_row("出站", control(outbound), theme))
-            .child(setting_row("最长时间", inert(runtimes, running), theme))
+            .child(setting_row("最长时间", runtimes, theme))
             .child(setting_row("串行", switch("quality-serial", "串行", self.serial, |this, on| this.serial = on), theme))
             .child(setting_row("HTTP/3", switch("quality-http3", "HTTP/3", self.http3, |this, on| this.http3 = on), theme))
             .children(test.map(|t| quality_results(&t, theme)))
@@ -221,15 +217,6 @@ impl Render for ToolsView {
 
 fn control(element: impl IntoElement) -> Div {
     div().w(px(CONTROL_WIDTH)).child(element)
-}
-
-/// `element` faded, and closed to the pointer while `inert`.
-fn inert(element: impl IntoElement, inert: bool) -> Div {
-    div()
-        .relative()
-        .when(inert, |el| el.opacity(0.5))
-        .child(element)
-        .when(inert, |el| el.child(div().absolute().inset_0().occlude()))
 }
 
 /// Starts the test, or stops it while it runs.
@@ -282,9 +269,6 @@ fn outbound_picker(
     set: fn(&mut ToolsView, String),
 ) -> AnyElement {
     let label = if current.is_empty() { "默认".to_owned() } else { current.to_owned() };
-    if disabled {
-        return inert(picker::field("出站", AppIcon::Route, label, false, cx), true).into_any_element();
-    }
     let view = cx.entity();
     let field = move |open, cx: &App| picker::field("出站", AppIcon::Route, label, open, cx).into_any_element();
     Picker::new(id, field, move |value, _, cx| {
@@ -295,6 +279,7 @@ fn outbound_picker(
         })
     })
     .title("出站")
+    .disabled(disabled)
     .width(px(CONTROL_WIDTH))
     .selected(Some(current.to_owned()))
     .items(

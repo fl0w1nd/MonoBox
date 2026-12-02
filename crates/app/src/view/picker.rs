@@ -122,7 +122,8 @@ impl Picker {
         self
     }
 
-    /// Dimmed, and does not open: the trigger without its list.
+    /// Dimmed, and does not open: the trigger without its list, under a cover that takes the
+    /// pointer.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -139,7 +140,13 @@ impl RenderOnce for Picker {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let Picker { id, items, selected, width, title, trigger, on_pick, disabled } = self;
         if disabled {
-            return div().min_w_0().opacity(0.5).child(trigger(false, cx)).into_any_element();
+            return div()
+                .relative()
+                .min_w_0()
+                .opacity(0.5)
+                .child(trigger(false, cx))
+                .child(div().absolute().inset_0().occlude())
+                .into_any_element();
         }
         let surface_id = ElementId::from(SharedString::from(format!("{id:?}-surface")));
         Popover::new(id)
