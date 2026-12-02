@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use lifecycle::events::{NotRestored, SystemSetting};
 use lifecycle::supervisor::{
     ApiEndpoint, ApplyRequest, CoreLauncher, CoreProcess, CoreState, DnsMode, DownReason, Error, ExitInfo, FailureReason, Handle, Hooks, Overrides, Policy, Run,
     GuiSession, RunningCore, Status, Supervisor, Switches,
@@ -182,12 +183,14 @@ impl CoreProcess for FakeProcess {
     }
 }
 
+/// The downs seen, and what each next down fails to put back.
 #[derive(Clone, Default)]
-struct Downs(Arc<Mutex<Vec<(DownReason, u64)>>>);
+struct Downs(Arc<Mutex<Vec<(DownReason, u64)>>>, Arc<Mutex<Vec<NotRestored>>>);
 
 impl Hooks for Downs {
-    fn core_going_down(&mut self, reason: DownReason, invocation_id: u64) {
+    fn core_going_down(&mut self, reason: DownReason, invocation_id: u64) -> Vec<NotRestored> {
         self.0.lock().unwrap().push((reason, invocation_id));
+        self.1.lock().unwrap().clone()
     }
 }
 
@@ -895,7 +898,7 @@ async fn the_last_session_closing_during_a_start_lets_it_finish() {
 async fn stop_core_saves_both_switches_off_and_stops_the_core() {
     let mut h = Harness::new();
     let running = h.apply(proxy_on(run("ok"))).await.unwrap();
-    let status = h.handle.stop_core().await.unwrap();
+    let status = h.handle.stop_core().await.unwrap().status;
     assert_eq!((status.state, status.desired_switches, status.running.is_some()), (CoreState::Stopped, OFF, false));
     assert_eq!(status.switch_request_count, 2);
     assert!(!h.fake.live(core(&running).pid));
@@ -903,7 +906,7 @@ async fn stop_core_saves_both_switches_off_and_stops_the_core() {
     assert_eq!(h.saved(), Some(OFF));
 
     // Another StopCore runs the hooks again for the last core.
-    assert_eq!(h.handle.stop_core().await.unwrap().state, CoreState::Stopped);
+    assert_eq!(h.handle.stop_core().await.unwrap().status.state, CoreState::Stopped);
     assert_eq!(h.downs.take_with_generations(), [(DownReason::Stop, 1)]);
 
     // Nothing starts the core again but a switch: not a config alone, a new session or the
@@ -932,7 +935,7 @@ async fn stop_core_that_cannot_save_the_switches_changes_nothing() {
     assert_eq!(h.saved(), Some(PROXY));
 
     h.fix_saving();
-    assert_eq!(h.handle.stop_core().await.unwrap().desired_switches, OFF);
+    assert_eq!(h.handle.stop_core().await.unwrap().status.desired_switches, OFF);
     assert!(!h.fake.live(core(&running).pid));
 }
 
@@ -953,7 +956,7 @@ async fn stop_core_during_a_start_answers_once_the_core_is_down() {
     let h = Harness::new();
     h.handle.apply(proxy_on(run("slow-ready"))).await.unwrap();
     let starting = h.spawned(1).await;
-    let status = h.handle.stop_core().await.unwrap();
+    let status = h.handle.stop_core().await.unwrap().status;
     assert_eq!((status.state, status.desired_switches, status.running.is_some()), (CoreState::Stopped, OFF, false));
     assert!(!h.fake.live(starting));
     assert_eq!(h.downs.take(), [DownReason::Stop]);
@@ -1022,10 +1025,25 @@ async fn a_replacement_abandoned_before_its_spawn_restores_the_system_settings_b
     h.handle.apply(config(run("slow-check"))).await.unwrap();
     h.wait_status(|s| s.state == CoreState::CheckingConfig && s.running.is_none()).await;
     assert_eq!(h.downs.take(), [DownReason::Replace, DownReason::Stop], "restored while the next config is checked");
-    let status = h.handle.stop_core().await.unwrap();
+    let status = h.handle.stop_core().await.unwrap().status;
     assert_eq!(status.state, CoreState::Stopped);
     assert_eq!(h.fake.spawned(), 1);
     assert_eq!(h.downs.take(), [DownReason::Stop], "run again for the last core");
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_core_answers_with_what_its_hooks_failed_to_put_back() {
+    let h = Harness::new();
+    h.apply(proxy_on(run("ok"))).await.unwrap();
+    h.wait_state(|s| *s == CoreState::Running).await;
+    let failure = NotRestored { setting: SystemSetting::SystemDns, error: "SCDynamicStoreRemoveValue failed".into() };
+    *h.downs.1.lock().unwrap() = vec![failure.clone()];
+    let stopped = h.handle.stop_core().await.unwrap();
+    assert_eq!((stopped.status.state, stopped.not_restored), (CoreState::Stopped, vec![failure]));
+    // With no core, the hooks run again; this time they put everything back.
+    h.downs.1.lock().unwrap().clear();
+    assert_eq!(h.handle.stop_core().await.unwrap().not_restored, []);
+    assert_eq!(h.downs.take(), [DownReason::Stop, DownReason::Stop]);
 }
 
 #[tokio::test(start_paused = true)]

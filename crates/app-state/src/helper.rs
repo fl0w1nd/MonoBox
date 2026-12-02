@@ -506,13 +506,16 @@ async fn write(client: Option<Client>, command: Command) -> bool {
             let result = async {
                 let mut client = client.ok_or_else(not_connected)?;
                 let stopped = client.stop_core(Empty {}).await.map_err(rpc)?.into_inner();
-                if let Some(error) = stopped.system_proxy.map(|p| p.error).filter(|e| !e.is_empty()) {
-                    return Err(Error::new(ErrorKind::SystemProxyNotRestored, error));
+                // Each setting not put back also stays open in the event record.
+                if let Some(not_restored) = stopped.not_restored.into_iter().next() {
+                    let kind = match not_restored.setting() {
+                        proto::SystemSetting::SystemDns => ErrorKind::SystemDnsNotRestored,
+                        proto::SystemSetting::SystemProxy | proto::SystemSetting::Unspecified => ErrorKind::SystemProxyNotRestored,
+                    };
+                    return Err(Error::new(kind, not_restored.error));
                 }
+                #[cfg(windows)]
                 let status = stopped.status.unwrap_or_default();
-                if let Some(dns) = status.system_dns_failure.filter(|dns| dns.removing) {
-                    return Err(Error::new(ErrorKind::SystemDnsNotRestored, dns.error));
-                }
                 #[cfg(windows)]
                 if quit {
                     local_proxy.restore(status.invocation_id).await?;

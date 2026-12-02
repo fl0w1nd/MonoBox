@@ -109,7 +109,7 @@ fn list(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, events: &[Eve
 
 fn row(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, index: usize, event: &Event, now: i64, theme: &Theme) -> impl IntoElement {
     let when = event.when(now);
-    let detail = event.event.detail.clone();
+    let detail = event.detail();
     let details = Details {
         title: event.title().into(),
         reason: if detail.is_empty() { when.clone() } else { format!("{when}\n{detail}") }.into(),

@@ -90,15 +90,16 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_the_guis_config() {
     assert_eq!(status.state(), CoreState::Running);
     let first_core = status.pid;
 
-    // Without root the settings cannot be written: the state reports why, nothing is left over.
-    let mut states = client.watch_system_proxy(proto::Empty {}).await.unwrap().into_inner();
-    let state = loop {
-        let state = states.next().await.unwrap().unwrap();
-        if !state.error.is_empty() {
-            break state;
+    // Without root the settings cannot be written: the open event says why, nothing is left over.
+    let mut recorded = client.watch_events(proto::Empty {}).await.unwrap().into_inner();
+    let failed = loop {
+        let items = recorded.next().await.unwrap().unwrap().items;
+        if let Some(failed) = items.into_iter().find(|item| item.end_time_ms.is_none() && item.kind() == proto::EventKind::SystemProxyFailed) {
+            break failed;
         }
     };
-    assert!(state.error.contains("SCPreferencesLock"), "{state:?}");
+    assert_eq!(failed.operation(), proto::Operation::Apply);
+    assert!(failed.detail.contains("SCPreferencesLock"), "{failed:?}");
     assert!(!dir.path().join("state/proxy-journal.json").exists());
 
     let exit = terminate(helperd).await;
@@ -114,8 +115,9 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_the_guis_config() {
     // until a GUI opens a session and sends its config.
     let helperd = spawn_helperd(dir.path(), &core);
     let mut client = connect(dir.path()).await;
-    // The exit was clean; the proxy failure cleared when the core stopped, within its grace.
-    assert_eq!(recorded_kinds(&mut client).await, []);
+    // The exit was clean; the takeover failure ended when the core stopped, and is kept however
+    // short.
+    assert_eq!(recorded_kinds(&mut client).await, [proto::EventKind::SystemProxyFailed]);
     let _session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
     let waiting = settled(&mut client).await;
     assert_eq!(waiting.state(), CoreState::Stopped, "a session opening starts nothing");

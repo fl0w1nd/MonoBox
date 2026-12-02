@@ -13,7 +13,7 @@ use helper_api::proto::{self, CoreState};
 use helperd::core::SingBox;
 use helperd::service::HelperService;
 use helperd::uds::{incoming, listen};
-use lifecycle::events::{self, EventKind, EventLog};
+use lifecycle::events::{EventKind, EventLog};
 use lifecycle::proxy::Proxies;
 use lifecycle::service_settings::{Controller, Dict, NetworkService, SettingsStore, StoreError};
 use lifecycle::state_file::JsonFile;
@@ -65,23 +65,21 @@ fn uid() -> u32 {
 fn serve(dir: &Path, socket: &Path, owner: u32, binary: PathBuf) -> (Store, Handle) {
     let store = Store::default();
     store.0.lock().unwrap().insert("wifi".into(), Dict::new());
-    let proxy = SystemSettingsController::<Proxies, _, _>::new(Controller::new(store.clone(), JsonFile::new(dir.join("proxy-journal.json"))));
+    let record = EventLog::open(dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
+    let proxy = SystemSettingsController::<Proxies, _, _>::new(Controller::new(store.clone(), JsonFile::new(dir.join("proxy-journal.json"))), record.clone());
     let core = Supervisor::spawn(
         SingBox { binary, work_dir: dir.to_owned() },
-        proxy.hooks(),
+        (proxy.hooks(), record.clone()),
         Policy::default(),
         dir,
         dir.join("core"),
     );
     proxy.spawn(core.status());
-    let record = EventLog::open(dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
-    events::follow_core(record.clone(), core.status());
-    events::follow_system_proxy(record.clone(), proxy.state());
+    record.serving();
     let listener = listen(socket, owner).unwrap();
     let service = HelperService {
         core: core.clone(),
         proxy: Some(proxy.state()),
-        dns: None,
         executable_sha256: "build".into(),
         events: record.subscribe(),
     }
@@ -195,7 +193,7 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     eventually("proxy applied", || store.http_port() == Some(preferred.into())).await;
     let mut states = client.watch_system_proxy(proto::Empty {}).await.unwrap().into_inner();
     let state = states.next().await.unwrap().unwrap();
-    assert!(state.settled && !state.applied.is_empty() && state.error.is_empty(), "{state:?}");
+    assert!(state.settled && !state.applied.is_empty(), "{state:?}");
 
     // A config without its overrides comes back as InvalidArgument and changes nothing.
     let error = client.apply(proto::ApplyRequest { config_json: Some(profile(own)), ..Default::default() }).await.unwrap_err();
@@ -227,7 +225,7 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
 
     // StopCore (the GUI quitting) stops it again and saves both switches off.
     let reply = client.stop_core(proto::Empty {}).await.unwrap().into_inner();
-    assert_eq!(reply.system_proxy.as_ref().map(|p| p.error.as_str()), Some(""), "restored without error");
+    assert_eq!(reply.not_restored, [], "restored without error");
     let quit = reply.status.unwrap();
     assert_eq!(quit.state(), CoreState::Stopped);
     assert_eq!(quit.desired_switches, Some(proto::Switches::default()));
@@ -280,10 +278,19 @@ async fn a_core_exit_is_recorded_once_acknowledged() {
     while statuses.next().await.unwrap().unwrap().failure_reason() != proto::FailureReason::ExitedUnexpectedly {}
     client.reset_failed(proto::Empty {}).await.unwrap();
 
-    let items = tokio::time::timeout(Duration::from_secs(5), recorded.next()).await.unwrap().unwrap().unwrap().items;
+    let items = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let items = recorded.next().await.unwrap().unwrap().items;
+            if items.iter().all(|item| item.end_time_ms.is_some()) {
+                return items;
+            }
+        }
+    })
+    .await
+    .unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].kind(), proto::EventKind::CoreExitedUnexpectedly);
-    assert!(items[0].start_time_ms <= items[0].end_time_ms && !items[0].detail.is_empty(), "{:?}", items[0]);
+    assert!(items[0].end_time_ms.is_some_and(|end| items[0].start_time_ms <= end) && !items[0].detail.is_empty(), "{:?}", items[0]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

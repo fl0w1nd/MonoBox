@@ -25,7 +25,7 @@ struct Seen {
     /// StopCore fails with this message.
     stop_core_error: Arc<Mutex<Option<String>>>,
     /// StopCore leaves the system proxy with this error.
-    restore_error: Arc<Mutex<Option<String>>>,
+    not_restored: Arc<Mutex<Vec<proto::NotRestored>>>,
     /// While false, Apply waits.
     gate: Arc<watch::Sender<bool>>,
     /// The status with the switches helperd keeps.
@@ -68,7 +68,7 @@ impl Seen {
             writes: Default::default(),
             profile_ids: Default::default(),
             stop_core_error: Default::default(),
-            restore_error: Default::default(),
+            not_restored: Default::default(),
             gate: Arc::new(watch::channel(true).0),
             status: Arc::new(watch::channel(status).0),
             status_opens: Default::default(),
@@ -113,9 +113,9 @@ impl HelperRpc for Mock {
             status.state = proto::CoreState::Stopped.into();
             status.desired_switches = Some(proto::Switches::default());
         });
-        let error = self.seen.restore_error.lock().unwrap().clone().unwrap_or_default();
-        self.seen.proxy.send_replace(proto::SystemProxyState { error, ..Default::default() });
-        Ok(Response::new(proto::StopCoreReply { status: Some(self.seen.status.borrow().clone()), system_proxy: Some(self.seen.proxy.borrow().clone()) }))
+        self.seen.proxy.send_replace(proto::SystemProxyState::default());
+        let not_restored = self.seen.not_restored.lock().unwrap().clone();
+        Ok(Response::new(proto::StopCoreReply { status: Some(self.seen.status.borrow().clone()), not_restored }))
     }
     type WatchStatusStream = Stream_<proto::Status>;
     async fn watch_status(&self, _: Request<Empty>) -> Result<Response<Self::WatchStatusStream>, Status> {
@@ -342,7 +342,7 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     // Commands go through; helperd's errors come back as their message.
     helper.switch_on(Some(true), None, config("a")).await.unwrap();
     seen.status.send_modify(|status| status.state = proto::CoreState::Running.into());
-    seen.proxy.send_replace(proto::SystemProxyState { settled: true, applied: vec!["Wi-Fi".into()], ..Default::default() });
+    seen.proxy.send_replace(proto::SystemProxyState { settled: true, applied: vec!["Wi-Fi".into()] });
     assert_eq!(helper.working_directory().await.unwrap().size_bytes, 4096);
 
     // The switches are helperd's; the status and the proxy state follow them.
@@ -351,7 +351,7 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     until("switched on", || desired_switches(&helper) == Some(PROXY) && proxy_applied(&helper) == applied_proxy).await;
     // Its interruption record, while connected.
     until("record read", || events(&helper) == Some(0)).await;
-    let crash = proto::Event { kind: proto::EventKind::CoreExitedUnexpectedly.into(), start_time_ms: 1, end_time_ms: 2, ..Default::default() };
+    let crash = proto::Event { kind: proto::EventKind::CoreExitedUnexpectedly.into(), start_time_ms: 1, end_time_ms: Some(2), ..Default::default() };
     seen.events.send_replace(proto::Events { items: vec![crash] });
     until("record update", || events(&helper) == Some(1)).await;
     // helperd dies and comes back (launchd KeepAlive) with the switches it saved.
@@ -587,14 +587,17 @@ async fn nothing_is_sent_after_a_stop_core_succeeds() {
 async fn a_stop_that_leaves_the_system_proxy_or_dns_fails_and_can_be_tried_again() {
     let seen = Seen::new(PROXY);
     let (_dir, _helperd, helper) = connected(&seen).await;
-    *seen.restore_error.lock().unwrap() = Some("SCPreferencesCommitChanges failed".into());
+    let not_restored = |setting: proto::SystemSetting, error: &str| proto::NotRestored { setting: setting.into(), error: error.into() };
+    *seen.not_restored.lock().unwrap() = vec![
+        not_restored(proto::SystemSetting::SystemProxy, "SCPreferencesCommitChanges failed"),
+        not_restored(proto::SystemSetting::SystemDns, "SCDynamicStoreRemoveValue failed"),
+    ];
     let error = helper.stop_core().await.unwrap_err();
     assert_eq!((error.kind(), error.detail()), (&ErrorKind::SystemProxyNotRestored, Some("SCPreferencesCommitChanges failed")));
-    *seen.restore_error.lock().unwrap() = None;
-    seen.status.send_modify(|s| s.system_dns_failure = Some(proto::SystemDnsFailure { removing: true, error: "SCDynamicStoreRemoveValue failed".into() }));
-    assert_eq!(helper.stop_core().await.unwrap_err().kind(), &ErrorKind::SystemDnsNotRestored);
-    // A failure to set the system DNS does not outlive the core.
-    seen.status.send_modify(|s| s.system_dns_failure.as_mut().unwrap().removing = false);
+    seen.not_restored.lock().unwrap().remove(0);
+    let error = helper.stop_core().await.unwrap_err();
+    assert_eq!((error.kind(), error.detail()), (&ErrorKind::SystemDnsNotRestored, Some("SCDynamicStoreRemoveValue failed")));
+    seen.not_restored.lock().unwrap().clear();
     helper.stop_core().await.unwrap();
     assert_eq!(writes(&seen), [Write::StopCore, Write::StopCore, Write::StopCore]);
 }
@@ -618,7 +621,7 @@ async fn proxy_resubscribes(end: Result<(), Status>) {
     until("proxy resubscribed", || seen.proxy_opens.load(Ordering::SeqCst) == 2 && proxy_applied(&helper) == Some(0)).await;
     assert_eq!(connected_version(&helper).as_deref(), Some("1"));
     assert_eq!(seen.sessions.load(Ordering::SeqCst), 1);
-    seen.proxy.send_replace(proto::SystemProxyState { applied: vec!["Wi-Fi".into()], settled: true, ..Default::default() });
+    seen.proxy.send_replace(proto::SystemProxyState { applied: vec!["Wi-Fi".into()], settled: true });
     until("proxy update", || proxy_applied(&helper) == Some(1)).await;
 }
 

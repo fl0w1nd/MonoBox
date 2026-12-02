@@ -1,14 +1,15 @@
 //! The system DNS while the tun inbound is up: the core does not set it on macOS, so a default
 //! resolver pointing at the address the core answers DNS on is set for each core invocation
-//! and removed when that invocation goes down. Each is recorded once it succeeds; a failure is
-//! published and tried again with the next status, and every [`RECONCILE_INTERVAL`], until it
-//! succeeds or no longer applies.
+//! and removed when that invocation goes down. Each is recorded once it succeeds; a failure goes
+//! to the [`EventLog`] and is tried again with the next status, and every
+//! [`RECONCILE_INTERVAL`], until it succeeds or no longer applies.
 
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use crate::events::{Condition, EventKind, EventLog, NotRestored, Operation, SystemSetting};
 use crate::supervisor::{DnsMode, DownReason, Hooks, Status};
 use crate::system_setting::RECONCILE_INTERVAL;
 
@@ -16,14 +17,6 @@ use crate::system_setting::RECONCILE_INTERVAL;
 pub trait DefaultResolver: Send + 'static {
     fn set(&mut self, servers: &[String]) -> Result<(), String>;
     fn remove(&mut self) -> Result<(), String>;
-}
-
-/// The last attempt to set or remove the default resolver failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DnsFailure {
-    /// Removing failed: the default resolver points at a core that went down.
-    pub removing: bool,
-    pub error: String,
 }
 
 pub struct DnsConfigurationController<R> {
@@ -36,21 +29,16 @@ struct Inner<R> {
     set_for: Option<u64>,
     /// Highest invocation ID of a process that went down; never set for again.
     stopped: Option<u64>,
-    failure: watch::Sender<Option<DnsFailure>>,
+    record: EventLog,
 }
 
 impl<R: DefaultResolver> DnsConfigurationController<R> {
-    pub fn new(resolver: R) -> Self {
-        let (failure, _) = watch::channel(None);
-        Self { inner: Arc::new(Mutex::new(Inner { resolver, set_for: None, stopped: None, failure })) }
+    pub fn new(resolver: R, record: EventLog) -> Self {
+        Self { inner: Arc::new(Mutex::new(Inner { resolver, set_for: None, stopped: None, record })) }
     }
 
     pub fn hooks(&self) -> DnsHooks<R> {
         DnsHooks { inner: self.inner.clone() }
-    }
-
-    pub fn failure(&self) -> watch::Receiver<Option<DnsFailure>> {
-        self.inner.lock().unwrap().failure.subscribe()
     }
 
     /// Brings the resolver to what each status asks for, and every [`RECONCILE_INTERVAL`].
@@ -82,50 +70,49 @@ impl<R: DefaultResolver> Inner<R> {
         let live = !self.stopped.is_some_and(|stopped| invocation_id <= stopped);
         let tun = status.running.as_ref().and_then(|r| r.tun.as_ref()).filter(|tun| live && tun.dns_mode != DnsMode::Disabled && !tun.dns_address.is_empty());
         match tun {
-            Some(tun) if self.set_for != Some(invocation_id) => {
-                let result = self.resolver.set(&tun.dns_address);
-                if result.is_ok() {
+            Some(tun) if self.set_for != Some(invocation_id) => match self.resolver.set(&tun.dns_address) {
+                Ok(()) => {
                     self.set_for = Some(invocation_id);
+                    self.report(Operation::Apply, None);
+                    // The one key now holds this invocation's servers, whatever an earlier
+                    // removal left.
+                    self.report(Operation::Restore, None);
                 }
-                self.attempted(false, result, invocation_id);
-            }
-            Some(_) => {}
-            None => self.remove_stale(),
-        }
-    }
-
-    /// Removes the resolver if the invocation it was set for went down; with none set, a failure
-    /// to set one no longer applies.
-    fn remove_stale(&mut self) {
-        match self.set_for {
-            Some(set_for) if self.stopped.is_some_and(|stopped| set_for <= stopped) => {
-                let result = self.resolver.remove();
-                if result.is_ok() {
-                    self.set_for = None;
-                }
-                self.attempted(true, result, set_for);
-            }
+                Err(error) => self.report(Operation::Apply, Some(error)),
+            },
             Some(_) => {}
             None => {
-                self.failure.send_if_modified(|failure| failure.take().is_some());
+                self.remove_stale();
             }
         }
     }
 
-    /// Publishes the outcome; a failure is logged when it differs from the one published.
-    fn attempted(&self, removing: bool, result: Result<(), String>, invocation_id: u64) {
-        let next = result.err().map(|error| DnsFailure { removing, error });
-        self.failure.send_if_modified(|failure| {
-            if *failure == next {
-                return false;
+    /// Removes the resolver if the invocation it was set for went down, and returns the error
+    /// when that failed; with none set, a failure to set one no longer applies.
+    fn remove_stale(&mut self) -> Option<String> {
+        match self.set_for {
+            Some(set_for) if self.stopped.is_some_and(|stopped| set_for <= stopped) => match self.resolver.remove() {
+                Ok(()) => {
+                    self.set_for = None;
+                    self.report(Operation::Restore, None);
+                    None
+                }
+                Err(error) => {
+                    self.report(Operation::Restore, Some(error.clone()));
+                    Some(error)
+                }
+            },
+            Some(_) => None,
+            None => {
+                self.report(Operation::Apply, None);
+                None
             }
-            if let Some(next) = &next {
-                let operation = if removing { "removing" } else { "setting" };
-                tracing::error!(error = next.error, invocation_id, "{operation} the default resolver failed");
-            }
-            *failure = next;
-            true
-        });
+        }
+    }
+
+    /// Whether `operation` on the default resolver fails now, and with what error.
+    fn report(&self, operation: Operation, error: Option<String>) {
+        self.record.set(EventKind::SystemDnsFailed(operation), error.map(Condition::error));
     }
 }
 
@@ -135,10 +122,10 @@ pub struct DnsHooks<R> {
 
 /// Removes the resolver set for the invocation going down.
 impl<R: DefaultResolver> Hooks for DnsHooks<R> {
-    fn core_going_down(&mut self, _: DownReason, invocation_id: u64) {
+    fn core_going_down(&mut self, _: DownReason, invocation_id: u64) -> Vec<NotRestored> {
         let mut inner = self.inner.lock().unwrap();
         inner.stopped = inner.stopped.max(Some(invocation_id));
-        inner.remove_stale();
+        inner.remove_stale().map(|error| NotRestored { setting: SystemSetting::SystemDns, error }).into_iter().collect()
     }
 }
 
@@ -147,6 +134,28 @@ mod tests {
     use super::*;
     use crate::supervisor::{CoreState, TunFacts};
     use crate::supervisor::testing::status;
+
+    fn record() -> (tempfile::TempDir, EventLog) {
+        let dir = tempfile::tempdir().unwrap();
+        let record = EventLog::open(dir.path().join("events.json"), None);
+        (dir, record)
+    }
+
+    /// The default resolver's open failures.
+    fn failing(record: &EventLog) -> Vec<Operation> {
+        let mut failing: Vec<Operation> = record
+            .subscribe()
+            .borrow()
+            .iter()
+            .filter(|e| e.end_time_ms.is_none())
+            .filter_map(|e| match e.kind {
+                EventKind::SystemDnsFailed(operation) => Some(operation),
+                _ => None,
+            })
+            .collect();
+        failing.sort_by_key(|o| *o as u8);
+        failing
+    }
 
     /// Records `set` as its servers and `remove` as an empty list; fails both when `.1`.
     #[derive(Clone, Default)]
@@ -183,7 +192,8 @@ mod tests {
     async fn set_once_per_invocation_id_and_removed_before_it_goes_down() {
         let resolver = Resolver::default();
         let calls = resolver.0.clone();
-        let dns = DnsConfigurationController::new(resolver);
+        let (_dir, record) = record();
+        let dns = DnsConfigurationController::new(resolver, record.clone());
         let (tx, rx) = watch::channel(up(1));
         let task = dns.spawn(rx);
         settle().await;
@@ -207,7 +217,8 @@ mod tests {
     fn set_for_a_process_up_with_the_tun_inbound_answering_dns() {
         let resolver = Resolver::default();
         let calls = resolver.0.clone();
-        let dns = DnsConfigurationController::new(resolver);
+        let (_dir, record) = record();
+        let dns = DnsConfigurationController::new(resolver, record.clone());
         let mut inner = dns.inner.lock().unwrap();
         let mut s = up(1);
         s.state = CoreState::CheckingConfig;
@@ -228,34 +239,54 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_is_published_and_tried_again_until_it_succeeds() {
+    fn a_failure_is_recorded_and_tried_again_until_it_succeeds() {
         let resolver = Resolver(Arc::default(), true);
         let calls = resolver.0.clone();
-        let dns = DnsConfigurationController::new(resolver);
-        let failure = dns.failure();
+        let (_dir, record) = record();
+        let dns = DnsConfigurationController::new(resolver, record.clone());
         let mut inner = dns.inner.lock().unwrap();
         inner.reconcile(&up(1));
-        assert_eq!(*failure.borrow(), Some(DnsFailure { removing: false, error: "failed".into() }));
+        assert_eq!(failing(&record), [Operation::Apply]);
         inner.reconcile(&up(1));
         assert_eq!(calls.lock().unwrap().len(), 2, "set again");
         inner.resolver.1 = false;
         inner.reconcile(&up(1));
-        assert_eq!(*failure.borrow(), None);
+        assert_eq!(failing(&record), []);
         inner.reconcile(&up(1));
         assert_eq!(calls.lock().unwrap().len(), 3, "not set again once set");
 
         inner.resolver.1 = true;
         drop(inner);
-        dns.hooks().core_going_down(DownReason::Stop, 1);
-        assert_eq!(*failure.borrow(), Some(DnsFailure { removing: true, error: "failed".into() }));
+        let not_restored = dns.hooks().core_going_down(DownReason::Stop, 1);
+        assert_eq!(not_restored, [NotRestored { setting: SystemSetting::SystemDns, error: "failed".into() }]);
+        assert_eq!(failing(&record), [Operation::Restore]);
         let mut inner = dns.inner.lock().unwrap();
         inner.reconcile(&status(CoreState::Stopped, 1, None));
         assert_eq!(calls.lock().unwrap().len(), 5, "removed again");
         inner.resolver.1 = false;
         inner.reconcile(&status(CoreState::Stopped, 1, None));
-        assert_eq!(*failure.borrow(), None);
+        assert_eq!(failing(&record), []);
         inner.reconcile(&status(CoreState::Stopped, 1, None));
         assert_eq!(calls.lock().unwrap().len(), 6, "not removed again once removed");
+        drop(inner);
+        assert_eq!(dns.hooks().core_going_down(DownReason::Stop, 1), [], "nothing left to remove");
+        let ended: Vec<EventKind> = record.subscribe().borrow().iter().map(|e| e.kind).collect();
+        assert_eq!(ended, [EventKind::SystemDnsFailed(Operation::Restore), EventKind::SystemDnsFailed(Operation::Apply)], "both kept, however short");
+    }
+
+    #[test]
+    fn a_resolver_left_set_stays_failing_until_removed_or_set_over() {
+        let resolver = Resolver::default();
+        let (_dir, record) = record();
+        let dns = DnsConfigurationController::new(resolver, record.clone());
+        dns.inner.lock().unwrap().reconcile(&up(1));
+        dns.inner.lock().unwrap().resolver.1 = true;
+        dns.hooks().core_going_down(DownReason::Replace, 1);
+        dns.inner.lock().unwrap().reconcile(&up(2));
+        assert_eq!(failing(&record), [Operation::Apply, Operation::Restore], "the next invocation's set does not end the removal's failure");
+        dns.inner.lock().unwrap().resolver.1 = false;
+        dns.inner.lock().unwrap().reconcile(&up(2));
+        assert_eq!(failing(&record), [], "set over by the next invocation");
     }
 
     #[test]
@@ -263,18 +294,18 @@ mod tests {
         for gone in ["tun off", "stopped"] {
             let resolver = Resolver(Arc::default(), true);
             let calls = resolver.0.clone();
-            let dns = DnsConfigurationController::new(resolver);
-            let failure = dns.failure();
+            let (_dir, record) = record();
+            let dns = DnsConfigurationController::new(resolver, record.clone());
             dns.inner.lock().unwrap().reconcile(&up(1));
-            assert!(failure.borrow().is_some());
+            assert_eq!(failing(&record), [Operation::Apply]);
             match gone {
                 "tun off" => {
                     dns.hooks().core_going_down(DownReason::Replace, 1);
                     dns.inner.lock().unwrap().reconcile(&status(CoreState::Running, 2, Some(7890)));
                 }
-                _ => dns.hooks().core_going_down(DownReason::Stop, 1),
+                _ => assert_eq!(dns.hooks().core_going_down(DownReason::Stop, 1), []),
             }
-            assert_eq!(*failure.borrow(), None, "{gone}");
+            assert_eq!(failing(&record), [], "{gone}");
             assert_eq!(calls.lock().unwrap().len(), 1, "nothing to remove: {gone}");
         }
     }

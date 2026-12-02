@@ -174,7 +174,7 @@ async fn session_and_job_lifecycle(flags: u32) {
 
     // StopCore (the GUI quitting with a stop) stops it and saves both switches off.
     let reply = client.stop_core(proto::Empty {}).await.unwrap().into_inner();
-    assert_eq!(reply.system_proxy, None);
+    assert!(reply.not_restored.is_empty());
     let stopped = reply.status.unwrap();
     assert_eq!(stopped.state(), CoreState::Stopped);
     assert_eq!(stopped.desired_switches, Some(proto::Switches::default()));

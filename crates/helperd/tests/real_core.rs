@@ -13,6 +13,8 @@ use std::time::Duration;
 use helperd::core::SingBox;
 use lifecycle::supervisor::{ApiOverrides, Overrides};
 #[cfg(target_os = "macos")]
+use lifecycle::events::NotRestored;
+#[cfg(target_os = "macos")]
 use lifecycle::supervisor::{ApplyRequest, CoreState, DownReason, Hooks, Policy, Run, Status, Supervisor, Switches};
 use serde_json::json;
 
@@ -46,8 +48,9 @@ struct Downs(Arc<Mutex<Vec<DownReason>>>);
 
 #[cfg(target_os = "macos")]
 impl Hooks for Downs {
-    fn core_going_down(&mut self, reason: DownReason, _invocation_id: u64) {
+    fn core_going_down(&mut self, reason: DownReason, _invocation_id: u64) -> Vec<NotRestored> {
         self.0.lock().unwrap().push(reason);
+        Vec::new()
     }
 }
 

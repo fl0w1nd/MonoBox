@@ -1,7 +1,7 @@
 //! The user-session system proxy, following helperd's core status.
 
 use helper_api::proto;
-use lifecycle::events::{self, Event, EventLog};
+use lifecycle::events::{Event, EventLog};
 use lifecycle::service_settings::{JournalStore, SettingsStore};
 use lifecycle::supervisor::CoreState;
 use lifecycle::system_setting::{CoreStatus, RECONCILE_INTERVAL, SystemSettingsController};
@@ -44,8 +44,9 @@ impl LocalProxy {
         if let Err(error) = std::fs::create_dir_all(&dir) {
             tracing::error!(%error, "creating system proxy journal directory failed");
         }
-        let setting = SystemSettingsController::new(Controller::new(windows::WinInetStore, JsonFile::new(dir.join("proxy-journal.json"))));
-        Self::start(runtime, setting, EventLog::open(dir.join("events.json"), None), connection, state)
+        let record = EventLog::open(dir.join("events.json"), None);
+        let setting = SystemSettingsController::new(Controller::new(windows::WinInetStore, JsonFile::new(dir.join("proxy-journal.json"))), record.clone());
+        Self::start(runtime, setting, record, connection, state)
     }
 
     /// One task owns every write to the system proxy, in order: the restore of what a previous run
@@ -56,8 +57,8 @@ impl LocalProxy {
     /// core of that invocation and earlier ones as stopped until the connection ends.
     /// [`LocalProxy::restore_and_follow`] does the same without ending the task. On
     /// [`LocalProxy::leave`], once every handle is dropped, or once the connection ends, nothing
-    /// more is written and the system proxy stays as it is. Either way `setting`'s
-    /// problems are recorded in `record` until the end, then it is closed.
+    /// more is written and the system proxy stays as it is. Either way `record`, which `setting`
+    /// reports its problems to, is closed at the end.
     fn start<S, J>(
         runtime: &Handle,
         setting: SystemSettingsController<WinInet, S, J>,
@@ -72,7 +73,6 @@ impl LocalProxy {
         let (requests, mut requested) = mpsc::unbounded_channel();
         let recorded = record.clone();
         runtime.spawn(async move {
-            let recording = events::follow_system_proxy(recorded.clone(), setting.state());
             let states = setting.state();
             let publish = || {
                 let current = Some(proxy_state(&states.borrow()));
@@ -152,9 +152,6 @@ impl LocalProxy {
                     }
                 }
             };
-            recording.abort();
-            let _ = recording.await;
-            events::record_system_proxy(&recorded, &setting.state().borrow());
             recorded.close();
             publish();
             if let Some(reply) = reply {
@@ -164,7 +161,7 @@ impl LocalProxy {
         Self { requests, record }
     }
 
-    /// The ended events of the system proxy this process manages.
+    /// The events of the system proxy this process manages, open and ended.
     pub(crate) fn events(&self) -> watch::Receiver<Vec<Event>> {
         self.record.subscribe()
     }
@@ -201,7 +198,7 @@ impl LocalProxy {
 }
 
 fn proxy_state(state: &lifecycle::system_setting::SettingState) -> proto::SystemProxyState {
-    proto::SystemProxyState { applied: state.applied.clone(), error: state.error.clone().unwrap_or_default(), overwritten: state.overwritten.clone(), settled: state.settled }
+    proto::SystemProxyState { applied: state.applied.clone(), settled: state.settled }
 }
 
 /// What reconciling reads from helperd's status; `None` while it is unknown: not connected, or
@@ -240,6 +237,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use lifecycle::events::{EventKind, Operation};
     use lifecycle::service_settings::{Controller, Dict, NetworkService, StoreError};
     use lifecycle::state_file::JsonFile;
     use serde_json::json;
@@ -350,21 +348,25 @@ mod tests {
         Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)).enable(&ProxySpec { port: 2080 }).unwrap();
         let failing_store = FailingStore::new(&store);
         let (failing, reads) = (failing_store.failing.clone(), failing_store.reads.clone());
-        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(failing_store, JsonFile::new(&path)));
+        let record = EventLog::open(dir.path().join("events.json"), None);
+        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(failing_store, JsonFile::new(&path)), record.clone());
         let (_connection_tx, connection) = watch::channel(Connection::Unreachable("断开".into()));
-        let (state_tx, mut state) = watch::channel(None);
-        let local = LocalProxy::start(&Handle::current(), setting, EventLog::open(dir.path().join("events.json"), None), connection, state_tx);
-        tokio::time::timeout(Duration::from_secs(2), state.wait_for(|s| s.as_ref().is_some_and(|s| !s.error.is_empty()))).await.unwrap().unwrap();
+        let (state_tx, state) = watch::channel(None);
+        let local = LocalProxy::start(&Handle::current(), setting, record, connection, state_tx);
+        let mut events = local.events();
+        tokio::time::timeout(Duration::from_secs(2), events.wait_for(|e| failing_in(e) == [Operation::Restore])).await.unwrap().unwrap();
         assert!(path.exists());
         failing.store(false, Ordering::SeqCst);
-        tokio::time::timeout(Duration::from_secs(3), state.wait_for(|s| s.as_ref().is_some_and(|s| !s.settled && s.error.is_empty()))).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(3), events.wait_for(|e| failing_in(e).is_empty())).await.unwrap().unwrap();
+        assert!(!state.borrow().as_ref().unwrap().settled);
         assert_eq!(*store.0.lock().unwrap(), original);
         assert!(!path.exists());
         let restored_reads = reads.load(Ordering::SeqCst);
         tokio::time::sleep(Duration::from_millis(1100)).await;
         assert_eq!(reads.load(Ordering::SeqCst), restored_reads);
         local.restore(1).await.unwrap();
-        assert!(local.events().borrow().is_empty(), "a failure that cleared within its grace");
+        let kinds: Vec<EventKind> = local.events().borrow().iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, [EventKind::SystemProxyFailed(Operation::Restore)], "a failed restore is kept however short");
     }
 
     #[tokio::test]
@@ -378,10 +380,11 @@ mod tests {
         let failing_store = FailingStore::new(&store);
         let failing = failing_store.failing.clone();
         failing.store(false, Ordering::SeqCst);
-        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(failing_store, JsonFile::new(&path)));
+        let record = EventLog::open(dir.path().join("events.json"), None);
+        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(failing_store, JsonFile::new(&path)), record.clone());
         let (connection_tx, connection) = watch::channel(connected(proto::CoreState::Running, 1));
         let (state_tx, mut state) = watch::channel(None);
-        let local = LocalProxy::start(&Handle::current(), setting, EventLog::open(dir.path().join("events.json"), None), connection, state_tx);
+        let local = LocalProxy::start(&Handle::current(), setting, record, connection, state_tx);
         settled(&mut state, true).await;
         failing.store(true, Ordering::SeqCst);
         assert_eq!(local.restore(1).await.unwrap_err().kind(), &ErrorKind::SystemProxyNotRestored);
@@ -434,11 +437,12 @@ mod tests {
         Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)).enable(&ProxySpec { port: 2080 }).unwrap();
         let failing = FailingStore::new(&store);
         let reads = failing.reads.clone();
-        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(failing, JsonFile::new(&path)));
+        let record = EventLog::open(dir.path().join("events.json"), None);
+        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(failing, JsonFile::new(&path)), record.clone());
         let (connection_tx, connection) = watch::channel(Connection::Unreachable("断开".into()));
-        let (state_tx, mut state) = watch::channel(None);
-        let _local = LocalProxy::start(&Handle::current(), setting, EventLog::open(dir.path().join("events.json"), None), connection, state_tx);
-        state.wait_for(|s| s.as_ref().is_some_and(|s| !s.error.is_empty())).await.unwrap();
+        let (state_tx, _state) = watch::channel(None);
+        let local = LocalProxy::start(&Handle::current(), setting, record, connection, state_tx);
+        local.events().wait_for(|e| !failing_in(e).is_empty()).await.unwrap();
         let first = reads.load(Ordering::SeqCst);
         // Statuses arriving faster than the retry do not hold it off.
         for _ in 0..5 {
@@ -464,11 +468,12 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("proxy-journal.json");
             let store = Store(Arc::new(Mutex::new(Dict::new())));
-            let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)));
+            let events = dir.path().join("events.json");
+            let record = EventLog::open(events.clone(), None);
+            let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)), record.clone());
             let (connection_tx, connection) = watch::channel(connected(proto::CoreState::Running, 1));
             let (state_tx, mut state) = watch::channel(None);
-            let events = dir.path().join("events.json");
-            let local = LocalProxy::start(&Handle::current(), setting, EventLog::open(events.clone(), None), connection, state_tx);
+            let local = LocalProxy::start(&Handle::current(), setting, record, connection, state_tx);
             settled(&mut state, true).await;
             let Connection::Connected { mut status, version } = connected(proto::CoreState::Running, 2) else { unreachable!() };
             status.overrides.as_mut().unwrap().proxy_port = 3080;
@@ -492,19 +497,35 @@ mod tests {
         }
     }
 
+    /// The system proxy operations failing now.
+    fn failing_in(entries: &[Event]) -> Vec<Operation> {
+        entries
+            .iter()
+            .filter(|e| e.end_time_ms.is_none())
+            .filter_map(|e| match e.kind {
+                EventKind::SystemProxyFailed(operation) => Some(operation),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn overwritten_in(entries: &[Event]) -> Vec<String> {
+        entries.iter().find(|e| e.end_time_ms.is_none() && e.kind == EventKind::SystemProxyOverwritten).map(|e| e.services.clone()).unwrap_or_default()
+    }
+
     async fn settled(state: &mut watch::Receiver<Option<proto::SystemProxyState>>, expected: bool) {
-        let current = tokio::time::timeout(Duration::from_secs(2), state.wait_for(|s| s.as_ref().is_some_and(|s| s.settled == expected))).await.unwrap().unwrap();
-        assert!(current.as_ref().unwrap().error.is_empty());
+        tokio::time::timeout(Duration::from_secs(2), state.wait_for(|s| s.as_ref().is_some_and(|s| s.settled == expected))).await.unwrap().unwrap();
     }
 
     #[tokio::test]
     async fn initial_invalid_overrides_wait_for_a_valid_status() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store(Arc::new(Mutex::new(Dict::new())));
+        let record = EventLog::open(dir.path().join("events.json"), None);
         let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(
             store.clone(),
             JsonFile::new(dir.path().join("proxy-journal.json")),
-        ));
+        ), record.clone());
         let Connection::Connected {
             mut status,
             version,
@@ -515,7 +536,7 @@ mod tests {
         status.overrides.as_mut().unwrap().proxy_port = 65_536;
         let (connection_tx, connection) = watch::channel(Connection::Connected { status, version });
         let (state_tx, mut state) = watch::channel(None);
-        let local = LocalProxy::start(&Handle::current(), setting, EventLog::open(dir.path().join("events.json"), None), connection, state_tx);
+        let local = LocalProxy::start(&Handle::current(), setting, record, connection, state_tx);
         settled(&mut state, false).await;
         assert!(store.0.lock().unwrap().is_empty());
         connection_tx.send_replace(connected(proto::CoreState::Running, 2));
@@ -536,10 +557,11 @@ mod tests {
         // What a previous run left, changed since by another program.
         Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)).enable(&ProxySpec { port: 2080 }).unwrap();
         changed_by_another_program();
-        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)));
+        let record = EventLog::open(dir.path().join("events.json"), None);
+        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)), record.clone());
         let (connection_tx, connection) = watch::channel(Connection::Connecting);
         let (state_tx, mut state) = watch::channel(None);
-        let local = LocalProxy::start(&Handle::current(), setting, EventLog::open(dir.path().join("events.json"), None), connection, state_tx);
+        let local = LocalProxy::start(&Handle::current(), setting, record, connection, state_tx);
         settled(&mut state, false).await;
         assert_eq!(*store.0.lock().unwrap(), original);
         assert!(!path.exists());
@@ -555,17 +577,17 @@ mod tests {
             settled(&mut state, true).await;
             changed_by_another_program();
             connection_tx.send_replace(running(1));
-            tokio::time::timeout(Duration::from_secs(2), state.wait_for(|s| s.as_ref().is_some_and(|s| s.overwritten == ["局域网"]))).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(2), local.events().wait_for(|e| overwritten_in(e) == ["局域网"])).await.unwrap().unwrap();
             // Not connected: the status is unknown and nothing is written or restored.
             connection_tx.send_replace(Connection::Unreachable("断开".into()));
             tokio::time::sleep(Duration::from_millis(200)).await;
-            assert_eq!(state.borrow().as_ref().unwrap().overwritten, ["局域网"]);
+            assert_eq!(overwritten_in(&local.events().borrow()), ["局域网"]);
             assert_eq!(store.0.lock().unwrap()["server"], "other:80");
             assert!(path.exists());
             connection_tx.send_replace(end);
             settled(&mut state, false).await;
             assert_eq!(*store.0.lock().unwrap(), original);
-            assert!(state.borrow().as_ref().unwrap().overwritten.is_empty());
+            assert!(overwritten_in(&local.events().borrow()).is_empty());
             assert!(!path.exists());
         }
 
@@ -590,10 +612,11 @@ mod tests {
         let failing_store = FailingStore::new(&store);
         let failing = failing_store.failing.clone();
         failing.store(false, Ordering::SeqCst);
-        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(failing_store, JsonFile::new(&path)));
+        let record = EventLog::open(dir.path().join("events.json"), None);
+        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(failing_store, JsonFile::new(&path)), record.clone());
         let (connection_tx, connection) = watch::channel(connected(proto::CoreState::Running, 1));
         let (state_tx, mut state) = watch::channel(None);
-        let local = LocalProxy::start(&Handle::current(), setting, EventLog::open(dir.path().join("events.json"), None), connection, state_tx);
+        let local = LocalProxy::start(&Handle::current(), setting, record, connection, state_tx);
         settled(&mut state, true).await;
 
         // Connected: the core of invocation 1 is down, and a status of it still queued restores.
@@ -637,10 +660,11 @@ mod tests {
         let store = Store(Arc::new(Mutex::new(original.clone())));
         let mut stale = Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path));
         stale.enable(&ProxySpec { port: 1111 }).unwrap();
-        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)));
+        let record = EventLog::open(dir.path().join("events.json"), None);
+        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)), record.clone());
         let (connection_tx, connection) = watch::channel(Connection::Connecting);
         let (state_tx, mut state) = watch::channel(None);
-        let local = LocalProxy::start(&Handle::current(), setting, EventLog::open(dir.path().join("events.json"), None), connection, state_tx);
+        let local = LocalProxy::start(&Handle::current(), setting, record, connection, state_tx);
         settled(&mut state, false).await;
         assert_eq!(*store.0.lock().unwrap(), original);
         assert!(!path.exists());

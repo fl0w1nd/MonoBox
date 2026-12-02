@@ -40,6 +40,7 @@ use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep, sleep_until};
 
+use crate::events::NotRestored;
 use crate::state_file::{JsonFile, SaveError};
 
 /// How a core process ended.
@@ -82,20 +83,40 @@ pub trait CoreProcess: Send + 'static {
 /// a StopCore with none running. `invocation_id` identifies the process going down; a later start
 /// always has a higher one.
 pub trait Hooks: Send + 'static {
-    fn core_going_down(&mut self, reason: DownReason, invocation_id: u64);
+    /// Puts back what follows the invocation going down; returns the settings it failed to.
+    fn core_going_down(&mut self, reason: DownReason, invocation_id: u64) -> Vec<NotRestored>;
+
+    /// Each status as it is published, in order.
+    fn published(&self, _: &Status) {}
 }
 
 /// None: nothing in the system follows the core.
 impl Hooks for () {
-    fn core_going_down(&mut self, _: DownReason, _: u64) {}
+    fn core_going_down(&mut self, _: DownReason, _: u64) -> Vec<NotRestored> {
+        Vec::new()
+    }
 }
 
 /// Both, in order.
 impl<A: Hooks, B: Hooks> Hooks for (A, B) {
-    fn core_going_down(&mut self, reason: DownReason, invocation_id: u64) {
-        self.0.core_going_down(reason, invocation_id);
-        self.1.core_going_down(reason, invocation_id);
+    fn core_going_down(&mut self, reason: DownReason, invocation_id: u64) -> Vec<NotRestored> {
+        let mut not_restored = self.0.core_going_down(reason, invocation_id);
+        not_restored.extend(self.1.core_going_down(reason, invocation_id));
+        not_restored
     }
+
+    fn published(&self, status: &Status) {
+        self.0.published(status);
+        self.1.published(status);
+    }
+}
+
+/// How a StopCore ended: the status once the core is down, and what the hooks that ran for it
+/// failed to put back.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stopped {
+    pub status: Status,
+    pub not_restored: Vec<NotRestored>,
 }
 
 /// Why a process goes down. `Replace`: another process follows at once; the others end it.
@@ -263,7 +284,7 @@ enum Command {
     Apply { request: ApplyRequest, reply: oneshot::Sender<Result<(), Error>> },
     ResetFailed { reply: oneshot::Sender<Status> },
     /// Saves both switches off and stops the core (the GUI quitting).
-    StopCore { reply: oneshot::Sender<Result<Status, Error>> },
+    StopCore { reply: oneshot::Sender<Result<Stopped, Error>> },
     /// Whether the owner is present: at the console on macOS, in an active session on Windows.
     UserSessionActive(bool),
     Shutdown { reply: oneshot::Sender<()> },
@@ -309,7 +330,7 @@ impl Handle {
     /// Saves both switches off and stops the core, for the GUI quitting. Resolves once the core is
     /// down and the hooks ran, for the last core when none was running. A start in progress ends.
     /// [`Error::StateWriteFailed`] when the switches cannot be saved; then nothing changes.
-    pub async fn stop_core(&self) -> Result<Status, Error> {
+    pub async fn stop_core(&self) -> Result<Stopped, Error> {
         self.call(|reply| Command::StopCore { reply }).await?
     }
 
@@ -394,7 +415,9 @@ pub struct Supervisor<L: CoreLauncher, H> {
     /// acknowledged since.
     failed: bool,
     /// StopCore calls answered once the core is down.
-    stop_core_replies: Vec<oneshot::Sender<Result<Status, Error>>>,
+    stop_core_replies: Vec<oneshot::Sender<Result<Stopped, Error>>>,
+    /// What the hooks failed to put back the last time they ran.
+    not_restored: Vec<NotRestored>,
     /// The working directory clear done and answered once the core is down.
     clear_work_dir_reply: Option<oneshot::Sender<Result<u64, Error>>>,
     /// The hooks ran since the first StopCore not answered yet arrived.
@@ -444,6 +467,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             running: None,
             failed: false,
             stop_core_replies: Vec::new(),
+            not_restored: Vec::new(),
             clear_work_dir_reply: None,
             down_since_stop_core: false,
             closing: false,
@@ -610,7 +634,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             self.settle(stopped);
         }
         for reply in self.stop_core_replies.drain(..) {
-            let _ = reply.send(Ok(self.status.borrow().clone()));
+            let _ = reply.send(Ok(Stopped { status: self.status.borrow().clone(), not_restored: self.not_restored.clone() }));
         }
         // Both switches are off since the clear was accepted, and no command is taken until here,
         // so the core is down.
@@ -903,7 +927,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
     fn down(&mut self, reason: DownReason) {
         self.down_since_stop_core = true;
         let invocation_id = self.status.borrow().invocation_id;
-        self.hooks.core_going_down(reason, invocation_id);
+        self.not_restored = self.hooks.core_going_down(reason, invocation_id);
     }
 
     fn set(&self, change: impl FnOnce(&mut Status)) {
@@ -920,6 +944,8 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 s.running.is_some(),
             );
         });
+        let status = self.status.borrow().clone();
+        self.hooks.published(&status);
     }
 }
 

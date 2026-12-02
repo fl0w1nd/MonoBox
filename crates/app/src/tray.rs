@@ -15,6 +15,7 @@ use std::collections::HashMap;
 #[cfg(target_os = "macos")]
 use std::sync::{Arc, Mutex};
 
+use app_state::events::Switch;
 use app_state::tray::{self as spec, Action, IconState};
 #[cfg(target_os = "macos")]
 use app_state::tray::Entry;
@@ -272,8 +273,9 @@ impl Model {
             version: version.as_deref(),
             can_switch: self.connected(),
             system_proxy: self.system_proxy_on(),
-            system_proxy_note: self.system_proxy_status().note(),
+            system_proxy_note: self.events.problems(Switch::SystemProxy).note(),
             tun: self.tun_on(),
+            tun_note: self.events.problems(Switch::Tun).note(),
             runtime: &self.runtime,
             profiles: &self.list,
             can_switch_profile: !self.is_starting_or_running(),

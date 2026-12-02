@@ -18,9 +18,11 @@ pub struct Input<'a> {
     /// helperd is connected: the switches can change.
     pub can_switch: bool,
     pub system_proxy: bool,
-    /// The system proxy's problem in a few words (`proxy_switch::SystemProxyStatus::note`).
+    /// The system proxy's problems in a few words ([`crate::events::Problems::note`]).
     pub system_proxy_note: Option<&'static str>,
     pub tun: bool,
+    /// The tun switch's problems in a few words.
+    pub tun_note: Option<&'static str>,
     /// Traffic, modes and groups of the running core; empty while none runs.
     pub runtime: &'a Snapshot,
     pub profiles: &'a [Profile],
@@ -229,7 +231,11 @@ pub fn menu(input: &Input) -> Vec<Entry> {
         None => "系统代理".into(),
     };
     entries.push(Entry::Switch(button(proxy_label, input.can_switch, Action::SystemProxy(!input.system_proxy)).checked(input.system_proxy).icon(Icon::SystemProxy)));
-    entries.push(Entry::Switch(button("虚拟网卡", input.can_switch, Action::Tun(!input.tun)).checked(input.tun).icon(Icon::Tun)));
+    let tun_label = match input.tun_note {
+        Some(note) => format!("虚拟网卡 · {note}"),
+        None => "虚拟网卡".into(),
+    };
+    entries.push(Entry::Switch(button(tun_label, input.can_switch, Action::Tun(!input.tun)).checked(input.tun).icon(Icon::Tun)));
     if let Some(modes) = &runtime.modes {
         entries.push(Entry::Choice(Choice {
             label: "出站模式".into(),
@@ -296,8 +302,8 @@ pub fn same_shape(a: &[Entry], b: &[Entry]) -> bool {
 }
 
 /// The tray icon: the logo bright while the core runs, dimmed otherwise, and marked while
-/// something needs the user: the core failed, helperd is unreachable or another build, or the
-/// system proxy has a problem.
+/// something needs the user: the core failed, helperd is unreachable or another build, or a
+/// switch has a problem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IconState {
     pub running: bool,
@@ -305,8 +311,8 @@ pub struct IconState {
 }
 
 impl IconState {
-    pub fn new(health: Health, running: bool, proxy_problem: bool) -> Self {
-        Self { running, attention: health == Health::Failed || proxy_problem }
+    pub fn new(health: Health, running: bool, switch_problem: bool) -> Self {
+        Self { running, attention: health == Health::Failed || switch_problem }
     }
 }
 
@@ -461,6 +467,7 @@ mod tests {
             system_proxy: true,
             system_proxy_note: None,
             tun: false,
+            tun_note: None,
             runtime,
             profiles,
             can_switch_profile: true,
@@ -545,6 +552,9 @@ mod tests {
         assert!(same_shape(&menu, &noted));
         let tun = switch(&menu, "虚拟网卡");
         assert_eq!((tun.checked, &tun.action), (Some(false), &Some(Action::Tun(true))));
+        let noted = super::menu(&Input { tun_note: Some("出错"), ..input(&runtime, &profiles) });
+        assert_eq!(switch(&noted, "虚拟网卡 · 出错").action, Some(Action::Tun(true)));
+        assert!(same_shape(&menu, &noted));
         assert_eq!(item(&menu, "复制终端代理命令").action, Some(Action::CopyProxyCommand(7890)));
         let close = item(&menu, "断开所有连接");
         assert_eq!((close.enabled, close.badge.as_deref()), (true, Some("6 活跃")));
@@ -773,7 +783,7 @@ mod tests {
     }
 
     #[test]
-    fn the_icon_is_marked_for_a_failure_or_a_proxy_problem() {
+    fn the_icon_is_marked_for_a_failure_or_a_switch_problem() {
         assert_eq!(IconState::new(Health::Running, true, false), IconState { running: true, attention: false });
         assert_eq!(IconState::new(Health::Idle, false, false), IconState { running: false, attention: false });
         assert_eq!(IconState::new(Health::Failed, false, false), IconState { running: false, attention: true });

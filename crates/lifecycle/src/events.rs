@@ -1,10 +1,11 @@
 //! Events of what the switches ask for that the user did not cause: from when a condition
 //! began to when it ended, kept in a file across restarts, newest first.
 //!
-//! Sources report whether a condition holds ([`EventLog::set`]); the record opens an entry when one
-//! begins, updates its detail while it holds and closes it when it ends. An entry still open when
-//! the record closes, or when the next process opens the file, ends then. A record opened over a
-//! file whose process did not close it can add an entry for that exit.
+//! Sources report whether a condition holds ([`EventLog::set`]) as it changes; the record opens an
+//! entry when one begins, updates its detail while it holds and closes it when it ends. Open
+//! entries are the problems that hold now, ended ones the history; subscribers get both. An entry
+//! still open when the record closes, or when the next process opens the file, ends then. A record
+//! opened over a file whose process did not close it while serving adds an entry for that exit.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -14,34 +15,64 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::state_file::JsonFile;
-use crate::supervisor::{CoreState, Status};
-use crate::system_setting::SettingState;
+use crate::supervisor::{CoreState, DownReason, Hooks, Status};
 
 /// Entries kept; the oldest ended ones are dropped.
 pub const MAX_ENTRIES: usize = 100;
+
+/// What was done to a system setting when it failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Operation {
+    /// Putting ours in place for the running core.
+    Apply,
+    /// Checking ours stays in place while the core runs.
+    Keep,
+    /// Putting back what was there before ours.
+    Restore,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
     /// The core exited on its own; until the failure was acknowledged or a start was tried.
     CoreExitedUnexpectedly,
-    /// The previous helperd process ended without closing its record; a point in time.
+    /// The previous helperd process ended while serving without closing its record; a point in
+    /// time.
     HelperExitedUnexpectedly,
     /// Another program changed the system proxy on services ours was on.
     SystemProxyOverwritten,
-    /// Applying, keeping or restoring the system proxy failed.
-    SystemProxyFailed,
+    /// The system proxy operation failed, until it succeeds or no longer applies.
+    SystemProxyFailed(Operation),
+    /// Setting (`Apply`) or removing (`Restore`) the default resolver failed (macOS), until it
+    /// succeeds or no longer applies.
+    SystemDnsFailed(Operation),
 }
 
 impl EventKind {
-    /// Entries that end sooner are dropped: the condition cleared up on its own before anything
-    /// depended on it.
+    /// Entries that end sooner are dropped: what another program changed was put right, or
+    /// checking went through again, before anything depended on it. Failures to apply or restore
+    /// are kept however short.
     pub fn grace(self) -> Duration {
         match self {
-            Self::SystemProxyFailed | Self::SystemProxyOverwritten => Duration::from_secs(10),
-            Self::CoreExitedUnexpectedly | Self::HelperExitedUnexpectedly => Duration::ZERO,
+            Self::SystemProxyOverwritten | Self::SystemProxyFailed(Operation::Keep) | Self::SystemDnsFailed(Operation::Keep) => Duration::from_secs(10),
+            Self::CoreExitedUnexpectedly | Self::HelperExitedUnexpectedly | Self::SystemProxyFailed(_) | Self::SystemDnsFailed(_) => Duration::ZERO,
         }
     }
+}
+
+/// A system setting helperd or the GUI keeps in place for the switches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemSetting {
+    SystemProxy,
+    SystemDns,
+}
+
+/// A setting a stop failed to put back, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotRestored {
+    pub setting: SystemSetting,
+    pub error: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,22 +83,36 @@ pub struct Event {
     pub start_time_ms: i64,
     /// Unix ms; `None` while the condition holds.
     pub end_time_ms: Option<i64>,
-    /// How it ended (core), the services (overwritten), the error (failed).
+    /// How it ended (core), the error (failed).
     pub detail: String,
+    /// The services another program changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<String>,
     /// An excerpt of the core's stdout and stderr.
     pub process_output_excerpt: Option<String>,
 }
 
 /// A condition that holds, as a source reports it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Condition {
     pub detail: String,
+    pub services: Vec<String>,
     pub process_output_excerpt: Option<String>,
+}
+
+impl Condition {
+    pub fn error(error: impl Into<String>) -> Self {
+        Self { detail: error.into(), ..Default::default() }
+    }
+
+    pub fn services(services: Vec<String>) -> Self {
+        Self { services, ..Default::default() }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Saved {
-    /// Whether the previous process closed the event log cleanly.
+    /// Whether the previous process, once serving, closed the event log cleanly.
     clean_shutdown: bool,
     entries: Vec<Event>,
 }
@@ -86,8 +131,9 @@ struct Inner {
 
 impl EventLog {
     /// Opens the record at `path`, ending entries a previous process left open; if that process
-    /// did not close the record, adds an `unclean_exit` entry. An unreadable file is logged and
-    /// replaced.
+    /// did not close the record while serving, adds an `unclean_exit` entry. An unreadable file
+    /// is logged and replaced. Until [`serving`](Self::serving), ending without closing does not
+    /// count as unclean.
     pub fn open(path: impl Into<PathBuf>, unclean_exit: Option<EventKind>) -> Self {
         Self::open_at(path, unclean_exit, now())
     }
@@ -105,15 +151,23 @@ impl EventLog {
             entry.end_time_ms = Some(now);
         }
         let unclosed = !saved.clean_shutdown;
-        saved.clean_shutdown = false;
+        saved.clean_shutdown = true;
         let (entries, _) = watch::channel(Vec::new());
         let mut inner = Inner { file, saved, entries };
         if let Some(kind) = unclean_exit.filter(|_| unclosed) {
             tracing::warn!(?kind, "the previous process did not close the event log");
-            inner.push(kind, now, Some(now), Condition { detail: String::new(), process_output_excerpt: None });
+            inner.push(kind, now, Some(now), Condition::default());
         }
         inner.save();
         Self { inner: Arc::new(Mutex::new(inner)) }
+    }
+
+    /// Marks the record open for serving: from here on, ending without [`close`](Self::close)
+    /// is an unclean exit.
+    pub fn serving(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.saved.clean_shutdown = false;
+        inner.save();
     }
 
     /// Reports whether `kind`'s condition holds now.
@@ -127,15 +181,17 @@ impl EventLog {
         match (open, condition) {
             (None, None) => return,
             (None, Some(condition)) => {
-                tracing::warn!(?kind, detail = condition.detail, "event began");
+                tracing::warn!(?kind, detail = condition.detail, services = ?condition.services, "event began");
                 inner.push(kind, now, None, condition);
             }
             (Some(index), Some(condition)) => {
                 let entry = &mut inner.saved.entries[index];
-                if entry.detail == condition.detail && entry.process_output_excerpt == condition.process_output_excerpt {
+                if entry.detail == condition.detail && entry.services == condition.services && entry.process_output_excerpt == condition.process_output_excerpt {
                     return;
                 }
+                tracing::warn!(?kind, detail = condition.detail, services = ?condition.services, "event changed");
                 entry.detail = condition.detail;
+                entry.services = condition.services;
                 entry.process_output_excerpt = condition.process_output_excerpt;
             }
             (Some(index), None) => {
@@ -163,7 +219,7 @@ impl EventLog {
         inner.save();
     }
 
-    /// Ended entries, newest first, then every change.
+    /// Every entry, open and ended, newest first, then every change.
     pub fn subscribe(&self) -> watch::Receiver<Vec<Event>> {
         self.inner.lock().unwrap().entries.subscribe()
     }
@@ -172,7 +228,8 @@ impl EventLog {
 impl Inner {
     fn push(&mut self, kind: EventKind, start_time_ms: i64, end_time_ms: Option<i64>, condition: Condition) {
         let id = self.saved.entries.iter().map(|entry| entry.id + 1).max().unwrap_or(0);
-        self.saved.entries.insert(0, Event { id, kind, start_time_ms, end_time_ms, detail: condition.detail, process_output_excerpt: condition.process_output_excerpt });
+        let Condition { detail, services, process_output_excerpt } = condition;
+        self.saved.entries.insert(0, Event { id, kind, start_time_ms, end_time_ms, detail, services, process_output_excerpt });
         // Open entries stay whatever their age; the ones that ended first go.
         while self.saved.entries.len() > MAX_ENTRIES {
             let first_ended = self.saved.entries.iter().enumerate().filter_map(|(index, entry)| Some((entry.end_time_ms?, index))).min();
@@ -185,10 +242,12 @@ impl Inner {
         if let Err(error) = self.file.save(&self.saved) {
             tracing::error!(%error, "writing the event log failed");
         }
-        let ended: Vec<Event> = self.saved.entries.iter().filter(|entry| entry.end_time_ms.is_some()).cloned().collect();
+        let entries = &self.saved.entries;
         self.entries.send_if_modified(|current| {
-            let changed = *current != ended;
-            *current = ended;
+            let changed = current != entries;
+            if changed {
+                current.clone_from(entries);
+            }
             changed
         });
     }
@@ -198,54 +257,21 @@ impl Inner {
 pub fn core_exited_unexpectedly(status: &Status) -> Option<Condition> {
     (status.state == CoreState::Failed && status.failure_reason == Some(crate::supervisor::FailureReason::ExitedUnexpectedly)).then(|| Condition {
         detail: status.last_error.clone().unwrap_or_default(),
+        services: Vec::new(),
         process_output_excerpt: status.last_exit.as_ref().map(|exit| exit.process_output_excerpt.clone()).filter(|tail| !tail.is_empty()),
     })
 }
 
-/// Services whose system proxy another program changed.
-pub fn system_proxy_overwritten(state: &SettingState) -> Option<Condition> {
-    (!state.overwritten.is_empty()).then(|| Condition { detail: state.overwritten.join(", "), process_output_excerpt: None })
-}
+/// Records the core's exits from every status the supervisor publishes, in order, so one
+/// acknowledged right away is not missed.
+impl Hooks for EventLog {
+    fn core_going_down(&mut self, _: DownReason, _: u64) -> Vec<NotRestored> {
+        Vec::new()
+    }
 
-/// The latest system proxy failure, while it stands.
-pub fn system_proxy_failed(state: &SettingState) -> Option<Condition> {
-    state.error.clone().map(|detail| Condition { detail, process_output_excerpt: None })
-}
-
-/// Records the core's exit condition in `status`; also for the final status before closing.
-pub fn record_core(record: &EventLog, status: &Status) {
-    record.set(EventKind::CoreExitedUnexpectedly, core_exited_unexpectedly(status));
-}
-
-/// Records the system proxy conditions in `state`; also for the state after the final restore.
-pub fn record_system_proxy(record: &EventLog, state: &SettingState) {
-    record.set(EventKind::SystemProxyOverwritten, system_proxy_overwritten(state));
-    record.set(EventKind::SystemProxyFailed, system_proxy_failed(state));
-}
-
-/// Records the core's exits until `status` closes.
-pub fn follow_core(record: EventLog, mut status: watch::Receiver<Status>) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            record_core(&record, &status.borrow_and_update());
-            if status.changed().await.is_err() {
-                return;
-            }
-        }
-    })
-}
-
-/// Records system proxy problems until `state` closes.
-pub fn follow_system_proxy(record: EventLog, mut state: watch::Receiver<SettingState>) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            let current = state.borrow_and_update().clone();
-            record_system_proxy(&record, &current);
-            if state.changed().await.is_err() {
-                return;
-            }
-        }
-    })
+    fn published(&self, status: &Status) {
+        self.set(EventKind::CoreExitedUnexpectedly, core_exited_unexpectedly(status));
+    }
 }
 
 fn now() -> i64 {
@@ -258,80 +284,105 @@ mod tests {
     use crate::supervisor::ExitInfo;
     use crate::supervisor::testing::status;
 
+    const FAILED: EventKind = EventKind::SystemProxyFailed(Operation::Apply);
+
     fn condition(detail: &str) -> Option<Condition> {
-        Some(Condition { detail: detail.into(), process_output_excerpt: None })
+        Some(Condition::error(detail))
     }
 
     fn ended(record: &EventLog) -> Vec<(EventKind, i64, Option<i64>, String)> {
-        record.subscribe().borrow().iter().map(|e| (e.kind, e.start_time_ms, e.end_time_ms, e.detail.clone())).collect()
+        record.subscribe().borrow().iter().filter(|e| e.end_time_ms.is_some()).map(|e| (e.kind, e.start_time_ms, e.end_time_ms, e.detail.clone())).collect()
+    }
+
+    fn open(record: &EventLog) -> Vec<(EventKind, String)> {
+        record.subscribe().borrow().iter().filter(|e| e.end_time_ms.is_none()).map(|e| (e.kind, e.detail.clone())).collect()
     }
 
     #[test]
-    fn an_entry_lists_once_its_condition_ends_with_the_last_detail() {
+    fn an_entry_is_open_while_its_condition_holds_and_ends_with_the_last_detail() {
         let dir = tempfile::tempdir().unwrap();
         let record = EventLog::open_at(dir.path().join("events.json"), None, 0);
-        record.set_at(EventKind::SystemProxyOverwritten, condition("Wi-Fi"), 1_000);
-        record.set_at(EventKind::SystemProxyOverwritten, condition("Wi-Fi, Ethernet"), 2_000);
+        record.set_at(EventKind::SystemProxyOverwritten, Some(Condition::services(vec!["Wi-Fi".into()])), 1_000);
+        record.set_at(EventKind::SystemProxyOverwritten, Some(Condition::services(vec!["Wi-Fi".into(), "Ethernet".into()])), 2_000);
         assert!(ended(&record).is_empty());
+        assert_eq!(record.subscribe().borrow()[0].services, ["Wi-Fi", "Ethernet"]);
         record.set_at(EventKind::SystemProxyOverwritten, None, 60_000);
         record.set_at(EventKind::SystemProxyOverwritten, None, 70_000);
-        assert_eq!(ended(&record), [(EventKind::SystemProxyOverwritten, 1_000, Some(60_000), "Wi-Fi, Ethernet".into())]);
+        assert!(open(&record).is_empty());
+        assert_eq!(ended(&record), [(EventKind::SystemProxyOverwritten, 1_000, Some(60_000), String::new())]);
     }
 
     #[test]
-    fn a_condition_that_clears_within_its_grace_leaves_nothing() {
+    fn only_what_another_program_changed_and_keeping_get_a_grace() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("events.json");
         let record = EventLog::open_at(&path, Some(EventKind::HelperExitedUnexpectedly), 0);
-        record.set_at(EventKind::SystemProxyFailed, condition("SCPreferencesCommitChanges failed"), 1_000);
-        record.set_at(EventKind::SystemProxyFailed, None, 6_000);
-        record.set_at(EventKind::CoreExitedUnexpectedly, condition("exit code 1"), 7_000);
-        record.set_at(EventKind::CoreExitedUnexpectedly, None, 8_000);
-        assert_eq!(ended(&record), [(EventKind::CoreExitedUnexpectedly, 7_000, Some(8_000), "exit code 1".into())]);
+        record.set_at(EventKind::SystemProxyFailed(Operation::Keep), condition("SCPreferencesCommitChanges failed"), 1_000);
+        record.set_at(EventKind::SystemProxyFailed(Operation::Keep), None, 6_000);
+        record.set_at(EventKind::SystemProxyOverwritten, Some(Condition::services(vec!["Wi-Fi".into()])), 1_000);
+        record.set_at(EventKind::SystemProxyOverwritten, None, 10_999);
+        record.set_at(FAILED, condition("denied"), 7_000);
+        record.set_at(FAILED, None, 7_001);
+        record.set_at(EventKind::SystemDnsFailed(Operation::Restore), condition("SCDynamicStoreRemoveValue failed"), 7_500);
+        record.set_at(EventKind::SystemDnsFailed(Operation::Restore), None, 7_600);
+        assert_eq!(
+            ended(&record),
+            [(EventKind::SystemDnsFailed(Operation::Restore), 7_500, Some(7_600), "SCDynamicStoreRemoveValue failed".into()), (FAILED, 7_000, Some(7_001), "denied".into())]
+        );
         record.close();
         let saved = JsonFile::<Saved>::new(&path).load().unwrap().unwrap();
-        assert_eq!(saved.entries.len(), 1);
+        assert_eq!(saved.entries.len(), 2);
     }
 
     #[test]
     fn kinds_are_independent_and_newest_first() {
         let dir = tempfile::tempdir().unwrap();
         let record = EventLog::open_at(dir.path().join("events.json"), None, 0);
-        record.set_at(EventKind::SystemProxyFailed, condition("a"), 1_000);
-        record.set_at(EventKind::CoreExitedUnexpectedly, condition("b"), 2_000);
-        record.set_at(EventKind::SystemProxyFailed, None, 30_000);
+        record.set_at(FAILED, condition("a"), 1_000);
+        record.set_at(EventKind::SystemProxyFailed(Operation::Restore), condition("b"), 1_500);
+        record.set_at(EventKind::CoreExitedUnexpectedly, condition("c"), 2_000);
+        assert_eq!(open(&record).len(), 3);
+        record.set_at(FAILED, None, 30_000);
         record.set_at(EventKind::CoreExitedUnexpectedly, None, 40_000);
+        assert_eq!(open(&record), [(EventKind::SystemProxyFailed(Operation::Restore), "b".into())]);
         let ids: Vec<u64> = record.subscribe().borrow().iter().map(|e| e.id).collect();
-        assert_eq!(ended(&record).iter().map(|e| e.0).collect::<Vec<_>>(), [EventKind::CoreExitedUnexpectedly, EventKind::SystemProxyFailed]);
-        assert_eq!(ids, [1, 0]);
+        assert_eq!(ended(&record).iter().map(|e| e.0).collect::<Vec<_>>(), [EventKind::CoreExitedUnexpectedly, FAILED]);
+        assert_eq!(ids, [2, 1, 0]);
     }
 
     #[test]
-    fn a_record_left_open_ends_its_entries_and_adds_the_unclean_exit() {
+    fn a_record_left_open_while_serving_ends_its_entries_and_adds_the_unclean_exit() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("events.json");
         let record = EventLog::open_at(&path, Some(EventKind::HelperExitedUnexpectedly), 0);
-        record.set_at(EventKind::CoreExitedUnexpectedly, condition("signal 9"), 1_000);
+        record.set_at(FAILED, condition("denied"), 500);
         drop(record);
+        let not_serving = EventLog::open_at(&path, Some(EventKind::HelperExitedUnexpectedly), 700);
+        assert_eq!(ended(&not_serving), [(FAILED, 500, Some(700), "denied".into())], "ending before serving is not an unclean exit");
+        not_serving.serving();
+        not_serving.set_at(EventKind::CoreExitedUnexpectedly, condition("signal 9"), 1_000);
+        drop(not_serving);
         let reopened = EventLog::open_at(&path, Some(EventKind::HelperExitedUnexpectedly), 50_000);
         assert_eq!(
-            ended(&reopened),
+            ended(&reopened)[..2],
             [(EventKind::HelperExitedUnexpectedly, 50_000, Some(50_000), String::new()), (EventKind::CoreExitedUnexpectedly, 1_000, Some(50_000), "signal 9".into())]
         );
+        drop(reopened);
+        let again = EventLog::open_at(&path, Some(EventKind::HelperExitedUnexpectedly), 90_000);
+        assert_eq!(ended(&again).len(), 3, "the unclean exit is added once");
         let unmarked = EventLog::open_at(dir.path().join("other.json"), None, 0);
+        unmarked.serving();
         drop(unmarked);
         assert!(ended(&EventLog::open_at(dir.path().join("other.json"), None, 1_000)).is_empty());
-        reopened.close();
-        let again = EventLog::open_at(&path, Some(EventKind::HelperExitedUnexpectedly), 90_000);
-        assert_eq!(ended(&again).len(), 2);
     }
 
     #[test]
-    fn closing_ends_open_entries() {
+    fn closing_ends_open_entries_whatever_their_grace() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("events.json");
         let record = EventLog::open_at(&path, Some(EventKind::HelperExitedUnexpectedly), 0);
-        record.set_at(EventKind::SystemProxyOverwritten, condition("Wi-Fi"), 1_000);
+        record.serving();
+        record.set(EventKind::SystemProxyOverwritten, Some(Condition::services(vec!["Wi-Fi".into()])));
         record.close();
         let saved = JsonFile::<Saved>::new(&path).load().unwrap().unwrap();
         assert!(saved.clean_shutdown);
@@ -355,22 +406,10 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_sampled_just_before_closing_stays() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("events.json");
-        let record = EventLog::open_at(&path, Some(EventKind::HelperExitedUnexpectedly), 0);
-        record_system_proxy(&record, &SettingState { error: Some("restore failed".into()), ..Default::default() });
-        record.close();
-        let kept = record.subscribe().borrow().clone();
-        assert_eq!(kept.len(), 1);
-        assert_eq!((kept[0].kind, kept[0].detail.as_str()), (EventKind::SystemProxyFailed, "restore failed"));
-    }
-
-    #[test]
     fn an_open_entry_outlives_the_limit() {
         let dir = tempfile::tempdir().unwrap();
         let record = EventLog::open_at(dir.path().join("events.json"), None, 0);
-        record.set_at(EventKind::SystemProxyOverwritten, condition("Wi-Fi"), 1);
+        record.set_at(EventKind::SystemProxyOverwritten, Some(Condition::services(vec!["Wi-Fi".into()])), 1);
         for i in 0..MAX_ENTRIES as i64 + 5 {
             record.set_at(EventKind::CoreExitedUnexpectedly, condition(&i.to_string()), 10 + i * 10);
             record.set_at(EventKind::CoreExitedUnexpectedly, None, 15 + i * 10);
@@ -391,7 +430,7 @@ mod tests {
         crashed.failure_reason = Some(crate::supervisor::FailureReason::ExitedUnexpectedly);
         crashed.last_error = Some("exit code 1".into());
         crashed.last_exit = Some(ExitInfo { code: Some(1), signal: None, process_output_excerpt: "FATAL".into() });
-        assert_eq!(core_exited_unexpectedly(&crashed), Some(Condition { detail: "exit code 1".into(), process_output_excerpt: Some("FATAL".into()) }));
+        assert_eq!(core_exited_unexpectedly(&crashed), Some(Condition { detail: "exit code 1".into(), services: Vec::new(), process_output_excerpt: Some("FATAL".into()) }));
         let mut failed_start = crashed.clone();
         failed_start.failure_reason = Some(crate::supervisor::FailureReason::StartFailed);
         assert_eq!(core_exited_unexpectedly(&failed_start), None);
@@ -399,11 +438,14 @@ mod tests {
     }
 
     #[test]
-    fn system_proxy_conditions_follow_the_setting_state() {
-        let state = SettingState { overwritten: vec!["Wi-Fi".into(), "Ethernet".into()], error: Some("denied".into()), ..Default::default() };
-        assert_eq!(system_proxy_overwritten(&state), condition("Wi-Fi, Ethernet"));
-        assert_eq!(system_proxy_failed(&state), condition("denied"));
-        assert_eq!(system_proxy_overwritten(&SettingState::default()), None);
-        assert_eq!(system_proxy_failed(&SettingState::default()), None);
+    fn a_crash_acknowledged_at_once_is_still_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = EventLog::open_at(dir.path().join("events.json"), None, 0);
+        let mut crashed = status(CoreState::Failed, 3, None);
+        crashed.failure_reason = Some(crate::supervisor::FailureReason::ExitedUnexpectedly);
+        crashed.last_error = Some("exit code 1".into());
+        record.published(&crashed);
+        record.published(&status(CoreState::Stopped, 3, None));
+        assert_eq!(ended(&record).iter().map(|e| (e.0, e.3.as_str())).collect::<Vec<_>>(), [(EventKind::CoreExitedUnexpectedly, "exit code 1")]);
     }
 }

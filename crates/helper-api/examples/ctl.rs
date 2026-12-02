@@ -26,7 +26,7 @@ fn print(status: &proto::Status) {
 }
 
 fn print_proxy(state: &proto::SystemProxyState) {
-    println!("settled={} applied={:?} error={:?}", state.settled, state.applied, state.error);
+    println!("settled={} applied={:?}", state.settled, state.applied);
 }
 
 #[tokio::main]

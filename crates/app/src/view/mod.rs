@@ -37,6 +37,7 @@ use app_state::core::connections::TopBy;
 use app_state::core::{Ends, Live};
 use app_state::helper::{Connection, Health};
 use app_state::profiles::ProfileId;
+use app_state::events::{Problems, Switch};
 use app_state::proxy_switch::SystemProxyStatus;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::tooltip::Tooltip;
@@ -662,23 +663,27 @@ impl MainView {
     /// Page title, and on the right the tun and system proxy switches.
     fn page_header(&self, page: Page, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {
         let on = m.system_proxy_on();
-        let system_proxy_status = m.system_proxy_status();
-        let proxy_tone = match system_proxy_status {
+        let proxy_problems = m.events.problems(Switch::SystemProxy);
+        let proxy_tone = match m.system_proxy_status() {
+            _ if proxy_problems.failed() => Some(widgets::bad_color()),
+            _ if !proxy_problems.is_empty() => Some(widgets::fair_color()),
             SystemProxyStatus::Off => None,
             SystemProxyStatus::Applied => Some(widgets::good_color()),
-            SystemProxyStatus::Waiting | SystemProxyStatus::Problem { error: None, .. } => Some(widgets::fair_color()),
-            SystemProxyStatus::Problem { error: Some(_), .. } => Some(widgets::bad_color()),
+            SystemProxyStatus::Waiting => Some(widgets::fair_color()),
         };
         // The pill tells the state by color; the problem is in its name and tooltip.
-        let name: SharedString = match (system_proxy_status.note(), system_proxy_status.detail()) {
-            (Some(note), Some(detail)) => format!("系统代理 · {note}：{detail}").into(),
-            _ => "系统代理".into(),
+        let name = |label: &str, problems: &Problems| -> SharedString {
+            match (problems.note(), problems.detail()) {
+                (Some(note), Some(detail)) => format!("{label} · {note}：{detail}").into(),
+                _ => SharedString::from(label.to_owned()),
+            }
         };
-        let detail = system_proxy_status.detail();
+        let proxy_name = name("系统代理", &proxy_problems);
+        let detail = proxy_problems.detail();
         let connected = m.connected();
         // A switch while connected; otherwise only its problem shows, which on Windows is the
         // system proxy this process sets.
-        let show_proxy = connected || system_proxy_status.problem();
+        let show_proxy = connected || !proxy_problems.is_empty();
         let pill_hover = |tone: Option<Hsla>| {
             let (bg, border) = match tone {
                 Some(t) => (widgets::tint(t, theme).blend(t.opacity(0.06)), t.opacity(if theme.is_dark() { 0.45 } else { 0.38 })),
@@ -691,7 +696,7 @@ impl MainView {
         let model = self.model.clone();
         let proxy_pill = pill("系统代理", proxy_tone, theme)
             .id("system-proxy")
-            .aria_label(name)
+            .aria_label(proxy_name)
             .when_some(detail, |el, detail| el.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx)))
             .when(!connected, |el| el.role(Role::Status))
             .when(connected, |el| {
@@ -706,17 +711,15 @@ impl MainView {
 
         let tun_on = m.tun_on();
         let tun_up = m.running_tun().is_some();
-        let dns_problem = m.system_dns_problem();
+        let tun_problems = m.events.problems(Switch::Tun);
         let tun_tone = match (tun_on, tun_up) {
-            _ if dns_problem.is_some() => Some(widgets::bad_color()),
+            _ if tun_problems.failed() => Some(widgets::bad_color()),
             (false, _) => None,
             (true, true) => Some(widgets::good_color()),
             (true, false) => Some(widgets::fair_color()),
         };
-        let tun_name: SharedString = match &dns_problem {
-            Some(detail) => format!("虚拟网卡 · 出错：{detail}").into(),
-            None => "虚拟网卡".into(),
-        };
+        let tun_name = name("虚拟网卡", &tun_problems);
+        let tun_detail = tun_problems.detail();
         let (t_bg, t_border, t_active) = pill_hover(tun_tone);
         let model = self.model.clone();
         let tun_pill = pill("虚拟网卡", tun_tone, theme)
@@ -724,7 +727,7 @@ impl MainView {
             .role(Role::Switch)
             .aria_label(tun_name)
             .aria_toggled(if tun_on { Toggled::True } else { Toggled::False })
-            .when_some(dns_problem, |el, detail| el.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx)))
+            .when_some(tun_detail, |el, detail| el.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx)))
             .pressable(theme)
             .cursor_pointer()
             .hover(move |s| s.bg(t_bg).border_color(t_border))

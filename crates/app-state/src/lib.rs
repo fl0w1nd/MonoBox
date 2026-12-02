@@ -16,7 +16,6 @@ pub mod proxy_switch;
 pub mod remote;
 pub mod subscription;
 pub mod tray;
-pub mod tun_switch;
 #[cfg(any(windows, test))]
 pub mod single_instance;
 #[cfg(any(windows, test))]

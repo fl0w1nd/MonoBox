@@ -12,7 +12,7 @@ use std::future::Future;
 use std::path::PathBuf;
 
 use helper_api::windows::Dirs;
-use lifecycle::events::{self, EventKind, EventLog};
+use lifecycle::events::{EventKind, EventLog};
 use lifecycle::supervisor::{Policy, Supervisor};
 
 use crate::core::SingBox;
@@ -162,9 +162,11 @@ pub async fn run(
     tracing::info!(version = env!("CARGO_PKG_VERSION"), executable_sha256, pid = std::process::id(), owner = args.user_sid, "helperd starting");
     let work_dir = args.state_dir.join("core");
     std::fs::create_dir_all(&work_dir)?;
+    // Opened before the supervisor reports to it; an exit before serving is not an unclean one.
+    let record = EventLog::open(args.state_dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
     let core = Supervisor::spawn(
         SingBox { binary: args.core.clone(), work_dir: work_dir.clone() },
-        (),
+        record.clone(),
         Policy::default(),
         &args.state_dir,
         work_dir,
@@ -173,20 +175,16 @@ pub async fn run(
         crate::watch_user_session_activity(core.clone(), presence::watch(args.user_sid.clone(), changes)).await;
     }
     let (incoming, listener_failed) = pipe::incoming(&args.pipe, &args.user_sid)?;
-    // Opened once nothing can fail before serving, so only a process that died while serving
-    // leaves it open.
-    let record = EventLog::open(args.state_dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
-    let recording = events::follow_core(record.clone(), core.status());
-    let service = HelperService { core: core.clone(), proxy: None, dns: None, executable_sha256, events: record.subscribe() };
+    // Once nothing can fail before serving, so only a process that died while serving leaves the
+    // record open.
+    record.serving();
+    let service = HelperService { core: core.clone(), proxy: None, executable_sha256, events: record.subscribe() };
     let server = tonic::transport::Server::builder().add_service(service.into_server()).serve_with_incoming(incoming);
     tracing::info!(pipe = %args.pipe.display(), "listening");
     ready();
     let result = crate::serve(server, listener_failed, shutdown).await;
     tracing::info!("shutting down");
-    recording.abort();
-    let _ = recording.await;
     core.shutdown().await;
-    events::record_core(&record, &core.status().borrow());
     record.close();
     tracing::info!("bye");
     result

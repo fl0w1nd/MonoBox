@@ -8,7 +8,7 @@ use helperd::core::SingBox;
 use helperd::service::HelperService;
 use helperd::uds::{incoming, listen};
 use lifecycle::dns::DnsConfigurationController;
-use lifecycle::events::{self, EventKind, EventLog};
+use lifecycle::events::{EventKind, EventLog};
 use lifecycle::proxy::Proxies;
 use lifecycle::service_settings::{Controller, SettingsStore};
 use lifecycle::state_file::JsonFile;
@@ -158,17 +158,19 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     create_private_dir(&args.state_dir)?;
     create_private_dir(&work_dir)?;
 
+    // Opened before anything reports to it; an exit before serving is not an unclean one.
+    let record = EventLog::open(args.state_dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
     // Crash recovery restores owned services before accepting connections.
     let proxy_journal = JsonFile::new(args.state_dir.join("proxy-journal.json"));
-    let proxy = SystemSettingsController::<Proxies, _, _>::new(Controller::new(settings_store(), proxy_journal));
+    let proxy = SystemSettingsController::<Proxies, _, _>::new(Controller::new(settings_store(), proxy_journal), record.clone());
     if let Some(problem) = proxy.restore() {
         tracing::warn!(problem, "startup recovery");
     }
 
-    let dns = DnsConfigurationController::new(helperd::macos::dns::DynamicStoreResolver::default());
+    let dns = DnsConfigurationController::new(helperd::macos::dns::DynamicStoreResolver::default(), record.clone());
     let core = Supervisor::spawn(
         SingBox { binary: args.core.clone(), work_dir: work_dir.clone() },
-        (proxy.hooks(), dns.hooks()),
+        ((proxy.hooks(), dns.hooks()), record.clone()),
         Policy::default(),
         &args.state_dir,
         work_dir.clone(),
@@ -185,11 +187,10 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let listener = listen(&args.socket, args.uid)?;
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;
-    // Opened once nothing can fail before serving, so only a process that died while serving
-    // leaves it open.
-    let record = EventLog::open(args.state_dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
-    let recording = [events::follow_core(record.clone(), core.status()), events::follow_system_proxy(record.clone(), proxy.state())];
-    let service = HelperService { core: core.clone(), proxy: Some(proxy.state()), dns: Some(dns.failure()), executable_sha256, events: record.subscribe() };
+    // Once nothing can fail before serving, so only a process that died while serving leaves the
+    // record open.
+    record.serving();
+    let service = HelperService { core: core.clone(), proxy: Some(proxy.state()), executable_sha256, events: record.subscribe() };
     let server = tonic::transport::Server::builder()
         .add_service(service.into_server())
         .serve_with_incoming(incoming(listener, args.uid));
@@ -205,10 +206,6 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     dns_task.abort();
     let _ = proxy_task.await;
     let _ = dns_task.await;
-    for task in recording {
-        task.abort();
-        let _ = task.await;
-    }
     // Stops the core and keeps the switches; the hooks restore the proxy and remove the default
     // resolver first.
     core.shutdown().await;
@@ -216,9 +213,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(problem) = proxy.restore() {
         tracing::warn!(problem, "shutdown restore");
     }
-    // What the shutdown left, including a restore that failed.
-    events::record_core(&record, &core.status().borrow());
-    events::record_system_proxy(&record, &proxy.state().borrow());
+    // Ends what still holds, a restore that failed included.
     record.close();
     let _ = std::fs::remove_file(&args.socket);
     tracing::info!("bye");

@@ -227,7 +227,7 @@ mod tests {
     #[test]
     fn a_journal_not_synced_blocks_the_write_and_one_removed_is_gone() {
         use crate::proxy::{Proxies, ProxySpec};
-        use crate::service_settings::{Controller, Error, testing::FakeStore};
+        use crate::service_settings::{Controller, EnableError, Error, testing::FakeStore};
         use serde_json::json;
 
         let dir = tempfile::tempdir().unwrap();
@@ -235,7 +235,7 @@ mod tests {
         let mut store = FakeStore::with(&[("wifi", "Wi-Fi", json!({}))]);
         let spec = ProxySpec::mixed(2080);
         let Some(guard) = Unreadable::dir(dir.path()) else { return };
-        assert!(matches!(Controller::<Proxies, _, _>::new(&mut store, JsonFile::new(&path)).enable(&spec), Err(Error::Journal { .. })));
+        assert!(matches!(Controller::<Proxies, _, _>::new(&mut store, JsonFile::new(&path)).enable(&spec), Err(EnableError { error: Error::Journal { .. }, rollback: Some(Ok(_)) })));
         // The failed enable restored: nothing was written, and its removal of the journal counts.
         assert_eq!((store.writes, store.dict("wifi")), (0, json!({})));
         assert!(!path.exists());
@@ -272,7 +272,7 @@ mod tests {
     #[test]
     fn unsupported_journal_version_is_retained_and_blocks_settings_changes() {
         use crate::proxy::{Proxies, ProxySpec};
-        use crate::service_settings::{Controller, Error, testing::FakeStore};
+        use crate::service_settings::{Controller, EnableError, Error, testing::FakeStore};
         use serde_json::json;
 
         for version in [0, JOURNAL_VERSION + 1] {
@@ -290,7 +290,7 @@ mod tests {
             let writes = store.writes;
             let mut controller = Controller::<Proxies, _, _>::new(&mut store, file);
             assert!(controller.owning());
-            assert!(matches!(controller.enable(&spec), Err(Error::Journal { .. })));
+            assert!(matches!(controller.enable(&spec), Err(EnableError { error: Error::Journal { .. }, rollback: None })));
             assert!(matches!(controller.reconcile(&spec), Err(Error::Journal { .. })));
             assert!(matches!(controller.restore(), Err(Error::Journal { .. })));
             assert_eq!(fs::read(&path).unwrap(), bytes);

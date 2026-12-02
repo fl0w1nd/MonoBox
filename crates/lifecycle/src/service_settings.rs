@@ -96,6 +96,15 @@ pub enum Error {
     Unverified { label: &'static str, service: String },
 }
 
+/// Enabling failed: `error`, and how restoring what it may have written went (`None` when it
+/// failed before writing anything).
+#[derive(Debug, thiserror::Error)]
+#[error("{error}")]
+pub struct EnableError {
+    pub error: Error,
+    pub rollback: Option<Result<RestoreReport, Error>>,
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RestoreReport {
     pub restored: Vec<String>,
@@ -128,25 +137,29 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
 
     /// Takes over every service. One still in the journal (a restore of it failed) keeps its
     /// original, whatever it holds now; the others are journaled from their settings now. Restores
-    /// everything if that fails. The journal is kept even with no services, so services that
+    /// everything if writing fails. The journal is kept even with no services, so services that
     /// appear later are covered.
-    pub fn enable(&mut self, spec: &T::Spec) -> Result<Vec<String>, Error> {
-        let mut journal = self.journal.load().map_err(Self::journal_error)?.unwrap_or(Journal { version: JOURNAL_VERSION, spec: spec.clone(), entries: Vec::new() });
+    pub fn enable(&mut self, spec: &T::Spec) -> Result<Vec<String>, EnableError> {
+        let before_writing = |error| EnableError { error, rollback: None };
+        let mut journal = self
+            .journal
+            .load()
+            .map_err(Self::journal_error)
+            .map_err(before_writing)?
+            .unwrap_or(Journal { version: JOURNAL_VERSION, spec: spec.clone(), entries: Vec::new() });
         journal.spec = spec.clone();
         let mut changes = Vec::new();
         for entry in &mut journal.entries {
-            let Some(current) = self.read(&entry.service_id)? else {
+            let Some(current) = self.read(&entry.service_id).map_err(before_writing)? else {
                 continue;
             };
             let value = value::<T>(entry, &current, spec);
             let dict = target::<T>(entry, &current, &value);
             changes.push((entry.service_id.clone(), value, dict));
         }
-        let result = self.commit(&mut journal, changes).and_then(|()| self.add_services(&mut journal));
-        if result.is_err() {
-            let _ = self.restore();
+        if let Err(error) = self.commit(&mut journal, changes).and_then(|()| self.add_services(&mut journal)) {
+            return Err(EnableError { error, rollback: Some(self.restore()) });
         }
-        result?;
         Ok(journal.entries.iter().map(|e| e.service_name.clone()).collect())
     }
 
@@ -759,7 +772,7 @@ mod tests {
         store.ignore_writes_to = Some("eth".into());
         let mut journal = MemJournal::default();
         let mut proxy = Proxy::new(&mut store, &mut journal);
-        assert!(matches!(proxy.enable(&spec()), Err(Error::NotApplied { services, .. }) if services == ["Ethernet"]));
+        assert!(matches!(proxy.enable(&spec()), Err(EnableError { error: Error::NotApplied { services, .. }, .. }) if services == ["Ethernet"]));
         assert!(journal.0.is_none());
         assert_eq!(store.dict("wifi"), json!({"ExceptionsList": [""]}));
     }

@@ -21,7 +21,7 @@ service Helper {
   // next session starts nothing until a switch is turned on. INTERNAL if the switches cannot be
   // saved, and nothing changes. Resolves once the core is down and helperd has restored the
   // system proxy and removed the system DNS, or failed to; with no core to stop, both are tried
-  // again for the last one. A start in progress ends.
+  // again for the last one. The reply lists what failed. A start in progress ends.
   rpc StopCore(Empty) returns (StopCoreReply);
   // The current status, then the latest one whenever it changes; changes in quick succession
   // may arrive as only the last.
@@ -47,7 +47,8 @@ service Helper {
   // Turns both switches off, stops the core, then empties it. When the switches cannot be saved
   // nothing changes.
   rpc ClearWorkingDirectoryContents(Empty) returns (WorkingDirectory);
-  // The ended events helperd recorded, newest first, then the list again on every change.
+  // The events helperd recorded, open (problems that hold now) and ended, newest first, then the
+  // list again on every change.
   rpc WatchEvents(Empty) returns (stream Events);
 }
 
@@ -163,7 +164,7 @@ message Status {
   optional ExitInfo last_exit = 7;
   // What went wrong, in English, in the words of whatever failed; set exactly while FAILED.
   string last_error = 8;
-  reserved 6, 9, 10, 11, 13;
+  reserved 6, 9, 10, 11, 13, 18;
   // Ports as bound.
   optional Overrides overrides = 12;
   // Unset also when the process has no tun inbound.
@@ -176,23 +177,28 @@ message Status {
   uint64 switch_request_count = 16;
   // Set exactly while FAILED.
   FailureReason failure_reason = 17;
-  // The last attempt to set or remove the system DNS for the tun inbound failed (macOS); tried
-  // again with the next status and every few seconds.
-  optional SystemDnsFailure system_dns_failure = 18;
   // ApplyRequest.profile_id of the config the process runs; empty without a process.
   string profile_id = 19;
 }
 
-message SystemDnsFailure {
-  // Removing failed: the system DNS points at a core that went down.
-  bool removing = 1;
+message StopCoreReply {
+  Status status = 1;
+  reserved 2;
+  // What the stop failed to put back; never the system proxy on Windows, which helperd leaves
+  // alone.
+  repeated NotRestored not_restored = 3;
+}
+
+message NotRestored {
+  SystemSetting setting = 1;
   string error = 2;
 }
 
-message StopCoreReply {
-  Status status = 1;
-  // As the stop left it; unset where helperd leaves the system proxy alone (Windows).
-  optional SystemProxyState system_proxy = 2;
+enum SystemSetting {
+  SYSTEM_SETTING_UNSPECIFIED = 0;
+  SYSTEM_SETTING_SYSTEM_PROXY = 1;
+  // The default resolver for the tun inbound (macOS).
+  SYSTEM_SETTING_SYSTEM_DNS = 2;
 }
 
 message TunStatus {
@@ -218,14 +224,13 @@ message ExitInfo {
 }
 
 // The switch is Status.desired_switches.system_proxy.
+// Its problems are events (WatchEvents).
 message SystemProxyState {
-  reserved 1;
+  reserved 1, 3, 5;
   // Network services our settings are on.
   repeated string applied = 2;
-  string error = 3;
   // In place for the running core, on `applied` (which may be none).
   bool settled = 4;
-  repeated string overwritten = 5;
 }
 
 message WorkingDirectory {
@@ -233,8 +238,9 @@ message WorkingDirectory {
   uint64 size_bytes = 2;
 }
 
-// What the switches ask for, interrupted by something other than the user, from when the condition
-// began to when it ended. helperd keeps the latest 100 across its restarts.
+// What the switches ask for, interrupted by something other than the user, or a system setting
+// that failed, from when the condition began to when it ended; open while it holds. helperd keeps
+// the latest 100 across its restarts.
 message Events {
   repeated Event items = 1;
 }
@@ -244,11 +250,26 @@ message Event {
   EventKind kind = 2;
   // Unix ms.
   int64 start_time_ms = 3;
-  int64 end_time_ms = 4;
-  // How the core ended, the services changed, or the error.
+  // Unix ms; unset while the condition holds.
+  optional int64 end_time_ms = 4;
+  // How the core ended, or the error.
   string detail = 5;
   // The core's stdout and stderr excerpt.
   string process_output_excerpt = 6;
+  // The services another program changed.
+  repeated string services = 7;
+  // What failed, for SYSTEM_PROXY_FAILED and SYSTEM_DNS_FAILED.
+  Operation operation = 8;
+}
+
+enum Operation {
+  OPERATION_UNSPECIFIED = 0;
+  // Putting ours in place for the running core.
+  OPERATION_APPLY = 1;
+  // Checking ours stays in place while the core runs.
+  OPERATION_KEEP = 2;
+  // Putting back what was there before ours.
+  OPERATION_RESTORE = 3;
 }
 
 enum EventKind {
@@ -261,4 +282,6 @@ enum EventKind {
   EVENT_KIND_SYSTEM_PROXY_OVERWRITTEN = 3;
   // Applying, keeping or restoring the system proxy failed.
   EVENT_KIND_SYSTEM_PROXY_FAILED = 4;
+  // Setting or removing the default resolver for the tun inbound failed (macOS).
+  EVENT_KIND_SYSTEM_DNS_FAILED = 5;
 }

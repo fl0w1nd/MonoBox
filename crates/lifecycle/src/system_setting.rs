@@ -10,7 +10,8 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use crate::service_settings::{Controller, Error, JournalStore, RestoreReport, Setting, SettingsStore};
+use crate::events::{Condition, EventKind, EventLog, NotRestored, Operation, SystemSetting};
+use crate::service_settings::{Controller, EnableError, Error, JournalStore, RestoreReport, Setting, SettingsStore};
 use crate::supervisor::{CoreState, DownReason, Hooks, Overrides, Status};
 
 /// How often services that appeared while the setting is in place get covered, and a failed
@@ -44,16 +45,13 @@ impl CoreStatus {
     }
 }
 
+/// What the switch shows of the setting; its problems are in the [`EventLog`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SettingState {
     /// Services our settings are on.
     pub applied: Vec<String>,
-    /// Services whose settings were externally changed while taken over.
-    pub overwritten: Vec<String>,
     /// The setting is in place for the running core, on `applied` (which may be none).
     pub settled: bool,
-    /// The latest setting operation failure.
-    pub error: Option<String>,
 }
 
 struct Inner<T: Setting, S, J> {
@@ -64,17 +62,33 @@ struct Inner<T: Setting, S, J> {
     /// times; after [`ENABLE_FAILURE_THRESHOLD`] not retried until either changes.
     failed: Option<((u64, u64), u32)>,
     state: watch::Sender<SettingState>,
+    record: EventLog,
 }
 
 impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Inner<T, S, J> {
-    fn restore(&mut self) {
-        let result = self.controller.restore();
+    /// Restores; what was failing while ours was meant to be in place no longer applies. Returns
+    /// the error when restoring failed.
+    fn restore(&mut self) -> Option<String> {
+        let error = restore_problem::<T>(&self.controller.restore());
         self.state.send_modify(|state| {
             state.applied.clear();
-            state.overwritten.clear();
             state.settled = false;
-            state.error = restore_problem::<T>(&result);
         });
+        self.report(Operation::Apply, None);
+        self.report(Operation::Keep, None);
+        self.overwritten(Vec::new());
+        self.report(Operation::Restore, error.clone());
+        error
+    }
+
+    /// Whether `operation` on the system proxy fails now, and with what error.
+    fn report(&self, operation: Operation, error: Option<String>) {
+        self.record.set(EventKind::SystemProxyFailed(operation), error.map(Condition::error));
+    }
+
+    /// The services another program changed; none when nothing is.
+    fn overwritten(&self, services: Vec<String>) {
+        self.record.set(EventKind::SystemProxyOverwritten, (!services.is_empty()).then(|| Condition::services(services)));
     }
 }
 
@@ -94,6 +108,7 @@ fn restore_problem<T: Setting>(result: &Result<RestoreReport, Error>) -> Option<
     }
 }
 
+/// The system proxy, kept in place for the core; its problems go to the record.
 pub struct SystemSettingsController<T: Setting, S, J> {
     inner: Arc<Mutex<Inner<T, S, J>>>,
 }
@@ -105,17 +120,16 @@ impl<T: Setting, S, J> Clone for SystemSettingsController<T, S, J> {
 }
 
 impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + Send + 'static> SystemSettingsController<T, S, J> {
-    pub fn new(controller: Controller<T, S, J>) -> Self {
+    pub fn new(controller: Controller<T, S, J>, record: EventLog) -> Self {
         let (state, _) = watch::channel(SettingState::default());
-        let inner = Inner { controller, dead: None, failed: None, state };
+        let inner = Inner { controller, dead: None, failed: None, state, record };
         Self { inner: Arc::new(Mutex::new(inner)) }
     }
 
-    /// Restores whatever an earlier process left in place (crash recovery, shutdown).
+    /// Restores whatever an earlier process left in place (crash recovery, shutdown); the error
+    /// when that failed.
     pub fn restore(&self) -> Option<String> {
-        let mut inner = self.inner.lock().unwrap();
-        inner.restore();
-        inner.state.borrow().error.clone()
+        self.inner.lock().unwrap().restore()
     }
 
     /// The supervisor hook.
@@ -153,7 +167,7 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
         let invocation_id = status.invocation_id;
         if !status.system_proxy {
             if inner.failed.take().is_some() {
-                inner.state.send_modify(|state| state.error = None);
+                inner.report(Operation::Apply, None);
             }
             if inner.controller.owning() {
                 inner.restore();
@@ -178,25 +192,22 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
         };
         if inner.state.borrow().settled {
             // Published only when it changed: this runs every few seconds while nothing does.
-            let result = inner.controller.reconcile(&spec);
-            match result {
-                Ok((applied, overwritten)) => inner.state.send_if_modified(|state| {
-                    let changed = state.applied != applied || state.overwritten != overwritten || state.error.is_some();
-                    state.applied = applied;
-                    state.overwritten = overwritten;
-                    state.error = None;
-                    changed
-                }),
+            match inner.controller.reconcile(&spec) {
+                Ok((applied, overwritten)) => {
+                    inner.state.send_if_modified(|state| {
+                        let changed = state.applied != applied;
+                        state.applied = applied;
+                        changed
+                    });
+                    inner.report(Operation::Keep, None);
+                    inner.overwritten(overwritten);
+                }
                 Err(error) => {
                     let error = crate::error::chain(&error);
                     tracing::warn!(setting = T::ENTITY, error, "reconciling settings failed");
-                    inner.state.send_if_modified(|state| {
-                        let changed = state.error.as_ref() != Some(&error);
-                        state.error = Some(error);
-                        changed
-                    })
+                    inner.report(Operation::Keep, Some(error));
                 }
-            };
+            }
             return;
         }
         let at = (invocation_id, status.switch_request_count);
@@ -207,26 +218,34 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
         if attempts >= ENABLE_FAILURE_THRESHOLD {
             return;
         }
-        let result = inner.controller.enable(&spec).and_then(|_| inner.controller.reconcile(&spec));
+        let result = match inner.controller.enable(&spec) {
+            Ok(_) => inner.controller.reconcile(&spec).map_err(|error| (error, None)),
+            Err(EnableError { error, rollback }) => Err((error, rollback)),
+        };
         match result {
             Ok((services, overwritten)) => {
                 tracing::info!(setting = T::ENTITY, ?services, ?spec, "applied");
                 inner.failed = None;
                 inner.state.send_modify(|state| {
                     state.applied = services;
-                    state.overwritten = overwritten;
                     state.settled = true;
-                    state.error = None;
                 });
+                inner.report(Operation::Apply, None);
+                inner.report(Operation::Keep, None);
+                inner.report(Operation::Restore, None);
+                inner.overwritten(overwritten);
             }
-            Err(error) => {
+            Err((error, rollback)) => {
                 let error = crate::error::chain(&error);
                 tracing::error!(setting = T::ENTITY, error, attempt = attempts + 1, "applying failed");
                 inner.failed = Some((at, attempts + 1));
-                inner.state.send_modify(|state| {
-                    state.applied.clear();
-                    state.error = Some(error);
-                });
+                inner.state.send_modify(|state| state.applied.clear());
+                inner.report(Operation::Apply, Some(error));
+                // Only a rollback that ran says anything about what an earlier restore left.
+                if let Some(rollback) = rollback {
+                    let error = restore_problem::<T>(&rollback);
+                    inner.report(Operation::Restore, error);
+                }
             }
         }
     }
@@ -237,14 +256,15 @@ pub struct SettingHooks<T: Setting, S, J> {
 }
 
 impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + Send + 'static> Hooks for SettingHooks<T, S, J> {
-    fn core_going_down(&mut self, reason: DownReason, invocation_id: u64) {
+    fn core_going_down(&mut self, reason: DownReason, invocation_id: u64) -> Vec<NotRestored> {
         let mut inner = self.inner.lock().unwrap();
         inner.dead = inner.dead.max(Some(invocation_id));
         // Without a journal the restore only clears the state, so after a stop it is the restore's.
-        if reason != DownReason::Replace {
-            tracing::info!(setting = T::ENTITY, ?reason, invocation_id, "core going down, restoring");
-            inner.restore();
+        if reason == DownReason::Replace {
+            return Vec::new();
         }
+        tracing::info!(setting = T::ENTITY, ?reason, invocation_id, "core going down, restoring");
+        inner.restore().map(|error| NotRestored { setting: SystemSetting::SystemProxy, error }).into_iter().collect()
     }
 }
 
@@ -256,6 +276,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::events::Event;
     use crate::proxy::{Proxies, ProxySpec};
     use crate::service_settings::{Dict as ProxyDict, Journal, NetworkService, StoreError};
     use crate::supervisor::testing::status;
@@ -319,22 +340,61 @@ mod tests {
     }
 
     struct Fixture {
+        _dir: tempfile::TempDir,
         store: Store,
         journal: MemJournal<ProxySpec>,
         proxy: SystemSettingsController<Proxies, Store, MemJournal<ProxySpec>>,
         status: watch::Sender<Status>,
         state: watch::Receiver<SettingState>,
+        events: watch::Receiver<Vec<Event>>,
+    }
+
+    type Proxy<J> = SystemSettingsController<Proxies, Store, J>;
+
+    fn new_proxy<J: JournalStore<ProxySpec> + Send + 'static>(store: &Store, journal: J) -> (tempfile::TempDir, Proxy<J>) {
+        let dir = tempfile::tempdir().unwrap();
+        let record = EventLog::open(dir.path().join("events.json"), None);
+        (dir, SystemSettingsController::new(Controller::new(store.clone(), journal), record))
+    }
+
+    fn open(entries: &[Event]) -> impl Iterator<Item = &Event> {
+        entries.iter().filter(|e| e.end_time_ms.is_none())
+    }
+
+    /// The operations failing now.
+    fn failing_in(entries: &[Event]) -> Vec<Operation> {
+        open(entries)
+            .filter_map(|e| match e.kind {
+                EventKind::SystemProxyFailed(operation) => Some(operation),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn failing<J: JournalStore<ProxySpec> + Send + 'static>(proxy: &Proxy<J>) -> Vec<Operation> {
+        let events = proxy.inner.lock().unwrap().record.subscribe();
+        failing_in(&events.borrow())
+    }
+
+    fn overwritten_in(entries: &[Event]) -> Vec<String> {
+        open(entries).find(|e| e.kind == EventKind::SystemProxyOverwritten).map(|e| e.services.clone()).unwrap_or_default()
+    }
+
+    fn overwritten<J: JournalStore<ProxySpec> + Send + 'static>(proxy: &Proxy<J>) -> Vec<String> {
+        let events = proxy.inner.lock().unwrap().record.subscribe();
+        overwritten_in(&events.borrow())
     }
 
     fn fixture() -> Fixture {
         let store = Store::default();
         store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
         let journal = MemJournal::default();
-        let proxy = SystemSettingsController::new(Controller::new(store.clone(), journal.clone()));
+        let (dir, proxy) = new_proxy(&store, journal.clone());
         let (status, rx) = watch::channel(status(CoreState::Stopped, 0, None));
         proxy.spawn(rx);
         let state = proxy.state();
-        Fixture { store, journal, proxy, status, state }
+        let events = proxy.inner.lock().unwrap().record.subscribe();
+        Fixture { _dir: dir, store, journal, proxy, status, state, events }
     }
 
     /// With the system proxy switch on.
@@ -404,7 +464,7 @@ mod tests {
     async fn applies_once_the_core_starts() {
         let store = Store::default();
         store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
-        let proxy = SystemSettingsController::<Proxies, _, _>::new(Controller::new(store.clone(), MemJournal::default()));
+        let (_proxy_dir, proxy) = new_proxy(&store, MemJournal::default());
         let (status_tx, rx) = watch::channel(on(status(CoreState::Starting, 1, Some(7890))));
         proxy.spawn(rx);
         let mut state = proxy.state();
@@ -461,23 +521,26 @@ mod tests {
         }
         assert!(!f.state.has_changed().unwrap(), "nothing changed, nothing published");
 
-        // A new service whose takeover fails twice: the same error is published once.
+        // A new service whose takeover fails twice: the same failure is recorded once.
         f.store.0.lock().unwrap().insert("ethernet".into(), ProxyDict::new());
         f.store.1.store(2, Ordering::SeqCst);
+        f.events.borrow_and_update();
         ticks().await;
-        assert!(f.state.borrow_and_update().error.is_some());
+        assert_eq!(failing_in(&f.events.borrow_and_update()), [Operation::Keep]);
         ticks().await;
-        assert!(!f.state.has_changed().unwrap(), "the same error again");
+        assert!(!f.events.has_changed().unwrap(), "the same failure again");
         ticks().await;
-        let state = f.state.borrow_and_update().clone();
-        assert_eq!((state.applied.len(), state.error), (2, None));
+        assert_eq!(f.state.borrow_and_update().applied.len(), 2);
+        assert!(failing_in(&f.events.borrow_and_update()).is_empty());
 
         // Another program changes a service.
         f.store.0.lock().unwrap().get_mut("wifi").unwrap().insert("HTTPPort".into(), json!(1234));
         ticks().await;
-        assert!(f.state.has_changed().unwrap());
-        assert_eq!(f.state.borrow_and_update().overwritten, ["wifi"]);
+        assert!(f.events.has_changed().unwrap());
+        assert_eq!(overwritten_in(&f.events.borrow_and_update()), ["wifi"]);
+        f.state.borrow_and_update();
         ticks().await;
+        assert!(!f.events.has_changed().unwrap());
         assert!(!f.state.has_changed().unwrap());
     }
 
@@ -514,7 +577,7 @@ mod tests {
         f.state.wait_for(|s| s.settled).await.unwrap();
         assert_eq!(f.store.1.load(Ordering::SeqCst), 0, "the first write failed");
         assert_eq!(f.store.http_port("wifi"), Some(json!(7890)));
-        assert_eq!(f.state.borrow().error, None);
+        assert!(failing(&f.proxy).is_empty());
 
         // Failing every time: tried a few times, then left until the core changes or another Apply.
         f.proxy.hooks().core_going_down(DownReason::Stop, 1);
@@ -532,7 +595,7 @@ mod tests {
             settle().await;
         }
         assert_eq!(failed_writes(), latched);
-        assert!(f.state.borrow().error.is_some());
+        assert_eq!(failing(&f.proxy), [Operation::Apply]);
 
         f.store.1.store(0, Ordering::SeqCst);
         f.status.send_modify(|s| s.switch_request_count += 1);
@@ -570,17 +633,20 @@ mod tests {
         stale.enable(&ProxySpec::mixed(1111)).unwrap();
         f.store.1.store(u32::MAX, Ordering::SeqCst);
         f.status.send_replace(on(status(CoreState::Running, 1, Some(1111))));
-        f.state.wait_for(|s| s.error.is_some()).await.unwrap();
+        f.events.wait_for(|e| !failing_in(e).is_empty()).await.unwrap();
+        let mut failed = failing(&f.proxy);
+        failed.sort_by_key(|o| *o as u8);
+        assert_eq!(failed, [Operation::Apply, Operation::Restore], "the rollback of the failed takeover failed too");
 
         f.status.send_modify(|s| s.desired_switches.enable_system_proxy = false);
         settle().await;
-        assert!(f.state.borrow().error.is_some(), "the restore still failing is reported");
+        assert_eq!(failing(&f.proxy), [Operation::Restore], "the restore still failing is reported");
         assert!(f.journal.0.lock().unwrap().is_some());
         assert_eq!(f.store.http_port("wifi"), Some(json!(1111)));
 
         f.store.1.store(0, Ordering::SeqCst);
         tokio::time::sleep(RECONCILE_INTERVAL).await;
-        f.state.wait_for(|s| s.error.is_none()).await.unwrap();
+        f.events.wait_for(|e| failing_in(e).is_empty()).await.unwrap();
         assert_eq!(f.store.http_port("wifi"), None);
         assert!(f.journal.0.lock().unwrap().is_none());
     }
@@ -592,8 +658,8 @@ mod tests {
         f.state.wait_for(|s| s.settled).await.unwrap();
         f.store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
         tokio::time::sleep(RECONCILE_INTERVAL).await;
-        f.state.wait_for(|s| !s.overwritten.is_empty()).await.unwrap();
-        assert_eq!(f.state.borrow().overwritten, ["wifi"]);
+        f.events.wait_for(|e| !overwritten_in(e).is_empty()).await.unwrap();
+        assert_eq!(overwritten(&f.proxy), ["wifi"]);
         tokio::time::sleep(RECONCILE_INTERVAL).await;
         settle().await;
         assert_eq!(f.store.http_port("wifi"), None);
@@ -610,7 +676,7 @@ mod tests {
         store.0.lock().unwrap().insert("Wi-Fi".into(), ProxyDict::new());
         store.0.lock().unwrap().insert("Ethernet".into(), ProxyDict::new());
         let journal = MemJournal::default();
-        let proxy = SystemSettingsController::<Proxies, _, _>::new(Controller::new(store.clone(), journal.clone()));
+        let (_proxy_dir, proxy) = new_proxy(&store, journal.clone());
         let mut status = on(status(CoreState::Running, 1, Some(7890)));
         proxy.reconcile(&CoreStatus::of(&status));
         let applied = store.0.lock().unwrap()["Wi-Fi"].clone();
@@ -620,9 +686,9 @@ mod tests {
         for _ in 0..3 {
             proxy.reconcile(&CoreStatus::of(&status));
         }
-        assert_eq!(proxy.state().borrow().overwritten, ["Wi-Fi"]);
+        assert_eq!(overwritten(&proxy), ["Wi-Fi"]);
         assert_eq!(store.2.load(Ordering::SeqCst), writes);
-        assert!(proxy.state().borrow().error.is_none());
+        assert!(failing(&proxy).is_empty());
         let before = journal.0.lock().unwrap().clone();
         proxy.hooks().core_going_down(DownReason::Replace, 1);
         status.state = CoreState::Replacing;
@@ -639,7 +705,7 @@ mod tests {
         // Holding ours again, it follows the core again.
         store.0.lock().unwrap().insert("Wi-Fi".into(), applied);
         proxy.reconcile(&CoreStatus::of(&status));
-        assert!(proxy.state().borrow().overwritten.is_empty());
+        assert!(overwritten(&proxy).is_empty());
         assert_eq!(store.http_port("Wi-Fi"), Some(json!(7891)));
     }
 
@@ -661,17 +727,17 @@ mod tests {
             let original = json!({"HTTPEnable": 1, "HTTPProxy": "proxy.corp", "HTTPPort": 3128}).as_object().unwrap().clone();
             store.0.lock().unwrap().insert("wifi".into(), original.clone());
             let journal = MemJournal::default();
-            let proxy = SystemSettingsController::<Proxies, _, _>::new(Controller::new(store.clone(), journal.clone()));
+            let (_proxy_dir, proxy) = new_proxy(&store, journal.clone());
             let mut status = on(status(CoreState::Running, 1, Some(7890)));
             proxy.reconcile(&CoreStatus::of(&status));
             store.0.lock().unwrap().get_mut("wifi").unwrap().insert("HTTPPort".into(), json!(9999));
             proxy.reconcile(&CoreStatus::of(&status));
-            assert_eq!(proxy.state().borrow().overwritten, ["wifi"], "{way}");
+            assert_eq!(overwritten(&proxy), ["wifi"], "{way}");
             let writes = store.2.load(Ordering::SeqCst);
             match restore {
                 0 => status.desired_switches.enable_system_proxy = false,
-                1 => proxy.hooks().core_going_down(DownReason::Stop, 1),
-                2 => proxy.hooks().core_going_down(DownReason::Exited, 1),
+                1 => assert_eq!(proxy.hooks().core_going_down(DownReason::Stop, 1), []),
+                2 => assert_eq!(proxy.hooks().core_going_down(DownReason::Exited, 1), []),
                 3 => status.state = CoreState::Stopped,
                 4 => status.state = CoreState::Failed,
                 _ => assert_eq!(proxy.restore(), None),
@@ -684,7 +750,7 @@ mod tests {
             assert_eq!(store.0.lock().unwrap()["wifi"], original, "{way}");
             assert_eq!(store.2.load(Ordering::SeqCst), writes + 1, "{way}: written once");
             assert!(journal.0.lock().unwrap().is_none(), "{way}");
-            assert!(proxy.state().borrow().overwritten.is_empty(), "{way}");
+            assert!(overwritten(&proxy).is_empty(), "{way}");
         }
     }
 
@@ -694,7 +760,7 @@ mod tests {
             let store = Store::default();
             store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
             let journal = MemJournal::default();
-            let proxy = SystemSettingsController::<Proxies, _, _>::new(Controller::new(store.clone(), journal.clone()));
+            let (_proxy_dir, proxy) = new_proxy(&store, journal.clone());
             let mut status = on(status(CoreState::Running, 1, Some(7890)));
             proxy.reconcile(&CoreStatus::of(&status));
             status.state = next.clone();
@@ -710,7 +776,7 @@ mod tests {
         let store = Store::default();
         store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
         let journal = MemJournal::default();
-        let proxy = SystemSettingsController::<Proxies, _, _>::new(Controller::new(store.clone(), journal.clone()));
+        let (_proxy_dir, proxy) = new_proxy(&store, journal.clone());
         let mut status = on(status(CoreState::Running, 1, Some(7890)));
         proxy.reconcile(&CoreStatus::of(&status));
         assert!(proxy.state().borrow().settled);
@@ -722,14 +788,14 @@ mod tests {
         // The user sets a proxy of their own while the switch is off.
         store.0.lock().unwrap().get_mut("wifi").unwrap().extend([("HTTPEnable".into(), json!(1)), ("HTTPPort".into(), json!(9999))]);
         let writes = store.2.load(Ordering::SeqCst);
-        let restarted = SystemSettingsController::<Proxies, _, _>::new(Controller::new(store.clone(), journal.clone()));
+        let (_restarted_dir, restarted) = new_proxy(&store, journal.clone());
         assert_eq!(restarted.restore(), None);
         assert_eq!(store.2.load(Ordering::SeqCst), writes);
         status.desired_switches.enable_system_proxy = true;
         restarted.reconcile(&CoreStatus::of(&status));
         assert_eq!(store.http_port("wifi"), Some(json!(7890)));
         assert!(restarted.state().borrow().settled);
-        assert!(restarted.state().borrow().overwritten.is_empty());
+        assert!(overwritten(&restarted).is_empty());
         let original = journal.0.lock().unwrap().as_ref().unwrap().entries[0].original.clone();
         assert_eq!(original.get("HTTPPort"), Some(&json!(9999)));
         status.desired_switches.enable_system_proxy = false;
@@ -743,7 +809,7 @@ mod tests {
             let store = Store::default();
             store.0.lock().unwrap().insert("wifi".into(), ProxyDict::new());
             let journal = MemJournal::default();
-            let proxy = SystemSettingsController::<Proxies, _, _>::new(Controller::new(store.clone(), journal.clone()));
+            let (_proxy_dir, proxy) = new_proxy(&store, journal.clone());
             let mut status = on(status(CoreState::Running, 1, Some(7890)));
             proxy.reconcile(&CoreStatus::of(&status));
             store.0.lock().unwrap().get_mut("wifi").unwrap().insert("HTTPPort".into(), json!(9999));
@@ -771,7 +837,7 @@ mod tests {
             let store = Store::default();
             store.0.lock().unwrap().insert("Wi-Fi".into(), ProxyDict::new());
             let journal = MemJournal::default();
-            let proxy = SystemSettingsController::<Proxies, _, _>::new(Controller::new(store.clone(), journal.clone()));
+            let (_proxy_dir, proxy) = new_proxy(&store, journal.clone());
             let mut status = on(status(CoreState::Running, 1, Some(7890)));
             proxy.reconcile(&CoreStatus::of(&status));
 
@@ -799,7 +865,7 @@ mod tests {
             status.invocation_id = 2;
             proxy.reconcile(&CoreStatus::of(&status));
             assert_eq!(store.http_port("Wi-Fi"), Some(json!(7890)));
-            assert!(proxy.state().borrow().overwritten.is_empty());
+            assert!(overwritten(&proxy).is_empty());
         }
     }
 }

@@ -3,8 +3,7 @@
 use std::pin::Pin;
 
 use helper_api::proto::{self, helper_server::Helper};
-use lifecycle::dns::DnsFailure;
-use lifecycle::events::{Event, EventKind};
+use lifecycle::events::{Event, EventKind, NotRestored, Operation, SystemSetting};
 use lifecycle::supervisor::{self, CoreState, FailureReason, Handle};
 use lifecycle::system_setting::SettingState;
 use tokio::sync::watch;
@@ -19,11 +18,9 @@ pub struct HelperService {
     /// What helperd does with the system proxy; `None` where it leaves it alone (Windows), and
     /// `WatchSystemProxy` answers `Unimplemented`.
     pub proxy: Option<watch::Receiver<SettingState>>,
-    /// The system DNS helperd sets; `None` where it leaves it alone (Windows).
-    pub dns: Option<watch::Receiver<Option<DnsFailure>>>,
     /// `Info.executable_sha256`: from `own_executable_sha256`, at start.
     pub executable_sha256: String,
-    /// The ended events of helperd's record.
+    /// The events of helperd's record, open and ended.
     pub events: watch::Receiver<Vec<Event>>,
 }
 
@@ -65,18 +62,15 @@ impl Helper for HelperService {
     }
 
     async fn stop_core(&self, _: Request<proto::Empty>) -> Result<Response<proto::StopCoreReply>, Status> {
-        let status = self.core.stop_core().await.map_err(to_status)?;
-        let system_proxy = self.proxy.as_ref().map(|proxy| proxy_to_proto(&proxy.borrow()));
-        Ok(Response::new(proto::StopCoreReply { status: Some(self.status(&status)), system_proxy }))
+        let stopped = self.core.stop_core().await.map_err(to_status)?;
+        let not_restored = stopped.not_restored.iter().map(not_restored_to_proto).collect();
+        Ok(Response::new(proto::StopCoreReply { status: Some(to_proto(&stopped.status)), not_restored }))
     }
 
     type WatchStatusStream = Stream_<proto::Status>;
 
     async fn watch_status(&self, _: Request<proto::Empty>) -> Result<Response<Self::WatchStatusStream>, Status> {
-        let status = self.core.status();
-        let dns = self.dns.clone().unwrap_or_else(|| watch::channel(None).1);
-        let changes = WatchStream::new(status.clone()).map(drop).merge(WatchStream::from_changes(dns.clone()).map(drop));
-        let stream = changes.map(move |()| Ok(to_proto(&status.borrow(), dns.borrow().as_ref())));
+        let stream = WatchStream::new(self.core.status()).map(|status| Ok(to_proto(&status)));
         Ok(Response::new(Box::pin(stream)))
     }
 
@@ -95,7 +89,7 @@ impl Helper for HelperService {
 
     async fn reset_failed(&self, _: Request<proto::Empty>) -> Result<Response<proto::Status>, Status> {
         let status = self.core.reset_failed().await.map_err(to_status)?;
-        Ok(Response::new(self.status(&status)))
+        Ok(Response::new(to_proto(&status)))
     }
 
     async fn get_working_directory(&self, _: Request<proto::Empty>) -> Result<Response<proto::WorkingDirectory>, Status> {
@@ -125,31 +119,41 @@ impl Helper for HelperService {
     }
 }
 
-impl HelperService {
-    fn status(&self, status: &supervisor::Status) -> proto::Status {
-        to_proto(status, self.dns.as_ref().and_then(|dns| dns.borrow().clone()).as_ref())
-    }
-}
-
 fn event_to_proto(entry: &Event) -> proto::Event {
     use proto::EventKind as P;
-    let kind = match entry.kind {
-        EventKind::CoreExitedUnexpectedly => P::CoreExitedUnexpectedly,
-        EventKind::HelperExitedUnexpectedly => P::HelperExitedUnexpectedly,
-        EventKind::SystemProxyOverwritten => P::SystemProxyOverwritten,
-        EventKind::SystemProxyFailed => P::SystemProxyFailed,
+    let (kind, operation) = match entry.kind {
+        EventKind::CoreExitedUnexpectedly => (P::CoreExitedUnexpectedly, None),
+        EventKind::HelperExitedUnexpectedly => (P::HelperExitedUnexpectedly, None),
+        EventKind::SystemProxyOverwritten => (P::SystemProxyOverwritten, None),
+        EventKind::SystemProxyFailed(operation) => (P::SystemProxyFailed, Some(operation)),
+        EventKind::SystemDnsFailed(operation) => (P::SystemDnsFailed, Some(operation)),
     };
+    let operation = operation.map_or(proto::Operation::Unspecified, |operation| match operation {
+        Operation::Apply => proto::Operation::Apply,
+        Operation::Keep => proto::Operation::Keep,
+        Operation::Restore => proto::Operation::Restore,
+    });
     proto::Event {
         id: entry.id,
         kind: kind.into(),
         start_time_ms: entry.start_time_ms,
-        end_time_ms: entry.end_time_ms.unwrap_or(entry.start_time_ms),
+        end_time_ms: entry.end_time_ms,
         detail: entry.detail.clone(),
         process_output_excerpt: entry.process_output_excerpt.clone().unwrap_or_default(),
+        services: entry.services.clone(),
+        operation: operation.into(),
     }
 }
 
-fn to_proto(status: &supervisor::Status, dns: Option<&DnsFailure>) -> proto::Status {
+fn not_restored_to_proto(not_restored: &NotRestored) -> proto::NotRestored {
+    let setting = match not_restored.setting {
+        SystemSetting::SystemProxy => proto::SystemSetting::SystemProxy,
+        SystemSetting::SystemDns => proto::SystemSetting::SystemDns,
+    };
+    proto::NotRestored { setting: setting.into(), error: not_restored.error.clone() }
+}
+
+fn to_proto(status: &supervisor::Status) -> proto::Status {
     use proto::CoreState as P;
     let state = match &status.state {
         CoreState::Stopped => P::Stopped,
@@ -190,7 +194,6 @@ fn to_proto(status: &supervisor::Status, dns: Option<&DnsFailure>) -> proto::Sta
             dns_mode: proto::DnsMode::from(tun.dns_mode).into(),
             dns_address: tun.dns_address.clone(),
         }),
-        system_dns_failure: dns.map(|dns| proto::SystemDnsFailure { removing: dns.removing, error: dns.error.clone() }),
     }
 }
 
@@ -199,12 +202,7 @@ fn from_proto(o: proto::Overrides) -> Result<supervisor::Overrides, Status> {
 }
 
 fn proxy_to_proto(state: &SettingState) -> proto::SystemProxyState {
-    proto::SystemProxyState {
-        applied: state.applied.clone(),
-        error: state.error.clone().unwrap_or_default(),
-        settled: state.settled,
-        overwritten: state.overwritten.clone(),
-    }
+    proto::SystemProxyState { applied: state.applied.clone(), settled: state.settled }
 }
 
 fn to_status(error: supervisor::Error) -> Status {
