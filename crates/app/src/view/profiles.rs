@@ -104,7 +104,9 @@ impl Render for DragPreview {
 
 pub fn profiles(model: &Entity<Model>, m: &Model, preview: &Entity<PreviewView>, rows: &RowFocus, theme: &Theme, window: &Window, cx: &App) -> AnyElement {
     let open = preview.read(cx).is_open();
-    let current = m.selected_profile().map(|profile| current(model, m, profile, preview, open, theme, cx));
+    // The strip sits inside the card's 1px border and 2px of side padding.
+    let strip_width = f32::from(super::content_width(window)) - 6.;
+    let current = m.selected_profile().map(|profile| current(model, m, profile, preview, strip_width, theme, cx));
     let (available, _) = preview.read(cx).measures();
     v_flex()
         .when(open, |el| el.relative().flex_1().min_h_0().overflow_hidden().child(measure(available)))
@@ -116,7 +118,8 @@ pub fn profiles(model: &Entity<Model>, m: &Model, preview: &Entity<PreviewView>,
 
 /// The current profile: who it is, whether the core accepts it, where it comes from, and its
 /// summary strip.
-fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &Entity<PreviewView>, open: bool, theme: &Theme, cx: &App) -> AnyElement {
+fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &Entity<PreviewView>, strip_width: f32, theme: &Theme, cx: &App) -> AnyElement {
+    let open = preview_view.read(cx).is_open();
     let id = profile.id;
     let name: SharedString = profile.name.clone().into();
     let (icon, color) = hero_icon(profile);
@@ -186,7 +189,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
     let body = preview.map(|preview| match &preview.outline {
         Ok(outline) => v_flex()
             .child(line)
-            .child(div().px_0p5().child(strip(&outline.summary(), preview_view.read(cx).tile(), preview_view, theme)))
+            .child(div().px_0p5().child(strip(&outline.summary(), preview_view.read(cx).tile(), preview_view, strip_width, theme)))
             .children(match &preview.check {
                 Some(Err(error)) => Some(div().pt_3().child(problem("配置校验失败", error, theme))),
                 _ => None,

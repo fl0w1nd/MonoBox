@@ -721,7 +721,9 @@ impl Render for PreviewView {
                     return card.pt_3().child(problem(unreadable(&error), &error, &theme)).into_any_element();
                 }
                 let Some(outline) = self.outline.clone() else { return div().into_any_element() };
-                let strip = strip(&outline.summary(), self.tile(), &cx.entity(), &theme);
+                // Inside the card's 1px border.
+                let width = f32::from(super::content_width(window)) - 2.;
+                let strip = strip(&outline.summary(), self.tile(), &cx.entity(), width, &theme);
                 let failed = match check {
                     Some(Err(error)) => Some(div().flex_shrink_0().pt_3().child(problem("配置校验失败", &error, &theme))),
                     _ => None,
