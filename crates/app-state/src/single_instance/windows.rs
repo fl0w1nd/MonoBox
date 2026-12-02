@@ -117,8 +117,13 @@ fn encode(paths: &[PathBuf]) -> Vec<u16> {
     paths.iter().flat_map(|p| p.as_os_str().encode_wide().chain([0])).collect()
 }
 
-fn decode(data: &[u16]) -> ActivationArgs {
-    data.split(|c| *c == 0).filter(|p| !p.is_empty()).map(|p| PathBuf::from(OsString::from_wide(p))).collect()
+/// The paths in a payload of native-endian UTF-16 units at any alignment; `None` for an odd length.
+fn decode(bytes: &[u8]) -> Option<ActivationArgs> {
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|b| u16::from_ne_bytes(*b)).collect();
+    Some(units.split(|c| *c == 0).filter(|p| !p.is_empty()).map(|p| PathBuf::from(OsString::from_wide(p))).collect())
 }
 
 fn notify(id: &str, paths: &[PathBuf]) -> io::Result<()> {
@@ -235,16 +240,18 @@ unsafe extern "system" fn window_proc(
                 SetWindowLongPtrW(window, GWLP_USERDATA, create.lpCreateParams as isize);
             }
             WM_COPYDATA => {
-                // The system keeps the data valid while the message is handled.
+                // The system keeps `cbData` bytes at `lpData` valid while the message is handled, at no
+                // promised alignment.
                 let data = &*(lparam as *const COPYDATASTRUCT);
                 if data.dwData != REOPEN {
                     return 0;
                 }
-                let paths = if data.lpData.is_null() {
-                    Vec::new()
-                } else {
-                    decode(std::slice::from_raw_parts(data.lpData as *const u16, data.cbData as usize / 2))
+                let bytes: &[u8] = match (data.lpData.is_null(), data.cbData) {
+                    (true, 0) => &[],
+                    (true, _) => return 0,
+                    (false, len) => std::slice::from_raw_parts(data.lpData as *const u8, len as usize),
                 };
+                let Some(paths) = decode(bytes) else { return 0 };
                 let sender = GetWindowLongPtrW(window, GWLP_USERDATA) as *const UnboundedSender<ActivationArgs>;
                 return sender
                     .as_ref()
@@ -284,6 +291,18 @@ mod tests {
         assert_eq!(requests.try_recv(), Ok(paths.to_vec()));
         drop(primary);
         assert!(acquire_named(&id, &[]).unwrap().is_some());
+    }
+
+    #[test]
+    fn decodes_a_payload_at_any_alignment() {
+        let paths = [PathBuf::from(r"C:\a b\c.txt"), PathBuf::from(r"D:\文件\😀.bin")];
+        let bytes: Vec<u8> = encode(&paths).iter().flat_map(|u| u.to_ne_bytes()).collect();
+        let mut shifted = vec![0xff];
+        shifted.extend_from_slice(&bytes);
+        assert_eq!(decode(&shifted[1..]), Some(paths.to_vec()));
+        assert_eq!(decode(&bytes), Some(paths.to_vec()));
+        assert_eq!(decode(&[]), Some(vec![]));
+        assert_eq!(decode(&bytes[..bytes.len() - 1]), None);
     }
 
     #[test]
