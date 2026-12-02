@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 pub use singbox_config::{ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, DnsMode, Family, Overrides, TunOverrides, is_prefix};
+use lifecycle::state_file::SaveError;
 use singbox_config::Config;
 
 use crate::subscription::SubscriptionInfo;
@@ -476,7 +477,13 @@ impl Profiles {
         let name = self.unique_name(name, None)?;
         let id = ProfileId::random();
         let path = self.content_path(id);
-        write_atomic(&path, content.as_bytes())?;
+        if let Err(error) = replace(&path, content.as_bytes()) {
+            // Not synced, a crash could take it back from under the index: it goes.
+            if matches!(error, SaveError::Unsynced { .. }) {
+                let _ = std::fs::remove_file(&path);
+            }
+            return Err(save_error(error));
+        }
         self.index.profiles.insert(at, Entry { id, name, source });
         if let Err(error) = self.save_index() {
             self.index.profiles.remove(at);
@@ -534,7 +541,13 @@ impl Profiles {
         let replaced = match download {
             Some(content) => {
                 let old = std::fs::read(&path).map_err(io(&path))?;
-                write_atomic(&path, content.as_bytes())?;
+                if let Err(error) = replace(&path, content.as_bytes()) {
+                    // Not synced, a crash could pair the new URL with the old content.
+                    if matches!(error, SaveError::Unsynced { .. }) {
+                        let _ = write_atomic(&path, &old);
+                    }
+                    return Err(save_error(error));
+                }
                 Some(old)
             }
             None => None,
@@ -618,9 +631,17 @@ impl Profiles {
     pub fn remove(&mut self, id: ProfileId) -> Result<(), Error> {
         let at = self.position(id)?;
         let entry = self.index.profiles.remove(at);
-        if let Err(error) = self.save_index() {
-            self.index.profiles.insert(at, entry);
-            return Err(error);
+        match replace(&self.index_path(), &self.index_bytes()) {
+            Ok(()) => {}
+            // Removed, but a crash could bring back an index that lists it: its content stays.
+            Err(error @ SaveError::Unsynced { .. }) => {
+                tracing::warn!(%error, "profile index written; the removed profile's content kept");
+                return Ok(());
+            }
+            Err(error) => {
+                self.index.profiles.insert(at, entry);
+                return Err(save_error(error));
+            }
         }
         let path = self.content_path(id);
         match std::fs::remove_file(&path) {
@@ -723,8 +744,11 @@ impl Profiles {
     }
 
     fn save_index(&self) -> Result<(), Error> {
-        let bytes = serde_json::to_vec_pretty(&self.index).expect("index serializes");
-        write_atomic(&self.index_path(), &bytes)
+        write_atomic(&self.index_path(), &self.index_bytes())
+    }
+
+    fn index_bytes(&self) -> Vec<u8> {
+        serde_json::to_vec_pretty(&self.index).expect("index serializes")
     }
 
     fn index_path(&self) -> PathBuf {
@@ -775,11 +799,32 @@ pub fn pretty(text: &str) -> Result<String, Error> {
     Config::pretty(text).map_err(Error::from)
 }
 
+/// Replaces `path` with `bytes`; an error leaves it as it was. Replaced but with its directory not
+/// synced, readers see the new content and so does this: it is logged, not an error.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    match replace(path, bytes) {
+        Ok(()) => Ok(()),
+        Err(error @ SaveError::Unsynced { .. }) => {
+            tracing::warn!(%error, "profile data written");
+            Ok(())
+        }
+        Err(error) => Err(save_error(error)),
+    }
+}
+
+/// Replaces `path` with `bytes` and syncs its directory; [`SaveError::Unsynced`] when only that
+/// sync failed, `path` replaced.
+fn replace(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
     let tmp = path.with_extension("json.tmp");
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
-    lifecycle::state_file::write_atomic(path, bytes, &tmp, &options, |path, error| io(path)(error))
+    lifecycle::state_file::write_atomic(path, bytes, &tmp, &options)
+}
+
+fn save_error(error: SaveError) -> Error {
+    match error {
+        SaveError::Unchanged { path, error } | SaveError::Unsynced { path, error } => Error::Io { path, source: error },
+    }
 }
 
 #[cfg(test)]
@@ -1192,6 +1237,68 @@ mod tests {
         #[cfg(windows)]
         drop(held);
         assert_eq!(names(&Profiles::open(data.path()).unwrap()), [DEFAULT, "a", "b", "c"]);
+    }
+
+    /// An index saved where the directory cannot be synced afterwards is what the list shows, and
+    /// the content it points to stays.
+    #[cfg(unix)]
+    #[test]
+    fn an_index_saved_but_not_synced_is_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let data = tempfile::tempdir().unwrap();
+        let mut profiles = Profiles::open(data.path()).unwrap();
+        let a = profiles.create("a", Source::Local, "{}").unwrap();
+        std::fs::set_permissions(data.path(), std::fs::Permissions::from_mode(0o300)).unwrap();
+        if std::fs::File::open(data.path()).is_ok() {
+            return; // root reads it anyway
+        }
+        let created = profiles.create("b", Source::Local, "{}");
+        let copied = profiles.duplicate(a);
+        std::fs::set_permissions(data.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (b, copy) = (created.unwrap(), copied.unwrap());
+        assert_eq!(names(&profiles), [DEFAULT, "a", "a 副本", "b"]);
+        let reopened = Profiles::open(data.path()).unwrap();
+        assert_eq!(names(&reopened), names(&profiles));
+        assert_eq!((reopened.read(b).unwrap(), reopened.read(copy).unwrap()), ("{}".to_owned(), "{}".to_owned()));
+    }
+
+    /// Content an index is to point to must be synced first; an index that drops a profile but is
+    /// not synced keeps its content.
+    #[cfg(unix)]
+    #[test]
+    fn content_the_index_depends_on_is_synced_first() {
+        use std::os::unix::fs::PermissionsExt;
+        let data = tempfile::tempdir().unwrap();
+        let contents = data.path().join("profiles");
+        let mut profiles = Profiles::open(data.path()).unwrap();
+        let remote = profiles.create("r", Source::Remote(Remote::new("https://a", true, 0, 0)), "{}").unwrap();
+        let gone = profiles.create("gone", Source::Local, "{}").unwrap();
+        let unreadable = |dir: &Path| {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o300)).unwrap();
+            std::fs::File::open(dir).is_err()
+        };
+        let readable = |dir: &Path| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let files = || std::fs::read_dir(&contents).unwrap().count();
+
+        if !unreadable(&contents) {
+            return; // root reads it anyway
+        }
+        let created = profiles.create("new", Source::Local, "{}");
+        let edited = profiles.edit(remote, "r", Source::Remote(Remote::new("https://b", true, 0, 0)), Some(r#"{"log":{}}"#));
+        readable(&contents);
+        assert!(matches!(created, Err(Error::Io { .. })), "{created:?}");
+        assert!(matches!(edited, Err(Error::Io { .. })), "{edited:?}");
+        assert_eq!((names(&profiles), files()), (vec![DEFAULT.to_owned(), "r".into(), "gone".into()], 2));
+        assert_eq!(profiles.read(remote).unwrap(), "{}");
+        assert_eq!(profiles.get(remote).unwrap().remote().unwrap().url, "https://a");
+
+        assert!(unreadable(data.path()));
+        let removed = profiles.remove(gone);
+        readable(data.path());
+        removed.unwrap();
+        assert_eq!(names(&profiles), [DEFAULT, "r"]);
+        assert_eq!(names(&Profiles::open(data.path()).unwrap()), [DEFAULT, "r"]);
+        assert!(profiles.content_path(gone).exists(), "kept for an index a crash brings back");
     }
 
     #[test]

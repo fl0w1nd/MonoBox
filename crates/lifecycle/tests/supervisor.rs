@@ -795,6 +795,25 @@ async fn commands_during_readiness_do_not_restart_the_probe() {
     assert_eq!(h.settled().await.state, CoreState::Running);
 }
 
+/// Switches saved where the directory cannot be synced afterwards are taken as the file has them.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn switches_saved_but_not_synced_are_taken() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::new();
+    let dir = h.dir.path();
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o300)).unwrap();
+    if std::fs::File::open(dir).is_ok() {
+        return; // root reads it anyway
+    }
+    let accepted = h.handle.apply(ApplyRequest { enable_system_proxy: Some(true), ..Default::default() }).await;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    accepted.unwrap();
+    assert_eq!(h.saved(), Some(PROXY));
+    let status = h.status();
+    assert_eq!((status.desired_switches, status.switch_request_count), (PROXY, 1));
+}
+
 #[tokio::test(start_paused = true)]
 async fn switches_that_cannot_be_saved_change_nothing() {
     let h = Harness::new();

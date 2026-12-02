@@ -40,7 +40,7 @@ use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep, sleep_until};
 
-use crate::state_file::JsonFile;
+use crate::state_file::{JsonFile, SaveError};
 
 /// How a core process ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -533,17 +533,22 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         }
     }
 
-    /// Takes an Apply into the desired state. Saving the switches comes first; when it fails,
-    /// nothing changes.
+    /// Takes an Apply into the desired state. Saving the switches comes first; when it fails with
+    /// the file unchanged, nothing changes. Saved but not synced, they are taken as the file has
+    /// them.
     fn accept(&mut self, request: ApplyRequest) -> Result<(), Error> {
         if request.sets_switches() {
             let desired_switches = Switches {
                 enable_system_proxy: request.enable_system_proxy.unwrap_or(self.desired_switches.enable_system_proxy),
                 enable_tun_mode: request.enable_tun_mode.unwrap_or(self.desired_switches.enable_tun_mode),
             };
-            if let Err(error) = self.settings_file.save(&desired_switches) {
-                tracing::warn!(%error, "saving helper settings");
-                return Err(Error::StateWriteFailed(Arc::new(error)));
+            match self.settings_file.save(&desired_switches) {
+                Ok(()) => {}
+                Err(error @ SaveError::Unsynced { .. }) => tracing::warn!(%error, "helper settings saved"),
+                Err(error) => {
+                    tracing::warn!(%error, "saving helper settings");
+                    return Err(Error::StateWriteFailed(Arc::new(error.into_io())));
+                }
             }
             self.desired_switches = desired_switches;
             self.set(|s| {
