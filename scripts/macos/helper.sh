@@ -35,9 +35,9 @@ need_root() {
 	[ "$(id -u)" = 0 ] || die "run with sudo"
 }
 
-# Copies $1 to $BIN/$2 atomically, root-owned, without quarantine (a quarantined ad-hoc binary
-# hangs behind a Gatekeeper dialog under launchd).
-place() {
+# Copies $1 to $BIN/.$2.new, root-owned, without quarantine (a quarantined ad-hoc binary hangs
+# behind a Gatekeeper dialog under launchd). `publish` moves it to $BIN/$2.
+stage() {
 	local src=$1 name=$2
 	[ -x "$src" ] || die "$src is not an executable"
 	cp "$src" "$BIN/.$name.new"
@@ -47,7 +47,10 @@ place() {
 	if xattr -p com.apple.quarantine "$BIN/.$name.new" >/dev/null 2>&1; then
 		die "could not clear quarantine on $name"
 	fi
-	mv -f "$BIN/.$name.new" "$BIN/$name"
+}
+
+publish() {
+	mv -f "$BIN/.$1.new" "$BIN/$1"
 }
 
 write_plist() {
@@ -110,13 +113,18 @@ install)
 	helper=$2 singbox=$3 owner=${4:-${SUDO_UID:-}}
 	[[ "$owner" =~ ^[0-9]+$ ]] && [ "$owner" != 0 ] || die "owner uid missing or root; pass it explicitly"
 	id -un "$owner" >/dev/null 2>&1 || die "no user with uid $owner"
-	"$singbox" version >/dev/null || die "$singbox does not run"
+
+	# The installed helper keeps running until both binaries are staged and the staged core runs.
+	install -d -o root -g wheel -m 755 "$PREFIX" "$BIN" "$LOGS"
+	trap 'rm -f "$BIN/.$EXE.new" "$BIN/.sing-box.new"' EXIT
+	stage "$helper" "$EXE"
+	stage "$singbox" sing-box
+	"$BIN/.sing-box.new" version >/dev/null || die "$singbox does not run"
 
 	bootout
-	install -d -o root -g wheel -m 755 "$PREFIX" "$BIN" "$LOGS"
 	install -d -o root -g wheel -m 700 "$STATE"
-	place "$helper" "$EXE"
-	place "$singbox" sing-box
+	publish "$EXE"
+	publish sing-box
 	write_plist "$owner"
 	launchctl enable "system/$LABEL"
 	launchctl bootstrap system "$PLIST"
