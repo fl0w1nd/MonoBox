@@ -466,14 +466,20 @@ impl Profiles {
     /// Adds a profile after checking that its content parses. A name already taken gets " 2",
     /// " 3"… added. Returns the id.
     pub fn create(&mut self, name: &str, source: Source, content: &str) -> Result<ProfileId, Error> {
+        self.insert(self.index.profiles.len(), name, source, content)
+    }
+
+    /// [`Self::create`] at index position `at`, with one save of the index; nothing is left when
+    /// that save fails.
+    fn insert(&mut self, at: usize, name: &str, source: Source, content: &str) -> Result<ProfileId, Error> {
         validate(content)?;
         let name = self.unique_name(name, None)?;
         let id = ProfileId::random();
         let path = self.content_path(id);
         write_atomic(&path, content.as_bytes())?;
-        self.index.profiles.push(Entry { id, name, source });
+        self.index.profiles.insert(at, Entry { id, name, source });
         if let Err(error) = self.save_index() {
-            self.index.profiles.pop();
+            self.index.profiles.remove(at);
             let _ = std::fs::remove_file(&path);
             return Err(error);
         }
@@ -575,12 +581,8 @@ impl Profiles {
     pub fn duplicate(&mut self, id: ProfileId) -> Result<ProfileId, Error> {
         let content = self.read(id)?;
         let name = self.get(id).ok_or(Error::NotFound(id))?.name;
-        let copy = self.create(&format!("{name} 副本"), Source::Local, &content)?;
         let after = if id == DEFAULT_ID { 0 } else { self.position(id)? + 1 };
-        let entry = self.index.profiles.pop().expect("just created");
-        self.index.profiles.insert(after, entry);
-        self.save_index()?;
-        Ok(copy)
+        self.insert(after, &format!("{name} 副本"), Source::Local, &content)
     }
 
     /// Moves a profile next to another; the built-in one stays first.
@@ -599,7 +601,12 @@ impl Profiles {
         match to {
             Ok(to) => {
                 self.index.profiles.insert(to, entry);
-                self.save_index()
+                let saved = self.save_index();
+                if saved.is_err() {
+                    let entry = self.index.profiles.remove(to);
+                    self.index.profiles.insert(from, entry);
+                }
+                saved
             }
             Err(error) => {
                 self.index.profiles.insert(from, entry);
@@ -1156,6 +1163,35 @@ mod tests {
         let profiles = Profiles::open(data.path()).unwrap();
         assert_eq!(profiles.update_settings(&Settings::default(), |s| s.tray_selection = true).unwrap(), None);
         assert!(!profiles.settings_path().exists());
+    }
+
+    #[test]
+    fn a_copy_or_move_whose_index_cannot_be_saved_leaves_the_list() {
+        let data = tempfile::tempdir().unwrap();
+        let mut profiles = Profiles::open(data.path()).unwrap();
+        let a = profiles.create("a", Source::Local, "{}").unwrap();
+        let b = profiles.create("b", Source::Local, "{}").unwrap();
+        profiles.create("c", Source::Local, "{}").unwrap();
+        let copy = profiles.duplicate(a).unwrap();
+        assert_eq!(names(&profiles), [DEFAULT, "a", "a 副本", "b", "c"]);
+        assert_eq!(names(&Profiles::open(data.path()).unwrap()), names(&profiles));
+        profiles.remove(copy).unwrap();
+        let contents = || std::fs::read_dir(data.path().join("profiles")).unwrap().count();
+        let before = contents();
+
+        // Windows: another process holds the file, so replacing it fails. Elsewhere: the temporary
+        // file cannot be created.
+        #[cfg(windows)]
+        let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 0).open(profiles.index_path()).unwrap();
+        #[cfg(not(windows))]
+        std::fs::create_dir(profiles.index_path().with_extension("json.tmp")).unwrap();
+        assert!(matches!(profiles.duplicate(a), Err(Error::Io { .. })));
+        assert!(matches!(profiles.reorder_profile(b, ReorderPosition::Before(a)), Err(Error::Io { .. })));
+        assert_eq!(names(&profiles), [DEFAULT, "a", "b", "c"]);
+        assert_eq!(contents(), before);
+        #[cfg(windows)]
+        drop(held);
+        assert_eq!(names(&Profiles::open(data.path()).unwrap()), [DEFAULT, "a", "b", "c"]);
     }
 
     #[test]
