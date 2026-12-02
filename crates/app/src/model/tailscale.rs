@@ -84,15 +84,18 @@ fn taildrop_menu_operation(on: bool) -> &'static str {
 
 #[cfg(windows)]
 impl Model {
-    /// Brings Explorer's menu in line with the setting; a failure shows as the switch's does.
+    /// Brings Explorer's menu in line with the loaded setting and shows any write failure.
     pub(super) fn sync_taildrop_menu(&mut self, cx: &mut Context<Self>) {
+        if self.settings_error.is_some() {
+            return;
+        }
         let on = self.settings.taildrop_menu;
         if let Err(error) = apply_taildrop_menu(on) {
             self.show_error(taildrop_menu_operation(on), error, cx);
         }
     }
 
-    /// Saves the setting, then brings Explorer's menu in line with it; every start does so again.
+    /// Saves the setting, then brings Explorer's menu in line with it.
     pub fn set_taildrop_menu(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.update_settings(|s| s.taildrop_menu = on, cx)
             && let Err(error) = apply_taildrop_menu(on)
