@@ -61,6 +61,7 @@ use crate::assets::AppIcon;
 use crate::model::Model;
 
 const SIDEBAR_WIDTH: f32 = 208.;
+/// Around a page: left, right and bottom.
 const PAGE_PADDING: f32 = 24.;
 const TITLE_BAR_HEIGHT: f32 = 34.;
 const SIDEBAR_TOP_PADDING: f32 = if cfg!(windows) { 16. } else { 52. };
@@ -868,7 +869,7 @@ impl Render for MainView {
                 .size_full()
                 .overflow_y_scroll()
                 .track_scroll(&self.page_scroll[page as usize])
-                .child(v_flex().min_h_full().pb_6().child(content))
+                .child(v_flex().min_h_full().pb(px(PAGE_PADDING)).child(content))
                 .into_any_element()
         };
         let pages = self.visible_pages.iter().map(|&page| {
@@ -878,7 +879,7 @@ impl Render for MainView {
                     let ui = dashboard::Ui { width: f32::from(content_width), top_by: self.top_by, groups_scroll: &self.groups_scroll, providers_scroll: &self.providers_scroll, provider: self.provider.as_ref(), lan_address: self.lan_address.as_ref(), mode_focus: &self.mode_focus };
                     let content = overview::overview(&self.model, m, ui, &self.preview, theme, window, cx);
                     if m.connected() && !m.runtime.sampled {
-                        v_flex().h_full().min_h_0().pb_5().child(content).into_any_element()
+                        v_flex().h_full().min_h_0().pb(px(PAGE_PADDING)).child(content).into_any_element()
                     } else {
                         scrolling(page, content)
                     }
@@ -893,7 +894,7 @@ impl Render for MainView {
                     // An open page scrolls itself. It takes the scroller's id: element state is keyed by
                     // the ids above it, and without the same path the card's fade-in restarts on every swap.
                     if self.profile_preview.read(cx).is_open() {
-                        v_flex().id("content").h_full().min_h_0().pb_5().child(content).into_any_element()
+                        v_flex().id("content").h_full().min_h_0().pb(px(PAGE_PADDING)).child(content).into_any_element()
                     } else {
                         scrolling(page, content)
                     }
@@ -912,7 +913,7 @@ impl Render for MainView {
                     cx.stop_propagation();
                 }))
                 .child(self.page_header(page, m, theme, cx))
-                .child(div().flex_1().min_h_0().when(matches!(page, Page::Connections | Page::Logs | Page::Proxies | Page::Tailscale), |el| el.pb_5()).child(content))
+                .child(div().flex_1().min_h_0().when(matches!(page, Page::Connections | Page::Logs | Page::Proxies | Page::Tailscale), |el| el.pb(px(PAGE_PADDING))).child(content))
                 .with_spring(("page-fade", page as usize), SpringAnimation::new(widgets::ui_spring())
                     .to(if active { 1.0_f32 } else { 0. })
                     .from(if self.page_transition.is_some() { 0. } else { 1. }),
