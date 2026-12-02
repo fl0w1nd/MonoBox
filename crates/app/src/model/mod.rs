@@ -77,6 +77,8 @@ pub struct Model {
     pub provider_usages: ProviderUsages,
     /// The core's working directory, once asked (core page).
     pub work_dir: Option<Result<WorkingDirectory, Error>>,
+    /// Taken in turn by exports, so writes to one file land in the order they were asked for.
+    export_lock: Arc<tokio::sync::Mutex<()>>,
     /// The bundled core's configuration schema, once generated.
     schema: Option<Arc<Schema>>,
     /// The selected profile laid out by that schema, and whether the core accepts it.
@@ -266,6 +268,7 @@ impl Model {
             updates: Updates::default(),
             provider_usages: ProviderUsages::default(),
             work_dir: None,
+            export_lock: Arc::default(),
             schema: None,
             preview: None,
             preview_revision: 0,

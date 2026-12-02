@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use app_state::helper::{Connection, Helper, RunConfig};
 use app_state::{Error, ErrorKind};
-use app_state::profiles::{DEFAULT_ID, Overrides, Profiles, Settings, Source};
+use app_state::profiles::{Checked, DEFAULT_ID, Overrides, Profiles, Settings, Source};
 use helper_api::proto::helper_server::{Helper as HelperRpc, HelperServer};
 use helper_api::proto::{self, Empty};
 use tokio::sync::watch;
@@ -502,7 +502,7 @@ async fn a_switch_turned_on_carries_its_own_config_and_one_turned_off_none() {
 async fn a_switch_turned_on_runs_the_profile_as_it_is_on_disk() {
     let data = tempfile::tempdir().unwrap();
     let mut profiles = Profiles::open(data.path()).unwrap();
-    let id = profiles.create("a", Source::Local, "{}").unwrap();
+    let id = profiles.create("a", Source::Local, &Checked::new("{}".into()).unwrap()).unwrap();
     let settings = Settings { selected_profile_id: Some(id), ..Settings::default() };
     let seen = Seen::new(OFF);
     let (_dir, _helperd, helper) = connected(&seen).await;

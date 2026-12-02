@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use app_state::{Error, format, paths, remote};
 use helper_api::proto::CoreState;
-use app_state::profiles::{DEFAULT_ID, Profile, ProfileId, ReorderPosition, Remote, Settings, Source};
+use app_state::profiles::{Checked, DEFAULT_ID, Profile, ProfileId, ReorderPosition, Remote, Settings, Source};
 use gpui_kit::{ClipboardItem, Context, PathPromptOptions, Task};
 
 use super::{Model, NewKind, NewProfile, RemoteSettings, blocking};
@@ -114,37 +114,53 @@ impl Model {
         .detach();
     }
 
-    /// Imports files (picked, or dropped on the window) as local profiles; the selected profile
-    /// stays as it is.
+    /// Imports files (picked, or dropped on the window) as local profiles, in order, once they
+    /// are read and checked on a background thread; the selected profile stays as it is.
     pub fn import_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let mut imported = Vec::new();
-        for path in paths {
-            match self.profiles.import(&path, None) {
-                Ok(id) => imported.push(id),
-                Err(error) => self.fail(format!("导入 {}", path.display()), error),
-            }
-        }
-        self.reload(cx);
-        for id in imported {
-            self.probe_providers(id, cx);
-        }
-        cx.notify();
+        let read = blocking(move || paths.into_iter().map(|path| (app_state::profiles::read_import(&path), path)).collect::<Vec<_>>());
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            this.update(cx, |m, cx| {
+                let mut imported = Vec::new();
+                for (file, path) in read {
+                    match file.and_then(|file| m.profiles.import(&file, None)) {
+                        Ok(id) => imported.push(id),
+                        Err(error) => m.fail(format!("导入 {}", path.display()), error),
+                    }
+                }
+                m.reload(cx);
+                for id in imported {
+                    m.probe_providers(id, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Creates a profile; a remote one is downloaded first and not created if that fails. The
     /// selected profile stays as it is. Resolves with what went wrong, for the dialog to show.
     pub fn create(&mut self, request: NewProfile, cx: &mut Context<Self>) -> Task<Result<ProfileId, Error>> {
         let name = request.name.trim().to_owned();
-        let check = self.checker();
+        let check = self.download_checker();
         let content = match request.kind {
             NewKind::Default => {
                 let name = if name.is_empty() { "新配置".to_owned() } else { name };
-                let result = self.profiles.create(&name, Source::Local, app_state::profiles::DEFAULT_CONFIG).map_err(Error::from);
+                let content = Checked::new(app_state::profiles::DEFAULT_CONFIG.into());
+                let result = content.and_then(|content| self.profiles.create(&name, Source::Local, &content)).map_err(Error::from);
                 return Task::ready(self.created(result, cx));
             }
             NewKind::File(path) => {
-                let result = self.profiles.import(&path, Some(&name)).map_err(Error::from);
-                return Task::ready(self.created(result, cx));
+                let read = blocking(move || app_state::profiles::read_import(&path));
+                return cx.spawn(async move |this, cx| {
+                    let file = read.await?;
+                    this.update(cx, |m, cx| {
+                        let result = m.profiles.import(&file, Some(&name)).map_err(Error::from);
+                        m.created(result, cx)
+                    })
+                    .map_err(|e| Error::other(e.to_string()))?
+                });
             }
             NewKind::Remote(settings) => {
                 if let Err(error) = remote::check_url(&settings.url) {
@@ -158,7 +174,7 @@ impl Model {
         let (name, settings, fetch) = content;
         cx.spawn(async move |this, cx| {
             let download = fetch.await?;
-            let download = blocking(move || check(&download.text).map(|()| download)).await?;
+            let (content, download) = blocking(move || check(download)).await?;
             this.update(cx, |m, cx| {
                 // An empty name: the one the response gives, else the host.
                 let name = match name.is_empty() {
@@ -167,7 +183,7 @@ impl Model {
                 };
                 let mut remote = Remote::new(settings.url, settings.auto_update, settings.interval_minutes, format::now_ms());
                 remote.subscription = download.subscription;
-                let result = m.profiles.create(&name, Source::Remote(remote), &download.text);
+                let result = m.profiles.create(&name, Source::Remote(remote), &content);
                 m.created(result.map_err(Error::from), cx)
             })
             .map_err(|e| Error::other(e.to_string()))?
@@ -201,12 +217,12 @@ impl Model {
         let Some(fetch) = fetch else {
             return Task::ready(self.edited(id, &name, source(old.last_updated, old.subscription), None, cx));
         };
-        let check = self.checker();
+        let check = self.download_checker();
         cx.spawn(async move |this, cx| {
             let download = fetch.await?;
-            let download = blocking(move || check(&download.text).map(|()| download)).await?;
+            let (content, download) = blocking(move || check(download)).await?;
             this.update(cx, |m, cx| {
-                m.edited(id, &name, source(format::now_ms(), download.subscription), Some(&download.text), cx)?;
+                m.edited(id, &name, source(format::now_ms(), download.subscription), Some(&content), cx)?;
                 m.updates.reset(id);
                 cx.notify();
                 m.probe_providers(id, cx);
@@ -216,7 +232,7 @@ impl Model {
         })
     }
 
-    fn edited(&mut self, id: ProfileId, name: &str, source: Source, download: Option<&str>, cx: &mut Context<Self>) -> Result<(), Error> {
+    fn edited(&mut self, id: ProfileId, name: &str, source: Source, download: Option<&Checked>, cx: &mut Context<Self>) -> Result<(), Error> {
         let result = self.profiles.edit(id, name, source, download).map(drop).map_err(Error::from);
         self.reload(cx);
         cx.notify();
@@ -232,7 +248,7 @@ impl Model {
     pub fn save_content(&mut self, id: ProfileId, content: String, cx: &mut Context<Self>) -> Task<Result<(), Error>> {
         let check = self.checker();
         cx.spawn(async move |this, cx| {
-            let content = blocking(move || check(&content).map(|()| content)).await?;
+            let content = blocking(move || check(content)).await?;
             this.update(cx, |m, cx| {
                 let result = m.profiles.write(id, &content).map_err(Error::from);
                 m.reload(cx);
@@ -247,15 +263,19 @@ impl Model {
 
     /// Checks a profile's content the way a start would: it parses, and the bundled sing-box (when
     /// there is one) accepts it.
-    pub(super) fn checker(&self) -> impl FnOnce(&str) -> Result<(), Error> + Send + 'static {
+    pub(super) fn checker(&self) -> impl FnOnce(String) -> Result<Checked, Error> + Send + 'static {
         let bundled = self.bundled.clone();
         move |content| {
-            app_state::profiles::check_content(content)?;
-            match bundled {
-                Some(bundled) => bundled.check_config(content),
-                None => Ok(()),
-            }
+            let content = Checked::content(content)?;
+            check_bundled(bundled.as_ref(), &content)?;
+            Ok(content)
         }
+    }
+
+    /// [`Self::checker`] for a download's text, which it takes out.
+    fn download_checker(&self) -> impl FnOnce(remote::Download) -> Result<(Checked, remote::Download), Error> + Send + 'static {
+        let check = self.checker();
+        move |mut download| Ok((check(std::mem::take(&mut download.text))?, download))
     }
 
     /// The running core's own proxy, for downloads while its process is up; otherwise the
@@ -274,17 +294,17 @@ impl Model {
             return;
         }
         let fetch = self.downloader.fetch(remote.url, self.download_proxy(), self.agent_core_version());
-        let check = self.checker();
+        let check = self.download_checker();
         let task = cx.spawn(async move |this, cx| {
             let result = async {
                 let download = fetch.await?;
-                blocking(move || check(&download.text).map(|()| download)).await
+                blocking(move || check(download)).await
             }
             .await;
             this.update(cx, |m, cx| {
                 let now = format::now_ms();
-                let result = result.and_then(|download| {
-                    let changed = m.profiles.store_download(id, &download.text).map_err(Error::from)?;
+                let result = result.and_then(|(content, download)| {
+                    let changed = m.profiles.store_download(id, &content).map_err(Error::from)?;
                     Ok((changed, download.subscription))
                 });
                 let recorded = result.as_ref().ok().map(|(_, subscription)| m.profiles.record_download(id, subscription.clone(), now));
@@ -413,10 +433,12 @@ impl Model {
         cx.notify();
     }
 
-    /// Saves a profile's content to a file the user picks.
+    /// Saves a profile's content, as it is when asked, to a file the user picks. The write runs on
+    /// a background thread, one export after another.
     pub fn export(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         let (Some(profile), Ok(content)) = (self.profile(id), self.profiles.read(id)) else { return };
         let path = cx.prompt_for_new_path(&paths::downloads(), Some(&format!("{}.json", profile.name)));
+        let lock = self.export_lock.clone();
         cx.spawn(async move |this, cx| {
             let path = match super::dialog_answer(path, cx).await {
                 Ok(Some(path)) => path,
@@ -426,7 +448,12 @@ impl Model {
                     return;
                 }
             };
-            let result = std::fs::write(&path, content);
+            let turn = lock.lock_owned().await;
+            let result = blocking(move || {
+                let _turn = turn;
+                std::fs::write(&path, content)
+            })
+            .await;
             this.update(cx, |m, cx| {
                 if let Err(error) = result {
                     m.fail("导出", error);
@@ -470,4 +497,9 @@ impl Model {
             }
         }
     }
+}
+
+/// Whether the bundled sing-box, when there is one, accepts `content`.
+pub(super) fn check_bundled(bundled: Option<&app_state::installer::Bundled>, content: &str) -> Result<(), Error> {
+    bundled.map_or(Ok(()), |bundled| bundled.check_config(content))
 }

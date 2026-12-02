@@ -464,16 +464,14 @@ impl Profiles {
         self.list().into_iter().find(|p| p.id == id)
     }
 
-    /// Adds a profile after checking that its content parses. A name already taken gets " 2",
-    /// " 3"… added. Returns the id.
-    pub fn create(&mut self, name: &str, source: Source, content: &str) -> Result<ProfileId, Error> {
+    /// Adds a profile. A name already taken gets " 2", " 3"… added. Returns the id.
+    pub fn create(&mut self, name: &str, source: Source, content: &Checked) -> Result<ProfileId, Error> {
         self.insert(self.index.profiles.len(), name, source, content)
     }
 
     /// [`Self::create`] at index position `at`, with one save of the index; nothing is left when
     /// that save fails.
-    fn insert(&mut self, at: usize, name: &str, source: Source, content: &str) -> Result<ProfileId, Error> {
-        validate(content)?;
+    fn insert(&mut self, at: usize, name: &str, source: Source, content: &Checked) -> Result<ProfileId, Error> {
         let name = self.unique_name(name, None)?;
         let id = ProfileId::random();
         let path = self.content_path(id);
@@ -493,12 +491,11 @@ impl Profiles {
         Ok(id)
     }
 
-    /// Imports a JSON file as a local profile named after the file, unless `name` is given.
-    pub fn import(&mut self, source: &Path, name: Option<&str>) -> Result<ProfileId, Error> {
-        let text = read_limited(source)?;
-        let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let name = name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&stem);
-        self.create(if name.trim().is_empty() { "配置" } else { name }, Source::Local, &text)
+    /// Adds a file read by [`read_import`] as a local profile named after the file, unless `name`
+    /// is given.
+    pub fn import(&mut self, import: &Import, name: Option<&str>) -> Result<ProfileId, Error> {
+        let name = name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&import.stem);
+        self.create(if name.trim().is_empty() { "配置" } else { name }, Source::Local, &import.content)
     }
 
     pub fn read(&self, id: ProfileId) -> Result<String, Error> {
@@ -510,28 +507,26 @@ impl Profiles {
         std::fs::read_to_string(&path).map_err(io(&path))
     }
 
-    /// Replaces a local profile's content after checking that it parses.
-    pub fn write(&mut self, id: ProfileId, content: &str) -> Result<(), Error> {
+    /// Replaces a local profile's content.
+    pub fn write(&mut self, id: ProfileId, content: &Checked) -> Result<(), Error> {
         let entry = self.entry(id)?;
         if entry.source != Source::Local {
             return Err(Error::BuiltIn);
         }
-        validate(content)?;
         write_atomic(&self.content_path(id), content.as_bytes())
     }
 
     /// Renames a profile and changes its source settings. The type cannot change. A new URL
-    /// comes with `download`, its content (checked to parse), and `source` carries the download's
+    /// comes with `download`, its content, and `source` carries the download's
     /// time and subscription; otherwise a remote profile keeps its content, last update time and
     /// subscription. Returns the name it got.
-    pub fn edit(&mut self, id: ProfileId, name: &str, source: Source, download: Option<&str>) -> Result<String, Error> {
+    pub fn edit(&mut self, id: ProfileId, name: &str, source: Source, download: Option<&Checked>) -> Result<String, Error> {
         let name = self.unique_name(name, Some(id))?;
         let (source, download) = match (&self.entry(id)?.source, source) {
             (Source::Local, _) => (Source::Local, None),
             (Source::Remote(old), Source::Remote(new)) if old.url == new.url => (Source::Remote(Remote { last_updated: old.last_updated, subscription: old.subscription.clone(), ..new }), None),
             (Source::Remote(_), Source::Remote(new)) => {
                 let content = download.ok_or(Error::MissingDownload)?;
-                validate(content)?;
                 (Source::Remote(new), Some(content))
             }
             (Source::Remote(old), Source::Local) => (Source::Remote(old.clone()), None),
@@ -564,13 +559,12 @@ impl Profiles {
         Ok(name)
     }
 
-    /// Replaces a remote profile's content with a fresh download, after checking that it parses.
-    /// Returns whether the content changed.
-    pub fn store_download(&mut self, id: ProfileId, content: &str) -> Result<bool, Error> {
+    /// Replaces a remote profile's content with a fresh download. Returns whether the content
+    /// changed.
+    pub fn store_download(&mut self, id: ProfileId, content: &Checked) -> Result<bool, Error> {
         if !matches!(self.entry(id)?.source, Source::Remote(_)) {
             return Err(Error::BuiltIn);
         }
-        validate(content)?;
         let path = self.content_path(id);
         let changed = std::fs::read_to_string(&path).ok().as_deref() != Some(content);
         if changed {
@@ -592,7 +586,7 @@ impl Profiles {
 
     /// Copies any profile, the built-in one included, into a new local one right after it.
     pub fn duplicate(&mut self, id: ProfileId) -> Result<ProfileId, Error> {
-        let content = self.read(id)?;
+        let content = Checked::new(self.read(id)?)?;
         let name = self.get(id).ok_or(Error::NotFound(id))?.name;
         let after = if id == DEFAULT_ID { 0 } else { self.position(id)? + 1 };
         self.insert(after, &format!("{name} 副本"), Source::Local, &content)
@@ -761,6 +755,20 @@ impl Profiles {
 }
 
 /// Reads `path` as UTF-8 text, stopping once it is over the size limit.
+/// A file to import as a local profile, read by [`read_import`].
+pub struct Import {
+    content: Checked,
+    /// The file's name without its extension.
+    stem: String,
+}
+
+/// Reads and checks a JSON file to import with [`Profiles::import`].
+pub fn read_import(source: &Path) -> Result<Import, Error> {
+    let content = Checked::new(read_limited(source)?)?;
+    let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(Import { content, stem })
+}
+
 fn read_limited(path: &Path) -> Result<String, Error> {
     use std::io::Read;
     let mut bytes = Vec::new();
@@ -779,6 +787,33 @@ pub fn validate(text: &str) -> Result<(), Error> {
         return Err(Error::TooLarge);
     }
     Config::parse(text).map(drop).map_err(Error::from)
+}
+
+/// Profile content that fits in a request to helperd and parses: made only by [`Checked::new`]
+/// and [`Checked::content`], which run [`validate`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked(String);
+
+impl Checked {
+    /// `text` once [`validate`] accepts it.
+    pub fn new(text: String) -> Result<Self, Error> {
+        validate(&text)?;
+        Ok(Self(text))
+    }
+
+    /// `text` once [`check_content`] accepts it, with its errors.
+    pub fn content(text: String) -> Result<Self, crate::Error> {
+        check_content(&text)?;
+        Ok(Self(text))
+    }
+}
+
+impl std::ops::Deref for Checked {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
 }
 
 /// Parses content, preserving parse errors for objects and identifying other input.
@@ -831,6 +866,10 @@ fn save_error(error: SaveError) -> Error {
 mod tests {
     use super::*;
 
+    fn c(text: &str) -> Checked {
+        Checked::new(text.into()).unwrap()
+    }
+
     fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
         let path = dir.join(name);
         std::fs::write(&path, text).unwrap();
@@ -867,17 +906,16 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let mut profiles = Profiles::open(data.path()).unwrap();
         let fits = format!("{{\"log\": {{}}}}{}", " ".repeat(helper_api::MAX_CONFIG_BYTES - 11));
-        let id = profiles.create("a", Source::Local, &fits).unwrap();
+        let id = profiles.create("a", Source::Local, &c(&fits)).unwrap();
         let over = format!("{fits} ");
         assert_eq!(check_content(&over), Err(crate::ErrorKind::TooLarge.into()));
-        assert!(matches!(profiles.create("b", Source::Local, &over), Err(Error::TooLarge)));
-        assert!(matches!(profiles.write(id, &over), Err(Error::TooLarge)));
+        assert!(matches!(Checked::new(over.clone()), Err(Error::TooLarge)));
         let file = data.path().join("over.json");
         std::fs::write(&file, &over).unwrap();
-        assert!(matches!(profiles.import(&file, None), Err(Error::TooLarge)));
+        assert!(matches!(read_import(&file), Err(Error::TooLarge)));
         // The limit falls inside a character.
         std::fs::write(&file, format!("{fits}é")).unwrap();
-        assert!(matches!(profiles.import(&file, None), Err(Error::TooLarge)));
+        assert!(matches!(read_import(&file), Err(Error::TooLarge)));
         assert_eq!(profiles.read(id).unwrap(), fits);
         assert_eq!(profiles.list().len(), 2, "the default and the one that fits");
     }
@@ -891,8 +929,8 @@ mod tests {
         let reference = write(data.path(), "reference", "");
         let mode = std::fs::metadata(reference).unwrap().permissions().mode() & 0o777;
         let mut profiles = Profiles::open(data.path()).unwrap();
-        let id = profiles.create("local", Source::Local, "{}").unwrap();
-        profiles.write(id, DEFAULT_CONFIG).unwrap();
+        let id = profiles.create("local", Source::Local, &c("{}")).unwrap();
+        profiles.write(id, &c(DEFAULT_CONFIG)).unwrap();
         profiles.update_settings(&Settings::default(), |s| s.events_seen = 1).unwrap();
 
         for path in [profiles.index_path(), profiles.content_path(id), profiles.settings_path()] {
@@ -931,7 +969,7 @@ mod tests {
     fn index_and_files_use_the_uuid() {
         let data = tempfile::tempdir().unwrap();
         let mut profiles = Profiles::open(data.path()).unwrap();
-        let id = profiles.create("a", Source::Local, "{\"log\": {}}").unwrap();
+        let id = profiles.create("a", Source::Local, &c("{\"log\": {}}")).unwrap();
         assert_eq!(profiles.content_path(id), data.path().join("profiles").join(format!("{id}.json")));
         assert_eq!(std::fs::read_to_string(data.path().join("profiles").join(format!("{id}.json"))).unwrap(), "{\"log\": {}}");
         let index: serde_json::Value = serde_json::from_slice(&std::fs::read(profiles.index_path()).unwrap()).unwrap();
@@ -950,7 +988,7 @@ mod tests {
         let mut profiles = Profiles::open(data.path()).unwrap();
         assert_eq!(names(&profiles), [DEFAULT]);
         assert_eq!(std::fs::read_to_string(data.path().join("profiles.json.bad")).unwrap(), "{broken");
-        profiles.create("new", Source::Local, "{}").unwrap();
+        profiles.create("new", Source::Local, &c("{}")).unwrap();
         assert_eq!(names(&Profiles::open(data.path()).unwrap()), [DEFAULT, "new"]);
         assert_eq!(std::fs::read_to_string(data.path().join("profiles.json.bad")).unwrap(), "{broken");
     }
@@ -959,7 +997,7 @@ mod tests {
     fn the_running_profile_and_a_selected_one_on_its_way_are_in_use() {
         let data = tempfile::tempdir().unwrap();
         let mut profiles = Profiles::open(data.path()).unwrap();
-        let (a, b, c) = (profiles.create("a", Source::Local, "{}").unwrap(), profiles.create("b", Source::Local, "{}").unwrap(), profiles.create("c", Source::Local, "{}").unwrap());
+        let (a, b, c) = (profiles.create("a", Source::Local, &c("{}")).unwrap(), profiles.create("b", Source::Local, &c("{}")).unwrap(), profiles.create("c", Source::Local, &c("{}")).unwrap());
         let selected_b = Settings { selected_profile_id: Some(b), ..Settings::default() };
         // a runs while b, selected, is checked.
         let in_use = |id, running, on_its_way| profiles.in_use(id, &selected_b, running, on_its_way);
@@ -974,7 +1012,7 @@ mod tests {
     fn the_run_config_is_the_selected_profiles_content_on_disk_now() {
         let data = tempfile::tempdir().unwrap();
         let mut profiles = Profiles::open(data.path()).unwrap();
-        let id = profiles.create("a", Source::Local, "{}").unwrap();
+        let id = profiles.create("a", Source::Local, &c("{}")).unwrap();
         let settings = Settings { selected_profile_id: Some(id), ..Settings::default() };
         assert_eq!(profiles.run_config(&settings).unwrap().config_json, "{}");
         // Edited by another program.
@@ -989,13 +1027,13 @@ mod tests {
     fn create_after_corrupt_index_preserves_existing_content() {
         let data = tempfile::tempdir().unwrap();
         let mut profiles = Profiles::open(data.path()).unwrap();
-        let old = profiles.create("old", Source::Local, DEFAULT_CONFIG).unwrap();
+        let old = profiles.create("old", Source::Local, &c(DEFAULT_CONFIG)).unwrap();
         let path = profiles.content_path(old);
         let orphan = write(&data.path().join("profiles"), "orphan.json", "orphaned content");
         write(data.path(), "profiles.json", "{broken");
 
         let mut profiles = Profiles::open(data.path()).unwrap();
-        let new = profiles.create("new", Source::Local, "{}").unwrap();
+        let new = profiles.create("new", Source::Local, &c("{}")).unwrap();
         assert_ne!(new, old);
         assert_eq!(std::fs::read_to_string(path).unwrap(), DEFAULT_CONFIG);
         assert_eq!(std::fs::read_to_string(orphan).unwrap(), "orphaned content");
@@ -1017,10 +1055,10 @@ mod tests {
                 "outbounds": [{"type": "direct"}]
             }"#,
         );
-        let home = profiles.import(&good, None).unwrap();
-        let home2 = profiles.import(&good, None).unwrap();
+        let home = profiles.import(&read_import(&good).unwrap(), None).unwrap();
+        let home2 = profiles.import(&read_import(&good).unwrap(), None).unwrap();
         let bad = write(src.path(), "bad.json", "{");
-        assert!(matches!(profiles.import(&bad, None), Err(Error::Invalid(_))));
+        assert!(matches!(read_import(&bad), Err(Error::Invalid(_))));
         assert_eq!(names(&profiles), [DEFAULT, "home", "home 2"]);
 
         assert!(profiles.read(home).unwrap().contains("comments are fine"));
@@ -1033,6 +1071,25 @@ mod tests {
     }
 
     #[test]
+    fn imports_and_copies_check_what_they_read() {
+        let (src, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut profiles = Profiles::open(data.path()).unwrap();
+        // An import reports a parse error as such, where a download says it is not a profile.
+        let list = write(src.path(), "list.json", "[]");
+        assert!(matches!(read_import(&list), Err(Error::Invalid(_))));
+        assert_eq!(Checked::content("[]".into()).unwrap_err().kind(), &crate::ErrorKind::NotAProfile);
+        let named = write(src.path(), "named.json", "{}");
+        let file = read_import(&named).unwrap();
+        let [blank, given] = [Some(" "), Some("given")].map(|name| profiles.import(&file, name).unwrap());
+        assert_eq!([profiles.get(blank).unwrap().name, profiles.get(given).unwrap().name], ["named", "given"]);
+
+        // A copy reads the file again: content broken on disk is not copied.
+        std::fs::write(profiles.content_path(given), "{").unwrap();
+        assert!(matches!(profiles.duplicate(given), Err(Error::Invalid(_))));
+        assert_eq!(names(&profiles), [DEFAULT, "named", "given"]);
+    }
+
+    #[test]
     fn default_profile_is_built_in() {
         let data = tempfile::tempdir().unwrap();
         let mut profiles = Profiles::open(data.path()).unwrap();
@@ -1041,11 +1098,11 @@ mod tests {
         assert!(list[0].builtin && list[0].name == DEFAULT && list[0].id == DEFAULT_ID && !list[0].editable());
         Config::parse(&profiles.read(DEFAULT_ID).unwrap()).unwrap();
         assert!(matches!(profiles.remove(DEFAULT_ID), Err(Error::BuiltIn)));
-        assert!(matches!(profiles.write(DEFAULT_ID, "{}"), Err(Error::BuiltIn)));
+        assert!(matches!(profiles.write(DEFAULT_ID, &c("{}")), Err(Error::BuiltIn)));
         assert!(matches!(profiles.edit(DEFAULT_ID, "x", Source::Local, None), Err(Error::BuiltIn)));
 
         // Its name is never given away, and it can be copied.
-        let copy = profiles.create(DEFAULT, Source::Local, "{}").unwrap();
+        let copy = profiles.create(DEFAULT, Source::Local, &c("{}")).unwrap();
         assert_eq!(profiles.get(copy).unwrap().name, format!("{DEFAULT} 2"));
         let dup = profiles.duplicate(DEFAULT_ID).unwrap();
         assert_eq!(profiles.read(dup).unwrap(), DEFAULT_CONFIG);
@@ -1059,9 +1116,9 @@ mod tests {
     fn edit_rename_and_remote_settings() {
         let data = tempfile::tempdir().unwrap();
         let mut profiles = Profiles::open(data.path()).unwrap();
-        let a = profiles.create("a", Source::Local, "{}").unwrap();
+        let a = profiles.create("a", Source::Local, &c("{}")).unwrap();
         let remote = Source::Remote(Remote::new("https://example.com/sub", true, 60, 500));
-        let b = profiles.create("b", remote, "{}").unwrap();
+        let b = profiles.create("b", remote, &c("{}")).unwrap();
 
         assert!(matches!(profiles.edit(a, "  ", Source::Local, None), Err(Error::EmptyName)));
         assert_eq!(profiles.edit(a, "b", Source::Local, None).unwrap(), "b 2");
@@ -1072,10 +1129,10 @@ mod tests {
         assert_eq!(profiles.get(a).unwrap().source, Source::Local);
 
         let used = |download| SubscriptionInfo::from_counts(0, download, 100, 0);
-        assert!(profiles.store_download(b, "{\"outbounds\": []}").unwrap());
-        assert!(!profiles.store_download(b, "{\"outbounds\": []}").unwrap());
-        assert!(matches!(profiles.store_download(b, "not json"), Err(Error::Invalid(_))));
-        assert!(matches!(profiles.store_download(a, "{}"), Err(Error::BuiltIn)));
+        assert!(profiles.store_download(b, &c("{\"outbounds\": []}")).unwrap());
+        assert!(!profiles.store_download(b, &c("{\"outbounds\": []}")).unwrap());
+        assert!(matches!(Checked::new("not json".into()), Err(Error::Invalid(_))));
+        assert!(matches!(profiles.store_download(a, &c("{}")), Err(Error::BuiltIn)));
         profiles.record_download(b, used(10), 1_000).unwrap();
         assert_eq!(profiles.get(b).unwrap().remote().unwrap().subscription, used(10));
         // A download without the header drops the previous report.
@@ -1085,7 +1142,7 @@ mod tests {
         assert!(matches!(profiles.record_download(a, None, 3_000), Err(Error::BuiltIn)));
         assert_eq!(profiles.get(b).unwrap().remote().unwrap().last_updated, 2_000);
         assert_eq!(profiles.get(b).unwrap().remote().unwrap().subscription, used(20));
-        assert!(matches!(profiles.write(b, "{}"), Err(Error::BuiltIn)));
+        assert!(matches!(profiles.write(b, &c("{}")), Err(Error::BuiltIn)));
 
         // Same URL keeps the content and update time; a new URL only comes with its content.
         profiles.edit(b, "b", Source::Remote(Remote::new("https://example.com/sub", false, 30, 9_000)), None).unwrap();
@@ -1093,9 +1150,8 @@ mod tests {
         assert_eq!((r.auto_update, r.interval_minutes, r.last_updated, r.subscription.clone()), (false, 30, 2_000, used(20)));
         let other = Source::Remote(Remote::new("https://example.com/other", true, 30, 3_000));
         assert!(matches!(profiles.edit(b, "b", other.clone(), None), Err(Error::MissingDownload)));
-        assert!(matches!(profiles.edit(b, "b", other.clone(), Some("not json")), Err(Error::Invalid(_))));
         assert_eq!(profiles.get(b).unwrap().remote().unwrap().url, "https://example.com/sub");
-        profiles.edit(b, "b", other.clone(), Some("{\"outbounds\": [{\"type\": \"direct\"}]}")).unwrap();
+        profiles.edit(b, "b", other.clone(), Some(&c("{\"outbounds\": [{\"type\": \"direct\"}]}"))).unwrap();
         assert_eq!(profiles.get(b).unwrap().source, other);
         assert!(profiles.read(b).unwrap().contains("direct"));
         profiles.remove(b).unwrap();
@@ -1106,7 +1162,7 @@ mod tests {
     fn reorder_profile_next_to_another_after_the_built_in_one() {
         let data = tempfile::tempdir().unwrap();
         let mut profiles = Profiles::open(data.path()).unwrap();
-        let [a, b, c] = ["a", "b", "c"].map(|n| profiles.create(n, Source::Local, "{}").unwrap());
+        let [a, b, c] = ["a", "b", "c"].map(|n| profiles.create(n, Source::Local, &c("{}")).unwrap());
         profiles.reorder_profile(c, ReorderPosition::Before(b)).unwrap();
         assert_eq!(names(&profiles), [DEFAULT, "a", "c", "b"]);
         profiles.reorder_profile(a, ReorderPosition::After(b)).unwrap();
@@ -1214,9 +1270,9 @@ mod tests {
     fn a_copy_or_move_whose_index_cannot_be_saved_leaves_the_list() {
         let data = tempfile::tempdir().unwrap();
         let mut profiles = Profiles::open(data.path()).unwrap();
-        let a = profiles.create("a", Source::Local, "{}").unwrap();
-        let b = profiles.create("b", Source::Local, "{}").unwrap();
-        profiles.create("c", Source::Local, "{}").unwrap();
+        let a = profiles.create("a", Source::Local, &c("{}")).unwrap();
+        let b = profiles.create("b", Source::Local, &c("{}")).unwrap();
+        profiles.create("c", Source::Local, &c("{}")).unwrap();
         let copy = profiles.duplicate(a).unwrap();
         assert_eq!(names(&profiles), [DEFAULT, "a", "a 副本", "b", "c"]);
         assert_eq!(names(&Profiles::open(data.path()).unwrap()), names(&profiles));
@@ -1247,12 +1303,12 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let data = tempfile::tempdir().unwrap();
         let mut profiles = Profiles::open(data.path()).unwrap();
-        let a = profiles.create("a", Source::Local, "{}").unwrap();
+        let a = profiles.create("a", Source::Local, &c("{}")).unwrap();
         std::fs::set_permissions(data.path(), std::fs::Permissions::from_mode(0o300)).unwrap();
         if std::fs::File::open(data.path()).is_ok() {
             return; // root reads it anyway
         }
-        let created = profiles.create("b", Source::Local, "{}");
+        let created = profiles.create("b", Source::Local, &c("{}"));
         let copied = profiles.duplicate(a);
         std::fs::set_permissions(data.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let (b, copy) = (created.unwrap(), copied.unwrap());
@@ -1271,8 +1327,8 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let contents = data.path().join("profiles");
         let mut profiles = Profiles::open(data.path()).unwrap();
-        let remote = profiles.create("r", Source::Remote(Remote::new("https://a", true, 0, 0)), "{}").unwrap();
-        let gone = profiles.create("gone", Source::Local, "{}").unwrap();
+        let remote = profiles.create("r", Source::Remote(Remote::new("https://a", true, 0, 0)), &c("{}")).unwrap();
+        let gone = profiles.create("gone", Source::Local, &c("{}")).unwrap();
         let unreadable = |dir: &Path| {
             std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o300)).unwrap();
             std::fs::File::open(dir).is_err()
@@ -1283,8 +1339,8 @@ mod tests {
         if !unreadable(&contents) {
             return; // root reads it anyway
         }
-        let created = profiles.create("new", Source::Local, "{}");
-        let edited = profiles.edit(remote, "r", Source::Remote(Remote::new("https://b", true, 0, 0)), Some(r#"{"log":{}}"#));
+        let created = profiles.create("new", Source::Local, &c("{}"));
+        let edited = profiles.edit(remote, "r", Source::Remote(Remote::new("https://b", true, 0, 0)), Some(&c(r#"{"log":{}}"#)));
         readable(&contents);
         assert!(matches!(created, Err(Error::Io { .. })), "{created:?}");
         assert!(matches!(edited, Err(Error::Io { .. })), "{edited:?}");
@@ -1322,7 +1378,7 @@ mod tests {
     fn a_missing_selection_is_the_built_in_profile() {
         let data = tempfile::tempdir().unwrap();
         let mut profiles = Profiles::open(data.path()).unwrap();
-        let id = profiles.create("a", Source::Local, "{}").unwrap();
+        let id = profiles.create("a", Source::Local, &c("{}")).unwrap();
         let selected = |id| Settings { selected_profile_id: id, ..Settings::default() };
         assert_eq!(profiles.selected_profile_id(&selected(None)), DEFAULT_ID);
         assert_eq!(profiles.selected_profile_id(&selected(Some(DEFAULT_ID))), DEFAULT_ID);

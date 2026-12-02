@@ -387,8 +387,8 @@ impl ProfileForm {
         let save = primary_button("profile-save")
             .label(match (self.editing, self.busy) {
                 (Some(_), _) => "保存",
-                (None, true) => "下载中…",
-                (None, false) => "创建",
+                (None, true) if self.remote => "下载中…",
+                (None, _) => "创建",
             })
             .loading(self.busy)
             .disabled_raised(self.busy)

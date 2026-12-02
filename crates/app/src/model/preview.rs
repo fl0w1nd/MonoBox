@@ -47,10 +47,14 @@ impl Model {
         if !changed || preview.outline.is_err() || preview.check.is_some() {
             return;
         }
-        let check = self.checker();
+        let bundled = self.bundled.clone();
         cx.spawn(async move |this, cx| {
             let checked = content.clone();
-            let result = blocking(move || check(&checked)).await;
+            let result = blocking(move || {
+                app_state::profiles::check_content(&checked)?;
+                super::profiles::check_bundled(bundled.as_ref(), &checked)
+            })
+            .await;
             this.update(cx, |m, cx| {
                 m.checks.insert(id, (hash, result.clone()));
                 if let Some(preview) = m.preview.as_mut().filter(|p| p.id == id && p.content == content) {
@@ -130,7 +134,7 @@ fn invalid(error: impl std::fmt::Display) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use app_state::profiles::Source;
+    use app_state::profiles::{Checked, Source};
 
     fn schema() -> Schema {
         Schema::parse(r#"{"properties":{"outbounds":{"type":"array","items":{"type":"object","properties":{"type":{},"tag":{}}}}}}"#).unwrap()
@@ -141,7 +145,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut profiles = Profiles::open(dir.path()).unwrap();
         let text = r#"{"outbounds":[{"type":"direct","tag":"a"}]}"#;
-        let id = profiles.create("a", Source::Local, text).unwrap();
+        let id = profiles.create("a", Source::Local, &Checked::new(text.into()).unwrap()).unwrap();
         let schema = schema();
         let (preview, digests) = load_previews(&schema, &profiles, id, None, &HashMap::new());
         let preview = preview.unwrap();
@@ -154,7 +158,7 @@ mod tests {
         let (same, digests) = load_previews(&schema, &profiles, id, Some(preview), &cached);
         assert!(Arc::ptr_eq(&outline, same.as_ref().unwrap().outline.as_ref().unwrap()));
         assert!(digests.is_empty());
-        profiles.write(id, r#"{"outbounds":[]}"#).unwrap();
+        profiles.write(id, &Checked::new(r#"{"outbounds":[]}"#.into()).unwrap()).unwrap();
         let (changed, digests) = load_previews(&schema, &profiles, id, same, &cached);
         assert!(!Arc::ptr_eq(&outline, changed.as_ref().unwrap().outline.as_ref().unwrap()));
         assert_eq!(digests.len(), 1);
@@ -165,7 +169,7 @@ mod tests {
     fn preview_and_digest_share_parse_and_read_errors() {
         let dir = tempfile::tempdir().unwrap();
         let mut profiles = Profiles::open(dir.path()).unwrap();
-        let id = profiles.create("a", Source::Local, "{}").unwrap();
+        let id = profiles.create("a", Source::Local, &Checked::new("{}".into()).unwrap()).unwrap();
         let path = profiles.content_path(id);
         std::fs::write(&path, "{").unwrap();
         let schema = schema();
