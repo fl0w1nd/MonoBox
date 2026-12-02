@@ -177,19 +177,26 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
             return;
         };
         if inner.state.borrow().settled {
+            // Published only when it changed: this runs every few seconds while nothing does.
             let result = inner.controller.reconcile(&spec);
             match result {
-                Ok((applied, overwritten)) => inner.state.send_modify(|state| {
+                Ok((applied, overwritten)) => inner.state.send_if_modified(|state| {
+                    let changed = state.applied != applied || state.overwritten != overwritten || state.error.is_some();
                     state.applied = applied;
                     state.overwritten = overwritten;
                     state.error = None;
+                    changed
                 }),
                 Err(error) => {
                     let error = crate::error::chain(&error);
                     tracing::warn!(setting = T::ENTITY, error, "reconciling settings failed");
-                    inner.state.send_modify(|state| state.error = Some(error));
+                    inner.state.send_if_modified(|state| {
+                        let changed = state.error.as_ref() != Some(&error);
+                        state.error = Some(error);
+                        changed
+                    })
                 }
-            }
+            };
             return;
         }
         let at = (invocation_id, status.switch_request_count);
@@ -436,6 +443,42 @@ mod tests {
         tokio::time::sleep(RECONCILE_INTERVAL).await;
         f.state.wait_for(|s| s.applied.len() == 2).await.unwrap();
         assert_eq!(f.store.http_port("ethernet"), Some(json!(7890)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reconciling_publishes_only_changes() {
+        let mut f = fixture();
+        f.status.send_replace(on(status(CoreState::Running, 1, Some(7890))));
+        f.state.wait_for(|s| s.settled).await.unwrap();
+        let ticks = || async {
+            tokio::time::sleep(RECONCILE_INTERVAL).await;
+            settle().await;
+        };
+
+        f.state.borrow_and_update();
+        for _ in 0..3 {
+            ticks().await;
+        }
+        assert!(!f.state.has_changed().unwrap(), "nothing changed, nothing published");
+
+        // A new service whose takeover fails twice: the same error is published once.
+        f.store.0.lock().unwrap().insert("ethernet".into(), ProxyDict::new());
+        f.store.1.store(2, Ordering::SeqCst);
+        ticks().await;
+        assert!(f.state.borrow_and_update().error.is_some());
+        ticks().await;
+        assert!(!f.state.has_changed().unwrap(), "the same error again");
+        ticks().await;
+        let state = f.state.borrow_and_update().clone();
+        assert_eq!((state.applied.len(), state.error), (2, None));
+
+        // Another program changes a service.
+        f.store.0.lock().unwrap().get_mut("wifi").unwrap().insert("HTTPPort".into(), json!(1234));
+        ticks().await;
+        assert!(f.state.has_changed().unwrap());
+        assert_eq!(f.state.borrow_and_update().overwritten, ["wifi"]);
+        ticks().await;
+        assert!(!f.state.has_changed().unwrap());
     }
 
     #[tokio::test(start_paused = true)]
