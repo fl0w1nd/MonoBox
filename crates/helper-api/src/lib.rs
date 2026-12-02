@@ -1,7 +1,7 @@
 //! The GUI ↔ helperd control plane (`proto/helper.proto`), a client over its local endpoint (a Unix
 //! socket, a named pipe on Windows), and the overrides in proto form.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use hyper_util::rt::TokioIo;
 use tonic::transport::{Channel, Endpoint, Uri};
@@ -26,6 +26,11 @@ pub const ENDPOINT: &str = "/var/run/gpui-box/helper.sock";
 #[cfg(windows)]
 pub const ENDPOINT: &str = r"\\.\pipe\gpui-box-helper";
 
+/// The core's working directory in helperd's state directory `state`.
+pub fn core_dir(state: &Path) -> PathBuf {
+    state.join("core")
+}
+
 /// The largest sing-box config the GUI saves and sends.
 pub const MAX_CONFIG_BYTES: usize = 16 * 1024 * 1024;
 
@@ -35,14 +40,14 @@ pub const MAX_REQUEST_BYTES: usize = 2 * MAX_CONFIG_BYTES;
 
 /// Whether `endpoint` exists, without connecting to it.
 #[cfg(unix)]
-pub fn endpoint_exists(endpoint: &std::path::Path) -> bool {
+pub fn endpoint_exists(endpoint: &Path) -> bool {
     endpoint.exists()
 }
 
 /// Whether the pipe `endpoint` exists, without connecting to it; a pipe whose instances are all
 /// busy exists too.
 #[cfg(windows)]
-pub fn endpoint_exists(endpoint: &std::path::Path) -> bool {
+pub fn endpoint_exists(endpoint: &Path) -> bool {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, GetLastError};
     use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
@@ -53,7 +58,7 @@ pub fn endpoint_exists(endpoint: &std::path::Path) -> bool {
 
 /// The build identity of an executable: the SHA-256 of its contents, in hex. helperd reports its own
 /// as it started; the GUI talks only to the build it ships.
-pub fn executable_sha256(executable: &std::path::Path) -> std::io::Result<String> {
+pub fn executable_sha256(executable: &Path) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
     let mut file = std::fs::File::open(executable)?;
     let mut hasher = Sha256::new();
@@ -83,14 +88,14 @@ pub async fn connect(endpoint: impl Into<PathBuf>) -> Result<HelperClient<Channe
 }
 
 #[cfg(unix)]
-async fn open(endpoint: &std::path::Path) -> std::io::Result<tokio::net::UnixStream> {
+async fn open(endpoint: &Path) -> std::io::Result<tokio::net::UnixStream> {
     tokio::net::UnixStream::connect(endpoint).await
 }
 
 /// A pipe instance; while every instance is taken (`ERROR_PIPE_BUSY`), tries again for a few
 /// seconds. The pipe must be owned by SYSTEM, Administrators or this user.
 #[cfg(windows)]
-async fn open(endpoint: &std::path::Path) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+async fn open(endpoint: &Path) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
     use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
     let mut tries = 0;
     loop {

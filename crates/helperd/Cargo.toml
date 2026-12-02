@@ -16,14 +16,14 @@ lifecycle = { path = "../lifecycle" }
 logfile = { path = "../logfile" }
 singbox-config = { path = "../singbox-config" }
 tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "rt-multi-thread", "signal"] }
-tokio-stream = { version = "0.1", features = ["net", "sync"] }
-tonic = { version = "0.14", default-features = false, features = ["codegen", "router", "server"] }
+tokio-stream = { workspace = true, features = ["net", "sync"] }
+tonic = { workspace = true, features = ["codegen", "router", "server"] }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8"
-windows-sys = { version = "0.61", features = [
+windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
@@ -34,8 +34,8 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-libc = "0.2"
-system-configuration = "0.6"
+libc.workspace = true
+system-configuration.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

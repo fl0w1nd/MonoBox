@@ -160,7 +160,7 @@ pub async fn run(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let executable_sha256 = crate::service::own_executable_sha256();
     tracing::info!(version = env!("CARGO_PKG_VERSION"), executable_sha256, pid = std::process::id(), owner = args.user_sid, "helperd starting");
-    let work_dir = args.state_dir.join("core");
+    let work_dir = helper_api::core_dir(&args.state_dir);
     std::fs::create_dir_all(&work_dir)?;
     // Opened before the supervisor reports to it; an exit before serving is not an unclean one.
     let record = EventLog::open(args.state_dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));

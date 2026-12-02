@@ -5,10 +5,10 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-prost = "0.14"
+prost.workspace = true
 thiserror.workspace = true
-tonic = { version = "0.14", default-features = false, features = ["codegen", "channel"] }
-tonic-prost = "0.14"
+tonic = { workspace = true, features = ["codegen", "channel"] }
+tonic-prost.workspace = true
 
 [build-dependencies]
-tonic-prost-build = "0.14"
+tonic-prost-build.workspace = true

@@ -11,7 +11,7 @@ pub fn installed_bin() -> PathBuf {
     helper_api::macos::Dirs::get().bin
 }
 
-/// The core's working directory under helperd's state (`helper.sh` passes `state`).
+/// The core's working directory under helperd's state.
 pub fn installed_core_dir() -> PathBuf {
     helper_api::macos::Dirs::get().core
 }

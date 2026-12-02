@@ -24,6 +24,10 @@ pub const SYSTEM_SID: &str = "S-1-5-18";
 /// BUILTIN\Administrators.
 pub const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
 
+/// The file in [`Dirs::logs`] where the elevated install, uninstall and restart commands leave
+/// their outcome for the GUI.
+pub const INSTALL_LOG: &str = "install.log";
+
 /// The installed layout. The folders come from the system's known-folder registry rather than
 /// the environment, which the user controls.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,7 +36,7 @@ pub struct Dirs {
     pub bin: PathBuf,
     /// `%ProgramData%\gpui-box`: SYSTEM and Administrators only.
     pub data: PathBuf,
-    /// `<data>\state`: the switches, the journal, the event record.
+    /// `<data>\state`: the switches, the event record.
     pub state: PathBuf,
     /// `<state>\core`: the core's working directory.
     pub core: PathBuf,
@@ -46,7 +50,7 @@ impl Dirs {
         let state = data.join("state");
         Ok(Dirs {
             bin: known_folder(&FOLDERID_ProgramFiles)?.join(r"gpui-box\bin"),
-            core: state.join("core"),
+            core: crate::core_dir(&state),
             logs: data.join("Logs"),
             state,
             data,

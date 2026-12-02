@@ -6,7 +6,7 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use helper_api::windows::Dirs;
+use helper_api::windows::{Dirs, INSTALL_LOG};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError};
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
@@ -63,7 +63,7 @@ pub fn restart(dir: &Path, _prompt: &str) -> Result<String, Error> {
 /// `install.log`.
 fn run_elevated(program: &Path, args: &[&str]) -> Result<String, Error> {
     let outcome = || {
-        let text = std::fs::read_to_string(installed_logs().join("install.log")).unwrap_or_default();
+        let text = std::fs::read_to_string(installed_logs().join(INSTALL_LOG)).unwrap_or_default();
         Some(text.trim().to_owned()).filter(|text| !text.is_empty())
     };
     match shell_execute_runas(program, &args.join(" ")) {

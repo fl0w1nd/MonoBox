@@ -32,16 +32,27 @@ impl TryFrom<proto::Overrides> for Overrides {
 
     fn try_from(o: proto::Overrides) -> Result<Self, String> {
         let port = |port: u32| u16::try_from(port).map_err(|_| format!("port {port} out of range"));
-        let tun = o.tun.unwrap_or(proto::TunOverrides { strict_route: true, ..Default::default() });
-        let prefixes = |what: &str, list: &[String]| match list.iter().find(|prefix| !is_prefix(prefix)) {
-            Some(bad) => Err(format!("invalid {what} {bad}")),
-            None => Ok(()),
-        };
-        prefixes("tun address", &tun.address)?;
-        prefixes("route_exclude_address", &tun.route_exclude_address)?;
-        let dns_mode = match proto::DnsMode::try_from(tun.dns_mode) {
-            Ok(mode) => dns_mode(mode),
-            Err(_) => return Err(format!("invalid DNS mode {}", tun.dns_mode)),
+        let tun = match o.tun {
+            None => TunOverrides::default(),
+            Some(tun) => {
+                let prefixes = |what: &str, list: &[String]| match list.iter().find(|prefix| !is_prefix(prefix)) {
+                    Some(bad) => Err(format!("invalid {what} {bad}")),
+                    None => Ok(()),
+                };
+                prefixes("tun address", &tun.address)?;
+                prefixes("route_exclude_address", &tun.route_exclude_address)?;
+                let dns_mode = match proto::DnsMode::try_from(tun.dns_mode) {
+                    Ok(mode) => dns_mode(mode),
+                    Err(_) => return Err(format!("invalid DNS mode {}", tun.dns_mode)),
+                };
+                TunOverrides {
+                    address: if tun.address.is_empty() { DEFAULT_TUN_ADDRESS.map(str::to_owned).to_vec() } else { tun.address },
+                    route_exclude_address: tun.route_exclude_address,
+                    exclude_apns: tun.exclude_apns,
+                    strict_route: tun.strict_route,
+                    dns_mode,
+                }
+            }
         };
         Ok(Self {
             proxy_port: port(o.proxy_port)?,
@@ -53,13 +64,7 @@ impl TryFrom<proto::Overrides> for Overrides {
                 allow_origin: o.api_allow_origin,
                 allow_private_network: o.api_allow_private_network,
             },
-            tun: TunOverrides {
-                address: if tun.address.is_empty() { DEFAULT_TUN_ADDRESS.map(str::to_owned).to_vec() } else { tun.address },
-                route_exclude_address: tun.route_exclude_address,
-                exclude_apns: tun.exclude_apns,
-                strict_route: tun.strict_route,
-                dns_mode,
-            },
+            tun,
         })
     }
 }

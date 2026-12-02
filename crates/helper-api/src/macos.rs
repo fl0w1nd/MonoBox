@@ -16,7 +16,7 @@ impl Dirs {
         let state = root.join("state");
         Self {
             bin: root.join("bin"),
-            core: state.join("core"),
+            core: crate::core_dir(&state),
             state,
             logs: "/Library/Logs/gpui-box".into(),
         }

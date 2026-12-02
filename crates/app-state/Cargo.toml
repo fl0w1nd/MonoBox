@@ -9,8 +9,8 @@ base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 core-client = { path = "../core-client" }
 encoding_rs = "0.8"
-getrandom = "0.3"
-json_comments = "0.2"
+getrandom.workspace = true
+json_comments.workspace = true
 helper-api = { path = "../helper-api" }
 if-addrs.workspace = true
 lifecycle = { path = "../lifecycle" }
@@ -22,21 +22,21 @@ serde_json.workspace = true
 singbox-config = { path = "../singbox-config" }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs"] }
-tokio-stream = "0.1"
-tonic = { version = "0.14", default-features = false, features = ["codegen", "channel"] }
+tokio-stream.workspace = true
+tonic = { workspace = true, features = ["codegen", "channel"] }
 tracing.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Networking_WinInet", "Win32_NetworkManagement_Rras", "Win32_Security", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Networking_WinInet", "Win32_NetworkManagement_Rras", "Win32_Security", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-system-configuration = "0.6"
+system-configuration.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "test-util"] }
-tokio-stream = { version = "0.1", features = ["net", "sync"] }
-tonic = { version = "0.14", default-features = false, features = ["codegen", "router", "server"] }
+tokio-stream = { workspace = true, features = ["net", "sync"] }
+tonic = { workspace = true, features = ["codegen", "router", "server"] }

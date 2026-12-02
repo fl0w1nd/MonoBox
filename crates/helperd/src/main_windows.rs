@@ -2,11 +2,8 @@
 
 use std::process::ExitCode;
 
-use helper_api::windows::Dirs;
+use helper_api::windows::{Dirs, INSTALL_LOG};
 use helperd::windows::{Command, USAGE, acl, dispatch, install};
-
-/// Elevated service commands write their outcome here, where the GUI reads a failure.
-const INSTALL_LOG: &str = "install.log";
 
 pub fn main() -> ExitCode {
     let dirs = match Dirs::get() {

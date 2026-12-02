@@ -20,6 +20,9 @@ const USAGE: &str = "usage: gpui-box-helper --uid <uid> [--socket <path>] [--sta
        gpui-box-helper ping [<socket>]
        gpui-box-helper restore-system-proxy [<state-dir>]";
 
+/// The system proxy journal in the state directory.
+const PROXY_JOURNAL: &str = "proxy-journal.json";
+
 #[derive(Debug, PartialEq, Eq)]
 struct Args {
     uid: u32,
@@ -136,7 +139,7 @@ fn restore_system_proxy() -> ExitCode {
 }
 
 fn restore_from(dir: &Path, store: impl SettingsStore) -> ExitCode {
-    let journal = dir.join("proxy-journal.json");
+    let journal = dir.join(PROXY_JOURNAL);
     if let Err(error) = Controller::<Proxies, _, _>::new(store, JsonFile::new(journal.clone())).restore() {
         eprintln!("proxy: {error}");
     }
@@ -154,14 +157,14 @@ fn settings_store() -> helperd::macos::settings_store::ScPreferencesStore {
 async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let executable_sha256 = helperd::service::own_executable_sha256();
     tracing::info!(version = env!("CARGO_PKG_VERSION"), executable_sha256, pid = std::process::id(), owner = args.uid, "helperd starting");
-    let work_dir = args.state_dir.join("core");
+    let work_dir = helper_api::core_dir(&args.state_dir);
     create_private_dir(&args.state_dir)?;
     create_private_dir(&work_dir)?;
 
     // Opened before anything reports to it; an exit before serving is not an unclean one.
     let record = EventLog::open(args.state_dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
     // Crash recovery restores owned services before accepting connections.
-    let proxy_journal = JsonFile::new(args.state_dir.join("proxy-journal.json"));
+    let proxy_journal = JsonFile::new(args.state_dir.join(PROXY_JOURNAL));
     let proxy = SystemSettingsController::<Proxies, _, _>::new(Controller::new(settings_store(), proxy_journal), record.clone());
     if let Some(problem) = proxy.restore() {
         tracing::warn!(problem, "startup recovery");
@@ -274,7 +277,6 @@ mod tests {
         let dirs = Dirs::get();
         assert_eq!(args.uid, 501);
         assert_eq!(args.state_dir, dirs.state);
-        assert_eq!(args.state_dir.join("core"), dirs.core);
         assert_eq!(args.log_dir, dirs.logs);
         assert_eq!(args.core, dirs.bin.join("sing-box"));
     }
@@ -309,7 +311,7 @@ mod tests {
     fn restore_removes_journal_on_success_and_keeps_it_on_failure() {
         for fail in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("proxy-journal.json");
+            let path = dir.path().join(PROXY_JOURNAL);
             let mut store = Store {
                 dict: Dict::new(),
                 fail: false,
