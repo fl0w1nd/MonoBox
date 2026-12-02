@@ -43,7 +43,7 @@ helperd 被强制结束且不再启动时，系统代理保持写入值，直到
 macOS 上，虚拟网卡运行且核心应答 DNS 时（`Status.tun` 的 `dns_mode` 不是 `disabled` 且有 DNS 地址），helperd 在 SCDynamicStore 中写入一个不属于任何网络服务的默认 resolver，指向 `Status.tun.dns_address`。
 
 - 每代核心写入一次，停止钩子中删除；成功后才记录。写入与删除的失败分别作为[事件](lifecycle.md#事件记录)上报，在下一次状态变化时与每 5 s 重试，直到成功或不再需要。键为 session key，helperd 进程结束时由 configd 删除。
-- 写入和删除后刷新系统解析缓存。
+- 不另行刷新系统解析缓存：写入和删除后，mDNSResponder 自行丢弃缓存中的答案。
 - 物理网络服务的 DNS 不变；核心的 `local` DNS 服务器仍读取网络下发的 DNS。
 
 ## Windows

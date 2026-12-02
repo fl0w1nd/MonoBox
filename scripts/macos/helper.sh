@@ -8,9 +8,8 @@
 #
 # The owner defaults to the user running sudo; only that user (and root) may use the socket.
 # install replaces a running helper: bootout sends SIGTERM, the helper restores the system proxy
-# and the system DNS (and flushes the DNS caches) and stops the core, launchd waits up to
-# ExitTimeOut. The switches survive; the core starts again once the GUI reconnects and sends
-# its config.
+# and the system DNS and stops the core, launchd waits up to ExitTimeOut. The switches survive;
+# the core starts again once the GUI reconnects and sends its config.
 # uninstall restores what the journals still record (`gpui-box-helper restore-system-proxy`) before removing
 # the binaries; while a journal is left, it keeps the state directory, --purge or not, and fails.
 # --purge also deletes state (switches, journals) and logs.
@@ -74,7 +73,7 @@ write_plist() {
 	<true/>
 	<key>ThrottleInterval</key>
 	<integer>5</integer>
-	<!-- SIGTERM → core stop (up to 12 s, then SIGKILL), then the system proxy and DNS restores and the DNS cache flush (up to 2 s per command), must fit. -->
+	<!-- SIGTERM → the system proxy and DNS restores, then the core stop (up to 12 s, then SIGKILL), must fit. -->
 	<key>ExitTimeOut</key>
 	<integer>25</integer>
 	<!-- The core carries interactive traffic; keep it out of background QoS. -->

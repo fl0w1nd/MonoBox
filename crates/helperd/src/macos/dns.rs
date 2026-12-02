@@ -1,8 +1,6 @@
 //! The default resolver: a key of helperd's in the SystemConfiguration dynamic store, under a
 //! service ID of its own. Physical services and their scoped resolvers are left alone.
 
-use std::time::{Duration, Instant};
-
 use lifecycle::dns::DefaultResolver;
 use system_configuration::core_foundation::array::CFArray;
 use system_configuration::core_foundation::base::TCFType;
@@ -38,7 +36,6 @@ impl DefaultResolver for DynamicStoreResolver {
         if !self.0.set(KEY, value.into_untyped()) {
             return Err(super::sc_error("SCDynamicStoreSetValue"));
         }
-        flush_dns_caches();
         Ok(())
     }
 
@@ -47,39 +44,6 @@ impl DefaultResolver for DynamicStoreResolver {
         if !self.0.remove(KEY) && super::sc_status() != super::SC_STATUS_NO_KEY {
             return Err(super::sc_error("SCDynamicStoreRemoveValue"));
         }
-        flush_dns_caches();
         Ok(())
-    }
-}
-
-/// Each cache flush gets this long, then is killed.
-const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// Resolvers keep answers from the servers they had; failures are logged, the settings are in.
-fn flush_dns_caches() {
-    for (program, args) in [("/usr/bin/dscacheutil", &["-flushcache"][..]), ("/usr/bin/killall", &["-HUP", "mDNSResponder"][..])] {
-        match run_for(program, args, FLUSH_TIMEOUT) {
-            Ok(Some(status)) if status.success() => {}
-            Ok(Some(status)) => tracing::warn!(program, %status, "flushing DNS caches failed"),
-            Ok(None) => tracing::warn!(program, timeout = ?FLUSH_TIMEOUT, "flushing DNS caches timed out, killed"),
-            Err(error) => tracing::warn!(program, %error, "flushing DNS caches failed"),
-        }
-    }
-}
-
-/// Runs `program` and waits up to `timeout`; `None` when it did not exit in time and was killed.
-fn run_for(program: &str, args: &[&str], timeout: Duration) -> std::io::Result<Option<std::process::ExitStatus>> {
-    let mut child = std::process::Command::new(program).args(args).spawn()?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(Some(status));
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Ok(None);
-        }
-        std::thread::sleep(Duration::from_millis(20));
     }
 }
