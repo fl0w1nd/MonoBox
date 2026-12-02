@@ -61,6 +61,10 @@ struct Inner<T: Setting, S, J> {
     /// Enabling failed for this (invocation ID, [`CoreStatus::switch_request_count`]) this many
     /// times; after [`ENABLE_FAILURE_THRESHOLD`] not retried until either changes.
     failed: Option<((u64, u64), u32)>,
+    apply_error: Option<String>,
+    keep_error: Option<String>,
+    restore_error: Option<String>,
+    overwritten: Vec<String>,
     state: watch::Sender<SettingState>,
     record: EventLog,
 }
@@ -74,21 +78,29 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Inner<T, S, J> {
             state.applied.clear();
             state.settled = false;
         });
-        self.report(Operation::Apply, None);
-        self.report(Operation::Keep, None);
-        self.overwritten(Vec::new());
-        self.report(Operation::Restore, error.clone());
+        self.apply_error = None;
+        self.keep_error = None;
+        self.overwritten.clear();
+        self.restore_error = error.clone();
+        self.sync();
         error
     }
 
-    /// Whether `operation` on the system proxy fails now, and with what error.
-    fn report(&self, operation: Operation, error: Option<String>) {
-        self.record.set(EventKind::SystemProxyFailed(operation), error.map(Condition::error));
-    }
-
-    /// The services another program changed; none when nothing is.
-    fn overwritten(&self, services: Vec<String>) {
-        self.record.set(EventKind::SystemProxyOverwritten, (!services.is_empty()).then(|| Condition::services(services)));
+    fn sync(&self) {
+        let mut conditions = [
+            (EventKind::SystemProxyFailed(Operation::Apply), self.apply_error.clone().map(Condition::error)),
+            (EventKind::SystemProxyFailed(Operation::Keep), self.keep_error.clone().map(Condition::error)),
+            (EventKind::SystemProxyFailed(Operation::Restore), self.restore_error.clone().map(Condition::error)),
+            (EventKind::SystemProxyOverwritten, (!self.overwritten.is_empty()).then(|| Condition::services(self.overwritten.clone()))),
+        ];
+        // Restore ends the overwritten condition before reporting its result. A successful
+        // enable clears the restore error before reporting changed services.
+        if !self.state.borrow().settled {
+            conditions.swap(2, 3);
+        }
+        for (kind, condition) in conditions {
+            self.record.set(kind, condition);
+        }
     }
 }
 
@@ -122,7 +134,7 @@ impl<T: Setting, S, J> Clone for SystemSettingsController<T, S, J> {
 impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + Send + 'static> SystemSettingsController<T, S, J> {
     pub fn new(controller: Controller<T, S, J>, record: EventLog) -> Self {
         let (state, _) = watch::channel(SettingState::default());
-        let inner = Inner { controller, dead: None, failed: None, state, record };
+        let inner = Inner { controller, dead: None, failed: None, apply_error: None, keep_error: None, restore_error: None, overwritten: Vec::new(), state, record };
         Self { inner: Arc::new(Mutex::new(inner)) }
     }
 
@@ -164,81 +176,88 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
     /// Brings the setting to what `status` asks for.
     pub fn reconcile(&self, status: &CoreStatus) {
         let mut inner = self.inner.lock().unwrap();
+        inner.reconcile(status);
+        inner.sync();
+    }
+}
+
+impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Inner<T, S, J> {
+    fn reconcile(&mut self, status: &CoreStatus) {
         let invocation_id = status.invocation_id;
         match (status.system_proxy, &status.state) {
             (false, _) | (true, CoreState::Stopping | CoreState::Stopped | CoreState::Failed) => {
-                if inner.failed.take().is_some() {
-                    inner.report(Operation::Apply, None);
+                if self.failed.take().is_some() {
+                    self.apply_error = None;
+                    self.sync();
                 }
-                if inner.controller.owning() {
-                    inner.restore();
+                if self.controller.owning() {
+                    self.restore();
                 }
                 return;
             }
             (true, CoreState::Replacing | CoreState::CheckingConfig | CoreState::Starting) => return,
             (true, CoreState::Running) => {}
         }
-        if inner.dead.is_some_and(|dead| invocation_id <= dead) {
+        if self.dead.is_some_and(|dead| invocation_id <= dead) {
             return;
         }
         let Some(spec) = status.overrides.as_ref().map(T::desired_settings) else {
             return;
         };
-        if inner.state.borrow().settled {
+        if self.state.borrow().settled {
             // Published only when it changed: this runs every few seconds while nothing does.
-            match inner.controller.reconcile(&spec) {
+            match self.controller.reconcile(&spec) {
                 Ok((applied, overwritten)) => {
-                    inner.state.send_if_modified(|state| {
+                    self.state.send_if_modified(|state| {
                         let changed = state.applied != applied;
                         state.applied = applied;
                         changed
                     });
-                    inner.report(Operation::Keep, None);
-                    inner.overwritten(overwritten);
+                    self.keep_error = None;
+                    self.overwritten = overwritten;
                 }
                 Err(error) => {
                     let error = crate::error::chain(&error);
                     tracing::warn!(setting = T::ENTITY, error, "reconciling settings failed");
-                    inner.report(Operation::Keep, Some(error));
+                    self.keep_error = Some(error);
                 }
             }
             return;
         }
         let at = (invocation_id, status.switch_request_count);
-        let attempts = match inner.failed {
+        let attempts = match self.failed {
             Some((failed_at, attempts)) if failed_at == at => attempts,
             _ => 0,
         };
         if attempts >= ENABLE_FAILURE_THRESHOLD {
             return;
         }
-        let result = match inner.controller.enable(&spec) {
-            Ok(_) => inner.controller.reconcile(&spec).map_err(|error| (error, None)),
+        let result = match self.controller.enable(&spec) {
+            Ok(_) => self.controller.reconcile(&spec).map_err(|error| (error, None)),
             Err(EnableError { error, rollback }) => Err((error, rollback)),
         };
         match result {
             Ok((services, overwritten)) => {
                 tracing::info!(setting = T::ENTITY, ?services, ?spec, "applied");
-                inner.failed = None;
-                inner.state.send_modify(|state| {
+                self.failed = None;
+                self.state.send_modify(|state| {
                     state.applied = services;
                     state.settled = true;
                 });
-                inner.report(Operation::Apply, None);
-                inner.report(Operation::Keep, None);
-                inner.report(Operation::Restore, None);
-                inner.overwritten(overwritten);
+                self.apply_error = None;
+                self.keep_error = None;
+                self.restore_error = None;
+                self.overwritten = overwritten;
             }
             Err((error, rollback)) => {
                 let error = crate::error::chain(&error);
                 tracing::error!(setting = T::ENTITY, error, attempt = attempts + 1, "applying failed");
-                inner.failed = Some((at, attempts + 1));
-                inner.state.send_modify(|state| state.applied.clear());
-                inner.report(Operation::Apply, Some(error));
+                self.failed = Some((at, attempts + 1));
+                self.state.send_modify(|state| state.applied.clear());
+                self.apply_error = Some(error);
                 // Only a rollback that ran says anything about what an earlier restore left.
                 if let Some(rollback) = rollback {
-                    let error = restore_problem::<T>(&rollback);
-                    inner.report(Operation::Restore, error);
+                    self.restore_error = restore_problem::<T>(&rollback);
                 }
             }
         }
