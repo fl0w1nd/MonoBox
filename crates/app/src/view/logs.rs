@@ -973,22 +973,8 @@ impl Render for LogsView {
             } else {
                 "没有符合条件的日志。"
             };
-            v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(text)
-                .when(filtered, |el| {
-                    el.child(
-                        widgets::quiet_button("log-reset-filters", cx)
-                            .label("清除筛选")
-                            .on_click(cx.listener(|this, _, window, cx| this.reset_filters(window, cx))),
-                    )
-                })
-                .into_any_element()
+            let on_clear = filtered.then(|| cx.listener(|this, _, window, cx| this.reset_filters(window, cx)));
+            widgets::empty_list(text, on_clear, cx).into_any_element()
         } else {
             self.rows_element(&theme, cx)
         };

@@ -15,7 +15,7 @@ use gpui_kit::component::{Icon, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnimationExt, App, Background, BoxShadow, ClipboardItem, Div, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Global, Hsla,
+    AnimationExt, App, Background, BoxShadow, ClickEvent, ClipboardItem, Div, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Global, Hsla,
     InteractiveElement,
     IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, SpringAnimation, SpringConfig,
     StatefulInteractiveElement, Styled, TextRun, Window, canvas, div, hsla, linear_color_stop, linear_gradient, px,
@@ -719,6 +719,25 @@ pub fn card(theme: &Theme) -> Div {
         .border_1()
         .border_color(card_border(theme))
         .shadow(card_shadow(theme))
+}
+
+/// A list's body while it has no rows: `text` in the middle, and below it a 清除筛选 button
+/// running `on_clear`, when given.
+pub fn empty_list(
+    text: impl Into<SharedString>,
+    on_clear: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+    cx: &App,
+) -> Div {
+    let theme = gpui_kit::component::ActiveTheme::theme(cx);
+    v_flex()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .gap_3()
+        .text_sm()
+        .text_color(theme.muted_foreground)
+        .child(text.into())
+        .children(on_clear.map(|on_clear| quiet_button("clear-filters", cx).label("清除筛选").on_click(on_clear)))
 }
 
 /// The title row and paddings around a dialog's body.

@@ -23,8 +23,9 @@ use super::widgets;
 use crate::assets::AppIcon;
 use crate::model::Model;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Filter {
+    #[default]
     Active,
     Closed,
     All,
@@ -118,7 +119,7 @@ impl ConnectionsView {
     pub fn new(model: Entity<Model>, session: Option<SessionId>, carry: Option<Carry>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
         let Carry { filter, sort, search } = carry.unwrap_or_else(|| Carry {
-            filter: Filter::Active,
+            filter: Filter::default(),
             sort: SortBy::Date,
             search: cx.new(|cx| InputState::new(window, cx).placeholder("搜索域名、地址、出站、规则、进程").clean_on_escape()),
         });
@@ -184,6 +185,13 @@ impl ConnectionsView {
     /// The connection table, while it is the page's session's.
     fn table<'a>(&self, m: &'a Model) -> Option<tokio::sync::watch::Ref<'a, Connections>> {
         Some(m.connections.borrow()).filter(|t| t.session == self.session)
+    }
+
+    /// The default view: active connections, no search.
+    fn reset_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter = Filter::default();
+        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        cx.notify();
     }
 
     /// Rebuilds the rows when the table, the filter or the query changed.
@@ -623,14 +631,15 @@ impl Render for ConnectionsView {
             }));
 
         let list = if self.rows.is_empty() {
-            let text = if !running {
-                awaiting
+            let (text, filtered) = if !running {
+                (awaiting, false)
             } else if total == 0 {
-                "暂无连接"
+                ("暂无连接", false)
             } else {
-                "没有符合条件的连接。"
+                ("没有符合条件的连接。", searching || self.filter != Filter::default())
             };
-            div().flex_1().p_3().text_sm().text_color(theme.muted_foreground).child(text).into_any_element()
+            let on_clear = filtered.then(|| cx.listener(|this, _, window, cx| this.reset_filters(window, cx)));
+            widgets::empty_list(text, on_clear, cx).into_any_element()
         } else {
             let list = uniform_list(
                 "connections",
