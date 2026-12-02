@@ -15,6 +15,7 @@ use std::collections::HashMap;
 #[cfg(target_os = "macos")]
 use std::sync::{Arc, Mutex};
 
+use app_state::core::Traffic;
 use app_state::events::Switch;
 use app_state::tray::{self as spec, Action, IconState};
 #[cfg(target_os = "macos")]
@@ -150,6 +151,17 @@ fn mac_install(icon: TrayIcon, model: Entity<Model>, cx: &mut App) -> Entity<Tra
 
     let tray = cx.new(|cx: &mut Context<Tray>| {
         cx.observe(&model, |tray: &mut Tray, model, cx| tray.update(model.read(cx).tray_view())).detach();
+        // The header, the connection count and the menu bar text show every traffic sample.
+        let (mut metrics, model) = (model.read(cx).metrics.clone(), model.downgrade());
+        cx.spawn(async move |tray, cx| {
+            while metrics.changed().await.is_ok() {
+                let Some(model) = model.upgrade() else { return };
+                if tray.update(cx, |tray, cx| tray.update(model.read(cx).tray_view())).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         Tray {
             icon,
             state: None,
@@ -263,8 +275,8 @@ fn perform(action: Action, model: Entity<Model>, cx: &mut App) {
 }
 
 impl Model {
-    /// The menu's rows.
-    fn tray_menu(&self) -> Vec<spec::Entry> {
+    /// The menu's rows, with `traffic` in the header and the connection count.
+    fn tray_menu(&self, traffic: Option<&Traffic>) -> Vec<spec::Entry> {
         let (status, health) = app_state::helper::status_line(&self.connection);
         let version = self.core_version();
         spec::menu(&spec::Input {
@@ -277,6 +289,7 @@ impl Model {
             tun: self.tun_on(),
             tun_note: self.events.problems(Switch::Tun).note(),
             runtime: &self.runtime,
+            traffic,
             profiles: &self.list,
             can_switch_profile: !self.is_starting_or_running(),
             selected_profile_id: self.selected_profile_id(),
@@ -288,7 +301,8 @@ impl Model {
 
     #[cfg(target_os = "macos")]
     fn tray_view(&self) -> View {
-        View { menu: self.tray_menu(), state: self.tray_icon(), bar: spec::menu_bar_lines(self.settings.menu_bar_rate, self.runtime.traffic.as_ref()) }
+        let traffic = self.traffic();
+        View { menu: self.tray_menu(traffic.as_ref()), state: self.tray_icon(), bar: spec::menu_bar_lines(self.settings.menu_bar_rate, traffic.as_ref()) }
     }
 }
 

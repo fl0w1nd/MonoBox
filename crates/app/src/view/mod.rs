@@ -88,10 +88,19 @@ pub(crate) struct Followed<T> {
 
 impl<T: Ends + Send + Sync + 'static> Followed<T> {
     pub fn new<V: 'static>(live: Live<T>, cx: &mut Context<V>) -> Self {
+        Self::with(live, cx, |_, _| {})
+    }
+
+    /// As [`Self::new`], calling `changed` on the view before each redraw.
+    pub fn with<V: 'static>(live: Live<T>, cx: &mut Context<V>, changed: impl Fn(&mut V, &mut Context<V>) + 'static) -> Self {
         let mut changes = live.subscribe();
         let redraw = cx.spawn(async move |this, cx| {
             while changes.changed().await.is_ok() {
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                let alive = this.update(cx, |view, cx| {
+                    changed(view, cx);
+                    cx.notify();
+                });
+                if alive.is_err() {
                     return;
                 }
             }
@@ -212,6 +221,10 @@ pub struct MainView {
     profile_rows: profiles::RowFocus,
     visible_pages: Vec<Page>,
     page_transition: Option<Task<()>>,
+    /// Redraw the window on every traffic sample, and the overview on connection table changes;
+    /// they end with the view.
+    _samples: Task<()>,
+    _connections: Task<()>,
 }
 
 impl MainView {
@@ -232,9 +245,18 @@ impl MainView {
             }
         })
         .detach();
-        let mut connections = model.read(cx).connections.clone();
-        cx.spawn(async move |this, cx| {
-            while connections.changed().await.is_ok() {
+        // The rates, the memory and the uptime the window shows change with every traffic sample.
+        let mut metrics = model.read(cx).metrics.clone();
+        let samples = cx.spawn(async move |this, cx| {
+            while metrics.changed().await.is_ok() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut table = model.read(cx).connections.clone();
+        let table_changes = cx.spawn(async move |this, cx| {
+            while table.changed().await.is_ok() {
                 if this.update(cx, |this, cx| {
                     if this.page == Page::Overview {
                         cx.notify();
@@ -243,7 +265,7 @@ impl MainView {
                     return;
                 }
             }
-        }).detach();
+        });
         // Light or dark with the system.
         sync_theme(window, cx);
         cx.observe_window_appearance(window, |_, window, cx| sync_theme(window, cx)).detach();
@@ -262,6 +284,7 @@ impl MainView {
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             nav_focus: Default::default(), mode_focus: Default::default(), profile_rows: Default::default(),
             visible_pages: vec![Page::Overview], page_transition: None,
+            _samples: samples, _connections: table_changes,
         }
     }
 
@@ -854,7 +877,7 @@ impl Render for MainView {
                 Page::Overview => {
                     let ui = dashboard::Ui { width: f32::from(content_width), top_by: self.top_by, groups_scroll: &self.groups_scroll, providers_scroll: &self.providers_scroll, provider: self.provider.as_ref(), lan_address: self.lan_address.as_ref(), mode_focus: &self.mode_focus };
                     let content = overview::overview(&self.model, m, ui, &self.preview, theme, window, cx);
-                    if m.connected() && m.runtime.traffic.is_none() {
+                    if m.connected() && !m.runtime.sampled {
                         v_flex().h_full().min_h_0().pb_5().child(content).into_any_element()
                     } else {
                         scrolling(page, content)

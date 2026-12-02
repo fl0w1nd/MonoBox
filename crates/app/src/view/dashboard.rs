@@ -129,19 +129,20 @@ impl Columns {
 pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window: &Window, cx: &Context<MainView>) -> AnyElement {
     let ruler = Ruler { window, font: window.text_style().font() };
     let fixed = Columns::new(&ruler);
-    let rows = dashboard::rows(&m.runtime, m.card_profile().is_some());
-
-    let traffic = m.runtime.traffic;
-    // `rows` lists a card only when what it shows is in `m`; each `?` below reads the same value.
+    // Copied out, so the channel is free while the page renders.
+    let (traffic, history) = m.current_metrics().map_or((None, VecDeque::new()), |s| (s.traffic, s.history.clone()));
+    let rows = dashboard::rows(&m.runtime, traffic.as_ref(), m.card_profile().is_some());
+    // `rows` lists a card only when what it shows is in `m` or `traffic`; each `?` below reads
+    // the same value.
     let render = |which: Card, width: f32, height: f32| -> Option<Stateful<Div>> {
         Some(match which {
             Card::Upload => {
                 let t = traffic?;
-                rate_card("upload", "upload-chart", AppIcon::Upload, up_color(), "上传", t.up, t.up_total, |r| r.up, &m.runtime.history, theme)
+                rate_card("upload", "upload-chart", AppIcon::Upload, up_color(), "上传", t.up, t.up_total, |r| r.up, &history, theme)
             }
             Card::Download => {
                 let t = traffic?;
-                rate_card("download", "download-chart", AppIcon::Download, down_color(), "下载", t.down, t.down_total, |r| r.down, &m.runtime.history, theme)
+                rate_card("download", "download-chart", AppIcon::Download, down_color(), "下载", t.down, t.down_total, |r| r.down, &history, theme)
             }
             Card::Groups => groups_card(model, m.runtime.session, &m.runtime.groups, ui.groups_scroll, theme, cx),
             Card::Lan => lan_card(model, m, m.running_overrides()?, ui.lan_address, theme, cx),

@@ -448,7 +448,7 @@ impl Render for ProxiesView {
         let m = self.model.read(cx);
         let theme = cx.theme();
         if m.runtime.groups.is_empty() {
-            let text = if m.runtime.traffic.is_some() { "当前配置无代理组" } else { m.awaiting_core() };
+            let text = if m.runtime.sampled { "当前配置无代理组" } else { m.awaiting_core() };
             return v_flex()
                 .w_full()
                 .child(card(theme).child(div().text_sm().text_color(theme.muted_foreground).child(text)))

@@ -24,6 +24,7 @@ helper-api ──▶ app_state::Helper ──watch<Connection>──┬──▶
                                       ▼
                    app_state::core::Core（按 invocation_id 建会话）
                         ├─ watch<Snapshot>     ──▶ Model ──▶ 视图
+                        ├─ watch<Metrics>      ──▶ 主窗口、托盘
                         ├─ watch<Connections>  ──▶ 连接页、概览页
                         ├─ watch<Logs>         ──▶ 日志页
                         ├─ watch<Tailscale>    ──▶ Model ──▶ 侧边栏、Tailscale 页
@@ -31,6 +32,7 @@ helper-api ──▶ app_state::Helper ──watch<Connection>──┬──▶
 ```
 
 - `Helper`、`Core` 运行在 tokio 运行时；视图只读取 watch 通道，或等待命令返回的 future。
+- 每秒变化的数据（流量样本、连接）不镜像到 `Model`，也不触发 `Model` 通知，由显示它的界面直接订阅；快照只记录本会话是否已收到首个流量样本。
 - `Core` 在核心状态为 `Running` 或 `CheckingConfig` 且有 `Status.api` 时按 `(invocation_id, pid, port, secret)` 与该进程建立会话；会话号由 GUI 分配，不复用。这一目标变化或消失时（换进程、停止、`Failed`、Helper 断开），立即清空全部进程级数据（延迟、日志、订阅源、出站组、Tailscale 等），替换期间不显示旧进程的数据；新会话建立后重新订阅。
 - 各通道的数据标明所属会话。命令与 `Live<T>` 指定其所操作数据的会话；该会话不是当前连接的会话时不执行，结果为 `Superseded`，界面不作为失败显示。
 - 界面上依附会话的状态与操作属于以会话为身份的页面（Tailscale 页以会话与端点为身份）：身份变化时页面重建，只保留用户的输入与筛选；页面只显示本会话的数据，命令带本会话。没有会话状态的界面（概览、策略组、托盘菜单）随所呈现的快照带上其会话。

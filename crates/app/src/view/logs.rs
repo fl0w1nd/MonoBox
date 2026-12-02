@@ -960,7 +960,7 @@ impl Render for LogsView {
         // The list holds the focus; the card's edge shows it, as on the connections page.
         let focus_visible = self.focus.is_focused(window) && window.last_input_was_keyboard();
         let m = self.model.read(cx);
-        let running = (m.runtime.session == self.session && m.runtime.traffic.is_some()) || !self.source.is_empty();
+        let running = (m.runtime.session == self.session && m.runtime.sampled) || !self.source.is_empty();
         let default = self.configured_level();
         let theme = cx.theme().clone();
 

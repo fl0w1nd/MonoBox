@@ -560,10 +560,9 @@ impl Render for ConnectionsView {
         self.show_protocol = fits_protocol(f32::from(super::content_width(window)) - 2.);
         let now = format::now_ms();
         let m = self.model.read(cx);
-        let traffic = m.runtime.traffic.filter(|_| m.runtime.session == self.session);
-        let running = traffic.is_some();
+        let running = m.runtime.sampled && m.runtime.session == self.session;
         let awaiting = m.awaiting_core();
-        let rate = traffic.map(|t| (t.up, t.down));
+        let rate = m.traffic().filter(|_| running).map(|t| (t.up, t.down));
         let (total, active, current) = match self.table(m) {
             Some(table) => (table.len(), table.active(), self.selected.as_ref().and_then(|id| table.get(id).cloned())),
             None => (0, 0, None),

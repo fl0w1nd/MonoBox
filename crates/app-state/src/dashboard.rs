@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::core::{Grade, Item, Snapshot};
+use crate::core::{Grade, Item, Snapshot, Traffic};
 use crate::subscription::{Standing, SubscriptionInfo};
 use crate::format;
 use crate::paths::InterfaceAddress;
@@ -32,11 +32,11 @@ impl Row {
 /// The overview's rows: the traffic and the groups; LAN access, the system and the mode; the
 /// profile with its node sources, and the ranking. Each row has a fixed height and its cards fixed
 /// shares; a card without anything to show leaves its row, and the others share its width.
-/// `profile`: a profile is selected.
-pub fn rows(snapshot: &Snapshot, profile: bool) -> Vec<Row> {
+/// `traffic`: the sample the rate cards show; `profile`: a profile is selected.
+pub fn rows(snapshot: &Snapshot, traffic: Option<&Traffic>, profile: bool) -> Vec<Row> {
     let row = |height: f32, cards: &[(Card, f32)]| Row {
         height,
-        cards: cards.iter().copied().filter(|(card, _)| available(*card, snapshot, profile)).collect(),
+        cards: cards.iter().copied().filter(|(card, _)| available(*card, snapshot, traffic.is_some(), profile)).collect(),
     };
     [
         row(192.0, &[(Card::Upload, 1.0), (Card::Download, 1.0), (Card::Groups, 1.0)]),
@@ -50,12 +50,12 @@ pub fn rows(snapshot: &Snapshot, profile: bool) -> Vec<Row> {
 
 /// Whether `card` has anything to show: the rate cards need a traffic sample, the mode card
 /// routing modes, the groups card proxy groups, the profile card a selected profile.
-fn available(card: Card, snapshot: &Snapshot, profile: bool) -> bool {
+fn available(card: Card, snapshot: &Snapshot, traffic: bool, profile: bool) -> bool {
     match card {
         Card::Mode => snapshot.modes.is_some(),
         Card::Groups => !snapshot.groups.is_empty(),
         Card::Profile => profile,
-        Card::Upload | Card::Download => snapshot.traffic.is_some(),
+        Card::Upload | Card::Download => traffic,
         Card::Lan | Card::System | Card::Top => true,
     }
 }
@@ -286,13 +286,12 @@ mod tests {
     fn every_card_in_its_preset_row() {
         use crate::core::{Group, Modes};
         let snapshot = Snapshot {
-            traffic: Some(Default::default()),
             modes: Some(Modes { list: vec!["rule".into()], current: "rule".into() }),
             groups: vec![Group { tag: "proxy".into(), kind: "selector".into(), selectable: true, selected: "node".into(), items: Vec::new() }],
             outbounds: vec![Item { tag: "node".into(), kind: "vless".into(), delay: None }],
             ..Default::default()
         };
-        let rows = rows(&snapshot, true);
+        let rows = rows(&snapshot, Some(&Traffic::default()), true);
         assert_eq!(rows.iter().map(cards).collect::<Vec<_>>(), [
             vec![Upload, Download, Groups],
             vec![Lan, System, Mode],
@@ -308,7 +307,7 @@ mod tests {
 
     #[test]
     fn a_card_without_data_leaves_its_row_to_the_others() {
-        let rows = rows(&Snapshot::default(), false);
+        let rows = rows(&Snapshot::default(), None, false);
         assert_eq!(rows.iter().map(cards).collect::<Vec<_>>(), [vec![Lan, System], vec![Top]]);
         // Without the mode, LAN access and the system halve their row.
         assert_eq!(rows[0].widths(824.0), [404.0, 404.0]);

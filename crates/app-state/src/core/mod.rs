@@ -4,10 +4,11 @@
 //! port and secret) gets a fresh session, and what the last process showed is cleared whenever
 //! another takes its place or none runs.
 //!
-//! The small, view-sized data is one [`Snapshot`]; connections, log lines and Tailscale have
-//! their own channels, which views borrow rather than copy. Each names the [`SessionId`] its data
-//! is from, and every command and stream names the session whose data it acts on: it runs only
-//! while that session is the connected one, and ends as [`ErrorKind::Superseded`] otherwise.
+//! The small, view-sized data that changes with the core's state is one [`Snapshot`]; traffic
+//! samples, connections, log lines and Tailscale have their own channels, which views borrow
+//! rather than copy. Each names the [`SessionId`] its data is from, and every command and stream
+//! names the session whose data it acts on: it runs only while that session is the connected
+//! one, and ends as [`ErrorKind::Superseded`] otherwise.
 //! Tests, pings and Taildrop transfers run while their [`Live`] is held.
 
 pub mod connections;
@@ -138,10 +139,8 @@ impl<T> Drop for Live<T> {
 pub struct Snapshot {
     /// The session the data is from; `None` while none is connected.
     pub session: Option<SessionId>,
-    /// `None` until the first sample arrives.
-    pub traffic: Option<Traffic>,
-    /// Recent samples, oldest first, at most [`HISTORY`].
-    pub history: VecDeque<Rate>,
+    /// The session's first traffic sample has arrived ([`Metrics`]).
+    pub sampled: bool,
     pub groups: Vec<Group>,
     /// The profile's outbound providers, in the core's order.
     pub providers: Vec<Provider>,
@@ -165,6 +164,17 @@ impl Snapshot {
             !groups::builtin_kind(&i.kind) && !excluded.contains(i.tag.as_str())
         }).collect()
     }
+}
+
+/// The core's traffic samples, one a second.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Metrics {
+    /// The session the samples are from; `None` while none is connected.
+    pub session: Option<SessionId>,
+    /// The latest sample; `None` until the first arrives.
+    pub traffic: Option<Traffic>,
+    /// Recent samples, oldest first, at most [`HISTORY`].
+    pub history: VecDeque<Rate>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -245,6 +255,7 @@ impl Local {
 
 struct Shared {
     snapshot: watch::Sender<Snapshot>,
+    metrics: watch::Sender<Metrics>,
     connections: watch::Sender<Connections>,
     logs: watch::Sender<Logs>,
     tailscale: watch::Sender<Tailscale>,
@@ -304,6 +315,7 @@ impl Shared {
         }
         local.delays = Delays::default();
         self.snapshot.send_replace(Snapshot::default());
+        self.metrics.send_replace(Metrics::default());
         self.connections.send_modify(Connections::reset);
         self.logs.send_modify(Logs::reset);
         self.tailscale.send_replace(Tailscale::default());
@@ -315,6 +327,7 @@ impl Shared {
         let id = session.id;
         local.session = Some(session);
         self.snapshot.send_modify(|s| s.session = Some(id));
+        self.metrics.send_modify(|m| m.session = Some(id));
         self.connections.send_modify(|c| c.session = Some(id));
         self.logs.send_modify(|l| l.session = Some(id));
     }
@@ -369,6 +382,7 @@ impl Core {
     pub fn spawn(runtime: &Handle, connection: watch::Receiver<Connection>) -> Self {
         let shared = Arc::new(Shared {
             snapshot: watch::channel(Snapshot::default()).0,
+            metrics: watch::channel(Metrics::default()).0,
             connections: watch::channel(Connections::default()).0,
             logs: watch::channel(Logs::default()).0,
             tailscale: watch::channel(Tailscale::default()).0,
@@ -380,6 +394,11 @@ impl Core {
 
     pub fn snapshot(&self) -> watch::Receiver<Snapshot> {
         self.shared.snapshot.subscribe()
+    }
+
+    /// Changes every second while a core runs.
+    pub fn metrics(&self) -> watch::Receiver<Metrics> {
+        self.shared.metrics.subscribe()
     }
 
     /// Borrow, don't clone: it can hold a thousand connections and changes every second.
@@ -970,13 +989,14 @@ async fn traffic(mut client: core_client::Client, shared: &Shared) -> Result<(),
             connections: status.connections_in.max(0) as u32,
             memory: status.memory,
         };
-        shared.snapshot.send_modify(|s| {
-            s.traffic = Some(traffic);
-            if s.history.len() == HISTORY {
-                s.history.pop_front();
+        shared.metrics.send_modify(|m| {
+            m.traffic = Some(traffic);
+            if m.history.len() == HISTORY {
+                m.history.pop_front();
             }
-            s.history.push_back(Rate { up: traffic.up, down: traffic.down });
+            m.history.push_back(Rate { up: traffic.up, down: traffic.down });
         });
+        shared.snapshot.send_if_modified(|s| !std::mem::replace(&mut s.sampled, true));
     }
     Ok(())
 }
@@ -1149,6 +1169,7 @@ mod tests {
     fn shared() -> Shared {
         Shared {
             snapshot: watch::channel(Snapshot::default()).0,
+            metrics: watch::channel(Metrics::default()).0,
             connections: watch::channel(Connections::default()).0,
             logs: watch::channel(Logs::default()).0,
             tailscale: watch::channel(Tailscale::default()).0,

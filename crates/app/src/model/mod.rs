@@ -6,7 +6,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use app_state::core::{Connections, Core, Logs, Snapshot, Tailscale};
+use app_state::core::{Connections, Core, Logs, Metrics, Snapshot, Tailscale, Traffic};
 use app_state::events::{Events, Switch};
 use app_state::last_panic::LastPanic;
 use app_state::proxy_switch;
@@ -44,10 +44,11 @@ pub struct Model {
     pub connection: Connection,
     /// `None` while no system proxy state is available.
     pub proxy: Option<SystemProxyState>,
-    /// Traffic, groups and mode of the running core; empty while none runs.
+    /// Groups, nodes and mode of the running core; empty while none runs.
     pub runtime: Snapshot,
-    /// The core's connection table and log, borrowed when rendering. Their changes notify
-    /// the views that watch them, without notifying the model.
+    /// The core's traffic samples, connection table and log, borrowed when rendering. Their
+    /// changes notify the views that watch them, without notifying the model.
+    pub metrics: watch::Receiver<Metrics>,
     pub connections: watch::Receiver<Connections>,
     pub logs: watch::Receiver<Logs>,
     /// Tailscale endpoints of the running core, and Taildrop sends.
@@ -249,6 +250,7 @@ impl Model {
             connection: helper.connection().borrow().clone(),
             proxy: None,
             runtime: Snapshot::default(),
+            metrics: core.metrics(),
             connections: core.connections(),
             logs: core.logs(),
             tailscale: Tailscale::default(),
@@ -334,6 +336,17 @@ impl Model {
     pub fn mark_events_seen(&mut self, cx: &mut Context<Self>) {
         let Some(latest_end_time_ms) = self.events.latest_end_time_ms().filter(|end| *end > self.settings.events_seen) else { return };
         self.update_settings(|s| s.events_seen = latest_end_time_ms, cx);
+    }
+
+    /// The traffic samples, while they are of the session [`Self::runtime`] is from.
+    pub fn current_metrics(&self) -> Option<watch::Ref<'_, Metrics>> {
+        let metrics = self.metrics.borrow();
+        (metrics.session.is_some() && metrics.session == self.runtime.session).then_some(metrics)
+    }
+
+    /// The latest traffic sample of the session [`Self::runtime`] is from.
+    pub fn traffic(&self) -> Option<Traffic> {
+        self.current_metrics()?.traffic
     }
 
     pub fn core_state(&self) -> Option<CoreState> {

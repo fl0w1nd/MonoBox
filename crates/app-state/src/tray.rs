@@ -23,8 +23,10 @@ pub struct Input<'a> {
     pub tun: bool,
     /// The tun switch's problems in a few words.
     pub tun_note: Option<&'static str>,
-    /// Traffic, modes and groups of the running core; empty while none runs.
+    /// Modes and groups of the running core; empty while none runs.
     pub runtime: &'a Snapshot,
+    /// The running core's latest traffic sample, of the session `runtime` is from.
+    pub traffic: Option<&'a Traffic>,
     pub profiles: &'a [Profile],
     /// No core is up or on its way: picking a profile selects it without replacing a core.
     pub can_switch_profile: bool,
@@ -200,7 +202,7 @@ pub fn menu(input: &Input) -> Vec<Entry> {
         status: input.status.to_owned(),
         health: input.health,
         version: input.version.filter(|v| !v.is_empty()).map(|v| if v.starts_with('v') { v.to_owned() } else { format!("v{v}") }),
-        stats: runtime.traffic.as_ref().map(stats),
+        stats: input.traffic.map(stats),
         action: Action::ShowWindow,
     })];
 
@@ -246,7 +248,7 @@ pub fn menu(input: &Input) -> Vec<Entry> {
     }
     entries.push(button("复制终端代理命令", input.proxy_port.is_some(), Action::CopyProxyCommand(input.proxy_port.unwrap_or(0))).icon(Icon::ProxyCommand).into());
     entries.push(
-        Item { badge: runtime.traffic.map(|t| format!("{} 活跃", t.connections)), ..button("断开所有连接", runtime.traffic.is_some(), Action::CloseConnections { session }) }
+        Item { badge: input.traffic.map(|t| format!("{} 活跃", t.connections)), ..button("断开所有连接", input.traffic.is_some(), Action::CloseConnections { session }) }
             .icon(Icon::CloseConnections)
             .into(),
     );
@@ -445,9 +447,11 @@ mod tests {
         }
     }
 
+    const TRAFFIC: Traffic = Traffic { up: 1024, down: 3 * 1024 * 1024, up_total: 2048, down_total: 5 * 1024 * 1024, connections: 6, memory: 40 * 1024 * 1024 };
+
     fn running() -> Snapshot {
         Snapshot {
-            traffic: Some(Traffic { up: 1024, down: 3 * 1024 * 1024, up_total: 2048, down_total: 5 * 1024 * 1024, connections: 6, memory: 40 * 1024 * 1024 }),
+            sampled: true,
             groups: vec![
                 group("节点选择", true, "香港", &[("香港", Some(120)), ("日本", Some(900)), ("美国", None)]),
                 group("自动", false, "日本", &[("香港", Some(120)), ("日本", Some(1600))]),
@@ -469,11 +473,12 @@ mod tests {
             tun: false,
             tun_note: None,
             runtime,
+            traffic: runtime.sampled.then_some(&TRAFFIC),
             profiles,
             can_switch_profile: true,
             selected_profile_id: DEFAULT_ID,
             running_profile_id: None,
-            proxy_port: runtime.traffic.map(|_| 7890),
+            proxy_port: runtime.sampled.then_some(7890),
             group_selection: true,
         }
     }
@@ -692,15 +697,14 @@ mod tests {
         let before = menu(&input(&runtime, &profiles));
 
         let mut changed = running();
-        changed.traffic.as_mut().unwrap().down = 1;
+        let slower = Traffic { down: 1, ..TRAFFIC };
         changed.groups[0].selected = "日本".into();
         changed.groups[0].items[2].delay = Some(50);
         changed.testing.clear();
-        assert!(same_shape(&before, &menu(&input(&changed, &profiles))));
+        assert!(same_shape(&before, &menu(&Input { traffic: Some(&slower), ..input(&changed, &profiles) })));
 
-        let mut busier = running();
-        busier.traffic.as_mut().unwrap().connections = 40;
-        assert!(same_shape(&before, &menu(&input(&busier, &profiles))));
+        let busier = Traffic { connections: 40, ..TRAFFIC };
+        assert!(same_shape(&before, &menu(&Input { traffic: Some(&busier), ..input(&runtime, &profiles) })));
 
         let mut fewer = running();
         fewer.groups[1].items.pop();

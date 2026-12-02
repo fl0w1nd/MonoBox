@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use app_state::core::{Core, Snapshot};
+use app_state::core::{Core, Metrics, Snapshot};
 use app_state::ErrorKind;
 use app_state::helper::Connection;
 use helper_api::proto::{self, ApiEndpoint, CoreState};
@@ -178,7 +178,26 @@ async fn follows_a_real_core() {
     assert_eq!(auto.kind, "urltest");
     assert!(auto.items.iter().all(|i| i.delay.is_none()), "{auto:#?}");
 
-    let s = wait(&mut snapshot, "modes and traffic", |s| s.modes.is_some() && s.traffic.is_some()).await;
+    let s = wait(&mut snapshot, "modes and traffic", |s| s.modes.is_some() && s.sampled).await;
+    // The samples have a channel of their own, of the same session.
+    let mut metrics = core.metrics();
+    let sample = wait_for(&mut metrics, "a traffic sample", |m| m.traffic.map(|t| (m.session, t))).await;
+    assert_eq!(sample.0, session);
+    // Samples leave the snapshot as it is: once the session's first answers are in, two samples
+    // pass without a change to it.
+    let mut quiet = false;
+    for _ in 0..5 {
+        snapshot.borrow_and_update();
+        for _ in 0..2 {
+            metrics.borrow_and_update();
+            tokio::time::timeout(Duration::from_secs(5), metrics.changed()).await.unwrap().unwrap();
+        }
+        if !snapshot.has_changed().unwrap() {
+            quiet = true;
+            break;
+        }
+    }
+    assert!(quiet, "the snapshot changed with every sample");
     let modes = s.modes.unwrap();
     // The core adds "Rule", the default, to the modes the rules name.
     assert_eq!(modes.list, ["Rule", "Global", "Direct"]);
@@ -238,7 +257,7 @@ async fn follows_a_real_core() {
     core.clear_logs(session).await.unwrap();
     wait_for(&mut logs, "cleared log", |l| l.lines().is_empty().then_some(())).await;
 
-    assert!(!snapshot.borrow().history.is_empty());
+    assert!(!metrics.borrow().history.is_empty());
 
     // Checking a new profile leaves the running core connected.
     connection_tx.send_replace(connected(CoreState::CheckingConfig, 1, Some((api_port, "s3cret"))));
@@ -246,6 +265,7 @@ async fn follows_a_real_core() {
     // Replacing it: what the old core showed goes, at once.
     connection_tx.send_replace(connected(CoreState::Replacing, 1, None));
     wait(&mut snapshot, "cleared while replacing", |s| *s == Snapshot::default()).await;
+    wait_for(&mut metrics, "no samples", |m| (*m == Metrics::default()).then_some(())).await;
     wait_for(&mut connections, "no connections", |t| (t.session.is_none() && t.is_empty()).then_some(())).await;
     wait_for(&mut logs, "no lines", |l| (l.session.is_none() && l.lines().is_empty() && l.configured_level.is_none()).then_some(())).await;
     // The new core takes over in a session of its own; what was for the old one does not run.
@@ -253,6 +273,8 @@ async fn follows_a_real_core() {
     connection_tx.send_replace(connected(CoreState::Running, 2, Some((api_port, "s3cret"))));
     let new = wait(&mut snapshot, "the new session", |s| s.session.is_some()).await.session;
     assert_ne!(new, session);
+    wait_for(&mut metrics, "the new session's samples", |m| (m.session == new && m.traffic.is_some()).then_some(())).await;
+    wait(&mut snapshot, "the new session's first sample", |s| s.session == new && s.sampled).await;
     assert_eq!(core.select(session, "proxy".into(), "b".into()).await, Err(ErrorKind::Superseded.into()));
     core.select(new, "proxy".into(), "b".into()).await.unwrap();
     wait(&mut snapshot, "the new session's groups", |s| s.groups.iter().any(|g| g.tag == "proxy" && g.selected == "b")).await;
@@ -260,6 +282,7 @@ async fn follows_a_real_core() {
     // The core goes away: everything clears.
     connection_tx.send_replace(connected(CoreState::Stopped, 1, None));
     wait(&mut snapshot, "cleared", |s| *s == Snapshot::default()).await;
+    wait_for(&mut metrics, "no samples", |m| (*m == Metrics::default()).then_some(())).await;
     wait_for(&mut connections, "no connections", |t| t.is_empty().then_some(())).await;
     assert_eq!(core.url_test(new, "auto".into()).await, Err(ErrorKind::Superseded.into()));
 }

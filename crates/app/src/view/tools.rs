@@ -105,7 +105,7 @@ impl ToolsView {
     }
 
     /// Puts each test whose chosen outbound the session no longer runs back on the default
-    /// outbound, unless that test runs.
+    /// outbound, unless that test runs. Runs when the model changes and when a test does.
     fn drop_missing_outbounds(&mut self, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
         if self.session.is_none() || m.runtime.session != self.session {
@@ -124,7 +124,7 @@ impl ToolsView {
         let url = self.quality_url.read(cx).value().trim().to_owned();
         let url = if url.is_empty() { QUALITY_CONFIG_URL.to_owned() } else { url };
         let live = self.model.read(cx).network_quality(self.session, url, self.quality_outbound.clone(), QUALITY_RUNTIMES[self.runtime], self.serial, self.http3);
-        self.quality = Some(Followed::new(live, cx));
+        self.quality = Some(Followed::with(live, cx, Self::drop_missing_outbounds));
         cx.notify();
     }
 
@@ -132,7 +132,7 @@ impl ToolsView {
         let server = self.stun_server.read(cx).value().trim().to_owned();
         let server = if server.is_empty() { STUN_SERVER.to_owned() } else { server };
         let live = self.model.read(cx).stun(self.session, server, self.stun_outbound.clone());
-        self.stun = Some(Followed::new(live, cx));
+        self.stun = Some(Followed::with(live, cx, Self::drop_missing_outbounds));
         cx.notify();
     }
 

@@ -53,7 +53,8 @@ const CLOSE_DELAY: Duration = Duration::from_millis(180);
 /// be created.
 pub fn open(model: Entity<Model>, pointer: (i32, i32), cx: &mut App) -> Option<AnyWindowHandle> {
     let anchor = Anchor::at(pointer);
-    let entries = model.read(cx).tray_menu();
+    let m = model.read(cx);
+    let entries = m.tray_menu(m.traffic().as_ref());
     let layout = anchor.layout(&entries);
     let window = layout.window;
     let bounds = Bounds::new(point(px(window.x), px(window.y)), size(px(window.width), px(window.height)));
@@ -209,17 +210,20 @@ struct Popup {
     on_submenu: bool,
     closing: Option<Task<()>>,
     _subscriptions: [Subscription; 2],
+    /// Takes the rows again on every traffic sample, which the header and the connection count show.
+    _samples: Task<()>,
 }
 
 impl Popup {
     fn new(model: Entity<Model>, entries: Vec<Entry>, anchor: Anchor, layout: spec::Cascade, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let rows = cx.observe(&model, |this: &mut Self, model, cx| {
-            this.entries = model.read(cx).tray_menu();
-            if this.open.as_ref().is_some_and(|open| find(&this.entries, open).is_none()) {
-                this.close_submenu(cx);
+        let rows = cx.observe(&model, |this: &mut Self, _, cx| this.reload_rows(cx));
+        let mut metrics = model.read(cx).metrics.clone();
+        let samples = cx.spawn(async move |this, cx| {
+            while metrics.changed().await.is_ok() {
+                if this.update(cx, |this, cx| this.reload_rows(cx)).is_err() {
+                    return;
+                }
             }
-            this.fit(cx);
-            cx.notify();
         });
         let activation = cx.observe_window_activation(window, |_, window, _| {
             if !window.is_window_active() {
@@ -245,6 +249,7 @@ impl Popup {
             on_submenu: false,
             closing: None,
             _subscriptions: [rows, activation],
+            _samples: samples,
         };
         // The window loses its frame, then goes where the menu is exactly beside the pointer:
         // GPUI places a window without a title bar by half its frame off.
@@ -255,6 +260,17 @@ impl Popup {
         })
         .detach();
         popup
+    }
+
+    /// Takes the rows from the model, closing an open submenu that is gone.
+    fn reload_rows(&mut self, cx: &mut Context<Self>) {
+        let m = self.model.read(cx);
+        self.entries = m.tray_menu(m.traffic().as_ref());
+        if self.open.as_ref().is_some_and(|open| find(&self.entries, open).is_none()) {
+            self.close_submenu(cx);
+        }
+        self.fit(cx);
+        cx.notify();
     }
 
     /// Resizes the window to the rows, keeping the menu beside the pointer.
