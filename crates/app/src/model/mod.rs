@@ -21,6 +21,7 @@ use gpui_kit::{Context, SharedString, Task};
 use helper_api::proto::{CoreState, Switches, SystemProxyState, WorkingDirectory};
 use tokio::sync::watch;
 
+mod check;
 mod helper;
 mod preview;
 mod profiles;
@@ -83,7 +84,12 @@ pub struct Model {
     schema: Option<Arc<Schema>>,
     /// The selected profile laid out by that schema, and whether the core accepts it.
     pub preview: Option<Preview>,
-    preview_revision: u64,
+    scans: preview::Scans,
+    /// The previewed content's `sing-box check`, dropped when the preview changes: one that has
+    /// not started never does.
+    preview_check: Option<Task<()>>,
+    /// Shared by every `sing-box check`, which run this many at a time.
+    check_permits: Arc<tokio::sync::Semaphore>,
     /// What each profile holds, by that schema.
     pub digests: HashMap<ProfileId, Digest>,
     /// The last `sing-box check` of each profile, by content hash.
@@ -271,7 +277,9 @@ impl Model {
             export_lock: Arc::default(),
             schema: None,
             preview: None,
-            preview_revision: 0,
+            scans: preview::Scans::default(),
+            preview_check: None,
+            check_permits: check::Checker::permits(),
             digests: HashMap::new(),
             checks: HashMap::new(),
             events: Events::default(),

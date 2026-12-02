@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use app_state::{Error, format, paths, remote};
@@ -6,6 +7,7 @@ use helper_api::proto::CoreState;
 use app_state::profiles::{Checked, DEFAULT_ID, Profile, ProfileId, ReorderPosition, Remote, Settings, Source};
 use gpui_kit::{ClipboardItem, Context, PathPromptOptions, Task};
 
+use super::check::Checker;
 use super::{Model, NewKind, NewProfile, RemoteSettings, blocking};
 
 impl Model {
@@ -143,7 +145,7 @@ impl Model {
     /// selected profile stays as it is. Resolves with what went wrong, for the dialog to show.
     pub fn create(&mut self, request: NewProfile, cx: &mut Context<Self>) -> Task<Result<ProfileId, Error>> {
         let name = request.name.trim().to_owned();
-        let check = self.download_checker();
+        let check = self.checker();
         let content = match request.kind {
             NewKind::Default => {
                 let name = if name.is_empty() { "新配置".to_owned() } else { name };
@@ -174,7 +176,7 @@ impl Model {
         let (name, settings, fetch) = content;
         cx.spawn(async move |this, cx| {
             let download = fetch.await?;
-            let (content, download) = blocking(move || check(download)).await?;
+            let (content, download) = check.download(download).await?;
             this.update(cx, |m, cx| {
                 // An empty name: the one the response gives, else the host.
                 let name = match name.is_empty() {
@@ -217,10 +219,10 @@ impl Model {
         let Some(fetch) = fetch else {
             return Task::ready(self.edited(id, &name, source(old.last_updated, old.subscription), None, cx));
         };
-        let check = self.download_checker();
+        let check = self.checker();
         cx.spawn(async move |this, cx| {
             let download = fetch.await?;
-            let (content, download) = blocking(move || check(download)).await?;
+            let (content, download) = check.download(download).await?;
             this.update(cx, |m, cx| {
                 m.edited(id, &name, source(format::now_ms(), download.subscription), Some(&content), cx)?;
                 m.updates.reset(id);
@@ -248,7 +250,7 @@ impl Model {
     pub fn save_content(&mut self, id: ProfileId, content: String, cx: &mut Context<Self>) -> Task<Result<(), Error>> {
         let check = self.checker();
         cx.spawn(async move |this, cx| {
-            let content = blocking(move || check(content)).await?;
+            let content = check.content(content).await?;
             this.update(cx, |m, cx| {
                 let result = m.profiles.write(id, &content).map_err(Error::from);
                 m.reload(cx);
@@ -261,21 +263,9 @@ impl Model {
         })
     }
 
-    /// Checks a profile's content the way a start would: it parses, and the bundled sing-box (when
-    /// there is one) accepts it.
-    pub(super) fn checker(&self) -> impl FnOnce(String) -> Result<Checked, Error> + Send + 'static {
-        let bundled = self.bundled.clone();
-        move |content| {
-            let content = Checked::content(content)?;
-            check_bundled(bundled.as_ref(), &content)?;
-            Ok(content)
-        }
-    }
-
-    /// [`Self::checker`] for a download's text, which it takes out.
-    fn download_checker(&self) -> impl FnOnce(remote::Download) -> Result<(Checked, remote::Download), Error> + Send + 'static {
-        let check = self.checker();
-        move |mut download| Ok((check(std::mem::take(&mut download.text))?, download))
+    /// Checks content the way a start would, sharing the permits of every `sing-box check`.
+    pub(super) fn checker(&self) -> Checker {
+        Checker { bundled: self.bundled.clone(), permits: Arc::clone(&self.check_permits) }
     }
 
     /// The running core's own proxy, for downloads while its process is up; otherwise the
@@ -294,11 +284,11 @@ impl Model {
             return;
         }
         let fetch = self.downloader.fetch(remote.url, self.download_proxy(), self.agent_core_version());
-        let check = self.download_checker();
+        let check = self.checker();
         let task = cx.spawn(async move |this, cx| {
             let result = async {
                 let download = fetch.await?;
-                blocking(move || check(download)).await
+                check.download(download).await
             }
             .await;
             this.update(cx, |m, cx| {
@@ -497,9 +487,4 @@ impl Model {
             }
         }
     }
-}
-
-/// Whether the bundled sing-box, when there is one, accepts `content`.
-pub(super) fn check_bundled(bundled: Option<&app_state::installer::Bundled>, content: &str) -> Result<(), Error> {
-    bundled.map_or(Ok(()), |bundled| bundled.check_config(content))
 }

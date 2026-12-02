@@ -9,26 +9,34 @@ use std::collections::HashMap;
 use super::{Digest, Model, Preview, blocking, hash};
 
 impl Model {
-    /// Reads and lays out profiles on a background thread, sharing selected content with its digest.
+    /// Reads and lays out profiles on a background thread, sharing selected content with its
+    /// digest. During a scan, another starts once it ends.
     pub(super) fn refresh_preview(&mut self, cx: &mut Context<Self>) {
-        self.preview_revision += 1;
-        let revision = self.preview_revision;
         let Some(schema) = self.schema.clone() else {
             self.preview = None;
             return;
         };
+        if let Some(revision) = self.scans.request() {
+            self.scan(revision, schema, cx);
+        }
+    }
+
+    fn scan(&mut self, revision: u64, schema: Arc<Schema>, cx: &mut Context<Self>) {
         let profiles = self.profiles.clone();
         let selected = self.selected_profile_id();
         let previous = self.preview.clone();
         let cached = self.digests.iter().map(|(&id, digest)| (id, digest.hash)).collect();
-        let prepared = blocking(move || load_previews(&schema, &profiles, selected, previous, &cached));
+        let scanned = Arc::clone(&schema);
+        let prepared = blocking(move || load_previews(&scanned, &profiles, selected, previous, &cached));
         cx.spawn(async move |this, cx| {
             let (preview, digests) = prepared.await;
-            this.update(cx, |m, cx| {
-                if m.preview_revision != revision { return; }
-                m.lay_out_selected(preview, cx);
-                m.digests.extend(digests);
-                cx.notify();
+            this.update(cx, |m, cx| match m.scans.finish(revision) {
+                Ok(()) => {
+                    m.lay_out_selected(preview, cx);
+                    m.digests.extend(digests);
+                    cx.notify();
+                }
+                Err(next) => m.scan(next, schema, cx),
             }).ok();
         }).detach();
     }
@@ -39,6 +47,9 @@ impl Model {
             _ => true,
         };
         self.preview = preview;
+        if changed {
+            self.preview_check = None;
+        }
         let Some(preview) = &mut self.preview else { return; };
         let id = preview.id;
         let content = preview.content.clone();
@@ -47,14 +58,9 @@ impl Model {
         if !changed || preview.outline.is_err() || preview.check.is_some() {
             return;
         }
-        let bundled = self.bundled.clone();
-        cx.spawn(async move |this, cx| {
-            let checked = content.clone();
-            let result = blocking(move || {
-                app_state::profiles::check_content(&checked)?;
-                super::profiles::check_bundled(bundled.as_ref(), &checked)
-            })
-            .await;
+        let check = self.checker();
+        self.preview_check = Some(cx.spawn(async move |this, cx| {
+            let result = check.check(content.clone()).await;
             this.update(cx, |m, cx| {
                 m.checks.insert(id, (hash, result.clone()));
                 if let Some(preview) = m.preview.as_mut().filter(|p| p.id == id && p.content == content) {
@@ -62,7 +68,7 @@ impl Model {
                     cx.notify();
                 }
             }).ok();
-        }).detach();
+        }));
     }
 
     pub(super) fn load_schema(&mut self, cx: &mut Context<Self>) {
@@ -82,6 +88,33 @@ impl Model {
             }
         })
         .detach();
+    }
+}
+
+/// Preview scans, one at a time: a refresh during a scan asks for another once it ends.
+#[derive(Default)]
+pub(super) struct Scans {
+    /// Counts refreshes.
+    revision: u64,
+    running: bool,
+}
+
+impl Scans {
+    /// A refresh: the revision to scan for now, unless a scan is running.
+    fn request(&mut self) -> Option<u64> {
+        self.revision += 1;
+        (!std::mem::replace(&mut self.running, true)).then_some(self.revision)
+    }
+
+    /// The scan for `revision` ended: `Ok` when it is the latest; otherwise the revision to scan
+    /// for next, refreshes having come during it.
+    fn finish(&mut self, revision: u64) -> Result<(), u64> {
+        if revision == self.revision {
+            self.running = false;
+            Ok(())
+        } else {
+            Err(self.revision)
+        }
     }
 }
 
@@ -138,6 +171,20 @@ mod tests {
 
     fn schema() -> Schema {
         Schema::parse(r#"{"properties":{"outbounds":{"type":"array","items":{"type":"object","properties":{"type":{},"tag":{}}}}}}"#).unwrap()
+    }
+
+    #[test]
+    fn one_scan_runs_at_a_time_and_the_last_refresh_gets_one() {
+        let mut scans = Scans::default();
+        assert_eq!(scans.request(), Some(1));
+        assert_eq!((scans.request(), scans.request()), (None, None));
+        // The first scan's result is stale; one scan covers both refreshes.
+        assert_eq!(scans.finish(1), Err(3));
+        assert_eq!(scans.request(), None, "the next scan is running");
+        assert_eq!(scans.finish(3), Err(4));
+        assert_eq!(scans.finish(4), Ok(()));
+        assert_eq!(scans.request(), Some(5));
+        assert_eq!(scans.finish(5), Ok(()));
     }
 
     #[test]
