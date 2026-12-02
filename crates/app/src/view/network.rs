@@ -5,7 +5,7 @@ use app_state::profiles::{self, DnsMode, Family, Overrides};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable, Icon, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement, ParentElement, Role,
@@ -14,6 +14,7 @@ use gpui_kit::{
 
 use super::MainView;
 use super::picker::{self, Picker, PickerItem};
+use super::widgets::RaisedButton as _;
 use super::widgets::{
     TactileSwitch, action_button, inbound_color, quiet_button, recessed_border, section_header, setting_card,
     setting_row, sky_color, text_input, up_color,
@@ -395,7 +396,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         action_button("new-secret", cx)
             .icon(Icon::new(AppIcon::Refresh))
             .label("重新生成")
-            .disabled(m.is_starting_or_running())
+            .disabled_raised(m.is_starting_or_running())
             .on_click(move |_, window, cx| {
                 let new = profiles::new_secret();
                 if save(&model, |o| o.api.secret = new.clone(), cx) {

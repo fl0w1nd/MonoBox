@@ -20,6 +20,7 @@ use gpui_kit::{
 use super::MainView;
 use super::picker::{self, Picker, PickerItem};
 use super::tailscale::{device_icon, heading, note, rows, two_lines};
+use super::widgets::RaisedButton as _;
 use super::widgets::{
     DIALOG_CHROME, FOCUS_RING_ROOM, RingRoom, TILE_RADIUS, TabFocus, action_button, badge, centered_top, control_press, focus_halo, measure, tab_key, primary_button, sky_color, tabular,
     tint,
@@ -70,7 +71,7 @@ fn show(model: Entity<Model>, open: Rc<()>, window: &mut Window, cx: &mut App) {
                     .justify_end()
                     .gap_2()
                     .child(action_button("taildrop-send-cancel", cx).label("取消").on_click(|_, window, cx| window.close_dialog(cx)))
-                    .child(primary_button("taildrop-send-confirm").label("发送").disabled(!ready).on_click(send)),
+                    .child(primary_button("taildrop-send-confirm").label("发送").disabled_raised(!ready).on_click(send)),
             )
     });
 }
