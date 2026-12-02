@@ -59,13 +59,23 @@ function Start-TestApp {
     Remove-Item (Join-Path $dir 'helper') -Recurse -Force -ErrorAction SilentlyContinue
     $helper = Join-Path (Split-Path -Parent (Resolve-Path $Exe).Path) 'helper'
     if (Test-Path $helper -PathType Container) { Copy-Item $helper $dir -Recurse -Force }
-    foreach ($k in $Environment.Keys) { Set-Item "env:$k" $Environment[$k] }
     $start = @{
         FilePath = Join-Path $dir "$name.exe"; WorkingDirectory = $dir; PassThru = $true
         RedirectStandardOutput = Join-Path $dir 'stdout.log'; RedirectStandardError = Join-Path $dir 'stderr.log'
     }
     if ($ArgumentList) { $start.ArgumentList = $ArgumentList }
-    $p = Start-Process @start
+    # The child inherits this process's environment; the previous values are restored once it has started.
+    $saved = @{}
+    try {
+        foreach ($k in $Environment.Keys) {
+            $old = [Environment]::GetEnvironmentVariable($k)
+            [Environment]::SetEnvironmentVariable($k, $Environment[$k])
+            $saved[$k] = $old
+        }
+        $p = Start-Process @start
+    } finally {
+        foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
+    }
     $null = $p.Handle   # keeps ExitCode readable after exit
     $window = Wait-Until -TimeoutMs $TimeoutMs -What "a window of $name (pid $($p.Id))" {
         if ($p.HasExited) { throw ("$name exited with 0x{0:X8} before showing a window. stderr:`n{1}" -f $p.ExitCode, (Get-AppLog $name -Tail 20)) }

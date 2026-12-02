@@ -24,7 +24,8 @@ cargo build --manifest-path "$root/Cargo.toml" -p app -p helperd ${flags[@]+"${f
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/helper"
 cp "$out/gpui-box" "$app/Contents/MacOS/gpui-box"
-cp "$out/gpui-box-helper" "$singbox" "$root/scripts/macos/helper.sh" "$app/Contents/Resources/helper/"
+cp "$out/gpui-box-helper" "$root/scripts/macos/helper.sh" "$app/Contents/Resources/helper/"
+cp "$singbox" "$app/Contents/Resources/helper/sing-box"
 xcrun actool "$root/crates/app/assets/logo/AppIcon.icon" --compile "$app/Contents/Resources" \
   --platform macosx --minimum-deployment-target 13.0 --app-icon AppIcon \
   --output-partial-info-plist "$out/AppIcon.plist" >/dev/null

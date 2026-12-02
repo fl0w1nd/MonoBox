@@ -26,13 +26,14 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 
 flags=()
 [ "$profile" = release ] && flags=(--release)
-exes=()
-while IFS= read -r exe; do exes+=("$exe"); done < <(
+list="$(
     cargo xwin test --manifest-path "$root/Cargo.toml" --cross-compiler clang --target "$target" \
         --workspace --no-run --message-format=json ${flags[@]+"${flags[@]}"} |
         jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable != null) | .executable'
-)
-[ ${#exes[@]} -gt 0 ] || { echo "no test executables" >&2; exit 1; }
+)"
+[ -n "$list" ] || { echo "no test executables" >&2; exit 1; }
+exes=()
+while IFS= read -r exe; do exes+=("$exe"); done <<< "$list"
 
 "$(dirname "$0")/sync.sh" "${exes[@]}" \
     "$root/target/$target/$profile/gpui-box-helper.exe" "$root/.cache/bin/$target/sing-box.exe"

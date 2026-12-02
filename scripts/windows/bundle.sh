@@ -27,5 +27,6 @@ cargo xwin build --manifest-path "$root/Cargo.toml" --cross-compiler clang --tar
 rm -rf "$dir"
 mkdir -p "$dir/helper"
 cp "$out/gpui-box.exe" "$dir/"
-cp "$out/gpui-box-helper.exe" "$singbox" "$dir/helper/"
+cp "$out/gpui-box-helper.exe" "$dir/helper/"
+cp "$singbox" "$dir/helper/sing-box.exe"
 echo "$dir"
