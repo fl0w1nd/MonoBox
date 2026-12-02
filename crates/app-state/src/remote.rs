@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
@@ -195,11 +196,12 @@ pub fn usage_brief(lines: &[UsageLine]) -> Option<(&UsageLine, &SubscriptionInfo
 #[derive(Clone)]
 pub struct Downloader {
     runtime: Handle,
+    clients: Arc<Clients>,
 }
 
 impl Downloader {
     pub fn new(runtime: &Handle) -> Self {
-        Self { runtime: runtime.clone() }
+        Self { runtime: runtime.clone(), clients: Arc::default() }
     }
 
     /// Fetches `url` as text, through `proxy` (`http://127.0.0.1:7890`) when given, retrying
@@ -212,12 +214,14 @@ impl Downloader {
         proxy: Option<String>,
         core_version: Option<String>,
     ) -> impl Future<Output = Result<Download, Error>> + 'static {
+        let clients = Arc::clone(&self.clients);
         let task = self.runtime.spawn(async move {
             let agent = user_agent(core_version.as_deref());
             with_fallback(proxy.as_deref(), |proxy| {
-                let (url, agent) = (url.clone(), agent.clone());
+                let (url, agent, clients) = (url.clone(), agent.clone(), Arc::clone(&clients));
                 async move {
-                    let response = get(&url, proxy.as_deref(), &agent, &[]).await.map_err(Failure::Request)?;
+                    let client = clients.get(proxy.as_deref()).await.map_err(Failure::Request)?;
+                    let response = get(&client, &url, &agent, &[]).await.map_err(Failure::Request)?;
                     let (subscription, title) = (subscription(response.headers()), title(response.headers()));
                     let text = read_limited(response).await?;
                     Ok(Download { text, subscription, title })
@@ -237,12 +241,14 @@ impl Downloader {
         proxy: Option<String>,
         core_version: Option<String>,
     ) -> impl Future<Output = Result<Option<SubscriptionInfo>, Error>> + 'static {
+        let clients = Arc::clone(&self.clients);
         let task = self.runtime.spawn(async move {
             let agent = provider.user_agent.clone().unwrap_or_else(|| core_agent(core_version.as_deref()));
             with_fallback(proxy.as_deref(), |proxy| {
-                let (provider, agent) = (provider.clone(), agent.clone());
+                let (provider, agent, clients) = (provider.clone(), agent.clone(), Arc::clone(&clients));
                 async move {
-                    let response = get(&provider.url, proxy.as_deref(), &agent, &provider.headers).await.map_err(Failure::Request)?;
+                    let client = clients.get(proxy.as_deref()).await.map_err(Failure::Request)?;
+                    let response = get(&client, &provider.url, &agent, &provider.headers).await.map_err(Failure::Request)?;
                     Ok(subscription(response.headers()))
                 }
             })
@@ -379,17 +385,57 @@ where
     }).await.map_err(|_| Error::new(ErrorKind::DownloadTimeout, format!("download did not finish within {} s", TIMEOUT.as_secs())))?
 }
 
-/// A successful GET of `url`; other statuses are errors.
-async fn get(url: &str, proxy: Option<&str>, agent: &str, headers: &[(String, String)]) -> Result<reqwest::Response, Error> {
-    let mut builder = reqwest::Client::builder().user_agent(agent).timeout(TIMEOUT);
-    builder = match proxy {
-        Some(proxy) => builder.proxy(reqwest::Proxy::all(proxy).map_err(|e| Error::other(lifecycle::error::chain(&e)))?),
-        None => builder.no_proxy(),
-    };
-    let client = builder.build().map_err(|e| Error::other(lifecycle::error::chain(&e)))?;
+/// The HTTP clients, reused across requests and built on a blocking thread: building one loads
+/// the system's root certificates. Neither keeps idle connections, so each request connects
+/// anew, through whatever the proxy routes to at the time.
+#[derive(Default)]
+struct Clients {
+    direct: tokio::sync::OnceCell<reqwest::Client>,
+    /// The client of the proxy last asked for.
+    proxied: tokio::sync::Mutex<Option<(String, reqwest::Client)>>,
+    #[cfg(test)]
+    built: std::sync::atomic::AtomicUsize,
+}
+
+impl Clients {
+    /// The client through `proxy`, else the one connecting directly, ignoring the system's proxy.
+    async fn get(&self, proxy: Option<&str>) -> Result<reqwest::Client, Error> {
+        let Some(proxy) = proxy else {
+            return self.direct.get_or_try_init(|| self.build(None)).await.cloned();
+        };
+        let mut slot = self.proxied.lock().await;
+        if let Some((_, client)) = slot.as_ref().filter(|(url, _)| url == proxy) {
+            return Ok(client.clone());
+        }
+        let client = self.build(Some(proxy.to_owned())).await?;
+        *slot = Some((proxy.to_owned(), client.clone()));
+        Ok(client)
+    }
+
+    async fn build(&self, proxy: Option<String>) -> Result<reqwest::Client, Error> {
+        #[cfg(test)]
+        self.built.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let build = move || {
+            let builder = reqwest::Client::builder().timeout(TIMEOUT).pool_max_idle_per_host(0);
+            let builder = match proxy {
+                Some(proxy) => builder.proxy(reqwest::Proxy::all(proxy).map_err(|e| Error::other(lifecycle::error::chain(&e)))?),
+                None => builder.no_proxy(),
+            };
+            builder.build().map_err(|e| Error::other(lifecycle::error::chain(&e)))
+        };
+        tokio::task::spawn_blocking(build).await.map_err(|e| Error::other(e.to_string()))?
+    }
+}
+
+/// A successful GET of `url` with `headers`, and `agent` as the User-Agent unless they set one;
+/// other statuses are errors.
+async fn get(client: &reqwest::Client, url: &str, agent: &str, headers: &[(String, String)]) -> Result<reqwest::Response, Error> {
     let mut request = client.get(url.trim());
     for (name, value) in headers {
         request = request.header(name, value);
+    }
+    if !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case(reqwest::header::USER_AGENT.as_str())) {
+        request = request.header(reqwest::header::USER_AGENT, agent);
     }
     let response = request.send().await.map_err(describe)?;
     let status = response.status();
@@ -413,7 +459,6 @@ fn describe(error: reqwest::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -621,6 +666,7 @@ mod tests {
             std::future::pending::<()>().await;
         });
         let downloader = Downloader::new(&Handle::current());
+        let began = tokio::time::Instant::now();
         let fetch = tokio::spawn(downloader.fetch(url, Some(proxy_url), None));
         tokio::time::timeout(Duration::from_secs(10), proxy_started).await.unwrap().unwrap();
         tokio::time::pause();
@@ -631,10 +677,10 @@ mod tests {
             assert!(wait.elapsed() < Duration::from_secs(10));
             tokio::task::yield_now().await;
         }
-        tokio::time::advance(Duration::from_secs(11)).await;
-        for _ in 0..10 { tokio::task::yield_now().await; }
-        assert!(fetch.is_finished(), "the direct attempt shares the original deadline");
+        // The direct server never answers; the paused clock jumps to the next deadline.
         assert_eq!(fetch.await.unwrap().unwrap_err().kind(), &ErrorKind::DownloadTimeout);
+        let took = began.elapsed();
+        assert!(took >= TIMEOUT && took < TIMEOUT + Duration::from_secs(5), "the direct attempt shares the original deadline: {took:?}");
         proxy.abort();
         direct.abort();
     }
@@ -753,6 +799,113 @@ mod tests {
             let result = downloader.fetch(format!("http://{origin}/sub"), Some(format!("http://{proxy}")), None).await;
             assert_eq!(result.unwrap_err().kind(), &ErrorKind::TooLarge);
             assert_eq!((through_proxy.load(Ordering::SeqCst), direct.load(Ordering::SeqCst)), (1, 0));
+        });
+    }
+
+    /// Answers every request (a GET: a head and no body) on each connection with `response`,
+    /// keeping the connection open; counts the connections and returns each request's head.
+    async fn serve_kept_alive(response: &'static [u8]) -> (std::net::SocketAddr, Arc<AtomicUsize>, Arc<std::sync::Mutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let requests: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let (address, connections) = (listener.local_addr().unwrap(), Arc::new(AtomicUsize::new(0)));
+        let (counted, heads) = (Arc::clone(&connections), Arc::clone(&requests));
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let heads = Arc::clone(&heads);
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    let mut buffer = vec![0; 4096];
+                    while let Ok(n @ 1..) = socket.read(&mut buffer).await {
+                        head.extend_from_slice(&buffer[..n]);
+                        if !head.ends_with(b"\r\n\r\n") {
+                            continue;
+                        }
+                        heads.lock().unwrap().push(String::from_utf8_lossy(&std::mem::take(&mut head)).into_owned());
+                        if socket.write_all(response).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (address, connections, requests)
+    }
+
+    #[test]
+    fn clients_are_built_once_per_route_and_reused() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let downloader = Downloader::new(runtime.handle());
+        let built = || downloader.clients.built.load(Ordering::SeqCst);
+        runtime.block_on(async {
+            let ok = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}";
+            let (origin, _) = serve(ok).await;
+            let url = format!("http://{origin}/sub");
+            let fetch = || downloader.fetch(url.clone(), None, None);
+            let first = tokio::join!(fetch(), fetch(), fetch(), fetch());
+            assert!([first.0, first.1, first.2, first.3].iter().all(Result::is_ok));
+            assert_eq!(built(), 1, "concurrent first requests share one build");
+            downloader.fetch(url.clone(), None, None).await.unwrap();
+            assert_eq!(built(), 1);
+
+            let ((a, through_a), (b, through_b)) = (serve(ok).await, serve(ok).await);
+            let (a, b) = (format!("http://{a}"), format!("http://{b}"));
+            for proxy in [&a, &a, &b, &b, &a] {
+                downloader.fetch(url.clone(), Some(proxy.clone()), None).await.unwrap();
+            }
+            assert_eq!((through_a.load(Ordering::SeqCst), through_b.load(Ordering::SeqCst)), (3, 2));
+            assert_eq!(built(), 4, "one proxy client, rebuilt when the proxy changes");
+            downloader.fetch(url, None, None).await.unwrap();
+            assert_eq!(built(), 4);
+        });
+    }
+
+    #[test]
+    fn each_request_connects_anew() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let downloader = Downloader::new(runtime.handle());
+        runtime.block_on(async {
+            let ok = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}";
+            let (origin, direct, _) = serve_kept_alive(ok).await;
+            let (proxy, proxied, _) = serve_kept_alive(ok).await;
+            let url = format!("http://{origin}/sub");
+            for _ in 0..2 {
+                downloader.fetch(url.clone(), None, None).await.unwrap();
+                downloader.fetch(url.clone(), Some(format!("http://{proxy}")), None).await.unwrap();
+            }
+            assert_eq!((direct.load(Ordering::SeqCst), proxied.load(Ordering::SeqCst)), (2, 2));
+        });
+    }
+
+    #[test]
+    fn provider_headers_go_with_the_user_agent_unless_they_set_one() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let downloader = Downloader::new(runtime.handle());
+        runtime.block_on(async {
+            let (origin, _, heads) = serve_kept_alive(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await;
+            let provider = |user_agent: Option<&str>, headers: &[(&str, &str)]| RemoteProvider {
+                tag: "p".into(),
+                url: format!("http://{origin}/p"),
+                user_agent: user_agent.map(Into::into),
+                headers: headers.iter().map(|(n, v)| ((*n).into(), (*v).into())).collect(),
+            };
+            let requests = [
+                provider(None, &[("x-a", "1"), ("x-a", "2")]),
+                provider(Some("custom/1"), &[]),
+                provider(Some("custom/1"), &[("User-Agent", "header/2")]),
+                // As the core, a header replaces an agent that cannot be sent.
+                provider(Some("bad\nagent"), &[("user-agent", "header/3")]),
+            ];
+            for request in requests {
+                downloader.fetch_subscription_info(request, None, Some("1.14.3".into())).await.unwrap();
+            }
+            assert!(downloader.fetch_subscription_info(provider(Some("bad\nagent"), &[]), None, None).await.is_err());
+            let agents: Vec<Vec<String>> = heads.lock().unwrap().iter().map(|head| {
+                let lines = head.lines().map(str::to_lowercase);
+                lines.filter_map(|line| line.strip_prefix("user-agent: ").map(str::to_owned)).collect()
+            }).collect();
+            assert_eq!(agents, [vec!["sing-box 1.14.3"], vec!["custom/1"], vec!["header/2"], vec!["header/3"]]);
+            assert!(heads.lock().unwrap()[0].to_lowercase().contains("x-a: 1\r\nx-a: 2\r\n"));
         });
     }
 
