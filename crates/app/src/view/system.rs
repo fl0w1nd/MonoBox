@@ -203,8 +203,6 @@ fn logs(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> 
                     .child(div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground).child(shown))
                     .child(
                         action_button(id, cx)
-                            .h(px(27.))
-                            .px_2p5()
                             .icon(Icon::new(AppIcon::ChooseFile))
                             .label("显示")
                             .on_click(move |_, _, cx| model.update(cx, |m, cx| m.open_dir(dir.clone(), cx))),
@@ -227,8 +225,6 @@ fn logs(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> 
                     .child(div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground).child(format::date_time(panic.at)))
                     .child(
                         action_button("last-panic", cx)
-                            .h(px(26.))
-                            .px_2()
                             .label("详情")
                             .on_click(move |_, window, cx| details::open(model.clone(), details.clone(), window, cx)),
                     ),

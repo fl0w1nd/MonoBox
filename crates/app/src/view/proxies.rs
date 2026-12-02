@@ -22,7 +22,7 @@ use gpui_kit::{
 use super::widgets::RaisedButton as _;
 use super::widgets::{
     CONTROL_RADIUS, DIALOG_CHROME, FOCUS_RING_ROOM, Pressable, Segmented, TILE_RADIUS, TabFocus,
-    action_button, badge, card, control_border, count_badge, control_border_hover, control_hover, control_press,
+    action_button, badge, card, compact_button, control_border, count_badge, control_border_hover, control_hover, control_press,
     centered_top, delay_color, focus_halo, good_color, hairline, measure, node_background,
     raised_background, raised_hover, raised_shadow, recessed_border, sky_color, sky_top, tab_key,
     tabular, tint, tint_ink, untested_color, up_color,
@@ -117,11 +117,7 @@ impl ProxiesView {
         let count = runtime.groups.len();
         let testing_all = runtime.testing.contains_key(ALL_GROUPS_TEST);
         let (model, session) = (self.model.clone(), runtime.session);
-        let test_all = action_button("url-test-all", cx)
-            .xsmall()
-            .h(px(26.))
-            .px_2()
-            .rounded(px(7.))
+        let test_all = compact_button("url-test-all", cx)
             .icon(Icon::new(AppIcon::Lightning).text_color(sky_color()))
             .label("全部测速")
             .loading(testing_all)

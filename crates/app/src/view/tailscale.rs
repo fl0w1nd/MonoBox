@@ -24,7 +24,7 @@ use gpui_kit::{
 use super::Followed;
 use super::picker::{self, Picker, PickerItem};
 use super::widgets::{
-    ALERT_HEIGHT, DIALOG_CHROME, Pressable, TILE_RADIUS, TabFocus, TactileSwitch, action_button, badge,
+    ALERT_HEIGHT, DIALOG_CHROME, Pressable, TILE_RADIUS, TabFocus, TactileSwitch, action_button, badge, compact_button,
     bad_color, card, centered_top, control_press, count_badge, danger_button, failure, focus_halo, good_color, grade_color, hairline,
     halo_dot, measure, node_background, primary_button, quiet_button, recessed_border, sky_color, tabular, tag, tint,
     tint_ink, untested_color, up_color,
@@ -852,7 +852,7 @@ pub(super) fn note(text: impl Into<SharedString>, busy: bool, theme: &Theme) -> 
 
 /// A small push button on a section's title line.
 fn section_button(id: impl Into<ElementId>, icon: AppIcon, label: &'static str, cx: &App) -> gpui_kit::component::button::Button {
-    action_button(id, cx).xsmall().h(px(24.)).px_2().rounded(px(7.)).icon(Icon::new(icon)).label(label)
+    compact_button(id, cx).icon(Icon::new(icon)).label(label)
 }
 
 /// A device's details.

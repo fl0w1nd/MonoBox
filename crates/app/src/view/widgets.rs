@@ -95,6 +95,11 @@ pub fn action_button(id: impl Into<ElementId>, cx: &App) -> Button {
         .shadow(raised_shadow(theme))
 }
 
+/// An [`action_button`] for a card's or a section's title line: 26px high.
+pub fn compact_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    action_button(id, cx).xsmall().h(px(26.)).px_2()
+}
+
 /// Disabling for [`action_button`] and [`primary_button`]: the shadow they are given is the
 /// caller's, which the component keeps when it disables them.
 pub trait RaisedButton {

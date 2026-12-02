@@ -465,7 +465,7 @@ impl LogsView {
                 .role(Role::Button)
                 .aria_label(SharedString::from(format!("取消筛选连接 {id}")))
                 .flex_shrink_0()
-                .h(px(28.))
+                .h(px(29.))
                 .pl_2p5()
                 .pr_1p5()
                 .gap_1p5()
