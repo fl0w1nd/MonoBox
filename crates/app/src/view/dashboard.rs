@@ -332,9 +332,9 @@ fn rate_card(
     let peak = format!("峰值 {}", format::rate(history.iter().copied().map(select).max().unwrap_or(0).max(rate)));
     let note = |text: String| div().text_xs().text_color(muted).font_features(tabular()).truncate().child(text);
     let name = h_flex()
-        .h(px(20.))
-        .gap_1p5()
-        .child(div().text_color(color).child(Icon::new(icon).size(px(14.))))
+        .h(px(HEADER))
+        .gap_2()
+        .child(div().text_color(color).child(Icon::new(icon).size(px(15.))))
         .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(label));
     let value = div().font_features(tabular()).child(metric(&format::rate(rate), 26., theme.foreground, theme));
     card(theme)
