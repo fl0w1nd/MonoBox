@@ -17,6 +17,7 @@ mod registry;
 pub mod remote;
 pub mod subscription;
 pub mod tray;
+pub mod updater;
 #[cfg(any(windows, test))]
 pub mod single_instance;
 #[cfg(any(windows, test))]

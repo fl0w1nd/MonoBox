@@ -43,8 +43,18 @@
 | `core_version` | 包内 sing-box 的版本（`sing-box version` 首行中的版本号） |
 | `assets` | `assets.<平台键>.<角色>`：`url`、`sha256`（小写十六进制）、`size`（字节）、`format` |
 
-- 清单以 minisign 签名，签名文件为同名 `.minisig`，可信注释为 `gpui-box v<version> <channel>`。客户端用编译时内置的公钥 `release/minisign.pub` 验证，只接受预哈希签名；验证通过后按清单中的 `sha256` 校验下载的资产。
-- 流水线签名后立即用该提交中的公钥验证，失败时不发布。
+- 清单以 minisign 签名，签名文件为同名 `.minisig`，可信注释为 `gpui-box v<version> <channel>`。
+- `release/minisign.pub` 是当前签名私钥的公钥，流水线签名后立即用该提交中的它验证，失败时不发布。
+- 客户端信任编译时 `release/` 中的全部公钥（`*.pub`），任一验证通过即可，只接受预哈希签名；没有内置公钥的构建不信任任何清单。轮换密钥时，新公钥先随一个版本加入 `release/`，此后的版本才改用新私钥签名；早于该版本的客户端无法验证此后的清单。
+
+## 应用内更新
+
+- 检查：GUI 启动 15 秒后检查一次，之后每 12 小时一次，可在设置中关闭；也可手动检查。自动检查的失败只记日志。只认签名有效、`schema_version` 为 1、`channel` 与所选渠道一致、版本按 SemVer 高于当前版本的清单；stable 渠道不接受预发布版本。用户忽略的版本不再提示，更高的版本出现后重新提示。
+- 网络：只用 `https://`，不读取系统代理设置。设置了 GitHub 加速代理（`https://` 前缀，后接 GitHub 原始 URL）时先经它请求；随后经运行中核心的系统代理入站请求 GitHub，最后直连。GitHub Token 只发给 GitHub；用户开启“向加速代理发送 Token”后也发给加速代理。重定向到其他主机或端口时不携带 Token。Token 不写入日志与错误信息。
+- 下载：按清单的 `size` 与 `sha256` 校验，可取消；失败或取消时删除未完成的文件。
+- Windows 安装版（存在卸载项且其 `InstallLocation` 为当前程序所在目录）：下载 `installer`，以当前用户身份创建安装程序进程但暂不运行，执行 GUI 退出的处理（[lifecycle.md](lifecycle.md#gui-连接)）；处理失败时结束该进程，GUI 不退出。处理完成后以 `/SILENT /SUPPRESSMSGBOXES /NORESTART /LAUNCH` 运行安装程序，GUI 退出。安装程序自行请求提权；未获提权时不安装，已退出的 GUI 不会重新启动。
+- Windows 免安装版：下载 `archive` 到用户的下载文件夹，由用户替换。
+- macOS：从 `.app` 运行、不在 App Translocation 路径、所在卷与文件夹可写时，下载 `archive`，在 `.app` 同级目录解压，校验包标识、版本与代码签名后与当前 `.app` 原子交换，失败时恢复原包；随后 GUI 退出，等待旧进程结束后打开新包。不停止核心，新 GUI 重新连接（[lifecycle.md](lifecycle.md#gui-连接)）。不满足条件时同 Windows 免安装版。
 
 ## Windows 安装程序
 

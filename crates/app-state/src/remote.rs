@@ -393,8 +393,11 @@ async fn get(client: &reqwest::Client, url: &str, agent: &str, headers: &[(Strin
 }
 
 fn describe(error: reqwest::Error) -> Error {
-    let detail = lifecycle::error::chain(&error);
     let host = error.url().and_then(|url| url.host_str()).map(str::to_owned);
+    classify(&error, host, lifecycle::error::chain(&error))
+}
+
+pub(crate) fn classify(error: &reqwest::Error, host: Option<String>, detail: String) -> Error {
     match host {
         _ if error.is_timeout() => Error::new(ErrorKind::DownloadTimeout, detail),
         Some(host) if error.is_connect() => Error::new(ErrorKind::CannotConnect { host }, detail),

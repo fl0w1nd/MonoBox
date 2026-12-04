@@ -6,6 +6,7 @@ use lifecycle::state_file::SaveError;
 use singbox_config::Config;
 
 use crate::subscription::SubscriptionInfo;
+use crate::updater::{Channel, GithubProxy, GithubToken};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ProfileId(u128);
@@ -142,6 +143,12 @@ pub struct Settings {
     pub tray_selection: bool,
     pub taildrop_menu: bool,
     pub events_seen: i64,
+    pub auto_check_updates: bool,
+    pub update_channel: Channel,
+    pub github_proxy: GithubProxy,
+    pub github_token: GithubToken,
+    pub send_token_to_github_proxy: bool,
+    pub ignored_update_version: Option<String>,
 }
 
 impl Default for Settings {
@@ -153,6 +160,12 @@ impl Default for Settings {
             tray_selection: true,
             taildrop_menu: true,
             events_seen: 0,
+            auto_check_updates: true,
+            update_channel: Channel::default(),
+            github_proxy: GithubProxy::default(),
+            github_token: GithubToken::default(),
+            send_token_to_github_proxy: false,
+            ignored_update_version: None,
         }
     }
 }
@@ -214,6 +227,12 @@ mod lenient {
             tray_selection: f.get("tray_selection", d.tray_selection),
             taildrop_menu: f.get("taildrop_menu", d.taildrop_menu),
             events_seen: f.get("events_seen", d.events_seen),
+            auto_check_updates: f.get("auto_check_updates", d.auto_check_updates),
+            update_channel: f.get("update_channel", d.update_channel),
+            github_proxy: f.get("github_proxy", d.github_proxy),
+            github_token: f.get("github_token", d.github_token),
+            send_token_to_github_proxy: f.get("send_token_to_github_proxy", d.send_token_to_github_proxy),
+            ignored_update_version: f.get("ignored_update_version", d.ignored_update_version),
         };
         LoadedSettings { settings, defaulted }
     }
@@ -1152,13 +1171,21 @@ mod tests {
         assert!(profiles.settings().unwrap().settings.overrides.tun.strict_route);
         let mut overrides = Overrides { proxy_port: 2080, allow_lan: true, api: ApiOverrides { secret: new_secret(), ..Default::default() }, ..Default::default() };
         overrides.tun.strict_route = false;
-        let settings = Settings { selected_profile_id: Some(ProfileId::random()), overrides, menu_bar_rate: MenuBarRate::Split, tray_selection: false, taildrop_menu: false, events_seen: 42 };
+        let settings = Settings { selected_profile_id: Some(ProfileId::random()), overrides, menu_bar_rate: MenuBarRate::Split, tray_selection: false, taildrop_menu: false, events_seen: 42,
+            auto_check_updates: false,
+            update_channel: Channel::Beta,
+            github_proxy: GithubProxy::parse("https://ghfast.top").unwrap(),
+            github_token: GithubToken::parse("ghp_saved").unwrap(),
+            send_token_to_github_proxy: true,
+            ignored_update_version: Some("1.2.0".into()),
+        };
         let saved = profiles.update_settings(&Settings::default(), |s| *s = settings.clone()).unwrap();
         assert_eq!(saved.as_ref(), Some(&settings));
         assert_eq!(Profiles::open(data.path()).unwrap().settings().unwrap().settings, settings);
         let text = std::fs::read_to_string(data.path().join("settings.json")).unwrap();
         assert!(text.contains(r#""menu_bar_rate": "split""#), "{text}");
         assert!(text.contains(r#""tray_selection": false"#), "{text}");
+        assert!(text.contains(r#""github_token": "ghp_saved""#), "{text}");
     }
 
     #[test]
@@ -1417,6 +1444,38 @@ mod tests {
     }
 
     #[test]
+    fn update_settings_that_cannot_be_read_take_their_defaults_alone() {
+        let data = tempfile::tempdir().unwrap();
+        let profiles = Profiles::open(data.path()).unwrap();
+        let text = r#"{
+            "tray_selection": false,
+            "auto_check_updates": "yes",
+            "update_channel": "nightly",
+            "github_proxy": "http://ghfast.top",
+            "github_token": "ghp secret",
+            "send_token_to_github_proxy": 1,
+            "ignored_update_version": 120
+        }"#;
+        write(data.path(), "settings.json", text);
+        let loaded = profiles.settings().unwrap();
+        assert_eq!(
+            loaded.defaulted,
+            ["auto_check_updates", "update_channel", "github_proxy", "github_token", "send_token_to_github_proxy", "ignored_update_version"]
+        );
+        assert_eq!(loaded.settings, Settings { tray_selection: false, ..Settings::default() });
+
+        // Each one alone: the others keep their values.
+        let text = r#"{"update_channel": "beta", "github_proxy": "https://user:pw@ghfast.top", "github_token": "ghp_ok", "send_token_to_github_proxy": true}"#;
+        write(data.path(), "settings.json", text);
+        let loaded = profiles.settings().unwrap();
+        assert_eq!(loaded.defaulted, ["github_proxy"]);
+        let settings = &loaded.settings;
+        assert_eq!((settings.update_channel, settings.github_proxy.is_empty(), settings.github_token.expose(), settings.send_token_to_github_proxy), (Channel::Beta, true, "ghp_ok", true));
+        assert!(settings.auto_check_updates && settings.ignored_update_version.is_none());
+        assert!(!format!("{settings:?}").contains("ghp_ok"), "the token stays out of debug output");
+    }
+
+    #[test]
     fn settings_written_by_this_version_read_back_whole() {
         let data = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(data.path()).unwrap();
@@ -1444,7 +1503,13 @@ mod tests {
   "menu_bar_rate": "total",
   "tray_selection": false,
   "taildrop_menu": false,
-  "events_seen": 1700000000000
+  "events_seen": 1700000000000,
+  "auto_check_updates": false,
+  "update_channel": "beta",
+  "github_proxy": "https://ghfast.top",
+  "github_token": "ghp_0123456789",
+  "send_token_to_github_proxy": true,
+  "ignored_update_version": "1.2.0"
 }"#;
         write(data.path(), "settings.json", text);
         let loaded = profiles.settings().unwrap();

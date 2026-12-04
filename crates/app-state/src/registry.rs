@@ -38,13 +38,13 @@ pub fn set_string(key: &Key, name: &str, value: &str) -> io::Result<()> {
 }
 
 /// `None` when the key or the value does not exist.
-fn read(path: &str, name: &str, flags: REG_ROUTINE_FLAGS) -> io::Result<Option<Vec<u8>>> {
+fn read(root: HKEY, path: &str, name: &str, flags: REG_ROUTINE_FLAGS) -> io::Result<Option<Vec<u8>>> {
     let (path, name) = (wide(path), wide(name));
     let mut buffer = vec![0u8; 512];
     loop {
         let mut bytes = buffer.len() as u32;
         // SAFETY: path and name are NUL-terminated; `buffer` holds `bytes` writable bytes.
-        let error = unsafe { RegGetValueW(HKEY_CURRENT_USER, path.as_ptr(), name.as_ptr(), flags, null_mut(), buffer.as_mut_ptr().cast(), &mut bytes) };
+        let error = unsafe { RegGetValueW(root, path.as_ptr(), name.as_ptr(), flags, null_mut(), buffer.as_mut_ptr().cast(), &mut bytes) };
         match error {
             0 => {
                 buffer.truncate(bytes as usize);
@@ -59,14 +59,23 @@ fn read(path: &str, name: &str, flags: REG_ROUTINE_FLAGS) -> io::Result<Option<V
 
 /// An empty `name` is the key's default value.
 pub fn read_string(path: &str, name: &str) -> io::Result<Option<String>> {
-    let Some(bytes) = read(path, name, RRF_RT_REG_SZ)? else { return Ok(None) };
+    string(read(HKEY_CURRENT_USER, path, name, RRF_RT_REG_SZ)?)
+}
+
+/// Reads `HKEY_LOCAL_MACHINE` in its 64-bit view, where 64-bit installers write.
+pub fn read_machine_string(path: &str, name: &str) -> io::Result<Option<String>> {
+    string(read(HKEY_LOCAL_MACHINE, path, name, RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY)?)
+}
+
+fn string(bytes: Option<Vec<u8>>) -> io::Result<Option<String>> {
+    let Some(bytes) = bytes else { return Ok(None) };
     let text: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
     let end = text.iter().position(|c| *c == 0).unwrap_or(text.len());
     String::from_utf16(&text[..end]).map(Some).map_err(io::Error::other)
 }
 
 pub fn read_binary(path: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
-    read(path, name, RRF_RT_REG_BINARY)
+    read(HKEY_CURRENT_USER, path, name, RRF_RT_REG_BINARY)
 }
 
 /// Returns whether the value existed.

@@ -55,15 +55,16 @@ pub fn create_taildrop_temp_dir() -> std::io::Result<PathBuf> {
     CLEARED.call_once(|| {
         let _ = std::fs::remove_dir_all(&root);
     });
-    fresh_dir(&root)
+    fresh_dir(&root, "")
 }
 
-fn fresh_dir(root: &Path) -> std::io::Result<PathBuf> {
+/// A new, empty folder `<prefix><random hex>` in `root`.
+pub(crate) fn fresh_dir(root: &Path, prefix: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(root)?;
     loop {
         let mut bytes = [0u8; 8];
         getrandom::fill(&mut bytes).map_err(|e| std::io::Error::other(e.to_string()))?;
-        let dir = root.join(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>());
+        let dir = root.join(format!("{prefix}{}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()));
         match std::fs::create_dir(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -154,9 +155,9 @@ mod tests {
     #[test]
     fn each_open_gets_a_folder_of_its_own() {
         let root = tempfile::tempdir().unwrap();
-        let first = fresh_dir(root.path()).unwrap();
+        let first = fresh_dir(root.path(), "").unwrap();
         std::fs::write(first.join("report.txt"), "edited").unwrap();
-        let second = fresh_dir(root.path()).unwrap();
+        let second = fresh_dir(root.path(), "").unwrap();
         assert_ne!(first, second);
         assert!(std::fs::read_dir(&second).unwrap().next().is_none());
         assert_eq!(std::fs::read_to_string(first.join("report.txt")).unwrap(), "edited");

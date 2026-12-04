@@ -36,6 +36,10 @@ pub enum ErrorKind {
     Superseded,
     SystemProxyNotRestored,
     SystemDnsNotRestored,
+    NoTrustedKeys,
+    SignatureInvalid,
+    ManifestInvalid,
+    ChecksumMismatch,
     Other,
 }
 
@@ -89,6 +93,10 @@ impl Error {
             K::Superseded => "核心已更换".into(),
             K::SystemProxyNotRestored => "系统代理未能恢复".into(),
             K::SystemDnsNotRestored => "系统 DNS 未能恢复".into(),
+            K::NoTrustedKeys => "未启用更新".into(),
+            K::SignatureInvalid => "更新签名无效".into(),
+            K::ManifestInvalid => "更新信息无效".into(),
+            K::ChecksumMismatch => "安装包校验不符".into(),
             K::Other => return None,
         })
     }
@@ -171,6 +179,10 @@ impl fmt::Display for Error {
             K::Superseded => f.write_str("the core session changed"),
             K::SystemProxyNotRestored => f.write_str("the system proxy was not restored"),
             K::SystemDnsNotRestored => f.write_str("the system DNS was not restored"),
+            K::NoTrustedKeys => f.write_str("no update signing key is built in"),
+            K::SignatureInvalid => f.write_str("the update manifest signature is invalid"),
+            K::ManifestInvalid => f.write_str("the update manifest is invalid"),
+            K::ChecksumMismatch => f.write_str("the download does not match its checksum"),
             K::Other => f.write_str("error"),
         }
     }
