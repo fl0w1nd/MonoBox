@@ -126,9 +126,20 @@ macOS（Windows 见 [windows-helper.md](windows-helper.md#服务)）：
 
 ## GUI 连接
 
-`app-state/src/helper.rs` 维护到 helperd 的连接：`Connecting`、`EndpointMissing`（端点不存在）、`Unreachable`（连接失败，自动重连）、`ExecutableHashMismatch`（构建不符）、`Connected`（携带最新 `Status`）。
+`app-state/src/helper.rs` 维护到 helperd 的连接：`Connecting`、`EndpointMissing`（端点不存在）、`Unreachable`（连接失败，自动重连）、`Mismatch`（Helper 或核心与包内不符）、`Connected`（携带最新 `Status`）。
 
-每次连接先比对构建：`Info.executable_sha256` 为 helperd 启动时对自身可执行文件计算的 SHA-256，GUI 对包内 Helper 计算同一值。不一致时为 `ExecutableHashMismatch`，不打开 `OpenGuiSession`，因而核心不启动，直到安装包内的 Helper；包内 Helper 无法读取时（包括安装包不完整）为 `Unreachable`。只有没有包内 Helper 目录的调试构建不比对。一致时打开 `OpenGuiSession`，连接结束时随之关闭。比对与会话在同一条传输连接上；连接断开后不自动重连到端点上的新进程，而是重新比对。
+每次连接先以 `Info` 比对包内的 Helper 与核心。`Info.executable_sha256`、`Info.core_sha256` 是 helperd 启动时对自身可执行文件与其运行的核心计算的 SHA-256。
+
+| 构建 | Helper | 核心 |
+|---|---|---|
+| 发布构建 | `Info.version` 等于包内 Helper 的版本 | `Info.core_sha256` 等于包内 sing-box 的 SHA-256 |
+| 有包内 Helper 目录的调试构建 | `Info.executable_sha256` 等于包内 Helper 的 SHA-256 | 同上 |
+| 无包内 Helper 目录的调试构建 | 不比对 | 不比对 |
+
+- 包内 Helper 的版本在 GUI 编译时取自 `helperd`。Helper 的版本只在 Helper 变化时递增，因此只有 GUI 变化的更新不要求重新安装 Helper；调试构建中 Helper 改动而版本不变，所以比对可执行文件。
+- 不报告 `core_sha256` 的 helperd 视为核心不符。
+- 不一致时为 `Mismatch`，不打开 `OpenGuiSession`，也不发送其他请求：核心未运行时不启动；已在运行的核心继续运行，直到安装包内的 Helper 时随旧 helperd 停止。包内 Helper 或核心无法读取时（包括安装包不完整）为 `Unreachable`；发布构建不计算包内 Helper 的 SHA-256，但同样要求它可读。
+- 一致时打开 `OpenGuiSession`，连接结束时随之关闭。比对与会话在同一条传输连接上；连接断开后不自动重连到端点上的新进程，而是重新比对。
 
 GUI 的「核心运行中」：`Connected` 且核心状态为 `CheckingConfig`、`Starting`、`Running`、`Replacing` 之一。
 

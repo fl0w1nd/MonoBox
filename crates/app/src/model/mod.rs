@@ -54,7 +54,6 @@ pub struct Model {
     pub message: Option<Message>,
     pub bundled: Option<Bundled>,
     pub bundled_core_version: Option<String>,
-    pub installed_core_is_bundled: bool,
     pub helper_action: Option<HelperAction>,
     pub updates: Updates<Task<()>>,
     pub provider_usages: ProviderUsages,
@@ -90,7 +89,7 @@ impl InstallKind {
     pub fn of(connection: &Connection) -> Self {
         match connection {
             Connection::EndpointMissing => Self::Install,
-            Connection::ExecutableHashMismatch { .. } => Self::Update,
+            Connection::Mismatch { .. } => Self::Update,
             _ => Self::Reinstall,
         }
     }
@@ -175,7 +174,6 @@ impl Model {
                 m.work_dir = None;
                 m.work_dir_request = None;
                 if m.connected() {
-                    m.compare_installed_core(cx);
                     m.refresh_work_dir(cx);
                 }
             }
@@ -237,7 +235,6 @@ impl Model {
             message: None,
             bundled: Bundled::locate(),
             bundled_core_version: None,
-            installed_core_is_bundled: false,
             helper_action: None,
             updates: Updates::default(),
             provider_usages: ProviderUsages::default(),
@@ -261,7 +258,6 @@ impl Model {
         #[cfg(windows)]
         model.sync_taildrop_menu(cx);
         model.reload(cx);
-        model.compare_installed_core(cx);
         model.read_bundled_core(cx);
         model.load_schema(cx);
         model.schedule_updates(cx);
@@ -320,7 +316,8 @@ impl Model {
     pub fn core_version(&self) -> Option<String> {
         match &self.connection {
             Connection::Connected { status, .. } if !status.core_version.is_empty() => Some(status.core_version.clone()),
-            Connection::Connected { .. } if self.installed_core_is_bundled => self.bundled_core_version.clone(),
+            // Connected with a bundle means helperd matched its core.
+            Connection::Connected { .. } if self.bundled.is_some() => self.bundled_core_version.clone(),
             _ => None,
         }
     }

@@ -83,6 +83,7 @@ fn serve(dir: &Path, socket: &Path, owner: u32, binary: PathBuf) -> (Store, Hand
         core: core.clone(),
         proxy: Some(proxy.state()),
         executable_sha256: "build".into(),
+        core_sha256: "core".into(),
         events: record.subscribe(),
     }
     .into_server();
@@ -140,6 +141,7 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     let info = client.get_info(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(info.pid, std::process::id());
     assert_eq!(info.executable_sha256, "build");
+    assert_eq!(info.core_sha256, "core");
 
     let session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
     let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();

@@ -521,7 +521,7 @@ fn core_badge(connection: &Connection, theme: &Theme) -> (&'static str, Hsla, Op
         Health::Failed => theme.danger,
         Health::Idle => theme.muted_foreground.opacity(0.5),
     };
-    let link = matches!(connection, Connection::EndpointMissing | Connection::Unreachable(_) | Connection::ExecutableHashMismatch { .. }).then_some(Page::System);
+    let link = matches!(connection, Connection::EndpointMissing | Connection::Unreachable(_) | Connection::Mismatch { .. }).then_some(Page::System);
     (text, color, link)
 }
 

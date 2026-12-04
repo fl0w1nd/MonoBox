@@ -185,7 +185,10 @@ jobs:
       - name: Bundle
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo build --release -p app -p helperd
+          # helperd on its own: built with app, it would get the features app enables in shared dependencies.
+          cargo build --release -p helperd
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release -p app
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $bundle = 'target\release\gpui-box'
           $helper = Join-Path $bundle 'helper'

@@ -171,7 +171,9 @@ do_start() {
     if [ "$no_build" -eq 0 ] || [ ! -x "$app_bin" ] || [ ! -x "$helper_bin" ]; then
         local flags=()
         [ "$profile" = release ] && flags=(--release)
-        cargo build --manifest-path "$root/Cargo.toml" -p app -p helperd ${flags[@]+"${flags[@]}"} >&2
+        # helperd on its own: built with app, it would get the features app enables in shared dependencies.
+        cargo build --manifest-path "$root/Cargo.toml" -p helperd ${flags[@]+"${flags[@]}"} >&2
+        cargo build --manifest-path "$root/Cargo.toml" -p app ${flags[@]+"${flags[@]}"} >&2
     fi
 
     do_stop

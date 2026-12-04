@@ -125,6 +125,8 @@ async fn session_and_job_lifecycle(flags: u32) {
     let dir = tempfile::tempdir().unwrap();
     let mut helperd = spawn_helperd(dir.path(), &core, flags);
     let mut client = connect(dir.path()).await;
+    let info = client.get_info(proto::Empty {}).await.unwrap().into_inner();
+    assert_eq!(info.core_sha256, helper_api::executable_sha256(&core).unwrap());
 
     // helperd leaves the system proxy to the GUI on Windows.
     let refused = client.watch_system_proxy(proto::Empty {}).await.unwrap_err();

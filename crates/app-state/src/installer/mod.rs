@@ -1,4 +1,4 @@
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -11,19 +11,61 @@ mod windows;
 #[cfg(windows)]
 use windows as platform;
 
-pub use platform::{NOT_SHIPPED, installed_bin, installed_core_dir, installed_logs};
-use platform::{CORE, FILES, HELPER};
+pub use platform::{CORE, HELPER, NOT_SHIPPED, installed_bin, installed_core_dir, installed_logs};
+use platform::FILES;
 
-/// `None` only for unbundled debug builds; release builds always enforce the hash gate.
-pub fn bundled_helper() -> Option<PathBuf> {
+use crate::helper::{HelperMatch, Requirement};
+
+/// The version of the helper built from this source tree, which the bundle ships.
+pub const HELPER_VERSION: &str = env!("HELPER_VERSION");
+
+/// `None` only for debug builds without a shipped directory; release builds always check.
+pub fn bundle_check() -> Option<BundleCheck> {
     gate(std::env::current_exe().ok().and_then(|exe| platform::shipped(&exe)), cfg!(not(debug_assertions)))
 }
 
-fn gate(shipped: Option<PathBuf>, release: bool) -> Option<PathBuf> {
+fn gate(shipped: Option<PathBuf>, release: bool) -> Option<BundleCheck> {
     match shipped {
-        Some(dir) if release || dir.is_dir() => Some(dir.join(HELPER)),
-        None if release => Some(PathBuf::new()),
+        Some(dir) if release => Some(BundleCheck::release(dir)),
+        Some(dir) if dir.is_dir() => Some(BundleCheck::debug(dir)),
+        None if release => Some(BundleCheck { dir: None, exact: false }),
         _ => None,
+    }
+}
+
+/// The shipped helper and core that helperd must match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundleCheck {
+    dir: Option<PathBuf>,
+    exact: bool,
+}
+
+impl BundleCheck {
+    /// Matches the helper by [`HELPER_VERSION`].
+    pub fn release(dir: PathBuf) -> Self {
+        Self { dir: Some(dir), exact: false }
+    }
+
+    /// Matches the helper by its executable.
+    pub fn debug(dir: PathBuf) -> Self {
+        Self { dir: Some(dir), exact: true }
+    }
+
+    /// Fails when the shipped helper or core cannot be read, so a damaged bundle opens no session.
+    pub fn read(&self) -> Result<Requirement, String> {
+        let dir = self.dir.as_deref().ok_or("no shipped helper directory")?;
+        let (helper, core) = (dir.join(HELPER), dir.join(CORE));
+        let read = |path: &Path| helper_api::executable_sha256(path).map_err(|e| format!("{}: {e}", path.display()));
+        let helper = if self.exact {
+            HelperMatch::Executable { sha256: read(&helper)? }
+        } else {
+            let file = std::fs::File::open(&helper).and_then(|file| file.metadata()).map_err(|e| format!("{}: {e}", helper.display()))?;
+            if !file.is_file() {
+                return Err(format!("{} is not a file", helper.display()));
+            }
+            HelperMatch::Version(HELPER_VERSION.to_owned())
+        };
+        Ok(Requirement { helper, core_sha256: read(&core)? })
     }
 }
 
@@ -39,29 +81,6 @@ impl Bundled {
 
     pub fn at(dir: PathBuf) -> Option<Self> {
         FILES.iter().all(|f| dir.join(f).is_file()).then_some(Self { dir })
-    }
-
-    pub fn core_differs(&self, installed_bin: &Path) -> io::Result<bool> {
-        let mut bundled = std::fs::File::open(self.dir.join(CORE))?;
-        let mut installed = match std::fs::File::open(installed_bin.join(CORE)) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
-            Err(e) => return Err(e),
-        };
-        if bundled.metadata()?.len() != installed.metadata()?.len() {
-            return Ok(true);
-        }
-        let (mut left, mut right) = ([0; 64 * 1024], [0; 64 * 1024]);
-        loop {
-            let n = bundled.read(&mut left)?;
-            if n == 0 {
-                return Ok(installed.read(&mut right[..1])? != 0);
-            }
-            installed.read_exact(&mut right[..n])?;
-            if left[..n] != right[..n] {
-                return Ok(true);
-            }
-        }
     }
 
     fn core(&self) -> Command {
@@ -156,58 +175,22 @@ mod tests {
     fn the_gate_is_off_only_for_a_debug_build_without_a_shipped_directory() {
         let tmp = tempfile::tempdir().unwrap();
         let (present, missing) = (tmp.path().to_owned(), tmp.path().join("missing"));
-        assert_eq!(gate(Some(present.clone()), false), Some(present.join(HELPER)));
+        assert_eq!(gate(Some(present.clone()), false), Some(BundleCheck::debug(present.clone())));
         assert_eq!(gate(Some(missing.clone()), false), None);
         assert_eq!(gate(None, false), None);
         // A damaged or incomplete release bundle still gates, and fails to read.
-        assert_eq!(gate(Some(missing.clone()), true), Some(missing.join(HELPER)));
-        assert_eq!(gate(None, true), Some(PathBuf::new()));
+        assert_eq!(gate(Some(missing.clone()), true), Some(BundleCheck::release(missing)));
+        assert!(gate(None, true).unwrap().read().is_err());
     }
 
     #[test]
-    fn locate_and_compare() {
+    fn locate_requires_every_shipped_file() {
         let tmp = tempfile::tempdir().unwrap();
-        let (bundle, installed) = (tmp.path().join("bundle"), tmp.path().join("bin"));
-        std::fs::create_dir_all(&bundle).unwrap();
-        std::fs::create_dir_all(&installed).unwrap();
-        for f in [HELPER, CORE] {
-            std::fs::write(bundle.join(f), f).unwrap();
+        for f in FILES {
+            assert_eq!(Bundled::at(tmp.path().to_owned()), None, "{f} missing");
+            std::fs::write(tmp.path().join(f), f).unwrap();
         }
-        for f in FILES.iter().filter(|f| ![HELPER, CORE].contains(f)) {
-            assert_eq!(Bundled::at(bundle.clone()), None, "{f} missing");
-            std::fs::write(bundle.join(f), "").unwrap();
-        }
-        let b = Bundled::at(bundle).unwrap();
-
-        assert!(b.core_differs(&installed).unwrap(), "nothing installed");
-        std::fs::write(installed.join(CORE), "old").unwrap();
-        assert!(b.core_differs(&installed).unwrap());
-        std::fs::write(installed.join(CORE), CORE).unwrap();
-        assert!(!b.core_differs(&installed).unwrap());
-    }
-
-    #[test]
-    fn compare_checks_sizes_and_every_binary_chunk() {
-        let dir = tempfile::tempdir().unwrap();
-        let bundle = dir.path().join("bundle");
-        let installed = dir.path().join("installed");
-        std::fs::create_dir_all(&bundle).unwrap();
-        std::fs::create_dir_all(&installed).unwrap();
-        let content = vec![42; 2 * 64 * 1024 + 13];
-        std::fs::write(bundle.join(CORE), &content).unwrap();
-        std::fs::write(installed.join(CORE), &content).unwrap();
-        let bundled = Bundled { dir: bundle };
-        assert!(!bundled.core_differs(&installed).unwrap());
-        for at in [0, 64 * 1024, content.len() - 1] {
-            let mut changed = content.clone();
-            changed[at] = 43;
-            std::fs::write(installed.join(CORE), changed).unwrap();
-            assert!(bundled.core_differs(&installed).unwrap());
-        }
-        std::fs::write(installed.join(CORE), &content[..content.len() - 1]).unwrap();
-        assert!(bundled.core_differs(&installed).unwrap());
-        std::fs::write(installed.join(CORE), [content.as_slice(), &[1]].concat()).unwrap();
-        assert!(bundled.core_differs(&installed).unwrap());
+        assert!(Bundled::at(tmp.path().to_owned()).is_some());
     }
 
     #[test]

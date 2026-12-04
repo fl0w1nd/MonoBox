@@ -21,7 +21,9 @@ bundle_version="$(bundle_version "$version")"
 [ -x "$singbox" ] || { echo "missing sing-box at $singbox (set SING_BOX)" >&2; exit 1; }
 flags=()
 [ "$profile" = release ] && flags=(--release)
-cargo build --manifest-path "$root/Cargo.toml" -p app -p helperd ${flags[@]+"${flags[@]}"} >&2
+# helperd on its own: built with app, it would get the features app enables in shared dependencies.
+cargo build --manifest-path "$root/Cargo.toml" -p helperd ${flags[@]+"${flags[@]}"} >&2
+cargo build --manifest-path "$root/Cargo.toml" -p app ${flags[@]+"${flags[@]}"} >&2
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/helper"

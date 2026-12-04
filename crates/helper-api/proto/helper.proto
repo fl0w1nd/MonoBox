@@ -54,12 +54,16 @@ service Helper {
 
 message Empty {}
 
+// The GUI opens a session only with the helper version (debug builds: the helper executable) and
+// the core it ships.
 message Info {
   string version = 1;
   uint32 pid = 2;
-  // The SHA-256 of helperd's executable as it started, in hex (empty if it could not be read). The
-  // GUI opens a session only with the build it ships.
+  // The SHA-256 of helperd's executable as it started, in hex (empty if it could not be read).
   string executable_sha256 = 3;
+  // The SHA-256 of the sing-box executable helperd runs, read as it started, in hex (empty if it
+  // could not be read).
+  string core_sha256 = 4;
 }
 
 // Fields left unset keep their value in helperd.

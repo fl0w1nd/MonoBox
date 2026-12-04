@@ -16,6 +16,7 @@ pub struct HelperService {
     /// `None` on Windows, where the GUI owns the system proxy.
     pub proxy: Option<watch::Receiver<SettingState>>,
     pub executable_sha256: String,
+    pub core_sha256: String,
     pub events: watch::Receiver<Vec<Event>>,
 }
 
@@ -32,12 +33,24 @@ pub fn own_executable_sha256() -> String {
     })
 }
 
+pub fn core_sha256(core: &std::path::Path) -> String {
+    helper_api::executable_sha256(core).unwrap_or_else(|error| {
+        tracing::error!(%error, core = %core.display(), "reading the core for its identity");
+        String::new()
+    })
+}
+
 type Stream_<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 
 #[tonic::async_trait]
 impl Helper for HelperService {
     async fn get_info(&self, _: Request<proto::Empty>) -> Result<Response<proto::Info>, Status> {
-        Ok(Response::new(proto::Info { version: env!("CARGO_PKG_VERSION").into(), pid: std::process::id(), executable_sha256: self.executable_sha256.clone() }))
+        Ok(Response::new(proto::Info {
+            version: env!("CARGO_PKG_VERSION").into(),
+            pid: std::process::id(),
+            executable_sha256: self.executable_sha256.clone(),
+            core_sha256: self.core_sha256.clone(),
+        }))
     }
 
     type OpenGuiSessionStream = Stream_<proto::Empty>;

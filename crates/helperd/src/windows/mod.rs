@@ -147,7 +147,8 @@ pub async fn run(
     ready: impl FnOnce(),
 ) -> Result<(), Box<dyn std::error::Error>> {
     let executable_sha256 = crate::service::own_executable_sha256();
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), executable_sha256, pid = std::process::id(), owner = args.user_sid, "helperd starting");
+    let core_sha256 = crate::service::core_sha256(&args.core);
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), executable_sha256, core_sha256, pid = std::process::id(), owner = args.user_sid, "helperd starting");
     let work_dir = helper_api::core_dir(&args.state_dir);
     std::fs::create_dir_all(&work_dir)?;
     // Opened before the supervisor reports to it; an exit before serving is not an unclean one.
@@ -166,7 +167,7 @@ pub async fn run(
     // Once nothing can fail before serving, so only a process that died while serving leaves the
     // record open.
     record.serving();
-    let service = HelperService { core: core.clone(), proxy: None, executable_sha256, events: record.subscribe() };
+    let service = HelperService { core: core.clone(), proxy: None, executable_sha256, core_sha256, events: record.subscribe() };
     let server = tonic::transport::Server::builder().add_service(service.into_server()).serve_with_incoming(incoming);
     tracing::info!(pipe = %args.pipe.display(), "listening");
     ready();

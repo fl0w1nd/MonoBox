@@ -22,7 +22,10 @@ singbox="${SING_BOX:-$root/.cache/bin/$target/sing-box.exe}"
 [ -f "$singbox" ] || { echo "missing sing-box at $singbox (set SING_BOX)" >&2; exit 1; }
 flags=()
 [ "$profile" = release ] && flags=(--release)
-cargo xwin build --manifest-path "$root/Cargo.toml" --cross-compiler clang --target "$target" -p app -p helperd ${flags[@]+"${flags[@]}"} >&2
+# helperd on its own: built with app, it would get the features app enables in shared dependencies.
+for package in helperd app; do
+  cargo xwin build --manifest-path "$root/Cargo.toml" --cross-compiler clang --target "$target" -p "$package" ${flags[@]+"${flags[@]}"} >&2
+done
 
 rm -rf "$dir"
 mkdir -p "$dir/helper"

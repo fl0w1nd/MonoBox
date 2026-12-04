@@ -68,6 +68,9 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_the_guis_config() {
     let dir = tempfile::tempdir().unwrap();
     let helperd = spawn_helperd(dir.path(), &core);
     let mut client = connect(dir.path()).await;
+    let info = client.get_info(proto::Empty {}).await.unwrap().into_inner();
+    assert_eq!(info.core_sha256, helper_api::executable_sha256(&core).unwrap());
+    assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
 
     let port = free_port();
     let profile = serde_json::json!({

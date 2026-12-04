@@ -205,7 +205,8 @@ impl DefaultResolver for DnsResolver {
 
 async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let executable_sha256 = helperd::service::own_executable_sha256();
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), executable_sha256, pid = std::process::id(), owner = args.uid, sandbox = args.sandbox, "helperd starting");
+    let core_sha256 = helperd::service::core_sha256(&args.core);
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), executable_sha256, core_sha256, pid = std::process::id(), owner = args.uid, sandbox = args.sandbox, "helperd starting");
     let work_dir = helper_api::core_dir(&args.state_dir);
     create_private_dir(&args.state_dir)?;
     create_private_dir(&work_dir)?;
@@ -251,7 +252,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     // Once nothing can fail before serving, so only a process that died while serving leaves the
     // record open.
     record.serving();
-    let service = HelperService { core: core.clone(), proxy: Some(proxy.state()), executable_sha256, events: record.subscribe() };
+    let service = HelperService { core: core.clone(), proxy: Some(proxy.state()), executable_sha256, core_sha256, events: record.subscribe() };
     let server = tonic::transport::Server::builder()
         .add_service(service.into_server())
         .serve_with_incoming(incoming(listener, args.uid));

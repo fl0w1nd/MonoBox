@@ -212,7 +212,7 @@ fn main() {
     let data_dir = app_state::paths::data_dir();
     let profiles = Profiles::open(&data_dir).expect("profile directory");
     let endpoint = std::env::var_os("GPUI_BOX_HELPER_ENDPOINT").map(PathBuf::from).unwrap_or_else(|| helper_api::ENDPOINT.into());
-    let helper = Helper::spawn(runtime.handle(), endpoint, app_state::installer::bundled_helper());
+    let helper = Helper::spawn(runtime.handle(), endpoint, app_state::installer::bundle_check());
     let core = Core::spawn(runtime.handle(), helper.connection());
     let downloader = Downloader::new(runtime.handle());
 

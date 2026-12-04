@@ -11,6 +11,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_stream::StreamExt;
 use tonic::transport::Channel;
 
+use crate::installer::BundleCheck;
 use crate::profiles::ProfileId;
 use crate::{Error, ErrorKind};
 
@@ -23,8 +24,46 @@ pub enum Connection {
     Connecting,
     EndpointMissing,
     Unreachable(String),
-    ExecutableHashMismatch { version: String },
+    /// helperd is not the helper or does not run the core the GUI ships; `version` is helperd's.
+    Mismatch { version: String },
     Connected { version: String, status: Box<proto::Status> },
+}
+
+/// What helperd's `Info` must report before the GUI opens a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Requirement {
+    pub helper: HelperMatch,
+    pub core_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HelperMatch {
+    /// Release builds: the helper version is bumped whenever the helper changes.
+    Version(String),
+    /// Debug builds: the exact executable, since a helper changed in development keeps its version.
+    Executable { sha256: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mismatch {
+    HelperVersion,
+    HelperExecutable,
+    Core,
+}
+
+impl Requirement {
+    pub fn check(&self, info: &proto::Info) -> Result<(), Mismatch> {
+        match &self.helper {
+            HelperMatch::Version(version) if *version != info.version => return Err(Mismatch::HelperVersion),
+            HelperMatch::Executable { sha256 } if *sha256 != info.executable_sha256 => return Err(Mismatch::HelperExecutable),
+            _ => {}
+        }
+        // A helperd from before core_sha256 reports it empty, which matches no core.
+        if info.core_sha256 != self.core_sha256 {
+            return Err(Mismatch::Core);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +88,7 @@ pub fn status_line(connection: &Connection) -> (&'static str, Health) {
     match connection {
         Connection::EndpointMissing => ("Helper 未安装", Health::Idle),
         Connection::Unreachable(_) => ("Helper 未连接", Health::Failed),
-        Connection::ExecutableHashMismatch { .. } => ("Helper 需要更新", Health::Failed),
+        Connection::Mismatch { .. } => ("Helper 需要更新", Health::Failed),
         Connection::Connected { status, .. } => match status.state() {
             CoreState::Running => ("运行中", Health::Running),
             CoreState::Failed => (failed_text(status), Health::Failed),
@@ -102,8 +141,8 @@ pub struct Helper {
 }
 
 impl Helper {
-    /// With `bundled_helper`, refuses to open a session unless helperd's SHA-256 matches.
-    pub fn spawn(runtime: &Handle, endpoint: PathBuf, bundled_helper: Option<PathBuf>) -> Self {
+    /// With `bundle`, opens a session only with a helperd that meets its requirement.
+    pub fn spawn(runtime: &Handle, endpoint: PathBuf, bundle: Option<BundleCheck>) -> Self {
         let (connection_tx, connection) = watch::channel(Connection::Connecting);
         let (client_tx, client) = watch::channel(None);
         let (proxy_tx, proxy) = watch::channel(None);
@@ -114,7 +153,7 @@ impl Helper {
         let local_events = local_proxy.events();
         #[cfg(not(windows))]
         let local_events = watch::channel(Vec::new()).1;
-        runtime.spawn(connect_loop(endpoint, bundled_helper, connection_tx, client_tx));
+        runtime.spawn(connect_loop(endpoint, bundle, connection_tx, client_tx));
         let (config_failure_tx, config_failure) = watch::channel(None);
         let (commands, commands_rx) = mpsc::unbounded_channel();
         runtime.spawn(write_loop(client.clone(), commands_rx, config_failure_tx));
@@ -241,13 +280,13 @@ impl Helper {
     }
 }
 
-async fn connect_loop(endpoint: PathBuf, bundled_helper: Option<PathBuf>, connection: watch::Sender<Connection>, client_tx: watch::Sender<Option<Client>>) {
-    let expected = match bundled_helper {
-        Some(path) => Some(
-            tokio::task::spawn_blocking(move || helper_api::executable_sha256(&path))
+async fn connect_loop(endpoint: PathBuf, bundle: Option<BundleCheck>, connection: watch::Sender<Connection>, client_tx: watch::Sender<Option<Client>>) {
+    let requirement = match bundle {
+        Some(bundle) => Some(
+            tokio::task::spawn_blocking(move || bundle.read())
                 .await
                 .map_err(|e| e.to_string())
-                .and_then(|read| read.map_err(|e| e.to_string()))
+                .and_then(|read| read)
                 .map_err(|error| format!("reading the bundled helper: {error}")),
         ),
         None => None,
@@ -258,13 +297,13 @@ async fn connect_loop(endpoint: PathBuf, bundled_helper: Option<PathBuf>, connec
             tokio::time::sleep(RETRY).await;
             continue;
         }
-        let result: Result<Option<String>, String> = async {
+        let result: Result<(String, Mismatch), String> = async {
             let mut client = helper_api::connect(&endpoint).await.map_err(|e| lifecycle::error::chain(&e))?;
             let info = client.get_info(Empty {}).await.map_err(|s| s.message().to_owned())?.into_inner();
-            if let Some(expected) = &expected
-                && *expected.as_ref()? != info.executable_sha256
+            if let Some(requirement) = &requirement
+                && let Err(mismatch) = requirement.as_ref()?.check(&info)
             {
-                return Ok(Some(info.version));
+                return Ok((info.version, mismatch));
             }
             // Held for as long as this connection: helperd starts the core only while a GUI session is open.
             let _session = client.open_gui_session(Empty {}).await.map_err(|s| s.message().to_owned())?.into_inner();
@@ -279,21 +318,19 @@ async fn connect_loop(endpoint: PathBuf, bundled_helper: Option<PathBuf>, connec
         .await;
         client_tx.send_replace(None);
         match result {
-            Ok(Some(version)) => {
-                let outdated = Connection::ExecutableHashMismatch { version };
+            Ok((version, mismatch)) => {
+                let outdated = Connection::Mismatch { version };
                 if connection.send_if_modified(|c| (*c != outdated).then(|| *c = outdated.clone()).is_some()) {
-                    tracing::warn!("helperd is not the bundled build");
+                    tracing::warn!(?mismatch, "helperd does not match the bundle");
                 }
                 tokio::time::sleep(RETRY).await;
-                continue;
             }
-            Ok(None) => {}
             Err(error) => {
                 tracing::warn!(error, "helperd connection");
                 connection.send_replace(Connection::Unreachable(error));
+                tokio::time::sleep(RETRY / 4).await;
             }
         }
-        tokio::time::sleep(RETRY / 4).await;
     }
 }
 

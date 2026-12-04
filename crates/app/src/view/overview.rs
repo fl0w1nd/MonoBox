@@ -47,7 +47,7 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
     let (icon, color, title) = match &m.connection {
         Connection::Connecting => (AppIcon::System, sky_color(), "GPUI-Box Helper 连接中…"),
         Connection::Unreachable(_) => (AppIcon::Warning, theme.warning, "GPUI-Box Helper 未连接"),
-        Connection::ExecutableHashMismatch { .. } => (AppIcon::Warning, theme.warning, "GPUI-Box Helper 需要更新"),
+        Connection::Mismatch { .. } => (AppIcon::Warning, theme.warning, "GPUI-Box Helper 需要更新"),
         _ => (AppIcon::System, sky_color(), "安装 GPUI-Box Helper"),
     };
     let label = if m.helper_action == Some(crate::model::HelperAction::Install) { "安装中…" } else { crate::model::InstallKind::of(&m.connection).label() };

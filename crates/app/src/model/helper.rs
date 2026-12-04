@@ -189,23 +189,6 @@ impl Model {
         self.report("清空日志", call, cx);
     }
 
-    pub(super) fn compare_installed_core(&mut self, cx: &mut Context<Self>) {
-        let Some(bundled) = self.bundled.clone() else { return };
-        let compared = blocking(move || bundled.core_differs(&installer::installed_bin()));
-        cx.spawn(async move |this, cx| {
-            let same = compared.await.map(|differs| !differs).unwrap_or_else(|error| {
-                tracing::warn!(%error, "comparing the installed core");
-                false
-            });
-            this.update(cx, |m, cx| {
-                m.installed_core_is_bundled = same;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     pub(super) fn read_bundled_core(&mut self, cx: &mut Context<Self>) {
         let Some(bundled) = self.bundled.clone() else { return };
         let version = blocking(move || bundled.core_version());
@@ -310,7 +293,6 @@ impl Model {
                     Err(installer::Error::Cancelled) => {}
                     Err(error) => m.fail(operation, error),
                 }
-                m.compare_installed_core(cx);
                 cx.notify();
             })
             .ok();

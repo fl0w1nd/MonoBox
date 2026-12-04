@@ -39,5 +39,5 @@ GUI 与 helperd 共用 `helper_api::macos::Dirs` 中的路径。
 ## GUI 侧（`app-state/src/installer/macos.rs`）
 
 - 安装、更新、卸载、重启以 `osascript … with administrator privileges` 执行 app 包内 `helper.sh` 的对应子命令。包内文件不完整时不提供安装。
-- Helper 必须与包内构建一致，否则 GUI 不打开会话（[lifecycle.md](lifecycle.md#gui-连接)）。
+- 已安装的 Helper 与核心须与包内的相符，否则 GUI 不打开会话（[lifecycle.md](lifecycle.md#gui-连接)）。
 - GUI 用包内 sing-box 执行 `sing-box schema` 与 `sing-box check`（[configuration.md](configuration.md)）。

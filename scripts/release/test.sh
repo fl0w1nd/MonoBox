@@ -102,6 +102,138 @@ done
 "$extract" 0.2.0 "$scratch/missing.md" >/dev/null 2>&1 && fail "extract from a missing file succeeded"
 "$extract" >/dev/null 2>&1 && fail "extract without arguments succeeded"
 
+# check-helper-version.sh, run from a copy inside a scratch repository
+repo="$scratch/repo"
+mkdir -p "$repo/scripts/release" "$repo/scripts/macos" "$repo/crates/helperd" "$repo/crates/lifecycle" \
+  "$repo/crates/winres" "$repo/crates/app"
+cp "$dir/check-helper-version.sh" "$repo/scripts/release/"
+cat > "$repo/Cargo.toml" <<'TOML'
+[workspace.package]
+version = "1.0.0"
+
+[workspace.dependencies]
+serde = "1"
+TOML
+printf '[package]\nname = "helperd"\nversion = "1.0.0"\n' > "$repo/crates/helperd/Cargo.toml"
+for f in crates/lifecycle/lib.rs crates/winres/lib.rs crates/app/main.rs scripts/macos/helper.sh; do
+  echo "// $f" > "$repo/$f"
+done
+registry="registry+https://github.com/rust-lang/crates.io-index"
+lock() { # app version, gpui version, the serde helperd depends on, what lifecycle depends on
+  local lifecycle_dependencies=""
+  [ -z "${4:-}" ] || lifecycle_dependencies="$(printf 'dependencies = [\n "%s",\n]' "$4")"
+  cat > "$repo/Cargo.lock" <<LOCK
+version = 4
+
+[[package]]
+name = "app"
+version = "$1"
+dependencies = [
+ "gpui",
+ "serde 1.0.0",
+]
+
+[[package]]
+name = "gpui"
+version = "$2"
+source = "$registry"
+checksum = "gpui-$2"
+
+[[package]]
+name = "helperd"
+version = "1.0.0"
+dependencies = [
+ "lifecycle",
+ "$3",
+]
+
+[[package]]
+name = "lifecycle"
+version = "0.1.0"
+$lifecycle_dependencies
+
+[[package]]
+name = "serde"
+version = "1.0.0"
+source = "$registry"
+checksum = "serde-1.0.0"
+
+[[package]]
+name = "serde"
+version = "1.0.1"
+source = "$registry"
+checksum = "serde-1.0.1"
+
+[[package]]
+name = "serde"
+version = "1.0.1"
+source = "git+https://example.com/serde#0123"
+
+[[patch.unused]]
+name = "helperd"
+version = "9.9.9"
+LOCK
+}
+serde="serde 1.0.1 ($registry)"
+lock 1.0.0 0.1.0 "$serde"
+git -C "$repo" init -q && git -C "$repo" add -A &&
+  git -C "$repo" -c user.name=t -c user.email=t@t commit -q -m base && git -C "$repo" tag base
+gate() { "$repo/scripts/release/check-helper-version.sh" base >/dev/null 2>&1; }
+gate_error() { { "$repo/scripts/release/check-helper-version.sh" "$@" >/dev/null; } 2>&1; echo "exit $?"; }
+commit() { git -C "$repo" add -A && git -C "$repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m "$1"; }
+reset() { git -C "$repo" reset -q --hard base; }
+bump_helper() { sed -i.bak 's/^version = "1.0.0"/version = "1.1.0"/' "$repo/crates/helperd/Cargo.toml" && rm "$repo/crates/helperd/Cargo.toml.bak"; }
+
+gate || fail "gate: nothing changed"
+sed -i.bak 's/^version = "1.0.0"/version = "2.0.0"/' "$repo/Cargo.toml" && rm "$repo/Cargo.toml.bak"
+echo change >> "$repo/crates/app/main.rs"
+lock 2.0.0 0.2.0 "$serde"
+commit "app-only release"
+gate || fail "gate: an app version, app code and app dependency change needs no helper bump"
+for f in crates/lifecycle/lib.rs crates/winres/lib.rs scripts/macos/helper.sh; do
+  reset
+  echo change >> "$repo/$f"
+  commit "$f"
+  gate && fail "gate: $f changed without a helper bump"
+  bump_helper
+  commit "bump"
+  gate || fail "gate: $f changed with a helper bump"
+done
+for change in "serde 1.0.0|" "serde 1.0.1 (git+https://example.com/serde#0123)|" "$serde|$serde"; do
+  reset
+  lock 1.0.0 0.1.0 "${change%|*}" "${change#*|}"
+  commit "$change"
+  case "$(gate_error base)" in
+    *"changed locked dependencies"*"exit 1") ;;
+    *) fail "gate: helperd's locked dependencies changed ($change) without a helper bump" ;;
+  esac
+done
+reset
+printf 'serde = { version = "1", features = ["derive"] }\n' >> "$repo/Cargo.toml"
+commit "workspace dependency"
+gate && fail "gate: a workspace dependency changed without a helper bump"
+for ref in "serde 1.0.1|ambiguous dependency serde 1.0.1" "serde 9.9.9|unresolved dependency serde 9.9.9" \
+  "serde 1.0.0 (git+https://example.com/serde#0123)|unresolved dependency serde 1.0.0 (git+"; do
+  reset
+  lock 1.0.0 0.1.0 "${ref%|*}"
+  bump_helper
+  commit "${ref%|*}"
+  case "$(gate_error base)" in *"${ref#*|}"*"exit 1") ;; *) fail "gate: helperd depending on ${ref%|*} is not an error" ;; esac
+done
+reset
+echo "version = 4" > "$repo/Cargo.lock"
+commit "no helperd"
+git -C "$repo" tag broken
+lock 1.0.0 0.1.0 "$serde"
+bump_helper
+commit "helperd back"
+case "$(gate_error broken)" in *"no single helperd"*"exit 1") ;; *) fail "gate: a base lock without helperd is not an error" ;; esac
+case "$(gate_error base broken)" in *"no single helperd"*"exit 1") ;; *) fail "gate: a target lock without helperd is not an error" ;; esac
+reset
+"$repo/scripts/release/check-helper-version.sh" >/dev/null 2>&1
+expect "gate without arguments" "$?" 2
+"$repo/scripts/release/check-helper-version.sh" no-such-ref >/dev/null 2>&1 && fail "gate with an unknown base succeeded"
+
 if [ "$failures" -ne 0 ]; then
   echo "$failures failure(s)" >&2
   exit 1

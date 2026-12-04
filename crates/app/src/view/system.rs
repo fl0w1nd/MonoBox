@@ -97,11 +97,11 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         Connection::Connecting => ("连接中…", theme.muted_foreground),
         Connection::EndpointMissing => ("未安装", theme.muted_foreground),
         Connection::Unreachable(_) => ("未连接", theme.danger),
-        Connection::ExecutableHashMismatch { .. } => ("需要更新", theme.warning),
+        Connection::Mismatch { .. } => ("需要更新", theme.warning),
         Connection::Connected { .. } => ("运行中", theme.success),
     };
     let version = match &m.connection {
-        Connection::Connected { version, .. } | Connection::ExecutableHashMismatch { version } => Some(version.clone()),
+        Connection::Connected { version, .. } | Connection::Mismatch { version } => Some(version.clone()),
         _ => None,
     };
     let installed = !matches!(m.connection, Connection::EndpointMissing);
@@ -125,7 +125,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .bg(super::widgets::word_fill(color))
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
-        .text_color(if matches!(m.connection, Connection::Connected { .. } | Connection::Unreachable(_) | Connection::ExecutableHashMismatch { .. }) {
+        .text_color(if matches!(m.connection, Connection::Connected { .. } | Connection::Unreachable(_) | Connection::Mismatch { .. }) {
             super::widgets::tint_ink(color, theme)
         } else {
             theme.muted_foreground
