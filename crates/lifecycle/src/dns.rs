@@ -12,6 +12,19 @@ pub trait DefaultResolver: Send + 'static {
     fn remove(&mut self) -> Result<(), String>;
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoopResolver;
+
+impl DefaultResolver for NoopResolver {
+    fn set(&mut self, _: &[String]) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn remove(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 pub struct DnsConfigurationController<R> {
     inner: Arc<Mutex<Inner<R>>>,
 }

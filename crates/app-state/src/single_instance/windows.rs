@@ -46,7 +46,8 @@ pub type ActivationArgs = Vec<PathBuf>;
 
 /// Returns `None` when an existing instance accepted the handoff and this process must exit.
 pub fn acquire(paths: &[PathBuf]) -> io::Result<Option<(Instance, UnboundedReceiver<ActivationArgs>)>> {
-    acquire_named(ID, paths)
+    let custom = std::env::var("GPUI_BOX_INSTANCE_ID").ok().filter(|id| !id.is_empty());
+    acquire_named(custom.as_deref().unwrap_or(ID), paths)
 }
 
 fn wide(text: &str) -> Vec<u16> {

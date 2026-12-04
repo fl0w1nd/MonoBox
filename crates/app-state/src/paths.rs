@@ -8,8 +8,8 @@ pub fn home() -> PathBuf {
 }
 
 pub fn data_dir() -> PathBuf {
-    if let Some(path) = std::env::var_os("GPUI_BOX_DATA_DIR") {
-        return path.into();
+    if let Some(path) = non_empty_env("GPUI_BOX_DATA_DIR") {
+        return path;
     }
     #[cfg(windows)]
     return known("APPDATA", r"AppData\Roaming").join("gpui-box");
@@ -18,10 +18,17 @@ pub fn data_dir() -> PathBuf {
 }
 
 pub fn log_dir() -> PathBuf {
+    if let Some(path) = non_empty_env("GPUI_BOX_LOG_DIR") {
+        return path;
+    }
     #[cfg(windows)]
     return known("LOCALAPPDATA", r"AppData\Local").join(r"gpui-box\Logs");
     #[cfg(not(windows))]
     return home().join("Library/Logs/gpui-box");
+}
+
+fn non_empty_env(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var).filter(|value| !value.is_empty()).map(PathBuf::from)
 }
 
 #[cfg(windows)]

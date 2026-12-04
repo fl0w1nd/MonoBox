@@ -41,6 +41,37 @@ pub trait SettingsStore {
     fn write(&mut self, entity: &str, changes: &[(String, Dict)]) -> Result<(), StoreError>;
 }
 
+#[derive(Debug, Clone)]
+pub struct MemoryStore {
+    service: NetworkService,
+    dict: Dict,
+}
+
+impl MemoryStore {
+    pub fn new(id: impl Into<String>, name: impl Into<String>, initial: Dict) -> Self {
+        Self { service: NetworkService { id: id.into(), name: name.into() }, dict: initial }
+    }
+}
+
+impl SettingsStore for MemoryStore {
+    fn services(&self) -> Result<Vec<NetworkService>, StoreError> {
+        Ok(vec![self.service.clone()])
+    }
+
+    fn read(&self, _: &str, id: &str) -> Result<Option<Dict>, StoreError> {
+        Ok((id == self.service.id).then(|| self.dict.clone()))
+    }
+
+    fn write(&mut self, _: &str, changes: &[(String, Dict)]) -> Result<(), StoreError> {
+        for (id, dict) in changes {
+            if id == &self.service.id {
+                self.dict = dict.clone();
+            }
+        }
+        Ok(())
+    }
+}
+
 pub trait JournalStore<Spec> {
     fn load(&self) -> Result<Option<Journal<Spec>>, StoreError>;
     fn save(&mut self, journal: &Journal<Spec>) -> Result<(), StoreError>;

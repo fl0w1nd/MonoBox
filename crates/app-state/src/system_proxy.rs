@@ -30,16 +30,24 @@ enum Request {
 impl LocalProxy {
     #[cfg(windows)]
     pub(crate) fn spawn(runtime: &Handle, connection: watch::Receiver<Connection>, state: watch::Sender<Option<proto::SystemProxyState>>) -> Self {
-        use lifecycle::service_settings::Controller;
+        use lifecycle::service_settings::{Controller, Dict, MemoryStore};
         use lifecycle::state_file::JsonFile;
+        use lifecycle::wininet::{BYPASS, DIRECT, FLAGS, SERVER};
 
         let dir = crate::paths::data_dir();
         if let Err(error) = std::fs::create_dir_all(&dir) {
             tracing::error!(%error, "creating system proxy journal directory failed");
         }
         let record = EventLog::open(dir.join("events.json"), None);
-        let setting = SystemSettingsController::new(Controller::new(windows::WinInetStore, JsonFile::new(dir.join("proxy-journal.json"))), record.clone());
-        Self::start(runtime, setting, record, connection, state)
+        let journal = JsonFile::new(dir.join("proxy-journal.json"));
+        if std::env::var_os("GPUI_BOX_SANDBOX").is_some_and(|v| !v.is_empty() && v != "0") {
+            let initial = Dict::from_iter([(FLAGS.into(), DIRECT.into()), (SERVER.into(), "".into()), (BYPASS.into(), "".into())]);
+            let setting = SystemSettingsController::new(Controller::new(MemoryStore::new("", "局域网", initial), journal), record.clone());
+            Self::start(runtime, setting, record, connection, state)
+        } else {
+            let setting = SystemSettingsController::new(Controller::new(windows::WinInetStore, journal), record.clone());
+            Self::start(runtime, setting, record, connection, state)
+        }
     }
 
     fn start<S, J>(

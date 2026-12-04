@@ -5,16 +5,16 @@ use helper_api::macos::Dirs;
 use helperd::core::SingBox;
 use helperd::service::HelperService;
 use helperd::uds::{incoming, listen};
-use lifecycle::dns::DnsConfigurationController;
+use lifecycle::dns::{DefaultResolver, DnsConfigurationController, NoopResolver};
 use lifecycle::events::{EventKind, EventLog};
 use lifecycle::proxy::Proxies;
-use lifecycle::service_settings::{Controller, SettingsStore};
+use lifecycle::service_settings::{Controller, Dict, MemoryStore, NetworkService, SettingsStore, StoreError};
 use lifecycle::state_file::JsonFile;
 use lifecycle::supervisor::{Policy, Supervisor};
 use lifecycle::system_setting::SystemSettingsController;
 use tokio::signal::unix::{SignalKind, signal};
 
-const USAGE: &str = "usage: gpui-box-helper --uid <uid> [--socket <path>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>]
+const USAGE: &str = "usage: gpui-box-helper --uid <uid> [--socket <path>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>] [--sandbox]
        gpui-box-helper ping [<socket>]
        gpui-box-helper restore-system-proxy [<state-dir>]";
 
@@ -27,6 +27,7 @@ struct Args {
     state_dir: PathBuf,
     log_dir: PathBuf,
     core: PathBuf,
+    sandbox: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -52,9 +53,14 @@ impl Command {
             state_dir: dirs.state,
             log_dir: dirs.logs,
             core: dirs.bin.join("sing-box"),
+            sandbox: false,
         };
         let mut iter = input.into_iter();
         while let Some(flag) = iter.next() {
+            if flag == "--sandbox" {
+                args.sandbox = true;
+                continue;
+            }
             if !matches!(
                 flag.as_str(),
                 "--uid" | "--socket" | "--state-dir" | "--log-dir" | "--core"
@@ -148,9 +154,58 @@ fn settings_store() -> helperd::macos::settings_store::ScPreferencesStore {
     helperd::macos::settings_store::ScPreferencesStore
 }
 
+enum ProxyStore {
+    Real(helperd::macos::settings_store::ScPreferencesStore),
+    Memory(MemoryStore),
+}
+
+impl SettingsStore for ProxyStore {
+    fn services(&self) -> Result<Vec<NetworkService>, StoreError> {
+        match self {
+            Self::Real(store) => store.services(),
+            Self::Memory(store) => store.services(),
+        }
+    }
+
+    fn read(&self, entity: &str, id: &str) -> Result<Option<Dict>, StoreError> {
+        match self {
+            Self::Real(store) => store.read(entity, id),
+            Self::Memory(store) => store.read(entity, id),
+        }
+    }
+
+    fn write(&mut self, entity: &str, changes: &[(String, Dict)]) -> Result<(), StoreError> {
+        match self {
+            Self::Real(store) => store.write(entity, changes),
+            Self::Memory(store) => store.write(entity, changes),
+        }
+    }
+}
+
+enum DnsResolver {
+    Real(helperd::macos::dns::DynamicStoreResolver),
+    Noop(NoopResolver),
+}
+
+impl DefaultResolver for DnsResolver {
+    fn set(&mut self, servers: &[String]) -> Result<(), String> {
+        match self {
+            Self::Real(resolver) => resolver.set(servers),
+            Self::Noop(resolver) => resolver.set(servers),
+        }
+    }
+
+    fn remove(&mut self) -> Result<(), String> {
+        match self {
+            Self::Real(resolver) => resolver.remove(),
+            Self::Noop(resolver) => resolver.remove(),
+        }
+    }
+}
+
 async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let executable_sha256 = helperd::service::own_executable_sha256();
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), executable_sha256, pid = std::process::id(), owner = args.uid, "helperd starting");
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), executable_sha256, pid = std::process::id(), owner = args.uid, sandbox = args.sandbox, "helperd starting");
     let work_dir = helper_api::core_dir(&args.state_dir);
     create_private_dir(&args.state_dir)?;
     create_private_dir(&work_dir)?;
@@ -158,12 +213,22 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     // Opened before anything reports to it; an exit before serving is not an unclean one.
     let record = EventLog::open(args.state_dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
     let proxy_journal = JsonFile::new(args.state_dir.join(PROXY_JOURNAL));
-    let proxy = SystemSettingsController::<Proxies, _, _>::new(Controller::new(settings_store(), proxy_journal), record.clone());
+    let store = if args.sandbox {
+        ProxyStore::Memory(MemoryStore::new("sandbox-wifi", "Wi-Fi", Dict::new()))
+    } else {
+        ProxyStore::Real(settings_store())
+    };
+    let proxy = SystemSettingsController::<Proxies, _, _>::new(Controller::new(store, proxy_journal), record.clone());
     if let Some(problem) = proxy.restore() {
         tracing::warn!(problem, "startup recovery");
     }
 
-    let dns = DnsConfigurationController::new(helperd::macos::dns::DynamicStoreResolver::default(), record.clone());
+    let resolver = if args.sandbox {
+        DnsResolver::Noop(NoopResolver)
+    } else {
+        DnsResolver::Real(helperd::macos::dns::DynamicStoreResolver::default())
+    };
+    let dns = DnsConfigurationController::new(resolver, record.clone());
     let core = Supervisor::spawn(
         SingBox { binary: args.core.clone(), work_dir: work_dir.clone() },
         ((proxy.hooks(), dns.hooks()), record.clone()),
@@ -269,6 +334,11 @@ mod tests {
         assert_eq!(args.state_dir, dirs.state);
         assert_eq!(args.log_dir, dirs.logs);
         assert_eq!(args.core, dirs.bin.join("sing-box"));
+        assert!(!args.sandbox);
+        let Command::Run(sandbox) = parse(&["--uid", "501", "--sandbox"]).unwrap() else {
+            panic!()
+        };
+        assert!(sandbox.sandbox);
     }
 
     struct Store {

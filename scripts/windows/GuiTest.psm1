@@ -101,6 +101,98 @@ function Get-AppLog {
     if (Test-Path $file) { (Get-Content $file -Tail $Tail) -join "`n" } else { '' }
 }
 
+function Start-SandboxApp {
+    <#
+      Starts an isolated gpui-box and foreground gpui-box-helper under $Dir without touching
+      %APPDATA%\gpui-box, %LOCALAPPDATA%\gpui-box\Logs, WinINet, or an existing gpui-box instance.
+    #>
+    param(
+        [string]$Exe = '.\target\x86_64-pc-windows-msvc\debug\gpui-box\gpui-box.exe',
+        [string]$Dir = (Join-Path $script:TestRoot 'sandbox'),
+        [switch]$Fresh,
+        [int]$TimeoutMs = 15000
+    )
+    Stop-SandboxApp -Dir $Dir
+    $binDir = Join-Path $Dir 'bin'
+    $dataDir = Join-Path $Dir 'data'
+    $stateDir = Join-Path $Dir 'state'
+    $logDir = Join-Path $Dir 'logs'
+    if ($Fresh) { Remove-Item $dataDir, $stateDir, $logDir -Recurse -Force -ErrorAction SilentlyContinue }
+    New-Item -ItemType Directory -Force $binDir, $dataDir, $stateDir, $logDir | Out-Null
+
+    $resolved = (Resolve-Path $Exe).Path
+    Copy-Item $resolved (Join-Path $binDir 'gpui-box.exe') -Force
+    $srcHelper = Join-Path (Split-Path -Parent $resolved) 'helper'
+    $dstHelper = Join-Path $binDir 'helper'
+    Remove-Item $dstHelper -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path $srcHelper -PathType Container) { Copy-Item $srcHelper $binDir -Recurse -Force }
+
+    $helperExe = Join-Path $dstHelper 'gpui-box-helper.exe'
+    $coreExe = Join-Path $dstHelper 'sing-box.exe'
+    if (-not (Test-Path $helperExe)) { throw "missing $helperExe" }
+    if (-not (Test-Path $coreExe)) { throw "missing $coreExe" }
+
+    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $tag = [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $pipe = "\\.\pipe\gpui-box-sandbox-$tag"
+
+    $hp = Start-Process -FilePath $helperExe -WorkingDirectory $dstHelper -PassThru -WindowStyle Hidden `
+        -ArgumentList @('run', '--user-sid', $sid, '--pipe', $pipe, '--state-dir', $stateDir, '--log-dir', $logDir, '--core', $coreExe) `
+        -RedirectStandardOutput (Join-Path $logDir 'helperd-stdout.log') `
+        -RedirectStandardError (Join-Path $logDir 'helperd-stderr.log')
+    $null = $hp.Handle
+
+    $null = Wait-Until -TimeoutMs $TimeoutMs -What "sandbox helperd on $pipe" {
+        if ($hp.HasExited) {
+            $err = if (Test-Path (Join-Path $logDir 'helperd-stderr.log')) { (Get-Content (Join-Path $logDir 'helperd-stderr.log') -Tail 20) -join "`n" } else { '' }
+            throw ("sandbox helperd exited with 0x{0:X8}. stderr:`n{1}" -f $hp.ExitCode, $err)
+        }
+        & $helperExe ping $pipe *> $null
+        $LASTEXITCODE -eq 0
+    }
+
+    $envMap = @{
+        GPUI_BOX_DATA_DIR = $dataDir
+        GPUI_BOX_LOG_DIR = $logDir
+        GPUI_BOX_HELPER_ENDPOINT = $pipe
+        GPUI_BOX_INSTANCE_ID = "dev.gpuibox.sandbox.$tag"
+        GPUI_BOX_SANDBOX = '1'
+    }
+    $saved = @{}
+    try {
+        foreach ($k in $envMap.Keys) {
+            $saved[$k] = [Environment]::GetEnvironmentVariable($k)
+            [Environment]::SetEnvironmentVariable($k, $envMap[$k])
+        }
+        $p = Start-Process -FilePath (Join-Path $binDir 'gpui-box.exe') -WorkingDirectory $binDir -PassThru `
+            -RedirectStandardOutput (Join-Path $logDir 'app-stdout.log') `
+            -RedirectStandardError (Join-Path $logDir 'app-stderr.log')
+    } finally {
+        foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
+    }
+    $null = $p.Handle
+    $window = Wait-Until -TimeoutMs $TimeoutMs -What "sandbox gpui-box window (pid $($p.Id))" {
+        if ($p.HasExited) {
+            $err = if (Test-Path (Join-Path $logDir 'app-stderr.log')) { (Get-Content (Join-Path $logDir 'app-stderr.log') -Tail 20) -join "`n" } else { '' }
+            throw ("sandbox gpui-box exited with 0x{0:X8}. stderr:`n{1}" -f $p.ExitCode, $err)
+        }
+        Get-UiaWindow -ProcessId $p.Id
+    }
+    [pscustomobject]@{ Process = $p; HelperProcess = $hp; Pid = $p.Id; HelperPid = $hp.Id; Window = $window; Dir = $Dir; Pipe = $pipe }
+}
+
+function Stop-SandboxApp {
+    <# Ends sandbox gpui-box and gpui-box-helper processes running from $Dir\bin\. #>
+    param([string]$Dir = (Join-Path $script:TestRoot 'sandbox'))
+    $prefix = (Join-Path $Dir 'bin') + '\'
+    foreach ($procName in @('gpui-box', 'gpui-box-helper', 'sing-box')) {
+        Get-Process $procName -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -and $_.Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) } |
+            Stop-Process -Force
+    }
+    Start-Sleep -Milliseconds 200
+}
+
 # ------------------------------------------------------------------ finding elements
 
 function Get-UiaWindow {
@@ -300,5 +392,5 @@ function Wait-Until {
     }
 }
 
-Export-ModuleMember -Function Start-TestApp, Stop-TestApp, Get-AppLog, Get-UiaWindow, Find-UiaElement,
+Export-ModuleMember -Function Start-TestApp, Stop-TestApp, Get-AppLog, Start-SandboxApp, Stop-SandboxApp, Get-UiaWindow, Find-UiaElement,
     Get-UiaState, Show-UiaTree, Invoke-UiaElement, Set-UiaValue, Invoke-ClickAt, Send-Keys, Save-Screenshot, Wait-Until
