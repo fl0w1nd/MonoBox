@@ -15,6 +15,7 @@
 | [macos-helper.md](design/macos-helper.md) | Helper 的标识、launchd 任务、安装与卸载 |
 | [windows-helper.md](design/windows-helper.md) | Windows 上 Helper 的标识、SCM 服务、命名管道、Job Object、安装与卸载 |
 | [ui.md](design/ui.md) | 界面的跨页面行为约定 |
+| [distribution.md](design/distribution.md) | 发布资产、更新渠道与清单格式、Windows 安装程序 |
 
 ## design/diagrams
 

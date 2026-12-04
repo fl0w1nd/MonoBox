@@ -1,5 +1,5 @@
 #!/bin/bash
-# Tests version.sh and extract-changelog.sh.
+# Tests the release scripts.
 set -uo pipefail
 
 dir="$(cd "$(dirname "$0")" && pwd)"
@@ -233,6 +233,94 @@ reset
 "$repo/scripts/release/check-helper-version.sh" >/dev/null 2>&1
 expect "gate without arguments" "$?" 2
 "$repo/scripts/release/check-helper-version.sh" no-such-ref >/dev/null 2>&1 && fail "gate with an unknown base succeeded"
+
+# version_numbers, version_compare, supersedes
+expect "numbers of a release" "$(version_numbers 1.2.3)" "1 2 3 65535"
+expect "numbers of an rc" "$(version_numbers 1.2.3-rc.4)" "1 2 3 30004"
+for i in "${!ordered[@]}"; do
+  for j in "${!ordered[@]}"; do
+    want=0
+    [ "$i" -lt "$j" ] && want=-1
+    [ "$i" -gt "$j" ] && want=1
+    expect "compare ${ordered[i]} ${ordered[j]}" "$(version_compare "${ordered[i]}" "${ordered[j]}")" "$want"
+  done
+done
+version_compare 0.2.0 v0.2.0 >/dev/null 2>&1 && fail "version_compare accepted v0.2.0"
+supersedes 0.2.0-beta.1 "" || fail "a first beta does not take over an empty channel"
+supersedes 0.2.0 0.2.0-beta.2 || fail "0.2.0 does not take over 0.2.0-beta.2"
+supersedes 0.2.0-beta.2 0.2.0-beta.2 || fail "a release does not take over its own version again"
+supersedes 0.1.2 0.2.0-beta.1 && fail "the patch 0.1.2 takes over 0.2.0-beta.1"
+supersedes 0.2.0-beta.3 0.2.0 && fail "0.2.0-beta.3 takes over 0.2.0"
+supersedes 0.2.0 garbage >/dev/null 2>&1
+expect "supersedes with an unreadable current version" "$?" 2
+
+# previous_release_tag
+tags="$scratch/tags"
+git init -q "$tags"
+previous() { (cd "$tags" && previous_release_tag "$@"); }
+tagged() { git -C "$tags" -c user.name=t -c user.email=t@t commit -q --allow-empty -m "$1" && git -C "$tags" tag "$1"; }
+git -C "$tags" -c user.name=t -c user.email=t@t commit -q --allow-empty -m start
+expect "no tags" "$(previous HEAD 0.1.0 2>&1)" ""
+tagged v0.1.0
+tagged v0.2.0-beta.1
+git -C "$tags" tag channel-beta
+git -C "$tags" tag vnext
+git -C "$tags" tag v0.2.0-beta.10
+tagged v0.2.0-beta.2
+git -C "$tags" branch maintenance v0.1.0
+git -C "$tags" checkout -q maintenance
+tagged v0.1.1
+git -C "$tags" checkout -q -
+expect "first release" "$(previous v0.1.0 0.1.0)" ""
+expect "a higher tag in the history is not previous" "$(previous v0.2.0-beta.2 0.2.0-beta.2)" "v0.2.0-beta.1"
+expect "stable on a beta's commit" "$(previous v0.2.0-beta.2 0.2.0)" "v0.2.0-beta.10"
+expect "maintenance patch" "$(previous v0.1.1 0.1.1)" "v0.1.0"
+previous no-such-ref 1.0.0 >/dev/null 2>&1 && fail "previous_release_tag of an unknown ref succeeded"
+
+# build-manifest.sh, checksums.sh, release-notes.sh
+assets="$scratch/assets"
+mkdir -p "$assets"
+while read -r _ _ _ name; do printf '%s' "$name" > "$assets/$name"; done < <(release_assets 0.2.0)
+printf '### 新增\n\n- 条目\n\n' > "$scratch/notes.md"
+manifest() { GITHUB_REPOSITORY=o/r "$dir/build-manifest.sh" "$@"; }
+json="$(manifest stable 0.2.0 "$assets" "$scratch/notes.md" 0.1.0 1.15.0 2026-02-01T00:00:00Z)" || fail "build-manifest"
+expect "manifest keys" "$(jq -c 'keys_unsorted' <<<"$json")" \
+  '["schema_version","version","channel","pub_date","release_url","notes","helper_version","core_version","assets"]'
+expect "manifest fields" "$(jq -c '[.schema_version, .version, .channel, .pub_date, .release_url, .notes, .helper_version, .core_version]' <<<"$json")" \
+  '[1,"0.2.0","stable","2026-02-01T00:00:00Z","https://github.com/o/r/releases/tag/v0.2.0","### 新增\n\n- 条目","0.1.0","1.15.0"]'
+expect "manifest platforms" "$(jq -c '.assets | map_values(keys)' <<<"$json")" \
+  '{"macos-arm64":["archive","disk_image"],"windows-x86_64":["archive","installer"],"windows-aarch64":["archive","installer"]}'
+name=gpui-box-0.2.0-windows-aarch64-setup.exe
+expect "manifest asset" "$(jq -c '.assets["windows-aarch64"].installer' <<<"$json")" \
+  "{\"url\":\"https://github.com/o/r/releases/download/v0.2.0/$name\",\"sha256\":\"$(printf '%s' "$name" | shasum -a 256 | cut -d ' ' -f 1)\",\"size\":${#name},\"format\":\"exe\"}"
+expect "manifest formats" "$(jq -c '[.assets[][] | .format] | sort' <<<"$json")" '["dmg","exe","exe","tar.gz","zip","zip"]'
+manifest beta 0.2.0 "$assets" "$scratch/notes.md" 0.1.0 1.15.0 >/dev/null || fail "a stable version in the beta channel"
+manifest stable 0.2.0-beta.1 "$assets" "$scratch/notes.md" 0.1.0 1.15.0 >/dev/null 2>&1 && fail "a pre-release in the stable channel"
+manifest nightly 0.2.0 "$assets" "$scratch/notes.md" 0.1.0 1.15.0 >/dev/null 2>&1 && fail "an unknown channel"
+manifest stable 0.2.0 "$assets" "$scratch/notes.md" "" 1.15.0 >/dev/null 2>&1 && fail "an empty helper version"
+manifest stable 0.2.0 "$assets" "$scratch/notes.md" 0.1.0 1.15.0 2026-02-01 >/dev/null 2>&1 && fail "a date without a time"
+manifest stable 0.2.0 "$assets" "$scratch/missing.md" 0.1.0 1.15.0 >/dev/null 2>&1 && fail "missing notes"
+GITHUB_REPOSITORY="" "$dir/build-manifest.sh" stable 0.2.0 "$assets" "$scratch/notes.md" 0.1.0 1.15.0 >/dev/null 2>&1 &&
+  fail "a manifest without GITHUB_REPOSITORY"
+"$dir/checksums.sh" 0.2.0 "$assets" > "$assets/SHA256SUMS" || fail "checksums.sh"
+expect "checksum lines" "$(wc -l < "$assets/SHA256SUMS" | tr -d ' ')" 6
+(cd "$assets" && shasum -a 256 -c SHA256SUMS >/dev/null) || fail "SHA256SUMS does not verify"
+mv "$assets/gpui-box-0.2.0-macos-arm64.dmg" "$scratch/"
+manifest stable 0.2.0 "$assets" "$scratch/notes.md" 0.1.0 1.15.0 >/dev/null 2>&1 && fail "a manifest with a missing asset"
+"$dir/checksums.sh" 0.2.0 "$assets" >/dev/null 2>&1 && fail "checksums with a missing asset"
+body="$("$dir/release-notes.sh" 0.2.0 "$scratch/CHANGELOG.md")" || fail "release-notes.sh"
+[[ $body == $'### 新增\n\n- 正式版条目\n\n---\n\n### 首次安装\n'* ]] || fail "release notes: $body"
+"$dir/release-notes.sh" 0.3.0 "$scratch/CHANGELOG.md" >/dev/null 2>&1 && fail "release notes without a section"
+
+# component-versions.sh, with stand-ins that print as the binaries do (Windows: CRLF)
+printf '#!/bin/sh\nprintf "gpui-box-helper 0.1.2\\r\\n"\n' > "$scratch/helper"
+printf '#!/bin/sh\nprintf "sing-box version 1.15.0-alpha.1\\n\\nEnvironment: go1.26\\n"\n' > "$scratch/sing-box"
+chmod +x "$scratch/helper" "$scratch/sing-box"
+expect "component versions" "$("$dir/component-versions.sh" "$scratch/helper" "$scratch/sing-box")" \
+  $'helper 0.1.2\ncore 1.15.0-alpha.1'
+"$dir/component-versions.sh" "$scratch/sing-box" "$scratch/sing-box" >/dev/null 2>&1 && fail "component versions with the core as the helper"
+"$dir/component-versions.sh" "$scratch/helper" "$scratch/helper" >/dev/null 2>&1 && fail "component versions with the helper as the core"
+"$dir/component-versions.sh" "$scratch/helper" "$scratch/missing" >/dev/null 2>&1 && fail "component versions with a missing core"
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures failure(s)" >&2

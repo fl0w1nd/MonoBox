@@ -1,0 +1,231 @@
+name: Build
+
+# Tests, builds and packages every platform, the same way for CI and for releases.
+on:
+  workflow_call:
+    inputs:
+      upload:
+        description: Upload the release assets as artifacts
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  SING_BOX_REPO: fl0w1nd/sing-box
+  SING_BOX_VERSION: v1.15.0-alpha.13-extended.r11
+  PROTOC_VERSION: "35.1"
+
+jobs:
+  macos:
+    name: macOS (arm64)
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Rust
+        run: rustup show
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-arm64
+
+      - name: Install protoc
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/protoc.zip" \
+            "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-osx-aarch_64.zip"
+          unzip -q "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
+          echo "$RUNNER_TEMP/protoc/bin" >> "$GITHUB_PATH"
+
+      - name: Download sing-box
+        run: |
+          set -euo pipefail
+          ver="${SING_BOX_VERSION#v}"
+          asset="sing-box-${ver}-darwin-arm64.tar.gz"
+          base="https://github.com/${SING_BOX_REPO}/releases/download/${SING_BOX_VERSION}"
+          dir="$RUNNER_TEMP/sing-box"
+          mkdir -p "$dir" .cache/bin
+          curl -fsSL -o "$dir/$asset" "$base/$asset"
+          curl -fsSL -o "$dir/SHA256SUMS" "$base/SHA256SUMS"
+          (
+            cd "$dir"
+            awk -v f="$asset" '$2 == f { found = 1; print } END { exit !found }' SHA256SUMS | shasum -a 256 -c -
+          )
+          tar -xzf "$dir/$asset" -C "$dir"
+          cp "$dir/sing-box-${ver}-darwin-arm64/sing-box" .cache/bin/sing-box
+          chmod +x .cache/bin/sing-box
+          .cache/bin/sing-box version
+          echo "SING_BOX_BIN=$GITHUB_WORKSPACE/.cache/bin/sing-box" >> "$GITHUB_ENV"
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Bundle
+        run: scripts/macos/bundle.sh release
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          scripts/macos/package.sh target/release/gpui-box.app dist
+          helper=target/release/gpui-box.app/Contents/Resources/helper
+          scripts/release/component-versions.sh "$helper/gpui-box-helper" "$helper/sing-box" > dist/versions-macos-arm64.txt
+          cat dist/versions-macos-arm64.txt
+
+      - name: Upload
+        if: inputs.upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: assets-macos-arm64
+          path: dist/
+          if-no-files-found: error
+          overwrite: true
+
+  windows:
+    name: Windows (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            singbox_arch: amd64
+            target: x86_64-pc-windows-msvc
+            runner: windows-latest
+          - arch: aarch64
+            singbox_arch: arm64
+            target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Rust
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            $init = Join-Path $env:RUNNER_TEMP 'rustup-init.exe'
+            Invoke-WebRequest -Uri "https://static.rust-lang.org/rustup/dist/${{ matrix.target }}/rustup-init.exe" -OutFile $init
+            & $init --default-toolchain none -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
+            $cargoBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+            $env:PATH = "$cargoBin;$env:PATH"
+          }
+          rustup show
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install protoc
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'protoc.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'protoc'
+          Invoke-WebRequest -Uri "https://github.com/protocolbuffers/protobuf/releases/download/v$($env:PROTOC_VERSION)/protoc-$($env:PROTOC_VERSION)-win64.zip" -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          (Join-Path $dir 'bin') | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Download sing-box
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = $env:SING_BOX_VERSION.TrimStart('v')
+          $asset = "sing-box-$ver-windows-${{ matrix.singbox_arch }}.zip"
+          $base = "https://github.com/$($env:SING_BOX_REPO)/releases/download/$($env:SING_BOX_VERSION)"
+          $dir = Join-Path $env:RUNNER_TEMP 'sing-box'
+          $dest = ".cache\bin\${{ matrix.target }}"
+          New-Item -ItemType Directory -Force -Path $dir, $dest | Out-Null
+          $zip = Join-Path $dir $asset
+          $sums = Join-Path $dir 'SHA256SUMS'
+          Invoke-WebRequest -Uri "$base/$asset" -OutFile $zip
+          Invoke-WebRequest -Uri "$base/SHA256SUMS" -OutFile $sums
+          $line = Get-Content $sums | Where-Object { $_ -match "^([0-9a-fA-F]{64})\s+$([regex]::Escape($asset))$" } | Select-Object -First 1
+          if (-not $line) { throw "missing checksum for $asset" }
+          $expected = ($line -split '\s+')[0].ToLowerInvariant()
+          $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "checksum mismatch for ${asset}: expected $expected, got $actual" }
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          $extracted = Join-Path $dir "sing-box-$ver-windows-${{ matrix.singbox_arch }}"
+          Copy-Item (Join-Path $extracted 'sing-box.exe') $dest -Force
+          $cronet = Join-Path $extracted 'libcronet.dll'
+          if (Test-Path $cronet) { Copy-Item $cronet $dest -Force }
+          $singbox = (Resolve-Path (Join-Path $dest 'sing-box.exe')).Path
+          & $singbox version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "SING_BOX_BIN=$singbox" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Locate fxc.exe for release shaders
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $kitsBin = 'C:\Program Files (x86)\Windows Kits\10\bin'
+          if (-not (Get-Command fxc.exe -ErrorAction SilentlyContinue) -and (Test-Path $kitsBin)) {
+            $prefArch = if ('${{ matrix.arch }}' -eq 'aarch64') { @('arm64', 'x64') } else { @('x64') }
+            $versions = Get-ChildItem -Directory $kitsBin | Where-Object { $_.Name -match '^\d+\.' } | Sort-Object { [version]$_.Name } -Descending
+            :outer foreach ($v in $versions) {
+              foreach ($a in $prefArch) {
+                $cand = Join-Path $v.FullName "$a\fxc.exe"
+                if (Test-Path $cand) {
+                  "GPUI_FXC_PATH=$cand" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+                  break outer
+                }
+              }
+            }
+          }
+
+      - name: Test
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Bundle
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # helperd on its own: built with app, it would get the features app enables in shared dependencies.
+          cargo build --release -p helperd
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release -p app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bundle = 'target\release\gpui-box'
+          $helper = Join-Path $bundle 'helper'
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $bundle
+          New-Item -ItemType Directory -Force -Path $helper | Out-Null
+          Copy-Item 'target\release\gpui-box.exe' $bundle -Force
+          Copy-Item 'target\release\gpui-box-helper.exe' $helper -Force
+          Copy-Item $env:SING_BOX_BIN $helper -Force
+          $cronet = Join-Path (Split-Path -Parent $env:SING_BOX_BIN) 'libcronet.dll'
+          if (Test-Path $cronet) { Copy-Item $cronet $helper -Force }
+          Get-ChildItem -Recurse $bundle
+
+      - name: Package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          scripts/windows/package.ps1 -Layout target\release\gpui-box -Arch ${{ matrix.arch }} -Out dist
+
+      - name: Record versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          helper=target/release/gpui-box/helper
+          scripts/release/component-versions.sh "$helper/gpui-box-helper.exe" "$helper/sing-box.exe" > dist/versions-windows-${{ matrix.arch }}.txt
+          cat dist/versions-windows-${{ matrix.arch }}.txt
+
+      - name: Upload
+        if: inputs.upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: assets-windows-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          overwrite: true

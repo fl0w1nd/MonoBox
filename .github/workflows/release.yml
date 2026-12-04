@@ -1,0 +1,276 @@
+name: Release
+
+# A pushed tag vX.Y.Z[-pre] publishes that release; a manual run builds the release of the
+# selected commit without signing or publishing it and keeps it as an artifact.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PUBLISH: ${{ github.event_name == 'push' }}
+
+jobs:
+  preflight:
+    name: Preflight
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Version
+        id: version
+        run: |
+          set -euo pipefail
+          . scripts/release/version.sh
+          version="$(app_version .)"
+          version_numbers "$version" >/dev/null
+          if [ "$PUBLISH" = true ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME, workspace version $version"
+            exit 1
+          fi
+          prerelease=false
+          [[ $version != *-* ]] || prerelease=true
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "$version (prerelease: $prerelease, publish: $PUBLISH)"
+
+      - name: Helper version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          . scripts/release/version.sh
+          previous="$(previous_release_tag HEAD "$VERSION")"
+          if [ -z "$previous" ]; then
+            echo "No release tag before $VERSION"
+          elif ! scripts/release/check-helper-version.sh "$previous" HEAD; then
+            [ "$PUBLISH" != true ] || exit 1
+            echo "::warning::The helper changed since $previous without a new helper version"
+          fi
+
+      - name: Release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          changelog=CHANGELOG.md
+          if ! scripts/release/extract-changelog.sh "$VERSION" >/dev/null; then
+            [ "$PUBLISH" != true ] || exit 1
+            echo "::warning::CHANGELOG.md has no notes for $VERSION; the dry run uses a placeholder"
+            changelog="$RUNNER_TEMP/CHANGELOG.md"
+            printf '## [%s]\n\nDry run of %s.\n' "$VERSION" "$GITHUB_SHA" > "$changelog"
+          fi
+          mkdir -p out/notes
+          scripts/release/extract-changelog.sh "$VERSION" "$changelog" > out/notes/notes.md
+          scripts/release/release-notes.sh "$VERSION" "$changelog" > out/notes/body.md
+
+      - name: Signing key
+        if: env.PUBLISH == 'true'
+        run: |
+          [ -s release/minisign.pub ] || { echo "::error::release/minisign.pub is missing"; exit 1; }
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: notes
+          path: out/notes/
+          if-no-files-found: error
+          overwrite: true
+
+  build:
+    name: Build
+    needs: preflight
+    uses: ./.github/workflows/build.yml
+    with:
+      upload: true
+
+  manifest:
+    name: Manifests
+    needs: [preflight, build]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      PRERELEASE: ${{ needs.preflight.outputs.prerelease }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Download assets
+        uses: actions/download-artifact@v4
+        with:
+          pattern: assets-*
+          path: dist
+          merge-multiple: true
+
+      - name: Download notes
+        uses: actions/download-artifact@v4
+        with:
+          name: notes
+          path: out/notes
+
+      - name: Manifests
+        run: |
+          set -euo pipefail
+          . scripts/release/version.sh
+          # Every platform ships the same helper and core versions.
+          versions=(dist/versions-*.txt)
+          [ ${#versions[@]} -eq 3 ] || { echo "::error::Expected 3 version files: ${versions[*]}"; exit 1; }
+          for file in "${versions[@]}"; do
+            diff "${versions[0]}" "$file" || { echo "::error::$file differs from ${versions[0]}"; exit 1; }
+          done
+          helper="$(awk '$1 == "helper" { print $2 }' "${versions[0]}")"
+          core="$(awk '$1 == "core" { print $2 }' "${versions[0]}")"
+
+          mkdir -p out/release out/channel-beta
+          release_assets "$VERSION" | while read -r _ _ _ name; do mv "dist/$name" out/release/; done
+          scripts/release/checksums.sh "$VERSION" out/release > out/release/SHA256SUMS
+          pub_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          if [ "$PRERELEASE" = false ]; then
+            scripts/release/build-manifest.sh stable "$VERSION" out/release out/notes/notes.md "$helper" "$core" "$pub_date" > out/release/latest.json
+          fi
+          scripts/release/build-manifest.sh beta "$VERSION" out/release out/notes/notes.md "$helper" "$core" "$pub_date" > out/channel-beta/beta.json
+          (cd out/release && shasum -a 256 -c SHA256SUMS)
+          find out -type f | sort
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ env.VERSION }}
+          path: out/
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: Publish
+    if: github.event_name == 'push'
+    needs: [preflight, manifest]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    # Releases decide GitHub's latest release and the beta channel from the releases before them.
+    concurrency:
+      group: ${{ github.workflow }}-publish
+      cancel-in-progress: false
+      queue: max
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      PRERELEASE: ${{ needs.preflight.outputs.prerelease }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Download release
+        uses: actions/download-artifact@v4
+        with:
+          name: release-${{ env.VERSION }}
+          path: out
+
+      - name: Install minisign
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends minisign
+          minisign -v
+
+      - name: Sign
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [ -n "$MINISIGN_SECRET_KEY" ] || { echo "::error::MINISIGN_SECRET_KEY is not set"; exit 1; }
+          key="$(mktemp "$RUNNER_TEMP/minisign.XXXXXX")"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key"
+          manifests=(out/channel-beta/beta.json)
+          [ ! -f out/release/latest.json ] || manifests+=(out/release/latest.json)
+          for manifest in "${manifests[@]}"; do
+            printf '%s\n' "$MINISIGN_PASSWORD" |
+              minisign -S -s "$key" -m "$manifest" -t "gpui-box v$VERSION $(jq -r .channel "$manifest")"
+            minisign -V -H -p release/minisign.pub -m "$manifest"
+          done
+
+      - name: Publish
+        run: |
+          set -euo pipefail
+          . scripts/release/version.sh
+          # Prints the tag of a release (latest: GitHub's latest release), nothing when there is none.
+          release_tag() {
+            local out
+            if out="$(gh api "repos/$GITHUB_REPOSITORY/releases/$1" --jq .tag_name 2>&1)"; then
+              echo "$out"
+            elif [[ $out != *"HTTP 404"* ]]; then
+              echo "$out" >&2
+              return 1
+            fi
+          }
+          # Prints the highest version of the published releases, pre-releases included.
+          highest_release() {
+            local tags tag best=""
+            tags="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | .tag_name')" ||
+              return 1
+            while IFS= read -r tag; do
+              version_numbers "${tag#v}" >/dev/null 2>&1 && [ "$tag" = "v${tag#v}" ] || continue
+              if [ -z "$best" ] || [ "$(version_compare "${tag#v}" "$best")" -gt 0 ]; then
+                best="${tag#v}"
+              fi
+            done <<<"$tags"
+            echo "$best"
+          }
+
+          published="$(release_tag "tags/v$VERSION")"
+          if [ -n "$published" ]; then
+            # A re-run after the release went up: it must hold the assets of this run.
+            gh release download "v$VERSION" --pattern SHA256SUMS --dir "$RUNNER_TEMP/published"
+            cmp out/release/SHA256SUMS "$RUNNER_TEMP/published/SHA256SUMS" ||
+              { echo "::error::v$VERSION is published with other assets"; exit 1; }
+            echo "v$VERSION is published"
+          else
+            flags=(--verify-tag --title "gpui-box $VERSION" --notes-file out/notes/body.md)
+            if [ "$PRERELEASE" = true ]; then
+              flags+=(--prerelease --latest=false)
+            else
+              # A patch to an older line does not take GitHub's latest release, which the stable
+              # channel's latest.json is downloaded from.
+              latest="$(release_tag latest)"
+              status=0
+              supersedes "$VERSION" "${latest#v}" || status=$?
+              case $status in
+                0) flags+=(--latest) ;;
+                1) flags+=(--latest=false); echo "Latest release stays $latest" ;;
+                *) exit 1 ;;
+              esac
+            fi
+            gh release create "v$VERSION" out/release/* "${flags[@]}"
+          fi
+
+          # The beta channel carries the highest published version.
+          highest="$(highest_release)"
+          [ -n "$highest" ] || { echo "::error::No published release"; exit 1; }
+          order="$(version_compare "$VERSION" "$highest")"
+          if [ "$order" -lt 0 ]; then
+            echo "The beta channel stays $highest"
+            exit 0
+          fi
+          channel="$(release_tag tags/channel-beta)"
+          if [ -z "$channel" ]; then
+            gh release create channel-beta out/channel-beta/* --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title channel-beta --notes "beta 通道的更新清单。"
+          else
+            gh release upload channel-beta out/channel-beta/* --clobber
+          fi

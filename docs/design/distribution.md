@@ -1,0 +1,57 @@
+# 分发
+
+## 发布
+
+每个版本 `X.Y.Z[-pre]` 是一个 GitHub Release，Tag 为 `vX.Y.Z[-pre]`，由推送 Tag 触发的发布流水线生成，内容如下：
+
+| 平台键 | 角色 | 格式 | 内容 |
+|---|---|---|---|
+| `macos-arm64` | `disk_image` | dmg | `gpui-box.app` 与指向 `/Applications` 的链接，用于首次安装 |
+| `macos-arm64` | `archive` | tar.gz | `gpui-box.app`，不含 AppleDouble 文件与扩展属性 |
+| `windows-x86_64`、`windows-aarch64` | `installer` | exe | 安装程序（见[Windows 安装程序](#windows-安装程序)） |
+| `windows-x86_64`、`windows-aarch64` | `archive` | zip | `gpui-box\` 目录：`gpui-box.exe` 与 `helper\` |
+
+另有上述资产的 `SHA256SUMS`；正式版另有 stable 渠道的更新清单。
+
+- 预发布版本标为 GitHub 的 prerelease。正式版成为 GitHub 的最新发布（latest），除非它低于当前的最新发布（维护旧版本线的补丁）。
+- 版本先后按 SemVer 次序，与平台版本号的映射一致：`alpha < beta < rc < 正式版 < 下一个 patch`。
+- 安装包只有 ad-hoc 签名（macOS）或没有代码签名（Windows），首次运行的系统拦截由 Release 正文说明。
+
+## 渠道
+
+| 渠道 | 清单 | 包含 |
+|---|---|---|
+| stable | 最新发布中的 `latest.json`（`releases/latest/download/latest.json`） | 正式版 |
+| beta | 滚动发布 `channel-beta` 中的 `beta.json` | 正式版与预发布版本 |
+
+- 每次发布都生成 beta 清单；该版本是已发布版本（含预发布）中最高的时，替换 `channel-beta` 中的清单，否则不变。正式版因此也进入 beta 渠道。
+- `channel-beta` 的资产原地替换，仓库不能启用 Release immutability。清单与签名分两次上传，客户端可能短暂读到不匹配的一对，按签名验证失败处理，下次检查时重试。
+
+## 更新清单
+
+`schema_version` 为 1 的 JSON：
+
+| 字段 | 内容 |
+|---|---|
+| `schema_version` | `1`；不兼容的格式变化递增 |
+| `version` | App 版本 |
+| `channel` | `stable` 或 `beta` |
+| `pub_date` | 生成时间，UTC，`YYYY-MM-DDTHH:MM:SSZ` |
+| `release_url` | 该版本的 GitHub Release 页面 |
+| `notes` | `CHANGELOG.md` 中该版本的一节（Markdown） |
+| `helper_version` | 包内 Helper 的版本 |
+| `core_version` | 包内 sing-box 的版本（`sing-box version` 首行中的版本号） |
+| `assets` | `assets.<平台键>.<角色>`：`url`、`sha256`（小写十六进制）、`size`（字节）、`format` |
+
+- 清单以 minisign 签名，签名文件为同名 `.minisig`，可信注释为 `gpui-box v<version> <channel>`。客户端用编译时内置的公钥 `release/minisign.pub` 验证，只接受预哈希签名；验证通过后按清单中的 `sha256` 校验下载的资产。
+- 流水线签名后立即用该提交中的公钥验证，失败时不发布。
+
+## Windows 安装程序
+
+- 安装到 `%ProgramFiles%\gpui-box`（arm64 系统上同为原生 64 位目录），需要管理员权限。所有版本与架构共用一个 AppId，后一次安装替换前一次；安装程序只在对应架构的系统上运行。
+- 卸载项（`HKLM\…\Uninstall\{AppId}_is1`）标志着由安装程序安装；ZIP 解压的副本没有卸载项。
+- 支持 Inno Setup 的静默参数（`/SILENT`、`/VERYSILENT`、`/SUPPRESSMSGBOXES`、`/LOG=` 等）。另有 `/LAUNCH`：静默安装完成后启动 gpui-box。交互安装的完成页默认勾选启动。启动以启动安装程序的用户身份进行：以非提权方式启动安装程序、由它自行请求提权时，gpui-box 不提权运行；已提权启动安装程序时，gpui-box 也提权运行。
+- 退出码除 Inno Setup 自身的以外：GUI 运行中时为 7；文件已安装而 Helper 更新失败时为 100。无人值守的调用方同时传 `/SUPPRESSMSGBOXES`，否则失败时安装程序显示错误对话框，等待确认后才退出。
+- GUI 运行时不安装、不卸载：GUI 退出时才停止核心并恢复系统代理，从外部结束它会跳过这一步。安装在替换文件之前、卸载在最后一个询问之后，以 GUI 的单实例互斥量判断；其他账户的实例使互斥量拒绝访问时，同样视为运行中。互斥量按会话隔离，其他会话中的 GUI 不在判断之内。交互模式提示关闭后重试；静默模式等待 GUI 退出至多 10 秒，仍在运行则失败退出，不改动已安装的文件。
+- 安装：写入本版本的文件，删除旧版本可能附带而本版本没有的文件（`helper\libcronet.dll`）；随后以 `upgrade` 更新已安装的 Helper（[windows-helper.md](windows-helper.md#安装)）。未安装的 Helper 不在此时安装，由 GUI 以登录用户为 owner 安装。
+- 卸载：以 `uninstall` 卸载 Helper；失败时卸载在删除任何文件之前停止，可再次运行。随后移除 GUI 在卸载账户 HKCU 中写入的开机启动项与资源管理器右键菜单（仅当它们指向本次卸载的程序）。交互卸载询问是否删除数据，默认否；选择删除时以 `uninstall --purge` 删除 Helper 的状态与日志，并删除 GUI 的用户数据目录与用户日志目录（[architecture.md](architecture.md#数据所有权)）。静默卸载保留全部数据。
