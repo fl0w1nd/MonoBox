@@ -3,8 +3,6 @@ use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
 mod registry;
-#[cfg(windows)]
-pub use registry::apply;
 
 pub const SEND_ARGUMENT: &str = "--taildrop-send=";
 pub const VERB: &str = "使用 Taildrop 发送";
@@ -18,6 +16,14 @@ pub fn send_paths(args: impl IntoIterator<Item = OsString>, cwd: &Path) -> Vec<P
             (!path.is_empty()).then(|| cwd.join(path))
         })
         .collect()
+}
+
+#[cfg(windows)]
+pub fn apply(exe: &Path, on: bool) -> std::io::Result<()> {
+    if crate::paths::sandboxed() {
+        return Ok(());
+    }
+    registry::apply(exe, on)
 }
 
 pub fn command(exe: &Path) -> String {

@@ -40,7 +40,7 @@ impl LocalProxy {
         }
         let record = EventLog::open(dir.join("events.json"), None);
         let journal = JsonFile::new(dir.join("proxy-journal.json"));
-        if std::env::var_os("GPUI_BOX_SANDBOX").is_some_and(|v| !v.is_empty() && v != "0") {
+        if crate::paths::sandboxed() {
             let initial = Dict::from_iter([(FLAGS.into(), DIRECT.into()), (SERVER.into(), "".into()), (BYPASS.into(), "".into())]);
             let setting = SystemSettingsController::new(Controller::new(MemoryStore::new("", "局域网", initial), journal), record.clone());
             Self::start(runtime, setting, record, connection, state)
