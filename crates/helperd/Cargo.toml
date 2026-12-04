@@ -1,5 +1,6 @@
 [package]
 name = "helperd"
+# Not the workspace (app) version: bumped only when the helper changes.
 version = "0.1.0"
 edition.workspace = true
 publish.workspace = true

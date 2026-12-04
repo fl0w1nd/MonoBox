@@ -1,0 +1,38 @@
+# git-cliff drafts a release's section for CHANGELOG.md; the maintainer edits it before release.
+#   git cliff --unreleased --tag vX.Y.Z --strip header
+
+[changelog]
+header = ""
+body = """
+{% if version -%}
+## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
+{% else -%}
+## [Unreleased]
+{% endif -%}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+{% for commit in commits %}
+- {{ commit.message | upper_first }}\
+{% if commit.breaking and commit.breaking_description != commit.message %}：{{ commit.breaking_description }}{% endif %}\
+{% endfor %}
+{% endfor %}
+"""
+trim = false
+footer = ""
+
+[git]
+conventional_commits = true
+filter_unconventional = true
+split_commits = false
+protect_breaking_commits = true
+filter_commits = false
+tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+(-(alpha|beta|rc)\\.[0-9]+)?$"
+sort_commits = "oldest"
+# Groups sort by name; the HTML comments fix the order and are stripped in the template.
+commit_parsers = [
+  { field = "breaking", pattern = "true", group = "<!-- 0 -->变更" },
+  { message = "^feat(\\(.*\\))?!?:", group = "<!-- 1 -->新增" },
+  { message = "^fix(\\(.*\\))?!?:", group = "<!-- 2 -->修复" },
+  { message = "^perf(\\(.*\\))?!?:", group = "<!-- 3 -->性能" },
+  { message = ".*", skip = true },
+]

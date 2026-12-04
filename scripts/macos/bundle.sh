@@ -14,7 +14,9 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 out="$root/target/$profile"
 app="$out/gpui-box.app"
 singbox="${SING_BOX:-$root/.cache/bin/sing-box}"
-version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/crates/app/Cargo.toml" | head -1)"
+. "$root/scripts/release/version.sh"
+version="$(app_version "$root")"
+bundle_version="$(bundle_version "$version")"
 
 [ -x "$singbox" ] || { echo "missing sing-box at $singbox (set SING_BOX)" >&2; exit 1; }
 flags=()
@@ -41,7 +43,7 @@ cat > "$app/Contents/Info.plist" <<EOF
   <key>CFBundleIconName</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
-  <key>CFBundleVersion</key><string>$version</string>
+  <key>CFBundleVersion</key><string>$bundle_version</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
