@@ -54,6 +54,7 @@ pub fn main() -> ExitCode {
             }
         }
         Command::Install { client_pid } => report(&dirs, install::install(client_pid)),
+        Command::Upgrade => report(&dirs, install::upgrade()),
         Command::Uninstall { purge } => report(&dirs, install::uninstall(purge)),
         Command::Restart => report(&dirs, install::restart()),
         Command::CtrlBreak { pid } => match helperd::windows::ctrl_break(pid) {

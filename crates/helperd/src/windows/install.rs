@@ -1,5 +1,5 @@
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -14,6 +14,8 @@ use super::acl;
 
 const HELPER: &str = "gpui-box-helper.exe";
 const CORE: &str = "sing-box.exe";
+/// Loaded by the core at run time when shipped (`with_naive_outbound` through `with_purego`).
+const CORE_LIBRARIES: &[&str] = &["libcronet.dll"];
 const TIMEOUT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(100);
 
@@ -26,53 +28,48 @@ const ERROR_SERVICE_MARKED_FOR_DELETE: i32 = 1072;
 pub fn install(client_pid: u32) -> Result<String, String> {
     let user_sid = process_sid(client_pid).map_err(|e| format!("failed to read the account of process {client_pid}: {e}"))?;
     let dirs = Dirs::get().map_err(|e| format!("failed to read the system directories: {e}"))?;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let source = exe.parent().ok_or("gpui-box-helper.exe has no parent directory")?;
-    if !source.join(CORE).is_file() {
-        return Err(format!("{} does not exist", source.join(CORE).display()));
-    }
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE)
         .map_err(|e| format!("failed to open the service control manager: {}", winapi(&e)))?;
+    let staged = Staged::copy(&source()?, &dirs.bin)?;
+    create_data_dirs(&dirs)?;
+
     remove_service(&manager)?;
-
-    std::fs::create_dir_all(&dirs.bin).map_err(|e| format!("failed to create {}: {e}", dirs.bin.display()))?;
-    for name in [HELPER, CORE] {
-        publish(&source.join(name), &dirs.bin.join(name))?;
-    }
-    for (dir, sddl) in [(&dirs.data, acl::DATA), (&dirs.logs, acl::LOGS)] {
-        std::fs::create_dir_all(dir).map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
-        acl::protect(dir, sddl).map_err(|e| format!("failed to set the DACL of {}: {e}", dir.display()))?;
-    }
-
-    let info = ServiceInfo {
-        name: SERVICE_NAME.into(),
-        display_name: SERVICE_DISPLAY_NAME.into(),
-        service_type: ServiceType::OWN_PROCESS,
-        start_type: ServiceStartType::AutoStart,
-        error_control: ServiceErrorControl::Normal,
-        executable_path: dirs.bin.join(HELPER),
-        launch_arguments: ["service", "--user-sid", user_sid.as_str()].map(OsString::from).to_vec(),
-        dependencies: Vec::new(),
-        account_name: None,
-        account_password: None,
-    };
+    staged.commit()?;
     let service = manager
-        .create_service(&info, ServiceAccess::QUERY_STATUS | ServiceAccess::START | ServiceAccess::CHANGE_CONFIG)
+        .create_service(&service_info(&dirs, &user_sid), ServiceAccess::QUERY_STATUS | ServiceAccess::START | ServiceAccess::CHANGE_CONFIG)
         .map_err(|e| format!("failed to create the service: {}", winapi(&e)))?;
-    let _ = service.set_description("Runs the sing-box core for gpui-box");
-    service.update_failure_actions(restart_on_failure()).map_err(|e| format!("failed to set the service recovery actions: {}", winapi(&e)))?;
-    // Also when the service stops with an error, not only when its process dies.
-    service
-        .set_failure_actions_on_non_crash_failures(true)
-        .map_err(|e| format!("failed to set the service recovery actions: {}", winapi(&e)))?;
-    if let Err(error) = service.start::<&OsStr>(&[])
-        && !has_code(&error, ERROR_SERVICE_ALREADY_RUNNING)
-    {
-        return Err(format!("failed to start the service: {}", winapi(&error)));
-    }
-    wait_running(&service)?;
-    wait_listening()?;
+    configure(&service)?;
+    start(&service)?;
     Ok(format!("{SERVICE_DISPLAY_NAME} installed in {} for {user_sid}", dirs.bin.display()))
+}
+
+/// Replaces an installed helper with the one beside this executable, for the same owner. Does
+/// nothing when the service is not installed.
+pub fn upgrade() -> Result<String, String> {
+    let dirs = Dirs::get().map_err(|e| format!("failed to read the system directories: {e}"))?;
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .map_err(|e| format!("failed to open the service control manager: {}", winapi(&e)))?;
+    let access = ServiceAccess::QUERY_CONFIG | ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::START | ServiceAccess::CHANGE_CONFIG;
+    let service = match manager.open_service(SERVICE_NAME, access) {
+        Ok(service) => service,
+        Err(e) if has_code(&e, ERROR_SERVICE_DOES_NOT_EXIST) => return Ok(format!("{SERVICE_DISPLAY_NAME} is not installed")),
+        Err(e) => return Err(format!("failed to open the service: {}", winapi(&e))),
+    };
+    let config = service.query_config().map_err(|e| format!("failed to query the service configuration: {}", winapi(&e)))?;
+    let command_line = config.executable_path.to_string_lossy();
+    let user_sid = super::service_owner(&command_line, &dirs)
+        .map_err(|e| format!("failed to read the owner from the service command line {command_line}: {e}"))?;
+    let staged = Staged::copy(&source()?, &dirs.bin)?;
+    create_data_dirs(&dirs)?;
+
+    stop(&service)?;
+    staged.commit()?;
+    service
+        .change_config(&service_info(&dirs, &user_sid))
+        .map_err(|e| format!("failed to change the service configuration: {}", winapi(&e)))?;
+    configure(&service)?;
+    start(&service)?;
+    Ok(format!("{SERVICE_DISPLAY_NAME} upgraded in {} for {user_sid}", dirs.bin.display()))
 }
 
 pub fn uninstall(purge: bool) -> Result<String, String> {
@@ -104,14 +101,117 @@ pub fn restart() -> Result<String, String> {
     Ok(format!("{SERVICE_DISPLAY_NAME} restarted"))
 }
 
-fn publish(source: &Path, target: &Path) -> Result<(), String> {
-    if same_file(source, target) {
-        return Ok(());
+fn source() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let source = exe.parent().ok_or("gpui-box-helper.exe has no parent directory")?;
+    if !source.join(CORE).is_file() {
+        return Err(format!("{} does not exist", source.join(CORE).display()));
     }
-    let staged = target.with_extension("exe.new");
-    std::fs::copy(source, &staged)
-        .and_then(|_| std::fs::rename(&staged, target))
-        .map_err(|e| format!("failed to copy {} to {}: {e}", source.display(), target.display()))
+    Ok(source.to_owned())
+}
+
+/// The helper, the core and the core's libraries copied beside the installed ones, so that a
+/// failed copy leaves the installed helper running. The copies are removed unless committed.
+struct Staged {
+    renames: Vec<(PathBuf, PathBuf)>,
+    removals: Vec<PathBuf>,
+}
+
+impl Staged {
+    /// A library not shipped is removed on commit.
+    fn copy(source: &Path, bin: &Path) -> Result<Self, String> {
+        std::fs::create_dir_all(bin).map_err(|e| format!("failed to create {}: {e}", bin.display()))?;
+        let mut staged = Staged { renames: Vec::new(), removals: Vec::new() };
+        for name in [HELPER, CORE].iter().chain(CORE_LIBRARIES) {
+            let (from, to) = (source.join(name), bin.join(name));
+            if CORE_LIBRARIES.contains(name) && !from.is_file() {
+                staged.removals.push(to);
+            } else if !same_file(&from, &to) {
+                let mut copy = to.as_os_str().to_owned();
+                copy.push(".new");
+                let copy = PathBuf::from(copy);
+                std::fs::copy(&from, &copy)
+                    .and_then(|_| writable(&copy))
+                    .map_err(|e| format!("failed to copy {} to {}: {e}", from.display(), copy.display()))?;
+                staged.renames.push((copy, to));
+            }
+        }
+        Ok(staged)
+    }
+
+    fn commit(mut self) -> Result<(), String> {
+        while let Some((copy, target)) = self.renames.last() {
+            std::fs::rename(copy, target).map_err(|e| format!("failed to replace {}: {e}", target.display()))?;
+            self.renames.pop();
+        }
+        for target in &self.removals {
+            if let Err(e) = std::fs::remove_file(target)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(format!("failed to remove {}: {e}", target.display()));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        for (copy, _) in &self.renames {
+            let _ = std::fs::remove_file(copy);
+        }
+    }
+}
+
+/// CopyFileEx keeps the source's read-only attribute, and a read-only file cannot be replaced by
+/// the next upgrade.
+#[allow(clippy::permissions_set_readonly_false)] // Windows: clears only FILE_ATTRIBUTE_READONLY.
+fn writable(path: &Path) -> std::io::Result<()> {
+    let mut permissions = std::fs::metadata(path)?.permissions();
+    permissions.set_readonly(false);
+    std::fs::set_permissions(path, permissions)
+}
+
+fn create_data_dirs(dirs: &Dirs) -> Result<(), String> {
+    for (dir, sddl) in [(&dirs.data, acl::DATA), (&dirs.logs, acl::LOGS)] {
+        std::fs::create_dir_all(dir).map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
+        acl::protect(dir, sddl).map_err(|e| format!("failed to set the DACL of {}: {e}", dir.display()))?;
+    }
+    Ok(())
+}
+
+fn service_info(dirs: &Dirs, user_sid: &str) -> ServiceInfo {
+    ServiceInfo {
+        name: SERVICE_NAME.into(),
+        display_name: SERVICE_DISPLAY_NAME.into(),
+        service_type: ServiceType::OWN_PROCESS,
+        start_type: ServiceStartType::AutoStart,
+        error_control: ServiceErrorControl::Normal,
+        executable_path: dirs.bin.join(HELPER),
+        launch_arguments: ["service", "--user-sid", user_sid].map(OsString::from).to_vec(),
+        dependencies: Vec::new(),
+        account_name: None,
+        account_password: None,
+    }
+}
+
+fn configure(service: &Service) -> Result<(), String> {
+    let _ = service.set_description("Runs the sing-box core for gpui-box");
+    service.update_failure_actions(restart_on_failure()).map_err(|e| format!("failed to set the service recovery actions: {}", winapi(&e)))?;
+    // Also when the service stops with an error, not only when its process dies.
+    service
+        .set_failure_actions_on_non_crash_failures(true)
+        .map_err(|e| format!("failed to set the service recovery actions: {}", winapi(&e)))
+}
+
+fn start(service: &Service) -> Result<(), String> {
+    if let Err(error) = service.start::<&OsStr>(&[])
+        && !has_code(&error, ERROR_SERVICE_ALREADY_RUNNING)
+    {
+        return Err(format!("failed to start the service: {}", winapi(&error)));
+    }
+    wait_running(service)?;
+    wait_listening()
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {

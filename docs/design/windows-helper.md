@@ -6,9 +6,9 @@
 |---|---|
 | 显示名 | GPUI-Box Helper |
 | 服务名 | `dev.gpuibox.helper`，独立进程，LocalSystem |
-| 安装目录 | `%ProgramFiles%\gpui-box\bin\`：`gpui-box-helper.exe`、`sing-box.exe` |
+| 安装目录 | `%ProgramFiles%\gpui-box\bin\`：`gpui-box-helper.exe`、`sing-box.exe`，以及随核心提供时的 `libcronet.dll` |
 | 状态目录 | `%ProgramData%\gpui-box\state\`，核心工作目录为其中的 `core\` |
-| 日志目录 | `%ProgramData%\gpui-box\Logs\`，含 `install.log`（最近一次安装、卸载或重启的结果） |
+| 日志目录 | `%ProgramData%\gpui-box\Logs\`，含 `install.log`（最近一次安装、升级、卸载或重启的结果） |
 | 管道 | `\\.\pipe\gpui-box-helper` |
 
 `%ProgramFiles%`、`%ProgramData%` 取自 Known Folder API，不读环境变量：提权进程继承用户的环境变量。
@@ -19,7 +19,7 @@
 |---|---|
 | `service --user-sid <sid>` | 由 SCM 启动 |
 | `run --user-sid <sid> …` | 前台运行，供测试 |
-| `install`、`uninstall`、`restart` | 安装与服务管理，需要管理员权限 |
+| `install`、`upgrade`、`uninstall`、`restart` | 安装与服务管理，需要管理员权限 |
 | `ctrl-break <pid>` | 向核心发送停止事件（见[核心进程](#核心进程)） |
 | `ping` | 等待管道就绪 |
 
@@ -47,7 +47,11 @@
 
 ## 安装
 
-`install --client-pid <pid>`：以 `<pid>` 进程的用户为 owner（提权账户可能是另一个管理员）；停止并删除旧服务（核心随之停止），复制二进制，创建数据目录并设置受保护的 DACL（SYSTEM、Administrators 完全控制；`Logs\` 另允许 Users 读取），创建并启动服务，等待管道就绪。更新即重新安装；不保留旧二进制，失败不回滚。
+`install --client-pid <pid>`：以 `<pid>` 进程的用户为 owner（提权账户可能是另一个管理员）；暂存二进制，创建数据目录并设置受保护的 DACL（SYSTEM、Administrators 完全控制；`Logs\` 另允许 Users 读取）；停止并删除旧服务（核心随之停止），替换二进制，创建并启动服务，等待管道就绪。更新即重新安装。
+
+`upgrade`：更新已安装的 Helper，owner 不变。服务未安装时不做任何事并成功退出。已安装时按服务自身的参数解析其命令行得到 owner；暂存二进制，按 `install` 设置数据目录；停止服务（核心随之停止），替换二进制，按 `install` 设置服务配置与恢复动作，启动服务并等待管道就绪。
+
+暂存与替换（`install`、`upgrade`）：`gpui-box-helper.exe`、`sing-box.exe` 取自执行命令的 `gpui-box-helper.exe` 所在目录，`libcronet.dll` 在该目录中时一并取用；先复制为安装目录中的 `.new` 文件，停止服务后以重命名替换，源目录中没有的 `libcronet.dll` 此时从安装目录删除。停止服务前的失败不影响已安装的 Helper；之后的失败不回滚，不保留旧二进制。
 
 `uninstall [--purge]`：停止并删除服务，删除安装目录。默认保留状态与日志，`--purge` 一并删除。
 
@@ -56,4 +60,4 @@
 ## GUI 侧（`app-state/src/installer/windows.rs`）
 
 - 安装、更新、卸载、重启以 UAC 提权（`runas`）执行 `gpui-box.exe` 所在目录 `helper\` 中的 `gpui-box-helper.exe`，参数 `install --client-pid <GUI pid>` 等。用户取消 UAC 视为取消；失败时报告 `install.log` 的内容。卸载前先恢复 GUI 写入的系统代理（[system-proxy.md](system-proxy.md#windows)）。包内文件不完整时不提供安装。
-- Helper 构建比对与 macOS 相同。
+- 已安装的 Helper 与核心须与包内的相符，否则 GUI 不打开会话（[lifecycle.md](lifecycle.md#gui-连接)）。

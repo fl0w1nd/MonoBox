@@ -20,6 +20,7 @@ pub use scm::dispatch;
 pub const USAGE: &str = "usage: gpui-box-helper service --user-sid <sid>
        gpui-box-helper run --user-sid <sid> [--pipe <name>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>]
        gpui-box-helper install --client-pid <pid>
+       gpui-box-helper upgrade
        gpui-box-helper uninstall [--purge]
        gpui-box-helper restart
        gpui-box-helper ctrl-break <pid>
@@ -30,6 +31,7 @@ pub enum Command {
     Service(Args),
     Run(Args),
     Install { client_pid: u32 },
+    Upgrade,
     Uninstall { purge: bool },
     Restart,
     Ping { pipe: String },
@@ -65,6 +67,9 @@ impl Command {
             "--version" if rest.is_empty() => Ok(Command::Version),
             "restart" => {
                 if rest.is_empty() { Ok(Command::Restart) } else { Err("restart takes no arguments".into()) }
+            }
+            "upgrade" => {
+                if rest.is_empty() { Ok(Command::Upgrade) } else { Err("upgrade takes no arguments".into()) }
             }
             "service" | "run" => {
                 let allowed: &[&str] =
@@ -134,6 +139,20 @@ pub fn ctrl_break(pid: u32) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The owner in the service command line `install` registers: the executable, quoted when its
+/// path has spaces, then the `service` arguments.
+pub fn service_owner(command_line: &str, dirs: &Dirs) -> Result<String, String> {
+    let arguments = match command_line.strip_prefix('"') {
+        Some(rest) => rest.split_once('"').map(|(_, rest)| rest),
+        None => command_line.split_once(char::is_whitespace).map(|(_, rest)| rest),
+    }
+    .ok_or("no arguments")?;
+    match Command::parse(arguments.split_whitespace().map(OsString::from), dirs)? {
+        Command::Service(args) => Ok(args.user_sid),
+        other => Err(format!("not a service command: {other:?}")),
+    }
 }
 
 fn is_sid(value: &str) -> bool {
@@ -238,6 +257,30 @@ mod tests {
         assert_eq!(parse(&["restart"]), Ok(Command::Restart));
         assert!(parse(&["restart", "extra"]).is_err());
         assert!(parse(&["restart", "--purge"]).is_err());
+        assert_eq!(parse(&["upgrade"]), Ok(Command::Upgrade));
+        assert!(parse(&["upgrade", "--client-pid", "42"]).is_err());
+    }
+
+    #[test]
+    fn the_owner_is_read_back_from_the_service_command_line() {
+        let owner = |line: &str| service_owner(line, &dirs());
+        assert_eq!(owner(&format!(r#""C:\Program Files\gpui-box\bin\gpui-box-helper.exe" service --user-sid {SID}"#)).as_deref(), Ok(SID));
+        assert_eq!(owner(&format!(r"C:\gpui-box\bin\gpui-box-helper.exe service --user-sid {SID}")).as_deref(), Ok(SID));
+        assert_eq!(owner(&format!(r#""C:\gpui-box-helper.exe" service --user-sid S-1-5-18 --user-sid {SID}"#)).as_deref(), Ok(SID));
+        for line in [
+            r#""C:\Program Files\gpui-box\bin\gpui-box-helper.exe" service"#,
+            r#""C:\Program Files\gpui-box\bin\gpui-box-helper.exe""#,
+            r#""C:\Program Files\gpui-box\bin\gpui-box-helper.exe"#,
+            r#""C:\gpui-box-helper.exe" service --user-sid"#,
+            r#""C:\gpui-box-helper.exe" service --user-sid alice"#,
+            r#""C:\gpui-box-helper.exe" service --user-sid=S-1-5-18"#,
+            r#""C:\gpui-box-helper.exe" service --user-sid S-1-5-18 --core x.exe"#,
+            r#""C:\gpui-box-helper.exe" run --user-sid S-1-5-18"#,
+            r#""C:\Program Files\gpui-box\bin\gpui-box-helper.exe" restart"#,
+            r"C:\gpui-box-helper.exe",
+        ] {
+            assert!(owner(line).is_err(), "{line}");
+        }
     }
 
     #[test]

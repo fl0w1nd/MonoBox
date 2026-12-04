@@ -1,7 +1,8 @@
 #!/bin/bash
 # Cross-compiles gpui-box and GPUI-Box Helper for Windows and lays them out as the app runs
-# from: gpui-box.exe, and helper\ with gpui-box-helper.exe and sing-box.exe. A debug
-# gpui-box.exe opens a console window with its log. Prints the layout's directory.
+# from: gpui-box.exe, and helper\ with gpui-box-helper.exe, sing-box.exe and, when it sits beside
+# sing-box.exe, libcronet.dll. A debug gpui-box.exe opens a console window with its log. Prints
+# the layout's directory.
 #
 #   scripts/windows/bundle.sh [debug|release] [x86_64|aarch64]
 #     -> target/<arch>-pc-windows-msvc/<profile>/gpui-box/
@@ -32,4 +33,6 @@ mkdir -p "$dir/helper"
 cp "$out/gpui-box.exe" "$dir/"
 cp "$out/gpui-box-helper.exe" "$dir/helper/"
 cp "$singbox" "$dir/helper/sing-box.exe"
+cronet="$(dirname "$singbox")/libcronet.dll"
+[ ! -f "$cronet" ] || cp "$cronet" "$dir/helper/"
 echo "$dir"
