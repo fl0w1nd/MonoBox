@@ -44,10 +44,11 @@ impl Drop for Instance {
 
 pub type ActivationArgs = Vec<PathBuf>;
 
-/// Returns `None` when an existing instance accepted the handoff and this process must exit.
-pub fn acquire(paths: &[PathBuf]) -> io::Result<Option<(Instance, UnboundedReceiver<ActivationArgs>)>> {
+/// Returns `None` when an instance already runs and this process must exit. `handoff` is what to
+/// ask of it: the paths to send, none for showing its window; `None` leaves it as it is.
+pub fn acquire(handoff: Option<&[PathBuf]>) -> io::Result<Option<(Instance, UnboundedReceiver<ActivationArgs>)>> {
     let custom = std::env::var("GPUI_BOX_INSTANCE_ID").ok().filter(|id| !id.is_empty());
-    acquire_named(custom.as_deref().unwrap_or(ID), paths)
+    acquire_named(custom.as_deref().unwrap_or(ID), handoff)
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -56,7 +57,7 @@ fn wide(text: &str) -> Vec<u16> {
 
 struct WindowsGate<'a> {
     id: &'a str,
-    paths: &'a [PathBuf],
+    handoff: Option<&'a [PathBuf]>,
 }
 
 impl Gate for WindowsGate<'_> {
@@ -75,12 +76,12 @@ impl Gate for WindowsGate<'_> {
         Ok((error != ERROR_ALREADY_EXISTS).then_some(mutex))
     }
     fn reopen(&self) -> io::Result<()> {
-        notify(self.id, self.paths)
+        self.handoff.map_or(Ok(()), |paths| notify(self.id, paths))
     }
 }
 
-fn acquire_named(id: &str, paths: &[PathBuf]) -> io::Result<Option<(Instance, UnboundedReceiver<ActivationArgs>)>> {
-    let Some(mutex) = claim(&WindowsGate { id, paths })? else {
+fn acquire_named(id: &str, handoff: Option<&[PathBuf]>) -> io::Result<Option<(Instance, UnboundedReceiver<ActivationArgs>)>> {
+    let Some(mutex) = claim(&WindowsGate { id, handoff })? else {
         return Ok(None);
     };
 
@@ -277,14 +278,16 @@ mod tests {
     #[test]
     fn secondary_reopens_without_claiming_and_exit_releases_the_claim() {
         let id = name("lifetime");
-        let (primary, mut requests) = acquire_named(&id, &[]).unwrap().unwrap();
-        assert!(acquire_named(&id, &[]).unwrap().is_none());
+        let (primary, mut requests) = acquire_named(&id, Some(&[][..])).unwrap().unwrap();
+        assert!(acquire_named(&id, Some(&[][..])).unwrap().is_none());
         assert_eq!(requests.try_recv(), Ok(vec![]));
         let paths = [PathBuf::from(r"C:\a b\c.txt"), PathBuf::from(r"D:\文件.bin")];
-        assert!(acquire_named(&id, &paths).unwrap().is_none());
+        assert!(acquire_named(&id, Some(&paths)).unwrap().is_none());
         assert_eq!(requests.try_recv(), Ok(paths.to_vec()));
+        assert!(acquire_named(&id, None).unwrap().is_none());
+        assert!(requests.try_recv().is_err(), "no handoff asks nothing of the primary");
         drop(primary);
-        assert!(acquire_named(&id, &[]).unwrap().is_some());
+        assert!(acquire_named(&id, Some(&[][..])).unwrap().is_some());
     }
 
     #[test]
@@ -302,7 +305,7 @@ mod tests {
     #[test]
     fn another_process_notifies_the_primary() {
         let id = name("process");
-        let (_primary, mut requests) = acquire_named(&id, &[]).unwrap().unwrap();
+        let (_primary, mut requests) = acquire_named(&id, Some(&[][..])).unwrap().unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -343,7 +346,7 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(started, "primary child did not become ready");
-        assert!(acquire_named(&id, &[]).unwrap().is_some());
+        assert!(acquire_named(&id, Some(&[][..])).unwrap().is_some());
     }
 
     #[test]
@@ -352,7 +355,7 @@ mod tests {
             std::env::var("GPUI_BOX_INSTANCE_TEST"),
             std::env::var_os("GPUI_BOX_INSTANCE_READY"),
         ) {
-            let (_primary, _requests) = acquire_named(&id, &[]).unwrap().unwrap();
+            let (_primary, _requests) = acquire_named(&id, Some(&[][..])).unwrap().unwrap();
             std::fs::write(ready, "ready").unwrap();
             thread::sleep(Duration::from_secs(30));
         }
@@ -361,7 +364,7 @@ mod tests {
     #[test]
     fn secondary_process() {
         if let Ok(id) = std::env::var("GPUI_BOX_INSTANCE_TEST") {
-            assert!(acquire_named(&id, &[PathBuf::from(r"C:\sent.txt")]).unwrap().is_none());
+            assert!(acquire_named(&id, Some(&[PathBuf::from(r"C:\sent.txt")])).unwrap().is_none());
         }
     }
 }

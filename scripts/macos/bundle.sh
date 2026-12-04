@@ -43,9 +43,14 @@ cat > "$app/Contents/Info.plist" <<EOF
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>
 EOF
-codesign --force --sign - "$app" >/dev/null 2>&1 || true
+# A bundle without a valid signature cannot be registered as a login item.
+if ! output=$(codesign --force --sign - "$app" 2>&1); then
+  echo "$output" >&2
+  exit 1
+fi
 echo "$app"

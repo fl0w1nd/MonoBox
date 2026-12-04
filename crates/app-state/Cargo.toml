@@ -33,6 +33,9 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphic
 libc.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSError", "NSString"] }
+objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
 system-configuration.workspace = true
 
 [dev-dependencies]

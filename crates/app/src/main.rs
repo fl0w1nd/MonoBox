@@ -20,6 +20,8 @@ use gpui_kit::{
 };
 #[cfg(not(windows))]
 use gpui_kit::{Menu, MenuItem, SystemMenuType, point};
+#[cfg(target_os = "macos")]
+use gpui_kit::{ActivationPolicy, WindowingRequest};
 
 use crate::model::Model;
 use crate::view::MainView;
@@ -156,6 +158,9 @@ pub(crate) fn show_page(model: Entity<Model>, page: view::Page, cx: &mut App) {
 }
 
 pub fn show_window(model: Entity<Model>, cx: &mut App) {
+    // In the Dock and the app switcher only while the main window is open.
+    #[cfg(target_os = "macos")]
+    cx.set_activation_policy(ActivationPolicy::Regular);
     if let Some(window) = main_window(cx) {
         let _ = window.update(cx, |_, window, _| window.activate_window());
     } else {
@@ -187,12 +192,21 @@ fn main() {
     // Explorer's Taildrop verb starts the GUI once per file.
     #[cfg(windows)]
     let taildrop = app_state::taildrop_menu::send_paths(std::env::args_os().skip(1), &std::env::current_dir().unwrap_or_default());
+    // Started at login, a second process leaves the running instance as it is.
     #[cfg(windows)]
-    let Some((_instance, mut reopen)) = app_state::single_instance::acquire(&taildrop).unwrap_or_else(|error| admission_failed(&error)) else { return };
+    let handoff = (!app_state::launch_at_login::launched_at_login()).then_some(&taildrop[..]);
+    #[cfg(windows)]
+    let Some((_instance, mut reopen)) = app_state::single_instance::acquire(handoff).unwrap_or_else(|error| admission_failed(&error)) else { return };
     let last_panic = std::fs::read_to_string(panic_file()).ok();
     let _ = std::fs::remove_file(panic_file());
     init_logging();
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "gpui-box starting");
+    #[cfg(windows)]
+    match app_state::launch_at_login::repair() {
+        Ok(true) => tracing::info!("login item pointed at this program"),
+        Ok(false) => {}
+        Err(error) => tracing::warn!(%error, "repairing the login item"),
+    }
     // tonic needs tokio; GPUI awaits its results through channels and join handles.
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio");
     let data_dir = app_state::paths::data_dir();
@@ -203,6 +217,10 @@ fn main() {
     let downloader = Downloader::new(runtime.handle());
 
     let app = gpui_kit::application().with_assets(assets::AppAssets);
+    // Launches as the accessory `LSUIElement` declares; without this GPUI turns it `Regular` when
+    // launching finishes. On macOS a headless request is only that policy.
+    #[cfg(target_os = "macos")]
+    let app = app.with_windowing(WindowingRequest::Headless);
     // Dock icon clicked while the window is closed.
     app.on_reopen(|cx| {
         if let Some(model) = cx.try_global::<AppModel>().map(|m| m.0.clone()) {
@@ -210,12 +228,21 @@ fn main() {
         }
     });
     app.run(move |cx| {
+        // macOS: read while the launch event is being handled.
+        let at_login = app_state::launch_at_login::launched_at_login();
         gpui_kit::init(cx);
         // Closing the window leaves the application running in the tray.
         cx.set_quit_mode(QuitMode::Explicit);
         install_menus(cx);
         #[cfg(target_os = "macos")]
         terminate::install(cx);
+        #[cfg(target_os = "macos")]
+        cx.on_window_closed(|cx, _| {
+            if main_window(cx).is_none() {
+                cx.set_activation_policy(ActivationPolicy::Accessory);
+            }
+        })
+        .detach();
         view::init(cx);
         let model = cx.new(|cx| Model::new(helper, core, profiles, downloader, last_panic.as_deref(), cx));
         let tray = tray::install(model.clone(), cx);
@@ -235,7 +262,10 @@ fn main() {
             view::taildrop_send::request(model, taildrop, cx);
             return;
         }
-        show_window(model, cx);
+        // Launched at login, the application starts in the tray.
+        if !at_login {
+            show_window(model, cx);
+        }
     });
     drop(runtime);
 }

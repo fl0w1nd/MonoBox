@@ -27,8 +27,8 @@ pub fn log_dir() -> PathBuf {
     return home().join("Library/Logs/gpui-box");
 }
 
-/// `GPUI_BOX_SANDBOX`: settings the GUI itself writes to the system (system proxy, Explorer verb)
-/// are kept in memory or skipped.
+/// `GPUI_BOX_SANDBOX`: settings the GUI itself writes to the system (system proxy, login item,
+/// Explorer verb) are kept in memory or skipped.
 pub fn sandboxed() -> bool {
     std::env::var_os("GPUI_BOX_SANDBOX").is_some_and(|v| !v.is_empty() && v != "0")
 }

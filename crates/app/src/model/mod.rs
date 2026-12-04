@@ -33,6 +33,8 @@ pub struct Model {
     pub settings: Settings,
     /// Set when `settings.json` could not be loaded; blocks saving over it for this run.
     pub settings_error: Option<Error>,
+    /// Read from the system, not kept in settings; `None` when it could not be read.
+    pub launch_at_login: Option<bool>,
     interface_addresses: Vec<app_state::paths::InterfaceAddress>,
     pub list: Vec<Profile>,
     pub connection: Connection,
@@ -223,6 +225,7 @@ impl Model {
             downloader,
             settings,
             settings_error,
+            launch_at_login: helper::read_launch_at_login(),
             interface_addresses: app_state::paths::interface_addresses(),
             list: Vec::new(),
             quitting: false,

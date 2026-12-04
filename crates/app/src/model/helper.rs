@@ -56,6 +56,21 @@ impl Model {
         self.update_settings(|s| s.tray_selection = on, cx);
     }
 
+    pub fn refresh_launch_at_login(&mut self, cx: &mut Context<Self>) {
+        let state = read_launch_at_login();
+        if state != self.launch_at_login {
+            self.launch_at_login = state;
+            cx.notify();
+        }
+    }
+
+    pub fn set_launch_at_login(&mut self, on: bool, cx: &mut Context<Self>) {
+        if let Err(error) = app_state::launch_at_login::set(on) {
+            self.show_error(if on { "开启登录时启动" } else { "关闭登录时启动" }, error, cx);
+        }
+        self.refresh_launch_at_login(cx);
+    }
+
     pub fn quit(&mut self, cx: &mut Context<Self>) {
         if self.quitting {
             return;
@@ -302,4 +317,8 @@ impl Model {
         })
         .detach();
     }
+}
+
+pub(super) fn read_launch_at_login() -> Option<bool> {
+    app_state::launch_at_login::enabled().inspect_err(|error| tracing::warn!(%error, "reading launch at login failed")).ok()
 }

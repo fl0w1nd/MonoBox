@@ -249,6 +249,13 @@ impl MainView {
         });
         sync_theme(window, cx);
         cx.observe_window_appearance(window, |_, window, cx| sync_theme(window, cx)).detach();
+        // Login items can also be changed in System Settings or Task Manager.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() && this.page == Page::System {
+                this.model.update(cx, |m, cx| m.refresh_launch_at_login(cx));
+            }
+        })
+        .detach();
         let (session, tailscale_session) = (model.read(cx).runtime.session, model.read(cx).tailscale.session);
         let connections = cx.new(|cx| ConnectionsView::new(model.clone(), session, None, window, cx));
         let logs = cx.new(|cx| LogsView::new(model.clone(), session, None, window, cx));
@@ -272,6 +279,9 @@ impl MainView {
         if self.page == page { return; }
         if page == Page::Core {
             self.model.update(cx, |m, cx| m.refresh_work_dir(cx));
+        }
+        if page == Page::System {
+            self.model.update(cx, |m, cx| m.refresh_launch_at_login(cx));
         }
         window.blur(cx);
         self.page = page;

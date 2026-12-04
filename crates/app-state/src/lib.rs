@@ -5,11 +5,15 @@ pub mod events;
 pub mod format;
 pub mod helper;
 pub mod installer;
+#[cfg(any(target_os = "macos", windows))]
+pub mod launch_at_login;
 pub mod last_panic;
 pub mod paths;
 pub mod process;
 pub mod profiles;
 pub mod proxy_switch;
+#[cfg(windows)]
+mod registry;
 pub mod remote;
 pub mod subscription;
 pub mod tray;

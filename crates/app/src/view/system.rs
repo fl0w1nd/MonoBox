@@ -13,14 +13,14 @@ use gpui_kit::{
 use super::details::{self, Details, log_dir};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    Segmented, TactileSwitch, action_button, danger_button, down_color, halo_dot, primary_button, section_header,
+    Segmented, TactileSwitch, action_button, amber_color, danger_button, down_color, halo_dot, primary_button, section_header,
     setting_card, setting_row, sky_color, teal_color,
 };
 use crate::assets::AppIcon;
 use crate::model::{HelperAction, InstallKind, Model};
 
 pub fn system(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> AnyElement {
-    let page = v_flex().gap_4().child(helper(model, m, theme, cx)).child(menu_bar(model, m, theme));
+    let page = v_flex().gap_4().child(helper(model, m, theme, cx)).child(startup(model, m, theme)).child(menu_bar(model, m, theme));
     #[cfg(windows)]
     let page = page.child(context_menu(model, m, theme));
     page.child(logs(model, m, theme, cx)).into_any_element()
@@ -42,6 +42,24 @@ fn context_menu(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEle
         .aria_label("右键菜单")
         .child(section_header(AppIcon::Send, sky_color(), "右键菜单", None))
         .child(setting_row(app_state::taildrop_menu::VERB, taildrop, theme))
+}
+
+fn startup(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
+    let model = model.clone();
+    let toggle = TactileSwitch::new("launch-at-login")
+        .checked(m.launch_at_login == Some(true))
+        .disabled(m.launch_at_login.is_none())
+        .accessibility_label("登录时启动")
+        .on_click(move |on: &bool, _, cx| {
+            let on = *on;
+            model.update(cx, |m, cx| m.set_launch_at_login(on, cx));
+        });
+    setting_card(theme)
+        .id("startup")
+        .role(Role::Group)
+        .aria_label("启动")
+        .child(section_header(AppIcon::Power, amber_color(), "启动", None))
+        .child(setting_row("登录时启动", toggle, theme))
 }
 
 const MENU_BAR_RATES: [(MenuBarRate, &str); 3] =
