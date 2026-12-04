@@ -1,30 +1,3 @@
-//! Core lifecycle owned by helperd.
-//!
-//! One actor task owns the sing-box child and pursues a desired state: the GUI's two switches
-//! (saved in `helper-settings.json`), the latest config the GUI sent (kept in memory only) and
-//! whether the owner is present. An Apply changes the desired state and returns once accepted; the
-//! outcome is published in [`Status`]. StopCore (the GUI quitting) saves both switches off.
-//!
-//! After every command that changes the desired state the actor reconciles: both switches off or
-//! the owner away stops the core; otherwise, with a GUI session open
-//! ([`Handle::open_gui_session`]), the latest config runs with its overrides and the tun switch,
-//! started or replacing a core that runs anything else. Sessions only gate starting: closing them
-//! leaves the core and a start in progress alone. Commands keep being handled during a start; one
-//! that changes the target ends the start, and the next command waits until the actor reconciled
-//! to the new target. Every process start gets a new invocation ID.
-//!
-//! A start that fails (config, `sing-box check`, spawn, readiness) stops the running core, turns
-//! both switches off and leaves `Failed`; so does the running core exiting on its own. Nothing
-//! brings the core back on its own afterwards. `Failed` and its errors are acknowledged by
-//! [`Handle::reset_failed`], by saving both switches off (an Apply, StopCore, clearing the working
-//! directory), or by trying a start; a start a command then ends settles to the running core or
-//! `Stopped`, not back to the earlier failure.
-//!
-//! Every config also gets the GUI's overrides (see `singbox_config`): the system proxy inbound and
-//! the `api` service, each on the port the GUI prefers or the next free one up (a port the
-//! replaced core holds counts as free: it lets go before the new one binds). The ports in use are
-//! in the status.
-
 use std::future::Future;
 use std::net::{Ipv4Addr, TcpListener};
 use std::sync::Arc;
@@ -43,13 +16,10 @@ use tokio::time::{Instant, sleep, sleep_until};
 use crate::events::NotRestored;
 use crate::state_file::{JsonFile, SaveError};
 
-/// How a core process ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExitInfo {
     pub code: Option<i32>,
     pub signal: Option<i32>,
-    /// Last lines of the core's output, or its Go crash report from the header on: startup errors
-    /// and crashes never reach the API.
     pub process_output_excerpt: String,
 }
 
@@ -59,14 +29,11 @@ pub struct ApiEndpoint {
     pub secret: String,
 }
 
-/// Starts sing-box. The real one runs the pinned binary; tests use a fake.
 pub trait CoreLauncher: Send + Sync + 'static {
     type Process: CoreProcess;
-    /// `sing-box check` on the runtime config. Once `stop` resolves, the check ends early; the
-    /// future resolves only after its process has exited.
+    /// Must not resolve after `stop` fires until the check process has exited.
     fn check(&self, runtime_config: &str, stop: oneshot::Receiver<()>) -> impl Future<Output = Result<(), String>> + Send;
     fn spawn(&self, runtime_config: &str) -> impl Future<Output = Result<Self::Process, String>> + Send;
-    /// Authenticated call to the core's API (GetVersion); returns the core version.
     fn probe(&self, endpoint: &ApiEndpoint) -> impl Future<Output = Result<String, String>> + Send;
 }
 
@@ -78,26 +45,20 @@ pub trait CoreProcess: Send + 'static {
     fn kill(&mut self);
 }
 
-/// Called before the core goes away and after it went away unexpectedly, so helperd restores the
-/// system proxy while the proxy port is still served when possible; again for the last process on
-/// a StopCore with none running. `invocation_id` identifies the process going down; a later start
-/// always has a higher one.
+/// Called before a planned stop and after an unexpected exit, so system settings can be restored
+/// while the proxy port is still served when possible.
 pub trait Hooks: Send + 'static {
-    /// Puts back what follows the invocation going down; returns the settings it failed to.
     fn core_going_down(&mut self, reason: DownReason, invocation_id: u64) -> Vec<NotRestored>;
 
-    /// Each status as it is published, in order.
     fn published(&self, _: &Status) {}
 }
 
-/// None: nothing in the system follows the core.
 impl Hooks for () {
     fn core_going_down(&mut self, _: DownReason, _: u64) -> Vec<NotRestored> {
         Vec::new()
     }
 }
 
-/// Both, in order.
 impl<A: Hooks, B: Hooks> Hooks for (A, B) {
     fn core_going_down(&mut self, reason: DownReason, invocation_id: u64) -> Vec<NotRestored> {
         let mut not_restored = self.0.core_going_down(reason, invocation_id);
@@ -111,15 +72,12 @@ impl<A: Hooks, B: Hooks> Hooks for (A, B) {
     }
 }
 
-/// How a StopCore ended: the status once the core is down, and what the hooks that ran for it
-/// failed to put back.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stopped {
     pub status: Status,
     pub not_restored: Vec<NotRestored>,
 }
 
-/// Why a process goes down. `Replace`: another process follows at once; the others end it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DownReason {
     Stop,
@@ -157,11 +115,9 @@ pub enum CoreState {
     Failed,
 }
 
-/// The GUI's switches; the core runs while either is on. Saved in `helper-settings.json`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Switches {
     pub enable_system_proxy: bool,
-    /// The runtime config has a tun inbound.
     pub enable_tun_mode: bool,
 }
 
@@ -176,34 +132,20 @@ impl Switches {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
     pub state: CoreState,
-    /// The target: set by every Apply with a switch; both off after a failed start or a crash.
     pub desired_switches: Switches,
-    /// Increases each time the switches are saved (an Apply with a switch, StopCore, clearing the
-    /// working directory), which also retries settings that failed to apply.
     pub switch_request_count: u64,
-    /// Increases with every process start; results tagged with an older one are stale.
     pub invocation_id: u64,
-    /// The process whose API answered: set on entering `Running`, kept while a replacement config
-    /// is checked, cleared once the process is gone.
     pub running: Option<RunningCore>,
-    /// How the current invocation ended; cleared when acknowledged or a start is tried.
     pub last_exit: Option<ExitInfo>,
-    /// What went wrong, in the words of whatever failed; set exactly while `Failed`.
     pub last_error: Option<String>,
-    /// Why the current invocation is `Failed`; set exactly while `Failed`.
     pub failure_reason: Option<FailureReason>,
 }
 
-/// Why the core is `Failed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureReason {
-    /// The config could not be prepared to run.
     ConfigInvalid,
-    /// `sing-box check` rejected the config.
     ConfigCheckFailed,
-    /// The process did not start or did not become ready.
     StartFailed,
-    /// The running core exited on its own.
     ExitedUnexpectedly,
 }
 
@@ -212,11 +154,8 @@ pub struct RunningCore {
     pub endpoint: ApiEndpoint,
     pub core_version: String,
     pub pid: u32,
-    /// The overrides with the ports bound.
     pub overrides: Overrides,
-    /// Its tun inbound, if it has one.
     pub tun: Option<TunFacts>,
-    /// [`Run::profile_id`] of the config it runs.
     pub profile_id: String,
 }
 
@@ -230,7 +169,6 @@ pub enum Error {
     Disconnected,
 }
 
-/// Why a start failed; published in `Status.last_error`.
 #[derive(Debug, thiserror::Error)]
 enum Failure {
     #[error("{0}")]
@@ -251,28 +189,22 @@ impl Failure {
     }
 }
 
-/// A config and the overrides it runs with, ports as preferred.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Run {
-    /// sing-box JSON.
     pub config_json: String,
     pub overrides: Overrides,
-    /// The GUI's identifier of the profile the config was read from; opaque here. A config that
-    /// differs only in it is another config.
+    /// Opaque GUI profile identifier; differing only in this still counts as a different config.
     pub profile_id: String,
 }
 
-/// What an Apply changes; a field left `None` keeps its value.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ApplyRequest {
     pub enable_system_proxy: Option<bool>,
     pub enable_tun_mode: Option<bool>,
-    /// Becomes the latest config.
     pub config: Option<Run>,
 }
 
 impl ApplyRequest {
-    /// Both switches off, the config kept.
     const SWITCHES_OFF: Self = Self { enable_system_proxy: Some(false), enable_tun_mode: Some(false), config: None };
 
     fn sets_switches(&self) -> bool {
@@ -283,14 +215,10 @@ impl ApplyRequest {
 enum Command {
     Apply { request: ApplyRequest, reply: oneshot::Sender<Result<(), Error>> },
     ResetFailed { reply: oneshot::Sender<Status> },
-    /// Saves both switches off and stops the core (the GUI quitting).
     StopCore { reply: oneshot::Sender<Result<Stopped, Error>> },
-    /// Whether the owner is present: at the console on macOS, in an active session on Windows.
     UserSessionActive(bool),
     Shutdown { reply: oneshot::Sender<()> },
-    /// The working directory's size.
     WorkDirSize { reply: oneshot::Sender<Result<u64, Error>> },
-    /// Both switches off, the core down, then the working directory emptied.
     ClearWorkDir { reply: oneshot::Sender<Result<u64, Error>> },
 }
 
@@ -302,7 +230,6 @@ pub struct Handle {
     sessions: Arc<AtomicUsize>,
 }
 
-/// A GUI attached to helperd; dropping it detaches. See [`Handle::open_gui_session`].
 pub struct GuiSession {
     sessions: Arc<AtomicUsize>,
 }
@@ -314,52 +241,38 @@ impl Drop for GuiSession {
 }
 
 impl Handle {
-    /// Attaches a GUI. A core starts only while one is attached; attaching starts nothing and
-    /// dropping the last one leaves the core running.
+    /// Gates starting a core; opening starts nothing and dropping the last session leaves a
+    /// running core alone.
     pub fn open_gui_session(&self) -> GuiSession {
         self.sessions.fetch_add(1, Ordering::SeqCst);
         GuiSession { sessions: Arc::clone(&self.sessions) }
     }
 
-    /// Whether the owner is present. Leaving stops the core and keeps the switches; returning with
-    /// a session open starts the latest config. Present until told otherwise.
     pub async fn set_user_session_active(&self, user_session_active: bool) -> Result<(), Error> {
         self.tx.send(Command::UserSessionActive(user_session_active)).await.map_err(|_| Error::Disconnected)
     }
 
-    /// Saves both switches off and stops the core, for the GUI quitting. Resolves once the core is
-    /// down and the hooks ran, for the last core when none was running. A start in progress ends.
-    /// [`Error::StateWriteFailed`] when the switches cannot be saved; then nothing changes.
     pub async fn stop_core(&self) -> Result<Stopped, Error> {
         self.call(|reply| Command::StopCore { reply }).await?
     }
 
-    /// Changes the desired state and resolves once it is accepted: switches saved, config kept.
-    /// The core follows afterwards (see the module docs). [`Error::StateWriteFailed`] when the
-    /// switches cannot be saved; then nothing changes.
     pub async fn apply(&self, request: ApplyRequest) -> Result<(), Error> {
         self.call(|reply| Command::Apply { request, reply }).await?
     }
 
-    /// Acknowledges the failure without changing the running core, a start in progress, or the
-    /// switches.
     pub async fn reset_failed(&self) -> Result<Status, Error> {
         self.call(|reply| Command::ResetFailed { reply }).await
     }
 
-    /// The bytes in the core's working directory (its cache file and whatever else it keeps).
     pub async fn work_dir_size(&self) -> Result<u64, Error> {
         self.call(|reply| Command::WorkDirSize { reply }).await?
     }
 
-    /// Turns both switches off, stops the core and empties its working directory, returning the
-    /// size after. [`Error::StateWriteFailed`] when the switches cannot be saved; then nothing
-    /// changes. A start in progress ends.
     pub async fn clear_working_directory_contents(&self) -> Result<u64, Error> {
         self.call(|reply| Command::ClearWorkDir { reply }).await?
     }
 
-    /// Stops the core but keeps the switches (helperd exiting). A start in progress ends.
+    /// Stops the core without changing the saved switches.
     pub async fn shutdown(&self) {
         let _ = self.call(|reply| Command::Shutdown { reply }).await;
     }
@@ -379,18 +292,15 @@ impl Handle {
     }
 }
 
-/// A core process and what it runs.
 struct Running<P> {
     process: P,
     run: Run,
     tun: bool,
 }
 
-/// How a start ended.
 enum Outcome {
     Running,
     Failed,
-    /// The target changed or helperd is closing; the actor reconciles again.
     Interrupted,
 }
 
@@ -400,36 +310,23 @@ pub struct Supervisor<L: CoreLauncher, H> {
     policy: Policy,
     desired_switches: Switches,
     settings_file: JsonFile<Switches>,
-    /// The latest config accepted; none until the GUI sends one.
     config: Option<Run>,
-    /// The owner is present; see [`Handle::set_user_session_active`].
     user_session_active: bool,
-    /// GUI sessions open, counted by the handles.
     sessions: Arc<AtomicUsize>,
-    /// The core's working directory; its cache file is pinned in it.
     work_dir: std::path::PathBuf,
     rx: mpsc::Receiver<Command>,
     status: watch::Sender<Status>,
     running: Option<Running<L::Process>>,
-    /// The last start or the running core failed, and no start was tried nor the failure
-    /// acknowledged since.
     failed: bool,
-    /// StopCore calls answered once the core is down.
     stop_core_replies: Vec<oneshot::Sender<Result<Stopped, Error>>>,
-    /// What the hooks failed to put back the last time they ran.
     not_restored: Vec<NotRestored>,
-    /// The working directory clear done and answered once the core is down.
     clear_work_dir_reply: Option<oneshot::Sender<Result<u64, Error>>>,
-    /// The hooks ran since the first StopCore not answered yet arrived.
     down_since_stop_core: bool,
-    /// Shutdown arrived (or every handle is gone).
     closing: bool,
     closed: Option<oneshot::Sender<()>>,
 }
 
 impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
-    /// `state_dir` holds `helper-settings.json`; `work_dir` is the core's, where its cache file is
-    /// pinned.
     pub fn spawn(launcher: L, hooks: H, policy: Policy, state_dir: &std::path::Path, work_dir: std::path::PathBuf) -> Handle {
         let settings_file = JsonFile::new(state_dir.join("helper-settings.json"));
         let desired_switches = settings_file
@@ -505,7 +402,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         }
     }
 
-    /// Handles a command; whether it may have changed the desired state.
     fn handle(&mut self, command: Command) -> bool {
         match command {
             Command::Apply { request, reply } => {
@@ -557,9 +453,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         }
     }
 
-    /// Takes an Apply into the desired state. Saving the switches comes first; when it fails with
-    /// the file unchanged, nothing changes. Saved but not synced, they are taken as the file has
-    /// them.
+    /// Saves switches first; `Unsynced` still takes effect because the file already changed.
     fn accept(&mut self, request: ApplyRequest) -> Result<(), Error> {
         if request.sets_switches() {
             let desired_switches = Switches {
@@ -589,17 +483,14 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         Ok(())
     }
 
-    /// Whether the desired state has a core running `run` with the tun switch `tun`.
     fn pursues(&self, run: &Run, tun: bool) -> bool {
         self.wants_core() && self.desired_switches.enable_tun_mode == tun && self.config.as_ref() == Some(run)
     }
 
-    /// Whether the desired state has a core running at all.
     fn wants_core(&self) -> bool {
         self.desired_switches.any() && self.user_session_active && !self.closing
     }
 
-    /// Brings the core to the desired state. A start interrupted by a newer target starts over.
     async fn reconcile(&mut self) {
         let mut stopped = None;
         while !self.closing {
@@ -643,8 +534,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         }
     }
 
-    /// Running with a core, else Failed after an unacknowledged failure, else Stopped; published
-    /// with the exit of the core `stopped` here, and only when something changed.
     fn settle(&self, stopped: Option<ExitInfo>) {
         let state = match (&self.running, self.failed) {
             (Some(_), _) => CoreState::Running,
@@ -663,7 +552,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         });
     }
 
-    /// Acknowledges a failure; a start in progress keeps its state.
     fn reset_failed(&mut self) {
         self.failed = false;
         self.set(|s| {
@@ -682,7 +570,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         Ok(0)
     }
 
-    /// A command that arrived during a start of `run`: handled, and whether it ends the start.
     fn interrupts(&mut self, command: Option<Command>, run: &Run, tun: bool) -> bool {
         match command {
             Some(command) => {
@@ -699,7 +586,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         if self.closing { DownReason::Shutdown } else { DownReason::Stop }
     }
 
-    /// Check → (stop the old core) → spawn → wait until the API answers.
     async fn start(&mut self, run: Run, tun: bool) -> Outcome {
         let runtime = match self.prepare(&run, tun) {
             Ok(runtime) => runtime,
@@ -774,8 +660,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         self.launch(runtime, run, tun).await
     }
 
-    /// The runtime config: `run.overrides` with its ports bound and a secret if it has none, and a
-    /// tun inbound if `tun`.
     fn prepare(&self, run: &Run, tun: bool) -> Result<Prepared, Failure> {
         let config = Config::parse(&run.config_json).map_err(|e| Failure::Config(e.to_string()))?;
         let preferred = &run.overrides;
@@ -807,7 +691,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         Ok(Prepared { config: output.config.to_json(), endpoint, tun: report.facts.tun, overrides })
     }
 
-    /// Spawns and waits for readiness; a command changing the target ends it first.
     async fn launch(&mut self, runtime: Prepared, run: Run, tun: bool) -> Outcome {
         let invocation_id = self.status.borrow().invocation_id + 1;
         self.set(|s| {
@@ -879,7 +762,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         Outcome::Running
     }
 
-    /// A start failed: the running core, if any, stops, then [`Self::fail`].
     async fn fail_start(&mut self, error: Failure, exit: Option<ExitInfo>) -> Outcome {
         tracing::warn!(%error, "start failed");
         self.stop_core(DownReason::Stop).await;
@@ -887,7 +769,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         Outcome::Failed
     }
 
-    /// The running core exited on its own: it stays down, and nothing starts it again.
     fn exited(&mut self, exit: ExitInfo) {
         self.running.take();
         self.down(DownReason::Exited);
@@ -895,8 +776,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         self.fail(exit_reason(&exit), Some(exit), FailureReason::ExitedUnexpectedly);
     }
 
-    /// With no core left: both switches off, saved (off in memory even when saving fails), and
-    /// published with `Failed` and no running core in one update.
     fn fail(&mut self, error: String, exit: Option<ExitInfo>, reason: FailureReason) {
         self.failed = true;
         self.desired_switches = Switches::OFF;
@@ -913,8 +792,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         });
     }
 
-    /// Stops the running core, if any, and returns its exit; `Stopping` while it exits, except when
-    /// replaced. The caller publishes that it is gone with the state that follows.
     async fn stop_core(&mut self, reason: DownReason) -> Option<ExitInfo> {
         let mut running = self.running.take()?;
         self.down(reason);
@@ -962,7 +839,6 @@ async fn wait_for<P: CoreProcess>(running: &mut Option<Running<P>>) -> ExitInfo 
         None => std::future::pending().await,
     }
 }
-/// SIGTERM, then SIGKILL after `timeout`; always reaps.
 async fn terminate<P: CoreProcess>(process: &mut P, timeout: Duration) -> ExitInfo {
     process.terminate();
     match tokio::time::timeout(timeout, process.wait()).await {
@@ -975,8 +851,6 @@ async fn terminate<P: CoreProcess>(process: &mut P, timeout: Duration) -> ExitIn
     }
 }
 
-/// How the core ended. Its output excerpt stays in [`ExitInfo`]; after a crash it is mostly
-/// ordinary log.
 fn exit_reason(exit: &ExitInfo) -> String {
     match (exit.code, exit.signal) {
         (_, Some(signal)) => format!("the core was killed by signal {signal}"),
@@ -985,8 +859,6 @@ fn exit_reason(exit: &ExitInfo) -> String {
     }
 }
 
-/// A core that died while starting: how, and its last words, which name the cause
-/// (`FATAL[0000] start service: … address already in use`).
 fn start_error(exit: &ExitInfo) -> String {
     let how = exit_reason(exit);
     match exit.process_output_excerpt.lines().map(str::trim).rfind(|line| !line.is_empty()) {
@@ -999,9 +871,6 @@ fn or(port: u16, default: u16) -> u16 {
     if port == 0 { default } else { port }
 }
 
-/// `preferred`, or the first port above it that is not `taken` and was free a moment ago (see
-/// [`port_is_free`]); `held` tells whether the replaced core listens on a port, on every interface
-/// or on 127.0.0.1. The core may still lose the race to bind it; that shows up as a start failure.
 fn next_free(preferred: u16, lan: bool, taken: &[u16], held: impl Fn(u16) -> Option<bool>, interfaces: &[Ipv4Addr]) -> Result<u16, Failure> {
     let port = (preferred..=u16::MAX)
         .find(|port| !taken.contains(port) && port_is_free(*port, lan, held(*port), interfaces))
@@ -1012,11 +881,8 @@ fn next_free(preferred: u16, lan: bool, taken: &[u16], held: impl Fn(u16) -> Opt
     Ok(port)
 }
 
-/// Whether `port` could be bound a moment ago where the core would listen: on 127.0.0.1, or with
-/// `lan` on every interface and on each of `interfaces`, since a listener on one address can share
-/// the port with one on every interface. The address the replaced core listens on (`held`: every
-/// interface, or 127.0.0.1) is not tried; it gives it up first. An interface address gone since it
-/// was listed is not tried either.
+/// With `lan`, probes both wildcard and each interface address because a specific-address listener
+/// can coexist with wildcard. Skips the address `held` by the replaced core (released before bind).
 fn port_is_free(port: u16, lan: bool, held: Option<bool>, interfaces: &[Ipv4Addr]) -> bool {
     let mut addresses = if lan { [&[Ipv4Addr::UNSPECIFIED][..], interfaces].concat() } else { vec![Ipv4Addr::LOCALHOST] };
     if let Some(held_lan) = held {
@@ -1029,7 +895,6 @@ fn port_is_free(port: u16, lan: bool, held: Option<bool>, interfaces: &[Ipv4Addr
     })
 }
 
-/// The IPv4 addresses of every interface, loopback included.
 fn interface_addresses() -> Result<Vec<Ipv4Addr>, Failure> {
     let interfaces = if_addrs::get_if_addrs().map_err(|e| Failure::Start(format!("listing the interface addresses: {e}")))?;
     Ok(interfaces
@@ -1041,14 +906,12 @@ fn interface_addresses() -> Result<Vec<Ipv4Addr>, Failure> {
         .collect())
 }
 
-/// A secret for the `api` service: 24 random bytes in hex.
 pub fn random_secret() -> Result<String, getrandom::Error> {
     let mut bytes = [0u8; 24];
     getrandom::fill(&mut bytes)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// The bytes of the files under `dir`; none if it does not exist.
 fn dir_size(dir: &std::path::Path) -> std::io::Result<u64> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -1064,7 +927,6 @@ fn dir_size(dir: &std::path::Path) -> std::io::Result<u64> {
     Ok(size)
 }
 
-/// Removes everything in `dir`, keeping `dir` itself (and its permissions).
 fn empty_dir(dir: &std::path::Path) -> std::io::Result<()> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -1136,7 +998,6 @@ mod tests {
 pub(crate) mod testing {
     use super::{ApiEndpoint, CoreState, Overrides, RunningCore, Status, Switches};
 
-    /// A status with a running process whose proxy port is `port`, or with none.
     pub fn status(state: CoreState, invocation_id: u64, port: Option<u16>) -> Status {
         Status {
             state,

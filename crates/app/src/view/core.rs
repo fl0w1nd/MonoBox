@@ -1,6 +1,3 @@
-//! The core page: the sing-box version, the size of its working directory, and the directory
-//! with the button that clears it.
-
 use app_state::{format, installer};
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::dialog::DialogEntrance;
@@ -33,7 +30,6 @@ fn value(text: impl Into<gpui_kit::SharedString>, muted: bool, theme: &Theme) ->
 
 fn info(m: &Model, theme: &Theme) -> impl IntoElement {
     let installed = m.core_version();
-    // Without a helper connection, show the bundled core's version.
     let version = match (&installed, &m.bundled_core_version) {
         (Some(v), _) => value(v.clone(), false, theme),
         (None, Some(v)) if !m.connected() => value(format!("{v}（内置）"), false, theme),

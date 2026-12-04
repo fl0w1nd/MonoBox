@@ -1,5 +1,3 @@
-//! WinINet's per-user LAN and RAS connection settings.
-
 use std::io;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};

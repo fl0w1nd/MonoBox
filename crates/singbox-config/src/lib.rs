@@ -1,7 +1,3 @@
-//! The sing-box config as helperd and the GUI handle it: the parts that get rewritten before a
-//! profile runs are modeled as serde structs, everything else passes through unchanged in the
-//! `rest` maps. [`rewrite::apply`] turns a profile into the config the core runs.
-
 mod check;
 mod config;
 pub mod outline;

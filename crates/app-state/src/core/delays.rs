@@ -8,16 +8,12 @@ use std::collections::HashMap;
 
 #[derive(Debug, Default)]
 pub struct Delays {
-    /// Milliseconds, by outbound tag.
     known: HashMap<String, u32>,
-    /// When the last manual test of each outbound started, in Unix seconds: results from before
-    /// it are the old ones, still in the core's history while the test runs.
+    /// Unix seconds when the last manual test started; older core history entries are ignored.
     tested_at: HashMap<String, i64>,
 }
 
 impl Delays {
-    /// Takes what the core reports for `tag` (`delay` 0 when it has nothing, `time` in Unix
-    /// seconds) and returns the delay to show.
     pub fn observe(&mut self, tag: &str, delay: i32, time: i64) -> Option<u32> {
         let fresh = self.tested_at.get(tag).is_none_or(|&since| time >= since);
         if delay > 0 && fresh {
@@ -26,7 +22,6 @@ impl Delays {
         self.known.get(tag).copied()
     }
 
-    /// A manual test of `tags` started at `now` (Unix seconds): forget what they showed.
     pub fn retest(&mut self, tags: impl IntoIterator<Item = String>, now: i64) {
         for tag in tags {
             self.known.remove(&tag);

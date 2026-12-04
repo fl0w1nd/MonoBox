@@ -1,42 +1,24 @@
-//! The tray menu as data: each row's text, state and marks, and what clicking it does. The app
-//! mirrors it into the native menu, rebuilding that only when [`same_shape`] says the rows
-//! changed, and updating texts and marks in place otherwise. Also the text beside the macOS menu
-//! bar icon and the terminal proxy command.
-
 use crate::core::{SessionId, Snapshot, Traffic};
 use crate::format;
 use crate::helper::Health;
 use crate::profiles::{MenuBarRate, Profile, ProfileId};
 
-/// What the menu is made from.
 pub struct Input<'a> {
-    /// The status, as the sidebar says it.
     pub status: &'a str,
     pub health: Health,
-    /// The installed core's version.
     pub version: Option<&'a str>,
-    /// helperd is connected: the switches can change.
     pub can_switch: bool,
     pub system_proxy: bool,
-    /// The system proxy's problems in a few words ([`crate::events::Problems::note`]).
     pub system_proxy_note: Option<&'static str>,
     pub tun: bool,
-    /// The tun switch's problems in a few words.
     pub tun_note: Option<&'static str>,
-    /// Modes and groups of the running core; empty while none runs.
     pub runtime: &'a Snapshot,
-    /// The running core's latest traffic sample, of the session `runtime` is from.
     pub traffic: Option<&'a Traffic>,
     pub profiles: &'a [Profile],
-    /// No core is up or on its way: picking a profile selects it without replacing a core.
     pub can_switch_profile: bool,
     pub selected_profile_id: ProfileId,
-    /// The profile the running core runs, while a process is up (also while a replacement is
-    /// checked); the menu's runtime data is its.
     pub running_profile_id: Option<ProfileId>,
-    /// The running core's local proxy port; `None` while no core runs.
     pub proxy_port: Option<u16>,
-    /// Group rows show their selected node.
     pub group_selection: bool,
 }
 
@@ -45,27 +27,22 @@ pub enum Entry {
     Separator,
     Header(Header),
     Item(Item),
-    /// An on-off row; `checked` is always `Some`.
     Switch(Item),
-    /// One of several options, all in the row.
     Choice(Choice),
     Submenu(Submenu),
 }
 
-/// The status, the core's version and the running core's figures; clicking opens the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header {
     pub status: String,
     pub health: Health,
     pub version: Option<String>,
-    /// `None` while no core runs.
     pub stats: Option<Vec<(Stat, String)>>,
     pub action: Action,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stat {
-    /// Bytes per second.
     Upload,
     Download,
     Connections,
@@ -83,12 +60,9 @@ impl Stat {
     }
 }
 
-/// A symbol before a row's label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
-    /// A group the user picks in.
     Selector,
-    /// A group that picks on its own.
     Automatic,
     UrlTest,
     SystemProxy,
@@ -107,14 +81,10 @@ pub enum Icon {
 pub struct Item {
     pub label: String,
     pub icon: Option<Icon>,
-    /// A delay, right-aligned after the label.
     pub delay: Option<u32>,
-    /// A count or state at the trailing edge.
     pub badge: Option<String>,
     pub enabled: bool,
-    /// `Some` for a row with a check mark.
     pub checked: Option<bool>,
-    /// `None`: not clickable.
     pub action: Option<Action>,
 }
 
@@ -122,7 +92,6 @@ pub struct Item {
 pub struct Choice {
     pub label: String,
     pub icon: Option<Icon>,
-    /// Each option and what picking it does.
     pub options: Vec<(String, Action)>,
     pub selected: Option<usize>,
 }
@@ -131,13 +100,11 @@ pub struct Choice {
 pub struct Submenu {
     pub label: String,
     pub icon: Option<Icon>,
-    /// The current choice inside, at the trailing edge.
     pub value: Option<String>,
     pub enabled: bool,
     pub entries: Vec<Entry>,
 }
 
-/// A page of the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Logs,
@@ -148,13 +115,11 @@ pub enum Page {
 pub enum Action {
     SystemProxy(bool),
     Tun(bool),
-    /// Commands to the core session the menu was made from.
     Mode { session: Option<SessionId>, mode: String },
     Select { session: Option<SessionId>, group: String, item: String },
     UrlTest { session: Option<SessionId>, group: String },
     Profile(ProfileId),
     CloseConnections { session: Option<SessionId> },
-    /// Copies [`proxy_command`] for this port.
     CopyProxyCommand(u16),
     ShowWindow,
     ShowPage(Page),
@@ -187,9 +152,6 @@ fn button(label: impl Into<String>, enabled: bool, action: Action) -> Item {
     Item::new(label, enabled, Some(action))
 }
 
-/// From top to bottom: the header (opens the window); the outbound groups; the switches, modes,
-/// proxy command and closing connections; profiles, logs and about; the main window and quitting.
-/// Figures, groups, modes and the connection count appear while the running core reports them.
 pub fn menu(input: &Input) -> Vec<Entry> {
     let runtime = input.runtime;
     let session = runtime.session;
@@ -272,7 +234,6 @@ pub fn menu(input: &Input) -> Vec<Entry> {
     entries
 }
 
-/// The rates, connections and memory.
 fn stats(traffic: &Traffic) -> Vec<(Stat, String)> {
     vec![
         (Stat::Upload, format::rate(traffic.up)),
@@ -282,9 +243,7 @@ fn stats(traffic: &Traffic) -> Vec<(Stat, String)> {
     ]
 }
 
-/// The same rows of the same kinds, submenus included: the native menu can be updated in place.
-/// Texts, marks, states and actions may differ; whether a row has a trailing count or value may
-/// not.
+/// Whether the native menu can be updated in place without rebuilding.
 pub fn same_shape(a: &[Entry], b: &[Entry]) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|pair| match pair {
@@ -298,9 +257,6 @@ pub fn same_shape(a: &[Entry], b: &[Entry]) -> bool {
         })
 }
 
-/// The tray icon: the logo bright while the core runs, dimmed otherwise, and marked while
-/// something needs the user: the core failed, helperd is unreachable or another build, or a
-/// switch has a problem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IconState {
     pub running: bool,
@@ -313,7 +269,6 @@ impl IconState {
     }
 }
 
-/// The lines beside the menu bar icon; `None`: the icon alone (also while no core runs).
 pub fn menu_bar_lines(mode: MenuBarRate, traffic: Option<&Traffic>) -> Option<Vec<String>> {
     let traffic = traffic?;
     match mode {
@@ -329,17 +284,14 @@ pub const WIDEST_RATE: &str = "8888 MB/s";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shell {
-    /// sh, bash, zsh.
     Posix,
     PowerShell,
 }
 
 impl Shell {
-    /// zsh on macOS, PowerShell on Windows.
     pub const CURRENT: Self = if cfg!(windows) { Self::PowerShell } else { Self::Posix };
 }
 
-/// Sets the proxy variables to the local mixed inbound on `port`.
 pub fn proxy_command(shell: Shell, port: u16) -> String {
     let http = format!("http://127.0.0.1:{port}");
     let socks = format!("socks5://127.0.0.1:{port}");
@@ -349,7 +301,6 @@ pub fn proxy_command(shell: Shell, port: u16) -> String {
     }
 }
 
-/// A rectangle on the screen, in one unit throughout.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
     pub x: f32,
@@ -358,10 +309,6 @@ pub struct Rect {
     pub height: f32,
 }
 
-/// The top left corner of a pop-up menu `width` × `height` opened by a click at `pointer`: right
-/// of the pointer where the menu fits in `area`, otherwise left of it; below it where it fits,
-/// otherwise above it. Fitting on neither side, it opens on the side with more room and is moved
-/// inside `area`, its top left corner kept inside when the menu is larger.
 pub fn popup_origin(pointer: (f32, f32), width: f32, height: f32, area: Rect) -> (f32, f32) {
     let place = |at: f32, length: f32, start: f32, extent: f32| {
         let end = start + extent;
@@ -372,27 +319,19 @@ pub fn popup_origin(pointer: (f32, f32), width: f32, height: f32, area: Rect) ->
     (place(pointer.0, width, area.x, area.width), place(pointer.1, height, area.y, area.height))
 }
 
-/// The side of the menu a submenu opens on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     Left,
     Right,
 }
 
-/// A pop-up menu with room for one submenu beside it, in one window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cascade {
     pub window: Rect,
-    /// The menu's top left corner inside the window.
     pub menu: (f32, f32),
     pub side: Side,
 }
 
-/// The window of a menu `menu` (width, height) opened by a click at `pointer`, with room for a
-/// submenu up to `submenu` (width, height) and `margin` on every side. The menu sits where
-/// [`popup_origin`] puts it; a submenu opens on its right where it fits in `area`, otherwise on its
-/// left, otherwise on the side with more room. The window's content, the menu and the tallest
-/// submenu, grows away from the pointer and stays inside `area`; heights are cut to `area`'s.
 pub fn cascade(pointer: (f32, f32), menu: (f32, f32), submenu: (f32, f32), margin: f32, area: Rect) -> Cascade {
     let (menu_width, menu_height) = (menu.0, menu.1.min(area.height));
     let submenu_width = submenu.0;

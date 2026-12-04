@@ -1,12 +1,3 @@
-//! The Windows tray menu: one transparent pop-up window at the pointer that holds the menu and,
-//! on the side with room, the open submenu beside it. The rows are the macOS menu's. The header is
-//! a card of the status and the running core's figures; the switches and the modes are rows of
-//! controls that keep the menu open. A submenu opens while the pointer is on its row, or on a
-//! click; it closes when the pointer reaches another row of the menu, or [`CLOSE_DELAY`] after
-//! the pointer leaves the submenu or the window without coming back. The menu closes when it loses
-//! activation, on a click outside the panels, on Esc with no submenu open, and after a row that
-//! acts.
-
 use std::time::Duration;
 
 use app_state::core::Grade;
@@ -23,34 +14,24 @@ use crate::assets::AppIcon;
 use crate::model::Model;
 use crate::view::widgets::{Segmented, TactileSwitch, amber_color, tabular};
 
-/// The menu's width.
 const WIDTH: f32 = 320.;
-/// A submenu's width, and the height past which it scrolls.
 const SUBMENU_WIDTH: f32 = 260.;
 const SUBMENU_HEIGHT: f32 = 400.;
-/// The transparent band around the panels that holds their shadows.
+/// Transparent band around the panels that holds their shadows.
 const MARGIN: f32 = 12.;
 const BORDER: f32 = 1.;
 const RADIUS: f32 = 8.;
-/// Around the rows, inside the border.
 const PADDING: f32 = 4.;
 const ROW: f32 = 30.;
-/// The modes, whose control is taller than a row's text.
 const CHOICE_ROW: f32 = 36.;
 const SEPARATOR: f32 = 9.;
-/// The header's status line, and the figures under it.
 const STATUS: f32 = 36.;
 const FIGURES: f32 = 54.;
-/// A row's icon, and the column it sits in.
 const ICON: f32 = 16.;
 const TEXT_SIZE: f32 = 13.;
-/// The trailing text: values, counts, delays.
 const VALUE_SIZE: f32 = 12.;
-/// How long a submenu stays open after the pointer leaves it or the window.
 const CLOSE_DELAY: Duration = Duration::from_millis(180);
 
-/// Opens the menu for a click at `pointer`, in physical pixels; `None` if the window could not
-/// be created.
 pub fn open(model: Entity<Model>, pointer: (i32, i32), cx: &mut App) -> Option<AnyWindowHandle> {
     let anchor = Anchor::at(pointer);
     let m = model.read(cx);
@@ -90,13 +71,10 @@ pub fn open(model: Entity<Model>, pointer: (i32, i32), cx: &mut App) -> Option<A
     Some(handle)
 }
 
-/// Where the menu opens: the click, and the work area and scale of the monitor it was on.
 #[derive(Clone, Copy)]
 struct Anchor {
-    /// Logical pixels.
     pointer: (f32, f32),
     monitor: isize,
-    /// The work area, in logical pixels.
     area: spec::Rect,
     scale: f32,
 }
@@ -113,12 +91,10 @@ impl Anchor {
         }
     }
 
-    /// The window for the menu over `entries` and its tallest submenu.
     fn layout(&self, entries: &[Entry]) -> spec::Cascade {
         spec::cascade(self.pointer, (WIDTH, rows_height(entries)), (SUBMENU_WIDTH, tallest_submenu(entries)), MARGIN, self.area)
     }
 
-    /// `rect` in physical pixels.
     fn physical(&self, rect: spec::Rect) -> (i32, i32, i32, i32) {
         let physical = |length: f32| (length * self.scale).round() as i32;
         (physical(rect.x), physical(rect.y), physical(rect.width), physical(rect.height))
@@ -134,7 +110,6 @@ fn entry_height(entry: &Entry) -> f32 {
     }
 }
 
-/// A panel's height for all of `entries`.
 fn rows_height(entries: &[Entry]) -> f32 {
     entries.iter().map(entry_height).sum::<f32>() + 2. * (PADDING + BORDER)
 }
@@ -143,7 +118,6 @@ fn submenu_height(submenu: &Submenu) -> f32 {
     rows_height(&submenu.entries).min(SUBMENU_HEIGHT)
 }
 
-/// The height of the tallest submenu among `entries`; the window keeps room for it.
 fn tallest_submenu(entries: &[Entry]) -> f32 {
     entries
         .iter()
@@ -160,18 +134,15 @@ fn key(submenu: &Submenu) -> Key {
     (submenu.label.clone(), submenu.icon)
 }
 
-/// The position among `entries` of the enabled submenu with this label and icon.
 fn find(entries: &[Entry], (label, icon): &Key) -> Option<usize> {
     entries.iter().position(|entry| matches!(entry, Entry::Submenu(submenu) if submenu.enabled && submenu.label == *label && submenu.icon == *icon))
 }
 
-/// Picking a node or a profile, copying, closing connections and the window rows close the menu;
-/// a speed test keeps it open to show the delays as they arrive.
+// Keep open during speed tests so delays appear live.
 fn closes(action: &Action) -> bool {
     !matches!(action, Action::UrlTest { .. })
 }
 
-/// Runs `action`, and closes the menu after one that [`closes`] it, or after a row without one.
 fn act(model: &Entity<Model>, action: Option<Action>, window: &mut Window, cx: &mut App) {
     let close = action.as_ref().is_none_or(closes);
     if let Some(action) = action {
@@ -182,7 +153,6 @@ fn act(model: &Entity<Model>, action: Option<Action>, window: &mut Window, cx: &
     }
 }
 
-/// Focus handles for `count` rows, kept across renders.
 fn handles(handles: &mut Vec<FocusHandle>, count: usize, cx: &mut App) {
     handles.truncate(count);
     while handles.len() < count {
@@ -193,11 +163,9 @@ fn handles(handles: &mut Vec<FocusHandle>, count: usize, cx: &mut App) {
 struct Popup {
     model: Entity<Model>,
     entries: Vec<Entry>,
-    /// The open submenu, by its label and icon.
     open: Option<Key>,
     anchor: Anchor,
     layout: spec::Cascade,
-    /// The window's client area, in physical pixels.
     frame: (i32, i32, i32, i32),
     hwnd: isize,
     focus: FocusHandle,
@@ -205,12 +173,10 @@ struct Popup {
     submenu_rows: Vec<FocusHandle>,
     scroll: ScrollHandle,
     submenu_scroll: ScrollHandle,
-    /// The pointer is on the open submenu's row, or on the submenu.
     on_parent: bool,
     on_submenu: bool,
     closing: Option<Task<()>>,
     _subscriptions: [Subscription; 2],
-    /// Takes the rows again on every traffic sample, which the header and the connection count show.
     _samples: Task<()>,
 }
 
@@ -262,7 +228,6 @@ impl Popup {
         popup
     }
 
-    /// Takes the rows from the model, closing an open submenu that is gone.
     fn reload_rows(&mut self, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
         self.entries = m.tray_menu(m.traffic().as_ref());
@@ -273,7 +238,6 @@ impl Popup {
         cx.notify();
     }
 
-    /// Resizes the window to the rows, keeping the menu beside the pointer.
     fn fit(&mut self, cx: &mut Context<Self>) {
         self.layout = self.anchor.layout(&self.entries);
         let frame = self.anchor.physical(self.layout.window);
@@ -309,7 +273,6 @@ impl Popup {
         }
     }
 
-    /// Closes the submenu after [`CLOSE_DELAY`] unless the pointer is back on it or its row.
     fn schedule_close(&mut self, cx: &mut Context<Self>) {
         if self.open.is_none() {
             return;
@@ -325,7 +288,6 @@ impl Popup {
         }));
     }
 
-    /// Closes the submenu from the keyboard; focus inside it moves to its row.
     fn close_submenu_to_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let parent = self.open.as_ref().and_then(|open| find(&self.entries, open));
         if self.submenu_rows.iter().any(|row| row.is_focused(window))
@@ -371,7 +333,6 @@ impl Render for Popup {
             handles(&mut self.submenu_rows, open.entries.len(), cx);
             let height = submenu_height(open).min(content);
             let preceding: f32 = self.entries[..index].iter().map(entry_height).sum();
-            // Level with its row, inside the band the panels share.
             let row_top = top + BORDER + PADDING + preceding + f32::from(self.scroll.offset().y);
             let y = row_top.min(MARGIN + content - height).max(MARGIN);
             let x = match self.layout.side {
@@ -399,7 +360,6 @@ impl Render for Popup {
     }
 }
 
-/// A panel: rounded, bordered and shadowed, placed in the window; a click on it stays inside.
 fn panel(id: &'static str, theme: &Theme) -> Stateful<Div> {
     div()
         .id(id)
@@ -474,7 +434,6 @@ impl Popup {
                     .child(control)
             }
         };
-        // Reaching any other row closes the submenu at once.
         row.track_focus(focus)
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if *hovered {
@@ -484,7 +443,6 @@ impl Popup {
             .into_any_element()
     }
 
-    /// A submenu's row: the pointer on it, a click, → or Enter opens the submenu.
     fn parent_row(&self, index: usize, submenu: &Submenu, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let key = key(submenu);
         let open = self.open.as_ref() == Some(&key);
@@ -514,8 +472,6 @@ fn hover(theme: &Theme) -> Hsla {
     theme.foreground.opacity(0.07)
 }
 
-/// A clickable row: hover and press tints while `enabled`, muted text otherwise; the hover tint
-/// also while focused from the keyboard.
 fn row_base(id: impl Into<gpui_kit::ElementId>, label: &str, enabled: bool, theme: &Theme) -> Stateful<Div> {
     let (hovered, pressed) = (hover(theme), theme.foreground.opacity(0.11));
     h_flex()
@@ -535,7 +491,6 @@ fn label(text: &str) -> impl IntoElement {
     div().flex_1().min_w_0().truncate().child(text.to_owned())
 }
 
-/// The icon column: the row's icon, a check, or nothing.
 fn icon_slot(icon: Option<Icon>, enabled: bool, theme: &Theme) -> impl IntoElement {
     div()
         .w(px(ICON))
@@ -549,11 +504,9 @@ fn icon_slot(icon: Option<Icon>, enabled: bool, theme: &Theme) -> impl IntoEleme
 
 fn row_icon(icon: spec::Icon) -> Icon {
     let icon_view = Icon::default().path(super::icon_path(icon));
-    // The speed test is orange, as in the macOS menu.
     if icon == spec::Icon::UrlTest { icon_view.text_color(amber_color()) } else { icon_view }
 }
 
-/// Trailing text, at most under half the panel's `width`.
 fn value_text(value: &str, width: f32, enabled: bool, theme: &Theme) -> impl IntoElement {
     div()
         .max_w(px(width * 0.45))
@@ -568,7 +521,6 @@ fn separator(theme: &Theme) -> AnyElement {
     div().h(px(SEPARATOR)).flex_shrink_0().flex().items_center().px_1().child(div().h(px(1.)).w_full().bg(crate::view::widgets::hairline(theme))).into_any_element()
 }
 
-/// A submenu's row: the icon, the label, the current choice and a chevron; tinted while `open`.
 fn submenu_row(index: usize, submenu: &Submenu, open: bool, theme: &Theme) -> Stateful<Div> {
     let trailing = submenu.value.as_ref().map(|value| value_text(value, WIDTH, submenu.enabled, theme));
     let hovered = hover(theme);
@@ -588,7 +540,6 @@ fn submenu_row(index: usize, submenu: &Submenu, open: bool, theme: &Theme) -> St
         )
 }
 
-/// An item: the icon or check, the label, and a delay or count at the trailing edge.
 fn item_row(id: impl Into<gpui_kit::ElementId>, item: &Item, width: f32, model: &Entity<Model>, theme: &Theme) -> Stateful<Div> {
     let checked = item.checked == Some(true);
     let icon = match (item.icon, checked) {
@@ -621,8 +572,6 @@ fn item_row(id: impl Into<gpui_kit::ElementId>, item: &Item, width: f32, model: 
         .when(item.enabled, |row| row.on_click(move |_, window, cx| act(&model, action.clone(), window, cx)))
 }
 
-/// A switch: the icon, the label and the switch; clicking anywhere on the row flips it and the
-/// menu stays open.
 fn switch_row(id: (&'static str, usize), item: &Item, model: &Entity<Model>, theme: &Theme) -> Stateful<Div> {
     let on = item.checked == Some(true);
     let (model, action) = (model.clone(), item.action.clone());
@@ -646,9 +595,6 @@ fn health_color(health: app_state::helper::Health, theme: &Theme) -> Hsla {
     }
 }
 
-/// The dot and the status, the version at the right; under them, while a core runs, the rates,
-/// connections and memory in a rounded box, each a symbol and value over a label. Clicking it
-/// closes the menu and runs the header's action.
 fn header_card(header: &Header, model: &Entity<Model>, theme: &Theme) -> Stateful<Div> {
     let status = h_flex()
         .h(px(STATUS))
@@ -685,7 +631,6 @@ fn header_card(header: &Header, model: &Entity<Model>, theme: &Theme) -> Statefu
         .on_click(move |_, window, cx| act(&model, Some(action.clone()), window, cx))
 }
 
-/// One figure: its symbol and value over its label. The columns share the width evenly.
 fn figure(stat: spec::Stat, value: &str, theme: &Theme) -> impl IntoElement {
     let icon = match stat {
         spec::Stat::Upload => Icon::new(AppIcon::Upload),
@@ -707,8 +652,6 @@ fn figure(stat: spec::Stat, value: &str, theme: &Theme) -> impl IntoElement {
 }
 
 mod win {
-    //! The monitor under the pointer, and the window's frame.
-
     use std::mem::{size_of, zeroed};
 
     use app_state::tray::Rect;
@@ -724,7 +667,6 @@ mod win {
         SetWindowLongPtrW, SetWindowPos, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_POPUP, WS_THICKFRAME,
     };
 
-    /// The monitor nearest `pointer`: its handle, work area and scale.
     pub fn monitor(pointer: (i32, i32)) -> (isize, Rect, f32) {
         let monitor = unsafe { MonitorFromPoint(POINT { x: pointer.0, y: pointer.1 }, MONITOR_DEFAULTTONEAREST) };
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..unsafe { zeroed() } };
@@ -745,8 +687,6 @@ mod win {
         }
     }
 
-    /// Makes the window a pop-up without a frame, a border or rounded corners: its client area is
-    /// the whole window, and only what GPUI draws shows.
     pub fn frameless(hwnd: isize) {
         let hwnd = hwnd as HWND;
         unsafe {
@@ -761,8 +701,6 @@ mod win {
         }
     }
 
-    /// Moves and sizes the window so that its client area is `(x, y, width, height)`, in physical
-    /// pixels.
     pub fn place(hwnd: isize, (x, y, width, height): (i32, i32, i32, i32)) {
         let hwnd = hwnd as HWND;
         let (mut frame, mut client, mut origin): (RECT, RECT, POINT) = unsafe { (zeroed(), zeroed(), zeroed()) };

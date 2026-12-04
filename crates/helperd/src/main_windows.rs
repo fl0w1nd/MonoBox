@@ -1,5 +1,3 @@
-//! helperd on Windows: the SCM service, a foreground run, and the elevated install commands.
-
 use std::process::ExitCode;
 
 use helper_api::windows::{Dirs, INSTALL_LOG};
@@ -78,8 +76,6 @@ pub fn main() -> ExitCode {
     }
 }
 
-/// Prints the outcome and leaves it in `Logs\install.log`, replacing the last run's; a success
-/// that removed the logs (uninstall --purge) leaves nothing.
 fn report(dirs: &Dirs, result: Result<String, String>) -> ExitCode {
     let (text, code) = match &result {
         Ok(done) => (done, ExitCode::SUCCESS),

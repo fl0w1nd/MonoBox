@@ -1,12 +1,3 @@
-//! Events of what the switches ask for that the user did not cause: from when a condition
-//! began to when it ended, kept in a file across restarts, newest first.
-//!
-//! Sources report whether a condition holds ([`EventLog::set`]) as it changes; the record opens an
-//! entry when one begins, updates its detail while it holds and closes it when it ends. Open
-//! entries are the problems that hold now, ended ones the history; subscribers get both. An entry
-//! still open when the record closes, or when the next process opens the file, ends then. A record
-//! opened over a file whose process did not close it while serving adds an entry for that exit.
-
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -17,42 +8,28 @@ use tokio::sync::watch;
 use crate::state_file::JsonFile;
 use crate::supervisor::{CoreState, DownReason, Hooks, Status};
 
-/// Entries kept; the oldest ended ones are dropped.
 pub const MAX_ENTRIES: usize = 100;
 
-/// What was done to a system setting when it failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Operation {
-    /// Putting ours in place for the running core.
     Apply,
-    /// Checking ours stays in place while the core runs.
     Keep,
-    /// Putting back what was there before ours.
     Restore,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
-    /// The core exited on its own; until the failure was acknowledged or a start was tried.
     CoreExitedUnexpectedly,
-    /// The previous helperd process ended while serving without closing its record; a point in
-    /// time.
     HelperExitedUnexpectedly,
-    /// Another program changed the system proxy on services ours was on.
     SystemProxyOverwritten,
-    /// The system proxy operation failed, until it succeeds or no longer applies.
     SystemProxyFailed(Operation),
-    /// Setting (`Apply`) or removing (`Restore`) the default resolver failed (macOS), until it
-    /// succeeds or no longer applies.
     SystemDnsFailed(Operation),
 }
 
 impl EventKind {
-    /// Entries that end sooner are dropped: what another program changed was put right, or
-    /// checking went through again, before anything depended on it. Failures to apply or restore
-    /// are kept however short.
+    /// Entries ending sooner are dropped as transient; apply/restore failures are always kept.
     pub fn grace(self) -> Duration {
         match self {
             Self::SystemProxyOverwritten | Self::SystemProxyFailed(Operation::Keep) | Self::SystemDnsFailed(Operation::Keep) => Duration::from_secs(10),
@@ -61,14 +38,12 @@ impl EventKind {
     }
 }
 
-/// A system setting helperd or the GUI keeps in place for the switches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemSetting {
     SystemProxy,
     SystemDns,
 }
 
-/// A setting a stop failed to put back, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotRestored {
     pub setting: SystemSetting,
@@ -79,20 +54,14 @@ pub struct NotRestored {
 pub struct Event {
     pub id: u64,
     pub kind: EventKind,
-    /// Unix ms.
     pub start_time_ms: i64,
-    /// Unix ms; `None` while the condition holds.
     pub end_time_ms: Option<i64>,
-    /// How it ended (core), the error (failed).
     pub detail: String,
-    /// The services another program changed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<String>,
-    /// An excerpt of the core's stdout and stderr.
     pub process_output_excerpt: Option<String>,
 }
 
-/// A condition that holds, as a source reports it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Condition {
     pub detail: String,
@@ -112,12 +81,10 @@ impl Condition {
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Saved {
-    /// Whether the previous process, once serving, closed the event log cleanly.
     clean_shutdown: bool,
     entries: Vec<Event>,
 }
 
-/// Shared by every source; clones write the same file.
 #[derive(Clone)]
 pub struct EventLog {
     inner: Arc<Mutex<Inner>>,
@@ -130,10 +97,8 @@ struct Inner {
 }
 
 impl EventLog {
-    /// Opens the record at `path`, ending entries a previous process left open; if that process
-    /// did not close the record while serving, adds an `unclean_exit` entry. An unreadable file
-    /// is logged and replaced. Until [`serving`](Self::serving), ending without closing does not
-    /// count as unclean.
+    /// Ends entries left open by a previous process; exits before [`serving`](Self::serving) do
+    /// not count as unclean.
     pub fn open(path: impl Into<PathBuf>, unclean_exit: Option<EventKind>) -> Self {
         Self::open_at(path, unclean_exit, now())
     }
@@ -162,15 +127,12 @@ impl EventLog {
         Self { inner: Arc::new(Mutex::new(inner)) }
     }
 
-    /// Marks the record open for serving: from here on, ending without [`close`](Self::close)
-    /// is an unclean exit.
     pub fn serving(&self) {
         let mut inner = self.inner.lock().unwrap();
         inner.saved.clean_shutdown = false;
         inner.save();
     }
 
-    /// Reports whether `kind`'s condition holds now.
     pub fn set(&self, kind: EventKind, condition: Option<Condition>) {
         self.set_at(kind, condition, now());
     }
@@ -208,7 +170,6 @@ impl EventLog {
         inner.save();
     }
 
-    /// Ends every open entry and marks the record closed, for a clean exit.
     pub fn close(&self) {
         let now = now();
         let mut inner = self.inner.lock().unwrap();
@@ -219,7 +180,6 @@ impl EventLog {
         inner.save();
     }
 
-    /// Every entry, open and ended, newest first, then every change.
     pub fn subscribe(&self) -> watch::Receiver<Vec<Event>> {
         self.inner.lock().unwrap().entries.subscribe()
     }
@@ -253,7 +213,6 @@ impl Inner {
     }
 }
 
-/// The core's exit while it is unacknowledged.
 pub fn core_exited_unexpectedly(status: &Status) -> Option<Condition> {
     (status.state == CoreState::Failed && status.failure_reason == Some(crate::supervisor::FailureReason::ExitedUnexpectedly)).then(|| Condition {
         detail: status.last_error.clone().unwrap_or_default(),

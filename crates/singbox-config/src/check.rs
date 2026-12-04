@@ -1,10 +1,5 @@
-//! What a failed `sing-box check` printed, as shown to people.
-
 use std::process::Output;
 
-/// Why a `sing-box check` that exited unsuccessfully failed: the error records it printed (on
-/// stderr, else stdout), without their log prefix; warnings and other records are dropped. With
-/// no error record, the exit status.
 pub fn check_error(output: &Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let printed = if stderr.trim().is_empty() { String::from_utf8_lossy(&output.stdout) } else { stderr };
@@ -12,23 +7,18 @@ pub fn check_error(output: &Output) -> String {
     if message.is_empty() { output.status.to_string() } else { message }
 }
 
-/// The error records in `output`, without their log prefix (`FATAL[0000] `); warnings and other
-/// records are dropped.
 fn check_message(output: &str) -> String {
     let records = records(output);
     let errors: Vec<&str> = records.iter().filter(|r| r.level.is_none_or(|l| ERROR_LEVELS.contains(&l))).map(|r| r.text.as_str()).collect();
     errors.join("\n").trim().to_owned()
 }
 
-/// sing-box's level labels.
 const LEVELS: [&str; 7] = ["PANIC", "FATAL", "ERROR", "WARN", "INFO", "DEBUG", "TRACE"];
 const ERROR_LEVELS: [&str; 3] = ["PANIC", "FATAL", "ERROR"];
 
 /// sing-box exits after a fatal record, so nothing after one is a record of its own.
 const FINAL_LEVELS: [&str; 2] = ["PANIC", "FATAL"];
 
-/// One log record: its level (none for text before the first prefix) and its text, which runs
-/// on over the following lines that carry no prefix, and to the end after a fatal record.
 struct Record<'a> {
     level: Option<&'a str>,
     text: String,
@@ -52,7 +42,6 @@ fn records(output: &str) -> Vec<Record<'_>> {
     records
 }
 
-/// `FATAL[0000] text` → (`FATAL`, `text`).
 fn log_prefix(line: &str) -> Option<(&str, &str)> {
     let (head, text) = line.split_once("] ")?;
     let (level, seconds) = head.split_once('[')?;

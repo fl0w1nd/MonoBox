@@ -2,20 +2,14 @@ use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 
-/// Port of the system proxy inbound unless the user prefers another.
 pub const DEFAULT_PROXY_PORT: u16 = 7890;
-
-/// Port of the `api` service unless the user prefers another.
 pub const DEFAULT_API_PORT: u16 = 9090;
 
-/// What the GUI sets in every profile it starts: the inbound the system proxy points at, the
-/// `api` service and the tun inbound. With the ports preferred (0: the default) in an Apply, as
-/// bound in a status.
+/// Ports are preferred values (0 = default) in Apply and bound values in Status.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Overrides {
     pub proxy_port: u16,
-    /// Listen on every interface, not only 127.0.0.1.
     pub allow_lan: bool,
     pub api: ApiOverrides,
     pub tun: TunOverrides,
@@ -32,20 +26,13 @@ pub struct ApiOverrides {
     pub allow_private_network: bool,
 }
 
-/// The tun inbound's settings, for a runtime config that has one. `address` replaces the
-/// profile's value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TunOverrides {
-    /// The inbound's `address`: an IPv4 prefix, an IPv6 prefix, or both, IPv4 first.
     pub address: Vec<String>,
-    /// Prefixes added to `route_exclude_address`.
     pub route_exclude_address: Vec<String>,
-    /// Adds [`APNS_PREFIX`] to `route_exclude_address`.
     pub exclude_apns: bool,
-    /// The inbound's `strict_route`.
     pub strict_route: bool,
-    /// Replaces the profile's `dns_mode` when set; unset, the inbound keeps its own (or none).
     pub dns_mode: Option<DnsMode>,
 }
 
@@ -62,14 +49,11 @@ impl Default for TunOverrides {
 }
 
 impl TunOverrides {
-    /// The first prefix of `family` in `address`.
     pub fn address_of(&self, family: Family) -> Option<&str> {
         self.address.iter().map(String::as_str).find(|prefix| prefix_family(prefix) == Some(family))
     }
 
-    /// Sets the `family` prefix of `address` to `text`, or drops it when `text` is blank; the other
-    /// family keeps its first prefix. Refused (false) when `text` is not a prefix of `family` or no
-    /// prefix would remain.
+    /// Returns false if `text` is invalid for `family` or would leave no address.
     pub fn set_address_of(&mut self, family: Family, text: &str) -> bool {
         let text = text.trim();
         if !text.is_empty() && prefix_family(text) != Some(family) {
@@ -87,20 +71,15 @@ impl TunOverrides {
     }
 }
 
-/// An address family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
     V4,
     V6,
 }
 
-/// The tun inbound's `address` unless the user sets another.
 pub const DEFAULT_TUN_ADDRESS: [&str; 2] = ["172.19.0.1/30", "fdfe:dcba:9876::1/126"];
-
-/// Apple Push Notification service.
 pub const APNS_PREFIX: &str = "17.0.0.0/8";
 
-/// The tun inbound's `dns_mode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DnsMode {
@@ -125,12 +104,10 @@ impl DnsMode {
     }
 }
 
-/// `address/length`, IPv4 or IPv6, as sing-box accepts in `route_exclude_address`.
 pub fn is_prefix(text: &str) -> bool {
     prefix_family(text).is_some()
 }
 
-/// The family of `text` if it is a prefix.
 pub fn prefix_family(text: &str) -> Option<Family> {
     let (address, length) = text.split_once('/')?;
     let (address, length) = (address.parse::<IpAddr>().ok()?, length.parse::<u8>().ok()?);

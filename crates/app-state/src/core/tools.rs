@@ -1,6 +1,3 @@
-//! The core's network tests: network quality (capacity and responsiveness, after Apple's
-//! `networkQuality`) and STUN (the external address and how the NAT maps and filters).
-
 use core_client::proto;
 
 use super::Grade;
@@ -8,7 +5,6 @@ use crate::Error;
 
 pub const QUALITY_CONFIG_URL: &str = "https://mensura.cdn-apple.com/api/v1/gm/config";
 pub const STUN_SERVER: &str = "stun.voipgate.com:3478";
-/// The longest a network quality test may run, in seconds.
 pub const QUALITY_RUNTIMES: [u32; 3] = [20, 30, 60];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -20,7 +16,6 @@ pub enum QualityPhase {
     Done,
 }
 
-/// How far a measurement can be trusted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Accuracy {
     Low,
@@ -62,22 +57,17 @@ pub struct Accuracies {
     pub upload_rpm: Accuracy,
 }
 
-/// A network quality test; the figures are 0 until measured.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NetworkQuality {
     pub running: bool,
-    /// The core has reported a measurement.
     pub reported: bool,
     pub phase: QualityPhase,
-    /// Bits per second.
     pub download: u64,
     pub upload: u64,
-    /// Round trips per minute under load.
     pub download_rpm: u32,
     pub upload_rpm: u32,
     pub idle_latency_ms: u32,
     pub elapsed_ms: u64,
-    /// With the final result.
     pub accuracy: Option<Accuracies>,
     pub error: Option<Error>,
 }
@@ -87,7 +77,6 @@ impl NetworkQuality {
         Self { running: true, ..Self::default() }
     }
 
-    /// `phase` is being measured now.
     pub fn measuring(&self, phase: QualityPhase) -> bool {
         self.running && self.accuracy.is_none() && self.phase == phase
     }
@@ -135,7 +124,6 @@ impl super::Ends for NetworkQuality {
     }
 }
 
-/// How a NAT maps or filters (RFC 4787).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Nat {
     EndpointIndependent,
@@ -145,7 +133,6 @@ pub enum Nat {
 }
 
 impl Nat {
-    /// `None` until detected.
     fn mapping(code: i32) -> Option<Self> {
         match code {
             0 => None,
@@ -185,18 +172,14 @@ impl Nat {
     }
 }
 
-/// A STUN test.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Stun {
     pub running: bool,
-    /// The core has reported a result.
     pub reported: bool,
-    /// The address the server saw.
     pub address: String,
     pub latency_ms: u32,
     pub mapping: Option<Nat>,
     pub filtering: Option<Nat>,
-    /// With the final result: whether the server can tell how the NAT behaves.
     pub nat_detectable: Option<bool>,
     pub error: Option<Error>,
 }

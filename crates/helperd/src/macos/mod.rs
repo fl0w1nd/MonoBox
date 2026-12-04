@@ -1,5 +1,3 @@
-//! macOS platform pieces.
-
 use std::ffi::{CStr, c_char, c_int};
 
 pub mod console;
@@ -13,16 +11,13 @@ unsafe extern "C" {
     fn SCErrorString(status: c_int) -> *const c_char;
 }
 
-/// `kSCStatusNoKey`: no such key.
 const SC_STATUS_NO_KEY: c_int = 1004;
 
-/// The status of the last SystemConfiguration call that failed on this thread.
 fn sc_status() -> c_int {
     // SAFETY: no arguments; reads thread-local state.
     unsafe { SCError() }
 }
 
-/// The last SystemConfiguration error, as "`what` failed: message (code)".
 fn sc_error(what: &str) -> String {
     let code = sc_status();
     // SAFETY: SCErrorString returns a static C string for any status.

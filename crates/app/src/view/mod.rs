@@ -1,7 +1,3 @@
-//! The main window: a sidebar of pages (overview, connections, log, tools, proxy groups, network,
-//! profiles, one page for each Tailscale endpoint of the running core, core, system, about) with
-//! the core's state at its foot, and the page under a header with status pills.
-
 mod about;
 mod connections;
 mod core;
@@ -61,18 +57,15 @@ use crate::assets::AppIcon;
 use crate::model::Model;
 
 const SIDEBAR_WIDTH: f32 = 208.;
-/// Around a page: left, right and bottom.
 const PAGE_PADDING: f32 = 24.;
 const TITLE_BAR_HEIGHT: f32 = 34.;
 const SIDEBAR_TOP_PADDING: f32 = if cfg!(windows) { 16. } else { 52. };
 const CONTENT_TOP_PADDING: f32 = if cfg!(windows) { 14. } else { 44. };
 
-/// The page's width: the window less the sidebar and the page's side padding.
 pub(crate) fn content_width(window: &Window) -> Pixels {
     window.viewport_size().width - px(SIDEBAR_WIDTH + 2. * PAGE_PADDING)
 }
 
-/// Page key bindings and platform fonts.
 pub(crate) fn init(cx: &mut gpui_kit::App) {
     #[cfg(windows)]
     fonts::init(cx);
@@ -80,8 +73,6 @@ pub(crate) fn init(cx: &mut gpui_kit::App) {
     proxies::init(cx);
 }
 
-/// A stream from the core that a view shows: it runs while held, and redraws the view as it
-/// changes.
 pub(crate) struct Followed<T> {
     live: Live<T>,
     _redraw: Task<()>,
@@ -92,7 +83,6 @@ impl<T: Ends + Send + Sync + 'static> Followed<T> {
         Self::with(live, cx, |_, _| {})
     }
 
-    /// As [`Self::new`], calling `changed` on the view before each redraw.
     pub fn with<V: 'static>(live: Live<T>, cx: &mut Context<V>, changed: impl Fn(&mut V, &mut Context<V>) + 'static) -> Self {
         let mut changes = live.subscribe();
         let redraw = cx.spawn(async move |this, cx| {
@@ -127,7 +117,6 @@ pub(crate) enum Page {
     Proxies,
     Profiles,
     Network,
-    /// The Tailscale endpoint [`TailscaleView`] shows.
     Tailscale,
     Core,
     System,
@@ -182,14 +171,12 @@ impl Page {
     }
 }
 
-/// The sidebar's sections; the running core's Tailscale endpoints follow the proxy pages.
 const NAV: [(&str, &[Page]); 3] = [
     ("活动", &[Page::Overview, Page::Connections, Page::Logs, Page::Tools]),
     ("代理", &[Page::Proxies, Page::Network, Page::Profiles]),
     ("设置", &[Page::Core, Page::System, Page::About]),
 ];
 
-/// A sidebar row: a page, and for [`Page::Tailscale`] the endpoint's tag.
 #[derive(Clone, PartialEq, Eq)]
 struct Entry {
     page: Page,
@@ -206,24 +193,18 @@ pub struct MainView {
     tools: Entity<ToolsView>,
     tailscale: Entity<TailscaleView>,
     network_inputs: network::Inputs,
-    /// The selected profile's contents, on the overview while stopped and on the profiles page.
     preview: Entity<PreviewView>,
     profile_preview: Entity<PreviewView>,
     groups_scroll: ScrollHandle,
     pub(crate) providers_scroll: ScrollHandle,
-    /// The node source picked on the overview's profile card.
     pub(crate) provider: Option<SharedString>,
-    /// The IP address the overview's LAN card shows; the first one when none.
     pub(crate) lan_address: Option<SharedString>,
     page_scroll: [ScrollHandle; PAGES],
     nav_focus: widgets::TabFocus,
-    /// The overview's mode tabs.
     mode_focus: widgets::TabFocus,
     profile_rows: profiles::RowFocus,
     visible_pages: Vec<Page>,
     page_transition: Option<Task<()>>,
-    /// Redraw the window on every traffic sample, and the overview on connection table changes;
-    /// they end with the view.
     _samples: Task<()>,
     _connections: Task<()>,
 }
@@ -246,7 +227,6 @@ impl MainView {
             }
         })
         .detach();
-        // The rates, the memory and the uptime the window shows change with every traffic sample.
         let mut metrics = model.read(cx).metrics.clone();
         let samples = cx.spawn(async move |this, cx| {
             while metrics.changed().await.is_ok() {
@@ -267,7 +247,6 @@ impl MainView {
                 }
             }
         });
-        // Light or dark with the system.
         sync_theme(window, cx);
         cx.observe_window_appearance(window, |_, window, cx| sync_theme(window, cx)).detach();
         let (session, tailscale_session) = (model.read(cx).runtime.session, model.read(cx).tailscale.session);
@@ -310,8 +289,6 @@ impl MainView {
         cx.notify();
     }
 
-    /// Makes the pages that show one core session's data again when the model reports another
-    /// session, carrying over what the user set on them.
     fn follow_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (session, tailscale) = {
             let m = self.model.read(cx);
@@ -337,7 +314,6 @@ impl MainView {
         }
     }
 
-    /// Makes the Tailscale page again for endpoint `tag`, unless it shows it.
     fn show_endpoint(&mut self, tag: String, cx: &mut Context<Self>) {
         let page = self.tailscale.read(cx);
         if page.endpoint() == Some(tag.as_str()) {
@@ -347,13 +323,11 @@ impl MainView {
         self.tailscale = cx.new(|cx| TailscaleView::new(model, session, Some(tag), shown, None, cx));
     }
 
-    /// The sidebar row of the page shown.
     fn current_entry(&self, cx: &gpui_kit::App) -> Entry {
         let endpoint = (self.page == Page::Tailscale).then(|| self.tailscale.read(cx).endpoint().map(|tag| SharedString::from(tag.to_owned()))).flatten();
         Entry { page: self.page, endpoint }
     }
 
-    /// Shows Taildrop of endpoint `tag`.
     #[cfg(windows)]
     pub(crate) fn show_taildrop(&mut self, tag: String, window: &mut Window, cx: &mut Context<Self>) {
         self.show_endpoint(tag, cx);
@@ -369,8 +343,6 @@ impl MainView {
     }
 }
 
-/// Light or dark with the system, with the app's accent in place of the theme's near-black
-/// primary: primary buttons, checks and focus rings all take it.
 fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
     Theme::sync_system_appearance(Some(window), cx);
     let theme = Theme::global_mut(cx);
@@ -388,7 +360,6 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
     theme.button_primary_hover = pressed;
     theme.button_primary_active = active;
     theme.button_primary_foreground = white;
-    // Ink, cards and status colors: one set for every page, the components' own included.
     let (success, warning, danger) = (widgets::good_color(), widgets::fair_color(), widgets::bad_color());
     (theme.success, theme.warning, theme.danger) = (success, warning, danger);
     if dark {
@@ -406,7 +377,6 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
         theme.border = gpui_kit::rgb(0xe2e7ef).into();
         theme.list_hover = gpui_kit::rgb(0xf5f7fa).into();
     }
-    // Raised push buttons: the ink of the page, the edge and hover of the app's own raised controls.
     let (btn_color, btn_active): (Hsla, Hsla) =
         if dark { (gpui_kit::rgb(0x232730).into(), gpui_kit::rgb(0x303643).into()) } else { (gpui_kit::white(), gpui_kit::rgb(0xeaeef4).into()) };
     let (btn_hover, btn_fg, btn_border) = (widgets::raised_hover(theme), theme.foreground, widgets::control_border(theme));
@@ -417,7 +387,6 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
     theme.button_active = btn_active;
     theme.button_foreground = btn_fg;
     theme.input = btn_border;
-    // The components' menus light a row as the app's floating lists do.
     theme.accent = widgets::menu_row_hover(theme);
     let (background, popover, border, list_hover, menu_row) = (theme.background, theme.popover, theme.border, theme.list_hover, theme.accent);
     let (foreground, muted) = (theme.foreground, theme.muted_foreground);
@@ -434,7 +403,6 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
     tokens.button_primary = ThemeToken::new(accent, primary_bg);
     (tokens.button_primary_hover, tokens.button_primary_active, tokens.button_primary_foreground) =
         (pressed.into(), active.into(), white.into());
-    // Destructive buttons in alert dialogs stay solid red with white text.
     let danger = theme.danger;
     let danger_pressed = danger.blend(gpui_kit::black().opacity(0.12));
     theme.button_danger = danger;
@@ -448,8 +416,6 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
     theme.motion.distance_short = gpui_kit::rems(0.45);
 }
 
-/// Selects profile `id` from the main window: directly while no core is up or on its way, after
-/// a confirmation otherwise, since the running core is replaced. The selected one is left alone.
 pub(crate) fn request_switch_profile(model: &Entity<Model>, id: ProfileId, window: &mut Window, cx: &mut gpui_kit::App) {
     let m = model.read(cx);
     if id == m.selected_profile_id() {
@@ -477,7 +443,6 @@ pub(crate) fn request_switch_profile(model: &Entity<Model>, id: ProfileId, windo
             .ok_text("确定")
             .cancel_text("取消")
             .on_ok(move |_, _, cx| {
-                // Removed while the dialog was open: nothing to switch to.
                 model.update(cx, |m, cx| {
                     if m.profile(id).is_some() {
                         m.switch_profile(id, cx);
@@ -488,8 +453,6 @@ pub(crate) fn request_switch_profile(model: &Entity<Model>, id: ProfileId, windo
     });
 }
 
-/// The profile a switch starts the core with, as a field that opens the list of profiles. Picking one goes
-/// through [`request_switch_profile`].
 pub(crate) fn profile_picker(id: &'static str, model: &Entity<Model>, m: &Model, width: gpui_kit::Pixels) -> Picker {
     let current = m.selected_profile().map(|p| p.name.clone()).unwrap_or_default();
     let model = model.clone();
@@ -511,8 +474,6 @@ pub(crate) fn profile_picker(id: &'static str, model: &Entity<Model>, m: &Model,
     }))
 }
 
-/// What waits on an endpoint's page: a Taildrop send that failed, else the files received and not
-/// yet seen.
 fn tailscale_notice(m: &Model, tag: &str, theme: &Theme) -> Option<AnyElement> {
     let (text, color) = if m.tailscale.send_failed(tag) {
         ("!".to_owned(), widgets::bad_color())
@@ -543,8 +504,6 @@ fn tailscale_notice(m: &Model, tag: &str, theme: &Theme) -> Option<AnyElement> {
     )
 }
 
-/// The sidebar's one-line status: text, dot color, and the page that fixes it when the helper
-/// needs attention.
 fn core_badge(connection: &Connection, theme: &Theme) -> (&'static str, Hsla, Option<Page>) {
     let (text, health) = app_state::helper::status_line(connection);
     let color = match health {
@@ -648,13 +607,10 @@ impl MainView {
             .pb_3()
             .gap_5()
             .text_color(theme.sidebar_foreground)
-            // Scrolls when the entries outgrow the window; the status stays at the bottom.
             .child(v_flex().id("sidebar-nav").flex_1().min_h_0().gap_5().overflow_y_scroll().children(nav))
             .child(self.status_footer(m, theme, cx))
     }
 
-    /// The core's state in one line, laid on the nav items' grid: the dot in the icon column, the
-    /// text on the label edge, and the uptime on the right while running.
     fn status_footer(&self, m: &Model, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let (state, color, link) = core_badge(&m.connection, theme);
         let uptime = m
@@ -684,7 +640,6 @@ impl MainView {
             })
     }
 
-    /// Page title, and on the right the tun and system proxy switches.
     fn page_header(&self, page: Page, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {
         let on = m.system_proxy_on();
         let proxy_problems = m.events.problems(Switch::SystemProxy);
@@ -695,7 +650,6 @@ impl MainView {
             SystemProxyStatus::Applied => Some(widgets::good_color()),
             SystemProxyStatus::Waiting => Some(widgets::fair_color()),
         };
-        // The pill tells the state by color; the problem is in its name and tooltip.
         let name = |label: &str, problems: &Problems| -> SharedString {
             match (problems.note(), problems.detail()) {
                 (Some(note), Some(detail)) => format!("{label} · {note}：{detail}").into(),
@@ -705,8 +659,6 @@ impl MainView {
         let proxy_name = name("系统代理", &proxy_problems);
         let detail = proxy_problems.detail();
         let connected = m.connected();
-        // A switch while connected; otherwise only its problem shows, which on Windows is the
-        // system proxy this process sets.
         let show_proxy = connected || !proxy_problems.is_empty();
         let pill_hover = |tone: Option<Hsla>| {
             let (bg, border) = match tone {
@@ -765,7 +717,6 @@ impl MainView {
             .children(show_proxy.then_some(proxy_pill))
     }
 
-    /// A page's title; with more than one Tailscale endpoint, an endpoint's page names it.
     fn title(&self, page: Page, m: &Model, cx: &gpui_kit::App) -> SharedString {
         match self.tailscale.read(cx).endpoint() {
             Some(tag) if page == Page::Tailscale && m.tailscale.endpoints.len() > 1 => format!("Tailscale · {tag}").into(),
@@ -773,9 +724,6 @@ impl MainView {
         }
     }
 
-    /// The last action's result, floating at the bottom right of the page.
-    /// A success goes away by itself; an error stays until closed. Above it, the settings file's
-    /// reading error, for as long as the app runs.
     fn toasts(&self, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> Option<impl IntoElement> {
         if m.message.is_none() && m.settings_error.is_none() {
             return None;
@@ -816,7 +764,6 @@ impl MainView {
                     |toast, delta| toast.top(px(8. * (1. - delta))).opacity(delta),
                 )
         };
-        // The error's own words, else the summary.
         let copy = |key: SharedString, error: &app_state::Error| {
             let copied = error.detail().map(str::to_owned).or_else(|| error.summary()).unwrap_or_default();
             widgets::copy_button(key, copied, cx).accessibility_label("复制")
@@ -841,7 +788,6 @@ impl MainView {
         Some(
             v_flex()
                 .absolute()
-                // Inside the page's corner, clear of the cards' edges.
                 .right_10()
                 .bottom_10()
                 .items_end()
@@ -857,9 +803,7 @@ impl Render for MainView {
         let content_width = content_width(window);
         let m = self.model.read(cx);
         let theme = cx.theme();
-        // The lists scroll themselves; the other pages scroll as a whole.
         let scrolling = |page: Page, content: AnyElement| {
-            // At least as tall as the pane, so a page can stretch a card over the space left.
             div()
                 .id("content")
                 .size_full()
@@ -939,7 +883,6 @@ impl Render for MainView {
                     .gap_4()
                     .children(failure::banner(&self.model, m, theme, cx).map(|banner| div().flex_shrink_0().child(banner)))
                     .child(div().relative().flex_1().min_h_0().children(pages))
-                    // In the overview's title bar, aligned with the traffic lights.
                     .when(cfg!(not(windows)) && self.page == Page::Overview, |el| {
                         el.child(div().absolute().top(px(13.)).left(px(PAGE_PADDING)).child(events::capsule(&self.model, m.events.list(), m.unread_events())))
                     })

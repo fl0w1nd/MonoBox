@@ -1,27 +1,20 @@
-//! macOS: the files are in the app bundle's `Contents/Resources/helper/`; `helper.sh` runs as
-//! root through the administrator password dialog (`osascript … with administrator privileges`).
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::Error;
 
-/// Where `helper.sh install` puts the binaries.
 pub fn installed_bin() -> PathBuf {
     helper_api::macos::Dirs::get().bin
 }
 
-/// The core's working directory under helperd's state.
 pub fn installed_core_dir() -> PathBuf {
     helper_api::macos::Dirs::get().core
 }
 
-/// The helper's and the core's logs.
 pub fn installed_logs() -> PathBuf {
     helper_api::macos::Dirs::get().logs
 }
 
-/// Why there is no [`super::Bundled`].
 pub const NOT_SHIPPED: &str = "未从 gpui-box.app 启动";
 
 pub const HELPER: &str = "gpui-box-helper";
@@ -29,7 +22,6 @@ pub const CORE: &str = "sing-box";
 const SCRIPT: &str = "helper.sh";
 pub const FILES: &[&str] = &[HELPER, CORE, SCRIPT];
 
-/// `Contents/MacOS/gpui-box` -> `Contents/Resources/helper`.
 pub fn shipped(exe: &Path) -> Option<PathBuf> {
     Some(exe.parent()?.parent()?.join("Resources/helper"))
 }
@@ -50,19 +42,15 @@ fn restart_command(dir: &Path) -> String {
     format!("/bin/bash {} restart", sh_quote(&dir.join(SCRIPT).to_string_lossy()))
 }
 
-/// The root shell command installing (or replacing) the helper for `uid`.
 fn install_command(dir: &Path, uid: u32) -> String {
     let file = |name| sh_quote(&dir.join(name).to_string_lossy());
     format!("/bin/bash {} install {} {} {uid}", file(SCRIPT), file(HELPER), file(CORE))
 }
 
-/// The root shell command uninstalling the helper; state and logs stay.
 fn uninstall_command(dir: &Path) -> String {
     format!("/bin/bash {} uninstall", sh_quote(&dir.join(SCRIPT).to_string_lossy()))
 }
 
-/// Runs `command` through `/bin/sh` as root after the system's administrator password dialog.
-/// Blocks until it finishes; returns its stdout. On failure AppleScript reports its stderr.
 fn run_as_admin(command: &str, prompt: &str) -> Result<String, Error> {
     let script = format!(
         "do shell script {} with prompt {} with administrator privileges",
@@ -85,7 +73,6 @@ fn run_as_admin(command: &str, prompt: &str) -> Result<String, Error> {
     Err(Error::Failed(osascript_message(&stderr)))
 }
 
-/// `osascript: … execution error: <script output> (<code>)` -> the script output.
 fn osascript_message(stderr: &str) -> String {
     let stderr = stderr.trim();
     let message = stderr.split_once("execution error: ").map_or(stderr, |(_, m)| m);
@@ -96,7 +83,6 @@ fn osascript_message(stderr: &str) -> String {
     message.replace('\r', "\n").trim().to_owned()
 }
 
-/// The user the GUI runs as: helperd's socket owner.
 fn current_uid() -> u32 {
     // SAFETY: getuid has no preconditions and cannot fail.
     unsafe { libc::getuid() }

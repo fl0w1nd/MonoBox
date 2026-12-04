@@ -1,7 +1,3 @@
-//! The Explorer verb that sends the selected files with Taildrop, registered for the current user
-//! only. Explorer starts the GUI once per selected file with `--taildrop-send=<path>`; the files
-//! gather in an [`Outbox`] until they are sent or dropped.
-
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
@@ -10,13 +6,9 @@ mod registry;
 #[cfg(windows)]
 pub use registry::apply;
 
-/// The verb's argument; the path follows the `=`.
 pub const SEND_ARGUMENT: &str = "--taildrop-send=";
-
-/// The verb's name in Explorer's menu.
 pub const VERB: &str = "使用 Taildrop 发送";
 
-/// The paths of the `--taildrop-send=<path>` arguments, relative ones resolved against `cwd`.
 pub fn send_paths(args: impl IntoIterator<Item = OsString>, cwd: &Path) -> Vec<PathBuf> {
     args.into_iter()
         .filter_map(|arg| {
@@ -28,12 +20,10 @@ pub fn send_paths(args: impl IntoIterator<Item = OsString>, cwd: &Path) -> Vec<P
         .collect()
 }
 
-/// The verb's command line for `exe`; `%1` is the selected file.
 pub fn command(exe: &Path) -> String {
     format!("\"{}\" {SEND_ARGUMENT}\"%1\"", exe.display())
 }
 
-/// A file waiting to be sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutgoingFile {
     pub path: PathBuf,
@@ -41,14 +31,12 @@ pub struct OutgoingFile {
     pub size: u64,
 }
 
-/// The files sent from Explorer, in the order they arrived.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Outbox {
     files: Vec<OutgoingFile>,
 }
 
 impl Outbox {
-    /// Adds the regular files among `paths` not added before.
     pub fn add(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
         for path in paths {
             if self.files.iter().any(|f| f.path == path) {

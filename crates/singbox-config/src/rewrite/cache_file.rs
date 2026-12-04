@@ -1,6 +1,3 @@
-//! `experimental.cache_file.path`, when the profile has a cache file, goes into helperd's working
-//! directory.
-
 use super::{Context, Report, Rewrite};
 use crate::Config;
 

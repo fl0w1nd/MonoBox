@@ -1,6 +1,3 @@
-//! The default resolver: a key of helperd's in the SystemConfiguration dynamic store, under a
-//! service ID of its own. Physical services and their scoped resolvers are left alone.
-
 use lifecycle::dns::DefaultResolver;
 use system_configuration::core_foundation::array::CFArray;
 use system_configuration::core_foundation::base::TCFType;
@@ -39,7 +36,6 @@ impl DefaultResolver for DynamicStoreResolver {
         Ok(())
     }
 
-    /// A key that is already gone counts as removed.
     fn remove(&mut self) -> Result<(), String> {
         if !self.0.remove(KEY) && super::sc_status() != super::SC_STATUS_NO_KEY {
             return Err(super::sc_error("SCDynamicStoreRemoveValue"));

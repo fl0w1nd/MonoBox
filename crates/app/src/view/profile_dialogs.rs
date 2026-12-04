@@ -1,5 +1,3 @@
-//! The profiles page's new/edit form, content editor and delete confirmation.
-
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -25,13 +23,11 @@ use crate::model::{Model, NewKind, NewProfile, RemoteSettings};
 
 const LABEL_WIDTH: f32 = 76.;
 
-/// Opens the new-profile dialog.
 pub fn open_new(model: Entity<Model>, window: &mut Window, cx: &mut App) {
     let form = cx.new(|cx| ProfileForm::new(model, None, window, cx));
     open_form(form, "新建配置", window, cx);
 }
 
-/// Opens the edit dialog of a profile (not the built-in one).
 pub fn open_edit(model: Entity<Model>, id: ProfileId, window: &mut Window, cx: &mut App) {
     let form = cx.new(|cx| ProfileForm::new(model, Some(id), window, cx));
     open_form(form, "编辑配置", window, cx);
@@ -61,8 +57,6 @@ fn open_form(form: Entity<ProfileForm>, title: &'static str, window: &mut Window
     });
 }
 
-/// Opens a profile's content: editable for a local profile, read-only for a remote or the
-/// built-in one.
 pub fn open_content(model: Entity<Model>, id: ProfileId, window: &mut Window, cx: &mut App) {
     let content = match model.read(cx).read_profile(id) {
         Ok(content) => content,
@@ -79,7 +73,6 @@ pub fn open_content(model: Entity<Model>, id: ProfileId, window: &mut Window, cx
     let height = (viewport.height - px(260.)).max(px(240.));
     editor.update(cx, |e, _| {
         e.height = height;
-        // The status line under the editor.
         e.measured.set(f32::from(height) + 44.);
     });
     let title = profile.name.clone();
@@ -102,7 +95,6 @@ pub fn open_content(model: Entity<Model>, id: ProfileId, window: &mut Window, cx
     });
 }
 
-/// Asks before removing a profile and its file.
 pub fn confirm_remove(model: Entity<Model>, id: ProfileId, window: &mut Window, cx: &mut App) {
     let Some(name) = model.read(cx).profile(id).map(|p| p.name.clone()) else { return };
     window.open_alert_dialog(cx, move |alert, window, _| {
@@ -123,7 +115,6 @@ pub fn confirm_remove(model: Entity<Model>, id: ProfileId, window: &mut Window, 
     });
 }
 
-/// A label on the left, its control on the right.
 fn field(label: &'static str, control: impl IntoElement, cx: &App) -> impl IntoElement {
     h_flex()
         .min_h(px(32.))
@@ -132,11 +123,8 @@ fn field(label: &'static str, control: impl IntoElement, cx: &App) -> impl IntoE
         .child(div().flex_1().min_w_0().child(control))
 }
 
-/// New or edit: name and type; a local one starts blank or from a file, a remote one has its
-/// URL and automatic updates.
 pub struct ProfileForm {
     model: Entity<Model>,
-    /// `None` while creating.
     editing: Option<ProfileId>,
     name: Entity<InputState>,
     url: Entity<InputState>,
@@ -150,7 +138,6 @@ pub struct ProfileForm {
     missing_file: bool,
     busy: bool,
     task: Option<Task<()>>,
-    /// The body's height, for centering the dialog.
     height: Rc<Cell<f32>>,
 }
 
@@ -228,7 +215,6 @@ impl ProfileForm {
         }));
     }
 
-    /// The entered minutes between updates; empty is zero.
     fn interval_minutes(&self, cx: &App) -> Result<u32, SharedString> {
         let text = self.interval.read(cx).value();
         if text.trim().is_empty() {
@@ -433,21 +419,17 @@ impl Render for ProfileForm {
     }
 }
 
-/// A profile's JSON in a code editor, checked as it is typed.
 pub struct ContentEditor {
     model: Entity<Model>,
     id: ProfileId,
     editor: Entity<EditorState>,
     readonly: bool,
     original: String,
-    /// What is wrong with the text, live.
     problem: Option<SharedString>,
     validation: Option<Task<()>>,
     validating: bool,
-    /// Saving: the text and formatting are locked until the save ends.
     busy: bool,
     height: gpui_kit::Pixels,
-    /// The body's height, for centering the dialog.
     measured: Rc<Cell<f32>>,
     task: Option<Task<()>>,
 }
@@ -520,7 +502,6 @@ impl ContentEditor {
     }
 }
 
-/// Why saving failed, over the editor; closing it returns to the editor.
 fn show_save_failure(error: app_state::Error, window: &mut Window, cx: &mut App) {
     let error = [error.summary(), error.detail().map(str::to_owned)].into_iter().flatten().collect::<Vec<_>>().join("\n");
     window.open_alert_dialog(cx, move |alert, window, _| {
@@ -533,7 +514,6 @@ fn show_save_failure(error: app_state::Error, window: &mut Window, cx: &mut App)
     });
 }
 
-/// The parse error of `text`, if any: serde's message already ends in "line 3 column 5".
 fn problem(text: &str) -> Option<SharedString> {
     profiles::validate(text).err().map(|e| app_state::Error::from(e).text().into())
 }

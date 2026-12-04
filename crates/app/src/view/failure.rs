@@ -1,5 +1,3 @@
-//! The core's failure, shown over every page.
-
 use app_state::helper::Connection;
 use gpui_kit::component::{Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -12,8 +10,6 @@ use super::widgets::{action_button, card_shadow, quiet_button};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
-/// The banner over every page while the core is `Failed` (a failed start or a crash): what went
-/// wrong, on one line; the details open in a dialog, closing it acknowledges the failure.
 pub fn banner(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView>) -> Option<impl IntoElement> {
     let Connection::Connected { status, .. } = &m.connection else { return None };
     let details = details(status)?;
@@ -61,7 +57,6 @@ pub fn banner(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<Main
     )
 }
 
-/// What went wrong while `Failed`: a crash, a failed start, a config that failed the check.
 fn details(status: &proto::Status) -> Option<Details> {
     if status.state() != CoreState::Failed {
         return None;

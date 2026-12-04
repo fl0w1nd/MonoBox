@@ -1,5 +1,3 @@
-//! Windows UI font selection and window-wide glyph fallbacks.
-
 use std::rc::Rc;
 
 use gpui_kit::component::Theme;

@@ -1,5 +1,3 @@
-//! The about page: the app icon, name, and version (the core's is on the core page).
-
 use gpui_kit::component::{Theme, h_flex, v_flex};
 use gpui_kit::{AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, div, img, px};
 

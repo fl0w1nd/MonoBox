@@ -1,6 +1,3 @@
-//! Clients for the core's `daemon.StartedService` and the fork's `daemon.ExtendedService`:
-//! native gRPC over h2c on 127.0.0.1, authenticated with `authorization: Bearer <secret>`.
-
 use std::time::Duration;
 
 use tonic::metadata::AsciiMetadataValue;
@@ -38,8 +35,7 @@ impl Interceptor for Bearer {
 pub type Client = StartedServiceClient<InterceptedService<Channel, Bearer>>;
 pub type ExtendedClient = ExtendedServiceClient<InterceptedService<Channel, Bearer>>;
 
-/// Connects both services on `127.0.0.1:<port>`, on one channel with the same Bearer secret.
-/// Requests have no deadline, since the subscriptions are streams that last as long as the core.
+/// Requests have no deadline because subscriptions live as long as the core.
 pub async fn connect_services(port: u16, secret: &str, connect_timeout: Duration) -> Result<(Client, ExtendedClient), Error> {
     let endpoint = endpoint(port)?.connect_timeout(connect_timeout);
     let (channel, bearer) = transport(endpoint, secret).await?;
@@ -49,7 +45,6 @@ pub async fn connect_services(port: u16, secret: &str, connect_timeout: Duration
     ))
 }
 
-/// Core version and API version, the readiness check helperd runs after spawning the core.
 pub async fn version(port: u16, secret: &str, timeout: Duration) -> Result<proto::Version, Error> {
     let endpoint = endpoint(port)?.connect_timeout(timeout).timeout(timeout);
     let mut client = client(endpoint, secret).await?;

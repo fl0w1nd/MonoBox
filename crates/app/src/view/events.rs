@@ -1,6 +1,3 @@
-//! The event capsule in the title bar: how many events ended since the list was last opened, and
-//! a click lists them, newest first. A row opens its details.
-
 use app_state::events::Event;
 use app_state::format;
 use gpui_kit::base::{Popover, PopoverState};

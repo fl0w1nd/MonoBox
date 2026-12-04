@@ -1,9 +1,3 @@
-//! The control plane's named pipe.
-//!
-//! Every instance carries a DACL that grants the installing user, SYSTEM and Administrators and
-//! nobody else; remote clients are refused. The first instance must be new, so helperd never
-//! serves on a pipe another process created first.
-
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
@@ -25,7 +19,6 @@ pub fn sddl(user_sid: &str) -> String {
     format!("D:P(A;;GA;;;{user_sid})(A;;GA;;;SY)(A;;GA;;;BA)")
 }
 
-/// A security descriptor built from SDDL, freed on drop.
 struct Descriptor(PSECURITY_DESCRIPTOR);
 
 // SAFETY: the descriptor is immutable after creation and only read by CreateNamedPipeW.
@@ -66,9 +59,7 @@ impl Drop for Descriptor {
     }
 }
 
-/// Creates the pipe for `user_sid` and yields each connected instance; a new instance waits for
-/// the next client after each. Fails if the pipe already exists. Once a new instance cannot be
-/// created, its error is sent on the receiver returned with the stream, then the stream ends.
+/// Fails if the pipe already exists; subsequent creation errors are sent on the oneshot.
 pub fn incoming(name: &Path, user_sid: &str) -> io::Result<(ReceiverStream<io::Result<Pipe>>, oneshot::Receiver<io::Error>)> {
     let descriptor = Arc::new(Descriptor::new(&sddl(user_sid))?);
     let mut server = descriptor.create(name, true)?;
@@ -95,7 +86,6 @@ pub fn incoming(name: &Path, user_sid: &str) -> io::Result<(ReceiverStream<io::R
     Ok((ReceiverStream::new(rx), failed))
 }
 
-/// A connected pipe instance, as tonic serves it.
 pub struct Pipe(NamedPipeServer);
 
 impl tonic::transport::server::Connected for Pipe {

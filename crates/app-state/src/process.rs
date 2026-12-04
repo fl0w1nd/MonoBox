@@ -1,6 +1,3 @@
-//! Resident memory of the GUI process.
-
-/// Resident memory of the current process, in bytes.
 #[cfg(target_os = "macos")]
 pub fn resident_memory_bytes() -> Option<u64> {
     let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
@@ -12,7 +9,6 @@ pub fn resident_memory_bytes() -> Option<u64> {
     (read == size).then(|| unsafe { info.assume_init().pti_resident_size })
 }
 
-/// Resident memory of the current process, in bytes.
 #[cfg(windows)]
 pub fn resident_memory_bytes() -> Option<u64> {
     use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
@@ -25,7 +21,6 @@ pub fn resident_memory_bytes() -> Option<u64> {
     (read != 0).then_some(info.WorkingSetSize as u64)
 }
 
-/// Resident memory is unavailable on other platforms.
 #[cfg(not(any(target_os = "macos", windows)))]
 pub fn resident_memory_bytes() -> Option<u64> {
     None

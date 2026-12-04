@@ -1,8 +1,3 @@
-//! Installs, updates, restarts and uninstalls GPUI-Box Helper (helperd) from the files shipped with the
-//! app: `gpui-box-helper` and sing-box, plus `helper.sh` on macOS.
-//!
-//! The helper is matched by its build identity (`helper_api::executable_sha256`), at connection.
-
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -19,9 +14,7 @@ use windows as platform;
 pub use platform::{NOT_SHIPPED, installed_bin, installed_core_dir, installed_logs};
 use platform::{CORE, FILES, HELPER};
 
-/// The helperd executable the GUI connects only to the build of: the shipped one. `None` only for
-/// a debug build run without a shipped helper directory. A release build always has one; when
-/// its own path is unknown, an empty path, which cannot be read.
+/// `None` only for unbundled debug builds; release builds always enforce the hash gate.
 pub fn bundled_helper() -> Option<PathBuf> {
     gate(std::env::current_exe().ok().and_then(|exe| platform::shipped(&exe)), cfg!(not(debug_assertions)))
 }
@@ -40,7 +33,6 @@ pub struct Bundled {
 }
 
 impl Bundled {
-    /// The shipped helper directory, if this executable runs from a complete installation.
     pub fn locate() -> Option<Self> {
         Self::at(platform::shipped(&std::env::current_exe().ok()?)?)
     }
@@ -49,8 +41,6 @@ impl Bundled {
         FILES.iter().all(|f| dir.join(f).is_file()).then_some(Self { dir })
     }
 
-    /// Whether the installed sing-box differs from the bundled one; a missing installed file
-    /// counts as different.
     pub fn core_differs(&self, installed_bin: &Path) -> io::Result<bool> {
         let mut bundled = std::fs::File::open(self.dir.join(CORE))?;
         let mut installed = match std::fs::File::open(installed_bin.join(CORE)) {
@@ -74,7 +64,6 @@ impl Bundled {
         }
     }
 
-    /// The bundled sing-box, without a console window on Windows.
     fn core(&self) -> Command {
         #[allow(unused_mut)]
         let mut command = Command::new(self.dir.join(CORE));
@@ -83,14 +72,12 @@ impl Bundled {
         command
     }
 
-    /// The bundled sing-box's version (`1.14.3`). Runs it.
     pub fn core_version(&self) -> io::Result<String> {
         let output = self.core().arg("version").output()?;
         let text = String::from_utf8_lossy(&output.stdout);
         parse_core_version(&text).ok_or_else(|| io::Error::other(format!("unexpected sing-box version output: {text}")))
     }
 
-    /// The configuration schema of the bundled sing-box's build (`sing-box schema`). Runs it.
     pub fn schema(&self) -> Result<singbox_config::outline::Schema, String> {
         let output = self.core().arg("schema").output().map_err(|e| format!("failed to run sing-box schema: {e}"))?;
         if !output.status.success() {
@@ -99,9 +86,6 @@ impl Bundled {
         singbox_config::outline::Schema::parse(&String::from_utf8_lossy(&output.stdout)).map_err(|e| format!("invalid sing-box schema: {e}"))
     }
 
-    /// Runs the bundled sing-box's `check` on a profile, as helperd does before starting one, so
-    /// a downloaded or edited profile the core would refuse is caught before it is saved.
-    /// Blocks; a refusal is `CheckFailed` with the core's complaint.
     pub fn check_config(&self, content: &str) -> Result<(), crate::Error> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -132,18 +116,14 @@ impl Bundled {
         Err(crate::Error::new(crate::ErrorKind::CheckFailed, singbox_config::check_error(&output)))
     }
 
-    /// Installs (or replaces) the helper for the current user, after the system's administrator
-    /// prompt. Blocks until it finishes; returns its output.
     pub fn install(&self, prompt: &str) -> Result<String, Error> {
         platform::install(&self.dir, prompt)
     }
 
-    /// Uninstalls the helper, after the system's administrator prompt; state and logs stay.
     pub fn uninstall(&self, prompt: &str) -> Result<String, Error> {
         platform::uninstall(&self.dir, prompt)
     }
 
-    /// Restarts the system service after the system's administrator prompt.
     pub fn restart(&self, prompt: &str) -> Result<String, Error> {
         platform::restart(&self.dir, prompt)
     }
@@ -163,7 +143,6 @@ impl From<Error> for crate::Error {
     }
 }
 
-/// `sing-box version 1.14.3\n\nEnvironment: …` -> `1.14.3`.
 fn parse_core_version(output: &str) -> Option<String> {
     let version = output.lines().next()?.strip_prefix("sing-box version ")?.trim();
     (!version.is_empty()).then(|| version.to_owned())

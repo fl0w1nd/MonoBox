@@ -13,13 +13,10 @@ use super::{VERB, command};
 
 const KEY: &str = r"Software\Classes\*\shell\gpui-box.taildrop";
 
-/// The verb's command line, if it is registered.
 fn registered() -> io::Result<Option<String>> {
     read(KEY)
 }
 
-/// With `on`, registers the verb to start `exe` unless its command does already; without,
-/// removes the verb's key with all it holds.
 pub fn apply(exe: &Path, on: bool) -> io::Result<()> {
     let changed = if on {
         let current = registered()?.is_some_and(|line| line == command(exe));
@@ -61,7 +58,6 @@ fn create(path: &str) -> io::Result<Key> {
     Ok(Key(key))
 }
 
-/// Sets string value `name` of `key`; `""` is the default value.
 fn set(key: &Key, name: &str, value: &str) -> io::Result<()> {
     let (name, value) = (wide(name), wide(value));
     // SAFETY: both buffers are NUL-terminated and `value` holds the given number of bytes.
@@ -97,7 +93,6 @@ fn read(path: &str) -> io::Result<Option<String>> {
     }
 }
 
-/// Deletes `path` with its subkeys; returns whether it existed.
 fn delete(path: &str) -> io::Result<bool> {
     let path = wide(path);
     // SAFETY: path is NUL-terminated.

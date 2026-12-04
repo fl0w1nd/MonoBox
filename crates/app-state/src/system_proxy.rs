@@ -1,5 +1,3 @@
-//! The user-session system proxy, following helperd's core status.
-
 use helper_api::proto;
 use lifecycle::events::{Event, EventLog};
 use lifecycle::service_settings::{JournalStore, SettingsStore};
@@ -16,21 +14,16 @@ use crate::{Error, ErrorKind};
 #[cfg(windows)]
 mod windows;
 
-/// How often the restore of what a previous run left is tried again until it succeeds.
 const RESTORE_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Clone)]
 pub(crate) struct LocalProxy {
     requests: mpsc::UnboundedSender<(Request, oneshot::Sender<Result<(), Error>>)>,
-    /// Problems of the system proxy this process manages.
     record: EventLog,
 }
 
 enum Request {
-    /// Restore now, the core of this invocation, if any, being down; and end once restored when
-    /// `end`.
     Restore { invocation_id: Option<u64>, end: bool },
-    /// End, leaving the system proxy as it is.
     Leave,
 }
 
@@ -49,16 +42,6 @@ impl LocalProxy {
         Self::start(runtime, setting, record, connection, state)
     }
 
-    /// One task owns every write to the system proxy, in order: the restore of what a previous run
-    /// left, tried every second until it succeeds or helperd is first seen connected; and
-    /// reconciling with each status helperd publishes, and every [`RECONCILE_INTERVAL`] to cover
-    /// new services, nothing while not connected. [`LocalProxy::restore`] restores at once and
-    /// ends the task once that succeeds; a failure is answered and the task goes on, taking the
-    /// core of that invocation and earlier ones as stopped until the connection ends.
-    /// [`LocalProxy::restore_and_follow`] does the same without ending the task. On
-    /// [`LocalProxy::leave`], once every handle is dropped, or once the connection ends, nothing
-    /// more is written and the system proxy stays as it is. Either way `record`, which `setting`
-    /// reports its problems to, is closed at the end.
     fn start<S, J>(
         runtime: &Handle,
         setting: SystemSettingsController<WinInet, S, J>,
@@ -161,25 +144,18 @@ impl LocalProxy {
         Self { requests, record }
     }
 
-    /// The events of the system proxy this process manages, open and ended.
     pub(crate) fn events(&self) -> watch::Receiver<Vec<Event>> {
         self.record.subscribe()
     }
 
-    /// Restores for the core of `invocation_id` on the current connection, which is down, ahead of
-    /// any status still queued. Nothing more is written once it succeeds.
     pub(crate) fn restore(&self, invocation_id: u64) -> impl Future<Output = Result<(), Error>> + Send + 'static {
         self.request(Request::Restore { invocation_id: Some(invocation_id), end: true })
     }
 
-    /// Restores now, taking the core of `invocation_id` on the current connection, if given, as
-    /// down, ahead of any status still queued; reconciling goes on after it either way.
     pub(crate) fn restore_and_follow(&self, invocation_id: Option<u64>) -> impl Future<Output = Result<(), Error>> + Send + 'static {
         self.request(Request::Restore { invocation_id, end: false })
     }
 
-    /// Stops reconciliation and leaves the system proxy as it is; resolves once the events are
-    /// recorded.
     pub(crate) fn leave(&self) -> impl Future<Output = Result<(), Error>> + Send + 'static {
         self.request(Request::Leave)
     }
@@ -201,8 +177,6 @@ fn proxy_state(state: &lifecycle::system_setting::SettingState) -> proto::System
     proto::SystemProxyState { applied: state.applied.clone(), settled: state.settled }
 }
 
-/// What reconciling reads from helperd's status; `None` while it is unknown: not connected, or
-/// with overrides that are not valid.
 fn core_status(connection: &Connection) -> Option<CoreStatus> {
     let Connection::Connected { status, .. } = connection else {
         return None;

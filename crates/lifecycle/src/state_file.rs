@@ -1,9 +1,5 @@
-//! Crash-safe JSON files for durable state (journal, helper settings).
-//! A save is write-to-temp, fsync, rename, fsync-directory, so a reader sees the old or the new
-//! content, never a torn file. On Windows, where a directory cannot be synced, the rename is
-//! write-through (`MOVEFILE_WRITE_THROUGH`) and a clear is not synced.
-//! A failure says which one readers see: [`SaveError::Unchanged`] before the rename,
-//! [`SaveError::Unsynced`] after it.
+//! Atomic JSON files (temp, fsync, rename, fsync-dir; `MOVEFILE_WRITE_THROUGH` on Windows
+//! where directories cannot be synced).
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -15,7 +11,6 @@ use serde::de::DeserializeOwned;
 
 use crate::service_settings::{JOURNAL_VERSION, Journal, JournalStore, StoreError};
 
-/// A save or removal that failed, by what readers see after it.
 #[derive(Debug, thiserror::Error)]
 pub enum SaveError {
     /// The file as it was. `path` is the file that failed.
@@ -73,8 +68,6 @@ impl<T: Serialize + DeserializeOwned> JsonFile<T> {
     }
 }
 
-/// Writes and syncs `tmp`, replaces `path`, then syncs its parent directory on Unix.
-/// `options` sets the temporary file's creation permissions.
 pub fn write_atomic(path: &Path, bytes: &[u8], tmp: &Path, options: &OpenOptions) -> Result<(), SaveError> {
     fn unchanged(at: &Path) -> impl FnOnce(io::Error) -> SaveError + '_ {
         move |error| SaveError::Unchanged { path: at.to_owned(), error }
@@ -87,7 +80,6 @@ pub fn write_atomic(path: &Path, bytes: &[u8], tmp: &Path, options: &OpenOptions
     sync_dir(path)
 }
 
-/// Syncs the directory holding `path`, after it was replaced or removed.
 #[cfg(unix)]
 fn sync_dir(path: &Path) -> Result<(), SaveError> {
     match path.parent() {
@@ -108,7 +100,6 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)
 }
 
-/// Replaces `to`, returning once the rename is on disk.
 #[cfg(windows)]
 fn rename(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;

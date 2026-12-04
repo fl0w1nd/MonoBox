@@ -1,10 +1,7 @@
-//! Display text for sizes, rates and times.
-
 use crate::core::connections::Connection;
 use crate::remote::{UsageLine, UsageOrigin};
 use crate::subscription::SubscriptionInfo;
 
-/// `1023 B`, `1.0 KB`, `12.3 MB`, `1.50 GB`: three significant digits, binary units.
 pub fn bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
     if n < 1024 {
@@ -30,13 +27,10 @@ pub fn rate(bytes_per_second: u64) -> String {
     format!("{}/s", bytes(bytes_per_second))
 }
 
-/// A measured delay: `42 ms`.
 pub fn delay(ms: u32) -> String {
     format!("{ms} ms")
 }
 
-/// A bit rate as a number and its unit, three significant digits in decimal units: `850`
-/// `bps`, `12.3` `Mbps`, `1.20` `Gbps`.
 pub fn bitrate(bits_per_second: u64) -> (String, &'static str) {
     const UNITS: [&str; 5] = ["bps", "Kbps", "Mbps", "Gbps", "Tbps"];
     let mut value = bits_per_second as f64;
@@ -55,12 +49,10 @@ pub fn bitrate(bits_per_second: u64) -> (String, &'static str) {
     (format!("{value:.decimals$}"), UNITS[unit])
 }
 
-/// Local wall-clock time of a Unix millisecond timestamp: `14:03:22`.
 pub fn clock(unix_ms: i64) -> String {
     local(unix_ms, "%H:%M:%S")
 }
 
-/// Local time for a file name: `2026-10-21-140322`.
 pub fn file_stamp(unix_ms: i64) -> String {
     use chrono::{Local, TimeZone};
     match Local.timestamp_millis_opt(unix_ms) {
@@ -69,17 +61,14 @@ pub fn file_stamp(unix_ms: i64) -> String {
     }
 }
 
-/// Local date and time: `2026-10-21 14:03`.
 pub fn date_time(unix_ms: i64) -> String {
     local(unix_ms, "%Y-%m-%d %H:%M")
 }
 
-/// Local time of day without seconds: `18:40`.
 pub fn hour_minute(unix_ms: i64) -> String {
     local(unix_ms, "%H:%M")
 }
 
-/// Local date: `2026-12-04`.
 pub fn date(unix_ms: i64) -> String {
     local(unix_ms, "%Y-%m-%d")
 }
@@ -92,13 +81,11 @@ fn local(unix_ms: i64, pattern: &str) -> String {
     }
 }
 
-/// Whole days from `now_ms` until `at_ms`, rounded up; 0 once it has passed.
 pub fn days_left(now_ms: i64, at_ms: i64) -> i64 {
     const DAY: i64 = 86_400_000;
     ((at_ms - now_ms).max(0) + DAY - 1) / DAY
 }
 
-/// The days left until `at_ms`: `剩余 12 天`, `已到期`.
 pub fn remaining(now_ms: i64, at_ms: i64) -> String {
     match days_left(now_ms, at_ms) {
         0 => "已到期".into(),
@@ -106,7 +93,6 @@ pub fn remaining(now_ms: i64, at_ms: i64) -> String {
     }
 }
 
-/// Used of total in the total's unit: `42.1 / 100 GB`.
 pub fn quota(used: u64, total: u64) -> String {
     let whole = bytes(total);
     let (number, unit) = whole.split_once(' ').unwrap_or((whole.as_str(), ""));
@@ -123,8 +109,6 @@ pub fn quota(used: u64, total: u64) -> String {
     format!("{value:.decimals$} / {number} {unit}")
 }
 
-/// A subscription in one line: the quota (`42.1 / 100 GB`) or the traffic used (`已用 3.2 GB`),
-/// then the days left (`剩余 12 天`, `已到期`).
 pub fn subscription_facts(subscription: &SubscriptionInfo, now_ms: i64) -> String {
     let traffic = match (subscription.quota_bytes, subscription.used()) {
         (0, 0) => None,
@@ -135,8 +119,6 @@ pub fn subscription_facts(subscription: &SubscriptionInfo, now_ms: i64) -> Strin
     [traffic, expiry].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
-/// A subscription in a few characters: the share used (`41%`) or the traffic used (`3.00 GB`),
-/// then the days left (`44 天`, `已到期`).
 pub fn subscription_brief(subscription: &SubscriptionInfo, now_ms: i64) -> String {
     let traffic = match subscription.fraction() {
         Some(fraction) => Some(format!("{}%", (fraction * 100.0).round() as u32)),
@@ -149,7 +131,6 @@ pub fn subscription_brief(subscription: &SubscriptionInfo, now_ms: i64) -> Strin
     [traffic, expiry].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
-/// Where a usage line comes from and its name: `配置 example.com`, `订阅源 <tag>`.
 pub fn usage_label(line: &UsageLine) -> String {
     let origin = match line.origin {
         UsageOrigin::Profile => "配置",
@@ -158,7 +139,6 @@ pub fn usage_label(line: &UsageLine) -> String {
     format!("{origin} {}", line.label)
 }
 
-/// A usage line's state: [`subscription_facts`], `无流量信息` or `请求失败`.
 pub fn usage_facts(line: &UsageLine, now_ms: i64) -> String {
     match &line.subscription {
         Ok(Some(subscription)) => subscription_facts(subscription, now_ms),
@@ -167,19 +147,15 @@ pub fn usage_facts(line: &UsageLine, now_ms: i64) -> String {
     }
 }
 
-/// A profile's usage on one line: the name and facts of [`crate::remote::usage_brief`]'s line,
-/// and `+N` for the others that reported one.
 pub fn usage_brief(line: &UsageLine, subscription: &SubscriptionInfo, others: usize, now_ms: i64) -> String {
     let text = format!("{} {}", line.label, subscription_facts(subscription, now_ms));
     if others == 0 { text } else { format!("{text} +{others}") }
 }
 
-/// Every usage line, one per row: `配置 example.com：42.1 / 100 GB · 剩余 12 天`.
 pub fn usage_lines(lines: &[UsageLine], now_ms: i64) -> String {
     lines.iter().map(|line| format!("{}：{}", usage_label(line), usage_facts(line, now_ms))).collect::<Vec<_>>().join("\n")
 }
 
-/// How long ago, roughly: `刚刚`, `3 分钟前`, `2 小时前`, `5 天前`.
 pub fn ago(ms: i64) -> String {
     let minutes = ms.max(0) / 60_000;
     match minutes {
@@ -190,8 +166,6 @@ pub fn ago(ms: i64) -> String {
     }
 }
 
-/// How far `at_ms` is from `now_ms`, roughly: [`ago`] when past, else `1 分钟后`, `3 小时后`,
-/// `5 天后`.
 pub fn relative(now_ms: i64, at_ms: i64) -> String {
     if at_ms <= now_ms {
         return ago(now_ms - at_ms);
@@ -204,12 +178,10 @@ pub fn relative(now_ms: i64, at_ms: i64) -> String {
     }
 }
 
-/// How long ago a profile was updated: `刚刚更新`, `3 分钟前更新`.
 pub fn updated_ago(ms: i64) -> String {
     format!("{}更新", ago(ms))
 }
 
-/// `850ms`, `12.4s`, `3m 05s`, `2h 07m`.
 pub fn duration(ms: i64) -> String {
     let ms = ms.max(0);
     let s = ms / 1000;
@@ -221,8 +193,6 @@ pub fn duration(ms: i64) -> String {
     }
 }
 
-/// Whole seconds of something still going, for a display that steps once a second: `0s`, `36s`,
-/// `1m 05s`, `2h 07m`.
 pub fn elapsed(seconds: i64) -> String {
     let s = seconds.max(0);
     match s {
@@ -238,7 +208,6 @@ pub fn elapsed_seconds(start_ms: i64, now_ms: i64) -> i64 {
     (now_ms.div_euclid(1000) - start_ms.div_euclid(1000)).max(0)
 }
 
-/// How long something has been running, as a clock: `04:05`, `1:02:03`, `3 天 02:10`.
 pub fn uptime(ms: i64) -> String {
     let s = ms.max(0) / 1000;
     let (days, h, m, s) = (s / 86_400, s / 3600 % 24, s / 60 % 60, s % 60);
@@ -249,7 +218,6 @@ pub fn uptime(ms: i64) -> String {
     }
 }
 
-/// An outbound type for display: `vless` → `VLESS`, `urltest` → `URLTest`.
 pub fn outbound_kind(kind: &str) -> String {
     let name = match kind {
         "direct" => "Direct",
@@ -283,7 +251,6 @@ pub fn outbound_kind(kind: &str) -> String {
     name.into()
 }
 
-/// Where a profile comes from; each place adds its own facts after it.
 pub fn profile_kind(profile: &crate::profiles::Profile) -> &'static str {
     match profile.remote() {
         _ if profile.builtin => "内置",
@@ -292,12 +259,10 @@ pub fn profile_kind(profile: &crate::profiles::Profile) -> &'static str {
     }
 }
 
-/// Milliseconds since the Unix epoch.
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
-/// How long it has been open: whole seconds while it runs, the real span once closed.
 pub fn age(c: &Connection, now: i64) -> String {
     match c.closed_at {
         Some(closed) => duration(closed - c.created_at),
@@ -305,7 +270,6 @@ pub fn age(c: &Connection, now: i64) -> String {
     }
 }
 
-/// `TCP/TLS`, or just `TCP` when nothing was sniffed.
 pub fn protocol(c: &Connection) -> String {
     let mut s = c.network.to_uppercase();
     if !c.protocol.is_empty() {
@@ -315,7 +279,6 @@ pub fn protocol(c: &Connection) -> String {
     s
 }
 
-/// `TCP · TLS · IPv4`.
 pub fn protocol_long(c: &Connection) -> String {
     let ip = (c.ip_version > 0).then(|| format!("IPv{}", c.ip_version));
     [Some(c.network.to_uppercase()), Some(c.protocol.to_uppercase()), ip]
@@ -326,7 +289,6 @@ pub fn protocol_long(c: &Connection) -> String {
         .join(" · ")
 }
 
-/// A tag with its type: `香港 01 · VLESS`.
 pub fn labelled(tag: &str, kind: &str) -> String {
     match (tag.is_empty(), kind.is_empty()) {
         (true, _) => String::new(),
@@ -335,12 +297,10 @@ pub fn labelled(tag: &str, kind: &str) -> String {
     }
 }
 
-/// The outbound chain (`节点选择 → 自动 → 香港 01`), or the outbound alone.
 pub fn route(c: &Connection) -> String {
     if c.chain.is_empty() { c.outbound.clone() } else { c.chain.join(" → ") }
 }
 
-/// `label` and `text`, with a space where Latin meets CJK: `切换模式失败`, `导入 a.json 失败`.
 pub fn spaced(label: &str, text: &str) -> String {
     let (Some(end), Some(start)) = (label.chars().last(), text.chars().next()) else { return format!("{label}{text}") };
     let meet = (end.is_ascii_alphanumeric() && !start.is_ascii()) || (!end.is_ascii() && start.is_ascii_alphanumeric());

@@ -1,9 +1,3 @@
-//! The system DNS while the tun inbound is up: the core does not set it on macOS, so a default
-//! resolver pointing at the address the core answers DNS on is set for each core invocation
-//! and removed when that invocation goes down. Each is recorded once it succeeds; a failure goes
-//! to the [`EventLog`] and is tried again with the next status, and every
-//! [`RECONCILE_INTERVAL`], until it succeeds or no longer applies.
-
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::watch;
@@ -13,7 +7,6 @@ use crate::events::{Condition, EventKind, EventLog, NotRestored, Operation, Syst
 use crate::supervisor::{DnsMode, DownReason, Hooks, Status};
 use crate::system_setting::RECONCILE_INTERVAL;
 
-/// Sets and removes the default resolver; on macOS a key of helperd's in the dynamic store.
 pub trait DefaultResolver: Send + 'static {
     fn set(&mut self, servers: &[String]) -> Result<(), String>;
     fn remove(&mut self) -> Result<(), String>;
@@ -25,7 +18,6 @@ pub struct DnsConfigurationController<R> {
 
 struct Inner<R> {
     resolver: R,
-    /// Invocation ID the resolver is set for, until it is removed.
     set_for: Option<u64>,
     /// Highest invocation ID of a process that went down; never set for again.
     stopped: Option<u64>,
@@ -43,7 +35,6 @@ impl<R: DefaultResolver> DnsConfigurationController<R> {
         DnsHooks { inner: self.inner.clone() }
     }
 
-    /// Brings the resolver to what each status asks for, and every [`RECONCILE_INTERVAL`].
     pub fn spawn(&self, mut status: watch::Receiver<Status>) -> JoinHandle<()> {
         let inner = self.inner.clone();
         tokio::spawn(async move {
@@ -65,8 +56,6 @@ impl<R: DefaultResolver> DnsConfigurationController<R> {
 }
 
 impl<R: DefaultResolver> Inner<R> {
-    /// Sets the resolver for an invocation whose process is up with its tun inbound answering
-    /// DNS. If no resolver is wanted or setting it fails, removes one left by a stopped invocation.
     fn reconcile(&mut self, status: &Status) {
         let invocation_id = status.invocation_id;
         let live = !self.stopped.is_some_and(|stopped| invocation_id <= stopped);
@@ -94,8 +83,6 @@ impl<R: DefaultResolver> Inner<R> {
         self.sync();
     }
 
-    /// Removes the resolver if the invocation it was set for went down, and returns the error
-    /// when that failed.
     fn remove_stale(&mut self) -> Option<String> {
         let error = match self.set_for {
             Some(set_for) if self.stopped.is_some_and(|stopped| set_for <= stopped) => {
@@ -124,7 +111,6 @@ pub struct DnsHooks<R> {
     inner: Arc<Mutex<Inner<R>>>,
 }
 
-/// Ends the apply failure and tries to remove any resolver left by a stopped invocation.
 impl<R: DefaultResolver> Hooks for DnsHooks<R> {
     fn core_going_down(&mut self, _: DownReason, invocation_id: u64) -> Vec<NotRestored> {
         let mut inner = self.inner.lock().unwrap();
@@ -146,7 +132,6 @@ mod tests {
         (dir, record)
     }
 
-    /// The default resolver's open failures.
     fn failing(record: &EventLog) -> Vec<Operation> {
         let mut failing: Vec<Operation> = record
             .subscribe()
@@ -162,7 +147,6 @@ mod tests {
         failing
     }
 
-    /// Records `set` as its servers and `remove` as an empty list.
     #[derive(Clone, Default)]
     struct Resolver {
         calls: Arc<Mutex<Vec<Vec<String>>>>,

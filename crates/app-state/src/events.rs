@@ -1,16 +1,10 @@
-//! The event records of helperd and, on Windows, the GUI's own (the system proxy it manages):
-//! ended entries are what the event capsule at the top of the window lists, newest first by
-//! their end; open ones are the problems the switches show.
-
 use helper_api::proto;
 use lifecycle::events::{EventKind, Operation};
 
 use crate::format;
 
-/// Whose log directory has more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogSource {
-    /// The helper's and the core's.
     Helper,
     App,
 }
@@ -18,7 +12,6 @@ pub enum LogSource {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
     pub event: lifecycle::events::Event,
-    /// Where the process that recorded it logs.
     pub log_source: LogSource,
 }
 
@@ -33,8 +26,6 @@ impl Event {
         }
     }
 
-    /// What a row shows under the title: the services another program changed, else the error
-    /// or how the core ended.
     pub fn detail(&self) -> String {
         match self.event.kind {
             EventKind::SystemProxyOverwritten => self.event.services.join("、"),
@@ -42,7 +33,6 @@ impl Event {
         }
     }
 
-    /// The switch whose problem it is while open.
     fn switch(&self) -> Option<Switch> {
         match self.event.kind {
             EventKind::SystemProxyOverwritten | EventKind::SystemProxyFailed(_) => Some(Switch::SystemProxy),
@@ -55,19 +45,14 @@ impl Event {
         matches!(self.event.kind, EventKind::SystemProxyFailed(_) | EventKind::SystemDnsFailed(_))
     }
 
-    /// Unix ms.
     pub fn end_time_ms(&self) -> i64 {
         self.event.end_time_ms.unwrap_or(self.event.start_time_ms)
     }
 
-    /// How long it lasted, in ms; `None` for a point in time.
     pub fn duration_ms(&self) -> Option<i64> {
         Some(self.end_time_ms() - self.event.start_time_ms).filter(|ms| *ms > 0)
     }
 
-    /// When, as a row shows it, in minutes: the time, or the span and how long it lasted. A time
-    /// of another day than `now` (unix ms) has its date, of another year also the year; the end
-    /// of a span has its date only on another day than its start.
     pub fn when(&self, now: i64) -> String {
         let start_time_ms = self.event.start_time_ms;
         match self.duration_ms() {
@@ -77,8 +62,6 @@ impl Event {
     }
 }
 
-/// `unix_ms` in local time: `18:19`, `11-14 18:19` on another day than `reference`, `2025-11-14
-/// 18:19` in another year.
 fn stamp(unix_ms: i64, reference: i64) -> String {
     use chrono::{Datelike, Local, TimeZone};
     let local = |ms: i64| Local.timestamp_millis_opt(ms).earliest();
@@ -99,7 +82,6 @@ pub enum Switch {
     Tun,
 }
 
-/// A switch's open entries: what holds now on the system settings it keeps.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Problems(Vec<Event>);
 
@@ -108,12 +90,10 @@ impl Problems {
         self.0.is_empty()
     }
 
-    /// A setting failed, not only changed by another program.
     pub fn failed(&self) -> bool {
         self.0.iter().any(Event::failed)
     }
 
-    /// The problems in a few words, for the tray row and the switch's name.
     pub fn note(&self) -> Option<&'static str> {
         let overwritten = self.0.iter().any(|event| !event.failed());
         match (overwritten, self.failed()) {
@@ -124,8 +104,6 @@ impl Problems {
         }
     }
 
-    /// The problems in full, one fact per line: the services another program changed, then each
-    /// failure's title and error.
     pub fn detail(&self) -> Option<String> {
         let overwritten = self.0.iter().filter(|event| !event.failed()).map(|event| format!("{} 被其他程序修改", event.detail()));
         let failed = self.0.iter().filter(|event| event.failed()).flat_map(|event| [event.title().to_owned(), event.detail()]);
@@ -134,7 +112,6 @@ impl Problems {
     }
 }
 
-/// Both records as last received.
 #[derive(Debug, Default)]
 pub struct Events {
     helper: Vec<lifecycle::events::Event>,
@@ -142,8 +119,7 @@ pub struct Events {
 }
 
 impl Events {
-    /// helperd's record; `None` (not connected) keeps the ended entries last received and drops
-    /// the open ones, which only a connected helperd keeps current.
+    /// `None` (disconnected) keeps ended history and drops open entries.
     pub fn set_helper(&mut self, items: Option<&proto::Events>) {
         match items {
             Some(items) => self.helper = items.items.iter().filter_map(from_proto).collect(),
@@ -155,33 +131,28 @@ impl Events {
         self.local = items.to_vec();
     }
 
-    /// Both records' entries.
     fn all(&self) -> impl Iterator<Item = Event> + '_ {
         let helper = self.helper.iter().map(|i| Event { event: i.clone(), log_source: LogSource::Helper });
         let local = self.local.iter().map(|i| Event { event: i.clone(), log_source: LogSource::App });
         helper.chain(local)
     }
 
-    /// The ended entries, newest end first.
     pub fn list(&self) -> Vec<Event> {
         let mut events: Vec<Event> = self.all().filter(|event| event.event.end_time_ms.is_some()).collect();
         events.sort_by_key(|event| std::cmp::Reverse(event.end_time_ms()));
         events
     }
 
-    /// The open entries of `switch`, oldest first.
     pub fn problems(&self, switch: Switch) -> Problems {
         let mut events: Vec<Event> = self.all().filter(|event| event.event.end_time_ms.is_none() && event.switch() == Some(switch)).collect();
         events.sort_by_key(|event| event.event.start_time_ms);
         Problems(events)
     }
 
-    /// Entries that ended after `seen` (unix ms).
     pub fn unread(&self, seen: i64) -> usize {
         self.list().iter().filter(|event| event.end_time_ms() > seen).count()
     }
 
-    /// When the newest entry ended; `seen` once the list has been opened.
     pub fn latest_end_time_ms(&self) -> Option<i64> {
         self.list().first().map(Event::end_time_ms)
     }

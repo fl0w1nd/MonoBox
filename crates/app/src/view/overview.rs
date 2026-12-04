@@ -1,6 +1,3 @@
-//! The overview page: the dashboard while a core process is up. Otherwise, what a switch starts
-//! it with: the profile and the local proxy's port, then what the profile holds.
-
 use app_state::{format, installer};
 use app_state::helper::Connection;
 use app_state::profiles::Profile;
@@ -18,11 +15,8 @@ use super::{MainView, Page, profile_picker};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
-/// The onboarding panel of what the helper does and Install.
 const PANEL_WIDTH: f32 = 340.;
-/// The icons of the stopped state's rows.
 const ROW_ICON: f32 = 30.;
-/// The controls at the end of those rows.
 const CONTROL_WIDTH: f32 = 240.;
 
 pub fn overview(
@@ -44,8 +38,6 @@ pub fn overview(
     dashboard::dashboard(model, m, ui, theme, window, cx)
 }
 
-/// GPUI-Box Helper is not installed (first run, or after uninstalling), does not answer, or is not
-/// the bundled build: what it is for, and the one button that installs it.
 fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
     let muted = theme.muted_foreground;
     let unreachable = match &m.connection {
@@ -110,8 +102,6 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         .child(panel)
 }
 
-/// No core process is up: what a switch starts it with. The switches are in the page header, as
-/// on every other page; a failure is the banner over every page.
 fn stopped(
     model: &Entity<Model>,
     m: &Model,
@@ -126,9 +116,6 @@ fn stopped(
         .children(preview)
 }
 
-/// What a switch starts the core with, as rows of a settings group: the profile, and the address
-/// of the local proxy the system proxy points at (its copy button copies it; the row leads to its
-/// settings on the network page).
 fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView>) -> impl IntoElement {
     let muted = theme.muted_foreground;
     let row = |icon: AppIcon, color: Hsla, title: &'static str, detail: SharedString, control: AnyElement| {
@@ -159,7 +146,6 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
 
     let address = format!("127.0.0.1:{}", m.preferred_proxy_port());
     let detail: SharedString = if m.overrides().allow_lan {
-        // Each one is on the network page.
         match m.lan_addresses().as_slice() {
             [] => "HTTP · SOCKS5 · 局域网".into(),
             [address] => format!("HTTP · SOCKS5 · 局域网 {}:{}", address.ip, m.preferred_proxy_port()).into(),
@@ -173,7 +159,6 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
         copy_button("copy-proxy-address", address.clone(), cx)
             .accessibility_label(SharedString::from(format!("复制系统代理地址 {address}")))
     };
-    // Same width and height as the profile trigger above it, recessed to read as a value slot.
     let port = h_flex()
         .w(px(CONTROL_WIDTH))
         .h(px(32.))
@@ -211,7 +196,6 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
         .child(proxy)
 }
 
-/// Where a profile comes from and, for a remote one, how fresh.
 fn summary(profile: &Profile) -> SharedString {
     let kind = format::profile_kind(profile);
     match profile.remote() {

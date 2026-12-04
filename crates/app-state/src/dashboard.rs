@@ -1,5 +1,3 @@
-//! Dashboard cards and the rows they are preset in.
-
 use std::collections::BTreeSet;
 
 use crate::core::{Grade, Item, Snapshot, Traffic};
@@ -10,10 +8,8 @@ use crate::paths::InterfaceAddress;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Card { Upload, Download, Groups, Lan, System, Mode, Profile, Top }
 
-/// Between cards, across and down.
 pub const GAP: f32 = 16.0;
 
-/// A row of the overview: its height, and its cards in order, each with its share of the width.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub height: f32,
@@ -21,7 +17,6 @@ pub struct Row {
 }
 
 impl Row {
-    /// Each card's width across `width`, [`GAP`] apart.
     pub fn widths(&self, width: f32) -> Vec<f32> {
         let shares: f32 = self.cards.iter().map(|(_, share)| share).sum();
         let space = (width - GAP * self.cards.len().saturating_sub(1) as f32).max(0.0);
@@ -29,10 +24,6 @@ impl Row {
     }
 }
 
-/// The overview's rows: the traffic and the groups; LAN access, the system and the mode; the
-/// profile with its node sources, and the ranking. Each row has a fixed height and its cards fixed
-/// shares; a card without anything to show leaves its row, and the others share its width.
-/// `traffic`: the sample the rate cards show; `profile`: a profile is selected.
 pub fn rows(snapshot: &Snapshot, traffic: Option<&Traffic>, profile: bool) -> Vec<Row> {
     let row = |height: f32, cards: &[(Card, f32)]| Row {
         height,
@@ -48,8 +39,6 @@ pub fn rows(snapshot: &Snapshot, traffic: Option<&Traffic>, profile: bool) -> Ve
     .collect()
 }
 
-/// Whether `card` has anything to show: the rate cards need a traffic sample, the mode card
-/// routing modes, the groups card proxy groups, the profile card a selected profile.
 fn available(card: Card, snapshot: &Snapshot, traffic: bool, profile: bool) -> bool {
     match card {
         Card::Mode => snapshot.modes.is_some(),
@@ -60,26 +49,20 @@ fn available(card: Card, snapshot: &Snapshot, traffic: bool, profile: bool) -> b
     }
 }
 
-/// Whether the profile card has a level of node sources under the profile: when the core runs
-/// providers. Without, the profile's own nodes sit directly under it.
 pub fn layered(snapshot: &Snapshot) -> bool {
     !snapshot.providers.is_empty()
 }
 
-/// The LAN address the overview shows: the `picked` IP address, else the first.
 pub fn shown_lan_address<'a>(addresses: &'a [InterfaceAddress], picked: Option<&str>) -> Option<&'a InterfaceAddress> {
     picked.and_then(|ip| addresses.iter().find(|address| address.ip.to_string() == ip)).or(addresses.first())
 }
 
-/// How many rows at least `row` high fit `space` `gap` apart, and the height that makes them fill
-/// it exactly.
 pub fn fit(space: f32, row: f32, gap: f32) -> (usize, f32) {
     let count = ((space + gap) / (row + gap)).floor().max(1.0) as usize;
     let height = ((space - gap * (count - 1) as f32) / count as f32).max(0.0);
     (count, height)
 }
 
-/// Counts of nodes with good, fair and bad ([`Grade::of_delay`]) and missing delays.
 pub fn delay_counts<'a>(nodes: impl IntoIterator<Item = &'a Item>) -> [usize; 4] {
     let mut delay_bucket_counts = [0usize; 4];
     for node in nodes {
@@ -93,8 +76,6 @@ pub fn delay_counts<'a>(nodes: impl IntoIterator<Item = &'a Item>) -> [usize; 4]
     delay_bucket_counts
 }
 
-/// Orders `nodes` by ascending delay when any node has one, keeping untested nodes last and
-/// breaking ties by original order.
 pub fn ordered_nodes<'a>(nodes: impl IntoIterator<Item = &'a Item>) -> Vec<&'a Item> {
     let mut indexed: Vec<(usize, &'a Item)> = nodes.into_iter().enumerate().collect();
     if indexed.iter().any(|(_, n)| n.delay.is_some()) {
@@ -107,8 +88,6 @@ fn is_prefix_separator(c: char) -> bool {
     c.is_whitespace() || matches!(c, '/' | '-' | '_' | ':' | '|' | '·')
 }
 
-/// Byte length of the leading `source` prefix plus trailing separators in `tag`, when `tag` begins
-/// with `source`, a separator immediately follows, and a non-empty suffix remains.
 pub fn split_prefix(source: &str, tag: &str) -> Option<usize> {
     if source.is_empty() {
         return None;
@@ -125,7 +104,6 @@ pub fn split_prefix(source: &str, tag: &str) -> Option<usize> {
     Some(tag.len() - trimmed.len())
 }
 
-/// Display summary of the distinct outbound protocols among `nodes`.
 pub fn protocol_summary<'a>(nodes: impl IntoIterator<Item = &'a Item>) -> String {
     let kinds: BTreeSet<&str> = nodes.into_iter().map(|n| n.kind.as_str()).collect();
     match kinds.len() {
@@ -135,33 +113,27 @@ pub fn protocol_summary<'a>(nodes: impl IntoIterator<Item = &'a Item>) -> String
     }
 }
 
-/// One of the two summary tiles of a node source on the profile card.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SourceFact {
-    /// Traffic against a known total, with a fill bar (`0.0..=1.0`) and standing.
     Quota {
         used_percent: u32,
         value: String,
         fraction: f32,
         standing: Standing,
     },
-    /// Cumulative traffic when the subscription reports usage without a total (`total == 0`).
     UsedTraffic {
         value: String,
     },
-    /// Expiry date (`YYYY-MM-DD`) and remaining days (`剩余 N 天` or `已到期`).
     Expiry {
         date: String,
         value: String,
         standing: Standing,
     },
-    /// Total node count, paired with a protocol note or the lowest delay.
     Scale {
         protocol_note: String,
         lowest_note: Option<u32>,
         count: usize,
     },
-    /// Lowest delay across multiple nodes (`最低延迟`), or the single node's delay (`当前延迟`).
     Delay {
         label: &'static str,
         reachable: Option<(usize, usize)>,
@@ -170,19 +142,14 @@ pub enum SourceFact {
     },
 }
 
-/// Summary of a provider or the profile's own nodes for the profile card.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SourceSummary {
     pub facts: [SourceFact; 2],
-    /// Shown on the left of the spectrum bar when both top tiles hold subscription facts.
     pub spectrum_count: Option<usize>,
-    /// Shown on the right of the spectrum bar when `spectrum_count` is present and tested.
     pub spectrum_lowest: Option<u32>,
     pub delay_bucket_counts: [usize; 4],
 }
 
-/// Builds the two top tiles and spectrum bar summary for a source. Missing traffic or expiry
-/// slots are filled by node scale and delay so the card keeps a constant two-tile header band.
 pub fn summarize_source(subscription: Option<&SubscriptionInfo>, nodes: &[&Item], now_ms: i64) -> SourceSummary {
     let total_nodes = nodes.len();
     let delay_bucket_counts = delay_counts(nodes.iter().copied());

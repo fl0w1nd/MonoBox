@@ -1,5 +1,3 @@
-//! Outlines of real profiles by the bundled core's schema.
-
 use std::path::PathBuf;
 
 use singbox_config::outline::{Entries, Location, Outline, Schema, Shown, Summary};
@@ -33,11 +31,9 @@ fn a_provider_profile_by_the_schema() {
     let Some(schema) = schema() else { return };
     let outline = schema.outline(&fixture("router-provider.json")).unwrap();
 
-    // The schema's order, only what the profile has.
     let keys: Vec<&str> = outline.sections.iter().map(|s| s.key.as_str()).collect();
     assert_eq!(keys, ["log", "dns", "http_clients", "endpoints", "inbounds", "outbounds", "providers", "route", "services", "experimental"]);
 
-    // A provider: its branch requires url and http_client; http_client names an item.
     let providers = items(&outline, "providers", "providers");
     let home = &providers[0];
     assert_eq!((home.tag.as_deref(), home.kind.as_deref()), (Some("home-ssh"), Some("remote")));
@@ -45,23 +41,19 @@ fn a_provider_profile_by_the_schema() {
     let client = home.links.iter().find(|f| f.key == "http_client").unwrap().reference.clone().unwrap();
     assert_eq!((client.kind.as_str(), client.tags.as_slice()), ("http_client", ["http-direct".to_owned()].as_slice()));
 
-    // A selector's members are references; an empty member list links nothing.
     let outbounds = items(&outline, "outbounds", "outbounds");
     assert_eq!(outbounds.len(), 27);
     let manual = outbounds.iter().find(|o| o.tag.as_deref() == Some("手动切换")).unwrap();
     assert_eq!(manual.links.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(), ["providers"]);
 
-    // Nested objects flatten into dotted keys.
     let direct = outbounds.iter().find(|o| o.tag.as_deref() == Some("sunshine-direct")).unwrap();
     let resolver = direct.links.iter().find(|f| f.key == "domain_resolver.server").unwrap();
     assert_eq!(resolver.reference.as_ref().unwrap().kind, "dns_server");
 
-    // Route rules split into what matches and what is done, by the schema's allOf.
     let Entries::Rules(rules) = &outline.list("route", "rules").unwrap().entries else { panic!("route.rules as items") };
     assert_eq!(rules.len(), 44);
     let first = &rules[0];
     assert_eq!((first.matches[0].key.as_str(), first.action.as_str()), ("inbound", "hijack-dns"));
-    // No action set: the schema's default branch.
     let third = &rules[2];
     assert_eq!(third.action, "route");
     assert_eq!(third.matches.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(), ["inbound"]);
@@ -69,11 +61,9 @@ fn a_provider_profile_by_the_schema() {
     let logical = rules.iter().find(|r| r.matches.iter().any(|f| f.key == "mode")).unwrap();
     assert!(logical.matches.iter().any(|f| f.key == "rules" && matches!(f.value, Shown::Objects(_))));
 
-    // DNS rules too; rule sets are plain items.
     assert!(matches!(outline.list("dns", "rules").unwrap().entries, Entries::Rules(_)));
     assert_eq!(items(&outline, "route", "rule_set").len(), 58);
 
-    // References resolve to where the item is listed.
     assert_eq!(outline.find("outbound", "ts-ep"), Some(Location { section: "endpoints".into(), list: "endpoints".into(), index: 0 }));
     assert_eq!(outline.find("dns_server", "alidns").map(|l| l.list), Some("servers".into()));
     assert_eq!(outline.find("outbound", "nowhere"), None);
@@ -94,7 +84,6 @@ fn concrete_nodes_by_their_branches() {
     let outline = schema.outline(&fixture("router-nodes.json")).unwrap();
     let outbounds = items(&outline, "outbounds", "outbounds");
     assert_eq!(outbounds.len(), 60);
-    // Every node's references point at something that exists.
     for item in outbounds {
         for link in &item.links {
             for tag in &link.reference.as_ref().unwrap().tags {
@@ -121,7 +110,6 @@ fn summary_counts_by_section() {
     // log, http_clients, services, experimental.
     assert_eq!(summary.other, 4);
 
-    // A section without rules counts none; a missing one is not there.
     let outline = schema.outline(r#"{"log": {}, "outbounds": [{"type": "direct", "tag": "d"}], "route": {"final": "d"}}"#).unwrap();
     assert_eq!(
         outline.summary(),

@@ -1,10 +1,3 @@
-//! `install`, `uninstall` and `restart`, run elevated from the files shipped beside the GUI.
-//!
-//! Install replaces whatever is installed: it stops and deletes the service, copies
-//! `gpui-box-helper.exe` and `sing-box.exe` into `%ProgramFiles%\gpui-box\bin`, gives
-//! `%ProgramData%\gpui-box` its DACLs, then registers the service for the account of the GUI
-//! process that asked (the elevated account may be another administrator) and waits for its pipe.
-
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::thread::sleep;
@@ -82,7 +75,6 @@ pub fn install(client_pid: u32) -> Result<String, String> {
     Ok(format!("{SERVICE_DISPLAY_NAME} installed in {} for {user_sid}", dirs.bin.display()))
 }
 
-/// Deletes the service and the binaries; the state and logs stay unless `purge`.
 pub fn uninstall(purge: bool) -> Result<String, String> {
     let dirs = Dirs::get().map_err(|e| format!("failed to read the system directories: {e}"))?;
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
@@ -99,7 +91,6 @@ pub fn uninstall(purge: bool) -> Result<String, String> {
     Ok(format!("{SERVICE_DISPLAY_NAME} uninstalled"))
 }
 
-/// Stops the installed service, starts it, and waits for its named pipe.
 pub fn restart() -> Result<String, String> {
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .map_err(|e| format!("failed to open the service control manager: {}", winapi(&e)))?;
@@ -113,7 +104,6 @@ pub fn restart() -> Result<String, String> {
     Ok(format!("{SERVICE_DISPLAY_NAME} restarted"))
 }
 
-/// Copies through a staged file, so the target is the old or the new binary, never part of one.
 fn publish(source: &Path, target: &Path) -> Result<(), String> {
     if same_file(source, target) {
         return Ok(());
@@ -135,7 +125,6 @@ fn remove_dir(dir: &Path) -> Result<(), String> {
     }
 }
 
-/// The SCM's counterpart of launchd's KeepAlive: restarted after a crash, a clean stop stays.
 fn restart_on_failure() -> ServiceFailureActions {
     let restart = ServiceAction { action_type: ServiceActionType::Restart, delay: Duration::from_secs(5) };
     ServiceFailureActions {
@@ -146,8 +135,6 @@ fn restart_on_failure() -> ServiceFailureActions {
     }
 }
 
-/// Stops (the core stops with it) and deletes the service, if there is one, and waits until the
-/// SCM has let go of it.
 fn remove_service(manager: &ServiceManager) -> Result<(), String> {
     let access = ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE;
     let service = match manager.open_service(SERVICE_NAME, access) {

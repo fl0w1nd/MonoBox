@@ -1,5 +1,3 @@
-//! Daily logs shared by the GUI and helperd, reopened when the output path disappears.
-
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -8,7 +6,6 @@ use time::{OffsetDateTime, macros::format_description};
 use tracing_appender::rolling::{Builder, RollingFileAppender, Rotation};
 use tracing_subscriber::fmt::MakeWriter;
 
-/// UTC daily rotation with seven files retained, using `<prefix>.YYYY-MM-DD.log`.
 pub struct Daily {
     state: Mutex<State>,
 }
@@ -94,7 +91,6 @@ impl State {
     }
 }
 
-/// Holds the output lock for one tracing event.
 pub struct Writer<'a>(MutexGuard<'a, State>);
 
 impl<'a> MakeWriter<'a> for Daily {

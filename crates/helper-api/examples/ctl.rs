@@ -97,7 +97,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// The system proxy and tun switches.
 fn switches(arg: Option<&String>) -> Result<(bool, bool), Box<dyn std::error::Error>> {
     Ok(match arg.map(String::as_str) {
         Some("proxy") => (true, false),

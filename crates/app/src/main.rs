@@ -1,4 +1,3 @@
-//! gpui-box GUI. Runs as the user; everything privileged goes through GPUI-Box Helper (helperd).
 // A release build on Windows opens no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -25,7 +24,6 @@ use gpui_kit::{Menu, MenuItem, SystemMenuType, point};
 use crate::model::Model;
 use crate::view::MainView;
 
-/// Where the panic hook leaves the panic for the next run's system page.
 fn panic_file() -> PathBuf {
     app_state::paths::log_dir().join("last-panic.txt")
 }
@@ -40,7 +38,6 @@ fn init_logging() {
     }));
 }
 
-/// The daily GUI log, which another GUI process of the user may write too.
 fn init_log_writer() {
     let dir = app_state::paths::log_dir();
     let appender = logfile::Daily::new(&dir, "app").ok();
@@ -52,8 +49,6 @@ fn init_log_writer() {
     }
 }
 
-/// Logs why this process could not become or reach the GUI of the login session, shows it, and
-/// exits with a failure. The panic file stays the running instance's.
 #[cfg(windows)]
 fn admission_failed(error: &std::io::Error) -> ! {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
@@ -70,7 +65,6 @@ fn admission_failed(error: &std::io::Error) -> ! {
 
 gpui_kit::actions!(gpui_box, [Hide, HideOthers, ShowAll, CloseWindow, Quit]);
 
-/// Window shortcuts and the macOS application menu.
 fn install_menus(cx: &mut App) {
     #[cfg(not(windows))]
     install_macos_menus(cx);
@@ -117,7 +111,6 @@ fn install_macos_menus(cx: &mut App) {
     ]);
 }
 
-/// App-lifetime entities: the model (for reopening the window) and the tray icon.
 struct AppModel(Entity<Model>, #[allow(dead_code)] Entity<tray::Tray>);
 
 impl Global for AppModel {}
@@ -127,20 +120,17 @@ struct MainWindow(AnyWindowHandle);
 
 impl Global for MainWindow {}
 
-/// The main window, while open.
 pub(crate) fn main_window(cx: &App) -> Option<AnyWindowHandle> {
     let window = cx.try_global::<MainWindow>()?.0;
     cx.windows().contains(&window).then_some(window)
 }
 
-/// Ends the application; the end of every quit.
 pub(crate) fn quit_app(cx: &mut App) {
     #[cfg(target_os = "macos")]
     terminate::allow();
     cx.quit();
 }
 
-/// Quits, or with the core running, shows the window with the quit dialog.
 pub fn request_quit(model: Entity<Model>, cx: &mut App) {
     if !model.read(cx).quit_asks() {
         model.update(cx, |m, cx| m.quit(cx));
@@ -154,7 +144,6 @@ pub fn request_quit(model: Entity<Model>, cx: &mut App) {
     });
 }
 
-/// Shows the window on `page`.
 pub(crate) fn show_page(model: Entity<Model>, page: view::Page, cx: &mut App) {
     show_window(model, cx);
     if let Some(window) = main_window(cx) {
@@ -166,7 +155,6 @@ pub(crate) fn show_page(model: Entity<Model>, page: view::Page, cx: &mut App) {
     }
 }
 
-/// Brings the window back, or opens it again after it was closed.
 pub fn show_window(model: Entity<Model>, cx: &mut App) {
     if let Some(window) = main_window(cx) {
         let _ = window.update(cx, |_, window, _| window.activate_window());

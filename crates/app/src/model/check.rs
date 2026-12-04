@@ -8,8 +8,6 @@ use tokio::sync::Semaphore;
 
 use super::blocking;
 
-/// Checks profile content the way a start would: it parses, and the bundled sing-box (when there
-/// is one) accepts it. Checks sharing `permits` run that many at a time.
 #[derive(Clone)]
 pub(super) struct Checker {
     pub(super) bundled: Option<Bundled>,
@@ -17,12 +15,10 @@ pub(super) struct Checker {
 }
 
 impl Checker {
-    /// As many permits as the machine runs threads at once.
     pub(super) fn permits() -> Arc<Semaphore> {
         Arc::new(Semaphore::new(std::thread::available_parallelism().map_or(1, usize::from)))
     }
 
-    /// `content`, checked.
     pub(super) async fn content(self, content: String) -> Result<Checked, Error> {
         self.run(move |bundled| {
             let content = Checked::content(content)?;
@@ -32,13 +28,11 @@ impl Checker {
         .await
     }
 
-    /// A download's text, checked and taken out of it.
     pub(super) async fn download(self, mut download: Download) -> Result<(Checked, Download), Error> {
         let content = self.content(std::mem::take(&mut download.text)).await?;
         Ok((content, download))
     }
 
-    /// Checks content without keeping it.
     pub(super) async fn check(self, content: Arc<str>) -> Result<(), Error> {
         self.run(move |bundled| {
             check_content(&content)?;
@@ -61,7 +55,6 @@ impl Checker {
     }
 }
 
-/// Whether the bundled sing-box, when there is one, accepts `content`.
 fn check_bundled(bundled: Option<&Bundled>, content: &str) -> Result<(), Error> {
     bundled.map_or(Ok(()), |bundled| bundled.check_config(content))
 }

@@ -1,16 +1,3 @@
-//! Runtime data from the running core through StartedService and ExtendedService: traffic,
-//! outbound groups, providers and nodes with URL test delays, the clash mode, connections, log
-//! and Tailscale endpoints. Follows helperd's status: every new core process (new invocation ID,
-//! port and secret) gets a fresh session, and what the last process showed is cleared whenever
-//! another takes its place or none runs.
-//!
-//! The small, view-sized data that changes with the core's state is one [`Snapshot`]; traffic
-//! samples, connections, log lines and Tailscale have their own channels, which views borrow
-//! rather than copy. Each names the [`SessionId`] its data is from, and every command and stream
-//! names the session whose data it acts on: it runs only while that session is the connected
-//! one, and ends as [`ErrorKind::Superseded`] otherwise.
-//! Tests, pings and Taildrop transfers run while their [`Live`] is held.
-
 pub mod connections;
 mod delays;
 pub mod groups;
@@ -44,7 +31,6 @@ pub use tailscale::Tailscale;
 
 type Clients = (core_client::Client, core_client::ExtendedClient);
 
-/// One connection to one core process, numbered by this program; never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SessionId(u64);
 
@@ -55,11 +41,9 @@ struct Session {
     end: watch::Sender<()>,
 }
 
-/// Resolves once the session it was taken from is no longer the connected one.
 struct Ended(watch::Receiver<()>);
 
 impl Ended {
-    /// Runs `task` until it finishes or the session ends, which gives [`ErrorKind::Superseded`].
     async fn guard<T>(mut self, task: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
         tokio::select! {
             biased;
@@ -71,18 +55,14 @@ impl Ended {
 
 const RETRY: Duration = Duration::from_secs(1);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
-/// Traffic samples; the core reports bytes per interval, so one second gives bytes per second.
+/// 1 s so the core's per-interval byte counts are bytes per second.
 const STATUS_INTERVAL: Duration = Duration::from_secs(1);
-/// Per-connection traffic is sampled at the same pace.
 const CONNECTIONS_INTERVAL: Duration = Duration::from_secs(1);
-/// Traffic samples kept for the graph: two minutes.
 pub const HISTORY: usize = 120;
-/// Taildrop's file data per message: one HTTP/2 frame with the gRPC prefix, as the core reads it.
+/// One HTTP/2 frame minus the gRPC prefix.
 const TAILDROP_CHUNK: usize = 16 * 1024 - 64;
-/// The ExtendedService capability that offers force relay.
 const FORCE_RELAY: &str = "tailscale_force_relay";
 
-/// How a measured state reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grade {
     Good,
@@ -91,7 +71,6 @@ pub enum Grade {
 }
 
 impl Grade {
-    /// A URL test delay in milliseconds: under 800 good, under 1500 fair, otherwise bad.
     pub fn of_delay(delay: u32) -> Self {
         match delay {
             0..800 => Self::Good,
@@ -101,13 +80,11 @@ impl Grade {
     }
 }
 
-/// The state of a stream from the core, told how the stream ended.
 pub trait Ends {
-    /// `error` says why, when it failed.
     fn end(&mut self, error: Option<Error>);
 }
 
-/// What a stream from the core has shown. The stream runs while this is held.
+/// Aborts the stream on drop.
 pub struct Live<T> {
     state: watch::Sender<T>,
     task: AbortHandle,
@@ -122,7 +99,6 @@ impl<T: Ends> Live<T> {
         self.state.subscribe()
     }
 
-    /// Ends the stream; what it showed stays.
     pub fn stop(&self) {
         self.task.abort();
         self.state.send_modify(|s| s.end(None));
@@ -137,25 +113,17 @@ impl<T> Drop for Live<T> {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
-    /// The session the data is from; `None` while none is connected.
     pub session: Option<SessionId>,
-    /// The session's first traffic sample has arrived ([`Metrics`]).
     pub sampled: bool,
     pub groups: Vec<Group>,
-    /// The profile's outbound providers, in the core's order.
     pub providers: Vec<Provider>,
-    /// Every outbound and endpoint the core runs, with URL test delays.
     pub outbounds: Vec<Item>,
-    /// `None` when the profile defines fewer than two modes (no `clash_mode` rules).
     pub modes: Option<Modes>,
-    /// Groups and node lists with URL test requests in flight, with the request each waits for.
     pub testing: BTreeMap<String, u64>,
-    /// When the core started, in Unix milliseconds.
     pub started_at: Option<i64>,
 }
 
 impl Snapshot {
-    /// Profile-defined nodes, excluding built-ins, groups and provider members, in core order.
     pub fn static_nodes(&self) -> Vec<&Item> {
         let excluded: BTreeSet<&str> = self.groups.iter().map(|g| g.tag.as_str())
             .chain(self.providers.iter().flat_map(|p| p.items.iter().map(|i| i.tag.as_str())))
@@ -165,26 +133,20 @@ impl Snapshot {
         }).collect()
     }
 
-    /// Whether group `tag` is being tested, on its own or with every group.
     pub fn is_group_testing(&self, tag: &str) -> bool {
         self.testing.contains_key(tag) || self.testing.contains_key(groups::ALL_GROUPS_TEST)
     }
 }
 
-/// The core's traffic samples, one a second.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Metrics {
-    /// The session the samples are from; `None` while none is connected.
     pub session: Option<SessionId>,
-    /// The latest sample; `None` until the first arrives.
     pub traffic: Option<Traffic>,
-    /// Recent samples, oldest first, at most [`HISTORY`].
     pub history: VecDeque<Rate>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Traffic {
-    /// Bytes per second.
     pub up: u64,
     pub down: u64,
     pub up_total: u64,
@@ -193,7 +155,6 @@ pub struct Traffic {
     pub memory: u64,
 }
 
-/// Bytes per second.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Rate {
     pub up: u64,
@@ -204,7 +165,6 @@ pub struct Rate {
 pub struct Group {
     pub tag: String,
     pub kind: String,
-    /// A selector; the others (urltest) pick on their own.
     pub selectable: bool,
     pub selected: String,
     pub items: Vec<Item>,
@@ -214,7 +174,6 @@ pub struct Group {
 pub struct Item {
     pub tag: String,
     pub kind: String,
-    /// Last URL test in milliseconds; `None` when untested or failed.
     pub delay: Option<u32>,
 }
 
@@ -234,21 +193,16 @@ pub struct Modes {
     pub current: String,
 }
 
-/// What the session knows beyond what the core pushes.
 #[derive(Default)]
 struct Local {
-    /// For this core process only.
     delays: Delays,
-    /// Taildrop sends still running, by id.
     outgoing_transfer_tasks: HashMap<u64, AbortHandle>,
     last_send: u64,
     last_test: u64,
-    /// The connected session.
     session: Option<Session>,
 }
 
 impl Local {
-    /// The clients of `session` while it is the connected one, and its end.
     fn clients(&self, session: Option<SessionId>) -> Result<(Clients, Ended), Error> {
         match (&self.session, session) {
             (Some(current), Some(id)) if current.id == id => Ok((current.clients.clone(), Ended(current.end.subscribe()))),
@@ -268,7 +222,6 @@ struct Shared {
 }
 
 impl Shared {
-    /// Sets the snapshot's `field` to `value`; a value equal to the one there is not published.
     fn set<T: PartialEq>(&self, field: impl FnOnce(&mut Snapshot) -> &mut T, value: T) {
         self.snapshot.send_if_modified(|s| {
             let field = field(s);
@@ -322,8 +275,6 @@ impl Shared {
         self.local.lock().unwrap().clients(session)
     }
 
-    /// Ends the connected session, forgets everything its core process showed and stops what ran
-    /// with it.
     fn reset(&self) {
         let mut local = self.local.lock().unwrap();
         local.session = None;
@@ -338,7 +289,6 @@ impl Shared {
         self.tailscale.send_replace(Tailscale::default());
     }
 
-    /// Makes `session` the connected one; the data that follows is its.
     fn connected(&self, session: Session) {
         let mut local = self.local.lock().unwrap();
         let id = session.id;
@@ -349,9 +299,6 @@ impl Shared {
         self.logs.send_modify(|l| l.session = Some(id));
     }
 
-    /// Starts a URL test of `key` on `session`: forgets the delays of the tags `plan` picks from
-    /// what the session shows and marks `key` testing. Returns the clients, the request that ends
-    /// the mark, and the rest of the plan.
     fn start_test<R>(
         &self,
         session: Option<SessionId>,
@@ -364,7 +311,6 @@ impl Shared {
         Ok((clients, self.retest(&mut local, key, &tags), rest))
     }
 
-    /// Marks `key` testing and forgets the delays of `tags`; returns the request that ends it.
     fn retest(&self, local: &mut Local, key: &str, tags: &BTreeSet<String>) -> u64 {
         let now = crate::format::now_ms() / 1000;
         local.delays.retest(tags.iter().cloned(), now);
@@ -383,7 +329,6 @@ impl Shared {
         request
     }
 
-    /// Ends `key`'s testing mark if `request` is the test it waits for.
     fn tested(&self, key: &str, request: u64) {
         self.snapshot.send_if_modified(|s| s.testing.get(key) == Some(&request) && s.testing.remove(key).is_some());
     }
@@ -395,7 +340,6 @@ pub struct Core {
 }
 
 impl Core {
-    /// Follows `connection` (helperd's status) and talks to whichever core it reports running.
     pub fn spawn(runtime: &Handle, connection: watch::Receiver<Connection>) -> Self {
         let shared = Arc::new(Shared {
             snapshot: watch::channel(Snapshot::default()).0,
@@ -413,17 +357,14 @@ impl Core {
         self.shared.snapshot.subscribe()
     }
 
-    /// Changes every second while a core runs.
     pub fn metrics(&self) -> watch::Receiver<Metrics> {
         self.shared.metrics.subscribe()
     }
 
-    /// Borrow, don't clone: it can hold a thousand connections and changes every second.
     pub fn connections(&self) -> watch::Receiver<Connections> {
         self.shared.connections.subscribe()
     }
 
-    /// Borrow, don't clone: up to [`logs::MAX_LINES`] lines.
     pub fn logs(&self) -> watch::Receiver<Logs> {
         self.shared.logs.subscribe()
     }
@@ -442,8 +383,6 @@ impl Core {
         async move { call.await.map(drop) }
     }
 
-    /// Empties the core's log buffer, then the lines here if they are still `session`'s. The log
-    /// stream's reset clears them too; the core drops it when the stream falls behind.
     pub fn clear_logs(&self, session: Option<SessionId>) -> impl Future<Output = Result<(), Error>> + 'static {
         let call = self.call(session, |mut c| async move { c.clear_logs(()).await });
         let shared = self.shared.clone();
@@ -460,8 +399,6 @@ impl Core {
         async move { call.await.map(drop) }
     }
 
-    /// Tests a group's members (or a single outbound). Returns once the core has started the
-    /// test; delays arrive with the group updates.
     pub fn url_test(&self, session: Option<SessionId>, tag: String) -> impl Future<Output = Result<(), Error>> + 'static {
         let started = self.shared.start_test(session, &tag, |s| {
             // A group's test covers its members, and the group's own delay is its pick's.
@@ -480,13 +417,11 @@ impl Core {
         async move { call.await.map(drop) }
     }
 
-    /// Tests each node; streams supply the delays.
     pub fn test_nodes(&self, session: Option<SessionId>, key: String, tags: Vec<String>) -> impl Future<Output = Result<(), Error>> + 'static {
         let started = self.shared.start_test(session, &key, |_| (tags.iter().cloned().collect(), tags));
         self.test(started, key, |(client, _), tags| url_test_each(client, tags))
     }
 
-    /// Tests every outbound group and its members without testing shared nodes twice.
     pub fn url_test_all(&self, session: Option<SessionId>) -> impl Future<Output = Result<(), Error>> + 'static {
         let started = self.shared.start_test(session, groups::ALL_GROUPS_TEST, |s| {
             let (urltests, leaves, retested) = groups::plan_test_all(&s.groups);
@@ -495,7 +430,6 @@ impl Core {
         self.test(started, groups::ALL_GROUPS_TEST.to_owned(), |(client, _), tags| url_test_each(client, tags))
     }
 
-    /// Runs a URL test [`Shared::start_test`] started, then ends its mark.
     fn test<R, F, Fut>(&self, started: Result<((Clients, Ended), u64, R), Error>, key: String, run: F) -> impl Future<Output = Result<(), Error>> + 'static
     where
         R: Send + 'static,
@@ -550,8 +484,6 @@ impl Core {
         async move { task.await? }
     }
 
-    /// Runs `run` on `session` while the returned [`Live`] is held, which shows how it ended; a
-    /// stream that did not start because the session is gone ends without an error.
     fn live<T, F, Fut>(&self, session: Option<SessionId>, initial: T, run: F) -> Live<T>
     where
         T: Ends + Send + Sync + 'static,
@@ -572,7 +504,6 @@ impl Core {
     }
 }
 
-/// Tests each of `tags` with at most eight requests in flight; the first error, after all ran.
 async fn url_test_each(client: core_client::Client, tags: impl IntoIterator<Item = String>) -> Result<tonic::Response<()>, tonic::Status> {
     let mut tags = tags.into_iter();
     let mut tasks = tokio::task::JoinSet::new();
@@ -598,9 +529,7 @@ fn not_running() -> Error {
     ErrorKind::CoreNotRunning.into()
 }
 
-/// Network tests through the core.
 impl Core {
-    /// `outbound`: empty for the core's default outbound.
     pub fn network_quality(&self, session: Option<SessionId>, config_url: String, outbound: String, max_runtime: u32, serial: bool, http3: bool) -> Live<tools::NetworkQuality> {
         let request = proto::NetworkQualityTestRequest { config_url, outbound_tag: outbound, serial, max_runtime_seconds: max_runtime as i32, http3 };
         self.live(session, tools::NetworkQuality::started(), move |(mut client, _), state| async move {
@@ -613,7 +542,6 @@ impl Core {
         })
     }
 
-    /// `outbound`: empty for the core's default outbound.
     pub fn stun(&self, session: Option<SessionId>, server: String, outbound: String) -> Live<tools::Stun> {
         let request = proto::StunTestRequest { server, outbound_tag: outbound };
         self.live(session, tools::Stun::started(), move |(mut client, _), state| async move {
@@ -627,9 +555,7 @@ impl Core {
     }
 }
 
-/// Tailscale endpoints and Taildrop.
 impl Core {
-    /// `stable_id`: empty for none.
     pub fn set_exit_node(&self, session: Option<SessionId>, endpoint: String, stable_id: String) -> impl Future<Output = Result<(), Error>> + 'static {
         let request = proto::SetTailscaleExitNodeRequest { endpoint_tag: endpoint, stable_id };
         let call = self.call(session, move |mut c| async move { c.set_tailscale_exit_node(request).await });
@@ -648,7 +574,6 @@ impl Core {
         async move { call.await.map(drop) }
     }
 
-    /// Pings `address` through endpoint `endpoint` once a second.
     pub fn ping(&self, session: Option<SessionId>, endpoint: String, address: String) -> Live<tailscale::Ping> {
         let request = proto::TailscalePingRequest { endpoint_tag: endpoint, peer_ip: address };
         self.live(session, tailscale::Ping::started(), move |(mut client, _), state| async move {
@@ -673,7 +598,6 @@ impl Core {
         })
     }
 
-    /// The received files have been seen.
     pub fn mark_taildrop_read(&self, session: Option<SessionId>, endpoint: String) -> impl Future<Output = Result<(), Error>> + 'static {
         let request = proto::MarkTaildropInboxReadRequest { endpoint_tag: endpoint };
         let call = self.call(session, move |mut c| async move { c.mark_taildrop_inbox_read(request).await });
@@ -692,8 +616,6 @@ impl Core {
         async move { call.await.map(drop) }
     }
 
-    /// Copies received file `name` to `path`, through a new file beside it that takes its place
-    /// once complete and is removed otherwise, also when the download is dropped.
     pub fn download_taildrop_file(&self, session: Option<SessionId>, endpoint: String, name: String, path: PathBuf) -> Live<tailscale::Download> {
         let request = proto::DownloadTaildropFileRequest { endpoint_tag: endpoint, name };
         self.live(session, tailscale::Download::started(), move |(mut client, _), state| async move {
@@ -703,9 +625,6 @@ impl Core {
         })
     }
 
-    /// Sends the regular files among `paths` to peer `peer_id` of endpoint `endpoint` on
-    /// `session`, listed in [`Tailscale::outgoing_transfers`] as sent to `peer`. Fails as
-    /// [`ErrorKind::NothingToSend`] when there is none.
     pub fn send_files(&self, session: Option<SessionId>, endpoint: String, peer_id: String, peer: String, paths: Vec<PathBuf>) -> Result<(), Error> {
         let files: Vec<(PathBuf, String, u64)> = paths
             .into_iter()
@@ -749,7 +668,6 @@ impl Core {
         Ok(())
     }
 
-    /// Stops send `id` if it runs, and takes it off the list.
     pub fn remove_transfer(&self, id: u64) {
         if let Some(task) = self.shared.local.lock().unwrap().outgoing_transfer_tasks.remove(&id) {
             task.abort();
@@ -793,13 +711,10 @@ async fn download(
     partial.finish(path).await.map_err(|e| Error::io(path, &e))
 }
 
-/// A file this process created beside a destination, removed when dropped unless it took the
-/// destination's place.
+/// Staging file beside the download target; removed on drop unless persisted.
 struct Partial(Option<PathBuf>);
 
 impl Partial {
-    /// Creates `<path>.<pid>-<n>.download`, a name no other download of this process uses; never
-    /// opens a file that exists.
     async fn create(path: &Path) -> std::io::Result<(Self, tokio::fs::File)> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         loop {
@@ -832,8 +747,6 @@ impl Drop for Partial {
     }
 }
 
-/// Streams `files` after `start`, each up to its size as listed; the core reports progress per
-/// file. HTTP/2 flow control holds the reading back to the core's pace.
 async fn send(mut client: core_client::Client, start: proto::TaildropSendStart, files: Vec<(PathBuf, String, u64)>, shared: &Shared, id: u64) -> Result<(), Error> {
     use proto::taildrop_send_client_message::Message;
     let wrap = |m: Message| proto::TaildropSendClientMessage { message: Some(m) };
@@ -875,8 +788,6 @@ async fn send(mut client: core_client::Client, start: proto::TaildropSendStart, 
     }
 }
 
-/// The API of the core helperd reports as up: started, or still running while a new profile is
-/// being checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Target {
     invocation_id: u64,
@@ -886,7 +797,6 @@ struct Target {
     secret: String,
 }
 
-/// The core to connect to, from helperd's status alone; `None` when there is none.
 fn target(connection: &Connection) -> Option<Target> {
     let Connection::Connected { status, .. } = connection else { return None };
     match (status.state(), &status.api) {
@@ -925,7 +835,6 @@ async fn follow(mut connection: watch::Receiver<Connection>, shared: Arc<Shared>
     }
 }
 
-/// Connects and keeps the subscriptions alive until aborted (the core went away).
 async fn run_session(target: Target, id: SessionId, shared: Arc<Shared>) {
     let client = loop {
         match core_client::connect_services(target.port, &target.secret, CONNECT_TIMEOUT).await {
@@ -954,8 +863,6 @@ async fn run_session(target: Target, id: SessionId, shared: Arc<Shared>) {
     );
 }
 
-/// Runs a subscription again whenever it ends with an error, until it ends cleanly or the core
-/// says it does not offer it.
 async fn resubscribe<F, Fut>(name: &str, subscribe: F)
 where
     F: Fn() -> Fut,
@@ -985,7 +892,6 @@ async fn started_at(mut client: core_client::Client, shared: &Shared) {
     }
 }
 
-/// The profile's `log.level`, which the log view filters by unless told otherwise.
 async fn default_log_level(mut client: core_client::Client, shared: &Shared) {
     match client.get_default_log_level(()).await {
         Ok(level) => shared.logs.send_modify(|l| l.set_configured_level(logs::Level::from_proto(level.into_inner().level()))),
@@ -1074,7 +980,6 @@ async fn connections(mut client: core_client::Client, shared: &Shared) -> Result
     Ok(())
 }
 
-/// The status names session `id` from its first update on.
 async fn tailscale_status(mut client: core_client::Client, shared: &Shared, id: SessionId) -> Result<(), tonic::Status> {
     let mut stream = client.subscribe_tailscale_status(()).await?.into_inner();
     while let Some(update) = stream.next().await {
@@ -1091,7 +996,6 @@ async fn tailscale_status(mut client: core_client::Client, shared: &Shared, id: 
     Ok(())
 }
 
-/// Follows force relay when the core offers it.
 async fn force_relay(mut client: core_client::ExtendedClient, shared: &Shared) {
     let offered = match client.get_capabilities(()).await {
         Ok(capabilities) => capabilities.into_inner().capabilities.iter().any(|c| c.name == FORCE_RELAY),

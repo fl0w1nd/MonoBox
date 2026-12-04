@@ -1,12 +1,3 @@
-//! Profiles (sing-box configs), local or downloaded from a URL, plus the few settings the GUI
-//! remembers. Modeled on sing-box for Apple: an ordered index of `{id, name, source}` in
-//! `profiles.json`, each profile's content in `profiles/<id>.json`, and remote profiles that
-//! update themselves every so many minutes.
-//!
-//! One built-in profile, [`DEFAULT`] (id [`DEFAULT_ID`]), is always there: it lives in the code,
-//! not in a file, so it can be neither edited nor removed. helperd never reads these (it runs as
-//! root and must stay out of the user's files, TCC); the GUI sends the content.
-
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -16,13 +7,10 @@ use singbox_config::Config;
 
 use crate::subscription::SubscriptionInfo;
 
-/// A profile's id: a random UUID (version 4), written in its hyphenated form, so ids from
-/// different machines do not collide and a removed profile's id is never given out again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ProfileId(u128);
 
 impl ProfileId {
-    /// A new random id.
     pub fn random() -> Self {
         let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes).expect("system randomness");
@@ -55,7 +43,6 @@ impl std::fmt::Display for ProfileId {
 impl std::str::FromStr for ProfileId {
     type Err = String;
 
-    /// Accepts the hyphenated form only, in either case.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let invalid = || format!("invalid profile ID {s}");
         let bytes = s.as_bytes();
@@ -90,18 +77,13 @@ impl<'de> Deserialize<'de> for ProfileId {
     }
 }
 
-/// The built-in profile's name and id (the nil UUID).
 pub const DEFAULT: &str = "默认配置";
 pub const DEFAULT_ID: ProfileId = ProfileId(0);
 
-/// Remote profiles update at most this often, and this often when no interval is set.
 pub const MIN_INTERVAL_MINUTES: u32 = 15;
 pub const DEFAULT_INTERVAL_MINUTES: u32 = 60;
 
-/// The built-in profile: straight to the internet. It starts without anything imported, is what
-/// remains when every other profile is gone, and is what a new local profile starts from. It
-/// resolves through the servers the network's DHCP server names, not the system DNS, which points
-/// at the tun inbound while that is on.
+/// Resolves via DHCP DNS (`local`), not system DNS, which points at tun while tun is on.
 pub const DEFAULT_CONFIG: &str = r#"{
   "log": { "level": "info" },
   "dns": { "servers": [{ "type": "dhcp", "tag": "dhcp" }] },
@@ -126,7 +108,6 @@ pub enum Error {
     MissingDownload,
     #[error("content over {} MiB", helper_api::MAX_CONFIG_BYTES >> 20)]
     TooLarge,
-    /// `settings.json` was read but is not a JSON object.
     #[error("{path}: {message}")]
     MalformedSettings { path: PathBuf, message: String },
 }
@@ -152,22 +133,14 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
     move |source| Error::Io { path: path.to_owned(), source }
 }
 
-/// Each field missing from the file takes its default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// The profile a switch starts the core with.
     pub selected_profile_id: Option<ProfileId>,
-    /// The local proxy (the inbound helperd adds for the system proxy), the `api` service and the
-    /// tun inbound, as every start sets them. Ports 0: the defaults.
     pub overrides: Overrides,
-    /// What the macOS menu bar shows beside the icon while the core runs.
     pub menu_bar_rate: MenuBarRate,
-    /// The tray menu's outbound group rows show their selected node.
     pub tray_selection: bool,
-    /// Windows: Explorer's menu offers to send files with Taildrop.
     pub taildrop_menu: bool,
-    /// Events that ended by then (unix ms) have been listed.
     pub events_seen: i64,
 }
 
@@ -184,18 +157,14 @@ impl Default for Settings {
     }
 }
 
-/// Settings as read from `settings.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedSettings {
     pub settings: Settings,
-    /// The fields whose values could not be read and took their defaults, as paths such as
-    /// `overrides.tun.dns_mode`, in the order of [`Settings`].
+    /// Field paths (e.g. `overrides.tun.dns_mode`) that fell back to defaults on parse failure.
     pub defaulted: Vec<String>,
 }
 
-/// Reads settings field by field. A field that is missing takes its default; one whose value does
-/// not parse takes its default and is named; a nested object that is not an object takes its
-/// default whole. Unknown fields are ignored.
+/// Parses settings field by field so individual bad values fall back to defaults.
 mod lenient {
     use serde::de::DeserializeOwned;
     use serde_json::{Map, Value};
@@ -204,7 +173,6 @@ mod lenient {
 
     struct Fields<'a, 'b> {
         object: &'a Map<String, Value>,
-        /// The path of `object`, empty at the top.
         prefix: String,
         defaulted: &'b mut Vec<String>,
     }
@@ -283,25 +251,19 @@ mod lenient {
     }
 }
 
-/// The rate beside the menu bar icon.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MenuBarRate {
-    /// The icon alone.
     #[default]
     Off,
-    /// Upload above download.
     Split,
-    /// Upload plus download on one line.
     Total,
 }
 
-/// A secret for the `api` service, as helperd makes one up.
 pub fn new_secret() -> String {
     lifecycle::supervisor::random_secret().expect("system randomness")
 }
 
-/// Where a profile's content comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Source {
@@ -316,10 +278,7 @@ pub struct Remote {
     /// Minutes between automatic updates; 0 means [`DEFAULT_INTERVAL_MINUTES`].
     #[serde(default)]
     pub interval_minutes: u32,
-    /// Unix ms of the last successful download. A remote profile only exists once downloaded.
     pub last_updated: i64,
-    /// What the last download's `subscription-userinfo` reported for this URL; None when it
-    /// reported nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subscription: Option<SubscriptionInfo>,
 }
@@ -329,7 +288,6 @@ impl Remote {
         Self { url: url.into(), auto_update, interval_minutes, last_updated, subscription: None }
     }
 
-    /// The interval automatic updates actually use, in minutes.
     pub fn interval(&self) -> u32 {
         match self.interval_minutes {
             0 => DEFAULT_INTERVAL_MINUTES,
@@ -337,13 +295,11 @@ impl Remote {
         }
     }
 
-    /// Whether an automatic update is due at `now_ms`: an interval after the last download, or
-    /// after the last failed attempt, so a broken URL is not fetched every minute.
+    /// Backs off by one interval after `last_failure_ms` so a broken URL is not retried every minute.
     pub fn due(&self, now_ms: i64, last_failure_ms: Option<i64>) -> bool {
         self.next_update(last_failure_ms).is_some_and(|at| now_ms >= at)
     }
 
-    /// When the next automatic update is due, in Unix ms; None when automatic updates are off.
     pub fn next_update(&self, last_failure_ms: Option<i64>) -> Option<i64> {
         if !self.auto_update {
             return None;
@@ -353,7 +309,6 @@ impl Remote {
     }
 }
 
-/// Where [`Profiles::reorder_profile`] puts a profile: next to another one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReorderPosition {
     Before(ProfileId),
@@ -364,17 +319,14 @@ pub enum ReorderPosition {
 pub struct Profile {
     pub id: ProfileId,
     pub name: String,
-    /// [`DEFAULT`]: read-only, always listed first.
     pub builtin: bool,
     pub source: Source,
-    /// Its content's size and last change; the built-in one has no file and no change time.
     pub file_metadata: Option<FileMetadata>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileMetadata {
     pub size: u64,
-    /// Unix milliseconds.
     pub modified: Option<i64>,
 }
 
@@ -386,8 +338,6 @@ impl Profile {
         }
     }
 
-    /// Its content can be changed in the editor: local and not built in. Remote content comes
-    /// from its URL.
     pub fn editable(&self) -> bool {
         !self.builtin && self.source == Source::Local
     }
@@ -407,13 +357,11 @@ struct Index {
 
 #[derive(Clone)]
 pub struct Profiles {
-    /// e.g. `~/Library/Application Support/gpui-box`.
     data_dir: PathBuf,
     index: Index,
 }
 
 impl Profiles {
-    /// Opens the profiles in `data_dir`; none yet is an empty list.
     pub fn open(data_dir: &Path) -> Result<Self, Error> {
         let dir = data_dir.join("profiles");
         std::fs::create_dir_all(&dir).map_err(io(&dir))?;
@@ -434,7 +382,6 @@ impl Profiles {
         Ok(profiles)
     }
 
-    /// The built-in profile first, then the others in their order.
     pub fn list(&self) -> Vec<Profile> {
         let builtin = Profile {
             id: DEFAULT_ID,
@@ -464,13 +411,10 @@ impl Profiles {
         self.list().into_iter().find(|p| p.id == id)
     }
 
-    /// Adds a profile. A name already taken gets " 2", " 3"… added. Returns the id.
     pub fn create(&mut self, name: &str, source: Source, content: &Checked) -> Result<ProfileId, Error> {
         self.insert(self.index.profiles.len(), name, source, content)
     }
 
-    /// [`Self::create`] at index position `at`, with one save of the index; nothing is left when
-    /// that save fails.
     fn insert(&mut self, at: usize, name: &str, source: Source, content: &Checked) -> Result<ProfileId, Error> {
         let name = self.unique_name(name, None)?;
         let id = ProfileId::random();
@@ -491,8 +435,6 @@ impl Profiles {
         Ok(id)
     }
 
-    /// Adds a file read by [`read_import`] as a local profile named after the file, unless `name`
-    /// is given.
     pub fn import(&mut self, import: &Import, name: Option<&str>) -> Result<ProfileId, Error> {
         let name = name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&import.stem);
         self.create(if name.trim().is_empty() { "配置" } else { name }, Source::Local, &import.content)
@@ -507,7 +449,6 @@ impl Profiles {
         std::fs::read_to_string(&path).map_err(io(&path))
     }
 
-    /// Replaces a local profile's content.
     pub fn write(&mut self, id: ProfileId, content: &Checked) -> Result<(), Error> {
         let entry = self.entry(id)?;
         if entry.source != Source::Local {
@@ -516,10 +457,6 @@ impl Profiles {
         write_atomic(&self.content_path(id), content.as_bytes())
     }
 
-    /// Renames a profile and changes its source settings. The type cannot change. A new URL
-    /// comes with `download`, its content, and `source` carries the download's
-    /// time and subscription; otherwise a remote profile keeps its content, last update time and
-    /// subscription. Returns the name it got.
     pub fn edit(&mut self, id: ProfileId, name: &str, source: Source, download: Option<&Checked>) -> Result<String, Error> {
         let name = self.unique_name(name, Some(id))?;
         let (source, download) = match (&self.entry(id)?.source, source) {
@@ -559,8 +496,6 @@ impl Profiles {
         Ok(name)
     }
 
-    /// Replaces a remote profile's content with a fresh download. Returns whether the content
-    /// changed.
     pub fn store_download(&mut self, id: ProfileId, content: &Checked) -> Result<bool, Error> {
         if !matches!(self.entry(id)?.source, Source::Remote(_)) {
             return Err(Error::BuiltIn);
@@ -573,8 +508,6 @@ impl Profiles {
         Ok(changed)
     }
 
-    /// Sets a remote profile's update time and the subscription its download reported, then saves
-    /// the index. They stay set when the save fails.
     pub fn record_download(&mut self, id: ProfileId, subscription: Option<SubscriptionInfo>, now_ms: i64) -> Result<(), Error> {
         let Source::Remote(remote) = &mut self.entry_mut(id)?.source else {
             return Err(Error::BuiltIn);
@@ -584,7 +517,6 @@ impl Profiles {
         self.save_index()
     }
 
-    /// Copies any profile, the built-in one included, into a new local one right after it.
     pub fn duplicate(&mut self, id: ProfileId) -> Result<ProfileId, Error> {
         let content = Checked::new(self.read(id)?)?;
         let name = self.get(id).ok_or(Error::NotFound(id))?.name;
@@ -592,7 +524,6 @@ impl Profiles {
         self.insert(after, &format!("{name} 副本"), Source::Local, &content)
     }
 
-    /// Moves a profile next to another; the built-in one stays first.
     pub fn reorder_profile(&mut self, id: ProfileId, place: ReorderPosition) -> Result<(), Error> {
         let from = self.position(id)?;
         let (ReorderPosition::Before(target) | ReorderPosition::After(target)) = place;
@@ -644,36 +575,25 @@ impl Profiles {
         }
     }
 
-    /// The file holding a profile's content; the built-in one has none.
     pub fn content_path(&self, id: ProfileId) -> PathBuf {
         self.data_dir.join("profiles").join(format!("{id}.json"))
     }
 
-    /// The profile a switch starts the core with: the selected one, or the built-in profile when
-    /// none is selected or the selected one is gone.
     pub fn selected_profile_id(&self, settings: &Settings) -> ProfileId {
         settings.selected_profile_id.filter(|&id| self.entry(id).is_ok()).unwrap_or(DEFAULT_ID)
     }
 
-    /// Whether `id` is in use and cannot be removed: the profile the core runs (`running`), or
-    /// the selected one while a core is up or on its way (`starting_or_running`), which may be a
-    /// replacement still being checked.
     pub fn in_use(&self, id: ProfileId, settings: &Settings, running: Option<ProfileId>, starting_or_running: bool) -> bool {
         running == Some(id) || (starting_or_running && self.selected_profile_id(settings) == id)
     }
 
-    /// What a switch turned on runs: the selected profile's content as it is on disk now, with
-    /// the overrides of `settings`.
     pub fn run_config(&self, settings: &Settings) -> Result<crate::helper::RunConfig, Error> {
         let profile_id = self.selected_profile_id(settings);
         let config_json = self.read(profile_id)?;
         Ok(crate::helper::RunConfig { config_json, overrides: settings.overrides.clone(), profile_id })
     }
 
-    /// The saved settings; the defaults when there are none. A file that cannot be read
-    /// ([`Error::Io`]) or is not a JSON object ([`Error::MalformedSettings`]) is an error, and is
-    /// left as it is. In an object, unknown fields are ignored and a field whose value cannot be
-    /// read takes its default, named in [`LoadedSettings::defaulted`].
+    /// Leaves unreadable or non-object `settings.json` untouched and returns an error.
     pub fn settings(&self) -> Result<LoadedSettings, Error> {
         let path = self.settings_path();
         let bytes = match std::fs::read(&path) {
@@ -688,7 +608,6 @@ impl Profiles {
         }
     }
 
-    /// `settings` with `change` made, once saved; `None` when `change` changes nothing.
     pub fn update_settings(&self, settings: &Settings, change: impl FnOnce(&mut Settings)) -> Result<Option<Settings>, Error> {
         let mut changed = settings.clone();
         change(&mut changed);
@@ -719,7 +638,6 @@ impl Profiles {
         Ok(self.index.profiles.iter().position(|e| e.id == id).expect("entry exists"))
     }
 
-    /// `name` trimmed, with " 2", " 3"… added while another profile (not `except`) has it.
     fn unique_name(&self, name: &str, except: Option<ProfileId>) -> Result<String, Error> {
         let stem: String = name.trim().chars().filter(|c| !c.is_control()).collect();
         if stem.is_empty() {
@@ -754,15 +672,11 @@ impl Profiles {
     }
 }
 
-/// Reads `path` as UTF-8 text, stopping once it is over the size limit.
-/// A file to import as a local profile, read by [`read_import`].
 pub struct Import {
     content: Checked,
-    /// The file's name without its extension.
     stem: String,
 }
 
-/// Reads and checks a JSON file to import with [`Profiles::import`].
 pub fn read_import(source: &Path) -> Result<Import, Error> {
     let content = Checked::new(read_limited(source)?)?;
     let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -780,8 +694,6 @@ fn read_limited(path: &Path) -> Result<String, Error> {
     String::from_utf8(bytes).map_err(|e| io(path)(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
 }
 
-/// Checks that a profile's content fits in a request to helperd and parses (JSON with comments,
-/// the parts helperd rewrites in shape). `sing-box check` does the rest.
 pub fn validate(text: &str) -> Result<(), Error> {
     if text.len() > helper_api::MAX_CONFIG_BYTES {
         return Err(Error::TooLarge);
@@ -789,19 +701,15 @@ pub fn validate(text: &str) -> Result<(), Error> {
     Config::parse(text).map(drop).map_err(Error::from)
 }
 
-/// Profile content that fits in a request to helperd and parses: made only by [`Checked::new`]
-/// and [`Checked::content`], which run [`validate`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checked(String);
 
 impl Checked {
-    /// `text` once [`validate`] accepts it.
     pub fn new(text: String) -> Result<Self, Error> {
         validate(&text)?;
         Ok(Self(text))
     }
 
-    /// `text` once [`check_content`] accepts it, with its errors.
     pub fn content(text: String) -> Result<Self, crate::Error> {
         check_content(&text)?;
         Ok(Self(text))
@@ -816,7 +724,6 @@ impl std::ops::Deref for Checked {
     }
 }
 
-/// Parses content, preserving parse errors for objects and identifying other input.
 pub fn check_content(text: &str) -> Result<(), crate::Error> {
     use std::io::{BufReader, Read};
 
@@ -829,13 +736,11 @@ pub fn check_content(text: &str) -> Result<(), crate::Error> {
     })
 }
 
-/// A profile's content re-indented (comments dropped), for the editor's Format.
 pub fn pretty(text: &str) -> Result<String, Error> {
     Config::pretty(text).map_err(Error::from)
 }
 
-/// Replaces `path` with `bytes`; an error leaves it as it was. Replaced but with its directory not
-/// synced, readers see the new content and so does this: it is logged, not an error.
+/// Logs rather than failing on `SaveError::Unsynced`, since readers already see the new file.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     match replace(path, bytes) {
         Ok(()) => Ok(()),
@@ -847,8 +752,6 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     }
 }
 
-/// Replaces `path` with `bytes` and syncs its directory; [`SaveError::Unsynced`] when only that
-/// sync failed, `path` replaced.
 fn replace(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
     let tmp = path.with_extension("json.tmp");
     let mut options = std::fs::OpenOptions::new();

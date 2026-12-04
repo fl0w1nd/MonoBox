@@ -1,6 +1,3 @@
-//! One GUI per Windows login session. A secondary process asks the first to reopen, passing the
-//! files it was started to send, then exits.
-
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
@@ -29,7 +26,6 @@ impl Drop for Mutex {
     }
 }
 
-/// Holds the instance claim and notification window until the GUI has finished shutting down.
 pub struct Instance {
     window: usize,
     listener: Option<thread::JoinHandle<()>>,
@@ -46,11 +42,9 @@ impl Drop for Instance {
     }
 }
 
-/// A reopen request: the files to send, none for a plain reopen.
 pub type ActivationArgs = Vec<PathBuf>;
 
-/// `None` means an existing instance accepted the reopen request, with `paths`. No GUI state may
-/// be opened then.
+/// Returns `None` when an existing instance accepted the handoff and this process must exit.
 pub fn acquire(paths: &[PathBuf]) -> io::Result<Option<(Instance, UnboundedReceiver<ActivationArgs>)>> {
     acquire_named(ID, paths)
 }
@@ -117,7 +111,6 @@ fn encode(paths: &[PathBuf]) -> Vec<u16> {
     paths.iter().flat_map(|p| p.as_os_str().encode_wide().chain([0])).collect()
 }
 
-/// The paths in a payload of native-endian UTF-16 units at any alignment; `None` for an odd length.
 fn decode(bytes: &[u8]) -> Option<ActivationArgs> {
     if !bytes.len().is_multiple_of(2) {
         return None;

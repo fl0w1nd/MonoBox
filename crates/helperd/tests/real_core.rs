@@ -37,7 +37,6 @@ fn binary() -> Option<PathBuf> {
     path.exists().then_some(path)
 }
 
-/// `sing-box version 1.15.0-alpha.8-6b67ed2f4\n…` -> `1.15.0-alpha.8-6b67ed2f4`.
 #[cfg(target_os = "macos")]
 fn version_of(binary: &std::path::Path) -> String {
     let output = std::process::Command::new(binary).arg("version").output().unwrap();
@@ -57,14 +56,11 @@ impl Hooks for Downs {
     }
 }
 
-/// The proxy inbound on `proxy`; the API on helperd's default port or the next free one, with a
-/// secret helperd makes up.
 #[cfg(target_os = "macos")]
 fn prefer(proxy: u16) -> Overrides {
     Overrides { proxy_port: proxy, ..Default::default() }
 }
 
-/// The system proxy switch on with `config`; nothing here writes the system settings.
 #[cfg(target_os = "macos")]
 fn on(config_json: String, overrides: Overrides) -> ApplyRequest {
     ApplyRequest { enable_system_proxy: Some(true), enable_tun_mode: None, config: Some(Run { config_json, overrides, profile_id: String::new() }) }
@@ -75,7 +71,6 @@ fn off() -> ApplyRequest {
     ApplyRequest { enable_system_proxy: Some(false), enable_tun_mode: Some(false), config: None }
 }
 
-/// Applies `request` and waits until the core settles.
 #[cfg(target_os = "macos")]
 async fn apply(handle: &lifecycle::supervisor::Handle, request: ApplyRequest) -> Status {
     handle.apply(request).await.unwrap();
@@ -225,8 +220,6 @@ async fn api_settings_go_over_the_profiles_api_service() {
     apply(&handle, off()).await;
 }
 
-/// The runtime config of a profile with several tun inbounds, the tun switch on and every tun
-/// setting set, passes `sing-box check`.
 #[tokio::test]
 async fn tun_runtime_config_passes_check() {
     use lifecycle::supervisor::CoreLauncher;

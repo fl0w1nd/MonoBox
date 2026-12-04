@@ -1,5 +1,3 @@
-//! The installed macOS layout shared by the GUI and helperd.
-
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

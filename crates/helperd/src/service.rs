@@ -1,5 +1,3 @@
-//! The GUI-facing control plane (`helper.proto`), on whatever transport the caller serves it.
-
 use std::pin::Pin;
 
 use helper_api::proto::{self, helper_server::Helper};
@@ -15,24 +13,18 @@ pub use helper_api::proto::helper_server::HelperServer;
 
 pub struct HelperService {
     pub core: Handle,
-    /// What helperd does with the system proxy; `None` where it leaves it alone (Windows), and
-    /// `WatchSystemProxy` answers `Unimplemented`.
+    /// `None` on Windows, where the GUI owns the system proxy.
     pub proxy: Option<watch::Receiver<SettingState>>,
-    /// `Info.executable_sha256`: from `own_executable_sha256`, at start.
     pub executable_sha256: String,
-    /// The events of helperd's record, open and ended.
     pub events: watch::Receiver<Vec<Event>>,
 }
 
 impl HelperService {
-    /// The tonic service, accepting an `ApplyRequest` with a config of up to
-    /// [`helper_api::MAX_CONFIG_BYTES`].
     pub fn into_server(self) -> HelperServer<Self> {
         HelperServer::new(self).max_decoding_message_size(helper_api::MAX_REQUEST_BYTES)
     }
 }
 
-/// The build identity of this executable; empty, with the error logged, if it cannot be read.
 pub fn own_executable_sha256() -> String {
     std::env::current_exe().and_then(|exe| helper_api::executable_sha256(&exe)).unwrap_or_else(|error| {
         tracing::error!(%error, "reading own executable for the build identity");

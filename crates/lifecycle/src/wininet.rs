@@ -1,5 +1,3 @@
-//! WinINet connection settings pointed at the mixed inbound helperd injects.
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

@@ -1,5 +1,3 @@
-//! Windows executable resources shared by the application and helper build scripts.
-
 use std::{env, fs, path::PathBuf};
 
 pub fn compile(name: &str, display_name: &str, icon: Option<&std::path::Path>) {

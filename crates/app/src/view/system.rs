@@ -1,8 +1,3 @@
-//! The system page: GPUI-Box Helper (state, version, update, reinstall, restart, uninstall; it installs
-//! sing-box too, whose version the core page shows), the menu bar item or tray (the rate beside
-//! the macOS menu bar icon, the group rows' selected node), on Windows the Taildrop verb in
-//! Explorer's menu, where the logs are, and the GUI's panic in its last run.
-
 use app_state::helper::Connection;
 use app_state::events::LogSource;
 use app_state::{format, installer};
@@ -31,7 +26,6 @@ pub fn system(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::Ap
     page.child(logs(model, m, theme, cx)).into_any_element()
 }
 
-/// What Explorer's menu offers for files.
 #[cfg(windows)]
 fn context_menu(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
     let model = model.clone();
@@ -53,8 +47,6 @@ fn context_menu(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEle
 const MENU_BAR_RATES: [(MenuBarRate, &str); 3] =
     [(MenuBarRate::Off, "不显示"), (MenuBarRate::Split, "上下行"), (MenuBarRate::Total, "合计")];
 
-/// The menu bar item on macOS, the tray elsewhere: the rate beside the macOS menu bar icon, and
-/// whether the menu's group rows show their selected node.
 fn menu_bar(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
     let title = if cfg!(target_os = "macos") { "菜单栏" } else { "托盘" };
     let selection = {

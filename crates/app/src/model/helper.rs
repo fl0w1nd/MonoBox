@@ -6,7 +6,6 @@ use gpui_kit::Context;
 use super::{HelperAction, Model, blocking};
 
 impl Model {
-    /// Asks the helper how big the core's working directory is; nothing while not connected.
     pub fn refresh_work_dir(&mut self, cx: &mut Context<Self>) {
         if !self.connected() {
             return;
@@ -22,8 +21,6 @@ impl Model {
         }));
     }
 
-    /// Turns both switches off, stops the core and empties its working directory (cache file,
-    /// downloaded rule sets…).
     pub fn clear_working_directory_contents(&mut self, cx: &mut Context<Self>) {
         let clean = self.helper.clear_working_directory_contents();
         cx.spawn(async move |this, cx| {
@@ -47,7 +44,6 @@ impl Model {
         .detach();
     }
 
-    /// Whether quitting asks first: the core runs, and no quit is under way.
     pub fn quit_asks(&self) -> bool {
         !self.quitting && self.is_starting_or_running()
     }
@@ -60,9 +56,6 @@ impl Model {
         self.update_settings(|s| s.tray_selection = on, cx);
     }
 
-    /// While connected, quits once helperd saved both switches off, the core has stopped and the
-    /// system settings are restored. A failed stop keeps the app open with the error. While not
-    /// connected, quits leaving the system proxy and helperd's switches as they are.
     pub fn quit(&mut self, cx: &mut Context<Self>) {
         if self.quitting {
             return;
@@ -100,10 +93,6 @@ impl Model {
         .detach();
     }
 
-    /// Sends the switches given; helperd starts, replaces or stops the core, and keeps them.
-    /// Turning one on carries the selected profile read from disk now; when it cannot be read,
-    /// that is shown and nothing is sent. The switches' outcome is the state helperd publishes;
-    /// only a refused request is reported here. Sending one closes the toast.
     fn switch(&mut self, system_proxy: Option<bool>, tun: Option<bool>, operation: &'static str, cx: &mut Context<Self>) {
         if self.quitting {
             return;
@@ -124,22 +113,18 @@ impl Model {
         }
     }
 
-    /// The system proxy switch; the core runs while it or the tun switch is on.
     pub fn set_system_proxy(&mut self, on: bool, cx: &mut Context<Self>) {
         self.switch(Some(on), None, if on { "开启系统代理" } else { "关闭系统代理" }, cx);
     }
 
-    /// The tun switch; a running core is replaced.
     pub fn set_tun(&mut self, on: bool, cx: &mut Context<Self>) {
         self.switch(None, Some(on), if on { "开启虚拟网卡" } else { "关闭虚拟网卡" }, cx);
     }
 
-    /// Whether the system proxy's inbound listens on the LAN.
     pub fn set_allow_lan(&mut self, on: bool, cx: &mut Context<Self>) {
         self.set_overrides(|o| o.allow_lan = on, cx);
     }
 
-    /// A running core is replaced with them. Whether they changed and were saved.
     pub fn set_overrides(&mut self, change: impl FnOnce(&mut Overrides), cx: &mut Context<Self>) -> bool {
         self.update_settings(|s| change(&mut s.overrides), cx)
     }
@@ -154,7 +139,6 @@ impl Model {
         self.report(format!("测速 {tag}"), call, cx);
     }
 
-    /// Tests `tags` as one batch, shown as testing under `key`.
     pub fn test_nodes(&mut self, session: Option<SessionId>, key: &str, label: &str, tags: Vec<String>, cx: &mut Context<Self>) {
         let call = self.core.test_nodes(session, key.to_owned(), tags);
         self.report(format!("测速 {label}"), call, cx);
@@ -175,19 +159,16 @@ impl Model {
         self.report("切换模式", call, cx);
     }
 
-    /// Closes connection `id` of core session `session`.
     pub fn close_connection(&mut self, session: Option<SessionId>, id: &str, cx: &mut Context<Self>) {
         let call = self.core.close_connection(session, id.to_owned());
         self.report("断开", call, cx);
     }
 
-    /// Closes every connection of core session `session`.
     pub fn close_all_connections(&mut self, session: Option<SessionId>, cx: &mut Context<Self>) {
         let call = self.core.close_all_connections(session);
         self.report("全部断开", call, cx);
     }
 
-    /// Clears the log of core session `session`.
     pub fn clear_logs(&mut self, session: Option<SessionId>, cx: &mut Context<Self>) {
         let call = self.core.clear_logs(session);
         self.report("清空日志", call, cx);
@@ -228,8 +209,6 @@ impl Model {
         .detach();
     }
 
-    /// Installs or updates the helper (and the core with it) from the bundle (administrator
-    /// dialog).
     pub fn install_helper(&mut self, cx: &mut Context<Self>) {
         let kind = super::InstallKind::of(&self.connection);
         let operation = kind.operation();
@@ -242,9 +221,6 @@ impl Model {
         self.admin(HelperAction::Install, move || bundled.install(operation), operation, kind.done(), cx);
     }
 
-    /// Uninstalls the helper (administrator dialog). On Windows it first restores the system proxy
-    /// this process sets, stopping the core before when it is starting or running; nothing is
-    /// uninstalled when that fails.
     pub fn uninstall_helper(&mut self, cx: &mut Context<Self>) {
         let Some(bundled) = &self.bundled else {
             self.fail("卸载 GPUI-Box Helper", app_state::ErrorKind::NotShipped);

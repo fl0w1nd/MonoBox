@@ -1,17 +1,12 @@
-//! User directories, paths shown in the file manager, and the interface addresses.
-
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
-/// The user's home directory.
 pub fn home() -> PathBuf {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(var).map(PathBuf::from).unwrap_or_default()
 }
 
-/// Profiles and settings: `~/Library/Application Support/gpui-box`, `%APPDATA%\gpui-box` on
-/// Windows. `GPUI_BOX_DATA_DIR` overrides the directory.
 pub fn data_dir() -> PathBuf {
     if let Some(path) = std::env::var_os("GPUI_BOX_DATA_DIR") {
         return path.into();
@@ -22,7 +17,6 @@ pub fn data_dir() -> PathBuf {
     return home().join("Library/Application Support/gpui-box");
 }
 
-/// The GUI's logs: `~/Library/Logs/gpui-box`, `%LOCALAPPDATA%\gpui-box\Logs` on Windows.
 pub fn log_dir() -> PathBuf {
     #[cfg(windows)]
     return known("LOCALAPPDATA", r"AppData\Local").join(r"gpui-box\Logs");
@@ -35,7 +29,6 @@ fn known(var: &str, under_home: &str) -> PathBuf {
     std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| home().join(under_home))
 }
 
-/// `~/Downloads`, or the home directory without one.
 pub fn downloads() -> PathBuf {
     let downloads = home().join("Downloads");
     if downloads.is_dir() { downloads } else { home() }
@@ -52,7 +45,6 @@ pub fn create_taildrop_temp_dir() -> std::io::Result<PathBuf> {
     fresh_dir(&root)
 }
 
-/// A folder under `root` that did not exist before.
 fn fresh_dir(root: &Path) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(root)?;
     loop {
@@ -67,7 +59,6 @@ fn fresh_dir(root: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-/// `path` as shown in the UI: under the home directory as `~/…` on macOS, in full on Windows.
 pub fn display_path(path: &Path) -> String {
     match path.strip_prefix(home()) {
         Ok(rest) if cfg!(not(windows)) && !home().as_os_str().is_empty() => format!("~/{}", rest.display()),
@@ -75,7 +66,6 @@ pub fn display_path(path: &Path) -> String {
     }
 }
 
-/// Opens a directory in Finder or Explorer. The child exits once the file manager has the request.
 pub fn open(dir: &Path) -> std::io::Result<Child> {
     #[cfg(windows)]
     return Command::new("explorer.exe").arg(dir).spawn();
@@ -83,7 +73,6 @@ pub fn open(dir: &Path) -> std::io::Result<Child> {
     return Command::new("/usr/bin/open").arg(dir).spawn();
 }
 
-/// Shows a file selected in its directory in Finder or Explorer.
 pub fn reveal(file: &Path) -> std::io::Result<Child> {
     #[cfg(windows)]
     {
@@ -99,17 +88,12 @@ pub fn reveal(file: &Path) -> std::io::Result<Child> {
     }
 }
 
-/// An IPv4 address of an interface, with the interface's name as the system shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterfaceAddress {
-    /// The network service's name on macOS ("Wi-Fi"), else the BSD name ("vnic0"); the adapter's
-    /// friendly name on Windows.
     pub name: String,
     pub ip: Ipv4Addr,
 }
 
-/// The IPv4 addresses of the interfaces that are up, other than loopback and link-local ones, in
-/// the system's order; none when they cannot be listed.
 pub fn interface_addresses() -> Vec<InterfaceAddress> {
     let interfaces = match if_addrs::get_if_addrs() {
         Ok(interfaces) => interfaces,
@@ -132,7 +116,6 @@ pub fn interface_addresses() -> Vec<InterfaceAddress> {
         .collect()
 }
 
-/// The network services' interface names by BSD name.
 #[cfg(target_os = "macos")]
 fn display_names() -> std::collections::HashMap<String, String> {
     system_configuration::network_configuration::get_interfaces()
@@ -146,8 +129,6 @@ fn display_names() -> std::collections::HashMap<String, String> {
     std::collections::HashMap::new()
 }
 
-/// The `addresses` other devices can reach this computer at: all but the running tun inbound's
-/// own, `tunnel` being its prefixes.
 pub fn lan_addresses(addresses: &[InterfaceAddress], tunnel: &[String]) -> Vec<InterfaceAddress> {
     let own = |ip: Ipv4Addr| tunnel.iter().any(|prefix| prefix.split_once('/').is_some_and(|(address, _)| address.parse() == Ok(ip)));
     addresses.iter().filter(|address| !own(address.ip)).cloned().collect()

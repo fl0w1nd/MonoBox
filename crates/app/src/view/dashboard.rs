@@ -1,6 +1,3 @@
-//! The overview while the core runs: the cards that have data, in their preset rows. A row keeps its
-//! height; its cards share the page's width.
-
 use std::collections::VecDeque;
 
 use app_state::core::connections::TopBy;
@@ -35,64 +32,48 @@ use crate::assets::AppIcon;
 use crate::model::Model;
 use helper_api::proto::CoreState;
 
-/// Inside every card, on every side.
 const PAD: f32 = 18.;
-/// A card's title row, and the space under it.
 const HEADER: f32 = 24.;
 const HEADER_GAP: f32 = 10.;
 const TOP_ROW_HEIGHT: f32 = 28.;
 const TOP_ROW_GAP: f32 = 6.;
 const GROUP_ROW_HEIGHT: f32 = 56.;
 const GROUP_ROW_GAP: f32 = 8.;
-/// The narrowest a mode block may be for four to share one row.
 const MODE_ROW_WIDTH: f32 = 72.;
-/// Between the mode blocks, across and down.
 const MODE_GAP: f32 = 6.;
-/// The tab value and test key of the nodes the profile defines itself.
 const STATIC: &str = "\u{0}static";
-/// The name of the nodes the profile defines itself.
 const STATIC_NAME: &str = "静态节点";
 const TOP_BY: [(TopBy, &str); 3] = [(TopBy::Host, "域名"), (TopBy::Outbound, "出站"), (TopBy::Process, "进程")];
-/// Between the facts of a card.
 const FACT_GAP: f32 = 6.;
 const AVATAR: f32 = 18.;
-/// The share of the traffic quota tile against its neighbor.
 const TRAFFIC_GROW: f32 = 1.45;
 const NODE_ROW_HEIGHT: f32 = 30.;
 const NODE_ROW_GAP: f32 = 6.;
 
-/// Inset surfaces share one radius and a quiet edge against their parent card.
 fn tile(theme: &Theme) -> Div {
     super::widgets::tile(theme).border_1().border_color(recessed_border(theme))
 }
 
-/// What the overview keeps between frames.
 pub struct Ui<'a> {
-    /// The page's width.
     pub width: f32,
     pub top_by: TopBy,
     pub groups_scroll: &'a ScrollHandle,
     pub providers_scroll: &'a ScrollHandle,
-    /// The source picked on the profile card: a provider, or [`STATIC`]; the first one when none.
     pub provider: Option<&'a SharedString>,
-    /// The IP address picked on the LAN card; the first one when none.
     pub lan_address: Option<&'a SharedString>,
     pub mode_focus: &'a TabFocus,
 }
 
-/// The height left under the title row of a card `height` high.
 fn body_height(height: f32) -> f32 {
     height - 2. * PAD - 2. - HEADER - HEADER_GAP
 }
 
-/// Text measured as the cards draw it.
 struct Ruler<'a> {
     window: &'a Window,
     font: Font,
 }
 
 impl Ruler<'_> {
-    /// The widest of `texts` at `size` and `weight`, with tabular figures when `figures`.
     fn widest<S: AsRef<str>>(&self, texts: impl IntoIterator<Item = S>, size: f32, weight: FontWeight, figures: bool) -> f32 {
         let mut font = self.font.clone();
         font.weight = weight;
@@ -110,10 +91,8 @@ impl Ruler<'_> {
     }
 }
 
-/// Columns of fixed width that the data does not move.
 #[derive(Clone, Copy)]
 struct Columns {
-    /// The traffic ranking's rank and connection count.
     rank: f32,
     count: f32,
 }
@@ -130,8 +109,6 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window
     // Copied out, so the channel is free while the page renders.
     let (traffic, history) = m.current_metrics().map_or((None, VecDeque::new()), |s| (s.traffic, s.history.clone()));
     let rows = dashboard::rows(&m.runtime, traffic.as_ref(), m.card_profile().is_some());
-    // `rows` lists a card only when what it shows is in `m` or `traffic`; each `?` below reads
-    // the same value.
     let render = |which: Card, width: f32, height: f32| -> Option<Stateful<Div>> {
         Some(match which {
             Card::Upload => {
@@ -164,7 +141,6 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window
         .into_any_element()
 }
 
-/// A card's 24px header row: a muted 15px icon and a 15px semibold title.
 fn card_header(icon: impl Into<Icon>, text: impl Into<SharedString>, theme: &Theme) -> Div {
     h_flex()
         .h(px(HEADER))
@@ -178,12 +154,10 @@ fn sky_accent(theme: &Theme) -> (Hsla, Hsla) {
     if theme.is_dark() { (sky_color().opacity(0.2), sky_color()) } else { (gpui_kit::rgb(0xe0f2fb).into(), gpui_kit::rgb(0x0b85ba).into()) }
 }
 
-/// `tone` washed over white at `alpha`, for a fill behind dark text.
 fn wash(tone: Hsla, alpha: f32, theme: &Theme) -> Hsla {
     if theme.is_dark() { tone.opacity(alpha + 0.06) } else { gpui_kit::white().blend(tone.opacity(alpha)) }
 }
 
-/// Amber and red text on their washes, and their quieter second lines.
 fn amber_ink(theme: &Theme) -> (Hsla, Hsla) {
     if theme.is_dark() { (fair_color(), fair_color().opacity(0.8)) } else { (gpui_kit::rgb(0xb45309).into(), gpui_kit::rgb(0xc2741a).into()) }
 }
@@ -192,7 +166,6 @@ fn red_ink(theme: &Theme) -> (Hsla, Hsla) {
     if theme.is_dark() { (bad_color(), bad_color().opacity(0.8)) } else { (gpui_kit::rgb(0xc9262c).into(), gpui_kit::rgb(0xb5585b).into()) }
 }
 
-/// A 26px raised square action at the top right of a card; spinning while `busy`.
 fn square_button(id: impl Into<ElementId>, label: &'static str, icon: impl Into<Icon>, busy: bool, theme: &Theme) -> Stateful<Div> {
     let (busy_fill, busy_ink) = sky_accent(theme);
     let hover_bg = raised_hover(theme);
@@ -228,8 +201,6 @@ fn square_button(id: impl Into<ElementId>, label: &'static str, icon: impl Into<
         })
 }
 
-/// A chevron at the top right of a card, opening the page the card summarizes. It reaches past
-/// the card's padding by the button's own inset, so the chevron lines up with the padding.
 fn open_page(id: &'static str, label: &'static str, page: super::Page, cx: &Context<MainView>) -> Button {
     quiet_button(id, cx)
         .accessibility_label(label)
@@ -239,9 +210,6 @@ fn open_page(id: &'static str, label: &'static str, page: super::Page, cx: &Cont
         .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
 }
 
-/// The profile card's header: the profile's icon, its name as wide as the row allows, the
-/// trailing actions and the chevron to the profiles page. The chevron is a child of the row
-/// itself, so its negative margin is measured against the row.
 fn profile_header(icon: AppIcon, name: AnyElement, actions: Option<AnyElement>, open: Option<Button>, theme: &Theme) -> Div {
     h_flex()
         .h(px(HEADER))
@@ -254,17 +222,14 @@ fn profile_header(icon: AppIcon, name: AnyElement, actions: Option<AnyElement>, 
         .children(open)
 }
 
-/// The white card of the LAN, profile, mode and system cards: [`PAD`] in, parts 8px apart.
 fn panel(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<Div> {
     card(theme).id(id).role(Role::Group).aria_label(label).p(px(PAD)).gap_2()
 }
 
-/// A fact on a tile: its name over the value.
 fn fact(value: impl Into<SharedString>, label: impl Into<SharedString>, theme: &Theme) -> Div {
     fact_in(value, label, (node_background(theme), theme.foreground, theme.muted_foreground), theme)
 }
 
-/// A [`fact`] on `fill`, its name in `quiet` over the value in `ink`.
 fn fact_in(value: impl Into<SharedString>, label: impl Into<SharedString>, (fill, ink, quiet): (Hsla, Hsla, Hsla), theme: &Theme) -> Div {
     let value: SharedString = value.into();
     let figure = if value.bytes().next().is_some_and(|b| b.is_ascii_digit()) {
@@ -286,8 +251,6 @@ fn fact_in(value: impl Into<SharedString>, label: impl Into<SharedString>, (fill
         .child(figure)
 }
 
-/// Live upload or download rate: the peak in the title row, the session total under the rate,
-/// and the curve of the last two minutes under them.
 #[allow(clippy::too_many_arguments)]
 fn rate_card(
     id: &'static str,
@@ -329,8 +292,6 @@ fn rate_card(
         .child(div().flex_1().min_h_0().w_full().px(px(10.)).pb(px(8.)).child(rate_chart(chart_id, label, color, history, select)))
 }
 
-/// Every proxy group of core session `session` in one column, scrolling inside the card. The
-/// header's chevron opens the proxies page, a group opens its node selection dialog.
 fn groups_card(model: &Entity<Model>, session: Option<SessionId>, groups: &[Group], scroll: &ScrollHandle, theme: &Theme, cx: &Context<MainView>) -> Stateful<Div> {
     let muted = theme.muted_foreground;
     let header = h_flex()
@@ -402,7 +363,6 @@ fn groups_card(model: &Entity<Model>, session: Option<SessionId>, groups: &[Grou
         )
 }
 
-/// Asks before replacing the running core to listen on the LAN, or to stop listening there.
 fn confirm_allow_lan(model: Entity<Model>, on: bool, window: &mut Window, cx: &mut App) {
     window.open_alert_dialog(cx, move |alert, window, _| {
         let model = model.clone();
@@ -426,8 +386,6 @@ fn confirm_allow_lan(model: Entity<Model>, on: bool, window: &mut Window, cx: &m
     });
 }
 
-/// Where other devices reach the local proxy, as the running core listens, with the switch that
-/// lets it listen on the LAN.
 fn lan_card(model: &Entity<Model>, m: &Model, running: &helper_api::proto::Overrides, picked: Option<&SharedString>, theme: &Theme, cx: &Context<MainView>) -> Stateful<Div> {
     let muted = theme.muted_foreground;
     let allow_lan = running.allow_lan;
@@ -448,7 +406,6 @@ fn lan_card(model: &Entity<Model>, m: &Model, running: &helper_api::proto::Overr
     };
     let value = match (&address, shown) {
         (None, _) => div().text_size(px(15.)).line_height(px(19.)).font_weight(FontWeight::SEMIBOLD).text_color(muted).child("—").into_any_element(),
-        // More than one: the address switches to another interface's, as the profile card's sources do.
         (Some(text), Some(shown)) if lan.len() > 1 => {
             let trigger_theme = theme.clone();
             let text = text.clone();
@@ -525,7 +482,6 @@ fn lan_card(model: &Entity<Model>, m: &Model, running: &helper_api::proto::Overr
         )
 }
 
-/// A profile in the profile list: where it comes from and, for a remote one, how fresh.
 fn profile_detail(profile: &Profile, now: i64) -> String {
     let kind = format::profile_kind(profile);
     match profile.remote() {
@@ -535,7 +491,6 @@ fn profile_detail(profile: &Profile, now: i64) -> String {
     }
 }
 
-/// The profile's name, opening the list of profiles with each one's subscription.
 fn profile_picker(model: &Entity<Model>, m: &Model, profile: &Profile, now: i64, theme: &Theme) -> AnyElement {
     let name: SharedString = profile.name.clone().into();
     let picker_theme = theme.clone();
@@ -591,7 +546,6 @@ fn profile_picker(model: &Entity<Model>, m: &Model, profile: &Profile, now: i64,
     .into_any_element()
 }
 
-/// A subscription in the profile's row: a short meter of the traffic used and its brief.
 fn subscription_brief(subscription: &SubscriptionInfo, now: i64, theme: &Theme) -> Stateful<Div> {
     let standing = subscription.standing(now);
     let facts = format::subscription_facts(subscription, now);
@@ -619,7 +573,6 @@ fn subscription_brief(subscription: &SubscriptionInfo, now: i64, theme: &Theme) 
         )
 }
 
-/// A failed update across its card: what failed, and why.
 fn failure_strip(id: &'static str, title: impl Into<SharedString>, error: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
     let (ink, quiet) = red_ink(theme);
     let (title, error): (SharedString, SharedString) = (title.into(), error.into());
@@ -641,7 +594,6 @@ fn failure_strip(id: &'static str, title: impl Into<SharedString>, error: impl I
         .child(div().flex_1().min_w_0().text_size(px(11.)).text_color(quiet).truncate().child(error))
 }
 
-/// The state before a node source's actions: `正在更新` while it updates, else `text`.
 fn source_status(updating: bool, text: Option<String>, theme: &Theme) -> Div {
     let status = div().min_w_0().text_xs().truncate();
     if updating {
@@ -651,11 +603,6 @@ fn source_status(updating: bool, text: Option<String>, theme: &Theme) -> Div {
     }
 }
 
-/// The profile the core runs and the nodes it runs. Without providers, one level: the profile's
-/// row over its own nodes, their tiles showing the profile's subscription. With providers, two:
-/// the profile's row with its subscription, then one node source at a time (a provider with the
-/// core's report of its subscription, or the profile's own nodes), picked by its tab.
-/// Each level has its own update and its own failure.
 fn profile_card(
     model: &Entity<Model>,
     m: &Model,
@@ -724,7 +671,6 @@ fn profile_card(
         .child(node_area("", true, &ordered, if compact { Room::Compact } else { Room::Full }, false, scroll, theme))
 }
 
-/// Tests the profile's own nodes.
 fn static_test(model: &Entity<Model>, m: &Model, nodes: &[&Item], theme: &Theme) -> AnyElement {
     let tags: Vec<String> = nodes.iter().map(|i| i.tag.clone()).collect();
     let testing = m.runtime.testing.contains_key(STATIC);
@@ -734,8 +680,6 @@ fn static_test(model: &Entity<Model>, m: &Model, nodes: &[&Item], theme: &Theme)
         .into_any_element()
 }
 
-/// The tiles of a profile without nodes: its subscription when it has one, else its file and, for
-/// a remote one, its next update after the last success or the failure since (`failed_at`).
 fn profile_facts(profile: &Profile, subscription: Option<&SubscriptionInfo>, failed_at: Option<i64>, now: i64, theme: &Theme) -> Div {
     if subscription.is_some() {
         return source_facts(&dashboard::summarize_source(subscription, &[], now).facts, 56., theme);
@@ -749,12 +693,8 @@ fn profile_facts(profile: &Profile, subscription: Option<&SubscriptionInfo>, fai
     h_flex().flex_shrink_0().h(px(56.)).gap(px(FACT_GAP)).children(size).children(second)
 }
 
-/// One entry of the profile card's sources.
 enum Source<'a> {
-    /// A provider of the running core; its subscription is what the core reported for the
-    /// provider's URL.
     Provider(&'a Provider),
-    /// The nodes the profile defines itself; the profile's row shows its subscription.
     Static(Vec<&'a Item>),
 }
 
@@ -774,10 +714,6 @@ impl<'a> Source<'a> {
     }
 }
 
-/// The profile card's lower level: a tab per node source with the shown one's state and actions,
-/// then for the shown source a constant two-tile summary band
-/// (quota and expiry when reported, filled in by node scale and delay otherwise), a proportional
-/// delay spectrum bar, and full-width node rows below.
 fn source_section(
     model: &Entity<Model>,
     m: &Model,
@@ -796,7 +732,6 @@ fn source_section(
     let section = v_flex().id("profile-sources").role(Role::Group).aria_label("订阅源").flex_1().min_h_0().gap_2();
     let index = picked.and_then(|v| sources.iter().position(|s| s.value() == *v)).unwrap_or(0);
     let Some(source) = sources.get(index) else { return section };
-    // The tabs scroll sideways when they outgrow the row; the room keeps their focus rings.
     let values: Vec<SharedString> = sources.iter().map(Source::value).collect();
     let labels = sources.iter().map(|s| match s {
         Source::Provider(p) => SharedString::from(p.tag.clone()),
@@ -843,7 +778,6 @@ fn source_section(
             let ordered = dashboard::ordered_nodes(provider.items.iter());
             let header = row(status, actions);
             let facts = source_facts(&summary.facts, 54., theme).when(updating, |el| el.opacity(0.45));
-            // Under two failure strips the nodes get the spectrum's height, and their rows only.
             let squeezed = profile_failed && failed.is_some();
             let spectrum = (!ordered.is_empty() && !squeezed).then(|| spectrum_bar(&summary, 30., theme).when(updating, |el| el.opacity(0.45)));
             let room = if squeezed { Room::Rows } else { Room::Compact };
@@ -889,7 +823,6 @@ fn delay_colors(theme: &Theme) -> [Hsla; 4] {
     [good_color(), fair_color(), bad_color(), untested_color(theme)]
 }
 
-/// Two constant-height summary tiles of a node source on the profile card.
 fn source_facts(facts: &[SourceFact; 2], height: f32, theme: &Theme) -> Div {
     h_flex()
         .flex_shrink_0()
@@ -1060,7 +993,6 @@ fn source_fact_tile(fact_item: &SourceFact, theme: &Theme) -> Div {
     }
 }
 
-/// A dot and count for each delay bucket that some node falls in.
 fn legend(delay_bucket_counts: [usize; 4], theme: &Theme) -> Div {
     let alpha = if theme.is_dark() { 0.85 } else { 0.82 };
     h_flex().flex_shrink_0().gap_2().children(delay_bucket_counts.into_iter().zip(delay_colors(theme)).filter(|(n, _)| *n > 0).map(|(n, color)| {
@@ -1071,7 +1003,6 @@ fn legend(delay_bucket_counts: [usize; 4], theme: &Theme) -> Div {
     }))
 }
 
-/// Proportional delay health spectrum across all nodes of the source.
 fn spectrum_bar(summary: &SourceSummary, height: f32, theme: &Theme) -> Div {
     let muted = theme.muted_foreground;
     let segments = summary.delay_bucket_counts.into_iter().zip(delay_colors(theme)).filter(|(n, _)| *n > 0).map(|(n, color)| {
@@ -1102,7 +1033,6 @@ fn spectrum_bar(summary: &SourceSummary, height: f32, theme: &Theme) -> Div {
         .child(trailing)
 }
 
-/// Renders `node_tag` on one truncated line, dimming a leading `source_prefix/` when present.
 fn node_label(source_prefix: &str, node_tag: &str, size: f32, weight: FontWeight, theme: &Theme) -> Div {
     let el = div().flex_1().min_w_0().text_size(px(size)).truncate();
     match dashboard::split_prefix(source_prefix, node_tag) {
@@ -1121,7 +1051,6 @@ fn node_label(source_prefix: &str, node_tag: &str, size: f32, weight: FontWeight
     }
 }
 
-/// A node area's tile with one line of text in place of nodes.
 fn placeholder(text: &'static str, dimmed: bool, theme: &Theme) -> AnyElement {
     tile(theme)
         .flex_1()
@@ -1136,20 +1065,13 @@ fn placeholder(text: &'static str, dimmed: bool, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// How much height a node area has.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Room {
-    /// Under the profile's own header and tiles alone.
     Full,
-    /// Less: a single node's block is tighter, and two nodes go in the list.
     Compact,
-    /// Too little for a single node's block: any number of nodes go in the list.
     Rows,
 }
 
-/// Adaptive full-width node area: an empty placeholder, a single rich node block when `N == 1`
-/// and there is room, two two-line rows when `N == 2` with full room, or a scrollable list of
-/// `30px` rows.
 fn node_area(
     source_prefix: &str,
     is_static: bool,
@@ -1328,9 +1250,6 @@ fn mode_icon(mode: &str) -> Icon {
     }
 }
 
-/// The routing modes of core session `session`, the selected one lit, on a card `width` wide. Up
-/// to three, or four of at least [`MODE_ROW_WIDTH`] each: one row of blocks, each icon over name.
-/// More: two rows of chips, each icon beside name.
 fn mode_card(model: &Entity<Model>, session: Option<SessionId>, modes: &Modes, width: f32, focus: &TabFocus, theme: &Theme, cx: &App) -> Stateful<Div> {
     let selected = sky_color();
     let (active_bg, active_border, active_icon, active_ink): (Hsla, Hsla, Hsla, Hsla) = if theme.is_dark() {
@@ -1372,7 +1291,6 @@ fn mode_card(model: &Entity<Model>, session: Option<SessionId>, modes: &Modes, w
             .on_key_down(move |event, window, cx| {
                 let Some(next) = tab_key(&event.keystroke.key, i, count, false) else { return };
                 cx.stop_propagation();
-                // Focus stays on the current mode: a key that lands on it switches nothing.
                 if next == i {
                     return;
                 }
@@ -1415,7 +1333,6 @@ fn mode_card(model: &Entity<Model>, session: Option<SessionId>, modes: &Modes, w
         .child(v_flex().id("modes").role(Role::TabList).aria_label("出站模式").flex_1().min_h_0().gap(px(MODE_GAP)).children(lines))
 }
 
-/// Memory of the core and of this app, each on a tile over a wave of its color.
 fn system_card(core: Option<u64>, app: Option<u64>, theme: &Theme) -> Stateful<Div> {
     panel("system-card", "系统信息", theme).gap(px(HEADER_GAP)).child(card_header(AppIcon::Cpu, "系统信息", theme)).child(
         h_flex()
@@ -1445,14 +1362,11 @@ fn memory_tile(label: &'static str, bytes: Option<u64>, color: Hsla, shape: &'st
         .child(div().relative().child(metric(&value, 16., theme.foreground, theme)))
 }
 
-/// Two swells across the bottom of a memory tile, on a 100-wide box of `height`: each a start and
-/// cubic segments of two controls and an end, at an opacity.
 struct Wave {
     height: f32,
     layers: [Swell; 2],
 }
 
-/// Opacity, start, and three cubic segments.
 type Swell = (f32, (f32, f32), [[(f32, f32); 3]; 3]);
 
 const CORE_WAVE: Wave = Wave {
@@ -1471,11 +1385,8 @@ const APP_WAVE: Wave = Wave {
     ],
 };
 
-/// The band at the foot of a memory tile that its wave fills, under the label and the figure.
 const WAVE_BAND: f32 = 10.;
 
-/// `shape` in `color` across the bottom of its tile, stretched to the tile's width and pressed
-/// into [`WAVE_BAND`].
 fn wave(color: Hsla, shape: &'static Wave) -> impl IntoElement {
     canvas(
         |_, _, _| {},
@@ -1492,7 +1403,6 @@ fn wave(color: Hsla, shape: &'static Wave) -> impl IntoElement {
                 path.line_to(at((0., shape.height)));
                 path.close();
                 if let Ok(path) = path.build() {
-                    // Strongest at the crest, fading toward the tile's foot.
                     window.paint_path(path, linear_gradient(180., linear_color_stop(color.opacity(alpha * 1.1), 0.), linear_color_stop(color.opacity(alpha * 0.3), 1.)));
                 }
             }
@@ -1505,13 +1415,10 @@ fn wave(color: Hsla, shape: &'static Wave) -> impl IntoElement {
     .h(px(WAVE_BAND))
 }
 
-/// Traffic grouped by host, outbound or process, with each share filled proportionally across its
-/// row: as many of the top ones as a card `height` high has rows for.
 fn top_card(m: &Model, top_by: TopBy, height: f32, columns: Columns, theme: &Theme, cx: &Context<MainView>) -> Stateful<Div> {
     let muted = theme.muted_foreground;
     let (count, row_height) = dashboard::fit(body_height(height), TOP_ROW_HEIGHT, TOP_ROW_GAP);
     let rows = {
-        // Only the connections of the session whose snapshot the overview shows.
         let table = m.connections.borrow();
         if table.session == m.runtime.session { table.top(top_by, count) } else { Vec::new() }
     };

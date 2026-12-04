@@ -1,12 +1,7 @@
-//! What the panic hook left from the GUI's last run: a Unix ms timestamp line, then the panic.
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LastPanic {
-    /// Unix ms.
     pub at: i64,
-    /// The panic's first line.
     pub detail: String,
-    /// All of it.
     pub log: String,
 }
 

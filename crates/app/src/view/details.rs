@@ -1,6 +1,3 @@
-//! The details of a failure, for the failure banner, the event rows and the GUI's last panic: how it
-//! ended in full, the log lines that came with it, and the way to its log directory.
-
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -17,7 +14,6 @@ use gpui_kit::{
 use super::widgets::{DIALOG_CHROME, action_button, centered_top, copy, copy_icon, measure, primary_button};
 use crate::model::Model;
 
-/// The footer's buttons and the gap above them.
 const FOOTER: f32 = 40.;
 
 #[derive(Clone)]

@@ -29,13 +29,10 @@ fn core(status: &Status) -> &RunningCore {
 #[derive(Default)]
 struct World {
     next_pid: u32,
-    /// Live processes by API port.
     by_port: HashMap<u16, Proc>,
     checks: usize,
-    /// Checks whose future is still running.
     checking: usize,
     signals: Vec<(u32, &'static str)>,
-    /// Opens the API of "gated" cores.
     gate: watch::Sender<bool>,
 }
 
@@ -75,7 +72,6 @@ impl Fake {
     fn spawned(&self) -> u32 {
         self.world().next_pid
     }
-    /// The core dies on its own, like a panic.
     fn crash(&self, pid: u32) {
         let proc = self.world().by_port.values().find(|p| p.pid == pid).cloned().unwrap();
         proc.exit(Some(2), None, "panic: boom");
@@ -183,7 +179,6 @@ impl CoreProcess for FakeProcess {
     }
 }
 
-/// The downs seen, and what each next down fails to put back.
 #[derive(Clone, Default)]
 struct Downs(Arc<Mutex<Vec<(DownReason, u64)>>>, Arc<Mutex<Vec<NotRestored>>>);
 
@@ -203,7 +198,6 @@ impl Downs {
     }
 }
 
-/// Preferred system proxy port; whether it is free on this machine does not matter to most tests.
 const PORT: u16 = 7890;
 
 
@@ -224,12 +218,10 @@ fn with(config_json: String, overrides: Overrides) -> Run {
     Run { config_json, overrides, profile_id: String::new() }
 }
 
-/// `behavior`'s config as read from the GUI's profile `profile_id`.
 fn of(profile_id: &str, behavior: &str) -> Run {
     Run { profile_id: profile_id.into(), ..run(behavior) }
 }
 
-/// `behavior`'s config on the preferred port.
 fn run(behavior: &str) -> Run {
     with(profile(behavior), prefer(PORT))
 }
@@ -267,24 +259,20 @@ struct Harness {
 }
 
 impl Harness {
-    /// With a GUI session open.
     fn new() -> Self {
         let mut h = Self::in_dir(tempfile::tempdir().unwrap());
         h._session = Some(h.handle.open_gui_session());
         h
     }
-    /// Without a session.
     fn in_dir(dir: tempfile::TempDir) -> Self {
         let (fake, downs) = (Fake::default(), Downs::default());
         let handle = Supervisor::spawn(fake.clone(), downs.clone(), policy(), dir.path(), dir.path().join("core"));
         Self { fake, downs, handle, dir, _session: None }
     }
-    /// Applies `request` and waits until the core settles.
     async fn apply(&self, request: ApplyRequest) -> Result<Status, Error> {
         self.handle.apply(request).await?;
         Ok(self.settled().await)
     }
-    /// Once the actor took the commands sent so far and the core is in a settled state.
     async fn settled(&self) -> Status {
         self.handle.work_dir_size().await.unwrap();
         self.wait_state(|s| matches!(s, CoreState::Running | CoreState::Stopped | CoreState::Failed)).await
@@ -302,7 +290,6 @@ impl Harness {
     fn fix_saving(&self) {
         std::fs::remove_dir(self.dir.path().join("helper-settings.tmp")).unwrap();
     }
-    /// Once the fake has spawned its `n`th process; that process's pid.
     async fn spawned(&self, n: u32) -> u32 {
         while self.fake.spawned() < n {
             tokio::time::sleep(Duration::from_millis(1)).await;
@@ -334,7 +321,6 @@ async fn a_switch_on_brings_the_core_up_with_fresh_credentials() {
     assert!(h.fake.live(core(&status).pid));
     assert_eq!(h.saved(), Some(PROXY));
 
-    // The tun switch changes the runtime config: a new process.
     let again = h.apply(tun(true, Some(run("ok")))).await.unwrap();
     assert_eq!((again.invocation_id, again.desired_switches), (2, BOTH));
     assert!(core(&again).tun.is_some());
@@ -350,19 +336,16 @@ async fn only_another_config_overrides_or_tun_switch_replaces_the_running_core()
     let both = ApplyRequest { enable_system_proxy: Some(true), enable_tun_mode: Some(true), config: Some(run("ok")) };
     let running = h.apply(both).await.unwrap();
 
-    // The system proxy switch alone, and the same config again, keep the process.
     let status = h.apply(ApplyRequest { enable_system_proxy: Some(false), ..Default::default() }).await.unwrap();
     assert_eq!((status.invocation_id, core(&status).pid, status.desired_switches), (running.invocation_id, core(&running).pid, TUN));
     assert_eq!(status.switch_request_count, running.switch_request_count + 1);
     assert_eq!(h.apply(config(run("ok"))).await.unwrap().invocation_id, running.invocation_id);
 
-    // Other overrides take another process: listening on the LAN, the tun inbound's settings.
     let lan = Overrides { allow_lan: true, ..prefer(PORT) };
     assert_eq!(h.apply(config(with(profile("ok"), lan.clone()))).await.unwrap().invocation_id, running.invocation_id + 1);
     let mut apns = lan;
     apns.tun.exclude_apns = true;
     assert_eq!(h.apply(config(with(profile("ok"), apns.clone()))).await.unwrap().invocation_id, running.invocation_id + 2);
-    // So does another config.
     let other = h.apply(config(with(profile("slow-ready"), apns))).await.unwrap();
     assert_eq!(other.invocation_id, running.invocation_id + 3);
     assert!(core(&other).overrides.tun.exclude_apns);
@@ -381,7 +364,6 @@ async fn a_config_alone_is_kept_in_memory_without_saving_or_counting() {
     h.break_saving();
     h.apply(config(run("slow-ready"))).await.unwrap();
     h.fix_saving();
-    // A switch alone runs the latest config.
     let status = h.apply(ApplyRequest { enable_system_proxy: Some(true), ..Default::default() }).await.unwrap();
     assert_eq!(status.state, CoreState::Running);
     assert_eq!(h.fake.behavior_of(core(&status).pid), "slow-ready");
@@ -510,7 +492,6 @@ async fn a_crash_is_final_and_turns_the_switches_off() {
     assert_eq!(h.fake.spawned(), 1);
 }
 
-/// The failure a status carries: `last_error`, `last_exit`, `failure_reason`.
 fn errors(status: &Status) -> (Option<String>, Option<ExitInfo>, Option<FailureReason>) {
     (status.last_error.clone(), status.last_exit.clone(), status.failure_reason)
 }
@@ -519,7 +500,6 @@ const NO_ERRORS: (Option<String>, Option<ExitInfo>, Option<FailureReason>) = (No
 
 #[tokio::test(start_paused = true)]
 async fn trying_a_start_clears_the_failure_before_the_core_comes_up() {
-    // After a failed start.
     let h = Harness::new();
     let failed = h.apply(proxy_on(run("bad-check"))).await.unwrap();
     assert_eq!((failed.state, failed.failure_reason), (CoreState::Failed, Some(FailureReason::ConfigCheckFailed)));
@@ -528,7 +508,6 @@ async fn trying_a_start_clears_the_failure_before_the_core_comes_up() {
     assert_eq!(errors(&checking), NO_ERRORS);
     assert_eq!(h.settled().await.state, CoreState::Running);
 
-    // After a crash, with the crashed core's exit.
     let h = Harness::new();
     let first = h.apply(proxy_on(run("ok"))).await.unwrap();
     h.fake.crash(core(&first).pid);
@@ -607,7 +586,6 @@ async fn a_failure_is_acknowledged_by_reset_failed_turning_both_off_or_trying_a_
     h.wait_state(|s| *s == CoreState::Failed).await;
     let status = h.handle.reset_failed().await.unwrap();
     assert_eq!((status.state, status.last_error, status.last_exit, status.failure_reason), (CoreState::Stopped, None, None, None));
-    // A new observer sees the acknowledged state.
     assert_eq!(h.status().state, CoreState::Stopped);
 
     assert_eq!(h.apply(proxy_on(run("dies-on-start"))).await.unwrap().state, CoreState::Failed);
@@ -637,7 +615,6 @@ async fn the_running_core_is_published_only_while_its_process_is_up() {
     let status = h.settled().await;
     assert_eq!((core(&status).pid, status.invocation_id), (pid, 2));
 
-    // A failed start publishes none.
     let status = h.apply(config(run("never-ready"))).await.unwrap();
     assert_eq!((status.state, status.running), (CoreState::Failed, None));
 }
@@ -659,7 +636,6 @@ async fn the_running_core_carries_the_profile_id_of_its_config() {
     let c = h.apply(config(of("c", "slow-check"))).await.unwrap();
     assert_eq!((core(&c).profile_id.as_str(), c.invocation_id), ("c", 3));
 
-    // Stopped or failed: no process, no profile ID.
     assert_eq!(h.apply(off()).await.unwrap().running, None);
     let failed = h.apply(proxy_on(of("d", "never-ready"))).await.unwrap();
     assert_eq!((failed.state, failed.running), (CoreState::Failed, None));
@@ -797,7 +773,6 @@ async fn commands_during_readiness_do_not_restart_the_probe() {
     assert_eq!(h.settled().await.state, CoreState::Running);
 }
 
-/// Switches saved where the directory cannot be synced afterwards are taken as the file has them.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn switches_saved_but_not_synced_are_taken() {
@@ -971,7 +946,6 @@ async fn the_owner_leaving_stops_the_core_and_returning_starts_the_latest_config
     assert!(!h.fake.live(core(&running).pid));
     assert_eq!(h.downs.take(), [DownReason::Stop]);
 
-    // A config sent while away is kept.
     assert_eq!(h.apply(config(run("slow-ready"))).await.unwrap().state, CoreState::Stopped);
     h.handle.set_user_session_active(true).await.unwrap();
     let status = h.settled().await;
@@ -1166,7 +1140,6 @@ async fn switches_that_cannot_be_saved_leave_the_core_and_the_working_directory(
     assert_eq!(h.handle.work_dir_size().await.unwrap(), 100);
 }
 
-/// A port something else is listening on for as long as the listener lives.
 fn occupied() -> (std::net::TcpListener, u16) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();

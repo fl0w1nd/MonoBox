@@ -1,4 +1,3 @@
-//! The SCPreferences store refuses to write without root.
 #![cfg(target_os = "macos")]
 
 use helperd::macos::settings_store::ScPreferencesStore;

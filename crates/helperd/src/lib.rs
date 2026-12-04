@@ -9,8 +9,6 @@ pub mod uds;
 #[cfg(windows)]
 pub mod windows;
 
-/// Gives the supervisor whether the owner is present: the current value before returning, then
-/// every change from a task of its own.
 pub async fn watch_user_session_activity(core: lifecycle::supervisor::Handle, mut user_session_active: tokio::sync::watch::Receiver<bool>) {
     let now = *user_session_active.borrow_and_update();
     tracing::info!(user_session_active = now, "owner presence");
@@ -26,9 +24,7 @@ pub async fn watch_user_session_activity(core: lifecycle::supervisor::Handle, mu
     });
 }
 
-/// Serves until `shutdown` resolves. A listener that fails for good ends serving with its error,
-/// also when the server takes the end of its incoming connections, which that failure causes, as a
-/// clean stop.
+/// Ends serving with the listener's error even if the server treats the closed stream as clean.
 pub async fn serve<E: Into<Box<dyn std::error::Error>>>(
     server: impl std::future::Future<Output = Result<(), E>>,
     mut listener_failed: tokio::sync::oneshot::Receiver<std::io::Error>,
@@ -46,7 +42,6 @@ pub async fn serve<E: Into<Box<dyn std::error::Error>>>(
     }
 }
 
-/// Daily `helper.*.log` files in `dir`, seven kept, and panics logged before they unwind.
 pub fn init_logging(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     let appender = logfile::Daily::new(dir, "helper")?;
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
@@ -59,7 +54,6 @@ pub fn init_logging(dir: &std::path::Path) -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 
-/// GetInfo on helperd's endpoint, retried for ten seconds.
 pub fn ping(endpoint: &str) -> Result<helper_api::proto::Info, String> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     runtime.block_on(async {

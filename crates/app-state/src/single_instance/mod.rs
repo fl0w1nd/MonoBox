@@ -1,5 +1,3 @@
-//! Instance admission before opening profiles, proxy journals or Helper sessions.
-
 use std::io;
 
 #[cfg(windows)]

@@ -1,7 +1,3 @@
-//! helperd on Windows: an SCM service running as LocalSystem, serving the GUI of the user named
-//! at install on a named pipe. It leaves the system proxy to the GUI and the tun interface's DNS
-//! to the core.
-
 pub mod acl;
 pub mod install;
 mod presence;
@@ -31,9 +27,7 @@ pub const USAGE: &str = "usage: gpui-box-helper service --user-sid <sid>
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Started by the SCM.
     Service(Args),
-    /// In the foreground until Ctrl-C.
     Run(Args),
     Install { client_pid: u32 },
     Uninstall { purge: bool },
@@ -53,7 +47,6 @@ pub struct Args {
 }
 
 impl Command {
-    /// `dirs` gives the defaults; `service` takes only the owner.
     pub fn parse(args: impl IntoIterator<Item = OsString>, dirs: &Dirs) -> Result<Self, String> {
         let args: Vec<String> = args.into_iter().map(|a| a.into_string().map_err(|a| format!("bad argument {a:?}"))).collect::<Result<_, _>>()?;
         let (command, rest) = args.split_first().ok_or("missing command")?;
@@ -120,7 +113,6 @@ impl Command {
     }
 }
 
-/// Detaches this process, attaches to the core's console, then signals its process group.
 pub fn ctrl_break(pid: u32) -> Result<(), String> {
     use windows_sys::Win32::Foundation::TRUE;
     use windows_sys::Win32::System::Console::{AttachConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler};
@@ -144,14 +136,10 @@ pub fn ctrl_break(pid: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// `S-1-<digits>-…`.
 fn is_sid(value: &str) -> bool {
     value.strip_prefix("S-1-").is_some_and(|rest| rest.split('-').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())))
 }
 
-/// Serves the control plane until `shutdown` resolves, then stops the core. `ready` runs once the
-/// pipe exists. With `session_changes` (the SCM's session change controls) the owner's presence
-/// is read at start and after each; without, the owner is always present.
 pub async fn run(
     args: &Args,
     session_changes: Option<tokio::sync::watch::Receiver<()>>,

@@ -1,13 +1,9 @@
-//! The default component assets, the app's icons (`assets/icons/<name>.svg`), which also stand in for
-//! the components' own Lucide icons, and the app icon (`assets/logo/`).
-
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui_kit::assets::{IconName, IconNamed};
 use gpui_kit::{App, AssetSource, DevicePixels, ImageCacheError, ImageSource, RenderImage, SharedString, SvgSize, size};
 
-/// The app's Phosphor icon set: 256-unit grid, single-path fills.
 macro_rules! app_icons {
     ($($icon:ident => $file:literal,)*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,19 +128,15 @@ impl IconNamed for AppIcon {
     }
 }
 
-/// The app icon's tile in light colors.
 const LOGO_SVG: &[u8] = include_bytes!("../assets/logo/app.svg");
 
-/// The app icon's tile with solid beams and open faces for small Windows icons.
 #[cfg(windows)]
 pub const LOGO_SMALL_SVG: &[u8] = include_bytes!("../assets/logo/app-small.svg");
 
-/// The app icon's tile on the system's dark icon background.
 const LOGO_DARK_SVG: &[u8] = include_bytes!("../assets/logo/app-dark.svg");
 
-/// The app icon as a tile `side` logical pixels wide, rasterized at the window's device pixels.
-/// `img` with an SVG path rasterizes at twice the SVG's own 1024-unit size and samples that down
-/// bilinearly without mipmaps, which leaves the frame's thin diagonals jagged at icon sizes.
+/// Rasterized at exact device pixels: `img` with an SVG path rasterizes at 2x the 1024-unit
+/// canvas and downsamples bilinearly without mipmaps, leaving thin diagonals jagged.
 pub fn logo(dark: bool, side: f32) -> ImageSource {
     ImageSource::Custom(Arc::new(move |window, cx| {
         let device = (side * window.scale_factor()).round().max(1.) as i32;
@@ -152,10 +144,9 @@ pub fn logo(dark: bool, side: f32) -> ImageSource {
     }))
 }
 
-/// Logo rasters keyed by (dark, device pixels).
 type Rasters = Vec<((bool, i32), Arc<RenderImage>)>;
 
-/// One raster per theme and device size, kept so every frame draws the same image (and atlas tile).
+/// Cached per (dark, device px) so frames reuse the same atlas tile.
 fn logo_raster(dark: bool, device: i32, cx: &App) -> Result<Arc<RenderImage>, ImageCacheError> {
     static RASTERS: Mutex<Rasters> = Mutex::new(Vec::new());
     let mut rasters = RASTERS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -169,11 +160,10 @@ fn logo_raster(dark: bool, device: i32, cx: &App) -> Result<Arc<RenderImage>, Im
     Ok(image)
 }
 
-/// The menu bar template image: black and alpha on a 16-unit square.
 #[cfg(not(windows))]
 pub const MENU_BAR_LOGO: &[u8] = include_bytes!("../assets/logo/menubar.svg");
 
-/// The components' Lucide icons and the app icons drawn in their place.
+/// Maps gpui-component's Lucide icons to the app's own icons.
 const STAND_INS: &[(IconName, AppIcon)] = &[
     (IconName::ChevronDown, AppIcon::CaretDown),
     (IconName::ChevronUp, AppIcon::CaretUp),

@@ -1,6 +1,3 @@
-//! The tools page: network quality (capacity and responsiveness) and STUN (the external address
-//! and the NAT's behavior), both run through the running core.
-
 use app_state::core::tools::{Nat, NetworkQuality, QUALITY_CONFIG_URL, QUALITY_RUNTIMES, QualityPhase, STUN_SERVER, Stun};
 use app_state::core::{Item, SessionId};
 use app_state::format;
@@ -25,7 +22,6 @@ use crate::model::Model;
 const CONTROL_WIDTH: f32 = 256.;
 const RESULT_HEIGHT: f32 = 58.;
 
-/// What the user set on the page, kept when the page is made again for another core session.
 pub(super) struct Carry {
     quality_url: Entity<InputState>,
     quality_outbound: String,
@@ -36,14 +32,11 @@ pub(super) struct Carry {
     stun_outbound: String,
 }
 
-/// The tests of one core session: made again when the session changes, so that results and
-/// tests underway stay with that session.
 pub struct ToolsView {
     model: Entity<Model>,
     session: Option<SessionId>,
     quality_url: Entity<InputState>,
     quality_outbound: String,
-    /// Index into [`QUALITY_RUNTIMES`].
     runtime: usize,
     serial: bool,
     http3: bool,
@@ -86,7 +79,6 @@ impl ToolsView {
         view
     }
 
-    /// The core session the page tests through.
     pub fn session(&self) -> Option<SessionId> {
         self.session
     }
@@ -103,8 +95,6 @@ impl ToolsView {
         }
     }
 
-    /// Puts each test whose chosen outbound the session no longer runs back on the default
-    /// outbound, unless that test runs. Runs when the model changes and when a test does.
     fn drop_missing_outbounds(&mut self, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
         if self.session.is_none() || m.runtime.session != self.session {
@@ -219,7 +209,6 @@ fn control(element: impl IntoElement) -> Div {
     div().w(px(CONTROL_WIDTH)).child(element)
 }
 
-/// Starts the test, or stops it while it runs.
 fn run_button(
     id: &'static str,
     name: &'static str,
@@ -247,19 +236,14 @@ fn run_button(
     }
 }
 
-/// Whether a test can go through outbound `o`: any that carries traffic.
 fn selectable(o: &Item) -> bool {
     !matches!(o.kind.as_str(), "dns" | "block")
 }
 
-/// Whether `current` names an outbound missing from `outbounds`: false for the default outbound
-/// (empty) and while `outbounds` is empty, before the core has listed them.
 fn missing_outbound(current: &str, outbounds: &[Item]) -> bool {
     !current.is_empty() && !outbounds.is_empty() && !outbounds.iter().any(|o| selectable(o) && o.tag == current)
 }
 
-/// The outbound a test goes through: the default one (empty), or any outbound of the core that
-/// carries traffic.
 fn outbound_picker(
     id: &'static str,
     current: &str,
@@ -301,8 +285,6 @@ fn outbound_picker(
     .into_any_element()
 }
 
-/// A result: its name over the value, and beside the name what qualifies it or a spinner while
-/// it is being measured.
 fn result(label: &'static str, value: AnyElement, aside: Option<AnyElement>, pending: bool, theme: &Theme) -> Div {
     let aside = if pending { Some(Spinner::new().color(theme.muted_foreground).with_size(px(11.)).into_any_element()) } else { aside };
     tile(theme)
@@ -325,7 +307,6 @@ fn result(label: &'static str, value: AnyElement, aside: Option<AnyElement>, pen
         .child(value)
 }
 
-/// A figure with its unit, or a dash before it is known.
 fn figure(text: Option<String>, theme: &Theme) -> AnyElement {
     match text {
         Some(text) => super::widgets::metric(&text, 16., theme.foreground, theme).into_any_element(),
@@ -337,13 +318,10 @@ fn dash(theme: &Theme) -> AnyElement {
     div().text_size(px(16.)).line_height(px(18.4)).font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground.opacity(0.6)).child("—").into_any_element()
 }
 
-/// Words on a tile in place of a figure.
 fn words(text: impl Into<SharedString>, color: Hsla) -> AnyElement {
     div().text_size(px(13.)).line_height(px(18.4)).font_weight(FontWeight::SEMIBOLD).text_color(color).truncate().child(text.into()).into_any_element()
 }
 
-/// The results under a test's settings: a line while the test sets up, the figures as they come,
-/// and why it failed.
 fn results(waiting: Option<&'static str>, figures: Option<Div>, error: Option<&app_state::Error>, theme: &Theme) -> Div {
     v_flex()
         .mt_1()

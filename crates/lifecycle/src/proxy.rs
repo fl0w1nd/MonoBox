@@ -1,12 +1,9 @@
-//! The system proxy: every service's `Proxies` pointed at the inbound helperd injects.
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::service_settings::{Dict, Setting};
 use crate::supervisor::Overrides;
 
-/// Host that APNs exclusion adds to the bypass list.
 pub const APNS_HOST: &str = "push.apple.com";
 
 pub struct Proxies;
@@ -17,17 +14,14 @@ pub struct Endpoint {
     pub port: u16,
 }
 
-/// What "system proxy on" means: HTTP (used for HTTP and HTTPS) and/or SOCKS.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProxySpec {
     pub http: Option<Endpoint>,
     pub socks: Option<Endpoint>,
-    /// Added to the bypass list, after the entries it has.
     pub exceptions: Vec<String>,
 }
 
 impl ProxySpec {
-    /// HTTP, HTTPS and SOCKS all on the mixed inbound at 127.0.0.1:`port`.
     pub fn mixed(port: u16) -> Self {
         let endpoint = Endpoint { host: "127.0.0.1".into(), port };
         Self { http: Some(endpoint.clone()), socks: Some(endpoint), exceptions: Vec::new() }
@@ -93,7 +87,6 @@ impl Setting for Proxies {
         target
     }
 
-    /// The core's proxy inbound; APNs bypass the proxy when excluded.
     fn desired_settings(overrides: &Overrides) -> ProxySpec {
         let mut spec = ProxySpec::mixed(overrides.proxy_port);
         if overrides.tun.exclude_apns {

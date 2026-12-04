@@ -1,14 +1,9 @@
-//! The system proxy switch: what it shows of the proxy state. Its problems are the record's open
-//! entries ([`crate::events::Events::problems`]).
-
 use helper_api::proto::SystemProxyState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemProxyStatus {
     Off,
-    /// On, and our settings are on at least one service.
     Applied,
-    /// On, our settings not (yet) on any service.
     Waiting,
 }
 

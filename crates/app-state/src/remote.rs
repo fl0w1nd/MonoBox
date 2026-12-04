@@ -1,6 +1,3 @@
-//! Remote profile update state, scheduling and downloads. Downloads run on the tokio runtime;
-//! the returned futures can be awaited from any executor.
-
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
@@ -23,8 +20,7 @@ pub struct UpdateError {
     pub error: Error,
 }
 
-/// The in-flight update of each profile, held as its task `T`, and the last failure, kept for the
-/// GUI's run. Dropping a task cancels the update.
+/// Dropping an in-flight task cancels its update.
 pub struct Updates<T = ()> {
     updating: HashMap<ProfileId, T>,
     errors: HashMap<ProfileId, UpdateError>,
@@ -37,7 +33,6 @@ impl<T> Default for Updates<T> {
 }
 
 impl<T> Updates<T> {
-    /// Holds a profile's update while it runs; one that profile already had is dropped.
     pub fn start(&mut self, id: ProfileId, task: T) {
         self.updating.insert(id, task);
     }
@@ -54,8 +49,6 @@ impl<T> Updates<T> {
         self.errors.remove(&id);
     }
 
-    /// Ends an update, recording its failure or clearing the previous failure on success. Returns
-    /// its task.
     pub fn finish(&mut self, id: ProfileId, error: Option<&Error>, now_ms: i64) -> Option<T> {
         match error {
             Some(error) => { self.errors.insert(id, UpdateError { at: now_ms, error: error.clone() }); }
@@ -64,20 +57,16 @@ impl<T> Updates<T> {
         self.updating.remove(&id)
     }
 
-    /// Drops a profile's update in flight and its last failure: both were for a URL it no longer
-    /// has.
     pub fn reset(&mut self, id: ProfileId) {
         self.updating.remove(&id);
         self.errors.remove(&id);
     }
 
-    /// Drops the updates and failures of profiles not in `profiles`.
     pub fn retain(&mut self, profiles: &[Profile]) {
         self.updating.retain(|id, _| profiles.iter().any(|p| p.id == *id));
         self.errors.retain(|id, _| profiles.iter().any(|p| p.id == *id));
     }
 
-    /// Due automatic updates in profile order, excluding updates already in flight.
     pub fn due(&self, profiles: &[Profile], now_ms: i64) -> Vec<ProfileId> {
         profiles.iter().filter(|p| {
             !self.is_updating(p.id) && p.remote().is_some_and(|r| r.due(now_ms, self.error(p.id).map(|e| e.at)))
@@ -85,19 +74,13 @@ impl<T> Updates<T> {
     }
 }
 
-/// What a profile's remote provider reported to the GUI's own request of its URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderUsage {
     pub tag: String,
-    /// The URL requested.
     pub url: String,
-    /// The provider's `subscription-userinfo`, None when it reported nothing; or why the request
-    /// failed.
     pub subscription: Result<Option<SubscriptionInfo>, Error>,
 }
 
-/// The GUI's own requests of each profile's remote providers, kept for the GUI's run: the last
-/// results in the profile's order, and the request round in flight. Independent of the core.
 #[derive(Default)]
 pub struct ProviderUsages {
     results: HashMap<ProfileId, Vec<ProviderUsage>>,
@@ -106,9 +89,6 @@ pub struct ProviderUsages {
 }
 
 impl ProviderUsages {
-    /// Starts a round of requests for a profile's remote providers, replacing any round in flight.
-    /// Results of a tag the content no longer names, or names with another URL, go at once; the
-    /// others stay until the round ends. Returns its token.
     pub fn start(&mut self, id: ProfileId, providers: &[RemoteProvider]) -> u64 {
         if let Some(results) = self.results.get_mut(&id) {
             results.retain(|usage| providers.iter().any(|p| p.tag == usage.tag && p.url == usage.url));
@@ -121,8 +101,6 @@ impl ProviderUsages {
         self.next_round
     }
 
-    /// Ends a round with its results; a round since replaced is dropped. Returns whether it was
-    /// kept.
     pub fn finish(&mut self, id: ProfileId, round: u64, usages: Vec<ProviderUsage>) -> bool {
         if self.rounds.get(&id) != Some(&round) {
             return false;
@@ -136,7 +114,6 @@ impl ProviderUsages {
         true
     }
 
-    /// The last results for a profile's remote providers; empty when it has none.
     pub fn get(&self, id: ProfileId) -> &[ProviderUsage] {
         self.results.get(&id).map_or(&[], Vec::as_slice)
     }
@@ -147,26 +124,19 @@ impl ProviderUsages {
     }
 }
 
-/// A line of a profile's usage: the subscription of one URL it names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageLine {
     pub origin: UsageOrigin,
-    /// The URL's host for the profile's own, the tag for a provider.
     pub label: String,
-    /// None: nothing reported; Err: the request failed.
     pub subscription: Result<Option<SubscriptionInfo>, Error>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UsageOrigin {
-    /// The remote profile's own URL, from the GUI's download of it.
     Profile,
-    /// A remote provider the content names, from the GUI's request of its URL.
     Provider,
 }
 
-/// A profile's usage, its own URL first when it reported a subscription, then each remote
-/// provider in the content's order.
 pub fn usage_lines(profile: &Profile, providers: &[ProviderUsage]) -> Vec<UsageLine> {
     let own = profile.remote().and_then(|remote| {
         let subscription = remote.subscription.clone()?;
@@ -185,8 +155,6 @@ pub fn usage_lines(profile: &Profile, providers: &[ProviderUsage]) -> Vec<UsageL
         .collect()
 }
 
-/// A profile's usage in brief: the first line that reported a subscription, with it, and how
-/// many other lines reported one.
 pub fn usage_brief(lines: &[UsageLine]) -> Option<(&UsageLine, &SubscriptionInfo, usize)> {
     let mut reported = lines.iter().filter_map(|line| Some((line, line.subscription.as_ref().ok()?.as_ref()?)));
     let (line, subscription) = reported.next()?;
@@ -204,10 +172,8 @@ impl Downloader {
         Self { runtime: runtime.clone(), clients: Arc::default() }
     }
 
-    /// Fetches `url` as text, through `proxy` (`http://127.0.0.1:7890`) when given, retrying
-    /// directly if the proxy fails: the profile being updated may be the one whose nodes are
-    /// dead. `core_version` goes into the User-Agent, which subscription services read to pick
-    /// the sing-box format.
+    /// Falls back to direct if the proxy fails (the profile being updated may have dead nodes).
+    /// Includes `core_version` in User-Agent so subscription servers return sing-box format.
     pub fn fetch(
         &self,
         url: String,
@@ -232,9 +198,7 @@ impl Downloader {
         async move { task.await? }
     }
 
-    /// Requests a remote provider's URL as the core does, with its User-Agent (the core's own,
-    /// `sing-box <version>`, when it sets none) and headers, through `proxy` like [`Self::fetch`].
-    /// Reads the `subscription-userinfo` header, not the body.
+    /// Reads only the `subscription-userinfo` header without consuming the body.
     pub fn fetch_subscription_info(
         &self,
         provider: RemoteProvider,
@@ -258,8 +222,6 @@ impl Downloader {
     }
 }
 
-/// The body as text, decoded as `Response::text` does (a byte order mark, else the `charset` of
-/// `Content-Type`, else UTF-8), stopping once it is over the size limit.
 async fn read_limited(mut response: reqwest::Response) -> Result<String, Failure> {
     let encoding = response
         .headers()
@@ -298,22 +260,17 @@ impl From<Failure> for Error {
     }
 }
 
-/// A downloaded profile and what its response headers report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Download {
     pub text: String,
-    /// From `subscription-userinfo`.
     pub subscription: Option<SubscriptionInfo>,
-    /// From `profile-title`, else `Content-Disposition`'s file name.
     pub title: Option<String>,
 }
 
-/// `gpui-box/0.1.0 (sing-box 1.14.3)`; without a core version, `gpui-box/0.1.0 (sing-box)`.
 fn user_agent(core_version: Option<&str>) -> String {
     format!("gpui-box/{} ({})", env!("CARGO_PKG_VERSION"), core_agent(core_version))
 }
 
-/// The User-Agent the core sends for a provider without one: `sing-box 1.14.3`.
 fn core_agent(core_version: Option<&str>) -> String {
     match core_version {
         Some(version) => format!("sing-box {version}"),
@@ -325,8 +282,6 @@ fn subscription(headers: &HeaderMap) -> Option<SubscriptionInfo> {
     SubscriptionInfo::from_userinfo(headers.get("subscription-userinfo")?.to_str().ok()?)
 }
 
-/// `profile-title` (plain, or `base64:` and the name encoded), else the file name of
-/// `Content-Disposition` (`filename*=UTF-8''…` before `filename=`), percent-decoded.
 fn title(headers: &HeaderMap) -> Option<String> {
     let header = |name| headers.get(name).map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned());
     let from_title = header("profile-title").and_then(|value| match value.trim().strip_prefix("base64:") {
@@ -353,7 +308,6 @@ fn title(headers: &HeaderMap) -> Option<String> {
     from_title.or_else(from_disposition).map(|name| name.trim().to_owned()).filter(|name| !name.is_empty())
 }
 
-/// Checks that `url` is something to download: http(s) with a host.
 pub fn check_url(url: &str) -> Result<(), Error> {
     let parsed = reqwest::Url::parse(url.trim()).map_err(|e| Error::new(ErrorKind::InvalidUrl, e.to_string()))?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none_or(str::is_empty) {
@@ -362,13 +316,10 @@ pub fn check_url(url: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// A name for a profile from its URL: the host.
 pub fn name_from_url(url: &str) -> Option<String> {
     reqwest::Url::parse(url.trim()).ok()?.host_str().map(str::to_owned)
 }
 
-/// Runs `attempt` through `proxy` when given, then directly if that fails, all within one
-/// [`TIMEOUT`].
 async fn with_fallback<T, F, Fut>(proxy: Option<&str>, attempt: F) -> Result<T, Error>
 where
     F: Fn(Option<String>) -> Fut,
@@ -391,14 +342,12 @@ where
 #[derive(Default)]
 struct Clients {
     direct: tokio::sync::OnceCell<reqwest::Client>,
-    /// The client of the proxy last asked for.
     proxied: tokio::sync::Mutex<Option<(String, reqwest::Client)>>,
     #[cfg(test)]
     built: std::sync::atomic::AtomicUsize,
 }
 
 impl Clients {
-    /// The client through `proxy`, else the one connecting directly, ignoring the system's proxy.
     async fn get(&self, proxy: Option<&str>) -> Result<reqwest::Client, Error> {
         let Some(proxy) = proxy else {
             return self.direct.get_or_try_init(|| self.build(None)).await.cloned();
@@ -427,8 +376,6 @@ impl Clients {
     }
 }
 
-/// A successful GET of `url` with `headers`, and `agent` as the User-Agent unless they set one;
-/// other statuses are errors.
 async fn get(client: &reqwest::Client, url: &str, agent: &str, headers: &[(String, String)]) -> Result<reqwest::Response, Error> {
     let mut request = client.get(url.trim());
     for (name, value) in headers {
@@ -445,7 +392,6 @@ async fn get(client: &reqwest::Client, url: &str, agent: &str, headers: &[(Strin
     Ok(response)
 }
 
-/// reqwest's own text plus the underlying cause, which says what actually went wrong.
 fn describe(error: reqwest::Error) -> Error {
     let detail = lifecycle::error::chain(&error);
     let host = error.url().and_then(|url| url.host_str()).map(str::to_owned);

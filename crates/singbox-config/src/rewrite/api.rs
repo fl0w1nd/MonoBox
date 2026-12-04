@@ -1,16 +1,11 @@
-//! The GUI's API settings over the profile's first `api` service (its other keys, such as
-//! `dashboard`, stay; `tls` goes, the GUI talks plain HTTP/2), or a new `api` service with them.
-//! Other `api` services stay as they are.
+//! Rewrites the first `api` service for the GUI (stripping `tls`, since the GUI uses h2c).
 
 use serde_json::{Map, Value};
 
 use super::{ApiChange, Context, Report, Rewrite, free_tag, list, listen};
 use crate::{ApiOverrides, Config, Service};
 
-/// Tag of the `api` service added to a profile without one; suffixed when the profile uses it.
 const API_SERVICE_TAG: &str = "gpui-box-api";
-
-/// Keys of an `api` service the GUI owns, whether or not it sets them.
 const OWNED_KEYS: [&str; 5] = ["listen", "listen_port", "secret", "access_control_allow_origin", "access_control_allow_private_network"];
 
 pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
@@ -32,8 +27,6 @@ pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
     }
 }
 
-/// What the settings change of the values the profile wrote for the owned keys (`profile`): a
-/// value the profile did not write, or wrote as the settings do, is no change.
 fn changes(profile: &Map<String, Value>, api: &ApiOverrides) -> Vec<ApiChange> {
     let mut changes = Vec::new();
     let listen = listen(api.allow_lan);
@@ -58,7 +51,6 @@ fn changes(profile: &Map<String, Value>, api: &ApiOverrides) -> Vec<ApiChange> {
     changes
 }
 
-/// The keys the settings set; every one of them, so the profile's own go.
 fn keys(api: &ApiOverrides) -> Map<String, Value> {
     let mut keys = Map::new();
     keys.insert("listen".into(), listen(api.allow_lan).into());
@@ -122,7 +114,6 @@ mod tests {
         );
     }
 
-    /// The changes to the first `api` service of `service`, with `overrides`.
     fn api_changes(service: &str, overrides: &Overrides) -> Vec<ApiChange> {
         let (_, rewrites) = rewrite_with(&format!(r#"{{"services": [{service}]}}"#), overrides);
         rewrites
@@ -146,7 +137,6 @@ mod tests {
         let same = r#"{"type": "api", "listen": "127.0.0.1", "listen_port": 9090, "secret": "s3cret",
                        "access_control_allow_origin": "https://a.example", "access_control_allow_private_network": true}"#;
         assert_eq!(api_changes(same, &all_set()), []);
-        // Unset access settings, and `false` for the private network, are what the profile wrote.
         let unset = r#"{"type": "api", "access_control_allow_origin": [], "access_control_allow_private_network": false}"#;
         assert_eq!(api_changes(unset, &overrides()), []);
         assert_eq!(api_changes(r#"{"type": "api"}"#, &all_set()), []);

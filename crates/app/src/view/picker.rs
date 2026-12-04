@@ -1,11 +1,3 @@
-//! The one dropdown of the app, for picking a profile, a group or a node.
-//!
-//! gpui-component's Select is a form control: a stiff box and a plain list. This one is built on
-//! the bare popover of gpui-base so the trigger can be anything (a field, a title, a big node
-//! name) and the list can carry what a pick needs: a check on the current item and a quiet second
-//! line. The surface fades in while sliding the last few
-//! pixels down out of the trigger, and its shadow comes in with it.
-
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -23,20 +15,15 @@ use crate::assets::AppIcon;
 use super::widgets::Pressable;
 
 const ENTER: Duration = Duration::from_millis(160);
-/// How far above its resting place the surface starts.
 const TRAVEL: f32 = -6.;
 
 #[derive(Clone)]
 pub struct PickerItem {
     pub value: SharedString,
     pub label: SharedString,
-    /// A quiet second line.
     pub detail: Option<SharedString>,
-    /// A rule above the item, setting it apart from the ones before.
     pub apart: bool,
-    /// A short fact at the end of the row, in its own color if any.
     pub trailing: Option<(SharedString, Option<Hsla>)>,
-    /// A thin bar under the row, `fraction` full in its color.
     pub meter: Option<(f32, Hsla)>,
 }
 
@@ -46,7 +33,6 @@ impl PickerItem {
         Self { label: value.clone(), value, detail: None, apart: false, trailing: None, meter: None }
     }
 
-    /// Shown in place of the value.
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = label.into();
         self
@@ -89,7 +75,6 @@ pub struct Picker {
 }
 
 impl Picker {
-    /// `trigger` is told whether the list is open, to show it.
     pub fn new(
         id: impl Into<ElementId>,
         trigger: impl FnOnce(bool, &App) -> AnyElement + 'static,
@@ -122,14 +107,11 @@ impl Picker {
         self
     }
 
-    /// Dimmed, and does not open: the trigger without its list, under a cover that takes the
-    /// pointer.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// A small heading over the list.
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = Some(title.into());
         self
@@ -152,7 +134,6 @@ impl RenderOnce for Picker {
         Popover::new(id)
             .anchor(Anchor::TopLeft)
             .offset(px(6.))
-            // In a row, the trigger's box is as wide as the trigger and gives way to its neighbors.
             .min_w_0()
             .trigger_with(move |open, _, cx| trigger(open, cx))
             .content(move |_, _, cx| {
@@ -252,8 +233,6 @@ impl RenderOnce for Picker {
     }
 }
 
-/// A raised trigger on a card: an icon, the current value and an up-down chevron on a crisp
-/// button-like surface. Open, it takes the focus ring.
 pub fn field(name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedString>, open: bool, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
     let theme = cx.theme();
     let hover_bg = super::widgets::raised_hover(theme);

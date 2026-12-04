@@ -1,6 +1,3 @@
-//! The profiles page: the current profile in a card of
-//! its own, with its summary strip; under it the other profiles, or the page of the tile picked.
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -29,14 +26,11 @@ use crate::model::Model;
 const ICON: f32 = 40.;
 const ROW_HEIGHT: f32 = 52.;
 const ROW_ICON: f32 = 28.;
-/// Where a row's text starts: past the left padding and the badge icon. Dividers start here.
 const TEXT_INSET: f32 = 12. + ROW_ICON + 12.;
 
-/// Each listed profile's focus handles: its row, and the part of the row that picks it.
 #[derive(Default)]
 pub struct RowFocus(RefCell<HashMap<ProfileId, (FocusHandle, FocusHandle)>>);
 
-/// Where a keyboard focus stands on a row: inside it, and on the part that picks it.
 #[derive(Clone, Copy, Default)]
 struct Keyboard {
     within: bool,
@@ -44,7 +38,6 @@ struct Keyboard {
 }
 
 impl RowFocus {
-    /// The handles of the profiles listed, dropping those of the rest.
     fn handles(&self, listed: &[&Profile], cx: &App) -> Vec<(FocusHandle, FocusHandle)> {
         let mut handles = self.0.borrow_mut();
         handles.retain(|id, _| listed.iter().any(|p| p.id == *id));
@@ -59,7 +52,6 @@ fn builtin_color() -> Hsla {
     hsla(215. / 360., 0.16, 0.46, 1.)
 }
 
-/// The current profile's lit hero tile.
 fn hero_icon(profile: &Profile) -> (Icon, Hsla) {
     match profile.remote() {
         Some(_) => (Icon::new(AppIcon::CloudFill), sky_color()),
@@ -68,7 +60,6 @@ fn hero_icon(profile: &Profile) -> (Icon, Hsla) {
     }
 }
 
-/// A profile row's soft tinted badge: built-in slate, local emerald, remote sky.
 fn row_icon(profile: &Profile) -> (Icon, Hsla) {
     match profile.remote() {
         Some(_) => (Icon::new(AppIcon::Cloud), sky_color()),
@@ -104,7 +95,6 @@ impl Render for DragPreview {
 
 pub fn profiles(model: &Entity<Model>, m: &Model, preview: &Entity<PreviewView>, rows: &RowFocus, theme: &Theme, window: &Window, cx: &App) -> AnyElement {
     let open = preview.read(cx).is_open();
-    // The strip sits inside the card's 1px border and 2px of side padding.
     let strip_width = f32::from(super::content_width(window)) - 6.;
     let current = m.selected_profile().map(|profile| current(model, m, profile, preview, strip_width, theme, cx));
     let (available, _) = preview.read(cx).measures();
@@ -116,8 +106,6 @@ pub fn profiles(model: &Entity<Model>, m: &Model, preview: &Entity<PreviewView>,
         .into_any_element()
 }
 
-/// The current profile: who it is, whether the core accepts it, where it comes from, and its
-/// summary strip.
 fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &Entity<PreviewView>, strip_width: f32, theme: &Theme, cx: &App) -> AnyElement {
     let open = preview_view.read(cx).is_open();
     let id = profile.id;
@@ -130,7 +118,6 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
 
     let hero = tile_icon(icon, color, ICON);
 
-    // The one labeled action: what is done most with this kind of profile.
     let model_ = model.clone();
     let labeled = match profile.remote() {
         Some(_) => action_button("current-update", cx)
@@ -225,7 +212,6 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
         .into_any_element()
 }
 
-/// Where a profile comes from, and for a remote one how fresh it is: `远程 · <host> · 3 分钟前更新`.
 fn source(m: &Model, profile: &Profile, theme: &Theme) -> AnyElement {
     let muted = theme.muted_foreground;
     let mut facts = vec![format::profile_kind(profile).to_owned()];
@@ -260,8 +246,6 @@ fn source(m: &Model, profile: &Profile, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// The URLs a profile names that a request reached, one line each: the remote profile's own
-/// first, then its remote providers, with the quota as a meter and the facts.
 fn usage(lines: &[UsageLine], theme: &Theme) -> Option<AnyElement> {
     if lines.is_empty() {
         return None;
@@ -312,7 +296,6 @@ fn usage(lines: &[UsageLine], theme: &Theme) -> Option<AnyElement> {
     Some(v_flex().id("current-usage").role(Role::List).aria_label("流量").px_5().pb_3p5().gap_0p5().children(rows).into_any_element())
 }
 
-/// A row's usage in brief, every line in the tooltip.
 fn row_usage(lines: &[UsageLine], index: usize, theme: &Theme) -> Option<AnyElement> {
     let now = format::now_ms();
     let (line, subscription, others) = remote::usage_brief(lines)?;
@@ -329,7 +312,6 @@ fn row_usage(lines: &[UsageLine], index: usize, theme: &Theme) -> Option<AnyElem
     )
 }
 
-/// Everything but the current profile, with the list's actions above it.
 fn others(model: &Entity<Model>, m: &Model, rows: &RowFocus, theme: &Theme, window: &Window, cx: &App) -> AnyElement {
     let selected = m.selected_profile_id();
     let visible: Vec<&Profile> = m.list.iter().filter(|p| p.id != selected).collect();
@@ -396,19 +378,14 @@ fn others(model: &Entity<Model>, m: &Model, rows: &RowFocus, theme: &Theme, wind
     v_flex().gap_3().child(header).children(list).into_any_element()
 }
 
-/// A row's place in the list and its keyboard focus.
 struct Slot<'a> {
     index: usize,
     visible: &'a [&'a Profile],
-    /// The row's handle and its picking part's.
     focus: (FocusHandle, FocusHandle),
     at: Keyboard,
-    /// The keyboard on the row above.
     above: Keyboard,
 }
 
-/// One of the other profiles: a click makes it the current one; its actions show on hover, or
-/// while the keyboard is inside the row.
 fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &Theme, cx: &App) -> AnyElement {
     let Slot { index, visible, focus: (row_focus, pick_focus), at, above } = slot;
     let muted = theme.muted_foreground;
@@ -419,7 +396,6 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
     let group = SharedString::from(format!("profile-row-{index}"));
     let (icon, color) = row_icon(profile);
 
-    // Where it comes from, then how much it holds, once summarized.
     let kind = format::profile_kind(profile);
     let digest = match m.digests.get(&id).map(|d| &d.summary) {
         Some(Ok(summary)) => {
@@ -442,7 +418,6 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
         None => div().child(kind),
     };
 
-    // A remote one: when it last updated, or that it failed; always shown.
     let status = profile.remote().map(|remote| {
         let (text, color): (String, Hsla) = match (updating, failure) {
             (true, _) => ("更新中…".into(), muted),
@@ -517,7 +492,6 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
         .tooltip(if profile.editable() { "编辑内容" } else { "查看内容" })
         .on_click(move |_, window, cx| open_content(model_.clone(), id, window, cx));
 
-    // Up and down among the rows shown; the built-in one stays first.
     let up = index.checked_sub(1).map(|i| visible[i]).filter(|p| !p.builtin).map(|p| ReorderPosition::Before(p.id));
     let down = visible.get(index + 1).map(|p| ReorderPosition::After(p.id));
 
@@ -549,7 +523,6 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
                 }
             })
             .on_drop(move |dragged: &DraggedProfile, _, cx| {
-                // From above it goes after this row; from below, before it.
                 let place = match dragged.index {
                     from if from < index => ReorderPosition::After(id),
                     from if from > index => ReorderPosition::Before(id),
@@ -558,7 +531,6 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
                 model.update(cx, |m, cx| m.reorder_profile(dragged.id, place, cx));
             })
         })
-        // No divider against a ring.
         .when(index > 0 && !at.on_pick && !above.on_pick, |el| el.child(div().absolute().top_0().left(px(TEXT_INSET)).right_3().h(px(1.)).bg(hairline(theme))))
         .child(select)
         .children(update)
@@ -575,8 +547,6 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
 
 type MenuAction = Box<dyn Fn(&Entity<Model>, ProfileId, &mut Window, &mut App)>;
 
-/// The "⋯": everything that is not choosing or updating a profile. `moves`: where up and down
-/// put it, for a row of the list.
 fn menu(model: &Entity<Model>, profile: &Profile, at: &'static str, moves: Option<(Option<ReorderPosition>, Option<ReorderPosition>)>, cx: &App) -> impl IntoElement {
     let id = profile.id;
     let builtin = profile.builtin;

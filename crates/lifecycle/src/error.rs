@@ -1,6 +1,3 @@
-//! Errors as text, for status fields, RPC messages and logs.
-
-/// `error` and its sources, joined with ": ".
 pub fn chain(error: &(dyn std::error::Error + 'static)) -> String {
     let mut text = error.to_string();
     let mut source = error.source();

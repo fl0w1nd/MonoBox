@@ -1,6 +1,3 @@
-//! The network page: what every start sets in the profile. The tun inbound (虚拟网卡), the local
-//! proxy the system proxy points at, and the API. Locked while the core runs.
-
 use app_state::profiles::{self, DnsMode, Family, Overrides};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -22,7 +19,6 @@ use crate::assets::AppIcon;
 use crate::model::Model;
 
 const CONTROL_WIDTH: f32 = 256.;
-/// The tooltip of a setting locked while the core runs.
 const LOCKED: &str = "核心运行时无法修改";
 
 pub fn network(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &App) -> AnyElement {
@@ -34,9 +30,6 @@ pub fn network(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme,
         .into_any_element()
 }
 
-/// The text fields of the settings below. Saved as they are typed (they apply at the next
-/// start); left invalid, they go back. The tun prefixes commit on Enter or blur instead, checked
-/// whole.
 pub struct Inputs {
     proxy_port: Entity<InputState>,
     api_port: Entity<InputState>,
@@ -87,13 +80,10 @@ fn port(text: &str) -> Option<u16> {
     text.parse::<u16>().ok().filter(|&p| p != 0)
 }
 
-/// Comma separated, blanks dropped.
 fn list(text: &str) -> Vec<String> {
     text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()
 }
 
-/// A text field over one of the overrides: `read` shows it, `commit` sets it from the text and says
-/// whether the text was valid. `example` shows while it is empty.
 fn field(
     model: &Entity<Model>,
     window: &mut Window,
@@ -127,8 +117,6 @@ fn field(
     state
 }
 
-/// The tun inbound's prefix of `family`, committed on Enter or blur; left invalid, or blank with
-/// no prefix of the other family, it goes back.
 fn tun_address(model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>, family: Family) -> Entity<InputState> {
     let read = move |m: &Model| m.overrides().tun.address_of(family).unwrap_or_default().to_owned();
     let example = match family {
@@ -150,8 +138,6 @@ fn tun_address(model: &Entity<Model>, window: &mut Window, cx: &mut Context<Main
     state
 }
 
-/// The tun inbound's excluded prefixes, comma separated, committed on Enter or blur; a list with an
-/// invalid prefix goes back.
 fn tun_exclude(model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>) -> Entity<InputState> {
     let read = |m: &Model| m.overrides().tun.route_exclude_address.join(", ");
     let value = read(model.read(cx));
@@ -169,18 +155,14 @@ fn tun_exclude(model: &Entity<Model>, window: &mut Window, cx: &mut Context<Main
     state
 }
 
-/// Whether the page is locked: the core is starting or running.
 fn locked(model: &Entity<Model>, cx: &App) -> bool {
     model.read(cx).is_starting_or_running()
 }
 
-/// Every change the page makes to the overrides: refused while it is locked, whatever the state
-/// its controls were last drawn in. Whether they changed and were saved.
 fn save(model: &Entity<Model>, change: impl FnOnce(&mut Overrides), cx: &mut App) -> bool {
     !locked(model, cx) && model.update(cx, |m, cx| m.set_overrides(change, cx))
 }
 
-/// Shows the saved value again when the text is not it.
 fn revert(state: &Entity<InputState>, read: fn(&Model) -> String, this: &MainView, window: &mut Window, cx: &mut Context<MainView>) {
     let value = read(this.model.read(cx));
     set_text(state, value, window, cx);
@@ -192,8 +174,6 @@ fn set_text(state: &Entity<InputState>, value: String, window: &mut Window, cx: 
     }
 }
 
-/// `control` as it is; while the core runs, covered by a surface that takes the pointer but the
-/// scroll wheel, and tells why it is disabled.
 fn lockable(id: &'static str, control: impl IntoElement, m: &Model) -> AnyElement {
     if !m.is_starting_or_running() {
         return control.into_any_element();
@@ -205,7 +185,6 @@ fn lockable(id: &'static str, control: impl IntoElement, m: &Model) -> AnyElemen
         .into_any_element()
 }
 
-/// A setting with what the running core uses, when that is not it.
 fn setting(label: &'static str, control: impl IntoElement, running: Option<String>, theme: &Theme) -> gpui_kit::Div {
     let control = h_flex()
         .gap_3()
@@ -222,8 +201,6 @@ fn none_or_joined(list: &[String]) -> String {
     if list.is_empty() { "无".to_owned() } else { list.join(", ") }
 }
 
-/// `127.0.0.1:port`, and the LAN addresses when it listens there too, each in a recessed slot with
-/// a copy button.
 fn addresses(id: &'static str, scheme: &str, port: u16, lan_ips: &[app_state::paths::InterfaceAddress], theme: &Theme, cx: &App) -> impl IntoElement {
     let mut list = vec![format!("{scheme}127.0.0.1:{port}")];
     list.extend(lan_ips.iter().map(|address| format!("{scheme}{}:{port}", address.ip)));
@@ -244,7 +221,6 @@ fn addresses(id: &'static str, scheme: &str, port: u16, lan_ips: &[app_state::pa
     }))
 }
 
-/// Values one per line, in the mono face.
 fn facts(values: &[String], theme: &Theme) -> impl IntoElement {
     v_flex().items_end().gap_0p5().children(values.iter().map(|value| {
         div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.foreground.opacity(0.88)).child(value.clone())
@@ -283,11 +259,9 @@ fn dns_mode_picker(model: &Entity<Model>, m: &Model) -> Picker {
     .items(std::iter::once(None).chain(DnsMode::ALL.map(Some)).map(|mode| PickerItem::new(mode_label(mode))))
 }
 
-/// What the GUI writes in the tun inbound; the switch that turns it on and off is in the page header.
 fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &App) -> impl IntoElement {
     let saved = &m.overrides().tun;
     let running = m.running_tun();
-    // The settings of the running tun inbound, when there is one.
     let applied = running.and(m.running_overrides()).and_then(|r| r.tun.as_ref());
     let prefix_input = |id, state, label| {
         lockable(id, div().w(px(CONTROL_WIDTH)).child(text_input(state, cx).disabled(m.is_starting_or_running()).aria_label(label).font_family(theme.mono_font_family.clone()).text_xs()), m)
@@ -335,7 +309,6 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
                 .map(|mode| mode.as_str().to_owned()),
             theme,
         ));
-    // What the running tun inbound answers DNS on.
     if let Some(tun) = running {
         card = card.child(setting(
             "DNS 地址",
@@ -474,7 +447,6 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         ))
 }
 
-/// The last four characters.
 fn tail(secret: &str) -> &str {
     let start = secret.char_indices().rev().nth(3).map_or(0, |(i, _)| i);
     &secret[start..]

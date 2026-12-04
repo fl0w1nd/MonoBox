@@ -1,13 +1,9 @@
-//! The error of an operation the GUI runs: its kind, which the GUI puts in its own words with
-//! [`Error::summary`], and the detail in the words of whatever failed.
-
 use std::fmt;
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     kind: ErrorKind,
-    /// `None` when the kind says it all.
     detail: Option<String>,
 }
 
@@ -15,12 +11,8 @@ pub struct Error {
 pub enum ErrorKind {
     HelperNotConnected,
     CoreNotRunning,
-    /// The core's service cannot take the call now: starting, stopping, or the connection is
-    /// broken.
     CoreUnavailable,
-    /// The call's deadline passed.
     Timeout,
-    /// The running core does not offer the call.
     Unsupported,
     DiskFull,
     PermissionDenied,
@@ -31,27 +23,18 @@ pub enum ErrorKind {
     ProfileNotFound,
     BuiltInProfile,
     EmptyName,
-    /// Content over [`helper_api::MAX_CONFIG_BYTES`].
     TooLarge,
-    /// Content that does not parse as a sing-box configuration.
     InvalidProfile,
-    /// Content that is not a JSON object.
     NotAProfile,
-    /// `settings.json` is not a JSON object.
     MalformedSettings,
-    /// `sing-box check` refused the content.
     CheckFailed,
     InvalidUrl,
     NothingToSend,
-    /// A file transfer ended short of its size.
     Incomplete,
-    /// The app runs without the helper and core it installs.
     NotShipped,
-    /// The request was for a core session that is no longer the connected one; it did not run.
+    /// Request targeted a stale core session and did not run.
     Superseded,
-    /// Restoring the system proxy after the core stopped failed.
     SystemProxyNotRestored,
-    /// Removing the system DNS set for the core failed after it stopped.
     SystemDnsNotRestored,
     Other,
 }
@@ -65,7 +48,6 @@ impl Error {
         Self::new(ErrorKind::Other, detail)
     }
 
-    /// An I/O error on `path`.
     pub fn io(path: &Path, error: &std::io::Error) -> Self {
         Self::new(io_kind(error), format!("{}: {error}", path.display()))
     }
@@ -74,13 +56,10 @@ impl Error {
         &self.kind
     }
 
-    /// What failed, in its own words; `None` when the kind says it all.
     pub fn detail(&self) -> Option<&str> {
         self.detail.as_deref()
     }
 
-    /// What happened, in the GUI's words; `None` for [`ErrorKind::Other`], whose detail is all
-    /// there is.
     pub fn summary(&self) -> Option<String> {
         use ErrorKind as K;
         Some(match &self.kind {
@@ -114,8 +93,6 @@ impl Error {
         })
     }
 
-    /// The summary with the detail after it, `核心不可用：broken pipe`, for a single line; either
-    /// alone when the other is missing.
     pub fn text(&self) -> String {
         match (self.summary(), self.detail()) {
             (Some(summary), Some(detail)) => format!("{summary}：{detail}"),
@@ -124,7 +101,6 @@ impl Error {
         }
     }
 
-    /// A failed helperd call.
     pub(crate) fn helper(status: tonic::Status) -> Self {
         let kind = match status.code() {
             tonic::Code::Unavailable => ErrorKind::HelperNotConnected,
@@ -133,7 +109,6 @@ impl Error {
         Self::new(kind, message(&status))
     }
 
-    /// A failed call to the core.
     pub(crate) fn core(status: tonic::Status) -> Self {
         let kind = match status.code() {
             tonic::Code::Unavailable => ErrorKind::CoreUnavailable,
@@ -163,7 +138,6 @@ impl From<tokio::task::JoinError> for Error {
     }
 }
 
-/// The detail, else the kind in English.
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(detail) = &self.detail {

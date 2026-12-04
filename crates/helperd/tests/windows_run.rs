@@ -76,7 +76,6 @@ async fn wait_for(client: &mut helper_api::HelperClient<tonic::transport::Channe
     tokio::time::timeout(Duration::from_secs(20), wait).await.expect("core state")
 }
 
-/// Whether `pid` is still running (not merely a handle someone holds on an exited process).
 fn alive(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
     use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
@@ -93,8 +92,6 @@ fn alive(pid: u32) -> bool {
     }
 }
 
-/// The system proxy switch on, the profile's inbound on `port`, and the proxy inbound and the API
-/// on ports of their own, so that tests running side by side do not share helperd's defaults.
 fn profile(port: u16) -> proto::ApplyRequest {
     let overrides = Overrides { proxy_port: free_port(), api: ApiOverrides { port: free_port(), ..Default::default() }, ..Default::default() };
     let profile = serde_json::json!({

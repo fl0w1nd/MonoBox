@@ -1,11 +1,3 @@
-//! Traffic and expiry a subscription server reports in its `subscription-userinfo` response
-//! header, e.g. `upload=1; download=2; total=3; expire=1893456000`.
-//!
-//! Two parties read this header from different URLs: the core, for each remote provider of the
-//! running profile ([`crate::core::Provider::subscription`]), and the GUI, for a remote profile's
-//! own URL ([`crate::profiles::Remote::subscription`]) and for the remote providers a profile
-//! names ([`crate::remote::ProviderUsage`]). Each value belongs to the URL it came from.
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,19 +10,14 @@ pub struct SubscriptionInfo {
     pub expire_time_ms: Option<i64>,
 }
 
-/// How near a subscription is to its end, by traffic or by date.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Standing {
     Fine,
-    /// At least 90 % used, or at most 3 days left.
     Low,
-    /// Used up, or expired.
     Out,
 }
 
 impl SubscriptionInfo {
-    /// Byte counts and an expiry in Unix seconds, negatives as 0 and expiry 0 as none. None when
-    /// every value is 0: nothing was reported.
     pub fn from_counts(upload: i64, download: i64, quota_bytes: i64, expire_secs: i64) -> Option<Self> {
         let subscription = Self {
             upload: upload.max(0) as u64,
@@ -42,10 +29,7 @@ impl SubscriptionInfo {
             .then_some(subscription)
     }
 
-    /// Parses a `subscription-userinfo` value the way the core does: every match of
-    /// `(upload|download|total|expire)\s*=\s*(-?\d+)` in any case, left to right, a later one
-    /// replacing an earlier one and a number beyond i64 skipped. None when nothing matches or
-    /// every value is 0.
+    /// Matches the core's `subscription-userinfo` header parser.
     pub fn from_userinfo(value: &str) -> Option<Self> {
         const KEYS: [&str; 4] = ["upload", "download", "total", "expire"];
         let lower = value.to_ascii_lowercase();
@@ -87,7 +71,6 @@ impl SubscriptionInfo {
         }
     }
 
-    /// The worse of the traffic and expiry standings.
     pub fn standing(&self, now_ms: i64) -> Standing {
         match (self.traffic_standing(), self.expiry_standing(now_ms)) {
             (Standing::Out, _) | (_, Standing::Out) => Standing::Out,
@@ -105,7 +88,6 @@ impl SubscriptionInfo {
     }
 }
 
-/// After a key at `from`: `\s*=\s*-?\d+`. Returns the signed number's range and the end.
 fn assignment(bytes: &[u8], from: usize) -> Option<(std::ops::Range<usize>, usize)> {
     let space = |at: usize| (at..bytes.len()).find(|&i| !matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | b'\x0c')).unwrap_or(bytes.len());
     let at = space(from);

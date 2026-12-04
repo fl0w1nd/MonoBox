@@ -1,6 +1,3 @@
-//! The dialog for files sent from Explorer's menu: the files, the endpoint when more than one can
-//! send, and the device to send them to. Files arriving while it is open join the list.
-
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -32,7 +29,6 @@ const WIDTH: f32 = 460.;
 const FILE_ROW: f32 = 34.;
 const DEVICE_ROW: f32 = 48.;
 
-/// Adds `paths` to the files to send and shows the dialog with them.
 pub fn request(model: Entity<Model>, paths: Vec<PathBuf>, cx: &mut App) {
     // Dropped with the dialog, however it closes; held from now so that files arriving before it
     // opens join it.
@@ -78,10 +74,7 @@ fn show(model: Entity<Model>, open: Rc<()>, window: &mut Window, cx: &mut App) {
 
 struct SendDialog {
     model: Entity<Model>,
-    /// The endpoint picked; `None` for the first that can send.
     endpoint: Option<String>,
-    /// The device picked: the core session that listed it, the endpoint's tag and the device's
-    /// stable ID.
     peer: Option<(Option<SessionId>, String, String)>,
     height: Rc<Cell<f32>>,
     files_scroll: ScrollHandle,
@@ -89,7 +82,6 @@ struct SendDialog {
     devices_focus: TabFocus,
 }
 
-/// Endpoints that can send files now.
 fn senders(m: &Model) -> impl Iterator<Item = &Endpoint> {
     m.tailscale.endpoints.iter().filter(|e| e.running() && e.can_share_files)
 }
@@ -113,12 +105,10 @@ impl SendDialog {
         picked.or_else(|| senders(m).next())
     }
 
-    /// The device picked on endpoint `e` of core session `session`.
     fn picked(&self, session: Option<SessionId>, e: &Endpoint) -> Option<&str> {
         self.peer.as_ref().filter(|(s, tag, _)| *s == session && *tag == e.tag).map(|(.., id)| id.as_str())
     }
 
-    /// The endpoint and the device picked on it, while files wait and the device can take them.
     fn target<'a>(&self, m: &'a Model) -> Option<(&'a Endpoint, &'a Peer)> {
         let e = self.endpoint(m)?;
         let peer = e.peer(self.picked(m.tailscale.session, e)?).filter(|p| e.can_send_to(p))?;
@@ -191,8 +181,6 @@ impl SendDialog {
         }))
     }
 
-    /// Device `index` of `peers` on endpoint `tag` of core session `session`; the arrows pick the
-    /// next, Space or Enter this one.
     fn device(&self, (session, tag): (Option<SessionId>, &str), peers: &Rc<[Peer]>, index: usize, focus: &Rc<[FocusHandle]>, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let peer = &peers[index];
         let picked = self.peer.as_ref().is_some_and(|(s, t, id)| *s == session && t == tag && *id == peer.stable_id);

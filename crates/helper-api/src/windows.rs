@@ -1,6 +1,3 @@
-//! Windows: where GPUI-Box Helper is installed, the account behind a process, and the check that
-//! the pipe was created by helperd.
-
 use std::ffi::{OsString, c_void};
 use std::io;
 use std::os::windows::ffi::OsStringExt;
@@ -15,32 +12,21 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, Open
 use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, FOLDERID_ProgramFiles, SHGetKnownFolderPath};
 use windows_sys::core::{GUID, PWSTR};
 
-/// The SCM service.
 pub const SERVICE_NAME: &str = "dev.gpuibox.helper";
 pub const SERVICE_DISPLAY_NAME: &str = "GPUI-Box Helper";
 
-/// LocalSystem, the account helperd runs as.
 pub const SYSTEM_SID: &str = "S-1-5-18";
-/// BUILTIN\Administrators.
 pub const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
 
-/// The file in [`Dirs::logs`] where the elevated install, uninstall and restart commands leave
-/// their outcome for the GUI.
 pub const INSTALL_LOG: &str = "install.log";
 
-/// The installed layout. The folders come from the system's known-folder registry rather than
-/// the environment, which the user controls.
+/// Folders come from Known Folders rather than environment variables, which the user controls.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dirs {
-    /// `%ProgramFiles%\gpui-box\bin`: `gpui-box-helper.exe`, `sing-box.exe`.
     pub bin: PathBuf,
-    /// `%ProgramData%\gpui-box`: SYSTEM and Administrators only.
     pub data: PathBuf,
-    /// `<data>\state`: the switches, the event record.
     pub state: PathBuf,
-    /// `<state>\core`: the core's working directory.
     pub core: PathBuf,
-    /// `<data>\Logs`: readable by every user.
     pub logs: PathBuf,
 }
 
@@ -67,7 +53,6 @@ fn known_folder(id: &GUID) -> io::Result<PathBuf> {
     folder.map(PathBuf::from).ok_or_else(|| io::Error::from_raw_os_error(result))
 }
 
-/// The account (`S-1-5-21-…`) the process `pid` runs as.
 pub fn process_sid(pid: u32) -> io::Result<String> {
     // SAFETY: the handle is checked and closed once.
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
@@ -79,7 +64,6 @@ pub fn process_sid(pid: u32) -> io::Result<String> {
     sid
 }
 
-/// The account this process runs as.
 pub fn current_sid() -> io::Result<String> {
     // SAFETY: the pseudo handle needs no closing.
     token_sid(unsafe { GetCurrentProcess() })
@@ -97,8 +81,6 @@ fn token_sid(process: HANDLE) -> io::Result<String> {
     sid
 }
 
-/// The user of an access token the caller holds (and closes).
-///
 /// # Safety
 /// `token` is an open access token handle with `TOKEN_QUERY`.
 pub unsafe fn token_user_sid(token: HANDLE) -> io::Result<String> {

@@ -1,4 +1,3 @@
-//! Helpers shared by the integration tests; each test uses some of them.
 #![allow(dead_code)]
 
 use std::net::TcpListener;
@@ -9,7 +8,6 @@ use tokio_stream::StreamExt;
 
 pub type Client = helper_api::HelperClient<tonic::transport::Channel>;
 
-/// The status once helperd took the requests sent so far and the core settled.
 pub async fn settled(client: &mut Client) -> proto::Status {
     // Answered once the actor reconciled, or while it is starting.
     client.get_working_directory(proto::Empty {}).await.unwrap();

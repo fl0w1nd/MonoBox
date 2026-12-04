@@ -1,9 +1,3 @@
-//! The GUI's connection to helperd. Reconnects on its own (helperd restarts with launchd), holds a
-//! session while connected (the core runs only while one is open), follows the core status, the
-//! system proxy and the interruption records, and runs commands. All of it lives on a
-//! tokio runtime; the GUI only reads the watch channels and awaits the command futures, which work
-//! from any executor.
-
 use std::future::Future;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -27,16 +21,12 @@ type Client = HelperClient<Channel>;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Connection {
     Connecting,
-    /// The endpoint does not exist: helperd is not installed or not running.
     EndpointMissing,
     Unreachable(String),
-    /// helperd answers, but is not the build the GUI ships: no session is opened, so the core does
-    /// not start until the bundled helper is installed.
     ExecutableHashMismatch { version: String },
     Connected { version: String, status: Box<proto::Status> },
 }
 
-/// The core's state in a few words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Health {
     Running,
@@ -44,7 +34,6 @@ pub enum Health {
     Failed,
 }
 
-/// What a failed core did: which step of starting failed, or that it crashed after starting.
 pub fn failed_text(status: &proto::Status) -> &'static str {
     use proto::FailureReason as R;
     match status.failure_reason() {
@@ -55,7 +44,6 @@ pub fn failed_text(status: &proto::Status) -> &'static str {
     }
 }
 
-/// The one-line status the sidebar and the tray show.
 pub fn status_line(connection: &Connection) -> (&'static str, Health) {
     use proto::CoreState;
     match connection {
@@ -74,34 +62,26 @@ pub fn status_line(connection: &Connection) -> (&'static str, Health) {
     }
 }
 
-/// What the core runs while a switch is on: the selected profile's content and the overrides.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunConfig {
     pub config_json: String,
     pub overrides: Overrides,
-    /// The profile `config_json` was read from; helperd publishes it while this config runs.
     pub profile_id: ProfileId,
 }
 
-/// What the writer takes, in the order it was made.
 enum Input {
-    /// A new current config.
     Config(RunConfig),
     Command(Command),
 }
 
-/// A request that changes helperd's state.
 enum Command {
-    /// With `config` when it turns a switch on.
     Switch { system_proxy: Option<bool>, tun: Option<bool>, config: Option<RunConfig>, reply: oneshot::Sender<Result<(), Error>> },
     ResetFailed { reply: oneshot::Sender<Result<(), Error>> },
     Clean { reply: oneshot::Sender<Result<proto::WorkingDirectory, Error>> },
     StopCore {
-        /// Restores the system proxy this process sets, once the core is down.
         #[cfg(windows)]
         local_proxy: crate::system_proxy::LocalProxy,
-        /// For quitting: once it succeeds nothing more is sent, and on Windows the system proxy
-        /// task ends.
+        /// Ends the writer loop (and Windows proxy task) once StopCore succeeds.
         quit: bool,
         reply: oneshot::Sender<Result<(), Error>>,
     },
@@ -113,7 +93,6 @@ pub struct Helper {
     events: watch::Receiver<Option<Events>>,
     local_events: watch::Receiver<Vec<Event>>,
     client: watch::Receiver<Option<Client>>,
-    /// The config last published, to publish only changes.
     published: std::sync::Mutex<Option<RunConfig>>,
     config_failure: watch::Receiver<Option<Error>>,
     commands: mpsc::UnboundedSender<Input>,
@@ -123,8 +102,7 @@ pub struct Helper {
 }
 
 impl Helper {
-    /// Starts connecting to `endpoint`. With `bundled_helper`, only to a helperd whose executable has the same
-    /// SHA-256.
+    /// With `bundled_helper`, refuses to open a session unless helperd's SHA-256 matches.
     pub fn spawn(runtime: &Handle, endpoint: PathBuf, bundled_helper: Option<PathBuf>) -> Self {
         let (connection_tx, connection) = watch::channel(Connection::Connecting);
         let (client_tx, client) = watch::channel(None);
@@ -162,23 +140,18 @@ impl Helper {
         self.connection.clone()
     }
 
-    /// The system proxy state, from the user session on Windows and helperd elsewhere.
     pub fn system_proxy(&self) -> watch::Receiver<Option<SystemProxyState>> {
         self.proxy.clone()
     }
 
-    /// helperd's interruption record; `None` while not connected.
     pub fn events(&self) -> watch::Receiver<Option<Events>> {
         self.events.clone()
     }
 
-    /// The GUI's own interruption record: the system proxy it manages on Windows; empty elsewhere.
     pub fn local_events(&self) -> watch::Receiver<Vec<Event>> {
         self.local_events.clone()
     }
 
-    /// Publishes the config helperd runs while a switch is on, when it differs from the last one
-    /// published; it is sent in order with the other requests, and again on each new connection.
     pub fn publish_config(&self, config: RunConfig) {
         let mut published = self.published.lock().unwrap();
         if published.as_ref() != Some(&config) {
@@ -187,30 +160,20 @@ impl Helper {
         }
     }
 
-    /// Why helperd did not accept the current config; cleared once it does.
     pub fn config_failure(&self) -> watch::Receiver<Option<Error>> {
         self.config_failure.clone()
     }
 
-    /// Turns off the switches given. Resolves once helperd accepted the request; the outcome is in
-    /// `Status`.
     pub fn switch_off(&self, system_proxy: Option<bool>, tun: Option<bool>) -> impl Future<Output = Result<(), Error>> + 'static {
         self.command(move |reply| Command::Switch { system_proxy, tun, config: None, reply })
     }
 
-    /// Changes the switches given, at least one turned on, with `config`: the selected profile as
-    /// read for this request, which becomes the published config. Resolves once helperd accepted
-    /// the request; the outcome is in `Status`.
     pub fn switch_on(&self, system_proxy: Option<bool>, tun: Option<bool>, config: RunConfig) -> impl Future<Output = Result<(), Error>> + 'static {
         *self.published.lock().unwrap() = Some(config.clone());
         self.command(move |reply| Command::Switch { system_proxy, tun, config: Some(config), reply })
     }
 
-    /// Saves both switches off and stops the core, for quitting; resolves once the core is down and
-    /// the system proxy and DNS are restored: by helperd, and on Windows the system proxy here. A
-    /// restore that failed fails it, and the next one tries again. Queued behind the requests
-    /// before it, and fails if not connected when its turn comes. Nothing is sent after it
-    /// succeeds.
+    /// Stops the core for quitting; nothing more is sent once it succeeds.
     pub fn stop_core(&self) -> impl Future<Output = Result<(), Error>> + 'static {
         self.command(|reply| Command::StopCore {
             #[cfg(windows)]
@@ -220,10 +183,6 @@ impl Helper {
         })
     }
 
-    /// Before helperd is uninstalled on Windows: restores the system proxy this process sets, and
-    /// with `stop_core` first saves both switches off and stops the core as [`Self::stop_core`]
-    /// does. Requests and the system proxy go on as before afterwards. Resolves once restored;
-    /// fails if not connected when the stop's turn comes.
     #[cfg(windows)]
     pub fn restore_system_proxy(&self, stop_core: bool) -> impl Future<Output = Result<(), Error>> + 'static {
         let local_proxy = self.local_proxy.clone();
@@ -237,8 +196,6 @@ impl Helper {
         }
     }
 
-    /// Leaves the user-session system proxy as it is before the GUI quits, with its events
-    /// recorded.
     pub fn leave_system_proxy(&self) -> impl Future<Output = Result<(), Error>> + 'static {
         #[cfg(windows)]
         return self.local_proxy.leave();
@@ -254,7 +211,6 @@ impl Helper {
         self.call(|mut c| async move { c.get_working_directory(Empty {}).await })
     }
 
-    /// Turns both switches off, stops the core and empties its working directory, in one request.
     pub fn clear_working_directory_contents(&self) -> impl Future<Output = Result<proto::WorkingDirectory, Error>> + 'static {
         self.command(|reply| Command::Clean { reply })
     }
@@ -285,8 +241,6 @@ impl Helper {
     }
 }
 
-/// Connect, check helperd's build against `bundled_helper`'s, open a session and follow WatchStatus
-/// until it ends (helperd exited), then start over. A helperd of another build gets no session.
 async fn connect_loop(endpoint: PathBuf, bundled_helper: Option<PathBuf>, connection: watch::Sender<Connection>, client_tx: watch::Sender<Option<Client>>) {
     let expected = match bundled_helper {
         Some(path) => Some(
@@ -343,11 +297,8 @@ async fn connect_loop(endpoint: PathBuf, bundled_helper: Option<PathBuf>, connec
     }
 }
 
-/// The one sender of the requests that change helperd's state, in the order they were made.
-/// Configs published one after another go as the last of them. A pending config goes with a
-/// switch turned on right after it, otherwise alone before the next request, or once nothing else
-/// is queued; it goes again on each new connection once nothing is queued. Ends after a `StopCore`
-/// for quitting succeeds.
+/// Serializes state-mutating requests, coalescing adjacent config publishes and replaying the
+/// latest config after reconnects.
 async fn write_loop(mut client: watch::Receiver<Option<Client>>, mut commands: mpsc::UnboundedReceiver<Input>, failure: watch::Sender<Option<Error>>) {
     let mut writer = Writer { config: None, pending: false, replay: false, failure };
     let mut queue = std::collections::VecDeque::new();
@@ -396,17 +347,13 @@ async fn write_loop(mut client: watch::Receiver<Option<Client>>, mut commands: m
 }
 
 struct Writer {
-    /// The latest published config.
     config: Option<RunConfig>,
-    /// `config` was published and is still to be sent.
     pending: bool,
-    /// `config` is still to be sent on the current connection.
     replay: bool,
     failure: watch::Sender<Option<Error>>,
 }
 
 impl Writer {
-    /// The current connection; the config is still to be sent on one not seen before.
     fn connection(&mut self, client: &mut watch::Receiver<Option<Client>>) -> Option<Client> {
         let current = client.borrow_and_update();
         if current.has_changed() {
@@ -415,8 +362,6 @@ impl Writer {
         current.clone()
     }
 
-    /// Sends the config alone; a failure is published and the config waits for the next change or
-    /// connection.
     async fn send_config(&mut self, client: Option<Client>) {
         (self.pending, self.replay) = (false, false);
         let (Some(mut client), Some(run)) = (client, self.config.clone()) else { return };
@@ -430,8 +375,6 @@ impl Writer {
         self.accepted(result.as_ref().err());
     }
 
-    /// Turns switches on with `run`, which becomes the current config whatever was sent before;
-    /// when helperd refuses, it is still to be sent alone.
     async fn switch_on(&mut self, client: Option<Client>, system_proxy: Option<bool>, tun: Option<bool>, run: RunConfig) -> Result<(), Error> {
         self.config = Some(run.clone());
         self.pending = true;
@@ -466,12 +409,10 @@ fn not_connected() -> Error {
     ErrorKind::HelperNotConnected.into()
 }
 
-/// The writer has ended: after a `StopCore` for quitting, or with the runtime.
 fn queue_closed() -> Error {
     Error::new(ErrorKind::HelperNotConnected, "the request queue is closed")
 }
 
-/// Sends a request that carries no config; whether it was a `StopCore` for quitting that succeeded.
 async fn write(client: Option<Client>, command: Command) -> bool {
     let rpc = Error::helper;
     match command {
@@ -533,7 +474,6 @@ async fn write(client: Option<Client>, command: Command) -> bool {
     false
 }
 
-/// Follows one of helperd's watch streams (`open`) while connected; `None` while not.
 async fn follow<T, F, Fut>(mut client: watch::Receiver<Option<Client>>, state: watch::Sender<Option<T>>, open: F)
 where
     F: Fn(Client) -> Fut,

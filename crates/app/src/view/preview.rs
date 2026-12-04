@@ -1,9 +1,3 @@
-//! The selected profile laid out by the bundled core's schema:
-//! the summary strip, and under it the page of the tile picked, items grouped by type. References
-//! jump to what they name. A page is a flat list of rows, laid out only where visible. The
-//! overview's card holds the strip and the page; on the profiles page the strip is in the current
-//! profile's card and the page takes the list's place.
-
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -28,20 +22,15 @@ use super::widgets::{FOCUS_RING_ROOM, Pressable, RingRoom, amber_color, avatar, 
 use crate::assets::AppIcon;
 use crate::model::Model;
 
-/// References shown in a row before "+N".
 const ROW_REFS: usize = 3;
-/// Values on an item's second line.
 const ROW_VALUES: usize = 4;
-/// The narrowest a fact gets before the row wraps.
 const TILE_MIN: f32 = 140.;
-/// Where a row's text starts in its group: past the avatar or the number. Dividers start here.
 const TEXT_INSET: f32 = 12. + 28. + 12.;
 
 fn fold_motion() -> Spring {
     Spring::new(Duration::from_millis(240))
 }
 
-/// Pages: id and the top-level keys on it. The rest go to "other".
 const PAGES: &[(&str, &[&str])] = &[
     ("outbound", &["outbounds", "endpoints", "providers"]),
     ("route", &["route"]),
@@ -81,7 +70,6 @@ fn title(key: &str) -> SharedString {
     name.into()
 }
 
-/// A heading's icon and color: by the list inside a section, else by the section.
 fn style(section: &str, list: Option<&str>) -> (Icon, Hsla) {
     match (section, list) {
         ("route", Some("rule_set")) => (Icon::new(AppIcon::Stack), amber_color()),
@@ -105,7 +93,6 @@ fn style(section: &str, list: Option<&str>) -> (Icon, Hsla) {
 
 struct Page {
     id: &'static str,
-    /// Indexes into the outline's sections.
     sections: Vec<usize>,
 }
 
@@ -131,7 +118,6 @@ fn page_of(section: &str) -> &'static str {
     PAGES.iter().find(|(_, keys)| keys.contains(&section)).map_or("other", |(id, _)| id)
 }
 
-/// Where a row sits in its rounded group.
 #[derive(Clone, Copy)]
 struct Edge {
     first: bool,
@@ -142,7 +128,6 @@ fn edge(at: usize, len: usize) -> Edge {
     Edge { first: at == 0, last: at + 1 == len }
 }
 
-/// What a page shows at a time: one of its lists, or a section's own settings.
 #[derive(Clone, Copy, PartialEq)]
 enum Part {
     List(usize, usize),
@@ -158,19 +143,15 @@ fn parts(outline: &Outline, page: &Page) -> Vec<Part> {
     parts
 }
 
-/// Whether a page shows its parts one at a time under tabs of their own. "其他" is a handful
-/// of small sections, read top to bottom.
 fn tabbed(page: &Page, parts: &[Part]) -> bool {
     page.id != "other" && parts.len() > 1
 }
 
-/// A part's name, icon and color.
 fn part_style(outline: &Outline, part: Part) -> (SharedString, Icon, Hsla) {
     match part {
         Part::List(s, l) => {
             let section = &outline.sections[s];
             let list = &section.lists[l];
-            // A top-level list is named by its section.
             let top_level = section.lists.len() == 1 && list.key == section.key;
             let name = if top_level { title(&section.key) } else { title(&list.key) };
             let (icon, color) = style(&section.key, Some(&list.key));
@@ -180,7 +161,6 @@ fn part_style(outline: &Outline, part: Part) -> (SharedString, Icon, Hsla) {
     }
 }
 
-/// How many entries a part has.
 fn part_count(outline: &Outline, part: Part) -> usize {
     match part {
         Part::List(s, l) => match &outline.sections[s].lists[l].entries {
@@ -191,11 +171,8 @@ fn part_count(outline: &Outline, part: Part) -> usize {
     }
 }
 
-/// One line of a page's list. Numbers index the outline: section, list, entry.
 enum Row {
-    /// A section's heading, or a list's.
     Heading(usize, Option<usize>),
-    /// A section's own settings.
     Facts(usize),
     Kind(String, usize),
     Item(usize, usize, usize, Edge),
@@ -203,8 +180,6 @@ enum Row {
     End,
 }
 
-/// The rows of `shown`, keeping what `kind` lets through. Stacked parts get headings; a part
-/// under its own tab is named by the tab.
 fn rows(outline: &Outline, shown: &[Part], stacked: bool, kind: Option<&str>) -> Vec<Row> {
     let mut rows = Vec::new();
     for &part in shown {
@@ -232,7 +207,6 @@ fn rows(outline: &Outline, shown: &[Part], stacked: bool, kind: Option<&str>) ->
                                 kinds.push(items[i].kind.as_deref());
                             }
                         }
-                        // Every item has its kind over it, but a chosen kind is already named by its chip.
                         let grouped = kind.is_none() && kinds.iter().any(Option::is_some);
                         for group in kinds {
                             let members: Vec<usize> = kept.iter().copied().filter(|&i| items[i].kind.as_deref() == group).collect();
@@ -256,7 +230,6 @@ fn location(outline: &Outline, s: usize, l: usize, index: usize) -> Location {
     Location { section: section.key.clone(), list: section.lists[l].key.clone(), index }
 }
 
-/// Kinds and how many of each, most first.
 fn distribution<'a>(items: impl IntoIterator<Item = &'a Item>) -> Vec<(String, usize)> {
     let mut counts: Vec<(String, usize)> = Vec::new();
     for kind in items.into_iter().filter_map(|i| i.kind.as_deref()) {
@@ -269,18 +242,14 @@ fn distribution<'a>(items: impl IntoIterator<Item = &'a Item>) -> Vec<(String, u
     counts
 }
 
-/// Whether the list offers to filter by kind: when it has more than one.
 fn filters_kinds(kinds: &[(String, usize)]) -> bool {
     kinds.len() > 1
 }
 
-/// The kind filter after the preview changes: none for another profile, or once the list no
-/// longer offers `kind` among `kinds`.
 fn kept_kind(kind: Option<String>, same_profile: bool, kinds: &[(String, usize)]) -> Option<String> {
     kind.filter(|kind| same_profile && filters_kinds(kinds) && kinds.iter().any(|(k, _)| k == kind))
 }
 
-/// What the view shows of the model's preview; anything else the model changes is not its business.
 type Seen = Option<(ProfileId, Result<usize, app_state::Error>, Option<Result<(), app_state::Error>>)>;
 
 fn seen(model: &Model) -> Seen {
@@ -290,10 +259,8 @@ fn seen(model: &Model) -> Seen {
     })
 }
 
-/// What the rows were built from: the outline, the page, its tab and the kind.
 type Built = (usize, Option<&'static str>, usize, Option<String>);
 
-/// Where a preview is shown.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Host {
     Overview,
@@ -304,32 +271,23 @@ pub struct PreviewView {
     model: Entity<Model>,
     host: Host,
     seen: Seen,
-    /// The page of the tile picked; `None`: only the strip.
     page: Option<&'static str>,
-    /// Keep the current content mounted while it folds or fades away.
     closing: bool,
     next: Option<(&'static str, usize)>,
     available_height: Rc<Cell<f32>>,
     strip_height: Rc<Cell<f32>>,
     page_height: Rc<Cell<f32>>,
-    /// Each tabbed page's tab.
     tab: HashMap<&'static str, usize>,
     tab_focus: super::widgets::TabFocus,
-    /// Only items of this kind, on the current tab.
     kind: Option<String>,
     open: HashSet<Location>,
-    /// The item a reference jumped to, and a counter that restarts its highlight.
     flash: Option<(Location, usize)>,
-    /// The profile the page and the open rows belong to.
     profile: Option<ProfileId>,
     outline: Option<Arc<Outline>>,
-    /// The rows of what is shown, and the list laying them out.
     rows: Rc<Vec<Row>>,
     built: Option<Built>,
     list: ListState,
-    /// The list's width when last laid out; rows are given it (see `render_row`).
     row_width: gpui_kit::Pixels,
-    /// Takes Esc, which closes the page.
     focus: FocusHandle,
 }
 
@@ -372,8 +330,6 @@ impl PreviewView {
         this
     }
 
-    /// Follows the model's preview: another profile starts on its first tabs, with nothing open;
-    /// a page it does not have closes.
     fn sync(&mut self, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
         let Some(preview) = &m.preview else {
@@ -405,12 +361,10 @@ impl PreviewView {
         self.kind = kept_kind(self.kind.take(), same, &kinds);
     }
 
-    /// A page is open, in place of what is under the strip.
     pub fn is_open(&self) -> bool {
         self.page.is_some() && self.outline.is_some()
     }
 
-    /// The tile of the open page: on the outbound page, the providers' when it shows them.
     pub fn tile(&self) -> Option<Tile> {
         if self.closing { return None; }
         let outline = self.outline.as_ref()?;
@@ -432,7 +386,6 @@ impl PreviewView {
         })
     }
 
-    /// Opens a tile's page, or closes it if it is the one open.
     pub fn toggle(&mut self, tile: Tile, window: &mut Window, cx: &mut Context<Self>) {
         if self.tile() == Some(tile) {
             self.close(cx);
@@ -440,7 +393,6 @@ impl PreviewView {
         }
         let page = tile.page();
         let mut tab = self.tab.get(page).copied().unwrap_or(0);
-        // Outbounds and providers share a page: each opens on its own tab.
         if let Some(outline) = self.outline.clone()
             && let Some(page) = pages(&outline).into_iter().find(|p| p.id == page)
         {
@@ -485,7 +437,6 @@ impl PreviewView {
         }
     }
 
-    /// The page's parts, the ones shown, and whether they are under tabs.
     fn shown(&self, outline: &Outline) -> (Vec<Part>, Vec<Part>, bool) {
         let Some(page) = self.page.and_then(|id| pages(outline).into_iter().find(|p| p.id == id)) else { return Default::default() };
         let parts = parts(outline, &page);
@@ -494,7 +445,6 @@ impl PreviewView {
         (parts, shown, tabbed)
     }
 
-    /// Builds the rows again if what they show changed; the list starts from the top.
     fn build(&mut self, outline: &Arc<Outline>) {
         let tab = self.page.and_then(|page| self.tab.get(page)).copied().unwrap_or(0);
         let key = (Arc::as_ptr(outline) as usize, self.page, tab, self.kind.clone());
@@ -533,7 +483,6 @@ impl PreviewView {
             _ => false,
         });
         if let Some(ix) = ix {
-            // A little of what comes before, for context.
             self.list.scroll_to(ListOffset { item_ix: ix.saturating_sub(2), offset_in_item: px(0.) });
         }
         let count = self.flash.as_ref().map_or(0, |(_, n)| n + 1);
@@ -549,7 +498,6 @@ impl PreviewView {
         cx.notify();
     }
 
-    /// The page's own tabs, above the kinds.
     fn tabs(&self, outline: &Outline, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let (parts, _, tabbed) = self.shown(outline);
         let page = self.page?;
@@ -599,7 +547,6 @@ impl PreviewView {
         })
     }
 
-    /// The open page under the summary strip: a divider, the header and the kinds, the rows.
     fn page_body(&self, outline: &Outline, theme: &Theme, cx: &mut Context<Self>) -> Div {
         v_flex()
             .child(div().flex_shrink_0().h(px(1.)).bg(super::widgets::hairline(theme)))
@@ -607,14 +554,12 @@ impl PreviewView {
             .child(self.rows(cx))
     }
 
-    /// The tabs and the kinds, if the page has any, in the card the rows are in.
     fn head(&self, outline: &Outline, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let tabs = self.tabs(outline, theme, cx);
         let kinds = self.kinds(outline, theme, cx);
         (tabs.is_some() || kinds.is_some()).then(|| v_flex().flex_shrink_0().px_4().pt_3().gap_2p5().children(tabs).children(kinds))
     }
 
-    /// The kinds of the one list shown, most first; none when it is not one list of items.
     fn list_kinds(&self, outline: &Outline) -> Vec<(String, usize)> {
         let (_, shown, _) = self.shown(outline);
         match shown.as_slice() {
@@ -626,7 +571,6 @@ impl PreviewView {
         }
     }
 
-    /// The current list's kinds, above its rows.
     fn kinds(&self, outline: &Outline, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (_, shown, _) = self.shown(outline);
         let kinds = self.list_kinds(outline);
@@ -656,7 +600,6 @@ impl PreviewView {
         chips.map(IntoElement::into_any_element)
     }
 
-    /// The open page's rows, in a list that lays out only what is visible.
     fn rows(&self, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
         let rows = list(self.list.clone(), move |ix, window, cx| {
@@ -721,7 +664,6 @@ impl Render for PreviewView {
                     return card.pt_3().child(problem(unreadable(&error), &error, &theme)).into_any_element();
                 }
                 let Some(outline) = self.outline.clone() else { return div().into_any_element() };
-                // Inside the card's 1px border.
                 let width = f32::from(super::content_width(window)) - 2.;
                 let strip = strip(&outline.summary(), self.tile(), &cx.entity(), width, &theme);
                 let failed = match check {
@@ -739,8 +681,6 @@ impl Render for PreviewView {
                 root(v_flex().id("preview").role(Role::Group).aria_label("配置内容").min_h_0().child(page), cx).into_any_element()
             }
         };
-        // On the profiles page the page sits in the current profile's card: the column around that
-        // card is measured instead, and the card's own strip is the chrome.
         let overview = self.host == Host::Overview;
         v_flex().relative().min_h_0().w_full()
             .when(overview, |el| el.flex_1())
@@ -751,8 +691,6 @@ impl Render for PreviewView {
 }
 
 impl PreviewView {
-    /// The profiles page measures with these: the column the card is in, and the card's own part
-    /// above the page.
     pub fn measures(&self) -> (Rc<Cell<f32>>, Rc<Cell<f32>>) {
         (self.available_height.clone(), self.strip_height.clone())
     }
@@ -760,8 +698,6 @@ impl PreviewView {
 
 impl PreviewView {
     fn render_row(&self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        // The first row starts as far below what is above it whatever it is; headings and kinds
-        // bring their own space.
         let spaced = matches!(self.rows.get(ix), Some(Row::Heading(..) | Row::Kind(..)));
         // A list sized by its rows measures them once without a width before laying them out at
         // its own, and pulls the scroll back to where those heights end. An open row wraps by
@@ -831,8 +767,6 @@ impl PreviewView {
     #[allow(clippy::too_many_arguments)]
     fn item(&self, item: &Item, at: Location, ix: usize, edge: Edge, outline: &Outline, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let label = item.tag.clone().or_else(|| item.kind.clone()).unwrap_or_default();
-        // What says most about it: required values, then the other plain values in order; for a
-        // group with none, its references.
         let plain = |f: &&Field| f.reference.is_none() && matches!(&f.value, Shown::Text(t) if t != "true" && t != "false");
         let mut values: Vec<String> = item.required.iter().filter(plain).map(text).collect();
         values.extend(item.fields.iter().filter(plain).filter(|f| !item.required.iter().any(|r| r.key == f.key)).map(text));
@@ -885,7 +819,6 @@ impl PreviewView {
                 })
                 .collect()
         };
-        // Darker than the avatars' colors: it is text on white, not a tint.
         let action = { let c = name_color(&rule.action); hsla(c.h, 0.6, 0.42, 1.) };
         let targets: Vec<AnyElement> = rule.targets.iter().map(|f| self.value(f, ROW_REFS, outline, theme, cx)).collect();
         let line = h_flex()
@@ -912,10 +845,8 @@ impl PreviewView {
         self.row(SharedString::from(format!("规则 {}", at.index + 1)), line, &rule.fields, at, ix, edge, outline, theme, window, cx)
     }
 
-    /// A row of a rounded group, opening to every field it sets.
     #[allow(clippy::too_many_arguments)]
     fn row(&self, name: SharedString, line: Div, fields: &[Field], at: Location, ix: usize, edge: Edge, outline: &Outline, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        // Nothing set beyond its type and tag: nothing to open.
         let openable = !fields.is_empty();
         let open = openable && self.open.contains(&at);
         let id = SharedString::from(format!("{}.{}.{}.{}", self.profile.unwrap_or(DEFAULT_ID), at.section, at.list, at.index));
@@ -946,7 +877,6 @@ impl PreviewView {
                     .size(px(12.5))
                     .rotate(radians(std::f32::consts::FRAC_PI_2 * progress))
                     .text_color(theme.muted_foreground.opacity(0.6))
-                    // Kept for the column's width, so the rows' right edges line up.
                     .when(!openable, |el| el.invisible()),
             );
         let sky = sky_color();
@@ -1000,7 +930,6 @@ impl PreviewView {
             .into_any_element()
     }
 
-    /// A field's value; references are chips that jump to what they name, red when it is not there.
     fn value(&self, field: &Field, limit: usize, outline: &Outline, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(reference) = field.reference.as_ref().filter(|r| !r.tags.is_empty()) else {
             return div().child(text(field)).into_any_element();
@@ -1053,8 +982,6 @@ fn text(field: &Field) -> String {
     }
 }
 
-/// A section's or a list's heading: its icon, its name, how many.
-/// `first`: at the top of the page, as far below what is above it as any first row.
 fn heading(icon: Icon, color: Hsla, name: SharedString, count: Option<usize>, first: bool, theme: &Theme) -> AnyElement {
     h_flex()
         .px_4()
@@ -1077,7 +1004,6 @@ fn heading(icon: Icon, color: Hsla, name: SharedString, count: Option<usize>, fi
         .into_any_element()
 }
 
-/// Labels over values in cells side by side, wrapping when narrow.
 fn fact_strip(facts: Vec<(AnyElement, AnyElement)>, theme: &Theme) -> AnyElement {
     h_flex()
         .flex_wrap()
@@ -1111,12 +1037,10 @@ fn fact_strip(facts: Vec<(AnyElement, AnyElement)>, theme: &Theme) -> AnyElement
         .into_any_element()
 }
 
-/// A field name on grey, before its value.
 fn key_label(key: String, theme: &Theme) -> Div {
     div().flex_shrink_0().px_1().rounded_sm().bg(theme.foreground.opacity(0.06)).font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground).child(key)
 }
 
-/// A kind to filter by: its dot, its name, how many; the selected one tinted.
 fn chip(id: impl Into<gpui_kit::ElementId>, color: Option<Hsla>, name: SharedString, count: usize, selected: bool, theme: &Theme) -> gpui_kit::Stateful<Div> {
     let sky = sky_color();
     h_flex()
@@ -1142,13 +1066,10 @@ fn chip(id: impl Into<gpui_kit::ElementId>, color: Option<Hsla>, name: SharedStr
         .child(div().font_features(tabular()).text_color(if selected { sky } else { theme.muted_foreground }).child(count.to_string()))
 }
 
-/// What kept a profile from being shown: content that does not parse, or a file that could not be
-/// read.
 pub(super) fn unreadable(error: &app_state::Error) -> &'static str {
     if *error.kind() == app_state::ErrorKind::InvalidProfile { "无法解析" } else { "无法读取" }
 }
 
-/// What went wrong, under the strip.
 pub(super) fn problem(label: &'static str, error: &app_state::Error, theme: &Theme) -> AnyElement {
     super::widgets::failure(label, error, theme).mx_4().mb_3().into_any_element()
 }
@@ -1169,7 +1090,6 @@ mod tests {
     #[test]
     fn a_kind_gone_from_the_list_is_cleared() {
         assert_eq!(kept_kind(Some("vless".into()), true, &kinds(&["trojan", "direct"])), None);
-        // One kind left: the filter bar is gone, so is the filter.
         assert_eq!(kept_kind(Some("vless".into()), true, &kinds(&["vless"])), None);
         assert_eq!(kept_kind(Some("vless".into()), true, &[]), None);
     }

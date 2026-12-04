@@ -1,5 +1,3 @@
-//! The quit dialog, shown when quitting with the core running: stop the core and quit, or stay.
-
 use std::rc::Rc;
 
 use gpui_kit::component::dialog::DialogEntrance;
@@ -9,7 +7,6 @@ use gpui_kit::{App, Entity, InteractiveElement, ParentElement, Role, StatefulInt
 use super::widgets::{ALERT_HEIGHT, action_button, centered_top, primary_button};
 use crate::model::Model;
 
-/// Opens the dialog in `window`, unless it is open already.
 pub fn open(model: Entity<Model>, window: &mut Window, cx: &mut App) {
     if model.read(cx).quit_dialog.upgrade().is_some() {
         return;

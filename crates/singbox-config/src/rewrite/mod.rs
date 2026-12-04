@@ -1,6 +1,3 @@
-//! The pass that turns a profile into the config the core runs. Each rule rewrites its own part of
-//! the config and records what it changed of the profile; the rules run once, in [`RULES`] order.
-
 mod api;
 mod cache_file;
 mod inbounds;
@@ -14,37 +11,28 @@ use serde_json::Value;
 
 use crate::{Config, DnsMode, Overrides};
 
-/// What one process start decides.
 #[derive(Debug, Clone)]
 pub struct Context<'a> {
-    /// With the ports bound and the secret set.
     pub overrides: &'a Overrides,
-    /// The tun switch: off, the runtime config has no tun inbound, whatever the profile says.
     pub tun: bool,
     pub cache_file: &'a Path,
 }
 
-/// What the rules record while rewriting.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
     pub rewrites: Vec<Rewrite>,
     pub facts: Facts,
 }
 
-/// What the runtime config sets up, as the rest of helperd and the GUI need to know it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts {
-    /// Set when the runtime config has a tun inbound.
     pub tun: Option<TunFacts>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TunFacts {
-    /// Prefixes, as in the inbound's `address`.
     pub address: Vec<String>,
     pub dns_mode: DnsMode,
-    /// What the core answers DNS on: the address after the first IPv4 and the first IPv6 address,
-    /// where the prefix has room; none with `dns_mode` `disabled`.
     pub dns_address: Vec<String>,
 }
 
@@ -67,13 +55,11 @@ pub fn apply(mut config: Config, ctx: &Context) -> Output {
     Output { config, report }
 }
 
-/// One change to the profile, reported so the user knows why the running config differs from
-/// it. Indices are the profile's own.
+/// Indices refer to the original profile before removals.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rewrite {
     RemovedApiTls { service: usize },
     ApiField { service: usize, change: ApiChange },
-    /// Every tun inbound with the tun switch off; all but the first with it on.
     RemovedTun { inbound: usize },
     TunField { inbound: usize, change: TunChange },
     EnabledAutoDetectInterface,
@@ -82,12 +68,11 @@ pub enum Rewrite {
     MovedCacheFile { had_path: bool, to: String },
 }
 
-/// A value of the profile's first `api` service that the GUI's settings replace or remove.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiChange {
     ReplacedListen(String),
     ReplacedListenPort(u16),
-    /// Without the new secret, which must not reach a log.
+    /// Omits the new secret so it never reaches logs.
     ReplacedSecret,
     ReplacedAllowOrigin(Vec<String>),
     RemovedAllowOrigin,
@@ -95,7 +80,6 @@ pub enum ApiChange {
     RemovedAllowPrivateNetwork,
 }
 
-/// A value of the profile's tun inbound that the kept inbound does not keep.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TunChange {
     EnabledAutoRoute,
@@ -107,10 +91,7 @@ pub enum TunChange {
     RemovedDnsAddress,
 }
 
-/// One line per change: an operation and a JSON Pointer into the profile as written, then the new
-/// value, if any: `remove /inbounds/0`, `replace /experimental/cache_file/path "/…/cache.db"`.
-/// A replaced API secret has no value. Pointers are not adjusted for earlier removals; the lines
-/// are a record, not a patch to apply.
+/// Pointers index the original profile; this is a log record, not a JSON Patch.
 impl std::fmt::Display for Rewrite {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -147,7 +128,6 @@ impl std::fmt::Display for Rewrite {
     }
 }
 
-/// `base`, or `base-2`, `base-3`… if taken.
 fn free_tag(base: &str, taken: impl Fn(&str) -> bool) -> String {
     (1..).map(|n| if n == 1 { base.to_owned() } else { format!("{base}-{n}") }).find(|tag| !taken(tag)).expect("a free tag")
 }
@@ -156,7 +136,6 @@ fn listen(lan: bool) -> &'static str {
     if lan { "0.0.0.0" } else { "127.0.0.1" }
 }
 
-/// A listable string field: one string or an array of them.
 fn list(value: Option<&Value>) -> Vec<String> {
     match value {
         Some(Value::String(one)) => vec![one.clone()],
@@ -184,7 +163,6 @@ pub(crate) mod testing {
         apply(Config::parse(profile).unwrap(), &Context { overrides, tun: false, cache_file: Path::new(CACHE_FILE) })
     }
 
-    /// With the tun switch on.
     pub fn tun_output(profile: &str, overrides: &Overrides) -> Output {
         apply(Config::parse(profile).unwrap(), &Context { overrides, tun: true, cache_file: Path::new(CACHE_FILE) })
     }

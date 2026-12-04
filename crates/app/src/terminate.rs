@@ -1,8 +1,5 @@
-//! macOS termination requests that do not come from the app's own menu, such as Quit in the
-//! Dock menu. GPUI's application delegate has no `applicationShouldTerminate:`, so AppKit would
-//! terminate at once; this adds one to the delegate class. A request the app did not allow is
-//! cancelled and passed to [`crate::request_quit`]. A quit Apple event whose reason is a log out,
-//! restart or shut down is allowed.
+//! Adds `applicationShouldTerminate:` to `GPUIApplicationDelegate` (which GPUI omits) so Dock
+//! Quit goes through `request_quit`, while still allowing logout, restart, and shutdown.
 
 use std::ffi::c_char;
 use std::sync::OnceLock;
@@ -26,14 +23,11 @@ const QUIT_REASON: u32 = u32::from_be_bytes(*b"why?");
 const SESSION_ENDING: [u32; 4] =
     [u32::from_be_bytes(*b"logo"), u32::from_be_bytes(*b"rlgo"), u32::from_be_bytes(*b"rest"), u32::from_be_bytes(*b"shut")];
 
-/// Set once the app quits by itself.
 static ALLOWED: AtomicBool = AtomicBool::new(false);
 static REQUESTS: OnceLock<mpsc::UnboundedSender<()>> = OnceLock::new();
 
 type ShouldTerminate = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> usize;
 
-/// Adds `applicationShouldTerminate:` to GPUI's delegate class and handles the requests it
-/// cancels.
 pub fn install(cx: &mut App) {
     let Some(delegate) = AnyClass::get(c"GPUIApplicationDelegate") else {
         tracing::error!("GPUIApplicationDelegate is not registered; Quit from the Dock ends the app at once");
@@ -69,7 +63,6 @@ pub fn install(cx: &mut App) {
     .detach();
 }
 
-/// Lets the next termination request through.
 pub fn allow() {
     ALLOWED.store(true, Ordering::SeqCst);
 }
@@ -85,7 +78,6 @@ unsafe extern "C-unwind" fn should_terminate(_: *mut AnyObject, _: Sel, _: *mut 
     }
 }
 
-/// Whether the Apple event being handled is a quit for a log out, restart or shut down.
 fn session_ending() -> bool {
     // SAFETY: NSAppleEventManager and NSAppleEventDescriptor methods on the main thread. The
     // current event is only borrowed, within this call.

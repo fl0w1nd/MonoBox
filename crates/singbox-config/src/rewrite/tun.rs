@@ -1,10 +1,6 @@
-//! The tun inbound follows the GUI's switch, not the profile. Off: every tun inbound goes. On:
-//! the profile's first tun inbound stays (its tag, and the rules that name it, keep working), or
-//! one is added; the others go, since several tun inbounds with `auto_route` replace each other's
-//! routes. The kept one gets `auto_route`, the GUI's `strict_route`, `address`, excluded prefixes
-//! and DNS mode when set, and loses `interface_name` (macOS only accepts `utunN`), `platform`
-//! (system proxy settings are managed outside the core) and `dns_address` (the core only answers
-//! DNS on the addresses it derives from `address`).
+//! Keeps at most one tun inbound when enabled (multiple `auto_route` tuns overwrite each other),
+//! stripping `interface_name` (macOS requires `utunN`), `platform` (system proxy is managed
+//! outside the core), and `dns_address` (derived by the core from `address`).
 
 use std::net::IpAddr;
 
@@ -13,7 +9,6 @@ use serde_json::{Map, Value};
 use super::{Context, Report, Rewrite, TunChange, TunFacts, free_tag, list};
 use crate::{APNS_PREFIX, Config, DnsMode, Inbound, TunOverrides};
 
-/// Tag of the tun inbound added to a profile without one; suffixed when the profile uses it.
 const TUN_TAG: &str = "tun-in";
 
 pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
@@ -53,7 +48,6 @@ pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
     report.facts.tun = Some(facts(inbound));
 }
 
-/// Sets what the kept inbound needs. Returns the changes to values the profile wrote.
 fn set_fields(rest: &mut Map<String, Value>, tun: &TunOverrides) -> Vec<TunChange> {
     let mut changes = Vec::new();
     if rest.insert("auto_route".into(), true.into()).is_some_and(|was| was != true) {
@@ -101,8 +95,7 @@ fn facts(inbound: &Inbound) -> TunFacts {
     TunFacts { address, dns_mode, dns_address }
 }
 
-/// The address after the first IPv4 and after the first IPv6 address, where the prefix has room
-/// for it: the addresses the core answers DNS on.
+/// Matches the core's derivation: next address after the first IPv4 and IPv6 prefixes.
 fn dns_address(address: &[String]) -> Vec<String> {
     let prefixes: Vec<(IpAddr, u8)> = address.iter().filter_map(|text| prefix(text)).collect();
     let first = |v4: bool| prefixes.iter().find(|(address, _)| address.is_ipv4() == v4);

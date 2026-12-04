@@ -1,5 +1,3 @@
-//! helperd on macOS: the LaunchDaemon.
-
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -20,7 +18,6 @@ const USAGE: &str = "usage: gpui-box-helper --uid <uid> [--socket <path>] [--sta
        gpui-box-helper ping [<socket>]
        gpui-box-helper restore-system-proxy [<state-dir>]";
 
-/// The system proxy journal in the state directory.
 const PROXY_JOURNAL: &str = "proxy-journal.json";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -114,7 +111,6 @@ pub fn main() -> ExitCode {
     }
 }
 
-/// Handshake for the install script: GetInfo on the socket, retried for a few seconds.
 fn ping() -> ExitCode {
     let socket = std::env::args().nth(2).unwrap_or_else(|| helper_api::ENDPOINT.into());
     match helperd::ping(&socket) {
@@ -129,8 +125,6 @@ fn ping() -> ExitCode {
     }
 }
 
-/// For the uninstall script, with helperd stopped: puts back the proxy settings the journal in
-/// the state directory records, then discards the journal.
 fn restore_system_proxy() -> ExitCode {
     let dir = std::env::args()
         .nth(2)
@@ -163,7 +157,6 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
 
     // Opened before anything reports to it; an exit before serving is not an unclean one.
     let record = EventLog::open(args.state_dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
-    // Crash recovery restores owned services before accepting connections.
     let proxy_journal = JsonFile::new(args.state_dir.join(PROXY_JOURNAL));
     let proxy = SystemSettingsController::<Proxies, _, _>::new(Controller::new(settings_store(), proxy_journal), record.clone());
     if let Some(problem) = proxy.restore() {
@@ -209,14 +202,11 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     dns_task.abort();
     let _ = proxy_task.await;
     let _ = dns_task.await;
-    // Stops the core and keeps the switches; the hooks restore the proxy and remove the default
-    // resolver first.
     core.shutdown().await;
-    // Restores a journal without a running core, or retries a failed shutdown hook restore.
+    // Covers a leftover journal with no running core or a failed shutdown hook restore.
     if let Some(problem) = proxy.restore() {
         tracing::warn!(problem, "shutdown restore");
     }
-    // Ends what still holds, a restore that failed included.
     record.close();
     let _ = std::fs::remove_file(&args.socket);
     tracing::info!("bye");

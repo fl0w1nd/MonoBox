@@ -1,48 +1,32 @@
-//! The connection table, rebuilt from `SubscribeConnections`: a reset snapshot (active and
-//! recently closed connections), then NEW / UPDATE (byte deltas per interval) / CLOSED events.
-
 use std::collections::HashMap;
 
 use core_client::proto::{self, ConnectionEventType};
 
-/// Closed connections kept for the list; the oldest go first.
 pub const MAX_CLOSED: usize = 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Connection {
     pub id: String,
-    /// Unix milliseconds.
     pub created_at: i64,
     pub closed_at: Option<i64>,
-    /// `tcp` or `udp`.
     pub network: String,
-    /// 4 or 6; 0 when the core did not say.
     pub ip_version: u8,
     pub source: String,
     pub destination: String,
-    /// Sniffed or requested domain; empty for plain IP destinations.
     pub domain: String,
-    /// Sniffed protocol (`tls`, `http`, `quic`, `dns`…).
     pub protocol: String,
     pub inbound: String,
     pub inbound_type: String,
-    /// Authenticated inbound user, if any.
     pub user: String,
-    /// The outbound the connection came through before being routed again (a detour); usually
-    /// empty.
     pub from_outbound: String,
     pub outbound: String,
     pub outbound_type: String,
-    /// Outbound chain from the first group to the real outbound (the core sends it the other way
-    /// round).
+    /// Reversed from the core's order: first group to leaf outbound.
     pub chain: Vec<String>,
-    /// The matched rule's conditions; empty when the connection fell through to `route.final`.
     pub rule: String,
-    /// The owning process, when the profile has `route.find_process` and the core found it.
     pub process: Option<Process>,
     pub up_total: u64,
     pub down_total: u64,
-    /// Bytes per second over the last interval.
     pub up: u64,
     pub down: u64,
 }
@@ -52,9 +36,7 @@ pub struct Process {
     pub pid: u32,
     pub uid: i32,
     pub user_name: String,
-    /// Executable path; may be empty when only the package is known.
     pub path: String,
-    /// Android packages.
     pub packages: Vec<String>,
 }
 
@@ -64,7 +46,6 @@ impl Process {
         (p.pid != 0 || !p.path.is_empty() || !p.packages.is_empty()).then_some(p)
     }
 
-    /// The executable's file name, else the first package.
     pub fn name(&self) -> Option<&str> {
         if !self.path.is_empty() {
             let path = self.path.trim_end_matches(['/', '\\']);
@@ -102,7 +83,6 @@ impl Connection {
         }
     }
 
-    /// The domain if known, else the destination address.
     pub fn host(&self) -> &str {
         if self.domain.is_empty() { &self.destination } else { &self.domain }
     }
@@ -111,7 +91,6 @@ impl Connection {
         self.closed_at.is_none()
     }
 
-    /// The domain, or the destination address without its port.
     pub fn host_name(&self) -> &str {
         if !self.domain.is_empty() {
             return &self.domain;
@@ -126,7 +105,6 @@ impl Connection {
         }
     }
 
-    /// The destination's port, if it has one.
     pub fn port(&self) -> Option<&str> {
         let (host, port) = self.destination.rsplit_once(':')?;
         // A bare IPv6 address has colons but no port.
@@ -134,12 +112,10 @@ impl Connection {
         (!bare_v6 && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())).then_some(port)
     }
 
-    /// The owning process's name.
     pub fn process_name(&self) -> Option<&str> {
         self.process.as_ref()?.name()
     }
 
-    /// Any field contains `term` (lowercase).
     pub fn matches(&self, term: &str) -> bool {
         let has = |f: &str| f.to_lowercase().contains(term);
         let fields = [
@@ -151,25 +127,19 @@ impl Connection {
             || self.process.as_ref().is_some_and(|p| has(&p.path) || p.packages.iter().any(|n| has(n)) || p.pid.to_string() == term)
     }
 
-    /// Carrying data in the last interval.
     pub fn is_transferring(&self) -> bool {
         self.up > 0 || self.down > 0
     }
 }
 
-/// How the connection list is ordered. Ties stay newest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SortBy {
-    /// Newest first.
     #[default]
     Date,
-    /// Fastest over the last interval first.
     Rate,
-    /// Most bytes so far first.
     Total,
 }
 
-/// Orders `rows`, which come newest first, by `by`.
 pub fn sort(rows: &mut [Connection], by: SortBy) {
     // A stable sort keeps the newest-first order among equals.
     match by {
@@ -179,16 +149,13 @@ pub fn sort(rows: &mut [Connection], by: SortBy) {
     }
 }
 
-/// What [`Connections::top`] groups by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TopBy {
     Host,
-    /// The outbound that carried the connection.
     Outbound,
     Process,
 }
 
-/// One row of [`Connections::top`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Usage {
     pub name: String,
@@ -205,17 +172,13 @@ impl Usage {
 
 #[derive(Debug, Clone, Default)]
 pub struct Connections {
-    /// The session the connections are from; `None` while none is connected.
     pub session: Option<super::SessionId>,
     by_id: HashMap<String, Connection>,
-    /// Ids, newest first.
     order: Vec<String>,
-    /// Bumped on every change, so views can tell an unchanged table apart.
     pub version: u64,
 }
 
 impl Connections {
-    /// Newest first.
     pub fn iter(&self) -> impl Iterator<Item = &Connection> {
         self.order.iter().filter_map(|id| self.by_id.get(id))
     }
@@ -236,8 +199,6 @@ impl Connections {
         self.by_id.values().filter(|c| c.is_active()).count()
     }
 
-    /// Traffic of the kept connections (active and recently closed) grouped by `by`, most first;
-    /// connections without a process are left out of [`TopBy::Process`].
     pub fn top(&self, by: TopBy, n: usize) -> Vec<Usage> {
         let mut groups: HashMap<&str, Usage> = HashMap::new();
         for c in self.by_id.values() {
@@ -313,7 +274,6 @@ impl Connections {
         self.version += 1;
     }
 
-    /// Forgets everything about the last core.
     pub fn reset(&mut self) {
         self.session = None;
         self.by_id.clear();

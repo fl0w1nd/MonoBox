@@ -1,6 +1,3 @@
-//! The summary strip: how much the current profile holds, by kind. A tile opens that kind's page
-//! of the preview, a second click closes it.
-
 use app_state::outline::Summary;
 use gpui_kit::component::{Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -13,13 +10,9 @@ use super::preview::{PreviewView, green_color, grey_color};
 use crate::assets::AppIcon;
 use super::widgets::{Pressable, amber_color, metric, sky_color, tabular, teal_color, ui_spring, up_color};
 
-/// The narrowest a tile gets before the strip takes another row.
 const TILE_MIN: f32 = 112.;
-/// A tile's horizontal margins, both sides.
 const TILE_MARGIN: f32 = 8.;
-/// The hairline between two tiles.
 const RULE: f32 = 1.;
-/// The strip's side padding, both sides.
 const STRIP_PADDING: f32 = 4.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -33,7 +26,6 @@ pub enum Tile {
 }
 
 impl Tile {
-    /// The preview page it opens.
     pub fn page(self) -> &'static str {
         match self {
             Tile::Outbounds | Tile::Providers => "outbound",
@@ -45,17 +37,12 @@ impl Tile {
     }
 }
 
-/// How many of `count` tiles go in a row of a strip `width` wide: all of them when they fit at
-/// their narrowest; else they spread over as few rows as hold them, as evenly as the count allows,
-/// the last row taking what is left.
 fn per_row(count: usize, width: f32) -> usize {
     let fits = (((width - STRIP_PADDING + RULE) / (TILE_MIN + TILE_MARGIN + RULE)).floor() as usize).max(1);
     let rows = count.div_ceil(fits).max(1);
     count.div_ceil(rows).max(1)
 }
 
-/// The tiles `width` wide, in rows of as many tiles each, separated by short floating vertical
-/// hairlines.
 pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<PreviewView>, width: f32, theme: &Theme) -> AnyElement {
     let rules = |n: usize| format!("{n} 条规则");
     let tiles = [
@@ -121,7 +108,6 @@ pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<Preview
     v_flex().w_full().px(px(STRIP_PADDING / 2.)).py_0p5().children(rows).into_any_element()
 }
 
-/// Whether the bundled core is still checking the profile or rejected it; nothing once it passes.
 pub fn check_capsule(check: Option<&Result<(), app_state::Error>>, theme: &Theme) -> Option<AnyElement> {
     let (icon, label, color): (Icon, &'static str, Hsla) = match check {
         None => (Icon::new(AppIcon::Clock), "校验中", grey_color()),

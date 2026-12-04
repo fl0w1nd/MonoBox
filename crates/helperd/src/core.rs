@@ -1,11 +1,5 @@
-//! The real core: the pinned sing-box binary as a child of helperd.
-//!
-//! On macOS the child stays in helperd's process group (no setsid / process_group), so launchd
-//! kills it together with helperd. On Windows it runs in a job object of its own with
-//! KILL_ON_JOB_CLOSE, which helperd holds: the system ends the core when helperd's handle closes,
-//! however helperd exits. Its output is kept as a short tail for exit reports, or from the Go
-//! runtime's crash header on once one appears; the full log goes through `tracing` and, once
-//! running, the API.
+//! On macOS the child stays in helperd's process group so launchd kills it with helperd.
+//! On Windows it runs in a `KILL_ON_JOB_CLOSE` job object so closing the handle ends the core.
 
 use std::collections::VecDeque;
 #[cfg(target_os = "macos")]
@@ -28,9 +22,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub struct SingBox {
-    /// The installed, root-owned binary.
     pub binary: PathBuf,
-    /// Core working directory; runtime configs are written here too (root-only in production).
     pub work_dir: PathBuf,
 }
 
@@ -158,7 +150,6 @@ impl CoreLauncher for SingBox {
     }
 }
 
-/// Forwards core output to tracing and keeps its tail.
 async fn read_lines(stream: impl AsyncRead + Unpin, pid: u32, tail: Arc<Mutex<Tail>>) {
     let mut lines = BufReader::new(stream).lines();
     while let Ok(Some(line)) = lines.next_line().await {
@@ -167,13 +158,11 @@ async fn read_lines(stream: impl AsyncRead + Unpin, pid: u32, tail: Arc<Mutex<Ta
     }
 }
 
-/// The last lines of core output. From a Go runtime crash header on, the lines stop rolling and
-/// everything after the header is kept up to [`CRASH_BYTES`], so the panic message survives the
-/// stack that follows it.
+/// Rolls the last `TAIL_LINES` lines until a Go crash header appears, then preserves up to
+/// `CRASH_BYTES` from that header so the panic message survives the stack trace.
 #[derive(Default)]
 struct Tail {
     lines: VecDeque<String>,
-    /// Bytes kept from the crash header on; `None` before one.
     crash: Option<usize>,
 }
 
@@ -194,8 +183,6 @@ impl Tail {
     }
 }
 
-/// The first line of a Go runtime crash report: `panic: …`, `fatal error: …`, or a signal the
-/// runtime does not turn into a panic (`SIGSEGV: segmentation violation`).
 fn crash_header(line: &str) -> bool {
     if line.starts_with("panic: ") || line.starts_with("fatal error: ") {
         return true;
@@ -246,7 +233,6 @@ impl CoreProcess for SingBoxProcess {
         exit
     }
 
-    /// SIGTERM on macOS; a separate helper sends Ctrl+Break on Windows.
     fn terminate(&mut self) {
         #[cfg(target_os = "macos")]
         if self.exit.is_none() {
@@ -304,7 +290,6 @@ mod job {
         JobObjectExtendedLimitInformation, SetInformationJobObject,
     };
 
-    /// A job holding one core; closing it ends the core.
     pub struct Job(HANDLE);
 
     // SAFETY: a job handle may be used and closed from any thread.

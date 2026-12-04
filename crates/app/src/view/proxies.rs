@@ -1,7 +1,3 @@
-//! The proxy groups page and quick-switch dialog: a master-detail split view on the page (all
-//! groups with their active target and delay on the left, the focused group's policies and server
-//! nodes on the right), and a searchable, sortable modal dialog opened from the overview card.
-
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -37,7 +33,6 @@ const PAGE_CONTEXT: &str = "Proxies";
 const SPLIT_GAP: f32 = 14.;
 const MASTER_WIDTH: f32 = 256.;
 const DETAIL_PADDING_X: f32 = 18.;
-/// The narrowest a node card gets before the detail grid drops a column.
 const CARD_MIN_WIDTH: f32 = 158.;
 const CARD_GAP: f32 = 8.;
 
@@ -50,7 +45,6 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("secondary-f", FocusSearch, Some(PAGE_CONTEXT))]);
 }
 
-/// Icon and tint color for an outbound group's kind, matching the tray menu's symbols.
 fn group_badge(kind: &str) -> (AppIcon, Hsla) {
     match kind {
         "urltest" => (AppIcon::Overview, up_color()),
@@ -495,7 +489,6 @@ fn delay_label(delay: u32, on_sky: bool, theme: &Theme) -> gpui_kit::Div {
         .child(format::delay(delay))
 }
 
-/// A member card inside the focused group pane or the quick-switch dialog.
 fn node(
     model: &Entity<Model>,
     id: impl Into<ElementId>,
@@ -639,8 +632,6 @@ fn node(
         )
 }
 
-/// Opens a centered dialog showing `tag`'s members of core session `session` with search, sort
-/// and speed test; it closes once that session no longer reports the group.
 pub fn open_dialog(model: Entity<Model>, session: Option<SessionId>, tag: String, window: &mut Window, cx: &mut App) {
     let title = SharedString::from(tag.clone());
     let view = cx.new(|cx| GroupDialog::new(model.clone(), session, tag.clone(), window, cx));
@@ -677,7 +668,6 @@ struct GroupDialog {
     order: GroupOrder,
     search: Entity<InputState>,
     scroll: ScrollHandle,
-    /// Brings the selected node into view once the grid has been laid out.
     reveal: bool,
     height: Rc<Cell<f32>>,
 }

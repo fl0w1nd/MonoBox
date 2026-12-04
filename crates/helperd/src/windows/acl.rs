@@ -1,5 +1,3 @@
-//! Protected DACLs on helperd's directories under `%ProgramData%`.
-
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
@@ -15,8 +13,6 @@ pub const DATA: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 /// `Logs`: the same, and every user reads.
 pub const LOGS: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)";
 
-/// Replaces `path`'s DACL with the one in `sddl`, not inheriting from the parent. Children that
-/// inherit take the new entries.
 pub fn protect(path: &Path, sddl: &str) -> io::Result<()> {
     let wide = |s: &std::ffi::OsStr| s.encode_wide().chain([0]).collect::<Vec<u16>>();
     let (sddl, path) = (wide(sddl.as_ref()), wide(path.as_os_str()));

@@ -1,6 +1,3 @@
-//! [`Overrides`] in its proto form, both ways: the GUI sends it in an Apply, helperd checks it and
-//! reports it back in its status.
-
 use singbox_config::{ApiOverrides, DEFAULT_TUN_ADDRESS, DnsMode, Overrides, TunOverrides, is_prefix};
 
 use crate::proto;
@@ -26,7 +23,6 @@ impl From<&Overrides> for proto::Overrides {
     }
 }
 
-/// The error says which value is invalid.
 impl TryFrom<proto::Overrides> for Overrides {
     type Error = String;
 
@@ -79,7 +75,6 @@ impl From<DnsMode> for proto::DnsMode {
     }
 }
 
-/// `None` for `UNSET`.
 pub fn dns_mode(mode: proto::DnsMode) -> Option<DnsMode> {
     match mode {
         proto::DnsMode::Unset => None,

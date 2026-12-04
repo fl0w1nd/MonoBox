@@ -1,5 +1,3 @@
-//! The service side of the SCM: status reports and the Stop, Shutdown and SessionChange controls.
-
 use std::ffi::OsString;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -17,7 +15,6 @@ const START_WAIT: Duration = Duration::from_secs(10);
 
 static ARGS: OnceLock<Args> = OnceLock::new();
 
-/// Hands the process to the SCM; returns once the service has stopped.
 pub fn dispatch(args: Args) -> windows_service::Result<()> {
     let _ = ARGS.set(args);
     service_dispatcher::start(SERVICE_NAME, ffi_service_main)

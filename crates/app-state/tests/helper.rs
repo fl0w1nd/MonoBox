@@ -1,5 +1,3 @@
-//! The helperd connection against a mock helperd that can die and come back.
-
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,41 +16,29 @@ use tonic::{Request, Response, Status};
 
 #[derive(Clone)]
 struct Seen {
-    /// The requests that change helperd's state, in the order they arrived.
     writes: Arc<Mutex<Vec<Write>>>,
-    /// The profile ID of each Apply, in the order they arrived.
     profile_ids: Arc<Mutex<Vec<String>>>,
-    /// StopCore fails with this message.
     stop_core_error: Arc<Mutex<Option<String>>>,
-    /// StopCore leaves the system proxy with this error.
     not_restored: Arc<Mutex<Vec<proto::NotRestored>>>,
-    /// While false, Apply waits.
     gate: Arc<watch::Sender<bool>>,
-    /// The status with the switches helperd keeps.
     status: Arc<watch::Sender<proto::Status>>,
-    /// WatchStatus streams opened; a send ends the open ones, as a dropped connection does.
     status_opens: Arc<AtomicUsize>,
     status_end: Arc<watch::Sender<()>>,
-    /// What it did with the system proxy.
     proxy: Arc<watch::Sender<proto::SystemProxyState>>,
     proxy_opens: Arc<AtomicUsize>,
     proxy_end: Arc<Mutex<Option<Result<(), Status>>>>,
-    /// Its interruption record.
     events: Arc<watch::Sender<proto::Events>>,
-    /// Sessions open.
     sessions: Arc<AtomicUsize>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 enum Write {
-    /// The switches given and the config sent with them.
     Apply(Option<bool>, Option<bool>, Option<String>),
     ResetFailed,
     Clean,
     StopCore,
 }
 
-/// Counts a session while its stream lives.
 struct Open(Arc<AtomicUsize>);
 
 impl Drop for Open {
@@ -123,8 +109,6 @@ impl HelperRpc for Mock {
         let end = WatchStream::from_changes(self.seen.status_end.subscribe()).map(|()| None);
         Ok(Response::new(Box::pin(WatchStream::new(self.seen.status.subscribe()).map(Some).merge(end).map_while(|status| status.map(Ok)))))
     }
-    /// Records the request and publishes the desired state, as helperd does on accepting it; the
-    /// core's state and the proxy state are the test's to set.
     async fn apply(&self, request: Request<proto::ApplyRequest>) -> Result<Response<Empty>, Status> {
         let request = request.into_inner();
         let config = request.config_json.clone();
@@ -173,8 +157,6 @@ impl HelperRpc for Mock {
     }
 }
 
-/// A helperd on its own runtime; `kill` waits up to 5 s for that runtime to shut down, dropping its
-/// tasks with their sockets (or pipes).
 struct MockHelperd {
     runtime: Option<tokio::runtime::Runtime>,
 }
@@ -237,13 +219,11 @@ mod transport {
     use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
     use tokio_stream::wrappers::ReceiverStream;
 
-    /// A pipe name of its own per test directory.
     pub fn endpoint(dir: &Path) -> PathBuf {
         let name = dir.file_name().unwrap().to_string_lossy();
         format!(r"\\.\pipe\gpui-box-test-{name}").into()
     }
 
-    /// Accepted pipe instances; a new instance waits for the next client after each.
     pub fn listen(name: &Path) -> ReceiverStream<io::Result<Pipe>> {
         let (tx, rx) = tokio::sync::mpsc::channel(1);
         let mut server = ServerOptions::new().first_pipe_instance(true).create(name).unwrap();
@@ -339,7 +319,6 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     assert_eq!(desired_switches(&helper), Some(OFF));
     assert_eq!(seen.sessions.load(Ordering::SeqCst), 1, "a session is held while connected");
 
-    // Commands go through; helperd's errors come back as their message.
     helper.switch_on(Some(true), None, config("a")).await.unwrap();
     seen.status.send_modify(|status| status.state = proto::CoreState::Running.into());
     seen.proxy.send_replace(proto::SystemProxyState { settled: true, applied: vec!["Wi-Fi".into()] });
@@ -349,7 +328,6 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     // The mock has no bound overrides; Windows keeps its local proxy inactive.
     let applied_proxy = if cfg!(windows) { Some(0) } else { Some(1) };
     until("switched on", || desired_switches(&helper) == Some(PROXY) && proxy_applied(&helper) == applied_proxy).await;
-    // Its interruption record, while connected.
     until("record read", || events(&helper) == Some(0)).await;
     let crash = proto::Event { kind: proto::EventKind::CoreExitedUnexpectedly.into(), start_time_ms: 1, end_time_ms: Some(2), ..Default::default() };
     seen.events.send_replace(proto::Events { items: vec![crash] });
@@ -363,7 +341,6 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     until("switches read again", || desired_switches(&helper) == Some(PROXY)).await;
     until("session opened again", || after.sessions.load(Ordering::SeqCst) == 1).await;
 
-    // Quitting: the core stops and helperd saves both switches off.
     helper.stop_core().await.unwrap();
     until("quit", || core_state(&helper) == Some(proto::CoreState::Stopped) && desired_switches(&helper) == Some(OFF)).await;
 }
@@ -402,25 +379,21 @@ async fn the_config_goes_alone_on_each_connection_and_each_change_latest_only() 
     let socket = transport::endpoint(dir.path());
     let seen = Seen::new(OFF);
     let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket.clone(), None);
-    // Published while not connected: only the latest is sent once connected.
     helper.publish_config(config("a"));
     helper.publish_config(config("b"));
     let helperd = MockHelperd::start(&socket, &seen, "1");
     until("sent", || writes(&seen) == [apply(None, None, Some("b"))]).await;
 
-    // The same value again sends nothing; another one is sent.
     helper.publish_config(config("b"));
     helper.publish_config(config("c"));
     until("change sent", || writes(&seen).len() == 2).await;
     assert_eq!(writes(&seen)[1], apply(None, None, Some("c")));
 
-    // A new helperd gets the latest config on connecting.
     helperd.kill(&socket).await;
     let next = Seen::new(OFF);
     let _helperd = MockHelperd::start(&socket, &next, "2");
     until("sent again", || writes(&next) == [apply(None, None, Some("c"))]).await;
 
-    // A config helperd refuses is reported until one is accepted.
     helper.publish_config(config("bad"));
     until("reported", || helper.config_failure().borrow().is_some()).await;
     assert_eq!(helper.config_failure().borrow().as_ref().and_then(Error::detail), Some("config_json and overrides must be set together"));
@@ -493,7 +466,6 @@ async fn a_switch_turned_on_carries_its_own_config_and_one_turned_off_none() {
             Write::Clean,
         ]
     );
-    // A config goes with its profile ID; a switch turned off with none.
     let id = DEFAULT_ID.to_string();
     assert_eq!(*seen.profile_ids.lock().unwrap(), [id.clone(), id.clone(), id, String::new()]);
 }
@@ -512,9 +484,7 @@ async fn a_switch_turned_on_runs_the_profile_as_it_is_on_disk() {
     std::fs::write(profiles.content_path(id), r#"{"log": {}}"#).unwrap();
     helper.switch_on(Some(true), None, profiles.run_config(&settings).unwrap()).await.unwrap();
     assert_eq!(writes(&seen), [apply(None, None, Some("{}")), apply(Some(true), None, Some(r#"{"log": {}}"#))]);
-    // Each config goes with the ID of the profile it was read from.
     assert_eq!(*seen.profile_ids.lock().unwrap(), [id.to_string(), id.to_string()]);
-    // Unreadable: there is no config to turn a switch on with.
     std::fs::remove_file(profiles.content_path(id)).unwrap();
     assert!(profiles.run_config(&settings).is_err());
 }
@@ -534,7 +504,6 @@ async fn requests_and_configs_go_in_the_order_they_were_made() {
     let clear = helper.reset_failed();
     helper.publish_config(config("e"));
     seen.gate.send_replace(true);
-    // Awaited in the reverse order.
     let results = tokio::join!(clear, on, off, first);
     assert_eq!(results, (Ok(()), Ok(()), Ok(()), Ok(())));
     until("last config sent", || writes(&seen).len() == 5).await;
@@ -652,7 +621,6 @@ async fn a_helperd_of_another_build_gets_no_session_until_the_bundled_one_runs()
     assert_eq!(seen.sessions.load(Ordering::SeqCst), 0, "the saved switches are not resumed");
     assert_eq!(helper.switch_off(Some(false), Some(false)).await.unwrap_err(), ErrorKind::HelperNotConnected.into());
 
-    // The update restarts helperd from the bundled executable.
     old.kill(&socket).await;
     let _helperd = MockHelperd::of_build(&socket, &seen, "2", &executable_sha256);
     until("connected", || connected_version(&helper).as_deref() == Some("2")).await;

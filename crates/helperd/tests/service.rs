@@ -32,7 +32,6 @@ fn binary() -> Option<PathBuf> {
 }
 
 #[derive(Clone, Default)]
-/// In-memory system proxy settings.
 struct Store(Arc<Mutex<BTreeMap<String, Dict>>>);
 
 impl Store {
@@ -65,7 +64,6 @@ fn uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
-/// Serves helperd's control plane on `socket` for `owner`.
 fn serve(dir: &Path, socket: &Path, owner: u32, binary: PathBuf) -> (Store, Handle) {
     let store = Store::default();
     store.0.lock().unwrap().insert("wifi".into(), Dict::new());
@@ -100,7 +98,6 @@ fn profile(port: u16) -> String {
     .to_string()
 }
 
-/// The system proxy switch on with `profile`, which the GUI calls `PROFILE_ID`.
 fn proxy_on(profile: String, overrides: proto::Overrides) -> proto::ApplyRequest {
     proto::ApplyRequest {
         enable_system_proxy: Some(true),
@@ -117,13 +114,11 @@ fn both_off() -> proto::ApplyRequest {
     proto::ApplyRequest { enable_system_proxy: Some(false), enable_tun_mode: Some(false), ..Default::default() }
 }
 
-/// Applies `request` and returns the status once the core settles.
 async fn apply(client: &mut Client, request: proto::ApplyRequest) -> proto::Status {
     client.apply(request).await.unwrap();
     settled(client).await
 }
 
-/// Distinct free ports: each is held until all are picked.
 fn free_ports<const N: usize>() -> [u16; N] {
     let held: [TcpListener; N] = std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").unwrap());
     held.each_ref().map(|listener| listener.local_addr().unwrap().port())

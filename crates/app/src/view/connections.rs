@@ -1,6 +1,3 @@
-//! The connections tab: the core's connection table, filtered and searchable, with a detail pane
-//! for the selected connection.
-
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -33,7 +30,6 @@ enum Filter {
 
 const FILTERS: [(Filter, &str); 3] = [(Filter::Active, "活跃"), (Filter::Closed, "已关闭"), (Filter::All, "全部")];
 
-/// Orders, their names and what each puts first.
 const SORTS: [(SortBy, &str, &str); 3] = [
     (SortBy::Date, "时间", "时间降序"),
     (SortBy::Rate, "速率", "实时速率降序"),
@@ -42,29 +38,23 @@ const SORTS: [(SortBy, &str, &str); 3] = [
 
 const ROW_HEIGHT: f32 = 32.;
 
-/// Column titles and widths. The host takes the rest; the outbound narrows first when room runs out.
 const COLUMNS: [(&str, f32); 6] =
     [("主机", 0.), ("出站", 184.), ("协议", 68.), ("上传", 64.), ("下载", 64.), ("时长", 60.)];
 const PROTOCOL: usize = 2;
 const HOST_MIN_WIDTH: f32 = 160.;
 const OUTBOUND_MIN_WIDTH: f32 = 120.;
 
-/// Room for the status dot and the close button at the row's ends.
 const DOT_WIDTH: f32 = 12.;
 const CLOSE_WIDTH: f32 = 20.;
-/// A row's side padding and the gap between its cells.
 const ROW_PADDING: f32 = 12.;
 const ROW_GAP: f32 = 12.;
 
-/// Whether a card this wide keeps the protocol column with host and outbound at their minimum.
 fn fits_protocol(card_width: f32) -> bool {
     let fixed: f32 = COLUMNS[PROTOCOL..].iter().map(|(_, width)| width).sum();
-    // The dot, six columns and the close button.
     let gaps = 7. * ROW_GAP;
     card_width >= 2. * ROW_PADDING + DOT_WIDTH + HOST_MIN_WIDTH + OUTBOUND_MIN_WIDTH + fixed + CLOSE_WIDTH + gaps
 }
 
-/// Sizes a header or row cell to its column.
 fn column(cell: Div, index: usize) -> Div {
     match index {
         0 => cell.flex_1().min_w(px(HOST_MIN_WIDTH)),
@@ -73,21 +63,15 @@ fn column(cell: Div, index: usize) -> Div {
     }
 }
 
-/// The detail pane grows to its content up to this height, then scrolls.
 const DETAILS_MAX_HEIGHT: f32 = 360.;
-
-/// Rows newer than this fade in.
 const FRESH_MS: i64 = 1500;
 
-/// What the user set on the page, kept when the page is made again for another core session.
 pub(super) struct Carry {
     filter: Filter,
     sort: SortBy,
     search: Entity<InputState>,
 }
 
-/// The connections of one core session: made again when the session changes, so that what is
-/// picked here and what its controls act on stay with that session.
 pub struct ConnectionsView {
     model: Entity<Model>,
     session: Option<SessionId>,
@@ -100,16 +84,11 @@ pub struct ConnectionsView {
     /// The connection the detail pane last showed, kept so it can fold away with its content
     /// after the selection is cleared or the connection is pruned.
     shown: Option<Connection>,
-    /// The filtered rows and what they were built from: (table version, filter, order, query).
     rows: Rc<Vec<Connection>>,
     rows_key: Option<(u64, Filter, SortBy, SharedString)>,
-    /// The detail content's natural height, measured as it is laid out; the pane springs to it.
     details_height: Rc<Cell<f32>>,
-    /// The card is wide enough for the protocol column.
     show_protocol: bool,
-    /// Drops [`Self::shown`] once the pane has folded away.
     fold: Option<Task<()>>,
-    /// Redraws on every whole second of the clock, so running durations step together.
     _tick: Task<()>,
     _watch: Task<()>,
     _search_changes: Subscription,
@@ -123,7 +102,6 @@ impl ConnectionsView {
             sort: SortBy::Date,
             search: cx.new(|cx| InputState::new(window, cx).placeholder("搜索域名、地址、出站、规则、进程").clean_on_escape()),
         });
-        // Held by the page: the search box outlives it.
         let search_changes = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -173,7 +151,6 @@ impl ConnectionsView {
         }
     }
 
-    /// The core session the page shows.
     pub fn session(&self) -> Option<SessionId> {
         self.session
     }
@@ -182,19 +159,16 @@ impl ConnectionsView {
         Carry { filter: self.filter, sort: self.sort, search: self.search.clone() }
     }
 
-    /// The connection table, while it is the page's session's.
     fn table<'a>(&self, m: &'a Model) -> Option<tokio::sync::watch::Ref<'a, Connections>> {
         Some(m.connections.borrow()).filter(|t| t.session == self.session)
     }
 
-    /// The default view: active connections, no search.
     fn reset_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.filter = Filter::default();
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
         cx.notify();
     }
 
-    /// Rebuilds the rows when the table, the filter or the query changed.
     fn refresh_rows(&mut self, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value();
         let Some(table) = self.table(self.model.read(cx)) else {
@@ -229,8 +203,6 @@ impl ConnectionsView {
         self.rows_key = Some(key);
     }
 
-    /// New connections go on top. Scrolled away from the top, shift the offset by the rows that
-    /// came in above, so the rows in view stay put.
     fn keep_anchor(&self, rows: &[Connection]) {
         let state = self.scroll.0.borrow();
         let offset = state.base_handle.offset();
@@ -246,7 +218,6 @@ impl ConnectionsView {
         }
     }
 
-    /// The order, as a quiet capsule that opens the list of orders.
     fn sort_picker(&self, cx: &mut Context<Self>) -> Picker {
         let current = SORTS.iter().find(|(s, ..)| *s == self.sort).map_or("时间", |(_, name, _)| *name);
         let view = cx.entity().downgrade();
@@ -277,8 +248,6 @@ impl ConnectionsView {
         cx.notify();
     }
 
-    /// After the folding spring settles, forget the folded pane's connection, so its controls
-    /// leave the tree too.
     fn fold_later(&mut self, cx: &mut Context<Self>) {
         self.fold = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(600)).await;
@@ -292,7 +261,6 @@ impl ConnectionsView {
         }));
     }
 
-    /// ↑ ↓ move the selection, Esc folds the details.
     fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let current = self.selected.as_ref().and_then(|id| self.rows.iter().position(|c| &c.id == id));
         let next = match (event.keystroke.key.as_str(), current) {
@@ -333,7 +301,6 @@ impl ConnectionsView {
             (true, false) => widgets::dot(theme.success),
             (false, _) => widgets::dot(theme.border),
         };
-        // The host keeps its width; the process takes what is left.
         let process = c.process_name().map(|p| div().flex_1().min_w_0().pl_2().truncate().text_xs().text_color(muted).child(p.to_owned()));
         let fresh = active && now - c.created_at < FRESH_MS;
         let selection = widgets::row_selection(theme);
@@ -358,7 +325,6 @@ impl ConnectionsView {
                 let again = this.selected.as_ref() == Some(&id);
                 this.select((!again).then(|| id.clone()), cx);
             }))
-            // The selection tint, eased in and out like the sidebar's.
             .child(
                 div()
                     .absolute()
@@ -478,7 +444,6 @@ impl ConnectionsView {
             }).unwrap_or_default()),
             ("账户", process.filter(|p| !p.user_name.is_empty()).map(|p| format!("{}（{}）", p.user_name, p.uid)).unwrap_or_default()),
         ], theme);
-        // Paths are long: a line of their own across the pane rather than a narrow column.
         let wide = [
             ("路径", process.map(|p| p.path.clone()).unwrap_or_default()),
             ("包名", process.map(|p| p.packages.join(", ")).unwrap_or_default()),
@@ -510,8 +475,6 @@ impl ConnectionsView {
     }
 }
 
-/// The host in medium weight with its port quieter: `imap.gmail.com:993`. One text run, so it
-/// truncates as a whole.
 fn host_label(c: &Connection, theme: &Theme) -> Div {
     let host = c.host_name();
     let text = match c.port() {
@@ -524,12 +487,10 @@ fn host_label(c: &Connection, theme: &Theme) -> Div {
     div().min_w_0().truncate().child(styled)
 }
 
-/// A right-aligned figure column.
 fn number(index: usize) -> Div {
     column(div(), index).text_right().text_xs().font_features(widgets::tabular())
 }
 
-/// A figure block of the detail pane: a small quiet label over its value.
 fn tile(label: &'static str, theme: &Theme) -> Div {
     v_flex()
         .min_w(px(112.))
@@ -541,7 +502,6 @@ fn tile(label: &'static str, theme: &Theme) -> Div {
         .child(div().text_xs().text_color(theme.muted_foreground).child(label))
 }
 
-/// A titled column of label / value lines; empty values are left out.
 fn section<const N: usize>(title: &'static str, fields: [(&'static str, String); N], theme: &Theme) -> Div {
     v_flex()
         .flex_1()
@@ -551,7 +511,6 @@ fn section<const N: usize>(title: &'static str, fields: [(&'static str, String);
         .children(fields.into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| field(k, v, theme)))
 }
 
-/// A quiet label and its value, wrapping under itself.
 fn field(label: &'static str, value: String, theme: &Theme) -> Div {
     h_flex()
         .items_start()
@@ -564,7 +523,6 @@ fn field(label: &'static str, value: String, theme: &Theme) -> Div {
 impl Render for ConnectionsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_rows(cx);
-        // The card's border takes a pixel each side.
         self.show_protocol = fits_protocol(f32::from(super::content_width(window)) - 2.);
         let now = format::now_ms();
         let m = self.model.read(cx);
@@ -578,7 +536,6 @@ impl Render for ConnectionsView {
         if current.is_some() {
             self.shown = current.clone();
         } else if self.selected.take().is_some() {
-            // Pruned, or the table was cleared when the core stopped.
             self.fold_later(cx);
         }
         let open = current.is_some();
@@ -671,7 +628,6 @@ impl Render for ConnectionsView {
             }))
             .child(div().w(px(CLOSE_WIDTH)).flex_shrink_0());
 
-        // Unfolds from the table's foot; keeps the last connection while it folds away.
         let height = self.details_height.get().min(DETAILS_MAX_HEIGHT);
         let details = self.shown.clone().map(|c| {
             div()

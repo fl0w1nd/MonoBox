@@ -1,9 +1,3 @@
-//! Reconciles network settings against core status and the system proxy switch.
-//!
-//! Ownership is compared per whole service; services another program changed are reported while
-//! the settings are in place. Replace preserves settings; terminal states and switching off
-//! restore every service.
-
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,22 +8,15 @@ use crate::events::{Condition, EventKind, EventLog, NotRestored, Operation, Syst
 use crate::service_settings::{Controller, EnableError, Error, JournalStore, RestoreReport, Setting, SettingsStore};
 use crate::supervisor::{CoreState, DownReason, Hooks, Overrides, Status};
 
-/// How often services that appeared while the setting is in place get covered, and a failed
-/// enable is tried again.
 pub const RECONCILE_INTERVAL: Duration = Duration::from_secs(5);
-
-/// Enable attempts per (invocation ID, Apply).
 pub const ENABLE_FAILURE_THRESHOLD: u32 = 3;
 
-/// What reconciling reads from the core's status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoreStatus {
     pub state: CoreState,
     pub invocation_id: u64,
     pub switch_request_count: u64,
-    /// The system proxy switch.
     pub system_proxy: bool,
-    /// The running core's overrides, ports as bound.
     pub overrides: Option<Overrides>,
 }
 
@@ -45,12 +32,9 @@ impl CoreStatus {
     }
 }
 
-/// What the switch shows of the setting; its problems are in the [`EventLog`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SettingState {
-    /// Services our settings are on.
     pub applied: Vec<String>,
-    /// The setting is in place for the running core, on `applied` (which may be none).
     pub settled: bool,
 }
 
@@ -70,8 +54,6 @@ struct Inner<T: Setting, S, J> {
 }
 
 impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Inner<T, S, J> {
-    /// Restores; what was failing while ours was meant to be in place no longer applies. Returns
-    /// the error when restoring failed.
     fn restore(&mut self) -> Option<String> {
         let error = restore_problem::<T>(&self.controller.restore());
         self.state.send_modify(|state| {
@@ -120,7 +102,6 @@ fn restore_problem<T: Setting>(result: &Result<RestoreReport, Error>) -> Option<
     }
 }
 
-/// The system proxy, kept in place for the core; its problems go to the record.
 pub struct SystemSettingsController<T: Setting, S, J> {
     inner: Arc<Mutex<Inner<T, S, J>>>,
 }
@@ -138,13 +119,10 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
         Self { inner: Arc::new(Mutex::new(inner)) }
     }
 
-    /// Restores whatever an earlier process left in place (crash recovery, shutdown); the error
-    /// when that failed.
     pub fn restore(&self) -> Option<String> {
         self.inner.lock().unwrap().restore()
     }
 
-    /// The supervisor hook.
     pub fn hooks(&self) -> SettingHooks<T, S, J> {
         SettingHooks { inner: self.inner.clone() }
     }
@@ -153,7 +131,6 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
         self.inner.lock().unwrap().state.subscribe()
     }
 
-    /// Reconciles on every status change, and every [`RECONCILE_INTERVAL`] to cover new services.
     pub fn spawn(&self, mut status: watch::Receiver<Status>) -> JoinHandle<()> {
         let this = self.clone();
         tokio::spawn(async move {
@@ -173,7 +150,6 @@ impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + S
         })
     }
 
-    /// Brings the setting to what `status` asks for.
     pub fn reconcile(&self, status: &CoreStatus) {
         let mut inner = self.inner.lock().unwrap();
         inner.reconcile(status);
@@ -374,7 +350,6 @@ mod tests {
         entries.iter().filter(|e| e.end_time_ms.is_none())
     }
 
-    /// The operations failing now.
     fn failing_in(entries: &[Event]) -> Vec<Operation> {
         open(entries)
             .filter_map(|e| match e.kind {
@@ -410,7 +385,6 @@ mod tests {
         Fixture { _dir: dir, store, journal, proxy, status, state, events }
     }
 
-    /// With the system proxy switch on.
     fn on(mut status: Status) -> Status {
         status.desired_switches.enable_system_proxy = true;
         status

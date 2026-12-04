@@ -1,12 +1,5 @@
-//! Network service settings (`Proxies`) through SCPreferences
-//! (`/Library/Preferences/SystemConfiguration`).
-//!
-//! Reading works for any user; writing needs root (SCPreferencesLock fails with 1003 otherwise).
-//! Unlike `networksetup`, writing a whole entity dictionary gives back exactly what was there,
-//! including keys networksetup leaves behind.
-//!
-//! Every call opens a fresh session: SCPreferences caches the plist, and a stale session cannot
-//! be locked.
+//! Every call opens a fresh SCPreferences session because it caches the plist and a stale
+//! session cannot be locked. Writing whole entity dicts preserves keys `networksetup` drops.
 
 use lifecycle::service_settings::{Dict, NetworkService, SettingsStore, StoreError};
 use serde_json::{Map, Number, Value};
@@ -87,7 +80,6 @@ impl Session {
     }
 }
 
-/// Settings of the network services of the current location.
 pub struct ScPreferencesStore;
 
 impl SettingsStore for ScPreferencesStore {
@@ -136,8 +128,6 @@ impl SettingsStore for ScPreferencesStore {
         Ok(Some(prefs.path_json(&format!("/NetworkServices/{id}/{entity}"))?.unwrap_or_default()))
     }
 
-    /// Writes all changes in one locked commit, then applies them. Services that disappeared
-    /// are skipped rather than recreated. An empty dictionary removes the entity's key.
     fn write(&mut self, entity: &str, changes: &[(String, Dict)]) -> Result<(), StoreError> {
         let prefs = Session::open()?;
         // SAFETY: valid session; waits for other writers.

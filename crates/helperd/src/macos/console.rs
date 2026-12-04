@@ -1,7 +1,3 @@
-//! Whether the owner is the console user, followed through the `State:/Users/ConsoleUser`
-//! notification of the SystemConfiguration dynamic store. Fast user switching and logging out
-//! change the console user; locking the screen does not.
-
 use system_configuration::core_foundation::array::CFArray;
 use system_configuration::core_foundation::base::TCFType;
 use system_configuration::core_foundation::runloop::{CFRunLoop, kCFRunLoopDefaultMode};
@@ -10,7 +6,6 @@ use system_configuration::dynamic_store::{SCDynamicStore, SCDynamicStoreBuilder,
 use system_configuration::sys::dynamic_store_copy_specific::SCDynamicStoreCopyConsoleUser;
 use tokio::sync::watch;
 
-/// Whether `owner` is the console user now; with nobody logged in (or the login window) it is not.
 pub fn is_console_user(owner: u32) -> bool {
     let mut uid: libc::uid_t = libc::uid_t::MAX;
     // SAFETY: a NULL store opens a temporary session; the name is +1 or NULL.
@@ -23,8 +18,6 @@ pub fn is_console_user(owner: u32) -> bool {
     uid == owner
 }
 
-/// Follows whether `owner` is the console user, on a thread of its own running the notification's
-/// run loop for the life of the process. Starts with the current value.
 pub fn watch(owner: u32) -> watch::Receiver<bool> {
     let (tx, rx) = watch::channel(is_console_user(owner));
     let spawned = std::thread::Builder::new().name("console-user".into()).spawn(move || {
@@ -48,7 +41,6 @@ fn changed(_: SCDynamicStore, _: CFArray<CFString>, watch: &mut Watch) {
     watch.tx.send_if_modified(|current| std::mem::replace(current, user_session_active) != user_session_active);
 }
 
-/// Never returns unless setting up the notification fails.
 fn run(owner: u32, tx: watch::Sender<bool>) -> Result<(), &'static str> {
     let store = SCDynamicStoreBuilder::new("gpui-box-helperd")
         .callback_context(SCDynamicStoreCallBackContext {

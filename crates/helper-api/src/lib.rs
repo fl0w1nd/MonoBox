@@ -1,6 +1,3 @@
-//! The GUI ↔ helperd control plane (`proto/helper.proto`), a client over its local endpoint (a Unix
-//! socket, a named pipe on Windows), and the overrides in proto form.
-
 use std::path::{Path, PathBuf};
 
 use hyper_util::rt::TokioIo;
@@ -20,32 +17,24 @@ pub use overrides::dns_mode;
 
 pub use proto::helper_client::HelperClient;
 
-/// Where the installed helperd listens.
 #[cfg(unix)]
 pub const ENDPOINT: &str = "/var/run/gpui-box/helper.sock";
 #[cfg(windows)]
 pub const ENDPOINT: &str = r"\\.\pipe\gpui-box-helper";
 
-/// The core's working directory in helperd's state directory `state`.
 pub fn core_dir(state: &Path) -> PathBuf {
     state.join("core")
 }
 
-/// The largest sing-box config the GUI saves and sends.
 pub const MAX_CONFIG_BYTES: usize = 16 * 1024 * 1024;
-
-/// The largest message helperd accepts: a config of [`MAX_CONFIG_BYTES`] and the rest of its
-/// `ApplyRequest`.
 pub const MAX_REQUEST_BYTES: usize = 2 * MAX_CONFIG_BYTES;
 
-/// Whether `endpoint` exists, without connecting to it.
 #[cfg(unix)]
 pub fn endpoint_exists(endpoint: &Path) -> bool {
     endpoint.exists()
 }
 
-/// Whether the pipe `endpoint` exists, without connecting to it; a pipe whose instances are all
-/// busy exists too.
+/// A pipe whose instances are all busy still counts as existing.
 #[cfg(windows)]
 pub fn endpoint_exists(endpoint: &Path) -> bool {
     use std::os::windows::ffi::OsStrExt;
@@ -56,8 +45,6 @@ pub fn endpoint_exists(endpoint: &Path) -> bool {
     unsafe { WaitNamedPipeW(name.as_ptr(), 1) != 0 || GetLastError() != ERROR_FILE_NOT_FOUND }
 }
 
-/// The build identity of an executable: the SHA-256 of its contents, in hex. helperd reports its own
-/// as it started; the GUI talks only to the build it ships.
 pub fn executable_sha256(executable: &Path) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
     let mut file = std::fs::File::open(executable)?;
@@ -66,9 +53,8 @@ pub fn executable_sha256(executable: &Path) -> std::io::Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// Connects to helperd. The URI is a placeholder; the connection goes to `endpoint`. The client
-/// keeps the one transport connection it opened, so every call reaches the same helperd process:
-/// once that connection drops, calls fail instead of reconnecting to whatever listens next.
+/// Pins the client to one transport connection so calls fail on drop instead of silently
+/// reconnecting to a different helperd process.
 pub async fn connect(endpoint: impl Into<PathBuf>) -> Result<HelperClient<Channel>, tonic::transport::Error> {
     let endpoint = endpoint.into();
     let opened = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -92,8 +78,6 @@ async fn open(endpoint: &Path) -> std::io::Result<tokio::net::UnixStream> {
     tokio::net::UnixStream::connect(endpoint).await
 }
 
-/// A pipe instance; while every instance is taken (`ERROR_PIPE_BUSY`), tries again for a few
-/// seconds. The pipe must be owned by SYSTEM, Administrators or this user.
 #[cfg(windows)]
 async fn open(endpoint: &Path) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
     use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;

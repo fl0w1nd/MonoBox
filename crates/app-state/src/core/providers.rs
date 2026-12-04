@@ -6,13 +6,9 @@ use crate::subscription::SubscriptionInfo;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Provider {
     pub tag: String,
-    /// Unix ms of the last successful update; None when never.
     pub updated_at: Option<i64>,
     pub updating: bool,
-    /// The last update's error; None when it succeeded.
     pub error: Option<String>,
-    /// What the core read from the provider URL's `subscription-userinfo`; None when it reported
-    /// no traffic or expiry.
     pub subscription: Option<SubscriptionInfo>,
     pub items: Vec<Item>,
 }

@@ -1,11 +1,8 @@
-//! Filtering, sorting, delay resolution and batch test planning for outbound groups.
-
 use std::collections::BTreeSet;
 
 use crate::format;
 use super::{Group, Item, Snapshot};
 
-/// The `Snapshot::testing` key while all groups are tested together.
 pub const ALL_GROUPS_TEST: &str = "\u{0}groups";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -22,23 +19,18 @@ pub enum DelayReadout {
     Dash,
 }
 
-/// Outbound types the core provides rather than a profile's servers: built-ins and groups.
 pub(super) fn builtin_kind(kind: &str) -> bool {
     matches!(kind, "direct" | "block" | "dns" | "selector" | "urltest")
 }
 
-/// Outbound types that carry no traffic to measure.
 fn unmeasured_kind(kind: &str) -> bool {
     matches!(kind, "block" | "dns")
 }
 
-/// Built-in outbounds and outbound groups sit in the policy section rather than the server list.
 pub fn is_builtin_policy(item: &Item, groups: &[Group]) -> bool {
     builtin_kind(&item.kind) || groups.iter().any(|g| g.tag == item.tag)
 }
 
-/// Follows a group's `selected` chain to a leaf outbound's delay, stopping on cycles or built-ins
-/// without a measurement.
 pub fn resolved_delay(snapshot: &Snapshot, tag: &str) -> Option<u32> {
     let mut current = tag;
     let mut visited = BTreeSet::new();
@@ -76,7 +68,6 @@ pub fn resolved_delay(snapshot: &Snapshot, tag: &str) -> Option<u32> {
     }
 }
 
-/// The active delay of `group`'s current selection.
 pub fn group_delay(snapshot: &Snapshot, group: &Group) -> Option<u32> {
     resolved_delay(snapshot, &group.tag)
 }
@@ -95,7 +86,6 @@ fn effective_item_delay(snapshot: &Snapshot, item: &Item) -> Option<u32> {
     })
 }
 
-/// What the trailing delay slot of a member card shows.
 pub fn item_readout(snapshot: &Snapshot, item: &Item) -> DelayReadout {
     match effective_item_delay(snapshot, item) {
         Some(ms) => DelayReadout::Millis(ms),
@@ -104,7 +94,6 @@ pub fn item_readout(snapshot: &Snapshot, item: &Item) -> DelayReadout {
     }
 }
 
-/// A member card's second-line label: `Kind · Selected` for a referenced group, else `Kind`.
 pub fn item_subtitle(snapshot: &Snapshot, item: &Item) -> String {
     let kind = format::outbound_kind(&item.kind);
     match snapshot.groups.iter().find(|g| g.tag == item.tag) {
@@ -133,8 +122,6 @@ fn matches_terms(snapshot: &Snapshot, item: &Item, terms: &[String]) -> bool {
     })
 }
 
-/// Filters `group`'s members by whitespace-separated `query` terms and orders them by `order`,
-/// keeping the profile's order on ties and untested members.
 pub fn filter_items<'a>(snapshot: &'a Snapshot, group: &'a Group, query: &str, order: GroupOrder) -> Vec<&'a Item> {
     let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let mut indexed: Vec<(usize, &'a Item)> = group
@@ -152,7 +139,6 @@ pub fn filter_items<'a>(snapshot: &'a Snapshot, group: &'a Group, query: &str, o
     indexed.into_iter().map(|(_, item)| item).collect()
 }
 
-/// Splits the filtered and ordered members of `group` into `(policies, nodes)`.
 pub fn partition_items<'a>(
     snapshot: &'a Snapshot,
     group: &'a Group,
@@ -164,8 +150,7 @@ pub fn partition_items<'a>(
         .partition(|item| is_builtin_policy(item, &snapshot.groups))
 }
 
-/// Plans a full test across `groups` without testing shared nodes multiple times:
-/// `(urltest_group_tags, remaining_leaf_node_tags, retested_tags)`.
+/// Returns `(urltest_groups, remaining_leaf_nodes, retested_tags)` without testing shared nodes twice.
 pub fn plan_test_all(groups: &[Group]) -> (Vec<String>, Vec<String>, BTreeSet<String>) {
     let group_tags: BTreeSet<&str> = groups.iter().map(|g| g.tag.as_str()).collect();
     let mut urltests = Vec::new();

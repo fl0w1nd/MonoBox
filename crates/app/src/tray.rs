@@ -1,13 +1,3 @@
-//! The tray icon and its menu, made from [`app_state::tray::menu`]. The app keeps running here
-//! after its window is closed; quitting while the core runs asks first. Rows carry the app's
-//! icons.
-//!
-//! On macOS the menu is native, mirrored into muda's items: the header is a card of the status
-//! and the running core's figures, the switches and the modes are rows of controls that keep the
-//! menu open, rows with a value show it right-aligned before the arrow, and the menu bar item can
-//! show the rate beside the icon. On Windows a right click opens the menu as a pop-up window
-//! drawn by the app ([`popup`]); a left click shows the main window.
-
 #[cfg(any(target_os = "macos", test))]
 use std::borrow::Cow;
 #[cfg(target_os = "macos")]
@@ -40,11 +30,9 @@ mod popup;
 
 pub struct Tray {
     icon: TrayIcon,
-    /// What the icon shows.
     state: Option<IconState>,
     #[cfg(target_os = "macos")]
     menu: Menu,
-    /// The rows the native menu shows, and its items in the same order.
     #[cfg(target_os = "macos")]
     shown: Vec<Entry>,
     #[cfg(target_os = "macos")]
@@ -53,31 +41,24 @@ pub struct Tray {
     /// the click is handled does not change what it does.
     #[cfg(target_os = "macos")]
     actions: Arc<Mutex<HashMap<MenuId, Action>>>,
-    /// Takes a click on an item, muda's or the app's own rows.
     #[cfg(target_os = "macos")]
     clicks: Arc<dyn Fn(MenuId) + Send + Sync>,
     #[cfg(target_os = "macos")]
     header: Option<mac::HeaderCard>,
     #[cfg(target_os = "macos")]
     rows: mac::Rows,
-    /// The width the macOS rows were laid out for.
     #[cfg(target_os = "macos")]
     width: f64,
-    /// The lines beside the menu bar icon; `None`: the icon alone.
     #[cfg(target_os = "macos")]
     bar: Option<Vec<String>>,
-    /// The pop-up menu, while open.
     #[cfg(windows)]
     popup: Option<gpui_kit::AnyWindowHandle>,
 }
 
-/// A native menu item, children included.
 #[cfg(target_os = "macos")]
 enum Node {
     Separator(PredefinedMenuItem),
-    /// No item: the card is a view added to the menu directly.
     Header,
-    /// Also a switch or the modes, which carry a view.
     Item(MenuItem),
     Submenu(Submenu, Vec<Node>),
 }
@@ -94,19 +75,16 @@ impl Node {
     }
 }
 
-/// The header's id among the menu's.
 #[cfg(target_os = "macos")]
 fn header_id() -> MenuId {
     MenuId::new("tray-header")
 }
 
-/// The id of option `option` of the choice at `row`; options are not items.
 #[cfg(target_os = "macos")]
 fn choice_id(row: usize, option: usize) -> MenuId {
     MenuId::new(format!("tray-choice-{row}-{option}"))
 }
 
-/// What the macOS tray reads from the model.
 #[cfg(target_os = "macos")]
 struct View {
     menu: Vec<Entry>,
@@ -151,7 +129,6 @@ fn mac_install(icon: TrayIcon, model: Entity<Model>, cx: &mut App) -> Entity<Tra
 
     let tray = cx.new(|cx: &mut Context<Tray>| {
         cx.observe(&model, |tray: &mut Tray, model, cx| tray.update(model.read(cx).tray_view())).detach();
-        // The header, the connection count and the menu bar text show every traffic sample.
         let (mut metrics, model) = (model.read(cx).metrics.clone(), model.downgrade());
         cx.spawn(async move |tray, cx| {
             while metrics.changed().await.is_ok() {
@@ -189,7 +166,6 @@ fn mac_install(icon: TrayIcon, model: Entity<Model>, cx: &mut App) -> Entity<Tra
     tray
 }
 
-/// A left click shows the window; a right click opens the menu at the pointer, in physical pixels.
 #[cfg(windows)]
 enum Click {
     Left,
@@ -228,7 +204,6 @@ fn windows_install(icon: TrayIcon, model: Entity<Model>, cx: &mut App) -> Entity
             cx.update(|cx| match click {
                 Click::Left => crate::show_window(model, cx),
                 Click::Right(x, y) => {
-                    // One menu at a time: a second right click opens it again at the pointer.
                     if let Some(open) = tray.update(cx, |tray, _| tray.popup.take()) {
                         let _ = open.update(cx, |_, window, _| window.remove_window());
                     }
@@ -275,7 +250,6 @@ fn perform(action: Action, model: Entity<Model>, cx: &mut App) {
 }
 
 impl Model {
-    /// The menu's rows, with `traffic` in the header and the connection count.
     fn tray_menu(&self, traffic: Option<&Traffic>) -> Vec<spec::Entry> {
         let (status, health) = app_state::helper::status_line(&self.connection);
         let version = self.core_version();
@@ -318,9 +292,6 @@ impl Tray {
 
 #[cfg(target_os = "macos")]
 impl Tray {
-    /// Brings the menu and the icon to `view`. A change of rows, or a row needing more width than
-    /// the rows were laid out for, replaces the items in place: an open menu stays open and shows
-    /// the new rows. Otherwise only what changed is updated.
     fn update(&mut self, mut view: View) {
         let needed = mac::root_width(&view.menu);
         let rebuild = self.shown.is_empty() || !spec::same_shape(&self.shown, &view.menu) || needed > self.width;
@@ -352,7 +323,6 @@ impl Tray {
         self.update_icon(view);
     }
 
-    /// Empties the menu, the header card included.
     fn clear(&mut self) {
         // The card is not muda's; muda addresses its items by their position among its own.
         if let Some(card) = self.header.take() {
@@ -373,13 +343,11 @@ impl Tray {
     }
 }
 
-/// The SVG of a row's icon.
 #[cfg(any(target_os = "macos", test))]
 fn icon_svg(icon: spec::Icon) -> Cow<'static, [u8]> {
     svg(&icon_path(icon))
 }
 
-/// The asset path of a row's icon.
 fn icon_path(icon: spec::Icon) -> gpui_kit::SharedString {
     use spec::Icon as I;
     match icon {
@@ -399,7 +367,6 @@ fn icon_path(icon: spec::Icon) -> gpui_kit::SharedString {
     }
 }
 
-/// An icon from the app's assets.
 #[cfg(any(target_os = "macos", test))]
 fn svg(path: &str) -> Cow<'static, [u8]> {
     AppAssets.load(path).ok().flatten().unwrap_or_else(|| panic!("{path} is not among the app's assets"))
@@ -448,7 +415,6 @@ fn build(entries: &[Entry], actions: &mut HashMap<MenuId, Action>, root: bool) -
     nodes
 }
 
-/// Brings items of the same shape from `old` to `new`.
 #[cfg(target_os = "macos")]
 fn patch(old: &[Entry], new: &[Entry], nodes: &[Node], actions: &mut HashMap<MenuId, Action>, root: bool) {
     let mut retitle = false;
@@ -491,8 +457,6 @@ fn escape(text: &str) -> String {
     text.replace('&', "&&")
 }
 
-/// A row's label, which is the native title; what trails it is set in an attributed title or
-/// drawn by a view.
 #[cfg(target_os = "macos")]
 fn plain(entry: &Entry) -> String {
     match entry {
@@ -504,9 +468,6 @@ fn plain(entry: &Entry) -> String {
     }
 }
 
-/// The logo, dimmed unless the core runs, with a dot at the bottom right while something
-/// needs attention. On macOS a template image (black + alpha, recolored by the system) of the
-/// menu bar logo; elsewhere the app icon's small-size tile in color, the dot red.
 fn icon(state: IconState) -> Icon {
     Icon::from_rgba(icon_rgba(state), ICON_SIZE, ICON_SIZE).expect("tray icon image")
 }
@@ -528,13 +489,10 @@ fn set_icon(tray: &TrayIcon, state: IconState) {
     let _ = tray.set_icon(Some(icon(state)));
 }
 
-/// The logo at `size` px with `inset` px clear on every side, premultiplied.
 fn render_logo(size: u32, inset: u32) -> resvg::tiny_skia::Pixmap {
     render_svg(ICON_SVG, size, inset)
 }
 
-/// A square SVG at `size` px with `inset` px clear on every side, premultiplied; `currentColor`
-/// is black.
 fn render_svg(svg: &[u8], size: u32, inset: u32) -> resvg::tiny_skia::Pixmap {
     use resvg::{tiny_skia, usvg};
     let tree = usvg::Tree::from_data(svg, &usvg::Options::default()).expect("tray svg");
@@ -545,7 +503,6 @@ fn render_svg(svg: &[u8], size: u32, inset: u32) -> resvg::tiny_skia::Pixmap {
     pixmap
 }
 
-/// Straight (not premultiplied) RGBA.
 fn icon_rgba(state: IconState) -> Vec<u8> {
     state_logo(ICON_SIZE, ICON_INSET, state)
         .pixels()
@@ -557,8 +514,6 @@ fn icon_rgba(state: IconState) -> Vec<u8> {
         .collect()
 }
 
-/// The logo at `size` px with `inset` px clear, dimmed unless the core runs, with the
-/// attention dot; premultiplied.
 fn state_logo(size: u32, inset: u32, state: IconState) -> resvg::tiny_skia::Pixmap {
     use resvg::tiny_skia::{Pixmap, PixmapPaint, Transform};
     let logo = render_logo(size, inset);
@@ -571,8 +526,6 @@ fn state_logo(size: u32, inset: u32, state: IconState) -> resvg::tiny_skia::Pixm
     icon
 }
 
-/// The attention dot over the logo's bottom-right corner, in a cleared ring so it reads apart
-/// from the logo; opaque, so the dimmed logo leaves it whole.
 fn mark(logo: &mut resvg::tiny_skia::Pixmap, inset: u32) {
     use resvg::tiny_skia::{BlendMode, Color, FillRule, Paint, PathBuilder, Transform};
     let size = logo.width() as f32;
@@ -591,11 +544,6 @@ fn mark(logo: &mut resvg::tiny_skia::Pixmap, inset: u32) {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    //! The header card, the switch, mode and value rows, row icons and checks as template images,
-    //! delays right-aligned in submenus; and the menu bar item with the rate beside the icon. No menu
-    //! has a check column: checks are images in the icon column, so every label starts at the same
-    //! x and custom rows follow the native metrics.
-
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::rc::Rc;
@@ -622,16 +570,12 @@ mod mac {
     use super::Node;
     use crate::assets::AppIcon;
 
-    /// A native row: its height, its icon's and label's x, and the right margin of its
-    /// trailing content.
     const ROW_HEIGHT: f64 = 24.0;
     const ICON_X: f64 = 15.0;
     const TEXT_X: f64 = 36.0;
     const RIGHT: f64 = 13.0;
-    /// Between a label and its trailing text.
     const TRAILING_GAP: f64 = 20.0;
     const SEMIBOLD: f64 = 0.3;
-    /// A row's icon.
     const ROW_ICON: f64 = 16.0;
 
     fn mtm() -> MainThreadMarker {
@@ -661,7 +605,6 @@ mod mac {
         unsafe { &*(menu.ns_menu() as *const NSMenu) }
     }
 
-    /// An SVG icon as an image of `points`, drawn at 2x: a template, or in `color`.
     fn image(svg: &[u8], points: f64, color: Option<[u8; 3]>) -> Retained<NSImage> {
         let px = (points * 2.0) as u32;
         let mut pixmap = super::render_svg(svg, px, 0);
@@ -683,14 +626,12 @@ mod mac {
         image(svg, points, None)
     }
 
-    /// The speed test's orange, the system orange between its light and dark values.
     const ORANGE: [u8; 3] = [255, 154, 5];
 
     thread_local! {
         static ROW_ICONS: RefCell<HashMap<Icon, Retained<NSImage>>> = RefCell::new(HashMap::new());
     }
 
-    /// A row's icon: a template, the speed test's in orange.
     fn row_image(icon: Icon) -> Retained<NSImage> {
         let color = (icon == Icon::UrlTest).then_some(ORANGE);
         ROW_ICONS.with(|icons| icons.borrow_mut().entry(icon).or_insert_with(|| image(&super::icon_svg(icon), ROW_ICON, color)).clone())
@@ -708,11 +649,9 @@ mod mac {
         }
     }
 
-    /// What sits in a native row's icon column.
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Mark {
         Icon(Icon),
-        /// A check, or the room of one.
         Check(bool),
     }
 
@@ -728,7 +667,6 @@ mod mac {
         static CHECKS: [Retained<NSImage>; 2] = [check_image(false), check_image(true)];
     }
 
-    /// A 16 pt template: the system check mark centered, or nothing.
     fn check_image(checked: bool) -> Retained<NSImage> {
         let symbol = checked.then(|| {
             let config = NSImageSymbolConfiguration::configurationWithPointSize_weight(12.0, SEMIBOLD);
@@ -756,9 +694,6 @@ mod mac {
         }
     }
 
-    /// Sets each native row's icon or check in one menu level, and in its submenus, where it
-    /// differs from `shown`. Rows and native items match one to one once [`add_header`] has run;
-    /// the rows with views draw their own.
     pub fn set_marks(menu: &NSMenu, entries: &[Entry], shown: Option<&[Entry]>) {
         for (index, entry) in entries.iter().enumerate() {
             let old = shown.and_then(|shown| shown.get(index));
@@ -779,10 +714,8 @@ mod mac {
         }
     }
 
-    /// What trails a native row's label.
     enum Trailing {
         Delay(u32),
-        /// A submenu's choice or a count.
         Value(String),
     }
 
@@ -795,7 +728,6 @@ mod mac {
         }
     }
 
-    /// A native row's label, whether it is enabled, and what trails it.
     fn title(entry: &Entry) -> Option<(&str, bool, Option<Trailing>)> {
         match entry {
             Entry::Item(item) => {
@@ -807,9 +739,7 @@ mod mac {
         }
     }
 
-    /// A text field's inset of its text.
     const TEXT_PADDING: f64 = 2.0;
-    /// How far a root row's value ends from the right edge, clear of the submenu arrow.
     const VALUE_RIGHT: f64 = 34.0;
 
     fn trailing_font(trailing: &Trailing) -> Retained<NSFont> {
@@ -820,7 +750,6 @@ mod mac {
         }
     }
 
-    /// A root row with a value after its label: a group's choice, the profile, the connections.
     fn value_row(entry: &Entry) -> Option<(&str, &str)> {
         match entry {
             Entry::Item(item) => item.badge.as_deref().map(|badge| (item.label.as_str(), badge)),
@@ -829,8 +758,6 @@ mod mac {
         }
     }
 
-    /// The root menu's width: the header card's, or more where a row with a value or the modes
-    /// need it. AppKit widens the menu for a longer native row, and the views follow.
     pub fn root_width(entries: &[Entry]) -> f64 {
         let font = NSFont::menuFontOfSize(0.0);
         let label = |label: &str| TEXT_X + TEXT_PADDING + width(label, &font) + TRAILING_GAP;
@@ -849,9 +776,6 @@ mod mac {
         header.unwrap_or(CARD_MIN).max(rows).ceil()
     }
 
-    /// Sets every native row's title in one menu level. In the root the title is the label, the
-    /// rows with values being views; in a submenu what trails a label follows a right tab stop
-    /// beyond the longest label, delays in their tone with even digits, values secondary.
     pub fn set_titles(entries: &[Entry], nodes: &[Node], root: bool) {
         let font = NSFont::menuFontOfSize(0.0);
         if root {
@@ -914,12 +838,9 @@ mod mac {
     }
 
     pub struct ClickIvars {
-        /// Called with the click's point in the view.
         on_click: Box<dyn Fn(NSPoint)>,
-        /// Whether a click closes the menu.
         closes: bool,
         enabled: Cell<bool>,
-        /// Called when the row's highlight changes, for rows that draw their own.
         on_highlight: Option<Box<dyn Fn(bool)>>,
         highlighted: Cell<bool>,
     }
@@ -984,7 +905,6 @@ mod mac {
             Self::with_ivars(size, ClickIvars { on_click: Box::new(on_click), closes, enabled: Cell::new(true), on_highlight: None, highlighted: Cell::new(false) }, mtm)
         }
 
-        /// A row that shows its own highlight through `on_highlight`.
         fn highlighting(size: NSSize, closes: bool, on_click: impl Fn(NSPoint) + 'static, on_highlight: impl Fn(bool) + 'static, mtm: MainThreadMarker) -> Retained<Self> {
             let ivars = ClickIvars { on_click: Box::new(on_click), closes, enabled: Cell::new(true), on_highlight: Some(Box::new(on_highlight)), highlighted: Cell::new(false) };
             Self::with_ivars(size, ivars, mtm)
@@ -999,17 +919,14 @@ mod mac {
         }
     }
 
-    /// Keeps `view` at its distance from the right edge as the row widens.
     fn pin_right(view: &NSView) {
         view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
     }
 
-    /// Centers `view` of `height` in a row of `row`.
     fn middle(row: f64, height: f64) -> f64 {
         ((row - height) / 2.0).round()
     }
 
-    /// The menu's side inset, the figures box's inset within the card, and the padding inside it.
     const BOX_SIDE: f64 = 10.0;
     const BOX_PADDING: f64 = 12.0;
     const FIGURE_GAP: f64 = 14.0;
@@ -1017,8 +934,6 @@ mod mac {
     const DOT: f64 = 10.0;
     const CARD_MIN: f64 = 280.0;
 
-    /// The dot and the status, the version at the right; under them, while a core runs, the
-    /// rates, connections and memory in a rounded box, each a symbol and value over a label.
     pub struct HeaderCard {
         item: Retained<NSMenuItem>,
         health: Cell<Health>,
@@ -1038,7 +953,6 @@ mod mac {
         super::svg(&path).into_owned()
     }
 
-    /// The widest value each figure shows, so the columns keep their place.
     fn widest(stat: Stat) -> &'static str {
         match stat {
             Stat::Upload | Stat::Download => "8888 MB/s",
@@ -1089,12 +1003,10 @@ mod mac {
         }
     }
 
-    /// Each figure's column: its symbol and its widest value.
     fn columns(header: &Header, fonts: &CardFonts) -> Vec<f64> {
         header.stats.as_deref().unwrap_or_default().iter().map(|(stat, _)| STAT_ICON + 4.0 + width(widest(*stat), &fonts.value).ceil()).collect()
     }
 
-    /// Wide enough for the figures, the status and the version: the menu's least width.
     fn card_width(header: &Header) -> f64 {
         let fonts = card_fonts();
         let columns = columns(header, &fonts);
@@ -1103,8 +1015,6 @@ mod mac {
         figures.max(line).max(CARD_MIN).ceil()
     }
 
-    /// Inserts the card, `width` wide, where the header row is; muda has no custom views.
-    /// Clicking it closes the menu and calls `on_click`.
     pub fn add_header(menu: &Menu, entries: &[Entry], width: f64, on_click: impl Fn() + 'static) -> Option<HeaderCard> {
         let (index, header) = entries.iter().enumerate().find_map(|(i, e)| match e {
             Entry::Header(header) => Some((i, header)),
@@ -1153,7 +1063,6 @@ mod mac {
             let gap = if columns.len() > 1 { free / (columns.len() - 1) as f64 } else { 0.0 };
             let top = 6.0 + box_height - 8.0;
             let mut x = BOX_SIDE + BOX_PADDING;
-            // Columns after the first move with a wider menu, in proportion.
             let spread = NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMaxXMargin;
             for (i, ((stat, value), column)) in stats.iter().zip(&columns).enumerate() {
                 let icon = NSImageView::imageViewWithImage(&template(&stat_svg(*stat), STAT_ICON), mtm);
@@ -1181,12 +1090,10 @@ mod mac {
     }
 
     impl HeaderCard {
-        /// Takes the card out of `menu`.
         pub fn remove(&self, menu: &NSMenu) {
             menu.removeItem(&self.item);
         }
 
-        /// The texts and dot of a header of the same shape.
         pub fn update(&self, header: &Header) {
             let set = |field: &NSTextField, text: &str| {
                 if field.stringValue().to_string() != text {
@@ -1200,7 +1107,6 @@ mod mac {
             }
             let version = header.version.as_deref().unwrap_or("");
             if self.version.stringValue().to_string() != version {
-                // Grows to the left, its right edge kept.
                 let frame = self.version.frame();
                 set(&self.version, version);
                 let size = self.version.frame().size;
@@ -1214,7 +1120,6 @@ mod mac {
         }
     }
 
-    /// A row of the switch: the icon, the label and the switch at the right.
     struct SwitchRow {
         item: Item,
         view: Retained<ClickView>,
@@ -1223,19 +1128,15 @@ mod mac {
         switch: Retained<NSSwitch>,
     }
 
-    /// The modes: the icon, the label and a segmented control at the right.
     struct ChoiceRow {
         choice: Choice,
         control: Retained<NSSegmentedControl>,
     }
 
-    /// A row with a value: the icon, the label, the value right-aligned and, for a submenu, the
-    /// arrow; its highlight drawn as AppKit draws a native row's.
     struct ValueRow {
         view: Retained<ClickView>,
         kind: Option<Icon>,
         icon: Option<Retained<NSImageView>>,
-        /// The images the highlight tints.
         images: Rc<RefCell<Vec<Retained<NSImageView>>>>,
         label: Retained<NSTextField>,
         value: Retained<NSTextField>,
@@ -1249,21 +1150,16 @@ mod mac {
         Value(ValueRow),
     }
 
-    /// The root menu's rows with views: switches, choices and rows with values, by index.
     #[derive(Default)]
     pub struct Rows(Vec<(usize, Row)>);
 
-    /// The mini switch as AppKit draws it.
     const SWITCH: NSSize = NSSize::new(36.0, 16.0);
     const CHOICE_HEIGHT: f64 = 28.0;
 
-    /// The highlight's inset from the menu's sides and its corner radius, as AppKit draws it.
     const HIGHLIGHT_INSET: f64 = 5.0;
     const HIGHLIGHT_RADIUS: f64 = 7.0;
-    /// The material of AppKit's own menu highlight; it has no public name.
+    /// AppKit's menu highlight material; has no public enum constant.
     const HIGHLIGHT_MATERIAL: NSVisualEffectMaterial = NSVisualEffectMaterial(36);
-    /// The submenu arrow: the symbol, its size, and its frame's distance from the right edge and
-    /// the bottom, where AppKit draws its own.
     const ARROW_POINTS: f64 = 11.5;
     const ARROW_RIGHT: f64 = 28.0;
     const ARROW_BOTTOM: f64 = 6.0;
@@ -1297,7 +1193,6 @@ mod mac {
             .expect("chevron.right")
     }
 
-    /// The modes as a small segmented control of equal segments, fitted to its labels.
     fn mode_control(choice: &Choice, mtm: MainThreadMarker) -> Retained<NSSegmentedControl> {
         let control = NSSegmentedControl::new(mtm);
         control.setSegmentCount(choice.options.len() as isize);
@@ -1315,7 +1210,6 @@ mod mac {
         static MODE_WIDTHS: RefCell<HashMap<Vec<String>, f64>> = RefCell::new(HashMap::new());
     }
 
-    /// The width of the modes' control, measured once per set of modes.
     fn mode_width(choice: &Choice) -> f64 {
         let labels: Vec<String> = choice.options.iter().map(|(label, _)| label.clone()).collect();
         MODE_WIDTHS.with(|widths| *widths.borrow_mut().entry(labels).or_insert_with(|| mode_control(choice, mtm()).frame().size.width))
@@ -1341,10 +1235,6 @@ mod mac {
     }
 
     impl Rows {
-        /// Gives the switches, the modes and the rows with values their views, `row_width` wide. A
-        /// click on a switch flips it at once, a click on the modes leaves the pick to the core's
-        /// reply; both keep the menu open and send the row's id to `send`. A click on an item with
-        /// a value closes the menu and sends its id.
         pub fn add(menu: &NSMenu, entries: &[Entry], nodes: &[Node], row_width: f64, send: impl Fn(MenuId) + Clone + 'static) -> Self {
             let mtm = mtm();
             let mut rows = Vec::new();
@@ -1409,9 +1299,6 @@ mod mac {
             Self(rows)
         }
 
-        /// Brings the rows to `entries`, the switches and the choices matched in order, the rows
-        /// around them possibly changed. A switch follows a new state, and its own once its
-        /// command ends; a choice with the same options follows a new pick.
         pub fn update(&mut self, entries: &[Entry]) {
             let mut switches = entries.iter().filter_map(|entry| match entry {
                 Entry::Switch(item) => Some(item),
@@ -1468,8 +1355,6 @@ mod mac {
     }
 
     impl ValueRow {
-        /// Gives `native` the row's view. A click on an item closes the menu and calls `on_click`;
-        /// a submenu opens as a native one does.
         #[allow(clippy::too_many_arguments)]
         fn add(native: &NSMenuItem, icon: Option<Icon>, label: &str, value: &str, enabled: bool, submenu: bool, width: f64, on_click: impl Fn() + 'static, mtm: MainThreadMarker) -> Self {
             let icon_kind = icon;
@@ -1542,7 +1427,6 @@ mod mac {
                 self.label.sizeToFit();
             }
             if self.value.stringValue().to_string() != value {
-                // Grows to the left, its right edge kept.
                 let frame = self.value.frame();
                 self.value.setStringValue(&NSString::from_str(value));
                 self.value.sizeToFit();
@@ -1584,16 +1468,12 @@ mod mac {
         }
     }
 
-    /// The logo at 22 pt, as the icon-only item shows it, drawn at 2x.
     const ICON_POINTS: f64 = 22.0;
-    /// Between the logo and the text, between the arrows and the rates, and after the text.
     const SPACING: f64 = 2.0;
     const ARROW_GAP: f64 = 2.0;
     const TRAILING: f64 = 4.0;
 
     thread_local! {
-        /// The menu bar template at 2x and full strength, without and with the attention dot:
-        /// the rates, and so this image, show only while the core runs.
         static LOGOS: [Retained<NSImage>; 2] = [false, true].map(|attention| {
             let mut pixmap = super::state_logo(super::ICON_SIZE, super::ICON_INSET, super::IconState { running: true, attention });
             for pixel in pixmap.pixels_mut() {
@@ -1606,7 +1486,6 @@ mod mac {
         });
     }
 
-    /// Lines in `font`, each `line_height` high, aligned `alignment`; black, for a template.
     fn bar_text(lines: &[&str], font: &NSFont, line_height: f64, alignment: NSTextAlignment) -> Retained<NSMutableAttributedString> {
         let style = NSMutableParagraphStyle::new();
         style.setAlignment(alignment);
@@ -1623,10 +1502,6 @@ mod mac {
         title
     }
 
-    /// Shows `lines` beside the logo (with the attention dot when `attention`), as one template
-    /// image so the system colors it for the menu bar and the highlighted item: two lines are the
-    /// upload and download rates, each after its arrow, the arrows in one column and the rates
-    /// right-aligned; one line is the total rate.
     pub fn set_bar(tray: &TrayIcon, lines: &[String], attention: bool) {
         let Some(item) = tray.ns_status_item() else { return };
         let mtm = mtm();
@@ -1705,7 +1580,6 @@ mod tests {
             let center = (size - size * 0.2 - ICON_INSET as f32 * 0.5) as u32;
             let at = |rgba: &[u8], x: u32, y: u32| rgba[((y * ICON_SIZE + x) * 4 + 3) as usize];
             assert_eq!(at(&marked, center, center), 255);
-            // The top-left quarter is the logo alone.
             for y in 0..ICON_SIZE / 2 {
                 for x in 0..ICON_SIZE / 2 {
                     assert_eq!(at(&marked, x, y), at(&plain, x, y));

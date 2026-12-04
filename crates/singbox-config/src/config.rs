@@ -80,7 +80,6 @@ pub struct CacheFile {
 }
 
 impl Config {
-    /// Parses a profile. Comments are accepted, as sing-box itself accepts them.
     pub fn parse(text: &str) -> Result<Self, Error> {
         Ok(serde_json::from_reader(json_comments::StripComments::new(text.as_bytes()))?)
     }
@@ -89,13 +88,12 @@ impl Config {
         serde_json::to_string_pretty(self).expect("config serializes")
     }
 
-    /// `text` re-indented, keys in their order; comments are dropped.
     pub fn pretty(text: &str) -> Result<String, Error> {
         let value: Value = serde_json::from_reader(json_comments::StripComments::new(text.as_bytes()))?;
         Ok(serde_json::to_string_pretty(&value).expect("value serializes") + "\n")
     }
 
-    /// The profile's listener ports, except the first `api` service's overridden port.
+    /// Excludes the first `api` service, whose port is overridden.
     pub fn listen_ports(&self) -> impl Iterator<Item = u16> + '_ {
         let overridden = self.services.iter().position(|s| s.kind == "api");
         let services = self.services.iter().enumerate().filter(move |(i, _)| Some(*i) != overridden).map(|(_, s)| &s.rest);

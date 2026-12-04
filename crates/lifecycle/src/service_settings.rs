@@ -1,10 +1,6 @@
-//! Write-ahead ownership of network settings, compared per whole service.
-//!
-//! A value is journaled as pending before it is written, and recorded as applied once the write
-//! succeeded and the service reads back holding it. A service holding the applied value or a
-//! pending one is ours; one another program changed is reported and not written while the
-//! settings are in place. A restore puts every journaled service back at its original, whatever
-//! it holds by then. Core replacement keeps settings.
+//! Write-ahead journal for network settings: values are journaled as pending before writing and
+//! confirmed as applied after readback. Externally modified services are left alone while active
+//! and restored to their originals on restore.
 
 use std::collections::BTreeSet;
 use std::fmt::Debug;
@@ -16,48 +12,35 @@ use serde_json::{Map, Value};
 
 use crate::supervisor::Overrides;
 
-/// A service's raw dictionary of one settings entity (platform keys such as `HTTPEnable`,
-/// `ServerAddresses`, `flags`). An empty map means the service has none of it.
 pub type Dict = Map<String, Value>;
 
 pub type StoreError = Box<dyn std::error::Error + Send + Sync>;
 
-/// One settings entity owned while the core runs.
 pub trait Setting: Send + 'static {
-    /// The settings entity's identifier.
     const ENTITY: &'static str;
-    /// What messages call it: `system proxy`.
     const LABEL: &'static str;
-    /// Keys compared and restored together.
+    /// Keys compared and restored atomically as a group.
     const GROUPS: &'static [&'static [&'static str]];
     type Spec: Clone + Debug + PartialEq + Serialize + DeserializeOwned + Send + 'static;
 
-    /// The dictionary with `spec` applied on top of `original`.
     fn apply(original: &Dict, spec: &Self::Spec) -> Dict;
-    /// The original with proxies pointing at our own port turned off.
+    /// Returns `original` with any proxy pointing at our own port disabled.
     fn restore_target(original: &Dict, spec: &Self::Spec) -> Dict;
-    /// What a core running with `overrides` needs in place while the switch is on.
     fn desired_settings(overrides: &Overrides) -> Self::Spec;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkService {
-    /// Platform service ID.
     pub id: String,
     pub name: String,
 }
 
-/// The OS network settings. One implementation per platform; tests use an in-memory one.
 pub trait SettingsStore {
-    /// Services covered by this store.
     fn services(&self) -> Result<Vec<NetworkService>, StoreError>;
-    /// `None` when the service no longer exists.
     fn read(&self, entity: &str, id: &str) -> Result<Option<Dict>, StoreError>;
-    /// Writes the dictionaries of the listed services.
     fn write(&mut self, entity: &str, changes: &[(String, Dict)]) -> Result<(), StoreError>;
 }
 
-/// Durable storage for the journal.
 pub trait JournalStore<Spec> {
     fn load(&self) -> Result<Option<Journal<Spec>>, StoreError>;
     fn save(&mut self, journal: &Journal<Spec>) -> Result<(), StoreError>;
@@ -96,8 +79,6 @@ pub enum Error {
     Unverified { label: &'static str, service: String },
 }
 
-/// Enabling failed: `error`, and how restoring what it may have written went (`None` when it
-/// failed before writing anything).
 #[derive(Debug, thiserror::Error)]
 #[error("{error}")]
 pub struct EnableError {
@@ -108,7 +89,6 @@ pub struct EnableError {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RestoreReport {
     pub restored: Vec<String>,
-    /// Services that disappeared; never recreated.
     pub missing_services: Vec<String>,
 }
 
@@ -135,10 +115,8 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
         self.store.read(T::ENTITY, id).map_err(Self::store_error)
     }
 
-    /// Takes over every service. One still in the journal (a restore of it failed) keeps its
-    /// original, whatever it holds now; the others are journaled from their settings now. Restores
-    /// everything if writing fails. The journal is kept even with no services, so services that
-    /// appear later are covered.
+    /// Keeps the original of any service left over from a failed restore, and retains the journal
+    /// even when no services exist so later ones are covered.
     pub fn enable(&mut self, spec: &T::Spec) -> Result<Vec<String>, EnableError> {
         let before_writing = |error| EnableError { error, rollback: None };
         let mut journal = self
@@ -163,9 +141,6 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
         Ok(journal.entries.iter().map(|e| e.service_name.clone()).collect())
     }
 
-    /// Journals the value of each `(service, value, dictionary)` as pending, writes the
-    /// dictionaries, and records a value as applied once the write succeeded and the service
-    /// reads back holding it.
     fn commit(&mut self, journal: &mut Journal<T::Spec>, changes: Vec<(String, Dict, Dict)>) -> Result<(), Error> {
         for (id, value, _) in &changes {
             let entry = entry(journal, id);
@@ -202,9 +177,6 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
         Ok(())
     }
 
-    /// Writes the specification to the services still ours that do not have it applied and covers
-    /// new services; services another program changed are left as they are. Returns the services
-    /// ours and those changed by another program.
     pub fn reconcile(&mut self, spec: &T::Spec) -> Result<(Vec<String>, Vec<String>), Error> {
         let Some(mut journal) = self.journal.load().map_err(Self::journal_error)? else {
             return Ok((Vec::new(), Vec::new()));
@@ -246,13 +218,11 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
         Ok((applied, overwritten))
     }
 
-    /// A journal is left (or unreadable): settings of ours may be in place, and the next
-    /// [`restore`](Self::restore) has work to do.
+    /// Treats an unreadable journal as owning so restore still runs.
     pub fn owning(&self) -> bool {
         !matches!(self.journal.load(), Ok(None))
     }
 
-    /// Takes over the services not in the journal, their originals journaled first.
     fn add_services(&mut self, journal: &mut Journal<T::Spec>) -> Result<(), Error> {
         let known: BTreeSet<String> = journal.entries.iter().map(|e| e.service_id.clone()).collect();
         let mut changes = Vec::new();
@@ -273,12 +243,8 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
         self.commit(journal, changes)
     }
 
-    /// Puts every journaled service back at its original, also one another program changed; groups
-    /// never written keep what they hold now. The original is journaled as pending before it is
-    /// written, and a service holding a pending original is written again. A service leaves the
-    /// journal once it is gone, back at its original without a write pending, or restored and read
-    /// back; the others stay for the next restore, and the journal goes once none is left.
-    /// Idempotent; a no-op without a journal.
+    /// Restores every journaled service (even if modified externally); untouched groups keep their
+    /// current values. Services with a pending write are rewritten even if readback matches.
     pub fn restore(&mut self) -> Result<RestoreReport, Error> {
         let Some(mut journal) = self.journal.load().map_err(Self::journal_error)? else {
             return Ok(RestoreReport::default());
@@ -350,22 +316,18 @@ fn value<T: Setting>(entry: &mut JournalEntry, current: &Dict, spec: &T::Spec) -
     T::apply(&entry.original, spec)
 }
 
-/// Sets `groups` to what `current` holds in the original, the applied value and each pending one.
 fn rebase(entry: &mut JournalEntry, current: &Dict, groups: &[&[&str]]) {
     for dict in std::iter::once(&mut entry.original).chain(std::iter::once(&mut entry.applied)).chain(&mut entry.pending) {
         *dict = overlay(dict, current, groups.iter().copied());
     }
 }
 
-/// `current` with `value` in the groups the entry touches and those where `value` differs from the
-/// original; other groups keep what they hold now.
 fn target<T: Setting>(entry: &JournalEntry, current: &Dict, value: &Dict) -> Dict {
     let touched: Vec<_> = touched::<T>(entry).collect();
     let groups = T::GROUPS.iter().copied().filter(|keys| touched.contains(keys) || group(value, keys) != group(&entry.original, keys));
     overlay(current, value, groups)
 }
 
-/// Overlays the selected groups, removing keys absent from `src`.
 fn overlay<'a>(current: &Dict, src: &Dict, groups: impl IntoIterator<Item = &'a [&'a str]>) -> Dict {
     let mut target = current.clone();
     for keys in groups {
@@ -383,7 +345,6 @@ fn entry<'a, Spec>(journal: &'a mut Journal<Spec>, id: &str) -> &'a mut JournalE
     journal.entries.iter_mut().find(|e| e.service_id == id).expect("journaled service")
 }
 
-/// The groups the applied value or a pending one changes from the original.
 fn touched<T: Setting>(entry: &JournalEntry) -> impl Iterator<Item = &'static [&'static str]> + '_ {
     T::GROUPS.iter().copied().filter(move |keys| {
         let original = group(&entry.original, keys);
@@ -391,12 +352,10 @@ fn touched<T: Setting>(entry: &JournalEntry) -> impl Iterator<Item = &'static [&
     })
 }
 
-/// Whether `current` holds `value` in every group the entry touches.
 fn holds<T: Setting>(entry: &JournalEntry, value: &Dict, current: &Dict) -> bool {
     touched::<T>(entry).all(|keys| group(current, keys) == group(value, keys))
 }
 
-/// Whether `current` holds the applied value or a pending one.
 fn ours<T: Setting>(entry: &JournalEntry, current: &Dict) -> bool {
     std::iter::once(&entry.applied).chain(&entry.pending).any(|value| holds::<T>(entry, value, current))
 }

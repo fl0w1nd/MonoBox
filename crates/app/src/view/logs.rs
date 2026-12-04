@@ -1,10 +1,3 @@
-//! The log tab: the core's log as it streams in, filtered by level, text and connection, with
-//! pause, selection, copy, export and clear.
-//!
-//! The rows are a GPUI `list`: only the rows in view are laid out, new lines are spliced onto the
-//! end and lines the core dropped are spliced off the front, and the list follows the end while
-//! it is scrolled there.
-
 use std::collections::VecDeque;
 use std::ops::{Range, RangeInclusive};
 use std::rc::Rc;
@@ -36,7 +29,6 @@ use crate::model::Model;
 
 gpui_kit::actions!(logs, [CopySelection, SelectAll, Deselect, FocusSearch]);
 
-/// The rows' key context, for the shortcuts that act on the selection.
 const LIST_CONTEXT: &str = "LogList";
 const PAGE_CONTEXT: &str = "Logs";
 
@@ -49,7 +41,6 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
-/// The level menu: what is shown at and above each choice. `None` follows the profile.
 const LEVELS: [(Option<Level>, &str, &str); 6] = [
     (None, "默认", ""),
     (Some(Level::Error), "错误", "仅错误"),
@@ -62,8 +53,6 @@ const LEVELS: [(Option<Level>, &str, &str); 6] = [
 const FONT_SIZE: f32 = 12.;
 const LINE_HEIGHT: f32 = 18.;
 const ROW_PADDING: f32 = 1.;
-/// A one-line row; rows not laid out yet count as this tall, so the scrollbar has a fair length
-/// from the first frame.
 const ROW_HEIGHT: f32 = LINE_HEIGHT + 2. * ROW_PADDING;
 const TIME_WIDTH: f32 = 60.;
 const LEVEL_WIDTH: f32 = 40.;
@@ -71,40 +60,28 @@ const LEVEL_WIDTH: f32 = 40.;
 /// busy core does not keep the window redrawing every frame.
 const REDRAW_EVERY: Duration = Duration::from_millis(33);
 
-/// What the user set on the page, kept when the page is made again for another core session.
 pub(super) struct Carry {
     level: Option<Level>,
     search: Entity<InputState>,
     wrap: bool,
 }
 
-/// The log of one core session: made again when the session changes, so that the selection,
-/// the pause and what the controls act on stay with that session.
 pub struct LogsView {
     model: Entity<Model>,
     session: Option<SessionId>,
     logs: watch::Receiver<Logs>,
-    /// `None`: the profile's level.
     level: Option<Level>,
-    /// Only this connection's lines.
     conn: Option<u32>,
     search: Entity<InputState>,
     paused: bool,
     wrap: bool,
-    /// The core's lines as of the last sync; frozen while paused.
     source: VecDeque<Arc<Line>>,
-    /// The (epoch, version) of the log `source` mirrors.
     synced: Option<(u64, u64)>,
-    /// Lines the core logged since pausing.
     held: u64,
-    /// What `rows` was filtered with.
     filter: Option<(Level, Option<u32>, Query)>,
     rows: Rc<Vec<Arc<Line>>>,
     list: ListState,
-    /// Rows added below while the list was not following the end.
     unseen: usize,
-    /// Where the selection started and where it ends, as line numbers (`seq`); it survives
-    /// filtering and new lines.
     selection: Option<(u64, u64)>,
     dragging: bool,
     focus: FocusHandle,
@@ -120,7 +97,6 @@ impl LogsView {
             search: cx.new(|cx| InputState::new(window, cx).placeholder("搜索日志").clean_on_escape()),
             wrap: true,
         });
-        // Held by the page: the search box outlives it.
         let search_changes = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -175,7 +151,6 @@ impl LogsView {
         }
     }
 
-    /// The core session the page shows.
     pub fn session(&self) -> Option<SessionId> {
         self.session
     }
@@ -184,23 +159,18 @@ impl LogsView {
         Carry { level: self.level, search: self.search.clone(), wrap: self.wrap }
     }
 
-    /// The level the page's session's profile sets.
     fn configured_level(&self) -> Option<Level> {
         let logs = self.logs.borrow();
         logs.configured_level.filter(|_| logs.session == self.session)
     }
 
-    /// The lowest level shown.
     fn threshold(&self) -> Level {
         self.level.or(self.configured_level()).unwrap_or(Level::Trace)
     }
 
-    /// Brings `source` up to the core's log, unless paused. Returns the lines added, or `None`
-    /// when the log started over and everything must be rebuilt.
     fn sync(&mut self) -> Option<Vec<Arc<Line>>> {
         let logs = self.logs.borrow();
         if logs.session != self.session {
-            // Another session's log: none of it is shown here.
             drop(logs);
             let shown = self.synced.take().is_some() || !self.source.is_empty();
             self.source.clear();
@@ -208,7 +178,6 @@ impl LogsView {
         }
         let key = (logs.epoch, logs.version);
         if self.synced.is_none_or(|(epoch, _)| epoch != logs.epoch) {
-            // Cleared, resent by the core, or another core: start over, and stop holding.
             self.source = logs.lines().iter().cloned().collect();
             self.synced = Some(key);
             self.paused = false;
@@ -234,7 +203,6 @@ impl LogsView {
         let fresh: Vec<Arc<Line>> = logs.lines().range(start..).cloned().collect();
         self.synced = Some(key);
         drop(logs);
-        // What the core let go of goes here too.
         while self.source.front().is_some_and(|l| front.is_none_or(|front| l.seq < front)) {
             self.source.pop_front();
         }
@@ -242,7 +210,6 @@ impl LogsView {
         Some(fresh)
     }
 
-    /// Keeps `rows` and the list in step with `source` and the filter.
     fn refresh(&mut self, cx: &App) {
         let query = Query::parse(&self.search.read(cx).value());
         let key = (self.threshold(), self.conn, query);
@@ -262,7 +229,6 @@ impl LogsView {
         self.list.reset(self.rows.len());
         self.estimate_heights();
         self.unseen = 0;
-        // Keep the selected line in view if it is still there; otherwise the latest.
         let anchor = self.selection.and_then(|(_, head)| self.rows.iter().position(|l| l.seq == head));
         match anchor {
             Some(ix) => {
@@ -311,7 +277,6 @@ impl LogsView {
         }
     }
 
-    /// The connection of the one selected line.
     fn selected_conn(&self) -> Option<u32> {
         let (a, b) = self.selection?;
         if a != b {
@@ -330,7 +295,6 @@ impl LogsView {
         cx.notify();
     }
 
-    /// Right-click: a line outside the selection becomes the selection, as in Finder.
     fn press_secondary(&mut self, seq: u64, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         if !self.selected_range().is_some_and(|r| r.contains(&seq)) {
@@ -349,13 +313,11 @@ impl LogsView {
         }
     }
 
-    /// When the page's session's core started.
     fn started_at(&self, cx: &App) -> Option<i64> {
         let runtime = &self.model.read(cx).runtime;
         runtime.started_at.filter(|_| runtime.session == self.session)
     }
 
-    /// The selected lines, or every line shown when none is selected.
     fn copy(&mut self, cx: &mut Context<Self>) {
         let mut lines = self.selected_rows();
         if lines.is_empty() {
@@ -369,7 +331,6 @@ impl LogsView {
         widgets::copy("log-copy", text, cx);
     }
 
-    /// Every line the core kept, whatever the filters and the pause, to a file the user picks.
     fn export(&mut self, cx: &mut Context<Self>) {
         let lines: Vec<_> = {
             let logs = self.logs.borrow();
@@ -405,7 +366,6 @@ impl LogsView {
         self.paused = paused;
         self.held = 0;
         if !paused {
-            // Back to the latest, following again.
             self.list.set_follow_mode(FollowMode::Tail);
             self.unseen = 0;
         }
@@ -500,7 +460,6 @@ impl LogsView {
             .tooltip(if self.wrap { "自动换行：开" } else { "自动换行：关" })
             .on_click(cx.listener(|this, _, _, cx| {
                 this.wrap = !this.wrap;
-                // Heights change with the wrapping.
                 this.list.remeasure();
                 cx.notify();
             }));
@@ -549,7 +508,6 @@ impl LogsView {
             } else {
                 (widgets::dot(theme.border), "已停止跟随".to_owned())
             };
-            // A fixed slot: the live dot's halo is wider than the others.
             h_flex()
                 .gap_2()
                 .child(h_flex().w(px(12.)).flex_shrink_0().justify_center().child(dot))
@@ -562,7 +520,6 @@ impl LogsView {
             counts.push_str(&format!(" · 已选 {} 行", count(selected)));
         }
 
-        // Warnings and errors among all lines; a click shows just those.
         let (warnings, errors) = self.source.iter().fold((0, 0), |(w, e), l| match l.level {
             Level::Warn => (w + 1, e),
             Level::Error | Level::Fatal => (w, e + 1),
@@ -659,7 +616,6 @@ impl LogsView {
                 menu.separator().menu("全选", Box::new(SelectAll))
             });
 
-        // Back to the latest, when scrolled away from it.
         let away = !self.list.is_following_tail() && self.list.max_offset_for_scrollbar().y > px(0.);
         let label = if self.unseen > 0 { format!("{} 条新日志", count(self.unseen)) } else { "回到最新".into() };
         let jump = h_flex()
@@ -720,12 +676,10 @@ impl LogsView {
     }
 }
 
-/// Whether a line passes the filter: level, connection, words.
 fn shows(line: &Line, (level, conn, query): &(Level, Option<u32>, Query)) -> bool {
     line.level >= *level && conn.is_none_or(|id| line.conn.as_ref().is_some_and(|c| c.id == id)) && query.matches(&line.text)
 }
 
-/// What every row needs, taken once per frame.
 struct RowStyle {
     query: Query,
     selected: Option<RangeInclusive<u64>>,
@@ -816,7 +770,6 @@ fn row(line: &Arc<Line>, style: &RowStyle, view: &WeakEntity<LogsView>) -> AnyEl
                 drag.update(cx, |this, cx| this.drag_to(seq, cx)).ok();
             }
         })
-        // A bar down the left edge, so a warning or an error stops the eye while scrolling.
         .children(alert.map(|color| div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(color)))
         .child(div().w(px(TIME_WIDTH)).flex_shrink_0().text_color(style.muted).child(time))
         .child(
@@ -838,8 +791,6 @@ fn row(line: &Arc<Line>, style: &RowStyle, view: &WeakEntity<LogsView>) -> AnyEl
         .into_any_element()
 }
 
-/// The connection's number in its color, its bracket and the tag quieter, and the search words
-/// marked, as non-overlapping runs.
 fn highlights(line: &Line, style: &RowStyle, quiet: bool) -> Vec<(Range<usize>, HighlightStyle)> {
     let quieter = HighlightStyle { color: Some(style.muted), ..Default::default() };
     let mut base: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
@@ -857,7 +808,6 @@ fn highlights(line: &Line, style: &RowStyle, quiet: bool) -> Vec<(Range<usize>, 
     if marks.is_empty() {
         return base;
     }
-    // Split at every edge; each piece takes its base style and, inside a word, the mark.
     let mut edges: Vec<usize> = base.iter().map(|(r, _)| r).chain(&marks).flat_map(|r| [r.start, r.end]).collect();
     edges.sort_unstable();
     edges.dedup();
@@ -881,7 +831,6 @@ fn highlights(line: &Line, style: &RowStyle, quiet: bool) -> Vec<(Range<usize>, 
         .collect()
 }
 
-/// An xterm 256-color index as RGB.
 fn xterm(index: u8) -> Rgba {
     const BASIC: [u32; 16] = [
         0x000000, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5, 0x666666, 0xf14c4c, 0x23d18b, 0xf5f543,
@@ -902,7 +851,6 @@ fn xterm(index: u8) -> Rgba {
     gpui_kit::rgb(rgb)
 }
 
-/// The color, lightened or darkened just enough to read on `background` (WCAG 4.5:1).
 fn readable(color: Rgba, background: Hsla) -> Hsla {
     let background = Rgba::from(background);
     let luminance = |c: Rgba| {
@@ -935,7 +883,6 @@ fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
     Rgba { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: 1. }.into()
 }
 
-/// `12,345`.
 fn count(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
@@ -957,7 +904,6 @@ impl Focusable for LogsView {
 impl Render for LogsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh(cx);
-        // The list holds the focus; the card's edge shows it, as on the connections page.
         let focus_visible = self.focus.is_focused(window) && window.last_input_was_keyboard();
         let m = self.model.read(cx);
         let running = (m.runtime.session == self.session && m.runtime.sampled) || !self.source.is_empty();

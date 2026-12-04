@@ -1,13 +1,10 @@
-//! Inbounds: `set_system_proxy` is removed, since the system proxy and its journal are kept
-//! outside the core (by helperd on macOS, by the GUI on Windows); the inbound the system proxy
-//! points at is added (a mixed inbound on the bound proxy port). Tun inbounds are the `tun` rule's.
+//! Strips `set_system_proxy` (managed outside the core) and adds the mixed system-proxy inbound.
 
 use serde_json::Map;
 
 use super::{Context, Report, Rewrite, free_tag, listen};
 use crate::{Config, Inbound, Overrides};
 
-/// Tag of the inbound added for the system proxy; suffixed when the profile uses it.
 const SYSTEM_PROXY_TAG: &str = "system-proxy";
 
 pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {

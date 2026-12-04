@@ -11,7 +11,6 @@ use super::check::Checker;
 use super::{Model, NewKind, NewProfile, RemoteSettings, blocking};
 
 impl Model {
-    /// After the profiles changed on disk, whether or not the change succeeded.
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
         self.list = self.profiles.list();
         self.publish_config();
@@ -26,7 +25,6 @@ impl Model {
         self.list.iter().find(|p| p.id == id)
     }
 
-    /// The profile a switch starts the core with.
     pub fn selected_profile_id(&self) -> ProfileId {
         self.profiles.selected_profile_id(&self.settings)
     }
@@ -35,26 +33,18 @@ impl Model {
         self.profile(self.selected_profile_id())
     }
 
-    /// The profile the core runs, as helperd publishes it; `None` without a process. While a
-    /// replacement is checked, still the old process's.
     pub fn running_profile_id(&self) -> Option<ProfileId> {
         self.status()?.profile_id.parse().ok()
     }
 
-    /// The profile the overview's profile card shows: the one the core runs while it is running,
-    /// whose data the card shows; otherwise the selected one, which the core is started with.
     pub fn card_profile(&self) -> Option<&Profile> {
         if self.core_state() == Some(CoreState::Running) { self.profile(self.running_profile_id()?) } else { self.selected_profile() }
     }
 
-    /// Whether `id` cannot be removed: the core runs it, or it is selected while a core is up or
-    /// on its way.
     pub fn in_use(&self, id: ProfileId) -> bool {
         self.profiles.in_use(id, &self.settings, self.running_profile_id(), self.is_starting_or_running())
     }
 
-    /// Publishes the selected profile's content with the overrides, for helperd to run while a
-    /// switch is on.
     fn publish_config(&mut self) {
         match self.profiles.run_config(&self.settings) {
             Ok(run) => self.helper.publish_config(run),
@@ -62,9 +52,6 @@ impl Model {
         }
     }
 
-    /// Makes `change` to the settings once it is saved; a failed save is shown and changes
-    /// nothing. While the settings file could not be read, a change is not saved over it: the
-    /// reading error is shown and nothing changes. Whether the settings changed.
     pub(super) fn update_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) -> bool {
         if let Some(error) = self.settings_error.clone() {
             let mut changed = self.settings.clone();
@@ -89,14 +76,12 @@ impl Model {
         }
     }
 
-    /// Picks the profile a switch runs; a running core switches to it.
     pub fn switch_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         if self.update_settings(|s| s.selected_profile_id = Some(id), cx) {
             self.refresh_preview(cx);
         }
     }
 
-    /// Asks for JSON files and imports each as a local profile.
     pub fn import(&mut self, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -116,8 +101,6 @@ impl Model {
         .detach();
     }
 
-    /// Imports files (picked, or dropped on the window) as local profiles, in order, once they
-    /// are read and checked on a background thread; the selected profile stays as it is.
     pub fn import_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let read = blocking(move || paths.into_iter().map(|path| (app_state::profiles::read_import(&path), path)).collect::<Vec<_>>());
         cx.spawn(async move |this, cx| {
@@ -141,8 +124,6 @@ impl Model {
         .detach();
     }
 
-    /// Creates a profile; a remote one is downloaded first and not created if that fails. The
-    /// selected profile stays as it is. Resolves with what went wrong, for the dialog to show.
     pub fn create(&mut self, request: NewProfile, cx: &mut Context<Self>) -> Task<Result<ProfileId, Error>> {
         let name = request.name.trim().to_owned();
         let check = self.checker();
@@ -200,8 +181,6 @@ impl Model {
         Ok(id)
     }
 
-    /// Renames a profile and changes its remote settings. A new URL is downloaded first and
-    /// nothing changes if that fails. Resolves with what went wrong, for the dialog to show.
     pub fn edit(&mut self, id: ProfileId, name: String, remote: Option<RemoteSettings>, cx: &mut Context<Self>) -> Task<Result<(), Error>> {
         let old = self.profile(id).and_then(Profile::remote).cloned();
         let (Some(old), Some(settings)) = (old, remote) else {
@@ -245,8 +224,6 @@ impl Model {
         self.profiles.read(id).map_err(Error::from)
     }
 
-    /// Checks and saves a local profile's content; a running core is replaced when it is the
-    /// selected one.
     pub fn save_content(&mut self, id: ProfileId, content: String, cx: &mut Context<Self>) -> Task<Result<(), Error>> {
         let check = self.checker();
         cx.spawn(async move |this, cx| {
@@ -263,21 +240,14 @@ impl Model {
         })
     }
 
-    /// Checks content the way a start would, sharing the permits of every `sing-box check`.
     pub(super) fn checker(&self) -> Checker {
         Checker { bundled: self.bundled.clone(), permits: Arc::clone(&self.check_permits) }
     }
 
-    /// The running core's own proxy, for downloads while its process is up; otherwise the
-    /// downloader connects directly.
     fn download_proxy(&self) -> Option<String> {
         self.running_overrides().map(|o| format!("http://127.0.0.1:{}", o.proxy_port))
     }
 
-    /// Downloads a remote profile again. `manual` reports a failure as a toast; an automatic
-    /// update only records a failure, shown on its row. The update is cancelled when the profile's
-    /// URL changes or the profile is removed. Its content is stored first; the update time and
-    /// subscription follow in the index, whose save failure is reported on its own.
     pub fn update_remote(&mut self, id: ProfileId, manual: bool, cx: &mut Context<Self>) {
         let Some(remote) = self.profile(id).and_then(Profile::remote).cloned() else { return };
         if self.updates.is_updating(id) {
@@ -326,7 +296,6 @@ impl Model {
         cx.notify();
     }
 
-    /// Updates every remote profile.
     pub fn update_all(&mut self, cx: &mut Context<Self>) {
         let ids: Vec<_> = self.list.iter().filter(|p| p.remote().is_some()).map(|p| p.id).collect();
         for id in ids {
@@ -334,7 +303,6 @@ impl Model {
         }
     }
 
-    /// Every minute, the remote profiles whose interval has passed update themselves.
     pub(super) fn schedule_updates(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             // Give the helper connection a moment, so a download can use the running core.
@@ -367,9 +335,6 @@ impl Model {
         .detach();
     }
 
-    /// Requests each remote provider the profile's content names, as the core would, and keeps
-    /// what their `subscription-userinfo` reports. Runs whether or not the core does; a profile
-    /// without remote providers has no results.
     pub(super) fn probe_providers(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         let providers = self.profiles.read(id).ok().and_then(|text| remote::remote_providers(&text).ok()).unwrap_or_default();
         let round = self.provider_usages.start(id, &providers);
@@ -394,7 +359,6 @@ impl Model {
         .detach();
     }
 
-    /// Copies a profile into a new local one, right after it; the selected profile stays as it is.
     pub fn duplicate(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         match self.profiles.duplicate(id) {
             Ok(copy) => self.probe_providers(copy, cx),
@@ -423,8 +387,6 @@ impl Model {
         cx.notify();
     }
 
-    /// Saves a profile's content, as it is when asked, to a file the user picks. The write runs on
-    /// a background thread, one export after another.
     pub fn export(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         let (Some(profile), Ok(content)) = (self.profile(id), self.profiles.read(id)) else { return };
         let path = cx.prompt_for_new_path(&paths::downloads(), Some(&format!("{}.json", profile.name)));
@@ -455,7 +417,6 @@ impl Model {
         .detach();
     }
 
-    /// Shows a profile's file in Finder or Explorer.
     pub fn reveal_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         if id == DEFAULT_ID {
             return;
@@ -475,7 +436,6 @@ impl Model {
         cx.write_to_clipboard(ClipboardItem::new_string(url));
     }
 
-    /// Opens a directory in Finder or Explorer.
     pub fn open_dir(&mut self, dir: std::path::PathBuf, cx: &mut Context<Self>) {
         match paths::open(&dir) {
             // Reaped off the UI thread; `open` returns once Finder has the request.

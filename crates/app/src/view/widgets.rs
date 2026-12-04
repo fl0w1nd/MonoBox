@@ -1,5 +1,3 @@
-//! Building blocks shared by the pages: cards, badges, metrics, status pills, charts.
-
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -23,13 +21,11 @@ use gpui_kit::{
 
 use crate::assets::AppIcon;
 
-/// A quick spring with a little give, shared by navigation and selection.
 pub fn ui_spring() -> SpringConfig {
     let frequency = std::f32::consts::TAU / 0.32;
     SpringConfig::new(frequency * frequency, 2. * 0.86 * frequency, 1.)
 }
 
-/// Small secondary actions share the same ink and pointer feedback.
 pub fn quiet_button(id: impl Into<ElementId>, cx: &App) -> Button {
     let theme = gpui_kit::component::ActiveTheme::theme(cx);
     Button::new(id)
@@ -41,7 +37,6 @@ pub fn quiet_button(id: impl Into<ElementId>, cx: &App) -> Button {
             .active(control_press(theme)))
 }
 
-/// The Windows caption uses native hit testing for dragging and window controls.
 pub fn windows_title_bar(events: Option<gpui_kit::AnyElement>, window: &Window, cx: &App) -> impl IntoElement {
     use gpui_kit::WindowControlArea;
     use gpui_kit::component::ActiveTheme;
@@ -85,7 +80,6 @@ pub fn windows_title_bar(events: Option<gpui_kit::AnyElement>, window: &Window, 
         }))
 }
 
-/// A raised, bordered push button for secondary actions in cards and dialogs.
 pub fn action_button(id: impl Into<ElementId>, cx: &App) -> Button {
     let theme = gpui_kit::component::ActiveTheme::theme(cx);
     Button::new(id)
@@ -96,12 +90,10 @@ pub fn action_button(id: impl Into<ElementId>, cx: &App) -> Button {
         .shadow(raised_shadow(theme))
 }
 
-/// An [`action_button`] for a card's or a section's title line: 26px high.
 pub fn compact_button(id: impl Into<ElementId>, cx: &App) -> Button {
     action_button(id, cx).xsmall().h(px(26.)).px_2()
 }
 
-/// The copy button pressed last, until [`COPIED_FOR`] has passed since the press.
 #[derive(Default)]
 struct Copied {
     key: Option<SharedString>,
@@ -110,11 +102,8 @@ struct Copied {
 
 impl Global for Copied {}
 
-/// How long a copy button shows a check after its press.
 const COPIED_FOR: std::time::Duration = std::time::Duration::from_millis(1200);
 
-/// Puts `text` on the clipboard and marks the copy button `key` as just pressed: [`copy_icon`]
-/// gives it a check for [`COPIED_FOR`], or until another copy.
 pub fn copy(key: impl Into<SharedString>, text: impl Into<String>, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
     let copied = cx.default_global::<Copied>();
@@ -135,7 +124,6 @@ pub fn copy(key: impl Into<SharedString>, text: impl Into<String>, cx: &mut App)
     .detach();
 }
 
-/// A check in the success color while `key` is marked by [`copy`], else the copy icon.
 pub fn copy_icon(key: &str, cx: &App) -> Icon {
     if cx.try_global::<Copied>().and_then(|copied| copied.key.as_deref()) == Some(key) {
         let theme = gpui_kit::component::ActiveTheme::theme(cx);
@@ -145,8 +133,6 @@ pub fn copy_icon(key: &str, cx: &App) -> Icon {
     }
 }
 
-/// A small [`quiet_button`] that [`copy`]s `text`. `key` is its element id and its mark, so it is
-/// unique among the copy buttons on screen. The click stops at the button.
 pub fn copy_button(key: impl Into<SharedString>, text: impl Into<SharedString>, cx: &App) -> Button {
     let (key, text) = (key.into(), text.into());
     quiet_button(key.clone(), cx).xsmall().icon(copy_icon(&key, cx)).on_click(move |_, _, cx| {
@@ -170,7 +156,6 @@ impl RaisedButton for Button {
     }
 }
 
-/// A primary filled button with matching height, rounding, and subtle elevation.
 pub fn primary_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .small()
@@ -181,7 +166,6 @@ pub fn primary_button(id: impl Into<ElementId>) -> Button {
         .shadow(vec![BoxShadow::new(px(0.), px(1.), sky_color().opacity(0.22)).blur_radius(px(2.))])
 }
 
-/// A restrained destructive button for in-page actions: soft red fill, red border, red ink.
 pub fn danger_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .small()
@@ -192,10 +176,8 @@ pub fn danger_button(id: impl Into<ElementId>) -> Button {
         .rounded(px(CONTROL_RADIUS))
 }
 
-/// A recessed 29px text field for settings cards and dialogs.
-///
-/// Note: `Input::h()` in `gpui-component` only applies to multi-line inputs, so single-line
-/// height must be set through `Styled::style().size.height`.
+/// `Input::h()` in `gpui-component` only applies to multi-line inputs, so single-line height
+/// must be set through `Styled::style().size.height`.
 pub fn text_input(state: &Entity<InputState>, cx: &App) -> Input {
     let theme = gpui_kit::component::ActiveTheme::theme(cx);
     let mut input = Input::new(state)
@@ -208,7 +190,6 @@ pub fn text_input(state: &Entity<InputState>, cx: &App) -> Input {
     input
 }
 
-/// A 29px search field that lines up with segmented controls and capsules in page toolbars.
 pub fn toolbar_search(state: &Entity<InputState>, cx: &App) -> Input {
     let theme = gpui_kit::component::ActiveTheme::theme(cx);
     let mut input = Input::new(state)
@@ -226,7 +207,6 @@ pub fn toolbar_search(state: &Entity<InputState>, cx: &App) -> Input {
 
 type SegmentHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 
-/// A segmented picker: a recessed track and a raised selection that slides between the labels.
 #[derive(IntoElement)]
 pub struct Segmented {
     id: ElementId,
@@ -256,19 +236,16 @@ impl Segmented {
         }
     }
 
-    /// 24px tall with squared corners and smaller labels, for a card's header.
     pub fn compact(mut self) -> Self {
         self.compact = true;
         self
     }
 
-    /// 29px tall with [`CONTROL_RADIUS`] corners, matching adjacent fields and push buttons.
     pub fn squared(mut self) -> Self {
         self.squared = true;
         self
     }
 
-    /// Dimmed, out of the tab order, and deaf to the pointer and the keys.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -295,7 +272,6 @@ impl RenderOnce for Segmented {
         let font = window.text_style().font();
         let mut medium_font = font.clone();
         medium_font.weight = FontWeight::MEDIUM;
-        // Height, inset inside the 1px edge, label size and side padding, outer rounding.
         let (height, inset, text, padding, outer) = if self.compact {
             (24., 1., 11., 20., CONTROL_RADIUS)
         } else if self.squared {
@@ -392,73 +368,58 @@ impl RenderOnce for Segmented {
     }
 }
 
-/// Download everywhere: readouts, curves, bars.
 pub fn down_color() -> Hsla {
     gpui_kit::rgb(0x2563eb).into()
 }
 
-/// Upload everywhere.
 pub fn up_color() -> Hsla {
     gpui_kit::rgb(0x4f46e5).into()
 }
 
-/// The outlet and starting the core.
 pub fn sky_color() -> Hsla {
     gpui_kit::rgb(0x0284c7).into()
 }
 
-/// The lit top of the accent's gradients, and an on switch.
 pub fn sky_top() -> Hsla {
     gpui_kit::rgb(0x0ea5e9).into()
 }
 
-/// The accent under the pointer or pressed.
 pub fn sky_pressed() -> Hsla {
     gpui_kit::rgb(0x0369a1).into()
 }
 
-/// Connection counts.
 pub fn teal_color() -> Hsla {
     gpui_kit::rgb(0x0d9488).into()
 }
 
-/// The core's own resources.
 pub fn amber_color() -> Hsla {
     gpui_kit::rgb(0xd97706).into()
 }
 
-/// The local proxy.
 pub fn inbound_color() -> Hsla {
     gpui_kit::rgb(0x059669).into()
 }
 
-/// The window under the cards, sidebar included: one flat surface, so the sidebar is not a separate
-/// panel.
 pub fn window_background(theme: &Theme) -> Hsla {
     if theme.is_dark() { gpui_kit::rgb(0x121418).into() } else { gpui_kit::rgb(0xeff1f5).into() }
 }
 
-/// The current sidebar entry: a step darker than the window, in the same hue.
 pub fn sidebar_selection(theme: &Theme) -> Hsla {
     if theme.is_dark() { gpui_kit::white().opacity(0.09) } else { gpui_kit::rgb(0xdfe4ec).into() }
 }
 
-/// The grey of a recessed slot, a field or a tile inside a white card.
 pub fn node_background(theme: &Theme) -> Hsla {
     if theme.is_dark() { gpui_kit::white().opacity(0.045) } else { gpui_kit::rgb(0xf4f6f9).into() }
 }
 
-/// A one-pixel rule between rows.
 pub fn hairline(theme: &Theme) -> Hsla {
     if theme.is_dark() { gpui_kit::white().opacity(0.07) } else { Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(0.055) }
 }
 
-/// The crisp 1px outer edge of a card on the window surface.
 pub fn card_border(theme: &Theme) -> Hsla {
     if theme.is_dark() { gpui_kit::white().opacity(0.075) } else { gpui_kit::rgb(0xe2e7ef).into() }
 }
 
-/// The soft ambient shadow of a card.
 pub fn card_shadow(theme: &Theme) -> Vec<BoxShadow> {
     if theme.is_dark() {
         vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.22)).blur_radius(px(4.))]
@@ -467,22 +428,18 @@ pub fn card_shadow(theme: &Theme) -> Vec<BoxShadow> {
     }
 }
 
-/// The outer edge of a raised push button or picker trigger.
 pub fn control_border(theme: &Theme) -> Hsla {
     if theme.is_dark() { gpui_kit::white().opacity(0.13) } else { gpui_kit::rgb(0xd5dce6).into() }
 }
 
-/// The outer edge of a raised control under the pointer.
 pub fn control_border_hover(theme: &Theme) -> Hsla {
     if theme.is_dark() { gpui_kit::white().opacity(0.20) } else { gpui_kit::rgb(0xc3ccd9).into() }
 }
 
-/// The subtle edge of a recessed input or readout slot.
 pub fn recessed_border(theme: &Theme) -> Hsla {
     if theme.is_dark() { gpui_kit::white().opacity(0.085) } else { gpui_kit::rgb(0xe2e7ee).into() }
 }
 
-/// Top-lit gradient surface for raised push buttons and picker triggers.
 pub fn raised_background(theme: &Theme) -> Background {
     if theme.is_dark() {
         linear_gradient(180., linear_color_stop(gpui_kit::rgb(0x252932), 0.), linear_color_stop(gpui_kit::rgb(0x20242c), 1.))
@@ -491,12 +448,10 @@ pub fn raised_background(theme: &Theme) -> Background {
     }
 }
 
-/// Hover fill for raised controls.
 pub fn raised_hover(theme: &Theme) -> Hsla {
     if theme.is_dark() { gpui_kit::rgb(0x2a2f3a).into() } else { gpui_kit::rgb(0xf4f6f9).into() }
 }
 
-/// Subtle 1px drop shadow under raised controls.
 pub fn raised_shadow(theme: &Theme) -> Vec<BoxShadow> {
     if theme.is_dark() {
         vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.22)).blur_radius(px(2.))]
@@ -505,13 +460,10 @@ pub fn raised_shadow(theme: &Theme) -> Vec<BoxShadow> {
     }
 }
 
-/// The shadow of a floating surface (menus, lists, toasts): a one-pixel ring and a soft drop.
 pub fn popover_shadow(theme: &Theme) -> Vec<BoxShadow> {
     fading_popover_shadow(hairline(theme), 1.)
 }
 
-/// [`popover_shadow`] at `strength` of its full ink, with the ring taken as a color, for a surface
-/// fading in where no theme is at hand.
 pub fn fading_popover_shadow(ring: Hsla, strength: f32) -> Vec<BoxShadow> {
     vec![
         BoxShadow::new(px(0.), px(0.), ring.opacity(strength)).spread_radius(px(1.)),
@@ -519,14 +471,10 @@ pub fn fading_popover_shadow(ring: Hsla, strength: f32) -> Vec<BoxShadow> {
     ]
 }
 
-/// The keyboard focus mark of a control the app draws itself, as the components draw theirs: a
-/// band of `ring` at half strength 3px wide around the control, outside its layout.
 pub fn focus_halo(ring: Hsla) -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), px(0.), ring.opacity(0.5)).spread_radius(px(3.))]
 }
 
-/// A drawn clickable element in the Tab order. Focused from the keyboard, it shows the focus
-/// halo, or as a row the pointer fill with a ring inside its edge; Enter and Space click it.
 pub trait Pressable: InteractiveElement {
     fn pressable(self, theme: &Theme) -> Self {
         let ring = theme.ring;
@@ -542,13 +490,10 @@ pub trait Pressable: InteractiveElement {
 
 impl<E: InteractiveElement> Pressable for E {}
 
-/// The focus handles of a tab list, kept by its view. Only the picked tab is a Tab stop; the
-/// arrows move among the tabs (see [`tab_key`]).
 #[derive(Default)]
 pub struct TabFocus(RefCell<Vec<FocusHandle>>);
 
 impl TabFocus {
-    /// One handle for each of `count` tabs, `selected` the Tab stop.
     pub fn handles(&self, count: usize, selected: usize, cx: &App) -> Rc<[FocusHandle]> {
         let mut handles = self.0.borrow_mut();
         handles.resize_with(count, || cx.focus_handle());
@@ -556,8 +501,6 @@ impl TabFocus {
     }
 }
 
-/// The tab a key moves to from `index` of `count`: the arrows along the list, wrapping, and
-/// Home and End. A vertical list reads Up and Down, a horizontal one Left and Right.
 pub fn tab_key(key: &str, index: usize, count: usize, vertical: bool) -> Option<usize> {
     let (back, forth) = if vertical { ("up", "down") } else { ("left", "right") };
     match key {
@@ -570,36 +513,28 @@ pub fn tab_key(key: &str, index: usize, count: usize, vertical: bool) -> Option<
     }
 }
 
-/// The rounding and padding of a floating surface.
 pub const POPOVER_RADIUS: f32 = CARD_RADIUS;
 
-/// The fill of a floating list's row under the pointer or picked.
 pub fn menu_row_hover(theme: &Theme) -> Hsla {
     node_background(theme)
 }
 
-/// The fill of a small control under the pointer, drawn or quiet button.
 pub fn control_hover(theme: &Theme) -> Hsla {
     theme.foreground.opacity(0.065)
 }
 
-/// The fill of a small control pressed.
 pub fn control_press(theme: &Theme) -> Hsla {
     theme.foreground.opacity(0.11)
 }
 
-/// The fill of every other table row: half of the row under the pointer.
 pub fn row_stripe(theme: &Theme) -> Hsla {
     node_background(theme).opacity(0.5)
 }
 
-/// The fill of a picked table row.
 pub fn row_selection(theme: &Theme) -> Hsla {
     theme.primary.opacity(if theme.is_dark() { 0.22 } else { 0.1 })
 }
 
-/// A toolbar capsule that opens a menu: an icon, the current value and a chevron, raised like
-/// other triggers. Open, its edge takes the focus ring.
 pub fn menu_trigger(id: &'static str, name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedString>, open: bool, cx: &App) -> gpui_kit::Stateful<Div> {
     let theme = gpui_kit::component::ActiveTheme::theme(cx);
     let hover_bg = raised_hover(theme);
@@ -628,16 +563,11 @@ pub fn menu_trigger(id: &'static str, name: &'static str, icon: impl Into<Icon>,
         .child(div().text_color(theme.muted_foreground).child(Icon::new(AppIcon::CaretDown).size(px(11.))))
 }
 
-/// The rounding of a card.
 pub const CARD_RADIUS: f32 = 13.;
-/// The rounding of a tile inside a card, and of a row in a list or a floating list.
 pub const TILE_RADIUS: f32 = 9.;
-/// The rounding of a push button, field, picker or sidebar row.
 pub const CONTROL_RADIUS: f32 = 8.;
-/// The rounding of a word on a fill, and of the focus halo around a text trigger.
 pub const CHIP_RADIUS: f32 = 6.;
 
-/// Good, fair and bad, everywhere a state is told by color: switches, delays, quotas.
 pub fn good_color() -> Hsla {
     gpui_kit::rgb(0x10b981).into()
 }
@@ -650,7 +580,6 @@ pub fn bad_color() -> Hsla {
     gpui_kit::rgb(0xe5484d).into()
 }
 
-/// The color a graded state is told by.
 pub fn grade_color(grade: core_state::Grade) -> Hsla {
     match grade {
         core_state::Grade::Good => good_color(),
@@ -659,53 +588,42 @@ pub fn grade_color(grade: core_state::Grade) -> Hsla {
     }
 }
 
-/// A node that has not been tested.
 pub fn untested_color(theme: &Theme) -> Hsla {
     if theme.is_dark() { theme.foreground.opacity(0.25) } else { gpui_kit::rgb(0xcbd5e1).into() }
 }
 
-/// The color of a URL test delay's grade.
 pub fn delay_color(delay: u32) -> Hsla {
     grade_color(core_state::Grade::of_delay(delay))
 }
 
-/// The fill behind an icon in its color: badges, card headers, avatars.
 pub fn icon_fill(color: Hsla) -> Hsla {
     color.opacity(0.11)
 }
 
-/// The fill behind a word in a card, its ink from [`tint_ink`]: tags, status capsules, chips.
 pub fn word_fill(color: Hsla) -> Hsla {
     color.opacity(0.12)
 }
 
-/// [`word_fill`] under the pointer, or while what it opens is open.
 pub fn word_fill_hover(color: Hsla) -> Hsla {
     color.opacity(0.18)
 }
 
-/// The faint fill of a block or row that reports a problem.
 pub fn alert_fill(color: Hsla) -> Hsla {
     color.opacity(0.06)
 }
 
-/// `tone` set on a light tint of itself, for a fill behind text of that tone.
 pub fn tint(tone: Hsla, theme: &Theme) -> Hsla {
     if theme.is_dark() { tone.opacity(0.18) } else { gpui_kit::white().blend(tone.opacity(0.12)) }
 }
 
-/// Text in `tone` on its [`tint`]: darker than the tone, to read on the light fill.
 pub fn tint_ink(tone: Hsla, theme: &Theme) -> Hsla {
     if theme.is_dark() { tone.blend(gpui_kit::white().opacity(0.12)) } else { tone.blend(gpui_kit::black().opacity(0.28)) }
 }
 
-/// A grey rounded square inside a card, holding one fact or control.
 pub fn tile(theme: &Theme) -> Div {
     div().rounded(px(TILE_RADIUS)).bg(node_background(theme))
 }
 
-/// What went wrong, on a faint red tile: a red label, the error's summary unless the label says
-/// the same, then its detail.
 pub fn failure(label: impl Into<SharedString>, error: &app_state::Error, theme: &Theme) -> Div {
     let danger = theme.danger;
     let label = label.into();
@@ -722,7 +640,6 @@ pub fn failure(label: impl Into<SharedString>, error: &app_state::Error, theme: 
         }))
 }
 
-/// A white panel on the grey page, framed by a subtle hairline border and ambient shadow.
 pub fn card(theme: &Theme) -> Div {
     v_flex()
         .p_4()
@@ -734,8 +651,6 @@ pub fn card(theme: &Theme) -> Div {
         .shadow(card_shadow(theme))
 }
 
-/// A list's body while it has no rows: `text` in the middle, and below it a 清除筛选 button
-/// running `on_clear`, when given.
 pub fn empty_list(
     text: impl Into<SharedString>,
     on_clear: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
@@ -753,15 +668,12 @@ pub fn empty_list(
         .children(on_clear.map(|on_clear| quiet_button("clear-filters", cx).label("清除筛选").on_click(on_clear)))
 }
 
-/// The title row and paddings around a dialog's body.
 pub const DIALOG_CHROME: f32 = 56.;
 /// The room a clipping box keeps around what can be focused: a focused field's ring and the
 /// focus halo lie 3px outside their element. A dialog clips its body, a fold or a truncated line
 /// its content.
 pub const FOCUS_RING_ROOM: f32 = 3.;
 
-/// [`FOCUS_RING_ROOM`] inside a clipping box, its margin keeping what it holds in place. A size
-/// set on the box counts the room.
 pub trait RingRoom: Styled + Sized {
     fn ring_room(self) -> Self {
         self.m(px(-FOCUS_RING_ROOM)).p(px(FOCUS_RING_ROOM))
@@ -770,7 +682,6 @@ pub trait RingRoom: Styled + Sized {
 
 impl<E: Styled> RingRoom for E {}
 
-/// An alert: a title, a line or two and its buttons.
 pub const ALERT_HEIGHT: f32 = 120.;
 
 /// The top margin that centers a dialog `height` tall, as macOS centers its alerts;
@@ -779,8 +690,6 @@ pub fn centered_top(window: &Window, height: f32) -> Pixels {
     ((window.viewport_size().height - px(height)) / 2.).max(px(16.))
 }
 
-/// Records the height of the element it is laid over (absolutely), without taking part in its
-/// layout or its input; a change redraws once more.
 pub fn measure(height: Rc<Cell<f32>>) -> impl IntoElement {
     canvas(
         move |bounds, window, _| {
@@ -796,7 +705,6 @@ pub fn measure(height: Rc<Cell<f32>>) -> impl IntoElement {
     .inset_0()
 }
 
-/// A label on the left, its value on the right, over a hairline.
 pub fn setting_row(label: &'static str, value: impl IntoElement, theme: &Theme) -> Div {
     h_flex()
         .min_h(px(42.))
@@ -810,7 +718,6 @@ pub fn setting_row(label: &'static str, value: impl IntoElement, theme: &Theme) 
 
 type SwitchCallback = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
-/// A desktop switch with an inset track and a shadowed circular thumb.
 #[derive(IntoElement)]
 pub struct TactileSwitch {
     id: ElementId,
@@ -964,12 +871,10 @@ impl RenderOnce for TactileSwitch {
     }
 }
 
-/// A settings card whose top and bottom padding balance its header and last `setting_row`.
 pub fn setting_card(theme: &Theme) -> Div {
     card(theme).px_4().pt_3p5().pb_1p5().gap_0()
 }
 
-/// A card header with a soft tinted icon badge, title, and optional trailing status or action.
 pub fn section_header(
     icon: impl Into<Icon>,
     color: Hsla,
@@ -984,7 +889,6 @@ pub fn section_header(
         .children(trailing)
 }
 
-/// An icon on a soft tinted rounded square without an outer border.
 pub fn badge(icon: impl Into<Icon>, color: Hsla, size: f32) -> Div {
     div()
         .flex_shrink_0()
@@ -998,7 +902,6 @@ pub fn badge(icon: impl Into<Icon>, color: Hsla, size: f32) -> Div {
         .child(Icon::new(icon).size(px((size * 0.54).round())))
 }
 
-/// A white glyph on a solid rounded square of its color, lit from above: reserved for hero anchors.
 pub fn tile_icon(icon: impl Into<Icon>, color: Hsla, size: f32) -> Div {
     div()
         .flex_shrink_0()
@@ -1016,7 +919,6 @@ pub fn tile_icon(icon: impl Into<Icon>, color: Hsla, size: f32) -> Div {
         .child(Icon::new(icon).size(px((size * 0.48).round())))
 }
 
-/// A number with its unit set smaller and quieter, on one baseline.
 pub fn metric(text: &str, size: f32, color: Hsla, theme: &Theme) -> Div {
     let (value, unit) = text.split_once(' ').unwrap_or((text, ""));
     h_flex()
@@ -1028,7 +930,6 @@ pub fn metric(text: &str, size: f32, color: Hsla, theme: &Theme) -> Div {
         })
 }
 
-/// A colored dot with a soft ring of the same color.
 pub fn halo_dot(color: Hsla) -> Div {
     div()
         .flex_shrink_0()
@@ -1041,12 +942,10 @@ pub fn halo_dot(color: Hsla) -> Div {
         .child(div().size(px(6.)).rounded_full().bg(color))
 }
 
-/// Figures of equal width, so counting numbers keep still.
 pub fn tabular() -> FontFeatures {
     FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }
 
-/// A quiet count beside a card's title.
 pub fn count_badge(count: usize, theme: &Theme) -> Div {
     div()
         .h(px(18.))
@@ -1064,13 +963,10 @@ pub fn count_badge(count: usize, theme: &Theme) -> Div {
         .child(count.to_string())
 }
 
-/// A plain colored dot.
 pub fn dot(color: Hsla) -> Div {
     div().flex_shrink_0().size(px(8.)).rounded_full().bg(color)
 }
 
-/// A switch in the page header, its state told by color and a crisp raised edge: on a tint of
-/// `tone`, or a raised button-like surface while off (`None`).
 pub fn pill(label: impl Into<SharedString>, tone: Option<Hsla>, theme: &Theme) -> Div {
     let (fill, border, dot, ink, weight, shadow): (Background, Hsla, Hsla, Hsla, FontWeight, Vec<BoxShadow>) = match tone {
         Some(tone) => (
@@ -1116,7 +1012,6 @@ pub fn pill(label: impl Into<SharedString>, tone: Option<Hsla>, theme: &Theme) -
         .child(label.into())
 }
 
-/// A word on a tint of its color (`良好`, `较差`).
 pub fn tag(text: impl Into<SharedString>, color: Hsla, theme: &Theme) -> Div {
     div()
         .px_1p5()
@@ -1129,8 +1024,6 @@ pub fn tag(text: impl Into<SharedString>, color: Hsla, theme: &Theme) -> Div {
         .child(text.into())
 }
 
-/// `history` padded with zeros in front to `len` points, oldest first, so the newest point is
-/// always on the right.
 fn padded(history: &VecDeque<Rate>, len: usize) -> Vec<(usize, Rate)> {
     let skip = history.len().saturating_sub(len);
     let padding = len.saturating_sub(history.len());
@@ -1138,7 +1031,6 @@ fn padded(history: &VecDeque<Rate>, len: usize) -> Vec<(usize, Rate)> {
     rates.enumerate().map(|(i, r)| (len - 1 - i, r)).collect()
 }
 
-/// Fades `color` from a tint at the top to nothing at the bottom.
 fn fade(color: Hsla) -> gpui_kit::Background {
     linear_gradient(180., linear_color_stop(color.opacity(0.18), 0.), linear_color_stop(color.opacity(0.), 1.))
 }
@@ -1157,8 +1049,6 @@ fn chart_ceiling(peak: u64) -> u64 {
     }
 }
 
-/// One rate series over the last [`core_state::HISTORY`] seconds, filling its box, with dashed
-/// lines across the plot.
 pub fn rate_chart(
     id: &'static str,
     label: &'static str,
@@ -1188,7 +1078,6 @@ pub fn rate_chart(
     div().size_full().child(chart)
 }
 
-/// A compact primary action with a restrained highlight and shadow.
 pub fn big_button(icon: impl Into<Icon>, label: impl Into<SharedString>, enabled: bool, theme: &Theme) -> Div {
     let accent = sky_color();
     let base = h_flex()
@@ -1200,7 +1089,6 @@ pub fn big_button(icon: impl Into<Icon>, label: impl Into<SharedString>, enabled
         .rounded(px(CONTROL_RADIUS))
         .text_sm()
         .font_weight(FontWeight::MEDIUM);
-    // Disabled, it lies flat as a disabled primary button does: a pale fill and grey ink.
     if enabled {
         base.border_1()
             .border_color(sky_pressed())
@@ -1219,13 +1107,11 @@ pub fn big_button(icon: impl Into<Icon>, label: impl Into<SharedString>, enabled
     .child(label.into())
 }
 
-/// A stable color for a name, for letter avatars.
 pub fn name_color(name: &str) -> Hsla {
     let hash = name.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
     hsla((hash % 360) as f32 / 360., 0.42, 0.47, 1.)
 }
 
-/// The first letter of `name` on a tinted circle.
 pub fn avatar(name: &str, size: f32) -> Div {
     let color = name_color(name);
     let letter: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();

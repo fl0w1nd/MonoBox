@@ -1,14 +1,9 @@
-//! The remote entries of `providers` (outbound providers): what the core requests for each, so
-//! the same request can be made outside the core.
-
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
 use crate::Error;
 
-/// A remote provider's request: its URL, the User-Agent it sets (None: the core's own) and its
-/// extra headers, one pair per value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteProvider {
     pub tag: String,
@@ -37,7 +32,6 @@ struct Entry {
     headers: BTreeMap<String, Values>,
 }
 
-/// A header's value: one string or a list.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Values {
@@ -45,8 +39,6 @@ enum Values {
     Many(Vec<String>),
 }
 
-/// The `remote` providers of a profile's content (JSON with comments), in order. Entries of other
-/// types and remote entries without a URL are left out.
 pub fn remote_providers(text: &str) -> Result<Vec<RemoteProvider>, Error> {
     let document: Document = serde_json::from_reader(json_comments::StripComments::new(text.as_bytes()))?;
     Ok(document

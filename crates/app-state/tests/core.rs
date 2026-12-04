@@ -30,8 +30,7 @@ fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
-/// Answers every request with 204, like the usual generate_204 test URL. Waits a little first:
-/// the core reports delays in whole milliseconds and 0 means "no result".
+// Delays briefly because the core reports whole milliseconds and 0 means no result.
 fn http_204(port: u16) {
     let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
     std::thread::spawn(move || {
@@ -44,8 +43,6 @@ fn http_204(port: u16) {
     });
 }
 
-/// Answers STUN binding requests with the sender's address and nothing else, so a client can
-/// learn its address but not how the NAT behaves.
 fn stun_server() -> u16 {
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let port = socket.local_addr().unwrap().port();
@@ -127,7 +124,6 @@ async fn wait(rx: &mut watch::Receiver<Snapshot>, what: &str, want: impl Fn(&Sna
     found.unwrap_or_else(|_| panic!("timed out waiting for {what}; last snapshot: {:#?}", *rx.borrow()))
 }
 
-/// Waits until `find` returns something; for the channels too large to print.
 async fn wait_for<T, R>(rx: &mut watch::Receiver<T>, what: &str, find: impl Fn(&T) -> Option<R>) -> R {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
@@ -156,7 +152,6 @@ async fn follows_a_real_core() {
     let core = Core::spawn(&tokio::runtime::Handle::current(), connection);
     let mut snapshot = core.snapshot();
 
-    // Not started yet: nothing, and commands say so.
     assert_eq!(*snapshot.borrow(), Snapshot::default());
     assert_eq!(core.set_mode(None, "Global".into()).await, Err(ErrorKind::CoreNotRunning.into()));
 
@@ -179,7 +174,6 @@ async fn follows_a_real_core() {
     assert!(auto.items.iter().all(|i| i.delay.is_none()), "{auto:#?}");
 
     let s = wait(&mut snapshot, "modes and traffic", |s| s.modes.is_some() && s.sampled).await;
-    // The samples have a channel of their own, of the same session.
     let mut metrics = core.metrics();
     let sample = wait_for(&mut metrics, "a traffic sample", |m| m.traffic.map(|t| (m.session, t))).await;
     assert_eq!(sample.0, session);
@@ -218,7 +212,6 @@ async fn follows_a_real_core() {
     .await;
     assert!(s.testing.is_empty());
 
-    // A request through the core shows up as a connection, then closes.
     let mut connections = core.connections();
     assert_eq!(connections.borrow().session, session);
     let mut stream = TcpStream::connect(("127.0.0.1", mixed_port)).unwrap();
@@ -235,7 +228,6 @@ async fn follows_a_real_core() {
     assert_eq!((c.network.as_str(), c.inbound.as_str(), c.outbound.as_str()), ("tcp", "mixed-in", "a"), "{c:#?}");
     assert!(c.down_total > 0 && c.created_at > 0, "{c:#?}");
 
-    // A tunnel that stays open, closed from here.
     let held = TcpListener::bind("127.0.0.1:0").unwrap();
     let held_port = held.local_addr().unwrap().port();
     let mut tunnel = TcpStream::connect(("127.0.0.1", mixed_port)).unwrap();
@@ -246,7 +238,6 @@ async fn follows_a_real_core() {
     core.close_all_connections(session).await.unwrap();
     wait_for(&mut connections, "tunnel closed", |t| t.iter().find(|c| c.destination == held_destination && !c.is_active()).map(drop)).await;
 
-    // The log has the core's lines; clearing empties it in the core, and so here.
     let mut logs = core.logs();
     assert_eq!(logs.borrow().session, session);
     let line = wait_for(&mut logs, "log lines", |l| l.lines().iter().find(|l| l.text.contains("inbound connection")).cloned()).await;
@@ -279,7 +270,6 @@ async fn follows_a_real_core() {
     core.select(new, "proxy".into(), "b".into()).await.unwrap();
     wait(&mut snapshot, "the new session's groups", |s| s.groups.iter().any(|g| g.tag == "proxy" && g.selected == "b")).await;
 
-    // The core goes away: everything clears.
     connection_tx.send_replace(connected(CoreState::Stopped, 1, None));
     wait(&mut snapshot, "cleared", |s| *s == Snapshot::default()).await;
     wait_for(&mut metrics, "no samples", |m| (*m == Metrics::default()).then_some(())).await;
@@ -319,7 +309,6 @@ async fn runs_tests_and_force_relay_through_a_real_core() {
     let (connection_tx, connection) = watch::channel(Connection::Connecting);
     let core = Core::spawn(&tokio::runtime::Handle::current(), connection);
 
-    // Without a core a test ends at once, saying so.
     let live = core.stun(None, "127.0.0.1:1".into(), String::new());
     let mut stun = live.subscribe();
     let ended = wait_for(&mut stun, "no core", |t| (!t.running).then(|| t.clone())).await;
@@ -353,13 +342,11 @@ async fn runs_tests_and_force_relay_through_a_real_core() {
     let failed = wait_for(&mut quality, "network quality failure", |t| (!t.running).then(|| t.clone())).await;
     assert!(failed.error.is_some() && failed.accuracy.is_none(), "{failed:#?}");
 
-    // Stopping a test ends it and keeps what it showed.
     let live = core.stun(session, "192.0.2.1:3478".into(), String::new());
     live.stop();
     let stopped = live.get().clone();
     assert!(!stopped.running && stopped.error.is_none(), "{stopped:#?}");
 
-    // The core goes away: Tailscale clears.
     connection_tx.send_replace(connected(CoreState::Stopped, 1, None));
     wait_for(&mut tailscale, "cleared", |t| (*t == app_state::core::Tailscale::default()).then_some(())).await;
 }

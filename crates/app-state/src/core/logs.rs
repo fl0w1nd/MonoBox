@@ -1,8 +1,4 @@
-//! The core's log, from `SubscribeLog`: a reset with the lines the core kept, then batches of
-//! new lines; an empty reset when the log is cleared.
-//!
-//! The attached API service gets every level, whatever `log.level` says (that only filters the
-//! console); [`Logs::configured_level`] is the profile's `log.level`, the level shown by default.
+//! The attached API streams all log levels regardless of `log.level` (which only filters console).
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -10,7 +6,7 @@ use std::sync::Arc;
 
 use core_client::proto;
 
-/// The attached API service keeps the same number (`defaultAttachedLogMaxLines`).
+/// Matches the core's `defaultAttachedLogMaxLines`.
 pub const MAX_LINES: usize = 3000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -20,7 +16,6 @@ pub enum Level {
     Info,
     Warn,
     Error,
-    /// Fatal and panic.
     Fatal,
 }
 
@@ -50,7 +45,6 @@ impl Level {
         }
     }
 
-    /// As `log.level` spells it.
     pub fn config_name(self) -> &'static str {
         match self {
             Self::Trace => "trace",
@@ -63,38 +57,26 @@ impl Level {
     }
 }
 
-/// One line, parsed once when it arrives. Shared (`Arc`) between the buffer and the views.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
-    /// Counts every line since the subscription started; stable while the line is kept.
     pub seq: u64,
     pub level: Level,
-    /// Whole seconds since the core started: the `[0012]` the core writes after the level.
     pub elapsed: Option<u32>,
-    /// The line without its level and time, colors removed:
-    /// `[3141592 5ms] inbound/mixed[mixed-in]: inbound connection from 127.0.0.1:52341`.
     pub text: Arc<str>,
-    /// The connection the line is about.
     pub conn: Option<Conn>,
-    /// `inbound/mixed[mixed-in]` (without the colon), within `text`.
     pub tag: Option<Range<usize>>,
-    /// Colored stretches of `text` as the core colored them: xterm 256-color indices.
+    /// xterm 256-color spans within `text`.
     pub colors: Vec<(Range<usize>, u8)>,
 }
 
-/// `[3141592 5ms]` in front of a line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conn {
     pub id: u32,
-    /// The whole bracket, within `text`.
     pub range: Range<usize>,
-    /// Just the number.
     pub id_range: Range<usize>,
 }
 
 impl Line {
-    /// Parses the core's line: `LEVEL[0012] [id 5ms] tag: message`, any part but the message
-    /// optional, with terminal colors.
     pub fn parse(seq: u64, level: Level, raw: &str) -> Self {
         let (plain, colors) = strip_ansi(raw);
         let (elapsed, start) = time_prefix(&plain);
@@ -110,12 +92,10 @@ impl Line {
         Self { seq, level, elapsed, text, conn, tag, colors }
     }
 
-    /// Wall-clock time in Unix milliseconds, from when the core started.
     pub fn time_ms(&self, started_at: Option<i64>) -> Option<i64> {
         Some(started_at? + i64::from(self.elapsed?) * 1000)
     }
 
-    /// The line as copied or exported: `14:03:22 INFO  [3141592 5ms] tag: message`.
     pub fn to_plain(&self, started_at: Option<i64>) -> String {
         let time = match (self.time_ms(started_at), self.elapsed) {
             (Some(ms), _) => crate::format::clock(ms),
@@ -132,7 +112,6 @@ impl Line {
         out
     }
 
-    /// The color the core gave the stretch starting at `at`.
     pub fn color_at(&self, at: usize) -> Option<u8> {
         self.colors.iter().find(|(r, _)| r.start <= at && at < r.end).map(|(_, c)| *c)
     }
@@ -140,16 +119,12 @@ impl Line {
 
 #[derive(Debug, Clone, Default)]
 pub struct Logs {
-    /// The session the lines are from; `None` while none is connected.
     pub session: Option<super::SessionId>,
     lines: VecDeque<Arc<Line>>,
     next_seq: u64,
-    /// Changes with every change.
     pub version: u64,
-    /// Changes whenever the lines start over (the core resent them, cleared them, or a new core
-    /// runs), so a reader that mirrors them knows to rebuild rather than append.
+    /// Bumped on reset/clear/new core so views rebuild instead of appending.
     pub epoch: u64,
-    /// The profile's `log.level`; `None` until the core says.
     pub configured_level: Option<Level>,
 }
 
@@ -173,7 +148,6 @@ impl Logs {
         self.version += 1;
     }
 
-    /// Empties the lines; returns whether there were any.
     pub fn clear(&mut self) -> bool {
         if self.lines.is_empty() {
             return false;
@@ -184,7 +158,6 @@ impl Logs {
         true
     }
 
-    /// Forgets everything about the last core.
     pub fn reset(&mut self) {
         self.session = None;
         self.lines.clear();
@@ -199,7 +172,6 @@ impl Logs {
     }
 }
 
-/// What the search box asks for: words that must all appear, case aside.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Query {
     terms: Vec<Vec<char>>,
@@ -218,7 +190,6 @@ impl Query {
         self.terms.iter().all(|t| find(text, t).next().is_some())
     }
 
-    /// Where the words appear, sorted and merged, as byte ranges of `text`.
     pub fn ranges(&self, text: &str) -> Vec<Range<usize>> {
         let mut ranges: Vec<Range<usize>> = self.terms.iter().flat_map(|t| find(text, t)).collect();
         ranges.sort_by_key(|r| r.start);
@@ -238,7 +209,6 @@ fn fold(c: char) -> char {
     if c.is_ascii() { c.to_ascii_lowercase() } else { c.to_lowercase().next().unwrap_or(c) }
 }
 
-/// Non-overlapping occurrences of `needle` (folded) in `hay`.
 fn find<'a>(hay: &'a str, needle: &'a [char]) -> impl Iterator<Item = Range<usize>> + 'a {
     let mut from = 0;
     std::iter::from_fn(move || {
@@ -266,8 +236,6 @@ fn find<'a>(hay: &'a str, needle: &'a [char]) -> impl Iterator<Item = Range<usiz
     })
 }
 
-/// `INFO[0012] ` → seconds and where the rest begins. The level is shown from the message's own
-/// field, so the word goes even when what follows is not a time.
 fn time_prefix(s: &str) -> (Option<u32>, usize) {
     let word = s.bytes().take_while(u8::is_ascii_uppercase).count();
     let Some(inner) = s[word..].strip_prefix('[').filter(|_| word > 0) else { return (None, 0) };
@@ -281,7 +249,6 @@ fn time_prefix(s: &str) -> (Option<u32>, usize) {
     }
 }
 
-/// `[3141592 5ms] ` at the start.
 fn conn_prefix(s: &str) -> Option<Conn> {
     let inner = s.strip_prefix('[')?;
     let digits = inner.bytes().take_while(u8::is_ascii_digit).count();
@@ -295,8 +262,6 @@ fn conn_prefix(s: &str) -> Option<Conn> {
     Some(Conn { id: inner[..digits].parse().ok()?, range: 0..close + 2, id_range: 1..1 + digits })
 }
 
-/// `inbound/mixed[mixed-in]: ` or `router: ` at the start: a name of plain characters, maybe a
-/// bracketed tag (which may hold anything but `]`), then a colon and a space.
 fn tag_prefix(s: &str) -> Option<Range<usize>> {
     let name = s.bytes().take_while(|b| b.is_ascii_alphanumeric() || b"/-_.".contains(b)).count();
     if name == 0 {
@@ -309,8 +274,6 @@ fn tag_prefix(s: &str) -> Option<Range<usize>> {
     s[end..].starts_with(": ").then_some(0..end)
 }
 
-/// Removes terminal color sequences (`ESC [ … m`) and remembers the 256-color foregrounds they
-/// set, as ranges of the result.
 fn strip_ansi(s: &str) -> (String, Vec<(Range<usize>, u8)>) {
     if !s.contains('\x1b') {
         return (s.to_owned(), Vec::new());
@@ -345,7 +308,6 @@ fn strip_ansi(s: &str) -> (String, Vec<(Range<usize>, u8)>) {
     (out, colors)
 }
 
-/// The foreground an SGR sequence sets, as a 256-color index; `None` resets.
 fn sgr_color(code: &str) -> Option<u8> {
     let parts: Vec<&str> = code.split(';').collect();
     let mut color = None;

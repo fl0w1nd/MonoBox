@@ -1,20 +1,13 @@
-//! A profile laid out by the core's own JSON schema (`sing-box schema`), so the layout follows
-//! whatever the bundled build supports. From the schema alone: which `oneOf` branch an item is
-//! (by its `type` or `action`), the fields that branch requires, which fields name other items
-//! (`x-tag-reference`), and for rules, which fields match (the first `allOf` part) and which act.
-//! Nothing here knows a protocol.
+//! Derives profile structure solely from `sing-box schema` (`oneOf`, `allOf`, `x-tag-reference`).
 
 use serde_json::{Map, Value};
 
 use crate::Error;
 
-/// The schema the bundled core generates.
 pub struct Schema {
     root: Value,
 }
 
-/// Where items of each reference kind are listed: (section, list) — a top-level list has its
-/// own key as both.
 const TARGETS: &[(&str, &[(&str, &str)])] = &[
     ("outbound", &[("outbounds", "outbounds"), ("endpoints", "endpoints")]),
     ("inbound", &[("inbounds", "inbounds"), ("endpoints", "endpoints")]),
@@ -28,11 +21,9 @@ const TARGETS: &[(&str, &[(&str, &str)])] = &[
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outline {
-    /// In the schema's order; only what the profile has.
     pub sections: Vec<Section>,
 }
 
-/// A top-level key: an object's set fields and its lists of objects, or one list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Section {
     pub key: String,
@@ -65,33 +56,23 @@ impl Entries {
     }
 }
 
-/// An element of a list such as `outbounds`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
     pub tag: Option<String>,
-    /// Its `type`.
     pub kind: Option<String>,
-    /// Fields its branch requires, other than `type` and `tag`, that name nothing.
     pub required: Vec<Field>,
-    /// Fields that name other items.
     pub links: Vec<Field>,
-    /// Every field it sets but `type` and `tag`.
     pub fields: Vec<Field>,
 }
 
-/// An element of a list whose schema is matchers plus an action, such as `route.rules`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rule {
     pub matches: Vec<Field>,
-    /// The action it sets, or the default its schema gives.
     pub action: String,
-    /// Action fields that name other items.
     pub targets: Vec<Field>,
-    /// Every field it sets, the action included.
     pub fields: Vec<Field>,
 }
 
-/// One set field; nested objects are flattened into dotted keys.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Field {
     pub key: String,
@@ -102,37 +83,28 @@ pub struct Field {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shown {
     Text(String),
-    /// A list of objects, by its length.
     Objects(usize),
 }
 
-/// Tags of another kind of item.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reference {
     pub kind: String,
     pub tags: Vec<String>,
 }
 
-/// How much a profile holds, as the summary strip counts it. `None`: the profile has no such
-/// section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Summary {
     /// Outbounds and endpoints.
     pub outbounds: Option<usize>,
     pub providers: Option<usize>,
     pub inbounds: Option<usize>,
-    /// Route rules.
     pub route: Option<usize>,
-    /// DNS rules.
     pub dns: Option<usize>,
-    /// Sections not counted above.
     pub other: usize,
 }
 
-/// Sections the summary counts on their own.
 const COUNTED: &[&str] = &["outbounds", "endpoints", "providers", "inbounds", "route", "dns"];
 
-/// Where an item is: section, list and index.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Location {
     pub section: String,
@@ -140,12 +112,10 @@ pub struct Location {
     pub index: usize,
 }
 
-/// An object schema flattened from `$ref`, `allOf` and the `oneOf` branch a value takes.
 #[derive(Default)]
 struct Shape<'a> {
     properties: Vec<(&'a str, &'a Value)>,
     required: Vec<&'a str>,
-    /// The `allOf` parts, in order.
     parts: Vec<Shape<'a>>,
 }
 
@@ -160,7 +130,6 @@ impl Schema {
         Ok(Self { root: serde_json::from_str(text)? })
     }
 
-    /// Lays out a profile (comments allowed, as for sing-box).
     pub fn outline(&self, profile: &str) -> Result<Outline, Error> {
         let value: Value = serde_json::from_reader(json_comments::StripComments::new(profile.as_bytes()))?;
         let empty = Map::new();
@@ -366,7 +335,6 @@ impl Outline {
         }
     }
 
-    /// The item a reference names.
     pub fn find(&self, kind: &str, tag: &str) -> Option<Location> {
         let (_, places) = TARGETS.iter().find(|(k, _)| *k == kind)?;
         places.iter().find_map(|(section, list)| {

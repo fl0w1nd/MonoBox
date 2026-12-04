@@ -1,7 +1,3 @@
-//! Whether the owner is present: has a session in the `WTSActive` state, at the console or over
-//! Remote Desktop. Switching to another user disconnects the owner's session and logging off ends
-//! it; locking keeps it active. The SCM's session change controls say when to look again.
-
 use std::io;
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NO_TOKEN, HANDLE};
@@ -9,8 +5,7 @@ use windows_sys::Win32::System::RemoteDesktop::{
     WTS_CURRENT_SERVER_HANDLE, WTS_SESSION_INFOW, WTSActive, WTSEnumerateSessionsW, WTSFreeMemory, WTSQueryUserToken,
 };
 
-/// Whether `user_sid` has an active session. Needs LocalSystem (`WTSQueryUserToken`). An error
-/// reading any active session's user, unless another is the owner's, is an error.
+/// Requires LocalSystem (`WTSQueryUserToken`).
 pub fn has_active_session(user_sid: &str) -> io::Result<bool> {
     let mut sessions: *mut WTS_SESSION_INFOW = std::ptr::null_mut();
     let mut count = 0;
@@ -36,7 +31,6 @@ pub fn has_active_session(user_sid: &str) -> io::Result<bool> {
     failed.map_or(Ok(false), Err)
 }
 
-/// The user logged on to session `id`; `None` for sessions without one (a logon screen).
 fn session_user(id: u32) -> io::Result<Option<String>> {
     let mut token: HANDLE = std::ptr::null_mut();
     // SAFETY: the token handle is closed below.
@@ -50,8 +44,6 @@ fn session_user(id: u32) -> io::Result<Option<String>> {
     sid.map(Some)
 }
 
-/// Follows whether `user_sid` is present, reading again after every session change. Starts with
-/// the current value; a failed read keeps the last one read, not present before any.
 pub fn watch(user_sid: String, mut changes: tokio::sync::watch::Receiver<()>) -> tokio::sync::watch::Receiver<bool> {
     let read = move |last: bool| {
         has_active_session(&user_sid).unwrap_or_else(|error| {

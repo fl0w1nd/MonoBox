@@ -1,7 +1,3 @@
-//! A Tailscale endpoint's page: a band with its state, login, exit node and force relay on top;
-//! under it the endpoint's devices beside the picked device or Taildrop (files sent, arriving
-//! and received).
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -39,65 +35,48 @@ const ROW_HEIGHT: f32 = 52.;
 const EXIT_PICKER_WIDTH: f32 = 208.;
 const QR_SIZE: f32 = 208.;
 
-/// What the detail pane shows.
 #[derive(Clone, PartialEq, Eq)]
 enum Selection {
     Taildrop,
     Device(String),
 }
 
-/// A received file being copied out, and what follows once it is.
 struct Transfer {
     live: Live<Download>,
     _settle: Task<()>,
 }
 
-/// Taildrop of the endpoint, while shown.
 struct Taildrop {
     inbox: Followed<Inbox>,
     mark: Mark,
-    /// Marks failed in a row.
     failures: u32,
 }
 
-/// Marking the inbox read.
 enum Mark {
-    /// Nothing marked since the inbox last had nothing unread.
     Idle,
-    /// A mark in flight.
     Sending { _task: Task<()> },
-    /// The core marked this many unread read; the inbox has not said so yet.
     Marked(u32),
-    /// The last mark failed; another may be sent once the task ends.
     Backoff { _timer: Task<()> },
 }
 
-/// How long to wait after `failures` failed marks in a row before marking again.
 fn mark_backoff(failures: u32) -> Duration {
     Duration::from_secs((1_u64 << failures.min(6)).min(60))
 }
 
-/// One Tailscale endpoint of one core session: made again when either changes, so that what is
-/// picked here, what runs here and what the controls act on stay with that endpoint and session.
 pub struct TailscaleView {
     model: Entity<Model>,
     session: Option<SessionId>,
     endpoint: Option<String>,
-    /// The page is the one shown.
     shown: bool,
-    /// `None` until picked: this device.
     selected: Option<Selection>,
     master_scroll: ScrollHandle,
     detail_scroll: ScrollHandle,
     master_focus: TabFocus,
-    /// The ping to the picked device, by its stable ID.
     ping: Option<(String, Followed<Ping>)>,
     taildrop: Option<Taildrop>,
-    /// By file name.
     downloads: HashMap<String, Transfer>,
 }
 
-/// What a page passes on to the page made for the same endpoint on another core session.
 pub(super) struct Carry {
     selected: Option<Selection>,
 }
@@ -126,12 +105,10 @@ impl TailscaleView {
         view
     }
 
-    /// The core session the page shows.
     pub fn session(&self) -> Option<SessionId> {
         self.session
     }
 
-    /// The tag of the endpoint shown.
     pub fn endpoint(&self) -> Option<&str> {
         self.endpoint.as_deref()
     }
@@ -144,7 +121,6 @@ impl TailscaleView {
         Carry { selected: self.selected.clone() }
     }
 
-    /// Shows Taildrop.
     #[cfg(windows)]
     pub fn show_taildrop(&mut self, cx: &mut Context<Self>) {
         self.select(Selection::Taildrop, cx);
@@ -157,7 +133,6 @@ impl TailscaleView {
         }
     }
 
-    /// The endpoint as the page's session reports it.
     fn endpoint_in<'a>(&self, m: &'a Model) -> Option<&'a Endpoint> {
         m.tailscale.endpoint(self.endpoint.as_deref()?).filter(|_| m.tailscale.session == self.session)
     }
@@ -172,8 +147,6 @@ impl TailscaleView {
         cx.notify();
     }
 
-    /// Follows the inbox while Taildrop is shown and marks what arrived read; stops a ping while
-    /// the page is hidden, and drops it when its device is no longer picked or online.
     fn sync(&mut self, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
         let endpoint = self.endpoint_in(m);
@@ -222,8 +195,6 @@ impl TailscaleView {
         }
     }
 
-    /// Takes the outcome of marking `unread` files read: on success waits for the inbox to say
-    /// so, on failure waits [`mark_backoff`] before another mark may be sent.
     fn mark_settled(&mut self, unread: u32, done: bool, cx: &mut Context<Self>) {
         let Some(taildrop) = &mut self.taildrop else { return };
         if done {
@@ -260,7 +231,6 @@ impl TailscaleView {
         cx.notify();
     }
 
-    /// Starts or stops pinging `peer`.
     fn toggle_ping(&mut self, peer: &Peer, cx: &mut Context<Self>) {
         let (Some(tag), Some(address)) = (self.endpoint.clone(), peer.address()) else { return };
         if let Some((id, ping)) = &self.ping
@@ -275,7 +245,6 @@ impl TailscaleView {
         cx.notify();
     }
 
-    /// Sends `paths` to device `stable_id` and shows the transfer.
     fn send(&mut self, stable_id: &str, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let Some(tag) = self.endpoint.clone() else { return };
         let Some(peer) = self.endpoint_in(self.model.read(cx)).and_then(|e| e.peer(stable_id)).cloned() else { return };
@@ -299,7 +268,6 @@ impl TailscaleView {
         .detach();
     }
 
-    /// Opens received file `name` with its app, copied first to a folder of its own.
     fn open_file(&mut self, name: &str, cx: &mut Context<Self>) {
         let Some(file_name) = Path::new(name).file_name() else { return };
         match paths::create_taildrop_temp_dir() {
@@ -308,7 +276,6 @@ impl TailscaleView {
         }
     }
 
-    /// Saves received file `name` where the user picks.
     fn save_file(&mut self, name: &str, cx: &mut Context<Self>) {
         let path = cx.prompt_for_new_path(&paths::downloads(), Some(name));
         let name = name.to_owned();
@@ -324,7 +291,6 @@ impl TailscaleView {
         .detach();
     }
 
-    /// Copies received file `name` to `path`; `open` opens it once copied.
     fn download(&mut self, name: &str, path: PathBuf, open: bool, cx: &mut Context<Self>) {
         let Some(tag) = self.endpoint.clone() else { return };
         if self.downloads.contains_key(name) {
@@ -381,7 +347,6 @@ impl Render for TailscaleView {
             return v_flex().w_full().child(band).into_any_element();
         }
         let taildrop = e.has_taildrop() || m.tailscale.outgoing_transfers_of(&e.tag).next().is_some();
-        // A device that went away leaves this device picked.
         let selection = match &self.selected {
             Some(Selection::Taildrop) if taildrop => Selection::Taildrop,
             Some(Selection::Device(id)) if e.peer(id).is_some() => Selection::Device(id.clone()),
@@ -408,7 +373,6 @@ impl Render for TailscaleView {
     }
 }
 
-/// Status band.
 impl TailscaleView {
     fn band(&self, e: &Endpoint, force_relay: Option<bool>, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let color = e.state.grade().map_or(theme.muted_foreground, grade_color);
@@ -474,7 +438,6 @@ impl TailscaleView {
         let current = e.exit_node.as_ref().map(|p| p.stable_id.clone()).unwrap_or_default();
         let name = |p: &Peer| [p.name(), p.address().unwrap_or_default(), &p.stable_id].into_iter().find(|n| !n.is_empty()).unwrap_or_default().to_owned();
         let label = e.exit_node.as_ref().map_or_else(|| "不使用".to_owned(), name);
-        // The node in use stays listed after it stops offering.
         let gone = e.exit_node.as_ref().filter(|n| !e.exit_nodes().any(|p| p.stable_id == n.stable_id));
         let (model, session, tag) = (self.model.clone(), self.session, e.tag.clone());
         Picker::new(
@@ -496,15 +459,12 @@ impl TailscaleView {
     }
 }
 
-/// A muted name before a control.
 fn labelled(name: &'static str, control: impl IntoElement, theme: &Theme) -> Div {
     h_flex().flex_shrink_0().gap_2().child(div().text_size(px(12.5)).text_color(theme.muted_foreground).child(name)).child(control)
 }
 
-/// The devices list.
 impl TailscaleView {
     fn master(&self, e: &Endpoint, m: &Model, taildrop: bool, selection: &Selection, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
-        // Rows in order, with the headings over the groups.
         let mut order: Vec<Selection> = Vec::new();
         if taildrop {
             order.push(Selection::Taildrop);
@@ -641,7 +601,6 @@ impl TailscaleView {
     }
 }
 
-/// A row's name over its second line.
 pub(super) fn two_lines(title: SharedString, second: impl IntoElement, picked: bool, theme: &Theme) -> Div {
     let sky = sky_color();
     let title_ink: Hsla = if picked && !theme.is_dark() { gpui_kit::rgb(0x0c4a6e).into() } else { theme.foreground };
@@ -674,7 +633,6 @@ pub(super) fn heading(text: &str, theme: &Theme) -> Div {
         .child(text.to_owned())
 }
 
-/// A count in white on `color`: files not yet seen, or `!` for a failure.
 fn count_chip(text: String, color: Hsla) -> Div {
     div()
         .flex_shrink_0()
@@ -693,7 +651,6 @@ fn count_chip(text: String, color: Hsla) -> Div {
         .child(text)
 }
 
-/// What Taildrop is doing, and what waits there: a failed send, else files not yet seen.
 fn taildrop_status(e: &Endpoint, m: &Model) -> (String, Option<(String, Hsla)>) {
     let sending = m.tailscale.outgoing_transfers_of(&e.tag).any(|s| !s.finished);
     let status = if e.receiving_files > 0 {
@@ -713,8 +670,6 @@ fn taildrop_status(e: &Endpoint, m: &Model) -> (String, Option<(String, Hsla)>) 
     (status, notice)
 }
 
-/// The one fact a device's row shows beside its name: an expired key, else for an online device
-/// the exit node in use, a key expiring soon, a shared device or SSH.
 fn peer_tag(peer: &Peer, now: i64, theme: &Theme) -> Option<Div> {
     if peer.expired {
         return Some(tag("已过期", bad_color(), theme));
@@ -743,7 +698,6 @@ pub(super) fn device_icon(os: &str) -> AppIcon {
     }
 }
 
-/// The header of the detail pane: a badge, the title over a second line, and what follows.
 fn detail_header(icon: AppIcon, color: Hsla, title: String, second: Option<String>, trailing: impl IntoIterator<Item = AnyElement>, theme: &Theme) -> Div {
     h_flex()
         .flex_shrink_0()
@@ -786,7 +740,6 @@ fn detail_card(id: &'static str, header: Div, body: Div, scroll: &ScrollHandle, 
         )
 }
 
-/// A titled part of the detail pane, its title's line carrying `action`.
 fn section(title: &str, action: Option<AnyElement>, content: impl IntoElement, theme: &Theme) -> Div {
     v_flex()
         .gap(px(7.))
@@ -800,7 +753,6 @@ fn section(title: &str, action: Option<AnyElement>, content: impl IntoElement, t
         .child(content)
 }
 
-/// Rows on a recessed tile, a hairline between them.
 pub(super) fn rows(items: impl IntoIterator<Item = Div>, theme: &Theme) -> Div {
     v_flex()
         .rounded(px(TILE_RADIUS))
@@ -810,7 +762,6 @@ pub(super) fn rows(items: impl IntoIterator<Item = Div>, theme: &Theme) -> Div {
         .children(items.into_iter().enumerate().map(|(i, row)| row.when(i > 0, |el| el.border_t_1().border_color(hairline(theme)))))
 }
 
-/// A fact: its name and the value.
 fn fact(name: impl Into<SharedString>, value: impl Into<SharedString>, theme: &Theme) -> Div {
     h_flex()
         .min_h(px(36.))
@@ -820,7 +771,6 @@ fn fact(name: impl Into<SharedString>, value: impl Into<SharedString>, theme: &T
         .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).font_features(tabular()).child(value.into()))
 }
 
-/// A [`fact`] worth pasting, with a copy button keyed by the fact and its value.
 fn copyable(id: &'static str, name: &'static str, value: impl Into<SharedString>, theme: &Theme, cx: &App) -> Div {
     let value: SharedString = value.into();
     let label = SharedString::from(format!("复制{name}"));
@@ -829,7 +779,6 @@ fn copyable(id: &'static str, name: &'static str, value: impl Into<SharedString>
     )
 }
 
-/// A line of quiet text on a recessed tile, with a spinner while something is underway.
 pub(super) fn note(text: impl Into<SharedString>, busy: bool, theme: &Theme) -> Div {
     h_flex()
         .min_h(px(36.))
@@ -845,12 +794,10 @@ pub(super) fn note(text: impl Into<SharedString>, busy: bool, theme: &Theme) -> 
         .child(text.into())
 }
 
-/// A small push button on a section's title line.
 fn section_button(id: impl Into<ElementId>, icon: AppIcon, label: &'static str, cx: &App) -> gpui_kit::component::button::Button {
     compact_button(id, cx).icon(Icon::new(icon)).label(label)
 }
 
-/// A device's details.
 impl TailscaleView {
     fn device(&self, e: &Endpoint, peer: &Peer, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let this_device = e.self_peer.as_ref().is_some_and(|t| t.stable_id == peer.stable_id);
@@ -980,7 +927,6 @@ impl TailscaleView {
     }
 }
 
-/// The last pings' latencies as bars, newest on the right: green direct, blue relayed.
 fn ping_bars(ping: &Ping) -> impl IntoElement {
     let peak = ping.replies.iter().map(|r| r.latency_ms).fold(1., f64::max);
     let padding = PING_HISTORY.saturating_sub(ping.replies.len());
@@ -1000,7 +946,6 @@ fn ping_bars(ping: &Ping) -> impl IntoElement {
         }))
 }
 
-/// Asks before logging out of endpoint `tag` on the session that reported it.
 fn confirm_logout(model: Entity<Model>, session: Option<SessionId>, tag: String, network: String, window: &mut Window, cx: &mut App) {
     window.open_alert_dialog(cx, move |alert, window, _| {
         let (model, tag) = (model.clone(), tag.clone());
@@ -1020,7 +965,6 @@ fn confirm_logout(model: Entity<Model>, session: Option<SessionId>, tag: String,
     });
 }
 
-/// Asks before deleting received files `names` on the session that listed them.
 fn confirm_delete(model: Entity<Model>, session: Option<SessionId>, tag: String, names: Vec<String>, window: &mut Window, cx: &mut App) {
     let (title, description) = match names.as_slice() {
         [name] => (format!("删除“{name}”？"), "收到的文件会被删除，不能撤销".to_owned()),
@@ -1044,7 +988,6 @@ fn confirm_delete(model: Entity<Model>, session: Option<SessionId>, tag: String,
     });
 }
 
-/// Taildrop.
 impl TailscaleView {
     fn taildrop(&self, e: &Endpoint, m: &Model, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let inbox = self.taildrop.as_ref().map(|t| t.inbox.get().clone()).unwrap_or_default();
@@ -1152,7 +1095,6 @@ impl TailscaleView {
     }
 }
 
-/// A file in Taildrop: its name over what is known of it, a bar while it moves, and its actions.
 fn transfer(icon: AppIcon, name: &str, meta: String, meta_color: Hsla, progress: Option<f32>, actions: impl IntoIterator<Item = AnyElement>, theme: &Theme) -> Div {
     h_flex()
         .min_h(px(52.))
@@ -1189,8 +1131,6 @@ fn sent_row(send: &OutgoingTransfer, file: &OutgoingFileProgress, theme: &Theme)
     transfer(AppIcon::FileArrowUp, &file.name, meta, color, progress, std::iter::empty(), theme)
 }
 
-/// Shows the login URL of endpoint `tag` of core session `session` as a QR code; closes once that
-/// session no longer reports the URL.
 fn open_login_code(model: Entity<Model>, session: Option<SessionId>, tag: String, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| LoginCode::new(model, session, tag, cx));
     window.open_dialog(cx, move |dialog, window, cx| {
@@ -1203,7 +1143,6 @@ struct LoginCode {
     model: Entity<Model>,
     session: Option<SessionId>,
     tag: String,
-    /// The URL the code holds.
     url: String,
     code: Option<Rc<qrcodegen::QrCode>>,
     height: Rc<std::cell::Cell<f32>>,

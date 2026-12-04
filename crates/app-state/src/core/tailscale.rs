@@ -1,6 +1,3 @@
-//! Tailscale endpoints as the core reports them, pings to their peers, Taildrop's inbox and the
-//! files sent from here.
-
 use std::collections::VecDeque;
 
 use core_client::proto;
@@ -8,22 +5,15 @@ use core_client::proto;
 use super::Grade;
 use crate::Error;
 
-/// Replies a ping keeps, oldest first.
 pub const PING_HISTORY: usize = 30;
-/// Peers whose key expires within this many milliseconds are marked.
 const EXPIRY_NOTICE: i64 = 30 * 86_400_000;
 
-/// What the running core's Tailscale endpoints show, and the sends started from here.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Tailscale {
-    /// The session that reported the endpoints; `None` until one has.
     pub session: Option<super::SessionId>,
-    /// In the core's order; empty while no core runs or its profile has none.
     pub endpoints: Vec<Endpoint>,
-    /// Whether peers are reached through DERP relays only, for every endpoint of the core;
-    /// `None` when the core cannot force it.
+    /// `None` when the core does not support forcing DERP relay.
     pub force_relay: Option<bool>,
-    /// File sends, oldest first, until closed.
     pub outgoing_transfers: Vec<OutgoingTransfer>,
 }
 
@@ -32,17 +22,14 @@ impl Tailscale {
         self.endpoints.iter().find(|e| e.tag == tag)
     }
 
-    /// Sends through endpoint `tag`.
     pub fn outgoing_transfers_of<'a>(&'a self, tag: &'a str) -> impl Iterator<Item = &'a OutgoingTransfer> {
         self.outgoing_transfers.iter().filter(move |s| s.endpoint == tag)
     }
 
-    /// A send through endpoint `tag` failed and is still listed.
     pub fn send_failed(&self, tag: &str) -> bool {
         self.outgoing_transfers_of(tag).any(|s| s.error.is_some())
     }
 
-    /// Sends that failed in `self` but not in `before`.
     pub fn new_failures<'a>(&'a self, before: &'a Tailscale) -> impl Iterator<Item = &'a OutgoingTransfer> {
         self.outgoing_transfers.iter().filter(|s| {
             s.error.is_some() && !before.outgoing_transfers.iter().any(|b| b.id == s.id && b.error.is_some())
@@ -50,7 +37,6 @@ impl Tailscale {
     }
 }
 
-/// The state of an endpoint's connection to its tailnet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     NoState,
@@ -104,21 +90,13 @@ impl State {
 pub struct Endpoint {
     pub tag: String,
     pub state: State,
-    /// Where to log in or have this device approved; empty when not needed.
     pub auth_url: String,
-    /// The tailnet's name.
     pub tailnet_name: String,
-    /// This device.
     pub self_peer: Option<Peer>,
-    /// Peers by their owner, in the core's order; owners without peers left out.
     pub users: Vec<User>,
-    /// The exit node in use.
     pub exit_node: Option<Peer>,
-    /// Logged in with an auth key, which cannot log out.
     pub key_auth: bool,
-    /// This device may send files with Taildrop.
     pub can_share_files: bool,
-    /// Files in the inbox, files being received, and files not yet seen.
     pub waiting_files: u32,
     pub receiving_files: u32,
     pub unread_files: u32,
@@ -159,22 +137,18 @@ impl Endpoint {
         self.users.iter().flat_map(|u| &u.peers)
     }
 
-    /// A peer or this device.
     pub fn peer(&self, stable_id: &str) -> Option<&Peer> {
         self.self_peer.iter().chain(self.peers()).find(|p| p.stable_id == stable_id)
     }
 
-    /// Peers that offer to be the exit node.
     pub fn exit_nodes(&self) -> impl Iterator<Item = &Peer> {
         self.peers().filter(|p| p.advertises_exit_node)
     }
 
-    /// Taildrop can send files to `peer` now.
     pub fn can_send_to(&self, peer: &Peer) -> bool {
         self.can_share_files && peer.online && peer.can_receive_files
     }
 
-    /// Taildrop is in use: it can send, or files are in the inbox or arriving.
     pub fn has_taildrop(&self) -> bool {
         self.can_share_files || self.waiting_files > 0 || self.receiving_files > 0
     }
@@ -183,7 +157,6 @@ impl Endpoint {
 #[derive(Debug, Clone, PartialEq)]
 pub struct User {
     pub id: i64,
-    /// The display name, else the login name.
     pub name: String,
     pub peers: Vec<Peer>,
 }
@@ -192,24 +165,16 @@ pub struct User {
 pub struct Peer {
     pub stable_id: String,
     pub host_name: String,
-    /// The MagicDNS name without its final dot; empty without MagicDNS.
     pub dns_name: String,
     pub os: String,
-    /// Its Tailscale addresses, IPv4 first.
     pub tailscale_ips: Vec<String>,
     pub online: bool,
-    /// The exit node in use.
     pub exit_node: bool,
-    /// Offers to be an exit node.
     pub advertises_exit_node: bool,
-    /// Unix ms; `None` when its key does not expire.
     pub key_expiry: Option<i64>,
     pub expired: bool,
-    /// Runs Tailscale SSH.
     pub ssh: bool,
-    /// Shared into this tailnet from another.
     pub shared: bool,
-    /// Unix ms; `None` when unknown.
     pub last_seen: Option<i64>,
     pub can_receive_files: bool,
 }
@@ -235,7 +200,6 @@ impl Peer {
         }
     }
 
-    /// The first label of the MagicDNS name, else the host name.
     pub fn name(&self) -> &str {
         match self.dns_name.split('.').next() {
             Some(label) if !label.is_empty() => label,
@@ -251,12 +215,10 @@ impl Peer {
         self.tailscale_ips.iter().find(|a| a.contains(':')).map(String::as_str)
     }
 
-    /// The address pings go to.
     pub fn address(&self) -> Option<&str> {
         self.tailscale_ips.first().map(String::as_str)
     }
 
-    /// When its key expires, if that is within 30 days and has not happened.
     pub fn expires_soon(&self, now_ms: i64) -> Option<i64> {
         self.key_expiry.filter(|&at| !self.expired && at - now_ms < EXPIRY_NOTICE)
     }
@@ -266,14 +228,10 @@ pub(super) fn endpoints(update: proto::TailscaleStatusUpdate) -> Vec<Endpoint> {
     update.endpoints.into_iter().map(Endpoint::from_proto).collect()
 }
 
-/// How a ping reached the peer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Path {
-    /// Peer to peer, at the peer's `endpoint`.
     Direct { endpoint: String },
-    /// Through a peer relay.
     PeerRelay { relay: String },
-    /// Through a DERP server of `region`.
     Derp { region: String },
 }
 
@@ -293,13 +251,10 @@ pub struct Reply {
     pub path: Path,
 }
 
-/// A ping to a peer, once a second while running.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Ping {
     pub running: bool,
-    /// The last [`PING_HISTORY`] replies, oldest first.
     pub replies: VecDeque<Reply>,
-    /// The last ping's failure; cleared by a reply.
     pub error: Option<Error>,
 }
 
@@ -341,16 +296,11 @@ impl super::Ends for Ping {
     }
 }
 
-/// Endpoint's Taildrop inbox, while followed.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Inbox {
-    /// The core has reported it.
     pub loaded: bool,
-    /// Received files, newest first.
     pub files: Vec<InboxFile>,
-    /// Files arriving, in the order they started.
     pub receiving: Vec<Incoming>,
-    /// Why it cannot be followed.
     pub error: Option<Error>,
 }
 
@@ -394,32 +344,25 @@ impl super::Ends for Inbox {
 pub struct InboxFile {
     pub name: String,
     pub size: u64,
-    /// Empty when unknown.
     pub sender: String,
-    /// Unix ms.
     pub modified_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Incoming {
     pub name: String,
-    /// `None` when the sender did not say.
     pub size: Option<u64>,
     pub received: u64,
     pub sender_id: String,
-    /// Empty when unknown.
     pub sender: String,
 }
 
-/// Files sent to one peer in one go.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutgoingTransfer {
     pub id: u64,
     pub endpoint: String,
-    /// The peer's name.
     pub peer: String,
     pub files: Vec<OutgoingFileProgress>,
-    /// Ended, sent or failed.
     pub finished: bool,
     pub error: Option<Error>,
 }
@@ -451,14 +394,11 @@ impl OutgoingTransfer {
     }
 }
 
-/// A received file copied out of the inbox.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Download {
     pub running: bool,
     pub received: u64,
-    /// Known from the first chunk.
     pub size: Option<u64>,
-    /// Every byte arrived and was written.
     pub done: bool,
     pub error: Option<Error>,
 }
@@ -468,7 +408,6 @@ impl Download {
         Self { running: true, ..Self::default() }
     }
 
-    /// The share received, once the size is known.
     pub fn fraction(&self) -> Option<f32> {
         self.size.filter(|&s| s > 0).map(|s| (self.received as f64 / s as f64).min(1.) as f32)
     }

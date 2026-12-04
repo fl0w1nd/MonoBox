@@ -9,8 +9,6 @@ use std::collections::HashMap;
 use super::{Digest, Model, Preview, blocking, hash};
 
 impl Model {
-    /// Reads and lays out profiles on a background thread, sharing selected content with its
-    /// digest. During a scan, another starts once it ends.
     pub(super) fn refresh_preview(&mut self, cx: &mut Context<Self>) {
         let Some(schema) = self.schema.clone() else {
             self.preview = None;
@@ -91,23 +89,19 @@ impl Model {
     }
 }
 
-/// Preview scans, one at a time: a refresh during a scan asks for another once it ends.
+/// Serializes preview scans, coalescing refreshes that arrive mid-scan.
 #[derive(Default)]
 pub(super) struct Scans {
-    /// Counts refreshes.
     revision: u64,
     running: bool,
 }
 
 impl Scans {
-    /// A refresh: the revision to scan for now, unless a scan is running.
     fn request(&mut self) -> Option<u64> {
         self.revision += 1;
         (!std::mem::replace(&mut self.running, true)).then_some(self.revision)
     }
 
-    /// The scan for `revision` ended: `Ok` when it is the latest; otherwise the revision to scan
-    /// for next, refreshes having come during it.
     fn finish(&mut self, revision: u64) -> Result<(), u64> {
         if revision == self.revision {
             self.running = false;
@@ -159,7 +153,6 @@ fn load_previews(
     (preview, digests)
 }
 
-/// Content that does not parse.
 fn invalid(error: impl std::fmt::Display) -> Error {
     Error::new(ErrorKind::InvalidProfile, error.to_string())
 }
