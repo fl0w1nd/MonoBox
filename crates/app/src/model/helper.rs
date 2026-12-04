@@ -108,6 +108,15 @@ impl Model {
         .detach();
     }
 
+    /// What quitting does before the app exits: stops the core while connected, else ends the
+    /// GUI's system proxy. Requested when called; unlike quitting, a failure to end it is reported.
+    /// Boxed: the two futures differ in type, and their types name the borrow of `self` though
+    /// they outlive it, which keeps them from leaving the closure that borrows the model.
+    #[cfg(windows)]
+    pub(super) fn stop_for_quit(&self) -> std::pin::Pin<Box<dyn Future<Output = Result<(), app_state::Error>>>> {
+        if self.connected() { Box::pin(self.helper.stop_core()) } else { Box::pin(self.helper.leave_system_proxy()) }
+    }
+
     fn switch(&mut self, system_proxy: Option<bool>, tun: Option<bool>, operation: &'static str, cx: &mut Context<Self>) {
         if self.quitting {
             return;

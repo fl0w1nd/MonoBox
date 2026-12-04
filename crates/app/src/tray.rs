@@ -245,6 +245,7 @@ fn perform(action: Action, model: Entity<Model>, cx: &mut App) {
             };
             crate::show_page(model, page, cx)
         }
+        Action::ShowUpdate => crate::show_update(model, cx),
         Action::Quit => crate::request_quit(model, cx),
     }
 }
@@ -253,6 +254,7 @@ impl Model {
     fn tray_menu(&self, traffic: Option<&Traffic>) -> Vec<spec::Entry> {
         let (status, health) = app_state::helper::status_line(&self.connection);
         let version = self.core_version();
+        let update = self.update_notice().map(|manifest| manifest.version.to_string());
         spec::menu(&spec::Input {
             status,
             health,
@@ -270,6 +272,7 @@ impl Model {
             running_profile_id: self.running_profile_id(),
             proxy_port: self.running_overrides().map(|o| o.proxy_port as u16),
             group_selection: self.settings.tray_selection,
+            update: update.as_deref(),
         })
     }
 
@@ -362,6 +365,7 @@ fn icon_path(icon: spec::Icon) -> gpui_kit::SharedString {
         I::Profiles => AppIcon::Profiles.path(),
         I::Logs => AppIcon::Logs.path(),
         I::About => AppIcon::About.path(),
+        I::Update => AppIcon::Download.path(),
         I::MainWindow => AppIcon::AppWindow.path(),
         I::Quit => AppIcon::Power.path(),
     }

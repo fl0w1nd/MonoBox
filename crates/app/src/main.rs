@@ -146,6 +146,15 @@ pub fn request_quit(model: Entity<Model>, cx: &mut App) {
     });
 }
 
+pub(crate) fn show_update(model: Entity<Model>, cx: &mut App) {
+    show_page(model.clone(), view::Page::About, cx);
+    cx.defer(move |cx| {
+        if let Some(window) = main_window(cx) {
+            let _ = window.update(cx, |_, window, cx| view::update_dialog::open(model, false, window, cx));
+        }
+    });
+}
+
 pub(crate) fn show_page(model: Entity<Model>, page: view::Page, cx: &mut App) {
     show_window(model, cx);
     if let Some(window) = main_window(cx) {
@@ -215,6 +224,7 @@ fn main() {
     let helper = Helper::spawn(runtime.handle(), endpoint, app_state::installer::bundle_check());
     let core = Core::spawn(runtime.handle(), helper.connection());
     let downloader = Downloader::new(runtime.handle());
+    let updater = app_state::updater::Updater::new(runtime.handle());
 
     let app = gpui_kit::application().with_assets(assets::AppAssets);
     // Launches as the accessory `LSUIElement` declares; without this GPUI turns it `Regular` when
@@ -244,7 +254,7 @@ fn main() {
         })
         .detach();
         view::init(cx);
-        let model = cx.new(|cx| Model::new(helper, core, profiles, downloader, last_panic.as_deref(), cx));
+        let model = cx.new(|cx| Model::new(helper, core, profiles, downloader, updater, last_panic.as_deref(), cx));
         let tray = tray::install(model.clone(), cx);
         cx.set_global(AppModel(model.clone(), tray));
         #[cfg(windows)]

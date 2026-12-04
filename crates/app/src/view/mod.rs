@@ -22,6 +22,7 @@ mod tailscale;
 #[cfg(windows)]
 pub(crate) mod taildrop_send;
 mod tools;
+pub(crate) mod update_dialog;
 pub(crate) mod widgets;
 
 use std::ops::Deref;
@@ -193,6 +194,7 @@ pub struct MainView {
     tools: Entity<ToolsView>,
     tailscale: Entity<TailscaleView>,
     network_inputs: network::Inputs,
+    about: about::About,
     preview: Entity<PreviewView>,
     profile_preview: Entity<PreviewView>,
     groups_scroll: ScrollHandle,
@@ -263,10 +265,11 @@ impl MainView {
         let tools = cx.new(|cx| ToolsView::new(model.clone(), session, None, window, cx));
         let tailscale = cx.new(|cx| TailscaleView::new(model.clone(), tailscale_session, None, false, None, cx));
         let network_inputs = network::Inputs::new(&model, window, cx);
+        let about = about::About::new(&model, window, cx);
         let preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Overview, cx));
         let profile_preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Profiles, cx));
         Self {
-            model, page: Page::Overview, top_by: TopBy::Host, connections, logs, proxies, tools, tailscale, network_inputs, preview, profile_preview,
+            model, page: Page::Overview, top_by: TopBy::Host, connections, logs, proxies, tools, tailscale, network_inputs, about, preview, profile_preview,
             groups_scroll: ScrollHandle::new(), providers_scroll: ScrollHandle::new(), provider: None, lan_address: None,
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             nav_focus: Default::default(), mode_focus: Default::default(), profile_rows: Default::default(),
@@ -284,6 +287,9 @@ impl MainView {
             self.model.update(cx, |m, cx| m.refresh_launch_at_login(cx));
         }
         window.blur(cx);
+        if self.page == Page::About {
+            about::About::leave(self, window, cx);
+        }
         self.page = page;
         self.tailscale.update(cx, |view, cx| view.set_shown(page == Page::Tailscale, cx));
         self.visible_pages.retain(|&p| p != page);
@@ -557,7 +563,11 @@ impl MainView {
                         Some(tag) => (format!("tailscale-{tag}").into(), if several { tag.clone() } else { page.title().into() }),
                         None => (page.title().into(), page.title().into()),
                     };
-                    let notice = entry.endpoint.as_ref().and_then(|tag| tailscale_notice(m, tag, theme));
+                    let notice = match &entry.endpoint {
+                        Some(tag) => tailscale_notice(m, tag, theme),
+                        None if page == Page::About && m.update_notice().is_some() => Some(widgets::dot(theme.primary).size(px(6.)).mr_1().into_any_element()),
+                        None => None,
+                    };
                     h_flex()
                         .id(id)
                         .track_focus(&focus[index])
@@ -852,7 +862,7 @@ impl Render for MainView {
                 Page::Network => scrolling(page, network::network(&self.model, m, &self.network_inputs, theme, cx)),
                 Page::Core => scrolling(page, core::core(&self.model, m, theme)),
                 Page::System => scrolling(page, system::system(&self.model, m, theme, cx)),
-                Page::About => scrolling(page, about::about(theme)),
+                Page::About => scrolling(page, about::about(&self.model, m, &self.about, theme, cx)),
             };
             v_flex()
                 .id(page.title())

@@ -20,6 +20,8 @@ pub struct Input<'a> {
     pub running_profile_id: Option<ProfileId>,
     pub proxy_port: Option<u16>,
     pub group_selection: bool,
+    /// The version of an available update the user has not ignored.
+    pub update: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +75,7 @@ pub enum Icon {
     Profiles,
     Logs,
     About,
+    Update,
     MainWindow,
     Quit,
 }
@@ -123,6 +126,7 @@ pub enum Action {
     CopyProxyCommand(u16),
     ShowWindow,
     ShowPage(Page),
+    ShowUpdate,
     Quit,
 }
 
@@ -226,6 +230,9 @@ pub fn menu(input: &Input) -> Vec<Entry> {
             .collect(),
     }));
     entries.push(button("日志", true, Action::ShowPage(Page::Logs)).icon(Icon::Logs).into());
+    if let Some(version) = input.update {
+        entries.push(button(format!("新版本 {version}"), true, Action::ShowUpdate).icon(Icon::Update).into());
+    }
     entries.push(button("关于", true, Action::ShowPage(Page::About)).icon(Icon::About).into());
 
     entries.push(Entry::Separator);
@@ -414,6 +421,7 @@ mod tests {
             running_profile_id: None,
             proxy_port: runtime.sampled.then_some(7890),
             group_selection: true,
+            update: None,
         }
     }
 
@@ -501,6 +509,12 @@ mod tests {
         assert_eq!(item(&menu, "日志").action, Some(Action::ShowPage(Page::Logs)));
         assert_eq!(item(&menu, "关于").action, Some(Action::ShowPage(Page::About)));
         assert_eq!(item(&menu, "主窗口").action, Some(Action::ShowWindow));
+        assert!(!labels(&menu).iter().any(|l| l.starts_with("新版本")));
+        let updated = super::menu(&Input { update: Some("1.2.0"), ..input(&runtime, &profiles) });
+        let update = item(&updated, "新版本 1.2.0");
+        assert_eq!((update.action.clone(), update.icon), (Some(Action::ShowUpdate), Some(Icon::Update)));
+        let at = |menu: &[Entry], label| labels(menu).iter().position(|l| *l == label).unwrap();
+        assert_eq!(at(&updated, "新版本 1.2.0") + 1, at(&updated, "关于"));
         let rows = ["系统代理", "虚拟网卡", "复制终端代理命令", "断开所有连接", "日志", "关于", "主窗口", "退出"];
         assert_eq!(
             rows.map(|l| item(&menu, l).icon.unwrap()),

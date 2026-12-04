@@ -28,12 +28,18 @@ fn value(text: impl Into<gpui_kit::SharedString>, muted: bool, theme: &Theme) ->
         .child(text.into())
 }
 
+pub fn version_text(m: &Model) -> Option<String> {
+    match (m.core_version(), &m.bundled_core_version) {
+        (Some(v), _) => Some(v),
+        (None, Some(v)) if !m.connected() => Some(format!("{v}（内置）")),
+        _ => None,
+    }
+}
+
 fn info(m: &Model, theme: &Theme) -> impl IntoElement {
-    let installed = m.core_version();
-    let version = match (&installed, &m.bundled_core_version) {
-        (Some(v), _) => value(v.clone(), false, theme),
-        (None, Some(v)) if !m.connected() => value(format!("{v}（内置）"), false, theme),
-        _ => value("—", true, theme),
+    let version = match version_text(m) {
+        Some(v) => value(v, false, theme),
+        None => value("—", true, theme),
     };
     let size = match &m.work_dir {
         Some(Ok(dir)) => value(format::bytes(dir.size_bytes), false, theme),

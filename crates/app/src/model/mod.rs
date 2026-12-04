@@ -14,6 +14,7 @@ use app_state::format;
 use app_state::{Error, ErrorKind};
 use app_state::profiles::{DEFAULT_API_PORT, DEFAULT_PROXY_PORT, Overrides, Profile, ProfileId, Profiles, Settings};
 use app_state::remote::{Downloader, ProviderUsages, Updates};
+use app_state::updater::Updater;
 use gpui_kit::{Context, SharedString, Task};
 use helper_api::proto::{CoreState, Switches, SystemProxyState, WorkingDirectory};
 use tokio::sync::watch;
@@ -24,6 +25,9 @@ mod preview;
 mod profiles;
 mod tailscale;
 mod tools;
+mod update;
+
+pub use update::{AppUpdate, Download, Shown};
 
 pub struct Model {
     helper: Helper,
@@ -47,6 +51,7 @@ pub struct Model {
     pub tailscale: Tailscale,
     quitting: bool,
     pub quit_dialog: std::rc::Weak<()>,
+    pub update_dialog: std::rc::Weak<()>,
     #[cfg(windows)]
     pub taildrop_outbox: app_state::taildrop_menu::Outbox,
     #[cfg(windows)]
@@ -69,6 +74,7 @@ pub struct Model {
     checks: HashMap<ProfileId, (u64, Result<(), Error>)>,
     pub events: Events,
     pub last_panic: Option<LastPanic>,
+    pub app_update: AppUpdate,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -166,7 +172,7 @@ impl Message {
 }
 
 impl Model {
-    pub fn new(helper: Helper, core: Core, profiles: Profiles, downloader: Downloader, last_panic: Option<&str>, cx: &mut Context<Self>) -> Self {
+    pub fn new(helper: Helper, core: Core, profiles: Profiles, downloader: Downloader, updater: Updater, last_panic: Option<&str>, cx: &mut Context<Self>) -> Self {
         mirror(helper.connection(), cx, |m, c, cx| {
             let was_connected = m.connected();
             m.connection = c;
@@ -228,6 +234,7 @@ impl Model {
             list: Vec::new(),
             quitting: false,
             quit_dialog: std::rc::Weak::new(),
+            update_dialog: std::rc::Weak::new(),
             #[cfg(windows)]
             taildrop_outbox: Default::default(),
             #[cfg(windows)]
@@ -250,6 +257,7 @@ impl Model {
             checks: HashMap::new(),
             events: Events::default(),
             last_panic: last_panic.and_then(app_state::last_panic::parse),
+            app_update: AppUpdate::new(updater),
         };
         // Kept from the first launch on, so a dashboard keeps working across starts.
         if model.settings_error.is_none() && model.settings.overrides.api.secret.is_empty() {
@@ -261,6 +269,7 @@ impl Model {
         model.read_bundled_core(cx);
         model.load_schema(cx);
         model.schedule_updates(cx);
+        model.schedule_update_checks(cx);
         model.watch_interface_addresses(cx);
         model
     }
