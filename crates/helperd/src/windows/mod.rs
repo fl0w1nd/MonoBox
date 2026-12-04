@@ -210,7 +210,7 @@ mod tests {
             data: r"C:\PD\gpui-box".into(),
             state: r"C:\PD\gpui-box\state".into(),
             core: r"C:\PD\gpui-box\state\core".into(),
-            logs: r"C:\PD\gpui-box\Logs".into(),
+            logs: r"C:\PD\gpui-box\logs".into(),
         }
     }
 

@@ -37,7 +37,7 @@ impl Dirs {
         Ok(Dirs {
             bin: known_folder(&FOLDERID_ProgramFiles)?.join(r"gpui-box\bin"),
             core: crate::core_dir(&state),
-            logs: data.join("Logs"),
+            logs: data.join("logs"),
             state,
             data,
         })

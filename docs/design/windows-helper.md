@@ -8,7 +8,7 @@
 | 服务名 | `dev.gpuibox.helper`，独立进程，LocalSystem |
 | 安装目录 | `%ProgramFiles%\gpui-box\bin\`：`gpui-box-helper.exe`、`sing-box.exe`，以及随核心提供时的 `libcronet.dll` |
 | 状态目录 | `%ProgramData%\gpui-box\state\`，核心工作目录为其中的 `core\` |
-| 日志目录 | `%ProgramData%\gpui-box\Logs\`，含 `install.log`（最近一次安装、升级、卸载或重启的结果） |
+| 日志目录 | `%ProgramData%\gpui-box\logs\`，含 `install.log`（最近一次安装、升级、卸载或重启的结果） |
 | 管道 | `\\.\pipe\gpui-box-helper` |
 
 `%ProgramFiles%`、`%ProgramData%` 取自 Known Folder API，不读环境变量：提权进程继承用户的环境变量。

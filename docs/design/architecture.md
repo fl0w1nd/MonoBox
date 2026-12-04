@@ -75,7 +75,7 @@ helperd ─┬─▶ lifecycle
 |---|---|---|
 | 配置库、GUI 设置 | GUI | 用户数据目录：macOS `~/Library/Application Support/gpui-box`，Windows `%APPDATA%\gpui-box`（属主的漫游 AppData） |
 | Windows 系统代理 journal | GUI | 用户数据目录 |
-| GUI 日志、上次 panic | GUI | 用户日志目录：macOS `~/Library/Logs/gpui-box`，Windows `%LOCALAPPDATA%\gpui-box\Logs` |
+| GUI 日志、上次 panic | GUI | 用户日志目录：macOS `~/Library/Logs/gpui-box`，Windows `%LOCALAPPDATA%\gpui-box\logs` |
 | 开关（`helper-settings.json`）、macOS 系统代理 journal | helperd | Helper 状态目录：macOS 只有 root 可访问，Windows 只有 SYSTEM 与 Administrators 可访问 |
 | 核心工作目录（运行配置、缓存；配置未指定目录时的 Tailscale 状态与 Taildrop 收到的文件） | helperd、核心 | Helper 状态目录下的 `core/` |
 | helperd 与核心日志 | helperd | Helper 日志目录 |

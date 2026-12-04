@@ -104,7 +104,7 @@ function Get-AppLog {
 function Start-SandboxApp {
     <#
       Starts an isolated gpui-box and foreground gpui-box-helper under $Dir without touching
-      %APPDATA%\gpui-box, %LOCALAPPDATA%\gpui-box\Logs, WinINet, or an existing gpui-box instance.
+      %APPDATA%\gpui-box, %LOCALAPPDATA%\gpui-box\logs, WinINet, or an existing gpui-box instance.
     #>
     param(
         [string]$Exe = '.\target\x86_64-pc-windows-msvc\debug\gpui-box\gpui-box.exe',

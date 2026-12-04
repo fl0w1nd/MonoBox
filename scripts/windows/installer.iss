@@ -151,7 +151,7 @@ end;
 
 procedure HelperFailedMessage(Parameters: String);
 begin
-  MsgBox(Format('gpui-box-helper.exe %s failed. %s', [Parameters, ExpandConstant('{commonappdata}\gpui-box\Logs\install.log')]), mbError, MB_OK);
+  MsgBox(Format('gpui-box-helper.exe %s failed. %s', [Parameters, ExpandConstant('{commonappdata}\gpui-box\logs\install.log')]), mbError, MB_OK);
 end;
 
 { A helper that is not installed stays so: the GUI installs it for its user. }

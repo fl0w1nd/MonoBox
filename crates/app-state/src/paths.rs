@@ -22,7 +22,7 @@ pub fn log_dir() -> PathBuf {
         return path;
     }
     #[cfg(windows)]
-    return known("LOCALAPPDATA", r"AppData\Local").join(r"gpui-box\Logs");
+    return known("LOCALAPPDATA", r"AppData\Local").join(r"gpui-box\logs");
     #[cfg(not(windows))]
     return home().join("Library/Logs/gpui-box");
 }
