@@ -16,7 +16,8 @@ use tokio::signal::unix::{SignalKind, signal};
 
 const USAGE: &str = "usage: monobox-helper --uid <uid> [--socket <path>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>] [--sandbox]
        monobox-helper ping [<socket>]
-       monobox-helper restore-system-proxy [<state-dir>]";
+       monobox-helper restore-system-proxy [<state-dir>]
+       monobox-helper launchd-plist <uid>";
 
 const PROXY_JOURNAL: &str = "proxy-journal.json";
 
@@ -73,6 +74,7 @@ pub fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
         Some("ping") => return ping(),
         Some("restore-system-proxy") => return restore_system_proxy(),
+        Some("launchd-plist") => return print_launchd_plist(),
         _ => {}
     }
     let args = match Args::parse(std::env::args().skip(1)) {
@@ -111,6 +113,63 @@ fn ping() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn print_launchd_plist() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    match &args[..] {
+        [uid] if uid.parse::<u32>().is_ok_and(|uid| uid != 0) => {
+            print!("{}", launchd_plist(uid, &Dirs::get()));
+            ExitCode::SUCCESS
+        }
+        _ => {
+            eprintln!("launchd-plist takes the owner's uid, not root's\n{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// The LaunchDaemon helper.sh installs. It is in the binary so that a change to it changes the
+/// executable's hash, which makes the GUI ask for the helper to be updated.
+fn launchd_plist(uid: &str, dirs: &Dirs) -> String {
+    let exe = dirs.bin.join("monobox-helper");
+    let stderr = dirs.logs.join("helper.stderr.log");
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>dev.monobox.helper</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{exe}</string>
+		<string>--uid</string>
+		<string>{uid}</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<!-- SIGTERM → the system proxy and DNS restores, then the core stop (up to 12 s, then SIGKILL), must fit. -->
+	<key>ExitTimeOut</key>
+	<integer>25</integer>
+	<!-- The core carries interactive traffic; keep it out of background QoS. -->
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>Umask</key>
+	<integer>18</integer>
+	<!-- Output before the helper's own log is set up (bad arguments, early panics). -->
+	<key>StandardErrorPath</key>
+	<string>{stderr}</string>
+</dict>
+</plist>
+"#,
+        exe = exe.display(),
+        stderr = stderr.display(),
+    )
 }
 
 fn restore_system_proxy() -> ExitCode {
@@ -274,6 +333,23 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Args, String> {
         Args::parse(args.iter().map(|s| (*s).to_owned()))
+    }
+
+    #[test]
+    fn the_launchd_plist_runs_the_installed_helper_for_its_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("helper.plist");
+        std::fs::write(&path, launchd_plist("501", &Dirs::get())).unwrap();
+        let json = std::process::Command::new("plutil").args(["-convert", "json", "-o", "-"]).arg(&path).output().unwrap();
+        assert!(json.status.success(), "{}", String::from_utf8_lossy(&json.stderr));
+        let plist: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+        assert_eq!(plist["Label"], "dev.monobox.helper");
+        assert_eq!(
+            plist["ProgramArguments"],
+            serde_json::json!(["/Library/Application Support/monobox/bin/monobox-helper", "--uid", "501"])
+        );
+        assert_eq!(plist["StandardErrorPath"], "/Library/Logs/monobox/helper.stderr.log");
+        assert_eq!((&plist["KeepAlive"], &plist["ExitTimeOut"], &plist["Umask"]), (&serde_json::json!(true), &serde_json::json!(25), &serde_json::json!(18)));
     }
 
     #[test]

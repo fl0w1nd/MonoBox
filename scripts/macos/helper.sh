@@ -52,45 +52,12 @@ publish() {
 	mv -f "$BIN/.$1.new" "$BIN/$1"
 }
 
-write_plist() {
-	local owner=$1 tmp=$PLIST.new
-	cat >"$tmp" <<PL
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>Label</key>
-	<string>$LABEL</string>
-	<key>ProgramArguments</key>
-	<array>
-		<string>$BIN/$EXE</string>
-		<string>--uid</string>
-		<string>$owner</string>
-	</array>
-	<key>RunAtLoad</key>
-	<true/>
-	<key>KeepAlive</key>
-	<true/>
-	<key>ThrottleInterval</key>
-	<integer>5</integer>
-	<!-- SIGTERM → the system proxy and DNS restores, then the core stop (up to 12 s, then SIGKILL), must fit. -->
-	<key>ExitTimeOut</key>
-	<integer>25</integer>
-	<!-- The core carries interactive traffic; keep it out of background QoS. -->
-	<key>ProcessType</key>
-	<string>Interactive</string>
-	<key>Umask</key>
-	<integer>18</integer>
-	<!-- Output before the helper's own log is set up (bad arguments, early panics). -->
-	<key>StandardErrorPath</key>
-	<string>$LOGS/helper.stderr.log</string>
-</dict>
-</plist>
-PL
-	plutil -lint "$tmp" >/dev/null
-	chown root:wheel "$tmp"
-	chmod 644 "$tmp"
-	mv -f "$tmp" "$PLIST"
+# The plist comes from the staged helper, so a change to it changes the helper's hash.
+stage_plist() {
+	"$BIN/.$EXE.new" launchd-plist "$1" >"$PLIST.new"
+	plutil -lint "$PLIST.new" >/dev/null
+	chown root:wheel "$PLIST.new"
+	chmod 644 "$PLIST.new"
 }
 
 # Unloads the helper, waiting for it to stop the core and restore the proxy and DNS.
@@ -113,18 +80,20 @@ install)
 	[[ "$owner" =~ ^[0-9]+$ ]] && [ "$owner" != 0 ] || die "owner uid missing or root; pass it explicitly"
 	id -un "$owner" >/dev/null 2>&1 || die "no user with uid $owner"
 
-	# The installed helper keeps running until both binaries are staged and the staged core runs.
+	# The installed helper keeps running until both binaries and the plist are staged and the
+	# staged core runs.
 	install -d -o root -g wheel -m 755 "$PREFIX" "$BIN" "$LOGS"
-	trap 'rm -f "$BIN/.$EXE.new" "$BIN/.sing-box.new"' EXIT
+	trap 'rm -f "$BIN/.$EXE.new" "$BIN/.sing-box.new" "$PLIST.new"' EXIT
 	stage "$helper" "$EXE"
 	stage "$singbox" sing-box
+	stage_plist "$owner"
 	"$BIN/.sing-box.new" version >/dev/null || die "$singbox does not run"
 
 	bootout
 	install -d -o root -g wheel -m 700 "$STATE"
 	publish "$EXE"
 	publish sing-box
-	write_plist "$owner"
+	mv -f "$PLIST.new" "$PLIST"
 	launchctl enable "system/$LABEL"
 	launchctl bootstrap system "$PLIST"
 	"$BIN/$EXE" ping "$RUN/$SOCKET"
