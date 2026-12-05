@@ -61,7 +61,7 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_the_guis_config() {
     let mut client = connect(&mut helperd, dir.path().join("run/helper.sock")).await;
     let info = client.get_info(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(info.core_sha256, helper_api::executable_sha256(&core).unwrap());
-    assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(info.executable_sha256, helper_api::executable_sha256(Path::new(env!("CARGO_BIN_EXE_monobox-helper"))).unwrap());
 
     let port = free_port();
     let profile = serde_json::json!({

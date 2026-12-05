@@ -1216,7 +1216,6 @@ mod tests {
 
     fn connected(state: CoreState, api: Option<helper_proto::ApiEndpoint>) -> Connection {
         Connection::Connected {
-            version: "1".into(),
             status: Box::new(helper_proto::Status {
                 state: state.into(),
                 invocation_id: 7,

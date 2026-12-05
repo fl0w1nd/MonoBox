@@ -28,8 +28,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
 
       - name: Version
         id: version
@@ -47,20 +45,6 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
           echo "$version (prerelease: $prerelease, publish: $PUBLISH)"
-
-      - name: Helper version
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          . scripts/release/version.sh
-          previous="$(previous_release_tag HEAD "$VERSION")"
-          if [ -z "$previous" ]; then
-            echo "No release tag before $VERSION"
-          elif ! scripts/release/check-helper-version.sh "$previous" HEAD; then
-            [ "$PUBLISH" != true ] || exit 1
-            echo "::warning::The helper changed since $previous without a new helper version"
-          fi
 
       - name: Release notes
         env:
@@ -126,23 +110,22 @@ jobs:
         run: |
           set -euo pipefail
           . scripts/release/version.sh
-          # Every platform ships the same helper and core versions.
-          versions=(dist/versions-*.txt)
+          # Every platform ships the same core version.
+          versions=(dist/core-version-*.txt)
           [ ${#versions[@]} -eq 3 ] || { echo "::error::Expected 3 version files: ${versions[*]}"; exit 1; }
           for file in "${versions[@]}"; do
             diff "${versions[0]}" "$file" || { echo "::error::$file differs from ${versions[0]}"; exit 1; }
           done
-          helper="$(awk '$1 == "helper" { print $2 }' "${versions[0]}")"
-          core="$(awk '$1 == "core" { print $2 }' "${versions[0]}")"
+          core="$(cat "${versions[0]}")"
 
           mkdir -p out/release out/channel-beta
           release_assets "$VERSION" | while read -r _ _ _ name; do mv "dist/$name" out/release/; done
           scripts/release/checksums.sh "$VERSION" out/release > out/release/SHA256SUMS
           pub_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           if [ "$PRERELEASE" = false ]; then
-            scripts/release/build-manifest.sh stable "$VERSION" out/release out/notes/notes.md "$helper" "$core" "$pub_date" > out/release/latest.json
+            scripts/release/build-manifest.sh stable "$VERSION" out/release out/notes/notes.md "$core" "$pub_date" > out/release/latest.json
           fi
-          scripts/release/build-manifest.sh beta "$VERSION" out/release out/notes/notes.md "$helper" "$core" "$pub_date" > out/channel-beta/beta.json
+          scripts/release/build-manifest.sh beta "$VERSION" out/release out/notes/notes.md "$core" "$pub_date" > out/channel-beta/beta.json
           (cd out/release && shasum -a 256 -c SHA256SUMS)
           find out -type f | sort
 

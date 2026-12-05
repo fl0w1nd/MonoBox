@@ -1,4 +1,3 @@
-use app_state::helper::Connection;
 use app_state::updater::install::Method;
 use app_state::updater::{Channel, GithubProxy, GithubToken, InvalidProxy, InvalidToken};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -117,10 +116,6 @@ fn platform() -> &'static str {
 
 fn brand(m: &Model, theme: &Theme) -> impl IntoElement {
     let muted = theme.muted_foreground;
-    let helper = match &m.connection {
-        Connection::Connected { version, .. } | Connection::Mismatch { version } => Some(version.clone()),
-        _ => None,
-    };
     let fact = |label: &'static str, value: Option<String>| {
         v_flex()
             .flex_1()
@@ -163,8 +158,6 @@ fn brand(m: &Model, theme: &Theme) -> impl IntoElement {
                 .child(fact("版本", Some(env!("CARGO_PKG_VERSION").into())))
                 .child(divider())
                 .child(fact("核心", super::core::version_text(m)))
-                .child(divider())
-                .child(fact("Helper", helper))
                 .child(divider())
                 .child(fact("平台", Some(platform().into()))),
         )

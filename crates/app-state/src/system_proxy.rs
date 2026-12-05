@@ -228,7 +228,6 @@ mod tests {
 
     fn connected(state: proto::CoreState, invocation_id: u64) -> Connection {
         Connection::Connected {
-            version: "1".into(),
             status: Box::new(proto::Status {
                 state: state.into(),
                 invocation_id,
@@ -263,13 +262,13 @@ mod tests {
             assert_eq!(core_status(&connection), None);
         }
         for invalid in 0..2 {
-            let Connection::Connected { mut status, version } = connected(proto::CoreState::Running, 8) else { unreachable!() };
+            let Connection::Connected { mut status } = connected(proto::CoreState::Running, 8) else { unreachable!() };
             let overrides = status.overrides.as_mut().unwrap();
             match invalid {
                 0 => overrides.proxy_port = 65_536,
                 _ => overrides.tun.as_mut().unwrap().address = vec!["invalid".into()],
             }
-            assert_eq!(core_status(&Connection::Connected { status, version }), None);
+            assert_eq!(core_status(&Connection::Connected { status }), None);
         }
     }
 
@@ -385,9 +384,9 @@ mod tests {
         assert_eq!(*store.0.lock().unwrap(), original);
 
         // Still following the core: a new one is applied, and its stop restored.
-        let Connection::Connected { mut status, version } = connected(proto::CoreState::Running, 2) else { unreachable!() };
+        let Connection::Connected { mut status } = connected(proto::CoreState::Running, 2) else { unreachable!() };
         status.overrides.as_mut().unwrap().proxy_port = 3080;
-        connection_tx.send_replace(Connection::Connected { status, version });
+        connection_tx.send_replace(Connection::Connected { status });
         tokio::time::timeout(Duration::from_secs(2), async {
             while store.0.lock().unwrap()["server"] != "127.0.0.1:3080" {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -457,9 +456,9 @@ mod tests {
             let (state_tx, mut state) = watch::channel(None);
             let local = LocalProxy::start(&Handle::current(), setting, record, connection, state_tx);
             settled(&mut state, true).await;
-            let Connection::Connected { mut status, version } = connected(proto::CoreState::Running, 2) else { unreachable!() };
+            let Connection::Connected { mut status } = connected(proto::CoreState::Running, 2) else { unreachable!() };
             status.overrides.as_mut().unwrap().proxy_port = 3080;
-            connection_tx.send_replace(Connection::Connected { status, version });
+            connection_tx.send_replace(Connection::Connected { status });
             match end {
                 "leave" => local.leave().await.unwrap(),
                 "drop" => {
@@ -508,15 +507,12 @@ mod tests {
             store.clone(),
             JsonFile::new(dir.path().join("proxy-journal.json")),
         ), record.clone());
-        let Connection::Connected {
-            mut status,
-            version,
-        } = connected(proto::CoreState::Running, 1)
+        let Connection::Connected { mut status } = connected(proto::CoreState::Running, 1)
         else {
             unreachable!()
         };
         status.overrides.as_mut().unwrap().proxy_port = 65_536;
-        let (connection_tx, connection) = watch::channel(Connection::Connected { status, version });
+        let (connection_tx, connection) = watch::channel(Connection::Connected { status });
         let (state_tx, mut state) = watch::channel(None);
         let local = LocalProxy::start(&Handle::current(), setting, record, connection, state_tx);
         settled(&mut state, false).await;
@@ -550,9 +546,9 @@ mod tests {
 
         let running = |invocation_id| connected(proto::CoreState::Running, invocation_id);
         let switched_off = || {
-            let Connection::Connected { mut status, version } = connected(proto::CoreState::Running, 1) else { unreachable!() };
+            let Connection::Connected { mut status } = connected(proto::CoreState::Running, 1) else { unreachable!() };
             status.desired_switches.as_mut().unwrap().system_proxy = false;
-            Connection::Connected { status, version }
+            Connection::Connected { status }
         };
         for end in [switched_off(), connected(proto::CoreState::Failed, 1), connected(proto::CoreState::Stopped, 1)] {
             connection_tx.send_replace(running(1));
@@ -675,9 +671,9 @@ mod tests {
 
         connection_tx.send_replace(connected(proto::CoreState::Running, 1));
         settled(&mut state, true).await;
-        let Connection::Connected { mut status, version } = connected(proto::CoreState::Running, 1) else { unreachable!() };
+        let Connection::Connected { mut status } = connected(proto::CoreState::Running, 1) else { unreachable!() };
         status.desired_switches.as_mut().unwrap().system_proxy = false;
-        connection_tx.send_replace(Connection::Connected { status, version });
+        connection_tx.send_replace(Connection::Connected { status });
         settled(&mut state, false).await;
         assert_eq!(*store.0.lock().unwrap(), original);
 

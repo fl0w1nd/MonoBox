@@ -97,22 +97,10 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         Connection::Connecting => ("连接中…", theme.muted_foreground),
         Connection::EndpointMissing => ("未安装", theme.muted_foreground),
         Connection::Unreachable(_) => ("未连接", theme.danger),
-        Connection::Mismatch { .. } => ("需要更新", theme.warning),
+        Connection::Mismatch => ("需要更新", theme.warning),
         Connection::Connected { .. } => ("运行中", theme.success),
     };
-    let version = match &m.connection {
-        Connection::Connected { version, .. } | Connection::Mismatch { version } => Some(version.clone()),
-        _ => None,
-    };
     let installed = !matches!(m.connection, Connection::EndpointMissing);
-
-    let value = |text: Option<String>| {
-        div()
-            .text_sm()
-            .font_family(theme.mono_font_family.clone())
-            .when(text.is_none(), |el| el.text_color(muted))
-            .child(text.unwrap_or_else(|| "—".into()))
-    };
 
     let status_pill = h_flex()
         .id("helper-state")
@@ -125,7 +113,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .bg(super::widgets::word_fill(color))
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
-        .text_color(if matches!(m.connection, Connection::Connected { .. } | Connection::Unreachable(_) | Connection::Mismatch { .. }) {
+        .text_color(if matches!(m.connection, Connection::Connected { .. } | Connection::Unreachable(_) | Connection::Mismatch) {
             super::widgets::tint_ink(color, theme)
         } else {
             theme.muted_foreground
@@ -176,7 +164,6 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .role(Role::Group)
         .aria_label("MonoBox Helper")
         .child(section_header(AppIcon::System, sky_color(), "MonoBox Helper", Some(status_pill)))
-        .child(setting_row("Helper 版本", value(version), theme))
         .child(setting_row(
             "安装位置",
             div().text_xs().font_family(theme.mono_font_family.clone()).text_color(muted).child(installer::installed_bin().display().to_string()),

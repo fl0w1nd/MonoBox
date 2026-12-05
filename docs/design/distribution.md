@@ -39,7 +39,6 @@
 | `pub_date` | 生成时间，UTC，`YYYY-MM-DDTHH:MM:SSZ` |
 | `release_url` | 该版本的 GitHub Release 页面 |
 | `notes` | `CHANGELOG.md` 中该版本的一节（Markdown） |
-| `helper_version` | 包内 Helper 的版本 |
 | `core_version` | 包内 sing-box 的版本（`sing-box version` 首行中的版本号） |
 | `assets` | `assets.<平台键>.<角色>`：`url`、`sha256`（小写十六进制）、`size`（字节）、`format` |
 

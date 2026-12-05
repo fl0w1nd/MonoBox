@@ -6,3 +6,4 @@ publish.workspace = true
 
 [dependencies]
 embed-resource = "3"
+toml = "1"

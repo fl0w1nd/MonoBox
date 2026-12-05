@@ -19,10 +19,6 @@ pub fn main() -> ExitCode {
         }
     };
     match command {
-        Command::Version => {
-            println!("monobox-helper {}", env!("CARGO_PKG_VERSION"));
-            ExitCode::SUCCESS
-        }
         Command::Service(args) => {
             if let Err(error) = helperd::init_logging(&args.log_dir) {
                 eprintln!("logging to {}: {error}", args.log_dir.display());
@@ -66,7 +62,7 @@ pub fn main() -> ExitCode {
         },
         Command::Ping { pipe } => match helperd::ping(&pipe) {
             Ok(info) => {
-                println!("helperd {} (pid {}) on {pipe}", info.version, info.pid);
+                println!("helperd (pid {}) on {pipe}", info.pid);
                 ExitCode::SUCCESS
             }
             Err(error) => {

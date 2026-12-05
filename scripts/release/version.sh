@@ -58,22 +58,6 @@ supersedes() {
   [ "$order" -ge 0 ]
 }
 
-# Prints the highest release tag vX.Y.Z[-pre] merged into ref $1 whose version is below $2,
-# nothing when there is none.
-previous_release_tag() {
-  local tags best="" tag order
-  tags="$(git tag --merged "$1" --list 'v*')" || return 1
-  while IFS= read -r tag; do
-    [ -n "$tag" ] || continue
-    order="$(version_compare "${tag#v}" "$2" 2>/dev/null)" || continue
-    [ "$order" -lt 0 ] || continue
-    if [ -z "$best" ] || [ "$(version_compare "${tag#v}" "${best#v}")" -gt 0 ]; then
-      best="$tag"
-    fi
-  done <<<"$tags"
-  [ -z "$best" ] || echo "$best"
-}
-
 # Prints one line per release asset of a version: platform, role, format and file name. The
 # platform and role are the keys of the update manifest's assets.
 release_assets() {

@@ -46,7 +46,6 @@ type Stream_<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 impl Helper for HelperService {
     async fn get_info(&self, _: Request<proto::Empty>) -> Result<Response<proto::Info>, Status> {
         Ok(Response::new(proto::Info {
-            version: env!("CARGO_PKG_VERSION").into(),
             pid: std::process::id(),
             executable_sha256: self.executable_sha256.clone(),
             core_sha256: self.core_sha256.clone(),

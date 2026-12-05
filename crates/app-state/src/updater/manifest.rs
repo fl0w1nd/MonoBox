@@ -24,7 +24,6 @@ pub struct Manifest {
     pub pub_date: String,
     pub release_url: String,
     pub notes: String,
-    pub helper_version: String,
     pub core_version: String,
     pub assets: BTreeMap<String, BTreeMap<String, Asset>>,
 }
@@ -44,7 +43,6 @@ struct Document {
     pub_date: String,
     release_url: String,
     notes: String,
-    helper_version: String,
     core_version: String,
     assets: BTreeMap<String, BTreeMap<String, Asset>>,
 }
@@ -114,7 +112,6 @@ fn parse(bytes: &[u8], channel: Channel) -> Result<Manifest, Error> {
         pub_date: document.pub_date,
         release_url: document.release_url,
         notes: document.notes,
-        helper_version: document.helper_version,
         core_version: document.core_version,
         assets: document.assets,
     })
@@ -175,7 +172,6 @@ pub(crate) mod tests {
             "pub_date": "2026-12-01T08:00:00Z",
             "release_url": format!("https://github.com/fl0w1nd/MonoBox/releases/tag/v{version}"),
             "notes": "## Features\n\n- Update",
-            "helper_version": "0.1.0",
             "core_version": "1.15.0",
             "assets": {
                 "macos-arm64": { "archive": asset("macos-arm64.tar.gz"), "disk_image": asset("macos-arm64.dmg") },

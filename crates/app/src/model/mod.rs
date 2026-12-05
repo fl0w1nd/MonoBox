@@ -95,7 +95,7 @@ impl InstallKind {
     pub fn of(connection: &Connection) -> Self {
         match connection {
             Connection::EndpointMissing => Self::Install,
-            Connection::Mismatch { .. } => Self::Update,
+            Connection::Mismatch => Self::Update,
             _ => Self::Reinstall,
         }
     }

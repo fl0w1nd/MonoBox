@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use app_state::helper::{Connection, Helper, HelperMatch, Mismatch, Requirement, RunConfig};
-use app_state::installer::{BundleCheck, CORE, HELPER, HELPER_VERSION};
+use app_state::helper::{Connection, Helper, Mismatch, Requirement, RunConfig};
+use app_state::installer::{BundleCheck, CORE, HELPER};
 use app_state::{Error, ErrorKind};
 use app_state::profiles::{Checked, DEFAULT_ID, Overrides, Profiles, Settings, Source};
 use helper_api::proto::helper_server::{Helper as HelperRpc, HelperServer};
@@ -75,7 +75,6 @@ impl Seen {
 
 struct Mock {
     seen: Seen,
-    version: String,
     executable_sha256: String,
     core_sha256: String,
 }
@@ -87,7 +86,6 @@ impl HelperRpc for Mock {
     async fn get_info(&self, _: Request<Empty>) -> Result<Response<proto::Info>, Status> {
         self.seen.infos.fetch_add(1, Ordering::SeqCst);
         Ok(Response::new(proto::Info {
-            version: self.version.clone(),
             pid: 1,
             executable_sha256: self.executable_sha256.clone(),
             core_sha256: self.core_sha256.clone(),
@@ -187,13 +185,13 @@ impl Drop for MockHelperd {
 }
 
 impl MockHelperd {
-    fn start(socket: &Path, seen: &Seen, version: &str) -> Self {
-        Self::of_build(socket, seen, version, "", "")
+    fn start(socket: &Path, seen: &Seen) -> Self {
+        Self::of_build(socket, seen, "", "")
     }
 
-    fn of_build(socket: &Path, seen: &Seen, version: &str, executable_sha256: &str, core_sha256: &str) -> Self {
+    fn of_build(socket: &Path, seen: &Seen, executable_sha256: &str, core_sha256: &str) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
-        let mock = Mock { seen: seen.clone(), version: version.into(), executable_sha256: executable_sha256.into(), core_sha256: core_sha256.into() };
+        let mock = Mock { seen: seen.clone(), executable_sha256: executable_sha256.into(), core_sha256: core_sha256.into() };
         let incoming = {
             let _runtime = runtime.enter();
             transport::listen(socket)
@@ -294,11 +292,8 @@ async fn until(what: &str, check: impl Fn() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
-fn connected_version(helper: &Helper) -> Option<String> {
-    match &*helper.connection().borrow() {
-        Connection::Connected { version, .. } => Some(version.clone()),
-        _ => None,
-    }
+fn is_connected(helper: &Helper) -> bool {
+    matches!(*helper.connection().borrow(), Connection::Connected { .. })
 }
 
 fn desired_switches(helper: &Helper) -> Option<proto::Switches> {
@@ -331,8 +326,8 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     let idle_proxy = if cfg!(windows) { Some(0) } else { None };
     until("proxy initialized", || proxy_applied(&helper) == idle_proxy).await;
 
-    let helperd = MockHelperd::start(&socket, &seen, "1");
-    until("connected", || connected_version(&helper).as_deref() == Some("1")).await;
+    let helperd = MockHelperd::start(&socket, &seen);
+    until("connected", || is_connected(&helper)).await;
     assert_eq!(desired_switches(&helper), Some(OFF));
     assert_eq!(seen.sessions.load(Ordering::SeqCst), 1, "a session is held while connected");
 
@@ -351,10 +346,10 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     until("record update", || events(&helper) == Some(1)).await;
     // helperd dies and comes back (launchd KeepAlive) with the switches it saved.
     helperd.kill(&socket).await;
-    until("noticed", || connected_version(&helper).is_none() && proxy_applied(&helper) == idle_proxy && events(&helper).is_none()).await;
+    until("noticed", || !is_connected(&helper) && proxy_applied(&helper) == idle_proxy && events(&helper).is_none()).await;
     let after = Seen::new(PROXY);
-    let _helperd = MockHelperd::start(&socket, &after, "2");
-    until("reconnected", || connected_version(&helper).as_deref() == Some("2")).await;
+    let _helperd = MockHelperd::start(&socket, &after);
+    until("reconnected", || is_connected(&helper)).await;
     until("switches read again", || desired_switches(&helper) == Some(PROXY)).await;
     until("session opened again", || after.sessions.load(Ordering::SeqCst) == 1).await;
 
@@ -398,9 +393,9 @@ fn writes(seen: &Seen) -> Vec<Write> {
 async fn connected(seen: &Seen) -> (tempfile::TempDir, MockHelperd, Helper) {
     let dir = tempfile::tempdir().unwrap();
     let socket = transport::endpoint(dir.path());
-    let helperd = MockHelperd::start(&socket, seen, "1");
+    let helperd = MockHelperd::start(&socket, seen);
     let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket, None);
-    until("connected", || connected_version(&helper).is_some()).await;
+    until("connected", || is_connected(&helper)).await;
     (dir, helperd, helper)
 }
 
@@ -412,7 +407,7 @@ async fn the_config_goes_alone_on_each_connection_and_each_change_latest_only() 
     let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket.clone(), None);
     helper.publish_config(config("a"));
     helper.publish_config(config("b"));
-    let helperd = MockHelperd::start(&socket, &seen, "1");
+    let helperd = MockHelperd::start(&socket, &seen);
     until("sent", || writes(&seen) == [apply(None, None, Some("b"))]).await;
 
     helper.publish_config(config("b"));
@@ -422,7 +417,7 @@ async fn the_config_goes_alone_on_each_connection_and_each_change_latest_only() 
 
     helperd.kill(&socket).await;
     let next = Seen::new(OFF);
-    let _helperd = MockHelperd::start(&socket, &next, "2");
+    let _helperd = MockHelperd::start(&socket, &next);
     until("sent again", || writes(&next) == [apply(None, None, Some("c"))]).await;
 
     helper.publish_config(config("bad"));
@@ -443,7 +438,7 @@ async fn a_new_connection_gets_only_the_latest_config() {
     let on = helper.switch_on(Some(true), None, config("a"));
     until("in flight", || writes(&seen).len() == 2).await;
     seen.status_end.send_replace(());
-    until("reconnected", || seen.status_opens.load(Ordering::SeqCst) == 2 && connected_version(&helper).is_some()).await;
+    until("reconnected", || seen.status_opens.load(Ordering::SeqCst) == 2 && is_connected(&helper)).await;
     helper.publish_config(config("b"));
     seen.gate.send_replace(true);
     on.await.unwrap();
@@ -462,7 +457,7 @@ async fn a_new_connection_does_not_put_the_config_ahead_of_a_queued_request() {
     let on = helper.switch_on(Some(true), None, config("a"));
     until("in flight", || writes(&seen).len() == 2).await;
     seen.status_end.send_replace(());
-    until("reconnected", || seen.status_opens.load(Ordering::SeqCst) == 2 && connected_version(&helper).is_some()).await;
+    until("reconnected", || seen.status_opens.load(Ordering::SeqCst) == 2 && is_connected(&helper)).await;
     let stop_core = helper.stop_core();
     seen.gate.send_replace(true);
     on.await.unwrap();
@@ -616,10 +611,10 @@ async fn proxy_resubscribes(end: Result<(), Status>) {
     let socket = transport::endpoint(dir.path());
     let seen = Seen::new(OFF);
     *seen.proxy_end.lock().unwrap() = Some(end);
-    let _helperd = MockHelperd::start(&socket, &seen, "1");
+    let _helperd = MockHelperd::start(&socket, &seen);
     let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket, None);
     until("proxy resubscribed", || seen.proxy_opens.load(Ordering::SeqCst) == 2 && proxy_applied(&helper) == Some(0)).await;
-    assert_eq!(connected_version(&helper).as_deref(), Some("1"));
+    assert!(is_connected(&helper));
     assert_eq!(seen.sessions.load(Ordering::SeqCst), 1);
     seen.proxy.send_replace(proto::SystemProxyState { applied: vec!["Wi-Fi".into()], settled: true });
     until("proxy update", || proxy_applied(&helper) == Some(1)).await;
@@ -637,28 +632,18 @@ async fn system_proxy_stream_resubscribes_after_an_error() {
     proxy_resubscribes(Err(Status::unavailable("stream ended"))).await;
 }
 
-fn info(version: &str, executable_sha256: &str, core_sha256: &str) -> proto::Info {
-    proto::Info { version: version.into(), pid: 1, executable_sha256: executable_sha256.into(), core_sha256: core_sha256.into() }
+fn info(executable_sha256: &str, core_sha256: &str) -> proto::Info {
+    proto::Info { pid: 1, executable_sha256: executable_sha256.into(), core_sha256: core_sha256.into() }
 }
 
 #[test]
-fn a_release_matches_the_helper_by_version_and_the_core_by_hash() {
-    let requirement = Requirement { helper: HelperMatch::Version("1.2.0".into()), core_sha256: "core".into() };
-    assert_eq!(requirement.check(&info("1.2.0", "any build", "core")), Ok(()));
-    assert_eq!(requirement.check(&info("1.2.0", "another build", "core")), Ok(()));
-    assert_eq!(requirement.check(&info("1.1.0", "any build", "core")), Err(Mismatch::HelperVersion));
-    assert_eq!(requirement.check(&info("1.2.0", "any build", "older core")), Err(Mismatch::Core));
-    assert_eq!(requirement.check(&info("1.2.0", "any build", "")), Err(Mismatch::Core), "a helperd that predates core_sha256");
-}
-
-#[test]
-fn a_debug_build_matches_the_helper_executable_and_the_core() {
-    let requirement = Requirement { helper: HelperMatch::Executable { sha256: "build".into() }, core_sha256: "core".into() };
-    assert_eq!(requirement.check(&info("1.2.0", "build", "core")), Ok(()));
-    assert_eq!(requirement.check(&info("9.9.9", "build", "core")), Ok(()));
-    assert_eq!(requirement.check(&info("1.2.0", "another build", "core")), Err(Mismatch::HelperExecutable));
-    assert_eq!(requirement.check(&info("1.2.0", "build", "older core")), Err(Mismatch::Core));
-    assert_eq!(requirement.check(&info("1.2.0", "build", "")), Err(Mismatch::Core));
+fn helperd_must_run_the_shipped_helper_and_core() {
+    let requirement = Requirement { helper_sha256: "build".into(), core_sha256: "core".into() };
+    assert_eq!(requirement.check(&info("build", "core")), Ok(()));
+    assert_eq!(requirement.check(&info("another build", "core")), Err(Mismatch::Helper));
+    assert_eq!(requirement.check(&info("", "core")), Err(Mismatch::Helper), "a helper hash helperd could not read");
+    assert_eq!(requirement.check(&info("build", "older core")), Err(Mismatch::Core));
+    assert_eq!(requirement.check(&info("build", "")), Err(Mismatch::Core));
 }
 
 /// A shipped directory with a helper and a core, and their hashes.
@@ -676,72 +661,42 @@ fn bundle(dir: &Path) -> (PathBuf, String, String) {
 fn bundle_checks_read_what_the_bundle_ships() {
     let dir = tempfile::tempdir().unwrap();
     let (shipped, helper, core) = bundle(dir.path());
-    assert_eq!(
-        BundleCheck::release(shipped.clone()).read(),
-        Ok(Requirement { helper: HelperMatch::Version(HELPER_VERSION.into()), core_sha256: core.clone() })
-    );
-    assert_eq!(BundleCheck::debug(shipped.clone()).read(), Ok(Requirement { helper: HelperMatch::Executable { sha256: helper }, core_sha256: core }));
+    let check = BundleCheck::new(shipped.clone());
+    assert_eq!(check.read(), Ok(Requirement { helper_sha256: helper, core_sha256: core }));
 
     std::fs::remove_file(shipped.join(HELPER)).unwrap();
-    assert!(BundleCheck::release(shipped.clone()).read().unwrap_err().contains(HELPER), "a release reads no helper hash but needs the file");
+    assert!(check.read().unwrap_err().contains(HELPER));
     std::fs::create_dir(shipped.join(HELPER)).unwrap();
-    assert!(BundleCheck::release(shipped.clone()).read().is_err());
+    assert!(check.read().is_err());
     std::fs::remove_dir(shipped.join(HELPER)).unwrap();
     std::fs::write(shipped.join(HELPER), "bundled helper").unwrap();
     std::fs::remove_file(shipped.join(CORE)).unwrap();
-    assert!(BundleCheck::release(shipped.clone()).read().unwrap_err().contains(CORE));
-    assert!(BundleCheck::debug(shipped).read().unwrap_err().contains(CORE));
+    assert!(check.read().unwrap_err().contains(CORE));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_helperd_of_another_build_gets_no_session_until_the_bundled_one_runs() {
+async fn a_helperd_of_another_build_or_core_gets_no_session_until_the_bundled_one_runs() {
     let dir = tempfile::tempdir().unwrap();
     let socket = transport::endpoint(dir.path());
     let (shipped, helper_sha256, core_sha256) = bundle(dir.path());
     let seen = Seen::new(PROXY);
-    let old = MockHelperd::of_build(&socket, &seen, "1", "old", &core_sha256);
-    let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket.clone(), Some(BundleCheck::debug(shipped)));
-    until("outdated", || *helper.connection().borrow() == Connection::Mismatch { version: "1".into() }).await;
+    let old = MockHelperd::of_build(&socket, &seen, "old", &core_sha256);
+    let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket.clone(), Some(BundleCheck::new(shipped)));
+    until("outdated", || *helper.connection().borrow() == Connection::Mismatch).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(seen.sessions.load(Ordering::SeqCst), 0, "the saved switches are not resumed");
     assert_eq!(helper.switch_off(Some(false), Some(false)).await.unwrap_err(), ErrorKind::HelperNotConnected.into());
-
-    old.kill(&socket).await;
-    let _helperd = MockHelperd::of_build(&socket, &seen, "2", &helper_sha256, &core_sha256);
-    until("connected", || connected_version(&helper).as_deref() == Some("2")).await;
-    assert_eq!(seen.sessions.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_release_connects_to_a_helperd_of_its_version_and_core_whatever_its_build() {
-    let dir = tempfile::tempdir().unwrap();
-    let socket = transport::endpoint(dir.path());
-    let (shipped, _, core_sha256) = bundle(dir.path());
-    let seen = Seen::new(OFF);
-    let check = || Some(BundleCheck::release(shipped.clone()));
-
-    // An older helperd: no core reported.
-    let old = MockHelperd::of_build(&socket, &seen, HELPER_VERSION, "old", "");
-    let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket.clone(), check());
-    until("no core", || *helper.connection().borrow() == Connection::Mismatch { version: HELPER_VERSION.into() }).await;
     old.kill(&socket).await;
 
     let checked = seen.infos.load(Ordering::SeqCst);
-    let other_core = MockHelperd::of_build(&socket, &seen, HELPER_VERSION, "old", "another core");
-    until("the other core checked", || seen.infos.load(Ordering::SeqCst) > checked).await;
-    until("the other core checked again", || seen.infos.load(Ordering::SeqCst) > checked + 1).await;
-    assert!(matches!(*helper.connection().borrow(), Connection::Mismatch { .. }));
+    let other_core = MockHelperd::of_build(&socket, &seen, &helper_sha256, "another core");
+    until("the other core checked twice", || seen.infos.load(Ordering::SeqCst) > checked + 1).await;
+    assert_eq!(*helper.connection().borrow(), Connection::Mismatch);
     assert_eq!(seen.sessions.load(Ordering::SeqCst), 0);
     other_core.kill(&socket).await;
 
-    let other_version = MockHelperd::of_build(&socket, &seen, "0.0.0-other", "old", &core_sha256);
-    until("another version", || *helper.connection().borrow() == Connection::Mismatch { version: "0.0.0-other".into() }).await;
-    assert_eq!(seen.sessions.load(Ordering::SeqCst), 0);
-    other_version.kill(&socket).await;
-
-    // Same version and core, another helper executable: an app-only update.
-    let _helperd = MockHelperd::of_build(&socket, &seen, HELPER_VERSION, "old", &core_sha256);
-    until("connected", || connected_version(&helper).as_deref() == Some(HELPER_VERSION)).await;
+    let _helperd = MockHelperd::of_build(&socket, &seen, &helper_sha256, &core_sha256);
+    until("connected", || is_connected(&helper)).await;
     assert_eq!(seen.sessions.load(Ordering::SeqCst), 1);
 }
 
@@ -750,8 +705,8 @@ async fn an_unreadable_bundle_opens_no_session() {
     let dir = tempfile::tempdir().unwrap();
     let socket = transport::endpoint(dir.path());
     let seen = Seen::new(OFF);
-    let _helperd = MockHelperd::start(&socket, &seen, "1");
-    let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket.clone(), Some(BundleCheck::release(dir.path().join("missing"))));
+    let _helperd = MockHelperd::start(&socket, &seen);
+    let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket.clone(), Some(BundleCheck::new(dir.path().join("missing"))));
     until("unreachable", || matches!(&*helper.connection().borrow(), Connection::Unreachable(e) if e.starts_with("reading the bundled helper"))).await;
     assert_eq!(seen.sessions.load(Ordering::SeqCst), 0);
 }
@@ -761,12 +716,12 @@ async fn a_client_never_reaches_the_next_helperd_on_the_same_endpoint() {
     let dir = tempfile::tempdir().unwrap();
     let socket = transport::endpoint(dir.path());
     let seen = Seen::new(OFF);
-    let first = MockHelperd::start(&socket, &seen, "1");
+    let first = MockHelperd::start(&socket, &seen);
     let mut client = helper_api::connect(&socket).await.unwrap();
-    assert_eq!(client.get_info(Empty {}).await.unwrap().into_inner().version, "1");
+    client.get_info(Empty {}).await.unwrap();
     first.kill(&socket).await;
     let next = Seen::new(OFF);
-    let _next = MockHelperd::start(&socket, &next, "2");
+    let _next = MockHelperd::start(&socket, &next);
     for _ in 0..3 {
         assert!(client.get_info(Empty {}).await.is_err());
         tokio::time::sleep(Duration::from_millis(100)).await;

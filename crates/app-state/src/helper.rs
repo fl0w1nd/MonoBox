@@ -24,41 +24,29 @@ pub enum Connection {
     Connecting,
     EndpointMissing,
     Unreachable(String),
-    /// helperd is not the helper or does not run the core the GUI ships; `version` is helperd's.
-    Mismatch { version: String },
-    Connected { version: String, status: Box<proto::Status> },
+    /// helperd is not the helper or does not run the core the GUI ships.
+    Mismatch,
+    Connected { status: Box<proto::Status> },
 }
 
 /// What helperd's `Info` must report before the GUI opens a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Requirement {
-    pub helper: HelperMatch,
+    pub helper_sha256: String,
     pub core_sha256: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HelperMatch {
-    /// Release builds: the helper version is bumped whenever the helper changes.
-    Version(String),
-    /// Debug builds: the exact executable, since a helper changed in development keeps its version.
-    Executable { sha256: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mismatch {
-    HelperVersion,
-    HelperExecutable,
+    Helper,
     Core,
 }
 
 impl Requirement {
     pub fn check(&self, info: &proto::Info) -> Result<(), Mismatch> {
-        match &self.helper {
-            HelperMatch::Version(version) if *version != info.version => return Err(Mismatch::HelperVersion),
-            HelperMatch::Executable { sha256 } if *sha256 != info.executable_sha256 => return Err(Mismatch::HelperExecutable),
-            _ => {}
+        if info.executable_sha256 != self.helper_sha256 {
+            return Err(Mismatch::Helper);
         }
-        // A helperd from before core_sha256 reports it empty, which matches no core.
         if info.core_sha256 != self.core_sha256 {
             return Err(Mismatch::Core);
         }
@@ -88,7 +76,7 @@ pub fn status_line(connection: &Connection) -> (&'static str, Health) {
     match connection {
         Connection::EndpointMissing => ("Helper 未安装", Health::Idle),
         Connection::Unreachable(_) => ("Helper 未连接", Health::Failed),
-        Connection::Mismatch { .. } => ("Helper 需要更新", Health::Failed),
+        Connection::Mismatch => ("Helper 需要更新", Health::Failed),
         Connection::Connected { status, .. } => match status.state() {
             CoreState::Running => ("运行中", Health::Running),
             CoreState::Failed => (failed_text(status), Health::Failed),
@@ -302,30 +290,29 @@ async fn connect_loop(endpoint: PathBuf, bundle: Option<BundleCheck>, connection
             tokio::time::sleep(RETRY).await;
             continue;
         }
-        let result: Result<(String, Mismatch), String> = async {
+        let result: Result<Mismatch, String> = async {
             let mut client = helper_api::connect(&endpoint).await.map_err(|e| lifecycle::error::chain(&e))?;
             let info = client.get_info(Empty {}).await.map_err(|s| s.message().to_owned())?.into_inner();
             if let Some(requirement) = &requirement
                 && let Err(mismatch) = requirement.as_ref()?.check(&info)
             {
-                return Ok((info.version, mismatch));
+                return Ok(mismatch);
             }
             // Held for as long as this connection: helperd starts the core only while a GUI session is open.
             let _session = client.open_gui_session(Empty {}).await.map_err(|s| s.message().to_owned())?.into_inner();
             let mut statuses = client.watch_status(Empty {}).await.map_err(|s| s.message().to_owned())?.into_inner();
-            tracing::info!(version = info.version, pid = info.pid, "connected to helperd");
+            tracing::info!(pid = info.pid, "connected to helperd");
             client_tx.send_replace(Some(client));
             while let Some(Ok(status)) = statuses.next().await {
-                connection.send_replace(Connection::Connected { version: info.version.clone(), status: Box::new(status) });
+                connection.send_replace(Connection::Connected { status: Box::new(status) });
             }
             Err("the status stream ended".to_owned())
         }
         .await;
         client_tx.send_replace(None);
         match result {
-            Ok((version, mismatch)) => {
-                let outdated = Connection::Mismatch { version };
-                if connection.send_if_modified(|c| (*c != outdated).then(|| *c = outdated.clone()).is_some()) {
+            Ok(mismatch) => {
+                if connection.send_if_modified(|c| std::mem::replace(c, Connection::Mismatch) != Connection::Mismatch) {
                     tracing::warn!(?mismatch, "helperd does not match the bundle");
                 }
                 tokio::time::sleep(RETRY).await;

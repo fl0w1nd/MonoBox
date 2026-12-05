@@ -45,7 +45,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match args.first().map(String::as_str) {
         Some("status") => {
             let info = client.get_info(empty).await?.into_inner();
-            println!("helperd {} pid {}", info.version, info.pid);
+            println!("helperd pid {}", info.pid);
             let status = client.watch_status(proto::Empty {}).await?.into_inner().next().await.ok_or("no status")??;
             print(&status);
         }

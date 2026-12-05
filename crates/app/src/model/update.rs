@@ -438,7 +438,6 @@ mod tests {
             pub_date: "2026-12-01T00:00:00Z".into(),
             release_url: String::new(),
             notes: String::new(),
-            helper_version: String::new(),
             core_version: String::new(),
             assets: BTreeMap::new(),
         }

@@ -116,7 +116,7 @@ fn connected(state: CoreState, invocation_id: u64, api: Option<(u16, &str)>) -> 
         ..Default::default()
     };
     status.set_state(state);
-    Connection::Connected { version: "test".into(), status: Box::new(status) }
+    Connection::Connected { status: Box::new(status) }
 }
 
 async fn wait(rx: &mut watch::Receiver<Snapshot>, what: &str, want: impl Fn(&Snapshot) -> bool) -> Snapshot {

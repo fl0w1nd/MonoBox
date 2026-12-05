@@ -33,24 +33,55 @@ fn build_component(pre: &str) -> Result<u16, String> {
     Ok((stage as u16 + 1) * PRERELEASE_NUMBER_LIMIT + number)
 }
 
+/// The `[workspace.package]` version, the app's: the helper, whose own crate version stays fixed,
+/// carries it too.
+fn workspace_version() -> String {
+    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("../../Cargo.toml");
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    let text = fs::read_to_string(&manifest)
+        .unwrap_or_else(|error| panic!("{}: {error}", manifest.display()));
+    let table: toml::Table = text
+        .parse()
+        .unwrap_or_else(|error| panic!("{}: {error}", manifest.display()));
+    table
+        .get("workspace")
+        .and_then(|w| w.get("package"))
+        .and_then(|p| p.get("version"))
+        .and_then(toml::Value::as_str)
+        .expect("[workspace.package] version in the workspace manifest")
+        .to_owned()
+}
+
+/// `X.Y.Z` or `X.Y.Z-<pre>`: the three numbers and the pre-release.
+fn numbers(version: &str) -> Result<([u16; 3], &str), String> {
+    if version.contains('+') {
+        return Err("build metadata has no VERSIONINFO mapping".into());
+    }
+    let (core, pre) = version.split_once('-').unwrap_or((version, ""));
+    let parts: Vec<&str> = core.split('.').collect();
+    let [major, minor, patch] = parts[..] else {
+        return Err("not X.Y.Z".into());
+    };
+    let number = |part: &str| {
+        let leading_zero = part.len() > 1 && part.starts_with('0');
+        (!leading_zero && part.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| part.parse::<u16>().ok())
+            .flatten()
+            .ok_or_else(|| format!("{part:?} is not a number below 65536 without leading zeros"))
+    };
+    Ok(([number(major)?, number(minor)?, number(patch)?], pre))
+}
+
 pub fn compile(name: &str, display_name: &str, icon: Option<&std::path::Path>) {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
-    let version = env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION");
-    let [major, minor, patch] = ["MAJOR", "MINOR", "PATCH"].map(|part| {
-        env::var(format!("CARGO_PKG_VERSION_{part}"))
-            .expect("package version component")
-            .parse::<u16>()
-            .expect("version component fits in WORD")
-    });
-    assert!(
-        !version.contains('+'),
-        "version {version}: build metadata has no VERSIONINFO mapping"
-    );
-    let pre = env::var("CARGO_PKG_VERSION_PRE").expect("CARGO_PKG_VERSION_PRE");
-    let build = build_component(&pre).unwrap_or_else(|error| panic!("version {version}: {error}"));
+    let version = workspace_version();
+    let ([major, minor, patch], pre) =
+        numbers(&version).unwrap_or_else(|error| panic!("version {version}: {error}"));
+    let build = build_component(pre).unwrap_or_else(|error| panic!("version {version}: {error}"));
     let flags = if pre.is_empty() { 0 } else { VS_FF_PRERELEASE };
     let mut source = String::from("LANGUAGE 0x09, 0x01\n");
     if let Some(icon) = icon {
@@ -122,6 +153,16 @@ END
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_split_into_numbers_and_pre_release() {
+        assert_eq!(numbers("1.2.3"), Ok(([1, 2, 3], "")));
+        assert_eq!(numbers("0.0.1-beta.2"), Ok(([0, 0, 1], "beta.2")));
+        assert_eq!(numbers("65535.0.0"), Ok(([65535, 0, 0], "")));
+        for version in ["1.2", "1.2.3.4", "01.2.3", "1.2.x", "1..3", "65536.0.0", "1.2.3+build", ""] {
+            assert!(numbers(version).is_err(), "{version}");
+        }
+    }
 
     #[test]
     fn release_is_the_highest_build() {

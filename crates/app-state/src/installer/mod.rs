@@ -1,5 +1,5 @@
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 #[cfg(not(windows))]
@@ -14,10 +14,7 @@ use windows as platform;
 pub use platform::{CORE, HELPER, NOT_SHIPPED, installed_bin, installed_core_dir, installed_logs};
 use platform::FILES;
 
-use crate::helper::{HelperMatch, Requirement};
-
-/// The version of the helper built from this source tree, which the bundle ships.
-pub const HELPER_VERSION: &str = env!("HELPER_VERSION");
+use crate::helper::Requirement;
 
 /// `None` only for debug builds without a shipped directory; release builds always check.
 pub fn bundle_check() -> Option<BundleCheck> {
@@ -26,9 +23,8 @@ pub fn bundle_check() -> Option<BundleCheck> {
 
 fn gate(shipped: Option<PathBuf>, release: bool) -> Option<BundleCheck> {
     match shipped {
-        Some(dir) if release => Some(BundleCheck::release(dir)),
-        Some(dir) if dir.is_dir() => Some(BundleCheck::debug(dir)),
-        None if release => Some(BundleCheck { dir: None, exact: false }),
+        Some(dir) if release || dir.is_dir() => Some(BundleCheck { dir: Some(dir) }),
+        None if release => Some(BundleCheck { dir: None }),
         _ => None,
     }
 }
@@ -37,35 +33,21 @@ fn gate(shipped: Option<PathBuf>, release: bool) -> Option<BundleCheck> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BundleCheck {
     dir: Option<PathBuf>,
-    exact: bool,
 }
 
 impl BundleCheck {
-    /// Matches the helper by [`HELPER_VERSION`].
-    pub fn release(dir: PathBuf) -> Self {
-        Self { dir: Some(dir), exact: false }
-    }
-
-    /// Matches the helper by its executable.
-    pub fn debug(dir: PathBuf) -> Self {
-        Self { dir: Some(dir), exact: true }
+    pub fn new(dir: PathBuf) -> Self {
+        Self { dir: Some(dir) }
     }
 
     /// Fails when the shipped helper or core cannot be read, so a damaged bundle opens no session.
     pub fn read(&self) -> Result<Requirement, String> {
         let dir = self.dir.as_deref().ok_or("no shipped helper directory")?;
-        let (helper, core) = (dir.join(HELPER), dir.join(CORE));
-        let read = |path: &Path| helper_api::executable_sha256(path).map_err(|e| format!("{}: {e}", path.display()));
-        let helper = if self.exact {
-            HelperMatch::Executable { sha256: read(&helper)? }
-        } else {
-            let file = std::fs::File::open(&helper).and_then(|file| file.metadata()).map_err(|e| format!("{}: {e}", helper.display()))?;
-            if !file.is_file() {
-                return Err(format!("{} is not a file", helper.display()));
-            }
-            HelperMatch::Version(HELPER_VERSION.to_owned())
+        let read = |name: &str| {
+            let path = dir.join(name);
+            helper_api::executable_sha256(&path).map_err(|e| format!("{}: {e}", path.display()))
         };
-        Ok(Requirement { helper, core_sha256: read(&core)? })
+        Ok(Requirement { helper_sha256: read(HELPER)?, core_sha256: read(CORE)? })
     }
 }
 
@@ -175,11 +157,11 @@ mod tests {
     fn the_gate_is_off_only_for_a_debug_build_without_a_shipped_directory() {
         let tmp = tempfile::tempdir().unwrap();
         let (present, missing) = (tmp.path().to_owned(), tmp.path().join("missing"));
-        assert_eq!(gate(Some(present.clone()), false), Some(BundleCheck::debug(present.clone())));
+        assert_eq!(gate(Some(present.clone()), false), Some(BundleCheck::new(present.clone())));
         assert_eq!(gate(Some(missing.clone()), false), None);
         assert_eq!(gate(None, false), None);
         // A damaged or incomplete release bundle still gates, and fails to read.
-        assert_eq!(gate(Some(missing.clone()), true), Some(BundleCheck::release(missing)));
+        assert_eq!(gate(Some(missing.clone()), true), Some(BundleCheck::new(missing)));
         assert!(gate(None, true).unwrap().read().is_err());
     }
 

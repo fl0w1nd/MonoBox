@@ -30,22 +30,8 @@ struct Args {
     sandbox: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum Command {
-    Run(Args),
-    Version,
-}
-
-impl Command {
+impl Args {
     fn parse(input: impl IntoIterator<Item = String>) -> Result<Self, String> {
-        let input: Vec<String> = input.into_iter().collect();
-        if input.iter().any(|arg| arg == "--version") {
-            return if input.len() == 1 {
-                Ok(Self::Version)
-            } else {
-                Err("--version must be the only argument".into())
-            };
-        }
         let dirs = Dirs::get();
         let mut args = Args {
             uid: u32::MAX,
@@ -79,7 +65,7 @@ impl Command {
         if args.uid == u32::MAX {
             return Err("--uid is required".into());
         }
-        Ok(Self::Run(args))
+        Ok(args)
     }
 }
 
@@ -89,12 +75,8 @@ pub fn main() -> ExitCode {
         Some("restore-system-proxy") => return restore_system_proxy(),
         _ => {}
     }
-    let args = match Command::parse(std::env::args().skip(1)) {
-        Ok(Command::Run(args)) => args,
-        Ok(Command::Version) => {
-            println!("monobox-helper {}", env!("CARGO_PKG_VERSION"));
-            return ExitCode::SUCCESS;
-        }
+    let args = match Args::parse(std::env::args().skip(1)) {
+        Ok(args) => args,
         Err(error) => {
             eprintln!("{error}\n{USAGE}");
             return ExitCode::from(2);
@@ -121,7 +103,7 @@ fn ping() -> ExitCode {
     let socket = std::env::args().nth(2).unwrap_or_else(|| helper_api::ENDPOINT.into());
     match helperd::ping(&socket) {
         Ok(info) => {
-            println!("helperd {} (pid {}) on {socket}", info.version, info.pid);
+            println!("helperd (pid {}) on {socket}", info.pid);
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -206,7 +188,7 @@ impl DefaultResolver for DnsResolver {
 async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let executable_sha256 = helperd::service::own_executable_sha256();
     let core_sha256 = helperd::service::core_sha256(&args.core);
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), executable_sha256, core_sha256, pid = std::process::id(), owner = args.uid, sandbox = args.sandbox, "helperd starting");
+    tracing::info!(executable_sha256, core_sha256, pid = std::process::id(), owner = args.uid, sandbox = args.sandbox, "helperd starting");
     let work_dir = helper_api::core_dir(&args.state_dir);
     create_private_dir(&args.state_dir)?;
     create_private_dir(&work_dir)?;
@@ -290,20 +272,8 @@ mod tests {
     use lifecycle::proxy::ProxySpec;
     use lifecycle::service_settings::{Dict, NetworkService, StoreError};
 
-    fn parse(args: &[&str]) -> Result<Command, String> {
-        Command::parse(args.iter().map(|s| (*s).to_owned()))
-    }
-
-    #[test]
-    fn version_is_only_accepted_alone() {
-        assert_eq!(parse(&["--version"]), Ok(Command::Version));
-        for args in [
-            vec!["--version", "--uid", "501"],
-            vec!["--uid", "501", "--version"],
-            vec!["--socket", "--version"],
-        ] {
-            assert!(parse(&args).unwrap_err().contains("only argument"));
-        }
+    fn parse(args: &[&str]) -> Result<Args, String> {
+        Args::parse(args.iter().map(|s| (*s).to_owned()))
     }
 
     #[test]
@@ -327,18 +297,14 @@ mod tests {
                 .unwrap_err()
                 .contains("bad uid")
         );
-        let Command::Run(args) = parse(&["--uid", "501"]).unwrap() else {
-            panic!()
-        };
+        let args = parse(&["--uid", "501"]).unwrap();
         let dirs = Dirs::get();
         assert_eq!(args.uid, 501);
         assert_eq!(args.state_dir, dirs.state);
         assert_eq!(args.log_dir, dirs.logs);
         assert_eq!(args.core, dirs.bin.join("sing-box"));
         assert!(!args.sandbox);
-        let Command::Run(sandbox) = parse(&["--uid", "501", "--sandbox"]).unwrap() else {
-            panic!()
-        };
+        let sandbox = parse(&["--uid", "501", "--sandbox"]).unwrap();
         assert!(sandbox.sandbox);
     }
 

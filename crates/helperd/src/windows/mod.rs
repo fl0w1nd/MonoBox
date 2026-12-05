@@ -36,7 +36,6 @@ pub enum Command {
     Restart,
     Ping { pipe: String },
     CtrlBreak { pid: u32 },
-    Version,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,7 +63,6 @@ impl Command {
             Ok(pairs)
         };
         match command.as_str() {
-            "--version" if rest.is_empty() => Ok(Command::Version),
             "restart" => {
                 if rest.is_empty() { Ok(Command::Restart) } else { Err("restart takes no arguments".into()) }
             }
@@ -167,7 +165,7 @@ pub async fn run(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let executable_sha256 = crate::service::own_executable_sha256();
     let core_sha256 = crate::service::core_sha256(&args.core);
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), executable_sha256, core_sha256, pid = std::process::id(), owner = args.user_sid, "helperd starting");
+    tracing::info!(executable_sha256, core_sha256, pid = std::process::id(), owner = args.user_sid, "helperd starting");
     let work_dir = helper_api::core_dir(&args.state_dir);
     std::fs::create_dir_all(&work_dir)?;
     // Opened before the supervisor reports to it; an exit before serving is not an unclean one.
@@ -251,7 +249,6 @@ mod tests {
         assert_eq!(parse(&["uninstall"]), Ok(Command::Uninstall { purge: false }));
         assert_eq!(parse(&["uninstall", "--purge"]), Ok(Command::Uninstall { purge: true }));
         assert_eq!(parse(&["ping"]), Ok(Command::Ping { pipe: helper_api::ENDPOINT.into() }));
-        assert_eq!(parse(&["--version"]), Ok(Command::Version));
         assert!(parse(&[]).is_err());
         assert!(parse(&["uninstall", "extra"]).is_err());
         assert_eq!(parse(&["restart"]), Ok(Command::Restart));
