@@ -8,6 +8,22 @@ use tokio_stream::StreamExt;
 
 pub type Client = helper_api::HelperClient<tonic::transport::Channel>;
 
+pub async fn connect(child: &mut tokio::process::Child, endpoint: std::path::PathBuf) -> Client {
+    let ready = async {
+        loop {
+            if let Ok(client) = helper_api::connect(&endpoint).await {
+                return client;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::select! {
+        client = ready => client,
+        status = child.wait() => panic!("helperd exited before accepting connections: {}", status.unwrap()),
+        _ = tokio::time::sleep(Duration::from_secs(60)) => panic!("helperd did not listen on {}", endpoint.display()),
+    }
+}
+
 pub async fn settled(client: &mut Client) -> proto::Status {
     // Answered once the actor reconciled, or while it is starting.
     client.get_working_directory(proto::Empty {}).await.unwrap();

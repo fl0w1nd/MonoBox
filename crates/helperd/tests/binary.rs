@@ -12,7 +12,7 @@ use helper_api::proto::{self, CoreState};
 use tokio::process::{Child, Command};
 use tokio_stream::StreamExt;
 
-use common::{free_port, settled};
+use common::{connect, free_port, settled};
 
 fn binary() -> Option<PathBuf> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.cache/bin/sing-box");
@@ -21,6 +21,7 @@ fn binary() -> Option<PathBuf> {
 
 fn spawn_helperd(dir: &Path, core: &Path) -> Child {
     Command::new(env!("CARGO_BIN_EXE_monobox-helper"))
+        .env("RUST_LOG", "info")
         .arg("--uid")
         .arg(unsafe { libc::getuid() }.to_string())
         .arg("--socket")
@@ -34,16 +35,6 @@ fn spawn_helperd(dir: &Path, core: &Path) -> Child {
         .kill_on_drop(true)
         .spawn()
         .unwrap()
-}
-
-async fn connect(dir: &Path) -> helper_api::HelperClient<tonic::transport::Channel> {
-    for _ in 0..100 {
-        if let Ok(client) = helper_api::connect(dir.join("run/helper.sock")).await {
-            return client;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("helperd did not come up");
 }
 
 fn alive(pid: u32) -> bool {
@@ -66,8 +57,8 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_the_guis_config() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let helperd = spawn_helperd(dir.path(), &core);
-    let mut client = connect(dir.path()).await;
+    let mut helperd = spawn_helperd(dir.path(), &core);
+    let mut client = connect(&mut helperd, dir.path().join("run/helper.sock")).await;
     let info = client.get_info(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(info.core_sha256, helper_api::executable_sha256(&core).unwrap());
     assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
@@ -119,8 +110,8 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_the_guis_config() {
 
     // launchd restarts helperd (KeepAlive, reboot): the switches are kept, and the core stays down
     // until a GUI opens a session and sends its config.
-    let helperd = spawn_helperd(dir.path(), &core);
-    let mut client = connect(dir.path()).await;
+    let mut helperd = spawn_helperd(dir.path(), &core);
+    let mut client = connect(&mut helperd, dir.path().join("run/helper.sock")).await;
     // The exit was clean; the takeover failure ended when the core stopped, and is kept however
     // short.
     assert_eq!(recorded_kinds(&mut client).await, [proto::EventKind::SystemProxyFailed]);
@@ -138,18 +129,17 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_the_guis_config() {
     client.apply(proto::ApplyRequest { enable_system_proxy: Some(false), enable_tun_mode: Some(false), ..Default::default() }).await.unwrap();
     assert_eq!(settled(&mut client).await.state(), CoreState::Stopped);
     assert!(terminate(helperd).await.success());
-    let helperd = spawn_helperd(dir.path(), &core);
-    let mut client = connect(dir.path()).await;
+    let mut helperd = spawn_helperd(dir.path(), &core);
+    let mut client = connect(&mut helperd, dir.path().join("run/helper.sock")).await;
     let _session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
     tokio::time::sleep(Duration::from_millis(500)).await;
     let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(statuses.next().await.unwrap().unwrap().state(), CoreState::Stopped);
 
     // A helperd killed while serving is recorded by the next one.
-    let mut helperd = helperd;
     helperd.kill().await.unwrap();
-    let helperd = spawn_helperd(dir.path(), &core);
-    let mut client = connect(dir.path()).await;
+    let mut helperd = spawn_helperd(dir.path(), &core);
+    let mut client = connect(&mut helperd, dir.path().join("run/helper.sock")).await;
     let kinds = recorded_kinds(&mut client).await;
     assert_eq!(kinds[0], proto::EventKind::HelperExitedUnexpectedly, "{kinds:?}");
     assert!(terminate(helperd).await.success());

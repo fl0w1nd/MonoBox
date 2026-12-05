@@ -173,10 +173,17 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     assert!(runtime["services"].as_array().unwrap().iter().any(|s| s["type"] == "api" && s["secret"] == "secret-asked-for"), "{runtime}");
 
     // The switch points the proxy at the injected inbound.
-    eventually("proxy applied", || store.http_port() == Some(preferred.into())).await;
     let mut states = client.watch_system_proxy(proto::Empty {}).await.unwrap().into_inner();
-    let state = states.next().await.unwrap().unwrap();
-    assert!(state.settled && !state.applied.is_empty(), "{state:?}");
+    let applied = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let state = states.message().await.unwrap().unwrap();
+            if state.settled {
+                break state.applied;
+            }
+        }
+    }).await.expect("proxy settings settled");
+    assert_eq!(applied, ["wifi"]);
+    assert_eq!(store.http_port(), Some(preferred.into()));
 
     // A config without its overrides comes back as InvalidArgument and changes nothing.
     let error = client.apply(proto::ApplyRequest { config_json: Some(profile(own)), ..Default::default() }).await.unwrap_err();

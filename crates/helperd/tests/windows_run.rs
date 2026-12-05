@@ -14,7 +14,7 @@ use lifecycle::supervisor::{ApiOverrides, Overrides};
 use tokio::process::{Child, Command};
 use tokio_stream::StreamExt;
 
-use common::{eventually, free_port, settled};
+use common::{connect, eventually, free_port, settled};
 
 /// `target\<triple>\<profile>\deps\<test>.exe`: the helper is in `<profile>`, the repository three
 /// levels up. The paths compiled in are the build machine's.
@@ -36,6 +36,7 @@ fn pipe(dir: &Path) -> PathBuf {
 
 fn spawn_helperd(dir: &Path, core: &Path, flags: u32) -> Child {
     Command::new(profile_dir().join("monobox-helper.exe"))
+        .env("RUST_LOG", "info")
         .arg("run")
         .arg("--user-sid")
         .arg(helper_api::windows::current_sid().unwrap())
@@ -51,16 +52,6 @@ fn spawn_helperd(dir: &Path, core: &Path, flags: u32) -> Child {
         .kill_on_drop(true)
         .spawn()
         .unwrap()
-}
-
-async fn connect(dir: &Path) -> helper_api::HelperClient<tonic::transport::Channel> {
-    for _ in 0..100 {
-        if let Ok(client) = helper_api::connect(pipe(dir)).await {
-            return client;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("helperd did not come up");
 }
 
 async fn wait_for(client: &mut helper_api::HelperClient<tonic::transport::Channel>, state: CoreState) -> proto::Status {
@@ -124,7 +115,7 @@ async fn session_and_job_lifecycle(flags: u32) {
     };
     let dir = tempfile::tempdir().unwrap();
     let mut helperd = spawn_helperd(dir.path(), &core, flags);
-    let mut client = connect(dir.path()).await;
+    let mut client = connect(&mut helperd, pipe(dir.path())).await;
     let info = client.get_info(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(info.core_sha256, helper_api::executable_sha256(&core).unwrap());
 
