@@ -54,6 +54,8 @@
 
 预览的分类、字段与引用由 app 包内 sing-box 的 `sing-box schema` 推导（`singbox_config::outline`），不按协议手写。没有 schema 时不显示预览。
 
+配置页的当前配置卡与概览的配置卡在该配置运行（`Running`）时提供运行配置入口，显示打开时运行配置相对该配置的差异（[runtime-config.md](runtime-config.md#预览)）。
+
 ## 托盘
 
 菜单内容与图标状态由 `app-state` 生成，两个平台同源。「配置」的值在有核心进程时（含替换配置校验期间）为该进程运行的配置，否则为选中项；不在列表中时不显示；勾选始终是选中项；核心启动或运行中时不可用（[configuration.md](configuration.md#存储)）。图标在核心运行时为实色，否则淡化；核心失败、Helper 不可用或系统代理有问题时带标记。macOS 使用原生菜单，Windows 使用 GPUI 自绘的弹出窗口。

@@ -45,6 +45,9 @@ pub struct Output {
 type Rule = fn(&mut Config, &Context, &mut Report);
 
 /// `inbounds` runs before `tun`, which removes inbounds: rewrites name the profile's indices.
+/// Rules leave the keys they keep or overwrite in place (`shift_remove`, never `remove`, which
+/// swaps the last key in under `preserve_order`): the GUI compares a profile with its rewrite
+/// line by line.
 const RULES: [Rule; 6] = [api::apply, inbounds::apply, tun::apply, route::apply, log::apply, cache_file::apply];
 
 pub fn apply(mut config: Config, ctx: &Context) -> Output {

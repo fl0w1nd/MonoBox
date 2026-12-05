@@ -53,13 +53,13 @@ fn set_fields(rest: &mut Map<String, Value>, tun: &TunOverrides) -> Vec<TunChang
     if rest.insert("auto_route".into(), true.into()).is_some_and(|was| was != true) {
         changes.push(TunChange::EnabledAutoRoute);
     }
-    if rest.remove("interface_name").is_some() {
+    if rest.shift_remove("interface_name").is_some() {
         changes.push(TunChange::RemovedInterfaceName);
     }
-    if rest.remove("platform").is_some() {
+    if rest.shift_remove("platform").is_some() {
         changes.push(TunChange::RemovedPlatform);
     }
-    if rest.remove("dns_address").is_some() {
+    if rest.shift_remove("dns_address").is_some() {
         changes.push(TunChange::RemovedDnsAddress);
     }
     let was = list(rest.get("address"));

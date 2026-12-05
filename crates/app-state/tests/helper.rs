@@ -29,6 +29,7 @@ struct Seen {
     proxy_opens: Arc<AtomicUsize>,
     proxy_end: Arc<Mutex<Option<Result<(), Status>>>>,
     events: Arc<watch::Sender<proto::Events>>,
+    running_config: Arc<Mutex<Option<proto::RunningConfig>>>,
     sessions: Arc<AtomicUsize>,
     infos: Arc<AtomicUsize>,
 }
@@ -67,6 +68,7 @@ impl Seen {
             proxy_opens: Default::default(),
             proxy_end: Default::default(),
             events: Arc::new(watch::channel(Default::default()).0),
+            running_config: Default::default(),
         }
     }
 }
@@ -164,6 +166,11 @@ impl HelperRpc for Mock {
     type WatchEventsStream = Stream_<proto::Events>;
     async fn watch_events(&self, _: Request<Empty>) -> Result<Response<Self::WatchEventsStream>, Status> {
         Ok(Response::new(Box::pin(WatchStream::new(self.seen.events.subscribe()).map(Ok))))
+    }
+
+    async fn get_running_config(&self, _: Request<Empty>) -> Result<Response<proto::RunningConfig>, Status> {
+        let running = self.seen.running_config.lock().unwrap().clone();
+        running.map(Response::new).ok_or_else(|| Status::failed_precondition("no core is running"))
     }
 }
 
@@ -353,6 +360,20 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
 
     helper.stop_core().await.unwrap();
     until("quit", || core_state(&helper) == Some(proto::CoreState::Stopped) && desired_switches(&helper) == Some(OFF)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_a_running_config_past_the_default_message_limit() {
+    let seen = Seen::new(PROXY);
+    let (_dir, _helperd, helper) = connected(&seen).await;
+    let error = helper.running_config().await.unwrap_err();
+    assert_eq!((error.kind(), error.detail()), (&ErrorKind::CoreNotRunning, None));
+
+    let large = format!("{{\"outbounds\": [{}]}}", vec![r#"{"type": "direct"}"#; 300_000].join(","));
+    assert!(large.len() > 4 << 20);
+    let running = proto::RunningConfig { profile_id: "1".into(), config_json: large.clone(), runtime_json: large };
+    *seen.running_config.lock().unwrap() = Some(running.clone());
+    assert_eq!(helper.running_config().await.unwrap(), running);
 }
 
 fn core_state(helper: &Helper) -> Option<proto::CoreState> {

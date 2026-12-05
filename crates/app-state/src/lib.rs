@@ -15,6 +15,7 @@ pub mod proxy_switch;
 #[cfg(windows)]
 mod registry;
 pub mod remote;
+pub mod runtime_config;
 pub mod subscription;
 pub mod tray;
 pub mod updater;

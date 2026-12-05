@@ -112,6 +112,7 @@ impl Error {
     pub(crate) fn helper(status: tonic::Status) -> Self {
         let kind = match status.code() {
             tonic::Code::Unavailable => ErrorKind::HelperNotConnected,
+            tonic::Code::FailedPrecondition => return ErrorKind::CoreNotRunning.into(),
             _ => ErrorKind::Other,
         };
         Self::new(kind, message(&status))

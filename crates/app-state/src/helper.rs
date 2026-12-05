@@ -250,6 +250,11 @@ impl Helper {
         self.call(|mut c| async move { c.get_working_directory(Empty {}).await })
     }
 
+    pub fn running_config(&self) -> impl Future<Output = Result<proto::RunningConfig, Error>> + 'static {
+        // A profile and its rewrite in pretty JSON, past tonic's 4 MiB default.
+        self.call(|c| async move { c.max_decoding_message_size(usize::MAX).get_running_config(Empty {}).await })
+    }
+
     pub fn clear_working_directory_contents(&self) -> impl Future<Output = Result<proto::WorkingDirectory, Error>> + 'static {
         self.command(|reply| Command::Clean { reply })
     }

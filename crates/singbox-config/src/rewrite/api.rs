@@ -12,12 +12,12 @@ pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
     let keys = keys(&ctx.overrides.api);
     match config.services.iter_mut().enumerate().find(|(_, service)| service.kind == "api") {
         Some((index, service)) => {
-            let profile: Map<String, Value> = OWNED_KEYS.iter().filter_map(|&key| Some((key.to_owned(), service.rest.remove(key)?))).collect();
-            let changes = changes(&profile, &ctx.overrides.api);
+            let changes = changes(&service.rest, &ctx.overrides.api);
             report.rewrites.extend(changes.into_iter().map(|change| Rewrite::ApiField { service: index, change }));
-            if service.rest.remove("tls").is_some() {
+            if service.rest.shift_remove("tls").is_some() {
                 report.rewrites.push(Rewrite::RemovedApiTls { service: index });
             }
+            service.rest.retain(|key, _| !OWNED_KEYS.contains(&key.as_str()) || keys.contains_key(key));
             service.rest.extend(keys);
         }
         None => {

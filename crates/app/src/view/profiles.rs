@@ -17,11 +17,13 @@ use gpui_kit::{
 use super::dashboard::{standing_ink, standing_tone};
 use super::preview::{PreviewView, problem, unreadable};
 use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
+use super::runtime_dialog::runtime_config_button;
 use super::summary::{check_capsule, strip};
 use super::widgets::RaisedButton as _;
 use super::widgets::{TILE_RADIUS, action_button, badge, card, control_press, hairline, inbound_color, measure, quiet_button, sky_color, tile_icon};
 use crate::assets::AppIcon;
 use crate::model::Model;
+use helper_api::proto::CoreState;
 
 const ICON: f32 = 40.;
 const ROW_HEIGHT: f32 = 52.;
@@ -147,6 +149,8 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
             .tooltip("查看内容")
             .on_click(move |_, window, cx| open_content(model_.clone(), id, window, cx))
     });
+    let running = m.core_state() == Some(CoreState::Running) && m.running_profile_id() == Some(id);
+    let runtime = running.then(|| runtime_config_button("current-runtime-config", model, cx));
 
     let header = h_flex()
         .px_5()
@@ -169,6 +173,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
                 .child(div().mr_1().child(labeled))
                 .children(edit)
                 .children(content)
+                .children(runtime)
                 .child(menu(model, profile, "current", None, cx)),
         );
 

@@ -21,6 +21,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
+similar = "2.7"
 singbox-config = { path = "../singbox-config" }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs"] }

@@ -639,12 +639,14 @@ fn profile_card(
         square_button("dashboard-profile-update", "更新配置", AppIcon::Refresh, updating, theme)
             .when(!updating, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.update_remote(id, true, cx))))
     });
+    let runtime = super::runtime_dialog::runtime_config_button("dashboard-runtime-config", model, cx).xsmall();
     let actions = h_flex()
         .flex_shrink_0()
         .gap_1p5()
         .children(usage)
         .children(test)
         .children(update)
+        .child(runtime)
         .into_any_element();
     let open = open_page("open-profiles", "打开配置", super::Page::Profiles, cx);
     let header = profile_header(icon, profile_picker(model, m, profile, now, theme), Some(actions), Some(open), theme);

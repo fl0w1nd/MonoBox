@@ -40,6 +40,7 @@ struct World {
 struct Proc {
     pid: u32,
     behavior: String,
+    runtime_config: String,
     spawned: tokio::time::Instant,
     exit: Arc<watch::Sender<Option<ExitInfo>>>,
 }
@@ -65,6 +66,9 @@ impl Fake {
     }
     fn live(&self, pid: u32) -> bool {
         self.world().by_port.values().any(|p| p.pid == pid && p.exit.borrow().is_none())
+    }
+    fn runtime_config_of(&self, pid: u32) -> String {
+        self.world().by_port.values().find(|p| p.pid == pid).unwrap().runtime_config.clone()
     }
     fn behavior_of(&self, pid: u32) -> String {
         self.world().by_port.values().find(|p| p.pid == pid).unwrap().behavior.clone()
@@ -123,6 +127,7 @@ impl CoreLauncher for Fake {
         let proc = Proc {
             pid: 1000 + world.next_pid,
             behavior: behavior(runtime_config),
+            runtime_config: runtime_config.to_owned(),
             spawned: tokio::time::Instant::now(),
             exit: Arc::new(tx),
         };
@@ -328,6 +333,26 @@ async fn a_switch_on_brings_the_core_up_with_fresh_credentials() {
     assert!(!h.fake.live(core(&status).pid), "old process stopped");
     assert_eq!(h.downs.take(), [DownReason::Replace]);
     assert_eq!(h.saved(), Some(BOTH));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_running_core_carries_the_config_it_was_started_from_and_runs() {
+    let h = Harness::new();
+    let first = run("ok");
+    let running = h.apply(proxy_on(first.clone())).await.unwrap();
+    assert_eq!(&*core(&running).config_json, first.config_json);
+    assert_eq!(&*core(&running).runtime_json, h.fake.runtime_config_of(core(&running).pid));
+
+    // A replacement under check leaves the running process, and its configs, in the status.
+    h.handle.apply(config(run("slow-check"))).await.unwrap();
+    let checking = h.wait_state(|s| *s == CoreState::CheckingConfig).await;
+    assert_eq!(core(&checking).config_json, core(&running).config_json);
+    assert_eq!(core(&checking).runtime_json, core(&running).runtime_json);
+
+    let replaced = h.settled().await;
+    assert_eq!(&*core(&replaced).config_json, profile("slow-check"));
+    assert_eq!(&*core(&replaced).runtime_json, h.fake.runtime_config_of(core(&replaced).pid));
+    assert_ne!(core(&replaced).runtime_json, core(&running).runtime_json);
 }
 
 #[tokio::test(start_paused = true)]

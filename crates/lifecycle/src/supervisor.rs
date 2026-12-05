@@ -157,6 +157,8 @@ pub struct RunningCore {
     pub overrides: Overrides,
     pub tun: Option<TunFacts>,
     pub profile_id: String,
+    pub config_json: Arc<str>,
+    pub runtime_json: Arc<str>,
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -744,7 +746,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             }
         };
 
-        let profile_id = run.profile_id.clone();
+        let (profile_id, config_json, runtime_json) = (run.profile_id.clone(), Arc::from(run.config_json.as_str()), Arc::from(runtime.config));
         self.running = Some(Running { process, run, tun });
         self.set(|s| {
             s.state = CoreState::Running;
@@ -755,6 +757,8 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 overrides: runtime.overrides,
                 tun: runtime.tun,
                 profile_id,
+                config_json,
+                runtime_json,
             });
             // The replaced core's exit.
             s.last_exit = None;
@@ -996,6 +1000,8 @@ mod tests {
 
 #[cfg(test)]
 pub(crate) mod testing {
+    use std::sync::Arc;
+
     use super::{ApiEndpoint, CoreState, Overrides, RunningCore, Status, Switches};
 
     pub fn status(state: CoreState, invocation_id: u64, port: Option<u16>) -> Status {
@@ -1011,6 +1017,8 @@ pub(crate) mod testing {
                 overrides: Overrides { proxy_port, ..Default::default() },
                 tun: None,
                 profile_id: String::new(),
+                config_json: Arc::from(""),
+                runtime_json: Arc::from(""),
             }),
             last_exit: None,
             last_error: None,

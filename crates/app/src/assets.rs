@@ -170,6 +170,8 @@ const STAND_INS: &[(IconName, AppIcon)] = &[
     (IconName::ChevronLeft, AppIcon::CaretLeft),
     (IconName::ChevronRight, AppIcon::CaretRight),
     (IconName::ChevronsUpDown, AppIcon::CaretUpDown),
+    (IconName::ArrowUp, AppIcon::ArrowUp),
+    (IconName::ArrowDown, AppIcon::ArrowDown),
     (IconName::Close, AppIcon::Close),
     (IconName::Check, AppIcon::Check),
     (IconName::CircleX, AppIcon::XCircle),

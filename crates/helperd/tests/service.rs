@@ -165,6 +165,13 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     let version = core_client::version(api.port as u16, &api.secret, Duration::from_secs(1)).await.unwrap();
     assert_eq!(version.version, status.core_version);
 
+    // The running config: the profile as sent, and what the core runs with the bound overrides.
+    let config = client.get_running_config(proto::Empty {}).await.unwrap().into_inner();
+    assert_eq!((config.profile_id.as_str(), config.config_json), (PROFILE_ID, profile(own)));
+    let runtime: serde_json::Value = serde_json::from_str(&config.runtime_json).unwrap();
+    assert!(runtime["inbounds"].as_array().unwrap().iter().any(|i| i["type"] == "mixed" && i["listen_port"] == preferred), "{runtime}");
+    assert!(runtime["services"].as_array().unwrap().iter().any(|s| s["type"] == "api" && s["secret"] == "secret-asked-for"), "{runtime}");
+
     // The switch points the proxy at the injected inbound.
     eventually("proxy applied", || store.http_port() == Some(preferred.into())).await;
     let mut states = client.watch_system_proxy(proto::Empty {}).await.unwrap().into_inner();
@@ -213,6 +220,8 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     assert_eq!(stopped.state(), CoreState::Stopped);
     assert_eq!(stopped.desired_switches, Some(proto::Switches::default()));
     assert_eq!(stopped.profile_id, "", "no process, no profile");
+    let error = client.get_running_config(proto::Empty {}).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     assert_eq!(store.http_port(), None, "restored before the core went away");
     let mut states = client.watch_system_proxy(proto::Empty {}).await.unwrap().into_inner();
     let state = states.next().await.unwrap().unwrap();

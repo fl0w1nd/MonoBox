@@ -241,6 +241,7 @@ fn main() {
         // macOS: read while the launch event is being handled.
         let at_login = app_state::launch_at_login::launched_at_login();
         gpui_kit::init(cx);
+        gpui_kit::component::set_locale("zh-CN");
         // Closing the window leaves the application running in the tray.
         cx.set_quit_mode(QuitMode::Explicit);
         install_menus(cx);

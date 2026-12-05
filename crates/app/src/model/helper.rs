@@ -5,6 +5,11 @@ use gpui_kit::Context;
 
 use super::{HelperAction, Model, blocking};
 
+pub struct RunningPatch {
+    pub profile_id: String,
+    pub patch: String,
+}
+
 impl Model {
     pub fn refresh_work_dir(&mut self, cx: &mut Context<Self>) {
         if !self.connected() {
@@ -19,6 +24,16 @@ impl Model {
             })
             .ok();
         }));
+    }
+
+    pub fn running_config_patch(&self) -> impl Future<Output = Result<RunningPatch, app_state::Error>> + 'static {
+        let call = self.helper.running_config();
+        async move {
+            let running = call.await?;
+            let profile_id = running.profile_id.clone();
+            let patch = blocking(move || app_state::runtime_config::patch(&running.config_json, &running.runtime_json)).await?;
+            Ok(RunningPatch { profile_id, patch })
+        }
     }
 
     pub fn clear_working_directory_contents(&mut self, cx: &mut Context<Self>) {

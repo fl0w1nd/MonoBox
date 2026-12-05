@@ -50,6 +50,8 @@ service Helper {
   // The events helperd recorded, open (problems that hold now) and ended, newest first, then the
   // list again on every change.
   rpc WatchEvents(Empty) returns (stream Events);
+  // The config of the process Status.api describes. FAILED_PRECONDITION without one.
+  rpc GetRunningConfig(Empty) returns (RunningConfig);
 }
 
 message Empty {}
@@ -234,6 +236,15 @@ message SystemProxyState {
   repeated string applied = 2;
   // In place for the running core, on `applied` (which may be none).
   bool settled = 4;
+}
+
+message RunningConfig {
+  // As in Status.profile_id.
+  string profile_id = 1;
+  // ApplyRequest.config_json as received.
+  string config_json = 2;
+  // What the core runs: config_json rewritten with the overrides as bound.
+  string runtime_json = 3;
 }
 
 message WorkingDirectory {

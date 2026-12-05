@@ -11,6 +11,7 @@ mod logs;
 mod network;
 mod overview;
 mod profile_dialogs;
+mod runtime_dialog;
 mod profiles;
 mod proxies;
 mod picker;
