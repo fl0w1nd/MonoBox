@@ -125,7 +125,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_second_server_on_the_same_name_fails() {
-        let name = std::path::PathBuf::from(format!(r"\\.\pipe\gpui-box-test-first-{}", std::process::id()));
+        let name = std::path::PathBuf::from(format!(r"\\.\pipe\monobox-test-first-{}", std::process::id()));
         let me = helper_api::windows::current_sid().unwrap();
         let _first = incoming(&name, &me).unwrap();
         assert!(incoming(&name, &me).is_err());

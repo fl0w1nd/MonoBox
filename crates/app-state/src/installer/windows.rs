@@ -10,9 +10,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
 use super::Error;
 
-pub const NOT_SHIPPED: &str = "gpui-box.exe 所在目录没有 helper 目录";
+pub const NOT_SHIPPED: &str = "monobox.exe 所在目录没有 helper 目录";
 
-pub const HELPER: &str = "gpui-box-helper.exe";
+pub const HELPER: &str = "monobox-helper.exe";
 pub const CORE: &str = "sing-box.exe";
 pub const FILES: &[&str] = &[HELPER, CORE];
 

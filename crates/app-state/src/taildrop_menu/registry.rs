@@ -10,7 +10,7 @@ use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNo
 use super::{VERB, command};
 use crate::registry::{create, delete_tree, read_string, set_string};
 
-const KEY: &str = r"Software\Classes\*\shell\gpui-box.taildrop";
+const KEY: &str = r"Software\Classes\*\shell\monobox.taildrop";
 
 pub fn apply(exe: &Path, on: bool) -> io::Result<()> {
     let changed = if on {
@@ -52,11 +52,11 @@ mod tests {
 
     #[test]
     fn write_read_and_delete_a_verb() {
-        let path = format!(r"Software\gpui-box-test-{}\shell\verb", std::process::id());
-        let exe = Path::new(r"C:\Apps\gpui box\gpui-box.exe");
+        let path = format!(r"Software\monobox-test-{}\shell\verb", std::process::id());
+        let exe = Path::new(r"C:\Apps\mono box\monobox.exe");
         assert_eq!(read(&path).unwrap(), None);
         write(&path, exe).unwrap();
-        assert_eq!(read(&path).unwrap().as_deref(), Some(r#""C:\Apps\gpui box\gpui-box.exe" --taildrop-send="%1""#));
+        assert_eq!(read(&path).unwrap().as_deref(), Some(r#""C:\Apps\mono box\monobox.exe" --taildrop-send="%1""#));
         assert!(delete_tree(&path).unwrap());
         assert_eq!(read(&path).unwrap(), None);
         assert!(!delete_tree(&path).unwrap());
@@ -64,6 +64,6 @@ mod tests {
         drop(create(&path).unwrap());
         assert_eq!(read(&path).unwrap(), None);
         assert!(delete_tree(&path).unwrap());
-        assert!(delete_tree(&format!(r"Software\gpui-box-test-{}", std::process::id())).unwrap());
+        assert!(delete_tree(&format!(r"Software\monobox-test-{}", std::process::id())).unwrap());
     }
 }

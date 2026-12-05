@@ -230,12 +230,12 @@ impl Model {
 
     pub fn uninstall_helper(&mut self, cx: &mut Context<Self>) {
         let Some(bundled) = &self.bundled else {
-            self.fail("卸载 GPUI-Box Helper", app_state::ErrorKind::NotShipped);
+            self.fail("卸载 MonoBox Helper", app_state::ErrorKind::NotShipped);
             cx.notify();
             return;
         };
         let bundled = bundled.clone();
-        let uninstall = move || bundled.uninstall("卸载 GPUI-Box Helper");
+        let uninstall = move || bundled.uninstall("卸载 MonoBox Helper");
         #[cfg(windows)]
         {
             if self.helper_action.is_some() {
@@ -250,9 +250,9 @@ impl Model {
                 this.update(cx, |m, cx| {
                     m.helper_action = None;
                     match result {
-                        Ok(()) => m.admin(HelperAction::Uninstall, uninstall, "卸载 GPUI-Box Helper", "GPUI-Box Helper 已卸载", cx),
+                        Ok(()) => m.admin(HelperAction::Uninstall, uninstall, "卸载 MonoBox Helper", "MonoBox Helper 已卸载", cx),
                         Err(error) => {
-                            m.fail("卸载 GPUI-Box Helper", error);
+                            m.fail("卸载 MonoBox Helper", error);
                             cx.notify();
                         }
                     }
@@ -262,17 +262,17 @@ impl Model {
             .detach();
         }
         #[cfg(not(windows))]
-        self.admin(HelperAction::Uninstall, uninstall, "卸载 GPUI-Box Helper", "GPUI-Box Helper 已卸载", cx);
+        self.admin(HelperAction::Uninstall, uninstall, "卸载 MonoBox Helper", "MonoBox Helper 已卸载", cx);
     }
 
     pub fn restart_helper(&mut self, cx: &mut Context<Self>) {
         let Some(bundled) = &self.bundled else {
-            self.fail("重启 GPUI-Box Helper", app_state::ErrorKind::NotShipped);
+            self.fail("重启 MonoBox Helper", app_state::ErrorKind::NotShipped);
             cx.notify();
             return;
         };
         let bundled = bundled.clone();
-        self.admin(HelperAction::Restart, move || bundled.restart("重启 GPUI-Box Helper"), "重启 GPUI-Box Helper", "GPUI-Box Helper 已重启", cx);
+        self.admin(HelperAction::Restart, move || bundled.restart("重启 MonoBox Helper"), "重启 MonoBox Helper", "MonoBox Helper 已重启", cx);
     }
 
     fn admin(

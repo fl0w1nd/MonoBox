@@ -23,7 +23,7 @@ pub fn open(model: Entity<Model>, window: &mut Window, cx: &mut App) {
         };
         let cancel = |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| window.close_dialog(cx);
         dialog
-            .title("退出 gpui-box")
+            .title("退出 MonoBox")
             .w(px(440.))
             .margin_top(centered_top(window, ALERT_HEIGHT))
             .entrance(DialogEntrance::FadeSlide)
@@ -32,7 +32,7 @@ pub fn open(model: Entity<Model>, window: &mut Window, cx: &mut App) {
                 v_flex()
                     .id("quit-dialog")
                     .role(Role::Group)
-                    .aria_label("退出 gpui-box")
+                    .aria_label("退出 MonoBox")
                     .child(div().text_sm().text_color(cx.theme().muted_foreground).child("核心仍在运行，是否立即停止？")),
             )
             .footer(

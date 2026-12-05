@@ -46,5 +46,5 @@ fn main() {
     IcoEncoder::new(fs::File::create(&path).expect("create app icon"))
         .encode_images(&frames)
         .expect("encode app icon");
-    winres::compile("gpui-box", "gpui-box", Some(&path));
+    winres::compile("monobox", "MonoBox", Some(&path));
 }

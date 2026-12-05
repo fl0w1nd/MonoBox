@@ -884,7 +884,7 @@ impl Render for MainView {
         h_flex()
             .id("main")
             .role(Role::Application)
-            .aria_label("gpui-box")
+            .aria_label("MonoBox")
             .font_features(widgets::tabular())
             .size_full()
             .relative()

@@ -1,6 +1,6 @@
 #!/bin/bash
-# Runs an isolated gpui-box + unprivileged --sandbox helperd + real sing-box on macOS without
-# touching ~/Library/Application Support/gpui-box, ~/Library/Logs/gpui-box, SCPreferences, or
+# Runs an isolated MonoBox + unprivileged --sandbox helperd + real sing-box on macOS without
+# touching ~/Library/Application Support/monobox, ~/Library/Logs/monobox, SCPreferences, or
 # SCDynamicStore. Also captures window screenshots and dumps the Accessibility tree.
 #
 #   scripts/macos/sandbox.sh start [--dir <dir>] [--fresh] [--no-build] [debug|release]
@@ -166,8 +166,8 @@ do_start() {
     [ -x "$singbox" ] || { echo "missing sing-box at $singbox (set SING_BOX)" >&2; exit 1; }
 
     local bin_dir="$root/target/$profile"
-    local app_bin="$bin_dir/gpui-box"
-    local helper_bin="$bin_dir/gpui-box-helper"
+    local app_bin="$bin_dir/monobox"
+    local helper_bin="$bin_dir/monobox-helper"
     if [ "$no_build" -eq 0 ] || [ ! -x "$app_bin" ] || [ ! -x "$helper_bin" ]; then
         local flags=()
         [ "$profile" = release ] && flags=(--release)
@@ -208,10 +208,10 @@ do_start() {
     done
     [ "$ready" -eq 1 ] || { echo "timed out waiting for helperd on $socket" >&2; do_stop; exit 1; }
 
-    GPUI_BOX_DATA_DIR="$dir/data" \
-    GPUI_BOX_LOG_DIR="$dir/logs" \
-    GPUI_BOX_HELPER_ENDPOINT="$socket" \
-    GPUI_BOX_SANDBOX=1 \
+    MONOBOX_DATA_DIR="$dir/data" \
+    MONOBOX_LOG_DIR="$dir/logs" \
+    MONOBOX_HELPER_ENDPOINT="$socket" \
+    MONOBOX_SANDBOX=1 \
     nohup "$app_bin" \
         </dev/null >"$dir/logs/app-stdout.log" 2>"$dir/logs/app-stderr.log" &
     local apid=$!
@@ -220,7 +220,7 @@ do_start() {
     local info=""
     for _ in $(seq 1 150); do
         if ! kill -0 "$apid" 2>/dev/null; then
-            echo "gpui-box exited early:" >&2
+            echo "MonoBox exited early:" >&2
             cat "$dir/logs/app-stderr.log" >&2
             do_stop
             exit 1
@@ -230,7 +230,7 @@ do_start() {
         fi
         sleep 0.1
     done
-    [ -n "$info" ] || { echo "timed out waiting for gpui-box window (pid $apid)" >&2; exit 1; }
+    [ -n "$info" ] || { echo "timed out waiting for MonoBox window (pid $apid)" >&2; exit 1; }
 
     echo "sandbox=$dir"
     echo "helperd_pid=$hpid"
@@ -257,7 +257,7 @@ do_status() {
 }
 
 do_screenshot() {
-    pid_alive "$app_pid_file" || { echo "sandbox gpui-box is not running in $dir" >&2; exit 1; }
+    pid_alive "$app_pid_file" || { echo "sandbox MonoBox is not running in $dir" >&2; exit 1; }
     local apid
     apid="$(cat "$app_pid_file")"
     local info
@@ -273,7 +273,7 @@ do_screenshot() {
 }
 
 do_ax_tree() {
-    pid_alive "$app_pid_file" || { echo "sandbox gpui-box is not running in $dir" >&2; exit 1; }
+    pid_alive "$app_pid_file" || { echo "sandbox MonoBox is not running in $dir" >&2; exit 1; }
     dump_ax_tree "$(cat "$app_pid_file")"
 }
 

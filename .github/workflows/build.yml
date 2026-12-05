@@ -70,9 +70,9 @@ jobs:
       - name: Package
         run: |
           set -euo pipefail
-          scripts/macos/package.sh target/release/gpui-box.app dist
-          helper=target/release/gpui-box.app/Contents/Resources/helper
-          scripts/release/component-versions.sh "$helper/gpui-box-helper" "$helper/sing-box" > dist/versions-macos-arm64.txt
+          scripts/macos/package.sh target/release/MonoBox.app dist
+          helper=target/release/MonoBox.app/Contents/Resources/helper
+          scripts/release/component-versions.sh "$helper/monobox-helper" "$helper/sing-box" > dist/versions-macos-arm64.txt
           cat dist/versions-macos-arm64.txt
 
       - name: Upload
@@ -197,12 +197,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release -p app
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $bundle = 'target\release\gpui-box'
+          $bundle = 'target\release\monobox'
           $helper = Join-Path $bundle 'helper'
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $bundle
           New-Item -ItemType Directory -Force -Path $helper | Out-Null
-          Copy-Item 'target\release\gpui-box.exe' $bundle -Force
-          Copy-Item 'target\release\gpui-box-helper.exe' $helper -Force
+          Copy-Item 'target\release\monobox.exe' $bundle -Force
+          Copy-Item 'target\release\monobox-helper.exe' $helper -Force
           Copy-Item $env:SING_BOX_BIN $helper -Force
           $cronet = Join-Path (Split-Path -Parent $env:SING_BOX_BIN) 'libcronet.dll'
           if (Test-Path $cronet) { Copy-Item $cronet $helper -Force }
@@ -211,14 +211,14 @@ jobs:
       - name: Package
         run: |
           $ErrorActionPreference = 'Stop'
-          scripts/windows/package.ps1 -Layout target\release\gpui-box -Arch ${{ matrix.arch }} -Out dist
+          scripts/windows/package.ps1 -Layout target\release\monobox -Arch ${{ matrix.arch }} -Out dist
 
       - name: Record versions
         shell: bash
         run: |
           set -euo pipefail
-          helper=target/release/gpui-box/helper
-          scripts/release/component-versions.sh "$helper/gpui-box-helper.exe" "$helper/sing-box.exe" > dist/versions-windows-${{ matrix.arch }}.txt
+          helper=target/release/monobox/helper
+          scripts/release/component-versions.sh "$helper/monobox-helper.exe" "$helper/sing-box.exe" > dist/versions-windows-${{ matrix.arch }}.txt
           cat dist/versions-windows-${{ matrix.arch }}.txt
 
       - name: Upload

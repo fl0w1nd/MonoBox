@@ -93,7 +93,7 @@ struct View {
 }
 
 pub fn install(model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
-    let builder = TrayIconBuilder::new().with_tooltip("gpui-box");
+    let builder = TrayIconBuilder::new().with_tooltip("MonoBox");
     #[cfg(windows)]
     let builder = builder.with_menu_on_left_click(false).with_icon(icon(IconState { running: false, attention: false }));
     #[cfg(target_os = "macos")]
@@ -853,7 +853,7 @@ mod mac {
         /// A menu row that takes every click within it, its controls only showing state.
         #[unsafe(super(NSView))]
         #[thread_kind = MainThreadOnly]
-        #[name = "GpuiBoxTrayRowView"]
+        #[name = "MonoBoxTrayRowView"]
         #[ivars = ClickIvars]
         pub struct ClickView;
 

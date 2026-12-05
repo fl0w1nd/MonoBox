@@ -10,7 +10,7 @@ use crate::updater::Version;
 use crate::{Error, ErrorKind};
 
 /// The name of the bundle in the release archive.
-const ARCHIVED_APP: &str = "gpui-box.app";
+const ARCHIVED_APP: &str = "MonoBox.app";
 
 pub(super) fn method() -> Method {
     let Some(app) = std::env::current_exe().and_then(|exe| exe.canonicalize()).ok().and_then(|exe| bundle_of(&exe)) else {
@@ -67,7 +67,7 @@ pub fn replace(app: &Path, archive: &Path, version: Version) -> Result<(), Error
 
 fn replace_with(app: &Path, archive: &Path, version: Version, swap: impl FnOnce(&Path, &Path, &Path) -> io::Result<()>) -> Result<(), Error> {
     let parent = app.parent().ok_or_else(|| Error::other(format!("{} has no parent folder", app.display())))?;
-    let stage = crate::paths::fresh_dir(parent, ".gpui-box-update-").map_err(|e| Error::io(parent, &e))?;
+    let stage = crate::paths::fresh_dir(parent, ".monobox-update-").map_err(|e| Error::io(parent, &e))?;
     let aside = stage.join("previous.app");
     let result = (|| {
         run(Command::new("/usr/bin/tar").arg("-xzf").arg(archive).arg("-C").arg(&stage))?;
@@ -199,20 +199,20 @@ mod tests {
 
     #[test]
     fn bundles_are_found_from_their_executable() {
-        assert_eq!(bundle_of(Path::new("/Applications/gpui-box.app/Contents/MacOS/gpui-box")), Some("/Applications/gpui-box.app".into()));
-        assert_eq!(bundle_of(Path::new("/Users/a/x/my box.app/Contents/MacOS/gpui-box")), Some("/Users/a/x/my box.app".into()));
-        for exe in ["/Users/a/target/debug/gpui-box", "/Applications/gpui-box/Contents/MacOS/gpui-box", "/x.app/MacOS/gpui-box", "gpui-box"] {
+        assert_eq!(bundle_of(Path::new("/Applications/MonoBox.app/Contents/MacOS/monobox")), Some("/Applications/MonoBox.app".into()));
+        assert_eq!(bundle_of(Path::new("/Users/a/x/my box.app/Contents/MacOS/monobox")), Some("/Users/a/x/my box.app".into()));
+        for exe in ["/Users/a/target/debug/monobox", "/Applications/monobox/Contents/MacOS/monobox", "/x.app/MacOS/monobox", "monobox"] {
             assert_eq!(bundle_of(Path::new(exe)), None, "{exe}");
         }
     }
 
     #[test]
     fn translocated_read_only_and_unwritable_bundles_are_not_replaced() {
-        assert_eq!(replaceable(Path::new("/private/var/folders/x/AppTranslocation/1234/d/gpui-box.app")), Err(Unreplaceable::Translocated));
+        assert_eq!(replaceable(Path::new("/private/var/folders/x/AppTranslocation/1234/d/MonoBox.app")), Err(Unreplaceable::Translocated));
         // The sealed system volume is mounted read-only.
         assert_eq!(replaceable(Path::new("/System/Applications/Calculator.app")), Err(Unreplaceable::ReadOnlyVolume));
         let dir = tempfile::tempdir().unwrap();
-        let app = bundle(dir.path(), "gpui-box.app", "old");
+        let app = bundle(dir.path(), "MonoBox.app", "old");
         assert_eq!(replaceable(&app), Ok(()));
         let mode = <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode;
         std::fs::set_permissions(dir.path(), mode(0o555)).unwrap();
@@ -227,13 +227,13 @@ mod tests {
     fn signed_bundle(dir: &Path, name: &str, id: &str, version: &str) -> PathBuf {
         let app = dir.join(name);
         std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
-        std::fs::copy("/usr/bin/true", app.join("Contents/MacOS/gpui-box")).unwrap();
+        std::fs::copy("/usr/bin/true", app.join("Contents/MacOS/monobox")).unwrap();
         let plist = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>{id}</string>
-<key>CFBundleExecutable</key><string>gpui-box</string>
+<key>CFBundleExecutable</key><string>monobox</string>
 <key>CFBundleShortVersionString</key><string>{version}</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>
@@ -263,10 +263,10 @@ mod tests {
     #[test]
     fn an_update_archive_replaces_the_bundle_in_place() {
         let (build, install) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let next = signed_bundle(build.path(), ARCHIVED_APP, "dev.gpuibox.app", "1.3.0");
+        let next = signed_bundle(build.path(), ARCHIVED_APP, "dev.monobox.app", "1.3.0");
         let archive = archive(build.path(), &next);
         // A renamed bundle keeps its name.
-        let app = signed_bundle(install.path(), "My Box.app", "dev.gpuibox.app", "1.2.0");
+        let app = signed_bundle(install.path(), "My Box.app", "dev.monobox.app", "1.2.0");
         replace(&app, &archive, "1.3.0".parse().unwrap()).unwrap();
         assert_eq!(version(&app), "1.3.0");
         run(Command::new("/usr/bin/codesign").args(["--verify", "--strict", "--deep"]).arg(&app)).unwrap();
@@ -276,11 +276,11 @@ mod tests {
     #[test]
     fn a_bundle_that_does_not_check_out_leaves_the_app_as_it_was() {
         let (build, install) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let app = signed_bundle(install.path(), "gpui-box.app", "dev.gpuibox.app", "1.2.0");
+        let app = signed_bundle(install.path(), "MonoBox.app", "dev.monobox.app", "1.2.0");
         let cases: [(&str, &str, &str, bool); 4] = [
-            ("wrong version", "dev.gpuibox.app", "1.3.1", false),
+            ("wrong version", "dev.monobox.app", "1.3.1", false),
             ("other app", "com.example.other", "1.3.0", false),
-            ("modified after signing", "dev.gpuibox.app", "1.3.0", true),
+            ("modified after signing", "dev.monobox.app", "1.3.0", true),
             ("archive without the bundle", "", "", false),
         ];
         for (case, id, bundle_version, tamper) in cases {
@@ -293,22 +293,22 @@ mod tests {
                 signed_bundle(source.path(), ARCHIVED_APP, id, bundle_version)
             };
             if tamper {
-                std::fs::write(next.join("Contents/MacOS/gpui-box"), "#!/bin/sh\n").unwrap();
+                std::fs::write(next.join("Contents/MacOS/monobox"), "#!/bin/sh\n").unwrap();
             }
             let error = replace(&app, &archive(source.path(), &next), "1.3.0".parse().unwrap()).expect_err(case);
             assert_eq!(version(&app), "1.2.0", "{case}: {error}");
-            assert_eq!(only_entries(install.path()), ["gpui-box.app"], "{case}");
+            assert_eq!(only_entries(install.path()), ["MonoBox.app"], "{case}");
         }
         let error = replace(&app, &build.path().join("missing.tar.gz"), "1.3.0".parse().unwrap()).unwrap_err();
         assert!(error.to_string().contains("tar"), "{error}");
-        assert_eq!(only_entries(install.path()), ["gpui-box.app"]);
+        assert_eq!(only_entries(install.path()), ["MonoBox.app"]);
     }
 
     #[test]
     fn a_swap_exchanges_the_bundles() {
         let dir = tempfile::tempdir().unwrap();
-        let app = bundle(dir.path(), "gpui-box.app", "old");
-        let stage = dir.path().join(".gpui-box-update-1");
+        let app = bundle(dir.path(), "MonoBox.app", "old");
+        let stage = dir.path().join(".monobox-update-1");
         let new = bundle(&stage, ARCHIVED_APP, "new");
         swap(&new, &app, &stage.join("previous.app")).unwrap();
         assert_eq!((marker(&app), marker(&new)), ("new".into(), "old".into()));
@@ -317,7 +317,7 @@ mod tests {
     #[test]
     fn a_failed_rename_puts_the_old_bundle_back() {
         let dir = tempfile::tempdir().unwrap();
-        let app = bundle(dir.path(), "gpui-box.app", "old");
+        let app = bundle(dir.path(), "MonoBox.app", "old");
         let stage = dir.path().join(".stage");
         let new = bundle(&stage, ARCHIVED_APP, "new");
         let aside = stage.join("previous.app");
@@ -339,15 +339,15 @@ mod tests {
     #[test]
     fn a_failed_restore_keeps_the_old_bundle_where_the_error_says() {
         let (build, install) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let next = signed_bundle(build.path(), ARCHIVED_APP, "dev.gpuibox.app", "1.3.0");
-        let app = signed_bundle(install.path(), "gpui-box.app", "dev.gpuibox.app", "1.2.0");
+        let next = signed_bundle(build.path(), ARCHIVED_APP, "dev.monobox.app", "1.3.0");
+        let app = signed_bundle(install.path(), "MonoBox.app", "dev.monobox.app", "1.2.0");
         let calls = std::cell::Cell::new(0);
         let only_first = |from: &Path, to: &Path| {
             calls.set(calls.get() + 1);
             if calls.get() == 1 { std::fs::rename(from, to) } else { Err(io::Error::from(io::ErrorKind::PermissionDenied)) }
         };
         let error = replace_with(&app, &archive(build.path(), &next), "1.3.0".parse().unwrap(), |new, app, aside| swap_by_renames(new, app, aside, only_first)).unwrap_err();
-        let stage = install.path().join(only_entries(install.path()).into_iter().find(|name| name.starts_with(".gpui-box-update-")).expect("the update folder is kept"));
+        let stage = install.path().join(only_entries(install.path()).into_iter().find(|name| name.starts_with(".monobox-update-")).expect("the update folder is kept"));
         assert!(error.to_string().contains(&stage.join("previous.app").display().to_string()), "{error}");
         assert_eq!(version(&stage.join("previous.app")), "1.2.0");
         assert!(!app.exists());
@@ -360,7 +360,7 @@ mod tests {
 
     #[test]
     fn a_relauncher_dropped_before_release_is_killed() {
-        let relauncher = Relauncher::start(Path::new("/nonexistent/gpui-box.app")).unwrap();
+        let relauncher = Relauncher::start(Path::new("/nonexistent/MonoBox.app")).unwrap();
         let pid = relauncher.0.as_ref().unwrap().id();
         assert!(alive(pid), "it waits for this process");
         drop(relauncher);
@@ -369,7 +369,7 @@ mod tests {
 
     #[test]
     fn a_released_relauncher_keeps_waiting() {
-        let relauncher = Relauncher::start(Path::new("/nonexistent/gpui-box.app")).unwrap();
+        let relauncher = Relauncher::start(Path::new("/nonexistent/MonoBox.app")).unwrap();
         let pid = relauncher.0.as_ref().unwrap().id();
         relauncher.release();
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -381,7 +381,7 @@ mod tests {
     #[test]
     fn a_failed_restore_says_where_the_old_bundle_is() {
         let dir = tempfile::tempdir().unwrap();
-        let app = bundle(dir.path(), "gpui-box.app", "old");
+        let app = bundle(dir.path(), "MonoBox.app", "old");
         let aside = dir.path().join("previous.app");
         let calls = std::cell::Cell::new(0);
         let only_first = |from: &Path, to: &Path| {

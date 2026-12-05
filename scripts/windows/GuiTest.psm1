@@ -2,13 +2,13 @@
 # coordinate clicks only as a fallback. Windows PowerShell 5.1; keep this file ASCII.
 #
 #   Import-Module .\scripts\windows\GuiTest.psm1 -Force
-#   $app = Start-TestApp .\target\x86_64-pc-windows-msvc\debug\gpui-box\gpui-box.exe
+#   $app = Start-TestApp .\target\x86_64-pc-windows-msvc\debug\monobox\monobox.exe
 #   Show-UiaTree $app.Window                                    # control types and names
 #   $e = Find-UiaElement $app.Window -ControlType <type> -Name <name>
 #   $e | Invoke-UiaElement
 #   $e | Get-UiaState                                           # read back
 #   Save-Screenshot -Element $app.Window -Name after-click
-#   Stop-TestApp gpui-box
+#   Stop-TestApp monobox
 #
 # Must run in the interactive desktop session; ssh sessions are in session 0 and see no windows.
 # GPUI elements only reach the UIA tree with .role() and .aria_label().
@@ -37,7 +37,7 @@ function Start-TestApp {
     <#
       Copies the exe, and the helper\ directory beside it when there is one, to C:\test\<name>\,
       starts it with stdout/stderr logged there, and waits for its window. Throws when a process of
-      the same name runs elsewhere in this session: gpui-box allows one instance per login session,
+      the same name runs elsewhere in this session: MonoBox allows one instance per login session,
       and a second one hands over to it and exits.
     #>
     param(
@@ -103,11 +103,11 @@ function Get-AppLog {
 
 function Start-SandboxApp {
     <#
-      Starts an isolated gpui-box and foreground gpui-box-helper under $Dir without touching
-      %APPDATA%\gpui-box, %LOCALAPPDATA%\gpui-box\logs, WinINet, or an existing gpui-box instance.
+      Starts an isolated MonoBox and foreground MonoBox Helper under $Dir without touching
+      %APPDATA%\monobox, %LOCALAPPDATA%\monobox\logs, WinINet, or an existing MonoBox instance.
     #>
     param(
-        [string]$Exe = '.\target\x86_64-pc-windows-msvc\debug\gpui-box\gpui-box.exe',
+        [string]$Exe = '.\target\x86_64-pc-windows-msvc\debug\monobox\monobox.exe',
         [string]$Dir = (Join-Path $script:TestRoot 'sandbox'),
         [switch]$Fresh,
         [int]$TimeoutMs = 15000
@@ -121,20 +121,20 @@ function Start-SandboxApp {
     New-Item -ItemType Directory -Force $binDir, $dataDir, $stateDir, $logDir | Out-Null
 
     $resolved = (Resolve-Path $Exe).Path
-    Copy-Item $resolved (Join-Path $binDir 'gpui-box.exe') -Force
+    Copy-Item $resolved (Join-Path $binDir 'monobox.exe') -Force
     $srcHelper = Join-Path (Split-Path -Parent $resolved) 'helper'
     $dstHelper = Join-Path $binDir 'helper'
     Remove-Item $dstHelper -Recurse -Force -ErrorAction SilentlyContinue
     if (Test-Path $srcHelper -PathType Container) { Copy-Item $srcHelper $binDir -Recurse -Force }
 
-    $helperExe = Join-Path $dstHelper 'gpui-box-helper.exe'
+    $helperExe = Join-Path $dstHelper 'monobox-helper.exe'
     $coreExe = Join-Path $dstHelper 'sing-box.exe'
     if (-not (Test-Path $helperExe)) { throw "missing $helperExe" }
     if (-not (Test-Path $coreExe)) { throw "missing $coreExe" }
 
     $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $tag = [guid]::NewGuid().ToString('N').Substring(0, 8)
-    $pipe = "\\.\pipe\gpui-box-sandbox-$tag"
+    $pipe = "\\.\pipe\monobox-sandbox-$tag"
 
     $hp = Start-Process -FilePath $helperExe -WorkingDirectory $dstHelper -PassThru -WindowStyle Hidden `
         -ArgumentList @('run', '--user-sid', $sid, '--pipe', $pipe, '--state-dir', $stateDir, '--log-dir', $logDir, '--core', $coreExe) `
@@ -152,11 +152,11 @@ function Start-SandboxApp {
     }
 
     $envMap = @{
-        GPUI_BOX_DATA_DIR = $dataDir
-        GPUI_BOX_LOG_DIR = $logDir
-        GPUI_BOX_HELPER_ENDPOINT = $pipe
-        GPUI_BOX_INSTANCE_ID = "dev.gpuibox.sandbox.$tag"
-        GPUI_BOX_SANDBOX = '1'
+        MONOBOX_DATA_DIR = $dataDir
+        MONOBOX_LOG_DIR = $logDir
+        MONOBOX_HELPER_ENDPOINT = $pipe
+        MONOBOX_INSTANCE_ID = "dev.monobox.sandbox.$tag"
+        MONOBOX_SANDBOX = '1'
     }
     $saved = @{}
     try {
@@ -164,17 +164,17 @@ function Start-SandboxApp {
             $saved[$k] = [Environment]::GetEnvironmentVariable($k)
             [Environment]::SetEnvironmentVariable($k, $envMap[$k])
         }
-        $p = Start-Process -FilePath (Join-Path $binDir 'gpui-box.exe') -WorkingDirectory $binDir -PassThru `
+        $p = Start-Process -FilePath (Join-Path $binDir 'monobox.exe') -WorkingDirectory $binDir -PassThru `
             -RedirectStandardOutput (Join-Path $logDir 'app-stdout.log') `
             -RedirectStandardError (Join-Path $logDir 'app-stderr.log')
     } finally {
         foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
     }
     $null = $p.Handle
-    $window = Wait-Until -TimeoutMs $TimeoutMs -What "sandbox gpui-box window (pid $($p.Id))" {
+    $window = Wait-Until -TimeoutMs $TimeoutMs -What "sandbox MonoBox window (pid $($p.Id))" {
         if ($p.HasExited) {
             $err = if (Test-Path (Join-Path $logDir 'app-stderr.log')) { (Get-Content (Join-Path $logDir 'app-stderr.log') -Tail 20) -join "`n" } else { '' }
-            throw ("sandbox gpui-box exited with 0x{0:X8}. stderr:`n{1}" -f $p.ExitCode, $err)
+            throw ("sandbox MonoBox exited with 0x{0:X8}. stderr:`n{1}" -f $p.ExitCode, $err)
         }
         Get-UiaWindow -ProcessId $p.Id
     }
@@ -182,10 +182,10 @@ function Start-SandboxApp {
 }
 
 function Stop-SandboxApp {
-    <# Ends sandbox gpui-box and gpui-box-helper processes running from $Dir\bin\. #>
+    <# Ends sandbox monobox and monobox-helper processes running from $Dir\bin\. #>
     param([string]$Dir = (Join-Path $script:TestRoot 'sandbox'))
     $prefix = (Join-Path $Dir 'bin') + '\'
-    foreach ($procName in @('gpui-box', 'gpui-box-helper', 'sing-box')) {
+    foreach ($procName in @('monobox', 'monobox-helper', 'sing-box')) {
         Get-Process $procName -ErrorAction SilentlyContinue |
             Where-Object { $_.Path -and $_.Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) } |
             Stop-Process -Force

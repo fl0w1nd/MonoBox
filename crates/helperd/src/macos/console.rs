@@ -42,7 +42,7 @@ fn changed(_: SCDynamicStore, _: CFArray<CFString>, watch: &mut Watch) {
 }
 
 fn run(owner: u32, tx: watch::Sender<bool>) -> Result<(), &'static str> {
-    let store = SCDynamicStoreBuilder::new("gpui-box-helperd")
+    let store = SCDynamicStoreBuilder::new("monobox-helperd")
         .callback_context(SCDynamicStoreCallBackContext {
             callout: changed,
             info: Watch { owner, tx: tx.clone() },

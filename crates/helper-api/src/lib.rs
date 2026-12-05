@@ -4,7 +4,7 @@ use hyper_util::rt::TokioIo;
 use tonic::transport::{Channel, Endpoint, Uri};
 
 pub mod proto {
-    tonic::include_proto!("gpuibox.helper.v1");
+    tonic::include_proto!("monobox.helper.v1");
 }
 
 #[cfg(target_os = "macos")]
@@ -18,9 +18,9 @@ pub use overrides::dns_mode;
 pub use proto::helper_client::HelperClient;
 
 #[cfg(unix)]
-pub const ENDPOINT: &str = "/var/run/gpui-box/helper.sock";
+pub const ENDPOINT: &str = "/var/run/monobox/helper.sock";
 #[cfg(windows)]
-pub const ENDPOINT: &str = r"\\.\pipe\gpui-box-helper";
+pub const ENDPOINT: &str = r"\\.\pipe\monobox-helper";
 
 pub fn core_dir(state: &Path) -> PathBuf {
     state.join("core")

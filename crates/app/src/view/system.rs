@@ -174,8 +174,8 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
     setting_card(theme)
         .id("helper")
         .role(Role::Group)
-        .aria_label("GPUI-Box Helper")
-        .child(section_header(AppIcon::System, sky_color(), "GPUI-Box Helper", Some(status_pill)))
+        .aria_label("MonoBox Helper")
+        .child(section_header(AppIcon::System, sky_color(), "MonoBox Helper", Some(status_pill)))
         .child(setting_row("Helper 版本", value(version), theme))
         .child(setting_row(
             "安装位置",
@@ -222,7 +222,7 @@ fn logs(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> 
         }))
         .children(m.last_panic.as_ref().map(|panic| {
             let details = Details {
-                title: "gpui-box 上次运行时崩溃".into(),
+                title: "MonoBox 上次运行时崩溃".into(),
                 reason: panic.detail.clone().into(),
                 log: Some(panic.log.clone().into()),
                 logs: LogSource::App,

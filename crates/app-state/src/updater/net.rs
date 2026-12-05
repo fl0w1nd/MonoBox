@@ -11,7 +11,7 @@ use super::{Channel, GithubToken, Network};
 use crate::remote::classify;
 use crate::{Error, ErrorKind};
 
-const REPO: &str = "fl0w1nd/gpui-box";
+const REPO: &str = "fl0w1nd/MonoBox";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Longest wait for the next bytes of a response.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -35,10 +35,10 @@ impl Endpoints {
     pub(super) fn official() -> Self {
         // Debug builds only: points the updater at a local server for end-to-end tests.
         #[cfg(debug_assertions)]
-        if let Some(origin) = std::env::var("GPUI_BOX_UPDATE_ORIGIN").ok().filter(|o| !o.is_empty()) {
-            let url = reqwest::Url::parse(&origin).expect("GPUI_BOX_UPDATE_ORIGIN is a URL");
+        if let Some(origin) = std::env::var("MONOBOX_UPDATE_ORIGIN").ok().filter(|o| !o.is_empty()) {
+            let url = reqwest::Url::parse(&origin).expect("MONOBOX_UPDATE_ORIGIN is a URL");
             return Self {
-                official_host: url.host_str().expect("GPUI_BOX_UPDATE_ORIGIN has a host").to_owned(),
+                official_host: url.host_str().expect("MONOBOX_UPDATE_ORIGIN has a host").to_owned(),
                 https_only: url.scheme() == "https",
                 origin: origin.trim_end_matches('/').to_owned(),
                 #[cfg(test)]
@@ -130,7 +130,7 @@ async fn client(endpoints: &Endpoints, via: &Via) -> Result<reqwest::Client, Err
             .read_timeout(READ_TIMEOUT)
             .https_only(https_only)
             .pool_max_idle_per_host(0)
-            .user_agent(concat!("gpui-box/", env!("CARGO_PKG_VERSION")));
+            .user_agent(concat!("monobox/", env!("CARGO_PKG_VERSION")));
         #[cfg(test)]
         let builder = match root {
             Some(root) => builder.add_root_certificate(root),

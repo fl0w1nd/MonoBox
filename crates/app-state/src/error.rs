@@ -67,7 +67,7 @@ impl Error {
     pub fn summary(&self) -> Option<String> {
         use ErrorKind as K;
         Some(match &self.kind {
-            K::HelperNotConnected => "GPUI-Box Helper 未连接".into(),
+            K::HelperNotConnected => "MonoBox Helper 未连接".into(),
             K::CoreNotRunning => "核心未运行".into(),
             K::CoreUnavailable => "核心不可用".into(),
             K::Timeout => "请求超时".into(),

@@ -13,7 +13,7 @@ const RUN_LIMIT: usize = 260;
 /// `03` (off) as the first of 12 bytes; other writers use `06`/`07` and `00`/`01`, so the low bit
 /// is read as "off". No record means on; an empty one is read as off.
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-const NAME: &str = "gpui-box";
+const NAME: &str = "monobox";
 
 pub fn launched_at_login() -> bool {
     std::env::args_os().skip(1).any(|arg| arg == ARGUMENT)
@@ -90,7 +90,7 @@ mod tests {
     use super::*;
 
     fn keys(test: &str) -> (String, String, String) {
-        let root = format!(r"Software\gpui-box-test-login-{}-{test}", std::process::id());
+        let root = format!(r"Software\monobox-test-login-{}-{test}", std::process::id());
         (format!(r"{root}\Run"), format!(r"{root}\StartupApproved\Run"), root)
     }
 
@@ -105,13 +105,13 @@ mod tests {
 
     #[test]
     fn command_quotes_the_program() {
-        assert_eq!(command(Path::new(r"C:\Apps\gpui box\gpui-box.exe")), r#""C:\Apps\gpui box\gpui-box.exe" --at-login"#);
+        assert_eq!(command(Path::new(r"C:\Apps\mono box\monobox.exe")), r#""C:\Apps\mono box\monobox.exe" --at-login"#);
     }
 
     /// A program file in a directory whose name has an 8.3 alias.
     fn program_file() -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("gpui box program folder").join("gpui-box.exe");
+        let exe = dir.path().join("mono box program folder").join("monobox.exe");
         std::fs::create_dir(exe.parent().unwrap()).unwrap();
         std::fs::write(&exe, b"").unwrap();
         (dir, exe)
@@ -127,8 +127,8 @@ mod tests {
 
     #[test]
     fn the_program_is_read_back_only_from_a_command_in_this_form() {
-        assert_eq!(program(&command(Path::new(r"C:\Apps\gpui box\gpui-box.exe"))), Some(Path::new(r"C:\Apps\gpui box\gpui-box.exe")));
-        for line in [r"C:\gpui-box.exe --at-login", r#""C:\gpui-box.exe""#, r#""C:\gpui-box.exe" --at-login --x"#, r#""C:\a" "C:\gpui-box.exe" --at-login"#] {
+        assert_eq!(program(&command(Path::new(r"C:\Apps\mono box\monobox.exe"))), Some(Path::new(r"C:\Apps\mono box\monobox.exe")));
+        for line in [r"C:\monobox.exe --at-login", r#""C:\monobox.exe""#, r#""C:\monobox.exe" --at-login --x"#, r#""C:\a" "C:\monobox.exe" --at-login"#] {
             assert_eq!(program(line), None, "{line}");
         }
     }
@@ -210,7 +210,7 @@ mod tests {
         assert!(!read(&run, &approved, &exe).unwrap(), "turned off in Task Manager stays off");
         assert!(!repair_in(&run, &exe).unwrap(), "already here");
 
-        set_string(&create(&run).unwrap(), NAME, r"C:\missing\gpui-box.exe").unwrap();
+        set_string(&create(&run).unwrap(), NAME, r"C:\missing\monobox.exe").unwrap();
         assert!(!repair_in(&run, &exe).unwrap(), "a value not in this form is left alone");
         assert!(crate::registry::delete_tree(&root).unwrap());
     }

@@ -4,20 +4,20 @@
 
 | 项 | 值 |
 |---|---|
-| 显示名 | GPUI-Box Helper |
-| launchd label | `dev.gpuibox.helper`（system 域） |
-| plist | `/Library/LaunchDaemons/dev.gpuibox.helper.plist` |
-| 安装目录 | `/Library/Application Support/gpui-box/bin/`：`gpui-box-helper`、`sing-box` |
-| 状态目录 | `/Library/Application Support/gpui-box/state/`（0700），核心工作目录为其中的 `core/` |
-| 日志目录 | `/Library/Logs/gpui-box/` |
-| socket | `/var/run/gpui-box/helper.sock`，0600，属主为 owner |
+| 显示名 | MonoBox Helper |
+| launchd label | `dev.monobox.helper`（system 域） |
+| plist | `/Library/LaunchDaemons/dev.monobox.helper.plist` |
+| 安装目录 | `/Library/Application Support/monobox/bin/`：`monobox-helper`、`sing-box` |
+| 状态目录 | `/Library/Application Support/monobox/state/`（0700），核心工作目录为其中的 `core/` |
+| 日志目录 | `/Library/Logs/monobox/` |
+| socket | `/var/run/monobox/helper.sock`，0600，属主为 owner |
 | 安装脚本 | `scripts/macos/helper.sh`；app 包内为 `Contents/Resources/helper/helper.sh` |
 
 GUI 与 helperd 共用 `helper_api::macos::Dirs` 中的路径。
 
 ## helperd
 
-`gpui-box-helper --uid <uid>` 为服务入口。另有子命令：`ping`（等待 socket 就绪）、`restore-system-proxy`（helperd 停止后按 journal 恢复系统代理，供卸载使用；恢复失败时保留 journal，以非零退出）。
+`monobox-helper --uid <uid>` 为服务入口。另有子命令：`ping`（等待 socket 就绪）、`restore-system-proxy`（helperd 停止后按 journal 恢复系统代理，供卸载使用；恢复失败时保留 journal，以非零退出）。
 
 ## launchd 任务
 

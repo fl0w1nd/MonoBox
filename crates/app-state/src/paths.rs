@@ -8,29 +8,29 @@ pub fn home() -> PathBuf {
 }
 
 pub fn data_dir() -> PathBuf {
-    if let Some(path) = non_empty_env("GPUI_BOX_DATA_DIR") {
+    if let Some(path) = non_empty_env("MONOBOX_DATA_DIR") {
         return path;
     }
     #[cfg(windows)]
-    return known("APPDATA", r"AppData\Roaming").join("gpui-box");
+    return known("APPDATA", r"AppData\Roaming").join("monobox");
     #[cfg(not(windows))]
-    return home().join("Library/Application Support/gpui-box");
+    return home().join("Library/Application Support/monobox");
 }
 
 pub fn log_dir() -> PathBuf {
-    if let Some(path) = non_empty_env("GPUI_BOX_LOG_DIR") {
+    if let Some(path) = non_empty_env("MONOBOX_LOG_DIR") {
         return path;
     }
     #[cfg(windows)]
-    return known("LOCALAPPDATA", r"AppData\Local").join(r"gpui-box\logs");
+    return known("LOCALAPPDATA", r"AppData\Local").join(r"monobox\logs");
     #[cfg(not(windows))]
-    return home().join("Library/Logs/gpui-box");
+    return home().join("Library/Logs/monobox");
 }
 
-/// `GPUI_BOX_SANDBOX`: settings the GUI itself writes to the system (system proxy, login item,
+/// `MONOBOX_SANDBOX`: settings the GUI itself writes to the system (system proxy, login item,
 /// Explorer verb) are kept in memory or skipped.
 pub fn sandboxed() -> bool {
-    std::env::var_os("GPUI_BOX_SANDBOX").is_some_and(|v| !v.is_empty() && v != "0")
+    std::env::var_os("MONOBOX_SANDBOX").is_some_and(|v| !v.is_empty() && v != "0")
 }
 
 fn non_empty_env(var: &str) -> Option<PathBuf> {
@@ -48,10 +48,10 @@ pub fn downloads() -> PathBuf {
 }
 
 /// A new, empty folder for a received file opened with its app: under
-/// `<temp>/gpui-box-taildrop`, which the first call of each run clears.
+/// `<temp>/monobox-taildrop`, which the first call of each run clears.
 pub fn create_taildrop_temp_dir() -> std::io::Result<PathBuf> {
     static CLEARED: std::sync::Once = std::sync::Once::new();
-    let root = std::env::temp_dir().join("gpui-box-taildrop");
+    let root = std::env::temp_dir().join("monobox-taildrop");
     CLEARED.call_once(|| {
         let _ = std::fs::remove_dir_all(&root);
     });
@@ -182,12 +182,12 @@ mod tests {
 
     #[test]
     fn display_path_abbreviates_the_home_directory_on_macos() {
-        let path = home().join("Library/Logs/gpui-box");
+        let path = home().join("Library/Logs/monobox");
         if cfg!(windows) {
             assert_eq!(display_path(&path), path.display().to_string());
         } else {
-            assert_eq!(display_path(&path), "~/Library/Logs/gpui-box");
+            assert_eq!(display_path(&path), "~/Library/Logs/monobox");
         }
-        assert_eq!(display_path(Path::new("/Library/Logs/gpui-box")), "/Library/Logs/gpui-box");
+        assert_eq!(display_path(Path::new("/Library/Logs/monobox")), "/Library/Logs/monobox");
     }
 }

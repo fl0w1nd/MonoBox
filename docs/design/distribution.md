@@ -6,10 +6,10 @@
 
 | 平台键 | 角色 | 格式 | 内容 |
 |---|---|---|---|
-| `macos-arm64` | `disk_image` | dmg | `gpui-box.app` 与指向 `/Applications` 的链接，用于首次安装 |
-| `macos-arm64` | `archive` | tar.gz | `gpui-box.app`，不含 AppleDouble 文件与扩展属性 |
+| `macos-arm64` | `disk_image` | dmg | `MonoBox.app` 与指向 `/Applications` 的链接，用于首次安装 |
+| `macos-arm64` | `archive` | tar.gz | `MonoBox.app`，不含 AppleDouble 文件与扩展属性 |
 | `windows-x86_64`、`windows-aarch64` | `installer` | exe | 安装程序（见[Windows 安装程序](#windows-安装程序)） |
-| `windows-x86_64`、`windows-aarch64` | `archive` | zip | `gpui-box\` 目录：`gpui-box.exe` 与 `helper\` |
+| `windows-x86_64`、`windows-aarch64` | `archive` | zip | `monobox\` 目录：`monobox.exe` 与 `helper\` |
 
 另有上述资产的 `SHA256SUMS`；正式版另有 stable 渠道的更新清单。
 
@@ -43,7 +43,7 @@
 | `core_version` | 包内 sing-box 的版本（`sing-box version` 首行中的版本号） |
 | `assets` | `assets.<平台键>.<角色>`：`url`、`sha256`（小写十六进制）、`size`（字节）、`format` |
 
-- 清单以 minisign 签名，签名文件为同名 `.minisig`，可信注释为 `gpui-box v<version> <channel>`。
+- 清单以 minisign 签名，签名文件为同名 `.minisig`，可信注释为 `MonoBox v<version> <channel>`。
 - `release/minisign.pub` 是当前签名私钥的公钥，流水线签名后立即用该提交中的它验证，失败时不发布。
 - 客户端信任编译时 `release/` 中的全部公钥（`*.pub`），任一验证通过即可，只接受预哈希签名；没有内置公钥的构建不信任任何清单。轮换密钥时，新公钥先随一个版本加入 `release/`，此后的版本才改用新私钥签名；早于该版本的客户端无法验证此后的清单。
 
@@ -58,9 +58,9 @@
 
 ## Windows 安装程序
 
-- 安装到 `%ProgramFiles%\gpui-box`（arm64 系统上同为原生 64 位目录），需要管理员权限。所有版本与架构共用一个 AppId，后一次安装替换前一次；安装程序只在对应架构的系统上运行。
+- 安装到 `%ProgramFiles%\monobox`（arm64 系统上同为原生 64 位目录），需要管理员权限。所有版本与架构共用一个 AppId，后一次安装替换前一次；安装程序只在对应架构的系统上运行。
 - 卸载项（`HKLM\…\Uninstall\{AppId}_is1`）标志着由安装程序安装；ZIP 解压的副本没有卸载项。
-- 支持 Inno Setup 的静默参数（`/SILENT`、`/VERYSILENT`、`/SUPPRESSMSGBOXES`、`/LOG=` 等）。另有 `/LAUNCH`：静默安装完成后启动 gpui-box。交互安装的完成页默认勾选启动。启动以启动安装程序的用户身份进行：以非提权方式启动安装程序、由它自行请求提权时，gpui-box 不提权运行；已提权启动安装程序时，gpui-box 也提权运行。
+- 支持 Inno Setup 的静默参数（`/SILENT`、`/VERYSILENT`、`/SUPPRESSMSGBOXES`、`/LOG=` 等）。另有 `/LAUNCH`：静默安装完成后启动 MonoBox。交互安装的完成页默认勾选启动。启动以启动安装程序的用户身份进行：以非提权方式启动安装程序、由它自行请求提权时，MonoBox 不提权运行；已提权启动安装程序时，MonoBox 也提权运行。
 - 退出码除 Inno Setup 自身的以外：GUI 运行中时为 7；文件已安装而 Helper 更新失败时为 100。无人值守的调用方同时传 `/SUPPRESSMSGBOXES`，否则失败时安装程序显示错误对话框，等待确认后才退出。
 - GUI 运行时不安装、不卸载：GUI 退出时才停止核心并恢复系统代理，从外部结束它会跳过这一步。安装在替换文件之前、卸载在最后一个询问之后，以 GUI 的单实例互斥量判断；其他账户的实例使互斥量拒绝访问时，同样视为运行中。互斥量按会话隔离，其他会话中的 GUI 不在判断之内。交互模式提示关闭后重试；静默模式等待 GUI 退出至多 10 秒，仍在运行则失败退出，不改动已安装的文件。
 - 安装：写入本版本的文件，删除旧版本可能附带而本版本没有的文件（`helper\libcronet.dll`）；随后以 `upgrade` 更新已安装的 Helper（[windows-helper.md](windows-helper.md#安装)）。未安装的 Helper 不在此时安装，由 GUI 以登录用户为 owner 安装。

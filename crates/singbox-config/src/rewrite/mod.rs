@@ -153,7 +153,7 @@ pub(crate) mod testing {
     use super::{Context, Output, Rewrite, apply};
     use crate::{ApiOverrides, Config, Overrides};
 
-    pub const CACHE_FILE: &str = "/Library/Application Support/gpui-box/core/cache.db";
+    pub const CACHE_FILE: &str = "/Library/Application Support/monobox/core/cache.db";
 
     pub fn overrides() -> Overrides {
         Overrides { proxy_port: 7890, api: ApiOverrides { port: 9090, secret: "s3cret".into(), ..Default::default() }, ..Default::default() }
@@ -197,7 +197,7 @@ mod tests {
             out,
             json!({
                 "inbounds": [{"type": "mixed", "tag": "system-proxy", "listen": "127.0.0.1", "listen_port": 7890}],
-                "services": [{"type": "api", "tag": "gpui-box-api", "listen": "127.0.0.1", "listen_port": 9090, "secret": "s3cret"}],
+                "services": [{"type": "api", "tag": "monobox-api", "listen": "127.0.0.1", "listen_port": 9090, "secret": "s3cret"}],
                 "outbounds": [{"type": "direct"}],
             })
         );

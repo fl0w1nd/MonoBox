@@ -21,7 +21,7 @@ done
 [ "${1:-}" = -- ] && shift
 target="$arch-pc-windows-msvc"
 host="${WINDOWS_HOST:-windows}"
-remote="${WINDOWS_DIR:-Documents/Project/gpui-box}"
+remote="${WINDOWS_DIR:-Documents/Project/MonoBox}"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 
 flags=()
@@ -36,7 +36,7 @@ exes=()
 while IFS= read -r exe; do exes+=("$exe"); done <<< "$list"
 
 "$(dirname "$0")/sync.sh" "${exes[@]}" \
-    "$root/target/$target/$profile/gpui-box-helper.exe" "$root/.cache/bin/$target/sing-box.exe"
+    "$root/target/$target/$profile/monobox-helper.exe" "$root/.cache/bin/$target/sing-box.exe"
 
 args=""
 for a in "$@"; do args+=" '${a//\'/\'\'}'"; done

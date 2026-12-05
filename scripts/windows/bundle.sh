@@ -1,11 +1,11 @@
 #!/bin/bash
-# Cross-compiles gpui-box and GPUI-Box Helper for Windows and lays them out as the app runs
-# from: gpui-box.exe, and helper\ with gpui-box-helper.exe, sing-box.exe and, when it sits beside
-# sing-box.exe, libcronet.dll. A debug gpui-box.exe opens a console window with its log. Prints
+# Cross-compiles MonoBox and MonoBox Helper for Windows and lays them out as the app runs
+# from: monobox.exe, and helper\ with monobox-helper.exe, sing-box.exe and, when it sits beside
+# sing-box.exe, libcronet.dll. A debug monobox.exe opens a console window with its log. Prints
 # the layout's directory.
 #
 #   scripts/windows/bundle.sh [debug|release] [x86_64|aarch64]
-#     -> target/<arch>-pc-windows-msvc/<profile>/gpui-box/
+#     -> target/<arch>-pc-windows-msvc/<profile>/monobox/
 #
 # sing-box comes from $SING_BOX, default .cache/bin/<arch>-pc-windows-msvc/sing-box.exe.
 set -euo pipefail
@@ -17,7 +17,7 @@ case "$arch" in x86_64 | aarch64) ;; *) echo "arch: x86_64 or aarch64, not $arch
 target="$arch-pc-windows-msvc"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 out="$root/target/$target/$profile"
-dir="$out/gpui-box"
+dir="$out/monobox"
 singbox="${SING_BOX:-$root/.cache/bin/$target/sing-box.exe}"
 
 [ -f "$singbox" ] || { echo "missing sing-box at $singbox (set SING_BOX)" >&2; exit 1; }
@@ -30,8 +30,8 @@ done
 
 rm -rf "$dir"
 mkdir -p "$dir/helper"
-cp "$out/gpui-box.exe" "$dir/"
-cp "$out/gpui-box-helper.exe" "$dir/helper/"
+cp "$out/monobox.exe" "$dir/"
+cp "$out/monobox-helper.exe" "$dir/helper/"
 cp "$singbox" "$dir/helper/sing-box.exe"
 cronet="$(dirname "$singbox")/libcronet.dll"
 [ ! -f "$cronet" ] || cp "$cronet" "$dir/helper/"

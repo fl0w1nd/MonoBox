@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn values_round_trip_and_delete() {
-        let root = format!(r"Software\gpui-box-test-registry-{}", std::process::id());
+        let root = format!(r"Software\monobox-test-registry-{}", std::process::id());
         let path = format!(r"{root}\key");
         assert_eq!(read_string(&path, "").unwrap(), None);
         assert_eq!(read_binary(&path, "bin").unwrap(), None);

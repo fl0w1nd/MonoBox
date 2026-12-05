@@ -320,7 +320,7 @@ impl Render for Popup {
         let rows: Vec<AnyElement> = self.entries.iter().enumerate().map(|(index, entry)| self.row(index, entry, &theme, cx)).collect();
         let menu = panel("tray-menu", &theme)
             .role(Role::Menu)
-            .aria_label("gpui-box")
+            .aria_label("MonoBox")
             .left(px(left))
             .top(px(top))
             .w(px(WIDTH))

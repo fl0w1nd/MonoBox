@@ -14,9 +14,9 @@ use lifecycle::supervisor::{Policy, Supervisor};
 use lifecycle::system_setting::SystemSettingsController;
 use tokio::signal::unix::{SignalKind, signal};
 
-const USAGE: &str = "usage: gpui-box-helper --uid <uid> [--socket <path>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>] [--sandbox]
-       gpui-box-helper ping [<socket>]
-       gpui-box-helper restore-system-proxy [<state-dir>]";
+const USAGE: &str = "usage: monobox-helper --uid <uid> [--socket <path>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>] [--sandbox]
+       monobox-helper ping [<socket>]
+       monobox-helper restore-system-proxy [<state-dir>]";
 
 const PROXY_JOURNAL: &str = "proxy-journal.json";
 
@@ -92,7 +92,7 @@ pub fn main() -> ExitCode {
     let args = match Command::parse(std::env::args().skip(1)) {
         Ok(Command::Run(args)) => args,
         Ok(Command::Version) => {
-            println!("gpui-box-helper {}", env!("CARGO_PKG_VERSION"));
+            println!("monobox-helper {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
         Err(error) => {

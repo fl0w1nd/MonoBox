@@ -290,7 +290,7 @@ expect "manifest fields" "$(jq -c '[.schema_version, .version, .channel, .pub_da
   '[1,"0.2.0","stable","2026-02-01T00:00:00Z","https://github.com/o/r/releases/tag/v0.2.0","### 新增\n\n- 条目","0.1.0","1.15.0"]'
 expect "manifest platforms" "$(jq -c '.assets | map_values(keys)' <<<"$json")" \
   '{"macos-arm64":["archive","disk_image"],"windows-x86_64":["archive","installer"],"windows-aarch64":["archive","installer"]}'
-name=gpui-box-0.2.0-windows-aarch64-setup.exe
+name=MonoBox-0.2.0-windows-aarch64-setup.exe
 expect "manifest asset" "$(jq -c '.assets["windows-aarch64"].installer' <<<"$json")" \
   "{\"url\":\"https://github.com/o/r/releases/download/v0.2.0/$name\",\"sha256\":\"$(printf '%s' "$name" | shasum -a 256 | cut -d ' ' -f 1)\",\"size\":${#name},\"format\":\"exe\"}"
 expect "manifest formats" "$(jq -c '[.assets[][] | .format] | sort' <<<"$json")" '["dmg","exe","exe","tar.gz","zip","zip"]'
@@ -305,7 +305,7 @@ GITHUB_REPOSITORY="" "$dir/build-manifest.sh" stable 0.2.0 "$assets" "$scratch/n
 "$dir/checksums.sh" 0.2.0 "$assets" > "$assets/SHA256SUMS" || fail "checksums.sh"
 expect "checksum lines" "$(wc -l < "$assets/SHA256SUMS" | tr -d ' ')" 6
 (cd "$assets" && shasum -a 256 -c SHA256SUMS >/dev/null) || fail "SHA256SUMS does not verify"
-mv "$assets/gpui-box-0.2.0-macos-arm64.dmg" "$scratch/"
+mv "$assets/MonoBox-0.2.0-macos-arm64.dmg" "$scratch/"
 manifest stable 0.2.0 "$assets" "$scratch/notes.md" 0.1.0 1.15.0 >/dev/null 2>&1 && fail "a manifest with a missing asset"
 "$dir/checksums.sh" 0.2.0 "$assets" >/dev/null 2>&1 && fail "checksums with a missing asset"
 body="$("$dir/release-notes.sh" 0.2.0 "$scratch/CHANGELOG.md")" || fail "release-notes.sh"
@@ -313,7 +313,7 @@ body="$("$dir/release-notes.sh" 0.2.0 "$scratch/CHANGELOG.md")" || fail "release
 "$dir/release-notes.sh" 0.3.0 "$scratch/CHANGELOG.md" >/dev/null 2>&1 && fail "release notes without a section"
 
 # component-versions.sh, with stand-ins that print as the binaries do (Windows: CRLF)
-printf '#!/bin/sh\nprintf "gpui-box-helper 0.1.2\\r\\n"\n' > "$scratch/helper"
+printf '#!/bin/sh\nprintf "monobox-helper 0.1.2\\r\\n"\n' > "$scratch/helper"
 printf '#!/bin/sh\nprintf "sing-box version 1.15.0-alpha.1\\n\\nEnvironment: go1.26\\n"\n' > "$scratch/sing-box"
 chmod +x "$scratch/helper" "$scratch/sing-box"
 expect "component versions" "$("$dir/component-versions.sh" "$scratch/helper" "$scratch/sing-box")" \

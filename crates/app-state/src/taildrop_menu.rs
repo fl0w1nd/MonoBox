@@ -84,7 +84,7 @@ mod tests {
 
     #[test]
     fn command_quotes_the_program_and_the_file() {
-        assert_eq!(command(Path::new("/Apps/gpui box/gpui-box.exe")), "\"/Apps/gpui box/gpui-box.exe\" --taildrop-send=\"%1\"");
+        assert_eq!(command(Path::new("/Apps/mono box/monobox.exe")), "\"/Apps/mono box/monobox.exe\" --taildrop-send=\"%1\"");
     }
 
     #[test]

@@ -59,13 +59,13 @@ fn admission_failed(error: &std::io::Error) -> ! {
     tracing::error!(%error, "single instance");
     eprintln!("{error}");
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (text, caption) = (wide(&format!("gpui-box 未能启动\n\n{error}")), wide("gpui-box"));
+    let (text, caption) = (wide(&format!("MonoBox 未能启动\n\n{error}")), wide("MonoBox"));
     // SAFETY: both strings are NUL-terminated and outlive the call; no owner window.
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_OK | MB_ICONERROR) };
     std::process::exit(1);
 }
 
-gpui_kit::actions!(gpui_box, [Hide, HideOthers, ShowAll, CloseWindow, Quit]);
+gpui_kit::actions!(monobox, [Hide, HideOthers, ShowAll, CloseWindow, Quit]);
 
 fn install_menus(cx: &mut App) {
     #[cfg(not(windows))]
@@ -100,14 +100,14 @@ fn install_macos_menus(cx: &mut App) {
         KeyBinding::new("cmd-q", Quit, None),
     ]);
     cx.set_menus([
-        Menu::new("gpui-box").items([
+        Menu::new("MonoBox").items([
             MenuItem::os_submenu("服务", SystemMenuType::Services),
             MenuItem::separator(),
-            MenuItem::action("隐藏 gpui-box", Hide),
+            MenuItem::action("隐藏 MonoBox", Hide),
             MenuItem::action("隐藏其他", HideOthers),
             MenuItem::action("全部显示", ShowAll),
             MenuItem::separator(),
-            MenuItem::action("退出 gpui-box", Quit),
+            MenuItem::action("退出 MonoBox", Quit),
         ]),
         Menu::new("窗口").items([MenuItem::action("关闭窗口", CloseWindow)]),
     ]);
@@ -180,7 +180,7 @@ pub fn show_window(model: Entity<Model>, cx: &mut App) {
             // The sidebar runs up under the traffic lights; macOS still drags the window by the top.
             // Windows draws its own caption buttons over the top edge.
             titlebar: Some(TitlebarOptions {
-                title: Some("gpui-box".into()),
+                title: Some("MonoBox".into()),
                 appears_transparent: true,
                 #[cfg(not(windows))]
                 traffic_light_position: Some(point(px(16.), px(18.))),
@@ -209,7 +209,7 @@ fn main() {
     let last_panic = std::fs::read_to_string(panic_file()).ok();
     let _ = std::fs::remove_file(panic_file());
     init_logging();
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), "gpui-box starting");
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "MonoBox starting");
     #[cfg(windows)]
     match app_state::launch_at_login::repair() {
         Ok(true) => tracing::info!("login item pointed at this program"),
@@ -220,7 +220,7 @@ fn main() {
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio");
     let data_dir = app_state::paths::data_dir();
     let profiles = Profiles::open(&data_dir).expect("profile directory");
-    let endpoint = std::env::var_os("GPUI_BOX_HELPER_ENDPOINT").map(PathBuf::from).unwrap_or_else(|| helper_api::ENDPOINT.into());
+    let endpoint = std::env::var_os("MONOBOX_HELPER_ENDPOINT").map(PathBuf::from).unwrap_or_else(|| helper_api::ENDPOINT.into());
     let helper = Helper::spawn(runtime.handle(), endpoint, app_state::installer::bundle_check());
     let core = Core::spawn(runtime.handle(), helper.connection());
     let downloader = Downloader::new(runtime.handle());

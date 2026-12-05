@@ -13,7 +13,7 @@ use crate::updater::{GithubProxy, Updater};
 const CA: &str = include_str!("testdata/ca.pem");
 const CERT: &str = include_str!("testdata/server.pem");
 const KEY: &str = include_str!("testdata/server.key");
-const STABLE: &str = "/fl0w1nd/gpui-box/releases/latest/download/latest.json";
+const STABLE: &str = "/fl0w1nd/MonoBox/releases/latest/download/latest.json";
 const TOKEN: &str = "ghp_test0123";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,14 +181,14 @@ impl Release {
         match path {
             STABLE => Reply::Ok(self.manifest.clone()),
             p if p == format!("{STABLE}.minisig") => Reply::Ok(self.signature.clone()),
-            "/asset/gpui-box-1.2.0-windows-x86_64.zip" => Reply::Ok(self.asset.clone()),
+            "/asset/MonoBox-1.2.0-windows-x86_64.zip" => Reply::Ok(self.asset.clone()),
             _ => Reply::Status(404),
         }
     }
 
     fn asset(&self, origin: &str) -> Asset {
         Asset {
-            url: format!("{origin}/asset/gpui-box-1.2.0-windows-x86_64.zip"),
+            url: format!("{origin}/asset/MonoBox-1.2.0-windows-x86_64.zip"),
             sha256: sha256(&self.asset),
             size: self.asset.len() as u64,
             format: "zip".into(),
@@ -251,7 +251,7 @@ async fn a_check_returns_the_signed_manifest() {
 fn routes_go_through_the_accelerator_then_the_core_proxy_then_directly() {
     let endpoints = Endpoints { origin: "https://github.com".into(), official_host: "github.com".into(), https_only: true, root: None };
     let url = endpoints.manifest_url(Channel::Beta);
-    assert_eq!(url, "https://github.com/fl0w1nd/gpui-box/releases/download/channel-beta/beta.json");
+    assert_eq!(url, "https://github.com/fl0w1nd/MonoBox/releases/download/channel-beta/beta.json");
     let core = Some("http://127.0.0.1:7890".to_owned());
     let accelerator = GithubProxy::parse("https://ghfast.top").unwrap();
     let with = |token: &str, token_to_proxy, core_proxy: Option<String>| Network {
@@ -345,8 +345,8 @@ async fn redirects_to_another_host_or_port_drop_the_token() {
     let official = serve("127.0.0.1", move |path| match path {
         STABLE => Reply::Redirect(format!("{to_host}{STABLE}")),
         p if p == format!("{STABLE}.minisig") => Reply::Redirect(format!("{to_port}{STABLE}.minisig")),
-        "/asset/gpui-box-1.2.0-windows-x86_64.zip" => Reply::Redirect("/same-origin/gpui-box-1.2.0-windows-x86_64.zip".into()),
-        "/same-origin/gpui-box-1.2.0-windows-x86_64.zip" => Reply::Redirect(format!("{to_host}/asset/gpui-box-1.2.0-windows-x86_64.zip")),
+        "/asset/MonoBox-1.2.0-windows-x86_64.zip" => Reply::Redirect("/same-origin/MonoBox-1.2.0-windows-x86_64.zip".into()),
+        "/same-origin/MonoBox-1.2.0-windows-x86_64.zip" => Reply::Redirect(format!("{to_host}/asset/MonoBox-1.2.0-windows-x86_64.zip")),
         _ => Reply::Status(404),
     })
     .await;
@@ -406,7 +406,7 @@ async fn a_download_is_kept_only_when_its_size_and_hash_match() {
     let dir = tempfile::tempdir().unwrap();
     let (progress, watched) = watch::channel(Progress::default());
     let file = updater.download(asset.clone(), Network::default(), dir.path().to_owned(), progress).await.unwrap();
-    assert_eq!(file, dir.path().join("gpui-box-1.2.0-windows-x86_64.zip"));
+    assert_eq!(file, dir.path().join("MonoBox-1.2.0-windows-x86_64.zip"));
     assert_eq!(std::fs::read(&file).unwrap(), release.asset);
     assert_eq!(*watched.borrow(), Progress { downloaded: asset.size, total: asset.size, rate: 0 });
     std::fs::remove_file(&file).unwrap();
@@ -421,7 +421,7 @@ async fn a_download_is_kept_only_when_its_size_and_hash_match() {
     ] {
         let bad = serve("127.0.0.1", move |_| reply.clone()).await;
         let mut wrong = asset.clone();
-        wrong.url = format!("{}/asset/gpui-box-1.2.0-windows-x86_64.zip", bad.origin);
+        wrong.url = format!("{}/asset/MonoBox-1.2.0-windows-x86_64.zip", bad.origin);
         let (progress, _) = watch::channel(Progress::default());
         let error = self::updater(&bad, vec![]).download(wrong, Network::default(), dir.path().to_owned(), progress).await.unwrap_err();
         assert_eq!(error.kind(), &ErrorKind::ChecksumMismatch, "{case}: {error}");
@@ -443,7 +443,7 @@ async fn a_cancelled_download_removes_its_own_partial_file_only() {
     let stalling = serve("127.0.0.1", |_| Reply::Stall { len: 1 << 20, sent: vec![7; 4096] }).await;
     let updater = updater(&stalling, vec![]);
     let asset = Asset {
-        url: format!("{}/asset/gpui-box-1.2.0-windows-x86_64.zip", stalling.origin),
+        url: format!("{}/asset/MonoBox-1.2.0-windows-x86_64.zip", stalling.origin),
         sha256: "0".repeat(64),
         size: 1 << 20,
         format: "zip".into(),

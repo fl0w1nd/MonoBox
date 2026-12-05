@@ -13,9 +13,9 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
-const ID: &str = "dev.gpuibox.gui";
+const ID: &str = "dev.monobox.gui";
 /// Marks a `WM_COPYDATA` reopen request: NUL-terminated UTF-16 paths, none for a plain reopen.
-const REOPEN: usize = 0x6770_6278;
+const REOPEN: usize = 0x6d6e_6278;
 
 struct Mutex(HANDLE);
 
@@ -47,7 +47,7 @@ pub type ActivationArgs = Vec<PathBuf>;
 /// Returns `None` when an instance already runs and this process must exit. `handoff` is what to
 /// ask of it: the paths to send, none for showing its window; `None` leaves it as it is.
 pub fn acquire(handoff: Option<&[PathBuf]>) -> io::Result<Option<(Instance, UnboundedReceiver<ActivationArgs>)>> {
-    let custom = std::env::var("GPUI_BOX_INSTANCE_ID").ok().filter(|id| !id.is_empty());
+    let custom = std::env::var("MONOBOX_INSTANCE_ID").ok().filter(|id| !id.is_empty());
     acquire_named(custom.as_deref().unwrap_or(ID), handoff)
 }
 
@@ -312,7 +312,7 @@ mod tests {
                 "single_instance::windows::tests::secondary_process",
                 "--nocapture",
             ])
-            .env("GPUI_BOX_INSTANCE_TEST", &id)
+            .env("MONOBOX_INSTANCE_TEST", &id)
             .output()
             .unwrap();
         assert!(
@@ -334,8 +334,8 @@ mod tests {
                 "single_instance::windows::tests::primary_process",
                 "--nocapture",
             ])
-            .env("GPUI_BOX_INSTANCE_TEST", &id)
-            .env("GPUI_BOX_INSTANCE_READY", &ready)
+            .env("MONOBOX_INSTANCE_TEST", &id)
+            .env("MONOBOX_INSTANCE_READY", &ready)
             .spawn()
             .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -352,8 +352,8 @@ mod tests {
     #[test]
     fn primary_process() {
         if let (Ok(id), Some(ready)) = (
-            std::env::var("GPUI_BOX_INSTANCE_TEST"),
-            std::env::var_os("GPUI_BOX_INSTANCE_READY"),
+            std::env::var("MONOBOX_INSTANCE_TEST"),
+            std::env::var_os("MONOBOX_INSTANCE_READY"),
         ) {
             let (_primary, _requests) = acquire_named(&id, Some(&[][..])).unwrap().unwrap();
             std::fs::write(ready, "ready").unwrap();
@@ -363,7 +363,7 @@ mod tests {
 
     #[test]
     fn secondary_process() {
-        if let Ok(id) = std::env::var("GPUI_BOX_INSTANCE_TEST") {
+        if let Ok(id) = std::env::var("MONOBOX_INSTANCE_TEST") {
             assert!(acquire_named(&id, Some(&[PathBuf::from(r"C:\sent.txt")])).unwrap().is_none());
         }
     }

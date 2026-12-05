@@ -268,7 +268,7 @@ pub struct Download {
 }
 
 fn user_agent(core_version: Option<&str>) -> String {
-    format!("gpui-box/{} ({})", env!("CARGO_PKG_VERSION"), core_agent(core_version))
+    format!("monobox/{} ({})", env!("CARGO_PKG_VERSION"), core_agent(core_version))
 }
 
 fn core_agent(core_version: Option<&str>) -> String {
@@ -574,7 +574,7 @@ mod tests {
         assert!(check_url("ftp://example.com").is_err());
         assert!(check_url("example.com").is_err());
         assert_eq!(name_from_url("https://sub.example.com/x").as_deref(), Some("sub.example.com"));
-        assert_eq!(user_agent(Some("1.14.3")), format!("gpui-box/{} (sing-box 1.14.3)", env!("CARGO_PKG_VERSION")));
+        assert_eq!(user_agent(Some("1.14.3")), format!("monobox/{} (sing-box 1.14.3)", env!("CARGO_PKG_VERSION")));
     }
 
     /// One HTTP response from a local socket, returning the request it got.
@@ -646,7 +646,7 @@ mod tests {
             let download = downloader.fetch(url, Some("http://127.0.0.1:1".into()), Some("1.14.3".into())).await.unwrap();
             assert_eq!(download, Download { text: "{\"outbounds\": []}".into(), subscription: None, title: None });
             let request = server.await.unwrap().to_lowercase();
-            assert!(request.contains("user-agent: gpui-box/") && request.contains("(sing-box 1.14.3)"), "{request}");
+            assert!(request.contains("user-agent: monobox/") && request.contains("(sing-box 1.14.3)"), "{request}");
 
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}/sub", listener.local_addr().unwrap());

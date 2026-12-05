@@ -1,15 +1,15 @@
-; The Windows installer of gpui-box, compiled by package.ps1:
+; The Windows installer of MonoBox, compiled by package.ps1:
 ;
 ;   ISCC.exe /DSourceDir=<layout> /DArch=<x86_64|aarch64> /DOutputDir=<dir> installer.iss
 ;
-; <layout> is bundle.sh's directory: gpui-box.exe, and helper\ with the helper and the core. The
-; version comes from gpui-box.exe's version resource (crates/winres).
+; <layout> is bundle.sh's directory: monobox.exe, and helper\ with the helper and the core. The
+; version comes from monobox.exe's version resource (crates/winres).
 ;
-; Command line, besides Inno Setup's own: /LAUNCH starts gpui-box after a silent install, as the
-; user who started Setup: a caller that starts Setup elevated gets an elevated gpui-box.
+; Command line, besides Inno Setup's own: /LAUNCH starts MonoBox after a silent install, as the
+; user who started Setup: a caller that starts Setup elevated gets an elevated MonoBox.
 ;
 ; Exit codes, besides Inno Setup's own: 100 when the files are installed but updating the
-; installed helper failed. A running gpui-box stops Setup with 7, after an error message unless
+; installed helper failed. A running MonoBox stops Setup with 7, after an error message unless
 ; /SUPPRESSMSGBOXES.
 
 #ifndef SourceDir
@@ -29,40 +29,40 @@
   #error Arch must be x86_64 or aarch64
 #endif
 
-#define AppExe SourceDir + "\gpui-box.exe"
+#define AppExe SourceDir + "\monobox.exe"
 #define AppVersion GetStringFileInfo(AppExe, "ProductVersion")
 #define FileVersion GetVersionNumbersString(AppExe)
 
 [Setup]
 ; Stays the same across versions and architectures: an install replaces the one before it.
 AppId={{EBF70D41-4551-440D-A382-2EE55D061EE2}
-AppName=gpui-box
+AppName=MonoBox
 AppVersion={#AppVersion}
-AppVerName=gpui-box {#AppVersion}
-AppPublisher=gpui-box
+AppVerName=MonoBox {#AppVersion}
+AppPublisher=MonoBox
 VersionInfoVersion={#FileVersion}
 VersionInfoTextVersion={#AppVersion}
 VersionInfoProductTextVersion={#AppVersion}
-DefaultDirName={autopf}\gpui-box
+DefaultDirName={autopf}\monobox
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
 ArchitecturesAllowed={#Architectures}
 ArchitecturesInstallIn64BitMode={#Architectures}
 MinVersion=10.0
 OutputDir={#OutputDir}
-OutputBaseFilename=gpui-box-{#AppVersion}-windows-{#Arch}-setup
+OutputBaseFilename=MonoBox-{#AppVersion}-windows-{#Arch}-setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-UninstallDisplayIcon={app}\gpui-box.exe
-UninstallDisplayName=gpui-box
+UninstallDisplayIcon={app}\monobox.exe
+UninstallDisplayName=MonoBox
 
 [InstallDelete]
 ; Shipped only with some versions; upgrade copies whatever the helper directory holds.
 Type: files; Name: "{app}\helper\libcronet.dll"
 
 [Files]
-Source: "{#SourceDir}\gpui-box.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\monobox.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\helper\*"; DestDir: "{app}\helper"; Flags: ignoreversion recursesubdirs
 
 [UninstallDelete]
@@ -70,22 +70,22 @@ Source: "{#SourceDir}\helper\*"; DestDir: "{app}\helper"; Flags: ignoreversion r
 Type: dirifempty; Name: "{app}"
 
 [Icons]
-Name: "{autoprograms}\gpui-box"; Filename: "{app}\gpui-box.exe"
+Name: "{autoprograms}\MonoBox"; Filename: "{app}\monobox.exe"
 
 [Run]
-Filename: "{app}\gpui-box.exe"; Description: "{cm:LaunchProgram,gpui-box}"; Flags: nowait postinstall runasoriginaluser; Check: Launch
+Filename: "{app}\monobox.exe"; Description: "{cm:LaunchProgram,MonoBox}"; Flags: nowait postinstall runasoriginaluser; Check: Launch
 
 [Code]
 const
-  GuiMutex = 'Local\dev.gpuibox.gui';
+  GuiMutex = 'Local\dev.monobox.gui';
   SYNCHRONIZE = $00100000;
   ERROR_ACCESS_DENIED = 5;
   SilentWait = 10000;
   HelperFailedExitCode = 100;
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   ApprovedKey = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run';
-  RunValue = 'gpui-box';
-  VerbKey = 'Software\Classes\*\shell\gpui-box.taildrop';
+  RunValue = 'monobox';
+  VerbKey = 'Software\Classes\*\shell\monobox.taildrop';
 
 function OpenMutex(DesiredAccess: Cardinal; InheritHandle: Integer; Name: String): THandle;
   external 'OpenMutexW@kernel32.dll stdcall';
@@ -117,12 +117,12 @@ begin
   while GuiRunning do begin
     if Silent then begin
       if Waited >= SilentWait then begin
-        Log('gpui-box is running');
+        Log('MonoBox is running');
         Exit;
       end;
       Sleep(250);
       Waited := Waited + 250;
-    end else if MsgBox(FmtMessage(RunningMessage, ['gpui-box']), mbError, MB_OKCANCEL) <> IDOK then
+    end else if MsgBox(FmtMessage(RunningMessage, ['MonoBox']), mbError, MB_OKCANCEL) <> IDOK then
       Exit;
   end;
   Result := True;
@@ -131,27 +131,27 @@ end;
 var
   HelperFailed: Boolean;
 
-{ Right before the files are replaced, so a gpui-box started while the wizard was open counts. }
+{ Right before the files are replaced, so a MonoBox started while the wizard was open counts. }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   if GuiClosed(WizardSilent, SetupMessage(msgSetupAppRunningError)) then
     Result := ''
   else
-    Result := FmtMessage(SetupMessage(msgSetupAppRunningError), ['gpui-box']);
+    Result := FmtMessage(SetupMessage(msgSetupAppRunningError), ['MonoBox']);
 end;
 
 function Helper(Parameters: String): Boolean;
 var
   ResultCode: Integer;
 begin
-  Result := Exec(ExpandConstant('{app}\helper\gpui-box-helper.exe'), Parameters, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
+  Result := Exec(ExpandConstant('{app}\helper\monobox-helper.exe'), Parameters, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
   if not Result then
-    Log(Format('gpui-box-helper.exe %s: exit code %d', [Parameters, ResultCode]));
+    Log(Format('monobox-helper.exe %s: exit code %d', [Parameters, ResultCode]));
 end;
 
 procedure HelperFailedMessage(Parameters: String);
 begin
-  MsgBox(Format('gpui-box-helper.exe %s failed. %s', [Parameters, ExpandConstant('{commonappdata}\gpui-box\logs\install.log')]), mbError, MB_OK);
+  MsgBox(Format('monobox-helper.exe %s failed. %s', [Parameters, ExpandConstant('{commonappdata}\monobox\logs\install.log')]), mbError, MB_OK);
 end;
 
 { A helper that is not installed stays so: the GUI installs it for its user. }
@@ -159,7 +159,7 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep <> ssPostInstall then
     Exit;
-  WizardForm.StatusLabel.Caption := 'Updating GPUI-Box Helper...';
+  WizardForm.StatusLabel.Caption := 'Updating MonoBox Helper...';
   HelperFailed := not Helper('upgrade');
   if HelperFailed and not WizardSilent then
     HelperFailedMessage('upgrade');
@@ -194,7 +194,7 @@ procedure RemoveUserRegistration;
 var
   Exe, Value: String;
 begin
-  Exe := '"' + ExpandConstant('{app}\gpui-box.exe') + '"';
+  Exe := '"' + ExpandConstant('{app}\monobox.exe') + '"';
   if RegQueryStringValue(HKCU, RunKey, RunValue, Value) and (CompareText(Value, Exe + ' --at-login') = 0) then begin
     RegDeleteValue(HKCU, RunKey, RunValue);
     RegDeleteValue(HKCU, ApprovedKey, RunValue);
@@ -213,7 +213,7 @@ begin
   if CurUninstallStep <> usUninstall then
     Exit;
   Purge := not UninstallSilent and
-    (MsgBox('Delete the profiles, settings, state and logs of gpui-box?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES);
+    (MsgBox('Delete the profiles, settings, state and logs of MonoBox?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES);
   if not GuiClosed(UninstallSilent, SetupMessage(msgUninstallAppRunningError)) then
     Abort;
   Parameters := 'uninstall';
@@ -226,7 +226,7 @@ begin
   end;
   RemoveUserRegistration;
   if Purge then begin
-    DelTree(ExpandConstant('{userappdata}\gpui-box'), True, True, True);
-    DelTree(ExpandConstant('{localappdata}\gpui-box'), True, True, True);
+    DelTree(ExpandConstant('{userappdata}\monobox'), True, True, True);
+    DelTree(ExpandConstant('{localappdata}\monobox'), True, True, True);
   end;
 end;

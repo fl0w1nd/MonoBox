@@ -32,7 +32,7 @@ struct Session(SCPreferences);
 
 impl Session {
     fn open() -> Result<Self, StoreError> {
-        let name = CFString::from_static_string("gpui-box-helperd");
+        let name = CFString::from_static_string("monobox-helperd");
         // SAFETY: Create returns a +1 reference (or NULL), owned by SCPreferences from here on.
         let prefs = unsafe { SCPreferencesCreate(kCFAllocatorDefault, name.as_concrete_TypeRef(), std::ptr::null()) };
         if prefs.is_null() {

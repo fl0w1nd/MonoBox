@@ -19,11 +19,11 @@ fn main() {
     trusted_keys();
 }
 
-/// Embeds every `*.pub` minisign public key in `release/` (or `$GPUI_BOX_RELEASE_KEYS`) as a key
+/// Embeds every `*.pub` minisign public key in `release/` (or `$MONOBOX_RELEASE_KEYS`) as a key
 /// the updater trusts.
 fn trusted_keys() {
-    println!("cargo:rerun-if-env-changed=GPUI_BOX_RELEASE_KEYS");
-    let dir = match env::var_os("GPUI_BOX_RELEASE_KEYS").filter(|dir| !dir.is_empty()) {
+    println!("cargo:rerun-if-env-changed=MONOBOX_RELEASE_KEYS");
+    let dir = match env::var_os("MONOBOX_RELEASE_KEYS").filter(|dir| !dir.is_empty()) {
         Some(dir) => PathBuf::from(dir),
         None => Path::new(&env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../../release"),
     };

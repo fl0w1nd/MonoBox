@@ -20,7 +20,7 @@ pub fn main() -> ExitCode {
     };
     match command {
         Command::Version => {
-            println!("gpui-box-helper {}", env!("CARGO_PKG_VERSION"));
+            println!("monobox-helper {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
         Command::Service(args) => {

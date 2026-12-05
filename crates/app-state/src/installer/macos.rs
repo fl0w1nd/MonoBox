@@ -15,9 +15,9 @@ pub fn installed_logs() -> PathBuf {
     helper_api::macos::Dirs::get().logs
 }
 
-pub const NOT_SHIPPED: &str = "未从 gpui-box.app 启动";
+pub const NOT_SHIPPED: &str = "未从 MonoBox.app 启动";
 
-pub const HELPER: &str = "gpui-box-helper";
+pub const HELPER: &str = "monobox-helper";
 pub const CORE: &str = "sing-box";
 const SCRIPT: &str = "helper.sh";
 pub const FILES: &[&str] = &[HELPER, CORE, SCRIPT];
@@ -108,15 +108,15 @@ mod tests {
 
     #[test]
     fn commands_quote_paths_with_spaces() {
-        let dir = Path::new("/Apps/gpui box.app/Contents/Resources/helper");
+        let dir = Path::new("/Apps/mono box.app/Contents/Resources/helper");
         assert_eq!(
             install_command(dir, 501),
-            "/bin/bash '/Apps/gpui box.app/Contents/Resources/helper/helper.sh' install \
-             '/Apps/gpui box.app/Contents/Resources/helper/gpui-box-helper' \
-             '/Apps/gpui box.app/Contents/Resources/helper/sing-box' 501"
+            "/bin/bash '/Apps/mono box.app/Contents/Resources/helper/helper.sh' install \
+             '/Apps/mono box.app/Contents/Resources/helper/monobox-helper' \
+             '/Apps/mono box.app/Contents/Resources/helper/sing-box' 501"
         );
         assert!(uninstall_command(dir).ends_with("helper.sh' uninstall"));
-        assert_eq!(restart_command(dir), "/bin/bash '/Apps/gpui box.app/Contents/Resources/helper/helper.sh' restart");
+        assert_eq!(restart_command(dir), "/bin/bash '/Apps/mono box.app/Contents/Resources/helper/helper.sh' restart");
     }
 
     #[test]
@@ -132,6 +132,6 @@ mod tests {
     #[test]
     #[ignore]
     fn admin_dialog() {
-        assert_eq!(run_as_admin("id -u", "gpui-box 测试（点取消）"), Err(Error::Cancelled));
+        assert_eq!(run_as_admin("id -u", "MonoBox 测试（点取消）"), Err(Error::Cancelled));
     }
 }

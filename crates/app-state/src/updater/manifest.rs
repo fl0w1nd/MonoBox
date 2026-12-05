@@ -54,7 +54,7 @@ fn invalid(detail: impl Into<String>) -> Error {
 }
 
 /// Trusts `bytes` only when one of `keys` signed them in prehashed mode, with the trusted comment
-/// `gpui-box v<version> <channel>` of the manifest's own version and the requested channel.
+/// `MonoBox v<version> <channel>` of the manifest's own version and the requested channel.
 pub fn verify(bytes: &[u8], signature: &str, channel: Channel, keys: &[PublicKey]) -> Result<Manifest, Error> {
     if keys.is_empty() {
         return Err(ErrorKind::NoTrustedKeys.into());
@@ -76,7 +76,7 @@ pub fn verify(bytes: &[u8], signature: &str, channel: Channel, keys: &[PublicKey
         return Err(Error::new(ErrorKind::SignatureInvalid, detail));
     }
     let manifest = parse(bytes, channel)?;
-    let expected = format!("gpui-box v{} {}", manifest.version, channel.as_str());
+    let expected = format!("MonoBox v{} {}", manifest.version, channel.as_str());
     if signature.trusted_comment() != expected {
         return Err(Error::new(ErrorKind::SignatureInvalid, format!("trusted comment {:?}, expected {expected:?}", signature.trusted_comment())));
     }
@@ -163,7 +163,7 @@ pub(crate) mod tests {
 
     pub(crate) fn document(version: &str, channel: &str) -> serde_json::Value {
         let asset = |name: &str| serde_json::json!({
-            "url": format!("https://github.com/fl0w1nd/gpui-box/releases/download/v{version}/gpui-box-{version}-{name}"),
+            "url": format!("https://github.com/fl0w1nd/MonoBox/releases/download/v{version}/MonoBox-{version}-{name}"),
             "sha256": "0".repeat(64),
             "size": 3,
             "format": if name.ends_with(".tar.gz") { "tar.gz" } else { name.rsplit('.').next().unwrap() },
@@ -173,7 +173,7 @@ pub(crate) mod tests {
             "version": version,
             "channel": channel,
             "pub_date": "2026-12-01T08:00:00Z",
-            "release_url": format!("https://github.com/fl0w1nd/gpui-box/releases/tag/v{version}"),
+            "release_url": format!("https://github.com/fl0w1nd/MonoBox/releases/tag/v{version}"),
             "notes": "## Features\n\n- Update",
             "helper_version": "0.1.0",
             "core_version": "1.15.0",
@@ -187,7 +187,7 @@ pub(crate) mod tests {
 
     pub(crate) fn signed(signer: &Signer, version: &str, channel: &str) -> (Vec<u8>, String) {
         let bytes = serde_json::to_vec_pretty(&document(version, channel)).unwrap();
-        let signature = signer.sign(&bytes, &format!("gpui-box v{version} {channel}"));
+        let signature = signer.sign(&bytes, &format!("MonoBox v{version} {channel}"));
         (bytes, signature)
     }
 
@@ -254,11 +254,11 @@ pub(crate) mod tests {
         let signer = Signer::new();
         let keys = [signer.public()];
         let bytes = serde_json::to_vec(&document("1.2.0", "stable")).unwrap();
-        for comment in ["gpui-box v1.1.0 stable", "gpui-box v1.2.0 beta", "gpui-box 1.2.0 stable", "timestamp:1 file:latest.json", "gpui-box v1.2.0 stable "] {
+        for comment in ["MonoBox v1.1.0 stable", "MonoBox v1.2.0 beta", "MonoBox 1.2.0 stable", "timestamp:1 file:latest.json", "MonoBox v1.2.0 stable "] {
             let signature = signer.sign(&bytes, comment);
             assert_eq!(kind(verify(&bytes, &signature, Channel::Stable, &keys)), ErrorKind::SignatureInvalid, "{comment}");
         }
-        assert!(verify(&bytes, &signer.sign(&bytes, "gpui-box v1.2.0 stable"), Channel::Stable, &keys).is_ok());
+        assert!(verify(&bytes, &signer.sign(&bytes, "MonoBox v1.2.0 stable"), Channel::Stable, &keys).is_ok());
     }
 
     #[test]
@@ -279,7 +279,7 @@ QtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfN
         let keys = [signer.public()];
         let sign = |value: serde_json::Value, version: &str, channel: &str| {
             let bytes = serde_json::to_vec(&value).unwrap();
-            let signature = signer.sign(&bytes, &format!("gpui-box v{version} {channel}"));
+            let signature = signer.sign(&bytes, &format!("MonoBox v{version} {channel}"));
             verify(&bytes, &signature, Channel::Stable, &keys)
         };
         let mut v2 = document("1.2.0", "stable");
@@ -298,23 +298,23 @@ QtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfN
         wrong_format["assets"]["windows-x86_64"]["installer"]["format"] = "zip".into();
         assert_eq!(kind(sign(wrong_format, "1.2.0", "stable")), ErrorKind::ManifestInvalid);
         let mut wrong_extension = document("1.2.0", "stable");
-        wrong_extension["assets"]["macos-arm64"]["archive"]["url"] = "https://github.com/x/gpui-box-1.2.0-macos-arm64.zip".into();
+        wrong_extension["assets"]["macos-arm64"]["archive"]["url"] = "https://github.com/x/MonoBox-1.2.0-macos-arm64.zip".into();
         assert_eq!(kind(sign(wrong_extension, "1.2.0", "stable")), ErrorKind::ManifestInvalid);
         let mut unknown_role = document("1.2.0", "stable");
         unknown_role["assets"]["windows-x86_64"]["msix"] = unknown_role["assets"]["windows-x86_64"]["archive"].clone();
-        assert!(verify(&serde_json::to_vec(&unknown_role).unwrap(), &signer.sign(&serde_json::to_vec(&unknown_role).unwrap(), "gpui-box v1.2.0 stable"), Channel::Stable, &keys).is_ok(), "unknown roles are left alone");
+        assert!(verify(&serde_json::to_vec(&unknown_role).unwrap(), &signer.sign(&serde_json::to_vec(&unknown_role).unwrap(), "MonoBox v1.2.0 stable"), Channel::Stable, &keys).is_ok(), "unknown roles are left alone");
         let mut no_schema = document("1.2.0", "stable");
         no_schema.as_object_mut().unwrap().remove("schema_version");
         assert_eq!(kind(sign(no_schema, "1.2.0", "stable")), ErrorKind::ManifestInvalid);
         // Pre-releases are fine in beta.
         let bytes = serde_json::to_vec(&document("1.2.0-beta.1", "beta")).unwrap();
-        let signature = signer.sign(&bytes, "gpui-box v1.2.0-beta.1 beta");
+        let signature = signer.sign(&bytes, "MonoBox v1.2.0-beta.1 beta");
         assert!(verify(&bytes, &signature, Channel::Beta, &keys).is_ok());
     }
 
     #[test]
     fn asset_file_names_are_plain() {
-        assert_eq!(file_name("https://github.com/o/r/releases/download/v1.2.0/gpui-box-1.2.0-macos-arm64.tar.gz").as_deref(), Some("gpui-box-1.2.0-macos-arm64.tar.gz"));
+        assert_eq!(file_name("https://github.com/o/r/releases/download/v1.2.0/MonoBox-1.2.0-macos-arm64.tar.gz").as_deref(), Some("MonoBox-1.2.0-macos-arm64.tar.gz"));
         for url in ["https://github.com/", "https://github.com/a/.hidden", "https://github.com/a/b%2F..", "not a url", "https://github.com/a/x%20y.zip"] {
             assert_eq!(file_name(url), None, "{url}");
         }

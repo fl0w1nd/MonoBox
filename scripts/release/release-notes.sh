@@ -16,7 +16,7 @@ $section
 
 安装包未经代码签名。
 
-- macOS：将 \`gpui-box.app\` 拖入「应用程序」后，在终端执行 \`xattr -dr com.apple.quarantine /Applications/gpui-box.app\`，再打开。
+- macOS：将 \`MonoBox.app\` 拖入「应用程序」后，在终端执行 \`xattr -dr com.apple.quarantine /Applications/MonoBox.app\`，再打开。
 - Windows：SmartScreen 拦截时，点击「更多信息」，再点击「仍要运行」。
 - 校验：下载 \`SHA256SUMS\` 与安装包到同一目录，执行 \`shasum -a 256 -c SHA256SUMS --ignore-missing\`（Windows：\`Get-FileHash <文件>\`，与 \`SHA256SUMS\` 中的值比较）。
 MD

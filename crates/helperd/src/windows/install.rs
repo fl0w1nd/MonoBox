@@ -12,7 +12,7 @@ use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
 use super::acl;
 
-const HELPER: &str = "gpui-box-helper.exe";
+const HELPER: &str = "monobox-helper.exe";
 const CORE: &str = "sing-box.exe";
 /// Loaded by the core at run time when shipped (`with_naive_outbound` through `with_purego`).
 const CORE_LIBRARIES: &[&str] = &["libcronet.dll"];
@@ -79,7 +79,7 @@ pub fn uninstall(purge: bool) -> Result<String, String> {
     remove_service(&manager)?;
     remove_dir(&dirs.bin)?;
     if let Some(parent) = dirs.bin.parent() {
-        // `%ProgramFiles%\gpui-box`, once empty.
+        // `%ProgramFiles%\monobox`, once empty.
         let _ = std::fs::remove_dir(parent);
     }
     if purge {
@@ -103,7 +103,7 @@ pub fn restart() -> Result<String, String> {
 
 fn source() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let source = exe.parent().ok_or("gpui-box-helper.exe has no parent directory")?;
+    let source = exe.parent().ok_or("monobox-helper.exe has no parent directory")?;
     if !source.join(CORE).is_file() {
         return Err(format!("{} does not exist", source.join(CORE).display()));
     }
@@ -196,7 +196,7 @@ fn service_info(dirs: &Dirs, user_sid: &str) -> ServiceInfo {
 }
 
 fn configure(service: &Service) -> Result<(), String> {
-    let _ = service.set_description("Runs the sing-box core for gpui-box");
+    let _ = service.set_description("Runs the sing-box core for MonoBox");
     service.update_failure_actions(restart_on_failure()).map_err(|e| format!("failed to set the service recovery actions: {}", winapi(&e)))?;
     // Also when the service stops with an error, not only when its process dies.
     service

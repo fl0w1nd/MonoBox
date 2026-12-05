@@ -17,7 +17,7 @@ unsafe impl Send for DynamicStoreResolver {}
 
 impl Default for DynamicStoreResolver {
     fn default() -> Self {
-        Self(SCDynamicStoreBuilder::new("gpui-box-helperd-dns").session_keys(true).build())
+        Self(SCDynamicStoreBuilder::new("monobox-helperd-dns").session_keys(true).build())
     }
 }
 

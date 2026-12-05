@@ -231,7 +231,7 @@ mod transport {
 
     pub fn endpoint(dir: &Path) -> PathBuf {
         let name = dir.file_name().unwrap().to_string_lossy();
-        format!(r"\\.\pipe\gpui-box-test-{name}").into()
+        format!(r"\\.\pipe\monobox-test-{name}").into()
     }
 
     pub fn listen(name: &Path) -> ReceiverStream<io::Result<Pipe>> {

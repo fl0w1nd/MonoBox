@@ -10,7 +10,7 @@
 set -euo pipefail
 
 host="${WINDOWS_HOST:-windows}"
-remote="${WINDOWS_DIR:-Documents/Project/gpui-box}"
+remote="${WINDOWS_DIR:-Documents/Project/MonoBox}"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 timeout_sec=120
 pull_shots=0
@@ -69,13 +69,13 @@ build_driver() {
 \$payloadB64 = '$payload_b64'
 EOF
     cat <<'PS'
-$work = Join-Path $env:TEMP "gpui-box-gui-$id"
+$work = Join-Path $env:TEMP "monobox-gui-$id"
 New-Item -ItemType Directory -Force $work | Out-Null
 $payloadPath = Join-Path $work 'payload.ps1'
 $runnerPath = Join-Path $work 'runner.ps1'
 $outPath = Join-Path $work 'output.txt'
 $exitPath = Join-Path $work 'exit.txt'
-$taskName = "gpui-box-gui-$id"
+$taskName = "monobox-gui-$id"
 
 $payloadText = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($payloadB64))
 [System.IO.File]::WriteAllText($payloadPath, $payloadText, [System.Text.UTF8Encoding]::new($true))

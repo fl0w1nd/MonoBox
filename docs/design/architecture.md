@@ -4,8 +4,8 @@
 
 | 进程 | 权限 | 启动方 | 职责 |
 |---|---|---|---|
-| GUI：`gpui-box`（`crates/app`） | 登录用户 | 用户 | 配置管理、展示、发命令；Windows 上写系统代理 |
-| helperd：`gpui-box-helper`（`crates/helperd`） | macOS root；Windows LocalSystem | macOS launchd；Windows SCM 服务 | 核心生命周期、运行配置改写；macOS 上写系统代理和系统 DNS |
+| GUI：`monobox`（`crates/app`） | 登录用户 | 用户 | 配置管理、展示、发命令；Windows 上写系统代理 |
+| helperd：`monobox-helper`（`crates/helperd`） | macOS root；Windows LocalSystem | macOS launchd；Windows SCM 服务 | 核心生命周期、运行配置改写；macOS 上写系统代理和系统 DNS |
 | 核心：`sing-box run`（fork 构建） | 同 helperd | helperd | 代理、`api` 服务 |
 
 核心在 macOS 上留在 helperd 的进程组内，在 Windows 上放入 helperd 创建的 Job Object，helperd 退出时核心随之结束。
@@ -13,8 +13,8 @@
 macOS：
 
 ```
-GUI ──UDS gRPC gpuibox.helper.v1.Helper──▶ helperd ──fork/exec，同进程组──▶ sing-box run
- │        /var/run/gpui-box/helper.sock       │                                  ▲
+GUI ──UDS gRPC monobox.helper.v1.Helper──▶ helperd ──fork/exec，同进程组──▶ sing-box run
+ │        /var/run/monobox/helper.sock        │                                  ▲
  │                                            ├── SCPreferences（系统代理）       │
  │                                            └── SCDynamicStore（系统 DNS）      │
  └──h2c gRPC daemon.StartedService / daemon.ExtendedService，127.0.0.1:<API 端口>，Bearer <secret>────────┘
@@ -73,9 +73,9 @@ helperd ─┬─▶ lifecycle
 
 | 数据 | 写入方 | 位置 |
 |---|---|---|
-| 配置库、GUI 设置 | GUI | 用户数据目录：macOS `~/Library/Application Support/gpui-box`，Windows `%APPDATA%\gpui-box`（属主的漫游 AppData） |
+| 配置库、GUI 设置 | GUI | 用户数据目录：macOS `~/Library/Application Support/monobox`，Windows `%APPDATA%\monobox`（属主的漫游 AppData） |
 | Windows 系统代理 journal | GUI | 用户数据目录 |
-| GUI 日志、上次 panic | GUI | 用户日志目录：macOS `~/Library/Logs/gpui-box`，Windows `%LOCALAPPDATA%\gpui-box\logs` |
+| GUI 日志、上次 panic | GUI | 用户日志目录：macOS `~/Library/Logs/monobox`，Windows `%LOCALAPPDATA%\monobox\logs` |
 | 开关（`helper-settings.json`）、macOS 系统代理 journal | helperd | Helper 状态目录：macOS 只有 root 可访问，Windows 只有 SYSTEM 与 Administrators 可访问 |
 | 核心工作目录（运行配置、缓存；配置未指定目录时的 Tailscale 状态与 Taildrop 收到的文件） | helperd、核心 | Helper 状态目录下的 `core/` |
 | helperd 与核心日志 | helperd | Helper 日志目录 |

@@ -17,14 +17,14 @@ use crate::service::HelperService;
 
 pub use scm::dispatch;
 
-pub const USAGE: &str = "usage: gpui-box-helper service --user-sid <sid>
-       gpui-box-helper run --user-sid <sid> [--pipe <name>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>]
-       gpui-box-helper install --client-pid <pid>
-       gpui-box-helper upgrade
-       gpui-box-helper uninstall [--purge]
-       gpui-box-helper restart
-       gpui-box-helper ctrl-break <pid>
-       gpui-box-helper ping [<pipe>]";
+pub const USAGE: &str = "usage: monobox-helper service --user-sid <sid>
+       monobox-helper run --user-sid <sid> [--pipe <name>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>]
+       monobox-helper install --client-pid <pid>
+       monobox-helper upgrade
+       monobox-helper uninstall [--purge]
+       monobox-helper restart
+       monobox-helper ctrl-break <pid>
+       monobox-helper ping [<pipe>]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -206,11 +206,11 @@ mod tests {
 
     fn dirs() -> Dirs {
         Dirs {
-            bin: r"C:\PF\gpui-box\bin".into(),
-            data: r"C:\PD\gpui-box".into(),
-            state: r"C:\PD\gpui-box\state".into(),
-            core: r"C:\PD\gpui-box\state\core".into(),
-            logs: r"C:\PD\gpui-box\logs".into(),
+            bin: r"C:\PF\monobox\bin".into(),
+            data: r"C:\PD\monobox".into(),
+            state: r"C:\PD\monobox\state".into(),
+            core: r"C:\PD\monobox\state\core".into(),
+            logs: r"C:\PD\monobox\logs".into(),
         }
     }
 
@@ -223,8 +223,8 @@ mod tests {
         let Command::Service(args) = parse(&["service", "--user-sid", SID]).unwrap() else { panic!() };
         assert_eq!(args.user_sid, SID);
         assert_eq!(args.pipe, PathBuf::from(helper_api::ENDPOINT));
-        assert_eq!(args.core, PathBuf::from(r"C:\PF\gpui-box\bin\sing-box.exe"));
-        assert_eq!(args.state_dir, PathBuf::from(r"C:\PD\gpui-box\state"));
+        assert_eq!(args.core, PathBuf::from(r"C:\PF\monobox\bin\sing-box.exe"));
+        assert_eq!(args.state_dir, PathBuf::from(r"C:\PD\monobox\state"));
         assert!(parse(&["service", "--user-sid", SID, "--core", "x.exe"]).is_err());
         assert!(parse(&["service"]).is_err());
     }
@@ -264,20 +264,20 @@ mod tests {
     #[test]
     fn the_owner_is_read_back_from_the_service_command_line() {
         let owner = |line: &str| service_owner(line, &dirs());
-        assert_eq!(owner(&format!(r#""C:\Program Files\gpui-box\bin\gpui-box-helper.exe" service --user-sid {SID}"#)).as_deref(), Ok(SID));
-        assert_eq!(owner(&format!(r"C:\gpui-box\bin\gpui-box-helper.exe service --user-sid {SID}")).as_deref(), Ok(SID));
-        assert_eq!(owner(&format!(r#""C:\gpui-box-helper.exe" service --user-sid S-1-5-18 --user-sid {SID}"#)).as_deref(), Ok(SID));
+        assert_eq!(owner(&format!(r#""C:\Program Files\monobox\bin\monobox-helper.exe" service --user-sid {SID}"#)).as_deref(), Ok(SID));
+        assert_eq!(owner(&format!(r"C:\monobox\bin\monobox-helper.exe service --user-sid {SID}")).as_deref(), Ok(SID));
+        assert_eq!(owner(&format!(r#""C:\monobox-helper.exe" service --user-sid S-1-5-18 --user-sid {SID}"#)).as_deref(), Ok(SID));
         for line in [
-            r#""C:\Program Files\gpui-box\bin\gpui-box-helper.exe" service"#,
-            r#""C:\Program Files\gpui-box\bin\gpui-box-helper.exe""#,
-            r#""C:\Program Files\gpui-box\bin\gpui-box-helper.exe"#,
-            r#""C:\gpui-box-helper.exe" service --user-sid"#,
-            r#""C:\gpui-box-helper.exe" service --user-sid alice"#,
-            r#""C:\gpui-box-helper.exe" service --user-sid=S-1-5-18"#,
-            r#""C:\gpui-box-helper.exe" service --user-sid S-1-5-18 --core x.exe"#,
-            r#""C:\gpui-box-helper.exe" run --user-sid S-1-5-18"#,
-            r#""C:\Program Files\gpui-box\bin\gpui-box-helper.exe" restart"#,
-            r"C:\gpui-box-helper.exe",
+            r#""C:\Program Files\monobox\bin\monobox-helper.exe" service"#,
+            r#""C:\Program Files\monobox\bin\monobox-helper.exe""#,
+            r#""C:\Program Files\monobox\bin\monobox-helper.exe"#,
+            r#""C:\monobox-helper.exe" service --user-sid"#,
+            r#""C:\monobox-helper.exe" service --user-sid alice"#,
+            r#""C:\monobox-helper.exe" service --user-sid=S-1-5-18"#,
+            r#""C:\monobox-helper.exe" service --user-sid S-1-5-18 --core x.exe"#,
+            r#""C:\monobox-helper.exe" run --user-sid S-1-5-18"#,
+            r#""C:\Program Files\monobox\bin\monobox-helper.exe" restart"#,
+            r"C:\monobox-helper.exe",
         ] {
             assert!(owner(line).is_err(), "{line}");
         }

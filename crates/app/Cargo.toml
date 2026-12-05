@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "gpui-box"
+name = "monobox"
 path = "src/main.rs"
 
 [dependencies]

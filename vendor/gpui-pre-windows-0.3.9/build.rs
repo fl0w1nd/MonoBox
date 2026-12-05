@@ -3,7 +3,7 @@
 fn main() {
     #[cfg(not(all(target_os = "windows", not(debug_assertions))))]
     println!("cargo:rerun-if-changed=build.rs");
-    // gpui-box patch: cross-compiling from a non-Windows host has no fxc.exe.
+    // MonoBox patch: cross-compiling from a non-Windows host has no fxc.exe.
     #[cfg(not(target_os = "windows"))]
     use_precompiled_shaders();
     #[cfg(target_os = "windows")]
@@ -246,7 +246,7 @@ mod shader_compilation {
 #[cfg(all(target_os = "windows", not(debug_assertions)))]
 use shader_compilation::compile_shaders;
 
-/// gpui-box patch: builds targeting Windows from a non-Windows host, release and debug, take the
+/// MonoBox patch: builds targeting Windows from a non-Windows host, release and debug, take the
 /// shader bytecode from `precompiled/shaders_bytes.rs` (generated on Windows by
 /// precompile-shaders.ps1) and set `precompiled_shaders`.
 #[cfg(not(target_os = "windows"))]

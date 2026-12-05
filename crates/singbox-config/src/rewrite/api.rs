@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 use super::{ApiChange, Context, Report, Rewrite, free_tag, list, listen};
 use crate::{ApiOverrides, Config, Service};
 
-const API_SERVICE_TAG: &str = "gpui-box-api";
+const API_SERVICE_TAG: &str = "monobox-api";
 const OWNED_KEYS: [&str; 5] = ["listen", "listen_port", "secret", "access_control_allow_origin", "access_control_allow_private_network"];
 
 pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
@@ -181,11 +181,11 @@ mod tests {
         overrides.api.allow_lan = true;
         overrides.api.allow_origin = vec!["*".into()];
         overrides.api.allow_private_network = true;
-        let (out, _) = rewrite_with(r#"{"services": [{"type": "resolved", "tag": "gpui-box-api"}]}"#, &overrides);
+        let (out, _) = rewrite_with(r#"{"services": [{"type": "resolved", "tag": "monobox-api"}]}"#, &overrides);
         assert_eq!(out["inbounds"][0]["listen"], "0.0.0.0");
         assert_eq!(
             out["services"][1],
-            json!({"type": "api", "tag": "gpui-box-api-2", "listen": "0.0.0.0", "listen_port": 9090, "secret": "s3cret",
+            json!({"type": "api", "tag": "monobox-api-2", "listen": "0.0.0.0", "listen_port": 9090, "secret": "s3cret",
                    "access_control_allow_origin": ["*"], "access_control_allow_private_network": true})
         );
     }

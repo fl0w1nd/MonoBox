@@ -70,7 +70,7 @@ impl Method {
 }
 
 fn downloads() -> PathBuf {
-    std::env::temp_dir().join("gpui-box-update")
+    std::env::temp_dir().join("monobox-update")
 }
 
 /// Removes earlier installers and archives. A file in use, such as a running installer, stays.

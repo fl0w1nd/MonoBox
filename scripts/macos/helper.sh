@@ -1,7 +1,7 @@
 #!/bin/bash
-# Installs GPUI-Box Helper (helperd, the privileged lifecycle daemon) as a root LaunchDaemon.
+# Installs MonoBox Helper (helperd, the privileged lifecycle daemon) as a root LaunchDaemon.
 #
-#   sudo scripts/macos/helper.sh install <gpui-box-helper> <sing-box> [uid]
+#   sudo scripts/macos/helper.sh install <monobox-helper> <sing-box> [uid]
 #   sudo scripts/macos/helper.sh uninstall [--purge]
 #   sudo scripts/macos/helper.sh restart
 #   scripts/macos/helper.sh status
@@ -10,20 +10,20 @@
 # install replaces a running helper: bootout sends SIGTERM, the helper restores the system proxy
 # and the system DNS and stops the core, launchd waits up to ExitTimeOut. The switches survive;
 # the core starts again once the GUI reconnects and sends its config.
-# uninstall restores what the journals still record (`gpui-box-helper restore-system-proxy`) before removing
+# uninstall restores what the journals still record (`monobox-helper restore-system-proxy`) before removing
 # the binaries; while a journal is left, it keeps the state directory, --purge or not, and fails.
 # --purge also deletes state (switches, journals) and logs.
 set -euo pipefail
 
-LABEL=dev.gpuibox.helper
+LABEL=dev.monobox.helper
 PLIST=/Library/LaunchDaemons/$LABEL.plist
-EXE=gpui-box-helper
+EXE=monobox-helper
 SOCKET=helper.sock
-PREFIX="/Library/Application Support/gpui-box"
+PREFIX="/Library/Application Support/monobox"
 BIN="$PREFIX/bin"
 STATE="$PREFIX/state"
-LOGS=/Library/Logs/gpui-box
-RUN=/var/run/gpui-box
+LOGS=/Library/Logs/monobox
+RUN=/var/run/monobox
 
 die() {
 	echo "error: $*" >&2
@@ -108,7 +108,7 @@ bootout() {
 case "${1:-}" in
 install)
 	need_root
-	[ $# -ge 3 ] || die "usage: sudo $0 install <gpui-box-helper> <sing-box> [uid]"
+	[ $# -ge 3 ] || die "usage: sudo $0 install <monobox-helper> <sing-box> [uid]"
 	helper=$2 singbox=$3 owner=${4:-${SUDO_UID:-}}
 	[[ "$owner" =~ ^[0-9]+$ ]] && [ "$owner" != 0 ] || die "owner uid missing or root; pass it explicitly"
 	id -un "$owner" >/dev/null 2>&1 || die "no user with uid $owner"
@@ -162,7 +162,7 @@ status)
 	fi
 	;;
 *)
-	echo "usage: sudo $0 install <gpui-box-helper> <sing-box> [uid] | sudo $0 uninstall [--purge] | sudo $0 restart | $0 status" >&2
+	echo "usage: sudo $0 install <monobox-helper> <sing-box> [uid] | sudo $0 uninstall [--purge] | sudo $0 restart | $0 status" >&2
 	exit 2
 	;;
 esac

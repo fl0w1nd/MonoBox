@@ -8,7 +8,7 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION};
 
-/// `%ProgramData%\gpui-box` and what inherits from it (the state): SYSTEM and Administrators only.
+/// `%ProgramData%\monobox` and what inherits from it (the state): SYSTEM and Administrators only.
 pub const DATA: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 /// `Logs`: the same, and every user reads.
 pub const LOGS: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)";

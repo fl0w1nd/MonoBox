@@ -12,8 +12,8 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, Open
 use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, FOLDERID_ProgramFiles, SHGetKnownFolderPath};
 use windows_sys::core::{GUID, PWSTR};
 
-pub const SERVICE_NAME: &str = "dev.gpuibox.helper";
-pub const SERVICE_DISPLAY_NAME: &str = "GPUI-Box Helper";
+pub const SERVICE_NAME: &str = "dev.monobox.helper";
+pub const SERVICE_DISPLAY_NAME: &str = "MonoBox Helper";
 
 pub const SYSTEM_SID: &str = "S-1-5-18";
 pub const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
@@ -32,10 +32,10 @@ pub struct Dirs {
 
 impl Dirs {
     pub fn get() -> io::Result<Self> {
-        let data = known_folder(&FOLDERID_ProgramData)?.join("gpui-box");
+        let data = known_folder(&FOLDERID_ProgramData)?.join("monobox");
         let state = data.join("state");
         Ok(Dirs {
-            bin: known_folder(&FOLDERID_ProgramFiles)?.join(r"gpui-box\bin"),
+            bin: known_folder(&FOLDERID_ProgramFiles)?.join(r"monobox\bin"),
             core: crate::core_dir(&state),
             logs: data.join("logs"),
             state,
@@ -158,7 +158,7 @@ mod tests {
     #[test]
     fn dirs_are_under_the_known_folders() {
         let dirs = Dirs::get().unwrap();
-        assert!(dirs.bin.ends_with(r"gpui-box\bin"));
+        assert!(dirs.bin.ends_with(r"monobox\bin"));
         assert!(dirs.core.starts_with(&dirs.data));
         assert!(dirs.data.is_absolute());
     }

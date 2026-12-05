@@ -31,11 +31,11 @@ fn core() -> Option<PathBuf> {
 }
 
 fn pipe(dir: &Path) -> PathBuf {
-    format!(r"\\.\pipe\gpui-box-test-{}", dir.file_name().unwrap().to_string_lossy()).into()
+    format!(r"\\.\pipe\monobox-test-{}", dir.file_name().unwrap().to_string_lossy()).into()
 }
 
 fn spawn_helperd(dir: &Path, core: &Path, flags: u32) -> Child {
-    Command::new(profile_dir().join("gpui-box-helper.exe"))
+    Command::new(profile_dir().join("monobox-helper.exe"))
         .arg("run")
         .arg("--user-sid")
         .arg(helper_api::windows::current_sid().unwrap())
@@ -176,7 +176,7 @@ async fn session_and_job_lifecycle(flags: u32) {
 
 #[tokio::test]
 async fn ctrl_break_fails_for_a_nonexistent_pid() {
-    let output = Command::new(profile_dir().join("gpui-box-helper.exe"))
+    let output = Command::new(profile_dir().join("monobox-helper.exe"))
         .args(["ctrl-break", "4294967294"])
         .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
         .output()

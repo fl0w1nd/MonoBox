@@ -77,7 +77,7 @@ previous_release_tag() {
 # Prints one line per release asset of a version: platform, role, format and file name. The
 # platform and role are the keys of the update manifest's assets.
 release_assets() {
-  local prefix="gpui-box-$1"
+  local prefix="MonoBox-$1"
   printf '%s\n' \
     "macos-arm64 archive tar.gz $prefix-macos-arm64.tar.gz" \
     "macos-arm64 disk_image dmg $prefix-macos-arm64.dmg"

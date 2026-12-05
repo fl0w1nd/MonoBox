@@ -201,7 +201,7 @@ jobs:
           [ ! -f out/release/latest.json ] || manifests+=(out/release/latest.json)
           for manifest in "${manifests[@]}"; do
             printf '%s\n' "$MINISIGN_PASSWORD" |
-              minisign -S -s "$key" -m "$manifest" -t "gpui-box v$VERSION $(jq -r .channel "$manifest")"
+              minisign -S -s "$key" -m "$manifest" -t "MonoBox v$VERSION $(jq -r .channel "$manifest")"
             minisign -V -H -p release/minisign.pub -m "$manifest"
           done
 
@@ -241,7 +241,7 @@ jobs:
               { echo "::error::v$VERSION is published with other assets"; exit 1; }
             echo "v$VERSION is published"
           else
-            flags=(--verify-tag --title "gpui-box $VERSION" --notes-file out/notes/body.md)
+            flags=(--verify-tag --title "MonoBox $VERSION" --notes-file out/notes/body.md)
             if [ "$PRERELEASE" = true ]; then
               flags+=(--prerelease --latest=false)
             else

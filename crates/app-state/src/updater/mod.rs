@@ -280,7 +280,7 @@ mod tests {
 
     #[test]
     fn proxied_urls_put_the_github_url_after_the_proxy() {
-        let url = "https://github.com/fl0w1nd/gpui-box/releases/latest/download/latest.json";
+        let url = "https://github.com/fl0w1nd/MonoBox/releases/latest/download/latest.json";
         for proxy in ["https://ghfast.top", "https://ghfast.top/", "https://ghfast.top//"] {
             assert_eq!(GithubProxy::parse(proxy).unwrap().join(url), format!("https://ghfast.top/{url}"));
         }

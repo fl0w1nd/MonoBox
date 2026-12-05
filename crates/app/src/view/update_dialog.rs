@@ -104,7 +104,7 @@ fn latest(theme: &Theme) -> AnyElement {
     centered()
         .child(img(logo(theme.is_dark(), LATEST_LOGO)).size(px(LATEST_LOGO)).mb_2())
         .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("已是最新版本"))
-        .child(div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground).child(format!("gpui-box {}", Version::current())))
+        .child(div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground).child(format!("MonoBox {}", Version::current())))
         .into_any_element()
 }
 
@@ -134,7 +134,7 @@ fn release(m: &Model, manifest: &Manifest, cx: &App) -> AnyElement {
         .child("Beta");
     let title = h_flex()
         .gap_2()
-        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(format!("gpui-box {}", manifest.version)))
+        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(format!("MonoBox {}", manifest.version)))
         .when(manifest.channel == Channel::Beta, |el| el.child(beta));
     let facts = h_flex().gap_3().text_xs().text_color(muted).font_features(tabular()).children((!date.is_empty()).then_some(date)).children(asset.map(|asset| format::bytes(asset.size)));
     let head = h_flex()

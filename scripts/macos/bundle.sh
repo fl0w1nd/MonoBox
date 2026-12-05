@@ -1,10 +1,10 @@
 #!/bin/bash
-# Builds gpui-box and GPUI-Box Helper and wraps them in a minimal .app bundle (dev use: a bundle
+# Builds MonoBox and MonoBox Helper and wraps them in a minimal .app bundle (dev use: a bundle
 # id for notifications, the Dock, and UI automation; ad-hoc signed, run it locally only). The app
-# installs the helper from Contents/Resources/helper/ (gpui-box-helper, sing-box, helper.sh).
+# installs the helper from Contents/Resources/helper/ (monobox-helper, sing-box, helper.sh).
 # The app icon is compiled from crates/app/assets/logo/AppIcon.icon with actool (needs Xcode).
 #
-#   scripts/macos/bundle.sh [debug|release]   -> target/<profile>/gpui-box.app
+#   scripts/macos/bundle.sh [debug|release]   -> target/<profile>/MonoBox.app
 #
 # sing-box comes from $SING_BOX, default .cache/bin/sing-box.
 set -euo pipefail
@@ -12,7 +12,7 @@ set -euo pipefail
 profile="${1:-debug}"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 out="$root/target/$profile"
-app="$out/gpui-box.app"
+app="$out/MonoBox.app"
 singbox="${SING_BOX:-$root/.cache/bin/sing-box}"
 . "$root/scripts/release/version.sh"
 version="$(app_version "$root")"
@@ -27,8 +27,8 @@ cargo build --manifest-path "$root/Cargo.toml" -p app ${flags[@]+"${flags[@]}"} 
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/helper"
-cp "$out/gpui-box" "$app/Contents/MacOS/gpui-box"
-cp "$out/gpui-box-helper" "$root/scripts/macos/helper.sh" "$app/Contents/Resources/helper/"
+cp "$out/monobox" "$app/Contents/MacOS/monobox"
+cp "$out/monobox-helper" "$root/scripts/macos/helper.sh" "$app/Contents/Resources/helper/"
 cp "$singbox" "$app/Contents/Resources/helper/sing-box"
 xcrun actool "$root/crates/app/assets/logo/AppIcon.icon" --compile "$app/Contents/Resources" \
   --platform macosx --minimum-deployment-target 13.0 --app-icon AppIcon \
@@ -38,9 +38,9 @@ cat > "$app/Contents/Info.plist" <<EOF
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleIdentifier</key><string>dev.gpuibox.app</string>
-  <key>CFBundleName</key><string>gpui-box</string>
-  <key>CFBundleExecutable</key><string>gpui-box</string>
+  <key>CFBundleIdentifier</key><string>dev.monobox.app</string>
+  <key>CFBundleName</key><string>MonoBox</string>
+  <key>CFBundleExecutable</key><string>monobox</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleIconName</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>

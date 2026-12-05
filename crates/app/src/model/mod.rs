@@ -110,17 +110,17 @@ impl InstallKind {
 
     pub fn operation(self) -> &'static str {
         match self {
-            Self::Install => "安装 GPUI-Box Helper",
-            Self::Update => "更新 GPUI-Box Helper",
-            Self::Reinstall => "重新安装 GPUI-Box Helper",
+            Self::Install => "安装 MonoBox Helper",
+            Self::Update => "更新 MonoBox Helper",
+            Self::Reinstall => "重新安装 MonoBox Helper",
         }
     }
 
     pub fn done(self) -> &'static str {
         match self {
-            Self::Install => "GPUI-Box Helper 已安装",
-            Self::Update => "GPUI-Box Helper 已更新",
-            Self::Reinstall => "GPUI-Box Helper 已重新安装",
+            Self::Install => "MonoBox Helper 已安装",
+            Self::Update => "MonoBox Helper 已更新",
+            Self::Reinstall => "MonoBox Helper 已重新安装",
         }
     }
 }

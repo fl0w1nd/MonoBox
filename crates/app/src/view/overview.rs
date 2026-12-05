@@ -45,10 +45,10 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         _ => None,
     };
     let (icon, color, title) = match &m.connection {
-        Connection::Connecting => (AppIcon::System, sky_color(), "GPUI-Box Helper 连接中…"),
-        Connection::Unreachable(_) => (AppIcon::Warning, theme.warning, "GPUI-Box Helper 未连接"),
-        Connection::Mismatch { .. } => (AppIcon::Warning, theme.warning, "GPUI-Box Helper 需要更新"),
-        _ => (AppIcon::System, sky_color(), "安装 GPUI-Box Helper"),
+        Connection::Connecting => (AppIcon::System, sky_color(), "MonoBox Helper 连接中…"),
+        Connection::Unreachable(_) => (AppIcon::Warning, theme.warning, "MonoBox Helper 未连接"),
+        Connection::Mismatch { .. } => (AppIcon::Warning, theme.warning, "MonoBox Helper 需要更新"),
+        _ => (AppIcon::System, sky_color(), "安装 MonoBox Helper"),
     };
     let label = if m.helper_action == Some(crate::model::HelperAction::Install) { "安装中…" } else { crate::model::InstallKind::of(&m.connection).label() };
     let can_install = m.helper_action.is_none() && m.bundled.is_some() && !matches!(m.connection, Connection::Connecting);

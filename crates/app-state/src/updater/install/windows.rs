@@ -178,7 +178,7 @@ mod tests {
         assert!(!marker.exists());
     }
 
-    const CRASH_OUT: &str = "GPUI_BOX_TEST_INSTALLER_CRASH_OUT";
+    const CRASH_OUT: &str = "MONOBOX_TEST_INSTALLER_CRASH_OUT";
 
     /// The process that creates an installer and dies without dropping it, for the test below.
     #[test]
@@ -231,12 +231,12 @@ mod tests {
     #[test]
     fn the_install_location_matches_the_executable_folder_in_any_form() {
         let dir = tempfile::tempdir().unwrap();
-        let app = dir.path().join("gpui-box");
+        let app = dir.path().join("monobox");
         std::fs::create_dir(&app).unwrap();
         let text = app.display().to_string();
         assert!(same_dir(Path::new(&format!("{text}\\")), &app), "trailing separator");
         assert!(same_dir(Path::new(&text.to_uppercase()), &app), "case");
-        assert!(same_dir(&dir.path().join("gpui-box\\..\\gpui-box"), &app), "dot-dot");
+        assert!(same_dir(&dir.path().join("monobox\\..\\monobox"), &app), "dot-dot");
         assert!(!same_dir(dir.path(), &app));
         assert!(!same_dir(&dir.path().join("missing"), &app));
     }

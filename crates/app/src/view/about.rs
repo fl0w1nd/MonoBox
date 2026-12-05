@@ -152,7 +152,7 @@ fn brand(m: &Model, theme: &Theme) -> impl IntoElement {
                 .pt_4()
                 .pb_5()
                 .child(img(logo(theme.is_dark(), LOGO_SIDE)).size(px(LOGO_SIDE)).mb_2())
-                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("gpui-box"))
+                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("MonoBox"))
                 .child(div().text_sm().text_color(muted).child("sing-box 桌面客户端")),
         )
         .child(

@@ -10,13 +10,13 @@ pub struct Dirs {
 
 impl Dirs {
     pub fn get() -> Self {
-        let root = PathBuf::from("/Library/Application Support/gpui-box");
+        let root = PathBuf::from("/Library/Application Support/monobox");
         let state = root.join("state");
         Self {
             bin: root.join("bin"),
             core: crate::core_dir(&state),
             state,
-            logs: "/Library/Logs/gpui-box".into(),
+            logs: "/Library/Logs/monobox".into(),
         }
     }
 }

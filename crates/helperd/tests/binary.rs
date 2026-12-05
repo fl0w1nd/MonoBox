@@ -20,7 +20,7 @@ fn binary() -> Option<PathBuf> {
 }
 
 fn spawn_helperd(dir: &Path, core: &Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_gpui-box-helper"))
+    Command::new(env!("CARGO_BIN_EXE_monobox-helper"))
         .arg("--uid")
         .arg(unsafe { libc::getuid() }.to_string())
         .arg("--socket")

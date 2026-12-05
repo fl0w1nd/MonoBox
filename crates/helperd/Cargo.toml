@@ -5,9 +5,9 @@ version = "0.0.1"
 edition.workspace = true
 publish.workspace = true
 
-# Installed as "GPUI-Box Helper"; helperd stays the crate's (internal) name.
+# Installed as "MonoBox Helper"; helperd stays the crate's (internal) name.
 [[bin]]
-name = "gpui-box-helper"
+name = "monobox-helper"
 path = "src/main.rs"
 
 [dependencies]

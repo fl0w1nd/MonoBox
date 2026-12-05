@@ -1694,7 +1694,7 @@ fn report_live_objects(device: &ID3D11Device) -> Result<()> {
 
 const BUFFER_COUNT: usize = 3;
 
-// gpui-box patch: `precompiled_shaders` (set by build.rs when cross-compiling from a non-Windows
+// MonoBox patch: `precompiled_shaders` (set by build.rs when cross-compiling from a non-Windows
 // host) makes debug builds use the precompiled bytecode as release builds do.
 pub(crate) mod shader_resources {
     use anyhow::Result;
