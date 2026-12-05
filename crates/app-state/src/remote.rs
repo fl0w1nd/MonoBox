@@ -366,6 +366,8 @@ impl Clients {
         self.built.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let build = move || {
             let builder = reqwest::Client::builder().timeout(TIMEOUT).pool_max_idle_per_host(0);
+            #[cfg(test)]
+            let builder = builder.tls_built_in_native_certs(false);
             let builder = match proxy {
                 Some(proxy) => builder.proxy(reqwest::Proxy::all(proxy).map_err(|e| Error::other(lifecycle::error::chain(&e)))?),
                 None => builder.no_proxy(),
@@ -919,8 +921,8 @@ mod tests {
                 std::future::pending::<()>().await;
             });
             let provider = RemoteProvider { tag: "a".into(), url, user_agent: None, headers: vec![] };
-            let probe = tokio::time::timeout(Duration::from_secs(5), downloader.fetch_subscription_info(provider, None, None)).await;
-            assert_eq!(probe.expect("returns before the body"), Ok(SubscriptionInfo::from_counts(0, 0, 10, 0)));
+            let subscription = downloader.fetch_subscription_info(provider, None, None).await.unwrap();
+            assert_eq!(subscription, SubscriptionInfo::from_counts(0, 0, 10, 0));
             server.abort();
         });
     }

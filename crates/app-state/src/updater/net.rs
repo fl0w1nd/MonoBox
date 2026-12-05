@@ -133,7 +133,7 @@ async fn client(endpoints: &Endpoints, via: &Via) -> Result<reqwest::Client, Err
             .user_agent(concat!("monobox/", env!("CARGO_PKG_VERSION")));
         #[cfg(test)]
         let builder = match root {
-            Some(root) => builder.add_root_certificate(root),
+            Some(root) => builder.tls_built_in_native_certs(false).add_root_certificate(root),
             None => builder,
         };
         let builder = match proxy {
