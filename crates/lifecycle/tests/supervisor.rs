@@ -6,6 +6,7 @@
 //! start with a tun inbound).
 
 use std::collections::HashMap;
+use std::net::{Ipv4Addr, TcpListener};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1165,16 +1166,19 @@ async fn switches_that_cannot_be_saved_leave_the_core_and_the_working_directory(
     assert_eq!(h.handle.work_dir_size().await.unwrap(), 100);
 }
 
-fn occupied() -> (std::net::TcpListener, u16) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    (listener, port)
+fn occupied(ip: Ipv4Addr) -> (TcpListener, u16) {
+    // Keep the lower port so the supervisor can fall back to a higher one.
+    let listeners = [TcpListener::bind((ip, 0)).unwrap(), TcpListener::bind((ip, 0)).unwrap()];
+    listeners.into_iter().map(|listener| {
+        let port = listener.local_addr().unwrap().port();
+        (listener, port)
+    }).min_by_key(|(_, port)| *port).unwrap()
 }
 
 #[tokio::test(start_paused = true)]
 async fn the_proxy_inbound_gets_the_preferred_port_when_free() {
     let h = Harness::new();
-    let (listener, port) = occupied();
+    let (listener, port) = occupied(Ipv4Addr::LOCALHOST);
     drop(listener);
     let status = h.apply(proxy_on(with(profile("ok"), prefer(port)))).await.unwrap();
     assert_eq!(proxy_port(&status), Some(port));
@@ -1183,7 +1187,7 @@ async fn the_proxy_inbound_gets_the_preferred_port_when_free() {
 #[tokio::test(start_paused = true)]
 async fn a_taken_preferred_port_steps_up_and_replacing_keeps_it() {
     let h = Harness::new();
-    let (_listener, port) = occupied();
+    let (_listener, port) = occupied(Ipv4Addr::LOCALHOST);
     let first = h.apply(proxy_on(with(profile("ok"), prefer(port)))).await.unwrap();
     let fallback = proxy_port(&first).unwrap();
     assert!(fallback > port, "the next free port up");
@@ -1202,8 +1206,7 @@ async fn listening_on_the_lan_steps_past_the_held_port_taken_on_another_address(
         return;
     };
     let h = Harness::new();
-    let other = std::net::TcpListener::bind((ip, 0)).unwrap();
-    let port = other.local_addr().unwrap().port();
+    let (_other, port) = occupied(ip);
     let first = h.apply(proxy_on(with(profile("ok"), prefer(port)))).await.unwrap();
     assert_eq!(proxy_port(&first), Some(port), "free on 127.0.0.1");
 
@@ -1214,17 +1217,17 @@ async fn listening_on_the_lan_steps_past_the_held_port_taken_on_another_address(
 #[tokio::test(start_paused = true)]
 async fn a_preferred_port_the_config_uses_itself_falls_back() {
     let h = Harness::new();
-    let (listener, port) = occupied();
+    let (listener, port) = occupied(Ipv4Addr::LOCALHOST);
     drop(listener);
     let own = format!(r#"{{"inbounds": [{{"type": "mixed", "listen_port": {port}}}], "outbounds": [{{"type": "direct", "tag": "ok"}}]}}"#);
     let status = h.apply(proxy_on(with(own, prefer(port)))).await.unwrap();
-    assert_ne!(proxy_port(&status), Some(port));
+    assert!(core(&status).overrides.proxy_port > port);
 }
 
 #[tokio::test(start_paused = true)]
 async fn the_api_service_gets_the_settings_and_steps_around_the_proxy_port() {
     let h = Harness::new();
-    let (listener, port) = occupied();
+    let (listener, port) = occupied(Ipv4Addr::LOCALHOST);
     drop(listener);
     let overrides = Overrides {
         proxy_port: port,
