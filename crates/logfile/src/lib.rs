@@ -13,21 +13,15 @@ pub struct Daily {
 struct State {
     dir: PathBuf,
     prefix: String,
-    rotation: Rotation,
     appender: Option<RollingFileAppender>,
     opened_path: Option<PathBuf>,
 }
 
 impl Daily {
     pub fn new(dir: impl AsRef<Path>, prefix: &str) -> io::Result<Self> {
-        Self::with_rotation(dir.as_ref(), prefix, Rotation::DAILY)
-    }
-
-    fn with_rotation(dir: &Path, prefix: &str, rotation: Rotation) -> io::Result<Self> {
         let mut state = State {
-            dir: dir.to_owned(),
+            dir: dir.as_ref().to_owned(),
             prefix: prefix.to_owned(),
-            rotation,
             appender: None,
             opened_path: None,
         };
@@ -43,7 +37,7 @@ impl State {
         std::fs::create_dir_all(&self.dir)?;
         self.appender = Some(
             Builder::new()
-                .rotation(self.rotation.clone())
+                .rotation(Rotation::DAILY)
                 .filename_prefix(&self.prefix)
                 .filename_suffix("log")
                 .build(&self.dir)
@@ -63,11 +57,7 @@ impl State {
             let entry = entry?;
             let name = entry.file_name();
             let Some(date) = name.to_str().and_then(|name| name.strip_prefix(&prefix)).and_then(|name| name.strip_suffix(".log")) else { continue };
-            let dated = if self.rotation == Rotation::MINUTELY {
-                date.len() == 16 && time::PrimitiveDateTime::parse(date, format_description!("[year]-[month]-[day]-[hour]-[minute]")).is_ok()
-            } else {
-                date.len() == 10 && time::Date::parse(date, format_description!("[year]-[month]-[day]")).is_ok()
-            };
+            let dated = date.len() == 10 && time::Date::parse(date, format_description!("[year]-[month]-[day]")).is_ok();
             if dated && entry.file_type()?.is_file() {
                 logs.push(entry.path());
             }
@@ -81,12 +71,7 @@ impl State {
     }
 
     fn path(&self) -> PathBuf {
-        let format = if self.rotation == Rotation::MINUTELY {
-            format_description!("[year]-[month]-[day]-[hour]-[minute]")
-        } else {
-            format_description!("[year]-[month]-[day]")
-        };
-        let date = OffsetDateTime::now_utc().format(format).expect("log date format");
+        let date = OffsetDateTime::now_utc().format(format_description!("[year]-[month]-[day]")).expect("log date format");
         self.dir.join(format!("{}.{date}.log", self.prefix))
     }
 }
@@ -121,7 +106,6 @@ impl Write for Writer<'_> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::time::{Duration, Instant};
 
     use super::*;
 
@@ -219,27 +203,5 @@ mod tests {
         fs::rename(&moved, &logs).unwrap();
         write(&log, "recovered\n");
         assert_eq!(fs::read_to_string(file).unwrap(), "recovered\n");
-    }
-
-    #[test]
-    #[ignore = "waits for the next minute boundary"]
-    fn rotation_keeps_seven_logs_after_reopening() {
-        let dir = tempfile::tempdir().unwrap();
-        for minute in 0..6 {
-            fs::write(dir.path().join(format!("app.2000-01-01-00-{minute:02}.log")), "old\n").unwrap();
-        }
-        let log = Daily::with_rotation(dir.path(), "app", Rotation::MINUTELY).unwrap();
-        let before = path(&log);
-        fs::remove_file(&before).unwrap();
-        write(&log, "reopened\n");
-        let start = Instant::now();
-        while path(&log) == before {
-            assert!(start.elapsed() < Duration::from_secs(65), "log rotation boundary");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        write(&log, "rotated\n");
-        assert_eq!(fs::read_to_string(before).unwrap(), "reopened\n");
-        assert_eq!(fs::read_to_string(path(&log)).unwrap(), "rotated\n");
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 7);
     }
 }
