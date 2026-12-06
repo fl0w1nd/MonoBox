@@ -214,6 +214,17 @@ fn settings(model: &Entity<Model>, m: &Model, about: &About, theme: &Theme, cx: 
             model.update(cx, |m, cx| m.set_auto_check_updates(on, cx));
         })
     };
+    let auto_download = {
+        let model = model.clone();
+        TactileSwitch::new("auto-download-updates")
+            .checked(s.auto_download_updates)
+            .disabled(!s.auto_check_updates)
+            .accessibility_label("自动下载更新")
+            .on_click(move |on: &bool, _, cx| {
+                let on = *on;
+                model.update(cx, |m, cx| m.set_auto_download_updates(on, cx));
+            })
+    };
     let channel = {
         let model = model.clone();
         let selected = CHANNELS.iter().position(|(c, _)| *c == s.update_channel).unwrap_or(0);
@@ -232,6 +243,7 @@ fn settings(model: &Entity<Model>, m: &Model, about: &About, theme: &Theme, cx: 
     };
     let mut rows = vec![
         setting_row("自动检查更新", auto, theme).into_any_element(),
+        setting_row("自动下载更新", auto_download, theme).into_any_element(),
         setting_row("更新通道", channel, theme).into_any_element(),
         setting_row("GitHub 加速代理", field(&about.proxy, "GitHub 加速代理", about.proxy_error, false), theme).into_any_element(),
         setting_row("GitHub Token", field(&about.token, "GitHub Token", about.token_error, true), theme).into_any_element(),

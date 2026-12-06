@@ -149,6 +149,7 @@ pub struct Settings {
     pub taildrop_menu: bool,
     pub events_seen: i64,
     pub auto_check_updates: bool,
+    pub auto_download_updates: bool,
     pub update_channel: Channel,
     pub github_proxy: GithubProxy,
     pub github_token: GithubToken,
@@ -166,6 +167,7 @@ impl Default for Settings {
             taildrop_menu: true,
             events_seen: 0,
             auto_check_updates: true,
+            auto_download_updates: true,
             update_channel: Channel::default(),
             github_proxy: GithubProxy::default(),
             github_token: GithubToken::default(),
@@ -233,6 +235,7 @@ mod lenient {
             taildrop_menu: f.get("taildrop_menu", d.taildrop_menu),
             events_seen: f.get("events_seen", d.events_seen),
             auto_check_updates: f.get("auto_check_updates", d.auto_check_updates),
+            auto_download_updates: f.get("auto_download_updates", d.auto_download_updates),
             update_channel: f.get("update_channel", d.update_channel),
             github_proxy: f.get("github_proxy", d.github_proxy),
             github_token: f.get("github_token", d.github_token),
@@ -1229,6 +1232,7 @@ mod tests {
         overrides.tun.strict_route = false;
         let settings = Settings { selected_profile_id: Some(ProfileId::random()), overrides, menu_bar_rate: MenuBarRate::Split, tray_selection: false, taildrop_menu: false, events_seen: 42,
             auto_check_updates: false,
+            auto_download_updates: false,
             update_channel: Channel::Beta,
             github_proxy: GithubProxy::parse("https://ghfast.top").unwrap(),
             github_token: GithubToken::parse("ghp_saved").unwrap(),
@@ -1506,6 +1510,7 @@ mod tests {
         let text = r#"{
             "tray_selection": false,
             "auto_check_updates": "yes",
+            "auto_download_updates": "no",
             "update_channel": "nightly",
             "github_proxy": "http://ghfast.top",
             "github_token": "ghp secret",
@@ -1516,7 +1521,7 @@ mod tests {
         let loaded = profiles.settings().unwrap();
         assert_eq!(
             loaded.defaulted,
-            ["auto_check_updates", "update_channel", "github_proxy", "github_token", "send_token_to_github_proxy", "ignored_update_version"]
+            ["auto_check_updates", "auto_download_updates", "update_channel", "github_proxy", "github_token", "send_token_to_github_proxy", "ignored_update_version"]
         );
         assert_eq!(loaded.settings, Settings { tray_selection: false, ..Settings::default() });
 
@@ -1527,7 +1532,7 @@ mod tests {
         assert_eq!(loaded.defaulted, ["github_proxy"]);
         let settings = &loaded.settings;
         assert_eq!((settings.update_channel, settings.github_proxy.is_empty(), settings.github_token.expose(), settings.send_token_to_github_proxy), (Channel::Beta, true, "ghp_ok", true));
-        assert!(settings.auto_check_updates && settings.ignored_update_version.is_none());
+        assert!(settings.auto_check_updates && settings.auto_download_updates && settings.ignored_update_version.is_none());
         assert!(!format!("{settings:?}").contains("ghp_ok"), "the token stays out of debug output");
     }
 
@@ -1563,6 +1568,7 @@ mod tests {
   "taildrop_menu": false,
   "events_seen": 1700000000000,
   "auto_check_updates": false,
+  "auto_download_updates": false,
   "update_channel": "beta",
   "github_proxy": "https://ghfast.top",
   "github_token": "ghp_0123456789",

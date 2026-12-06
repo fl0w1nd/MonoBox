@@ -23,6 +23,7 @@ mod tailscale;
 #[cfg(windows)]
 pub(crate) mod taildrop_send;
 mod tools;
+mod update_banner;
 pub(crate) mod update_dialog;
 pub(crate) mod widgets;
 
@@ -957,6 +958,7 @@ impl Render for MainView {
                     })
                     .children(self.toasts(m, theme, cx)),
             )
+            .children(update_banner::banner(&self.model, m, cx))
             .when(cfg!(windows), |el| {
                 let events = (self.page == Page::Overview).then(|| events::capsule(&self.model, m.events.list(), m.unread_events()).into_any_element());
                 el.child(widgets::windows_title_bar(events, window, cx))

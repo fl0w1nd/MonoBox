@@ -27,6 +27,8 @@ pub struct AppUpdate {
     pub installing: bool,
     /// Why taking the downloaded release failed; shown with it, not as a toast under the dialog.
     pub install_error: Option<Error>,
+    /// Whether the user put off or ignored the finished download's notice; the next download shows it again.
+    put_off: bool,
 }
 
 pub struct Checked {
@@ -63,6 +65,7 @@ impl AppUpdate {
             download: Download::Idle,
             installing: false,
             install_error: None,
+            put_off: false,
         }
     }
 
@@ -117,13 +120,14 @@ impl AppUpdate {
         }
     }
 
-    fn finish_check(&mut self, result: Result<(Manifest, Source), Error>) {
+    /// Returns the downloaded file of a release this result no longer offers.
+    fn finish_check(&mut self, result: Result<(Manifest, Source), Error>) -> Option<PathBuf> {
         self.check = None;
         let manual = std::mem::take(&mut self.manual);
         // The install took this release's file and version; a result now would only misreport it.
         if self.installing {
             tracing::info!(ok = result.is_ok(), "update check finished during an install; result dropped");
-            return;
+            return None;
         }
         let at = app_state::format::now_ms();
         match result {
@@ -132,15 +136,18 @@ impl AppUpdate {
                 self.source = source;
                 self.last_check = Some(Checked { at, result: Ok(manifest.version) });
                 if manifest.version > Version::current() {
-                    if self.available.as_ref().is_none_or(|a| a.version != manifest.version) {
-                        self.download = Download::Idle;
+                    let superseded = if self.available.as_ref().is_none_or(|a| a.version != manifest.version) {
                         self.install_error = None;
-                    }
+                        self.drop_download()
+                    } else {
+                        None
+                    };
                     self.available = Some(manifest);
+                    superseded
                 } else {
                     self.available = None;
-                    self.download = Download::Idle;
                     self.install_error = None;
+                    self.drop_download()
                 }
             }
             Err(error) => {
@@ -150,8 +157,23 @@ impl AppUpdate {
                 if manual && self.busy().is_none() {
                     self.last_check = Some(Checked { at, result: Err(error) });
                 }
+                None
             }
         }
+    }
+
+    /// Returns the file of a finished download, which nothing takes any more.
+    fn drop_download(&mut self) -> Option<PathBuf> {
+        match std::mem::replace(&mut self.download, Download::Idle) {
+            Download::Done(file) => Some(file),
+            _ => None,
+        }
+    }
+
+    /// The downloaded release, unless the user put off its notice.
+    fn downloaded(&self) -> Option<&Manifest> {
+        let Download::Done(_) = self.download else { return None };
+        self.available.as_ref().filter(|_| !self.put_off)
     }
 
     fn cancel_download(&mut self) -> bool {
@@ -162,14 +184,14 @@ impl AppUpdate {
         running
     }
 
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Option<PathBuf> {
         self.check = None;
         self.manual = false;
         self.last_check = None;
         self.available = None;
         self.source = Source::default();
-        self.download = Download::Idle;
         self.install_error = None;
+        self.drop_download()
     }
 }
 
@@ -224,8 +246,48 @@ impl Model {
     }
 
     fn finish_check(&mut self, result: Result<(Manifest, Source), Error>, cx: &mut Context<Self>) {
-        self.app_update.finish_check(result);
+        let background = !self.app_update.manual && result.is_ok();
+        let superseded = self.app_update.finish_check(result);
+        self.remove_download(superseded, cx);
+        if background {
+            self.auto_download(cx);
+        }
         cx.notify();
+    }
+
+    /// A release a background check found is downloaded unless the user ignored it.
+    fn auto_download(&mut self, cx: &mut Context<Self>) {
+        let idle = matches!(self.app_update.download, Download::Idle | Download::Failed(_));
+        let on = self.settings.auto_check_updates && self.settings.auto_download_updates;
+        if on && idle && self.update_notice().is_some() {
+            self.download_update(cx);
+        }
+    }
+
+    /// The finished download, shown until the user puts it off or ignores it.
+    pub fn downloaded_notice(&self) -> Option<&Manifest> {
+        self.app_update.downloaded()
+    }
+
+    pub fn postpone_update(&mut self, cx: &mut Context<Self>) {
+        self.app_update.put_off = true;
+        cx.notify();
+    }
+
+    /// Files saved to the Downloads folder are the user's; a file an install is taking stays
+    /// until the next launch clears the folder.
+    fn remove_download(&self, file: Option<PathBuf>, cx: &mut Context<Self>) {
+        let Some(file) = file else { return };
+        if matches!(self.app_update.method, Method::Save(_)) || self.app_update.installing {
+            return;
+        }
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(error) = std::fs::remove_file(&file) {
+                    tracing::info!(path = %file.display(), %error, "removing a superseded update download failed");
+                }
+            })
+            .detach();
     }
 
     /// The available release, unless the user ignored it or a higher one.
@@ -235,11 +297,16 @@ impl Model {
         ignored.is_none_or(|ignored| available.version > ignored).then_some(available)
     }
 
-    /// Also cancels its download.
+    /// Also cancels its download and hides its finished one, which the user may have downloaded
+    /// after ignoring it.
     pub fn ignore_update(&mut self, cx: &mut Context<Self>) {
         let Some(version) = self.app_update.available.as_ref().map(|a| a.version.to_string()) else { return };
         if self.update_settings(|s| s.ignored_update_version = Some(version), cx) {
             self.app_update.cancel_download();
+        }
+        if self.update_notice().is_none() {
+            self.app_update.put_off = true;
+            cx.notify();
         }
     }
 
@@ -247,10 +314,15 @@ impl Model {
         self.update_settings(|s| s.auto_check_updates = on, cx);
     }
 
+    pub fn set_auto_download_updates(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.update_settings(|s| s.auto_download_updates = on, cx);
+    }
+
     /// Drops what the old channel found, including a download in progress.
     pub fn set_update_channel(&mut self, channel: Channel, cx: &mut Context<Self>) {
         if self.update_settings(|s| s.update_channel = channel, cx) {
-            self.app_update.reset();
+            let dropped = self.app_update.reset();
+            self.remove_download(dropped, cx);
             cx.notify();
         }
     }
@@ -294,6 +366,7 @@ impl Model {
         let Some(version) = update.available.as_ref().map(|a| a.version) else { return };
         let Some(asset) = update.asset().cloned() else { return };
         update.install_error = None;
+        update.put_off = false;
         let dir = update.method.download_dir();
         let (progress, watched) = watch::channel(Progress { downloaded: 0, total: asset.size, rate: 0 });
         let download = update.updater.download(asset, version, update.source, network, dir, progress);
@@ -602,6 +675,45 @@ mod tests {
             update.finish_check(Ok(found(&Version::current().to_string())));
             assert!(update.available.is_none() && matches!(update.download, Download::Idle) && update.install_error.is_none());
             assert!(matches!(update.shown(), Shown::Latest));
+        });
+    }
+
+    #[test]
+    fn a_finished_download_of_a_release_no_longer_offered_is_returned_for_removal() {
+        with_update(|update| {
+            let file = PathBuf::from("MonoBox-99.0.0.tar.gz");
+            update.available = Some(manifest("99.0.0"));
+            update.download = Download::Done(file.clone());
+            assert_eq!(update.finish_check(Ok(found("99.0.0"))), None);
+            assert_eq!(update.finish_check(Err(failure())), None);
+            assert!(matches!(&update.download, Download::Done(f) if *f == file));
+            assert_eq!(update.finish_check(Ok(found("100.0.0"))), Some(file.clone()));
+
+            // A running download removes its own partial file.
+            update.download = running();
+            assert_eq!(update.finish_check(Ok(found("101.0.0"))), None);
+
+            update.download = Download::Done(file.clone());
+            assert_eq!(update.finish_check(Ok(found(&Version::current().to_string()))), Some(file.clone()));
+
+            update.available = Some(manifest("99.0.0"));
+            update.download = Download::Done(file.clone());
+            assert_eq!(update.reset(), Some(file));
+            assert!(matches!(update.download, Download::Idle));
+        });
+    }
+
+    #[test]
+    fn only_a_finished_download_not_put_off_is_announced() {
+        with_update(|update| {
+            update.available = Some(manifest("99.0.0"));
+            assert!(update.downloaded().is_none());
+            update.download = running();
+            assert!(update.downloaded().is_none());
+            update.download = Download::Done(PathBuf::from("MonoBox-99.0.0.tar.gz"));
+            assert!(update.downloaded().is_some_and(|a| a.version == "99.0.0".parse().unwrap()));
+            update.put_off = true;
+            assert!(update.downloaded().is_none());
         });
     }
 
