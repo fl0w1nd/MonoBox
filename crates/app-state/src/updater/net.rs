@@ -4,13 +4,14 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
+use hyper_util::client::proxy::matcher::Matcher;
 use minisign_verify::PublicKey;
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use super::manifest::{self, Asset, Manifest};
 use super::{Channel, GithubToken, Network, Version};
-use crate::remote::classify;
+use crate::remote::{classify, system_proxy};
 use crate::{Error, ErrorKind};
 
 const REPO: &str = "fl0w1nd/MonoBox";
@@ -36,6 +37,7 @@ pub(super) struct Endpoints {
     official_host: String,
     mirror: Option<String>,
     https_only: bool,
+    system_proxy: Option<Matcher>,
     #[cfg(test)]
     root: Option<reqwest::Certificate>,
 }
@@ -54,6 +56,7 @@ impl Endpoints {
                 https_only: url.scheme() == "https" && mirror_url.is_none_or(|m| m.scheme() == "https"),
                 origin: origin.trim_end_matches('/').to_owned(),
                 mirror: mirror.map(|m| m.trim_end_matches('/').to_owned()),
+                system_proxy: None,
                 #[cfg(test)]
                 root: None,
             };
@@ -63,6 +66,7 @@ impl Endpoints {
             official_host: "github.com".into(),
             mirror: Some(MIRROR.into()),
             https_only: true,
+            system_proxy: None,
             #[cfg(test)]
             root: None,
         }
@@ -71,7 +75,10 @@ impl Endpoints {
     #[cfg(test)]
     pub(super) fn test(origin: &str, root: reqwest::Certificate) -> Self {
         let host = reqwest::Url::parse(origin).unwrap().host_str().unwrap().to_owned();
-        Self { origin: origin.to_owned(), official_host: host, mirror: None, https_only: true, root: Some(root) }
+        Self {
+            origin: origin.to_owned(), official_host: host, mirror: None, https_only: true,
+            system_proxy: Some(Matcher::builder().build()), root: Some(root),
+        }
     }
 
     #[cfg(test)]
@@ -124,6 +131,7 @@ impl Source {
 enum Via {
     Accelerator,
     CoreProxy(String),
+    System(String),
     Direct,
 }
 
@@ -140,14 +148,12 @@ impl Route {
         match self.via {
             Via::Accelerator => "accelerator",
             Via::CoreProxy(_) => "core proxy",
+            Via::System(_) => "system proxy",
             Via::Direct => "direct",
         }
     }
 }
 
-/// The accelerator first, which gets the token only when allowed; then official GitHub through
-/// the core's proxy and directly, which get the token when there is one. Non-GitHub URLs go
-/// out unchanged and without the token.
 fn routes(url: &str, network: &Network, endpoints: &Endpoints) -> Vec<Route> {
     let official = endpoints.is_official(url);
     let token = !network.token.is_empty();
@@ -158,6 +164,9 @@ fn routes(url: &str, network: &Network, endpoints: &Endpoints) -> Vec<Route> {
     if let Some(proxy) = &network.core_proxy {
         routes.push(Route { url: url.to_owned(), via: Via::CoreProxy(proxy.clone()), token: token && official });
     }
+    if let Some(proxy) = system_proxy(url, network.core_proxy.as_deref(), endpoints.system_proxy.as_ref()) {
+        routes.push(Route { url: url.to_owned(), via: Via::System(proxy), token: token && official });
+    }
     routes.push(Route { url: url.to_owned(), via: Via::Direct, token: token && official });
     routes
 }
@@ -166,7 +175,7 @@ fn routes(url: &str, network: &Network, endpoints: &Endpoints) -> Vec<Route> {
 /// host or port, as GitHub's downloads do.
 async fn client(endpoints: &Endpoints, via: &Via) -> Result<reqwest::Client, Error> {
     let proxy = match via {
-        Via::CoreProxy(proxy) => Some(proxy.clone()),
+        Via::CoreProxy(proxy) | Via::System(proxy) => Some(proxy.clone()),
         Via::Accelerator | Via::Direct => None,
     };
     let https_only = endpoints.https_only;
@@ -174,6 +183,7 @@ async fn client(endpoints: &Endpoints, via: &Via) -> Result<reqwest::Client, Err
     let root = endpoints.root.clone();
     let build = move || {
         let builder = reqwest::Client::builder()
+            .no_proxy()
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_TIMEOUT)
             .https_only(https_only)
@@ -181,12 +191,12 @@ async fn client(endpoints: &Endpoints, via: &Via) -> Result<reqwest::Client, Err
             .user_agent(concat!("monobox/", env!("CARGO_PKG_VERSION")));
         #[cfg(test)]
         let builder = match root {
-            Some(root) => builder.tls_built_in_native_certs(false).add_root_certificate(root),
+            Some(root) => builder.tls_built_in_root_certs(false).add_root_certificate(root),
             None => builder,
         };
         let builder = match proxy {
             Some(proxy) => builder.proxy(reqwest::Proxy::all(proxy).map_err(|e| Error::other(lifecycle::error::chain(&e)))?),
-            None => builder.no_proxy(),
+            None => builder,
         };
         builder.build().map_err(|e| Error::other(lifecycle::error::chain(&e)))
     };

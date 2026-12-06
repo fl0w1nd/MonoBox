@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
+use hyper_util::client::proxy::matcher::Matcher;
 use reqwest::header::HeaderMap;
 pub use crate::providers::{RemoteProvider, remote_providers};
 use tokio::runtime::Handle;
@@ -13,6 +14,7 @@ use crate::{Error, ErrorKind};
 use crate::subscription::SubscriptionInfo;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
+const PROXY_CACHE_LIMIT: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateError {
@@ -174,14 +176,15 @@ pub fn usage_brief(lines: &[UsageLine]) -> Option<(&UsageLine, &SubscriptionInfo
 pub struct Downloader {
     runtime: Handle,
     clients: Arc<Clients>,
+    system_proxy: Option<Arc<Matcher>>,
 }
 
 impl Downloader {
     pub fn new(runtime: &Handle) -> Self {
-        Self { runtime: runtime.clone(), clients: Arc::default() }
+        Self { runtime: runtime.clone(), clients: Arc::default(), system_proxy: None }
     }
 
-    /// Falls back to direct if the proxy fails (the profile being updated may have dead nodes).
+    /// Tries the next route on request failure because the core's profile may have dead nodes.
     /// Includes `core_version` in User-Agent so subscription servers return sing-box format.
     pub fn fetch(
         &self,
@@ -190,9 +193,10 @@ impl Downloader {
         core_version: Option<String>,
     ) -> impl Future<Output = Result<Download, Error>> + 'static {
         let clients = Arc::clone(&self.clients);
+        let matcher = self.system_proxy.clone();
         let task = self.runtime.spawn(async move {
             let agent = user_agent(core_version.as_deref());
-            with_fallback(proxy.as_deref(), |proxy| {
+            with_fallback(&url, proxy, matcher.as_deref(), |proxy| {
                 let (url, agent, clients) = (url.clone(), agent.clone(), Arc::clone(&clients));
                 async move {
                     let client = clients.get(proxy.as_deref()).await.map_err(Failure::Request)?;
@@ -215,9 +219,10 @@ impl Downloader {
         core_version: Option<String>,
     ) -> impl Future<Output = Result<Option<SubscriptionInfo>, Error>> + 'static + use<> {
         let clients = Arc::clone(&self.clients);
+        let matcher = self.system_proxy.clone();
         let task = self.runtime.spawn(async move {
             let agent = provider.user_agent.clone().unwrap_or_else(|| core_agent(core_version.as_deref()));
-            with_fallback(proxy.as_deref(), |proxy| {
+            with_fallback(&provider.url, proxy, matcher.as_deref(), |proxy| {
                 let (provider, agent, clients) = (provider.clone(), agent.clone(), Arc::clone(&clients));
                 async move {
                     let client = clients.get(proxy.as_deref()).await.map_err(Failure::Request)?;
@@ -253,8 +258,7 @@ async fn read_limited(mut response: reqwest::Response) -> Result<String, Failure
     Ok(encoding.decode(&body).0.into_owned())
 }
 
-/// Why a download attempt failed. A response over the size limit is the same without the proxy,
-/// so it is not tried again directly.
+/// A response over the size limit is the same through any route, so the next route is not tried.
 enum Failure {
     Request(Error),
     TooLarge,
@@ -329,15 +333,38 @@ pub fn name_from_url(url: &str) -> Option<String> {
     reqwest::Url::parse(url.trim()).ok()?.host_str().map(str::to_owned)
 }
 
-async fn with_fallback<T, F, Fut>(proxy: Option<&str>, attempt: F) -> Result<T, Error>
+pub(crate) fn system_proxy(url: &str, core: Option<&str>, matcher: Option<&Matcher>) -> Option<String> {
+    let dst = reqwest::Url::parse(url.trim()).ok()?.as_str().parse().ok()?;
+    let intercepted = match matcher {
+        Some(matcher) => matcher.intercept(&dst),
+        None => Matcher::from_system().intercept(&dst),
+    }?;
+    let proxy = reqwest::Url::parse(&intercepted.uri().to_string()).ok()?;
+    let scheme = proxy.scheme();
+    let host = proxy.host_str()?;
+    let port = proxy.port_or_known_default().or_else(|| scheme.starts_with("socks").then_some(1080))?;
+    let loopback = |host: &str| host.eq_ignore_ascii_case("localhost") || matches!(host, "127.0.0.1" | "[::1]");
+    if let Some(core) = core.and_then(|url| reqwest::Url::parse(url).ok())
+        && core.port_or_known_default() == Some(port)
+        && core.host_str().is_some_and(|core_host| core_host.eq_ignore_ascii_case(host) || (loopback(core_host) && loopback(host)))
+    {
+        return None;
+    }
+    Some(format!("{scheme}://{host}:{port}"))
+}
+
+async fn with_fallback<T, F, Fut>(url: &str, core: Option<String>, matcher: Option<&Matcher>, attempt: F) -> Result<T, Error>
 where
     F: Fn(Option<String>) -> Fut,
     Fut: Future<Output = Result<T, Failure>>,
 {
     tokio::time::timeout(TIMEOUT, async {
-        if let Some(proxy) = proxy {
-            match attempt(Some(proxy.to_owned())).await {
-                Err(Failure::Request(error)) => tracing::info!(%error, proxy, "download through the proxy failed, trying directly"),
+        let system = system_proxy(url, core.as_deref(), matcher);
+        let routes = [(core, "core proxy"), (system, "system proxy")];
+        for (proxy, route) in routes {
+            let Some(proxy) = proxy else { continue };
+            match attempt(Some(proxy)).await {
+                Err(Failure::Request(error)) => tracing::info!(%error, route, "download route failed"),
                 result => return result.map_err(Error::from),
             }
         }
@@ -351,7 +378,7 @@ where
 #[derive(Default)]
 struct Clients {
     direct: tokio::sync::OnceCell<reqwest::Client>,
-    proxied: tokio::sync::Mutex<Option<(String, reqwest::Client)>>,
+    proxied: tokio::sync::Mutex<HashMap<String, reqwest::Client>>,
     #[cfg(test)]
     built: std::sync::atomic::AtomicUsize,
 }
@@ -361,12 +388,15 @@ impl Clients {
         let Some(proxy) = proxy else {
             return self.direct.get_or_try_init(|| self.build(None)).await.cloned();
         };
-        let mut slot = self.proxied.lock().await;
-        if let Some((_, client)) = slot.as_ref().filter(|(url, _)| url == proxy) {
+        let mut clients = self.proxied.lock().await;
+        if let Some(client) = clients.get(proxy) {
             return Ok(client.clone());
         }
         let client = self.build(Some(proxy.to_owned())).await?;
-        *slot = Some((proxy.to_owned(), client.clone()));
+        if clients.len() >= PROXY_CACHE_LIMIT {
+            clients.clear();
+        }
+        clients.insert(proxy.to_owned(), client.clone());
         Ok(client)
     }
 
@@ -374,12 +404,12 @@ impl Clients {
         #[cfg(test)]
         self.built.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let build = move || {
-            let builder = reqwest::Client::builder().timeout(TIMEOUT).pool_max_idle_per_host(0);
+            let builder = reqwest::Client::builder().no_proxy().timeout(TIMEOUT).pool_max_idle_per_host(0);
             #[cfg(test)]
-            let builder = builder.tls_built_in_native_certs(false);
+            let builder = builder.tls_built_in_root_certs(false);
             let builder = match proxy {
                 Some(proxy) => builder.proxy(reqwest::Proxy::all(proxy).map_err(|e| Error::other(lifecycle::error::chain(&e)))?),
-                None => builder.no_proxy(),
+                None => builder,
             };
             builder.build().map_err(|e| Error::other(lifecycle::error::chain(&e)))
         };
@@ -421,6 +451,12 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    impl Downloader {
+        fn test(runtime: &Handle) -> Self {
+            Self { system_proxy: Some(Arc::new(Matcher::builder().build())), ..Self::new(runtime) }
+        }
+    }
 
     fn p(n: u128) -> ProfileId {
         ProfileId::test(n)
@@ -631,7 +667,7 @@ mod tests {
             direct_tx.send(()).unwrap();
             std::future::pending::<()>().await;
         });
-        let downloader = Downloader::new(&Handle::current());
+        let downloader = Downloader::test(&Handle::current());
         let began = tokio::time::Instant::now();
         let fetch = tokio::spawn(downloader.fetch(url, Some(proxy_url), None));
         tokio::time::timeout(Duration::from_secs(10), proxy_started).await.unwrap().unwrap();
@@ -654,7 +690,7 @@ mod tests {
     #[test]
     fn fetches_with_the_user_agent_and_reports_http_errors() {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
-        let downloader = Downloader::new(runtime.handle());
+        let downloader = Downloader::test(runtime.handle());
         runtime.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}/sub", listener.local_addr().unwrap());
@@ -676,7 +712,7 @@ mod tests {
     #[test]
     fn download_reads_subscription_and_title_headers() {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
-        let downloader = Downloader::new(runtime.handle());
+        let downloader = Downloader::test(runtime.handle());
         runtime.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}/sub", listener.local_addr().unwrap());
@@ -691,7 +727,7 @@ mod tests {
     #[test]
     fn a_download_over_the_size_limit_stops_without_reading_it_all() {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
-        let downloader = Downloader::new(runtime.handle());
+        let downloader = Downloader::test(runtime.handle());
         let too_large = Error::from(ErrorKind::TooLarge);
         runtime.block_on(async {
             // Announced by its length.
@@ -745,7 +781,7 @@ mod tests {
     #[test]
     fn text_is_decoded_by_its_byte_order_mark_or_declared_charset() {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
-        let downloader = Downloader::new(runtime.handle());
+        let downloader = Downloader::test(runtime.handle());
         runtime.block_on(async {
             let (address, _) = serve(b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\n\xEF\xBB\xBF{}").await;
             assert_eq!(downloader.fetch(format!("http://{address}/sub"), None, None).await.unwrap().text, "{}");
@@ -757,7 +793,7 @@ mod tests {
     #[test]
     fn a_download_over_the_size_limit_through_the_proxy_is_not_tried_directly() {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
-        let downloader = Downloader::new(runtime.handle());
+        let downloader = Downloader::test(runtime.handle());
         runtime.block_on(async {
             let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", helper_api::MAX_CONFIG_BYTES + 1);
             let (proxy, through_proxy) = serve(head.leak().as_bytes()).await;
@@ -801,7 +837,7 @@ mod tests {
     #[test]
     fn clients_are_built_once_per_route_and_reused() {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-        let downloader = Downloader::new(runtime.handle());
+        let downloader = Downloader::test(runtime.handle());
         let built = || downloader.clients.built.load(Ordering::SeqCst);
         runtime.block_on(async {
             let ok = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}";
@@ -820,16 +856,49 @@ mod tests {
                 downloader.fetch(url.clone(), Some(proxy.clone()), None).await.unwrap();
             }
             assert_eq!((through_a.load(Ordering::SeqCst), through_b.load(Ordering::SeqCst)), (3, 2));
-            assert_eq!(built(), 4, "one proxy client, rebuilt when the proxy changes");
+            assert_eq!(built(), 3, "one direct client and one per proxy URL");
             downloader.fetch(url, None, None).await.unwrap();
-            assert_eq!(built(), 4);
+            assert_eq!(built(), 3);
         });
+    }
+
+    #[tokio::test]
+    async fn proxy_clients_are_evicted_when_the_cache_is_full() {
+        let clients = Clients::default();
+        let proxy = |i| format!("http://127.0.0.1:{}", 8000 + i);
+        for i in 0..=PROXY_CACHE_LIMIT {
+            clients.get(Some(&proxy(i))).await.unwrap();
+        }
+        assert_eq!(clients.proxied.lock().await.len(), 1);
+        clients.get(Some(&proxy(0))).await.unwrap();
+        assert_eq!(clients.built.load(Ordering::SeqCst), PROXY_CACHE_LIMIT + 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn downloads_try_the_core_then_the_system_proxy_then_direct() {
+        const FAILED: &[u8] = b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\n\r\n";
+        const SYSTEM: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 6\r\n\r\nsystem";
+        const DIRECT: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 6\r\n\r\ndirect";
+        for (reply, expected, direct_count) in [(SYSTEM, "system", 0), (FAILED, "direct", 1)] {
+            let (core, core_requests) = serve(FAILED).await;
+            let (system, system_requests) = serve(reply).await;
+            let (origin, direct_requests) = serve(DIRECT).await;
+            let downloader = Downloader {
+                system_proxy: Some(Arc::new(Matcher::builder().all(format!("http://{system}")).build())),
+                ..Downloader::new(&Handle::current())
+            };
+            let download = downloader.fetch(format!("http://{origin}/sub"), Some(format!("http://{core}")), None).await.unwrap();
+            assert_eq!(download.text, expected);
+            assert_eq!(core_requests.load(Ordering::SeqCst), 1);
+            assert_eq!(system_requests.load(Ordering::SeqCst), 1);
+            assert_eq!(direct_requests.load(Ordering::SeqCst), direct_count);
+        }
     }
 
     #[test]
     fn each_request_connects_anew() {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
-        let downloader = Downloader::new(runtime.handle());
+        let downloader = Downloader::test(runtime.handle());
         runtime.block_on(async {
             let ok = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}";
             let (origin, direct, _) = serve_kept_alive(ok).await;
@@ -846,7 +915,7 @@ mod tests {
     #[test]
     fn provider_headers_go_with_the_user_agent_unless_they_set_one() {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
-        let downloader = Downloader::new(runtime.handle());
+        let downloader = Downloader::test(runtime.handle());
         runtime.block_on(async {
             let (origin, _, heads) = serve_kept_alive(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await;
             let provider = |user_agent: Option<&str>, headers: &[(&str, &str)]| RemoteProvider {
@@ -897,7 +966,7 @@ mod tests {
     #[test]
     fn fetch_subscription_info_sends_the_provider_request_and_reads_only_the_header() {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
-        let downloader = Downloader::new(runtime.handle());
+        let downloader = Downloader::test(runtime.handle());
         runtime.block_on(async {
             let provider = |url: String, user_agent: Option<&str>| RemoteProvider {
                 tag: "a".into(),
@@ -924,7 +993,7 @@ mod tests {
     #[test]
     fn fetch_subscription_info_returns_on_the_headers_without_waiting_for_the_body() {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
-        let downloader = Downloader::new(runtime.handle());
+        let downloader = Downloader::test(runtime.handle());
         runtime.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}/nodes", listener.local_addr().unwrap());

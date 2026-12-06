@@ -12,12 +12,13 @@ encoding_rs = "0.8"
 getrandom.workspace = true
 json_comments.workspace = true
 helper-api = { path = "../helper-api" }
+hyper-util = { version = "0.1", features = ["client-proxy", "client-proxy-system"] }
 if-addrs.workspace = true
 lifecycle = { path = "../lifecycle" }
 mime = "0.3"
 minisign-verify = "0.3"
 percent-encoding = "2"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "http2", "charset"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots", "http2", "charset", "socks"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"

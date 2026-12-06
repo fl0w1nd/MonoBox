@@ -71,10 +71,17 @@ fn acceptor() -> tokio_rustls::TlsAcceptor {
 /// An HTTPS server at `https://<host>:<port>`; `host` is `127.0.0.1` or `localhost`, which
 /// reqwest treats as different hosts.
 async fn serve(host: &str, reply: impl Fn(&str) -> Reply + Send + Sync + 'static) -> Server {
+    serve_async(host, move |path| std::future::ready(reply(path))).await
+}
+
+async fn serve_async<Fut>(host: &str, reply: impl Fn(&str) -> Fut + Send + Sync + 'static) -> Server
+where
+    Fut: Future<Output = Reply> + Send + 'static,
+{
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("https://{host}:{}", listener.local_addr().unwrap().port());
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let reply: Arc<dyn Fn(&str) -> Reply + Send + Sync> = Arc::new(reply);
+    let reply = Arc::new(reply);
     let (acceptor, recorded) = (acceptor(), Arc::clone(&seen));
     tokio::spawn(async move {
         loop {
@@ -102,7 +109,11 @@ async fn read_head<S: AsyncRead + Unpin>(stream: &mut S) -> Option<String> {
     String::from_utf8(head).ok()
 }
 
-async fn respond<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, reply: &(dyn Fn(&str) -> Reply + Send + Sync), seen: &Mutex<Vec<Seen>>) {
+async fn respond<S, Fut>(stream: &mut S, reply: impl FnOnce(&str) -> Fut, seen: &Mutex<Vec<Seen>>)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    Fut: Future<Output = Reply>,
+{
     let Some(head) = read_head(stream).await else { return };
     let mut lines = head.lines();
     let path = lines.next().and_then(|line| line.split_whitespace().nth(1)).unwrap_or_default().to_owned();
@@ -111,7 +122,7 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, reply: &(dyn
         name.eq_ignore_ascii_case("authorization").then(|| value.trim().to_owned())
     });
     seen.lock().unwrap().push(Seen { path: path.clone(), authorization });
-    let (head, body) = match reply(&path) {
+    let (head, body) = match reply(&path).await {
         Reply::Ok(body) => (format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()), body),
         Reply::Status(code) => (format!("HTTP/1.1 {code} Status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), Vec::new()),
         Reply::Redirect(location) => (format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), Vec::new()),
@@ -131,7 +142,7 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, reply: &(dyn
 }
 
 /// A plain HTTP proxy that tunnels `CONNECT` requests, like the core's mixed inbound.
-async fn connect_proxy() -> (String, Arc<Mutex<Vec<String>>>) {
+async fn connect_proxy(forward: bool) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let targets = Arc::new(Mutex::new(Vec::new()));
@@ -144,6 +155,10 @@ async fn connect_proxy() -> (String, Arc<Mutex<Vec<String>>>) {
                 let Some(head) = read_head(&mut client).await else { return };
                 let Some(target) = head.strip_prefix("CONNECT ").and_then(|rest| rest.split_whitespace().next()) else { return };
                 targets.lock().unwrap().push(target.to_owned());
+                if !forward {
+                    let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n").await;
+                    return;
+                }
                 let Ok(mut upstream) = TcpStream::connect(target).await else { return };
                 let _ = client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await;
                 let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
@@ -277,7 +292,7 @@ async fn a_check_returns_the_signed_manifest() {
 
 #[test]
 fn routes_go_through_the_accelerator_then_the_core_proxy_then_directly() {
-    let endpoints = Endpoints { origin: "https://github.com".into(), official_host: "github.com".into(), mirror: None, https_only: true, root: None };
+    let endpoints = Endpoints::test("https://github.com", root());
     let url = endpoints.manifest_url(Channel::Beta);
     assert_eq!(url, "https://github.com/fl0w1nd/MonoBox/releases/download/channel-beta/beta.json");
     let core = Some("http://127.0.0.1:7890".to_owned());
@@ -306,6 +321,34 @@ fn routes_go_through_the_accelerator_then_the_core_proxy_then_directly() {
     let other = "https://objects.example/file.zip";
     assert_eq!(routes(other, &with(TOKEN, true, core), &endpoints)[1..], [route(other, Via::Direct, false)]);
     assert_eq!(routes(other, &with(TOKEN, true, None), &endpoints), [route(other, Via::Direct, false)]);
+}
+
+#[test]
+fn the_system_proxy_goes_before_direct_unless_it_matches_the_core() {
+    let mut endpoints = Endpoints::test("https://github.com", root()).with_mirror(MIRROR);
+    let github = endpoints.manifest_url(Channel::Stable);
+    let mirror = endpoints.mirror_manifest_url(Channel::Stable).unwrap();
+    let core = "http://127.0.0.1:7890";
+    let network = Network {
+        github_proxy: GithubProxy::parse("https://accelerator.example").unwrap(),
+        token: GithubToken::parse(TOKEN).unwrap(),
+        core_proxy: Some(core.to_owned()),
+        ..Network::default()
+    };
+    for same in ["http://127.0.0.1:7890/", "http://localhost:7890", "http://[::1]:7890", "socks5://LOCALHOST:7890"] {
+        endpoints.system_proxy = Some(Matcher::builder().all(same).build());
+        let vias: Vec<_> = routes(&github, &network, &endpoints).into_iter().map(|route| route.via).collect();
+        assert_eq!(vias, [Via::Accelerator, Via::CoreProxy(core.into()), Via::Direct], "{same}");
+    }
+
+    endpoints.system_proxy = Some(Matcher::builder().all("socks5h://user:pass@[::1]:7891").build());
+    let expected = |token| [(Via::CoreProxy(core.into()), token), (Via::System("socks5h://[::1]:7891".into()), token), (Via::Direct, token)];
+    let route_types = |url| routes(url, &network, &endpoints).into_iter().map(|route| (route.via, route.token)).collect::<Vec<_>>();
+    let github_routes = route_types(&github);
+    assert_eq!(github_routes[0], (Via::Accelerator, false));
+    assert_eq!(github_routes[1..], expected(true));
+    assert_eq!(route_types(&mirror), expected(false));
+    assert_eq!(route_types("https://objects.example/file.zip"), expected(false));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -348,7 +391,7 @@ async fn the_core_proxy_comes_before_a_direct_connection() {
     let release = Release::new(&signer);
     let official = official(&release).await;
     let host = official.origin.trim_start_matches("https://").to_owned();
-    let (proxy, targets) = connect_proxy().await;
+    let (proxy, targets) = connect_proxy(true).await;
     let failing = serve("localhost", |_| Reply::Status(503)).await;
     let updater = updater(&official, vec![signer.public()]);
     updater.check(Channel::Stable, network(Some(&failing), TOKEN, false, Some(proxy))).await.unwrap();
@@ -360,6 +403,44 @@ async fn the_core_proxy_comes_before_a_direct_connection() {
     let official = self::official(&release).await;
     let updater = self::updater(&official, vec![signer.public()]);
     updater.check(Channel::Stable, network(None, TOKEN, false, Some(dead_proxy().await))).await.unwrap();
+    assert_eq!(official.authorizations(), [bearer(), bearer()]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_system_proxy_tunnels_after_the_core_fails_and_sends_the_token_only_to_github() {
+    let signer = Signer::new();
+    let release = Release::new(&signer);
+    let (official, mirror) = (official(&release).await, mirror(&release).await);
+    let (proxy, targets) = connect_proxy(true).await;
+    let mut endpoints = Endpoints::test(&official.origin, root());
+    endpoints.system_proxy = Some(Matcher::builder().all(&proxy).build());
+    let network = network(None, TOKEN, false, Some(dead_proxy().await));
+    let updater = Updater::with(&Handle::current(), endpoints, vec![signer.public()]);
+    updater.check(Channel::Stable, network.clone()).await.unwrap();
+    let github_target = official.origin.trim_start_matches("https://");
+    assert_eq!(*targets.lock().unwrap(), [github_target, github_target]);
+    assert_eq!(official.authorizations(), [bearer(), bearer()]);
+
+    let mut endpoints = Endpoints::test(&official.origin, root()).with_mirror(&format!("{}/monobox", mirror.origin));
+    endpoints.system_proxy = Some(Matcher::builder().all(proxy).build());
+    let updater = Updater::with(&Handle::current(), endpoints, vec![signer.public()]);
+    let dir = tempfile::tempdir().unwrap();
+    let (progress, _) = watch::channel(Progress::default());
+    updater.download(release.asset(&official.origin), version(), Source::Mirror, network, dir.path().to_owned(), progress).await.unwrap();
+    assert_eq!(targets.lock().unwrap()[2..], [mirror.origin.trim_start_matches("https://")]);
+    assert_eq!(mirror.authorizations(), [None]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_system_proxy_falls_back_to_direct() {
+    let signer = Signer::new();
+    let official = official(&Release::new(&signer)).await;
+    let (proxy, targets) = connect_proxy(false).await;
+    let mut endpoints = Endpoints::test(&official.origin, root());
+    endpoints.system_proxy = Some(Matcher::builder().all(proxy).build());
+    let updater = Updater::with(&Handle::current(), endpoints, vec![signer.public()]);
+    updater.check(Channel::Stable, network(None, TOKEN, false, Some(dead_proxy().await))).await.unwrap();
+    assert_eq!(*targets.lock().unwrap(), [official.origin.trim_start_matches("https://")]);
     assert_eq!(official.authorizations(), [bearer(), bearer()]);
 }
 
@@ -640,8 +721,22 @@ fn the_mirror_keeps_the_release_workflows_layout() {
 async fn the_mirror_answers_when_github_fails_and_never_gets_the_token_or_the_accelerator() {
     let signer = Signer::new();
     let release = Release::new(&signer);
-    let (official, accelerator) = (serve("127.0.0.1", |_| Reply::Status(502)).await, serve("localhost", |_| Reply::Status(502)).await);
-    let mirror = mirror(&release).await;
+    let (record_github, github_seen) = watch::channel(false);
+    let official = serve("127.0.0.1", move |_| {
+        record_github.send_replace(true);
+        Reply::Status(502)
+    }).await;
+    let accelerator = serve("localhost", |_| Reply::Status(502)).await;
+    let mirror_release = release.clone();
+    // A newer mirror manifest can cancel the GitHub request before it reaches the server.
+    let mirror = serve_async("localhost", move |path| {
+        let reply = mirror_release.mirror_reply(path);
+        let mut github_seen = github_seen.clone();
+        async move {
+            github_seen.wait_for(|seen| *seen).await.unwrap();
+            reply
+        }
+    }).await;
     let updater = mirrored_updater(&official, &mirror, vec![signer.public()]);
     let (manifest, source) = updater.check(Channel::Stable, network(Some(&accelerator), TOKEN, true, None)).await.unwrap();
     assert_eq!((manifest.version.to_string(), source), ("1.2.0".to_owned(), Source::Mirror));
