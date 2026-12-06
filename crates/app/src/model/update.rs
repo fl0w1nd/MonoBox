@@ -96,7 +96,6 @@ impl AppUpdate {
         match (self.last_check.as_ref().map(|checked| &checked.result), &self.available) {
             (Some(Err(error)), _) => Shown::Failed(error),
             (_, Some(manifest)) => Shown::Release(manifest),
-            _ if self.checking() => Shown::Checking,
             (Some(Ok(_)), None) => Shown::Latest,
             (None, None) => Shown::Checking,
         }
@@ -105,6 +104,10 @@ impl AppUpdate {
     /// Whether the dialog has anything to show without starting a check.
     pub fn has_result(&self) -> bool {
         self.available.is_some() || self.checking() || self.last_check.is_some()
+    }
+
+    fn has_successful_check(&self) -> bool {
+        self.last_check.as_ref().is_some_and(|checked| checked.result.is_ok())
     }
 
     /// Opening the release itself shows it rather than an earlier check's failure.
@@ -176,15 +179,17 @@ impl Model {
         cx.background_executor().spawn(async { install::clear_downloads() }).detach();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(FIRST_CHECK).await;
+            let mut first_tick = true;
             loop {
                 let alive = this.update(cx, |m, cx| {
-                    if m.settings.auto_check_updates {
+                    if m.settings.auto_check_updates && (!first_tick || !m.app_update.has_successful_check()) {
                         m.check_update(false, cx);
                     }
                 });
                 if alive.is_err() {
                     return;
                 }
+                first_tick = false;
                 cx.background_executor().timer(CHECK_INTERVAL).await;
             }
         })
@@ -487,8 +492,31 @@ mod tests {
             assert!(matches!(update.shown(), Shown::Latest));
             // A background check does not take the result away.
             start_check(update, false);
+            assert!(matches!(update.shown(), Shown::Latest));
             update.finish_check(Err(failure()));
             assert!(matches!(update.shown(), Shown::Latest));
+            start_check(update, true);
+            assert!(matches!(update.shown(), Shown::Checking));
+        });
+    }
+
+    #[test]
+    fn a_successful_result_skips_the_first_automatic_check() {
+        with_update(|update| {
+            start_check(update, true);
+            update.finish_check(Ok(found(&Version::current().to_string())));
+            assert!(update.has_successful_check());
+        });
+    }
+
+    #[test]
+    fn the_first_automatic_check_is_due_without_a_successful_result() {
+        with_update(|update| {
+            assert!(!update.has_successful_check());
+
+            start_check(update, true);
+            update.finish_check(Err(failure()));
+            assert!(!update.has_successful_check());
         });
     }
 
