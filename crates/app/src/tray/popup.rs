@@ -27,6 +27,7 @@ const CHOICE_ROW: f32 = 36.;
 const SEPARATOR: f32 = 9.;
 const STATUS: f32 = 36.;
 const FIGURES: f32 = 54.;
+const FIGURES_GAP: f32 = 6.;
 const ICON: f32 = 16.;
 const TEXT_SIZE: f32 = 13.;
 const VALUE_SIZE: f32 = 12.;
@@ -92,7 +93,7 @@ impl Anchor {
     }
 
     fn layout(&self, entries: &[Entry]) -> spec::Cascade {
-        spec::cascade(self.pointer, (WIDTH, rows_height(entries)), (SUBMENU_WIDTH, tallest_submenu(entries)), MARGIN, self.area)
+        spec::cascade(self.pointer, (WIDTH, rows_height(entries, self.scale)), (SUBMENU_WIDTH, tallest_submenu(entries, self.scale)), MARGIN, self.area)
     }
 
     fn physical(&self, rect: spec::Rect) -> (i32, i32, i32, i32) {
@@ -101,28 +102,49 @@ impl Anchor {
     }
 }
 
-fn entry_height(entry: &Entry) -> f32 {
+// GPUI snaps every explicit length to device pixels, halves toward zero, before layout; the
+// heights below are as laid out, so their sums match the rows at any scale.
+fn snap(length: f32, scale: f32) -> f32 {
+    ((length * scale) - 0.5).ceil() / scale
+}
+
+fn entry_height(entry: &Entry, scale: f32) -> f32 {
     match entry {
-        Entry::Separator => SEPARATOR,
-        Entry::Header(header) => STATUS + if header.stats.is_some() { FIGURES } else { 0. },
-        Entry::Choice(_) => CHOICE_ROW,
-        Entry::Item(_) | Entry::Switch(_) | Entry::Submenu(_) => ROW,
+        Entry::Separator => snap(SEPARATOR, scale),
+        Entry::Header(header) => {
+            snap(STATUS, scale) + if header.stats.is_some() { snap(FIGURES - FIGURES_GAP, scale) + snap(FIGURES_GAP, scale) } else { 0. }
+        }
+        Entry::Choice(_) => snap(CHOICE_ROW, scale),
+        Entry::Item(_) | Entry::Switch(_) | Entry::Submenu(_) => snap(ROW, scale),
     }
 }
 
-fn rows_height(entries: &[Entry]) -> f32 {
-    entries.iter().map(entry_height).sum::<f32>() + 2. * (PADDING + BORDER)
+fn rows_height(entries: &[Entry], scale: f32) -> f32 {
+    entries.iter().map(|entry| entry_height(entry, scale)).sum::<f32>() + 2. * (snap(PADDING, scale) + snap(BORDER, scale))
 }
 
-fn submenu_height(submenu: &Submenu) -> f32 {
-    rows_height(&submenu.entries).min(SUBMENU_HEIGHT)
+fn submenu_height(submenu: &Submenu, scale: f32) -> f32 {
+    rows_height(&submenu.entries, scale).min(snap(SUBMENU_HEIGHT, scale))
 }
 
-fn tallest_submenu(entries: &[Entry]) -> f32 {
+// The scroll offset nearest `offset` that shows `entries[index]` whole, `margin` clear of the
+// edges, in a panel `height` tall.
+fn reveal(entries: &[Entry], index: usize, height: f32, offset: f32, margin: f32, scale: f32) -> f32 {
+    let top = snap(PADDING, scale) + entries[..index].iter().map(|entry| entry_height(entry, scale)).sum::<f32>();
+    let bottom = top + entry_height(&entries[index], scale);
+    let viewport = snap(height, scale) - 2. * snap(BORDER, scale);
+    offset.min(top - margin).max(bottom + margin - viewport)
+}
+
+fn checked(entries: &[Entry]) -> Option<usize> {
+    entries.iter().position(|entry| matches!(entry, Entry::Item(item) if item.checked == Some(true)))
+}
+
+fn tallest_submenu(entries: &[Entry], scale: f32) -> f32 {
     entries
         .iter()
         .filter_map(|entry| match entry {
-            Entry::Submenu(submenu) => Some(submenu_height(submenu)),
+            Entry::Submenu(submenu) => Some(submenu_height(submenu, scale)),
             _ => None,
         })
         .fold(0., f32::max)
@@ -173,6 +195,7 @@ struct Popup {
     submenu_rows: Vec<FocusHandle>,
     scroll: ScrollHandle,
     submenu_scroll: ScrollHandle,
+    revealed: Option<FocusHandle>,
     on_parent: bool,
     on_submenu: bool,
     closing: Option<Task<()>>,
@@ -211,6 +234,7 @@ impl Popup {
             submenu_rows: Vec::new(),
             scroll: ScrollHandle::new(),
             submenu_scroll: ScrollHandle::new(),
+            revealed: None,
             on_parent: false,
             on_submenu: false,
             closing: None,
@@ -256,12 +280,59 @@ impl Popup {
     fn open_submenu(&mut self, key: Key, cx: &mut Context<Self>) {
         self.closing = None;
         if self.open.as_ref() != Some(&key) {
+            let offset = match find(&self.entries, &key).map(|index| &self.entries[index]) {
+                Some(Entry::Submenu(submenu)) => checked(&submenu.entries)
+                    .map_or(0., |index| reveal(&submenu.entries, index, self.submenu_panel_height(submenu), 0., snap(PADDING, self.anchor.scale), self.anchor.scale)),
+                _ => 0.,
+            };
             self.open = Some(key);
             self.on_submenu = false;
             self.submenu_rows.clear();
-            self.submenu_scroll.set_offset(point(px(0.), px(0.)));
+            self.submenu_scroll.set_offset(point(px(0.), px(-offset)));
         }
         cx.notify();
+    }
+
+    fn menu_panel_height(&self) -> f32 {
+        rows_height(&self.entries, self.anchor.scale).min(self.layout.window.height - 2. * MARGIN)
+    }
+
+    fn submenu_panel_height(&self, submenu: &Submenu) -> f32 {
+        submenu_height(submenu, self.anchor.scale).min(self.layout.window.height - 2. * MARGIN)
+    }
+
+    fn open_entry(&self) -> Option<&Submenu> {
+        match &self.entries[find(&self.entries, self.open.as_ref()?)?] {
+            Entry::Submenu(submenu) => Some(submenu),
+            _ => None,
+        }
+    }
+
+    // Moving focus (Tab through the root, arrows here) scrolls nothing. A row that takes focus is
+    // brought into view here, before the panels are placed, so the submenu stays beside its row.
+    // Only its hidden part scrolls in: a row focused by a mouse down then stays under the pointer,
+    // which a move between mouse down and up would take off the row and cancel the click. A control
+    // inside a row (a segment) is smaller than the row, so it is revealed only from the keyboard.
+    fn reveal_focus(&mut self, window: &Window, cx: &App) {
+        let keyboard = window.last_input_was_keyboard();
+        let focused = |rows: &[FocusHandle]| rows.iter().position(|row| row.is_focused(window) || (keyboard && row.contains_focused(window, cx)));
+        let target = match focused(&self.rows) {
+            Some(index) => Some((self.rows[index].clone(), &self.scroll, &self.entries[..], index, self.menu_panel_height())),
+            None => self.open_entry().and_then(|submenu| {
+                // Handles still follow the entries before a reload until the submenu renders.
+                let index = focused(&self.submenu_rows[..self.submenu_rows.len().min(submenu.entries.len())])?;
+                Some((self.submenu_rows[index].clone(), &self.submenu_scroll, &submenu.entries[..], index, self.submenu_panel_height(submenu)))
+            }),
+        };
+        let Some((row, scroll, entries, index, height)) = target else {
+            self.revealed = None;
+            return;
+        };
+        if self.revealed.as_ref() != Some(&row) {
+            let offset = reveal(entries, index, height, -f32::from(scroll.offset().y), 0., self.anchor.scale);
+            scroll.set_offset(point(px(0.), px(-offset)));
+            self.revealed = Some(row);
+        }
     }
 
     fn close_submenu(&mut self, cx: &mut Context<Self>) {
@@ -312,9 +383,10 @@ impl Popup {
 }
 
 impl Render for Popup {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         handles(&mut self.rows, self.entries.len(), cx);
+        self.reveal_focus(window, cx);
         let content = self.layout.window.height - 2. * MARGIN;
         let (left, top) = self.layout.menu;
         let rows: Vec<AnyElement> = self.entries.iter().enumerate().map(|(index, entry)| self.row(index, entry, &theme, cx)).collect();
@@ -324,16 +396,21 @@ impl Render for Popup {
             .left(px(left))
             .top(px(top))
             .w(px(WIDTH))
-            .h(px(rows_height(&self.entries).min(content)))
+            .h(px(self.menu_panel_height()))
             .child(v_flex().id("tray-rows").size_full().p(px(PADDING)).overflow_y_scroll().track_scroll(&self.scroll).children(rows));
         let mut submenu = None;
         if let Some(index) = self.open.as_ref().and_then(|open| find(&self.entries, open))
             && let Entry::Submenu(open) = &self.entries[index]
         {
             handles(&mut self.submenu_rows, open.entries.len(), cx);
-            let height = submenu_height(open).min(content);
-            let preceding: f32 = self.entries[..index].iter().map(entry_height).sum();
-            let row_top = top + BORDER + PADDING + preceding + f32::from(self.scroll.offset().y);
+            let height = self.submenu_panel_height(open);
+            let scale = self.anchor.scale;
+            let preceding: f32 = self.entries[..index].iter().map(|entry| entry_height(entry, scale)).sum();
+            // GPUI clamps the offset only while painting, after a wheel past an end or a reload that
+            // shortens the menu.
+            let max = (rows_height(&self.entries, scale) - snap(self.menu_panel_height(), scale)).max(0.);
+            let offset = f32::from(self.scroll.offset().y).clamp(-max, 0.);
+            let row_top = top + snap(BORDER, scale) + snap(PADDING, scale) + preceding + offset;
             let y = row_top.min(MARGIN + content - height).max(MARGIN);
             let x = match self.layout.side {
                 Side::Right => left + WIDTH,
@@ -608,8 +685,8 @@ fn header_card(header: &Header, model: &Entity<Model>, theme: &Theme) -> Statefu
     let figures = header.stats.as_ref().map(|stats| {
         h_flex()
             .mx_1()
-            .mb(px(6.))
-            .h(px(FIGURES - 6.))
+            .mb(px(FIGURES_GAP))
+            .h(px(FIGURES - FIGURES_GAP))
             .px_2p5()
             .gap_1p5()
             .rounded(px(6.))
@@ -713,5 +790,95 @@ mod win {
         let extra_height = (frame.bottom - frame.top) - (client.bottom - client.top);
         let (left, top) = (origin.x - frame.left, origin.y - frame.top);
         unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), x - left, y - top, width + extra_width, height + extra_height, SWP_NOZORDER | SWP_NOACTIVATE) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group(members: usize, selected: Option<usize>) -> Vec<Entry> {
+        let item = |label: String, checked: Option<bool>| Entry::Item(Item { label, icon: None, delay: None, badge: None, enabled: true, checked, action: None });
+        let mut entries = vec![item("测速".into(), None), Entry::Separator];
+        entries.extend((0..members).map(|i| item(format!("node {i}"), Some(selected == Some(i)))));
+        entries
+    }
+
+    // Member `member` of `group`, padding below included, ends here in logical pixels.
+    fn end(member: usize) -> f32 {
+        PADDING + ROW + SEPARATOR + ROW * (member + 1) as f32 + PADDING
+    }
+
+    const VIEWPORT: f32 = SUBMENU_HEIGHT - 2. * BORDER;
+
+    #[test]
+    fn the_checked_member_is_found() {
+        assert_eq!(checked(&group(30, Some(24))), Some(26));
+        assert_eq!(checked(&group(30, None)), None);
+    }
+
+    #[test]
+    fn a_member_in_view_keeps_the_offset() {
+        let entries = group(30, None);
+        assert_eq!(reveal(&entries, 2 + 10, SUBMENU_HEIGHT, 0., PADDING, 1.), 0.);
+        assert_eq!(reveal(&entries, 2 + 20, SUBMENU_HEIGHT, 300., PADDING, 1.), 300.);
+    }
+
+    #[test]
+    fn a_member_below_the_view_ends_at_the_bottom_edge() {
+        let entries = group(30, None);
+        assert_eq!(reveal(&entries, 2 + 11, SUBMENU_HEIGHT, 0., PADDING, 1.), end(11) - VIEWPORT);
+        let last = reveal(&entries, 2 + 29, SUBMENU_HEIGHT, 0., PADDING, 1.);
+        assert_eq!(last, rows_height(&entries, 1.) - 2. * BORDER - VIEWPORT);
+        assert_eq!(reveal(&entries, 2 + 11, 200., 0., PADDING, 1.), end(11) - (200. - 2. * BORDER));
+    }
+
+    #[test]
+    fn a_member_above_the_view_starts_at_the_top_edge() {
+        let entries = group(30, None);
+        assert_eq!(reveal(&entries, 0, SUBMENU_HEIGHT, 549., PADDING, 1.), 0.);
+        assert_eq!(reveal(&entries, 2 + 5, SUBMENU_HEIGHT, 549., PADDING, 1.), ROW + SEPARATOR + ROW * 5.);
+    }
+
+    #[test]
+    fn without_a_margin_only_the_hidden_part_scrolls_in() {
+        let entries = group(30, None);
+        // The 12th member spans 373..403; 10 px of it are above a view from 383.
+        assert_eq!(reveal(&entries, 2 + 11, SUBMENU_HEIGHT, 383., 0., 1.), 373.);
+        // 5 px of it are below a view from 0, which ends at 398.
+        assert_eq!(reveal(&entries, 2 + 11, SUBMENU_HEIGHT, 0., 0., 1.), 5.);
+        // Fully in view, inside the padding band: nothing moves.
+        assert_eq!(reveal(&entries, 0, SUBMENU_HEIGHT, 2., 0., 1.), 2.);
+    }
+
+    #[test]
+    fn lengths_snap_like_gpui() {
+        let device = |length: f32, scale: f32| (snap(length, scale) * scale * 1000.).round() / 1000.;
+        assert_eq!(device(30., 1.25), 37.);
+        assert_eq!(device(9., 1.75), 16.);
+        assert_eq!(device(9., 1.25), 11.);
+        assert_eq!(device(30., 2.), 60.);
+    }
+
+    #[test]
+    fn the_header_is_as_tall_as_its_parts_laid_out() {
+        let header = |stats| Entry::Header(Header { status: String::new(), health: app_state::helper::Health::Running, version: None, stats, action: Action::ShowWindow });
+        let scale = 134. / 96.;
+        // Status 50 (50.25), figures 67 (67.0), gap 8 (8.375): 125, where the whole 90 would be 126.
+        assert_eq!((entry_height(&header(Some(Vec::new())), scale) * scale * 1000.).round() / 1000., 125.);
+        assert_eq!((entry_height(&header(None), scale) * scale * 1000.).round() / 1000., 50.);
+    }
+
+    #[test]
+    fn the_offset_follows_the_rows_as_laid_out_in_device_pixels() {
+        let entries = group(30, None);
+        let device = |offset: f32, scale: f32| (offset * scale * 1000.).round() / 1000.;
+        // 133%: padding 5, rows 40 (39.9), separator 12 (11.97); the 12th member and the padding
+        // end at 542 in a 530 tall viewport (532 less two 1 px borders). Logical heights: 11.97.
+        assert_eq!(device(reveal(&entries, 2 + 11, SUBMENU_HEIGHT, 0., snap(PADDING, 1.33), 1.33), 1.33), 12.);
+        // 125%: rows 37 (37.5), separator 11 (11.25), padding 5; the 12th member ends at 502 in a
+        // 498 tall viewport, the 13th at 539. Logical heights: 11.25 and 48.75.
+        assert_eq!(device(reveal(&entries, 2 + 11, SUBMENU_HEIGHT, 0., snap(PADDING, 1.25), 1.25), 1.25), 4.);
+        assert_eq!(device(reveal(&entries, 2 + 12, SUBMENU_HEIGHT, 0., snap(PADDING, 1.25), 1.25), 1.25), 41.);
     }
 }
