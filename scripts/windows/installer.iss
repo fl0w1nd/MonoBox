@@ -54,8 +54,21 @@ OutputBaseFilename=MonoBox-{#AppVersion}-windows-{#Arch}-setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+ShowLanguageDialog=auto
 UninstallDisplayIcon={app}\monobox.exe
 UninstallDisplayName=MonoBox
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
+
+[CustomMessages]
+english.HelperInstalling=Installing MonoBox Helper...
+english.HelperFailed=monobox-helper.exe %1 failed. %2
+english.PurgeData=Delete the profiles, settings, state and logs of MonoBox?
+chinesesimplified.HelperInstalling=正在安装 MonoBox Helper…
+chinesesimplified.HelperFailed=monobox-helper.exe %1 失败。%2
+chinesesimplified.PurgeData=删除 MonoBox 的配置、设置、状态与日志？
 
 [InstallDelete]
 ; Shipped only with some versions; upgrade copies whatever the helper directory holds.
@@ -159,7 +172,7 @@ end;
 
 procedure HelperFailedMessage(Parameters: String);
 begin
-  MsgBox(Format('monobox-helper.exe %s failed. %s', [Parameters, ExpandConstant('{commonappdata}\monobox\logs\install.log')]), mbError, MB_OK);
+  MsgBox(FmtMessage(CustomMessage('HelperFailed'), [Parameters, ExpandConstant('{commonappdata}\monobox\logs\install.log')]), mbError, MB_OK);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -170,7 +183,7 @@ var
 begin
   if CurStep <> ssPostInstall then
     Exit;
-  WizardForm.StatusLabel.Caption := 'Installing MonoBox Helper...';
+  WizardForm.StatusLabel.Caption := CustomMessage('HelperInstalling');
   Parameters := 'upgrade';
   ShellWindow := GetShellWindow;
   DesktopPid := 0;
@@ -232,7 +245,7 @@ begin
   if CurUninstallStep <> usUninstall then
     Exit;
   Purge := not UninstallSilent and
-    (MsgBox('Delete the profiles, settings, state and logs of MonoBox?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES);
+    (MsgBox(CustomMessage('PurgeData'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES);
   if not GuiClosed(UninstallSilent, SetupMessage(msgUninstallAppRunningError)) then
     Abort;
   Parameters := 'uninstall';
