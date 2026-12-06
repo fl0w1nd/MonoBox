@@ -125,14 +125,16 @@ fn tun_address(model: &Entity<Model>, window: &mut Window, cx: &mut Context<Main
     };
     let value = read(model.read(cx));
     let state = cx.new(|cx| InputState::new(window, cx).placeholder(example).default_value(value));
-    cx.subscribe_in(&state, window, move |this, state, event: &InputEvent, window, cx| {
-        if let InputEvent::Blur | InputEvent::PressEnter { .. } = event {
+    cx.subscribe_in(&state, window, move |this, state, event: &InputEvent, window, cx| match event {
+        InputEvent::Change if locked(&this.model, cx) => set_text(state, read(this.model.read(cx)), window, cx),
+        InputEvent::Change => {
             let mut changed = this.model.read(cx).overrides().tun.clone();
             if profiles::set_tun_address(&mut changed, family, &state.read(cx).value()) {
                 save(&this.model, |o| o.tun = changed, cx);
             }
-            set_text(state, read(this.model.read(cx)), window, cx);
         }
+        InputEvent::Blur | InputEvent::PressEnter { .. } => set_text(state, read(this.model.read(cx)), window, cx),
+        InputEvent::Focus => {}
     })
     .detach();
     state
@@ -142,14 +144,16 @@ fn tun_exclude(model: &Entity<Model>, window: &mut Window, cx: &mut Context<Main
     let read = |m: &Model| m.overrides().tun.route_exclude_address.join(", ");
     let value = read(model.read(cx));
     let state = cx.new(|cx| InputState::new(window, cx).placeholder("例如：192.168.0.0/16, 10.0.0.0/8").default_value(value));
-    cx.subscribe_in(&state, window, move |this, state, event: &InputEvent, window, cx| {
-        if let InputEvent::Blur | InputEvent::PressEnter { .. } = event {
+    cx.subscribe_in(&state, window, move |this, state, event: &InputEvent, window, cx| match event {
+        InputEvent::Change if locked(&this.model, cx) => revert(state, read, this, window, cx),
+        InputEvent::Change => {
             let prefixes = list(&state.read(cx).value());
             if prefixes.iter().all(|p| profiles::is_prefix(p)) {
                 save(&this.model, |o| o.tun.route_exclude_address = prefixes, cx);
             }
-            set_text(state, read(this.model.read(cx)), window, cx);
         }
+        InputEvent::Blur | InputEvent::PressEnter { .. } => revert(state, read, this, window, cx),
+        InputEvent::Focus => {}
     })
     .detach();
     state
