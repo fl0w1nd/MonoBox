@@ -339,21 +339,31 @@ async fn a_switch_on_brings_the_core_up_with_fresh_credentials() {
 #[tokio::test(start_paused = true)]
 async fn the_running_core_carries_the_config_it_was_started_from_and_runs() {
     let h = Harness::new();
-    let first = run("ok");
+    let first = with(
+        r#"{"outbounds":[{"type":"direct","tag":"ok"}],"services":[{"type":"api","dashboard":true}]}"#.into(),
+        prefer(PORT),
+    );
     let running = h.apply(proxy_on(first.clone())).await.unwrap();
     assert_eq!(&*core(&running).config_json, first.config_json);
     assert_eq!(&*core(&running).runtime_json, h.fake.runtime_config_of(core(&running).pid));
+    assert!(core(&running).endpoint.web_dashboard);
 
     // A replacement under check leaves the running process, and its configs, in the status.
     h.handle.apply(config(run("slow-check"))).await.unwrap();
     let checking = h.wait_state(|s| *s == CoreState::CheckingConfig).await;
     assert_eq!(core(&checking).config_json, core(&running).config_json);
     assert_eq!(core(&checking).runtime_json, core(&running).runtime_json);
+    assert!(core(&checking).endpoint.web_dashboard);
 
     let replaced = h.settled().await;
     assert_eq!(&*core(&replaced).config_json, profile("slow-check"));
     assert_eq!(&*core(&replaced).runtime_json, h.fake.runtime_config_of(core(&replaced).pid));
     assert_ne!(core(&replaced).runtime_json, core(&running).runtime_json);
+    assert!(!core(&replaced).endpoint.web_dashboard);
+
+    let running = h.apply(config(first)).await.unwrap();
+    assert!(core(&running).endpoint.web_dashboard);
+    assert!(h.apply(off()).await.unwrap().running.is_none());
 }
 
 #[tokio::test(start_paused = true)]

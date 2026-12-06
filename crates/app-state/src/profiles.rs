@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-pub use singbox_config::{ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, DnsMode, Overrides, TunOverrides, is_prefix};
+pub use singbox_config::{ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, DnsMode, Overrides, TunOverrides, is_prefix, is_web_dashboard_url};
 use lifecycle::state_file::SaveError;
 use singbox_config::Config;
 
@@ -260,6 +260,8 @@ mod lenient {
             allow_lan: f.get("allow_lan", d.allow_lan),
             allow_origin: f.get("allow_origin", d.allow_origin),
             allow_private_network: f.get("allow_private_network", d.allow_private_network),
+            web_dashboard: f.get("web_dashboard", d.web_dashboard),
+            web_dashboard_url: f.get("web_dashboard_url", d.web_dashboard_url),
         }
     }
 
@@ -1544,7 +1546,9 @@ mod tests {
       "secret": "0123456789abcdef0123456789abcdef0123456789abcdef",
       "allow_lan": true,
       "allow_origin": ["https://dashboard.example"],
-      "allow_private_network": true
+      "allow_private_network": true,
+      "web_dashboard": true,
+      "web_dashboard_url": "http://dashboard.example/download.zip"
     },
     "tun": {
       "address": ["172.20.0.1/30"],

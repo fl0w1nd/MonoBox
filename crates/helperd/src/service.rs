@@ -182,7 +182,11 @@ fn to_proto(status: &supervisor::Status) -> proto::Status {
         state: state.into(),
         invocation_id: status.invocation_id,
         switch_request_count: status.switch_request_count,
-        api: running.map(|r| proto::ApiEndpoint { port: r.endpoint.port.into(), secret: r.endpoint.secret.clone() }),
+        api: running.map(|r| proto::ApiEndpoint {
+            port: r.endpoint.port.into(),
+            secret: r.endpoint.secret.clone(),
+            web_dashboard: r.endpoint.web_dashboard,
+        }),
         core_version: running.map(|r| r.core_version.clone()).unwrap_or_default(),
         pid: running.map_or(0, |r| r.pid),
         profile_id: running.map(|r| r.profile_id.clone()).unwrap_or_default(),

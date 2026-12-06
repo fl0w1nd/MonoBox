@@ -27,6 +27,7 @@ pub struct Report {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts {
     pub tun: Option<TunFacts>,
+    pub web_dashboard: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +82,9 @@ pub enum ApiChange {
     RemovedAllowOrigin,
     EnabledAllowPrivateNetwork,
     RemovedAllowPrivateNetwork,
+    ReplacedDashboard(Value),
+    EnabledDashboard,
+    ReplacedDashboardDownloadUrl(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +113,11 @@ impl std::fmt::Display for Rewrite {
                 ApiChange::RemovedAllowOrigin => write!(f, "remove /services/{service}/access_control_allow_origin"),
                 ApiChange::EnabledAllowPrivateNetwork => write!(f, "replace /services/{service}/access_control_allow_private_network true"),
                 ApiChange::RemovedAllowPrivateNetwork => write!(f, "remove /services/{service}/access_control_allow_private_network"),
+                ApiChange::ReplacedDashboard(value) => write!(f, "replace /services/{service}/dashboard {value}"),
+                ApiChange::EnabledDashboard => write!(f, "replace /services/{service}/dashboard/enabled true"),
+                ApiChange::ReplacedDashboardDownloadUrl(url) => {
+                    write!(f, "replace /services/{service}/dashboard/download_url {}", Value::from(url.as_str()))
+                }
             },
             Self::RemovedTun { inbound } => write!(f, "remove /inbounds/{inbound}"),
             Self::TunField { inbound, change } => match change {

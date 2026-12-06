@@ -1231,6 +1231,7 @@ mod tests {
         let api = helper_proto::ApiEndpoint {
             port: 9090,
             secret: "secret".into(),
+            web_dashboard: false,
         };
         for state in [
             CoreState::Running,
@@ -1270,6 +1271,7 @@ mod tests {
             Some(helper_proto::ApiEndpoint {
                 port: 9090,
                 secret: "secret".into(),
+                web_dashboard: false,
             }),
         );
         for field in 0..4 {

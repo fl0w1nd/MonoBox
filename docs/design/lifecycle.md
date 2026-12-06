@@ -28,7 +28,7 @@
 | `Stopping` | 正在停止进程 |
 | `Failed` | 启动失败，或运行中的核心自行退出；不自动重启，尝试启动、`ResetFailed` 或保存两个开关皆关时离开 |
 
-`Status` 除状态外报告：开关（`desired_switches`）、开关的保存次数（`switch_request_count`）、进程代号（`invocation_id`，每次创建进程前加 1，创建失败也计入）、核心 API 端点（`api`）、运行事实（实际覆写、tun 事实、核心版本、进程号、配置标识 `profile_id`）、上次退出与错误（`last_exit`、`last_error`、`failure_reason`）。端点与运行事实属于已就绪的进程：进入 `Running` 时一并发布，没有进程时一并清除；替换中旧进程仍在运行时保留旧进程的值。`failure_reason` 区分配置无效、配置校验失败、启动失败与就绪后意外退出。`last_error` 与 `failure_reason` 只在 `Failed` 时有值；启动失败时 `last_error`、`last_exit` 描述这次启动。尝试启动（进入 `CheckingConfig`）、`ResetFailed`、保存两个开关皆关（两个开关皆关的 `Apply`、`StopCore`、清空工作目录）清除 `Failed` 与全部错误；启动随后被打断时结算为 `Running`（旧进程仍在运行）或 `Stopped`，不恢复之前的失败。
+`Status` 除状态外报告：开关（`desired_switches`）、开关的保存次数（`switch_request_count`）、进程代号（`invocation_id`，每次创建进程前加 1，创建失败也计入）、核心 API 端点（`api`，含 Web 面板启用状态）、运行事实（实际覆写、tun 事实、核心版本、进程号、配置标识 `profile_id`）、上次退出与错误（`last_exit`、`last_error`、`failure_reason`）。端点与运行事实属于已就绪的进程：进入 `Running` 时一并发布，没有进程时一并清除；替换中旧进程仍在运行时保留旧进程的值。`failure_reason` 区分配置无效、配置校验失败、启动失败与就绪后意外退出。`last_error` 与 `failure_reason` 只在 `Failed` 时有值；启动失败时 `last_error`、`last_exit` 描述这次启动。尝试启动（进入 `CheckingConfig`）、`ResetFailed`、保存两个开关皆关（两个开关皆关的 `Apply`、`StopCore`、清空工作目录）清除 `Failed` 与全部错误；启动随后被打断时结算为 `Running`（旧进程仍在运行）或 `Stopped`，不恢复之前的失败。
 
 ## 开关
 

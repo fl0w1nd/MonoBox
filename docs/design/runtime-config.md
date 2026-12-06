@@ -10,7 +10,7 @@ helperd 不直接运行用户的配置，而是运行由 `rewrite::apply`（`cra
 
 | 对象 | 规则 |
 |---|---|
-| `api` 服务 | 第一个 `api` 服务的监听地址、端口、secret 与访问控制写入 GUI 的覆写值，删除 `tls`；没有时追加一个 |
+| `api` 服务 | 第一个 `api` 服务的监听地址、端口、secret 与访问控制写入 GUI 的覆写值，删除 `tls`；没有时追加一个。Web 面板开关开启时启用该服务的 `dashboard`，保留其余字段，设置的下载地址非空时覆盖 `download_url`；开关关闭时保留 `dashboard` 原样。运行中的面板启用状态随 [`Status.api`](lifecycle.md#状态) 发布 |
 | 系统代理入站 | 追加一个 `mixed` 入站，监听 `127.0.0.1`（允许局域网时 `0.0.0.0`）与分配的端口；系统代理指向它 |
 | 其余入站 | 删除 `set_system_proxy` |
 | tun 入站 | 见[tun 入站](#tun-入站) |

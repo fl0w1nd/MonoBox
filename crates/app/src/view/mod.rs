@@ -665,7 +665,43 @@ impl MainView {
             })
     }
 
-    fn page_header(&self, page: Page, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {
+    fn confirm_web_dashboard(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        let model = self.model.clone();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let view = view.clone();
+            let model = model.clone();
+            dialog
+                .title("是否打开 Web 面板？")
+                .w(px(440.))
+                .margin_top(widgets::centered_top(window, widgets::ALERT_HEIGHT))
+                .entrance(DialogEntrance::FadeSlide)
+                .close_button(true)
+                .overlay_closable(true)
+                .keyboard(true)
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap_2()
+                        .child(widgets::action_button("web-dashboard-settings", cx).label("查看设置").on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            let _ = view.update(cx, |this, cx| {
+                                this.page_scroll[Page::Network as usize].scroll_to_bottom();
+                                this.show_page(Page::Network, window, cx);
+                            });
+                        }))
+                        .child(widgets::primary_button("web-dashboard-open").label("确定").on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            if let Some(url) = model.read(cx).web_dashboard_url() {
+                                cx.open_url(&url);
+                            }
+                        })),
+                )
+        });
+    }
+
+    fn page_header(&self, page: Page, m: &Model, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let on = m.system_proxy_on();
         let proxy_problems = m.events.problems(Switch::SystemProxy);
         let proxy_tone = match m.system_proxy_status() {
@@ -735,9 +771,16 @@ impl MainView {
             .active(move |s| s.bg(t_active))
             .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_tun(!tun_on, cx)));
 
+        let show_dashboard = page == Page::Overview && m.web_dashboard_url().is_some();
         h_flex()
             .gap_2()
             .child(div().flex_1().min_w_0().truncate().text_2xl().font_weight(FontWeight::BOLD).child(self.title(page, m, cx)))
+            .when(show_dashboard, |el| {
+                el.child(widgets::action_button("web-dashboard", cx)
+                    .icon(Icon::new(AppIcon::ExternalLink))
+                    .label("Web 面板")
+                    .on_click(cx.listener(|this, _, window, cx| this.confirm_web_dashboard(window, cx))))
+            })
             .children(connected.then_some(tun_pill))
             .children(show_proxy.then_some(proxy_pill))
     }

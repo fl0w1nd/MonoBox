@@ -12,7 +12,7 @@ use super::MainView;
 use super::picker::{self, Picker, PickerItem};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    TactileSwitch, action_button, copy, copy_button, copy_icon, inbound_color, recessed_border, section_header, setting_card,
+    TactileSwitch, action_button, compact_button, copy, copy_button, copy_icon, inbound_color, recessed_border, section_header, setting_card,
     setting_row, sky_color, text_input, up_color,
 };
 use crate::assets::AppIcon;
@@ -35,6 +35,7 @@ pub struct Inputs {
     api_port: Entity<InputState>,
     api_secret: Entity<InputState>,
     api_origin: Entity<InputState>,
+    api_web_dashboard_url: Entity<InputState>,
     tun_ipv4: Entity<InputState>,
     tun_ipv6: Entity<InputState>,
     tun_exclude: Entity<InputState>,
@@ -68,6 +69,22 @@ impl Inputs {
                     true
                 },
                 "例如：https://example.com",
+            ),
+            api_web_dashboard_url: field(
+                model,
+                window,
+                cx,
+                |m| m.overrides().api.web_dashboard_url.clone(),
+                |_| true,
+                |text, o| {
+                    let url = text.trim();
+                    if !profiles::is_web_dashboard_url(url) {
+                        return false;
+                    }
+                    o.api.web_dashboard_url = url.to_owned();
+                    true
+                },
+                "默认",
             ),
             tun_ipv4: tun_address(model, window, cx, Family::V4),
             tun_ipv6: tun_address(model, window, cx, Family::V6),
@@ -361,6 +378,18 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
     let port = endpoint.map_or_else(|| m.preferred_api_port(), |e| e.port as u16);
     let lan = running.map_or(o.api.allow_lan, |r| r.api_allow_lan);
     let lan_ips = if lan { m.lan_addresses() } else { Vec::new() };
+    let web_dashboard = m.web_dashboard_url().map(|_| {
+        let model = model.clone();
+        compact_button("api-web-dashboard", cx)
+            .icon(Icon::new(AppIcon::ExternalLink))
+            .label("Web 面板")
+            .on_click(move |_, _, cx| {
+                if let Some(url) = model.read(cx).web_dashboard_url() {
+                    cx.open_url(&url);
+                }
+            })
+            .into_any_element()
+    });
     let regenerate = {
         let (model, secret) = (model.clone(), inputs.api_secret.clone());
         action_button("new-secret", cx)
@@ -405,7 +434,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         .id("api")
         .role(Role::Group)
         .aria_label("API")
-        .child(section_header(AppIcon::Key, up_color(), "API", None))
+        .child(section_header(AppIcon::Key, up_color(), "API", web_dashboard))
         .child(setting_row("地址", addresses("api-address", "http://", port, &lan_ips, theme, cx), theme))
         .child(setting(
             "端口",
@@ -447,6 +476,30 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
                 m,
             ),
             running.filter(|r| r.api_allow_private_network != o.api.allow_private_network).map(|r| on_off(r.api_allow_private_network)),
+            theme,
+        ))
+        .child(setting(
+            "Web 面板",
+            lockable("api-web-dashboard-lock", switch("api-web-dashboard-switch", "API Web 面板", o.api.web_dashboard, m, model, |o, on| o.api.web_dashboard = on), m),
+            running.filter(|r| r.api_web_dashboard != o.api.web_dashboard).map(|r| on_off(r.api_web_dashboard)),
+            theme,
+        ))
+        .child(setting(
+            "Web 面板下载地址",
+            lockable(
+                "api-web-dashboard-url-lock",
+                div().w(px(CONTROL_WIDTH)).child(
+                    text_input(&inputs.api_web_dashboard_url, cx)
+                        .disabled(m.is_starting_or_running())
+                        .aria_label("API Web 面板下载地址")
+                        .font_family(theme.mono_font_family.clone())
+                        .text_xs(),
+                ),
+                m,
+            ),
+            running.filter(|r| r.api_web_dashboard_url != o.api.web_dashboard_url).map(|r| {
+                if r.api_web_dashboard_url.is_empty() { "默认".into() } else { r.api_web_dashboard_url.clone() }
+            }),
             theme,
         ))
 }

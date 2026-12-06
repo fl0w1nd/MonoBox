@@ -104,6 +104,10 @@ message Overrides {
   repeated string api_allow_origin = 6;
   bool api_allow_private_network = 7;
   TunOverrides tun = 8;
+  // Enable the dashboard. False: keep the profile's dashboard setting.
+  bool api_web_dashboard = 9;
+  // Empty: keep the profile's download URL or use the core's default.
+  string api_web_dashboard_url = 10;
 }
 
 // The profile's first tun inbound, or one helperd adds.
@@ -219,6 +223,8 @@ message TunStatus {
 message ApiEndpoint {
   uint32 port = 1;
   string secret = 2;
+  // The API also serves the web dashboard at /dashboard/.
+  bool web_dashboard = 3;
 }
 
 message ExitInfo {

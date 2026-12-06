@@ -24,6 +24,8 @@ pub struct ApiOverrides {
     pub allow_lan: bool,
     pub allow_origin: Vec<String>,
     pub allow_private_network: bool,
+    pub web_dashboard: bool,
+    pub web_dashboard_url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +81,17 @@ pub fn is_prefix(text: &str) -> bool {
     let Some((address, length)) = text.split_once('/') else { return false };
     let (Ok(address), Ok(length)) = (address.parse::<IpAddr>(), length.parse::<u8>()) else { return false };
     length <= if address.is_ipv4() { 32 } else { 128 }
+}
+
+pub fn is_web_dashboard_url(text: &str) -> bool {
+    if text.is_empty() {
+        return true;
+    }
+    let Some((_, rest)) = text.split_once("://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    // The URL parser can recover a missing authority; Go's HTTP client uses the original text.
+    text == text.trim() && !authority.is_empty() && !authority.contains(['\\', '\t', '\n', '\r'])
+        && url::Url::parse(text).is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
 }
 
 #[cfg(test)]

@@ -391,6 +391,11 @@ impl Model {
         self.status()?.api.as_ref()
     }
 
+    pub fn web_dashboard_url(&self) -> Option<String> {
+        let api = self.running_api()?;
+        api.web_dashboard.then(|| format!("http://127.0.0.1:{}/dashboard/", api.port))
+    }
+
     pub fn proxy_port(&self) -> u16 {
         self.running_overrides().map_or_else(|| self.preferred_proxy_port(), |o| o.proxy_port as u16)
     }

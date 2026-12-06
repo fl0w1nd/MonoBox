@@ -132,6 +132,9 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
+    let dashboard = dir.path().join("dashboard");
+    std::fs::create_dir(&dashboard).unwrap();
+    std::fs::write(dashboard.join("index.html"), "Web dashboard").unwrap();
     let socket = dir.path().join("helperd.sock");
     let (store, core) = serve(dir.path(), &socket, uid(), binary);
     let mode = std::fs::metadata(&socket).map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o777).unwrap();
@@ -151,7 +154,14 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     // the proxy inbound helperd added listens on the preferred port, next to the profile's own.
     // The API port and secret asked for are the endpoint's, and not repeated in the overrides.
     let [own, preferred, api_port] = free_ports();
-    let overrides = proto::Overrides { proxy_port: preferred.into(), api_port: api_port.into(), api_secret: "secret-asked-for".into(), ..Default::default() };
+    let overrides = proto::Overrides {
+        proxy_port: preferred.into(),
+        api_port: api_port.into(),
+        api_secret: "secret-asked-for".into(),
+        api_web_dashboard: true,
+        api_web_dashboard_url: "https://dashboard.example/download.zip".into(),
+        ..Default::default()
+    };
     let status = apply(&mut client, proxy_on(profile(own), overrides.clone())).await;
     assert_eq!(status.state(), CoreState::Running);
     assert_eq!(status.desired_switches, Some(proto::Switches { system_proxy: true, tun: false }));
@@ -160,8 +170,11 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     assert!(TcpListener::bind(("127.0.0.1", preferred)).is_err(), "the core listens on the proxy port");
     let api = status.api.clone().unwrap();
     assert_eq!((api.port, api.secret.as_str()), (u32::from(api_port), "secret-asked-for"));
+    assert!(api.web_dashboard);
     let running = status.overrides.as_ref().unwrap();
     assert_eq!((running.api_port, running.api_secret.as_str()), (0, ""));
+    assert!(running.api_web_dashboard);
+    assert_eq!(running.api_web_dashboard_url, overrides.api_web_dashboard_url);
     let version = core_client::version(api.port as u16, &api.secret, Duration::from_secs(1)).await.unwrap();
     assert_eq!(version.version, status.core_version);
 
@@ -225,6 +238,7 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     // Both switches off stop the core, which restores it first.
     let stopped = apply(&mut client, both_off()).await;
     assert_eq!(stopped.state(), CoreState::Stopped);
+    assert!(stopped.api.is_none());
     assert_eq!(stopped.desired_switches, Some(proto::Switches::default()));
     assert_eq!(stopped.profile_id, "", "no process, no profile");
     let error = client.get_running_config(proto::Empty {}).await.unwrap_err();

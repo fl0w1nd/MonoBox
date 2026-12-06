@@ -1,4 +1,4 @@
-use singbox_config::{ApiOverrides, DEFAULT_TUN_ADDRESS, DnsMode, Overrides, TunOverrides, is_prefix};
+use singbox_config::{ApiOverrides, DEFAULT_TUN_ADDRESS, DnsMode, Overrides, TunOverrides, is_prefix, is_web_dashboard_url};
 
 use crate::proto;
 
@@ -12,6 +12,8 @@ impl From<&Overrides> for proto::Overrides {
             api_allow_lan: o.api.allow_lan,
             api_allow_origin: o.api.allow_origin.clone(),
             api_allow_private_network: o.api.allow_private_network,
+            api_web_dashboard: o.api.web_dashboard,
+            api_web_dashboard_url: o.api.web_dashboard_url.clone(),
             tun: Some(proto::TunOverrides {
                 address: o.tun.address.clone(),
                 route_exclude_address: o.tun.route_exclude_address.clone(),
@@ -50,6 +52,9 @@ impl TryFrom<proto::Overrides> for Overrides {
                 }
             }
         };
+        if !is_web_dashboard_url(&o.api_web_dashboard_url) {
+            return Err(format!("invalid web dashboard URL {}", o.api_web_dashboard_url));
+        }
         Ok(Self {
             proxy_port: port(o.proxy_port)?,
             allow_lan: o.allow_lan,
@@ -59,6 +64,8 @@ impl TryFrom<proto::Overrides> for Overrides {
                 allow_lan: o.api_allow_lan,
                 allow_origin: o.api_allow_origin,
                 allow_private_network: o.api_allow_private_network,
+                web_dashboard: o.api_web_dashboard,
+                web_dashboard_url: o.api_web_dashboard_url,
             },
             tun,
         })
@@ -91,6 +98,8 @@ mod tests {
     #[test]
     fn round_trip() {
         let mut overrides = Overrides { proxy_port: 7890, ..Default::default() };
+        overrides.api.web_dashboard = true;
+        overrides.api.web_dashboard_url = "https://dashboard.example/download.zip".into();
         overrides.tun = TunOverrides {
             address: vec!["10.10.0.1/30".into()],
             route_exclude_address: vec!["10.0.0.0/8".into(), "fd00::/8".into()],
@@ -118,5 +127,9 @@ mod tests {
         assert_eq!(tun(proto::TunOverrides { dns_mode: 9, ..Default::default() }), "invalid DNS mode 9");
         let port = Overrides::try_from(proto::Overrides { proxy_port: 70000, ..Default::default() }).unwrap_err();
         assert_eq!(port, "port 70000 out of range");
+        for url in ["ftp://host/dashboard.zip", "dashboard.zip", "https://", "http:/host/file", "https:///file", " https://host/file "] {
+            let overrides = proto::Overrides { api_web_dashboard_url: url.into(), ..Default::default() };
+            assert_eq!(Overrides::try_from(overrides).unwrap_err(), format!("invalid web dashboard URL {url}"));
+        }
     }
 }

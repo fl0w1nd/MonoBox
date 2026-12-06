@@ -112,7 +112,7 @@ fn start_core(binary: &PathBuf, api_port: u16, mixed_port: u16, test_port: u16) 
 fn connected(state: CoreState, invocation_id: u64, api: Option<(u16, &str)>) -> Connection {
     let mut status = proto::Status {
         invocation_id,
-        api: api.map(|(port, secret)| ApiEndpoint { port: port.into(), secret: secret.into() }),
+        api: api.map(|(port, secret)| ApiEndpoint { port: port.into(), secret: secret.into(), web_dashboard: false }),
         ..Default::default()
     };
     status.set_state(state);
