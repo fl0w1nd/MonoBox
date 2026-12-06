@@ -26,33 +26,42 @@ const ERROR_SERVICE_NOT_ACTIVE: i32 = 1062;
 const ERROR_SERVICE_MARKED_FOR_DELETE: i32 = 1072;
 
 pub fn install(client_pid: u32) -> Result<String, String> {
-    let user_sid = process_sid(client_pid).map_err(|e| format!("failed to read the account of process {client_pid}: {e}"))?;
     let dirs = Dirs::get().map_err(|e| format!("failed to read the system directories: {e}"))?;
+    install_service(&dirs, client_pid, true)
+}
+
+fn install_service(dirs: &Dirs, client_pid: u32, replace_existing: bool) -> Result<String, String> {
+    let user_sid = process_sid(client_pid).map_err(|e| format!("failed to read the account of process {client_pid}: {e}"))?;
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE)
         .map_err(|e| format!("failed to open the service control manager: {}", winapi(&e)))?;
     let staged = Staged::copy(&source()?, &dirs.bin)?;
-    create_data_dirs(&dirs)?;
+    create_data_dirs(dirs)?;
 
-    remove_service(&manager)?;
+    if replace_existing {
+        remove_service(&manager)?;
+    }
     staged.commit()?;
     let service = manager
-        .create_service(&service_info(&dirs, &user_sid), ServiceAccess::QUERY_STATUS | ServiceAccess::START | ServiceAccess::CHANGE_CONFIG)
+        .create_service(&service_info(dirs, &user_sid), ServiceAccess::QUERY_STATUS | ServiceAccess::START | ServiceAccess::CHANGE_CONFIG)
         .map_err(|e| format!("failed to create the service: {}", winapi(&e)))?;
     configure(&service)?;
     start(&service)?;
     Ok(format!("{SERVICE_DISPLAY_NAME} installed in {} for {user_sid}", dirs.bin.display()))
 }
 
-/// Replaces an installed helper with the one beside this executable, for the same owner. Does
-/// nothing when the service is not installed.
-pub fn upgrade() -> Result<String, String> {
+pub fn upgrade(client_pid: Option<u32>) -> Result<String, String> {
     let dirs = Dirs::get().map_err(|e| format!("failed to read the system directories: {e}"))?;
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .map_err(|e| format!("failed to open the service control manager: {}", winapi(&e)))?;
     let access = ServiceAccess::QUERY_CONFIG | ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::START | ServiceAccess::CHANGE_CONFIG;
     let service = match manager.open_service(SERVICE_NAME, access) {
         Ok(service) => service,
-        Err(e) if has_code(&e, ERROR_SERVICE_DOES_NOT_EXIST) => return Ok(format!("{SERVICE_DISPLAY_NAME} is not installed")),
+        Err(e) if has_code(&e, ERROR_SERVICE_DOES_NOT_EXIST) => {
+            return match client_pid {
+                Some(pid) => install_service(&dirs, pid, false),
+                None => Ok(format!("{SERVICE_DISPLAY_NAME} is not installed")),
+            };
+        }
         Err(e) => return Err(format!("failed to open the service: {}", winapi(&e))),
     };
     let config = service.query_config().map_err(|e| format!("failed to query the service configuration: {}", winapi(&e)))?;

@@ -76,7 +76,7 @@ Cloudflare R2 上的镜像与 GitHub 并列，基址内置于客户端。客户�
 - 安装到 `%ProgramFiles%\monobox`（arm64 系统上同为原生 64 位目录），需要管理员权限。所有版本与架构共用一个 AppId，后一次安装替换前一次；安装程序只在对应架构的系统上运行。
 - 卸载项（`HKLM\…\Uninstall\{AppId}_is1`）标志着由安装程序安装；ZIP 解压的副本没有卸载项。
 - 支持 Inno Setup 的静默参数（`/SILENT`、`/VERYSILENT`、`/SUPPRESSMSGBOXES`、`/LOG=` 等）。另有 `/LAUNCH`：静默安装完成后启动 MonoBox。交互安装的完成页默认勾选启动。启动以启动安装程序的用户身份进行：以非提权方式启动安装程序、由它自行请求提权时，MonoBox 不提权运行；已提权启动安装程序时，MonoBox 也提权运行。
-- 退出码除 Inno Setup 自身的以外：GUI 运行中时为 7；文件已安装而 Helper 更新失败时为 100。无人值守的调用方同时传 `/SUPPRESSMSGBOXES`，否则失败时安装程序显示错误对话框，等待确认后才退出。
+- 退出码除 Inno Setup 自身的以外：GUI 运行中时为 7；文件已安装而 Helper 安装或更新失败时为 100。无人值守的调用方同时传 `/SUPPRESSMSGBOXES`，否则失败时安装程序显示错误对话框，等待确认后才退出。
 - GUI 运行时不安装、不卸载：GUI 退出时才停止核心并恢复系统代理，从外部结束它会跳过这一步。安装在替换文件之前、卸载在最后一个询问之后，以 GUI 的单实例互斥量判断；其他账户的实例使互斥量拒绝访问时，同样视为运行中。互斥量按会话隔离，其他会话中的 GUI 不在判断之内。交互模式提示关闭后重试；静默模式等待 GUI 退出至多 10 秒，仍在运行则失败退出，不改动已安装的文件。
-- 安装：写入本版本的文件，删除旧版本可能附带而本版本没有的文件（`helper\libcronet.dll`）；随后以 `upgrade` 更新已安装的 Helper（[windows-helper.md](windows-helper.md#安装)）。未安装的 Helper 不在此时安装，由 GUI 以登录用户为 owner 安装。
+- 安装：写入本版本的文件，删除旧版本可能附带而本版本没有的文件（`helper\libcronet.dll`）；随后以 `upgrade` 更新已安装的 Helper（[windows-helper.md](windows-helper.md#安装)）。未安装时以当前桌面会话的用户为 owner 安装；取不到桌面用户时由 GUI 安装。桌面快捷方式默认创建，安装程序沿用上一次的选择。
 - 卸载：以 `uninstall` 卸载 Helper；失败时卸载在删除任何文件之前停止，可再次运行。随后移除 GUI 在卸载账户 HKCU 中写入的开机启动项与资源管理器右键菜单（仅当它们指向本次卸载的程序）。交互卸载询问是否删除数据，默认否；选择删除时以 `uninstall --purge` 删除 Helper 的状态与日志，并删除 GUI 的用户数据目录与用户日志目录（[architecture.md](architecture.md#数据所有权)）。静默卸载保留全部数据。

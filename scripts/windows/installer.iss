@@ -8,8 +8,8 @@
 ; Command line, besides Inno Setup's own: /LAUNCH starts MonoBox after a silent install, as the
 ; user who started Setup: a caller that starts Setup elevated gets an elevated MonoBox.
 ;
-; Exit codes, besides Inno Setup's own: 100 when the files are installed but updating the
-; installed helper failed. A running MonoBox stops Setup with 7, after an error message unless
+; Exit codes, besides Inno Setup's own: 100 when the files are installed but installing or
+; updating the helper failed. A running MonoBox stops Setup with 7, after an error message unless
 ; /SUPPRESSMSGBOXES.
 
 #ifndef SourceDir
@@ -69,8 +69,12 @@ Source: "{#SourceDir}\helper\*"; DestDir: "{app}\helper"; Flags: ignoreversion r
 ; Also when the helper's install created it before this installer did.
 Type: dirifempty; Name: "{app}"
 
+[Tasks]
+Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+
 [Icons]
 Name: "{autoprograms}\MonoBox"; Filename: "{app}\monobox.exe"
+Name: "{autodesktop}\MonoBox"; Filename: "{app}\monobox.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\monobox.exe"; Description: "{cm:LaunchProgram,MonoBox}"; Flags: nowait postinstall runasoriginaluser; Check: Launch
@@ -91,6 +95,10 @@ function OpenMutex(DesiredAccess: Cardinal; InheritHandle: Integer; Name: String
   external 'OpenMutexW@kernel32.dll stdcall';
 function CloseHandle(Handle: THandle): Integer;
   external 'CloseHandle@kernel32.dll stdcall';
+function GetShellWindow: HWND;
+  external 'GetShellWindow@user32.dll stdcall';
+function GetWindowThreadProcessId(Wnd: HWND; var ProcessId: Cardinal): Cardinal;
+  external 'GetWindowThreadProcessId@user32.dll stdcall';
 
 { The GUI holds the mutex while it runs. One that another account created may deny access, which
   still means it runs. }
@@ -154,15 +162,26 @@ begin
   MsgBox(Format('monobox-helper.exe %s failed. %s', [Parameters, ExpandConstant('{commonappdata}\monobox\logs\install.log')]), mbError, MB_OK);
 end;
 
-{ A helper that is not installed stays so: the GUI installs it for its user. }
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ShellWindow: HWND;
+  DesktopPid: Cardinal;
+  Parameters: String;
 begin
   if CurStep <> ssPostInstall then
     Exit;
-  WizardForm.StatusLabel.Caption := 'Updating MonoBox Helper...';
-  HelperFailed := not Helper('upgrade');
+  WizardForm.StatusLabel.Caption := 'Installing MonoBox Helper...';
+  Parameters := 'upgrade';
+  ShellWindow := GetShellWindow;
+  DesktopPid := 0;
+  if ShellWindow <> 0 then
+    if GetWindowThreadProcessId(ShellWindow, DesktopPid) <> 0 then
+      if DesktopPid <> 0 then
+        Parameters := Parameters + ' --client-pid ' + IntToStr(DesktopPid);
+  Log('monobox-helper.exe ' + Parameters);
+  HelperFailed := not Helper(Parameters);
   if HelperFailed and not WizardSilent then
-    HelperFailedMessage('upgrade');
+    HelperFailedMessage(Parameters);
 end;
 
 function GetCustomSetupExitCode: Integer;

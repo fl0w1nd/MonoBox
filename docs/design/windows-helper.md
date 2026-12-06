@@ -49,7 +49,7 @@
 
 `install --client-pid <pid>`：以 `<pid>` 进程的用户为 owner（提权账户可能是另一个管理员）；暂存二进制，创建数据目录并设置受保护的 DACL（SYSTEM、Administrators 完全控制；`Logs\` 另允许 Users 读取）；停止并删除旧服务（核心随之停止），替换二进制，创建并启动服务，等待管道就绪。更新即重新安装。
 
-`upgrade`：更新已安装的 Helper，owner 不变。服务未安装时不做任何事并成功退出。已安装时按服务自身的参数解析其命令行得到 owner；暂存二进制，按 `install` 设置数据目录；停止服务（核心随之停止），替换二进制，按 `install` 设置服务配置与恢复动作，启动服务并等待管道就绪。
+`upgrade [--client-pid <pid>]`：服务未安装时，有 PID 则按 `install` 安装，省略则成功退出。已安装时从服务命令行读取 owner，忽略 PID；暂存二进制，按 `install` 设置数据目录；停止服务（核心随之停止），替换二进制，按 `install` 设置服务配置与恢复动作，启动服务并等待管道就绪。
 
 暂存与替换（`install`、`upgrade`）：`monobox-helper.exe`、`sing-box.exe` 取自执行命令的 `monobox-helper.exe` 所在目录，`libcronet.dll` 在该目录中时一并取用；先复制为安装目录中的 `.new` 文件，停止服务后以重命名替换，源目录中没有的 `libcronet.dll` 此时从安装目录删除。停止服务前的失败不影响已安装的 Helper；之后的失败不回滚，不保留旧二进制。
 
@@ -59,5 +59,6 @@
 
 ## GUI 侧（`app-state/src/installer/windows.rs`）
 
-- 安装、更新、卸载、重启以 UAC 提权（`runas`）执行 `monobox.exe` 所在目录 `helper\` 中的 `monobox-helper.exe`，参数 `install --client-pid <GUI pid>` 等。用户取消 UAC 视为取消；失败时报告 `install.log` 的内容。卸载前先恢复 GUI 写入的系统代理（[system-proxy.md](system-proxy.md#windows)）。包内文件不完整时不提供安装。
+- 安装版通常由[安装程序](distribution.md#windows-安装程序)装好 Helper。GUI 在 Helper 未安装且包内文件完整时提供安装，包括 ZIP 版和安装程序未取得桌面用户的情况。
+- 安装、更新、卸载、重启以 UAC 提权（`runas`）执行 `monobox.exe` 所在目录 `helper\` 中的 `monobox-helper.exe`，参数 `install --client-pid <GUI pid>` 等。用户取消 UAC 视为取消；失败时报告 `install.log` 的内容。卸载前先恢复 GUI 写入的系统代理（[system-proxy.md](system-proxy.md#windows)）。
 - 已安装的 Helper 与核心须与包内的相符，否则 GUI 不打开会话（[lifecycle.md](lifecycle.md#gui-连接)）。

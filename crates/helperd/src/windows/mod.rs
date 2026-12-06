@@ -20,7 +20,7 @@ pub use scm::dispatch;
 pub const USAGE: &str = "usage: monobox-helper service --user-sid <sid>
        monobox-helper run --user-sid <sid> [--pipe <name>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>]
        monobox-helper install --client-pid <pid>
-       monobox-helper upgrade
+       monobox-helper upgrade [--client-pid <pid>]
        monobox-helper uninstall [--purge]
        monobox-helper restart
        monobox-helper ctrl-break <pid>
@@ -31,7 +31,7 @@ pub enum Command {
     Service(Args),
     Run(Args),
     Install { client_pid: u32 },
-    Upgrade,
+    Upgrade { client_pid: Option<u32> },
     Uninstall { purge: bool },
     Restart,
     Ping { pipe: String },
@@ -66,9 +66,6 @@ impl Command {
             "restart" => {
                 if rest.is_empty() { Ok(Command::Restart) } else { Err("restart takes no arguments".into()) }
             }
-            "upgrade" => {
-                if rest.is_empty() { Ok(Command::Upgrade) } else { Err("upgrade takes no arguments".into()) }
-            }
             "service" | "run" => {
                 let allowed: &[&str] =
                     if command == "service" { &["--user-sid"] } else { &["--user-sid", "--pipe", "--state-dir", "--log-dir", "--core"] };
@@ -93,8 +90,13 @@ impl Command {
                 }
                 Ok(if command == "service" { Command::Service(args) } else { Command::Run(args) })
             }
-            "install" => match flags(&["--client-pid"])?.as_slice() {
-                [(_, pid)] => pid.parse().ok().filter(|&p| p != 0).map(|client_pid| Command::Install { client_pid }).ok_or(format!("bad pid {pid}")),
+            "install" | "upgrade" => match (command.as_str(), flags(&["--client-pid"])?.as_slice()) {
+                ("upgrade", []) => Ok(Command::Upgrade { client_pid: None }),
+                (command, [(_, pid)]) => {
+                    let client_pid = pid.parse::<u32>().ok().filter(|&p| p != 0).ok_or_else(|| format!("bad pid {pid}"))?;
+                    Ok(if command == "install" { Command::Install { client_pid } } else { Command::Upgrade { client_pid: Some(client_pid) } })
+                }
+                ("upgrade", _) => Err("upgrade takes at most one --client-pid <pid>".into()),
                 _ => Err("install takes --client-pid <pid>".into()),
             },
             "uninstall" => match rest {
@@ -254,8 +256,22 @@ mod tests {
         assert_eq!(parse(&["restart"]), Ok(Command::Restart));
         assert!(parse(&["restart", "extra"]).is_err());
         assert!(parse(&["restart", "--purge"]).is_err());
-        assert_eq!(parse(&["upgrade"]), Ok(Command::Upgrade));
-        assert!(parse(&["upgrade", "--client-pid", "42"]).is_err());
+    }
+
+    #[test]
+    fn upgrade_accepts_an_optional_nonzero_client_pid() {
+        assert_eq!(parse(&["upgrade"]), Ok(Command::Upgrade { client_pid: None }));
+        assert_eq!(parse(&["upgrade", "--client-pid", "42"]), Ok(Command::Upgrade { client_pid: Some(42) }));
+        for args in [
+            &["upgrade", "--client-pid"][..],
+            &["upgrade", "--client-pid", "0"],
+            &["upgrade", "--client-pid", "x"],
+            &["upgrade", "--client-pid", "4294967296"],
+            &["upgrade", "--client-pid", "42", "extra"],
+            &["upgrade", "--client-pid", "42", "--client-pid", "43"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
     }
 
     #[test]
