@@ -80,14 +80,19 @@ impl Ruler<'_> {
         if figures {
             font.features = tabular();
         }
-        texts
+        let widest = texts
             .into_iter()
             .map(|text| {
                 let text = text.as_ref();
                 let run = TextRun { len: text.len(), font: font.clone(), color: gpui_kit::black(), background_color: None, underline: None, strikethrough: None };
-                f32::from(self.window.text_system().shape_line(SharedString::from(text.to_owned()), px(size), &[run], None).width).ceil()
+                f32::from(self.window.text_system().shape_line(SharedString::from(text.to_owned()), px(size), &[run], None).width)
             })
-            .fold(0., f32::max)
+            .fold(0., f32::max);
+        // GPUI rounds explicit lengths to device pixels, halves toward zero, so a whole logical
+        // pixel can end up narrower than the text at fractional scales (34 at 1.25 is 33.6) and
+        // the text wraps. A whole device pixel is kept as is.
+        let scale = self.window.scale_factor();
+        (widest * scale).ceil() / scale
     }
 }
 
@@ -98,14 +103,15 @@ struct Columns {
 }
 
 impl Columns {
-    fn new(r: &Ruler) -> Self {
-        Self { rank: r.widest(["99"], 11., FontWeight::NORMAL, true), count: r.widest(["999 条"], 11., FontWeight::NORMAL, true) }
+    // Four digits keep the column still as counts grow; a larger count widens it.
+    fn new(r: &Ruler, counts: impl Iterator<Item = usize>) -> Self {
+        let counts = counts.map(|count| format!("{count} 条")).chain(["9999 条".to_owned()]);
+        Self { rank: r.widest(["99"], 11., FontWeight::NORMAL, true), count: r.widest(counts, 11., FontWeight::NORMAL, true) }
     }
 }
 
 pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window: &Window, cx: &Context<MainView>) -> AnyElement {
     let ruler = Ruler { window, font: window.text_style().font() };
-    let fixed = Columns::new(&ruler);
     // Copied out, so the channel is free while the page renders.
     let (traffic, history) = m.current_metrics().map_or((None, VecDeque::new()), |s| (s.traffic, s.history.clone()));
     let rows = dashboard::rows(&m.runtime, traffic.as_ref(), m.card_profile().is_some());
@@ -124,7 +130,7 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window
             Card::Profile => profile_card(model, m, m.card_profile()?, ui.provider, ui.providers_scroll, theme, cx),
             Card::Mode => mode_card(model, m.runtime.session, m.runtime.modes.as_ref()?, width, ui.mode_focus, theme, cx),
             Card::System => system_card(traffic.map(|t| t.memory), process::resident_memory_bytes(), theme),
-            Card::Top => top_card(m, ui.top_by, height, fixed, theme, cx),
+            Card::Top => top_card(m, ui.top_by, height, &ruler, theme, cx),
         })
     };
     v_flex()
@@ -1417,7 +1423,7 @@ fn wave(color: Hsla, shape: &'static Wave) -> impl IntoElement {
     .h(px(WAVE_BAND))
 }
 
-fn top_card(m: &Model, top_by: TopBy, height: f32, columns: Columns, theme: &Theme, cx: &Context<MainView>) -> Stateful<Div> {
+fn top_card(m: &Model, top_by: TopBy, height: f32, ruler: &Ruler, theme: &Theme, cx: &Context<MainView>) -> Stateful<Div> {
     let muted = theme.muted_foreground;
     let (count, row_height) = dashboard::fit(body_height(height), TOP_ROW_HEIGHT, TOP_ROW_GAP);
     let rows = {
@@ -1425,6 +1431,7 @@ fn top_card(m: &Model, top_by: TopBy, height: f32, columns: Columns, theme: &The
         if table.session == m.runtime.session { table.top(top_by, count) } else { Vec::new() }
     };
     let max = rows.first().map_or(1, |u| u.total().max(1));
+    let columns = Columns::new(ruler, rows.iter().map(|u| u.connections));
     let header = h_flex()
         .h(px(HEADER))
         .flex_shrink_0()
