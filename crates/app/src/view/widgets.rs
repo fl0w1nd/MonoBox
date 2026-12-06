@@ -696,7 +696,8 @@ pub fn measure(height: Rc<Cell<f32>>) -> impl IntoElement {
             let measured = f32::from(bounds.size.height);
             if (height.get() - measured).abs() > 0.5 {
                 height.set(measured);
-                window.refresh();
+                // GPUI ignores refresh requests while drawing.
+                window.on_next_frame(|window, _| window.refresh());
             }
         },
         |_, _, _, _| {},
