@@ -33,14 +33,6 @@ impl Event {
         }
     }
 
-    fn switch(&self) -> Option<Switch> {
-        match self.event.kind {
-            EventKind::SystemProxyOverwritten | EventKind::SystemProxyFailed(_) => Some(Switch::SystemProxy),
-            EventKind::SystemDnsFailed(_) => Some(Switch::Tun),
-            EventKind::CoreExitedUnexpectedly | EventKind::HelperExitedUnexpectedly => None,
-        }
-    }
-
     fn failed(&self) -> bool {
         matches!(self.event.kind, EventKind::SystemProxyFailed(_) | EventKind::SystemDnsFailed(_))
     }
@@ -80,6 +72,14 @@ fn stamp(unix_ms: i64, reference: i64) -> String {
 pub enum Switch {
     SystemProxy,
     Tun,
+}
+
+fn switch_of(kind: EventKind) -> Option<Switch> {
+    match kind {
+        EventKind::SystemProxyOverwritten | EventKind::SystemProxyFailed(_) => Some(Switch::SystemProxy),
+        EventKind::SystemDnsFailed(_) => Some(Switch::Tun),
+        EventKind::CoreExitedUnexpectedly | EventKind::HelperExitedUnexpectedly => None,
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -131,30 +131,39 @@ impl Events {
         self.local = items.to_vec();
     }
 
-    fn all(&self) -> impl Iterator<Item = Event> + '_ {
-        let helper = self.helper.iter().map(|i| Event { event: i.clone(), log_source: LogSource::Helper });
-        let local = self.local.iter().map(|i| Event { event: i.clone(), log_source: LogSource::App });
+    fn all(&self) -> impl Iterator<Item = (&lifecycle::events::Event, LogSource)> {
+        let helper = self.helper.iter().map(|event| (event, LogSource::Helper));
+        let local = self.local.iter().map(|event| (event, LogSource::App));
         helper.chain(local)
     }
 
+    fn ends(&self) -> impl Iterator<Item = i64> {
+        self.all().filter_map(|(event, _)| event.end_time_ms)
+    }
+
     pub fn list(&self) -> Vec<Event> {
-        let mut events: Vec<Event> = self.all().filter(|event| event.event.end_time_ms.is_some()).collect();
+        let mut events: Vec<Event> =
+            self.all().filter(|(event, _)| event.end_time_ms.is_some()).map(|(event, log_source)| Event { event: event.clone(), log_source }).collect();
         events.sort_by_key(|event| std::cmp::Reverse(event.end_time_ms()));
         events
     }
 
     pub fn problems(&self, switch: Switch) -> Problems {
-        let mut events: Vec<Event> = self.all().filter(|event| event.event.end_time_ms.is_none() && event.switch() == Some(switch)).collect();
+        let mut events: Vec<Event> = self
+            .all()
+            .filter(|(event, _)| event.end_time_ms.is_none() && switch_of(event.kind) == Some(switch))
+            .map(|(event, log_source)| Event { event: event.clone(), log_source })
+            .collect();
         events.sort_by_key(|event| event.event.start_time_ms);
         Problems(events)
     }
 
     pub fn unread(&self, seen: i64) -> usize {
-        self.list().iter().filter(|event| event.end_time_ms() > seen).count()
+        self.ends().filter(|&end| end > seen).count()
     }
 
     pub fn latest_end_time_ms(&self) -> Option<i64> {
-        self.list().first().map(Event::end_time_ms)
+        self.ends().max()
     }
 }
 
