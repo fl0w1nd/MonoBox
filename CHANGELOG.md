@@ -9,3 +9,14 @@
 -->
 
 ## [Unreleased]
+
+## [0.0.1] - 2026-12-06
+
+### 变更
+
+- 内置 sing-box `1.15.0-alpha.13-extended.r11`。
+
+### 新增
+
+- 首个版本，支持 macOS（Apple Silicon）与 Windows（x86_64、ARM64）。
+- 支持 sing-box 内核管理、系统代理、TUN 虚拟网卡、配置与订阅管理、节点测速、连接与日志查看及应用内自动更新。
