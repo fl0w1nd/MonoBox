@@ -42,6 +42,15 @@ fn known(var: &str, under_home: &str) -> PathBuf {
     std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| home().join(under_home))
 }
 
+/// Where updates are downloaded before installing. Not the temporary folder: macOS removes files
+/// there after a few days, while a downloaded update may wait longer.
+pub fn update_dir() -> PathBuf {
+    #[cfg(windows)]
+    return known("LOCALAPPDATA", r"AppData\Local").join(r"monobox\update");
+    #[cfg(not(windows))]
+    return home().join("Library/Caches/monobox/update");
+}
+
 pub fn downloads() -> PathBuf {
     let downloads = home().join("Downloads");
     if downloads.is_dir() { downloads } else { home() }

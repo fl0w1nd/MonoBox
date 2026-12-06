@@ -187,6 +187,7 @@ fn update(model: &Entity<Model>, m: &Model, about: &About, theme: &Theme, cx: &A
     let release = update.available.as_ref().map(|manifest| {
         let label = match &update.download {
             Download::Running { .. } => "下载中…".to_owned(),
+            Download::Done(_) if update.file_missing() => format!("新版本 {}", manifest.version),
             Download::Done(_) if matches!(update.method, Method::Save(_)) => "显示文件".to_owned(),
             Download::Done(_) => format!("安装 {}", manifest.version),
             Download::Idle | Download::Failed(_) => format!("新版本 {}", manifest.version),

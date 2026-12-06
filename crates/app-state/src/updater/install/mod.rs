@@ -59,23 +59,19 @@ impl Method {
         }
     }
 
-    /// Saved archives go to the Downloads folder; others to a temporary folder that
+    /// Saved archives go to the Downloads folder; others to the app's update folder that
     /// [`clear_downloads`] empties.
     pub fn download_dir(&self) -> PathBuf {
         match self {
             Self::Save(_) => crate::paths::downloads(),
-            Self::Installer | Self::Replace(_) => downloads(),
+            Self::Installer | Self::Replace(_) => crate::paths::update_dir(),
         }
     }
 }
 
-fn downloads() -> PathBuf {
-    std::env::temp_dir().join("monobox-update")
-}
-
 /// Removes earlier installers and archives. A file in use, such as a running installer, stays.
 pub fn clear_downloads() {
-    let dir = downloads();
+    let dir = crate::paths::update_dir();
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,

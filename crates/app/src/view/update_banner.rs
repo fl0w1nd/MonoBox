@@ -38,11 +38,15 @@ pub fn banner(model: &Entity<Model>, m: &Model, cx: &App) -> Option<impl IntoEle
         .disabled_raised(update.installing)
         .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.postpone_update(cx)));
     let model_ = model.clone();
-    let install = primary_button("update-banner-install")
-        .label(if matches!(update.method, Method::Save(_)) { "显示文件" } else { "立即安装" })
-        .loading(update.installing)
-        .disabled_raised(update.installing)
-        .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.install_update(cx)));
+    let install = if update.file_missing() {
+        primary_button("update-banner-redownload").label("重新下载").on_click(move |_, _, cx| model_.update(cx, |m, cx| m.redownload_update(cx)))
+    } else {
+        primary_button("update-banner-install")
+            .label(if matches!(update.method, Method::Save(_)) { "显示文件" } else { "立即安装" })
+            .loading(update.installing)
+            .disabled_raised(update.installing)
+            .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.install_update(cx)))
+    };
 
     let error = update.install_error.as_ref().map(|error| {
         div().text_xs().text_color(theme.danger).whitespace_normal().child(error.summary().unwrap_or_else(|| "安装失败".into()))

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use app_state::updater::install::{self, Method};
 use app_state::updater::{Asset, Channel, GithubProxy, GithubToken, Manifest, Network, Progress, Source, Updater, Version};
-use app_state::Error;
+use app_state::{Error, ErrorKind};
 use gpui_kit::{Context, Task};
 use tokio::sync::watch;
 
@@ -174,6 +174,11 @@ impl AppUpdate {
     fn downloaded(&self) -> Option<&Manifest> {
         let Download::Done(_) = self.download else { return None };
         self.available.as_ref().filter(|_| !self.put_off)
+    }
+
+    /// The finished download's file is gone, so it can only be downloaded again.
+    pub fn file_missing(&self) -> bool {
+        matches!(self.download, Download::Done(_)) && self.install_error.as_ref().is_some_and(|e| matches!(e.kind(), ErrorKind::FileNotFound))
     }
 
     fn cancel_download(&mut self) -> bool {
@@ -396,6 +401,13 @@ impl Model {
         cx.notify();
     }
 
+    pub fn redownload_update(&mut self, cx: &mut Context<Self>) {
+        if self.app_update.file_missing() {
+            self.app_update.download = Download::Idle;
+            self.download_update(cx);
+        }
+    }
+
     pub fn cancel_update_download(&mut self, cx: &mut Context<Self>) {
         if self.app_update.cancel_download() {
             cx.notify();
@@ -410,6 +422,9 @@ impl Model {
         let file = file.clone();
         self.app_update.install_error = None;
         cx.notify();
+        if let Err(error) = std::fs::metadata(&file) {
+            return self.install_failed(Error::io(&file, &error), cx);
+        }
         match self.app_update.method.clone() {
             Method::Save(_) => {
                 if let Err(error) = app_state::paths::reveal(&file) {
@@ -510,8 +525,7 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-
-    use app_state::ErrorKind;
+    use std::path::Path;
 
     use super::*;
 
@@ -714,6 +728,20 @@ mod tests {
             assert!(update.downloaded().is_some_and(|a| a.version == "99.0.0".parse().unwrap()));
             update.put_off = true;
             assert!(update.downloaded().is_none());
+        });
+    }
+
+    #[test]
+    fn only_a_finished_download_whose_file_is_gone_is_to_be_downloaded_again() {
+        with_update(|update| {
+            update.install_error = Some(Error::io(Path::new("MonoBox-99.0.0.tar.gz"), &std::io::Error::from(std::io::ErrorKind::NotFound)));
+            assert!(!update.file_missing());
+            update.download = Download::Done(PathBuf::from("MonoBox-99.0.0.tar.gz"));
+            assert!(update.file_missing());
+            update.install_error = Some(failure());
+            assert!(!update.file_missing());
+            update.install_error = None;
+            assert!(!update.file_missing());
         });
     }
 

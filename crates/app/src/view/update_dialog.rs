@@ -216,6 +216,13 @@ fn release_footer(model: &Entity<Model>, m: &Model, cx: &App) -> AnyElement {
             action_button("update-cancel", cx).label("取消").on_click(move |_, _, cx| model_.update(cx, |m, cx| m.cancel_update_download(cx))),
             primary_button("update-background").label("后台下载").on_click(|_, window, cx| window.close_dialog(cx)),
         ],
+        (Download::Done(_), Some(_)) if update.file_missing() => vec![
+            close("update-later", "稍后", cx),
+            primary_button("update-redownload")
+                .icon(Icon::new(AppIcon::Download))
+                .label("重新下载")
+                .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.redownload_update(cx))),
+        ],
         (Download::Done(_), Some(_)) => {
             let save = matches!(update.method, Method::Save(_));
             let install = primary_button("update-install")
