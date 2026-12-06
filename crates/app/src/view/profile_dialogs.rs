@@ -9,7 +9,7 @@ use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Icon, WindowExt, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, IntoElement, ParentElement, PathPromptOptions, Render,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render,
     SharedString, Styled, Task, Window, div, px,
 };
 
@@ -139,6 +139,9 @@ pub struct ProfileForm {
     busy: bool,
     task: Option<Task<()>>,
     height: Rc<Cell<f32>>,
+    /// gpui-component's dialog panel occludes the dialog's own focus target, so a click on blank
+    /// space would leave a field focused.
+    blank_focus: FocusHandle,
 }
 
 impl ProfileForm {
@@ -189,6 +192,7 @@ impl ProfileForm {
             busy: false,
             task: None,
             height: Rc::new(Cell::new(initial_height)),
+            blank_focus: cx.focus_handle(),
         }
     }
 
@@ -407,6 +411,7 @@ impl Render for ProfileForm {
                 .child(div().flex_1().min_w_0().child(error))
         });
         v_flex()
+            .track_focus(&self.blank_focus)
             .relative()
             .py(px(super::widgets::FOCUS_RING_ROOM))
             .gap_3()

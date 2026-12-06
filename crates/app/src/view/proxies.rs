@@ -9,7 +9,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, AppContext, Background, BoxShadow, Context, ElementId, Entity, Focusable,
+    App, AppContext, Background, BoxShadow, Context, ElementId, Entity, FocusHandle, Focusable,
     FontWeight, Hsla, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, ParentElement,
     Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div,
     point, px,
@@ -670,6 +670,9 @@ struct GroupDialog {
     scroll: ScrollHandle,
     reveal: bool,
     height: Rc<Cell<f32>>,
+    /// gpui-component's dialog panel occludes the dialog's own focus target, so a click on blank
+    /// space would leave a field focused.
+    blank_focus: FocusHandle,
 }
 
 impl GroupDialog {
@@ -695,6 +698,7 @@ impl GroupDialog {
             scroll: ScrollHandle::new(),
             reveal: true,
             height: Rc::new(Cell::new(41. + grid)),
+            blank_focus: cx.focus_handle(),
         }
     }
 }
@@ -790,6 +794,7 @@ impl Render for GroupDialog {
         };
 
         v_flex()
+            .track_focus(&self.blank_focus)
             .relative()
             .gap_3()
             .child(measure(self.height.clone()))

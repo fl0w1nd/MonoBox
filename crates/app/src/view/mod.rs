@@ -42,7 +42,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, ThemeToken, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render,
+    Animation, AnimationExt, AnyElement, AppContext, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render,
     Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Task, Toggled, Window, div, linear_color_stop, linear_gradient, px,
 };
 use helper_api::proto::CoreState;
@@ -203,6 +203,10 @@ pub struct MainView {
     pub(crate) provider: Option<SharedString>,
     pub(crate) lan_address: Option<SharedString>,
     page_scroll: [ScrollHandle; PAGES],
+    /// GPUI moves focus only to a focusable element, so a click on blank space would leave an
+    /// input focused. The shown page occludes the window, so it takes its own.
+    blank_focus: FocusHandle,
+    page_focus: FocusHandle,
     nav_focus: widgets::TabFocus,
     mode_focus: widgets::TabFocus,
     profile_rows: profiles::RowFocus,
@@ -273,7 +277,7 @@ impl MainView {
             model, page: Page::Overview, top_by: TopBy::Host, connections, logs, proxies, tools, tailscale, network_inputs, about, preview, profile_preview,
             groups_scroll: ScrollHandle::new(), providers_scroll: ScrollHandle::new(), provider: None, lan_address: None,
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
-            nav_focus: Default::default(), mode_focus: Default::default(), profile_rows: Default::default(),
+            blank_focus: cx.focus_handle(), page_focus: cx.focus_handle(), nav_focus: Default::default(), mode_focus: Default::default(), profile_rows: Default::default(),
             visible_pages: vec![Page::Overview], page_transition: None,
             _samples: samples, _connections: table_changes,
         }
@@ -868,7 +872,7 @@ impl Render for MainView {
             v_flex()
                 .id(page.title())
                 .absolute().inset_0().gap_4()
-                .when(active, |el| el.occlude())
+                .when(active, |el| el.occlude().track_focus(&self.page_focus))
                 .when(!active, |el| el.capture_key_down(|_, window, cx| {
                     window.blur(cx);
                     cx.stop_propagation();
@@ -884,6 +888,7 @@ impl Render for MainView {
 
         h_flex()
             .id("main")
+            .track_focus(&self.blank_focus)
             .role(Role::Application)
             .aria_label("MonoBox")
             .font_features(widgets::tabular())
