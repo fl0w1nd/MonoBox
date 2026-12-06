@@ -16,6 +16,8 @@ use windows_sys::Win32::{
 const ID: &str = "dev.monobox.gui";
 /// Marks a `WM_COPYDATA` reopen request: NUL-terminated UTF-16 paths, none for a plain reopen.
 const REOPEN: usize = 0x6d6e_6278;
+// Must match GuiQuit in installer.iss.
+const QUIT: usize = 0x6d6e_6271;
 
 struct Mutex(HANDLE);
 
@@ -42,11 +44,15 @@ impl Drop for Instance {
     }
 }
 
-pub type ActivationArgs = Vec<PathBuf>;
+#[derive(Debug, PartialEq, Eq)]
+pub enum Request {
+    Reopen(Vec<PathBuf>),
+    Quit,
+}
 
 /// Returns `None` when an instance already runs and this process must exit. `handoff` is what to
 /// ask of it: the paths to send, none for showing its window; `None` leaves it as it is.
-pub fn acquire(handoff: Option<&[PathBuf]>) -> io::Result<Option<(Instance, UnboundedReceiver<ActivationArgs>)>> {
+pub fn acquire(handoff: Option<&[PathBuf]>) -> io::Result<Option<(Instance, UnboundedReceiver<Request>)>> {
     let custom = std::env::var("MONOBOX_INSTANCE_ID").ok().filter(|id| !id.is_empty());
     acquire_named(custom.as_deref().unwrap_or(ID), handoff)
 }
@@ -80,7 +86,7 @@ impl Gate for WindowsGate<'_> {
     }
 }
 
-fn acquire_named(id: &str, handoff: Option<&[PathBuf]>) -> io::Result<Option<(Instance, UnboundedReceiver<ActivationArgs>)>> {
+fn acquire_named(id: &str, handoff: Option<&[PathBuf]>) -> io::Result<Option<(Instance, UnboundedReceiver<Request>)>> {
     let Some(mutex) = claim(&WindowsGate { id, handoff })? else {
         return Ok(None);
     };
@@ -113,7 +119,7 @@ fn encode(paths: &[PathBuf]) -> Vec<u16> {
     paths.iter().flat_map(|p| p.as_os_str().encode_wide().chain([0])).collect()
 }
 
-fn decode(bytes: &[u8]) -> Option<ActivationArgs> {
+fn decode(bytes: &[u8]) -> Option<Vec<PathBuf>> {
     if !bytes.len().is_multiple_of(2) {
         return None;
     }
@@ -170,7 +176,7 @@ fn notify(id: &str, paths: &[PathBuf]) -> io::Result<()> {
     ))
 }
 
-fn listen(id: &str, requests: UnboundedSender<ActivationArgs>, ready: mpsc::SyncSender<io::Result<usize>>) {
+fn listen(id: &str, requests: UnboundedSender<Request>, ready: mpsc::SyncSender<io::Result<usize>>) {
     let name = wide(id);
     // SAFETY: the class and window are created and destroyed on this thread. The sender stays
     // on this stack until after the window is destroyed and no callback can access it.
@@ -238,19 +244,23 @@ unsafe extern "system" fn window_proc(
                 // The system keeps `cbData` bytes at `lpData` valid while the message is handled, at no
                 // promised alignment.
                 let data = &*(lparam as *const COPYDATASTRUCT);
-                if data.dwData != REOPEN {
-                    return 0;
-                }
-                let bytes: &[u8] = match (data.lpData.is_null(), data.cbData) {
-                    (true, 0) => &[],
-                    (true, _) => return 0,
-                    (false, len) => std::slice::from_raw_parts(data.lpData as *const u8, len as usize),
+                let request = match data.dwData {
+                    REOPEN => {
+                        let bytes: &[u8] = match (data.lpData.is_null(), data.cbData) {
+                            (true, 0) => &[],
+                            (true, _) => return 0,
+                            (false, len) => std::slice::from_raw_parts(data.lpData as *const u8, len as usize),
+                        };
+                        let Some(paths) = decode(bytes) else { return 0 };
+                        Request::Reopen(paths)
+                    }
+                    QUIT if data.cbData == 0 => Request::Quit,
+                    _ => return 0,
                 };
-                let Some(paths) = decode(bytes) else { return 0 };
-                let sender = GetWindowLongPtrW(window, GWLP_USERDATA) as *const UnboundedSender<ActivationArgs>;
+                let sender = GetWindowLongPtrW(window, GWLP_USERDATA) as *const UnboundedSender<Request>;
                 return sender
                     .as_ref()
-                    .is_some_and(|sender| sender.send(paths).is_ok())
+                    .is_some_and(|sender| sender.send(request).is_ok())
                     as LRESULT;
             }
             WM_CLOSE => {
@@ -280,14 +290,52 @@ mod tests {
         let id = name("lifetime");
         let (primary, mut requests) = acquire_named(&id, Some(&[][..])).unwrap().unwrap();
         assert!(acquire_named(&id, Some(&[][..])).unwrap().is_none());
-        assert_eq!(requests.try_recv(), Ok(vec![]));
+        assert_eq!(requests.try_recv(), Ok(Request::Reopen(vec![])));
         let paths = [PathBuf::from(r"C:\a b\c.txt"), PathBuf::from(r"D:\文件.bin")];
         assert!(acquire_named(&id, Some(&paths)).unwrap().is_none());
-        assert_eq!(requests.try_recv(), Ok(paths.to_vec()));
+        assert_eq!(requests.try_recv(), Ok(Request::Reopen(paths.to_vec())));
         assert!(acquire_named(&id, None).unwrap().is_none());
         assert!(requests.try_recv().is_err(), "no handoff asks nothing of the primary");
         drop(primary);
         assert!(acquire_named(&id, Some(&[][..])).unwrap().is_some());
+    }
+
+    fn send_copy_data(instance: &Instance, kind: usize, payload: &mut [u8]) -> usize {
+        let data = COPYDATASTRUCT {
+            dwData: kind,
+            cbData: payload.len() as u32,
+            lpData: if payload.is_empty() { ptr::null_mut() } else { payload.as_mut_ptr().cast() },
+        };
+        let mut reply = 0;
+        // SAFETY: the instance owns the listener window, and the record and payload outlive the send.
+        let sent = unsafe {
+            SendMessageTimeoutW(
+                instance.window as HWND,
+                WM_COPYDATA,
+                0,
+                &data as *const COPYDATASTRUCT as LPARAM,
+                SMTO_ABORTIFHUNG,
+                3_000,
+                &mut reply,
+            )
+        };
+        assert_ne!(sent, 0, "{}", io::Error::last_os_error());
+        reply
+    }
+
+    #[test]
+    fn accepts_and_queues_quit_without_data() {
+        let (instance, mut requests) = acquire_named(&name("quit"), None).unwrap().unwrap();
+        assert_eq!(send_copy_data(&instance, QUIT, &mut []), 1);
+        assert_eq!(requests.try_recv(), Ok(Request::Quit));
+    }
+
+    #[test]
+    fn rejects_quit_with_data_and_unknown_requests() {
+        let (instance, mut requests) = acquire_named(&name("reject"), None).unwrap().unwrap();
+        assert_eq!(send_copy_data(&instance, QUIT, &mut [b'x', 0, 0, 0]), 0);
+        assert_eq!(send_copy_data(&instance, 0, &mut []), 0);
+        assert!(requests.try_recv().is_err());
     }
 
     #[test]
@@ -320,7 +368,7 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stdout)
         );
-        assert_eq!(requests.try_recv(), Ok(vec![PathBuf::from(r"C:\sent.txt")]));
+        assert_eq!(requests.try_recv(), Ok(Request::Reopen(vec![PathBuf::from(r"C:\sent.txt")])));
     }
 
     #[test]

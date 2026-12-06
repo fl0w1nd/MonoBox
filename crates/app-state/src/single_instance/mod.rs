@@ -3,7 +3,7 @@ use std::io;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{Instance, ActivationArgs, acquire};
+pub use windows::{Instance, Request, acquire};
 
 trait Gate {
     type Lease;

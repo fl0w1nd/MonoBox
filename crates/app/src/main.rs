@@ -14,6 +14,8 @@ use app_state::core::Core;
 use app_state::helper::Helper;
 use app_state::profiles::Profiles;
 use app_state::remote::Downloader;
+#[cfg(windows)]
+use app_state::single_instance::Request;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Entity, Global, KeyBinding, QuitMode, TitlebarOptions,
     WindowBounds, WindowOptions, px, size,
@@ -205,7 +207,7 @@ fn main() {
     #[cfg(windows)]
     let handoff = (!app_state::launch_at_login::launched_at_login()).then_some(&taildrop[..]);
     #[cfg(windows)]
-    let Some((_instance, mut reopen)) = app_state::single_instance::acquire(handoff).unwrap_or_else(|error| admission_failed(&error)) else { return };
+    let Some((_instance, mut requests)) = app_state::single_instance::acquire(handoff).unwrap_or_else(|error| admission_failed(&error)) else { return };
     let last_panic = std::fs::read_to_string(panic_file()).ok();
     let _ = std::fs::remove_file(panic_file());
     init_logging();
@@ -262,9 +264,16 @@ fn main() {
         {
             let model = model.downgrade();
             cx.spawn(async move |cx| {
-                while let Some(paths) = reopen.recv().await {
+                while let Some(request) = requests.recv().await {
                     let Some(model) = model.upgrade() else { break };
-                    cx.update(|cx| if paths.is_empty() { show_window(model, cx) } else { view::taildrop_send::request(model, paths, cx) });
+                    cx.update(|cx| match request {
+                        Request::Reopen(paths) if paths.is_empty() => show_window(model, cx),
+                        Request::Reopen(paths) => view::taildrop_send::request(model, paths, cx),
+                        Request::Quit => {
+                            tracing::info!("installer requested GUI quit");
+                            model.update(cx, |m, cx| m.quit(cx));
+                        }
+                    });
                 }
             }).detach();
         }

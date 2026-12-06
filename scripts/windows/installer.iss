@@ -95,6 +95,9 @@ Filename: "{app}\monobox.exe"; Description: "{cm:LaunchProgram,MonoBox}"; Flags:
 [Code]
 const
   GuiMutex = 'Local\dev.monobox.gui';
+  GuiQuit = $6D6E6271; { Must match QUIT in single_instance/windows.rs. }
+  WM_COPYDATA = $004A;
+  SMTO_ABORTIFHUNG = $0002;
   SYNCHRONIZE = $00100000;
   ERROR_ACCESS_DENIED = 5;
   SilentWait = 10000;
@@ -104,6 +107,14 @@ const
   RunValue = 'monobox';
   VerbKey = 'Software\Classes\*\shell\monobox.taildrop';
 
+type
+  { Inno Setup 6 runs as a 32-bit process, so ULONG_PTR and PVOID are 32 bits wide. }
+  TCopyDataStruct = record
+    dwData: LongWord;
+    cbData: LongWord;
+    lpData: LongWord;
+  end;
+
 function OpenMutex(DesiredAccess: Cardinal; InheritHandle: Integer; Name: String): THandle;
   external 'OpenMutexW@kernel32.dll stdcall';
 function CloseHandle(Handle: THandle): Integer;
@@ -112,6 +123,9 @@ function GetShellWindow: HWND;
   external 'GetShellWindow@user32.dll stdcall';
 function GetWindowThreadProcessId(Wnd: HWND; var ProcessId: Cardinal): Cardinal;
   external 'GetWindowThreadProcessId@user32.dll stdcall';
+function SendCopyData(Wnd: HWND; Msg: Cardinal; WParam: Longint; var Data: TCopyDataStruct;
+  Flags, Timeout: Cardinal; var Answer: Cardinal): Longint;
+  external 'SendMessageTimeoutW@user32.dll stdcall';
 
 { The GUI holds the mutex while it runs. One that another account created may deny access, which
   still means it runs. }
@@ -127,22 +141,50 @@ begin
     Result := DLLGetLastError = ERROR_ACCESS_DENIED;
 end;
 
-{ The GUI quits on its own: its exit stops the core and restores the system proxy, which closing
-  it from outside would skip. A silent run waits for a GUI that is quitting, as the updater's. }
+function RequestGuiQuit: Boolean;
+var
+  Wnd: HWND;
+  Data: TCopyDataStruct;
+  Answer: Cardinal;
+begin
+  Wnd := FindWindowByClassName('dev.monobox.gui');
+  Result := False;
+  if Wnd <> 0 then begin
+    Data.dwData := GuiQuit;
+    Data.cbData := 0;
+    Data.lpData := 0;
+    Answer := 0;
+    Result := (SendCopyData(Wnd, WM_COPYDATA, 0, Data, SMTO_ABORTIFHUNG, 3000, Answer) <> 0) and (Answer = 1);
+  end;
+  if Result then
+    Log('MonoBox accepted the quit request')
+  else
+    Log('MonoBox did not accept the quit request');
+end;
+
+{ Setup asks the GUI to quit so it can stop the core and restore the system proxy.
+  Terminating the GUI would skip that cleanup. Setup waits in silent mode or after
+  an accepted request. An older GUI or one already quitting for an update may
+  still be on its way out even if it cannot accept QUIT. }
 function GuiClosed(Silent: Boolean; RunningMessage: String): Boolean;
 var
+  Accepted: Boolean;
   Waited: Integer;
 begin
+  Result := True;
+  if not GuiRunning then
+    Exit;
+
+  Accepted := RequestGuiQuit;
   Result := False;
   Waited := 0;
   while GuiRunning do begin
-    if Silent then begin
-      if Waited >= SilentWait then begin
-        Log('MonoBox is running');
-        Exit;
-      end;
+    if (Silent or Accepted) and (Waited < SilentWait) then begin
       Sleep(250);
       Waited := Waited + 250;
+    end else if Silent then begin
+      Log('MonoBox is running');
+      Exit;
     end else if MsgBox(FmtMessage(RunningMessage, ['MonoBox']), mbError, MB_OKCANCEL) <> IDOK then
       Exit;
   end;
