@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use app_state::updater::install::{self, Method};
-use app_state::updater::{Asset, Channel, GithubProxy, GithubToken, Manifest, Network, Progress, Updater, Version};
+use app_state::updater::{Asset, Channel, GithubProxy, GithubToken, Manifest, Network, Progress, Source, Updater, Version};
 use app_state::Error;
 use gpui_kit::{Context, Task};
 use tokio::sync::watch;
@@ -21,6 +21,8 @@ pub struct AppUpdate {
     pub last_check: Option<Checked>,
     /// A release newer than this app in the current channel.
     pub available: Option<Manifest>,
+    /// Where the last check's manifest came from; its download tries that source first.
+    source: Source,
     pub download: Download,
     pub installing: bool,
     /// Why taking the downloaded release failed; shown with it, not as a toast under the dialog.
@@ -57,6 +59,7 @@ impl AppUpdate {
             manual: false,
             last_check: None,
             available: None,
+            source: Source::default(),
             download: Download::Idle,
             installing: false,
             install_error: None,
@@ -111,7 +114,7 @@ impl AppUpdate {
         }
     }
 
-    fn finish_check(&mut self, result: Result<Manifest, Error>) {
+    fn finish_check(&mut self, result: Result<(Manifest, Source), Error>) {
         self.check = None;
         let manual = std::mem::take(&mut self.manual);
         // The install took this release's file and version; a result now would only misreport it.
@@ -121,8 +124,9 @@ impl AppUpdate {
         }
         let at = app_state::format::now_ms();
         match result {
-            Ok(manifest) => {
-                tracing::info!(version = %manifest.version, channel = manifest.channel.as_str(), "update check finished");
+            Ok((manifest, source)) => {
+                tracing::info!(version = %manifest.version, channel = manifest.channel.as_str(), ?source, "update check finished");
+                self.source = source;
                 self.last_check = Some(Checked { at, result: Ok(manifest.version) });
                 if manifest.version > Version::current() {
                     if self.available.as_ref().is_none_or(|a| a.version != manifest.version) {
@@ -160,6 +164,7 @@ impl AppUpdate {
         self.manual = false;
         self.last_check = None;
         self.available = None;
+        self.source = Source::default();
         self.download = Download::Idle;
         self.install_error = None;
     }
@@ -213,7 +218,7 @@ impl Model {
         cx.notify();
     }
 
-    fn finish_check(&mut self, result: Result<Manifest, Error>, cx: &mut Context<Self>) {
+    fn finish_check(&mut self, result: Result<(Manifest, Source), Error>, cx: &mut Context<Self>) {
         self.app_update.finish_check(result);
         cx.notify();
     }
@@ -281,11 +286,12 @@ impl Model {
         if matches!(update.download, Download::Running { .. }) || update.installing {
             return;
         }
+        let Some(version) = update.available.as_ref().map(|a| a.version) else { return };
         let Some(asset) = update.asset().cloned() else { return };
         update.install_error = None;
         let dir = update.method.download_dir();
         let (progress, watched) = watch::channel(Progress { downloaded: 0, total: asset.size, rate: 0 });
-        let download = update.updater.download(asset, network, dir, progress);
+        let download = update.updater.download(asset, version, update.source, network, dir, progress);
         let task = cx.spawn(async move |this, cx| {
             let result = download.await;
             this.update(cx, |m, cx| {
@@ -443,6 +449,10 @@ mod tests {
         }
     }
 
+    fn found(version: &str) -> (Manifest, Source) {
+        (manifest(version), Source::Github)
+    }
+
     fn failure() -> Error {
         Error::from(ErrorKind::SignatureInvalid)
     }
@@ -473,7 +483,7 @@ mod tests {
             start_check(update, true);
             assert!(update.has_result());
             assert!(matches!(update.shown(), Shown::Checking));
-            update.finish_check(Ok(manifest(&Version::current().to_string())));
+            update.finish_check(Ok(found(&Version::current().to_string())));
             assert!(matches!(update.shown(), Shown::Latest));
             // A background check does not take the result away.
             start_check(update, false);
@@ -535,7 +545,7 @@ mod tests {
             update.download = Download::Done(PathBuf::from("update.tar.gz"));
             update.install_error = Some(failure());
             update.installing = true;
-            for result in [Ok(manifest("100.0.0")), Ok(manifest(&Version::current().to_string())), Err(failure())] {
+            for result in [Ok(found("100.0.0")), Ok(found(&Version::current().to_string())), Err(failure())] {
                 start_check(update, true);
                 update.finish_check(result);
                 assert!(!update.checking() && !update.manual);
@@ -553,15 +563,15 @@ mod tests {
             update.available = Some(manifest("99.0.0"));
             update.download = Download::Done(PathBuf::from("update.tar.gz"));
             update.install_error = Some(failure());
-            update.finish_check(Ok(manifest("99.0.0")));
+            update.finish_check(Ok(found("99.0.0")));
             assert!(matches!(update.download, Download::Done(_)) && update.install_error.is_some());
-            update.finish_check(Ok(manifest("100.0.0")));
+            update.finish_check(Ok(found("100.0.0")));
             assert!(matches!(update.download, Download::Idle) && update.install_error.is_none());
             assert!(shows_release(update, "100.0.0"));
 
             update.download = running();
             update.install_error = Some(failure());
-            update.finish_check(Ok(manifest(&Version::current().to_string())));
+            update.finish_check(Ok(found(&Version::current().to_string())));
             assert!(update.available.is_none() && matches!(update.download, Download::Idle) && update.install_error.is_none());
             assert!(matches!(update.shown(), Shown::Latest));
         });
@@ -575,6 +585,23 @@ mod tests {
             assert!(!update.cancel_download() && matches!(update.download, Download::Done(_)));
             update.download = running();
             assert!(update.cancel_download() && matches!(update.download, Download::Idle));
+        });
+    }
+
+    #[test]
+    fn a_download_starts_from_where_the_last_check_found_its_manifest() {
+        with_update(|update| {
+            assert_eq!(update.source, Source::Github);
+            update.finish_check(Ok((manifest("99.0.0"), Source::Mirror)));
+            assert_eq!(update.source, Source::Mirror);
+            // A failed check keeps the source of the release still shown.
+            update.finish_check(Err(failure()));
+            assert_eq!(update.source, Source::Mirror);
+            update.finish_check(Ok(found("99.0.0")));
+            assert_eq!(update.source, Source::Github);
+            update.finish_check(Ok((manifest("99.0.0"), Source::Mirror)));
+            update.reset();
+            assert_eq!(update.source, Source::Github);
         });
     }
 }

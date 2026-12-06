@@ -72,3 +72,50 @@ release_assets() {
       "windows-$arch archive zip $prefix-windows-$arch.zip"
   done
 }
+
+# Prints the release directories (vX.Y.Z[-pre]) read from stdin, one per line, newest first, that
+# are neither among the newest $1 releases or the newest $2 pre-releases nor one of the versions
+# after them. Lines that are not such a directory are skipped.
+prune_releases() {
+  [[ $1 =~ ^[0-9]+$ && $2 =~ ^[0-9]+$ ]] || { echo "prune_releases: counts $1 $2" >&2; return 2; }
+  local keep_releases="$1" keep_pre="$2" line version numbers rows=""
+  shift 2
+  local protected=" $* "
+  while IFS= read -r line || [ -n "$line" ]; do
+    version="${line#v}"
+    [ "$line" = "v$version" ] || continue
+    numbers="$(version_numbers "$version" 2>/dev/null)" || continue
+    rows+="$numbers $version"$'\n'
+  done
+  local releases=0 pre=0 x y z c
+  while read -r x y z c version; do
+    [ -n "$version" ] || continue
+    if [ "$c" -eq 65535 ]; then
+      releases=$((releases + 1))
+      [ "$releases" -gt "$keep_releases" ] || continue
+    else
+      pre=$((pre + 1))
+      [ "$pre" -gt "$keep_pre" ] || continue
+    fi
+    [[ $protected == *" $version "* ]] || echo "v$version"
+  done < <(printf '%s' "$rows" | sort -u -k1,1nr -k2,2nr -k3,3nr -k4,4nr)
+}
+
+# Prints the tag (vX.Y.Z[-pre]) read from stdin, one per line, that the release notes of version $1
+# start from: the highest lower version, or for a release the highest lower release. Nothing when
+# there is none. Lines that are not such a tag are skipped.
+previous_release() {
+  version_numbers "$1" >/dev/null || return 2
+  local line version best=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    version="${line#v}"
+    [ "$line" = "v$version" ] || continue
+    version_numbers "$version" >/dev/null 2>&1 || continue
+    [[ $1 == *-* || $version != *-* ]] || continue
+    [ "$(version_compare "$version" "$1")" -lt 0 ] || continue
+    if [ -z "$best" ] || [ "$(version_compare "$version" "$best")" -gt 0 ]; then
+      best="$version"
+    fi
+  done
+  [ -z "$best" ] || echo "v$best"
+}

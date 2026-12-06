@@ -13,19 +13,34 @@
 
 另有上述资产的 `SHA256SUMS`；正式版另有 stable 渠道的更新清单。
 
+- Release 正文为 `CHANGELOG.md` 中该版本的一节与首次安装说明；此前有已发布版本时，另附 GitHub 生成的 PR 列表、贡献者与版本对比链接（预发布以上一个版本为起点，正式版以上一个正式版为起点）。更新清单只含 `CHANGELOG.md` 的一节。
 - 预发布版本标为 GitHub 的 prerelease。正式版成为 GitHub 的最新发布（latest），除非它低于当前的最新发布（维护旧版本线的补丁）。
 - 版本先后按 SemVer 次序，与平台版本号的映射一致：`alpha < beta < rc < 正式版 < 下一个 patch`。
 - 安装包只有 ad-hoc 签名（macOS）或没有代码签名（Windows），首次运行的系统拦截由 Release 正文说明。
 
 ## 渠道
 
-| 渠道 | 清单 | 包含 |
-|---|---|---|
-| stable | 最新发布中的 `latest.json`（`releases/latest/download/latest.json`） | 正式版 |
-| beta | 滚动发布 `channel-beta` 中的 `beta.json` | 正式版与预发布版本 |
+| 渠道 | GitHub 清单 | 镜像清单 | 包含 |
+|---|---|---|---|
+| stable | 最新发布中的 `latest.json`（`releases/latest/download/latest.json`） | `channels/stable/latest.json` | 正式版 |
+| beta | 滚动发布 `channel-beta` 中的 `beta.json` | `channels/beta/beta.json` | 正式版与预发布版本 |
 
 - 每次发布都生成 beta 清单；该版本是已发布版本（含预发布）中最高的时，替换 `channel-beta` 中的清单，否则不变。正式版因此也进入 beta 渠道。
-- `channel-beta` 的资产原地替换，仓库不能启用 Release immutability。清单与签名分两次上传，客户端可能短暂读到不匹配的一对，按签名验证失败处理，下次检查时重试。
+- `channel-beta` 的资产原地替换，仓库不能启用 Release immutability。清单与签名分两次上传，客户端可能短暂读到不匹配的一对，按签名验证失败处理，下次检查时重试。镜像的清单同样如此。
+
+### 镜像
+
+Cloudflare R2 上的镜像与 GitHub 并列，基址内置于客户端。客户端按下表的布局拼接地址；布局改变后，已安装的客户端只能使用 GitHub。
+
+| 路径 | 内容 |
+|---|---|
+| `channels/<渠道>/<清单>`、`<清单>.minisig` | 与 GitHub 上该渠道的清单和签名相同 |
+| `releases/v<version>/<文件名>` | 该版本的资产与 `SHA256SUMS`，文件名与 GitHub Release 中相同 |
+
+- 镜像的 stable 清单在本次发布成为 GitHub 的最新发布时替换，beta 清单在替换 `channel-beta` 时替换，都按发布后 GitHub 上的状态判断。
+- 资产在 GitHub Release 创建之前上传，任一清单指向的资产都已在镜像上。资产按版本不可变，清单不缓存。
+- 镜像只保留最近的若干版本，以及两个渠道清单所指的版本。
+- 客户端采用两边中较高的版本。撤回已发布的版本时，镜像的渠道清单须一并回滚，否则它仍被采用。
 
 ## 更新清单
 
@@ -49,8 +64,9 @@
 ## 应用内更新
 
 - 检查：GUI 启动 15 秒后检查一次，之后每 12 小时一次，可在设置中关闭；也可手动检查。自动检查的失败只记日志。只认签名有效、`schema_version` 为 1、`channel` 与所选渠道一致、版本按 SemVer 高于当前版本的清单；stable 渠道不接受预发布版本。用户忽略的版本不再提示，更高的版本出现后重新提示。
-- 网络：只用 `https://`，不读取系统代理设置。设置了 GitHub 加速代理（`https://` 前缀，后接 GitHub 原始 URL）时先经它请求；随后经运行中核心的系统代理入站请求 GitHub，最后直连。GitHub Token 只发给 GitHub；用户开启“向加速代理发送 Token”后也发给加速代理。重定向到其他主机或端口时不携带 Token。Token 不写入日志与错误信息。
-- 下载：按清单的 `size` 与 `sha256` 校验，可取消；失败或取消时删除未完成的文件。
+- 来源：同时读取 GitHub 与镜像的清单。先到的清单版本高于当前版本时立即采用；否则至多再等另一边 3 秒，另一边版本更高时采用它。一边失败时采用另一边的结果；两边都失败时报告 GitHub 的错误。
+- 网络：只用 `https://`，不读取系统代理设置。设置了 GitHub 加速代理（`https://` 前缀，后接 GitHub 原始 URL）时先经它请求；随后经运行中核心的系统代理入站请求 GitHub，最后直连。镜像不经加速代理，先经核心的系统代理入站，再直连。GitHub Token 只发给 GitHub；用户开启“向加速代理发送 Token”后也发给加速代理。镜像不携带 Token；重定向到其他主机或端口时不携带 Token。Token 不写入日志与错误信息。
+- 下载：先从清单所来自的一边下载，失败后换另一边。按清单的 `size` 与 `sha256` 校验，可取消；失败或取消时删除未完成的文件。
 - Windows 安装版（存在卸载项且其 `InstallLocation` 为当前程序所在目录）：下载 `installer`，以当前用户身份创建安装程序进程但暂不运行，执行 GUI 退出的处理（[lifecycle.md](lifecycle.md#gui-连接)）；处理失败时结束该进程，GUI 不退出。处理完成后以 `/SILENT /SUPPRESSMSGBOXES /NORESTART /LAUNCH` 运行安装程序，GUI 退出。安装程序自行请求提权；未获提权时不安装，已退出的 GUI 不会重新启动。
 - Windows 免安装版：下载 `archive` 到用户的下载文件夹，由用户替换。
 - macOS：从 `.app` 运行、不在 App Translocation 路径、所在卷与文件夹可写时，下载 `archive`，在 `.app` 同级目录解压，校验包标识、版本与代码签名后与当前 `.app` 原子交换，失败时恢复原包；随后 GUI 退出，等待旧进程结束后打开新包。不停止核心，新 GUI 重新连接（[lifecycle.md](lifecycle.md#gui-连接)）。不满足条件时同 Windows 免安装版。

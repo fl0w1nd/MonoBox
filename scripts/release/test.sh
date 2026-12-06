@@ -122,6 +122,36 @@ supersedes 0.2.0-beta.3 0.2.0 && fail "0.2.0-beta.3 takes over 0.2.0"
 supersedes 0.2.0 garbage >/dev/null 2>&1
 expect "supersedes with an unreadable current version" "$?" 2
 
+# prune_releases
+dirs=$'v0.1.0\nv0.2.0-beta.1\nv0.2.0\nv0.2.1\nv0.3.0-beta.1\nv0.3.0-beta.2\nv0.3.0\nv0.3.1-rc.1\nv0.0.10\nv0.0.1\nv0.1.0'
+dirs+=$'\nnotes\nv0.4\n0.5.0\nv0.2.0-beta.01\nv1.0.0/x\n'
+expect "prune the oldest" "$(prune_releases 3 2 <<<"$dirs" | tr '\n' ' ')" "v0.3.0-beta.1 v0.2.0-beta.1 v0.1.0 v0.0.10 v0.0.1 "
+expect "prune around protected versions" "$(prune_releases 3 2 0.0.1 0.2.0-beta.1 <<<"$dirs" | tr '\n' ' ')" "v0.3.0-beta.1 v0.1.0 v0.0.10 "
+expect "prune a version that prefixes a protected one" "$(prune_releases 3 2 0.0.10 <<<"$dirs" | tr '\n' ' ')" "v0.3.0-beta.1 v0.2.0-beta.1 v0.1.0 v0.0.1 "
+expect "prune all but protected" "$(prune_releases 0 0 0.3.0 <<<"$dirs" | tr '\n' ' ')" \
+  "v0.3.1-rc.1 v0.3.0-beta.2 v0.3.0-beta.1 v0.2.1 v0.2.0 v0.2.0-beta.1 v0.1.0 v0.0.10 v0.0.1 "
+expect "prune within the counts" "$(prune_releases 9 9 <<<"$dirs")" ""
+expect "prune a last line without a newline" "$(printf 'v0.2.0\nv0.1.0' | prune_releases 1 0)" "v0.1.0"
+expect "prune nothing" "$(prune_releases 3 2 </dev/null)" ""
+expect "prune only other names" "$(printf 'notes\nv0.4\n' | prune_releases 0 0)" ""
+prune_releases 3 x </dev/null >/dev/null 2>&1 && fail "prune_releases with a count that is not a number"
+
+# previous_release
+tags=$'v0.1.0\nv0.2.0-beta.1\nv0.1.1\nchannel-beta\nv0.2.0-rc.1\nv0.2.0\nv0.2.1-beta.1\nv0.1.1\nv0.4\n0.1.5\nv0.2.0-beta.01\nv0.3.0'
+expect "previous of a pre-release" "$(previous_release 0.2.0-rc.2 <<<"$tags")" v0.2.0-rc.1
+expect "previous of a pre-release after a release" "$(previous_release 0.2.1-beta.2 <<<"$tags")" v0.2.1-beta.1
+expect "previous of the first pre-release of a line" "$(previous_release 0.2.1-beta.1 <<<"$tags")" v0.2.0
+expect "previous of a pre-release below every release" "$(previous_release 0.2.0-beta.2 <<<"$tags")" v0.2.0-beta.1
+expect "previous of a release skips pre-releases" "$(previous_release 0.2.0 <<<"$tags")" v0.1.1
+expect "previous of a patch to an older line" "$(previous_release 0.1.2 <<<"$tags")" v0.1.1
+expect "previous of a published version" "$(previous_release 0.3.0 <<<"$tags")" v0.2.0
+expect "previous without a newline at the end" "$(printf 'v0.1.0\nv0.1.1' | previous_release 0.2.0)" v0.1.1
+expect "previous of the first version" "$(previous_release 0.0.1 <<<"$tags")" ""
+previous_release 0.0.1 </dev/null >/dev/null || fail "previous_release without a release failed"
+expect "previous of the first release after pre-releases" "$(printf 'v1.0.0-beta.1\nv1.0.0-rc.1\n' | previous_release 1.0.0)" ""
+expect "previous among other tags only" "$(printf 'channel-beta\nv0.4\n' | previous_release 0.2.0-beta.1)" ""
+previous_release v0.2.0 </dev/null >/dev/null 2>&1 && fail "previous_release accepted v0.2.0"
+
 # build-manifest.sh, checksums.sh, release-notes.sh
 assets="$scratch/assets"
 mkdir -p "$assets"

@@ -15,6 +15,8 @@ const CERT: &str = include_str!("testdata/server.pem");
 const KEY: &str = include_str!("testdata/server.key");
 const STABLE: &str = "/fl0w1nd/MonoBox/releases/latest/download/latest.json";
 const TOKEN: &str = "ghp_test0123";
+const MIRROR_STABLE: &str = "/monobox/channels/stable/latest.json";
+const MIRROR_ASSET: &str = "/monobox/releases/v1.2.0/MonoBox-1.2.0-windows-x86_64.zip";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Seen {
@@ -186,6 +188,16 @@ impl Release {
         }
     }
 
+    /// Serves the release at the mirror's paths under `/monobox`.
+    fn mirror_reply(&self, path: &str) -> Reply {
+        match path {
+            MIRROR_STABLE => Reply::Ok(self.manifest.clone()),
+            p if p == format!("{MIRROR_STABLE}.minisig") => Reply::Ok(self.signature.clone()),
+            MIRROR_ASSET => Reply::Ok(self.asset.clone()),
+            _ => Reply::Status(404),
+        }
+    }
+
     fn asset(&self, origin: &str) -> Asset {
         Asset {
             url: format!("{origin}/asset/MonoBox-1.2.0-windows-x86_64.zip"),
@@ -211,6 +223,17 @@ async fn accelerator(release: &Release) -> Server {
     serve("localhost", move |path| release.reply(path)).await
 }
 
+/// A mirror on another host than `official`, so it is never taken for GitHub.
+async fn mirror(release: &Release) -> Server {
+    let release = release.clone();
+    serve("localhost", move |path| release.mirror_reply(path)).await
+}
+
+fn mirrored_updater(official: &Server, mirror: &Server, keys: Vec<PublicKey>) -> Updater {
+    let endpoints = Endpoints::test(&official.origin, root()).with_mirror(&format!("{}/monobox", mirror.origin));
+    Updater::with(&Handle::current(), endpoints, keys)
+}
+
 fn updater(official: &Server, keys: Vec<PublicKey>) -> Updater {
     Updater::with(&Handle::current(), Endpoints::test(&official.origin, root()), keys)
 }
@@ -222,6 +245,11 @@ fn network(accelerator: Option<&Server>, token: &str, token_to_proxy: bool, core
         token_to_proxy,
         core_proxy,
     }
+}
+
+/// The version of `Release`.
+fn version() -> Version {
+    "1.2.0".parse().unwrap()
 }
 
 fn bearer() -> Option<String> {
@@ -241,15 +269,15 @@ async fn without_built_in_keys_nothing_is_requested() {
 async fn a_check_returns_the_signed_manifest() {
     let signer = Signer::new();
     let official = official(&Release::new(&signer)).await;
-    let manifest = updater(&official, vec![signer.public()]).check(Channel::Stable, Network::default()).await.unwrap();
-    assert_eq!(manifest.version.to_string(), "1.2.0");
+    let (manifest, source) = updater(&official, vec![signer.public()]).check(Channel::Stable, Network::default()).await.unwrap();
+    assert_eq!((manifest.version.to_string(), source), ("1.2.0".to_owned(), Source::Github));
     let paths: Vec<String> = official.seen().into_iter().map(|seen| seen.path).collect();
     assert_eq!(paths, [STABLE.to_owned(), format!("{STABLE}.minisig")]);
 }
 
 #[test]
 fn routes_go_through_the_accelerator_then_the_core_proxy_then_directly() {
-    let endpoints = Endpoints { origin: "https://github.com".into(), official_host: "github.com".into(), https_only: true, root: None };
+    let endpoints = Endpoints { origin: "https://github.com".into(), official_host: "github.com".into(), mirror: None, https_only: true, root: None };
     let url = endpoints.manifest_url(Channel::Beta);
     assert_eq!(url, "https://github.com/fl0w1nd/MonoBox/releases/download/channel-beta/beta.json");
     let core = Some("http://127.0.0.1:7890".to_owned());
@@ -294,7 +322,7 @@ async fn the_token_reaches_the_accelerator_only_when_allowed() {
         let dir = tempfile::tempdir().unwrap();
         let (progress, _) = watch::channel(Progress::default());
         let asset = release.asset(&official.origin);
-        updater.download(asset, network(Some(&accelerator), TOKEN, token_to_proxy, None), dir.path().to_owned(), progress).await.unwrap();
+        updater.download(asset, version(), Source::Github, network(Some(&accelerator), TOKEN, token_to_proxy, None), dir.path().to_owned(), progress).await.unwrap();
         assert_eq!(accelerator.authorizations().last(), Some(&expected));
     }
 }
@@ -357,7 +385,7 @@ async fn redirects_to_another_host_or_port_drop_the_token() {
 
     let dir = tempfile::tempdir().unwrap();
     let (progress, _) = watch::channel(Progress::default());
-    let file = updater.download(release.asset(&official.origin), network(None, TOKEN, false, None), dir.path().to_owned(), progress).await.unwrap();
+    let file = updater.download(release.asset(&official.origin), version(), Source::Github, network(None, TOKEN, false, None), dir.path().to_owned(), progress).await.unwrap();
     assert_eq!(std::fs::read(file).unwrap(), release.asset);
     // The redirect within the same origin keeps the token; the one to another host does not.
     assert_eq!(official.authorizations()[2..], [bearer(), bearer()]);
@@ -381,7 +409,7 @@ async fn a_tampered_mirror_falls_back_to_github() {
     let mut tampered = release.clone();
     tampered.manifest = String::from_utf8(release.manifest.clone()).unwrap().replace("1.2.0", "9.9.9").into_bytes();
     let (official, accelerator) = (official(&release).await, accelerator(&tampered).await);
-    let manifest = updater(&official, vec![signer.public()]).check(Channel::Stable, network(Some(&accelerator), "", false, None)).await.unwrap();
+    let (manifest, _) = updater(&official, vec![signer.public()]).check(Channel::Stable, network(Some(&accelerator), "", false, None)).await.unwrap();
     assert_eq!(manifest.version.to_string(), "1.2.0");
     assert_eq!(official.seen().len(), 2);
 
@@ -405,7 +433,7 @@ async fn a_download_is_kept_only_when_its_size_and_hash_match() {
     let asset = release.asset(&official.origin);
     let dir = tempfile::tempdir().unwrap();
     let (progress, watched) = watch::channel(Progress::default());
-    let file = updater.download(asset.clone(), Network::default(), dir.path().to_owned(), progress).await.unwrap();
+    let file = updater.download(asset.clone(), version(), Source::Github, Network::default(), dir.path().to_owned(), progress).await.unwrap();
     assert_eq!(file, dir.path().join("MonoBox-1.2.0-windows-x86_64.zip"));
     assert_eq!(std::fs::read(&file).unwrap(), release.asset);
     assert_eq!(*watched.borrow(), Progress { downloaded: asset.size, total: asset.size, rate: 0 });
@@ -423,7 +451,7 @@ async fn a_download_is_kept_only_when_its_size_and_hash_match() {
         let mut wrong = asset.clone();
         wrong.url = format!("{}/asset/MonoBox-1.2.0-windows-x86_64.zip", bad.origin);
         let (progress, _) = watch::channel(Progress::default());
-        let error = self::updater(&bad, vec![]).download(wrong, Network::default(), dir.path().to_owned(), progress).await.unwrap_err();
+        let error = self::updater(&bad, vec![]).download(wrong, version(), Source::Github, Network::default(), dir.path().to_owned(), progress).await.unwrap_err();
         assert_eq!(error.kind(), &ErrorKind::ChecksumMismatch, "{case}: {error}");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "{case}: nothing is left");
     }
@@ -433,7 +461,7 @@ async fn a_download_is_kept_only_when_its_size_and_hash_match() {
     bad_mirror.asset = same_length;
     let accelerator = accelerator(&bad_mirror).await;
     let (progress, _) = watch::channel(Progress::default());
-    let file = updater.download(asset, network(Some(&accelerator), "", false, None), dir.path().to_owned(), progress).await.unwrap();
+    let file = updater.download(asset, version(), Source::Github, network(Some(&accelerator), "", false, None), dir.path().to_owned(), progress).await.unwrap();
     assert_eq!(std::fs::read(&file).unwrap(), release.asset);
     assert_eq!(accelerator.seen().len(), 1);
 }
@@ -449,7 +477,7 @@ async fn a_cancelled_download_removes_its_own_partial_file_only() {
         format: "zip".into(),
     };
     let dir = tempfile::tempdir().unwrap();
-    let start = || tokio::spawn(updater.download(asset.clone(), Network::default(), dir.path().to_owned(), watch::channel(Progress::default()).0));
+    let start = || tokio::spawn(updater.download(asset.clone(), version(), Source::Github, Network::default(), dir.path().to_owned(), watch::channel(Progress::default()).0));
     // Two downloads of the same asset, as when one is retried right after a cancel.
     let first = start();
     let kept = written_files(dir.path(), 1, "bytes reach the first partial file").await;
@@ -514,7 +542,7 @@ async fn errors_do_not_repeat_a_token_a_server_put_in_a_redirect() {
     big.sha256 = sha256(&vec![b'y'; big.size as usize]);
     let dir = tempfile::tempdir().unwrap();
     let (progress, _) = watch::channel(Progress::default());
-    let error = updater.download(big, network(None, TOKEN, false, None), dir.path().to_owned(), progress).await.unwrap_err();
+    let error = updater.download(big, version(), Source::Github, network(None, TOKEN, false, None), dir.path().to_owned(), progress).await.unwrap_err();
     assert_eq!(error.kind(), &ErrorKind::ChecksumMismatch);
     assert_no_token(&error);
 }
@@ -530,4 +558,141 @@ async fn an_oversized_manifest_behind_a_redirect_is_reported_without_the_token()
     let error = updater(&official, vec![signer.public()]).check(Channel::Stable, network(None, TOKEN, false, None)).await.unwrap_err();
     assert_eq!(error.kind(), &ErrorKind::ManifestInvalid);
     assert_no_token(&error);
+}
+
+fn released(version: &str) -> Manifest {
+    Manifest {
+        version: version.parse().unwrap(),
+        channel: Channel::Beta,
+        pub_date: String::new(),
+        release_url: String::new(),
+        notes: String::new(),
+        core_version: String::new(),
+        assets: Default::default(),
+    }
+}
+
+/// A source that answers after `ms` milliseconds.
+fn after(ms: u64, result: Result<Manifest, Error>) -> Fetching<'static> {
+    Box::pin(async move {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+        result
+    })
+}
+
+fn found(version: &str) -> Result<Manifest, Error> {
+    Ok(released(version))
+}
+
+fn failed(kind: ErrorKind) -> Result<Manifest, Error> {
+    Err(kind.into())
+}
+
+/// The race between `github` and `mirror` for an app at 1.0.0: what wins and how long it took.
+async fn race_of(github: Fetching<'static>, mirror: Fetching<'static>) -> (Result<(String, Source), ErrorKind>, Duration) {
+    let start = tokio::time::Instant::now();
+    let result = race(github, mirror, "1.0.0".parse().unwrap(), MIRROR_WAIT).await;
+    (result.map(|(manifest, source)| (manifest.version.to_string(), source)).map_err(|e| e.kind().clone()), start.elapsed())
+}
+
+fn won(version: &str, source: Source) -> Result<(String, Source), ErrorKind> {
+    Ok((version.to_owned(), source))
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_newer_release_wins_at_once_and_an_older_one_waits_briefly_for_the_other_source() {
+    let never = || -> Fetching<'static> { Box::pin(std::future::pending()) };
+    let ms = Duration::from_millis;
+    // A newer release does not wait for the other source.
+    assert_eq!(race_of(after(10, found("1.1.0")), never()).await, (won("1.1.0", Source::Github), ms(10)));
+    assert_eq!(race_of(never(), after(10, found("1.1.0"))).await, (won("1.1.0", Source::Mirror), ms(10)));
+    // No newer release: the other source gets the window and wins only with a higher version.
+    assert_eq!(race_of(after(1000, found("1.1.0")), after(10, found("1.0.0"))).await, (won("1.1.0", Source::Github), ms(1000)));
+    assert_eq!(race_of(after(10, found("1.0.0")), after(1000, found("0.9.0"))).await, (won("1.0.0", Source::Github), ms(1000)));
+    assert_eq!(race_of(after(1000, found("1.0.0")), after(10, found("1.0.0"))).await, (won("1.0.0", Source::Mirror), ms(1000)));
+    assert_eq!(race_of(after(10, found("1.0.0")), after(1000, failed(ErrorKind::SignatureInvalid))).await, (won("1.0.0", Source::Github), ms(1000)));
+    // The window closes before a late newer release.
+    assert_eq!(race_of(after(10, found("0.9.0")), after(5000, found("1.1.0"))).await, (won("0.9.0", Source::Github), ms(10) + MIRROR_WAIT));
+    assert_eq!(race_of(after(10, found("1.0.0")), never()).await, (won("1.0.0", Source::Github), ms(10) + MIRROR_WAIT));
+    // A failure waits for the other source without a window.
+    assert_eq!(race_of(after(5000, found("1.0.0")), after(10, failed(ErrorKind::ServerStatus(404)))).await, (won("1.0.0", Source::Github), ms(5000)));
+    assert_eq!(race_of(after(10, failed(ErrorKind::ServerStatus(502))), after(5000, found("0.9.0"))).await, (won("0.9.0", Source::Mirror), ms(5000)));
+    // Both failed: GitHub's error, whichever came first.
+    let github = || failed(ErrorKind::ServerStatus(502));
+    let mirror = || failed(ErrorKind::SignatureInvalid);
+    assert_eq!(race_of(after(10, github()), after(20, mirror())).await.0, Err(ErrorKind::ServerStatus(502)));
+    assert_eq!(race_of(after(20, github()), after(10, mirror())).await.0, Err(ErrorKind::ServerStatus(502)));
+}
+
+#[test]
+fn the_mirror_keeps_the_release_workflows_layout() {
+    let endpoints = Endpoints::official();
+    assert_eq!(endpoints.mirror_manifest_url(Channel::Stable).unwrap(), "https://dl.zcsouls.com/monobox/channels/stable/latest.json");
+    assert_eq!(endpoints.mirror_manifest_url(Channel::Beta).unwrap(), "https://dl.zcsouls.com/monobox/channels/beta/beta.json");
+    let name = "MonoBox-1.2.0-beta.3-windows-x86_64.zip";
+    let url = endpoints.mirror_asset_url("1.2.0-beta.3".parse().unwrap(), name).unwrap();
+    assert_eq!(url, format!("https://dl.zcsouls.com/monobox/releases/v1.2.0-beta.3/{name}"));
+    let test = Endpoints::test("https://127.0.0.1:1", root());
+    assert_eq!((test.mirror_manifest_url(Channel::Stable), test.mirror_asset_url(version(), name)), (None, None));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_mirror_answers_when_github_fails_and_never_gets_the_token_or_the_accelerator() {
+    let signer = Signer::new();
+    let release = Release::new(&signer);
+    let (official, accelerator) = (serve("127.0.0.1", |_| Reply::Status(502)).await, serve("localhost", |_| Reply::Status(502)).await);
+    let mirror = mirror(&release).await;
+    let updater = mirrored_updater(&official, &mirror, vec![signer.public()]);
+    let (manifest, source) = updater.check(Channel::Stable, network(Some(&accelerator), TOKEN, true, None)).await.unwrap();
+    assert_eq!((manifest.version.to_string(), source), ("1.2.0".to_owned(), Source::Mirror));
+    let paths: Vec<String> = mirror.seen().into_iter().map(|seen| seen.path).collect();
+    assert_eq!(paths, [MIRROR_STABLE.to_owned(), format!("{MIRROR_STABLE}.minisig")]);
+    assert_eq!(mirror.authorizations(), [None, None]);
+    assert!(accelerator.seen().iter().all(|seen| !seen.path.contains("monobox")), "{:?}", accelerator.seen());
+    assert_eq!(official.authorizations(), [bearer()], "GitHub still gets the token");
+
+    // The mirror's copy of the asset, without the token, and GitHub's is not asked for.
+    let dir = tempfile::tempdir().unwrap();
+    let (progress, _) = watch::channel(Progress::default());
+    let asset = release.asset(&official.origin);
+    let file = updater.download(asset, version(), Source::Mirror, network(Some(&accelerator), TOKEN, true, None), dir.path().to_owned(), progress).await.unwrap();
+    assert_eq!(std::fs::read(file).unwrap(), release.asset);
+    assert_eq!(mirror.seen().last(), Some(&Seen { path: MIRROR_ASSET.to_owned(), authorization: None }));
+    assert_eq!(official.seen().len(), 1, "only the failed manifest request reached GitHub");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tampered_or_missing_mirror_falls_back_to_github_and_the_other_way_round() {
+    let signer = Signer::new();
+    let release = Release::new(&signer);
+    let mut tampered = release.clone();
+    tampered.manifest = String::from_utf8(release.manifest.clone()).unwrap().replace("1.2.0", "9.9.9").into_bytes();
+    tampered.asset = b"installer bytez".to_vec();
+    let official = official(&release).await;
+    let bad_mirror = mirror(&tampered).await;
+    let updater = mirrored_updater(&official, &bad_mirror, vec![signer.public()]);
+    let (manifest, source) = updater.check(Channel::Stable, Network::default()).await.unwrap();
+    assert_eq!((manifest.version.to_string(), source), ("1.2.0".to_owned(), Source::Github));
+
+    // The mirror first: its copy fails the hash, GitHub's is kept and nothing else is left.
+    let dir = tempfile::tempdir().unwrap();
+    let (progress, watched) = watch::channel(Progress::default());
+    let asset = release.asset(&official.origin);
+    let file = updater.download(asset.clone(), version(), Source::Mirror, Network::default(), dir.path().to_owned(), progress).await.unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), release.asset);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    assert_eq!(*watched.borrow(), Progress { downloaded: asset.size, total: asset.size, rate: 0 });
+    assert_eq!(bad_mirror.seen().last().unwrap().path, MIRROR_ASSET);
+    assert!(official.seen().last().unwrap().path.ends_with("/asset/MonoBox-1.2.0-windows-x86_64.zip"));
+    std::fs::remove_file(&file).unwrap();
+
+    // GitHub first: a missing asset there is taken from the mirror.
+    let missing = serve("127.0.0.1", |_| Reply::Status(404)).await;
+    let good_mirror = mirror(&release).await;
+    let updater = mirrored_updater(&missing, &good_mirror, vec![signer.public()]);
+    let (progress, _) = watch::channel(Progress::default());
+    let file = updater.download(release.asset(&missing.origin), version(), Source::Github, Network::default(), dir.path().to_owned(), progress).await.unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), release.asset);
+    let order: Vec<bool> = missing.seen().iter().map(|_| true).chain(good_mirror.seen().iter().map(|_| false)).collect();
+    assert_eq!(order, [true, false], "GitHub was asked first, then the mirror");
 }

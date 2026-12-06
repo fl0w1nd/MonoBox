@@ -19,7 +19,7 @@ mod net;
 mod version;
 
 pub use manifest::{Asset, Manifest};
-pub use net::Progress;
+pub use net::{Progress, Source};
 pub use version::Version;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -210,24 +210,27 @@ impl Updater {
         !self.keys.is_empty()
     }
 
-    /// The channel's latest release, from a manifest a built-in key signed. Dropping the future
-    /// cancels the check.
-    pub fn check(&self, channel: Channel, network: Network) -> impl Future<Output = Result<Manifest, Error>> + 'static {
+    /// The channel's latest release, from a manifest a built-in key signed, and where it came
+    /// from. Dropping the future cancels the check.
+    pub fn check(&self, channel: Channel, network: Network) -> impl Future<Output = Result<(Manifest, Source), Error>> + 'static {
         let (endpoints, keys) = (Arc::clone(&self.endpoints), Arc::clone(&self.keys));
-        Abortable(self.runtime.spawn(async move { net::check(&endpoints, &keys, channel, &network).await }))
+        Abortable(self.runtime.spawn(async move { net::check(&endpoints, &keys, channel, &network, Version::current()).await }))
     }
 
-    /// Downloads `asset` into `dir` under its file name and checks its size and SHA-256. The
-    /// partial file is removed when the download fails or the future is dropped.
+    /// Downloads `asset` of release `version` into `dir` under its file name and checks its size
+    /// and SHA-256, from `source` first. The partial file is removed when the download fails or
+    /// the future is dropped.
     pub fn download(
         &self,
         asset: Asset,
+        version: Version,
+        source: Source,
         network: Network,
         dir: PathBuf,
         progress: watch::Sender<Progress>,
     ) -> impl Future<Output = Result<PathBuf, Error>> + 'static {
         let endpoints = Arc::clone(&self.endpoints);
-        Abortable(self.runtime.spawn(async move { net::download(&endpoints, &asset, &network, &dir, &progress).await }))
+        Abortable(self.runtime.spawn(async move { net::download(&endpoints, &asset, version, source, &network, &dir, &progress).await }))
     }
 }
 
