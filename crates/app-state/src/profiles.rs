@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-pub use singbox_config::{ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, DnsMode, Family, Overrides, TunOverrides, is_prefix};
+pub use singbox_config::{ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, DnsMode, Overrides, TunOverrides, is_prefix};
 use lifecycle::state_file::SaveError;
 use singbox_config::Config;
 
@@ -756,7 +756,40 @@ pub fn check_content(text: &str) -> Result<(), crate::Error> {
 }
 
 pub fn pretty(text: &str) -> Result<String, Error> {
-    Config::pretty(text).map_err(Error::from)
+    let value: serde_json::Value = serde_json::from_reader(json_comments::StripComments::new(text.as_bytes())).map_err(singbox_config::Error::from)?;
+    Ok(serde_json::to_string_pretty(&value).expect("value serializes") + "\n")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    V4,
+    V6,
+}
+
+fn prefix_family(text: &str) -> Option<Family> {
+    let address: std::net::IpAddr = text.split_once('/')?.0.parse().ok()?;
+    is_prefix(text).then_some(if address.is_ipv4() { Family::V4 } else { Family::V6 })
+}
+
+pub fn tun_address(tun: &TunOverrides, family: Family) -> Option<&str> {
+    tun.address.iter().map(String::as_str).find(|prefix| prefix_family(prefix) == Some(family))
+}
+
+/// Returns false if `text` is invalid for `family` or would leave no address.
+pub fn set_tun_address(tun: &mut TunOverrides, family: Family, text: &str) -> bool {
+    let text = text.trim();
+    if !text.is_empty() && prefix_family(text) != Some(family) {
+        return false;
+    }
+    let address: Vec<String> = [Family::V4, Family::V6]
+        .into_iter()
+        .filter_map(|f| if f == family { (!text.is_empty()).then(|| text.to_owned()) } else { tun_address(tun, f).map(str::to_owned) })
+        .collect();
+    if address.is_empty() {
+        return false;
+    }
+    tun.address = address;
+    true
 }
 
 /// Logs rather than failing on `SaveError::Unsynced`, since readers already see the new file.
@@ -790,6 +823,22 @@ mod tests {
 
     fn c(text: &str) -> Checked {
         Checked::new(text.into()).unwrap()
+    }
+
+    #[test]
+    fn the_tun_address_is_set_one_family_at_a_time() {
+        let mut tun = TunOverrides::default();
+        assert_eq!((tun_address(&tun, Family::V4), tun_address(&tun, Family::V6)), (Some("172.19.0.1/30"), Some("fdfe:dcba:9876::1/126")));
+        assert!(set_tun_address(&mut tun, Family::V6, " fd00::1/126 "));
+        assert_eq!(tun.address, ["172.19.0.1/30", "fd00::1/126"]);
+        assert!(set_tun_address(&mut tun, Family::V4, ""));
+        assert_eq!(tun.address, ["fd00::1/126"]);
+        assert!(!set_tun_address(&mut tun, Family::V6, ""), "one has to remain");
+        assert!(!set_tun_address(&mut tun, Family::V4, "fd00::1/126"), "the other family");
+        assert!(!set_tun_address(&mut tun, Family::V4, "10.0.0.1"));
+        assert!(!set_tun_address(&mut tun, Family::V4, "10.0.0.1/33"));
+        assert!(set_tun_address(&mut tun, Family::V4, "10.0.0.1/30"));
+        assert_eq!(tun.address, ["10.0.0.1/30", "fd00::1/126"]);
     }
 
     fn write(dir: &Path, name: &str, text: &str) -> PathBuf {

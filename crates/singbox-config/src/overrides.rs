@@ -48,35 +48,6 @@ impl Default for TunOverrides {
     }
 }
 
-impl TunOverrides {
-    pub fn address_of(&self, family: Family) -> Option<&str> {
-        self.address.iter().map(String::as_str).find(|prefix| prefix_family(prefix) == Some(family))
-    }
-
-    /// Returns false if `text` is invalid for `family` or would leave no address.
-    pub fn set_address_of(&mut self, family: Family, text: &str) -> bool {
-        let text = text.trim();
-        if !text.is_empty() && prefix_family(text) != Some(family) {
-            return false;
-        }
-        let address: Vec<String> = [Family::V4, Family::V6]
-            .into_iter()
-            .filter_map(|f| if f == family { (!text.is_empty()).then(|| text.to_owned()) } else { self.address_of(f).map(str::to_owned) })
-            .collect();
-        if address.is_empty() {
-            return false;
-        }
-        self.address = address;
-        true
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Family {
-    V4,
-    V6,
-}
-
 pub const DEFAULT_TUN_ADDRESS: [&str; 2] = ["172.19.0.1/30", "fdfe:dcba:9876::1/126"];
 pub const APNS_PREFIX: &str = "17.0.0.0/8";
 
@@ -105,14 +76,9 @@ impl DnsMode {
 }
 
 pub fn is_prefix(text: &str) -> bool {
-    prefix_family(text).is_some()
-}
-
-pub fn prefix_family(text: &str) -> Option<Family> {
-    let (address, length) = text.split_once('/')?;
-    let (address, length) = (address.parse::<IpAddr>().ok()?, length.parse::<u8>().ok()?);
-    let (family, max) = if address.is_ipv4() { (Family::V4, 32) } else { (Family::V6, 128) };
-    (length <= max).then_some(family)
+    let Some((address, length)) = text.split_once('/') else { return false };
+    let (Ok(address), Ok(length)) = (address.parse::<IpAddr>(), length.parse::<u8>()) else { return false };
+    length <= if address.is_ipv4() { 32 } else { 128 }
 }
 
 #[cfg(test)]
@@ -135,21 +101,6 @@ mod tests {
         for text in ["10.0.0.0", "10.0.0.0/33", "fd00::/129", "example.com/8", "10.0.0.0/x", ""] {
             assert!(!is_prefix(text), "{text}");
         }
-    }
-
-    #[test]
-    fn the_tun_address_is_set_one_family_at_a_time() {
-        let mut tun = TunOverrides::default();
-        assert_eq!((tun.address_of(Family::V4), tun.address_of(Family::V6)), (Some("172.19.0.1/30"), Some("fdfe:dcba:9876::1/126")));
-        assert!(tun.set_address_of(Family::V6, " fd00::1/126 "));
-        assert_eq!(tun.address, ["172.19.0.1/30", "fd00::1/126"]);
-        assert!(tun.set_address_of(Family::V4, ""));
-        assert_eq!(tun.address, ["fd00::1/126"]);
-        assert!(!tun.set_address_of(Family::V6, ""), "one has to remain");
-        assert!(!tun.set_address_of(Family::V4, "fd00::1/126"), "the other family");
-        assert!(!tun.set_address_of(Family::V4, "10.0.0.1"));
-        assert!(tun.set_address_of(Family::V4, "10.0.0.1/30"));
-        assert_eq!(tun.address, ["10.0.0.1/30", "fd00::1/126"]);
     }
 
     #[test]

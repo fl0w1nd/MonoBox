@@ -1,6 +1,6 @@
 # 界面
 
-`app` 只做展示。判定逻辑（事件、托盘菜单内容、配置预览）在 `app-state` 与 `singbox-config` 中，有单元测试。布局、配色、尺寸与文案以代码为准。
+`app` 只做展示。判定逻辑（事件、托盘菜单内容、配置预览）在 `app-state` 中，有单元测试。布局、配色、尺寸与文案以代码为准。
 
 ## 窗口与退出
 
@@ -52,7 +52,7 @@
 
 ## 配置预览
 
-预览的分类、字段与引用由 app 包内 sing-box 的 `sing-box schema` 推导（`singbox_config::outline`），不按协议手写。没有 schema 时不显示预览。
+预览的分类、字段与引用由 app 包内 sing-box 的 `sing-box schema` 推导（`app_state::outline`），不按协议手写。没有 schema 时不显示预览。
 
 配置页的当前配置卡与概览的配置卡在该配置运行（`Running`）时提供运行配置入口，显示打开时运行配置相对该配置的差异（[runtime-config.md](runtime-config.md#预览)）。
 

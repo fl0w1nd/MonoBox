@@ -118,7 +118,7 @@ fn field(
 }
 
 fn tun_address(model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>, family: Family) -> Entity<InputState> {
-    let read = move |m: &Model| m.overrides().tun.address_of(family).unwrap_or_default().to_owned();
+    let read = move |m: &Model| profiles::tun_address(&m.overrides().tun, family).unwrap_or_default().to_owned();
     let example = match family {
         Family::V4 => "例如：172.19.0.1/30",
         Family::V6 => "例如：fdfe:dcba:9876::1/126",
@@ -128,7 +128,7 @@ fn tun_address(model: &Entity<Model>, window: &mut Window, cx: &mut Context<Main
     cx.subscribe_in(&state, window, move |this, state, event: &InputEvent, window, cx| {
         if let InputEvent::Blur | InputEvent::PressEnter { .. } = event {
             let mut changed = this.model.read(cx).overrides().tun.clone();
-            if changed.set_address_of(family, &state.read(cx).value()) {
+            if profiles::set_tun_address(&mut changed, family, &state.read(cx).value()) {
                 save(&this.model, |o| o.tun = changed, cx);
             }
             set_text(state, read(this.model.read(cx)), window, cx);

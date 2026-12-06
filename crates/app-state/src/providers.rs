@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::Error;
+use singbox_config::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteProvider {

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use singbox_config::outline::{Entries, Location, Outline, Schema, Shown, Summary};
+use app_state::outline::{Entries, Location, Outline, Schema, Shown, Summary};
 
 fn schema() -> Option<Schema> {
     let binary = std::env::var_os("SING_BOX_BIN")
@@ -19,7 +19,7 @@ fn fixture(name: &str) -> String {
     std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)).unwrap()
 }
 
-fn items<'a>(outline: &'a Outline, section: &str, list: &str) -> &'a [singbox_config::outline::Item] {
+fn items<'a>(outline: &'a Outline, section: &str, list: &str) -> &'a [app_state::outline::Item] {
     match &outline.list(section, list).unwrap().entries {
         Entries::Items(items) => items,
         Entries::Rules(_) => panic!("{section}.{list} laid out as rules"),

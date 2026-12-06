@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use reqwest::header::HeaderMap;
-pub use singbox_config::{RemoteProvider, remote_providers};
+pub use crate::providers::{RemoteProvider, remote_providers};
 use tokio::runtime::Handle;
 
 use crate::profiles::{Profile, ProfileId};

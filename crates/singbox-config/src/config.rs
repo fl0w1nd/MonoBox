@@ -88,11 +88,6 @@ impl Config {
         serde_json::to_string_pretty(self).expect("config serializes")
     }
 
-    pub fn pretty(text: &str) -> Result<String, Error> {
-        let value: Value = serde_json::from_reader(json_comments::StripComments::new(text.as_bytes()))?;
-        Ok(serde_json::to_string_pretty(&value).expect("value serializes") + "\n")
-    }
-
     /// Excludes the first `api` service, whose port is overridden.
     pub fn listen_ports(&self) -> impl Iterator<Item = u16> + '_ {
         let overridden = self.services.iter().position(|s| s.kind == "api");

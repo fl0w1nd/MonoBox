@@ -79,12 +79,12 @@ impl Bundled {
         parse_core_version(&text).ok_or_else(|| io::Error::other(format!("unexpected sing-box version output: {text}")))
     }
 
-    pub fn schema(&self) -> Result<singbox_config::outline::Schema, String> {
+    pub fn schema(&self) -> Result<crate::outline::Schema, String> {
         let output = self.core().arg("schema").output().map_err(|e| format!("failed to run sing-box schema: {e}"))?;
         if !output.status.success() {
             return Err(format!("sing-box schema failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
         }
-        singbox_config::outline::Schema::parse(&String::from_utf8_lossy(&output.stdout)).map_err(|e| format!("invalid sing-box schema: {e}"))
+        crate::outline::Schema::parse(&String::from_utf8_lossy(&output.stdout)).map_err(|e| format!("invalid sing-box schema: {e}"))
     }
 
     pub fn check_config(&self, content: &str) -> Result<(), crate::Error> {

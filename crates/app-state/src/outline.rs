@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::Error;
+use singbox_config::Error;
 
 pub struct Schema {
     root: Value,

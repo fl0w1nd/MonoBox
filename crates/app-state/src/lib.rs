@@ -8,9 +8,11 @@ pub mod installer;
 #[cfg(any(target_os = "macos", windows))]
 pub mod launch_at_login;
 pub mod last_panic;
+pub mod outline;
 pub mod paths;
 pub mod process;
 pub mod profiles;
+mod providers;
 pub mod proxy_switch;
 #[cfg(windows)]
 mod registry;
@@ -27,4 +29,3 @@ mod system_proxy;
 pub mod taildrop_menu;
 
 pub use error::{Error, ErrorKind};
-pub use singbox_config::outline;
