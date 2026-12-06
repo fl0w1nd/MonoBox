@@ -63,8 +63,11 @@ impl Model {
         }
         match self.profiles.update_settings(&self.settings, change) {
             Ok(Some(settings)) => {
+                let runs = settings.selected_profile_id != self.settings.selected_profile_id || settings.overrides != self.settings.overrides;
                 self.settings = settings;
-                self.publish_config();
+                if runs {
+                    self.publish_config();
+                }
                 cx.notify();
                 true
             }
