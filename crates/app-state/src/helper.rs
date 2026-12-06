@@ -98,11 +98,18 @@ pub struct RunConfig {
 
 enum Input {
     Config(RunConfig),
+    SwitchOn { system_proxy: Option<bool>, tun: Option<bool>, config: RunConfig, reply: oneshot::Sender<Result<(), Error>> },
     Command(Command),
 }
 
+impl From<Command> for Input {
+    fn from(command: Command) -> Self {
+        Self::Command(command)
+    }
+}
+
 enum Command {
-    Switch { system_proxy: Option<bool>, tun: Option<bool>, config: Option<RunConfig>, reply: oneshot::Sender<Result<(), Error>> },
+    SwitchOff { system_proxy: Option<bool>, tun: Option<bool>, reply: oneshot::Sender<Result<(), Error>> },
     ResetFailed { reply: oneshot::Sender<Result<(), Error>> },
     Clean { reply: oneshot::Sender<Result<proto::WorkingDirectory, Error>> },
     StopCore {
@@ -192,12 +199,12 @@ impl Helper {
     }
 
     pub fn switch_off(&self, system_proxy: Option<bool>, tun: Option<bool>) -> impl Future<Output = Result<(), Error>> + 'static {
-        self.command(move |reply| Command::Switch { system_proxy, tun, config: None, reply })
+        self.command(move |reply| Command::SwitchOff { system_proxy, tun, reply })
     }
 
     pub fn switch_on(&self, system_proxy: Option<bool>, tun: Option<bool>, config: RunConfig) -> impl Future<Output = Result<(), Error>> + 'static {
         *self.published.lock().unwrap() = Some(config.clone());
-        self.command(move |reply| Command::Switch { system_proxy, tun, config: Some(config), reply })
+        self.command(move |reply| Input::SwitchOn { system_proxy, tun, config, reply })
     }
 
     /// Stops the core for quitting; nothing more is sent once it succeeds.
@@ -247,9 +254,9 @@ impl Helper {
         self.command(|reply| Command::Clean { reply })
     }
 
-    fn command<T: 'static>(&self, command: impl FnOnce(oneshot::Sender<Result<T, Error>>) -> Command) -> impl Future<Output = Result<T, Error>> + 'static {
+    fn command<T: 'static, I: Into<Input>>(&self, command: impl FnOnce(oneshot::Sender<Result<T, Error>>) -> I) -> impl Future<Output = Result<T, Error>> + 'static {
         let (reply, result) = oneshot::channel();
-        let sent = self.commands.send(Input::Command(command(reply))).is_ok();
+        let sent = self.commands.send(command(reply).into()).is_ok();
         async move {
             match sent {
                 true => result.await.unwrap_or_else(|_| Err(queue_closed())),
@@ -329,7 +336,7 @@ async fn connect_loop(endpoint: PathBuf, bundle: Option<BundleCheck>, connection
 /// Serializes state-mutating requests, coalescing adjacent config publishes and replaying the
 /// latest config after reconnects.
 async fn write_loop(mut client: watch::Receiver<Option<Client>>, mut commands: mpsc::UnboundedReceiver<Input>, failure: watch::Sender<Option<Error>>) {
-    let mut writer = Writer { config: None, pending: false, replay: false, failure };
+    let mut writer = Writer { config: None, pending: false, replay: false, quiet: false, failure };
     let mut queue = std::collections::VecDeque::new();
     loop {
         while let Ok(input) = commands.try_recv() {
@@ -340,9 +347,9 @@ async fn write_loop(mut client: watch::Receiver<Option<Client>>, mut commands: m
             match input {
                 Input::Config(config) => {
                     writer.config = Some(config);
-                    writer.pending = true;
+                    (writer.pending, writer.quiet) = (true, false);
                 }
-                Input::Command(Command::Switch { system_proxy, tun, config: Some(config), reply }) => {
+                Input::SwitchOn { system_proxy, tun, config, reply } => {
                     let _ = reply.send(writer.switch_on(current, system_proxy, tun, config).await);
                 }
                 Input::Command(command) => {
@@ -379,6 +386,10 @@ struct Writer {
     config: Option<RunConfig>,
     pending: bool,
     replay: bool,
+    /// Set when a switch-on carrying this config failed: the user already sees that failure, and
+    /// sending the config alone on the same connection fails for the same reason, so that send is
+    /// not reported again.
+    quiet: bool,
     failure: watch::Sender<Option<Error>>,
 }
 
@@ -386,13 +397,14 @@ impl Writer {
     fn connection(&mut self, client: &mut watch::Receiver<Option<Client>>) -> Option<Client> {
         let current = client.borrow_and_update();
         if current.has_changed() {
-            self.replay = self.config.is_some();
+            (self.replay, self.quiet) = (self.config.is_some(), false);
         }
         current.clone()
     }
 
     async fn send_config(&mut self, client: Option<Client>) {
         (self.pending, self.replay) = (false, false);
+        let quiet = std::mem::take(&mut self.quiet);
         let (Some(mut client), Some(run)) = (client, self.config.clone()) else { return };
         let request = ApplyRequest {
             overrides: Some(proto::Overrides::from(&run.overrides)),
@@ -400,13 +412,15 @@ impl Writer {
             profile_id: run.profile_id.to_string(),
             ..Default::default()
         };
-        let result = client.apply(request).await.map(drop).map_err(Error::helper);
-        self.accepted(result.as_ref().err());
+        match client.apply(request).await.map(drop).map_err(Error::helper) {
+            Err(error) if quiet => tracing::warn!(%error, "sending the config after the switch failed"),
+            result => self.accepted(result.as_ref().err()),
+        }
     }
 
     async fn switch_on(&mut self, client: Option<Client>, system_proxy: Option<bool>, tun: Option<bool>, run: RunConfig) -> Result<(), Error> {
         self.config = Some(run.clone());
-        self.pending = true;
+        (self.pending, self.quiet) = (true, false);
         let mut client = client.ok_or_else(not_connected)?;
         let request = ApplyRequest {
             enable_system_proxy: system_proxy,
@@ -416,9 +430,12 @@ impl Writer {
             profile_id: run.profile_id.to_string(),
         };
         let result = client.apply(request).await.map(drop).map_err(Error::helper);
-        if result.is_ok() {
-            (self.pending, self.replay) = (false, false);
-            self.accepted(None);
+        match result {
+            Ok(()) => {
+                (self.pending, self.replay) = (false, false);
+                self.accepted(None);
+            }
+            Err(_) => self.quiet = true,
         }
         result
     }
@@ -445,7 +462,7 @@ fn queue_closed() -> Error {
 async fn write(client: Option<Client>, command: Command) -> bool {
     let rpc = Error::helper;
     match command {
-        Command::Switch { system_proxy, tun, config: _, reply } => {
+        Command::SwitchOff { system_proxy, tun, reply } => {
             let request = ApplyRequest { enable_system_proxy: system_proxy, enable_tun_mode: tun, ..Default::default() };
             let result = match client {
                 Some(mut client) => client.apply(request).await.map(drop).map_err(rpc),

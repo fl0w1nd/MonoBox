@@ -125,7 +125,7 @@ impl HelperRpc for Mock {
         self.seen.writes.lock().unwrap().push(Write::Apply(request.enable_system_proxy, request.enable_tun_mode, config.clone()));
         self.seen.profile_ids.lock().unwrap().push(request.profile_id.clone());
         let _ = self.seen.gate.subscribe().wait_for(|open| *open).await;
-        if config.as_deref() == Some("bad") {
+        if config.as_deref().is_some_and(|config| config.starts_with("bad")) {
             return Err(Status::invalid_argument("config_json and overrides must be set together"));
         }
         self.seen.status.send_modify(|status| {
@@ -425,6 +425,37 @@ async fn the_config_goes_alone_on_each_connection_and_each_change_latest_only() 
     assert_eq!(helper.config_failure().borrow().as_ref().and_then(Error::detail), Some("config_json and overrides must be set together"));
     helper.publish_config(config("d"));
     until("cleared", || helper.config_failure().borrow().is_none()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_switch_on_still_sends_its_config_and_does_not_report_that_send() {
+    let seen = Seen::new(OFF);
+    let (_dir, _helperd, helper) = connected(&seen).await;
+    let mut failure = helper.config_failure();
+    failure.borrow_and_update();
+
+    assert!(helper.switch_on(Some(true), None, config("bad")).await.is_err());
+    helper.reset_failed().await.unwrap();
+    assert_eq!(writes(&seen), [apply(Some(true), None, Some("bad")), apply(None, None, Some("bad")), Write::ResetFailed]);
+    assert!(!failure.has_changed().unwrap(), "the switch's own failure is the one shown");
+
+    helper.publish_config(config("bad again"));
+    until("reported", || helper.config_failure().borrow().is_some()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_switch_on_does_not_quiet_the_send_on_a_new_connection() {
+    let seen = Seen::new(OFF);
+    let (_dir, _helperd, helper) = connected(&seen).await;
+    seen.gate.send_replace(false);
+    let on = helper.switch_on(Some(true), None, config("bad"));
+    until("in flight", || writes(&seen).len() == 1).await;
+    seen.status_end.send_replace(());
+    until("reconnected", || seen.status_opens.load(Ordering::SeqCst) == 2 && is_connected(&helper)).await;
+    seen.gate.send_replace(true);
+    assert!(on.await.is_err());
+    until("reported", || helper.config_failure().borrow().is_some()).await;
+    assert_eq!(writes(&seen), [apply(Some(true), None, Some("bad")), apply(None, None, Some("bad"))]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

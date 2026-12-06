@@ -78,4 +78,4 @@ GUI 使用 fork 的 ExtendedService RPC：
 | 清空工作目录 | `ClearWorkingDirectoryContents`（[lifecycle.md](lifecycle.md#工作目录)） |
 | 退出（[lifecycle.md](lifecycle.md#gui-连接)） | 已连接时发 `StopCore`（helperd 保存两个开关皆关），成功后不再发送任何请求 |
 
-只带配置的 `Apply` 失败时显示错误，不重试，下一次配置变化、打开开关或重新连接时再发。配置正文的上限见 [configuration.md](configuration.md#校验)。
+只带配置的 `Apply` 失败时显示错误（打开开关失败后在同一连接上发出的那一次只记日志，界面显示开关的错误），不重试，下一次配置变化、打开开关或重新连接时再发。配置正文的上限见 [configuration.md](configuration.md#校验)。
