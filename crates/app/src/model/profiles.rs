@@ -339,15 +339,25 @@ impl Model {
     }
 
     pub(super) fn probe_providers(&mut self, id: ProfileId, cx: &mut Context<Self>) {
-        let providers = self.profiles.read(id).ok().and_then(|text| remote::remote_providers(&text).ok()).unwrap_or_default();
-        let round = self.provider_usages.start(id, &providers);
-        let (proxy, core_version) = (self.download_proxy(), self.agent_core_version());
-        let probes: Vec<_> = providers
-            .into_iter()
-            .map(|provider| (provider.tag.clone(), provider.url.clone(), self.downloader.fetch_subscription_info(provider, proxy.clone(), core_version.clone())))
-            .collect();
-        cx.notify();
+        let round = self.provider_usages.start(id);
+        let profiles = self.profiles.clone();
+        let read = blocking(move || profiles.read(id).ok().and_then(|text| remote::remote_providers(&text).ok()).unwrap_or_default());
         cx.spawn(async move |this, cx| {
+            let providers = read.await;
+            let probes = this.update(cx, |m, cx| {
+                if !m.provider_usages.read(id, round, &providers) {
+                    return None;
+                }
+                cx.notify();
+                let (proxy, core_version) = (m.download_proxy(), m.agent_core_version());
+                Some(
+                    providers
+                        .into_iter()
+                        .map(|provider| (provider.tag.clone(), provider.url.clone(), m.downloader.fetch_subscription_info(provider, proxy.clone(), core_version.clone())))
+                        .collect::<Vec<_>>(),
+                )
+            });
+            let Ok(Some(probes)) = probes else { return };
             let mut usages = Vec::with_capacity(probes.len());
             for (tag, url, probe) in probes {
                 usages.push(remote::ProviderUsage { tag, url, subscription: probe.await });

@@ -89,16 +89,25 @@ pub struct ProviderUsages {
 }
 
 impl ProviderUsages {
-    pub fn start(&mut self, id: ProfileId, providers: &[RemoteProvider]) -> u64 {
+    pub fn start(&mut self, id: ProfileId) -> u64 {
+        self.next_round += 1;
+        self.rounds.insert(id, self.next_round);
+        self.next_round
+    }
+
+    /// Keeps the results the content still names, the same tag at the same URL; false once a
+    /// later round started.
+    pub fn read(&mut self, id: ProfileId, round: u64, providers: &[RemoteProvider]) -> bool {
+        if self.rounds.get(&id) != Some(&round) {
+            return false;
+        }
         if let Some(results) = self.results.get_mut(&id) {
             results.retain(|usage| providers.iter().any(|p| p.tag == usage.tag && p.url == usage.url));
             if results.is_empty() {
                 self.results.remove(&id);
             }
         }
-        self.next_round += 1;
-        self.rounds.insert(id, self.next_round);
-        self.next_round
+        true
     }
 
     pub fn finish(&mut self, id: ProfileId, round: u64, usages: Vec<ProviderUsage>) -> bool {
@@ -204,7 +213,7 @@ impl Downloader {
         provider: RemoteProvider,
         proxy: Option<String>,
         core_version: Option<String>,
-    ) -> impl Future<Output = Result<Option<SubscriptionInfo>, Error>> + 'static {
+    ) -> impl Future<Output = Result<Option<SubscriptionInfo>, Error>> + 'static + use<> {
         let clients = Arc::clone(&self.clients);
         let task = self.runtime.spawn(async move {
             let agent = provider.user_agent.clone().unwrap_or_else(|| core_agent(core_version.as_deref()));
@@ -509,8 +518,10 @@ mod tests {
         let named = |tags: &[&str]| tags.iter().map(|tag| RemoteProvider { tag: (*tag).into(), url: format!("https://{tag}"), user_agent: None, headers: vec![] }).collect::<Vec<_>>();
         let mut usages = ProviderUsages::default();
         assert!(usages.get(p(1)).is_empty());
-        let first = usages.start(p(1), &named(&["a", "b"]));
-        let second = usages.start(p(1), &named(&["a", "b"]));
+        let first = usages.start(p(1));
+        let second = usages.start(p(1));
+        assert!(!usages.read(p(1), first, &named(&["a", "b"])), "a later round started");
+        assert!(usages.read(p(1), second, &named(&["a", "b"])));
         assert!(!usages.finish(p(1), first, vec![usage("a", 1)]));
         assert!(usages.get(p(1)).is_empty());
         let failed = ProviderUsage { tag: "b".into(), url: "https://b".into(), subscription: Err(Error::other("failed")) };
@@ -520,15 +531,19 @@ mod tests {
         // A new round keeps what the content still names, the same tag at the same URL, until it ends.
         let mut moved = named(&["a"]);
         moved.push(RemoteProvider { url: "https://elsewhere".into(), ..named(&["b"]).remove(0) });
-        let third = usages.start(p(1), &moved);
+        let third = usages.start(p(1));
+        assert_eq!(usages.get(p(1)).len(), 2, "results stay until the content is read");
+        assert!(usages.read(p(1), third, &moved));
         assert_eq!(usages.get(p(1)), [usage("a", 2)]);
         // A profile that no longer names remote providers has no results.
-        let fourth = usages.start(p(1), &[]);
+        let fourth = usages.start(p(1));
+        assert!(!usages.read(p(1), third, &moved));
+        assert!(usages.read(p(1), fourth, &[]));
         assert!(usages.get(p(1)).is_empty());
         assert!(!usages.finish(p(1), third, vec![usage("a", 3)]));
         assert!(usages.finish(p(1), fourth, vec![]));
         assert!(usages.get(p(1)).is_empty());
-        let fifth = usages.start(p(2), &named(&["a"]));
+        let fifth = usages.start(p(2));
         usages.retain(&[]);
         assert!(!usages.finish(p(2), fifth, vec![usage("a", 1)]));
     }
