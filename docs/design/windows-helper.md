@@ -53,7 +53,9 @@
 
 暂存与替换（`install`、`upgrade`）：`monobox-helper.exe`、`sing-box.exe` 取自执行命令的 `monobox-helper.exe` 所在目录，`libcronet.dll` 在该目录中时一并取用；先复制为安装目录中的 `.new` 文件，停止服务后以重命名替换，源目录中没有的 `libcronet.dll` 此时从安装目录删除。停止服务前的失败不影响已安装的 Helper；之后的失败不回滚，不保留旧二进制。
 
-`uninstall [--purge]`：停止并删除服务，删除安装目录。默认保留状态与日志，`--purge` 一并删除。
+防火墙：`install`、`upgrade` 为安装目录中的 `sing-box.exe` 添加入站放行规则 `MonoBox Core`，限专用与域网络。核心在服务下运行，不在交互会话中，Windows 防火墙不会为它的监听弹出询问，没有规则时局域网连接被丢弃。规则按名称与程序路径匹配，已有时原地更新。规则添加失败只写入结果，不使安装失败。
+
+`uninstall [--purge]`：停止并删除服务，删除防火墙规则与安装目录；规则删除失败不使卸载失败。默认保留状态与日志，`--purge` 一并删除。
 
 `restart`：经 SCM 停止并启动服务，等待管道就绪；不替换二进制，不改配置。核心是否恢复取决于 GUI 会话。
 

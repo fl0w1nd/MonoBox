@@ -1,4 +1,5 @@
 pub mod acl;
+mod firewall;
 pub mod install;
 mod presence;
 mod scm;

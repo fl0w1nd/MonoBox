@@ -9,7 +9,7 @@ use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, GetSec
 use windows_sys::Win32::Security::{GetTokenInformation, OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
-use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, FOLDERID_ProgramFiles, SHGetKnownFolderPath};
+use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_System, SHGetKnownFolderPath};
 use windows_sys::core::{GUID, PWSTR};
 
 pub const SERVICE_NAME: &str = "dev.monobox.helper";
@@ -42,6 +42,11 @@ impl Dirs {
             data,
         })
     }
+}
+
+/// `System32`, for the system tools an elevated helper runs.
+pub fn system_dir() -> io::Result<PathBuf> {
+    known_folder(&FOLDERID_System)
 }
 
 fn known_folder(id: &GUID) -> io::Result<PathBuf> {

@@ -10,7 +10,7 @@ use windows_service::service::{
 };
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
-use super::acl;
+use super::{acl, firewall};
 
 const HELPER: &str = "monobox-helper.exe";
 const CORE: &str = "sing-box.exe";
@@ -46,7 +46,7 @@ fn install_service(dirs: &Dirs, client_pid: u32, replace_existing: bool) -> Resu
         .map_err(|e| format!("failed to create the service: {}", winapi(&e)))?;
     configure(&service)?;
     start(&service)?;
-    Ok(format!("{SERVICE_DISPLAY_NAME} installed in {} for {user_sid}", dirs.bin.display()))
+    Ok(format!("{SERVICE_DISPLAY_NAME} installed in {} for {user_sid}{}", dirs.bin.display(), allow_core(dirs)))
 }
 
 pub fn upgrade(client_pid: Option<u32>) -> Result<String, String> {
@@ -78,7 +78,7 @@ pub fn upgrade(client_pid: Option<u32>) -> Result<String, String> {
         .map_err(|e| format!("failed to change the service configuration: {}", winapi(&e)))?;
     configure(&service)?;
     start(&service)?;
-    Ok(format!("{SERVICE_DISPLAY_NAME} upgraded in {} for {user_sid}", dirs.bin.display()))
+    Ok(format!("{SERVICE_DISPLAY_NAME} upgraded in {} for {user_sid}{}", dirs.bin.display(), allow_core(&dirs)))
 }
 
 pub fn uninstall(purge: bool) -> Result<String, String> {
@@ -86,6 +86,9 @@ pub fn uninstall(purge: bool) -> Result<String, String> {
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .map_err(|e| format!("failed to open the service control manager: {}", winapi(&e)))?;
     remove_service(&manager)?;
+    // netsh fails the same way when no rule matches as on any other error. A rule left behind only
+    // names a program that no longer exists.
+    let _ = firewall::remove(&dirs.bin.join(CORE));
     remove_dir(&dirs.bin)?;
     if let Some(parent) = dirs.bin.parent() {
         // `%ProgramFiles%\monobox`, once empty.
@@ -108,6 +111,15 @@ pub fn restart() -> Result<String, String> {
     wait_running(&service)?;
     wait_listening()?;
     Ok(format!("{SERVICE_DISPLAY_NAME} restarted"))
+}
+
+/// Without the rule the core is unreachable from the LAN, but the helper works, so a failure is
+/// reported rather than failing the installation.
+fn allow_core(dirs: &Dirs) -> String {
+    match firewall::allow(&dirs.bin.join(CORE)) {
+        Ok(()) => String::new(),
+        Err(e) => format!("; firewall rule not added: {e}"),
+    }
 }
 
 fn source() -> Result<PathBuf, String> {
