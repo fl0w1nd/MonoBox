@@ -103,6 +103,10 @@ pub enum Error {
     NotFound(ProfileId),
     #[error("the built-in profile cannot be changed")]
     BuiltIn,
+    #[error("a remote profile's content comes from its URL")]
+    NotLocal,
+    #[error("a local profile has no URL to download")]
+    NotRemote,
     #[error("empty name")]
     EmptyName,
     #[error("no content downloaded from the new URL")]
@@ -121,6 +125,7 @@ impl From<Error> for crate::Error {
             Error::Invalid(_) => K::InvalidProfile,
             Error::NotFound(_) => K::ProfileNotFound,
             Error::BuiltIn => K::BuiltInProfile,
+            Error::NotLocal | Error::NotRemote => K::Other,
             Error::EmptyName => return K::EmptyName.into(),
             Error::MissingDownload => K::Other,
             Error::TooLarge => return K::TooLarge.into(),
@@ -471,7 +476,7 @@ impl Profiles {
     pub fn write(&mut self, id: ProfileId, content: &Checked) -> Result<(), Error> {
         let entry = self.entry(id)?;
         if entry.source != Source::Local {
-            return Err(Error::BuiltIn);
+            return Err(Error::NotLocal);
         }
         write_atomic(&self.content_path(id), content.as_bytes())
     }
@@ -517,7 +522,7 @@ impl Profiles {
 
     pub fn store_download(&mut self, id: ProfileId, content: &Checked) -> Result<bool, Error> {
         if !matches!(self.entry(id)?.source, Source::Remote(_)) {
-            return Err(Error::BuiltIn);
+            return Err(Error::NotRemote);
         }
         let path = self.content_path(id);
         let changed = std::fs::read_to_string(&path).ok().as_deref() != Some(content);
@@ -529,7 +534,7 @@ impl Profiles {
 
     pub fn record_download(&mut self, id: ProfileId, subscription: Option<SubscriptionInfo>, now_ms: i64) -> Result<(), Error> {
         let Source::Remote(remote) = &mut self.entry_mut(id)?.source else {
-            return Err(Error::BuiltIn);
+            return Err(Error::NotRemote);
         };
         remote.last_updated = now_ms;
         remote.subscription = subscription;
@@ -1103,17 +1108,17 @@ mod tests {
         assert!(profiles.store_download(b, &c("{\"outbounds\": []}")).unwrap());
         assert!(!profiles.store_download(b, &c("{\"outbounds\": []}")).unwrap());
         assert!(matches!(Checked::new("not json".into()), Err(Error::Invalid(_))));
-        assert!(matches!(profiles.store_download(a, &c("{}")), Err(Error::BuiltIn)));
+        assert!(matches!(profiles.store_download(a, &c("{}")), Err(Error::NotRemote)));
         profiles.record_download(b, used(10), 1_000).unwrap();
         assert_eq!(profiles.get(b).unwrap().remote().unwrap().subscription, used(10));
         // A download without the header drops the previous report.
         profiles.record_download(b, None, 1_500).unwrap();
         assert_eq!(profiles.get(b).unwrap().remote().unwrap().subscription, None);
         profiles.record_download(b, used(20), 2_000).unwrap();
-        assert!(matches!(profiles.record_download(a, None, 3_000), Err(Error::BuiltIn)));
+        assert!(matches!(profiles.record_download(a, None, 3_000), Err(Error::NotRemote)));
         assert_eq!(profiles.get(b).unwrap().remote().unwrap().last_updated, 2_000);
         assert_eq!(profiles.get(b).unwrap().remote().unwrap().subscription, used(20));
-        assert!(matches!(profiles.write(b, &c("{}")), Err(Error::BuiltIn)));
+        assert!(matches!(profiles.write(b, &c("{}")), Err(Error::NotLocal)));
 
         // Same URL keeps the content and update time; a new URL only comes with its content.
         profiles.edit(b, "b", Source::Remote(Remote::new("https://example.com/sub", false, 30, 9_000)), None).unwrap();
