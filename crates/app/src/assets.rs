@@ -104,6 +104,7 @@ app_icons! {
     Spinner => "spinner",
     Inbox => "inbox",
     ExternalLink => "external-link",
+    Github => "github",
     Tools => "tools",
     ToolsActive => "tools-active",
     Tailscale => "tailscale",

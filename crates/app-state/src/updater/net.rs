@@ -14,6 +14,7 @@ use super::{Channel, GithubToken, Network, Version};
 use crate::remote::{classify, system_proxy};
 use crate::{Error, ErrorKind};
 
+const GITHUB_ORIGIN: &str = "https://github.com";
 const REPO: &str = "fl0w1nd/MonoBox";
 /// The R2 mirror: `channels/<channel>/<manifest>` and `releases/v<version>/<asset>`, as the
 /// release workflow uploads them.
@@ -29,6 +30,10 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 /// How long a manifest no newer than this app waits for the other source, which may have a
 /// release the first one does not show yet.
 const MIRROR_WAIT: Duration = Duration::from_secs(3);
+
+pub fn github_repository_url() -> String {
+    format!("{GITHUB_ORIGIN}/{REPO}")
+}
 
 /// Where the manifests are and which host is official GitHub, the only one sent the token
 /// unless the user allows the accelerator to have it.
@@ -62,7 +67,7 @@ impl Endpoints {
             };
         }
         Self {
-            origin: "https://github.com".into(),
+            origin: GITHUB_ORIGIN.into(),
             official_host: "github.com".into(),
             mirror: Some(MIRROR.into()),
             https_only: true,

@@ -1,16 +1,17 @@
 use app_state::updater::install::Method;
-use app_state::updater::{Channel, GithubProxy, GithubToken, InvalidProxy, InvalidToken};
+use app_state::updater::{Channel, GithubProxy, GithubToken, InvalidProxy, InvalidToken, github_repository_url};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement,
     Styled, Window, div, img, px,
 };
 
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    Segmented, TactileSwitch, action_button, card, hairline, primary_button, section_header, setting_card, setting_row, teal_color, text_input,
+    Segmented, TactileSwitch, action_button, card, hairline, primary_button, quiet_button, section_header, setting_card, setting_row, teal_color,
+    text_input,
 };
 use super::{MainView, update_dialog};
 use crate::assets::{AppIcon, logo};
@@ -102,7 +103,7 @@ fn commit(this: &mut MainView, field: Field, leaving: bool, window: &mut Window,
 }
 
 pub fn about(model: &Entity<Model>, m: &Model, about: &About, theme: &Theme, cx: &App) -> AnyElement {
-    v_flex().gap_4().child(brand(m, theme)).child(update(model, m, about, theme, cx)).into_any_element()
+    v_flex().gap_4().child(brand(m, theme, cx)).child(update(model, m, about, theme, cx)).into_any_element()
 }
 
 fn platform() -> &'static str {
@@ -114,7 +115,7 @@ fn platform() -> &'static str {
     }
 }
 
-fn brand(m: &Model, theme: &Theme) -> impl IntoElement {
+fn brand(m: &Model, theme: &Theme, cx: &App) -> impl IntoElement {
     let muted = theme.muted_foreground;
     let fact = |label: &'static str, value: Option<String>| {
         v_flex()
@@ -134,10 +135,12 @@ fn brand(m: &Model, theme: &Theme) -> impl IntoElement {
             )
     };
     let divider = || div().w(px(1.)).h(px(28.)).bg(hairline(theme));
+    let github_url = SharedString::from(github_repository_url());
     card(theme)
         .id("about")
         .role(Role::Group)
         .aria_label("关于")
+        .relative()
         .p_5()
         .gap_0()
         .child(
@@ -160,6 +163,16 @@ fn brand(m: &Model, theme: &Theme) -> impl IntoElement {
                 .child(fact("核心", super::core::version_text(m)))
                 .child(divider())
                 .child(fact("平台", Some(platform().into()))),
+        )
+        .child(
+            quiet_button("about-github", cx)
+                .absolute()
+                .top_5()
+                .right_5()
+                .accessibility_label("GitHub")
+                .icon(Icon::new(AppIcon::Github))
+                .tooltip(github_url.clone())
+                .on_click(move |_, _, cx| cx.open_url(github_url.as_str())),
         )
 }
 

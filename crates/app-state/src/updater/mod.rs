@@ -19,7 +19,7 @@ mod net;
 mod version;
 
 pub use manifest::{Asset, Manifest};
-pub use net::{Progress, Source};
+pub use net::{Progress, Source, github_repository_url};
 pub use version::Version;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
