@@ -175,7 +175,6 @@ fn from_proto(item: &proto::Event) -> Option<lifecycle::events::Event> {
         P::Unspecified => return None,
     };
     Some(lifecycle::events::Event {
-        id: item.id,
         kind,
         start_time_ms: item.start_time_ms,
         end_time_ms: item.end_time_ms,
@@ -189,8 +188,8 @@ fn from_proto(item: &proto::Event) -> Option<lifecycle::events::Event> {
 mod tests {
     use super::*;
 
-    fn remote(id: u64, kind: proto::EventKind, start_time_ms: i64, end_time_ms: Option<i64>) -> proto::Event {
-        proto::Event { id, kind: kind.into(), start_time_ms, end_time_ms, detail: "d".into(), ..Default::default() }
+    fn remote(kind: proto::EventKind, start_time_ms: i64, end_time_ms: Option<i64>) -> proto::Event {
+        proto::Event { kind: kind.into(), start_time_ms, end_time_ms, detail: "d".into(), ..Default::default() }
     }
 
     fn with_operation(mut event: proto::Event, operation: proto::Operation) -> proto::Event {
@@ -198,12 +197,12 @@ mod tests {
         event
     }
 
-    fn local(id: u64, kind: EventKind, start_time_ms: i64, end_time_ms: Option<i64>) -> lifecycle::events::Event {
+    fn local(kind: EventKind, start_time_ms: i64, end_time_ms: Option<i64>) -> lifecycle::events::Event {
         let (detail, services) = match kind {
             EventKind::SystemProxyOverwritten => (String::new(), vec!["Wi-Fi".to_owned(), "以太网".to_owned()]),
             _ => ("denied".to_owned(), Vec::new()),
         };
-        lifecycle::events::Event { id, kind, start_time_ms, end_time_ms, detail, services, process_output_excerpt: None }
+        lifecycle::events::Event { kind, start_time_ms, end_time_ms, detail, services, process_output_excerpt: None }
     }
 
     #[test]
@@ -211,15 +210,15 @@ mod tests {
         let mut events = Events::default();
         let items = proto::Events {
             items: vec![
-                with_operation(remote(3, proto::EventKind::SystemDnsFailed, 6_000, None), proto::Operation::Apply),
-                remote(1, proto::EventKind::HelperExitedUnexpectedly, 5_000, Some(5_000)),
-                remote(0, proto::EventKind::CoreExitedUnexpectedly, 1_000, Some(3_000)),
-                remote(2, proto::EventKind::Unspecified, 0, Some(9_000)),
-                remote(4, proto::EventKind::SystemProxyFailed, 0, Some(9_000)),
+                with_operation(remote(proto::EventKind::SystemDnsFailed, 6_000, None), proto::Operation::Apply),
+                remote(proto::EventKind::HelperExitedUnexpectedly, 5_000, Some(5_000)),
+                remote(proto::EventKind::CoreExitedUnexpectedly, 1_000, Some(3_000)),
+                remote(proto::EventKind::Unspecified, 0, Some(9_000)),
+                remote(proto::EventKind::SystemProxyFailed, 0, Some(9_000)),
             ],
         };
         events.set_helper(Some(&items));
-        events.set_local(&[local(0, EventKind::SystemProxyOverwritten, 2_000, Some(4_000))]);
+        events.set_local(&[local(EventKind::SystemProxyOverwritten, 2_000, Some(4_000))]);
         assert!(!events.problems(Switch::Tun).is_empty());
         events.set_helper(None);
         assert!(events.problems(Switch::Tun).is_empty());
@@ -243,9 +242,9 @@ mod tests {
         let mut events = Events::default();
         let items = proto::Events {
             items: vec![
-                with_operation(remote(2, proto::EventKind::SystemDnsFailed, 3_000, None), proto::Operation::Restore),
-                with_operation(remote(1, proto::EventKind::SystemDnsFailed, 2_000, None), proto::Operation::Apply),
-                remote(0, proto::EventKind::CoreExitedUnexpectedly, 1_000, None),
+                with_operation(remote(proto::EventKind::SystemDnsFailed, 3_000, None), proto::Operation::Restore),
+                with_operation(remote(proto::EventKind::SystemDnsFailed, 2_000, None), proto::Operation::Apply),
+                remote(proto::EventKind::CoreExitedUnexpectedly, 1_000, None),
             ],
         };
         events.set_helper(Some(&items));
@@ -253,11 +252,11 @@ mod tests {
         assert_eq!((tun.note(), tun.detail().as_deref(), tun.failed()), (Some("出错"), Some("系统 DNS 设置失败\nd\n系统 DNS 设置失败\nd"), true));
         assert!(events.problems(Switch::SystemProxy).is_empty() && events.list().is_empty());
 
-        events.set_local(&[local(0, EventKind::SystemProxyOverwritten, 1_000, None)]);
+        events.set_local(&[local(EventKind::SystemProxyOverwritten, 1_000, None)]);
         let proxy = events.problems(Switch::SystemProxy);
         assert_eq!((proxy.note(), proxy.detail().as_deref(), proxy.failed()), (Some("被修改"), Some("Wi-Fi、以太网 被其他程序修改"), false));
 
-        events.set_local(&[local(1, EventKind::SystemProxyFailed(Operation::Keep), 2_000, None), local(0, EventKind::SystemProxyOverwritten, 1_000, None)]);
+        events.set_local(&[local(EventKind::SystemProxyFailed(Operation::Keep), 2_000, None), local(EventKind::SystemProxyOverwritten, 1_000, None)]);
         let proxy = events.problems(Switch::SystemProxy);
         assert_eq!((proxy.note(), proxy.detail().as_deref(), proxy.failed()), (Some("被修改、出错"), Some("Wi-Fi、以太网 被其他程序修改\n系统代理设置失败\ndenied"), true));
 
@@ -269,7 +268,7 @@ mod tests {
     fn times_are_in_minutes_with_the_date_only_where_it_differs() {
         use chrono::{Local, TimeZone};
         let at = |y, mo, d, h, mi| Local.with_ymd_and_hms(y, mo, d, h, mi, 0).unwrap().timestamp_millis();
-        let event = |start_time_ms, end_time_ms| Event { event: local(0, EventKind::SystemProxyOverwritten, start_time_ms, Some(end_time_ms)), log_source: LogSource::App };
+        let event = |start_time_ms, end_time_ms| Event { event: local(EventKind::SystemProxyOverwritten, start_time_ms, Some(end_time_ms)), log_source: LogSource::App };
         let now = at(2026, 6, 15, 12, 0);
         assert_eq!(event(at(2026, 6, 15, 11, 57), at(2026, 6, 15, 11, 59)).when(now), "11:57 – 11:59 · 2m 00s");
         assert_eq!(event(at(2026, 6, 15, 11, 59), at(2026, 6, 15, 11, 59)).when(now), "11:59");

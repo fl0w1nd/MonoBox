@@ -259,7 +259,7 @@ message Events {
 }
 
 message Event {
-  uint64 id = 1;
+  reserved 1;
   EventKind kind = 2;
   // Unix ms.
   int64 start_time_ms = 3;

@@ -52,7 +52,6 @@ pub struct NotRestored {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
-    pub id: u64,
     pub kind: EventKind,
     pub start_time_ms: i64,
     pub end_time_ms: Option<i64>,
@@ -187,9 +186,8 @@ impl EventLog {
 
 impl Inner {
     fn push(&mut self, kind: EventKind, start_time_ms: i64, end_time_ms: Option<i64>, condition: Condition) {
-        let id = self.saved.entries.iter().map(|entry| entry.id + 1).max().unwrap_or(0);
         let Condition { detail, services, process_output_excerpt } = condition;
-        self.saved.entries.insert(0, Event { id, kind, start_time_ms, end_time_ms, detail, services, process_output_excerpt });
+        self.saved.entries.insert(0, Event { kind, start_time_ms, end_time_ms, detail, services, process_output_excerpt });
         // Open entries stay whatever their age; the ones that ended first go.
         while self.saved.entries.len() > MAX_ENTRIES {
             let first_ended = self.saved.entries.iter().enumerate().filter_map(|(index, entry)| Some((entry.end_time_ms?, index))).min();
@@ -304,9 +302,9 @@ mod tests {
         record.set_at(FAILED, None, 30_000);
         record.set_at(EventKind::CoreExitedUnexpectedly, None, 40_000);
         assert_eq!(open(&record), [(EventKind::SystemProxyFailed(Operation::Restore), "b".into())]);
-        let ids: Vec<u64> = record.subscribe().borrow().iter().map(|e| e.id).collect();
+        let kinds: Vec<EventKind> = record.subscribe().borrow().iter().map(|e| e.kind).collect();
         assert_eq!(ended(&record).iter().map(|e| e.0).collect::<Vec<_>>(), [EventKind::CoreExitedUnexpectedly, FAILED]);
-        assert_eq!(ids, [2, 1, 0]);
+        assert_eq!(kinds, [EventKind::CoreExitedUnexpectedly, EventKind::SystemProxyFailed(Operation::Restore), FAILED]);
     }
 
     #[test]

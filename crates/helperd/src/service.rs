@@ -148,7 +148,6 @@ fn event_to_proto(entry: &Event) -> proto::Event {
         Operation::Restore => proto::Operation::Restore,
     });
     proto::Event {
-        id: entry.id,
         kind: kind.into(),
         start_time_ms: entry.start_time_ms,
         end_time_ms: entry.end_time_ms,
