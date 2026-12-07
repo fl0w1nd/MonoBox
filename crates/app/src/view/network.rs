@@ -51,7 +51,7 @@ impl Inputs {
             api_port: field(model, window, cx, |m| m.preferred_api_port().to_string(), digits, |text, o| {
                 port(text).map(|p| o.api.port = p).is_some()
             }, "例如：9090"),
-            api_secret: field(model, window, cx, |m| m.overrides().api.secret.clone(), |_| true, |text, o| {
+            api_secret: field(model, window, cx, |m| m.overrides().api.secret.clone(), profiles::is_api_secret, |text, o| {
                 let secret = text.trim();
                 !secret.is_empty() && {
                     o.api.secret = secret.to_owned();

@@ -1,4 +1,4 @@
-use singbox_config::{ApiOverrides, DEFAULT_TUN_ADDRESS, DnsMode, Overrides, TunOverrides, is_prefix, is_web_dashboard_url};
+use singbox_config::{ApiOverrides, DEFAULT_TUN_ADDRESS, DnsMode, Overrides, TunOverrides, is_api_secret, is_prefix, is_web_dashboard_url};
 
 use crate::proto;
 
@@ -52,6 +52,9 @@ impl TryFrom<proto::Overrides> for Overrides {
                 }
             }
         };
+        if !is_api_secret(&o.api_secret) {
+            return Err("invalid API secret".into());
+        }
         if !is_web_dashboard_url(&o.api_web_dashboard_url) {
             return Err(format!("invalid web dashboard URL {}", o.api_web_dashboard_url));
         }
@@ -125,6 +128,8 @@ mod tests {
         assert_eq!(tun(proto::TunOverrides { address: exclude("172.19.0.1"), ..Default::default() }), "invalid tun address 172.19.0.1");
         assert_eq!(tun(proto::TunOverrides { route_exclude_address: exclude("10.0.0.0/33"), ..Default::default() }), "invalid route_exclude_address 10.0.0.0/33");
         assert_eq!(tun(proto::TunOverrides { dns_mode: 9, ..Default::default() }), "invalid DNS mode 9");
+        let secret = Overrides::try_from(proto::Overrides { api_secret: "密钥".into(), ..Default::default() }).unwrap_err();
+        assert_eq!(secret, "invalid API secret");
         let port = Overrides::try_from(proto::Overrides { proxy_port: 70000, ..Default::default() }).unwrap_err();
         assert_eq!(port, "port 70000 out of range");
         for url in ["ftp://host/dashboard.zip", "dashboard.zip", "https://", "http:/host/file", "https:///file", " https://host/file "] {

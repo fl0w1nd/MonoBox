@@ -83,6 +83,11 @@ pub fn is_prefix(text: &str) -> bool {
     length <= if address.is_ipv4() { 32 } else { 128 }
 }
 
+/// The API client sends the secret in an HTTP header, which carries only visible ASCII and spaces.
+pub fn is_api_secret(text: &str) -> bool {
+    text.bytes().all(|b| (0x20..0x7f).contains(&b))
+}
+
 pub fn is_web_dashboard_url(text: &str) -> bool {
     if text.is_empty() {
         return true;
