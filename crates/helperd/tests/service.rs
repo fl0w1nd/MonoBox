@@ -216,6 +216,8 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
     let left = statuses.next().await.unwrap().unwrap();
     assert_eq!((left.state(), left.invocation_id, left.pid), (CoreState::Running, status.invocation_id, status.pid));
+    assert!(status.spawn_time_ms > 0);
+    assert_eq!(left.spawn_time_ms, status.spawn_time_ms);
 
     // The owner leaving stops the core, which restores the proxy first; the switches stay, and
     // their return with a session open starts the latest config.

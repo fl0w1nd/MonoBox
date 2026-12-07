@@ -48,13 +48,15 @@ GUI 使用以下 StartedService RPC：
 | 出站组 | `SubscribeGroups` | `SelectOutbound`、`URLTest` |
 | 出站与端点节点、延迟 | `SubscribeOutbounds` | `URLTest` |
 | 模式 | `GetClashModeStatus`、`SubscribeClashMode` | `SetClashMode` |
-| 启动时间 | `GetStartedAt` | — |
+| 运行时长 | `GetStartedAt` | — |
 | 连接 | `SubscribeConnections` | `CloseConnection`、`CloseAllConnections` |
 | 日志 | `SubscribeLog`、`GetDefaultLogLevel` | `ClearLogs` |
 | 网络质量、STUN 测试 | `StartNetworkQualityTest`、`StartSTUNTest` | — |
 | Tailscale 端点、节点 | `SubscribeTailscaleStatus` | `SetTailscaleExitNode`、`TailscaleLogout` |
 | Tailscale Ping | `StartTailscalePing` | — |
 | Taildrop | `SubscribeTaildropInbox`、`DownloadTaildropFile` | `SendTaildropFiles`、`MarkTaildropInboxRead`、`DeleteTaildropFile`、`CancelTaildropReceiving` |
+
+日志行只带距核心创建的秒数，时刻以 `Status.spawn_time_ms`（helperd 创建进程的时刻）为起点计算；`GetStartedAt` 是 API 开始服务的时刻，晚于创建一个启动耗时，只用于运行时长。
 
 GUI 使用 fork 的 ExtendedService RPC：
 

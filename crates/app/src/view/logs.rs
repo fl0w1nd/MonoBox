@@ -313,9 +313,9 @@ impl LogsView {
         }
     }
 
-    fn started_at(&self, cx: &App) -> Option<i64> {
-        let runtime = &self.model.read(cx).runtime;
-        runtime.started_at.filter(|_| runtime.session == self.session)
+    fn spawn_time_ms(&self) -> Option<i64> {
+        let logs = self.logs.borrow();
+        logs.spawn_time_ms.filter(|_| logs.session == self.session)
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) {
@@ -326,8 +326,8 @@ impl LogsView {
         if lines.is_empty() {
             return;
         }
-        let started_at = self.started_at(cx);
-        let text = lines.iter().map(|l| l.to_plain(started_at)).collect::<Vec<_>>().join("\n");
+        let spawn_time_ms = self.spawn_time_ms();
+        let text = lines.iter().map(|l| l.to_plain(spawn_time_ms)).collect::<Vec<_>>().join("\n");
         widgets::copy("log-copy", text, cx);
     }
 
@@ -339,8 +339,8 @@ impl LogsView {
             }
             logs.lines().iter().cloned().collect()
         };
-        let started_at = self.started_at(cx);
-        let text = lines.iter().map(|l| l.to_plain(started_at)).collect::<Vec<_>>().join("\n") + "\n";
+        let spawn_time_ms = self.spawn_time_ms();
+        let text = lines.iter().map(|l| l.to_plain(spawn_time_ms)).collect::<Vec<_>>().join("\n") + "\n";
         let name = format!("sing-box-{}.log", format::file_stamp(format::now_ms()));
         let path = cx.prompt_for_new_path(&app_state::paths::downloads(), Some(&name));
         let model = self.model.clone();
@@ -569,7 +569,7 @@ impl LogsView {
     }
 
     fn rows_element(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let style = Rc::new(RowStyle::new(self, theme, cx));
+        let style = Rc::new(RowStyle::new(self, theme));
         let rows = self.rows.clone();
         let view = cx.entity().downgrade();
         let rows = list(self.list.clone(), move |ix, _, _| match rows.get(ix) {
@@ -683,7 +683,7 @@ fn shows(line: &Line, (level, conn, query): &(Level, Option<u32>, Query)) -> boo
 struct RowStyle {
     query: Query,
     selected: Option<RangeInclusive<u64>>,
-    started_at: Option<i64>,
+    spawn_time_ms: Option<i64>,
     wrap: bool,
     foreground: Hsla,
     tag: Hsla,
@@ -698,12 +698,12 @@ struct RowStyle {
 }
 
 impl RowStyle {
-    fn new(view: &LogsView, theme: &Theme, cx: &App) -> Self {
+    fn new(view: &LogsView, theme: &Theme) -> Self {
         let dark = theme.is_dark();
         Self {
             query: view.filter.as_ref().map(|(.., q)| q.clone()).unwrap_or_default(),
             selected: view.selected_range(),
-            started_at: view.started_at(cx),
+            spawn_time_ms: view.spawn_time_ms(),
             wrap: view.wrap,
             foreground: theme.foreground,
             tag: mix(theme.foreground, theme.background, 0.36),
@@ -737,7 +737,7 @@ fn row(line: &Arc<Line>, style: &RowStyle, view: &WeakEntity<LogsView>) -> AnyEl
         _ => None,
     };
     let quiet = line.level <= Level::Debug;
-    let time = match (line.time_ms(style.started_at), line.elapsed) {
+    let time = match (line.time_ms(style.spawn_time_ms), line.elapsed) {
         (Some(ms), _) => format::clock(ms),
         (None, Some(s)) => format!("+{s}s"),
         (None, None) => String::new(),

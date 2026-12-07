@@ -155,6 +155,8 @@ pub struct RunningCore {
     pub endpoint: ApiEndpoint,
     pub core_version: String,
     pub pid: u32,
+    /// Unix ms; the core's log `elapsed` counts from shortly after.
+    pub spawn_time_ms: i64,
     pub overrides: Overrides,
     pub tun: Option<TunFacts>,
     pub profile_id: String,
@@ -707,7 +709,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 return self.fail_start(Failure::Start(message), None).await;
             }
         };
-        let pid = process.pid();
+        let (pid, spawn_time_ms) = (process.pid(), crate::events::now());
 
         let deadline = sleep_until(Instant::now() + self.policy.ready_timeout);
         // One probe-and-retry run for the whole wait: commands handled in between do not restart it.
@@ -755,6 +757,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 endpoint: runtime.endpoint,
                 core_version: version,
                 pid,
+                spawn_time_ms,
                 overrides: runtime.overrides,
                 tun: runtime.tun,
                 profile_id,
@@ -1015,6 +1018,7 @@ pub(crate) mod testing {
                 endpoint: ApiEndpoint { port: 9090, secret: String::new(), web_dashboard: false },
                 core_version: String::new(),
                 pid: 1,
+                spawn_time_ms: 0,
                 overrides: Overrides { proxy_port, ..Default::default() },
                 tun: None,
                 profile_id: String::new(),

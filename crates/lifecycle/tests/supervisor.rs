@@ -23,6 +23,10 @@ fn proxy_port(status: &Status) -> Option<u16> {
     status.running.as_ref().map(|r| r.overrides.proxy_port)
 }
 
+fn unix_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64
+}
+
 fn core(status: &Status) -> &RunningCore {
     status.running.as_ref().expect("a running core")
 }
@@ -318,8 +322,10 @@ impl Harness {
 #[tokio::test(start_paused = true)]
 async fn a_switch_on_brings_the_core_up_with_fresh_credentials() {
     let h = Harness::new();
+    let before = unix_ms();
     let status = h.apply(proxy_on(run("ok"))).await.unwrap();
     assert_eq!(status.state, CoreState::Running);
+    assert!((before..=unix_ms()).contains(&core(&status).spawn_time_ms));
     assert_eq!((status.invocation_id, status.desired_switches, status.switch_request_count), (1, PROXY, 1));
     assert_eq!(core(&status).core_version, "1.14.0-fake");
     assert_eq!(core(&status).tun, None);
@@ -353,6 +359,7 @@ async fn the_running_core_carries_the_config_it_was_started_from_and_runs() {
     let checking = h.wait_state(|s| *s == CoreState::CheckingConfig).await;
     assert_eq!(core(&checking).config_json, core(&running).config_json);
     assert_eq!(core(&checking).runtime_json, core(&running).runtime_json);
+    assert_eq!(core(&checking).spawn_time_ms, core(&running).spawn_time_ms);
     assert!(core(&checking).endpoint.web_dashboard);
 
     let replaced = h.settled().await;

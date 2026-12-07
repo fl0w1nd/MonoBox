@@ -189,6 +189,7 @@ fn to_proto(status: &supervisor::Status) -> proto::Status {
         }),
         core_version: running.map(|r| r.core_version.clone()).unwrap_or_default(),
         pid: running.map_or(0, |r| r.pid),
+        spawn_time_ms: running.map_or(0, |r| r.spawn_time_ms),
         profile_id: running.map(|r| r.profile_id.clone()).unwrap_or_default(),
         last_exit: status.last_exit.as_ref().map(|e| proto::ExitInfo {
             code: e.code,

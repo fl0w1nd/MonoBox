@@ -92,12 +92,12 @@ impl Line {
         Self { seq, level, elapsed, text, conn, tag, colors }
     }
 
-    pub fn time_ms(&self, started_at: Option<i64>) -> Option<i64> {
-        Some(started_at? + i64::from(self.elapsed?) * 1000)
+    pub fn time_ms(&self, spawn_time_ms: Option<i64>) -> Option<i64> {
+        Some(spawn_time_ms? + i64::from(self.elapsed?) * 1000)
     }
 
-    pub fn to_plain(&self, started_at: Option<i64>) -> String {
-        let time = match (self.time_ms(started_at), self.elapsed) {
+    pub fn to_plain(&self, spawn_time_ms: Option<i64>) -> String {
+        let time = match (self.time_ms(spawn_time_ms), self.elapsed) {
             (Some(ms), _) => crate::format::clock(ms),
             (None, Some(s)) => format!("+{s}s"),
             (None, None) => String::new(),
@@ -120,6 +120,8 @@ impl Line {
 #[derive(Debug, Clone, Default)]
 pub struct Logs {
     pub session: Option<super::SessionId>,
+    /// `Status.spawn_time_ms` of the session's process: what the lines' elapsed time counts from.
+    pub spawn_time_ms: Option<i64>,
     lines: VecDeque<Arc<Line>>,
     next_seq: u64,
     pub version: u64,
@@ -160,6 +162,7 @@ impl Logs {
 
     pub fn reset(&mut self) {
         self.session = None;
+        self.spawn_time_ms = None;
         self.lines.clear();
         self.epoch += 1;
         self.version += 1;

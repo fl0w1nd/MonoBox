@@ -289,14 +289,17 @@ impl Shared {
         self.tailscale.send_replace(Tailscale::default());
     }
 
-    fn connected(&self, session: Session) {
+    fn connected(&self, session: Session, target: &Target) {
         let mut local = self.local.lock().unwrap();
         let id = session.id;
         local.session = Some(session);
         self.snapshot.send_modify(|s| s.session = Some(id));
         self.metrics.send_modify(|m| m.session = Some(id));
         self.connections.send_modify(|c| c.session = Some(id));
-        self.logs.send_modify(|l| l.session = Some(id));
+        self.logs.send_modify(|l| {
+            l.session = Some(id);
+            l.spawn_time_ms = Some(target.spawn_time_ms).filter(|ms| *ms > 0);
+        });
     }
 
     fn start_test<R>(
@@ -793,6 +796,7 @@ struct Target {
     invocation_id: u64,
     /// Tells apart processes of separate helperd runs, whose invocation IDs both start at 1.
     pid: u32,
+    spawn_time_ms: i64,
     port: u16,
     secret: String,
 }
@@ -801,7 +805,13 @@ fn target(connection: &Connection) -> Option<Target> {
     let Connection::Connected { status, .. } = connection else { return None };
     match (status.state(), &status.api) {
         (CoreState::Running | CoreState::CheckingConfig, Some(api)) => {
-            Some(Target { invocation_id: status.invocation_id, pid: status.pid, port: api.port as u16, secret: api.secret.clone() })
+            Some(Target {
+                invocation_id: status.invocation_id,
+                pid: status.pid,
+                spawn_time_ms: status.spawn_time_ms,
+                port: api.port as u16,
+                secret: api.secret.clone(),
+            })
         }
         _ => None,
     }
@@ -846,7 +856,7 @@ async fn run_session(target: Target, id: SessionId, shared: Arc<Shared>) {
         }
     };
     tracing::info!(invocation_id = target.invocation_id, port = target.port, "connected to core API");
-    shared.connected(Session { id, clients: client.clone(), end: watch::channel(()).0 });
+    shared.connected(Session { id, clients: client.clone(), end: watch::channel(()).0 }, &target);
     let (client, extended) = client;
     tokio::join!(
         started_at(client.clone(), &shared),
@@ -1174,10 +1184,13 @@ mod tests {
         shared.set_groups(vec![proto::Group { items: vec![node.clone()], ..Default::default() }]);
         let test = retest(&shared, "nodes", &[]);
         shared.snapshot.send_modify(|s| s.started_at = Some(1));
-        shared.logs.send_modify(|l| l.set_configured_level(logs::Level::Info));
+        shared.logs.send_modify(|l| {
+            l.set_configured_level(logs::Level::Info);
+            l.spawn_time_ms = Some(1);
+        });
         shared.reset();
         assert_eq!(*shared.snapshot.borrow(), Snapshot::default());
-        assert_eq!(shared.logs.borrow().configured_level, None);
+        assert_eq!((shared.logs.borrow().configured_level, shared.logs.borrow().spawn_time_ms), (None, None));
         // The old process's test ends no mark of the new one.
         let again = retest(&shared, "nodes", &[]);
         shared.tested("nodes", test);
@@ -1220,6 +1233,7 @@ mod tests {
                 state: state.into(),
                 invocation_id: 7,
                 pid: 70,
+                spawn_time_ms: 1_700,
                 api,
                 ..Default::default()
             }),
@@ -1247,6 +1261,7 @@ mod tests {
                     (CoreState::Running | CoreState::CheckingConfig, true) => Some(Target {
                         invocation_id: 7,
                         pid: 70,
+                        spawn_time_ms: 1_700,
                         port: 9090,
                         secret: "secret".into(),
                     }),
