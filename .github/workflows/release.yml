@@ -351,6 +351,6 @@ jobs:
           old="$(prune_releases 3 2 "$VERSION" $stable $beta <<<"$dirs")"
           for dir in $old; do
             # The trailing slash keeps v0.0.1 from matching v0.0.10.
-            aws s3 rm --recursive --no-progress "s3://$R2_BUCKET/$releases$dir/"
+            aws s3 rm --recursive "s3://$R2_BUCKET/$releases$dir/"
           done
           echo "Kept: $(grep -vxF -f <(printf '%s\n' "$old") <<<"$dirs" | tr '\n' ' ')"
