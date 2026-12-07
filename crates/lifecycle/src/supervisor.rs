@@ -696,7 +696,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         if overrides.api.secret.is_empty() {
             overrides.api.secret = random_secret().map_err(|e| Failure::Start(format!("generating the API secret: {e}")))?;
         }
-        let output = rewrite::apply(config, &Context { overrides: &overrides, tun, cache_file: &self.work_dir.join("cache.db") });
+        let output = rewrite::apply(config, &Context { overrides: &overrides, tun });
         let report = output.report;
         let endpoint = ApiEndpoint { port: overrides.api.port, secret: overrides.api.secret.clone(), web_dashboard: report.facts.web_dashboard };
         // The core does not start (or panics) answering DNS with no address to answer on.

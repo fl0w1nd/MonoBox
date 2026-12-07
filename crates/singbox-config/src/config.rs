@@ -17,8 +17,6 @@ pub struct Config {
     pub services: Vec<Service>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<Route>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub experimental: Option<Experimental>,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
 }
@@ -63,22 +61,6 @@ pub struct Route {
     pub rest: Map<String, Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Experimental {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_file: Option<CacheFile>,
-    #[serde(flatten)]
-    pub rest: Map<String, Value>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CacheFile {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-    #[serde(flatten)]
-    pub rest: Map<String, Value>,
-}
-
 impl Config {
     pub fn parse(text: &str) -> Result<Self, Error> {
         Ok(serde_json::from_reader(json_comments::StripComments::new(text.as_bytes()))?)
@@ -93,7 +75,7 @@ impl Config {
         let overridden = self.services.iter().position(|s| s.kind == "api");
         let services = self.services.iter().enumerate().filter(move |(i, _)| Some(*i) != overridden).map(|(_, s)| &s.rest);
         let experimental = [("clash_api", "external_controller"), ("v2ray_api", "listen")].into_iter().filter_map(|(api, key)| {
-            let address = self.experimental.as_ref()?.rest.get(api)?.get(key)?.as_str()?;
+            let address = self.rest.get("experimental")?.get(api)?.get(key)?.as_str()?;
             if let Ok(address) = address.parse::<std::net::SocketAddr>() {
                 return Some(address.port());
             }

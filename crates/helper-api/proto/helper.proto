@@ -42,7 +42,7 @@ service Helper {
   // inbound; it is restored when the core stops or the switch goes off.
   // The current proxy state, then every change.
   rpc WatchSystemProxy(Empty) returns (stream SystemProxyState);
-  // The core's working directory (its cache file and the like), which only root can read.
+  // The core's working directory, which only root can read.
   rpc GetWorkingDirectory(Empty) returns (WorkingDirectory);
   // Turns both switches off, stops the core, then empties it. When the switches cannot be saved
   // nothing changes.

@@ -15,14 +15,13 @@ helperd 不直接运行用户的配置，而是运行由 `rewrite::apply`（`cra
 | 其余入站 | 删除 `set_system_proxy` |
 | tun 入站 | 见[tun 入站](#tun-入站) |
 | `log.output`、`log.timestamp` | 删除；核心日志写 stderr，由 helperd 读取，每行带距核心创建的秒数，与核心 API 的日志行一致 |
-| `experimental.cache_file.path` | 存在 `cache_file` 时指向工作目录 |
 
 ## tun 入站
 
 由虚拟网卡开关和 GUI 的 tun 覆写决定，不由配置决定。
 
 - 开关为关：删除全部 tun 入站。
-- 开关为开：保留第一个 tun 入站（没有则追加），删除其余。`auto_route` 固定为 true；`address`、`strict_route` 取自覆写；`dns_mode` 只在覆写设置时写入，否则沿用配置的值（没有则由核心取默认值）；覆写的排除网段（排除 APNs 时另加 `17.0.0.0/8`）追加到配置原有的 `route_exclude_address` 之后，已在其中的不再追加；删除 `interface_name`、`dns_address`，由核心选取与推导；删除 `platform`，系统代理由核心之外管理。未指定默认出站接口时开启 `route.auto_detect_interface`，避免出站流量回到 tun。
+- 开关为开：保留第一个 tun 入站（没有则追加），删除其余。`auto_route` 固定为 true；`address`、`strict_route` 取自覆写；`dns_mode` 只在覆写设置时写入，否则沿用配置的值（没有则由核心取默认值）；覆写的排除网段（排除 APNs 时另加 `17.0.0.0/8`）追加到配置原有的 `route_exclude_address` 之后，已在其中的不再追加；删除 `interface_name`、`dns_address`，由核心选取与推导。未指定默认出站接口时开启 `route.auto_detect_interface`，避免出站流量回到 tun。
 
 运行事实（`Status.tun`）报告实际的 tun 地址、DNS 模式与 DNS 地址；被删除的 tun 入站见[改写记录](#改写记录)。DNS 地址为 tun 地址各协议族的下一个地址，与核心取值相同；核心只在这些地址上应答 DNS，macOS 的系统 DNS 指向它们（[system-proxy.md](system-proxy.md#系统-dns)）。需要 DNS 而推导不出地址时，启动失败。
 
@@ -35,7 +34,7 @@ helperd 不直接运行用户的配置，而是运行由 `rewrite::apply`（`cra
 
 ## 改写记录
 
-helperd 在日志中记录覆盖或删除用户写入的值的改写，每项为操作、指向用户配置原位置的 JSON Pointer 与新值；覆盖的 `api` 服务 secret 不记录新值。追加的服务与入站、写入原本没有的字段、并入列表不产生记录；例外是缓存文件路径，原本没有时也记录。
+helperd 在日志中记录覆盖或删除用户写入的值的改写，每项为操作、指向用户配置原位置的 JSON Pointer 与新值；覆盖的 `api` 服务 secret 不记录新值。追加的服务与入站、写入原本没有的字段、并入列表不产生记录。
 
 ## 预览
 

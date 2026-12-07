@@ -1,11 +1,8 @@
 mod api;
-mod cache_file;
 mod inbounds;
 mod log;
 mod route;
 mod tun;
-
-use std::path::Path;
 
 use serde_json::Value;
 
@@ -15,7 +12,6 @@ use crate::{Config, DnsMode, Overrides};
 pub struct Context<'a> {
     pub overrides: &'a Overrides,
     pub tun: bool,
-    pub cache_file: &'a Path,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -49,7 +45,7 @@ type Rule = fn(&mut Config, &Context, &mut Report);
 /// Rules leave the keys they keep or overwrite in place (`shift_remove`, never `remove`, which
 /// swaps the last key in under `preserve_order`): the GUI compares a profile with its rewrite
 /// line by line.
-const RULES: [Rule; 6] = [api::apply, inbounds::apply, tun::apply, route::apply, log::apply, cache_file::apply];
+const RULES: [Rule; 5] = [api::apply, inbounds::apply, tun::apply, route::apply, log::apply];
 
 pub fn apply(mut config: Config, ctx: &Context) -> Output {
     let mut report = Report::default();
@@ -70,7 +66,6 @@ pub enum Rewrite {
     DisabledSetSystemProxy { inbound: usize },
     RemovedLogOutput,
     RemovedLogTimestamp,
-    MovedCacheFile { had_path: bool, to: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,7 +87,6 @@ pub enum ApiChange {
 pub enum TunChange {
     EnabledAutoRoute,
     RemovedInterfaceName,
-    RemovedPlatform,
     ReplacedAddress(Vec<String>),
     ReplacedDnsMode(DnsMode),
     ReplacedStrictRoute(bool),
@@ -124,7 +118,6 @@ impl std::fmt::Display for Rewrite {
             Self::TunField { inbound, change } => match change {
                 TunChange::EnabledAutoRoute => write!(f, "replace /inbounds/{inbound}/auto_route true"),
                 TunChange::RemovedInterfaceName => write!(f, "remove /inbounds/{inbound}/interface_name"),
-                TunChange::RemovedPlatform => write!(f, "remove /inbounds/{inbound}/platform"),
                 TunChange::ReplacedAddress(address) => write!(f, "replace /inbounds/{inbound}/address {}", Value::from(address.clone())),
                 TunChange::ReplacedDnsMode(mode) => write!(f, "replace /inbounds/{inbound}/dns_mode \"{}\"", mode.as_str()),
                 TunChange::ReplacedStrictRoute(value) => write!(f, "replace /inbounds/{inbound}/strict_route {value}"),
@@ -134,10 +127,6 @@ impl std::fmt::Display for Rewrite {
             Self::DisabledSetSystemProxy { inbound } => write!(f, "remove /inbounds/{inbound}/set_system_proxy"),
             Self::RemovedLogOutput => write!(f, "remove /log/output"),
             Self::RemovedLogTimestamp => write!(f, "remove /log/timestamp"),
-            Self::MovedCacheFile { had_path, to } => {
-                let op = if *had_path { "replace" } else { "add" };
-                write!(f, "{op} /experimental/cache_file/path {}", Value::from(to.as_str()))
-            }
         }
     }
 }
@@ -160,25 +149,21 @@ fn list(value: Option<&Value>) -> Vec<String> {
 
 #[cfg(test)]
 pub(crate) mod testing {
-    use std::path::Path;
-
     use serde_json::Value;
 
     use super::{Context, Output, Rewrite, apply};
     use crate::{ApiOverrides, Config, Overrides};
-
-    pub const CACHE_FILE: &str = "/Library/Application Support/monobox/core/cache.db";
 
     pub fn overrides() -> Overrides {
         Overrides { proxy_port: 7890, api: ApiOverrides { port: 9090, secret: "s3cret".into(), ..Default::default() }, ..Default::default() }
     }
 
     pub fn output(profile: &str, overrides: &Overrides) -> Output {
-        apply(Config::parse(profile).unwrap(), &Context { overrides, tun: false, cache_file: Path::new(CACHE_FILE) })
+        apply(Config::parse(profile).unwrap(), &Context { overrides, tun: false })
     }
 
     pub fn tun_output(profile: &str, overrides: &Overrides) -> Output {
-        apply(Config::parse(profile).unwrap(), &Context { overrides, tun: true, cache_file: Path::new(CACHE_FILE) })
+        apply(Config::parse(profile).unwrap(), &Context { overrides, tun: true })
     }
 
     pub fn rewrite_with(profile: &str, overrides: &Overrides) -> (Value, Vec<Rewrite>) {
@@ -229,10 +214,12 @@ mod tests {
         let profile = json!({
             "dns": {"servers": [{"type": "local", "tag": "local"}], "strategy": "prefer_ipv4"},
             "route": {"rules": [{"action": "sniff"}, {"protocol": "dns", "action": "hijack-dns"}], "auto_detect_interface": true},
-            "outbounds": [{"type": "selector", "tag": "proxy", "outbounds": ["a", "b"]}]
+            "outbounds": [{"type": "selector", "tag": "proxy", "outbounds": ["a", "b"]}],
+            "experimental": {"cache_file": {"enabled": true, "path": "~/cache.db"}}
         });
-        let (out, _) = rewrite(&profile.to_string());
-        for key in ["dns", "route", "outbounds"] {
+        let (out, rewrites) = rewrite(&profile.to_string());
+        assert!(rewrites.is_empty());
+        for key in ["dns", "route", "outbounds", "experimental"] {
             assert_eq!(out[key], profile[key], "{key}");
         }
     }

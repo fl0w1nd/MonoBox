@@ -243,7 +243,7 @@ async fn tun_runtime_config_passes_check() {
     overrides.tun.exclude_apns = true;
     overrides.tun.dns_mode = Some(DnsMode::Native);
     let dir = tempfile::tempdir().unwrap();
-    let output = rewrite::apply(Config::parse(&profile.to_string()).unwrap(), &Context { overrides: &overrides, tun: true, cache_file: &dir.path().join("cache.db") });
+    let output = rewrite::apply(Config::parse(&profile.to_string()).unwrap(), &Context { overrides: &overrides, tun: true });
     let core = SingBox { binary, work_dir: dir.path().to_owned() };
     assert_eq!(output.config.inbounds.iter().find(|i| i.kind == "tun").unwrap().rest["strict_route"], true);
     let (_stop, stopped) = tokio::sync::oneshot::channel();

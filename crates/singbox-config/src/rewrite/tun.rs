@@ -1,6 +1,6 @@
 //! Keeps at most one tun inbound when enabled (multiple `auto_route` tuns overwrite each other),
-//! stripping `interface_name` (macOS requires `utunN`), `platform` (system proxy is managed
-//! outside the core), and `dns_address` (derived by the core from `address`).
+//! stripping `interface_name` (macOS requires `utunN`) and `dns_address` (derived by the core from
+//! `address`).
 
 use std::net::IpAddr;
 
@@ -55,9 +55,6 @@ fn set_fields(rest: &mut Map<String, Value>, tun: &TunOverrides) -> Vec<TunChang
     }
     if rest.shift_remove("interface_name").is_some() {
         changes.push(TunChange::RemovedInterfaceName);
-    }
-    if rest.shift_remove("platform").is_some() {
-        changes.push(TunChange::RemovedPlatform);
     }
     if rest.shift_remove("dns_address").is_some() {
         changes.push(TunChange::RemovedDnsAddress);
@@ -210,14 +207,13 @@ mod tests {
         );
         assert_eq!(
             out["inbounds"][0],
-            json!({"type": "tun", "auto_route": true, "address": ["10.10.0.1/30"], "dns_mode": "native", "strict_route": true})
+            json!({"type": "tun", "auto_route": true, "platform": {"http_proxy": {"enabled": true}}, "address": ["10.10.0.1/30"], "dns_mode": "native", "strict_route": true})
         );
         assert_eq!(
             rewrites.iter().map(ToString::to_string).collect::<Vec<_>>(),
             [
                 "replace /inbounds/0/auto_route true",
                 "remove /inbounds/0/interface_name",
-                "remove /inbounds/0/platform",
                 "replace /inbounds/0/address [\"10.10.0.1/30\"]",
                 "replace /inbounds/0/dns_mode \"native\"",
             ]

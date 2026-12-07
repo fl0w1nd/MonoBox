@@ -27,8 +27,7 @@ mod tests {
 
     fn runtime_with(profile: &str, tun: bool) -> String {
         let overrides = Overrides { proxy_port: 7890, api: ApiOverrides { port: 9090, secret: "s3cret".into(), ..Default::default() }, ..Default::default() };
-        let cache = std::path::Path::new("/work/cache.db");
-        rewrite::apply(Config::parse(profile).unwrap(), &Context { overrides: &overrides, tun, cache_file: cache }).config.to_json()
+        rewrite::apply(Config::parse(profile).unwrap(), &Context { overrides: &overrides, tun }).config.to_json()
     }
 
     fn changes(patch: &str) -> (Vec<&str>, Vec<&str>, usize) {
