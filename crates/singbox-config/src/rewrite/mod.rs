@@ -69,6 +69,7 @@ pub enum Rewrite {
     EnabledAutoDetectInterface,
     DisabledSetSystemProxy { inbound: usize },
     RemovedLogOutput,
+    RemovedLogTimestamp,
     MovedCacheFile { had_path: bool, to: String },
 }
 
@@ -132,6 +133,7 @@ impl std::fmt::Display for Rewrite {
             Self::EnabledAutoDetectInterface => write!(f, "replace /route/auto_detect_interface true"),
             Self::DisabledSetSystemProxy { inbound } => write!(f, "remove /inbounds/{inbound}/set_system_proxy"),
             Self::RemovedLogOutput => write!(f, "remove /log/output"),
+            Self::RemovedLogTimestamp => write!(f, "remove /log/timestamp"),
             Self::MovedCacheFile { had_path, to } => {
                 let op = if *had_path { "replace" } else { "add" };
                 write!(f, "{op} /experimental/cache_file/path {}", Value::from(to.as_str()))

@@ -178,6 +178,12 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     let version = core_client::version(api.port as u16, &api.secret, Duration::from_secs(1)).await.unwrap();
     assert_eq!(version.version, status.core_version);
 
+    // What the core wrote while it started, for this process.
+    let mut output = client.watch_startup_output(proto::Empty {}).await.unwrap().into_inner();
+    let first = output.next().await.unwrap().unwrap();
+    assert_eq!((first.invocation_id, first.reset), (status.invocation_id, true));
+    assert!(first.lines.iter().any(|line| line.contains("sing-box started")), "{:?}", first.lines);
+
     // The running config: the profile as sent, and what the core runs with the bound overrides.
     let config = client.get_running_config(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!((config.profile_id.as_str(), config.config_json), (PROFILE_ID, profile(own)));

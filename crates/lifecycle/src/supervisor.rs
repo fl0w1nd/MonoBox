@@ -11,9 +11,10 @@ use singbox_config::rewrite::{self, Context};
 use singbox_config::Config;
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::time::sleep;
 
 use crate::events::NotRestored;
+use crate::startup::{OutputSink, StartupOutput};
 use crate::state_file::{JsonFile, SaveError};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,7 +35,8 @@ pub trait CoreLauncher: Send + Sync + 'static {
     type Process: CoreProcess;
     /// Must not resolve after `stop` fires until the check process has exited.
     fn check(&self, runtime_config: &str, stop: oneshot::Receiver<()>) -> impl Future<Output = Result<(), String>> + Send;
-    fn spawn(&self, runtime_config: &str) -> impl Future<Output = Result<Self::Process, String>> + Send;
+    /// The process writes its output to `output` until the supervisor closes it on readiness.
+    fn spawn(&self, runtime_config: &str, output: OutputSink) -> impl Future<Output = Result<Self::Process, String>> + Send;
     fn probe(&self, endpoint: &ApiEndpoint) -> impl Future<Output = Result<String, String>> + Send;
 }
 
@@ -89,7 +91,6 @@ pub enum DownReason {
 
 #[derive(Debug, Clone)]
 pub struct Policy {
-    pub ready_timeout: Duration,
     pub probe_interval: Duration,
     /// SIGTERM → SIGKILL. sing-box's own close watchdog is 10 s.
     pub stop_timeout: Duration,
@@ -98,7 +99,6 @@ pub struct Policy {
 impl Default for Policy {
     fn default() -> Self {
         Self {
-            ready_timeout: Duration::from_secs(15),
             probe_interval: Duration::from_millis(200),
             stop_timeout: Duration::from_secs(12),
         }
@@ -231,6 +231,7 @@ enum Command {
 pub struct Handle {
     tx: mpsc::Sender<Command>,
     status: watch::Receiver<Status>,
+    startup_output: watch::Receiver<StartupOutput>,
     work_dir: std::path::PathBuf,
     sessions: Arc<AtomicUsize>,
 }
@@ -286,6 +287,10 @@ impl Handle {
         self.status.clone()
     }
 
+    pub fn startup_output(&self) -> watch::Receiver<StartupOutput> {
+        self.startup_output.clone()
+    }
+
     pub fn work_dir(&self) -> &std::path::Path {
         &self.work_dir
     }
@@ -321,6 +326,7 @@ pub struct Supervisor<L: CoreLauncher, H> {
     work_dir: std::path::PathBuf,
     rx: mpsc::Receiver<Command>,
     status: watch::Sender<Status>,
+    startup_output: watch::Sender<StartupOutput>,
     running: Option<Running<L::Process>>,
     failed: bool,
     stop_core_replies: Vec<oneshot::Sender<Result<Stopped, Error>>>,
@@ -352,8 +358,9 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             last_error: None,
             failure_reason: None,
         });
+        let (startup_output, startup_output_rx) = watch::channel(StartupOutput::default());
         let sessions = Arc::new(AtomicUsize::new(0));
-        let handle = Handle { tx, status: status_rx, work_dir: work_dir.clone(), sessions: Arc::clone(&sessions) };
+        let handle = Handle { tx, status: status_rx, startup_output: startup_output_rx, work_dir: work_dir.clone(), sessions: Arc::clone(&sessions) };
         let supervisor = Self {
             launcher: Arc::new(launcher),
             hooks,
@@ -366,6 +373,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             work_dir,
             rx,
             status,
+            startup_output,
             running: None,
             failed: false,
             stop_core_replies: Vec::new(),
@@ -594,7 +602,12 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
     async fn start(&mut self, run: Run, tun: bool) -> Outcome {
         let runtime = match self.prepare(&run, tun) {
             Ok(runtime) => runtime,
-            Err(error) => return self.fail_start(error, None).await,
+            Err(error) => {
+                // No process is created, so the failure keeps the previous invocation ID; the
+                // previous process's output does not describe it.
+                self.startup_output.send_replace(StartupOutput::default());
+                return self.fail_start(error, None).await;
+            }
         };
         // Trying a start acknowledges an earlier failure: a start a command ends settles to the
         // running core or `Stopped`.
@@ -702,7 +715,8 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             s.state = CoreState::Starting;
             s.invocation_id = invocation_id;
         });
-        let mut process = match self.launcher.spawn(&runtime.config).await {
+        let output = OutputSink::start(&self.startup_output, invocation_id);
+        let mut process = match self.launcher.spawn(&runtime.config, output.clone()).await {
             Ok(process) => process,
             Err(message) => {
                 self.down(DownReason::Exited);
@@ -711,7 +725,8 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         };
         let (pid, spawn_time_ms) = (process.pid(), crate::events::now());
 
-        let deadline = sleep_until(Instant::now() + self.policy.ready_timeout);
+        // No deadline: a first start downloads remote rule-sets and providers before the API listens,
+        // and nothing is taken over before readiness, so the wait ends only by exit or a new desire.
         // One probe-and-retry run for the whole wait: commands handled in between do not restart it.
         let ready = {
             let (launcher, endpoint, interval) = (Arc::clone(&self.launcher), runtime.endpoint.clone(), self.policy.probe_interval);
@@ -724,7 +739,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 }
             }
         };
-        tokio::pin!(deadline, ready);
+        tokio::pin!(ready);
         let version = loop {
             tokio::select! {
                 biased;
@@ -740,14 +755,10 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                     let error = Failure::Start(start_error(&exit));
                     return self.fail_start(error, Some(exit)).await;
                 }
-                _ = &mut deadline => {
-                    self.down(DownReason::Exited);
-                    let exit = terminate(&mut process, self.policy.stop_timeout).await;
-                    return self.fail_start(Failure::Start(format!("the core API did not answer within {} s", self.policy.ready_timeout.as_secs())), Some(exit)).await;
-                },
                 version = &mut ready => break version,
             }
         };
+        output.close();
 
         let (profile_id, config_json, runtime_json) = (run.profile_id.clone(), Arc::from(run.config_json.as_str()), Arc::from(runtime.config));
         self.running = Some(Running { process, run, tun });

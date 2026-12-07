@@ -2,6 +2,7 @@ use std::pin::Pin;
 
 use helper_api::proto::{self, helper_server::Helper};
 use lifecycle::events::{Event, EventKind, NotRestored, Operation, SystemSetting};
+use lifecycle::startup::Delta;
 use lifecycle::supervisor::{self, CoreState, FailureReason, Handle};
 use lifecycle::system_setting::SettingState;
 use tokio::sync::watch;
@@ -119,6 +120,17 @@ impl Helper for HelperService {
     async fn watch_events(&self, _: Request<proto::Empty>) -> Result<Response<Self::WatchEventsStream>, Status> {
         let stream = WatchStream::new(self.events.clone())
             .map(|entries| Ok(proto::Events { items: entries.iter().map(event_to_proto).collect() }));
+        Ok(Response::new(Box::pin(stream)))
+    }
+
+    type WatchStartupOutputStream = Stream_<proto::StartupOutput>;
+
+    async fn watch_startup_output(&self, _: Request<proto::Empty>) -> Result<Response<Self::WatchStartupOutputStream>, Status> {
+        let mut delta = Delta::default();
+        let stream = WatchStream::new(self.core.startup_output()).filter_map(move |output| {
+            let (reset, lines) = delta.next(&output)?;
+            Some(Ok(proto::StartupOutput { invocation_id: output.invocation_id, reset, lines }))
+        });
         Ok(Response::new(Box::pin(stream)))
     }
 

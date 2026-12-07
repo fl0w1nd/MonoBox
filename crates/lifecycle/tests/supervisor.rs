@@ -15,6 +15,7 @@ use lifecycle::supervisor::{
     ApiEndpoint, ApplyRequest, CoreLauncher, CoreProcess, CoreState, DnsMode, DownReason, Error, ExitInfo, FailureReason, Handle, Hooks, Overrides, Policy, Run,
     GuiSession, RunningCore, Status, Supervisor, Switches,
 };
+use lifecycle::startup::{OutputSink, StartupOutput};
 use lifecycle::state_file::JsonFile;
 use serde_json::Value;
 use tokio::sync::{oneshot, watch};
@@ -48,6 +49,7 @@ struct Proc {
     runtime_config: String,
     spawned: tokio::time::Instant,
     exit: Arc<watch::Sender<Option<ExitInfo>>>,
+    output: OutputSink,
 }
 
 impl Proc {
@@ -74,6 +76,9 @@ impl Fake {
     }
     fn runtime_config_of(&self, pid: u32) -> String {
         self.world().by_port.values().find(|p| p.pid == pid).unwrap().runtime_config.clone()
+    }
+    fn write(&self, pid: u32, line: &str) {
+        self.world().by_port.values().find(|p| p.pid == pid).unwrap().output.write(line);
     }
     fn behavior_of(&self, pid: u32) -> String {
         self.world().by_port.values().find(|p| p.pid == pid).unwrap().behavior.clone()
@@ -122,7 +127,7 @@ impl CoreLauncher for Fake {
         }
     }
 
-    async fn spawn(&self, runtime_config: &str) -> Result<FakeProcess, String> {
+    async fn spawn(&self, runtime_config: &str, output: OutputSink) -> Result<FakeProcess, String> {
         if behavior(runtime_config) == "fails-to-spawn" {
             return Err("permission denied".into());
         }
@@ -135,7 +140,9 @@ impl CoreLauncher for Fake {
             runtime_config: runtime_config.to_owned(),
             spawned: tokio::time::Instant::now(),
             exit: Arc::new(tx),
+            output,
         };
+        proc.output.write(&format!("spawned {}", proc.pid));
         if proc.behavior == "dies-on-start" {
             proc.exit(Some(1), None, "FATAL[0000] start service: listen tcp 127.0.0.1:2080: bind: address already in use");
         }
@@ -254,7 +261,6 @@ fn off() -> ApplyRequest {
 
 fn policy() -> Policy {
     Policy {
-        ready_timeout: Duration::from_secs(5),
         probe_interval: Duration::from_millis(100),
         stop_timeout: Duration::from_secs(3),
     }
@@ -658,7 +664,7 @@ async fn the_running_core_is_published_only_while_its_process_is_up() {
     let status = h.settled().await;
     assert_eq!((core(&status).pid, status.invocation_id), (pid, 2));
 
-    let status = h.apply(config(run("never-ready"))).await.unwrap();
+    let status = h.apply(config(run("dies-on-start"))).await.unwrap();
     assert_eq!((status.state, status.running), (CoreState::Failed, None));
 }
 
@@ -680,7 +686,7 @@ async fn the_running_core_carries_the_profile_id_of_its_config() {
     assert_eq!((core(&c).profile_id.as_str(), c.invocation_id), ("c", 3));
 
     assert_eq!(h.apply(off()).await.unwrap().running, None);
-    let failed = h.apply(proxy_on(of("d", "never-ready"))).await.unwrap();
+    let failed = h.apply(proxy_on(of("d", "dies-on-start"))).await.unwrap();
     assert_eq!((failed.state, failed.running), (CoreState::Failed, None));
 }
 
@@ -719,28 +725,56 @@ async fn core_ignoring_sigterm_is_killed_after_the_timeout() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn core_that_never_answers_is_killed_and_fatal() {
-    let h = Harness::new();
-    let status = h.apply(proxy_on(run("never-ready"))).await.unwrap();
-    assert_eq!((status.state, status.desired_switches), (CoreState::Failed, Switches::OFF));
-    assert_eq!(status.failure_reason, Some(FailureReason::StartFailed));
-    assert!(status.last_error.unwrap().contains("did not answer"));
-    assert_eq!(h.fake.world().signals.iter().map(|s| s.1).collect::<Vec<_>>(), ["TERM"]);
+async fn readiness_has_no_deadline() {
+    for behavior in ["never-ready", "hung-probe"] {
+        let h = Harness::new();
+        h.handle.apply(proxy_on(run(behavior))).await.unwrap();
+        let starting = h.spawned(1).await;
+        h.wait_state(|s| *s == CoreState::Starting).await;
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        let status = h.status();
+        assert_eq!((status.state, status.desired_switches), (CoreState::Starting, PROXY), "{behavior}");
+        assert!(h.fake.live(starting) && h.fake.world().signals.is_empty(), "{behavior}");
+
+        let status = h.apply(off()).await.unwrap();
+        assert_eq!((status.state, status.failure_reason), (CoreState::Stopped, None), "{behavior}");
+        assert!(!h.fake.live(starting), "{behavior}");
+        assert_eq!(h.downs.take(), [DownReason::Stop], "{behavior}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_hung_probe_is_killed_at_the_readiness_deadline() {
+async fn startup_output_is_the_latest_process_until_it_answers() {
     let h = Harness::new();
-    let started = tokio::time::Instant::now();
-    let status = tokio::time::timeout(Duration::from_secs(9), h.apply(proxy_on(run("hung-probe"))))
-        .await
-        .expect("readiness has a deadline")
-        .unwrap();
-    assert_eq!(started.elapsed(), policy().ready_timeout);
-    assert_eq!((status.state, status.desired_switches), (CoreState::Failed, Switches::OFF));
-    let world = h.fake.world();
-    assert!(world.by_port.values().all(|p| p.exit.borrow().is_some()));
-    assert_eq!(world.signals.iter().map(|s| s.1).collect::<Vec<_>>(), ["TERM"]);
+    h.handle.apply(proxy_on(run("gated"))).await.unwrap();
+    let first = h.spawned(1).await;
+    h.fake.write(first, "updated rule-set geosite-cn");
+    let output = h.handle.startup_output().borrow().clone();
+    assert_eq!((output.invocation_id, Vec::from(output.lines)), (1, vec![format!("spawned {first}"), "updated rule-set geosite-cn".into()]));
+
+    h.fake.world().gate.send_replace(true);
+    assert_eq!(h.settled().await.state, CoreState::Running);
+    h.fake.write(first, "after the API answered");
+    assert_eq!(h.handle.startup_output().borrow().written, 2);
+
+    // A replacement starts another record.
+    h.handle.apply(config(run("never-ready"))).await.unwrap();
+    let second = h.spawned(2).await;
+    let output = h.handle.startup_output().borrow().clone();
+    assert_eq!((output.invocation_id, Vec::from(output.lines)), (2, vec![format!("spawned {second}")]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_start_failing_before_its_process_has_no_startup_output() {
+    let h = Harness::new();
+    let running = h.apply(proxy_on(run("ok"))).await.unwrap();
+    assert_eq!(h.handle.startup_output().borrow().invocation_id, running.invocation_id);
+
+    // The profile's own inbound holds the only port the preference allows.
+    let taken = with(r#"{"inbounds":[{"type":"mixed","listen_port":65535}],"outbounds":[{"type":"direct","tag":"ok"}]}"#.into(), prefer(65535));
+    let failed = h.apply(config(taken)).await.unwrap();
+    assert_eq!((failed.state, failed.failure_reason, failed.invocation_id), (CoreState::Failed, Some(FailureReason::StartFailed), running.invocation_id));
+    assert_eq!(*h.handle.startup_output().borrow(), StartupOutput::default());
 }
 
 #[tokio::test(start_paused = true)]
@@ -796,11 +830,14 @@ async fn another_target_during_a_start_ends_it_and_the_same_one_does_not() {
     // Another config during readiness: the new process gives way.
     h.handle.apply(config(run("never-ready"))).await.unwrap();
     let starting = h.spawned(2).await;
-    let status = h.apply(tun(true, None)).await.unwrap();
-    assert_eq!((status.state, status.desired_switches), (CoreState::Failed, Switches::OFF), "the tun switch with the latest config");
-    assert!(!h.fake.live(starting));
+    h.handle.apply(tun(true, None)).await.unwrap();
+    let next = h.spawned(3).await;
+    let status = h.status();
+    assert_eq!((status.state, status.desired_switches, status.invocation_id), (CoreState::Starting, BOTH, 3), "the tun switch with the latest config");
+    assert!(!h.fake.live(starting) && h.fake.live(next));
     // The process given way to went down as stopped: the next one is checked before it spawns.
-    assert_eq!(h.downs.take(), [DownReason::Replace, DownReason::Stop, DownReason::Exited]);
+    assert_eq!(h.fake.world().checks, 4);
+    assert_eq!(h.downs.take(), [DownReason::Replace, DownReason::Stop]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -808,7 +845,7 @@ async fn commands_during_readiness_do_not_restart_the_probe() {
     let h = Harness::new();
     h.handle.apply(proxy_on(run("slow-probe"))).await.unwrap();
     h.spawned(1).await;
-    // A status query every 50 ms, past the readiness deadline.
+    // A status query every 50 ms, more often than one probe takes.
     for _ in 0..120 {
         h.handle.work_dir_size().await.unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;

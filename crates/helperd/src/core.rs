@@ -9,6 +9,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use lifecycle::startup::OutputSink;
 use lifecycle::supervisor::{ApiEndpoint, CoreLauncher, CoreProcess, ExitInfo};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
@@ -108,7 +109,7 @@ impl CoreLauncher for SingBox {
         Err(singbox_config::check_error(&output))
     }
 
-    async fn spawn(&self, runtime_config: &str) -> Result<SingBoxProcess, String> {
+    async fn spawn(&self, runtime_config: &str, output: OutputSink) -> Result<SingBoxProcess, String> {
         let path = self.write_config("config.json", runtime_config).await?;
         let mut child = self
             .command("run", &path)
@@ -127,8 +128,8 @@ impl CoreLauncher for SingBox {
         };
         let tail = Arc::new(Mutex::new(Tail::default()));
         let readers = [
-            child.stdout.take().map(|out| tokio::spawn(read_lines(out, pid, tail.clone()))),
-            child.stderr.take().map(|err| tokio::spawn(read_lines(err, pid, tail.clone()))),
+            child.stdout.take().map(|out| tokio::spawn(read_lines(out, pid, tail.clone(), output.clone()))),
+            child.stderr.take().map(|err| tokio::spawn(read_lines(err, pid, tail.clone(), output.clone()))),
         ];
         tracing::info!(pid, "core started");
         Ok(SingBoxProcess {
@@ -150,10 +151,11 @@ impl CoreLauncher for SingBox {
     }
 }
 
-async fn read_lines(stream: impl AsyncRead + Unpin, pid: u32, tail: Arc<Mutex<Tail>>) {
+async fn read_lines(stream: impl AsyncRead + Unpin, pid: u32, tail: Arc<Mutex<Tail>>, output: OutputSink) {
     let mut lines = BufReader::new(stream).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         tracing::info!(target: "core", pid, "{line}");
+        output.write(&line);
         tail.lock().unwrap().push(line);
     }
 }

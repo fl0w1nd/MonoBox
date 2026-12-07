@@ -52,6 +52,10 @@ service Helper {
   rpc WatchEvents(Empty) returns (stream Events);
   // The config of the process Status.api describes. FAILED_PRECONDITION without one.
   rpc GetRunningConfig(Empty) returns (RunningConfig);
+  // What the latest core process wrote (stdout and stderr, line by line) from its creation until
+  // its API answered, which the core's own log subscription does not cover. First the lines kept
+  // (the last 1000), then the lines written since; a new process starts over with reset set.
+  rpc WatchStartupOutput(Empty) returns (stream StartupOutput);
 }
 
 message Empty {}
@@ -252,6 +256,14 @@ message RunningConfig {
   string config_json = 2;
   // What the core runs: config_json rewritten with the overrides as bound.
   string runtime_json = 3;
+}
+
+message StartupOutput {
+  // Status.invocation_id of the process that wrote the lines.
+  uint64 invocation_id = 1;
+  // The lines replace everything received before; otherwise they follow it.
+  bool reset = 2;
+  repeated string lines = 3;
 }
 
 message WorkingDirectory {

@@ -29,6 +29,8 @@ struct Seen {
     proxy_opens: Arc<AtomicUsize>,
     proxy_end: Arc<Mutex<Option<Result<(), Status>>>>,
     events: Arc<watch::Sender<proto::Events>>,
+    /// Every message sent on `WatchStartupOutput`, in order.
+    startup: Arc<watch::Sender<Vec<proto::StartupOutput>>>,
     running_config: Arc<Mutex<Option<proto::RunningConfig>>>,
     sessions: Arc<AtomicUsize>,
     infos: Arc<AtomicUsize>,
@@ -68,6 +70,7 @@ impl Seen {
             proxy_opens: Default::default(),
             proxy_end: Default::default(),
             events: Arc::new(watch::channel(Default::default()).0),
+            startup: Arc::new(watch::channel(Vec::new()).0),
             running_config: Default::default(),
         }
     }
@@ -164,6 +167,24 @@ impl HelperRpc for Mock {
     type WatchEventsStream = Stream_<proto::Events>;
     async fn watch_events(&self, _: Request<Empty>) -> Result<Response<Self::WatchEventsStream>, Status> {
         Ok(Response::new(Box::pin(WatchStream::new(self.seen.events.subscribe()).map(Ok))))
+    }
+
+    type WatchStartupOutputStream = Stream_<proto::StartupOutput>;
+    async fn watch_startup_output(&self, _: Request<Empty>) -> Result<Response<Self::WatchStartupOutputStream>, Status> {
+        // Messages sent between two polls go as one, as helperd's watch would merge them.
+        let mut sent = 0;
+        let stream = WatchStream::new(self.seen.startup.subscribe()).filter_map(move |all| {
+            let fresh = &all[sent.min(all.len())..];
+            sent = all.len();
+            let from = fresh.iter().rposition(|m| m.reset).unwrap_or(0);
+            let last = fresh.last()?;
+            Some(Ok(proto::StartupOutput {
+                invocation_id: last.invocation_id,
+                reset: fresh[from].reset,
+                lines: fresh[from..].iter().flat_map(|m| m.lines.clone()).collect(),
+            }))
+        });
+        Ok(Response::new(Box::pin(stream)))
     }
 
     async fn get_running_config(&self, _: Request<Empty>) -> Result<Response<proto::RunningConfig>, Status> {
