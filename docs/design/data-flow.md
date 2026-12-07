@@ -19,7 +19,8 @@
 
 ```
 helper-api ──▶ app_state::Helper ──watch<Connection>──┬──▶ Model（app）──▶ 视图、托盘
-                                └─watch<SystemProxyState>┘
+                                ├─watch<SystemProxyState>┘
+                                └─watch<StartupLog>  ──▶ 概览页（启动面板）、日志页
                                       │
                                       ▼
                    app_state::core::Core（按 invocation_id 建会话）
@@ -56,7 +57,7 @@ GUI 使用以下 StartedService RPC：
 | Tailscale Ping | `StartTailscalePing` | — |
 | Taildrop | `SubscribeTaildropInbox`、`DownloadTaildropFile` | `SendTaildropFiles`、`MarkTaildropInboxRead`、`DeleteTaildropFile`、`CancelTaildropReceiving` |
 
-日志行只带距核心创建的秒数，时刻以 `Status.spawn_time_ms`（helperd 创建进程的时刻）为起点计算；`GetStartedAt` 是 API 开始服务的时刻，晚于创建一个启动耗时，只用于运行时长。
+日志页在会话的日志之前显示该进程的启动输出（helperd 的 `WatchStartupOutput`，[lifecycle.md](lifecycle.md#apply)），清空日志时一并清除。日志行只带距核心创建的秒数，时刻以 `Status.spawn_time_ms`（helperd 创建进程的时刻）为起点计算；`GetStartedAt` 是 API 开始服务的时刻，晚于创建一个启动耗时，只用于运行时长。
 
 GUI 使用 fork 的 ExtendedService RPC：
 

@@ -9,6 +9,10 @@ use core_client::proto;
 /// Matches the core's `defaultAttachedLogMaxLines`.
 pub const MAX_LINES: usize = 3000;
 
+/// Startup output lines (`crate::startup`) number below this, so one sequence orders what a
+/// process wrote while starting before its log.
+pub const LOG_FIRST_SEQ: u64 = 1 << 32;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Level {
     Trace,
@@ -32,6 +36,19 @@ impl Level {
             L::Error => Self::Error,
             L::Fatal | L::Panic => Self::Fatal,
         }
+    }
+
+    /// The label sing-box writes before a message.
+    pub fn from_label(label: &str) -> Option<Self> {
+        Some(match label {
+            "TRACE" => Self::Trace,
+            "DEBUG" => Self::Debug,
+            "INFO" => Self::Info,
+            "WARN" => Self::Warn,
+            "ERROR" => Self::Error,
+            "FATAL" | "PANIC" => Self::Fatal,
+            _ => return None,
+        })
     }
 
     pub fn name(self) -> &'static str {
@@ -92,6 +109,20 @@ impl Line {
         Self { seq, level, elapsed, text, conn, tag, colors }
     }
 
+    /// A line the core wrote to stdout or stderr: `INFO[0012] message` (the runtime config drops
+    /// `log.timestamp`). A line without a label continues the one before it, as a Go crash report
+    /// does after its header.
+    pub fn parse_output(seq: u64, raw: &str, previous: Option<Level>) -> Self {
+        if raw.starts_with("panic: ") || raw.starts_with("fatal error: ") {
+            return Self::parse(seq, Level::Fatal, raw);
+        }
+        let label = raw.bytes().take_while(u8::is_ascii_uppercase).count();
+        if let Some(level) = Level::from_label(&raw[..label]).filter(|_| raw[label..].starts_with('[')) {
+            return Self::parse(seq, level, raw);
+        }
+        Self::parse(seq, previous.unwrap_or(Level::Info), raw)
+    }
+
     pub fn time_ms(&self, spawn_time_ms: Option<i64>) -> Option<i64> {
         Some(spawn_time_ms? + i64::from(self.elapsed?) * 1000)
     }
@@ -120,8 +151,12 @@ impl Line {
 #[derive(Debug, Clone, Default)]
 pub struct Logs {
     pub session: Option<super::SessionId>,
+    /// `Status.invocation_id` of the session's process.
+    pub invocation_id: Option<u64>,
     /// `Status.spawn_time_ms` of the session's process: what the lines' elapsed time counts from.
     pub spawn_time_ms: Option<i64>,
+    /// Cleared from the GUI in this session; the startup output is cleared with it.
+    pub cleared: bool,
     lines: VecDeque<Arc<Line>>,
     next_seq: u64,
     pub version: u64,
@@ -142,7 +177,7 @@ impl Logs {
         }
         for message in log.messages {
             let level = Level::from_proto(message.level());
-            self.lines.push_back(Arc::new(Line::parse(self.next_seq, level, &message.message)));
+            self.lines.push_back(Arc::new(Line::parse(LOG_FIRST_SEQ + self.next_seq, level, &message.message)));
             self.next_seq += 1;
         }
         let excess = self.lines.len().saturating_sub(MAX_LINES);
@@ -150,19 +185,22 @@ impl Logs {
         self.version += 1;
     }
 
+    /// The core's `ClearLogs` sends a reset down the log stream, which removes the lines; clearing
+    /// them here too would also remove lines that arrived after that reset.
     pub fn clear(&mut self) -> bool {
-        if self.lines.is_empty() {
+        if self.cleared {
             return false;
         }
-        self.lines.clear();
-        self.epoch += 1;
+        self.cleared = true;
         self.version += 1;
         true
     }
 
     pub fn reset(&mut self) {
         self.session = None;
+        self.invocation_id = None;
         self.spawn_time_ms = None;
+        self.cleared = false;
         self.lines.clear();
         self.epoch += 1;
         self.version += 1;
@@ -334,6 +372,21 @@ fn sgr_color(code: &str) -> Option<u8> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn output_lines_take_their_own_level_or_continue_the_last() {
+        let line = Line::parse_output(0, "WARN[0012] router: initialize rule-set take too much time to finish!", None);
+        assert_eq!((line.level, line.elapsed, &*line.text), (Level::Warn, Some(12), "router: initialize rule-set take too much time to finish!"));
+        assert_eq!(line.tag, Some(0..6));
+
+
+        let line = Line::parse_output(0, "panic: runtime error: index out of range", Some(Level::Info));
+        assert_eq!(line.level, Level::Fatal);
+        let line = Line::parse_output(0, "goroutine 1 [running]:", Some(Level::Fatal));
+        assert_eq!((line.level, &*line.text), (Level::Fatal, "goroutine 1 [running]:"));
+        assert_eq!(Line::parse_output(0, "plain", None).level, Level::Info);
+        assert_eq!(Line::parse_output(0, "a b c ERROR d", Some(Level::Debug)).level, Level::Debug);
+    }
+
     fn log(reset: bool, lines: &[(proto::LogLevel, &str)]) -> proto::Log {
         proto::Log {
             reset,
@@ -350,7 +403,8 @@ mod tests {
         logs.apply(log(true, &[(proto::LogLevel::Info, "kept 1"), (proto::LogLevel::Warn, "kept 2")]));
         logs.apply(log(false, &[(proto::LogLevel::Panic, "\x1b[31mPANIC\x1b[0m[0003] boom")]));
         let got: Vec<_> = logs.lines().iter().map(|l| (l.seq, l.level, &*l.text, l.elapsed)).collect();
-        assert_eq!(got, [(0, Level::Info, "kept 1", None), (1, Level::Warn, "kept 2", None), (2, Level::Fatal, "boom", Some(3))]);
+        let seq = |n: u64| LOG_FIRST_SEQ + n;
+        assert_eq!(got, [(seq(0), Level::Info, "kept 1", None), (seq(1), Level::Warn, "kept 2", None), (seq(2), Level::Fatal, "boom", Some(3))]);
         let epoch = logs.epoch;
 
         // Cleared by the core: an empty reset.
@@ -361,8 +415,21 @@ mod tests {
         let many: Vec<_> = (0..MAX_LINES + 10).map(|_| (proto::LogLevel::Debug, "x")).collect();
         logs.apply(log(false, &many));
         assert_eq!(logs.lines().len(), MAX_LINES);
-        assert_eq!(logs.lines().front().unwrap().seq, 3 + 10, "oldest dropped, numbering continues");
+        assert_eq!(logs.lines().front().unwrap().seq, seq(3 + 10), "oldest dropped, numbering continues");
         assert_eq!(logs.epoch, epoch + 1, "appending keeps the epoch");
+    }
+
+    #[test]
+    fn clearing_hides_the_startup_output_and_leaves_lines_to_the_cores_reset() {
+        let mut logs = Logs::default();
+        logs.apply(log(true, &[(proto::LogLevel::Info, "old")]));
+        // The core's reset and a line after it can arrive before the clear's reply.
+        logs.apply(log(true, &[]));
+        logs.apply(log(false, &[(proto::LogLevel::Info, "new")]));
+        assert!(logs.clear());
+        assert!(logs.cleared);
+        assert_eq!(logs.lines().iter().map(|l| &*l.text).collect::<Vec<_>>(), ["new"]);
+        assert!(!logs.clear());
     }
 
     #[test]

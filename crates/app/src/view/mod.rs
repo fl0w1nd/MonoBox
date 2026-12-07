@@ -5,6 +5,7 @@ mod dashboard;
 mod details;
 mod events;
 mod failure;
+mod launch;
 #[cfg(windows)]
 pub(crate) mod fonts;
 mod logs;
@@ -38,6 +39,7 @@ use app_state::helper::{Connection, Health};
 use app_state::profiles::ProfileId;
 use app_state::events::{Problems, Switch};
 use app_state::proxy_switch::SystemProxyStatus;
+use app_state::launch::Phase;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, ThemeToken, WindowExt, h_flex, v_flex};
@@ -214,6 +216,7 @@ pub struct MainView {
     visible_pages: Vec<Page>,
     page_transition: Option<Task<()>>,
     _samples: Task<()>,
+    _startup: Task<()>,
     _connections: Task<()>,
 }
 
@@ -255,6 +258,20 @@ impl MainView {
                 }
             }
         });
+        let mut startup = model.read(cx).startup.clone();
+        let startup_changes = cx.spawn(async move |this, cx| {
+            while startup.changed().await.is_ok() {
+                let shown = this.update(cx, |this, cx| {
+                    if this.page == Page::Overview {
+                        cx.notify();
+                    }
+                });
+                if shown.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+            }
+        });
         sync_theme(window, cx);
         cx.observe_window_appearance(window, |_, window, cx| sync_theme(window, cx)).detach();
         // Login items can also be changed in System Settings or Task Manager.
@@ -280,7 +297,7 @@ impl MainView {
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             blank_focus: cx.focus_handle(), page_focus: cx.focus_handle(), nav_focus: Default::default(), mode_focus: Default::default(), profile_rows: Default::default(),
             visible_pages: vec![Page::Overview], page_transition: None,
-            _samples: samples, _connections: table_changes,
+            _samples: samples, _connections: table_changes, _startup: startup_changes,
         }
     }
 
@@ -643,7 +660,14 @@ impl MainView {
             .runtime
             .started_at
             .filter(|_| m.core_state() == Some(CoreState::Running))
-            .map(|at| app_state::format::uptime(app_state::format::now_ms() - at));
+            .map(|at| app_state::format::uptime(app_state::format::now_ms() - at).into_any_element());
+        let starting = m.launch_stage().filter(|s| matches!(s.phase, Phase::Checking | Phase::Starting)).map(|stage| {
+            div().with_animation(("launch-clock", stage.id as usize), Animation::new(Duration::from_secs(1)).repeat().with_max_fps(4.), move |el, _| {
+                el.child(app_state::format::uptime(stage.began.elapsed().as_millis() as i64))
+            })
+            .into_any_element()
+        });
+        let uptime = uptime.or(starting);
         h_flex()
             .id("core-status")
             .role(Role::Status)
@@ -732,7 +756,9 @@ impl MainView {
         };
         let (p_bg, p_border, p_active) = pill_hover(proxy_tone);
         let model = self.model.clone();
-        let proxy_pill = pill("系统代理", proxy_tone, theme)
+        let starting = m.launch_stage().is_some_and(|s| matches!(s.phase, Phase::Checking | Phase::Starting));
+        let proxy_waiting = proxy_problems.is_empty() && m.system_proxy_status() == SystemProxyStatus::Waiting;
+        let proxy_pill = pill("系统代理", proxy_tone, starting && proxy_waiting, theme)
             .id("system-proxy")
             .aria_label(proxy_name)
             .when_some(detail, |el, detail| el.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx)))
@@ -760,7 +786,7 @@ impl MainView {
         let tun_detail = tun_problems.detail();
         let (t_bg, t_border, t_active) = pill_hover(tun_tone);
         let model = self.model.clone();
-        let tun_pill = pill("虚拟网卡", tun_tone, theme)
+        let tun_pill = pill("虚拟网卡", tun_tone, starting && tun_on && !tun_up && tun_problems.is_empty(), theme)
             .id("tun")
             .role(Role::Switch)
             .aria_label(tun_name)

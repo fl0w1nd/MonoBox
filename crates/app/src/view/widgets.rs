@@ -968,7 +968,10 @@ pub fn dot(color: Hsla) -> Div {
     div().flex_shrink_0().size(px(8.)).rounded_full().bg(color)
 }
 
-pub fn pill(label: impl Into<SharedString>, tone: Option<Hsla>, theme: &Theme) -> Div {
+const DOT: f32 = 7.;
+
+/// A pill whose dot breathes while what it stands for is on its way.
+pub fn pill(label: impl Into<SharedString>, tone: Option<Hsla>, breathing: bool, theme: &Theme) -> Div {
     let (fill, border, dot, ink, weight, shadow): (Background, Hsla, Hsla, Hsla, FontWeight, Vec<BoxShadow>) = match tone {
         Some(tone) => (
             tint(tone, theme).into(),
@@ -1009,7 +1012,19 @@ pub fn pill(label: impl Into<SharedString>, tone: Option<Hsla>, theme: &Theme) -
         .text_size(px(12.5))
         .font_weight(weight)
         .text_color(ink)
-        .child(div().flex_shrink_0().size(px(7.)).rounded_full().bg(dot))
+        .child(
+            div().relative().flex_shrink_0().size(px(DOT)).rounded_full().bg(dot).when(breathing, |el| {
+                el.child(div().absolute().rounded_full().border(px(1.5)).border_color(dot).with_animation(
+                    "breath",
+                    gpui_kit::Animation::new(std::time::Duration::from_millis(1600)).repeat().with_max_fps(15.),
+                    |el, t| {
+                        let size = DOT * (1.2 + 1.6 * (1. - (1. - t).powi(3)));
+                        let offset = (DOT - size) / 2.;
+                        el.left(px(offset)).top(px(offset)).size(px(size)).opacity(0.9 * (1. - t))
+                    },
+                ))
+            }),
+        )
         .child(label.into())
 }
 

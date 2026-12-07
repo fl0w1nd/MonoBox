@@ -365,9 +365,15 @@ async fn reconnects_and_follows_the_switches_helperd_keeps() {
     let crash = proto::Event { kind: proto::EventKind::CoreExitedUnexpectedly.into(), start_time_ms: 1, end_time_ms: Some(2), ..Default::default() };
     seen.events.send_replace(proto::Events { items: vec![crash] });
     until("record update", || events(&helper) == Some(1)).await;
+    // The startup output accumulates across messages.
+    let output = |reset, lines: &[&str]| proto::StartupOutput { invocation_id: 7, reset, lines: lines.iter().map(|l| (*l).to_owned()).collect() };
+    seen.startup.send_modify(|all| all.push(output(true, &["INFO[0000] a"])));
+    seen.startup.send_modify(|all| all.push(output(false, &["INFO[0001] b"])));
+    until("startup output", || helper.startup_output().borrow().lines().len() == 2).await;
     // helperd dies and comes back (launchd KeepAlive) with the switches it saved.
     helperd.kill(&socket).await;
     until("noticed", || !is_connected(&helper) && proxy_applied(&helper) == idle_proxy && events(&helper).is_none()).await;
+    until("startup output forgotten", || helper.startup_output().borrow().invocation_id == 0).await;
     let after = Seen::new(PROXY);
     let _helperd = MockHelperd::start(&socket, &after);
     until("reconnected", || is_connected(&helper)).await;

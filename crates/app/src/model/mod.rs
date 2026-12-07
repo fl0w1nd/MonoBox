@@ -9,6 +9,8 @@ use app_state::last_panic::LastPanic;
 use app_state::proxy_switch;
 use app_state::helper::{Connection, Helper};
 use app_state::installer::Bundled;
+use app_state::launch::{Launches, Stage};
+use app_state::startup::StartupLog;
 use app_state::outline::{Outline, Schema, Summary};
 use app_state::format;
 use app_state::{Error, ErrorKind};
@@ -48,6 +50,8 @@ pub struct Model {
     pub metrics: watch::Receiver<Metrics>,
     pub connections: watch::Receiver<Connections>,
     pub logs: watch::Receiver<Logs>,
+    pub startup: watch::Receiver<StartupLog>,
+    launches: Launches,
     pub tailscale: Tailscale,
     quitting: bool,
     pub quit_dialog: std::rc::Weak<()>,
@@ -176,6 +180,7 @@ impl Model {
         mirror(helper.connection(), cx, |m, c, cx| {
             let was_connected = m.connected();
             m.connection = c;
+            m.observe_launch(cx);
             if m.connected() != was_connected {
                 m.work_dir = None;
                 m.work_dir_request = None;
@@ -222,6 +227,8 @@ impl Model {
             metrics: core.metrics(),
             connections: core.connections(),
             logs: core.logs(),
+            startup: helper.startup_output(),
+            launches: Launches::default(),
             tailscale: Tailscale::default(),
             helper,
             core,
@@ -398,6 +405,57 @@ impl Model {
 
     pub fn proxy_port(&self) -> u16 {
         self.running_overrides().map_or_else(|| self.preferred_proxy_port(), |o| o.proxy_port as u16)
+    }
+
+    fn observe_launch(&mut self, cx: &mut Context<Self>) {
+        let now = std::time::Instant::now();
+        let status = match &self.connection {
+            Connection::Connected { status, .. } => Some(&**status),
+            _ => None,
+        };
+        let Some(wake) = self.launches.observe(status, now) else { return };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wake.saturating_duration_since(now)).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    /// The start the overview shows in place of the core's data.
+    pub fn launch_stage(&self) -> Option<Stage> {
+        self.launches.stage(self.status(), std::time::Instant::now())
+    }
+
+    /// The start whose panel just gave way to the overview.
+    pub fn launch_entering(&self) -> Option<u64> {
+        self.launches.entering(std::time::Instant::now())
+    }
+
+    /// The process whose startup output describes the core when there is no core session: one
+    /// starting, one that answered before its session connected, or one that failed to start.
+    pub fn startup_invocation(&self) -> Option<u64> {
+        let status = self.status()?;
+        match status.state() {
+            CoreState::Starting | CoreState::Running => Some(status.invocation_id),
+            CoreState::Failed if status.failure_reason() == helper_api::proto::FailureReason::StartFailed => Some(status.invocation_id),
+            _ => None,
+        }
+    }
+
+    /// The last `count` lines the starting (or just started, or failed) core process wrote.
+    pub fn launch_output(&self, count: usize) -> Vec<std::sync::Arc<app_state::core::logs::Line>> {
+        let Some(status) = self.status() else { return Vec::new() };
+        let current = match status.state() {
+            CoreState::Starting | CoreState::Running => true,
+            CoreState::Failed => status.failure_reason() == helper_api::proto::FailureReason::StartFailed,
+            _ => false,
+        };
+        let log = self.startup.borrow();
+        if !current || log.invocation_id != status.invocation_id {
+            return Vec::new();
+        }
+        let lines = log.lines();
+        lines.iter().skip(lines.len().saturating_sub(count)).cloned().collect()
     }
 
     pub fn awaiting_core(&self) -> &'static str {

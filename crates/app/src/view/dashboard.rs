@@ -115,6 +115,8 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window
     // Copied out, so the channel is free while the page renders.
     let (traffic, history) = m.current_metrics().map_or((None, VecDeque::new()), |s| (s.traffic, s.history.clone()));
     let rows = dashboard::rows(&m.runtime, traffic.as_ref(), m.card_profile().is_some());
+    let entering = m.launch_entering();
+    let mut index = 0;
     let render = |which: Card, width: f32, height: f32| -> Option<Stateful<Div>> {
         Some(match which {
             Card::Upload => {
@@ -142,7 +144,11 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window
                 .flex_shrink_0()
                 .h(px(row.height))
                 .gap(px(GAP))
-                .children(row.cards.iter().zip(widths).filter_map(|(&(which, _), width)| Some(render(which, width, row.height)?.flex_shrink_0().w(px(width)).h_full())))
+                .children(row.cards.iter().zip(widths).filter_map(|(&(which, _), width)| {
+                    let card = render(which, width, row.height)?.flex_shrink_0().w(px(width)).h_full();
+                    index += 1;
+                    Some(super::launch::entering(card, entering, index - 1))
+                }))
         }))
         .into_any_element()
 }

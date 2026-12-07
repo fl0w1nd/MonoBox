@@ -298,6 +298,7 @@ impl Shared {
         self.connections.send_modify(|c| c.session = Some(id));
         self.logs.send_modify(|l| {
             l.session = Some(id);
+            l.invocation_id = Some(target.invocation_id);
             l.spawn_time_ms = Some(target.spawn_time_ms).filter(|ms| *ms > 0);
         });
     }

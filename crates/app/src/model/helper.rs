@@ -160,6 +160,11 @@ impl Model {
         self.switch(None, Some(on), if on { "开启虚拟网卡" } else { "关闭虚拟网卡" }, cx);
     }
 
+    /// Turns off both switches, which stops the core.
+    pub fn stop_launch(&mut self, cx: &mut Context<Self>) {
+        self.switch(Some(false), Some(false), "停止", cx);
+    }
+
     pub fn set_allow_lan(&mut self, on: bool, cx: &mut Context<Self>) {
         self.set_overrides(|o| o.allow_lan = on, cx);
     }

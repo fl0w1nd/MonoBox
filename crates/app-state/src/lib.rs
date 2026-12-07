@@ -8,6 +8,7 @@ pub mod installer;
 #[cfg(any(target_os = "macos", windows))]
 pub mod launch_at_login;
 pub mod last_panic;
+pub mod launch;
 pub mod outline;
 pub mod paths;
 pub mod process;
@@ -18,6 +19,7 @@ pub mod proxy_switch;
 mod registry;
 pub mod remote;
 pub mod runtime_config;
+pub mod startup;
 pub mod subscription;
 pub mod tray;
 pub mod updater;

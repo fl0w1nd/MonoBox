@@ -7,6 +7,7 @@ use std::time::Duration;
 use app_state::core::{Logs, SessionId};
 use app_state::core::logs::{Level, Line, Query};
 use app_state::format;
+use app_state::startup::StartupLog;
 use gpui_kit::base::ScrollBounce;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
@@ -70,6 +71,14 @@ pub struct LogsView {
     model: Entity<Model>,
     session: Option<SessionId>,
     logs: watch::Receiver<Logs>,
+    startup_log: watch::Receiver<StartupLog>,
+    /// What the session's process wrote while it started, shown ahead of its log.
+    startup: Vec<Arc<Line>>,
+    startup_synced: Option<(u64, u64)>,
+    /// How many of `rows` come from `startup`.
+    startup_rows: usize,
+    /// How many of `startup`'s last lines the log repeats, left out of `rows`.
+    startup_repeated: usize,
     level: Option<Level>,
     conn: Option<u32>,
     search: Entity<InputState>,
@@ -86,6 +95,7 @@ pub struct LogsView {
     dragging: bool,
     focus: FocusHandle,
     _watch: Task<()>,
+    _startup_watch: Task<()>,
     _search_changes: Subscription,
 }
 
@@ -105,15 +115,9 @@ impl LogsView {
 
         // The log does not go through the model: it would redraw every page on every line.
         let logs = model.read(cx).logs.clone();
-        let mut changes = logs.clone();
-        let watch = cx.spawn(async move |this, cx| {
-            while changes.changed().await.is_ok() {
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
-                    return;
-                }
-                cx.background_executor().timer(REDRAW_EVERY).await;
-            }
-        });
+        let watch = redraw_on_change(logs.clone(), cx);
+        let startup_log = model.read(cx).startup.clone();
+        let startup_watch = redraw_on_change(startup_log.clone(), cx);
 
         let list = ListState::new(0, ListAlignment::Top, px(240.));
         list.set_follow_mode(FollowMode::Tail);
@@ -131,6 +135,11 @@ impl LogsView {
             model,
             session,
             logs,
+            startup_log,
+            startup: Vec::new(),
+            startup_synced: None,
+            startup_rows: 0,
+            startup_repeated: 0,
             level,
             conn: None,
             search,
@@ -147,6 +156,7 @@ impl LogsView {
             dragging: false,
             focus: cx.focus_handle().tab_stop(true),
             _watch: watch,
+            _startup_watch: startup_watch,
             _search_changes: search_changes,
         }
     }
@@ -210,12 +220,53 @@ impl LogsView {
         Some(fresh)
     }
 
+    /// The process whose startup output belongs on this page.
+    fn startup_invocation(&self, cx: &App) -> Option<u64> {
+        if self.session.is_none() {
+            return self.model.read(cx).startup_invocation();
+        }
+        let logs = self.logs.borrow();
+        logs.invocation_id.filter(|_| logs.session == self.session && !logs.cleared)
+    }
+
+    /// Like `sync`, for the startup output: `None` when the rows need rebuilding.
+    fn sync_startup(&mut self, cx: &App) -> Option<Vec<Arc<Line>>> {
+        let invocation = self.startup_invocation(cx);
+        let log = self.startup_log.borrow();
+        let key = invocation.filter(|id| *id == log.invocation_id).map(|id| (id, log.epoch));
+        let front = log.lines().front().map(|l| l.seq);
+        let last = self.startup.last().map(|l| l.seq);
+        let kept = key.is_some() && key == self.startup_synced && self.startup.first().map(|l| l.seq) >= front.filter(|_| last.is_some());
+        if !kept {
+            let was_empty = self.startup.is_empty();
+            self.startup = if key.is_some() { log.lines().iter().cloned().collect() } else { Vec::new() };
+            self.startup_synced = key;
+            return (was_empty && self.startup.is_empty()).then(Vec::new);
+        }
+        if self.paused {
+            return Some(Vec::new());
+        }
+        let fresh: Vec<Arc<Line>> = log.lines().iter().filter(|l| last.is_none_or(|last| l.seq > last)).cloned().collect();
+        drop(log);
+        // Lines behind the log's rows would land after them.
+        if !fresh.is_empty() && !self.source.is_empty() {
+            self.startup.extend(fresh);
+            return None;
+        }
+        self.startup.extend(fresh.iter().cloned());
+        Some(fresh)
+    }
+
     fn refresh(&mut self, cx: &App) {
         let query = Query::parse(&self.search.read(cx).value());
         let key = (self.threshold(), self.conn, query);
+        let startup = self.sync_startup(cx);
         let fresh = self.sync();
-        match fresh {
-            Some(fresh) if self.filter.as_ref() == Some(&key) => self.append(fresh, &key),
+        match (startup, fresh) {
+            (Some(startup), Some(fresh)) if self.filter.as_ref() == Some(&key) => {
+                self.append_startup(startup, &key);
+                self.append(fresh, &key);
+            }
             _ => self.rebuild(key),
         }
         if self.list.is_following_tail() {
@@ -224,7 +275,11 @@ impl LogsView {
     }
 
     fn rebuild(&mut self, key: (Level, Option<u32>, Query)) {
-        self.rows = Rc::new(self.source.iter().filter(|l| shows(l, &key)).cloned().collect());
+        self.startup_repeated = overlap(&self.startup, &self.source);
+        let startup = &self.startup[..self.startup.len() - self.startup_repeated];
+        let startup: Vec<Arc<Line>> = startup.iter().filter(|l| shows(l, &key)).cloned().collect();
+        self.startup_rows = startup.len();
+        self.rows = Rc::new(startup.into_iter().chain(self.source.iter().filter(|l| shows(l, &key)).cloned()).collect());
         self.filter = Some(key);
         self.list.reset(self.rows.len());
         self.estimate_heights();
@@ -240,13 +295,30 @@ impl LogsView {
         }
     }
 
+    /// Startup lines arrive only before the log's, so they go at the end.
+    fn append_startup(&mut self, fresh: Vec<Arc<Line>>, key: &(Level, Option<u32>, Query)) {
+        let rows = Rc::make_mut(&mut self.rows);
+        let at = rows.len();
+        rows.extend(fresh.into_iter().filter(|l| shows(l, key)));
+        let added = rows.len() - at;
+        self.startup_rows += added;
+        if added > 0 {
+            self.list.splice(at..at, added);
+            self.estimate_heights();
+            if !self.list.is_following_tail() {
+                self.unseen += added;
+            }
+        }
+    }
+
     fn append(&mut self, fresh: Vec<Arc<Line>>, key: &(Level, Option<u32>, Query)) {
         let front = self.source.front().map(|l| l.seq);
+        let first = self.startup_rows;
         let rows = Rc::make_mut(&mut self.rows);
-        let dropped = rows.partition_point(|l| front.is_none_or(|front| l.seq < front));
+        let dropped = rows[first..].partition_point(|l| front.is_none_or(|front| l.seq < front));
         if dropped > 0 {
-            rows.drain(..dropped);
-            self.list.splice(0..dropped, 0);
+            rows.drain(first..first + dropped);
+            self.list.splice(first..first + dropped, 0);
         }
         let at = rows.len();
         rows.extend(fresh.into_iter().filter(|l| shows(l, key)));
@@ -326,8 +398,7 @@ impl LogsView {
         if lines.is_empty() {
             return;
         }
-        let spawn_time_ms = self.spawn_time_ms();
-        let text = lines.iter().map(|l| l.to_plain(spawn_time_ms)).collect::<Vec<_>>().join("\n");
+        let text = plain(&lines, self.spawn_time_ms());
         widgets::copy("log-copy", text, cx);
     }
 
@@ -337,10 +408,10 @@ impl LogsView {
             if logs.session != self.session {
                 return;
             }
-            logs.lines().iter().cloned().collect()
+            let startup = &self.startup[..self.startup.len() - overlap(&self.startup, logs.lines())];
+            startup.iter().chain(logs.lines()).cloned().collect()
         };
-        let spawn_time_ms = self.spawn_time_ms();
-        let text = lines.iter().map(|l| l.to_plain(spawn_time_ms)).collect::<Vec<_>>().join("\n") + "\n";
+        let text = plain(&lines, self.spawn_time_ms()) + "\n";
         let name = format!("sing-box-{}.log", format::file_stamp(format::now_ms()));
         let path = cx.prompt_for_new_path(&app_state::paths::downloads(), Some(&name));
         let model = self.model.clone();
@@ -473,14 +544,14 @@ impl LogsView {
             .accessibility_label("导出")
             .icon(Icon::new(AppIcon::Export))
             .tooltip("导出全部日志到文件")
-            .disabled(self.source.is_empty())
+            .disabled(self.source.is_empty() && self.startup.is_empty())
             .on_click(cx.listener(|this, _, _, cx| this.export(cx)));
         let model = self.model.clone();
         let clear = widgets::quiet_button("log-clear", cx)
             .accessibility_label("清空")
             .icon(Icon::new(AppIcon::Delete))
             .tooltip("清空日志")
-            .disabled(!running || self.source.is_empty())
+            .disabled(!running || (self.source.is_empty() && self.startup.is_empty()))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.paused = false;
                 let session = this.session;
@@ -513,14 +584,14 @@ impl LogsView {
                 .child(h_flex().w(px(12.)).flex_shrink_0().justify_center().child(dot))
                 .child(div().text_color(theme.foreground).child(text))
         });
-        let total = self.source.len();
+        let total = self.startup.len().saturating_sub(self.startup_repeated) + self.source.len();
         let mut counts = if self.rows.len() == total { format!("{} 行", count(total)) } else { format!("显示 {} / {} 行", count(self.rows.len()), count(total)) };
         let selected = self.selected_rows().len();
         if selected > 0 {
             counts.push_str(&format!(" · 已选 {} 行", count(selected)));
         }
 
-        let (warnings, errors) = self.source.iter().fold((0, 0), |(w, e), l| match l.level {
+        let (warnings, errors) = self.startup.iter().chain(&self.source).fold((0, 0), |(w, e), l| match l.level {
             Level::Warn => (w + 1, e),
             Level::Error | Level::Fatal => (w, e + 1),
             _ => (w, e),
@@ -572,7 +643,9 @@ impl LogsView {
         let style = Rc::new(RowStyle::new(self, theme));
         let rows = self.rows.clone();
         let view = cx.entity().downgrade();
+        let ready_at = (self.startup_rows > 0 && self.rows.len() > self.startup_rows).then_some(self.startup_rows);
         let rows = list(self.list.clone(), move |ix, _, _| match rows.get(ix) {
+            Some(line) if Some(ix) == ready_at => v_flex().child(ready_divider(&style)).child(row(line, &style, &view)).into_any_element(),
             Some(line) => row(line, &style, &view),
             None => div().into_any_element(),
         })
@@ -676,6 +749,49 @@ impl LogsView {
     }
 }
 
+fn redraw_on_change<T: Send + Sync + 'static>(mut changes: watch::Receiver<T>, cx: &mut Context<LogsView>) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        while changes.changed().await.is_ok() {
+            if this.update(cx, |_, cx| cx.notify()).is_err() {
+                return;
+            }
+            cx.background_executor().timer(REDRAW_EVERY).await;
+        }
+    })
+}
+
+fn time(line: &Line, spawn_time_ms: Option<i64>) -> String {
+    match (line.time_ms(spawn_time_ms), line.elapsed) {
+        (Some(ms), _) => format::clock(ms),
+        (None, Some(s)) => format!("+{s}s"),
+        (None, None) => String::new(),
+    }
+}
+
+fn plain(lines: &[Arc<Line>], spawn_time_ms: Option<i64>) -> String {
+    lines.iter().map(|l| l.to_plain(spawn_time_ms)).collect::<Vec<_>>().join("\n")
+}
+
+/// How many of the startup output's last lines the log repeats at its start: the core's log keeps
+/// the lines written from just before its API listened.
+fn overlap(startup: &[Arc<Line>], log: &VecDeque<Arc<Line>>) -> usize {
+    let same = |a: &Line, b: &Line| (a.level, a.elapsed, &a.text) == (b.level, b.elapsed, &b.text);
+    (startup.len().saturating_sub(log.len())..startup.len())
+        .find(|&from| startup[from..].iter().zip(log).all(|(a, b)| same(a, b)))
+        .map_or(0, |from| startup.len() - from)
+}
+
+fn ready_divider(style: &RowStyle) -> impl IntoElement {
+    h_flex()
+        .px_3()
+        .py_1()
+        .gap_2()
+        .text_color(style.muted)
+        .child(div().h(px(1.)).w(px(TIME_WIDTH - 8.)).bg(style.rule))
+        .child("核心就绪")
+        .child(div().h(px(1.)).flex_1().bg(style.rule))
+}
+
 fn shows(line: &Line, (level, conn, query): &(Level, Option<u32>, Query)) -> bool {
     line.level >= *level && conn.is_none_or(|id| line.conn.as_ref().is_some_and(|c| c.id == id)) && query.matches(&line.text)
 }
@@ -695,6 +811,7 @@ struct RowStyle {
     warning: Hsla,
     danger: Hsla,
     background: Hsla,
+    rule: Hsla,
 }
 
 impl RowStyle {
@@ -715,6 +832,7 @@ impl RowStyle {
             warning: theme.warning,
             danger: theme.danger,
             background: theme.background,
+            rule: widgets::hairline(theme),
         }
     }
 
@@ -737,11 +855,7 @@ fn row(line: &Arc<Line>, style: &RowStyle, view: &WeakEntity<LogsView>) -> AnyEl
         _ => None,
     };
     let quiet = line.level <= Level::Debug;
-    let time = match (line.time_ms(style.spawn_time_ms), line.elapsed) {
-        (Some(ms), _) => format::clock(ms),
-        (None, Some(s)) => format!("+{s}s"),
-        (None, None) => String::new(),
-    };
+    let time = time(line, style.spawn_time_ms);
     let text = StyledText::new(SharedString::from(line.text.clone())).with_highlights(highlights(line, style, quiet));
 
     let (press, drag, secondary) = (view.clone(), view.clone(), view.clone());
@@ -906,12 +1020,12 @@ impl Render for LogsView {
         self.refresh(cx);
         let focus_visible = self.focus.is_focused(window) && window.last_input_was_keyboard();
         let m = self.model.read(cx);
-        let running = (m.runtime.session == self.session && m.runtime.sampled) || !self.source.is_empty();
+        let running = (m.runtime.session == self.session && m.runtime.sampled) || !self.source.is_empty() || !self.startup.is_empty();
         let default = self.configured_level();
         let theme = cx.theme().clone();
 
         let body = if self.rows.is_empty() {
-            let filtered = !self.source.is_empty();
+            let filtered = !self.source.is_empty() || !self.startup.is_empty();
             let text = if !running {
                 m.awaiting_core()
             } else if !filtered {
@@ -948,5 +1062,27 @@ impl Render for LogsView {
                     .child(body)
                     .child(self.footer(running, &theme, cx)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(seq: u64, raw: &[&str]) -> Vec<Arc<Line>> {
+        raw.iter().enumerate().map(|(i, raw)| Arc::new(Line::parse_output(seq + i as u64, raw, None))).collect()
+    }
+
+    #[test]
+    fn the_startup_output_drops_only_the_lines_the_log_starts_with() {
+        let startup = lines(0, &["INFO[0003] router: updated", "INFO[0018] api started", "INFO[0018] sing-box started (18.01s)"]);
+        let log: VecDeque<_> = lines(1 << 32, &["INFO[0018] api started", "INFO[0018] sing-box started (18.01s)", "INFO[0019] later"]).into();
+        assert_eq!(overlap(&startup, &log), 2);
+        assert_eq!(overlap(&startup, &log.iter().skip(1).cloned().collect()), 1);
+        // A log that no longer starts with them, or a line at another second, is no repeat.
+        assert_eq!(overlap(&startup, &log.iter().skip(2).cloned().collect()), 0);
+        assert_eq!(overlap(&startup, &lines(1 << 32, &["INFO[0019] api started"]).into()), 0);
+        assert_eq!(overlap(&startup, &VecDeque::new()), 0);
+        assert_eq!(overlap(&[], &log), 0);
     }
 }

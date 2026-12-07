@@ -13,6 +13,7 @@ use tonic::transport::Channel;
 
 use crate::installer::BundleCheck;
 use crate::profiles::ProfileId;
+use crate::startup::StartupLog;
 use crate::{Error, ErrorKind};
 
 const RETRY: Duration = Duration::from_secs(2);
@@ -125,6 +126,7 @@ pub struct Helper {
     connection: watch::Receiver<Connection>,
     proxy: watch::Receiver<Option<SystemProxyState>>,
     events: watch::Receiver<Option<Events>>,
+    startup_output: watch::Receiver<StartupLog>,
     local_events: watch::Receiver<Vec<Event>>,
     client: watch::Receiver<Option<Client>>,
     published: std::sync::Mutex<Option<RunConfig>>,
@@ -142,6 +144,7 @@ impl Helper {
         let (client_tx, client) = watch::channel(None);
         let (proxy_tx, proxy) = watch::channel(None);
         let (events_tx, events) = watch::channel(None);
+        let (startup_output_tx, startup_output) = watch::channel(StartupLog::default());
         #[cfg(windows)]
         let local_proxy = crate::system_proxy::LocalProxy::spawn(runtime, connection.clone(), proxy_tx);
         #[cfg(windows)]
@@ -153,12 +156,22 @@ impl Helper {
         let (commands, commands_rx) = mpsc::unbounded_channel();
         runtime.spawn(write_loop(client.clone(), commands_rx, config_failure_tx));
         #[cfg(not(windows))]
-        runtime.spawn(follow(client.clone(), proxy_tx, |mut c| async move { c.watch_system_proxy(Empty {}).await }));
-        runtime.spawn(follow(client.clone(), events_tx, |mut c| async move { c.watch_events(Empty {}).await }));
+        runtime.spawn(follow(client.clone(), proxy_tx, |mut c| async move { c.watch_system_proxy(Empty {}).await }, latest));
+        runtime.spawn(follow(client.clone(), events_tx, |mut c| async move { c.watch_events(Empty {}).await }, latest));
+        runtime.spawn(follow(
+            client.clone(),
+            startup_output_tx,
+            |mut c| async move { c.watch_startup_output(Empty {}).await },
+            |log, output| match output {
+                Some(output) => log.apply(output),
+                None => log.clear(),
+            },
+        ));
         Self {
             connection,
             proxy,
             events,
+            startup_output,
             local_events,
             client,
             published: Default::default(),
@@ -180,6 +193,10 @@ impl Helper {
 
     pub fn events(&self) -> watch::Receiver<Option<Events>> {
         self.events.clone()
+    }
+
+    pub fn startup_output(&self) -> watch::Receiver<StartupLog> {
+        self.startup_output.clone()
     }
 
     pub fn local_events(&self) -> watch::Receiver<Vec<Event>> {
@@ -520,15 +537,22 @@ async fn write(client: Option<Client>, command: Command) -> bool {
     false
 }
 
-async fn follow<T, F, Fut>(mut client: watch::Receiver<Option<Client>>, state: watch::Sender<Option<T>>, open: F)
+fn latest<T>(state: &mut Option<T>, next: Option<T>) {
+    *state = next;
+}
+
+/// Folds a helperd stream into `state` while connected; `None` when the stream ends or the
+/// connection changes.
+async fn follow<T, S, F, Fut>(mut client: watch::Receiver<Option<Client>>, state: watch::Sender<S>, open: F, fold: fn(&mut S, Option<T>))
 where
     F: Fn(Client) -> Fut,
     Fut: Future<Output = Result<tonic::Response<tonic::Streaming<T>>, tonic::Status>>,
 {
+    let fold = |next: Option<T>| state.send_modify(|s| fold(s, next));
     loop {
         let current = client.borrow_and_update().clone();
         let Some(current) = current else {
-            state.send_replace(None);
+            fold(None);
             if client.changed().await.is_err() { return }
             continue;
         };
@@ -536,17 +560,17 @@ where
             result = async {
                 let mut states = open(current).await?.into_inner();
                 while let Some(next) = states.next().await {
-                    state.send_replace(Some(next?));
+                    fold(Some(next?));
                 }
                 Ok::<(), tonic::Status>(())
             } => result,
             changed = client.changed() => {
-                state.send_replace(None);
+                fold(None);
                 if changed.is_err() { return }
                 continue;
             }
         };
-        state.send_replace(None);
+        fold(None);
         if let Err(error) = result {
             tracing::warn!(%error, "helperd watch stream");
         }

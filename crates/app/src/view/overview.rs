@@ -32,6 +32,9 @@ pub fn overview(
     if !m.connected() {
         return page.child(onboarding(model, m, theme)).into_any_element();
     }
+    if let Some(stage) = m.launch_stage() {
+        return page.child(div().flex_shrink_0().child(super::launch::panel(stage, model, m, theme, cx))).into_any_element();
+    }
     if m.running_api().is_none() {
         return page.child(stopped(model, m, preview, theme, cx)).into_any_element();
     }
