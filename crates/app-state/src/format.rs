@@ -202,8 +202,6 @@ pub fn elapsed(seconds: i64) -> String {
     }
 }
 
-/// Whole wall-clock seconds from `start_ms` to `now_ms`. Counting whole seconds of the clock
-/// rather than of the span makes every running timer step at the same instant.
 pub fn elapsed_seconds(start_ms: i64, now_ms: i64) -> i64 {
     (now_ms.div_euclid(1000) - start_ms.div_euclid(1000)).max(0)
 }
@@ -434,7 +432,6 @@ mod tests {
         assert_eq!(elapsed(36), "36s");
         assert_eq!(elapsed(65), "1m 05s");
         assert_eq!(elapsed(7_620), "2h 07m");
-        // 0.9 s after a start at x.8 s is already a whole second on the clock.
         assert_eq!(elapsed_seconds(10_800, 11_700), 1);
         assert_eq!(elapsed_seconds(10_800, 10_999), 0);
         assert_eq!(elapsed_seconds(10_800, 9_000), 0);

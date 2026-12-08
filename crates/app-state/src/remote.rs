@@ -22,7 +22,6 @@ pub struct UpdateError {
     pub error: Error,
 }
 
-/// Dropping an in-flight task cancels its update.
 pub struct Updates<T = ()> {
     updating: HashMap<ProfileId, T>,
     errors: HashMap<ProfileId, UpdateError>,
@@ -97,8 +96,6 @@ impl ProviderUsages {
         self.next_round
     }
 
-    /// Keeps the results the content still names, the same tag at the same URL; false once a
-    /// later round started.
     pub fn read(&mut self, id: ProfileId, round: u64, providers: &[RemoteProvider]) -> bool {
         if self.rounds.get(&id) != Some(&round) {
             return false;
@@ -184,8 +181,6 @@ impl Downloader {
         Self { runtime: runtime.clone(), clients: Arc::default(), system_proxy: None }
     }
 
-    /// Tries the next route on request failure because the core's profile may have dead nodes.
-    /// Includes `core_version` in User-Agent so subscription servers return sing-box format.
     pub fn fetch(
         &self,
         url: String,
@@ -211,7 +206,6 @@ impl Downloader {
         async move { task.await? }
     }
 
-    /// Reads only the `subscription-userinfo` header without consuming the body.
     pub fn fetch_subscription_info(
         &self,
         provider: RemoteProvider,
@@ -258,7 +252,6 @@ async fn read_limited(mut response: reqwest::Response) -> Result<String, Failure
     Ok(encoding.decode(&body).0.into_owned())
 }
 
-/// A response over the size limit is the same through any route, so the next route is not tried.
 enum Failure {
     Request(Error),
     TooLarge,
@@ -372,9 +365,6 @@ where
     }).await.map_err(|_| Error::new(ErrorKind::DownloadTimeout, format!("download did not finish within {} s", TIMEOUT.as_secs())))?
 }
 
-/// The HTTP clients, reused across requests and built on a blocking thread: building one loads
-/// the system's root certificates. Neither keeps idle connections, so each request connects
-/// anew, through whatever the proxy routes to at the time.
 #[derive(Default)]
 struct Clients {
     direct: tokio::sync::OnceCell<reqwest::Client>,
@@ -564,14 +554,12 @@ mod tests {
         assert!(usages.finish(p(1), second, vec![usage("a", 2), failed]));
         assert_eq!(usages.get(p(1))[0], usage("a", 2));
         assert_eq!(usages.get(p(1)).len(), 2);
-        // A new round keeps what the content still names, the same tag at the same URL, until it ends.
         let mut moved = named(&["a"]);
         moved.push(RemoteProvider { url: "https://elsewhere".into(), ..named(&["b"]).remove(0) });
         let third = usages.start(p(1));
         assert_eq!(usages.get(p(1)).len(), 2, "results stay until the content is read");
         assert!(usages.read(p(1), third, &moved));
         assert_eq!(usages.get(p(1)), [usage("a", 2)]);
-        // A profile that no longer names remote providers has no results.
         let fourth = usages.start(p(1));
         assert!(!usages.read(p(1), third, &moved));
         assert!(usages.read(p(1), fourth, &[]));
@@ -630,12 +618,10 @@ mod tests {
         assert_eq!(user_agent(Some("1.14.3")), format!("monobox/{} (sing-box 1.14.3)", env!("CARGO_PKG_VERSION")));
     }
 
-    /// One HTTP response from a local socket, returning the request it got.
     async fn serve_once(listener: tokio::net::TcpListener, status: &'static str, body: &'static str) -> String {
         serve_with(listener, status, "", body).await
     }
 
-    /// Like [`serve_once`], with extra response header lines, each ending in `\r\n`.
     async fn serve_with(listener: tokio::net::TcpListener, status: &'static str, headers: &'static str, body: &'static str) -> String {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut request = vec![0; 4096];
@@ -679,7 +665,6 @@ mod tests {
             assert!(wait.elapsed() < Duration::from_secs(10));
             tokio::task::yield_now().await;
         }
-        // The direct server never answers; the paused clock jumps to the next deadline.
         assert_eq!(fetch.await.unwrap().unwrap_err().kind(), &ErrorKind::DownloadTimeout);
         let took = began.elapsed();
         assert!(took >= TIMEOUT && took < TIMEOUT + Duration::from_secs(5), "the direct attempt shares the original deadline: {took:?}");
@@ -695,7 +680,6 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}/sub", listener.local_addr().unwrap());
             let server = tokio::spawn(serve_once(listener, "200 OK", "{\"outbounds\": []}"));
-            // A dead proxy falls back to a direct download.
             let download = downloader.fetch(url, Some("http://127.0.0.1:1".into()), Some("1.14.3".into())).await.unwrap();
             assert_eq!(download, Download { text: "{\"outbounds\": []}".into(), subscription: None, title: None });
             let request = server.await.unwrap().to_lowercase();
@@ -730,7 +714,6 @@ mod tests {
         let downloader = Downloader::test(runtime.handle());
         let too_large = Error::from(ErrorKind::TooLarge);
         runtime.block_on(async {
-            // Announced by its length.
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}/sub", listener.local_addr().unwrap());
             tokio::spawn(async move {
@@ -742,7 +725,6 @@ mod tests {
             });
             assert_eq!(downloader.fetch(url, None, None).await.unwrap_err(), too_large);
 
-            // Streamed without a length: the client stops partway.
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}/sub", listener.local_addr().unwrap());
             let server = tokio::spawn(async move {
@@ -762,7 +744,6 @@ mod tests {
         });
     }
 
-    /// Answers each connection with `response`; counts the requests.
     async fn serve(response: &'static [u8]) -> (std::net::SocketAddr, Arc<AtomicUsize>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (address, requests) = (listener.local_addr().unwrap(), Arc::new(AtomicUsize::new(0)));
@@ -804,8 +785,6 @@ mod tests {
         });
     }
 
-    /// Answers every request (a GET: a head and no body) on each connection with `response`,
-    /// keeping the connection open; counts the connections and returns each request's head.
     async fn serve_kept_alive(response: &'static [u8]) -> (std::net::SocketAddr, Arc<AtomicUsize>, Arc<std::sync::Mutex<Vec<String>>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let requests: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
@@ -928,7 +907,6 @@ mod tests {
                 provider(None, &[("x-a", "1"), ("x-a", "2")]),
                 provider(Some("custom/1"), &[]),
                 provider(Some("custom/1"), &[("User-Agent", "header/2")]),
-                // As the core, a header replaces an agent that cannot be sent.
                 provider(Some("bad\nagent"), &[("user-agent", "header/3")]),
             ];
             for request in requests {
@@ -997,7 +975,6 @@ mod tests {
         runtime.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}/nodes", listener.local_addr().unwrap());
-            // Headers promising a body that never comes.
             let server = tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 assert!(socket.read(&mut [0; 4096]).await.unwrap() > 0);

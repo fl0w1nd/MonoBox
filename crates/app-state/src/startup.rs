@@ -6,14 +6,12 @@ use lifecycle::startup::KEPT_LINES;
 
 use crate::core::logs::Line;
 
-/// What the latest core process wrote while it started (`WatchStartupOutput`), as log lines.
 #[derive(Debug, Clone, Default)]
 pub struct StartupLog {
     pub invocation_id: u64,
     lines: VecDeque<Arc<Line>>,
     written: u64,
     pub version: u64,
-    /// Bumped when the lines are replaced, so views rebuild instead of appending.
     pub epoch: u64,
 }
 
@@ -22,7 +20,6 @@ impl StartupLog {
         &self.lines
     }
 
-    /// Lines received for this process, including those no longer kept.
     pub fn written(&self) -> u64 {
         self.written
     }
@@ -44,7 +41,6 @@ impl StartupLog {
         self.version += 1;
     }
 
-    /// Helperd is gone or another one answers; what it sent no longer describes a process.
     pub fn clear(&mut self) {
         if self.invocation_id == 0 && self.lines.is_empty() {
             return;

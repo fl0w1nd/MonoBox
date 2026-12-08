@@ -29,7 +29,6 @@ struct Seen {
     proxy_opens: Arc<AtomicUsize>,
     proxy_end: Arc<Mutex<Option<Result<(), Status>>>>,
     events: Arc<watch::Sender<proto::Events>>,
-    /// Every message sent on `WatchStartupOutput`, in order.
     startup: Arc<watch::Sender<Vec<proto::StartupOutput>>>,
     running_config: Arc<Mutex<Option<proto::RunningConfig>>>,
     sessions: Arc<AtomicUsize>,
@@ -163,7 +162,6 @@ impl HelperRpc for Mock {
 
     type WatchStartupOutputStream = Stream_<proto::StartupOutput>;
     async fn watch_startup_output(&self, _: Request<Empty>) -> Result<Response<Self::WatchStartupOutputStream>, Status> {
-        // Messages sent between two polls go as one, as helperd's watch would merge them.
         let mut sent = 0;
         let stream = WatchStream::new(self.seen.startup.subscribe()).filter_map(move |all| {
             let fresh = &all[sent.min(all.len())..];
@@ -368,14 +366,12 @@ async fn reconnects_and_sends_nothing_by_itself() {
     seen.proxy.send_replace(proto::SystemProxyState { settled: true, applied: vec!["Wi-Fi".into()] });
     assert_eq!(helper.working_directory().await.unwrap().size_bytes, 4096);
 
-    // The mock has no bound overrides; Windows keeps its local proxy inactive.
     let applied_proxy = if cfg!(windows) { Some(0) } else { Some(1) };
     until("running", || core_state(&helper) == Some(proto::CoreState::Running) && proxy_applied(&helper) == applied_proxy).await;
     until("record read", || events(&helper) == Some(0)).await;
     let crash = proto::Event { kind: proto::EventKind::CoreExitedUnexpectedly.into(), start_time_ms: 1, end_time_ms: Some(2), ..Default::default() };
     seen.events.send_replace(proto::Events { items: vec![crash] });
     until("record update", || events(&helper) == Some(1)).await;
-    // The startup output accumulates across messages.
     let output = |reset, lines: &[&str]| proto::StartupOutput { invocation_id: 7, reset, lines: lines.iter().map(|l| (*l).to_owned()).collect() };
     seen.startup.send_modify(|all| all.push(output(true, &["INFO[0000] a"])));
     seen.startup.send_modify(|all| all.push(output(false, &["INFO[0001] b"])));
@@ -472,7 +468,6 @@ async fn a_start_runs_the_profile_as_it_is_on_disk() {
 async fn requests_go_in_the_order_they_were_made() {
     let seen = Seen::new();
     let (_dir, _helperd, helper) = connected(&seen).await;
-    // Hold the writer on a request in flight while the next ones queue.
     seen.gate.send_replace(false);
     let first = helper.start(config("a"), false, true);
     until("in flight", || writes(&seen).len() == 1).await;
@@ -512,11 +507,9 @@ async fn a_stop_leaves_the_writer_going_and_a_stop_core_ends_it() {
     helper.start(config("a"), false, true).await.unwrap();
     *seen.stop_core_error.lock().unwrap() = Some("busy".into());
     assert_eq!(helper.stop_core().await.unwrap_err().detail(), Some("busy"));
-    // A failed one leaves the writer going.
     helper.start(config("b"), false, true).await.unwrap();
     *seen.stop_core_error.lock().unwrap() = None;
     helper.stop_core().await.unwrap();
-    // The writer has ended: these are refused without reaching helperd.
     assert_eq!(helper.start(config("c"), false, true).await.unwrap_err().detail(), Some("the request queue is closed"));
     assert_eq!(helper.stop().await.unwrap_err().detail(), Some("the request queue is closed"));
     assert_eq!(
@@ -594,7 +587,6 @@ fn helperd_must_run_the_shipped_helper_and_core() {
     assert_eq!(requirement.check(&info("build", "")), Err(Mismatch::Core));
 }
 
-/// A shipped directory with a helper and a core, and their hashes.
 fn bundle(dir: &Path) -> (PathBuf, String, String) {
     let shipped = dir.join("shipped");
     std::fs::create_dir_all(&shipped).unwrap();

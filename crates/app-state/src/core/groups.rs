@@ -150,7 +150,6 @@ pub fn partition_items<'a>(
         .partition(|item| is_builtin_policy(item, &snapshot.groups))
 }
 
-/// Returns `(urltest_groups, remaining_leaf_nodes, retested_tags)` without testing shared nodes twice.
 pub fn plan_test_all(groups: &[Group]) -> (Vec<String>, Vec<String>, BTreeSet<String>) {
     let group_tags: BTreeSet<&str> = groups.iter().map(|g| g.tag.as_str()).collect();
     let mut urltests = Vec::new();
@@ -307,7 +306,6 @@ mod tests {
             ["自动选择", "HKG · 01", "TYO · 01", "LAX · 02", "DIRECT", "NRT · 03"]
         );
 
-        // Matches protocol display name, case-insensitively, as well as nested selection.
         let by_proto = filter_items(&s, group, "hysteria", GroupOrder::Default);
         assert_eq!(by_proto.iter().map(|i| i.tag.as_str()).collect::<Vec<_>>(), ["HKG · 01"]);
 
@@ -320,7 +318,6 @@ mod tests {
         let s = sample_snapshot();
         let (urltests, leaves, retested) = plan_test_all(&s.groups);
         assert_eq!(urltests, ["自动选择"]);
-        // HKG · 01 and TYO · 01 are already covered by 自动选择; DIRECT and groups are skipped.
         assert_eq!(leaves, ["LAX · 02", "NRT · 03"]);
         assert!(retested.contains("HKG · 01"));
         assert!(retested.contains("LAX · 02"));

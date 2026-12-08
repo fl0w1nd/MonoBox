@@ -17,8 +17,7 @@ impl SettingsStore for WinInetStore {
         loop {
             let mut bytes = (entries.len() * size_of::<RASENTRYNAMEW>()) as u32;
             let mut count = 0;
-            // SAFETY: entries is an aligned, initialized buffer of `bytes` bytes; output pointers
-            // are valid, and NULL selects the current user's default phone books.
+            // SAFETY: `entries` is initialized, spans `bytes` writable bytes, and both output pointers are live.
             let error = unsafe { RasEnumEntriesW(null(), null(), entries.as_mut_ptr(), &mut bytes, &mut count) };
             if error == ERROR_BUFFER_TOO_SMALL {
                 entries.resize((bytes as usize).div_ceil(size_of::<RASENTRYNAMEW>()), RASENTRYNAMEW::default());
@@ -63,7 +62,7 @@ impl SettingsStore for WinInetStore {
             }
         }
         for option in [INTERNET_OPTION_SETTINGS_CHANGED, INTERNET_OPTION_REFRESH] {
-            // SAFETY: these notification options take no buffer and apply to the current user.
+            // SAFETY: These WinINet notification options accept a null buffer with zero length.
             if unsafe { InternetSetOptionW(null_mut(), option, null(), 0) } == 0 {
                 return Err(wininet_error("InternetSetOptionW"));
             }
@@ -94,8 +93,7 @@ struct QueryOptions([INTERNET_PER_CONN_OPTIONW; 4]);
 impl Drop for QueryOptions {
     fn drop(&mut self) {
         for option in &self.0[1..] {
-            // SAFETY: these three options contain only NULL or strings allocated by WinINet.
-            // GlobalFree accepts NULL; every returned allocation is freed once, including errors.
+            // SAFETY: The three string slots hold NULL or WinINet allocations released by GlobalFree.
             unsafe { GlobalFree(option.Value.pszValue.cast()) };
         }
     }
@@ -114,8 +112,7 @@ fn query(id: &str, flags_option: u32) -> Result<Dict, StoreError> {
     // SAFETY: the first option was requested as a DWORD flag value.
     dict.insert(FLAGS.into(), unsafe { options.0[0].Value.dwValue }.into());
     for (key, option) in [SERVER, BYPASS, AUTOCONFIG_URL].into_iter().zip(&options.0[1..]) {
-        // SAFETY: WinINet returned either NULL or a NUL-terminated UTF-16 string for this option;
-        // QueryOptions owns its allocation until after the copy.
+        // SAFETY: These slots contain NULL or NUL-terminated UTF-16 valid until QueryOptions frees them.
         let value = unsafe {
             let ptr = option.Value.pszValue;
             if ptr.is_null() {

@@ -39,8 +39,6 @@ impl Channel {
     }
 }
 
-/// A GitHub download accelerator: requests go to `<proxy>/<GitHub URL>`. Empty, or an `https`
-/// URL without credentials, query or fragment.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct GithubProxy(String);
@@ -61,7 +59,6 @@ impl GithubProxy {
         if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
             return Err(InvalidProxy::CredentialsOrParameters);
         }
-        // `Url` gives a bare host a `/` path; requests join with a `/` either way.
         Ok(Self(String::from(url).trim_end_matches('/').to_owned()))
     }
 
@@ -111,13 +108,11 @@ impl<'de> Deserialize<'de> for GithubProxy {
     }
 }
 
-/// A GitHub token. Never logged or shown: `Debug` hides it and errors never carry it.
 #[derive(Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct GithubToken(String);
 
 impl GithubToken {
-    /// Visible ASCII only, so it is a valid header value.
     pub fn parse(text: &str) -> Result<Self, InvalidToken> {
         let text = text.trim();
         if !text.bytes().all(|b| b.is_ascii_graphic()) {
@@ -130,7 +125,6 @@ impl GithubToken {
         self.0.is_empty()
     }
 
-    /// The text for an input field the user edits.
     pub fn expose(&self) -> &str {
         &self.0
     }
@@ -151,7 +145,6 @@ impl fmt::Debug for GithubToken {
     }
 }
 
-/// Text with characters other than visible ASCII. Never carries the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidToken;
 
@@ -167,17 +160,14 @@ impl<'de> Deserialize<'de> for GithubToken {
     }
 }
 
-/// How update requests reach GitHub.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Network {
     pub github_proxy: GithubProxy,
     pub token: GithubToken,
     pub token_to_proxy: bool,
-    /// The core's proxy inbound, `http://127.0.0.1:<port>`, while the core runs.
     pub core_proxy: Option<String>,
 }
 
-/// The platform key of this build in the manifest's `assets`.
 pub fn platform() -> &'static str {
     if cfg!(target_os = "macos") {
         if cfg!(target_arch = "aarch64") { "macos-arm64" } else { "macos-x86_64" }
@@ -205,21 +195,15 @@ impl Updater {
         Self { runtime: runtime.clone(), endpoints: Arc::new(endpoints), keys: keys.into() }
     }
 
-    /// Whether a signing key is built in; without one no manifest is trusted.
     pub fn has_keys(&self) -> bool {
         !self.keys.is_empty()
     }
 
-    /// The channel's latest release, from a manifest a built-in key signed, and where it came
-    /// from. Dropping the future cancels the check.
     pub fn check(&self, channel: Channel, network: Network) -> impl Future<Output = Result<(Manifest, Source), Error>> + 'static {
         let (endpoints, keys) = (Arc::clone(&self.endpoints), Arc::clone(&self.keys));
         Abortable(self.runtime.spawn(async move { net::check(&endpoints, &keys, channel, &network, Version::current()).await }))
     }
 
-    /// Downloads `asset` of release `version` into `dir` under its file name and checks its size
-    /// and SHA-256, from `source` first. The partial file is removed when the download fails or
-    /// the future is dropped.
     pub fn download(
         &self,
         asset: Asset,

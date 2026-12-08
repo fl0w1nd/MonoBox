@@ -32,7 +32,6 @@ pub enum ErrorKind {
     NothingToSend,
     Incomplete,
     NotShipped,
-    /// Request targeted a stale core session and did not run.
     Superseded,
     SystemProxyNotRestored,
     SystemDnsNotRestored,
@@ -199,9 +198,6 @@ pub(crate) fn io_kind(error: &std::io::Error) -> ErrorKind {
     }
 }
 
-/// A status's message, else its code's description, then the error that caused it, such as a
-/// transport error's socket error. A status made from an error carries it as both; it is told
-/// once.
 fn message(status: &tonic::Status) -> String {
     let message = if status.message().is_empty() { status.code().description() } else { status.message() };
     match std::error::Error::source(status) {

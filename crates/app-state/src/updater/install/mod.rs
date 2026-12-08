@@ -9,20 +9,15 @@ mod windows;
 #[cfg(windows)]
 pub use windows::Installer;
 
-/// How this copy of the app takes an update.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Method {
-    /// Installed by the Windows installer: the new installer replaces it.
     Installer,
-    /// The macOS app bundle at this path is replaced in place.
     Replace(PathBuf),
-    /// The archive is saved for the user.
     Save(Unreplaceable),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unreplaceable {
-    /// A Windows copy unpacked from the ZIP archive.
     Portable,
     NotABundle,
     Translocated,
@@ -51,7 +46,6 @@ impl Method {
         return Self::Save(Unreplaceable::NotABundle);
     }
 
-    /// The asset role this method takes from the manifest.
     pub fn role(&self) -> &'static str {
         match self {
             Self::Installer => "installer",
@@ -59,8 +53,6 @@ impl Method {
         }
     }
 
-    /// Saved archives go to the Downloads folder; others to the app's update folder that
-    /// [`clear_downloads`] empties.
     pub fn download_dir(&self) -> PathBuf {
         match self {
             Self::Save(_) => crate::paths::downloads(),
@@ -69,7 +61,6 @@ impl Method {
     }
 }
 
-/// Removes earlier installers and archives. A file in use, such as a running installer, stays.
 pub fn clear_downloads() {
     let dir = crate::paths::update_dir();
     let entries = match std::fs::read_dir(&dir) {

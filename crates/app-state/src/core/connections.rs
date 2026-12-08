@@ -21,7 +21,6 @@ pub struct Connection {
     pub from_outbound: String,
     pub outbound: String,
     pub outbound_type: String,
-    /// Reversed from the core's order: first group to leaf outbound.
     pub chain: Vec<String>,
     pub rule: String,
     pub process: Option<Process>,
@@ -107,7 +106,6 @@ impl Connection {
 
     pub fn port(&self) -> Option<&str> {
         let (host, port) = self.destination.rsplit_once(':')?;
-        // A bare IPv6 address has colons but no port.
         let bare_v6 = host.contains(':') && !host.starts_with('[');
         (!bare_v6 && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())).then_some(port)
     }
@@ -141,7 +139,6 @@ pub enum SortBy {
 }
 
 pub fn sort(rows: &mut [Connection], by: SortBy) {
-    // A stable sort keeps the newest-first order among equals.
     match by {
         SortBy::Date => {}
         SortBy::Rate => rows.sort_by_key(|c| std::cmp::Reverse(c.up + c.down)),
@@ -254,7 +251,6 @@ impl Connections {
                             c.closed_at = closed_at.or(Some(c.created_at));
                             (c.up, c.down) = (0, 0);
                         }
-                        // Closed before we saw it open.
                         (None, Some(latest)) => {
                             let mut c = Connection::from_proto(latest);
                             c.id = event.id;
@@ -283,7 +279,6 @@ impl Connections {
 
     fn reorder(&mut self) {
         let mut order: Vec<(&String, i64)> = self.by_id.iter().map(|(id, c)| (id, c.created_at)).collect();
-        // Newest first; ties by id so the order is stable.
         order.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
         self.order = order.into_iter().map(|(id, _)| id.clone()).collect();
     }
@@ -393,7 +388,6 @@ mod tests {
         let a = t.get("a").unwrap();
         assert_eq!((a.up, a.down, a.up_total, a.down_total), (100, 1000, 110, 1020));
 
-        // Closing takes the final totals and stops the rate.
         let mut last = conn("a", 10);
         last.uplink_total = 500;
         let close = proto::ConnectionEvent {
@@ -406,11 +400,9 @@ mod tests {
         assert_eq!((a.closed_at, a.up, a.up_total), (Some(30), 0, 500));
         assert_eq!(t.active(), 1);
 
-        // Updates and closes for unknown ids without details are dropped.
         t.apply(batch(false, vec![event(ConnectionEventType::ConnectionEventUpdate, "x"), event(ConnectionEventType::ConnectionEventClosed, "y")]));
         assert_eq!(t.len(), 3);
 
-        // A reset replaces everything.
         t.apply(batch(true, vec![new("c", 40)]));
         assert_eq!(ids(&t), ["c"]);
     }
@@ -455,10 +447,8 @@ mod tests {
         assert_eq!(c.process_name(), Some("Spark"));
         assert_eq!(c.process.as_ref().map(|p| (p.pid, p.uid)), Some((762, 501)));
 
-        // Android: only the package is known.
         let p = Process { packages: vec!["com.example.app".into()], ..Default::default() };
         assert_eq!(p.name(), Some("com.example.app"));
-        // An empty record is no process at all.
         assert_eq!(Process::from_proto(proto::ProcessInfo::default()), None);
     }
 
@@ -479,9 +469,7 @@ mod tests {
             rows.into_iter().map(|c| c.id).collect::<Vec<_>>()
         };
         assert_eq!(order(SortBy::Date), ["new", "mid", "old-big"]);
-        // Only "mid" moves data; the idle two stay newest first.
         assert_eq!(order(SortBy::Rate), ["mid", "new", "old-big"]);
-        // 900, then 150 (100 plus the 50 just counted), then 100.
         assert_eq!(order(SortBy::Total), ["old-big", "mid", "new"]);
     }
 

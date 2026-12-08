@@ -16,7 +16,6 @@ use platform::FILES;
 
 use crate::helper::Requirement;
 
-/// `None` only for debug builds without a shipped directory; release builds always check.
 pub fn bundle_check() -> Option<BundleCheck> {
     gate(std::env::current_exe().ok().and_then(|exe| platform::shipped(&exe)), cfg!(not(debug_assertions)))
 }
@@ -29,7 +28,6 @@ fn gate(shipped: Option<PathBuf>, release: bool) -> Option<BundleCheck> {
     }
 }
 
-/// The shipped helper and core that helperd must match.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BundleCheck {
     dir: Option<PathBuf>,
@@ -40,7 +38,6 @@ impl BundleCheck {
         Self { dir: Some(dir) }
     }
 
-    /// Fails when the shipped helper or core cannot be read, so a damaged bundle opens no session.
     pub fn read(&self) -> Result<Requirement, String> {
         let dir = self.dir.as_deref().ok_or("no shipped helper directory")?;
         let read = |name: &str| {
@@ -69,7 +66,7 @@ impl Bundled {
         #[allow(unused_mut)]
         let mut command = Command::new(self.dir.join(CORE));
         #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
+        std::os::windows::process::CommandExt::creation_flags(&mut command, windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
         command
     }
 
@@ -160,7 +157,6 @@ mod tests {
         assert_eq!(gate(Some(present.clone()), false), Some(BundleCheck::new(present.clone())));
         assert_eq!(gate(Some(missing.clone()), false), None);
         assert_eq!(gate(None, false), None);
-        // A damaged or incomplete release bundle still gates, and fails to read.
         assert_eq!(gate(Some(missing.clone()), true), Some(BundleCheck::new(missing)));
         assert!(gate(None, true).unwrap().read().is_err());
     }

@@ -65,7 +65,7 @@ fn run_elevated(program: &Path, args: &[&str]) -> Result<String, Error> {
 fn shell_execute_runas(program: &Path, parameters: &str) -> Result<u32, u32> {
     let wide = |s: &OsStr| s.encode_wide().chain([0]).collect::<Vec<u16>>();
     let (verb, file, parameters) = (wide("runas".as_ref()), wide(program.as_os_str()), wide(parameters.as_ref()));
-    // SAFETY: the strings outlive the call; the process handle is waited on and closed once.
+    // SAFETY: SHELLEXECUTEINFOW borrows the live NUL-terminated strings for the call.
     unsafe {
         let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
         info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;

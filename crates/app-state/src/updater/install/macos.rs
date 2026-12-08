@@ -9,7 +9,6 @@ use super::{Method, Unreplaceable};
 use crate::updater::Version;
 use crate::{Error, ErrorKind};
 
-/// The name of the bundle in the release archive.
 const ARCHIVED_APP: &str = "MonoBox.app";
 
 pub(super) fn method() -> Method {
@@ -22,7 +21,6 @@ pub(super) fn method() -> Method {
     }
 }
 
-/// The `.app` whose `Contents/MacOS` holds `exe`.
 fn bundle_of(exe: &Path) -> Option<PathBuf> {
     let macos = exe.parent().filter(|dir| dir.file_name().is_some_and(|name| name == "MacOS"))?;
     let contents = macos.parent().filter(|dir| dir.file_name().is_some_and(|name| name == "Contents"))?;
@@ -35,7 +33,7 @@ fn c_path(path: &Path) -> io::Result<CString> {
 }
 
 fn replaceable(app: &Path) -> Result<(), Unreplaceable> {
-    // Gatekeeper runs quarantined apps from a randomized read-only mount under this folder.
+    // Gatekeeper can run a downloaded app from a randomized read-only AppTranslocation mount.
     if app.components().any(|part| part.as_os_str() == "AppTranslocation") {
         return Err(Unreplaceable::Translocated);
     }
@@ -45,8 +43,7 @@ fn replaceable(app: &Path) -> Result<(), Unreplaceable> {
     if unsafe { libc::statfs(path.as_ptr(), &mut stat) } == 0 && stat.f_flags & libc::MNT_RDONLY as u32 != 0 {
         return Err(Unreplaceable::ReadOnlyVolume);
     }
-    // Moving a folder to another parent also rewrites its `..`, so the bundle itself must be
-    // writable as well as its folder.
+    // macOS can require write access to the directory itself when renaming it.
     let parent = app.parent().ok_or(Unreplaceable::NotWritable)?;
     let writable = |path: &Path| {
         // SAFETY: the pointer is a NUL-terminated path for the duration of the call.
@@ -58,9 +55,6 @@ fn replaceable(app: &Path) -> Result<(), Unreplaceable> {
     Ok(())
 }
 
-/// Replaces `app` with the bundle in `archive` once that bundle has the same identifier, the
-/// version `version` and a valid code signature. The old bundle is moved aside first and put
-/// back if the new one cannot take its place.
 pub fn replace(app: &Path, archive: &Path, version: Version) -> Result<(), Error> {
     replace_with(app, archive, version, swap)
 }
@@ -75,7 +69,6 @@ fn replace_with(app: &Path, archive: &Path, version: Version, swap: impl FnOnce(
         check(&new, app, version)?;
         swap(&new, app, &aside).map_err(|e| Error::io(app, &e))
     })();
-    // After a failed restore the previous app is still aside, where the error points.
     if result.is_err() && aside.exists() {
         return result;
     }
@@ -116,7 +109,6 @@ fn check(new: &Path, app: &Path, version: Version) -> Result<(), Error> {
     Ok(())
 }
 
-/// Puts `new` at `app`, leaving the old bundle at `new` (an atomic swap) or at `aside`.
 fn swap(new: &Path, app: &Path, aside: &Path) -> io::Result<()> {
     let (from, to) = (c_path(new)?, c_path(app)?);
     // SAFETY: both paths are NUL-terminated.
@@ -143,9 +135,6 @@ fn swap_by_renames(new: &Path, app: &Path, aside: &Path, rename: impl Fn(&Path, 
     Ok(())
 }
 
-/// Opens `app` once this process has exited, from a process outside this one's group so that
-/// quitting does not end it; gives up after a minute. Started before the bundle is replaced, so
-/// that replacing it commits to the restart. Dropped before [`Relauncher::release`], it is killed.
 pub struct Relauncher(Option<Child>);
 
 impl Relauncher {
@@ -209,7 +198,6 @@ mod tests {
     #[test]
     fn translocated_read_only_and_unwritable_bundles_are_not_replaced() {
         assert_eq!(replaceable(Path::new("/private/var/folders/x/AppTranslocation/1234/d/MonoBox.app")), Err(Unreplaceable::Translocated));
-        // The sealed system volume is mounted read-only.
         assert_eq!(replaceable(Path::new("/System/Applications/Calculator.app")), Err(Unreplaceable::ReadOnlyVolume));
         let dir = tempfile::tempdir().unwrap();
         let app = bundle(dir.path(), "MonoBox.app", "old");
@@ -223,7 +211,6 @@ mod tests {
         std::fs::set_permissions(&app, mode(0o755)).unwrap();
     }
 
-    /// An ad-hoc signed bundle whose executable is a copy of `/usr/bin/true`.
     fn signed_bundle(dir: &Path, name: &str, id: &str, version: &str) -> PathBuf {
         let app = dir.join(name);
         std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
@@ -265,7 +252,6 @@ mod tests {
         let (build, install) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let next = signed_bundle(build.path(), ARCHIVED_APP, "dev.monobox.app", "1.3.0");
         let archive = archive(build.path(), &next);
-        // A renamed bundle keeps its name.
         let app = signed_bundle(install.path(), "My Box.app", "dev.monobox.app", "1.2.0");
         replace(&app, &archive, "1.3.0".parse().unwrap()).unwrap();
         assert_eq!(version(&app), "1.3.0");
@@ -331,7 +317,6 @@ mod tests {
         assert_eq!((marker(&app), marker(&new)), ("old".into(), "new".into()));
         assert!(!aside.exists());
 
-        // Without failures the renames move the old bundle aside.
         swap_by_renames(&new, &app, &aside, |from, to| std::fs::rename(from, to)).unwrap();
         assert_eq!((marker(&app), marker(&aside)), ("new".into(), "old".into()));
     }
@@ -354,7 +339,7 @@ mod tests {
     }
 
     fn alive(pid: u32) -> bool {
-        // SAFETY: signal 0 only checks that the process exists.
+        // SAFETY: Signal 0 checks process existence and permissions without delivering a signal.
         unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
     }
 
@@ -374,7 +359,7 @@ mod tests {
         relauncher.release();
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert!(alive(pid));
-        // SAFETY: ends the child this test started.
+        // SAFETY: This test's child is unreaped, so its PID cannot be reused.
         unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
     }
 

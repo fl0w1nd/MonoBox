@@ -2,7 +2,7 @@
 pub fn resident_memory_bytes() -> Option<u64> {
     let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
     let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
-    // proc_pidinfo fills the task info when it returns the requested size.
+    // SAFETY: proc_pidinfo initializes the complete task info only when it returns the requested size.
     let read = unsafe {
         libc::proc_pidinfo(libc::getpid(), libc::PROC_PIDTASKINFO, 0, info.as_mut_ptr().cast(), size)
     };

@@ -29,9 +29,7 @@ enum Reply {
     Ok(Vec<u8>),
     Status(u16),
     Redirect(String),
-    /// A body without `Content-Length`, ended by closing the connection.
     Unsized(Vec<u8>),
-    /// Announces `len` bytes, sends `sent` and then holds the connection open.
     Stall { len: u64, sent: Vec<u8> },
 }
 
@@ -68,8 +66,6 @@ fn acceptor() -> tokio_rustls::TlsAcceptor {
     tokio_rustls::TlsAcceptor::from(Arc::new(config))
 }
 
-/// An HTTPS server at `https://<host>:<port>`; `host` is `127.0.0.1` or `localhost`, which
-/// reqwest treats as different hosts.
 async fn serve(host: &str, reply: impl Fn(&str) -> Reply + Send + Sync + 'static) -> Server {
     serve_async(host, move |path| std::future::ready(reply(path))).await
 }
@@ -141,7 +137,6 @@ where
     let _ = stream.shutdown().await;
 }
 
-/// A plain HTTP proxy that tunnels `CONNECT` requests, like the core's mixed inbound.
 async fn connect_proxy(forward: bool) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
@@ -168,13 +163,11 @@ async fn connect_proxy(forward: bool) -> (String, Arc<Mutex<Vec<String>>>) {
     (url, targets)
 }
 
-/// A proxy address with nothing listening.
 async fn dead_proxy() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port())
 }
 
-/// The files of a release: the stable manifest and its signature, and one asset.
 #[derive(Clone)]
 struct Release {
     manifest: Vec<u8>,
@@ -188,8 +181,6 @@ impl Release {
         Self { manifest, signature: signature.into_bytes(), asset: b"installer bytes".to_vec() }
     }
 
-    /// Serves the release at its GitHub paths, also behind an accelerator prefix
-    /// `/https://<host>:<port>`.
     fn reply(&self, path: &str) -> Reply {
         let path = match path.strip_prefix("/https://") {
             Some(proxied) => &proxied[proxied.find('/').unwrap_or(proxied.len())..],
@@ -203,7 +194,6 @@ impl Release {
         }
     }
 
-    /// Serves the release at the mirror's paths under `/monobox`.
     fn mirror_reply(&self, path: &str) -> Reply {
         match path {
             MIRROR_STABLE => Reply::Ok(self.manifest.clone()),
@@ -232,13 +222,11 @@ async fn official(release: &Release) -> Server {
     serve("127.0.0.1", move |path| release.reply(path)).await
 }
 
-/// An accelerator on another host that mirrors `release`.
 async fn accelerator(release: &Release) -> Server {
     let release = release.clone();
     serve("localhost", move |path| release.reply(path)).await
 }
 
-/// A mirror on another host than `official`, so it is never taken for GitHub.
 async fn mirror(release: &Release) -> Server {
     let release = release.clone();
     serve("localhost", move |path| release.mirror_reply(path)).await
@@ -262,7 +250,6 @@ fn network(accelerator: Option<&Server>, token: &str, token_to_proxy: bool, core
     }
 }
 
-/// The version of `Release`.
 fn version() -> Version {
     "1.2.0".parse().unwrap()
 }
@@ -317,7 +304,6 @@ fn routes_go_through_the_accelerator_then_the_core_proxy_then_directly() {
     assert_eq!(routes(&url, &with("", true, None), &endpoints), [route(&proxied, Via::Accelerator, false), route(&url, Via::Direct, false)]);
     let plain = Network { token: GithubToken::parse(TOKEN).unwrap(), ..Network::default() };
     assert_eq!(routes(&url, &plain, &endpoints), [route(&url, Via::Direct, true)]);
-    // A URL off GitHub gets neither the accelerator nor the token.
     let other = "https://objects.example/file.zip";
     assert_eq!(routes(other, &with(TOKEN, true, core), &endpoints)[1..], [route(other, Via::Direct, false)]);
     assert_eq!(routes(other, &with(TOKEN, true, None), &endpoints), [route(other, Via::Direct, false)]);
@@ -361,7 +347,6 @@ async fn the_token_reaches_the_accelerator_only_when_allowed() {
         updater.check(Channel::Stable, network(Some(&accelerator), TOKEN, token_to_proxy, None)).await.unwrap();
         assert_eq!(accelerator.authorizations(), [expected.clone(), expected.clone()], "token_to_proxy {token_to_proxy}");
         assert_eq!(official.seen(), [], "the accelerator answered");
-        // Downloads follow the same rule.
         let dir = tempfile::tempdir().unwrap();
         let (progress, _) = watch::channel(Progress::default());
         let asset = release.asset(&official.origin);
@@ -399,7 +384,6 @@ async fn the_core_proxy_comes_before_a_direct_connection() {
     assert_eq!(*targets.lock().unwrap(), [host.clone(), host.clone()], "both requests went through the proxy");
     assert_eq!(official.authorizations(), [bearer(), bearer()], "the tunnel carries the token to GitHub");
 
-    // A core proxy that does not answer falls back to a direct connection.
     let official = self::official(&release).await;
     let updater = self::updater(&official, vec![signer.public()]);
     updater.check(Channel::Stable, network(None, TOKEN, false, Some(dead_proxy().await))).await.unwrap();
@@ -468,14 +452,11 @@ async fn redirects_to_another_host_or_port_drop_the_token() {
     let (progress, _) = watch::channel(Progress::default());
     let file = updater.download(release.asset(&official.origin), version(), Source::Github, network(None, TOKEN, false, None), dir.path().to_owned(), progress).await.unwrap();
     assert_eq!(std::fs::read(file).unwrap(), release.asset);
-    // The redirect within the same origin keeps the token; the one to another host does not.
     assert_eq!(official.authorizations()[2..], [bearer(), bearer()]);
     assert_eq!(other_host.authorizations().last(), Some(&None));
 
-    // An accelerator allowed the token does not pass it on through a redirect either.
     let target = official.origin.clone();
     let redirecting = serve("localhost", move |path| Reply::Redirect(format!("{target}/elsewhere{path}"))).await;
-    // The redirect target does not have the manifest, so the check falls back to GitHub.
     updater.check(Channel::Stable, network(Some(&redirecting), TOKEN, true, None)).await.unwrap();
     assert_eq!(redirecting.authorizations(), [bearer()]);
     let elsewhere: Vec<Seen> = official.seen().into_iter().filter(|seen| seen.path.starts_with("/elsewhere")).collect();
@@ -494,7 +475,6 @@ async fn a_tampered_mirror_falls_back_to_github() {
     assert_eq!(manifest.version.to_string(), "1.2.0");
     assert_eq!(official.seen().len(), 2);
 
-    // When every route fails, the direct route's error is reported.
     let other = Signer::new();
     let error = updater(&official, vec![other.public()]).check(Channel::Stable, network(Some(&accelerator), "", false, None)).await.unwrap_err();
     assert_eq!(error.kind(), &ErrorKind::SignatureInvalid);
@@ -537,7 +517,6 @@ async fn a_download_is_kept_only_when_its_size_and_hash_match() {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "{case}: nothing is left");
     }
 
-    // A mirror with other bytes is passed over for GitHub.
     let mut bad_mirror = release.clone();
     bad_mirror.asset = same_length;
     let accelerator = accelerator(&bad_mirror).await;
@@ -559,7 +538,6 @@ async fn a_cancelled_download_removes_its_own_partial_file_only() {
     };
     let dir = tempfile::tempdir().unwrap();
     let start = || tokio::spawn(updater.download(asset.clone(), version(), Source::Github, Network::default(), dir.path().to_owned(), watch::channel(Progress::default()).0));
-    // Two downloads of the same asset, as when one is retried right after a cancel.
     let first = start();
     let kept = written_files(dir.path(), 1, "bytes reach the first partial file").await;
     let second = start();
@@ -571,9 +549,8 @@ async fn a_cancelled_download_removes_its_own_partial_file_only() {
     written_files(dir.path(), 0, "no partial file is left").await;
 }
 
-/// Waits until `dir` holds exactly `count` files, all with bytes in them.
 async fn written_files(dir: &Path, count: usize, what: &str) -> Vec<PathBuf> {
-    // Windows lists the size an open file had when the listing was last updated, so each file is asked.
+    // NTFS directory enumeration can return stale file attributes, including size.
     let files = || -> Vec<(PathBuf, u64)> {
         std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).map(|path| (path.clone(), std::fs::metadata(&path).map_or(0, |m| m.len()))).collect()
     };
@@ -590,7 +567,6 @@ async fn written_files(dir: &Path, count: usize, what: &str) -> Vec<PathBuf> {
     .unwrap_or_else(|_| panic!("{what}: {:?}", files()))
 }
 
-/// An origin with nothing listening.
 async fn dead_origin() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     format!("https://127.0.0.1:{}", listener.local_addr().unwrap().port())
@@ -653,7 +629,6 @@ fn released(version: &str) -> Manifest {
     }
 }
 
-/// A source that answers after `ms` milliseconds.
 fn after(ms: u64, result: Result<Manifest, Error>) -> Fetching<'static> {
     Box::pin(async move {
         tokio::time::sleep(Duration::from_millis(ms)).await;
@@ -669,7 +644,6 @@ fn failed(kind: ErrorKind) -> Result<Manifest, Error> {
     Err(kind.into())
 }
 
-/// The race between `github` and `mirror` for an app at 1.0.0: what wins and how long it took.
 async fn race_of(github: Fetching<'static>, mirror: Fetching<'static>) -> (Result<(String, Source), ErrorKind>, Duration) {
     let start = tokio::time::Instant::now();
     let result = race(github, mirror, "1.0.0".parse().unwrap(), MIRROR_WAIT).await;
@@ -684,21 +658,16 @@ fn won(version: &str, source: Source) -> Result<(String, Source), ErrorKind> {
 async fn a_newer_release_wins_at_once_and_an_older_one_waits_briefly_for_the_other_source() {
     let never = || -> Fetching<'static> { Box::pin(std::future::pending()) };
     let ms = Duration::from_millis;
-    // A newer release does not wait for the other source.
     assert_eq!(race_of(after(10, found("1.1.0")), never()).await, (won("1.1.0", Source::Github), ms(10)));
     assert_eq!(race_of(never(), after(10, found("1.1.0"))).await, (won("1.1.0", Source::Mirror), ms(10)));
-    // No newer release: the other source gets the window and wins only with a higher version.
     assert_eq!(race_of(after(1000, found("1.1.0")), after(10, found("1.0.0"))).await, (won("1.1.0", Source::Github), ms(1000)));
     assert_eq!(race_of(after(10, found("1.0.0")), after(1000, found("0.9.0"))).await, (won("1.0.0", Source::Github), ms(1000)));
     assert_eq!(race_of(after(1000, found("1.0.0")), after(10, found("1.0.0"))).await, (won("1.0.0", Source::Mirror), ms(1000)));
     assert_eq!(race_of(after(10, found("1.0.0")), after(1000, failed(ErrorKind::SignatureInvalid))).await, (won("1.0.0", Source::Github), ms(1000)));
-    // The window closes before a late newer release.
     assert_eq!(race_of(after(10, found("0.9.0")), after(5000, found("1.1.0"))).await, (won("0.9.0", Source::Github), ms(10) + MIRROR_WAIT));
     assert_eq!(race_of(after(10, found("1.0.0")), never()).await, (won("1.0.0", Source::Github), ms(10) + MIRROR_WAIT));
-    // A failure waits for the other source without a window.
     assert_eq!(race_of(after(5000, found("1.0.0")), after(10, failed(ErrorKind::ServerStatus(404)))).await, (won("1.0.0", Source::Github), ms(5000)));
     assert_eq!(race_of(after(10, failed(ErrorKind::ServerStatus(502))), after(5000, found("0.9.0"))).await, (won("0.9.0", Source::Mirror), ms(5000)));
-    // Both failed: GitHub's error, whichever came first.
     let github = || failed(ErrorKind::ServerStatus(502));
     let mirror = || failed(ErrorKind::SignatureInvalid);
     assert_eq!(race_of(after(10, github()), after(20, mirror())).await.0, Err(ErrorKind::ServerStatus(502)));
@@ -728,7 +697,6 @@ async fn the_mirror_answers_when_github_fails_and_never_gets_the_token_or_the_ac
     }).await;
     let accelerator = serve("localhost", |_| Reply::Status(502)).await;
     let mirror_release = release.clone();
-    // A newer mirror manifest can cancel the GitHub request before it reaches the server.
     let mirror = serve_async("localhost", move |path| {
         let reply = mirror_release.mirror_reply(path);
         let mut github_seen = github_seen.clone();
@@ -746,7 +714,6 @@ async fn the_mirror_answers_when_github_fails_and_never_gets_the_token_or_the_ac
     assert!(accelerator.seen().iter().all(|seen| !seen.path.contains("monobox")), "{:?}", accelerator.seen());
     assert_eq!(official.authorizations(), [bearer()], "GitHub still gets the token");
 
-    // The mirror's copy of the asset, without the token, and GitHub's is not asked for.
     let dir = tempfile::tempdir().unwrap();
     let (progress, _) = watch::channel(Progress::default());
     let asset = release.asset(&official.origin);
@@ -769,7 +736,6 @@ async fn a_tampered_or_missing_mirror_falls_back_to_github_and_the_other_way_rou
     let (manifest, source) = updater.check(Channel::Stable, Network::default()).await.unwrap();
     assert_eq!((manifest.version.to_string(), source), ("1.2.0".to_owned(), Source::Github));
 
-    // The mirror first: its copy fails the hash, GitHub's is kept and nothing else is left.
     let dir = tempfile::tempdir().unwrap();
     let (progress, watched) = watch::channel(Progress::default());
     let asset = release.asset(&official.origin);
@@ -781,7 +747,6 @@ async fn a_tampered_or_missing_mirror_falls_back_to_github_and_the_other_way_rou
     assert!(official.seen().last().unwrap().path.ends_with("/asset/MonoBox-1.2.0-windows-x86_64.zip"));
     std::fs::remove_file(&file).unwrap();
 
-    // GitHub first: a missing asset there is taken from the mirror.
     let missing = serve("127.0.0.1", |_| Reply::Status(404)).await;
     let good_mirror = mirror(&release).await;
     let updater = mirrored_updater(&missing, &good_mirror, vec![signer.public()]);

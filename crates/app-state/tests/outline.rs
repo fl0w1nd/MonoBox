@@ -107,7 +107,6 @@ fn summary_counts_by_section() {
     assert_eq!(summary.inbounds, Some(len("inbounds", "inbounds")));
     assert_eq!(summary.route, Some(len("route", "rules")));
     assert_eq!(summary.dns, Some(len("dns", "rules")));
-    // log, http_clients, services, experimental.
     assert_eq!(summary.other, 4);
 
     let outline = schema.outline(r#"{"log": {}, "outbounds": [{"type": "direct", "tag": "d"}], "route": {"final": "d"}}"#).unwrap();

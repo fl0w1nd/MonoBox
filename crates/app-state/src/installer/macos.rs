@@ -62,11 +62,11 @@ fn run_as_admin(command: &str, prompt: &str) -> Result<String, Error> {
         .output()
         .map_err(|e| Error::Failed(format!("failed to run osascript: {e}")))?;
     if output.status.success() {
-        // AppleScript turns the output's line breaks into carriage returns.
+        // AppleScript's do shell script returns line breaks as carriage returns by default.
         return Ok(String::from_utf8_lossy(&output.stdout).replace('\r', "\n").trim().to_owned());
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
-    // "execution error: User canceled. (-128)"
+    // AppleScript reports a cancelled authorization dialog as error -128.
     if stderr.contains("(-128)") {
         return Err(Error::Cancelled);
     }
@@ -84,7 +84,6 @@ fn osascript_message(stderr: &str) -> String {
 }
 
 fn current_uid() -> u32 {
-    // SAFETY: getuid has no preconditions and cannot fail.
     unsafe { libc::getuid() }
 }
 
@@ -128,7 +127,6 @@ mod tests {
         assert_eq!(osascript_message("weird"), "weird");
     }
 
-    /// Runs the real dialog; cancel it to check the mapping.
     #[test]
     #[ignore]
     fn admin_dialog() {

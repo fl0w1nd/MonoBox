@@ -82,7 +82,6 @@ impl NetworkQuality {
     }
 
     pub(super) fn apply(&mut self, p: proto::NetworkQualityTestProgress) {
-        // A failure carries no figures: the last ones stay.
         if !p.error.is_empty() {
             self.error = Some(Error::other(p.error));
             return;
@@ -99,7 +98,6 @@ impl NetworkQuality {
         self.download_rpm = p.download_rpm.max(0) as u32;
         self.upload_rpm = p.upload_rpm.max(0) as u32;
         self.idle_latency_ms = p.idle_latency_ms.max(0) as u32;
-        // The final result has no elapsed time.
         if p.elapsed_ms > 0 {
             self.elapsed_ms = p.elapsed_ms as u64;
         }
@@ -201,7 +199,6 @@ impl Stun {
         if p.latency_ms > 0 {
             self.latency_ms = p.latency_ms as u32;
         }
-        // Zero is "not yet" until the final result says the NAT was examined.
         let examined = p.is_final && p.nat_type_supported;
         self.mapping = Nat::mapping(p.nat_mapping).or(examined.then_some(Nat::Unknown));
         self.filtering = Nat::filtering(p.nat_filtering).or(examined.then_some(Nat::Unknown));

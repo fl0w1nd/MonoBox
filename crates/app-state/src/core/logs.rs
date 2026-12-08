@@ -1,16 +1,13 @@
-//! The attached API streams all log levels regardless of `log.level` (which only filters console).
-
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;
 
 use core_client::proto;
 
-/// Matches the core's `defaultAttachedLogMaxLines`.
+// Matches sing-box's 3,000-line attached log buffer.
 pub const MAX_LINES: usize = 3000;
 
-/// Startup output lines (`crate::startup`) number below this, so one sequence orders what a
-/// process wrote while starting before its log.
+// This range starts above the startup output, whose sequence numbers count up from zero.
 pub const LOG_FIRST_SEQ: u64 = 1 << 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -38,7 +35,6 @@ impl Level {
         }
     }
 
-    /// The label sing-box writes before a message.
     pub fn from_label(label: &str) -> Option<Self> {
         Some(match label {
             "TRACE" => Self::Trace,
@@ -82,7 +78,6 @@ pub struct Line {
     pub text: Arc<str>,
     pub conn: Option<Conn>,
     pub tag: Option<Range<usize>>,
-    /// xterm 256-color spans within `text`.
     pub colors: Vec<(Range<usize>, u8)>,
 }
 
@@ -109,9 +104,6 @@ impl Line {
         Self { seq, level, elapsed, text, conn, tag, colors }
     }
 
-    /// A line the core wrote to stdout or stderr: `INFO[0012] message` (the runtime config drops
-    /// `log.timestamp`). A line without a label continues the one before it, as a Go crash report
-    /// does after its header.
     pub fn parse_output(seq: u64, raw: &str, previous: Option<Level>) -> Self {
         if raw.starts_with("panic: ") || raw.starts_with("fatal error: ") {
             return Self::parse(seq, Level::Fatal, raw);
@@ -151,16 +143,12 @@ impl Line {
 #[derive(Debug, Clone, Default)]
 pub struct Logs {
     pub session: Option<super::SessionId>,
-    /// `Status.invocation_id` of the session's process.
     pub invocation_id: Option<u64>,
-    /// `Status.spawn_time_ms` of the session's process: what the lines' elapsed time counts from.
     pub spawn_time_ms: Option<i64>,
-    /// Cleared from the GUI in this session; the startup output is cleared with it.
     pub cleared: bool,
     lines: VecDeque<Arc<Line>>,
     next_seq: u64,
     pub version: u64,
-    /// Bumped on reset/clear/new core so views rebuild instead of appending.
     pub epoch: u64,
     pub configured_level: Option<Level>,
 }
@@ -185,9 +173,8 @@ impl Logs {
         self.version += 1;
     }
 
-    /// The core's `ClearLogs` sends a reset down the log stream, which removes the lines; clearing
-    /// them here too would also remove lines that arrived after that reset.
-    pub fn clear(&mut self) -> bool {
+    // The log stream's reset and subsequent lines can arrive before the ClearLogs reply.
+    pub fn mark_cleared(&mut self) -> bool {
         if self.cleared {
             return false;
         }
@@ -245,7 +232,6 @@ impl Query {
     }
 }
 
-/// Case folding that keeps each character one character, so positions carry over.
 fn fold(c: char) -> char {
     if c.is_ascii() { c.to_ascii_lowercase() } else { c.to_lowercase().next().unwrap_or(c) }
 }
@@ -407,7 +393,6 @@ mod tests {
         assert_eq!(got, [(seq(0), Level::Info, "kept 1", None), (seq(1), Level::Warn, "kept 2", None), (seq(2), Level::Fatal, "boom", Some(3))]);
         let epoch = logs.epoch;
 
-        // Cleared by the core: an empty reset.
         logs.apply(log(true, &[]));
         assert!(logs.lines().is_empty());
         assert_eq!(logs.epoch, epoch + 1);
@@ -423,18 +408,16 @@ mod tests {
     fn clearing_hides_the_startup_output_and_leaves_lines_to_the_cores_reset() {
         let mut logs = Logs::default();
         logs.apply(log(true, &[(proto::LogLevel::Info, "old")]));
-        // The core's reset and a line after it can arrive before the clear's reply.
         logs.apply(log(true, &[]));
         logs.apply(log(false, &[(proto::LogLevel::Info, "new")]));
-        assert!(logs.clear());
+        assert!(logs.mark_cleared());
         assert!(logs.cleared);
         assert_eq!(logs.lines().iter().map(|l| &*l.text).collect::<Vec<_>>(), ["new"]);
-        assert!(!logs.clear());
+        assert!(!logs.mark_cleared());
     }
 
     #[test]
     fn parses_the_cores_line() {
-        // As the platform formatter writes it, colors on.
         let raw = "\x1b[36mINFO\x1b[0m[0012] [\x1b[38;5;123m3141592\x1b[0m 5ms] inbound/mixed[mixed-in]: inbound connection from 127.0.0.1:52341";
         let line = Line::parse(7, Level::Info, raw);
         assert_eq!(line.elapsed, Some(12));
@@ -444,12 +427,10 @@ mod tests {
         assert_eq!(line.color_at(conn.id_range.start), Some(123));
         assert_eq!(&line.text[line.tag.clone().unwrap()], "inbound/mixed[mixed-in]");
 
-        // A tag with spaces in its brackets, no connection.
         let line = Line::parse(0, Level::Warn, "WARN[0000] outbound/vless[香港 01]: dial failed: timeout");
         assert_eq!(line.conn, None);
         assert_eq!(&line.text[line.tag.clone().unwrap()], "outbound/vless[香港 01]");
 
-        // No tag: a colon without a name before it, or none at all.
         for text in ["sing-box started (0.12s)", "open config: no such file", "[not a conn] x: y"] {
             let line = Line::parse(0, Level::Info, &format!("INFO[0000] {text}"));
             assert_eq!((&*line.text, line.tag.clone(), line.conn.clone()), (text, None, None), "{text}");
@@ -457,7 +438,6 @@ mod tests {
         assert_eq!(&*Line::parse(0, Level::Info, "router: updated").text, "router: updated");
         assert_eq!(Line::parse(0, Level::Info, "router: updated").tag, Some(0..6));
 
-        // Copied with its clock time.
         let line = Line::parse(0, Level::Warn, "WARN[0002] router: x");
         assert_eq!(line.to_plain(None), "+2s WARN  router: x");
         assert_eq!(line.time_ms(Some(1_000)), Some(3_000));

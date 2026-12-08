@@ -12,7 +12,6 @@ const EXPIRY_NOTICE: i64 = 30 * 86_400_000;
 pub struct Tailscale {
     pub session: Option<super::SessionId>,
     pub endpoints: Vec<Endpoint>,
-    /// `None` when the core does not support forcing DERP relay.
     pub force_relay: Option<bool>,
     pub outgoing_transfers: Vec<OutgoingTransfer>,
 }

@@ -4,9 +4,7 @@ use serde::{Deserialize, Serialize};
 pub struct SubscriptionInfo {
     pub upload: u64,
     pub download: u64,
-    /// 0 when unknown.
     pub quota_bytes: u64,
-    /// Unix ms; None when it does not expire or is unknown.
     pub expire_time_ms: Option<i64>,
 }
 
@@ -29,7 +27,6 @@ impl SubscriptionInfo {
             .then_some(subscription)
     }
 
-    /// Matches the core's `subscription-userinfo` header parser.
     pub fn from_userinfo(value: &str) -> Option<Self> {
         const KEYS: [&str; 4] = ["upload", "download", "total", "expire"];
         let lower = value.to_ascii_lowercase();

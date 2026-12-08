@@ -16,7 +16,6 @@ impl ProfileId {
         let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes).expect("system randomness");
         let bits = u128::from_be_bytes(bytes);
-        // Version 4 in bits 76..80, RFC 4122 variant in bits 62..64.
         Self((bits & !(0xf << 76) & !(0b11 << 62)) | (0x4 << 76) | (0b10 << 62))
     }
 
@@ -84,7 +83,6 @@ pub const DEFAULT_ID: ProfileId = ProfileId(0);
 pub const MIN_INTERVAL_MINUTES: u32 = 15;
 pub const DEFAULT_INTERVAL_MINUTES: u32 = 60;
 
-/// Resolves via DHCP DNS (`local`), not system DNS, which points at tun while tun is on.
 pub const DEFAULT_CONFIG: &str = r#"{
   "log": { "level": "info" },
   "dns": { "servers": [{ "type": "dhcp", "tag": "dhcp" }] },
@@ -186,11 +184,9 @@ impl Default for Settings {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedSettings {
     pub settings: Settings,
-    /// Field paths (e.g. `overrides.tun.dns_mode`) that fell back to defaults on parse failure.
     pub defaulted: Vec<String>,
 }
 
-/// Parses settings field by field so individual bad values fall back to defaults.
 mod lenient {
     use serde::de::DeserializeOwned;
     use serde_json::{Map, Value};
@@ -313,7 +309,6 @@ pub enum Source {
 pub struct Remote {
     pub url: String,
     pub auto_update: bool,
-    /// Minutes between automatic updates; 0 means [`DEFAULT_INTERVAL_MINUTES`].
     #[serde(default)]
     pub interval_minutes: u32,
     pub last_updated: i64,
@@ -333,7 +328,6 @@ impl Remote {
         }
     }
 
-    /// Backs off by one interval after `last_failure_ms` so a broken URL is not retried every minute.
     pub fn due(&self, now_ms: i64, last_failure_ms: Option<i64>) -> bool {
         self.next_update(last_failure_ms).is_some_and(|at| now_ms >= at)
     }
@@ -458,7 +452,7 @@ impl Profiles {
         let id = ProfileId::random();
         let path = self.content_path(id);
         if let Err(error) = replace(&path, content.as_bytes()) {
-            // Not synced, a crash could take it back from under the index: it goes.
+            // A crash can lose a newly written profile whose parent directory was not synced.
             if matches!(error, SaveError::Unsynced { .. }) {
                 let _ = std::fs::remove_file(&path);
             }
@@ -511,13 +505,12 @@ impl Profiles {
             }
             (Source::Remote(old), Source::Local) => (Source::Remote(old.clone()), None),
         };
-        // The new URL's content goes in with the index, or not at all.
         let path = self.content_path(id);
         let replaced = match download {
             Some(content) => {
                 let old = std::fs::read(&path).map_err(io(&path))?;
                 if let Err(error) = replace(&path, content.as_bytes()) {
-                    // Not synced, a crash could pair the new URL with the old content.
+                    // After a crash, unsynced content can revert while a synced index retains the new URL.
                     if matches!(error, SaveError::Unsynced { .. }) {
                         let _ = write_atomic(&path, &old);
                     }
@@ -601,7 +594,7 @@ impl Profiles {
         let entry = self.index.profiles.remove(at);
         match replace(&self.index_path(), &self.index_bytes()) {
             Ok(()) => {}
-            // Removed, but a crash could bring back an index that lists it: its content stays.
+            // A crash can restore the old index while its directory entry is unsynced.
             Err(error @ SaveError::Unsynced { .. }) => {
                 tracing::warn!(%error, "profile index written; the removed profile's content kept");
                 return Ok(());
@@ -636,7 +629,6 @@ impl Profiles {
         Ok(crate::helper::RunConfig { config_json, overrides: settings.overrides.clone(), profile_id })
     }
 
-    /// Leaves unreadable or non-object `settings.json` untouched and returns an error.
     pub fn settings(&self) -> Result<LoadedSettings, Error> {
         let path = self.settings_path();
         let bytes = match std::fs::read(&path) {
@@ -805,7 +797,6 @@ pub fn tun_address(tun: &TunOverrides, family: Family) -> Option<&str> {
     tun.address.iter().map(String::as_str).find(|prefix| prefix_family(prefix) == Some(family))
 }
 
-/// Returns false if `text` is invalid for `family` or would leave no address.
 pub fn set_tun_address(tun: &mut TunOverrides, family: Family, text: &str) -> bool {
     let text = text.trim();
     if !text.is_empty() && prefix_family(text) != Some(family) {
@@ -822,7 +813,6 @@ pub fn set_tun_address(tun: &mut TunOverrides, family: Family, text: &str) -> bo
     true
 }
 
-/// Logs rather than failing on `SaveError::Unsynced`, since readers already see the new file.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     match replace(path, bytes) {
         Ok(()) => Ok(()),
@@ -914,7 +904,6 @@ mod tests {
         let file = data.path().join("over.json");
         std::fs::write(&file, &over).unwrap();
         assert!(matches!(read_import(&file), Err(Error::TooLarge)));
-        // The limit falls inside a character.
         std::fs::write(&file, format!("{fits}é")).unwrap();
         assert!(matches!(read_import(&file), Err(Error::TooLarge)));
         assert_eq!(profiles.read(id).unwrap(), fits);
@@ -1013,12 +1002,9 @@ mod tests {
         let mut profiles = Profiles::open(data.path()).unwrap();
         let (a, b, c) = (profiles.create("a", Source::Local, &c("{}")).unwrap(), profiles.create("b", Source::Local, &c("{}")).unwrap(), profiles.create("c", Source::Local, &c("{}")).unwrap());
         let selected_b = Settings { selected_profile_id: Some(b), ..Settings::default() };
-        // a runs while b, selected, is checked.
         let in_use = |id, running, on_its_way| profiles.in_use(id, &selected_b, running, on_its_way);
         assert_eq!([a, b, c].map(|id| in_use(id, Some(a), true)), [true, true, false]);
-        // b runs.
         assert_eq!([a, b, c].map(|id| in_use(id, Some(b), true)), [false, true, false]);
-        // Stopped or failed: no process, nothing on its way.
         assert_eq!([a, b, c].map(|id| in_use(id, None, false)), [false, false, false]);
     }
 
@@ -1029,7 +1015,6 @@ mod tests {
         let id = profiles.create("a", Source::Local, &c("{}")).unwrap();
         let settings = Settings { selected_profile_id: Some(id), ..Settings::default() };
         assert_eq!(profiles.run_config(&settings).unwrap().config_json, "{}");
-        // Edited by another program.
         std::fs::write(profiles.content_path(id), r#"{"log": {}}"#).unwrap();
         let run = profiles.run_config(&settings).unwrap();
         assert_eq!((run.config_json.as_str(), &run.overrides, run.profile_id), (r#"{"log": {}}"#, &settings.overrides, id));
@@ -1080,7 +1065,6 @@ mod tests {
         profiles.remove(home2).unwrap();
         assert!(matches!(profiles.read(home2), Err(Error::NotFound(_))));
         assert!(!profiles.content_path(home2).exists());
-        // Survives a reopen.
         assert_eq!(names(&Profiles::open(data.path()).unwrap()), [DEFAULT, "home"]);
     }
 
@@ -1088,7 +1072,6 @@ mod tests {
     fn imports_and_copies_check_what_they_read() {
         let (src, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let mut profiles = Profiles::open(data.path()).unwrap();
-        // An import reports a parse error as such, where a download says it is not a profile.
         let list = write(src.path(), "list.json", "[]");
         assert!(matches!(read_import(&list), Err(Error::Invalid(_))));
         assert_eq!(Checked::content("[]".into()).unwrap_err().kind(), &crate::ErrorKind::NotAProfile);
@@ -1097,7 +1080,6 @@ mod tests {
         let [blank, given] = [Some(" "), Some("given")].map(|name| profiles.import(&file, name).unwrap());
         assert_eq!([profiles.get(blank).unwrap().name, profiles.get(given).unwrap().name], ["named", "given"]);
 
-        // A copy reads the file again: content broken on disk is not copied.
         std::fs::write(profiles.content_path(given), "{").unwrap();
         assert!(matches!(profiles.duplicate(given), Err(Error::Invalid(_))));
         assert_eq!(names(&profiles), [DEFAULT, "named", "given"]);
@@ -1115,7 +1097,6 @@ mod tests {
         assert!(matches!(profiles.write(DEFAULT_ID, &c("{}")), Err(Error::BuiltIn)));
         assert!(matches!(profiles.edit(DEFAULT_ID, "x", Source::Local, None), Err(Error::BuiltIn)));
 
-        // Its name is never given away, and it can be copied.
         let copy = profiles.create(DEFAULT, Source::Local, &c("{}")).unwrap();
         assert_eq!(profiles.get(copy).unwrap().name, format!("{DEFAULT} 2"));
         let dup = profiles.duplicate(DEFAULT_ID).unwrap();
@@ -1136,9 +1117,7 @@ mod tests {
 
         assert!(matches!(profiles.edit(a, "  ", Source::Local, None), Err(Error::EmptyName)));
         assert_eq!(profiles.edit(a, "b", Source::Local, None).unwrap(), "b 2");
-        // Keeping its own name is not a clash.
         assert_eq!(profiles.edit(a, "b 2", Source::Local, None).unwrap(), "b 2");
-        // A local profile stays local.
         profiles.edit(a, "b 2", Source::Remote(Remote::new("https://x", true, 0, 0)), None).unwrap();
         assert_eq!(profiles.get(a).unwrap().source, Source::Local);
 
@@ -1149,7 +1128,6 @@ mod tests {
         assert!(matches!(profiles.store_download(a, &c("{}")), Err(Error::NotRemote)));
         profiles.record_download(b, used(10), 1_000).unwrap();
         assert_eq!(profiles.get(b).unwrap().remote().unwrap().subscription, used(10));
-        // A download without the header drops the previous report.
         profiles.record_download(b, None, 1_500).unwrap();
         assert_eq!(profiles.get(b).unwrap().remote().unwrap().subscription, None);
         profiles.record_download(b, used(20), 2_000).unwrap();
@@ -1158,7 +1136,6 @@ mod tests {
         assert_eq!(profiles.get(b).unwrap().remote().unwrap().subscription, used(20));
         assert!(matches!(profiles.write(b, &c("{}")), Err(Error::NotLocal)));
 
-        // Same URL keeps the content and update time; a new URL only comes with its content.
         profiles.edit(b, "b", Source::Remote(Remote::new("https://example.com/sub", false, 30, 9_000)), None).unwrap();
         let r = profiles.get(b).unwrap().remote().cloned().unwrap();
         assert_eq!((r.auto_update, r.interval_minutes, r.last_updated, r.subscription.clone()), (false, 30, 2_000, used(20)));
@@ -1181,10 +1158,8 @@ mod tests {
         assert_eq!(names(&profiles), [DEFAULT, "a", "c", "b"]);
         profiles.reorder_profile(a, ReorderPosition::After(b)).unwrap();
         assert_eq!(names(&profiles), [DEFAULT, "c", "b", "a"]);
-        // Past one in between, as when the selected one is not listed.
         profiles.reorder_profile(a, ReorderPosition::Before(c)).unwrap();
         assert_eq!(names(&profiles), [DEFAULT, "a", "c", "b"]);
-        // Before or after the built-in one: first after it.
         profiles.reorder_profile(b, ReorderPosition::Before(DEFAULT_ID)).unwrap();
         assert_eq!(names(&profiles), [DEFAULT, "b", "a", "c"]);
         profiles.reorder_profile(c, ReorderPosition::After(DEFAULT_ID)).unwrap();
@@ -1303,8 +1278,6 @@ mod tests {
         let contents = || std::fs::read_dir(data.path().join("profiles")).unwrap().count();
         let before = contents();
 
-        // Windows: another process holds the file, so replacing it fails. Elsewhere: the temporary
-        // file cannot be created.
         #[cfg(windows)]
         let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 0).open(profiles.index_path()).unwrap();
         #[cfg(not(windows))]
@@ -1318,8 +1291,6 @@ mod tests {
         assert_eq!(names(&Profiles::open(data.path()).unwrap()), [DEFAULT, "a", "b", "c"]);
     }
 
-    /// An index saved where the directory cannot be synced afterwards is what the list shows, and
-    /// the content it points to stays.
     #[cfg(unix)]
     #[test]
     fn an_index_saved_but_not_synced_is_kept() {
@@ -1328,8 +1299,9 @@ mod tests {
         let mut profiles = Profiles::open(data.path()).unwrap();
         let a = profiles.create("a", Source::Local, &c("{}")).unwrap();
         std::fs::set_permissions(data.path(), std::fs::Permissions::from_mode(0o300)).unwrap();
+        // Privileged processes can open this directory despite its mode bits.
         if std::fs::File::open(data.path()).is_ok() {
-            return; // root reads it anyway
+            return;
         }
         let created = profiles.create("b", Source::Local, &c("{}"));
         let copied = profiles.duplicate(a);
@@ -1341,8 +1313,6 @@ mod tests {
         assert_eq!((reopened.read(b).unwrap(), reopened.read(copy).unwrap()), ("{}".to_owned(), "{}".to_owned()));
     }
 
-    /// Content an index is to point to must be synced first; an index that drops a profile but is
-    /// not synced keeps its content.
     #[cfg(unix)]
     #[test]
     fn content_the_index_depends_on_is_synced_first() {
@@ -1360,7 +1330,7 @@ mod tests {
         let files = || std::fs::read_dir(&contents).unwrap().count();
 
         if !unreadable(&contents) {
-            return; // root reads it anyway
+            return;
         }
         let created = profiles.create("new", Source::Local, &c("{}"));
         let edited = profiles.edit(remote, "r", Source::Remote(Remote::new("https://b", true, 0, 0)), Some(&c(r#"{"log":{}}"#)));
@@ -1385,8 +1355,6 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(data.path()).unwrap();
         let saved = profiles.update_settings(&Settings::default(), |s| s.events_seen = 1).unwrap().unwrap();
-        // Windows: another process holds the file, so replacing it fails. Elsewhere: the temporary
-        // file cannot be created.
         #[cfg(windows)]
         let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 0).open(profiles.settings_path()).unwrap();
         #[cfg(not(windows))]
@@ -1427,7 +1395,6 @@ mod tests {
             assert!(matches!(profiles.settings(), Err(Error::MalformedSettings { .. })), "{text}");
             assert_eq!(std::fs::read(profiles.settings_path()).unwrap(), text.as_bytes());
         }
-        // Named with the file and the parser's words.
         write(data.path(), "settings.json", "{broken");
         let error = profiles.settings().unwrap_err();
         let text = error.to_string();
@@ -1443,7 +1410,6 @@ mod tests {
         assert!(matches!(profiles.settings(), Err(Error::Io { ref path, .. }) if *path == profiles.settings_path()));
         assert!(profiles.settings_path().is_dir());
 
-        // A file the user cannot read; skipped where permissions do not stop reading (root).
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1538,7 +1504,6 @@ mod tests {
         assert_eq!(overrides.api, ApiOverrides { port: 9091, secret: "kept".into(), ..Default::default() });
         assert_eq!(overrides.tun, TunOverrides { address: vec!["10.0.0.1/30".into()], strict_route: false, ..Default::default() });
 
-        // A nested value that is not an object takes its default whole.
         write(data.path(), "settings.json", r#"{"overrides": {"proxy_port": 2080, "api": {"secret": "kept"}, "tun": [1]}}"#);
         let loaded = profiles.settings().unwrap();
         assert_eq!(loaded.defaulted, ["overrides.tun"]);
@@ -1572,7 +1537,6 @@ mod tests {
         );
         assert_eq!(loaded.settings, Settings { tray_selection: false, ..Settings::default() });
 
-        // Each one alone: the others keep their values.
         let text = r#"{"update_channel": "beta", "github_proxy": "https://user:pw@ghfast.top", "github_token": "ghp_ok", "send_token_to_github_proxy": true}"#;
         write(data.path(), "settings.json", text);
         let loaded = profiles.settings().unwrap();
@@ -1587,7 +1551,6 @@ mod tests {
     fn settings_written_by_this_version_read_back_whole() {
         let data = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(data.path()).unwrap();
-        // Every field set away from its default, as `update_settings` writes it.
         let text = r#"{
   "selected_profile_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
   "overrides": {
@@ -1628,7 +1591,6 @@ mod tests {
         write(data.path(), "settings.json", text);
         let loaded = profiles.settings().unwrap();
         assert_eq!(loaded.defaulted, Vec::<String>::new());
-        // Each field is read: written back, it is the same document.
         let sample: serde_json::Value = serde_json::from_str(text).unwrap();
         assert_eq!(serde_json::to_value(&loaded.settings).unwrap(), sample);
         assert_eq!(loaded.settings, serde_json::from_str::<Settings>(text).unwrap());

@@ -27,8 +27,6 @@ pub fn log_dir() -> PathBuf {
     return home().join("Library/Logs/monobox");
 }
 
-/// `MONOBOX_SANDBOX`: settings the GUI itself writes to the system (system proxy, login item,
-/// Explorer verb) are kept in memory or skipped.
 pub fn sandboxed() -> bool {
     std::env::var_os("MONOBOX_SANDBOX").is_some_and(|v| !v.is_empty() && v != "0")
 }
@@ -42,8 +40,6 @@ fn known(var: &str, under_home: &str) -> PathBuf {
     std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| home().join(under_home))
 }
 
-/// Where updates are downloaded before installing. Not the temporary folder: macOS removes files
-/// there after a few days, while a downloaded update may wait longer.
 pub fn update_dir() -> PathBuf {
     #[cfg(windows)]
     return known("LOCALAPPDATA", r"AppData\Local").join(r"monobox\update");
@@ -56,8 +52,6 @@ pub fn downloads() -> PathBuf {
     if downloads.is_dir() { downloads } else { home() }
 }
 
-/// A new, empty folder for a received file opened with its app: under
-/// `<temp>/monobox-taildrop`, which the first call of each run clears.
 pub fn create_taildrop_temp_dir() -> std::io::Result<PathBuf> {
     static CLEARED: std::sync::Once = std::sync::Once::new();
     let root = std::env::temp_dir().join("monobox-taildrop");
@@ -67,7 +61,6 @@ pub fn create_taildrop_temp_dir() -> std::io::Result<PathBuf> {
     fresh_dir(&root, "")
 }
 
-/// A new, empty folder `<prefix><random hex>` in `root`.
 pub(crate) fn fresh_dir(root: &Path, prefix: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(root)?;
     loop {
@@ -184,7 +177,6 @@ mod tests {
         let vm = address("vnic0", "10.211.55.2");
         let tun = address("utun4", "10.200.0.1");
         let tunnel = ["10.200.0.1/8".to_owned(), "fdfe:dcba:9876::1/126".to_owned()];
-        // Inside the tunnel's prefix, yet another interface's.
         assert_eq!(lan_addresses(&[wifi.clone(), tun.clone(), vm.clone()], &tunnel), [wifi.clone(), vm.clone()]);
         assert_eq!(lan_addresses(&[wifi.clone(), tun.clone()], &[]), [wifi, tun]);
     }

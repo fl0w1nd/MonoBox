@@ -25,12 +25,10 @@ pub enum Connection {
     Connecting,
     EndpointMissing,
     Unreachable(String),
-    /// helperd is not the helper or does not run the core the GUI ships.
     Mismatch,
     Connected { status: Box<proto::Status> },
 }
 
-/// What helperd's `Info` must report before the GUI opens a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Requirement {
     pub helper_sha256: String,
@@ -86,7 +84,6 @@ pub fn status_line(connection: &Connection) -> (&'static str, Health) {
             CoreState::Stopping => ("停止中…", Health::Idle),
             CoreState::Stopped => ("未运行", Health::Idle),
         },
-        // Only for a moment after launch.
         Connection::Connecting => ("未运行", Health::Idle),
     }
 }
@@ -106,7 +103,6 @@ enum Command {
     StopCore {
         #[cfg(windows)]
         local_proxy: crate::system_proxy::LocalProxy,
-        /// Ends the writer loop (and Windows proxy task) once StopCore succeeds.
         quit: bool,
         reply: oneshot::Sender<Result<(), Error>>,
     },
@@ -126,7 +122,6 @@ pub struct Helper {
 }
 
 impl Helper {
-    /// With `bundle`, opens a session only with a helperd that meets its requirement.
     pub fn spawn(runtime: &Handle, endpoint: PathBuf, bundle: Option<BundleCheck>) -> Self {
         let (connection_tx, connection) = watch::channel(Connection::Connecting);
         let (client_tx, client) = watch::channel(None);
@@ -216,7 +211,6 @@ impl Helper {
         })
     }
 
-    /// Stops the core for quitting; nothing more is sent once it succeeds.
     pub fn stop_core(&self) -> impl Future<Output = Result<(), Error>> + 'static {
         self.command(|reply| Command::StopCore {
             #[cfg(windows)]
@@ -238,7 +232,7 @@ impl Helper {
     }
 
     pub fn running_config(&self) -> impl Future<Output = Result<proto::RunningConfig, Error>> + 'static {
-        // A profile and its rewrite in pretty JSON, past tonic's 4 MiB default.
+        // Tonic's default receive limit is 4 MiB.
         let client = self.client.borrow().clone();
         let task = self.runtime.spawn(async move {
             let client = client.ok_or_else(not_connected)?;
@@ -306,7 +300,6 @@ async fn connect_loop(endpoint: PathBuf, bundle: Option<BundleCheck>, connection
             {
                 return Ok(mismatch);
             }
-            // Held for as long as this connection: helperd starts the core only while a GUI session is open.
             let _session = client.open_gui_session(Empty {}).await.map_err(|s| s.message().to_owned())?.into_inner();
             let mut statuses = client.watch_status(Empty {}).await.map_err(|s| s.message().to_owned())?.into_inner();
             tracing::info!(pid = info.pid, "connected to helperd");
@@ -395,7 +388,6 @@ async fn write(client: Option<Client>, command: Command) -> bool {
             let result = async {
                 let mut client = client.ok_or_else(not_connected)?;
                 let stopped = client.stop_core(Empty {}).await.map_err(rpc)?.into_inner();
-                // Each setting not put back also stays open in the event record.
                 if let Some(not_restored) = stopped.not_restored.into_iter().next() {
                     let kind = match not_restored.setting() {
                         proto::SystemSetting::SystemDns => ErrorKind::SystemDnsNotRestored,
@@ -426,8 +418,6 @@ fn latest<T>(state: &mut Option<T>, next: Option<T>) {
     *state = next;
 }
 
-/// Folds a helperd stream into `state` while connected; `None` when the stream ends or the
-/// connection changes.
 async fn follow<T, S, F, Fut>(mut client: watch::Receiver<Option<Client>>, state: watch::Sender<S>, open: F, fold: fn(&mut S, Option<T>))
 where
     F: Fn(Client) -> Fut,

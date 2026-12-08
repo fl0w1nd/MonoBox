@@ -16,12 +16,10 @@ pub struct Key(HKEY);
 
 impl Drop for Key {
     fn drop(&mut self) {
-        // SAFETY: the handle came from RegCreateKeyExW and is closed once.
         unsafe { RegCloseKey(self.0) };
     }
 }
 
-/// Opens or creates `path` under `HKEY_CURRENT_USER` for writing.
 pub fn create(path: &str) -> io::Result<Key> {
     let path = wide(path);
     let mut key = null_mut();
@@ -30,14 +28,13 @@ pub fn create(path: &str) -> io::Result<Key> {
     Ok(Key(key))
 }
 
-/// An empty `name` is the key's default value.
+// A null or empty registry value name selects the key's unnamed value.
 pub fn set_string(key: &Key, name: &str, value: &str) -> io::Result<()> {
     let (name, value) = (wide(name), wide(value));
     // SAFETY: both buffers are NUL-terminated and `value` holds the given number of bytes.
     check(unsafe { RegSetValueExW(key.0, name.as_ptr(), 0, REG_SZ, value.as_ptr().cast(), (value.len() * 2) as u32) })
 }
 
-/// `None` when the key or the value does not exist.
 fn read(root: HKEY, path: &str, name: &str, flags: REG_ROUTINE_FLAGS) -> io::Result<Option<Vec<u8>>> {
     let (path, name) = (wide(path), wide(name));
     let mut buffer = vec![0u8; 512];
@@ -57,12 +54,11 @@ fn read(root: HKEY, path: &str, name: &str, flags: REG_ROUTINE_FLAGS) -> io::Res
     }
 }
 
-/// An empty `name` is the key's default value.
 pub fn read_string(path: &str, name: &str) -> io::Result<Option<String>> {
     string(read(HKEY_CURRENT_USER, path, name, RRF_RT_REG_SZ)?)
 }
 
-/// Reads `HKEY_LOCAL_MACHINE` in its 64-bit view, where 64-bit installers write.
+// A 32-bit process normally reads the 32-bit view of this registry key.
 pub fn read_machine_string(path: &str, name: &str) -> io::Result<Option<String>> {
     string(read(HKEY_LOCAL_MACHINE, path, name, RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY)?)
 }
@@ -78,7 +74,6 @@ pub fn read_binary(path: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
     read(HKEY_CURRENT_USER, path, name, RRF_RT_REG_BINARY)
 }
 
-/// Returns whether the value existed.
 pub fn delete_value(path: &str, name: &str) -> io::Result<bool> {
     let (path, name) = (wide(path), wide(name));
     // SAFETY: path and name are NUL-terminated.
@@ -88,7 +83,6 @@ pub fn delete_value(path: &str, name: &str) -> io::Result<bool> {
     }
 }
 
-/// Returns whether the key existed.
 pub fn delete_tree(path: &str) -> io::Result<bool> {
     let path = wide(path);
     // SAFETY: path is NUL-terminated.

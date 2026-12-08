@@ -1,6 +1,3 @@
-//! The verb under `HKCU\Software\Classes\*\shell`. Its key name differs from the Tailscale
-//! client's `Taildrop`, which the current user's classes would otherwise merge with.
-
 use std::io;
 use std::path::Path;
 use std::ptr::null;
@@ -32,7 +29,6 @@ fn write(path: &str, exe: &Path) -> io::Result<()> {
     let verb = create(path)?;
     set_string(&verb, "", VERB)?;
     set_string(&verb, "Icon", &format!("{},0", exe.display()))?;
-    // One process per selected file.
     set_string(&verb, "MultiSelectModel", "Player")?;
     set_string(&create(&format!(r"{path}\command"))?, "", &command(exe))
 }
@@ -60,7 +56,6 @@ mod tests {
         assert!(delete_tree(&path).unwrap());
         assert_eq!(read(&path).unwrap(), None);
         assert!(!delete_tree(&path).unwrap());
-        // A key left without its command is removed too.
         drop(create(&path).unwrap());
         assert_eq!(read(&path).unwrap(), None);
         assert!(delete_tree(&path).unwrap());

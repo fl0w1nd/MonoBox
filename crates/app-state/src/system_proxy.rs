@@ -79,14 +79,12 @@ impl LocalProxy {
                     changed
                 });
             };
-            // Who asked for the end, if anyone.
             let reply: Option<oneshot::Sender<Result<(), Error>>> = 'run: {
                 if connection.has_changed().is_err() {
                     break 'run None;
                 }
                 let mut cover = tokio::time::interval_at(Instant::now() + RECONCILE_INTERVAL, RECONCILE_INTERVAL);
                 cover.set_missed_tick_behavior(MissedTickBehavior::Delay);
-                // The last invocation a restore was asked for, on this connection.
                 let mut stopped: Option<u64> = None;
                 loop {
                     if connection.has_changed().is_err() {
@@ -101,15 +99,12 @@ impl LocalProxy {
                         stopped = None;
                     }
                     if let Some(mut status) = status {
-                        // Invocation IDs grow within one helperd run, which outlasts the connection.
                         if stopped.is_some_and(|stopped| status.invocation_id <= stopped) {
                             status.state = CoreState::Stopped;
                         }
                         setting.reconcile(&status);
                     }
                     publish();
-                    // Each branch other than a request only wakes the loop; its top acts on the
-                    // latest connection, after checking that it has not ended.
                     tokio::select! {
                         biased;
                         request = requested.recv() => match request {
@@ -295,7 +290,6 @@ mod tests {
         }
     }
 
-    /// Fails writes while `failing`; counts reads.
     #[derive(Clone)]
     struct FailingStore {
         store: Store,
@@ -380,7 +374,6 @@ mod tests {
         assert_eq!(local.restore(1).await.unwrap_err().kind(), &ErrorKind::SystemProxyNotRestored);
         failing.store(false, Ordering::SeqCst);
 
-        // A status of the stopped core still queued restores instead of applying.
         connection_tx.send_replace(connected(proto::CoreState::Running, 1));
         tokio::time::timeout(Duration::from_secs(2), async {
             while path.exists() {
@@ -392,7 +385,6 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(*store.0.lock().unwrap(), original);
 
-        // Still following the core: a new one is applied, and its stop restored.
         let Connection::Connected { mut status } = connected(proto::CoreState::Running, 2) else { unreachable!() };
         status.overrides.as_mut().unwrap().proxy_port = 3080;
         connection_tx.send_replace(Connection::Connected { status });
@@ -407,7 +399,6 @@ mod tests {
         settled(&mut state, false).await;
         assert_eq!(*store.0.lock().unwrap(), original);
 
-        // Another helperd run counts invocations from 1 again.
         connection_tx.send_replace(connected(proto::CoreState::Running, 2));
         settled(&mut state, true).await;
         connection_tx.send_replace(Connection::Unreachable("the status stream ended".into()));
@@ -441,8 +432,6 @@ mod tests {
         local.restore(1).await.unwrap();
     }
 
-    /// Ends without writing on `leave`, once `LocalProxy` is dropped, or once the connection is
-    /// dropped, even with a status still unread; the events are closed each time.
     #[tokio::test]
     async fn ended_without_restore_leaves_the_proxy() {
         for end in ["leave", "drop", "disconnect"] {
@@ -479,7 +468,6 @@ mod tests {
         }
     }
 
-    /// The system proxy operations failing now.
     fn failing_in(entries: &[Event]) -> Vec<Operation> {
         entries
             .iter()
@@ -534,7 +522,6 @@ mod tests {
         let changed_by_another_program = || {
             store.0.lock().unwrap().insert("server".into(), json!("other:80"));
         };
-        // What a previous run left, changed since by another program.
         Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)).enable(&ProxySpec { port: 2080 }).unwrap();
         changed_by_another_program();
         let record = EventLog::open(dir.path().join("events.json"), None);
@@ -575,8 +562,6 @@ mod tests {
         assert!(!path.exists());
     }
 
-    /// The restore before the Helper is uninstalled, connected or not: the task goes on, and a
-    /// later core is taken over.
     #[tokio::test]
     async fn a_restore_that_follows_on_keeps_the_task_and_takes_over_the_next_core() {
         use std::sync::atomic::Ordering;
@@ -596,7 +581,6 @@ mod tests {
         local.set(true);
         settled(&mut state, true).await;
 
-        // Connected: the core of invocation 1 is down, and a status of it still queued restores.
         local.restore_and_follow(1).await.unwrap();
         assert_eq!(*store.0.lock().unwrap(), original);
         assert!(!path.exists());
@@ -619,7 +603,6 @@ mod tests {
         assert_eq!(*store.0.lock().unwrap(), original);
         assert!(!path.exists());
 
-        // Connected again to a running core: taken over, and the final restore still ends the task.
         connection_tx.send_replace(connected(proto::CoreState::Running, 2));
         settled(&mut state, true).await;
         assert_eq!(store.0.lock().unwrap()["server"], "127.0.0.1:2080");

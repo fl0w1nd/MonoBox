@@ -14,16 +14,14 @@ use windows_sys::Win32::{
 };
 
 const ID: &str = "dev.monobox.gui";
-/// Marks a `WM_COPYDATA` reopen request: NUL-terminated UTF-16 paths, none for a plain reopen.
 const REOPEN: usize = 0x6d6e_6278;
-// Must match GuiQuit in installer.iss.
+// The Windows installer sends this WM_COPYDATA tag to request GUI shutdown.
 const QUIT: usize = 0x6d6e_6271;
 
 struct Mutex(HANDLE);
 
 impl Drop for Mutex {
     fn drop(&mut self) {
-        // SAFETY: this is the handle returned by CreateMutexW and it is closed once.
         unsafe { CloseHandle(self.0) };
     }
 }
@@ -50,8 +48,6 @@ pub enum Request {
     Quit,
 }
 
-/// Returns `None` when an instance already runs and this process must exit. `handoff` is what to
-/// ask of it: the paths to send, none for showing its window; `None` leaves it as it is.
 pub fn acquire(handoff: Option<&[PathBuf]>) -> io::Result<Option<(Instance, UnboundedReceiver<Request>)>> {
     let custom = std::env::var("MONOBOX_INSTANCE_ID").ok().filter(|id| !id.is_empty());
     acquire_named(custom.as_deref().unwrap_or(ID), handoff)
@@ -70,7 +66,7 @@ impl Gate for WindowsGate<'_> {
     type Lease = Mutex;
     fn try_claim(&self) -> io::Result<Option<Mutex>> {
         let name = wide(&format!("Local\\{}", self.id));
-        // SAFETY: name is NUL-terminated. No initial ownership is requested; handle lifetime is the claim.
+        // SAFETY: CreateMutexW reads a NUL-terminated name and accepts null security attributes.
         let (handle, error) = unsafe {
             let handle = CreateMutexW(ptr::null(), 0, name.as_ptr());
             (handle, GetLastError())
@@ -135,13 +131,12 @@ fn notify(id: &str, paths: &[PathBuf]) -> io::Result<()> {
         cbData: (payload.len() * 2) as u32,
         lpData: if payload.is_empty() { ptr::null_mut() } else { payload.as_mut_ptr().cast() },
     };
-    // The first process publishes the mutex before it creates the notification window.
+    // Another instance can find the mutex before the notification window exists.
     for _ in 0..40 {
         // SAFETY: both strings are NUL-terminated; FindWindowW returns a borrowed window handle.
         let window = unsafe { FindWindowW(name.as_ptr(), name.as_ptr()) };
         if !window.is_null() {
-            // SAFETY: the handle belongs to the primary process. The system copies `data` and the
-            // payload it points to, both alive for the call, into the receiving process.
+            // SAFETY: The COPYDATASTRUCT and its data buffer stay valid for the synchronous send.
             unsafe {
                 let mut pid = 0;
                 GetWindowThreadProcessId(window, &mut pid);
@@ -178,8 +173,7 @@ fn notify(id: &str, paths: &[PathBuf]) -> io::Result<()> {
 
 fn listen(id: &str, requests: UnboundedSender<Request>, ready: mpsc::SyncSender<io::Result<usize>>) {
     let name = wide(id);
-    // SAFETY: the class and window are created and destroyed on this thread. The sender stays
-    // on this stack until after the window is destroyed and no callback can access it.
+    // SAFETY: The sender stays on this thread's stack until the window and its callbacks are gone.
     unsafe {
         let module = GetModuleHandleW(ptr::null());
         let class = WNDCLASSW {
@@ -232,8 +226,7 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    // SAFETY: WM_NCCREATE supplies a valid CREATESTRUCTW. Its sender pointer outlives the window.
-    // All other messages either use that pointer while the window lives or go to DefWindowProcW.
+    // SAFETY: WM_NCCREATE provides a valid CREATESTRUCTW, and its sender pointer outlives the window.
     unsafe {
         match message {
             WM_NCCREATE => {
@@ -241,8 +234,7 @@ unsafe extern "system" fn window_proc(
                 SetWindowLongPtrW(window, GWLP_USERDATA, create.lpCreateParams as isize);
             }
             WM_COPYDATA => {
-                // The system keeps `cbData` bytes at `lpData` valid while the message is handled, at no
-                // promised alignment.
+                // SAFETY: WM_COPYDATA provides cbData readable bytes during dispatch with no documented alignment.
                 let data = &*(lparam as *const COPYDATASTRUCT);
                 let request = match data.dwData {
                     REOPEN => {

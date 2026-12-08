@@ -5,9 +5,6 @@ const RELEASE: u16 = u16::MAX;
 const STAGES: [&str; 3] = ["alpha", "beta", "rc"];
 const STAGE_STEP: u16 = 10_000;
 
-/// An app version `X.Y.Z[-(alpha|beta|rc).N]`, ordered by the four numbers of its Windows
-/// VERSIONINFO version: the same versions and order as `scripts/release/version.sh` and
-/// `crates/winres`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Version {
     major: u16,
@@ -30,7 +27,6 @@ impl Version {
     }
 }
 
-/// A decimal without leading zeros of at most `digits` digits.
 fn number(text: &str, digits: usize) -> Option<u32> {
     let plain = !text.is_empty() && text.len() <= digits && text.bytes().all(|b| b.is_ascii_digit());
     (plain && (text == "0" || !text.starts_with('0'))).then(|| text.parse().ok()).flatten()

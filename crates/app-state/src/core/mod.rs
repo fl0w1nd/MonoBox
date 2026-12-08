@@ -37,7 +37,7 @@ pub struct SessionId(u64);
 struct Session {
     id: SessionId,
     clients: Clients,
-    /// Never sent; dropped with the session, which ends every [`Ended`] taken from it.
+    // Tokio watch receivers wake when the last sender is dropped.
     end: watch::Sender<()>,
 }
 
@@ -55,11 +55,11 @@ impl Ended {
 
 const RETRY: Duration = Duration::from_secs(1);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
-/// 1 s so the core's per-interval byte counts are bytes per second.
+// sing-box reports bytes per sample, so a one-second interval gives bytes per second.
 const STATUS_INTERVAL: Duration = Duration::from_secs(1);
 const CONNECTIONS_INTERVAL: Duration = Duration::from_secs(1);
 pub const HISTORY: usize = 120;
-/// One HTTP/2 frame minus the gRPC prefix.
+// Leaves 64 bytes for gRPC and protobuf framing within the default 16 KiB HTTP/2 frame.
 const TAILDROP_CHUNK: usize = 16 * 1024 - 64;
 const FORCE_RELAY: &str = "tailscale_force_relay";
 
@@ -84,7 +84,6 @@ pub trait Ends {
     fn end(&mut self, error: Option<Error>);
 }
 
-/// Aborts the stream on drop.
 pub struct Live<T> {
     state: watch::Sender<T>,
     task: AbortHandle,
@@ -392,7 +391,7 @@ impl Core {
         let shared = self.shared.clone();
         async move {
             call.await?;
-            shared.logs.send_if_modified(|l| l.session == session && l.clear());
+            shared.logs.send_if_modified(|l| l.session == session && l.mark_cleared());
             Ok(())
         }
     }
@@ -405,7 +404,6 @@ impl Core {
 
     pub fn url_test(&self, session: Option<SessionId>, tag: String) -> impl Future<Output = Result<(), Error>> + 'static {
         let started = self.shared.start_test(session, &tag, |s| {
-            // A group's test covers its members, and the group's own delay is its pick's.
             let mut tested = BTreeSet::from([tag.clone()]);
             if let Some(group) = s.groups.iter().find(|g| g.tag == tag) {
                 tested.extend(group.items.iter().map(|i| i.tag.clone()));
@@ -715,7 +713,6 @@ async fn download(
     partial.finish(path).await.map_err(|e| Error::io(path, &e))
 }
 
-/// Staging file beside the download target; removed on drop unless persisted.
 struct Partial(Option<PathBuf>);
 
 impl Partial {
@@ -766,7 +763,6 @@ async fn send(mut client: core_client::Client, start: proto::TaildropSendStart, 
                 if n == 0 {
                     break;
                 }
-                // The call has ended; its own result says why.
                 if tx.send(wrap(Message::Chunk(proto::TaildropFileChunk { data: buffer[..n].to_vec() }))).await.is_err() {
                     return Ok(());
                 }
@@ -795,7 +791,6 @@ async fn send(mut client: core_client::Client, start: proto::TaildropSendStart, 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Target {
     invocation_id: u64,
-    /// Tells apart processes of separate helperd runs, whose invocation IDs both start at 1.
     pid: u32,
     spawn_time_ms: i64,
     port: u16,
@@ -891,7 +886,6 @@ where
 
 async fn started_at(mut client: core_client::Client, shared: &Shared) {
     match client.get_started_at(()).await {
-        // Zero time (not started) comes out far below zero.
         Ok(at) => {
             let at = at.into_inner().started_at;
             shared.set(|s| &mut s.started_at, (at > 0).then_some(at));
@@ -973,7 +967,6 @@ async fn modes(mut client: core_client::Client, shared: &Shared) -> Result<(), t
     let mut stream = client.subscribe_clash_mode(()).await?.into_inner();
     while let Some(mode) = stream.next().await {
         let mode = mode?.mode;
-        // An empty mode is sent while the core is not started.
         if !mode.is_empty() {
             shared.set(|s| &mut s.modes, Some(Modes { list: list.clone(), current: mode }));
         }
@@ -1158,7 +1151,6 @@ mod tests {
         shared.set(|s| &mut s.modes, Some(Modes { list: vec!["Rule".into(), "Global".into()], current: "Rule".into() }));
         assert!(!snapshot.has_changed().unwrap());
 
-        // A change is.
         shared.set(|s| &mut s.modes, Some(Modes { list: vec!["Rule".into(), "Global".into()], current: "Global".into() }));
         assert!(snapshot.has_changed().unwrap());
         snapshot.borrow_and_update();
@@ -1192,12 +1184,10 @@ mod tests {
         shared.reset();
         assert_eq!(*shared.snapshot.borrow(), Snapshot::default());
         assert_eq!((shared.logs.borrow().configured_level, shared.logs.borrow().spawn_time_ms), (None, None));
-        // The old process's test ends no mark of the new one.
         let again = retest(&shared, "nodes", &[]);
         shared.tested("nodes", test);
         assert!(shared.snapshot.borrow().testing.contains_key("nodes"));
         shared.tested("nodes", again);
-        // The delay the old process measured is not carried over.
         shared.set_groups(vec![proto::Group { items: vec![proto::GroupItem { url_test_delay: 0, url_test_time: 0, ..node }], ..Default::default() }]);
         assert_eq!(shared.snapshot.borrow().groups[0].items[0].delay, None);
     }
@@ -1211,7 +1201,6 @@ mod tests {
         assert_eq!(kind(core.clear_logs(Some(SessionId(1))).await), ErrorKind::Superseded);
         assert_eq!(kind(core.url_test(Some(SessionId(1)), "a".into()).await), ErrorKind::Superseded);
         assert!(core.snapshot().borrow().testing.is_empty());
-        // A stream on a session that is gone ends without an error.
         let live = core.ping(Some(SessionId(1)), "ts".into(), "100.64.0.1".into());
         let ping = live.subscribe().wait_for(|p| !p.running).await.unwrap().clone();
         assert_eq!(ping.error, None);

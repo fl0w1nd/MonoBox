@@ -265,7 +265,6 @@ mod tests {
             vec![Profile, Top],
         ]);
         assert_eq!(rows.iter().map(|r| r.height).collect::<Vec<_>>(), [192.0, 132.0, 312.0]);
-        // Both three-card rows share equal thirds so their vertical gutters line up.
         let thirds = rows[1].widths(824.0);
         assert_eq!(rows[0].widths(824.0), thirds);
         assert!(thirds.iter().all(|w| (w - thirds[0]).abs() < 0.01));
@@ -276,7 +275,6 @@ mod tests {
     fn a_card_without_data_leaves_its_row_to_the_others() {
         let rows = rows(&Snapshot::default(), None, false);
         assert_eq!(rows.iter().map(cards).collect::<Vec<_>>(), [vec![Lan, System], vec![Top]]);
-        // Without the mode, LAN access and the system halve their row.
         assert_eq!(rows[0].widths(824.0), [404.0, 404.0]);
         assert_eq!(rows[1].widths(824.0), [824.0]);
     }
@@ -293,7 +291,6 @@ mod tests {
     #[test]
     fn the_lan_address_shown_is_the_picked_one_else_the_first() {
         let address = |name: &str, ip: &str| InterfaceAddress { name: name.into(), ip: ip.parse().unwrap() };
-        // Two addresses on one interface can each be picked.
         let addresses = [address("Wi-Fi", "192.168.1.23"), address("Wi-Fi", "192.168.1.24"), address("vnic0", "10.211.55.2")];
         assert_eq!(shown_lan_address(&addresses, None), Some(&addresses[0]));
         assert_eq!(shown_lan_address(&addresses, Some("192.168.1.24")), Some(&addresses[1]));
@@ -358,7 +355,6 @@ mod tests {
         let items = [node("hk", "socks", Some(34)), node("sg", "socks", None)];
         let refs: Vec<&Item> = items.iter().collect();
 
-        // No subscription: scale + lowest delay, no duplicated count on the spectrum bar.
         let none = summarize_source(None, &refs, 0);
         assert_eq!(none.spectrum_count, None);
         assert_eq!(none.spectrum_lowest, None);
@@ -368,14 +364,12 @@ mod tests {
             SourceFact::Delay { label: "最低延迟", reachable: Some((1, 2)), untested_note: false, lowest: Some(34) },
         ]);
 
-        // Single node without subscription uses 当前延迟 and omits redundant protocol note on Scale.
         let single_summary = summarize_source(None, &[&items[0]], 0);
         assert_eq!(single_summary.facts, [
             SourceFact::Scale { protocol_note: String::new(), lowest_note: None, count: 1 },
             SourceFact::Delay { label: "当前延迟", reachable: None, untested_note: false, lowest: Some(34) },
         ]);
 
-        // Traffic without expiry: Quota on the left, Scale (with lowest delay) on the right.
         let traffic_only = SubscriptionInfo { upload: 90, download: 100, quota_bytes: 200, expire_time_ms: None };
         let partial = summarize_source(Some(&traffic_only), &refs, 0);
         assert_eq!(partial.spectrum_count, None);
@@ -391,12 +385,10 @@ mod tests {
             count: 2,
         });
 
-        // Usage without a total cap (`total == 0`) still renders as UsedTraffic rather than being dropped.
         let uncapped = SubscriptionInfo { upload: 512, download: 512, quota_bytes: 0, expire_time_ms: None };
         let used = summarize_source(Some(&uncapped), &refs, 0);
         assert_eq!(used.facts[0], SourceFact::UsedTraffic { value: "1.00 KB".into() });
 
-        // Full subscription: Quota + Expiry on the tiles, count + lowest delay on the spectrum bar.
         let full_sub = SubscriptionInfo { upload: 20, download: 30, quota_bytes: 100, expire_time_ms: Some(10 * DAY) };
         let full = summarize_source(Some(&full_sub), &refs, 0);
         assert_eq!(full.spectrum_count, Some(2));

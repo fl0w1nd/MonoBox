@@ -1,6 +1,3 @@
-//! `Core` against a real sing-box with its API service. Needs `.cache/bin/sing-box` (or
-//! `SING_BOX_BIN`); skipped when it is missing. URL tests hit a local HTTP server, so no network.
-
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -30,7 +27,6 @@ fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
-// Delays briefly because the core reports whole milliseconds and 0 means no result.
 fn http_204(port: u16) {
     let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
     std::thread::spawn(move || {
@@ -53,10 +49,8 @@ fn stun_server() -> u16 {
             if n < 20 || buf[..2] != [0x00, 0x01] {
                 continue;
             }
-            // Binding success, 12 bytes of attributes, the request's cookie and transaction.
             let mut reply = vec![0x01, 0x01, 0x00, 0x0c];
             reply.extend_from_slice(&buf[4..20]);
-            // XOR-MAPPED-ADDRESS, IPv4.
             reply.extend_from_slice(&[0x00, 0x20, 0x00, 0x08, 0x00, 0x01]);
             reply.extend_from_slice(&(from.port() ^ 0x2112).to_be_bytes());
             reply.extend_from_slice(&(u32::from(*from.ip()) ^ 0x2112_a442).to_be_bytes());
@@ -143,8 +137,6 @@ async fn follows_a_real_core() {
     let Some(binary) = binary() else {
         return;
     };
-    // The test URL refuses connections until later, so the urltest group's check at startup
-    // fails and every delay that shows up comes from a test this client asked for.
     let (api_port, mixed_port, test_port) = (free_port(), free_port(), free_port());
     let _core = start_core(&binary, api_port, mixed_port, test_port);
 
@@ -155,7 +147,6 @@ async fn follows_a_real_core() {
     assert_eq!(*snapshot.borrow(), Snapshot::default());
     assert_eq!(core.set_mode(None, "Global".into()).await, Err(ErrorKind::CoreNotRunning.into()));
 
-    // Running, by helperd's status, but with no API answering on its port: no session.
     connection_tx.send_replace(connected(CoreState::Running, 1, Some((free_port(), "s3cret"))));
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(snapshot.borrow().session, None);
@@ -177,8 +168,6 @@ async fn follows_a_real_core() {
     let mut metrics = core.metrics();
     let sample = wait_for(&mut metrics, "a traffic sample", |m| m.traffic.map(|t| (m.session, t))).await;
     assert_eq!(sample.0, session);
-    // Samples leave the snapshot as it is: once the session's first answers are in, two samples
-    // pass without a change to it.
     let mut quiet = false;
     for _ in 0..5 {
         snapshot.borrow_and_update();
@@ -193,7 +182,6 @@ async fn follows_a_real_core() {
     }
     assert!(quiet, "the snapshot changed with every sample");
     let modes = s.modes.unwrap();
-    // The core adds "Rule", the default, to the modes the rules name.
     assert_eq!(modes.list, ["Rule", "Global", "Direct"]);
     assert_eq!(modes.current, "Rule");
 
@@ -243,23 +231,19 @@ async fn follows_a_real_core() {
     let line = wait_for(&mut logs, "log lines", |l| l.lines().iter().find(|l| l.text.contains("inbound connection")).cloned()).await;
     assert!(line.elapsed.is_some() && line.conn.is_some(), "{line:#?}");
     assert_eq!(&line.text[line.tag.clone().unwrap()], "inbound/mixed[mixed-in]", "{line:#?}");
-    // Every level comes through the API; the profile's level is what to show by default.
     assert_eq!(logs.borrow().configured_level, Some(app_state::core::logs::Level::Info));
     core.clear_logs(session).await.unwrap();
     wait_for(&mut logs, "cleared log", |l| l.lines().is_empty().then_some(())).await;
 
     assert!(!metrics.borrow().history.is_empty());
 
-    // Checking a new profile leaves the running core connected.
     connection_tx.send_replace(connected(CoreState::CheckingConfig, 1, Some((api_port, "s3cret"))));
     core.select(session, "proxy".into(), "a".into()).await.unwrap();
-    // Replacing it: what the old core showed goes, at once.
     connection_tx.send_replace(connected(CoreState::Replacing, 1, None));
     wait(&mut snapshot, "cleared while replacing", |s| *s == Snapshot::default()).await;
     wait_for(&mut metrics, "no samples", |m| (*m == Metrics::default()).then_some(())).await;
     wait_for(&mut connections, "no connections", |t| (t.session.is_none() && t.is_empty()).then_some(())).await;
     wait_for(&mut logs, "no lines", |l| (l.session.is_none() && l.lines().is_empty() && l.configured_level.is_none()).then_some(())).await;
-    // The new core takes over in a session of its own; what was for the old one does not run.
     connection_tx.send_replace(connected(CoreState::Starting, 2, None));
     connection_tx.send_replace(connected(CoreState::Running, 2, Some((api_port, "s3cret"))));
     let new = wait(&mut snapshot, "the new session", |s| s.session.is_some()).await.session;
@@ -316,7 +300,6 @@ async fn runs_tests_and_force_relay_through_a_real_core() {
 
     connection_tx.send_replace(connected(CoreState::Running, 1, Some((api_port, "s3cret"))));
     let mut tailscale = core.tailscale();
-    // The profile has no endpoint; the core offers force relay, off.
     let reported = wait_for(&mut tailscale, "status", |t| t.session).await;
     assert!(!wait_for(&mut tailscale, "force relay", |t| t.force_relay).await);
     assert!(tailscale.borrow().endpoints.is_empty());
@@ -325,8 +308,6 @@ async fn runs_tests_and_force_relay_through_a_real_core() {
     core.set_force_relay(Some(reported), false).await.unwrap();
     wait_for(&mut tailscale, "force relay off", |t| (t.force_relay == Some(false)).then_some(())).await;
 
-    // A STUN server that tells the address but not the NAT's behavior. Named by host: the core
-    // fails to send to a server given by IP address on macOS.
     let session = core.snapshot().borrow().session;
     assert_eq!(session, Some(reported));
     let live = core.stun(session, format!("localhost:{}", stun_server()), "a".into());
@@ -336,7 +317,6 @@ async fn runs_tests_and_force_relay_through_a_real_core() {
     assert!(done.address.starts_with("127.0.0.1:"), "{done:#?}");
     assert_eq!((done.nat_detectable, done.mapping, done.filtering), (Some(false), None, None));
 
-    // A configuration URL that answers with nothing fails the network quality test.
     let live = core.network_quality(session, format!("http://127.0.0.1:{test_port}/"), String::new(), 20, false, false);
     let mut quality = live.subscribe();
     let failed = wait_for(&mut quality, "network quality failure", |t| (!t.running).then(|| t.clone())).await;

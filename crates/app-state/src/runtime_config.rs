@@ -5,9 +5,7 @@ use crate::{Error, ErrorKind};
 
 pub const PATH: &str = "config.json";
 
-/// A unified diff from the profile to its runtime config with every line as context.
 pub fn patch(config_json: &str, runtime_json: &str) -> Result<String, Error> {
-    // Both sides through one serializer: comments, key order and layout are not rewrites.
     let normalize = |text: &str| Config::parse(text).map(|c| c.to_json() + "\n").map_err(|e| Error::new(ErrorKind::InvalidProfile, e.to_string()));
     let (profile, runtime) = (normalize(config_json)?, normalize(runtime_json)?);
     let context = profile.lines().count().max(runtime.lines().count());

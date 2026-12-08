@@ -119,7 +119,6 @@ pub struct Events {
 }
 
 impl Events {
-    /// `None` (disconnected) keeps ended history and drops open entries.
     pub fn set_helper(&mut self, items: Option<&proto::Events>) {
         match items {
             Some(items) => self.helper = items.items.iter().filter_map(from_proto).collect(),

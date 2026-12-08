@@ -16,27 +16,19 @@ use crate::{Error, ErrorKind};
 
 const GITHUB_ORIGIN: &str = "https://github.com";
 const REPO: &str = "fl0w1nd/MonoBox";
-/// The R2 mirror: `channels/<channel>/<manifest>` and `releases/v<version>/<asset>`, as the
-/// release workflow uploads them.
 const MIRROR: &str = "https://dl.zcsouls.com/monobox";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-/// Longest wait for the next bytes of a response.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
-/// Longest a manifest and its signature take through one route.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 const MANIFEST_LIMIT: u64 = 1 << 20;
 const SIGNATURE_LIMIT: u64 = 16 << 10;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
-/// How long a manifest no newer than this app waits for the other source, which may have a
-/// release the first one does not show yet.
 const MIRROR_WAIT: Duration = Duration::from_secs(3);
 
 pub fn github_repository_url() -> String {
     format!("{GITHUB_ORIGIN}/{REPO}")
 }
 
-/// Where the manifests are and which host is official GitHub, the only one sent the token
-/// unless the user allows the accelerator to have it.
 pub(super) struct Endpoints {
     origin: String,
     official_host: String,
@@ -49,8 +41,6 @@ pub(super) struct Endpoints {
 
 impl Endpoints {
     pub(super) fn official() -> Self {
-        // Debug builds only: points the updater at local servers for end-to-end tests, with no
-        // mirror unless MONOBOX_UPDATE_MIRROR names one.
         #[cfg(debug_assertions)]
         if let Some(origin) = std::env::var("MONOBOX_UPDATE_ORIGIN").ok().filter(|o| !o.is_empty()) {
             let url = reqwest::Url::parse(&origin).expect("MONOBOX_UPDATE_ORIGIN is a URL");
@@ -115,7 +105,6 @@ impl Endpoints {
     }
 }
 
-/// Where a manifest came from; a download tries that source's copy of the asset first.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Source {
     #[default]
@@ -140,7 +129,6 @@ enum Via {
     Direct,
 }
 
-/// One way to fetch a URL, tried in order until one succeeds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Route {
     url: String,
@@ -176,8 +164,7 @@ fn routes(url: &str, network: &Network, endpoints: &Endpoints) -> Vec<Route> {
     routes
 }
 
-/// Redirects keep the default policy: reqwest drops `Authorization` when one leads to another
-/// host or port, as GitHub's downloads do.
+// reqwest drops Authorization on redirects that change the host or effective port.
 async fn client(endpoints: &Endpoints, via: &Via) -> Result<reqwest::Client, Error> {
     let proxy = match via {
         Via::CoreProxy(proxy) | Via::System(proxy) => Some(proxy.clone()),
@@ -208,8 +195,6 @@ async fn client(endpoints: &Endpoints, via: &Via) -> Result<reqwest::Client, Err
     tokio::task::spawn_blocking(build).await?
 }
 
-/// Names the requested URL instead of reqwest's: after redirects that is the server's choice,
-/// and a server that is sent the token can put it there.
 fn transport(error: reqwest::Error, url: &str) -> Error {
     let host = reqwest::Url::parse(url).ok().and_then(|url| url.host_str().map(str::to_owned));
     let error = error.without_url();
@@ -245,7 +230,6 @@ async fn read_limited(mut response: reqwest::Response, url: &str, limit: u64) ->
     Ok(body)
 }
 
-/// The channel's manifest from GitHub and, when there is one, the mirror at once.
 pub(super) async fn check(
     endpoints: &Endpoints,
     keys: &[PublicKey],
@@ -266,8 +250,6 @@ pub(super) async fn check(
 
 type Fetching<'a> = Pin<Box<dyn Future<Output = Result<Manifest, Error>> + Send + 'a>>;
 
-/// The first manifest newer than `current` wins. One that is not waits up to `window` for the
-/// other source and gives way to a newer manifest from it. When both fail, GitHub's error.
 async fn race(mut github: Fetching<'_>, mut mirror: Fetching<'_>, current: Version, window: Duration) -> Result<(Manifest, Source), Error> {
     let (first, source, other, other_source) = tokio::select! {
         biased;
@@ -314,11 +296,9 @@ async fn fetch_manifest(endpoints: &Endpoints, keys: &[PublicKey], channel: Chan
 pub struct Progress {
     pub downloaded: u64,
     pub total: u64,
-    /// Bytes per second over the last interval.
     pub rate: u64,
 }
 
-/// Tries `source`'s copy of the asset first, then the other source's.
 pub(super) async fn download(
     endpoints: &Endpoints,
     asset: &Asset,
@@ -331,7 +311,7 @@ pub(super) async fn download(
     let name = manifest::file_name(&asset.url).ok_or_else(|| Error::new(ErrorKind::ManifestInvalid, asset.url.clone()))?;
     std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, &e))?;
     let target = dir.join(&name);
-    // Its own name: a download cancelled a moment ago may still be removing its partial file.
+    // A retry can start while the cancelled download is still removing its partial file.
     let mut suffix = [0u8; 8];
     getrandom::fill(&mut suffix).map_err(|e| Error::other(e.to_string()))?;
     let part = dir.join(format!("{name}.{}.part", suffix.iter().map(|b| format!("{b:02x}")).collect::<String>()));
@@ -383,7 +363,7 @@ async fn fetch(
     if let Some(length) = response.content_length().filter(|length| *length != asset.size) {
         return Err(mismatch(format!("{length} bytes, expected {}", asset.size)));
     }
-    // Declared before the file, so the file is closed before it is removed.
+    // On cancellation, reverse drop order closes the file before the guard removes it.
     let mut partial = Partial { path: part, keep: false };
     let mut file = std::fs::File::create(part).map_err(|e| Error::io(part, &e))?;
     let mut hasher = Sha256::new();

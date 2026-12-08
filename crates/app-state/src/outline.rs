@@ -1,5 +1,3 @@
-//! Derives profile structure solely from `sing-box schema` (`oneOf`, `allOf`, `x-tag-reference`).
-
 use serde_json::{Map, Value};
 
 use singbox_config::Error;
@@ -94,7 +92,6 @@ pub struct Reference {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Summary {
-    /// Outbounds and endpoints.
     pub outbounds: Option<usize>,
     pub providers: Option<usize>,
     pub inbounds: Option<usize>,
@@ -201,7 +198,6 @@ impl Schema {
         };
         let top = |f: &Field| f.key.split('.').next().unwrap_or_default().to_owned();
         let action = value.get("action").and_then(Value::as_str).map(str::to_owned).or_else(|| {
-            // Left out: the default is the action branch the value took, the first.
             let part = shape.parts.last()?;
             Some(self.deref(part.get("action")?).get("const")?.as_str()?.to_owned())
         });
@@ -288,8 +284,6 @@ impl Schema {
         }
     }
 
-    /// Whether a branch takes this value: for an object, every `const` or `enum` it sets agrees
-    /// (a discriminator left out takes the default, which the first branch carries).
     fn fits(&self, branch: &Value, value: &Value) -> bool {
         let node = self.deref(branch);
         let kind = node.get("type").and_then(Value::as_str);

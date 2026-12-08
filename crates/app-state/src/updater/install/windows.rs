@@ -14,7 +14,6 @@ use windows_sys::Win32::System::Threading::{CREATE_SUSPENDED, CreateProcessW, PR
 use super::{Method, Unreplaceable};
 use crate::Error;
 
-/// The installer's uninstall entry; its AppId is in `scripts/windows/installer.iss`.
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{EBF70D41-4551-440D-A382-2EE55D061EE2}_is1";
 
 pub(super) fn method() -> Method {
@@ -38,10 +37,6 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 
 const INSTALLER_ARGUMENTS: &str = "/SILENT /SUPPRESSMSGBOXES /NORESTART /LAUNCH";
 
-/// The installer as this process's user, created suspended: quitting cannot be undone, so it is
-/// created before and resumed after. Once resumed it asks for elevation itself, waits for the GUI
-/// to exit, installs silently and then starts the new GUI as that user. Dropped before
-/// [`Installer::resume`], it is terminated; if this process ends first, its job ends it.
 pub struct Installer {
     path: PathBuf,
     process: OwnedHandle,
@@ -65,8 +60,7 @@ impl Installer {
         let mut line: Vec<u16> = line.encode_wide().chain([0]).collect();
         let startup = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
         let mut info = PROCESS_INFORMATION::default();
-        // SAFETY: both strings are NUL-terminated and outlive the call, and the command line is
-        // writable, as CreateProcessW requires.
+        // SAFETY: Both strings are NUL-terminated and live, and CreateProcessW can write to the command-line buffer.
         let created = unsafe {
             CreateProcessW(application.as_ptr(), line.as_mut_ptr(), null(), null(), 0, CREATE_SUSPENDED, null(), null(), &startup, &mut info)
         };
@@ -75,18 +69,15 @@ impl Installer {
         }
         // SAFETY: CreateProcessW succeeded, so both handles are open and nothing else owns them.
         let (process, thread) = unsafe { (OwnedHandle::from_raw_handle(info.hProcess), OwnedHandle::from_raw_handle(info.hThread)) };
-        // SAFETY: CreateJobObjectW takes no pointers here; a non-null result is a handle we own.
         let job = unsafe { CreateJobObjectW(null(), null()) };
         if job.is_null() {
-            // SAFETY: the process handle is open.
             unsafe { TerminateProcess(process.as_raw_handle(), 1) };
             return Err(Error::io(path, &io::Error::last_os_error()));
         }
-        // SAFETY: the handle came from CreateJobObjectW above.
+        // SAFETY: The unshared job handle becomes owned by this OwnedHandle.
         let job = unsafe { OwnedHandle::from_raw_handle(job) };
         let installer = Self { path: path.to_owned(), process, thread, job, resumed: false };
         installer.limit(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
-        // SAFETY: both handles are open.
         if unsafe { AssignProcessToJobObject(installer.job.as_raw_handle(), installer.process.as_raw_handle()) } == 0 {
             return Err(Error::io(path, &io::Error::last_os_error()));
         }
@@ -111,10 +102,9 @@ impl Installer {
         Ok(())
     }
 
-    /// The installer and the processes it starts stay in the job, which no longer ends them.
+    // Clearing KILL_ON_JOB_CLOSE leaves the installer running when the final job handle closes.
     pub fn resume(mut self) -> Result<(), Error> {
         self.limit(0)?;
-        // SAFETY: the thread handle stays open for the life of self.
         if unsafe { ResumeThread(self.thread.as_raw_handle()) } == u32::MAX {
             return Err(Error::io(&self.path, &io::Error::last_os_error()));
         }
@@ -125,7 +115,6 @@ impl Installer {
 
 impl Drop for Installer {
     fn drop(&mut self) {
-        // SAFETY: the process handle stays open for the life of self.
         if !self.resumed && unsafe { TerminateProcess(self.process.as_raw_handle(), 1) } == 0 {
             tracing::warn!(path = %self.path.display(), error = %io::Error::last_os_error(), "terminating the suspended installer failed");
         }
@@ -141,7 +130,6 @@ mod tests {
 
     fn exit_code(process: &OwnedHandle) -> u32 {
         let mut code = 0;
-        // SAFETY: the handle is open for the duration of both calls.
         unsafe {
             assert_eq!(WaitForSingleObject(process.as_raw_handle(), 30_000), WAIT_OBJECT_0);
             assert_ne!(GetExitCodeProcess(process.as_raw_handle(), &mut code), 0);
@@ -180,13 +168,11 @@ mod tests {
 
     const CRASH_OUT: &str = "MONOBOX_TEST_INSTALLER_CRASH_OUT";
 
-    /// The process that creates an installer and dies without dropping it, for the test below.
     #[test]
     fn creates_an_installer_and_exits_abruptly() {
         let Some(out) = std::env::var_os(CRASH_OUT) else { return };
         let out = PathBuf::from(out);
         let installer = Installer::suspended(&cmd_in(out.parent().unwrap()), "/d /c exit 7").unwrap();
-        // SAFETY: GetProcessId only reads the handle.
         let pid = unsafe { windows_sys::Win32::System::Threading::GetProcessId(installer.process.as_raw_handle()) };
         std::fs::write(&out, pid.to_string()).unwrap();
         std::process::exit(0);
@@ -204,17 +190,13 @@ mod tests {
             .unwrap();
         assert!(status.success());
         let pid: u32 = std::fs::read_to_string(&out).unwrap().parse().unwrap();
-        // SAFETY: a plain OpenProcess; a null result means the process is already gone.
         let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) };
         if process.is_null() {
             return;
         }
-        // SAFETY: the handle came from OpenProcess above.
         let process = unsafe { OwnedHandle::from_raw_handle(process) };
-        // SAFETY: the handle is open for both calls.
         let ended = unsafe { WaitForSingleObject(process.as_raw_handle(), 10_000) } == WAIT_OBJECT_0;
         if !ended {
-            // SAFETY: the handle is open; ends what the failed test left.
             unsafe { TerminateProcess(process.as_raw_handle(), 1) };
         }
         assert!(ended, "the suspended installer outlived the app");

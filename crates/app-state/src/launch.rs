@@ -2,11 +2,8 @@ use std::time::{Duration, Instant};
 
 use helper_api::proto::{CoreState, FailureReason, Status};
 
-/// A start that ends sooner than this shows no startup panel; cached starts take well under it.
 pub const SHOW_AFTER: Duration = Duration::from_millis(600);
-/// How long the panel shows a start that succeeded before the overview takes its place.
 pub const READY_HOLD: Duration = Duration::from_millis(900);
-/// How long after the panel the overview's cards enter.
 pub const ENTRANCE: Duration = Duration::from_millis(700);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,7 +16,6 @@ pub enum Phase {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stage {
-    /// Tells one start from the next, for keying animations.
     pub id: u64,
     pub phase: Phase,
     pub began: Instant,
@@ -46,8 +42,6 @@ impl Launch {
     }
 }
 
-/// Starts as the GUI sees them: from the first status of a start with no core API to show, until
-/// the core answers, fails or is stopped.
 #[derive(Debug, Default)]
 pub struct Launches {
     current: Option<Launch>,
@@ -59,8 +53,6 @@ fn starting(status: &Status) -> bool {
 }
 
 impl Launches {
-    /// Follows the latest status (`None` without helperd). Returns when the stage changes on its
-    /// own: the panel appears, or the overview takes the place of a finished start.
     pub fn observe(&mut self, status: Option<&Status>, now: Instant) -> Option<Instant> {
         let active = self.current.filter(|launch| launch.ended.is_none());
         match (status, active) {
@@ -90,9 +82,7 @@ impl Launches {
         match launch.ended {
             None if now < launch.began + SHOW_AFTER => None,
             None => stage(if status?.state() == CoreState::CheckingConfig { Phase::Checking } else { Phase::Starting }, None),
-            // Ends early when the core that answered is gone.
             Some((at, Ending::Ready)) if launch.shown() && now < at + READY_HOLD && status?.api.is_some() => stage(Phase::Ready, Some(at)),
-            // A start that failed keeps its output in view until the failure is acknowledged.
             Some((at, Ending::Failed))
                 if status.is_some_and(|s| s.state() == CoreState::Failed && s.failure_reason() == FailureReason::StartFailed) =>
             {
@@ -102,7 +92,6 @@ impl Launches {
         }
     }
 
-    /// The start whose panel just gave way to the overview, while the overview's cards enter.
     pub fn entering(&self, now: Instant) -> Option<u64> {
         let launch = self.current?;
         match launch.ended {

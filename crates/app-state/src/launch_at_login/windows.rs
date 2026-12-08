@@ -6,12 +6,8 @@ use crate::registry::{create, delete_value, read_binary, read_string, set_string
 pub const ARGUMENT: &str = "--at-login";
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-/// The longest command line a Run value may hold.
+// Windows limits a Run value's command line to 260 characters.
 const RUN_LIMIT: usize = 260;
-/// Task Manager and Settings record a startup app turned off here, by the Run value's name, and
-/// skip it at login while the record says so. The format is undocumented: they write `02` (on) or
-/// `03` (off) as the first of 12 bytes; other writers use `06`/`07` and `00`/`01`, so the low bit
-/// is read as "off". No record means on; an empty one is read as off.
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const NAME: &str = "monobox";
 
@@ -31,14 +27,11 @@ pub fn set(on: bool) -> io::Result<()> {
     apply(RUN, APPROVED, &std::env::current_exe()?, on)
 }
 
-/// The program in a value `command` wrote.
 fn program(line: &str) -> Option<&Path> {
     let path = line.strip_prefix('"')?.strip_suffix(ARGUMENT)?.strip_suffix("\" ")?;
     (!path.contains('"')).then_some(Path::new(path))
 }
 
-/// On only when the value starts this program and is not turned off in Task Manager or Settings.
-/// The paths are compared as files: one program has other spellings (letter case, 8.3 names).
 fn read(run: &str, approved: &str, exe: &Path) -> io::Result<bool> {
     let Some(line) = read_string(run, NAME)? else { return Ok(false) };
     let exe = std::fs::canonicalize(exe)?;
@@ -48,9 +41,6 @@ fn read(run: &str, approved: &str, exe: &Path) -> io::Result<bool> {
     Ok(!read_binary(approved, NAME)?.is_some_and(|record| record.first().is_none_or(|flags| flags & 1 == 1)))
 }
 
-/// Points an existing value at this program when the program it names is gone (moved or
-/// renamed). A value naming another existing copy is left to that copy; the record in
-/// `StartupApproved` is kept, so an entry turned off stays off. Returns whether it was rewritten.
 pub fn repair() -> io::Result<bool> {
     repair_in(RUN, &std::env::current_exe()?)
 }
@@ -74,8 +64,6 @@ fn write(run: &str, exe: &Path) -> io::Result<()> {
     set_string(&create(run)?, NAME, &command)
 }
 
-/// The Run value is written before the record is removed and removed before the record, so a
-/// failure part way leaves the entry off.
 fn apply(run: &str, approved: &str, exe: &Path, on: bool) -> io::Result<()> {
     if on {
         write(run, exe)?;
@@ -108,7 +96,6 @@ mod tests {
         assert_eq!(command(Path::new(r"C:\Apps\mono box\monobox.exe")), r#""C:\Apps\mono box\monobox.exe" --at-login"#);
     }
 
-    /// A program file in a directory whose name has an 8.3 alias.
     fn program_file() -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("mono box program folder").join("monobox.exe");
@@ -119,7 +106,7 @@ mod tests {
 
     fn short_path(path: &Path) -> std::path::PathBuf {
         use std::os::windows::process::CommandExt;
-        // `arg` would escape the quotes as `\"`, which cmd does not read.
+        // cmd.exe does not interpret the backslash-escaped quotes produced by Command::arg.
         let output = std::process::Command::new("cmd").raw_arg(format!(r#"/c for %I in ("{}") do @echo %~sI"#, path.display())).output().unwrap();
         assert!(output.status.success());
         String::from_utf8(output.stdout).unwrap().trim().into()
@@ -143,14 +130,12 @@ mod tests {
         apply(&run, &approved, exe, true).unwrap();
         assert!(read(&run, &approved, exe).unwrap());
         assert_eq!(read_string(&run, NAME).unwrap(), Some(command(exe)));
-        // The same program under other spellings.
         let upper = std::path::PathBuf::from(exe.to_str().unwrap().to_uppercase());
         assert_ne!(upper, exe);
         assert!(read(&run, &approved, &upper).unwrap());
         let short = short_path(exe);
         assert_ne!(short, exe, "8.3 names are not generated on this volume");
         assert!(read(&run, &approved, &short).unwrap());
-        // Another copy, or the registered program moved away.
         let (_other_dir, other) = program_file();
         assert!(!read(&run, &approved, &other).unwrap());
         apply(&run, &approved, &other, true).unwrap();
@@ -174,7 +159,6 @@ mod tests {
         record(&approved, &[]);
         assert!(!read(&run, &approved, exe).unwrap(), "an empty record");
 
-        // Turning on again clears a record that says off.
         apply(&run, &approved, exe, true).unwrap();
         assert!(read(&run, &approved, exe).unwrap());
         assert_eq!(read_binary(&approved, NAME).unwrap(), None);
@@ -184,7 +168,6 @@ mod tests {
         assert_eq!(read_string(&run, NAME).unwrap(), None);
         assert_eq!(read_binary(&approved, NAME).unwrap(), None);
         assert!(!read(&run, &approved, exe).unwrap());
-        // Turning off twice is not an error.
         apply(&run, &approved, exe, false).unwrap();
 
         assert!(crate::registry::delete_tree(&root).unwrap());
@@ -218,7 +201,6 @@ mod tests {
     #[test]
     fn a_command_over_the_run_limit_is_not_written() {
         let (run, approved, root) = keys("limit");
-        // `"` + path + `" --at-login` is 260 characters at a 247-character path.
         let fits = format!(r"C:\{}.exe", "a".repeat(247 - 7));
         let over = format!(r"C:\{}.exe", "a".repeat(248 - 7));
         assert_eq!(command(Path::new(&fits)).len(), RUN_LIMIT);

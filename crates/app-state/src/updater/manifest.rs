@@ -10,13 +10,10 @@ include!(concat!(env!("OUT_DIR"), "/trusted_keys.rs"));
 
 pub const SCHEMA_VERSION: u64 = 1;
 
-/// The minisign public keys built in from `release/*.pub`; a manifest signed by any of them is
-/// trusted.
 pub fn trusted_keys() -> Vec<PublicKey> {
     TRUSTED_KEYS.iter().map(|key| PublicKey::from_base64(key).expect("build.rs checked the key")).collect()
 }
 
-/// An update manifest whose signature, trusted comment, schema and channel were checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     pub version: Version,
@@ -51,14 +48,11 @@ fn invalid(detail: impl Into<String>) -> Error {
     Error::new(ErrorKind::ManifestInvalid, detail)
 }
 
-/// Trusts `bytes` only when one of `keys` signed them in prehashed mode, with the trusted comment
-/// `MonoBox v<version> <channel>` of the manifest's own version and the requested channel.
 pub fn verify(bytes: &[u8], signature: &str, channel: Channel, keys: &[PublicKey]) -> Result<Manifest, Error> {
     if keys.is_empty() {
         return Err(ErrorKind::NoTrustedKeys.into());
     }
     let signature = Signature::decode(signature).map_err(|e| Error::new(ErrorKind::SignatureInvalid, e.to_string()))?;
-    // Reports why the key the signature names rejected it, else that no key is that one.
     let mut failure: Option<minisign_verify::Error> = None;
     let verified = keys.iter().any(|key| match key.verify(bytes, &signature, false) {
         Ok(()) => true,
@@ -117,7 +111,6 @@ fn parse(bytes: &[u8], channel: Channel) -> Result<Manifest, Error> {
     })
 }
 
-/// The format a known asset has to be in, as the installer takes it.
 fn format_of(platform: &str, role: &str) -> Option<&'static str> {
     match (platform.split('-').next()?, role) {
         ("macos", "archive") => Some("tar.gz"),
@@ -128,7 +121,6 @@ fn format_of(platform: &str, role: &str) -> Option<&'static str> {
     }
 }
 
-/// The last path segment of an asset URL, when it is a plain file name.
 pub fn file_name(url: &str) -> Option<String> {
     let url = reqwest::Url::parse(url).ok()?;
     let name = url.path_segments()?.next_back()?;
@@ -237,7 +229,6 @@ pub(crate) mod tests {
         let mut appended = bytes.clone();
         appended.push(b'\n');
         assert_eq!(kind(verify(&appended, &signature, Channel::Stable, &keys)), ErrorKind::SignatureInvalid);
-        // A trusted comment swapped in from another signature fails the global signature.
         let (_, beta) = signed(&signer, "1.2.0", "beta");
         let mut lines: Vec<&str> = signature.lines().collect();
         lines[2] = beta.lines().nth(2).unwrap();
@@ -259,7 +250,6 @@ pub(crate) mod tests {
 
     #[test]
     fn legacy_signatures_are_rejected() {
-        // minisign's own legacy (non-prehashed) test vector: valid, but only in legacy mode.
         let key = PublicKey::from_base64("RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3").unwrap();
         let signature = "untrusted comment: signature from minisign secret key
 RWQf6LRCGA9i59SLOFxz6NxvASXDJeRtuZykwQepbDEGt87ig1BNpWaVWuNrm73YiIiJbq71Wi+dP9eKL8OC351vwIasSSbXxwA=
@@ -302,7 +292,6 @@ QtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfN
         let mut no_schema = document("1.2.0", "stable");
         no_schema.as_object_mut().unwrap().remove("schema_version");
         assert_eq!(kind(sign(no_schema, "1.2.0", "stable")), ErrorKind::ManifestInvalid);
-        // Pre-releases are fine in beta.
         let bytes = serde_json::to_vec(&document("1.2.0-beta.1", "beta")).unwrap();
         let signature = signer.sign(&bytes, "MonoBox v1.2.0-beta.1 beta");
         assert!(verify(&bytes, &signature, Channel::Beta, &keys).is_ok());

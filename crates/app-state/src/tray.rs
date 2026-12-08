@@ -20,7 +20,6 @@ pub struct Input<'a> {
     pub running_profile_id: Option<ProfileId>,
     pub proxy_port: Option<u16>,
     pub group_selection: bool,
-    /// The version of an available update the user has not ignored.
     pub update: Option<&'a str>,
 }
 
@@ -173,9 +172,7 @@ pub fn menu(input: &Input) -> Vec<Entry> {
             let testing = runtime.is_group_testing(&group.tag);
             let mut rows = vec![button(if testing { "测速中…" } else { "测速" }, !testing, Action::UrlTest { session, group: group.tag.clone() }).icon(Icon::UrlTest).into(), Entry::Separator];
             rows.extend(group.items.iter().map(|item| {
-                // The selected member closes the menu and sends nothing.
                 let action = (group.selectable && item.tag != group.selected).then(|| Action::Select { session, group: group.tag.clone(), item: item.tag.clone() });
-                // A member that is a group itself shows what it picked.
                 let label = match runtime.groups.iter().find(|g| g.tag == item.tag && !g.selected.is_empty()) {
                     Some(inner) => format!("{} ({})", item.tag, inner.selected),
                     None => item.tag.clone(),
@@ -215,7 +212,6 @@ pub fn menu(input: &Input) -> Vec<Entry> {
     );
 
     entries.push(Entry::Separator);
-    // Named after the profile the runtime data above belongs to; nothing when it is not listed.
     let shown = input.running_profile_id.unwrap_or(input.selected_profile_id);
     let current = input.profiles.iter().find(|p| p.id == shown);
     entries.push(Entry::Submenu(Submenu {
@@ -250,7 +246,6 @@ fn stats(traffic: &Traffic) -> Vec<(Stat, String)> {
     ]
 }
 
-/// Whether the native menu can be updated in place without rebuilding.
 pub fn same_shape(a: &[Entry], b: &[Entry]) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|pair| match pair {
@@ -285,8 +280,6 @@ pub fn menu_bar_lines(mode: MenuBarRate, traffic: Option<&Traffic>) -> Option<Ve
     }
 }
 
-/// At least as wide as any text [`format::rate`] gives, to keep the menu bar item from changing
-/// width.
 pub const WIDEST_RATE: &str = "8888 MB/s";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -355,7 +348,6 @@ pub fn cascade(pointer: (f32, f32), menu: (f32, f32), submenu: (f32, f32), margi
         Side::Left
     };
     let left = if side == Side::Right { x } else { x - submenu_width };
-    // Opened above the pointer: the content ends where the menu does.
     let top = if y + menu_height <= pointer.1 { y + menu_height - content_height } else { y };
     let top = top.min(area.y + area.height - content_height).max(area.y);
     Cascade {
@@ -531,16 +523,13 @@ mod tests {
     fn the_profiles_value_names_the_profile_the_running_core_runs() {
         let runtime = running();
         let profiles = [profile(0, "默认配置"), profile(1, "订阅")];
-        // 默认配置 runs while 订阅, selected, is checked: the runtime data is 默认配置's.
         let checking = menu(&Input { status: "启动中…", selected_profile_id: ProfileId::test(1), running_profile_id: Some(DEFAULT_ID), ..input(&runtime, &profiles) });
         let profiles_menu = submenu(&checking, "配置");
         assert_eq!(profiles_menu.value.as_deref(), Some("默认配置"));
         assert_eq!(item(&profiles_menu.entries, "订阅").checked, Some(true));
-        // Without a process, the selected one.
         let idle = Snapshot::default();
         let stopped = menu(&Input { selected_profile_id: ProfileId::test(1), ..input(&idle, &profiles) });
         assert_eq!(submenu(&stopped, "配置").value.as_deref(), Some("订阅"));
-        // A running profile that is not listed is not named.
         let unlisted = menu(&Input { running_profile_id: Some(ProfileId::test(9)), ..input(&runtime, &profiles) });
         assert_eq!(submenu(&unlisted, "配置").value, None);
     }
@@ -549,19 +538,16 @@ mod tests {
     fn profiles_can_be_picked_only_while_no_core_is_up_or_on_its_way() {
         let runtime = running();
         let profiles = [profile(0, "默认配置"), profile(1, "订阅")];
-        // Running, starting or checking a config.
         let running = menu(&Input { can_switch_profile: false, running_profile_id: Some(DEFAULT_ID), ..input(&runtime, &profiles) });
         let profiles_menu = submenu(&running, "配置");
         assert!(!profiles_menu.enabled);
         assert_eq!(profiles_menu.value.as_deref(), Some("默认配置"), "still named");
         assert!(profiles_menu.entries.iter().all(|entry| matches!(entry, Entry::Item(item) if !item.enabled)));
-        // Stopped or failed.
         let idle = Snapshot::default();
         let stopped = menu(&Input { status: "未运行", ..input(&idle, &profiles) });
         let profiles_menu = submenu(&stopped, "配置");
         assert!(profiles_menu.enabled);
         assert!(item(&profiles_menu.entries, "订阅").enabled);
-        // Nothing to pick.
         assert!(!submenu(&menu(&input(&idle, &[])), "配置").enabled);
     }
 
@@ -705,15 +691,10 @@ mod tests {
     #[test]
     fn a_popup_opens_beside_the_pointer_where_it_fits_and_stays_on_the_screen() {
         let area = Rect { x: 0., y: 0., width: 1920., height: 1032. };
-        // Taskbar at the bottom, icon near the right: left of and above the pointer.
         assert_eq!(popup_origin((1800., 1050.), 300., 400., area), (1500., 632.));
-        // Room on both sides: right of and below the pointer.
         assert_eq!(popup_origin((100., 100.), 300., 400., area), (100., 100.));
-        // Fits neither below nor above: inside the area, at its bottom.
         assert_eq!(popup_origin((100., 300.), 300., 900., area), (100., 132.));
-        // Taller than the area: its top at the area's top.
         assert_eq!(popup_origin((100., 1000.), 300., 1200., area), (100., 0.));
-        // A second monitor left of the first, taskbar on top.
         let left = Rect { x: -1280., y: 40., width: 1280., height: 984. };
         assert_eq!(popup_origin((-20., 20.), 300., 400., left), (-320., 40.));
     }
@@ -721,24 +702,18 @@ mod tests {
     #[test]
     fn a_cascade_keeps_the_menu_at_the_pointer_and_the_submenu_on_the_side_with_room() {
         let area = Rect { x: 0., y: 0., width: 1920., height: 1032. };
-        // Taskbar at the bottom, icon at the right: the menu above and left of the pointer, the
-        // submenu on its left, the content growing upward from the menu's bottom.
         let c = cascade((1800., 1050.), (300., 400.), (250., 600.), 10., area);
         assert_eq!(c.side, Side::Left);
         assert_eq!(c.window, Rect { x: 1240., y: 422., width: 570., height: 620. });
         assert_eq!(c.menu, (260., 210.));
-        // Room on the right and below: the content grows downward from the menu's top.
         let c = cascade((100., 100.), (300., 400.), (250., 600.), 10., area);
         assert_eq!(c.side, Side::Right);
         assert_eq!(c.window, Rect { x: 90., y: 90., width: 570., height: 620. });
         assert_eq!(c.menu, (10., 10.));
-        // A submenu taller than the room under the menu: the content moves up, the menu stays.
         let c = cascade((100., 700.), (300., 200.), (250., 600.), 10., area);
         assert_eq!((c.window.y, c.menu.1), (422., 278.));
-        // Heights are cut to the area.
         let c = cascade((100., 100.), (300., 1200.), (250., 1500.), 10., area);
         assert_eq!((c.window.y, c.window.height, c.menu.1), (-10., 1052., 10.));
-        // No room for the submenu on either side: the side with more room.
         let narrow = Rect { x: 0., y: 0., width: 500., height: 1032. };
         assert_eq!(cascade((50., 100.), (300., 400.), (250., 600.), 10., narrow).side, Side::Right);
         assert_eq!(cascade((450., 100.), (300., 400.), (250., 600.), 10., narrow).side, Side::Left);
