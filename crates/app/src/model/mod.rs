@@ -273,7 +273,7 @@ impl Model {
             model.update_settings(|s| (s.system_proxy, s.tun) = (false, false), cx);
         }
         model.follow_system_proxy_switch();
-        model.keep_api_secret(cx);
+        model.fill_empty_api_secret(cx);
         #[cfg(windows)]
         model.sync_taildrop_menu(cx);
         model.reload(cx);

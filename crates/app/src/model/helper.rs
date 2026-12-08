@@ -166,14 +166,23 @@ impl Model {
             (SwitchRequest::Stop, _) => Box::pin(self.helper.stop()),
             (SwitchRequest::Start, None) => return,
         };
-        let toggled = (system_proxy.is_some(), tun.is_some());
+        let before_request = (system_proxy.map(|_| was.0), tun.map(|_| was.1));
         cx.spawn(async move |this, cx| {
             let Err(error) = call.await else { return };
             let stopped = matches!(error.kind(), ErrorKind::SystemProxyNotRestored | ErrorKind::SystemDnsNotRestored | ErrorKind::CoreNotRunning);
             this.update(cx, |m, cx| {
                 m.fail(operation, error);
-                let running = m.is_starting_or_running();
-                m.update_settings(|s| (s.system_proxy, s.tun) = put_back((s.system_proxy, s.tun), was, toggled, stopped, running), cx);
+                let core = if stopped {
+                    CoreAfterFailure::Stopped
+                } else if m.is_starting_or_running() {
+                    CoreAfterFailure::Running
+                } else {
+                    CoreAfterFailure::NotRunning
+                };
+                m.update_settings(
+                    |s| (s.system_proxy, s.tun) = (put_back(s.system_proxy, before_request.0, core), put_back(s.tun, before_request.1, core)),
+                    cx,
+                );
                 cx.notify();
             })
             .ok();
@@ -421,14 +430,24 @@ fn failed_switches(recorded: (bool, bool), current: (bool, bool)) -> (bool, bool
     if current == (false, false) { recorded } else { current }
 }
 
-fn put_back(current: (bool, bool), was: (bool, bool), toggled: (bool, bool), stopped: bool, running: bool) -> (bool, bool) {
-    let back = |current: bool, was: bool, toggled: bool| if toggled && !stopped && (!was || running) { was } else { current };
-    (back(current.0, was.0, toggled.0), back(current.1, was.1, toggled.1))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CoreAfterFailure {
+    Running,
+    NotRunning,
+    Stopped,
+}
+
+fn put_back(current: bool, before_request: Option<bool>, core: CoreAfterFailure) -> bool {
+    match (before_request, core) {
+        (Some(false), CoreAfterFailure::Running | CoreAfterFailure::NotRunning) => false,
+        (Some(true), CoreAfterFailure::Running) => true,
+        _ => current,
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{SwitchRequest as R, failed_switches, put_back, switch_request};
+    use super::{CoreAfterFailure as Core, SwitchRequest as R, failed_switches, put_back, switch_request};
 
     #[test]
     fn the_switches_at_a_failure_are_kept_until_a_failure_with_switches_on() {
@@ -438,19 +457,25 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_switch_goes_back_unless_the_core_is_down_anyway() {
-        // Turned on: back off, running or not.
-        assert_eq!(put_back((true, false), (false, false), (true, false), false, false), (false, false));
-        assert_eq!(put_back((true, true), (false, true), (true, false), false, true), (false, true));
-        // Turned off, core running: back on.
-        assert_eq!(put_back((false, true), (true, true), (true, false), false, true), (true, true));
-        // Turned off, core down: stays off.
-        assert_eq!(put_back((false, false), (true, false), (true, false), false, false), (false, false));
-        assert_eq!(put_back((false, false), (true, true), (true, false), false, false), (false, false));
-        // Stopped, system settings not restored: stays off.
-        assert_eq!(put_back((false, false), (true, false), (true, false), true, true), (false, false));
-        // The switch not toggled stays as it is.
-        assert_eq!(put_back((true, false), (false, true), (true, false), false, true), (false, false));
+    fn a_switch_turned_on_goes_back_off_unless_the_core_stopped() {
+        assert!(!put_back(true, Some(false), Core::Running));
+        assert!(!put_back(true, Some(false), Core::NotRunning));
+        assert!(put_back(true, Some(false), Core::Stopped));
+    }
+
+    #[test]
+    fn a_switch_turned_off_goes_back_on_only_while_the_core_runs() {
+        assert!(put_back(false, Some(true), Core::Running));
+        assert!(!put_back(false, Some(true), Core::NotRunning));
+        assert!(!put_back(false, Some(true), Core::Stopped));
+    }
+
+    #[test]
+    fn a_switch_the_request_left_alone_stays_as_it_is() {
+        for core in [Core::Running, Core::NotRunning, Core::Stopped] {
+            assert!(put_back(true, None, core));
+            assert!(!put_back(false, None, core));
+        }
     }
 
     #[test]

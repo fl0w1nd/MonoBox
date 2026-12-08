@@ -77,8 +77,7 @@ impl Model {
         self.helper.follow_system_proxy_switch(self.settings.system_proxy);
     }
 
-    pub(super) fn keep_api_secret(&mut self, cx: &mut Context<Self>) {
-        // Kept from the first launch on, so a dashboard keeps working across starts.
+    pub(super) fn fill_empty_api_secret(&mut self, cx: &mut Context<Self>) {
         if self.settings_error.is_none() && self.settings.overrides.api.secret.is_empty() {
             self.update_settings(|s| s.overrides.api.secret = app_state::profiles::new_secret(), cx);
         }
@@ -90,7 +89,7 @@ impl Model {
                 self.settings = settings;
                 self.settings_error = None;
                 self.follow_system_proxy_switch();
-                self.keep_api_secret(cx);
+                self.fill_empty_api_secret(cx);
                 cx.notify();
             }
             Err(error) => self.show_error("重置设置", error, cx),
