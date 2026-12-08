@@ -1,6 +1,3 @@
-# git-cliff drafts a release's section for CHANGELOG.md; the maintainer edits it before release.
-#   git cliff --unreleased --tag vX.Y.Z --strip header
-
 [changelog]
 header = ""
 body = """
@@ -28,7 +25,6 @@ protect_breaking_commits = true
 filter_commits = false
 tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+(-(alpha|beta|rc)\\.[0-9]+)?$"
 sort_commits = "oldest"
-# Groups sort by name; the HTML comments fix the order and are stripped in the template.
 commit_parsers = [
   { field = "breaking", pattern = "true", group = "<!-- 0 -->变更" },
   { message = "^feat(\\(.*\\))?!?:", group = "<!-- 1 -->新增" },

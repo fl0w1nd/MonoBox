@@ -5,8 +5,6 @@ fn main() {
     trusted_keys();
 }
 
-/// Embeds every `*.pub` minisign public key in `release/` (or `$MONOBOX_RELEASE_KEYS`) as a key
-/// the updater trusts.
 fn trusted_keys() {
     println!("cargo:rerun-if-env-changed=MONOBOX_RELEASE_KEYS");
     let dir = match env::var_os("MONOBOX_RELEASE_KEYS").filter(|dir| !dir.is_empty()) {
@@ -14,9 +12,7 @@ fn trusted_keys() {
         None => Path::new(&env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../../release"),
     };
     let mut keys = Vec::new();
-    // Cargo reruns a build script on every build while a watched path does not exist, which
-    // would rebuild this crate each time, so a missing directory is not watched: creating it
-    // takes a rebuild of this crate.
+    // Cargo reruns build scripts when a path watched by rerun-if-changed is missing.
     if dir.is_dir() {
         println!("cargo:rerun-if-changed={}", dir.display());
         let mut files: Vec<PathBuf> = fs::read_dir(&dir)

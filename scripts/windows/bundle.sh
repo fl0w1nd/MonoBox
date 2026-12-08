@@ -1,13 +1,4 @@
 #!/bin/bash
-# Cross-compiles MonoBox and MonoBox Helper for Windows and lays them out as the app runs
-# from: monobox.exe, and helper\ with monobox-helper.exe, sing-box.exe and, when it sits beside
-# sing-box.exe, libcronet.dll. A debug monobox.exe opens a console window with its log. Prints
-# the layout's directory.
-#
-#   scripts/windows/bundle.sh [debug|release] [x86_64|aarch64]
-#     -> target/<arch>-pc-windows-msvc/<profile>/monobox/
-#
-# sing-box comes from $SING_BOX, default .cache/bin/<arch>-pc-windows-msvc/sing-box.exe.
 set -euo pipefail
 
 profile="${1:-debug}"
@@ -23,7 +14,6 @@ singbox="${SING_BOX:-$root/.cache/bin/$target/sing-box.exe}"
 [ -f "$singbox" ] || { echo "missing sing-box at $singbox (set SING_BOX)" >&2; exit 1; }
 flags=()
 [ "$profile" = release ] && flags=(--release)
-# helperd on its own: built with app, it would get the features app enables in shared dependencies.
 for package in helperd app; do
   cargo xwin build --manifest-path "$root/Cargo.toml" --cross-compiler clang --target "$target" -p "$package" ${flags[@]+"${flags[@]}"} >&2
 done

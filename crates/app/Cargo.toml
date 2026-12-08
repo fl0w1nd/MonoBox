@@ -30,8 +30,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSBezierPath", "NSText", "NSTextField", "NSView", "NSVisualEffectView",
 ] }
 
-# gpui-kit's icons are a RustEmbed folder; a debug build reads it at run time from the build
-# machine's path, which a cross-compiled Windows build does not have. Embed them there too.
+# Without debug-embed, RustEmbed reads the icons from the build machine's path in debug builds.
 [target.'cfg(windows)'.dependencies]
 rust-embed = { version = "8", features = ["debug-embed"] }
 raw-window-handle = "0.6"

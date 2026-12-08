@@ -1,12 +1,5 @@
 #!/bin/bash
-# Runs a PowerShell command or .ps1 script inside the Windows machine's interactive desktop
-# session (Session 1, Limited user token) via an on-demand Scheduled Task, bypassing ssh's
-# Session 0 limitation. GuiTest.psm1 is imported automatically and cwd is $WINDOWS_DIR.
-#
-#   scripts/windows/run-gui.sh [--timeout <sec>] [--pull-shots] -c '<PowerShell>'
-#   scripts/windows/run-gui.sh [--timeout <sec>] [--pull-shots] <script.ps1>
-#
-# WINDOWS_HOST and WINDOWS_DIR as for sync.sh.
+# Windows services run in session 0, separate from the interactive user's desktop.
 set -euo pipefail
 
 host="${WINDOWS_HOST:-windows}"

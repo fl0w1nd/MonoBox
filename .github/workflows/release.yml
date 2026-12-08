@@ -1,7 +1,5 @@
 name: Release
 
-# A pushed tag vX.Y.Z[-pre] publishes that release; a manual run builds the release of the
-# selected commit without signing or publishing it and keeps it as an artifact.
 on:
   push:
     tags:
@@ -110,7 +108,6 @@ jobs:
         run: |
           set -euo pipefail
           . scripts/release/version.sh
-          # Every platform ships the same core version.
           versions=(dist/core-version-*.txt)
           [ ${#versions[@]} -eq 3 ] || { echo "::error::Expected 3 version files: ${versions[*]}"; exit 1; }
           for file in "${versions[@]}"; do
@@ -145,7 +142,6 @@ jobs:
     environment: release
     permissions:
       contents: write
-    # Releases decide GitHub's latest release and the beta channel from the releases before them.
     concurrency:
       group: ${{ github.workflow }}-publish
       cancel-in-progress: false
@@ -156,7 +152,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       AWS_ENDPOINT_URL: ${{ vars.R2_ENDPOINT }}
       AWS_DEFAULT_REGION: auto
-      # Checksums only where an operation requires one: R2 supports a subset of S3 checksum types and modes.
+      # R2 supports fewer checksum algorithm and type combinations than S3.
       AWS_REQUEST_CHECKSUM_CALCULATION: when_required
       AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
       R2_BUCKET: ${{ vars.R2_BUCKET }}
@@ -205,7 +201,6 @@ jobs:
           published=false
           tag="$(release_tag "tags/v$VERSION")"
           if [ -n "$tag" ]; then
-            # A re-run after the release went up: it must hold the assets of this run.
             gh release download "v$VERSION" --pattern SHA256SUMS --dir "$RUNNER_TEMP/published"
             cmp out/release/SHA256SUMS "$RUNNER_TEMP/published/SHA256SUMS" ||
               { echo "::error::v$VERSION is published with other assets"; exit 1; }
@@ -224,7 +219,6 @@ jobs:
           for name in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_ENDPOINT_URL R2_BUCKET R2_PREFIX R2_PUBLIC_BASE_URL; do
             [ -n "${!name}" ] || { echo "::error::$name is not set"; exit 1; }
           done
-          # The app downloads from the mirror it has built in, not from this variable.
           grep -qF "\"${R2_PUBLIC_BASE_URL%/}\"" crates/app-state/src/updater/net.rs ||
             { echo "::error::R2_PUBLIC_BASE_URL ${R2_PUBLIC_BASE_URL%/} is not the app's mirror"; exit 1; }
           dest="s3://$R2_BUCKET/$R2_PREFIX/releases/v$VERSION"
@@ -247,7 +241,7 @@ jobs:
             tags="$(release_tags)"
             previous="$(previous_release "$VERSION" <<<"$tags")"
             if [ -n "$previous" ]; then
-              # gh appends the generated notes after a single newline.
+              # gh separates supplied and generated release notes with a single newline.
               notes="$RUNNER_TEMP/body.md"
               { cat out/notes/body.md; printf '\n---\n\n'; } > "$notes"
               flags+=(--generate-notes --notes-start-tag "$previous")
@@ -256,8 +250,6 @@ jobs:
             if [ "$PRERELEASE" = true ]; then
               flags+=(--prerelease --latest=false)
             else
-              # A patch to an older line does not take GitHub's latest release, which the stable
-              # channel's latest.json is downloaded from.
               latest="$(release_tag latest)"
               status=0
               supersedes "$VERSION" "${latest#v}" || status=$?
@@ -270,14 +262,12 @@ jobs:
             gh release create "v$VERSION" out/release/* "${flags[@]}"
           fi
 
-          # The stable channel is GitHub's latest release; read back, so a re-run decides alike.
           stable=false
           latest="$(release_tag latest)"
           if [ "$PRERELEASE" = false ] && [ "$latest" = "v$VERSION" ]; then
             stable=true
           fi
 
-          # The beta channel carries the highest published version.
           highest="$(highest_release)"
           [ -n "$highest" ] || { echo "::error::No published release"; exit 1; }
           beta=false
@@ -314,7 +304,6 @@ jobs:
               aws s3 cp "$file$suffix" "s3://$R2_BUCKET/$R2_PREFIX/channels/$key$suffix" --no-progress --cache-control no-cache
             done
           done
-          # Through the public domain: the app's mirror serves what was uploaded.
           curl -fsS --retry 3 "$base/releases/v$VERSION/SHA256SUMS" | cmp - out/release/SHA256SUMS
           for channel in ${channels[@]+"${channels[@]}"}; do
             key="${channel%%:*}" file="${channel#*:}"
@@ -332,7 +321,6 @@ jobs:
           . scripts/release/version.sh
           [ -n "$R2_BUCKET" ] && [ -n "$R2_PREFIX" ] || { echo "::error::R2_BUCKET or R2_PREFIX is not set"; exit 1; }
           releases="$R2_PREFIX/releases/"
-          # Prints the version of a channel's manifest on R2, nothing when there is none.
           channel_version() {
             local file="$RUNNER_TEMP/channel.json" error="$RUNNER_TEMP/channel.err" version
             if ! aws s3api get-object --bucket "$R2_BUCKET" --key "$R2_PREFIX/channels/$1" "$file" >/dev/null 2>"$error"; then
@@ -347,10 +335,9 @@ jobs:
           beta="$(channel_version beta/beta.json)"
           dirs="$(aws s3api list-objects-v2 --bucket "$R2_BUCKET" --prefix "$releases" --delimiter / --output json |
             jq -r --arg releases "$releases" '.CommonPrefixes[]?.Prefix | ltrimstr($releases) | rtrimstr("/")')"
-          # shellcheck disable=SC2086 # An empty channel protects nothing.
+          # shellcheck disable=SC2086
           old="$(prune_releases 3 2 "$VERSION" $stable $beta <<<"$dirs")"
           for dir in $old; do
-            # The trailing slash keeps v0.0.1 from matching v0.0.10.
             aws s3 rm --recursive "s3://$R2_BUCKET/$releases$dir/"
           done
           echo "Kept: $(grep -vxF -f <(printf '%s\n' "$old") <<<"$dirs" | tr '\n' ' ')"

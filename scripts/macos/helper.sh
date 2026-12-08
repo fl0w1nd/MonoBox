@@ -1,18 +1,4 @@
 #!/bin/bash
-# Installs MonoBox Helper (helperd, the privileged lifecycle daemon) as a root LaunchDaemon.
-#
-#   sudo scripts/macos/helper.sh install <monobox-helper> <sing-box> [uid]
-#   sudo scripts/macos/helper.sh uninstall [--purge]
-#   sudo scripts/macos/helper.sh restart
-#   scripts/macos/helper.sh status
-#
-# The owner defaults to the user running sudo; only that user (and root) may use the socket.
-# install replaces a running helper: bootout sends SIGTERM, the helper restores the system proxy
-# and the system DNS and stops the core, launchd waits up to ExitTimeOut. The core starts again
-# only when the GUI sends a start.
-# uninstall restores what the journals still record (`monobox-helper restore-system-proxy`) before removing
-# the binaries; while a journal is left, it keeps the state directory, --purge or not, and fails.
-# --purge also deletes state (journals, event record, core working directory) and logs.
 set -euo pipefail
 
 LABEL=dev.monobox.helper
@@ -34,8 +20,6 @@ need_root() {
 	[ "$(id -u)" = 0 ] || die "run with sudo"
 }
 
-# Copies $1 to $BIN/.$2.new, root-owned, without quarantine (a quarantined ad-hoc binary hangs
-# behind a Gatekeeper dialog under launchd). `publish` moves it to $BIN/$2.
 stage() {
 	local src=$1 name=$2
 	[ -x "$src" ] || die "$src is not an executable"
@@ -52,7 +36,6 @@ publish() {
 	mv -f "$BIN/.$1.new" "$BIN/$1"
 }
 
-# The plist comes from the staged helper, so a change to it changes the helper's hash.
 stage_plist() {
 	"$BIN/.$EXE.new" launchd-plist "$1" >"$PLIST.new"
 	plutil -lint "$PLIST.new" >/dev/null
@@ -60,7 +43,6 @@ stage_plist() {
 	chmod 644 "$PLIST.new"
 }
 
-# Unloads the helper, waiting for it to stop the core and restore the proxy and DNS.
 bootout() {
 	if launchctl print "system/$LABEL" >/dev/null 2>&1; then
 		launchctl bootout "system/$LABEL" || true
@@ -80,8 +62,6 @@ install)
 	[[ "$owner" =~ ^[0-9]+$ ]] && [ "$owner" != 0 ] || die "owner uid missing or root; pass it explicitly"
 	id -un "$owner" >/dev/null 2>&1 || die "no user with uid $owner"
 
-	# The installed helper keeps running until both binaries and the plist are staged and the
-	# staged core runs.
 	install -d -o root -g wheel -m 755 "$PREFIX" "$BIN" "$LOGS"
 	trap 'rm -f "$BIN/.$EXE.new" "$BIN/.sing-box.new" "$PLIST.new"' EXIT
 	stage "$helper" "$EXE"

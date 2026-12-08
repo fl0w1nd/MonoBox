@@ -1,8 +1,3 @@
-# Packs a release layout from bundle.sh (monobox\ with monobox.exe and helper\) into the Windows
-# release assets: MonoBox-<version>-windows-<arch>-setup.exe and MonoBox-<version>-windows-<arch>.zip.
-# The version is monobox.exe's ProductVersion. Prints the paths.
-#
-#   package.ps1 -Layout <dir> -Arch <x86_64|aarch64> -Out <dir> [-Iscc <ISCC.exe>]
 param(
   [Parameter(Mandatory)] [string] $Layout,
   [Parameter(Mandatory)] [ValidateSet('x86_64', 'aarch64')] [string] $Arch,
@@ -40,7 +35,6 @@ Remove-Item -Force -ErrorAction SilentlyContinue $setup, $zip
 if ($LASTEXITCODE -ne 0) { throw "ISCC.exe exited with $LASTEXITCODE" }
 if (-not (Test-Path $setup)) { throw "ISCC.exe did not write $setup" }
 
-# The archive holds the layout as a monobox folder.
 $stage = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
 try {
   New-Item -ItemType Directory -Path $stage | Out-Null

@@ -1,8 +1,5 @@
 # shellcheck shell=bash
-# Queries of the published releases for the release workflow; need gh, GITHUB_REPOSITORY and
-# version.sh.
 
-# Prints the tag of a release (latest: GitHub's latest release), nothing when there is none.
 release_tag() {
   local out
   if out="$(gh api "repos/$GITHUB_REPOSITORY/releases/$1" --jq .tag_name 2>&1)"; then
@@ -13,12 +10,10 @@ release_tag() {
   fi
 }
 
-# Prints the tags of the published releases, one per line.
 release_tags() {
   gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | .tag_name'
 }
 
-# Prints the highest version of the published releases, pre-releases included.
 highest_release() {
   local tags tag best=""
   tags="$(release_tags)" || return 1

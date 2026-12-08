@@ -1,7 +1,4 @@
 #!/bin/bash
-# Prints one version's section of CHANGELOG.md, the release notes.
-#
-#   scripts/release/extract-changelog.sh <X.Y.Z[-pre] | vX.Y.Z[-pre]> [changelog]
 set -euo pipefail
 
 [ $# -ge 1 ] && [ $# -le 2 ] || { echo "usage: $0 VERSION [CHANGELOG]" >&2; exit 2; }

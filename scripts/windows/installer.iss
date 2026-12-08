@@ -1,17 +1,3 @@
-; The Windows installer of MonoBox, compiled by package.ps1:
-;
-;   ISCC.exe /DSourceDir=<layout> /DArch=<x86_64|aarch64> /DOutputDir=<dir> installer.iss
-;
-; <layout> is bundle.sh's directory: monobox.exe, and helper\ with the helper and the core. The
-; version comes from monobox.exe's version resource (crates/winres).
-;
-; Command line, besides Inno Setup's own: /LAUNCH starts MonoBox after a silent install, as the
-; user who started Setup: a caller that starts Setup elevated gets an elevated MonoBox.
-;
-; Exit codes, besides Inno Setup's own: 100 when the files are installed but installing or
-; updating the helper failed. A running MonoBox stops Setup with 7, after an error message unless
-; /SUPPRESSMSGBOXES.
-
 #ifndef SourceDir
   #error SourceDir is not defined
 #endif
@@ -34,7 +20,6 @@
 #define FileVersion GetVersionNumbersString(AppExe)
 
 [Setup]
-; Stays the same across versions and architectures: an install replaces the one before it.
 AppId={{EBF70D41-4551-440D-A382-2EE55D061EE2}
 AppName=MonoBox
 AppVersion={#AppVersion}
@@ -71,7 +56,6 @@ chinesesimplified.HelperFailed=monobox-helper.exe %1 失败。%2
 chinesesimplified.PurgeData=删除 MonoBox 的配置、设置、状态与日志？
 
 [InstallDelete]
-; Shipped only with some versions; upgrade copies whatever the helper directory holds.
 Type: files; Name: "{app}\helper\libcronet.dll"
 
 [Files]
@@ -79,7 +63,6 @@ Source: "{#SourceDir}\monobox.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\helper\*"; DestDir: "{app}\helper"; Flags: ignoreversion recursesubdirs
 
 [UninstallDelete]
-; Also when the helper's install created it before this installer did.
 Type: dirifempty; Name: "{app}"
 
 [Tasks]
@@ -95,7 +78,8 @@ Filename: "{app}\monobox.exe"; Description: "{cm:LaunchProgram,MonoBox}"; Flags:
 [Code]
 const
   GuiMutex = 'Local\dev.monobox.gui';
-  GuiQuit = $6D6E6271; { Must match QUIT in single_instance/windows.rs. }
+  { QUIT in crates/app-state/src/single_instance/windows.rs. }
+  GuiQuit = $6D6E6271;
   WM_COPYDATA = $004A;
   SMTO_ABORTIFHUNG = $0002;
   SYNCHRONIZE = $00100000;
@@ -127,8 +111,7 @@ function SendCopyData(Wnd: HWND; Msg: Cardinal; WParam: Longint; var Data: TCopy
   Flags, Timeout: Cardinal; var Answer: Cardinal): Longint;
   external 'SendMessageTimeoutW@user32.dll stdcall';
 
-{ The GUI holds the mutex while it runs. One that another account created may deny access, which
-  still means it runs. }
+{ OpenMutex can fail with access denied for an existing mutex. }
 function GuiRunning: Boolean;
 var
   Handle: THandle;
@@ -162,10 +145,6 @@ begin
     Log('MonoBox did not accept the quit request');
 end;
 
-{ Setup asks the GUI to quit so it can stop the core and restore the system proxy.
-  Terminating the GUI would skip that cleanup. Setup waits in silent mode or after
-  an accepted request. An older GUI or one already quitting for an update may
-  still be on its way out even if it cannot accept QUIT. }
 function GuiClosed(Silent: Boolean; RunningMessage: String): Boolean;
 var
   Accepted: Boolean;
@@ -194,7 +173,7 @@ end;
 var
   HelperFailed: Boolean;
 
-{ Right before the files are replaced, so a MonoBox started while the wizard was open counts. }
+{ Inno Setup calls PrepareToInstall before its in-use file check. }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   if GuiClosed(WizardSilent, SetupMessage(msgSetupAppRunningError)) then
@@ -262,8 +241,6 @@ begin
   Result := not WizardSilent or CommandLineHas('/LAUNCH');
 end;
 
-{ The login item and the Explorer verb the GUI wrote for this program, in the uninstalling
-  account's registry. }
 procedure RemoveUserRegistration;
 var
   Exe, Value: String;
@@ -277,8 +254,7 @@ begin
     RegDeleteKeyIncludingSubkeys(HKCU, VerbKey);
 end;
 
-{ usUninstall follows the last prompt and precedes the removal of the files; Abort stops the
-  uninstall there. A failed helper uninstall keeps the files, so the uninstall can run again. }
+{ Inno Setup calls usUninstall before removing files. }
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Purge: Boolean;

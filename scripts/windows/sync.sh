@@ -1,12 +1,4 @@
 #!/bin/bash
-# Copies paths of the repository to the Windows machine over ssh, each at the same place under
-# the directory there: target/x86_64-pc-windows-msvc/debug/monobox -> <dir>\target\...\monobox.
-# Only changed files are sent; files gone here from a copied directory are deleted there.
-#
-#   scripts/windows/sync.sh <path>...   paths in the repository, relative or absolute
-#
-# WINDOWS_HOST is the ssh host (default windows), WINDOWS_DIR the directory there relative to
-# the user's home (default Documents/Project/MonoBox). Needs rsync on both ends.
 set -euo pipefail
 
 host="${WINDOWS_HOST:-windows}"

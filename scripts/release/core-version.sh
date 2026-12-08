@@ -1,7 +1,4 @@
 #!/bin/bash
-# Prints the version of the sing-box a build ships, read from the binary, for the update manifest.
-#
-#   scripts/release/core-version.sh <sing-box>
 set -euo pipefail
 
 [ $# -eq 1 ] || { echo "usage: $0 SING_BOX" >&2; exit 2; }

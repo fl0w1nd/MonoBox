@@ -11,9 +11,7 @@ app_version() {
   echo "$version"
 }
 
-# Prints the four numbers X Y Z C of the Windows VERSIONINFO version (crates/winres) of a SemVer
-# app version: C is alpha.N 10000+N, beta.N 20000+N, rc.N 30000+N, release 65535. Accepts the same
-# versions as crates/winres; they ascend with the four numbers.
+# The fourth component uses the same prerelease offsets as the Windows version resource.
 version_numbers() {
   local re='^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})(-(alpha|beta|rc)\.(0|[1-9][0-9]{0,3}))?$'
   if ! [[ $1 =~ $re ]] || ((BASH_REMATCH[1] > 65535 || BASH_REMATCH[2] > 65535 || BASH_REMATCH[3] > 65535)); then
@@ -29,15 +27,13 @@ version_numbers() {
   echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${BASH_REMATCH[3]} $build"
 }
 
-# Prints CFBundleVersion: macOS reads at most three integers, so C folds into the third as
-# Z * 100000 + C.
+# macOS ignores CFBundleVersion components after the third.
 bundle_version() {
   local x y z c
   read -r x y z c <<<"$(version_numbers "$1")" && [ -n "$c" ] || return 1
   echo "$x.$y.$((z * 100000 + c))"
 }
 
-# Prints -1, 0 or 1 as the first version sorts before, with or after the second.
 version_compare() {
   local a b i
   read -r -a a <<<"$(version_numbers "$1")" && [ ${#a[@]} -eq 4 ] || return 1
@@ -49,8 +45,6 @@ version_compare() {
   echo 0
 }
 
-# Whether a release of version $1 takes over a channel or GitHub's latest release that now has
-# version $2 (none when empty): not when it sorts below, as a patch to an older line does.
 supersedes() {
   [ -z "$2" ] && return 0
   local order
@@ -58,8 +52,6 @@ supersedes() {
   [ "$order" -ge 0 ]
 }
 
-# Prints one line per release asset of a version: platform, role, format and file name. The
-# platform and role are the keys of the update manifest's assets.
 release_assets() {
   local prefix="MonoBox-$1"
   printf '%s\n' \
@@ -73,9 +65,6 @@ release_assets() {
   done
 }
 
-# Prints the release directories (vX.Y.Z[-pre]) read from stdin, one per line, newest first, that
-# are neither among the newest $1 releases or the newest $2 pre-releases nor one of the versions
-# after them. Lines that are not such a directory are skipped.
 prune_releases() {
   [[ $1 =~ ^[0-9]+$ && $2 =~ ^[0-9]+$ ]] || { echo "prune_releases: counts $1 $2" >&2; return 2; }
   local keep_releases="$1" keep_pre="$2" line version numbers rows=""
@@ -101,9 +90,6 @@ prune_releases() {
   done < <(printf '%s' "$rows" | sort -u -k1,1nr -k2,2nr -k3,3nr -k4,4nr)
 }
 
-# Prints the tag (vX.Y.Z[-pre]) read from stdin, one per line, that the release notes of version $1
-# start from: the highest lower version, or for a release the highest lower release. Nothing when
-# there is none. Lines that are not such a tag are skipped.
 previous_release() {
   version_numbers "$1" >/dev/null || return 2
   local line version best=""

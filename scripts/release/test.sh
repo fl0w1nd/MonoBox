@@ -1,5 +1,4 @@
 #!/bin/bash
-# Tests the release scripts.
 set -uo pipefail
 
 dir="$(cd "$(dirname "$0")" && pwd)"
@@ -10,7 +9,6 @@ failures=0
 fail() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
 expect() { [ "$2" = "$3" ] || fail "$1: expected [$3], got [$2]"; }
 
-# app_version
 expect "app_version of the workspace" "$(app_version "$dir/../..")" \
   "$(cargo metadata --no-deps --format-version 1 --manifest-path "$dir/../../Cargo.toml" |
     grep -o '"name":"app","version":"[^"]*"' | sed 's/.*"version":"//; s/"$//')"
@@ -36,7 +34,6 @@ expect "app_version with a literal string" "$(app_version "$scratch/ws")" "2.0.2
 printf '[package]\nversion = "1.0.0"\n' > "$scratch/ws/Cargo.toml"
 app_version "$scratch/ws" >/dev/null 2>&1 && fail "app_version without [workspace.package] succeeded"
 
-# bundle_version
 expect "release" "$(bundle_version 0.2.0)" "0.2.65535"
 expect "beta" "$(bundle_version 0.2.0-beta.1)" "0.2.20001"
 expect "next patch" "$(bundle_version 0.2.1-alpha.0)" "0.2.110000"
@@ -58,7 +55,6 @@ for version in 0.2 0.2.0.1 v0.2.0 0.2.0-beta 0.2.0-beta.01 0.2.0-beta.10000 0.2.
   bundle_version "$version" >/dev/null 2>&1 && fail "bundle_version accepted [$version]"
 done
 
-# extract-changelog.sh
 extract="$dir/extract-changelog.sh"
 cat > "$scratch/CHANGELOG.md" <<'MD'
 # 变更日志
@@ -102,7 +98,6 @@ done
 "$extract" 0.2.0 "$scratch/missing.md" >/dev/null 2>&1 && fail "extract from a missing file succeeded"
 "$extract" >/dev/null 2>&1 && fail "extract without arguments succeeded"
 
-# version_numbers, version_compare, supersedes
 expect "numbers of a release" "$(version_numbers 1.2.3)" "1 2 3 65535"
 expect "numbers of an rc" "$(version_numbers 1.2.3-rc.4)" "1 2 3 30004"
 for i in "${!ordered[@]}"; do
@@ -122,7 +117,6 @@ supersedes 0.2.0-beta.3 0.2.0 && fail "0.2.0-beta.3 takes over 0.2.0"
 supersedes 0.2.0 garbage >/dev/null 2>&1
 expect "supersedes with an unreadable current version" "$?" 2
 
-# prune_releases
 dirs=$'v0.1.0\nv0.2.0-beta.1\nv0.2.0\nv0.2.1\nv0.3.0-beta.1\nv0.3.0-beta.2\nv0.3.0\nv0.3.1-rc.1\nv0.0.10\nv0.0.1\nv0.1.0'
 dirs+=$'\nnotes\nv0.4\n0.5.0\nv0.2.0-beta.01\nv1.0.0/x\n'
 expect "prune the oldest" "$(prune_releases 3 2 <<<"$dirs" | tr '\n' ' ')" "v0.3.0-beta.1 v0.2.0-beta.1 v0.1.0 v0.0.10 v0.0.1 "
@@ -136,7 +130,6 @@ expect "prune nothing" "$(prune_releases 3 2 </dev/null)" ""
 expect "prune only other names" "$(printf 'notes\nv0.4\n' | prune_releases 0 0)" ""
 prune_releases 3 x </dev/null >/dev/null 2>&1 && fail "prune_releases with a count that is not a number"
 
-# previous_release
 tags=$'v0.1.0\nv0.2.0-beta.1\nv0.1.1\nchannel-beta\nv0.2.0-rc.1\nv0.2.0\nv0.2.1-beta.1\nv0.1.1\nv0.4\n0.1.5\nv0.2.0-beta.01\nv0.3.0'
 expect "previous of a pre-release" "$(previous_release 0.2.0-rc.2 <<<"$tags")" v0.2.0-rc.1
 expect "previous of a pre-release after a release" "$(previous_release 0.2.1-beta.2 <<<"$tags")" v0.2.1-beta.1
@@ -152,7 +145,6 @@ expect "previous of the first release after pre-releases" "$(printf 'v1.0.0-beta
 expect "previous among other tags only" "$(printf 'channel-beta\nv0.4\n' | previous_release 0.2.0-beta.1)" ""
 previous_release v0.2.0 </dev/null >/dev/null 2>&1 && fail "previous_release accepted v0.2.0"
 
-# build-manifest.sh, checksums.sh, release-notes.sh
 assets="$scratch/assets"
 mkdir -p "$assets"
 while read -r _ _ _ name; do printf '%s' "$name" > "$assets/$name"; done < <(release_assets 0.2.0)
@@ -187,7 +179,6 @@ body="$("$dir/release-notes.sh" 0.2.0 "$scratch/CHANGELOG.md")" || fail "release
 [[ $body == $'### 新增\n\n- 正式版条目\n\n---\n\n### 首次安装\n'* ]] || fail "release notes: $body"
 "$dir/release-notes.sh" 0.3.0 "$scratch/CHANGELOG.md" >/dev/null 2>&1 && fail "release notes without a section"
 
-# core-version.sh, with a stand-in that prints as sing-box does
 printf '#!/bin/sh\nprintf "sing-box version 1.15.0-alpha.1\\r\\n\\r\\nEnvironment: go1.26\\r\\n"\n' > "$scratch/sing-box"
 printf '#!/bin/sh\nprintf "monobox-helper 0.1.2\\n"\n' > "$scratch/other"
 chmod +x "$scratch/sing-box" "$scratch/other"

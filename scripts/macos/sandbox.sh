@@ -1,16 +1,4 @@
 #!/bin/bash
-# Runs an isolated MonoBox + unprivileged --sandbox helperd + real sing-box on macOS without
-# touching ~/Library/Application Support/monobox, ~/Library/Logs/monobox, SCPreferences, or
-# SCDynamicStore. Also captures window screenshots and dumps the Accessibility tree.
-#
-#   scripts/macos/sandbox.sh start [--dir <dir>] [--fresh] [--no-build] [debug|release]
-#   scripts/macos/sandbox.sh status [--dir <dir>]
-#   scripts/macos/sandbox.sh screenshot [out.png] [--dir <dir>]
-#   scripts/macos/sandbox.sh ax-tree [--dir <dir>]
-#   scripts/macos/sandbox.sh logs [--dir <dir>]
-#   scripts/macos/sandbox.sh stop [--dir <dir>]
-#
-# sing-box comes from $SING_BOX, default .cache/bin/sing-box.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -171,7 +159,6 @@ do_start() {
     if [ "$no_build" -eq 0 ] || [ ! -x "$app_bin" ] || [ ! -x "$helper_bin" ]; then
         local flags=()
         [ "$profile" = release ] && flags=(--release)
-        # helperd on its own: built with app, it would get the features app enables in shared dependencies.
         cargo build --manifest-path "$root/Cargo.toml" -p helperd ${flags[@]+"${flags[@]}"} >&2
         cargo build --manifest-path "$root/Cargo.toml" -p app ${flags[@]+"${flags[@]}"} >&2
     fi

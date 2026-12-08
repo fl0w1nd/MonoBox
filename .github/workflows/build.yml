@@ -1,6 +1,5 @@
 name: Build
 
-# Tests, builds and packages every platform, the same way for CI and for releases.
 on:
   workflow_call:
     inputs:
@@ -191,7 +190,6 @@ jobs:
       - name: Bundle
         run: |
           $ErrorActionPreference = 'Stop'
-          # helperd on its own: built with app, it would get the features app enables in shared dependencies.
           cargo build --release -p helperd
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release -p app

@@ -1,8 +1,4 @@
 #!/bin/bash
-# Prints the GitHub release body of a version: its CHANGELOG.md section, then the first-install
-# notes for an unsigned app. The update manifest carries the section alone.
-#
-#   scripts/release/release-notes.sh <X.Y.Z[-pre] | vX.Y.Z[-pre]> [changelog]
 set -euo pipefail
 
 [ $# -ge 1 ] && [ $# -le 2 ] || { echo "usage: $0 VERSION [CHANGELOG]" >&2; exit 2; }

@@ -1,10 +1,4 @@
 #!/bin/bash
-# Packs a MonoBox.app built by bundle.sh into the macOS release assets, after checking its
-# signatures: a disk image with the app and an /Applications link for first installs, and a
-# tar.gz of the app for the in-app updater. Unpacks both again to check them. Prints the paths.
-#
-#   scripts/macos/package.sh [<app> [<out dir>]]
-#     default target/release/MonoBox.app and target/release/dist
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -17,7 +11,6 @@ version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plis
 [ "$version" = "$(app_version "$root")" ] || { echo "$app is version $version, the workspace $(app_version "$root")" >&2; exit 1; }
 executables=(MacOS/monobox Resources/helper/monobox-helper Resources/helper/sing-box Resources/helper/helper.sh)
 
-# Every executable is signed (ad hoc) and the bundle seals the helper's files as resources.
 check() {
   local bundle="$1" file
   for file in "${executables[@]}"; do
@@ -44,14 +37,11 @@ dmg="$out/MonoBox-$version-macos-arm64.dmg"
 archive="$out/MonoBox-$version-macos-arm64.tar.gz"
 rm -f "$dmg" "$archive"
 
-# AppleDouble files and extended attributes stay out of the archive; the signature is inside the
-# bundle.
 COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs -czf "$archive" -C "$scratch/stage" MonoBox.app
 ln -s /Applications "$scratch/stage/Applications"
 hdiutil create -quiet -volname MonoBox -srcfolder "$scratch/stage" -fs HFS+ -format ULMO "$dmg"
 
-# macOS tar folds AppleDouble entries into the files they describe when it lists or extracts, so
-# the entries are read raw.
+# macOS tar can merge AppleDouble entries into file metadata during extraction.
 appledouble="$(python3 -c '
 import sys, tarfile
 for name in tarfile.open(sys.argv[1]).getnames():

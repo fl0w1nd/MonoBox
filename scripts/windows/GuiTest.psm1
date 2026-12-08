@@ -1,18 +1,3 @@
-# GUI verification helpers for Windows: UI Automation first, screenshots second,
-# coordinate clicks only as a fallback. Windows PowerShell 5.1; keep this file ASCII.
-#
-#   Import-Module .\scripts\windows\GuiTest.psm1 -Force
-#   $app = Start-TestApp .\target\x86_64-pc-windows-msvc\debug\monobox\monobox.exe
-#   Show-UiaTree $app.Window                                    # control types and names
-#   $e = Find-UiaElement $app.Window -ControlType <type> -Name <name>
-#   $e | Invoke-UiaElement
-#   $e | Get-UiaState                                           # read back
-#   Save-Screenshot -Element $app.Window -Name after-click
-#   Stop-TestApp monobox
-#
-# Must run in the interactive desktop session; ssh sessions are in session 0 and see no windows.
-# GPUI elements only reach the UIA tree with .role() and .aria_label().
-
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
 
@@ -24,22 +9,14 @@ Add-Type -Namespace GuiTest -Name Native -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr hwnd);
 '@ -ErrorAction SilentlyContinue
 
-# Physical pixels everywhere: UIA rectangles, screenshots and clicks then agree.
+# -4 selects per-monitor DPI awareness v2 for physical screen coordinates.
 if (-not [GuiTest.Native]::SetProcessDpiAwarenessContext([IntPtr]::new(-4))) { [void][GuiTest.Native]::SetProcessDPIAware() }
 
 $script:AE = [System.Windows.Automation.AutomationElement]
 $script:TestRoot = 'C:\test'
 $script:ShotDir = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\target\shots'))
 
-# ------------------------------------------------------------------ app lifecycle
-
 function Start-TestApp {
-    <#
-      Copies the exe, and the helper\ directory beside it when there is one, to C:\test\<name>\,
-      starts it with stdout/stderr logged there, and waits for its window. Throws when a process of
-      the same name runs elsewhere in this session: MonoBox allows one instance per login session,
-      and a second one hands over to it and exits.
-    #>
     param(
         [Parameter(Mandatory)][string]$Exe,
         [string[]]$ArgumentList,
@@ -64,7 +41,6 @@ function Start-TestApp {
         RedirectStandardOutput = Join-Path $dir 'stdout.log'; RedirectStandardError = Join-Path $dir 'stderr.log'
     }
     if ($ArgumentList) { $start.ArgumentList = $ArgumentList }
-    # The child inherits this process's environment; the previous values are restored once it has started.
     $saved = @{}
     try {
         foreach ($k in $Environment.Keys) {
@@ -76,7 +52,8 @@ function Start-TestApp {
     } finally {
         foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
     }
-    $null = $p.Handle   # keeps ExitCode readable after exit
+    # The open Process handle keeps ExitCode readable after exit.
+    $null = $p.Handle
     $window = Wait-Until -TimeoutMs $TimeoutMs -What "a window of $name (pid $($p.Id))" {
         if ($p.HasExited) { throw ("$name exited with 0x{0:X8} before showing a window. stderr:`n{1}" -f $p.ExitCode, (Get-AppLog $name -Tail 20)) }
         Get-UiaWindow -ProcessId $p.Id
@@ -85,7 +62,6 @@ function Start-TestApp {
 }
 
 function Stop-TestApp {
-    <# Ends the processes named <name> that run from C:\test\<name>\. #>
     param([Parameter(Mandatory)][string]$Name)
     $dir = (Join-Path $script:TestRoot $Name) + '\'
     Get-Process $Name -ErrorAction SilentlyContinue |
@@ -95,17 +71,12 @@ function Stop-TestApp {
 }
 
 function Get-AppLog {
-    <# The app's stderr (or stdout) tail from C:\test\<name>\. #>
     param([Parameter(Mandatory)][string]$Name, [ValidateSet('stderr', 'stdout')][string]$Stream = 'stderr', [int]$Tail = 40)
     $file = Join-Path $script:TestRoot "$Name\$Stream.log"
     if (Test-Path $file) { (Get-Content $file -Tail $Tail) -join "`n" } else { '' }
 }
 
 function Start-SandboxApp {
-    <#
-      Starts an isolated MonoBox and foreground MonoBox Helper under $Dir without touching
-      %APPDATA%\monobox, %LOCALAPPDATA%\monobox\logs, WinINet, or an existing MonoBox instance.
-    #>
     param(
         [string]$Exe = '.\target\x86_64-pc-windows-msvc\debug\monobox\monobox.exe',
         [string]$Dir = (Join-Path $script:TestRoot 'sandbox'),
@@ -182,7 +153,6 @@ function Start-SandboxApp {
 }
 
 function Stop-SandboxApp {
-    <# Ends sandbox monobox and monobox-helper processes running from $Dir\bin\. #>
     param([string]$Dir = (Join-Path $script:TestRoot 'sandbox'))
     $prefix = (Join-Path $Dir 'bin') + '\'
     foreach ($procName in @('monobox', 'monobox-helper', 'sing-box')) {
@@ -193,10 +163,7 @@ function Stop-SandboxApp {
     Start-Sleep -Milliseconds 200
 }
 
-# ------------------------------------------------------------------ finding elements
-
 function Get-UiaWindow {
-    <# The top-level window of a process, by id or process name; $null when it has none yet. #>
     param([int]$ProcessId, [string]$ProcessName)
     if (-not $ProcessId) {
         $p = Get-Process $ProcessName -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -208,11 +175,6 @@ function Get-UiaWindow {
 }
 
 function Find-UiaElement {
-    <#
-      The first (or -All) descendant of $Root matching every filter given. Waits up to -TimeoutMs
-      for it to appear; on timeout throws with the tree it did see, so the caller can adjust.
-      -Name is exact, -NameLike a wildcard, -ControlType e.g. Button, CheckBox, Edit, Text.
-    #>
     param(
         [Parameter(Mandatory, Position = 0)]$Root,
         [string]$Name, [string]$NameLike, [string]$ControlType, [string]$AutomationId,
@@ -243,10 +205,7 @@ function Find-UiaElement {
     }
 }
 
-# ------------------------------------------------------------------ reading state
-
 function Get-UiaState {
-    <# What a model needs to check an element: type, name, id, enabled, rect (physical px) and pattern state. #>
     param([Parameter(Mandatory, ValueFromPipeline)]$Element)
     process {
         $c = $Element.Current
@@ -268,7 +227,6 @@ function Get-UiaState {
 }
 
 function Show-UiaTree {
-    <# The subtree under $Root as indented lines: Type "Name" #id [state] @rect. #>
     param([Parameter(Mandatory, Position = 0)]$Root, [int]$MaxDepth = 30, [int]$MaxLines = 400)
     $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
     $lines = New-Object System.Collections.Generic.List[string]
@@ -293,14 +251,7 @@ function Show-UiaTree {
     $lines -join "`n"
 }
 
-# ------------------------------------------------------------------ acting
-
 function Invoke-UiaElement {
-    <#
-      Activates an element through its pattern: Invoke, else Toggle, else SelectionItem.Select,
-      else ExpandCollapse (expands, or collapses an expanded one). -Click falls back to a real
-      mouse click at its center when it supports none of them.
-    #>
     param([Parameter(Mandatory, ValueFromPipeline)]$Element, [switch]$Click)
     process {
         $p = $null
@@ -318,7 +269,6 @@ function Invoke-UiaElement {
 }
 
 function Set-UiaValue {
-    <# Sets a text field through ValuePattern; no keystrokes involved. #>
     param([Parameter(Mandatory, ValueFromPipeline)]$Element, [Parameter(Mandatory)][AllowEmptyString()][string]$Value)
     process {
         $p = $null
@@ -330,7 +280,6 @@ function Set-UiaValue {
 }
 
 function Invoke-ClickAt {
-    <# Fallback: a left click at the element's center, or at physical screen pixels -X -Y. #>
     param($Element, [int]$X, [int]$Y)
     if ($Element) {
         $r = $Element.Current.BoundingRectangle
@@ -339,24 +288,19 @@ function Invoke-ClickAt {
         try { $Element.SetFocus() } catch { }
     }
     [void][GuiTest.Native]::SetCursorPos($X, $Y)
-    [GuiTest.Native]::mouse_event(0x2, 0, 0, 0, [UIntPtr]::Zero)   # left down
-    [GuiTest.Native]::mouse_event(0x4, 0, 0, 0, [UIntPtr]::Zero)   # left up
+    $leftDown = 0x2
+    $leftUp = 0x4
+    [GuiTest.Native]::mouse_event($leftDown, 0, 0, 0, [UIntPtr]::Zero)
+    [GuiTest.Native]::mouse_event($leftUp, 0, 0, 0, [UIntPtr]::Zero)
 }
 
 function Send-Keys {
-    <# Fallback: keystrokes (SendKeys syntax, e.g. '^a', '{ENTER}') to the focused element, or $Element focused first. #>
     param([Parameter(Mandatory)][string]$Keys, $Element)
     if ($Element) { $Element.SetFocus() }
     [System.Windows.Forms.SendKeys]::SendWait($Keys)
 }
 
-# ------------------------------------------------------------------ screenshots
-
 function Save-Screenshot {
-    <#
-      A PNG of the whole desktop, or of -Element's rectangle, in physical pixels. Saved as
-      target\shots\<Name>.png in the repo, or at -Path. Returns the path.
-    #>
     param([string]$Name = (Get-Date -Format 'HHmmss'), [string]$Path, $Element)
     if (-not $Path) {
         New-Item -ItemType Directory -Force $script:ShotDir | Out-Null
@@ -378,10 +322,7 @@ function Save-Screenshot {
     $Path
 }
 
-# ------------------------------------------------------------------ waiting
-
 function Wait-Until {
-    <# Polls $Condition until it returns something truthy and returns that; throws after -TimeoutMs. #>
     param([Parameter(Mandatory, Position = 0)][scriptblock]$Condition, [int]$TimeoutMs = 5000, [int]$IntervalMs = 100, [string]$What = 'the condition')
     $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMs)
     while ($true) {

@@ -19,7 +19,7 @@ fn main() {
         parse(include_bytes!("assets/logo/app-small.svg")),
     );
     let mut frames = Vec::new();
-    // The compact artwork also covers the 64 px source used by the 200% taskbar.
+    // Windows 11 uses 64 px for Start pins at 200% scaling.
     for side in [16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 128, 256] {
         let tree = if side <= 64 { &small } else { &large };
         let mut pixmap = resvg::tiny_skia::Pixmap::new(side, side).expect("icon pixmap");

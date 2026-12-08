@@ -1,12 +1,4 @@
 #!/bin/bash
-# Prints the update manifest of a release (schema_version 1) for one channel, from the release
-# assets in a directory.
-#
-#   scripts/release/build-manifest.sh <stable|beta> <version> <assets dir> <notes file> \
-#     <core version> [<pub date>]
-#
-# GITHUB_REPOSITORY (owner/name) sets the download and release URLs; the pub date defaults to now
-# (UTC, ISO 8601).
 set -euo pipefail
 
 [ $# -ge 5 ] && [ $# -le 6 ] || {

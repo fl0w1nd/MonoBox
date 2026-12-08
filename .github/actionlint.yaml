@@ -1,5 +1,5 @@
 paths:
   .github/workflows/release.yml:
     ignore:
-      # Concurrency `queue` (GitHub, 2026-05) is unknown to actionlint 1.7.12: rhysd/actionlint#657.
+      # actionlint 1.7.12 rejects the concurrency.queue key.
       - 'unexpected key "queue" for "concurrency" section'

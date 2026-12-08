@@ -1,11 +1,4 @@
 #!/bin/bash
-# Cross-compiles the workspace tests for Windows, copies the test executables, the helper and
-# sing-box.exe to the Windows machine (sync.sh) and runs each test executable there over ssh.
-# Exits non-zero when any of them fails.
-#
-#   scripts/windows/test.sh [debug|release] [x86_64|aarch64] [-- <test executable args>]
-#
-# WINDOWS_HOST and WINDOWS_DIR as for sync.sh.
 set -euo pipefail
 
 profile=debug
