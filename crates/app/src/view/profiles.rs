@@ -512,7 +512,6 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
         .gap_2p5()
         .rounded(px(TILE_RADIUS))
         .when(at.within, |el| el.bg(theme.list_hover))
-        // The ring inside the edge, so the card's padding does not clip it.
         .when(at.on_pick, |el| el.shadow(vec![BoxShadow::new(px(0.), px(0.), theme.ring).spread_radius(px(1.)).inset()]))
         .hover(|s| s.bg(theme.list_hover))
         .active(|s| s.bg(control_press(theme)))

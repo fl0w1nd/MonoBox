@@ -37,16 +37,13 @@ pub struct Model {
     profiles: Profiles,
     downloader: Downloader,
     pub settings: Settings,
-    /// Set when `settings.json` could not be loaded; blocks saving over it for this run.
     pub settings_error: Option<Error>,
-    /// Read from the system, not kept in settings; `None` when it could not be read.
     pub launch_at_login: Option<bool>,
     interface_addresses: Vec<app_state::paths::InterfaceAddress>,
     pub list: Vec<Profile>,
     pub connection: Connection,
     pub proxy: Option<SystemProxyState>,
     pub runtime: Snapshot,
-    /// Subscribed directly by views so per-second updates do not notify `Model`.
     pub metrics: watch::Receiver<Metrics>,
     pub connections: watch::Receiver<Connections>,
     pub logs: watch::Receiver<Logs>,
@@ -166,7 +163,6 @@ pub struct RemoteSettings {
 pub struct Message {
     pub text: SharedString,
     pub error: Option<Error>,
-    /// Tells a message from an earlier one with the same text, so the toast enters again.
     pub id: u64,
 }
 
@@ -336,7 +332,6 @@ impl Model {
     pub fn core_version(&self) -> Option<String> {
         match &self.connection {
             Connection::Connected { status, .. } if !status.core_version.is_empty() => Some(status.core_version.clone()),
-            // Connected with a bundle means helperd matched its core.
             Connection::Connected { .. } if self.bundled.is_some() => self.bundled_core_version.clone(),
             _ => None,
         }
@@ -422,18 +417,14 @@ impl Model {
         .detach();
     }
 
-    /// The start the overview shows in place of the core's data.
     pub fn launch_stage(&self) -> Option<Stage> {
         self.launches.stage(self.status(), std::time::Instant::now())
     }
 
-    /// The start whose panel just gave way to the overview.
     pub fn launch_entering(&self) -> Option<u64> {
         self.launches.entering(std::time::Instant::now())
     }
 
-    /// The process whose startup output describes the core when there is no core session: one
-    /// starting, one that answered before its session connected, or one that failed to start.
     pub fn startup_invocation(&self) -> Option<u64> {
         let status = self.status()?;
         match status.state() {
@@ -443,7 +434,6 @@ impl Model {
         }
     }
 
-    /// The last `count` lines the starting (or just started, or failed) core process wrote.
     pub fn launch_output(&self, count: usize) -> Vec<std::sync::Arc<app_state::core::logs::Line>> {
         let Some(status) = self.status() else { return Vec::new() };
         let current = match status.state() {
@@ -530,9 +520,6 @@ impl Model {
     }
 }
 
-/// What a file dialog answers: the pick, or `None` when it was cancelled or went away. A dialog
-/// the system could not show is an error; one that ended because the main window closed (on
-/// Windows, the window owns it) is a cancellation.
 pub async fn dialog_answer<T, E: std::fmt::Display, C>(
     answer: impl Future<Output = Result<Result<Option<T>, E>, C>>,
     cx: &gpui_kit::AsyncApp,
@@ -557,8 +544,6 @@ fn hash(text: &str) -> u64 {
     hasher.finish()
 }
 
-/// Runs `f` on its own thread (it may wait on a dialog for minutes); the result is awaitable
-/// from any executor.
 fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> impl Future<Output = T> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
@@ -647,7 +632,6 @@ mod tests {
         assert_eq!(dialog_pick(Answer::Ok(Ok(None)), true).unwrap(), None);
         assert_eq!(dialog_pick(Answer::Err(()), true).unwrap(), None);
         assert_eq!(dialog_pick(Answer::Ok(Err("COM failure")), true).unwrap_err().text(), "COM failure");
-        // Its window closed.
         assert_eq!(dialog_pick(Answer::Ok(Err("dialog owner has closed")), false).unwrap(), None);
     }
 }

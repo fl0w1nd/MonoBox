@@ -40,7 +40,6 @@ fn open_form(form: Entity<ProfileForm>, title: &'static str, window: &mut Window
             let name = form.read(cx).name.clone();
             name.focus_handle(cx).focus(window, cx);
         }
-        // Return in a field confirms the dialog: submit, and stay open until that succeeds.
         let submit = form.clone();
         let top = centered_top(window, form.read(cx).height.get() + DIALOG_CHROME);
         dialog
@@ -82,7 +81,6 @@ pub fn open_content(model: Entity<Model>, id: ProfileId, window: &mut Window, cx
             let state = editor.read(cx).editor.clone();
             state.focus_handle(cx).focus(window, cx);
         }
-        // Return is a new line here, never "OK".
         let top = centered_top(window, editor.read(cx).measured.get() + DIALOG_CHROME);
         dialog
             .title(title.clone())
@@ -139,8 +137,7 @@ pub struct ProfileForm {
     busy: bool,
     task: Option<Task<()>>,
     height: Rc<Cell<f32>>,
-    /// gpui-component's dialog panel occludes the dialog's own focus target, so a click on blank
-    /// space would leave a field focused.
+// gpui-component occludes the dialog focus target with the panel's hitbox.
     blank_focus: FocusHandle,
 }
 

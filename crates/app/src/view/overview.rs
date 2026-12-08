@@ -112,7 +112,7 @@ fn stopped(
     theme: &Theme,
     cx: &Context<MainView>,
 ) -> impl IntoElement {
-    // Not a cached view: the page fades in, and a cached view would replay its first, faded frame.
+        // GPUI can replay a cached view's paint output without advancing its fade.
     let preview = m.preview.is_some().then(|| preview.clone());
     v_flex().flex_1().min_h_0().gap_4()
         .child(div().flex_shrink_0().child(launch(model, m, theme, cx)))

@@ -1181,7 +1181,6 @@ impl Render for LoginCode {
     }
 }
 
-/// Black modules on the white beneath, each a whole number of pixels so rows meet without seams.
 fn qr(code: Rc<qrcodegen::QrCode>, side: f32) -> impl IntoElement {
     canvas(
         |_, _, _| {},

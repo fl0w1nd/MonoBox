@@ -127,7 +127,6 @@ fn row(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, index: usize, 
         .cursor_pointer()
         .hover(|s| s.bg(super::widgets::menu_row_hover(theme)))
         .on_click(move |_, window, cx| {
-            // The list would stay over the dialog.
             let _ = popover.update(cx, |p, cx| p.dismiss(window, cx));
             details::open(model.clone(), details.clone(), window, cx);
         })

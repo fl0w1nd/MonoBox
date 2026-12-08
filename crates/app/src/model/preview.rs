@@ -89,7 +89,6 @@ impl Model {
     }
 }
 
-/// Serializes preview scans, coalescing refreshes that arrive mid-scan.
 #[derive(Default)]
 pub(super) struct Scans {
     revision: u64,
@@ -171,7 +170,6 @@ mod tests {
         let mut scans = Scans::default();
         assert_eq!(scans.request(), Some(1));
         assert_eq!((scans.request(), scans.request()), (None, None));
-        // The first scan's result is stale; one scan covers both refreshes.
         assert_eq!(scans.finish(1), Err(3));
         assert_eq!(scans.request(), None, "the next scan is running");
         assert_eq!(scans.finish(3), Err(4));
@@ -226,7 +224,6 @@ mod tests {
         assert_eq!(preview.outline.as_ref().unwrap_err(), digest.summary.as_ref().unwrap_err());
         assert_eq!(preview.outline.as_ref().unwrap_err().kind(), &ErrorKind::FileNotFound);
         assert_eq!(digest.hash, 0);
-        // Recreated empty, the file no longer fails to read but to parse.
         std::fs::write(&path, "").unwrap();
         let (preview, _) = load_previews(&schema, &profiles, id, Some(preview), &HashMap::new());
         assert_eq!(preview.unwrap().outline.as_ref().unwrap_err().kind(), &ErrorKind::InvalidProfile);

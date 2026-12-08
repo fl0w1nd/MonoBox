@@ -166,7 +166,6 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .border_t_1()
         .border_color(super::widgets::hairline(theme))
         .child(install)
-        // Uninstalling also clears a stuck or half-installed helper.
         .when(installed, |el| el.child(restart).child(uninstall));
 
     setting_card(theme)

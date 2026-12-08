@@ -41,9 +41,7 @@ impl Checker {
         .await
     }
 
-    /// Runs `check` on its own thread once a permit is free. The thread holds the permit until
-    /// `check` returns, even when this future is dropped first; dropped while waiting, no thread
-    /// starts.
+    // Once spawned, the check holds its permit even if the awaiting future is dropped.
     async fn run<T: Send + 'static>(self, check: impl FnOnce(Option<&Bundled>) -> T + Send + 'static) -> T {
         let permit = self.permits.acquire_owned().await.expect("the permits are never closed");
         let bundled = self.bundled;
@@ -66,7 +64,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    /// Counts the checks running, and the most at once.
     #[derive(Default)]
     struct Running {
         now: AtomicUsize,
@@ -92,7 +89,6 @@ mod tests {
         let checker = Checker { bundled: None, permits: Arc::new(Semaphore::new(2)) };
         let running = Arc::new(Running::default());
         let (entered_tx, entered) = std::sync::mpsc::channel();
-        // A check that waits for its release once it runs.
         let check = || {
             let (running, entered_tx) = (Arc::clone(&running), entered_tx.clone());
             let (release, released) = std::sync::mpsc::channel::<()>();
@@ -112,10 +108,7 @@ mod tests {
             assert!(poll_once(check));
             entered.recv_timeout(Duration::from_secs(10)).unwrap();
         }
-        // No permit is left: these two wait.
         assert!(poll_once(&mut c) && poll_once(&mut d));
-        // Dropped while running, a check keeps its permit until it returns; dropped while
-        // waiting, one never starts.
         drop((a, b, c));
         assert_eq!(checker.permits.available_permits(), 0);
         release_a.send(()).unwrap();

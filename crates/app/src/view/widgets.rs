@@ -141,10 +141,7 @@ pub fn copy_button(key: impl Into<SharedString>, text: impl Into<SharedString>, 
     })
 }
 
-/// Disabling for [`action_button`] and [`primary_button`]: the shadow they are given is the
-/// caller's, which the component keeps when it disables them.
 pub trait RaisedButton {
-    /// Disabled, the button lies flat: no shadow under the component's disabled colors.
     fn disabled_raised(self, disabled: bool) -> Self;
 }
 
@@ -176,8 +173,7 @@ pub fn danger_button(id: impl Into<ElementId>) -> Button {
         .rounded(px(CONTROL_RADIUS))
 }
 
-/// `Input::h()` in `gpui-component` only applies to multi-line inputs, so single-line height
-/// must be set through `Styled::style().size.height`.
+// gpui-component applies Input::h() only to multiline inputs.
 pub fn text_input(state: &Entity<InputState>, cx: &App) -> Input {
     let theme = gpui_kit::component::ActiveTheme::theme(cx);
     let mut input = Input::new(state)
@@ -481,7 +477,6 @@ pub trait Pressable: InteractiveElement {
         self.tab_index(0).focus_visible(move |s| s.shadow(focus_halo(ring)))
     }
 
-    /// For a row inside a clipped list, where an outer halo would be cut off.
     fn pressable_row(self, theme: &Theme) -> Self {
         let (ring, fill) = (theme.ring, menu_row_hover(theme));
         self.tab_index(0).focus_visible(move |s| s.bg(fill).shadow(vec![BoxShadow::new(px(0.), px(0.), ring).spread_radius(px(1.)).inset()]))
@@ -669,9 +664,6 @@ pub fn empty_list(
 }
 
 pub const DIALOG_CHROME: f32 = 56.;
-/// The room a clipping box keeps around what can be focused: a focused field's ring and the
-/// focus halo lie 3px outside their element. A dialog clips its body, a fold or a truncated line
-/// its content.
 pub const FOCUS_RING_ROOM: f32 = 3.;
 
 pub trait RingRoom: Styled + Sized {
@@ -684,8 +676,6 @@ impl<E: Styled> RingRoom for E {}
 
 pub const ALERT_HEIGHT: f32 = 120.;
 
-/// The top margin that centers a dialog `height` tall, as macOS centers its alerts;
-/// gpui-component puts every dialog a tenth of the window down.
 pub fn centered_top(window: &Window, height: f32) -> Pixels {
     ((window.viewport_size().height - px(height)) / 2.).max(px(16.))
 }
@@ -970,7 +960,6 @@ pub fn dot(color: Hsla) -> Div {
 
 const DOT: f32 = 7.;
 
-/// A pill whose dot breathes while what it stands for is on its way.
 pub fn pill(label: impl Into<SharedString>, tone: Option<Hsla>, breathing: bool, theme: &Theme) -> Div {
     let (fill, border, dot, ink, weight, shadow): (Background, Hsla, Hsla, Hsla, FontWeight, Vec<BoxShadow>) = match tone {
         Some(tone) => (
@@ -1051,8 +1040,6 @@ fn fade(color: Hsla) -> gpui_kit::Background {
     linear_gradient(180., linear_color_stop(color.opacity(0.18), 0.), linear_color_stop(color.opacity(0.), 1.))
 }
 
-/// The top of the chart's y axis: at least 10 KB/s, so an idle chart is a flat line instead of
-/// noise, and otherwise a round number whose half (the middle tick) is round too.
 fn chart_ceiling(peak: u64) -> u64 {
     const STEPS: [u64; 9] = [2, 4, 10, 20, 40, 100, 200, 400, 800];
     let peak = peak.max(10 * 1024);
@@ -1087,7 +1074,6 @@ pub fn rate_chart(
         .name(label)
         .natural()
         .y_domain(0.0, chart_ceiling(peak) as f64)
-        // The zero baseline is the plot's clipping edge; the card leaves space below it.
         .y_padding(10., 0.)
         .tooltip_title(|(ago, _)| SharedString::from(if *ago == 0 { "现在".into() } else { format!("{ago} 秒前") }))
         .tooltip_value(|_, _, v| SharedString::from(format::rate(v.max(0.0) as u64)));

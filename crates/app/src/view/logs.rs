@@ -57,8 +57,6 @@ const ROW_PADDING: f32 = 1.;
 const ROW_HEIGHT: f32 = LINE_HEIGHT + 2. * ROW_PADDING;
 const TIME_WIDTH: f32 = 60.;
 const LEVEL_WIDTH: f32 = 40.;
-/// Redraws at most this often while lines pour in: smooth enough to read as a stream, and a
-/// busy core does not keep the window redrawing every frame.
 const REDRAW_EVERY: Duration = Duration::from_millis(33);
 
 pub(super) struct Carry {
@@ -72,12 +70,9 @@ pub struct LogsView {
     session: Option<SessionId>,
     logs: watch::Receiver<Logs>,
     startup_log: watch::Receiver<StartupLog>,
-    /// What the session's process wrote while it started, shown ahead of its log.
     startup: Vec<Arc<Line>>,
     startup_synced: Option<(u64, u64)>,
-    /// How many of `rows` come from `startup`.
     startup_rows: usize,
-    /// How many of `startup`'s last lines the log repeats, left out of `rows`.
     startup_repeated: usize,
     level: Option<Level>,
     conn: Option<u32>,
@@ -113,7 +108,6 @@ impl LogsView {
             }
         });
 
-        // The log does not go through the model: it would redraw every page on every line.
         let logs = model.read(cx).logs.clone();
         let watch = redraw_on_change(logs.clone(), cx);
         let startup_log = model.read(cx).startup.clone();
@@ -121,8 +115,7 @@ impl LogsView {
 
         let list = ListState::new(0, ListAlignment::Top, px(240.));
         list.set_follow_mode(FollowMode::Tail);
-        // The jump-to-latest pill comes and goes with the scroll position. The list is borrowed
-        // while it calls this, so the redraw waits.
+        // GPUI calls the scroll handler while the list state is mutably borrowed.
         let view = cx.weak_entity();
         list.set_scroll_handler(move |_, _, cx| {
             let view = view.clone();
@@ -220,7 +213,6 @@ impl LogsView {
         Some(fresh)
     }
 
-    /// The process whose startup output belongs on this page.
     fn startup_invocation(&self, cx: &App) -> Option<u64> {
         if self.session.is_none() {
             return self.model.read(cx).startup_invocation();
@@ -229,7 +221,6 @@ impl LogsView {
         logs.invocation_id.filter(|_| logs.session == self.session && !logs.cleared)
     }
 
-    /// Like `sync`, for the startup output: `None` when the rows need rebuilding.
     fn sync_startup(&mut self, cx: &App) -> Option<Vec<Arc<Line>>> {
         let invocation = self.startup_invocation(cx);
         let log = self.startup_log.borrow();
@@ -248,7 +239,6 @@ impl LogsView {
         }
         let fresh: Vec<Arc<Line>> = log.lines().iter().filter(|l| last.is_none_or(|last| l.seq > last)).cloned().collect();
         drop(log);
-        // Lines behind the log's rows would land after them.
         if !fresh.is_empty() && !self.source.is_empty() {
             self.startup.extend(fresh);
             return None;
@@ -295,7 +285,6 @@ impl LogsView {
         }
     }
 
-    /// Startup lines arrive only before the log's, so they go at the end.
     fn append_startup(&mut self, fresh: Vec<Arc<Line>>, key: &(Level, Option<u32>, Query)) {
         let rows = Rc::make_mut(&mut self.rows);
         let at = rows.len();
@@ -332,8 +321,7 @@ impl LogsView {
         }
     }
 
-    /// Gives the rows not laid out yet a one-line height. (`with_uniform_item_height` hints the
-    /// shared state in place; rows already laid out keep their height as the hint.)
+    // GPUI's with_uniform_item_height mutates the shared state and preserves existing size hints.
     fn estimate_heights(&self) {
         let _ = self.list.clone().with_uniform_item_height(px(ROW_HEIGHT));
     }
@@ -772,8 +760,6 @@ fn plain(lines: &[Arc<Line>], spawn_time_ms: Option<i64>) -> String {
     lines.iter().map(|l| l.to_plain(spawn_time_ms)).collect::<Vec<_>>().join("\n")
 }
 
-/// How many of the startup output's last lines the log repeats at its start: the core's log keeps
-/// the lines written from just before its API listened.
 fn overlap(startup: &[Arc<Line>], log: &VecDeque<Arc<Line>>) -> usize {
     let same = |a: &Line, b: &Line| (a.level, a.elapsed, &a.text) == (b.level, b.elapsed, &b.text);
     (startup.len().saturating_sub(log.len())..startup.len())
@@ -991,7 +977,6 @@ fn readable(color: Rgba, background: Hsla) -> Hsla {
     mix(high).into()
 }
 
-/// `a` moved `t` of the way toward `b`, opaque: text runs drop a highlight's alpha.
 fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
     let (a, b) = (Rgba::from(a), Rgba::from(b));
     Rgba { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: 1. }.into()
@@ -1079,7 +1064,6 @@ mod tests {
         let log: VecDeque<_> = lines(1 << 32, &["INFO[0018] api started", "INFO[0018] sing-box started (18.01s)", "INFO[0019] later"]).into();
         assert_eq!(overlap(&startup, &log), 2);
         assert_eq!(overlap(&startup, &log.iter().skip(1).cloned().collect()), 1);
-        // A log that no longer starts with them, or a line at another second, is no repeat.
         assert_eq!(overlap(&startup, &log.iter().skip(2).cloned().collect()), 0);
         assert_eq!(overlap(&startup, &lines(1 << 32, &["INFO[0019] api started"]).into()), 0);
         assert_eq!(overlap(&startup, &VecDeque::new()), 0);

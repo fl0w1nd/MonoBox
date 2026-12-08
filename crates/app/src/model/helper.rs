@@ -43,8 +43,7 @@ impl Model {
         cx.spawn(async move |this, cx| {
             let result = clean.await;
             this.update(cx, |m, cx| match result {
-                // A size request still on the way may have been read before the directory was
-                // emptied, so it is dropped.
+                // A pending size response can arrive after this directory has been emptied.
                 Ok(dir) if m.connected() => {
                     m.work_dir = Some(Ok(dir));
                     m.work_dir_request = None;
@@ -125,10 +124,6 @@ impl Model {
         .detach();
     }
 
-    /// What quitting does before the app exits: stops the core while connected, else ends the
-    /// GUI's system proxy. Requested when called; unlike quitting, a failure to end it is reported.
-    /// Boxed: the two futures differ in type, and their types name the borrow of `self` though
-    /// they outlive it, which keeps them from leaving the closure that borrows the model.
     #[cfg(windows)]
     pub(super) fn stop_for_quit(&self) -> std::pin::Pin<Box<dyn Future<Output = Result<(), app_state::Error>>>> {
         if self.connected() { Box::pin(self.helper.stop_core()) } else { Box::pin(self.helper.leave_system_proxy()) }

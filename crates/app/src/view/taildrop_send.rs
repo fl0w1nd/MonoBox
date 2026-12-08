@@ -30,8 +30,6 @@ const FILE_ROW: f32 = 34.;
 const DEVICE_ROW: f32 = 48.;
 
 pub fn request(model: Entity<Model>, paths: Vec<PathBuf>, cx: &mut App) {
-    // Dropped with the dialog, however it closes; held from now so that files arriving before it
-    // opens join it.
     let open = Rc::new(());
     let opening = model.update(cx, |m, cx| m.queue_taildrop_files(paths, &open, cx));
     crate::show_window(model.clone(), cx);

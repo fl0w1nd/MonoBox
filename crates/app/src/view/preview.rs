@@ -618,7 +618,6 @@ impl Render for PreviewView {
         let m = self.model.read(cx);
         let Some(preview) = &m.preview else { return div().into_any_element() };
         let (error, check) = (preview.outline.as_ref().err().cloned(), preview.check.clone());
-        // One live list: finish the short fade before replacing its rows and scroll state.
         let opacity = transition(
             "preview-content-opacity", if self.next.is_some() { 0_f32 } else { 1. },
             Transition::new(Duration::from_millis(90)), window, cx,
@@ -647,8 +646,6 @@ impl Render for PreviewView {
         self.row_width = self.list.viewport_bounds().size.width;
         let open = self.is_open().then(|| self.outline.clone()).flatten();
         let root = |el: gpui_kit::Stateful<Div>, cx: &mut Context<Self>| el.track_focus(&self.focus).on_key_down(cx.listener(Self::on_key));
-        // Measure at the full available height, independently of the clipping box. Otherwise a
-        // shrinking viewport would reflow the virtual list on every frame and move its scroll.
         let panel = |body: Div| {
             v_flex().min_h_0().h(px(height.max(0.))).overflow_hidden().child(
                 v_flex().flex_shrink_0().w_full().h(px(limit)).child(
@@ -699,10 +696,7 @@ impl PreviewView {
 impl PreviewView {
     fn render_row(&self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let spaced = matches!(self.rows.get(ix), Some(Row::Heading(..) | Row::Kind(..)));
-        // A list sized by its rows measures them once without a width before laying them out at
-        // its own, and pulls the scroll back to where those heights end. An open row wraps by
-        // width, so without a width it measures short and the list cannot reach its bottom.
-        // Rows get the list's width from the frame before; the first frame has none yet.
+        // GPUI's inferred-size list measures its rows without a width constraint.
         let width = self.row_width;
         v_flex()
             .when(width > px(0.), |el| el.w(width))
@@ -1011,7 +1005,6 @@ fn fact_strip(facts: Vec<(AnyElement, AnyElement)>, theme: &Theme) -> AnyElement
         .bg(super::widgets::node_background(theme))
         .overflow_hidden()
         .children(facts.into_iter().enumerate().map(|(i, (label, value))| {
-            // Its own id scope: two facts may name the same key (`route.final`, `dns.final`).
             v_flex()
                 .id(("fact", i))
                 .flex_1()

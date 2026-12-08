@@ -17,7 +17,6 @@ use crate::view::widgets::{Segmented, TactileSwitch, amber_color, tabular};
 const WIDTH: f32 = 320.;
 const SUBMENU_WIDTH: f32 = 260.;
 const SUBMENU_HEIGHT: f32 = 400.;
-/// Transparent band around the panels that holds their shadows.
 const MARGIN: f32 = 12.;
 const BORDER: f32 = 1.;
 const RADIUS: f32 = 8.;
@@ -63,7 +62,6 @@ pub fn open(model: Entity<Model>, pointer: (i32, i32), cx: &mut App) -> Option<A
     };
     crate::view::fonts::configure_window(handle, cx);
     let _ = handle.update(cx, |_, window, cx| {
-        // The root under every window paints the theme's background; here only the panels show.
         if let Some(Some(root)) = window.root::<gpui_kit::base::Root>() {
             root.update(cx, |root, _| root.style().background = Some(gpui_kit::transparent_black().into()));
         }
@@ -102,8 +100,7 @@ impl Anchor {
     }
 }
 
-// GPUI snaps every explicit length to device pixels, halves toward zero, before layout; the
-// heights below are as laid out, so their sums match the rows at any scale.
+// GPUI snaps explicit lengths to device pixels before layout, with ties toward zero.
 fn snap(length: f32, scale: f32) -> f32 {
     ((length * scale) - 0.5).ceil() / scale
 }
@@ -127,8 +124,6 @@ fn submenu_height(submenu: &Submenu, scale: f32) -> f32 {
     rows_height(&submenu.entries, scale).min(snap(SUBMENU_HEIGHT, scale))
 }
 
-// The scroll offset nearest `offset` that shows `entries[index]` whole, `margin` clear of the
-// edges, in a panel `height` tall.
 fn reveal(entries: &[Entry], index: usize, height: f32, offset: f32, margin: f32, scale: f32) -> f32 {
     let top = snap(PADDING, scale) + entries[..index].iter().map(|entry| entry_height(entry, scale)).sum::<f32>();
     let bottom = top + entry_height(&entries[index], scale);
@@ -160,7 +155,6 @@ fn find(entries: &[Entry], (label, icon): &Key) -> Option<usize> {
     entries.iter().position(|entry| matches!(entry, Entry::Submenu(submenu) if submenu.enabled && submenu.label == *label && submenu.icon == *icon))
 }
 
-// Keep open during speed tests so delays appear live.
 fn closes(action: &Action) -> bool {
     !matches!(action, Action::UrlTest { .. })
 }
@@ -241,8 +235,6 @@ impl Popup {
             _subscriptions: [rows, activation],
             _samples: samples,
         };
-        // The window loses its frame, then goes where the menu is exactly beside the pointer:
-        // GPUI places a window without a title bar by half its frame off.
         let (hwnd, frame) = (popup.hwnd, popup.frame);
         cx.spawn(async move |_, _| {
             win::frameless(hwnd);
@@ -273,7 +265,7 @@ impl Popup {
 
     fn place(&self, cx: &mut Context<Self>) {
         let (hwnd, frame) = (self.hwnd, self.frame);
-        // Outside any update: moving the window sends it messages that GPUI handles.
+        // SetWindowPos delivers move and resize messages to GPUI synchronously.
         cx.spawn(async move |_, _| win::place(hwnd, frame)).detach();
     }
 
@@ -308,18 +300,14 @@ impl Popup {
         }
     }
 
-    // Moving focus (Tab through the root, arrows here) scrolls nothing. A row that takes focus is
-    // brought into view here, before the panels are placed, so the submenu stays beside its row.
-    // Only its hidden part scrolls in: a row focused by a mouse down then stays under the pointer,
-    // which a move between mouse down and up would take off the row and cancel the click. A control
-    // inside a row (a segment) is smaller than the row, so it is revealed only from the keyboard.
+    // GPUI changes focus without scrolling the focused element into view.
     fn reveal_focus(&mut self, window: &Window, cx: &App) {
         let keyboard = window.last_input_was_keyboard();
         let focused = |rows: &[FocusHandle]| rows.iter().position(|row| row.is_focused(window) || (keyboard && row.contains_focused(window, cx)));
         let target = match focused(&self.rows) {
             Some(index) => Some((self.rows[index].clone(), &self.scroll, &self.entries[..], index, self.menu_panel_height())),
             None => self.open_entry().and_then(|submenu| {
-                // Handles still follow the entries before a reload until the submenu renders.
+                // A reload can replace the entries before the next render refreshes the focus handles.
                 let index = focused(&self.submenu_rows[..self.submenu_rows.len().min(submenu.entries.len())])?;
                 Some((self.submenu_rows[index].clone(), &self.submenu_scroll, &submenu.entries[..], index, self.submenu_panel_height(submenu)))
             }),
@@ -406,8 +394,7 @@ impl Render for Popup {
             let height = self.submenu_panel_height(open);
             let scale = self.anchor.scale;
             let preceding: f32 = self.entries[..index].iter().map(|entry| entry_height(entry, scale)).sum();
-            // GPUI clamps the offset only while painting, after a wheel past an end or a reload that
-            // shortens the menu.
+            // GPUI clamps tracked scroll offsets during prepaint.
             let max = (rows_height(&self.entries, scale) - snap(self.menu_panel_height(), scale)).max(0.);
             let offset = f32::from(self.scroll.offset().y).clamp(-max, 0.);
             let row_top = top + snap(BORDER, scale) + snap(PADDING, scale) + preceding + offset;
@@ -804,7 +791,6 @@ mod tests {
         entries
     }
 
-    // Member `member` of `group`, padding below included, ends here in logical pixels.
     fn end(member: usize) -> f32 {
         PADDING + ROW + SEPARATOR + ROW * (member + 1) as f32 + PADDING
     }
@@ -843,11 +829,8 @@ mod tests {
     #[test]
     fn without_a_margin_only_the_hidden_part_scrolls_in() {
         let entries = group(30, None);
-        // The 12th member spans 373..403; 10 px of it are above a view from 383.
         assert_eq!(reveal(&entries, 2 + 11, SUBMENU_HEIGHT, 383., 0., 1.), 373.);
-        // 5 px of it are below a view from 0, which ends at 398.
         assert_eq!(reveal(&entries, 2 + 11, SUBMENU_HEIGHT, 0., 0., 1.), 5.);
-        // Fully in view, inside the padding band: nothing moves.
         assert_eq!(reveal(&entries, 0, SUBMENU_HEIGHT, 2., 0., 1.), 2.);
     }
 
@@ -864,7 +847,6 @@ mod tests {
     fn the_header_is_as_tall_as_its_parts_laid_out() {
         let header = |stats| Entry::Header(Header { status: String::new(), health: app_state::helper::Health::Running, version: None, stats, action: Action::ShowWindow });
         let scale = 134. / 96.;
-        // Status 50 (50.25), figures 67 (67.0), gap 8 (8.375): 125, where the whole 90 would be 126.
         assert_eq!((entry_height(&header(Some(Vec::new())), scale) * scale * 1000.).round() / 1000., 125.);
         assert_eq!((entry_height(&header(None), scale) * scale * 1000.).round() / 1000., 50.);
     }
@@ -873,11 +855,7 @@ mod tests {
     fn the_offset_follows_the_rows_as_laid_out_in_device_pixels() {
         let entries = group(30, None);
         let device = |offset: f32, scale: f32| (offset * scale * 1000.).round() / 1000.;
-        // 133%: padding 5, rows 40 (39.9), separator 12 (11.97); the 12th member and the padding
-        // end at 542 in a 530 tall viewport (532 less two 1 px borders). Logical heights: 11.97.
         assert_eq!(device(reveal(&entries, 2 + 11, SUBMENU_HEIGHT, 0., snap(PADDING, 1.33), 1.33), 1.33), 12.);
-        // 125%: rows 37 (37.5), separator 11 (11.25), padding 5; the 12th member ends at 502 in a
-        // 498 tall viewport, the 13th at 539. Logical heights: 11.25 and 48.75.
         assert_eq!(device(reveal(&entries, 2 + 11, SUBMENU_HEIGHT, 0., snap(PADDING, 1.25), 1.25), 1.25), 4.);
         assert_eq!(device(reveal(&entries, 2 + 12, SUBMENU_HEIGHT, 0., snap(PADDING, 1.25), 1.25), 1.25), 41.);
     }

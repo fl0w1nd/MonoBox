@@ -206,8 +206,7 @@ pub struct MainView {
     pub(crate) provider: Option<SharedString>,
     pub(crate) lan_address: Option<SharedString>,
     page_scroll: [ScrollHandle; PAGES],
-    /// GPUI moves focus only to a focusable element, so a click on blank space would leave an
-    /// input focused. The shown page occludes the window, so it takes its own.
+    // GPUI leaves focus unchanged when the clicked element has no focus handle.
     blank_focus: FocusHandle,
     page_focus: FocusHandle,
     nav_focus: widgets::TabFocus,
@@ -223,8 +222,6 @@ pub struct MainView {
 impl MainView {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
-        // An endpoint's page closes when no core runs or is on its way, or a core session reports
-        // no such endpoint; it stays while a core is replaced.
         cx.observe_in(&model, window, |this, model, window, cx| {
             this.network_inputs.follow(&model, window, cx);
             this.follow_sessions(window, cx);
@@ -275,7 +272,6 @@ impl MainView {
         });
         sync_theme(window, cx);
         cx.observe_window_appearance(window, |_, window, cx| sync_theme(window, cx)).detach();
-        // Login items can also be changed in System Settings or Task Manager.
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() && this.page == Page::System {
                 this.model.update(cx, |m, cx| m.refresh_launch_at_login(cx));
@@ -395,7 +391,6 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
     theme.primary_active = active;
     theme.primary_foreground = white;
     theme.ring = accent;
-    // Buttons read their own token table, which only a theme file would otherwise rebuild.
     theme.button_primary = accent;
     theme.button_primary_hover = pressed;
     theme.button_primary_active = active;
@@ -934,8 +929,7 @@ impl Render for MainView {
                 Page::Tailscale => self.tailscale.clone().into_any_element(),
                 Page::Profiles => {
                     let content = profiles::profiles(&self.model, m, &self.profile_preview, &self.profile_rows, theme, window, cx);
-                    // An open page scrolls itself. It takes the scroller's id: element state is keyed by
-                    // the ids above it, and without the same path the card's fade-in restarts on every swap.
+                    // GPUI keys element state by the full path of ancestor IDs.
                     if self.profile_preview.read(cx).is_open() {
                         v_flex().id("content").h_full().min_h_0().pb(px(PAGE_PADDING)).child(content).into_any_element()
                     } else {

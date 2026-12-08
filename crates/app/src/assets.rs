@@ -136,8 +136,7 @@ pub const LOGO_SMALL_SVG: &[u8] = include_bytes!("../assets/logo/app-small.svg")
 
 const LOGO_DARK_SVG: &[u8] = include_bytes!("../assets/logo/app-dark.svg");
 
-/// Rasterized at exact device pixels: `img` with an SVG path rasterizes at 2x the 1024-unit
-/// canvas and downsamples bilinearly without mipmaps, leaving thin diagonals jagged.
+// GPUI rasterizes SVG image sources at twice their intrinsic size.
 pub fn logo(dark: bool, side: f32) -> ImageSource {
     ImageSource::Custom(Arc::new(move |window, cx| {
         let device = (side * window.scale_factor()).round().max(1.) as i32;
@@ -147,7 +146,6 @@ pub fn logo(dark: bool, side: f32) -> ImageSource {
 
 type Rasters = Vec<((bool, i32), Arc<RenderImage>)>;
 
-/// Cached per (dark, device px) so frames reuse the same atlas tile.
 fn logo_raster(dark: bool, device: i32, cx: &App) -> Result<Arc<RenderImage>, ImageCacheError> {
     static RASTERS: Mutex<Rasters> = Mutex::new(Vec::new());
     let mut rasters = RASTERS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -164,7 +162,6 @@ fn logo_raster(dark: bool, device: i32, cx: &App) -> Result<Arc<RenderImage>, Im
 #[cfg(not(windows))]
 pub const MENU_BAR_LOGO: &[u8] = include_bytes!("../assets/logo/menubar.svg");
 
-/// Maps gpui-component's Lucide icons to the app's own icons.
 const STAND_INS: &[(IconName, AppIcon)] = &[
     (IconName::ChevronDown, AppIcon::CaretDown),
     (IconName::ChevronUp, AppIcon::CaretUp),

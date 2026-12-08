@@ -670,8 +670,7 @@ struct GroupDialog {
     scroll: ScrollHandle,
     reveal: bool,
     height: Rc<Cell<f32>>,
-    /// gpui-component's dialog panel occludes the dialog's own focus target, so a click on blank
-    /// space would leave a field focused.
+// gpui-component occludes the dialog focus target with the panel's hitbox.
     blank_focus: FocusHandle,
 }
 

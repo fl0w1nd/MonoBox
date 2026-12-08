@@ -11,7 +11,6 @@ pub fn open(model: Entity<Model>, window: &mut Window, cx: &mut App) {
     if model.read(cx).quit_dialog.upgrade().is_some() {
         return;
     }
-    // Dropped with the dialog, however it closes (an answer, Esc, the window going away).
     let open = Rc::new(());
     model.update(cx, |m, _| m.quit_dialog = Rc::downgrade(&open));
     window.open_dialog(cx, move |dialog, window, cx| {

@@ -17,7 +17,6 @@ const WIDTH: f32 = 300.;
 const INSET: f32 = 12.;
 const LOGO: f32 = 32.;
 
-/// Floats over the window's bottom-left corner while a downloaded release waits.
 pub fn banner(model: &Entity<Model>, m: &Model, cx: &App) -> Option<impl IntoElement> {
     let manifest = m.downloaded_notice()?;
     let theme = cx.theme();

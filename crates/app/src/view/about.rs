@@ -55,7 +55,6 @@ impl About {
         Self { proxy, token, proxy_error: None, token_error: None }
     }
 
-    /// Saves what the fields hold; a draft that is not valid goes back to the saved value.
     pub fn leave(this: &mut MainView, window: &mut Window, cx: &mut Context<MainView>) {
         commit(this, Field::Proxy, true, window, cx);
         commit(this, Field::Token, true, window, cx);

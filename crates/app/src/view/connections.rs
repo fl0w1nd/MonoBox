@@ -81,8 +81,6 @@ pub struct ConnectionsView {
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     selected: Option<String>,
-    /// The connection the detail pane last showed, kept so it can fold away with its content
-    /// after the selection is cleared or the connection is pruned.
     shown: Option<Connection>,
     rows: Rc<Vec<Connection>>,
     rows_key: Option<(u64, Filter, SortBy, SharedString)>,
@@ -117,7 +115,6 @@ impl ConnectionsView {
         });
         let tick = cx.spawn(async move |this, cx| {
             loop {
-                // A few milliseconds past the boundary, so the new second has surely begun.
                 let wait = 1000 - format::now_ms().rem_euclid(1000) + 5;
                 cx.background_executor().timer(Duration::from_millis(wait as u64)).await;
                 let alive = this.update(cx, |this, cx| {
@@ -193,8 +190,6 @@ impl ConnectionsView {
             .collect();
         drop(table);
         table::sort(&mut rows, self.sort);
-        // Only newest first adds rows above the ones in view; the other orders move rows
-        // anyway, and chasing one of them would scroll on its own.
         let same_view = self.rows_key.as_ref().is_some_and(|(_, filter, sort, q)| *filter == self.filter && *sort == self.sort && *q == query);
         if same_view && self.sort == SortBy::Date {
             self.keep_anchor(&rows);
@@ -644,7 +639,6 @@ impl Render for ConnectionsView {
                 .with_spring(
                     "details-open",
                     SpringAnimation::new(widgets::ui_spring()).to(if open { height } else { 0. }).from(0.).with_epsilon(0.5),
-                    // No overshoot past the content: a pane that bulges and snaps back reads as a glitch.
                     move |el, v| {
                         let v = v.clamp(0., height.max(0.));
                         el.h(px(v)).when(v <= 0.5, |el| el.invisible().border_t_0())

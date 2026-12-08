@@ -37,8 +37,6 @@ pub struct Tray {
     shown: Vec<Entry>,
     #[cfg(target_os = "macos")]
     nodes: Vec<Node>,
-    /// What each item does now; a click takes its item's action at once, so a menu updated before
-    /// the click is handled does not change what it does.
     #[cfg(target_os = "macos")]
     actions: Arc<Mutex<HashMap<MenuId, Action>>>,
     #[cfg(target_os = "macos")]
@@ -108,7 +106,6 @@ pub fn install(model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
 
 #[cfg(target_os = "macos")]
 fn mac_install(icon: TrayIcon, model: Entity<Model>, cx: &mut App) -> Entity<Tray> {
-    // Menu events arrive on the main thread's event loop; their actions go to a GPUI task.
     let (tx, mut rx) = mpsc::unbounded_channel::<Action>();
     let actions: Arc<Mutex<HashMap<MenuId, Action>>> = Arc::default();
     let clicks: Arc<dyn Fn(MenuId) + Send + Sync> = {
@@ -123,7 +120,6 @@ fn mac_install(icon: TrayIcon, model: Entity<Model>, cx: &mut App) -> Entity<Tra
     let events = clicks.clone();
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| events(event.id)));
 
-    // The icon keeps this menu; updates change its items in place, so an open menu stays open.
     let menu = Menu::new();
     icon.set_menu(Some(Box::new(menu.clone())));
 
@@ -182,7 +178,6 @@ fn windows_install(icon: TrayIcon, model: Entity<Model>, cx: &mut App) -> Entity
     });
     tray.update(cx, |tray, cx| tray.set_state(model.read(cx).tray_icon()));
 
-    // Icon events arrive on the main thread's event loop; hand them to a GPUI task.
     let (tx, mut rx) = mpsc::unbounded_channel();
     let icon_id = tray.read(cx).icon.id().clone();
     TrayIconEvent::set_event_handler(Some(move |event| {
@@ -225,8 +220,6 @@ fn perform(action: Action, model: Entity<Model>, cx: &mut App) {
         Action::Select { session, group, item } => model.update(cx, |m, cx| m.select_outbound(session, &group, &item, cx)),
         Action::UrlTest { session, group } => model.update(cx, |m, cx| m.url_test(session, &group, cx)),
         Action::Profile(id) => model.update(cx, |m, cx| {
-            // A pick from a menu shown before a core came up: switching would replace the core
-            // with no confirmation.
             if m.is_starting_or_running() {
                 tracing::info!(%id, "tray profile pick ignored: a core is up or on its way");
                 return;
@@ -327,7 +320,7 @@ impl Tray {
     }
 
     fn clear(&mut self) {
-        // The card is not muda's; muda addresses its items by their position among its own.
+        // muda indexes its own items separately from items inserted directly into the NSMenu.
         if let Some(card) = self.header.take() {
             card.remove(mac::root(&self.menu));
         }
@@ -376,9 +369,6 @@ fn svg(path: &str) -> Cow<'static, [u8]> {
     AppAssets.load(path).ok().flatten().unwrap_or_else(|| panic!("{path} is not among the app's assets"))
 }
 
-/// The native items of one menu level, `root` or a submenu. A check is the row's image and a
-/// switch or the modes a view on a plain item: a checked item would add the check column to its
-/// whole menu, out of line with the icons.
 #[cfg(target_os = "macos")]
 fn build(entries: &[Entry], actions: &mut HashMap<MenuId, Action>, root: bool) -> Vec<Node> {
     let nodes: Vec<Node> = entries
@@ -455,7 +445,7 @@ fn patch(old: &[Entry], new: &[Entry], nodes: &[Node], actions: &mut HashMap<Men
     }
 }
 
-/// `&` doubled: a single one marks a mnemonic.
+// muda strips single ampersands and decodes doubled ones as a literal ampersand.
 #[cfg(target_os = "macos")]
 fn escape(text: &str) -> String {
     text.replace('&', "&&")
@@ -476,7 +466,7 @@ fn icon(state: IconState) -> Icon {
     Icon::from_rgba(icon_rgba(state), ICON_SIZE, ICON_SIZE).expect("tray icon image")
 }
 
-/// macOS displays the template at 22 pt. Windows uses the 32 px compact tile.
+// tray-icon caps the macOS status image at 22 pt.
 const ICON_SIZE: u32 = if cfg!(windows) { 32 } else { 44 };
 const ICON_INSET: u32 = if cfg!(windows) { 0 } else { 6 };
 const STOPPED_OPACITY: f32 = if cfg!(windows) { 0.65 } else { 0.35 };
@@ -641,8 +631,7 @@ mod mac {
         ROW_ICONS.with(|icons| icons.borrow_mut().entry(icon).or_insert_with(|| image(&super::icon_svg(icon), ROW_ICON, color)).clone())
     }
 
-    /// Keeps an item's image visible: from macOS 27 AppKit hides menu item images unless the item
-    /// asks for them (`NSMenuItemImageVisibilityVisible`).
+    // AppKit 27 and later may hide menu images when their visibility preference is automatic.
     fn show_image(item: &NSMenuItem) {
         if item.respondsToSelector(objc2::sel!(setPreferredImageVisibility:)) {
             const VISIBLE: isize = 1;
@@ -706,8 +695,7 @@ mod mac {
                 native.setImage(Some(&mark_image(new)));
                 show_image(&native);
             }
-            // The submenu attached to this item; muda's `Submenu` keeps another `NSMenu` per
-            // parent menu.
+            // muda can allocate a separate NSMenu for each parent of a submenu.
             if let (Entry::Submenu(submenu), Some(child)) = (entry, native.submenu()) {
                 let old = match old {
                     Some(Entry::Submenu(old)) => Some(old.entries.as_slice()),
@@ -827,7 +815,6 @@ mod mac {
                 title.addAttribute_value_range(NSFontAttributeName, &font, all);
                 title.addAttribute_value_range(NSFontAttributeName, &trailing_font(&trailing), trailing_range);
                 title.addAttribute_value_range(NSParagraphStyleAttributeName, &style, all);
-                // An attributed title keeps its colors when the row is disabled.
                 if !enabled {
                     title.addAttribute_value_range(NSForegroundColorAttributeName, &NSColor::disabledControlTextColor(), NSRange::new(0, utf16(label)));
                 }
@@ -850,7 +837,6 @@ mod mac {
     }
 
     define_class!(
-        /// A menu row that takes every click within it, its controls only showing state.
         #[unsafe(super(NSView))]
         #[thread_kind = MainThreadOnly]
         #[name = "MonoBoxTrayRowView"]
@@ -883,8 +869,6 @@ mod mac {
                 (ivars.on_click)(self.convertPoint_fromView(event.locationInWindow(), None));
             }
 
-            /// AppKit redraws a row's view when its highlight changes, and draws no highlight
-            /// behind a view; the row's subviews change before the drawing.
             #[unsafe(method(viewWillDraw))]
             fn view_will_draw(&self) {
                 let ivars = self.ivars();
@@ -897,8 +881,6 @@ mod mac {
                 unsafe { msg_send![super(self), viewWillDraw] }
             }
 
-            /// Draws nothing; asks AppKit to redraw the row, and so call `viewWillDraw`, when its
-            /// highlight changes.
             #[unsafe(method(drawRect:))]
             fn draw_rect(&self, _dirty: NSRect) {}
         }
@@ -917,7 +899,6 @@ mod mac {
         fn with_ivars(size: NSSize, ivars: ClickIvars, mtm: MainThreadMarker) -> Retained<Self> {
             let this = Self::alloc(mtm).set_ivars(ivars);
             let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), size)] };
-            // The menu widens its views to its own width.
             view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
             view
         }
@@ -1162,7 +1143,7 @@ mod mac {
 
     const HIGHLIGHT_INSET: f64 = 5.0;
     const HIGHLIGHT_RADIUS: f64 = 7.0;
-    /// AppKit's menu highlight material; has no public enum constant.
+    // The public NSVisualEffectMaterial enum has no entry for raw value 36.
     const HIGHLIGHT_MATERIAL: NSVisualEffectMaterial = NSVisualEffectMaterial(36);
     const ARROW_POINTS: f64 = 11.5;
     const ARROW_RIGHT: f64 = 28.0;
@@ -1540,7 +1521,6 @@ mod mac {
         let image = NSImage::imageWithSize_flipped_drawingHandler(size, false, &draw);
         image.setTemplate(true);
         button.setImage(Some(&image));
-        // Sizes tray-icon's click target to the wider button; the title stays empty.
         tray.set_title(None::<&str>);
     }
 }

@@ -223,8 +223,6 @@ impl RenderOnce for Picker {
                         surface_id,
                         Animation::new(ENTER).with_easing(|t: f32| 1. - (1. - t).powi(3)),
                         move |surface, delta| {
-                            // The shadow follows the cube of the fade: a translucent surface
-                            // does not hide its own shadow, which would show through as a slab.
                             surface.top(px(TRAVEL * (1. - delta))).opacity(delta).shadow(super::widgets::fading_popover_shadow(ring, delta * delta * delta))
                         },
                     )

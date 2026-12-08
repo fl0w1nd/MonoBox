@@ -88,9 +88,7 @@ impl Ruler<'_> {
                 f32::from(self.window.text_system().shape_line(SharedString::from(text.to_owned()), px(size), &[run], None).width)
             })
             .fold(0., f32::max);
-        // GPUI rounds explicit lengths to device pixels, halves toward zero, so a whole logical
-        // pixel can end up narrower than the text at fractional scales (34 at 1.25 is 33.6) and
-        // the text wraps. A whole device pixel is kept as is.
+        // GPUI rounds explicit lengths to the nearest device pixel, which can round a text column down.
         let scale = self.window.scale_factor();
         (widest * scale).ceil() / scale
     }
@@ -103,7 +101,6 @@ struct Columns {
 }
 
 impl Columns {
-    // Four digits keep the column still as counts grow; a larger count widens it.
     fn new(r: &Ruler, counts: impl Iterator<Item = usize>) -> Self {
         let counts = counts.map(|count| format!("{count} 条")).chain(["9999 条".to_owned()]);
         Self { rank: r.widest(["99"], 11., FontWeight::NORMAL, true), count: r.widest(counts, 11., FontWeight::NORMAL, true) }
@@ -112,7 +109,6 @@ impl Columns {
 
 pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window: &Window, cx: &Context<MainView>) -> AnyElement {
     let ruler = Ruler { window, font: window.text_style().font() };
-    // Copied out, so the channel is free while the page renders.
     let (traffic, history) = m.current_metrics().map_or((None, VecDeque::new()), |s| (s.traffic, s.history.clone()));
     let rows = dashboard::rows(&m.runtime, traffic.as_ref(), m.card_profile().is_some());
     let entering = m.launch_entering();
@@ -632,7 +628,6 @@ fn profile_card(
         None if profile.builtin => AppIcon::Lock,
         None => AppIcon::LocalProfile,
     };
-    // Until the core is running, the runtime data is a previous process's, not this profile's.
     if m.core_state() != Some(CoreState::Running) {
         let (state, _) = app_state::helper::status_line(&m.connection);
         return panel("profile-card", "配置", theme)
@@ -1337,7 +1332,6 @@ fn mode_card(model: &Entity<Model>, session: Option<SessionId>, modes: &Modes, w
     let mut lines = Vec::new();
     while blocks.peek().is_some() {
         let line: Vec<_> = blocks.by_ref().take(across).collect();
-        // A short last row keeps the blocks' width.
         let short = across - line.len();
         lines.push(h_flex().flex_1().min_h_0().gap(px(MODE_GAP)).children(line).children((0..short).map(|_| div().flex_1().flex_basis(px(0.)))));
     }

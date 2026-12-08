@@ -30,8 +30,6 @@ const NOTES_HEIGHT: f32 = 300.;
 const RELEASE_LOGO: f32 = 44.;
 const LATEST_LOGO: f32 = 48.;
 
-/// With `check`, starts a check whose failure the dialog shows; without it, opens only on
-/// something to show.
 pub fn open(model: Entity<Model>, check: bool, window: &mut Window, cx: &mut App) {
     if check {
         model.update(cx, |m, cx| m.check_update(true, cx));
@@ -46,14 +44,12 @@ pub fn open(model: Entity<Model>, check: bool, window: &mut Window, cx: &mut App
     if model.read(cx).update_dialog.upgrade().is_some() {
         return;
     }
-    // Dropped with the dialog, however it closes.
     let open = Rc::new(());
     model.update(cx, |m, _| m.update_dialog = Rc::downgrade(&open));
     let height = Rc::new(Cell::new(120.));
     window.open_dialog(cx, move |dialog, window, cx| {
         let _ = &open;
         let (body, footer) = content(&model, cx);
-        // Stays until the install quits the app or its failure shows here.
         let closable = !model.read(cx).app_update.installing;
         dialog
             .title("软件更新")
@@ -142,7 +138,6 @@ fn release(m: &Model, manifest: &Manifest, cx: &App) -> AnyElement {
         .child(img(logo(theme.is_dark(), RELEASE_LOGO)).size(px(RELEASE_LOGO)).flex_shrink_0())
         .child(v_flex().min_w_0().gap_0p5().child(title).child(facts));
 
-    // Keyed by version, so another release's notes start at the top.
     let notes = (!manifest.notes.trim().is_empty()).then(|| {
         let id = SharedString::from(format!("update-notes-{}", manifest.version));
         div()

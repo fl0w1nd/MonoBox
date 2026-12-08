@@ -23,12 +23,10 @@ const TICKER_LINES: usize = 6;
 const ROW_HEIGHT: f32 = 27.;
 const ROW_INSET: f32 = 10.;
 const LINE_ENTER: Duration = Duration::from_millis(320);
-/// Text opacity of an informational line by age; the newest is 0.
 const AGE_OPACITY: [f32; TICKER_LINES] = [1., 0.74, 0.62, 0.52, 0.42, 0.34];
 const BADGE: f32 = 38.;
 const SPINNER: f32 = 20.;
 const SPINNER_RING: f32 = 2.5;
-/// Degrees per second.
 const SPIN: f32 = 300.;
 const SPINNER_ARC: f32 = 100.;
 const SWEEP: Duration = Duration::from_millis(1800);
@@ -155,7 +153,6 @@ fn status_card(stage: Stage, model: &Entity<Model>, m: &Model, theme: &Theme, cx
         .child(controls)
 }
 
-/// A highlight travelling along the top edge while the start is under way.
 fn sweep(id: u64) -> impl IntoElement {
     let half = |from: Hsla, to: Hsla| div().h_full().flex_1().bg(linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.)));
     let (clear, lit) = (sky_color().opacity(0.), sky_color().opacity(0.85));
@@ -334,7 +331,6 @@ fn row(launch: u64, line: &Line, age: usize, theme: &Theme) -> impl IntoElement 
         })
 }
 
-/// `angle` in degrees, clockwise from twelve o'clock.
 fn polar(center: Point<Pixels>, radius: f32, angle: f32) -> Point<Pixels> {
     let radians = angle.to_radians();
     point(center.x + px(radius * radians.sin()), center.y - px(radius * radians.cos()))
@@ -364,7 +360,6 @@ fn ease_out(t: f32) -> f32 {
     1. - (1. - t).powi(3)
 }
 
-/// The overview's cards rising into place after a start's panel, one after another.
 pub fn entering<E: Styled + IntoElement + 'static>(card: E, launch: Option<u64>, index: usize) -> AnyElement {
     let Some(launch) = launch else { return card.into_any_element() };
     let total = ENTER_DELAY * index as f32 + ENTER_MS;

@@ -1,4 +1,3 @@
-// A release build on Windows opens no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assets;
@@ -62,7 +61,7 @@ fn admission_failed(error: &std::io::Error) -> ! {
     eprintln!("{error}");
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let (text, caption) = (wide(&format!("MonoBox 未能启动\n\n{error}")), wide("MonoBox"));
-    // SAFETY: both strings are NUL-terminated and outlive the call; no owner window.
+    // SAFETY: both UTF-16 buffers are NUL-terminated and live through the call.
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_OK | MB_ICONERROR) };
     std::process::exit(1);
 }
@@ -75,8 +74,7 @@ fn install_menus(cx: &mut App) {
     #[cfg(windows)]
     cx.bind_keys([KeyBinding::new("ctrl-w", CloseWindow, None)]);
     cx.on_action(|_: &CloseWindow, cx| {
-        // There is only the one window; it is not "active" while the app is in the background.
-        // Deferred: an action from the menu or a key is dispatched inside that window's update.
+        // GPUI can dispatch a close action from inside the window's update.
         if let Some(window) = cx.active_window().or_else(|| main_window(cx)) {
             cx.defer(move |cx| {
                 let _ = window.update(cx, |_, window, _| window.remove_window());
@@ -85,7 +83,6 @@ fn install_menus(cx: &mut App) {
     });
 }
 
-/// GPUI starts with an empty menu (no Quit, no Cmd-W).
 #[cfg(not(windows))]
 fn install_macos_menus(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
@@ -119,7 +116,6 @@ struct AppModel(Entity<Model>, #[allow(dead_code)] Entity<tray::Tray>);
 
 impl Global for AppModel {}
 
-/// The main window, once opened; the tray menu on Windows is a window too.
 struct MainWindow(AnyWindowHandle);
 
 impl Global for MainWindow {}
@@ -169,7 +165,6 @@ pub(crate) fn show_page(model: Entity<Model>, page: view::Page, cx: &mut App) {
 }
 
 pub fn show_window(model: Entity<Model>, cx: &mut App) {
-    // In the Dock and the app switcher only while the main window is open.
     #[cfg(target_os = "macos")]
     cx.set_activation_policy(ActivationPolicy::Regular);
     if let Some(window) = main_window(cx) {
@@ -179,8 +174,6 @@ pub fn show_window(model: Entity<Model>, cx: &mut App) {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(920.), px(640.))),
-            // The sidebar runs up under the traffic lights; macOS still drags the window by the top.
-            // Windows draws its own caption buttons over the top edge.
             titlebar: Some(TitlebarOptions {
                 title: Some("MonoBox".into()),
                 appears_transparent: true,
@@ -200,10 +193,8 @@ pub fn show_window(model: Entity<Model>, cx: &mut App) {
 }
 
 fn main() {
-    // Explorer's Taildrop verb starts the GUI once per file.
     #[cfg(windows)]
     let taildrop = app_state::taildrop_menu::send_paths(std::env::args_os().skip(1), &std::env::current_dir().unwrap_or_default());
-    // Started at login, a second process leaves the running instance as it is.
     #[cfg(windows)]
     let handoff = (!app_state::launch_at_login::launched_at_login()).then_some(&taildrop[..]);
     #[cfg(windows)]
@@ -218,7 +209,6 @@ fn main() {
         Ok(false) => {}
         Err(error) => tracing::warn!(%error, "repairing the login item"),
     }
-    // tonic needs tokio; GPUI awaits its results through channels and join handles.
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio");
     let data_dir = app_state::paths::data_dir();
     let profiles = Profiles::open(&data_dir).expect("profile directory");
@@ -229,22 +219,19 @@ fn main() {
     let updater = app_state::updater::Updater::new(runtime.handle());
 
     let app = gpui_kit::application().with_assets(assets::AppAssets);
-    // Launches as the accessory `LSUIElement` declares; without this GPUI turns it `Regular` when
-    // launching finishes. On macOS a headless request is only that policy.
+    // GPUI sets the macOS activation policy to Regular at launch unless headless windowing is requested.
     #[cfg(target_os = "macos")]
     let app = app.with_windowing(WindowingRequest::Headless);
-    // Dock icon clicked while the window is closed.
     app.on_reopen(|cx| {
         if let Some(model) = cx.try_global::<AppModel>().map(|m| m.0.clone()) {
             show_window(model, cx);
         }
     });
     app.run(move |cx| {
-        // macOS: read while the launch event is being handled.
+        // AppKit exposes the launch Apple event only during its handler.
         let at_login = app_state::launch_at_login::launched_at_login();
         gpui_kit::init(cx);
         gpui_kit::component::set_locale("zh-CN");
-        // Closing the window leaves the application running in the tray.
         cx.set_quit_mode(QuitMode::Explicit);
         install_menus(cx);
         #[cfg(target_os = "macos")]
@@ -282,7 +269,6 @@ fn main() {
             view::taildrop_send::request(model, taildrop, cx);
             return;
         }
-        // Launched at login, the application starts in the tray.
         if !at_login {
             show_window(model, cx);
         }

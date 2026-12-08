@@ -16,18 +16,13 @@ pub struct AppUpdate {
     updater: Updater,
     pub method: Method,
     check: Option<Task<()>>,
-    /// Whether the check in flight was asked for; only those report failures on the page.
     manual: bool,
     pub last_check: Option<Checked>,
-    /// A release newer than this app in the current channel.
     pub available: Option<Manifest>,
-    /// Where the last check's manifest came from; its download tries that source first.
     source: Source,
     pub download: Download,
     pub installing: bool,
-    /// Why taking the downloaded release failed; shown with it, not as a toast under the dialog.
     pub install_error: Option<Error>,
-    /// Whether the user put off or ignored the finished download's notice; the next download shows it again.
     put_off: bool,
 }
 
@@ -36,7 +31,6 @@ pub struct Checked {
     pub result: Result<Version, Error>,
 }
 
-/// What the update dialog shows.
 pub enum Shown<'a> {
     Release(&'a Manifest),
     Checking,
@@ -46,7 +40,6 @@ pub enum Shown<'a> {
 
 pub enum Download {
     Idle,
-    /// Dropping the tasks cancels the download and removes its partial file.
     Running { _task: Task<()>, _progress_task: Task<()>, progress: watch::Receiver<Progress> },
     Done(PathBuf),
     Failed(Error),
@@ -77,18 +70,14 @@ impl AppUpdate {
         self.check.is_some()
     }
 
-    /// This platform's asset of the available release, for how this copy updates.
     pub fn asset(&self) -> Option<&Asset> {
         self.available.as_ref()?.assets.get(app_state::updater::platform())?.get(self.method.role())
     }
 
-    /// A release being downloaded or installed.
     fn busy(&self) -> Option<&Manifest> {
         self.available.as_ref().filter(|_| self.installing || matches!(self.download, Download::Running { .. }))
     }
 
-    /// Nothing covers a download or an install; otherwise a check asked for and its failure
-    /// come before the release.
     pub fn shown(&self) -> Shown<'_> {
         if let Some(manifest) = self.busy() {
             return Shown::Release(manifest);
@@ -104,7 +93,6 @@ impl AppUpdate {
         }
     }
 
-    /// Whether the dialog has anything to show without starting a check.
     pub fn has_result(&self) -> bool {
         self.available.is_some() || self.checking() || self.last_check.is_some()
     }
@@ -113,18 +101,15 @@ impl AppUpdate {
         self.last_check.as_ref().is_some_and(|checked| checked.result.is_ok())
     }
 
-    /// Opening the release itself shows it rather than an earlier check's failure.
     pub fn clear_failed_check(&mut self) {
         if self.available.is_some() && self.last_check.as_ref().is_some_and(|checked| checked.result.is_err()) {
             self.last_check = None;
         }
     }
 
-    /// Returns the downloaded file of a release this result no longer offers.
     fn finish_check(&mut self, result: Result<(Manifest, Source), Error>) -> Option<PathBuf> {
         self.check = None;
         let manual = std::mem::take(&mut self.manual);
-        // The install took this release's file and version; a result now would only misreport it.
         if self.installing {
             tracing::info!(ok = result.is_ok(), "update check finished during an install; result dropped");
             return None;
@@ -152,8 +137,6 @@ impl AppUpdate {
             }
             Err(error) => {
                 tracing::warn!(%error, manual, "update check failed");
-                // A download showed instead of this check; its failure would cover the download
-                // once that ends.
                 if manual && self.busy().is_none() {
                     self.last_check = Some(Checked { at, result: Err(error) });
                 }
@@ -162,7 +145,6 @@ impl AppUpdate {
         }
     }
 
-    /// Returns the file of a finished download, which nothing takes any more.
     fn drop_download(&mut self) -> Option<PathBuf> {
         match std::mem::replace(&mut self.download, Download::Idle) {
             Download::Done(file) => Some(file),
@@ -170,13 +152,11 @@ impl AppUpdate {
         }
     }
 
-    /// The downloaded release, unless the user put off its notice.
     fn downloaded(&self) -> Option<&Manifest> {
         let Download::Done(_) = self.download else { return None };
         self.available.as_ref().filter(|_| !self.put_off)
     }
 
-    /// The finished download's file is gone, so it can only be downloaded again.
     pub fn file_missing(&self) -> bool {
         matches!(self.download, Download::Done(_)) && self.install_error.as_ref().is_some_and(|e| matches!(e.kind(), ErrorKind::FileNotFound))
     }
@@ -202,7 +182,6 @@ impl AppUpdate {
 
 impl Model {
     pub(super) fn schedule_update_checks(&mut self, cx: &mut Context<Self>) {
-        // Installers and archives from earlier updates; a running installer stays.
         cx.background_executor().spawn(async { install::clear_downloads() }).detach();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(FIRST_CHECK).await;
@@ -232,7 +211,6 @@ impl Model {
         }
     }
 
-    /// A check already in flight is kept; asking for one makes its failure show.
     pub fn check_update(&mut self, manual: bool, cx: &mut Context<Self>) {
         let network = self.update_network();
         let update = &mut self.app_update;
@@ -260,7 +238,6 @@ impl Model {
         cx.notify();
     }
 
-    /// A release a background check found is downloaded unless the user ignored it.
     fn auto_download(&mut self, cx: &mut Context<Self>) {
         let idle = matches!(self.app_update.download, Download::Idle | Download::Failed(_));
         let on = self.settings.auto_check_updates && self.settings.auto_download_updates;
@@ -269,7 +246,6 @@ impl Model {
         }
     }
 
-    /// The finished download, shown until the user puts it off or ignores it.
     pub fn downloaded_notice(&self) -> Option<&Manifest> {
         self.app_update.downloaded()
     }
@@ -279,8 +255,6 @@ impl Model {
         cx.notify();
     }
 
-    /// Files saved to the Downloads folder are the user's; a file an install is taking stays
-    /// until the next launch clears the folder.
     fn remove_download(&self, file: Option<PathBuf>, cx: &mut Context<Self>) {
         let Some(file) = file else { return };
         if matches!(self.app_update.method, Method::Save(_)) || self.app_update.installing {
@@ -295,15 +269,12 @@ impl Model {
             .detach();
     }
 
-    /// The available release, unless the user ignored it or a higher one.
     pub fn update_notice(&self) -> Option<&Manifest> {
         let available = self.app_update.available.as_ref()?;
         let ignored = self.settings.ignored_update_version.as_deref().and_then(|v| v.parse::<Version>().ok());
         ignored.is_none_or(|ignored| available.version > ignored).then_some(available)
     }
 
-    /// Also cancels its download and hides its finished one, which the user may have downloaded
-    /// after ignoring it.
     pub fn ignore_update(&mut self, cx: &mut Context<Self>) {
         let Some(version) = self.app_update.available.as_ref().map(|a| a.version.to_string()) else { return };
         if self.update_settings(|s| s.ignored_update_version = Some(version), cx) {
@@ -323,7 +294,6 @@ impl Model {
         self.update_settings(|s| s.auto_download_updates = on, cx);
     }
 
-    /// Drops what the old channel found, including a download in progress.
     pub fn set_update_channel(&mut self, channel: Channel, cx: &mut Context<Self>) {
         if self.update_settings(|s| s.update_channel = channel, cx) {
             let dropped = self.app_update.reset();
@@ -350,8 +320,6 @@ impl Model {
         }
     }
 
-    /// Requests in flight keep the settings they started with, which may send the token where
-    /// it no longer goes: a check starts over and a download is cancelled.
     fn network_changed(&mut self, cx: &mut Context<Self>) {
         let update = &mut self.app_update;
         update.cancel_download();
@@ -414,9 +382,6 @@ impl Model {
         }
     }
 
-    /// Takes the downloaded release: Windows runs the installer once the quit contract held,
-    /// macOS swaps the bundle and starts it once this process exits, and a saved archive is
-    /// shown in its folder.
     pub fn install_update(&mut self, cx: &mut Context<Self>) {
         let Download::Done(file) = &self.app_update.download else { return };
         let file = file.clone();
@@ -459,11 +424,9 @@ impl Model {
             let error = match blocking(move || install::Installer::create(&installer)).await {
                 Err(error) => error,
                 Ok(installer) => {
-                    // Requested as soon as it is called, so only once the installer exists.
                     let Ok(stop) = this.update(cx, |m, _| m.stop_for_quit()) else { return };
                     match stop.await {
                         Err(error) => error,
-                        // Quitting cannot be undone from here, so the app exits either way.
                         Ok(()) => {
                             if let Err(error) = installer.resume() {
                                 tracing::error!(%error, "starting the installer failed");
@@ -490,7 +453,6 @@ impl Model {
         if self.app_update.installing || self.quitting {
             return;
         }
-        // Quitting meanwhile would stop the core and could end the process during the swap.
         self.app_update.installing = true;
         self.quitting = true;
         cx.notify();
@@ -576,7 +538,6 @@ mod tests {
             assert!(matches!(update.shown(), Shown::Checking));
             update.finish_check(Ok(found(&Version::current().to_string())));
             assert!(matches!(update.shown(), Shown::Latest));
-            // A background check does not take the result away.
             start_check(update, false);
             assert!(matches!(update.shown(), Shown::Latest));
             update.finish_check(Err(failure()));
@@ -628,7 +589,6 @@ mod tests {
             update.finish_check(Err(failure()));
             update.clear_failed_check();
             assert!(matches!(update.shown(), Shown::Failed(_)));
-            // A retry shows the check, not the failure before it.
             start_check(update, true);
             assert!(matches!(update.shown(), Shown::Checking));
         });
@@ -641,7 +601,6 @@ mod tests {
             update.download = running();
             start_check(update, true);
             assert!(shows_release(update, "99.0.0"));
-            // The failure of a check the download hid does not cover the download once it ends.
             update.finish_check(Err(failure()));
             update.download = Download::Done(PathBuf::from("update.tar.gz"));
             assert!(shows_release(update, "99.0.0"));
@@ -702,7 +661,6 @@ mod tests {
             assert!(matches!(&update.download, Download::Done(f) if *f == file));
             assert_eq!(update.finish_check(Ok(found("100.0.0"))), Some(file.clone()));
 
-            // A running download removes its own partial file.
             update.download = running();
             assert_eq!(update.finish_check(Ok(found("101.0.0"))), None);
 
@@ -761,7 +719,6 @@ mod tests {
             assert_eq!(update.source, Source::Github);
             update.finish_check(Ok((manifest("99.0.0"), Source::Mirror)));
             assert_eq!(update.source, Source::Mirror);
-            // A failed check keeps the source of the release still shown.
             update.finish_check(Err(failure()));
             assert_eq!(update.source, Source::Mirror);
             update.finish_check(Ok(found("99.0.0")));

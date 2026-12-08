@@ -187,7 +187,6 @@ impl Model {
             let download = fetch.await?;
             let (content, download) = check.download(download).await?;
             this.update(cx, |m, cx| {
-                // An empty name: the one the response gives, else the host.
                 let name = match name.is_empty() {
                     true => download.title.or_else(|| remote::name_from_url(&settings.url)).unwrap_or_else(|| "远程配置".into()),
                     false => name,
@@ -344,7 +343,6 @@ impl Model {
 
     pub(super) fn schedule_updates(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            // Give the helper connection a moment, so a download can use the running core.
             cx.background_executor().timer(Duration::from_secs(5)).await;
             let started = this.update(cx, |m, cx| {
                 let ids: Vec<_> = m.list.iter().map(|p| p.id).collect();
@@ -362,7 +360,6 @@ impl Model {
                     for id in due {
                         m.update_remote(id, false, cx);
                     }
-                    // "3 分钟前" moves on.
                     cx.notify();
                 });
                 if alive.is_err() {
@@ -487,7 +484,6 @@ impl Model {
 
     pub fn open_dir(&mut self, dir: std::path::PathBuf, cx: &mut Context<Self>) {
         match paths::open(&dir) {
-            // Reaped off the UI thread; `open` returns once Finder has the request.
             Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
             Err(error) => {
                 self.fail(format!("打开 {}", dir.display()), error);

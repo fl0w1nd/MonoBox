@@ -136,7 +136,6 @@ mod tests {
 
     #[test]
     fn one_row_while_every_tile_fits() {
-        // Six tiles at their narrowest: 6 × 120, five hairlines and the padding.
         assert_eq!(per_row(6, 729.), 6);
         assert_eq!(per_row(5, 608.), 5);
         assert_eq!(per_row(4, 2000.), 4);

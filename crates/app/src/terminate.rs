@@ -1,6 +1,3 @@
-//! Adds `applicationShouldTerminate:` to `GPUIApplicationDelegate` (which GPUI omits) so Dock
-//! Quit goes through `request_quit`, while still allowing logout, restart, and shutdown.
-
 use std::ffi::c_char;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,11 +12,9 @@ use crate::AppModel;
 
 const NS_TERMINATE_CANCEL: usize = 0;
 const NS_TERMINATE_NOW: usize = 1;
-/// `kCoreEventClass`, `kAEQuitApplication`, `kAEQuitReason`.
 const CORE_EVENT_CLASS: u32 = u32::from_be_bytes(*b"aevt");
 const QUIT_APPLICATION: u32 = u32::from_be_bytes(*b"quit");
 const QUIT_REASON: u32 = u32::from_be_bytes(*b"why?");
-/// `kAELogOut`, `kAEReallyLogOut`, `kAERestart`, `kAEShutDown`.
 const SESSION_ENDING: [u32; 4] =
     [u32::from_be_bytes(*b"logo"), u32::from_be_bytes(*b"rlgo"), u32::from_be_bytes(*b"rest"), u32::from_be_bytes(*b"shut")];
 
@@ -29,6 +24,7 @@ static REQUESTS: OnceLock<mpsc::UnboundedSender<()>> = OnceLock::new();
 type ShouldTerminate = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> usize;
 
 pub fn install(cx: &mut App) {
+    // GPUI's macOS delegate omits `applicationShouldTerminate:`.
     let Some(delegate) = AnyClass::get(c"GPUIApplicationDelegate") else {
         tracing::error!("GPUIApplicationDelegate is not registered; Quit from the Dock ends the app at once");
         return;
@@ -79,8 +75,7 @@ unsafe extern "C-unwind" fn should_terminate(_: *mut AnyObject, _: Sel, _: *mut 
 }
 
 fn session_ending() -> bool {
-    // SAFETY: NSAppleEventManager and NSAppleEventDescriptor methods on the main thread. The
-    // current event is only borrowed, within this call.
+    // SAFETY: this runs on the main thread and borrows the Apple event only during its handler.
     unsafe {
         let manager: Retained<AnyObject> = msg_send![class!(NSAppleEventManager), sharedAppleEventManager];
         let event: *mut AnyObject = msg_send![&*manager, currentAppleEvent];
