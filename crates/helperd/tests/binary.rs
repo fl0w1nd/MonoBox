@@ -47,13 +47,13 @@ async fn terminate(mut helperd: Child) -> std::process::ExitStatus {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sigterm_stops_the_core_and_the_next_start_waits_for_the_guis_config() {
+async fn the_core_lives_with_the_gui_session_and_helperd_starts_nothing_by_itself() {
     let Some(core) = binary() else {
         eprintln!("skipped: no sing-box binary");
         return;
     };
     if unsafe { libc::geteuid() } == 0 {
-        eprintln!("skipped: as root the system proxy switch writes this machine's settings");
+        eprintln!("skipped: as root the system proxy request writes this machine's settings");
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -68,21 +68,19 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_the_guis_config() {
         "inbounds": [{"type": "mixed", "listen": "127.0.0.1", "listen_port": port}],
         "outbounds": [{"type": "direct"}]
     });
-    let on = proto::ApplyRequest {
-        enable_system_proxy: Some(true),
-        enable_tun_mode: None,
-        config_json: Some(profile.to_string()),
-        overrides: Some(proto::Overrides::default()),
+    let start = || proto::StartRequest {
+        config_json: profile.to_string(),
+        overrides: Some(proto::Overrides { proxy_port: free_port().into(), api_port: free_port().into(), ..Default::default() }),
         profile_id: String::new(),
+        tun: false,
+        system_proxy: true,
     };
-    // Without a session the switches are only recorded.
-    client.apply(on.clone()).await.unwrap();
-    let recorded = settled(&mut client).await;
-    assert_eq!(recorded.state(), CoreState::Stopped);
-    assert_eq!(recorded.desired_switches, Some(proto::Switches { system_proxy: true, tun: false }));
+    let error = client.start_core(start()).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(settled(&mut client).await.state(), CoreState::Stopped);
 
     let session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
-    client.apply(on.clone()).await.unwrap();
+    client.start_core(start()).await.unwrap();
     let status = settled(&mut client).await;
     assert_eq!(status.state(), CoreState::Running);
     let first_core = status.pid;
@@ -99,42 +97,37 @@ async fn sigterm_stops_the_core_and_the_next_start_waits_for_the_guis_config() {
     assert!(failed.detail.contains("SCPreferencesLock"), "{failed:?}");
     assert!(!dir.path().join("state/proxy-journal.json").exists());
 
+    drop((client, session, recorded));
+    common::eventually("core stopped with the session", || !alive(first_core)).await;
+    let mut client = connect(&mut helperd, dir.path().join("run/helper.sock")).await;
+    let session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
+    assert_eq!(settled(&mut client).await.state(), CoreState::Stopped, "a session opening starts nothing");
+    client.start_core(start()).await.unwrap();
+    let second_core = settled(&mut client).await.pid;
+    assert!(alive(second_core));
+
     let exit = terminate(helperd).await;
     drop(session);
     assert!(exit.success(), "{exit:?}");
-    assert!(!alive(first_core), "core stopped with helperd");
+    assert!(!alive(second_core), "core stopped with helperd");
     assert!(!dir.path().join("run/helper.sock").exists());
     let log = std::fs::read_dir(dir.path().join("logs")).unwrap().next().unwrap().unwrap().path();
     let log = std::fs::read_to_string(log).unwrap();
     assert!(log.contains("helperd starting") && log.contains("bye"), "{log}");
 
-    // launchd restarts helperd (KeepAlive, reboot): the switches are kept, and the core stays down
-    // until a GUI opens a session and sends its config.
     let mut helperd = spawn_helperd(dir.path(), &core);
     let mut client = connect(&mut helperd, dir.path().join("run/helper.sock")).await;
     // The exit was clean; the takeover failure ended when the core stopped, and is kept however
     // short.
-    assert_eq!(recorded_kinds(&mut client).await, [proto::EventKind::SystemProxyFailed]);
-    let _session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
-    let waiting = settled(&mut client).await;
-    assert_eq!(waiting.state(), CoreState::Stopped, "a session opening starts nothing");
-    assert_eq!(waiting.desired_switches, Some(proto::Switches { system_proxy: true, tun: false }));
-    client.apply(proto::ApplyRequest { enable_system_proxy: None, ..on }).await.unwrap();
-    let restarted = settled(&mut client).await;
-    assert_eq!(restarted.state(), CoreState::Running);
-    assert_ne!(restarted.pid, first_core);
-    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
-
-    // Both switches off is remembered: the next helperd start stays stopped.
-    client.apply(proto::ApplyRequest { enable_system_proxy: Some(false), enable_tun_mode: Some(false), ..Default::default() }).await.unwrap();
-    assert_eq!(settled(&mut client).await.state(), CoreState::Stopped);
-    assert!(terminate(helperd).await.success());
-    let mut helperd = spawn_helperd(dir.path(), &core);
-    let mut client = connect(&mut helperd, dir.path().join("run/helper.sock")).await;
+    let kinds = recorded_kinds(&mut client).await;
+    assert!(!kinds.is_empty() && kinds.iter().all(|kind| *kind == proto::EventKind::SystemProxyFailed), "{kinds:?}");
     let _session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
-    assert_eq!(statuses.next().await.unwrap().unwrap().state(), CoreState::Stopped);
+    assert_eq!(settled(&mut client).await.state(), CoreState::Stopped);
+    client.start_core(start()).await.unwrap();
+    let restarted = settled(&mut client).await;
+    assert_eq!(restarted.state(), CoreState::Running);
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
 
     // A helperd killed while serving is recorded by the next one.
     helperd.kill().await.unwrap();

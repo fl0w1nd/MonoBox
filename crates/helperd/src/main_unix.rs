@@ -275,11 +275,8 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         SingBox { binary: args.core.clone(), work_dir: work_dir.clone() },
         ((proxy.hooks(), dns.hooks()), record.clone()),
         Policy::default(),
-        &args.state_dir,
         work_dir.clone(),
     );
-    // The owner's presence is known before any session can open.
-    helperd::watch_user_session_activity(core.clone(), helperd::macos::console::watch(args.uid)).await;
     let proxy_task = proxy.spawn(core.status());
     let dns_task = dns.spawn(core.status());
 

@@ -505,7 +505,6 @@ impl Model {
             })
             .await;
             this.update(cx, |m, cx| match result {
-                // The core keeps running; the new app connects to it.
                 Ok(relauncher) => {
                     relauncher.release();
                     crate::quit_app(cx);

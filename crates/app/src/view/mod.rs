@@ -226,6 +226,7 @@ impl MainView {
         // An endpoint's page closes when no core runs or is on its way, or a core session reports
         // no such endpoint; it stays while a core is replaced.
         cx.observe_in(&model, window, |this, model, window, cx| {
+            this.network_inputs.follow(&model, window, cx);
             this.follow_sessions(window, cx);
             if this.page != Page::Tailscale {
                 return;
@@ -864,7 +865,14 @@ impl MainView {
             widgets::copy_button(key, copied, cx).accessibility_label("复制")
         };
         let settings = m.settings_error.as_ref().map(|error| {
-            let controls = h_flex().flex_shrink_0().child(copy("toast-settings-copy".into(), error)).into_any_element();
+            let (reveal, reset) = (self.model.clone(), self.model.clone());
+            let controls = h_flex()
+                .flex_shrink_0()
+                .gap_0p5()
+                .child(copy("toast-settings-copy".into(), error))
+                .child(widgets::compact_button("toast-settings-reveal", cx).label("查看").on_click(move |_, _, cx| reveal.update(cx, |m, cx| m.reveal_settings(cx))))
+                .child(widgets::compact_button("toast-settings-reset", cx).label("重置设置").on_click(move |_, _, cx| reset.update(cx, |m, cx| m.reset_settings(cx))))
+                .into_any_element();
             toast("toast-settings".into(), "读取设置失败".into(), Some(error), Some(controls))
         });
         let message = m.message.as_ref().map(|msg| {

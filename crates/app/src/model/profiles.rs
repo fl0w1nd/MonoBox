@@ -13,7 +13,6 @@ use super::{Model, NewKind, NewProfile, RemoteSettings, blocking};
 impl Model {
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
         self.list = self.profiles.list();
-        self.publish_config();
         self.updates.retain(&self.list);
         self.provider_usages.retain(&self.list);
         self.checks.retain(|id, _| self.list.iter().any(|p| p.id == *id));
@@ -45,13 +44,6 @@ impl Model {
         self.profiles.in_use(id, &self.settings, self.running_profile_id(), self.is_starting_or_running())
     }
 
-    fn publish_config(&mut self) {
-        match self.profiles.run_config(&self.settings) {
-            Ok(run) => self.helper.publish_config(run),
-            Err(error) => self.fail("读取配置", error),
-        }
-    }
-
     pub(super) fn update_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) -> bool {
         if let Some(error) = self.settings_error.clone() {
             let mut changed = self.settings.clone();
@@ -65,8 +57,9 @@ impl Model {
             Ok(Some(settings)) => {
                 let runs = settings.selected_profile_id != self.settings.selected_profile_id || settings.overrides != self.settings.overrides;
                 self.settings = settings;
+                self.follow_system_proxy_switch();
                 if runs {
-                    self.publish_config();
+                    self.restart_core(cx);
                 }
                 cx.notify();
                 true
@@ -76,6 +69,39 @@ impl Model {
                 self.show_error("保存设置", error, cx);
                 false
             }
+        }
+    }
+
+    pub(super) fn follow_system_proxy_switch(&self) {
+        #[cfg(windows)]
+        self.helper.follow_system_proxy_switch(self.settings.system_proxy);
+    }
+
+    pub(super) fn keep_api_secret(&mut self, cx: &mut Context<Self>) {
+        // Kept from the first launch on, so a dashboard keeps working across starts.
+        if self.settings_error.is_none() && self.settings.overrides.api.secret.is_empty() {
+            self.update_settings(|s| s.overrides.api.secret = app_state::profiles::new_secret(), cx);
+        }
+    }
+
+    pub fn reset_settings(&mut self, cx: &mut Context<Self>) {
+        match self.profiles.reset_settings() {
+            Ok(settings) => {
+                self.settings = settings;
+                self.settings_error = None;
+                self.follow_system_proxy_switch();
+                self.keep_api_secret(cx);
+                cx.notify();
+            }
+            Err(error) => self.show_error("重置设置", error, cx),
+        }
+    }
+
+    pub fn reveal_settings(&mut self, cx: &mut Context<Self>) {
+        let path = self.profiles.settings_path();
+        match paths::reveal(&path) {
+            Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+            Err(error) => self.show_error(format!("打开 {}", path.display()), error, cx),
         }
     }
 
@@ -217,10 +243,19 @@ impl Model {
     }
 
     fn edited(&mut self, id: ProfileId, name: &str, source: Source, download: Option<&Checked>, cx: &mut Context<Self>) -> Result<(), Error> {
+        let changed = download.is_some_and(|download| self.profiles.read(id).ok().as_deref() != Some(&**download));
         let result = self.profiles.edit(id, name, source, download).map(drop).map_err(Error::from);
         self.reload(cx);
         cx.notify();
-        result
+        result?;
+        self.content_changed(id, changed, cx);
+        Ok(())
+    }
+
+    fn content_changed(&mut self, id: ProfileId, changed: bool, cx: &mut Context<Self>) {
+        if changed && id == self.selected_profile_id() {
+            self.restart_core(cx);
+        }
     }
 
     pub fn read_profile(&self, id: ProfileId) -> Result<String, Error> {
@@ -235,7 +270,8 @@ impl Model {
                 let result = m.profiles.write(id, &content).map_err(Error::from);
                 m.reload(cx);
                 cx.notify();
-                result?;
+                let changed = result?;
+                m.content_changed(id, changed, cx);
                 m.probe_providers(id, cx);
                 Ok(())
             })
@@ -279,6 +315,7 @@ impl Model {
                 match result {
                     Ok((changed, _)) => {
                         tracing::info!(name, changed, "updated remote profile");
+                        m.content_changed(id, changed, cx);
                         m.probe_providers(id, cx);
                     }
                     Err(error) => {

@@ -83,23 +83,23 @@ fn alive(pid: u32) -> bool {
     }
 }
 
-fn profile(port: u16) -> proto::ApplyRequest {
+fn profile(port: u16) -> proto::StartRequest {
     let overrides = Overrides { proxy_port: free_port(), api: ApiOverrides { port: free_port(), ..Default::default() }, ..Default::default() };
     let profile = serde_json::json!({
         "inbounds": [{"type": "mixed", "listen": "127.0.0.1", "listen_port": port}],
         "outbounds": [{"type": "direct"}]
     });
-    proto::ApplyRequest {
-        enable_system_proxy: Some(true),
-        enable_tun_mode: None,
-        config_json: Some(profile.to_string()),
+    proto::StartRequest {
+        config_json: profile.to_string(),
         overrides: Some(proto::Overrides::from(&overrides)),
         profile_id: String::new(),
+        tun: false,
+        system_proxy: true,
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_core_outlives_the_session_and_dies_with_helperd() {
+async fn the_core_dies_with_the_session_and_with_helperd() {
     session_and_job_lifecycle(0).await;
 }
 
@@ -122,36 +122,37 @@ async fn session_and_job_lifecycle(flags: u32) {
     // helperd leaves the system proxy to the GUI on Windows.
     let refused = client.watch_system_proxy(proto::Empty {}).await.unwrap_err();
     assert_eq!(refused.code(), tonic::Code::Unimplemented);
+    let refused = client.set_system_proxy(proto::SetSystemProxyRequest { on: true }).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::Unimplemented);
 
     let session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
     let port = free_port();
-    client.apply(profile(port)).await.unwrap();
+    client.start_core(profile(port)).await.unwrap();
     let status = settled(&mut client).await;
     assert_eq!(status.state(), CoreState::Running);
     let first = status.pid;
     assert!(alive(first));
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
 
-    // The GUI goes away: the core keeps running, and the next session finds it.
-    drop(session);
-    let _session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
-    let status = wait_for(&mut client, CoreState::Running).await;
-    assert_eq!(status.pid, first);
-    assert!(alive(first));
-
-    // StopCore (the GUI quitting with a stop) stops it and saves both switches off.
     let reply = client.stop_core(proto::Empty {}).await.unwrap().into_inner();
     assert!(reply.not_restored.is_empty());
     let stopped = reply.status.unwrap();
     assert_eq!(stopped.state(), CoreState::Stopped);
-    assert_eq!(stopped.desired_switches, Some(proto::Switches::default()));
     let exit = stopped.last_exit.as_ref().expect("core exit status");
     eprintln!("core stopped: {exit:?}");
     assert_eq!(exit.code, Some(0), "{exit:?}");
     assert_eq!(exit.signal, None);
     eventually("the first core to exit", || !alive(first)).await;
 
-    client.apply(profile(free_port())).await.unwrap();
+    client.start_core(profile(free_port())).await.unwrap();
+    let second = settled(&mut client).await;
+    assert_eq!(second.state(), CoreState::Running);
+    drop(session);
+    eventually("the second core to exit", || !alive(second.pid)).await;
+    let _session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
+    assert_eq!(wait_for(&mut client, CoreState::Stopped).await.last_exit.as_ref().unwrap().code, Some(0));
+
+    client.start_core(profile(free_port())).await.unwrap();
     let restarted = settled(&mut client).await;
     assert_eq!(restarted.state(), CoreState::Running);
     assert_ne!(restarted.pid, first);

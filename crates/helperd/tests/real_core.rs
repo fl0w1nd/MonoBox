@@ -16,7 +16,7 @@ use lifecycle::supervisor::{ApiOverrides, Overrides};
 #[cfg(target_os = "macos")]
 use lifecycle::events::NotRestored;
 #[cfg(target_os = "macos")]
-use lifecycle::supervisor::{ApplyRequest, CoreState, DownReason, Hooks, Policy, Run, Status, Supervisor, Switches};
+use lifecycle::supervisor::{CoreState, DownReason, Hooks, Policy, Run, StartRequest, Status, Supervisor};
 use serde_json::json;
 
 use common::free_port;
@@ -57,24 +57,18 @@ impl Hooks for Downs {
 }
 
 #[cfg(target_os = "macos")]
-fn prefer(proxy: u16) -> Overrides {
-    Overrides { proxy_port: proxy, ..Default::default() }
+fn prefer(proxy: u16, api: u16) -> Overrides {
+    Overrides { proxy_port: proxy, api: ApiOverrides { port: api, ..Default::default() }, ..Default::default() }
 }
 
 #[cfg(target_os = "macos")]
-fn on(config_json: String, overrides: Overrides) -> ApplyRequest {
-    ApplyRequest { enable_system_proxy: Some(true), enable_tun_mode: None, config: Some(Run { config_json, overrides, profile_id: String::new() }) }
+fn on(config_json: String, overrides: Overrides) -> StartRequest {
+    StartRequest { run: Run { config_json, overrides, profile_id: String::new() }, tun: false, system_proxy: true }
 }
 
 #[cfg(target_os = "macos")]
-fn off() -> ApplyRequest {
-    ApplyRequest { enable_system_proxy: Some(false), enable_tun_mode: Some(false), config: None }
-}
-
-#[cfg(target_os = "macos")]
-async fn apply(handle: &lifecycle::supervisor::Handle, request: ApplyRequest) -> Status {
-    handle.apply(request).await.unwrap();
-    // Taken once the actor reconciled or is starting.
+async fn start(handle: &lifecycle::supervisor::Handle, request: StartRequest) -> Status {
+    handle.start_core(request).await.unwrap();
     handle.work_dir_size().await.unwrap();
     wait(handle, |s| matches!(s.state, CoreState::Running | CoreState::Stopped | CoreState::Failed)).await
 }
@@ -121,14 +115,13 @@ async fn lifecycle_against_real_sing_box() {
         SingBox { binary, work_dir: dir.path().to_owned() },
         downs.clone(),
         policy,
-        dir.path(),
         dir.path().join("core"),
     );
     let _session = handle.open_gui_session();
 
     // Start: API answers with the injected secret only, the profile's inbound is served.
-    let (port, proxy) = (free_port(), free_port());
-    let status = apply(&handle, on(profile(port, "direct"), prefer(proxy))).await;
+    let (port, proxy, api) = (free_port(), free_port(), free_port());
+    let status = start(&handle, on(profile(port, "direct"), prefer(proxy, api))).await;
     assert_eq!(status.state, CoreState::Running);
     assert_eq!(status.running.as_ref().unwrap().core_version, expected);
     let endpoint = status.running.as_ref().unwrap().endpoint.clone();
@@ -141,9 +134,8 @@ async fn lifecycle_against_real_sing_box() {
     assert!(serving(proxy), "the injected proxy inbound is served");
     assert!(!dir.path().join("box.log").exists(), "log.output was dropped");
 
-    // A config sing-box rejects: the running core stops, both switches off.
-    let rejected = apply(&handle, on(profile(port, "no-such-type"), prefer(proxy))).await;
-    assert_eq!((rejected.state.clone(), rejected.desired_switches), (CoreState::Failed, Switches::OFF));
+    let rejected = start(&handle, on(profile(port, "no-such-type"), prefer(proxy, api))).await;
+    assert_eq!(rejected.state, CoreState::Failed);
     assert!(rejected.last_error.as_deref().unwrap().contains("no-such-type"), "{rejected:?}");
     assert!(!pid_alive(status.running.as_ref().unwrap().pid), "old core is gone");
     assert!(!serving(port));
@@ -151,30 +143,25 @@ async fn lifecycle_against_real_sing_box() {
     // Passes check but cannot bind: a failed start.
     let taken = TcpListener::bind("127.0.0.1:0").unwrap();
     let taken_port = taken.local_addr().unwrap().port();
-    let failed = apply(&handle, on(profile(taken_port, "direct"), prefer(proxy))).await;
+    let failed = start(&handle, on(profile(taken_port, "direct"), prefer(proxy, api))).await;
     assert_eq!((failed.state.clone(), failed.invocation_id), (CoreState::Failed, 2));
     assert!(failed.last_error.as_deref().unwrap().contains("address already in use"), "{failed:?}");
     drop(taken);
 
-    // Crash: SIGKILL the core; it stays down and both switches are off.
-    let running = apply(&handle, on(profile(port, "direct"), prefer(proxy))).await;
+    let running = start(&handle, on(profile(port, "direct"), prefer(proxy, api))).await;
     assert_eq!(running.state, CoreState::Running);
     unsafe { libc::kill(running.running.as_ref().unwrap().pid as libc::pid_t, libc::SIGKILL) };
     let crashed = wait(&handle, |s| s.state == CoreState::Failed).await;
     assert_eq!(crashed.last_exit.as_ref().unwrap().signal, Some(9));
     assert!(crashed.running.is_none());
     assert!(!serving(port));
-    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join("helper-settings.json")).unwrap()).unwrap();
-    assert_eq!(saved, json!({"enable_system_proxy": false, "enable_tun_mode": false}));
 
-    // A switch on brings the config back; no secret was set, so it gets a new one.
-    let restarted = apply(&handle, on(profile(port, "direct"), prefer(proxy))).await;
+    let restarted = start(&handle, on(profile(port, "direct"), prefer(proxy, api))).await;
     assert_eq!(restarted.state, CoreState::Running);
     assert_ne!(restarted.running.as_ref().unwrap().endpoint, running.running.as_ref().unwrap().endpoint);
     assert!(serving(port));
 
-    // Both off: SIGTERM, reaped, port released.
-    let stopped = apply(&handle, off()).await;
+    let stopped = handle.stop_core().await.unwrap().status;
     assert_eq!(stopped.state, CoreState::Stopped);
     assert!(!pid_alive(restarted.running.as_ref().unwrap().pid));
     assert!(!serving(port));
@@ -198,7 +185,6 @@ async fn api_settings_go_over_the_profiles_api_service() {
         SingBox { binary, work_dir: dir.path().to_owned() },
         Downs::default(),
         Policy::default(),
-        dir.path(),
         dir.path().join("core"),
     );
     let _session = handle.open_gui_session();
@@ -212,12 +198,12 @@ async fn api_settings_go_over_the_profiles_api_service() {
         api: ApiOverrides { port: api, secret: "s3cret".into(), ..Default::default() },
         ..Default::default()
     };
-    let status = apply(&handle, on(profile.to_string(), overrides)).await;
+    let status = start(&handle, on(profile.to_string(), overrides)).await;
     let endpoint = status.running.as_ref().unwrap().endpoint.clone();
     assert_eq!((endpoint.port, endpoint.secret.as_str()), (api, "s3cret"));
     core_client::version(api, "s3cret", Duration::from_secs(1)).await.unwrap();
     assert!(!serving(own), "the profile's own port is replaced");
-    apply(&handle, off()).await;
+    handle.stop_core().await.unwrap();
 }
 
 #[tokio::test]

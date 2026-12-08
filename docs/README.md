@@ -7,8 +7,8 @@
 | 文档 | 内容 |
 |---|---|
 | [architecture.md](design/architecture.md) | 进程、通道、crate、文件位置 |
-| [data-flow.md](design/data-flow.md) | 数据形态、启动时序、GUI 内部数据流、运行期 RPC |
-| [lifecycle.md](design/lifecycle.md) | 核心状态机、开关与 `Apply`、helperd 启停、GUI 连接 |
+| [data-flow.md](design/data-flow.md) | 数据形态、GUI 内部数据流、运行期 RPC、GUI 发往 helperd 的请求 |
+| [lifecycle.md](design/lifecycle.md) | 核心状态机、GUI 的开关、helperd 的命令与启停、GUI 连接 |
 | [runtime-config.md](design/runtime-config.md) | 运行配置改写规则 |
 | [system-proxy.md](design/system-proxy.md) | 系统代理的 journal、恢复与对账；系统 DNS 默认 resolver |
 | [configuration.md](design/configuration.md) | 配置库、写入路径与校验、远程下载、自动更新 |
@@ -24,6 +24,6 @@
 | 文件 | 内容 |
 |---|---|
 | [core-states.drawio](design/diagrams/core-states.drawio) | 核心状态机与钩子 |
-| [sequences.md](design/diagrams/sequences.md) | 打开、换配置、停止的时序（macOS） |
+| [sequences.md](design/diagrams/sequences.md) | 启动、换配置、停止的时序（macOS） |
 | [proxy-ownership.drawio](design/diagrams/proxy-ownership.drawio) | 系统代理：每个网络服务的归属 |
 | [external-interactions.drawio](design/diagrams/external-interactions.drawio) | GUI、helperd、核心与系统设置的交互，macOS 与 Windows |

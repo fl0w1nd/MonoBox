@@ -33,7 +33,7 @@ GUI 与 helperd 共用 `helper_api::macos::Dirs` 中的路径。
 |---|---|
 | `install` | 把二进制复制到安装目录中的临时文件并清除 quarantine，以其中的 Helper 生成 plist（`launchd-plist`），以其中的核心执行 `sing-box version`；此前任一步失败时旧任务、旧二进制与旧 plist 不变。随后卸下旧任务，以临时文件替换二进制与 plist，bootstrap，等待就绪。plist 在 Helper 二进制内，改 plist 即改变 Helper 的 SHA-256，GUI 据此要求更新（[lifecycle.md](lifecycle.md#gui-连接)）。更新即重新安装；不保留旧二进制，此后的失败不回滚 |
 | `uninstall [--purge]` | 卸下任务；仍有系统代理 journal 时先执行 `restore-system-proxy`，恢复失败则保留安装并以非零退出。默认保留状态与日志，`--purge` 一并删除 |
-| `restart` | `launchctl kickstart -k`，等待就绪；核心是否恢复取决于 GUI 会话 |
+| `restart` | `launchctl kickstart -k`，等待就绪；会话随旧 helperd 结束，核心不自行恢复（[lifecycle.md](lifecycle.md#开关)） |
 | `status` | 打印 launchd 状态并 `ping` |
 
 ## GUI 侧（`app-state/src/installer/macos.rs`）

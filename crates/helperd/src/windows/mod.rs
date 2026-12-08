@@ -1,7 +1,6 @@
 pub mod acl;
 mod firewall;
 pub mod install;
-mod presence;
 mod scm;
 
 use std::ffi::OsString;
@@ -162,7 +161,6 @@ fn is_sid(value: &str) -> bool {
 
 pub async fn run(
     args: &Args,
-    session_changes: Option<tokio::sync::watch::Receiver<()>>,
     shutdown: impl Future<Output = ()>,
     ready: impl FnOnce(),
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -177,12 +175,8 @@ pub async fn run(
         SingBox { binary: args.core.clone(), work_dir: work_dir.clone() },
         record.clone(),
         Policy::default(),
-        &args.state_dir,
         work_dir,
     );
-    if let Some(changes) = session_changes {
-        crate::watch_user_session_activity(core.clone(), presence::watch(args.user_sid.clone(), changes)).await;
-    }
     let (incoming, listener_failed) = pipe::incoming(&args.pipe, &args.user_sid)?;
     // Once nothing can fail before serving, so only a process that died while serving leaves the
     // record open.

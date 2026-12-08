@@ -31,16 +31,10 @@ fn service_main(_: Vec<OsString>) {
 fn run_service() -> Result<(), Box<dyn std::error::Error>> {
     let args = ARGS.get().ok_or("no arguments")?;
     let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
-    let (session_tx, session_rx) = tokio::sync::watch::channel(());
-    let recheck = session_tx.clone();
     let handle = service_control_handler::register(SERVICE_NAME, move |control| match control {
         ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
         ServiceControl::Stop | ServiceControl::Shutdown => {
             let _ = stop_tx.send(true);
-            ServiceControlHandlerResult::NoError
-        }
-        ServiceControl::SessionChange(_) => {
-            session_tx.send_replace(());
             ServiceControlHandlerResult::NoError
         }
         _ => ServiceControlHandlerResult::NotImplemented,
@@ -49,15 +43,13 @@ fn run_service() -> Result<(), Box<dyn std::error::Error>> {
     let result = tokio::runtime::Runtime::new().map_err(Into::into).and_then(|runtime| {
         runtime.block_on(super::run(
             args,
-            Some(session_rx),
             async {
                 let _ = stop_rx.wait_for(|stop| *stop).await;
                 let _ = handle.set_service_status(status(ServiceState::StopPending, ServiceControlAccept::empty(), STOP_WAIT, 0));
             },
             || {
-                let accept = ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN | ServiceControlAccept::SESSION_CHANGE;
+                let accept = ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN;
                 let _ = handle.set_service_status(status(ServiceState::Running, accept, Duration::ZERO, 0));
-                recheck.send_replace(());
             },
         ))
     });

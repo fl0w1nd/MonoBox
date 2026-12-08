@@ -136,7 +136,7 @@ fn status_card(stage: Stage, model: &Entity<Model>, m: &Model, theme: &Theme, cx
                 action_button("launch-stop", cx)
                     .accessibility_label("停止")
                     .child(h_flex().gap(px(7.)).child(div().size(px(8.)).rounded(px(2.)).bg(theme.muted_foreground)).child("停止"))
-                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.stop_launch(cx))),
+                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.stop(cx))),
             )
         });
 

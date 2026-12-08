@@ -1,7 +1,7 @@
 // GUI ↔ helperd control plane, over a Unix socket (macOS) or a named pipe (Windows) that only the
 // installing user may use, besides root (macOS) or SYSTEM and Administrators (Windows).
-// The two switches that run the core, the config it runs, its status, the system proxy (macOS),
-// the working directory and the events.
+// helperd starts and stops the core on the GUI's commands and reports its status, the system proxy
+// (macOS), the working directory and the events.
 // Runtime data (groups, traffic, logs) comes from the core's own StartedService API, reached with
 // the endpoint in Status.
 
@@ -11,41 +11,32 @@ package monobox.helper.v1;
 
 service Helper {
   rpc GetInfo(Empty) returns (Info);
-  // Held open by the GUI while it runs; sends nothing. A core starts only while a session is open
-  // and the owner is present (at the console on macOS, in an active session on Windows). Opening
-  // a session starts nothing by itself. Sessions closing (the GUI quits or crashes) leave the core
-  // running; the owner leaving stops it and keeps the switches, and their return with a session
-  // open starts the latest config again. helperd starting does not start the core.
+  // Held open by the GUI while it runs; sends nothing. StartCore needs one open. The last one
+  // closing (the GUI quits, crashes or its user logs out) stops the core as StopCore does.
   rpc OpenGuiSession(Empty) returns (stream Empty);
-  // Saves both switches off and stops the core, for the GUI quitting with the core stopped; the
-  // next session starts nothing until a switch is turned on. INTERNAL if the switches cannot be
-  // saved, and nothing changes. Resolves once the core is down and helperd has restored the
-  // system proxy and removed the system DNS, or failed to; with no core to stop, both are tried
-  // again for the last one. The reply lists what failed. A start in progress ends.
+  // Starts config_json with its overrides and returns once accepted, without waiting for the core:
+  // the outcome is in Status. A running core is replaced once the new config passes the check; a
+  // start in progress ends. Trying a start acknowledges a failure. A failure to start stops the
+  // running core and leaves FAILED. FAILED_PRECONDITION without a GUI session.
+  rpc StartCore(StartRequest) returns (Empty);
+  // Stops the core and acknowledges a failure. Resolves once the core is down and helperd has
+  // restored the system proxy and removed the system DNS, or failed to; with no core to stop, both
+  // are tried again for the last one. The reply lists what failed. A start in progress ends.
   rpc StopCore(Empty) returns (StopCoreReply);
   // The current status, then the latest one whenever it changes; changes in quick succession
   // may arrive as only the last.
   rpc WatchStatus(Empty) returns (stream Status);
-  // Changes what helperd pursues and returns once accepted, without waiting for the core: the
-  // outcome is in Status. A request with a switch saves the switches (Status.desired_switches from then
-  // on); INTERNAL if they cannot be saved, and nothing changes. A request with config_json keeps
-  // it in memory as the latest config. Both switches off stops the core and acknowledges a
-  // failure; otherwise, with a session open and the owner present, the latest config runs with
-  // its overrides: started, or replacing the running core when the config, the overrides or the
-  // tun switch differ. A start in progress for another target ends. A failure to start stops the
-  // running core, turns both switches off and leaves FAILED. With a switch on and no config yet
-  // (helperd restarted), the switches wait for one.
-  rpc Apply(ApplyRequest) returns (Empty);
-  // Acknowledges the current failure; FAILED becomes STOPPED. Does not stop a running core.
-  rpc ResetFailed(Empty) returns (Status);
-  // While the system proxy switch is on, the system proxy points at the running core's proxy
-  // inbound; it is restored when the core stops or the switch goes off.
-  // The current proxy state, then every change.
+  // Sets StartRequest.system_proxy for the core started last, without restarting it.
+  // FAILED_PRECONDITION without a core running or starting. UNIMPLEMENTED on Windows, where the GUI
+  // owns the system proxy.
+  rpc SetSystemProxy(SetSystemProxyRequest) returns (Empty);
+  // While StartRequest.system_proxy is on, the system proxy points at the running core's proxy
+  // inbound; it is restored when the core stops or the request goes off (macOS).
+  // The current proxy state, then every change. UNIMPLEMENTED on Windows.
   rpc WatchSystemProxy(Empty) returns (stream SystemProxyState);
   // The core's working directory, which only root can read.
   rpc GetWorkingDirectory(Empty) returns (WorkingDirectory);
-  // Turns both switches off, stops the core, then empties it. When the switches cannot be saved
-  // nothing changes.
+  // Stops the core, acknowledges a failure, then empties it.
   rpc ClearWorkingDirectoryContents(Empty) returns (WorkingDirectory);
   // The events helperd recorded, open (problems that hold now) and ended, newest first, then the
   // list again on every change.
@@ -71,30 +62,26 @@ message Info {
   string core_sha256 = 4;
 }
 
-// Fields left unset keep their value in helperd.
-message ApplyRequest {
-  optional bool enable_system_proxy = 1;
-  optional bool enable_tun_mode = 2;
-  // sing-box JSON; set together with overrides.
-  optional string config_json = 3;
-  Overrides overrides = 4;
+message StartRequest {
+  string config_json = 1;
+  Overrides overrides = 2;
   // The GUI's identifier of the profile config_json was read from; opaque to helperd, which
-  // publishes it as Status.profile_id while that config runs. Set only with config_json.
-  string profile_id = 5;
+  // publishes it as Status.profile_id while that config runs.
+  string profile_id = 3;
+  bool tun = 4;
+  // Ignored on Windows, where the GUI sets the system proxy.
+  bool system_proxy = 5;
 }
 
-// The core runs while either is on; it starts with a session open, the owner present and a
-// config received. helperd keeps them across sessions and its restarts.
-message Switches {
-  bool system_proxy = 1;
-  // The running config has a tun inbound.
-  bool tun = 2;
+message SetSystemProxyRequest {
+  bool on = 1;
 }
 
 // What the GUI sets in every profile it starts: the system proxy inbound helperd adds, the
 // settings that go over the profile's first `api` service (or a new one), and the tun inbound
-// (with the tun switch on).
-// Ports are preferred (0: helperd's default); when one is taken, the next free port up is used.
+// (with StartRequest.tun).
+// Ports (0: helperd's default) are used as given; one that cannot be bound fails the start with
+// PORT_UNAVAILABLE.
 message Overrides {
   uint32 proxy_port = 1;
   // Listen on every interface instead of 127.0.0.1.
@@ -143,9 +130,8 @@ enum CoreState {
   CORE_STATE_REPLACING = 4;
   CORE_STATE_STOPPING = 5;
   reserved 6;
-  // Failed to start, or crashed (both switches are off). ResetFailed, saving both switches off
-  // (Apply, StopCore, clearing the working directory) or trying a start acknowledges it with its
-  // errors; a start a command then ends settles to RUNNING or STOPPED.
+  // Failed to start, or crashed. StopCore, the last GUI session closing, clearing the working
+  // directory or trying a start acknowledges it with its errors.
   CORE_STATE_FAILED = 7;
 }
 
@@ -160,6 +146,22 @@ enum FailureReason {
   FAILURE_REASON_START_FAILED = 3;
   // The running core exited on its own; its process output excerpt is in last_exit.
   FAILURE_REASON_EXITED_UNEXPECTEDLY = 4;
+  // The system proxy port or the API port cannot be bound; they are in unavailable_ports.
+  FAILURE_REASON_PORT_UNAVAILABLE = 5;
+}
+
+enum PortKind {
+  PORT_KIND_UNSPECIFIED = 0;
+  PORT_KIND_PROXY = 1;
+  PORT_KIND_API = 2;
+}
+
+message PortUnavailable {
+  PortKind kind = 1;
+  uint32 port = 2;
+  // The first port up from it that can be bound and is used by nothing else in the config; 0 when
+  // there is none.
+  uint32 suggested = 3;
 }
 
 message Status {
@@ -182,18 +184,14 @@ message Status {
   optional Overrides overrides = 12;
   // Unset also when the process has no tun inbound.
   optional TunStatus tun = 14;
-  // The target: set by every Apply with a switch; both off after StopCore, clearing the working
-  // directory, a failed start or a crash.
-  Switches desired_switches = 15;
-  // Increases each time the switches are saved (an Apply with a switch, StopCore, clearing the
-  // working directory), including retries with unchanged switches.
-  uint64 switch_request_count = 16;
   // Set exactly while FAILED.
   FailureReason failure_reason = 17;
-  // ApplyRequest.profile_id of the config the process runs; empty without a process.
+  // StartRequest.profile_id of the config the process runs; empty without a process.
   string profile_id = 19;
   // Unix ms when helperd spawned the process; the core's log elapsed time counts from shortly after.
   int64 spawn_time_ms = 20;
+  // Set exactly while failure_reason is PORT_UNAVAILABLE.
+  repeated PortUnavailable unavailable_ports = 21;
 }
 
 message StopCoreReply {
@@ -239,7 +237,6 @@ message ExitInfo {
   string process_output_excerpt = 3;
 }
 
-// The switch is Status.desired_switches.system_proxy.
 // Its problems are events (WatchEvents).
 message SystemProxyState {
   reserved 1, 3, 5;
@@ -252,7 +249,7 @@ message SystemProxyState {
 message RunningConfig {
   // As in Status.profile_id.
   string profile_id = 1;
-  // ApplyRequest.config_json as received.
+  // StartRequest.config_json as received.
   string config_json = 2;
   // What the core runs: config_json rewritten with the overrides as bound.
   string runtime_json = 3;
@@ -271,9 +268,9 @@ message WorkingDirectory {
   uint64 size_bytes = 2;
 }
 
-// What the switches ask for, interrupted by something other than the user, or a system setting
-// that failed, from when the condition began to when it ended; open while it holds. helperd keeps
-// the latest 100 across its restarts.
+// The core interrupted by something other than the user, or a system setting that failed, from
+// when the condition began to when it ended; open while it holds. helperd keeps the latest 100
+// across its restarts.
 message Events {
   repeated Event items = 1;
 }

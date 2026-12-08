@@ -26,7 +26,7 @@ Windows 上 GUI 经命名管道连接 helperd，自己写系统代理；其余�
 
 | 通道 | 协议 | 认证 | 内容 |
 |---|---|---|---|
-| GUI → helperd | gRPC（`crates/helper-api/proto/helper.proto`）；macOS UDS，Windows 命名管道 | 只接受属主与特权账户：macOS 校验 peer UID，Windows 用管道 DACL（[windows-helper.md](windows-helper.md#管道)） | 开关、会话、状态、运行配置、工作目录、事件记录；macOS 另有系统代理状态 |
+| GUI → helperd | gRPC（`crates/helper-api/proto/helper.proto`）；macOS UDS，Windows 命名管道 | 只接受属主与特权账户：macOS 校验 peer UID，Windows 用管道 DACL（[windows-helper.md](windows-helper.md#管道)） | 启停核心、会话、状态、运行配置、工作目录、事件记录；macOS 另有系统代理请求与状态 |
 | GUI → 核心 | gRPC over h2c（`crates/core-client/proto/started_service.proto`、`extended_service.proto`） | Bearer secret | 运行数据 |
 | helperd → 核心 | 同上，只调用 `GetVersion` | 同上 | 就绪探测 |
 
@@ -73,10 +73,10 @@ helperd ─┬─▶ lifecycle
 
 | 数据 | 写入方 | 位置 |
 |---|---|---|
-| 配置库、GUI 设置 | GUI | 用户数据目录：macOS `~/Library/Application Support/monobox`，Windows `%APPDATA%\monobox`（属主的漫游 AppData） |
+| 配置库、GUI 设置（含开关） | GUI | 用户数据目录：macOS `~/Library/Application Support/monobox`，Windows `%APPDATA%\monobox`（属主的漫游 AppData） |
 | Windows 系统代理 journal | GUI | 用户数据目录 |
 | GUI 日志、上次 panic | GUI | 用户日志目录：macOS `~/Library/Logs/monobox`，Windows `%LOCALAPPDATA%\monobox\logs` |
-| 开关（`helper-settings.json`）、macOS 系统代理 journal | helperd | Helper 状态目录：macOS 只有 root 可访问，Windows 只有 SYSTEM 与 Administrators 可访问 |
+| macOS 系统代理 journal、事件记录 | helperd | Helper 状态目录：macOS 只有 root 可访问，Windows 只有 SYSTEM 与 Administrators 可访问 |
 | 核心工作目录（运行配置；配置未指定路径时的缓存文件；配置未指定目录时的 Tailscale 状态与 Taildrop 收到的文件） | helperd、核心 | Helper 状态目录下的 `core/` |
 | helperd 与核心日志 | helperd | Helper 日志目录 |
 
@@ -86,8 +86,8 @@ Helper 的目录见 [macos-helper.md](macos-helper.md#标识)、[windows-helper.
 
 核心每次启动的配置只有一个来源：GUI 读取的选中配置文件的当前内容，加上 GUI 设置中的覆写。
 
-- 只有 GUI 读写用户数据目录。GUI 在 `Apply` 中发送当前配置（[data-flow.md](data-flow.md#gui-发往-helperd-的请求)）。
-- helperd 只在内存中保留最近接受的一份，不写入磁盘；helperd 重启后没有配置，直到 GUI 连接后发送。工作目录中的运行配置只供本次运行的核心读取。
+- 只有 GUI 读写用户数据目录。GUI 在每个 `StartCore` 中发送这一刻读取的配置（[data-flow.md](data-flow.md#gui-发往-helperd-的请求)）。
+- helperd 不保存配置：请求只用于这一次启动。工作目录中的运行配置只供本次运行的核心读取。
 - 不存在 last-good 快照，启动失败不退回之前的配置。
 
 helperd 不读取用户目录：它以 root 或 SYSTEM 运行，读取普通用户可写的目录时，符号链接可以让它读取只有特权账户可读的文件。核心只在有 GUI 会话时启动，需要配置时 GUI 总在场。

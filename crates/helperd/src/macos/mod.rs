@@ -1,6 +1,5 @@
 use std::ffi::{CStr, c_char, c_int};
 
-pub mod console;
 pub mod dns;
 pub mod settings_store;
 

@@ -85,7 +85,7 @@ impl From<DnsMode> for proto::DnsMode {
     }
 }
 
-pub fn dns_mode(mode: proto::DnsMode) -> Option<DnsMode> {
+fn dns_mode(mode: proto::DnsMode) -> Option<DnsMode> {
     match mode {
         proto::DnsMode::Unset => None,
         proto::DnsMode::Disabled => Some(DnsMode::Disabled),

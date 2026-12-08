@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use helper_api::HelperClient;
-use helper_api::proto::{self, ApplyRequest, Empty, Events, SystemProxyState};
+use helper_api::proto::{self, Empty, Events, SystemProxyState};
 use lifecycle::events::Event;
 use singbox_config::Overrides;
 use tokio::runtime::Handle;
@@ -68,6 +68,7 @@ pub fn failed_text(status: &proto::Status) -> &'static str {
         R::ConfigInvalid => "无效的配置",
         R::ConfigCheckFailed => "配置校验失败",
         R::ExitedUnexpectedly => "核心崩溃",
+        R::PortUnavailable => "端口不可用",
         R::StartFailed | R::Unspecified => "启动失败",
     }
 }
@@ -97,21 +98,10 @@ pub struct RunConfig {
     pub profile_id: ProfileId,
 }
 
-enum Input {
-    Config(RunConfig),
-    SwitchOn { system_proxy: Option<bool>, tun: Option<bool>, config: RunConfig, reply: oneshot::Sender<Result<(), Error>> },
-    Command(Command),
-}
-
-impl From<Command> for Input {
-    fn from(command: Command) -> Self {
-        Self::Command(command)
-    }
-}
-
 enum Command {
-    SwitchOff { system_proxy: Option<bool>, tun: Option<bool>, reply: oneshot::Sender<Result<(), Error>> },
-    ResetFailed { reply: oneshot::Sender<Result<(), Error>> },
+    Start { run: RunConfig, tun: bool, system_proxy: bool, reply: oneshot::Sender<Result<(), Error>> },
+    #[cfg(not(windows))]
+    SetSystemProxy { on: bool, reply: oneshot::Sender<Result<(), Error>> },
     Clean { reply: oneshot::Sender<Result<proto::WorkingDirectory, Error>> },
     StopCore {
         #[cfg(windows)]
@@ -129,9 +119,7 @@ pub struct Helper {
     startup_output: watch::Receiver<StartupLog>,
     local_events: watch::Receiver<Vec<Event>>,
     client: watch::Receiver<Option<Client>>,
-    published: std::sync::Mutex<Option<RunConfig>>,
-    config_failure: watch::Receiver<Option<Error>>,
-    commands: mpsc::UnboundedSender<Input>,
+    commands: mpsc::UnboundedSender<Command>,
     runtime: Handle,
     #[cfg(windows)]
     local_proxy: crate::system_proxy::LocalProxy,
@@ -152,9 +140,8 @@ impl Helper {
         #[cfg(not(windows))]
         let local_events = watch::channel(Vec::new()).1;
         runtime.spawn(connect_loop(endpoint, bundle, connection_tx, client_tx));
-        let (config_failure_tx, config_failure) = watch::channel(None);
         let (commands, commands_rx) = mpsc::unbounded_channel();
-        runtime.spawn(write_loop(client.clone(), commands_rx, config_failure_tx));
+        runtime.spawn(write_loop(client.clone(), commands_rx));
         #[cfg(not(windows))]
         runtime.spawn(follow(client.clone(), proxy_tx, |mut c| async move { c.watch_system_proxy(Empty {}).await }, latest));
         runtime.spawn(follow(client.clone(), events_tx, |mut c| async move { c.watch_events(Empty {}).await }, latest));
@@ -174,8 +161,6 @@ impl Helper {
             startup_output,
             local_events,
             client,
-            published: Default::default(),
-            config_failure,
             commands,
             runtime: runtime.clone(),
             #[cfg(windows)]
@@ -203,25 +188,32 @@ impl Helper {
         self.local_events.clone()
     }
 
-    pub fn publish_config(&self, config: RunConfig) {
-        let mut published = self.published.lock().unwrap();
-        if published.as_ref() != Some(&config) {
-            *published = Some(config.clone());
-            let _ = self.commands.send(Input::Config(config));
-        }
+    pub fn start(&self, run: RunConfig, tun: bool, system_proxy: bool) -> impl Future<Output = Result<(), Error>> + 'static {
+        self.command(move |reply| Command::Start { run, tun, system_proxy, reply })
     }
 
-    pub fn config_failure(&self) -> watch::Receiver<Option<Error>> {
-        self.config_failure.clone()
+    #[cfg(not(windows))]
+    pub fn set_system_proxy(&self, on: bool) -> impl Future<Output = Result<(), Error>> + 'static {
+        self.command(move |reply| Command::SetSystemProxy { on, reply })
     }
 
-    pub fn switch_off(&self, system_proxy: Option<bool>, tun: Option<bool>) -> impl Future<Output = Result<(), Error>> + 'static {
-        self.command(move |reply| Command::SwitchOff { system_proxy, tun, reply })
+    #[cfg(windows)]
+    pub fn set_system_proxy(&self, _: bool) -> impl Future<Output = Result<(), Error>> + 'static {
+        std::future::ready(Ok(()))
     }
 
-    pub fn switch_on(&self, system_proxy: Option<bool>, tun: Option<bool>, config: RunConfig) -> impl Future<Output = Result<(), Error>> + 'static {
-        *self.published.lock().unwrap() = Some(config.clone());
-        self.command(move |reply| Input::SwitchOn { system_proxy, tun, config, reply })
+    #[cfg(windows)]
+    pub fn follow_system_proxy_switch(&self, on: bool) {
+        self.local_proxy.set(on);
+    }
+
+    pub fn stop(&self) -> impl Future<Output = Result<(), Error>> + 'static {
+        self.command(|reply| Command::StopCore {
+            #[cfg(windows)]
+            local_proxy: self.local_proxy.clone(),
+            quit: false,
+            reply,
+        })
     }
 
     /// Stops the core for quitting; nothing more is sent once it succeeds.
@@ -234,28 +226,11 @@ impl Helper {
         })
     }
 
-    #[cfg(windows)]
-    pub fn restore_system_proxy(&self, stop_core: bool) -> impl Future<Output = Result<(), Error>> + 'static {
-        let local_proxy = self.local_proxy.clone();
-        let stopping = local_proxy.clone();
-        let stopped = stop_core.then(|| self.command(move |reply| Command::StopCore { local_proxy: stopping, quit: false, reply }));
-        async move {
-            match stopped {
-                Some(stopped) => stopped.await,
-                None => local_proxy.restore_and_follow(None).await,
-            }
-        }
-    }
-
     pub fn leave_system_proxy(&self) -> impl Future<Output = Result<(), Error>> + 'static {
         #[cfg(windows)]
         return self.local_proxy.leave();
         #[cfg(not(windows))]
         return async { Ok(()) };
-    }
-
-    pub fn reset_failed(&self) -> impl Future<Output = Result<(), Error>> + 'static {
-        self.command(|reply| Command::ResetFailed { reply })
     }
 
     pub fn working_directory(&self) -> impl Future<Output = Result<proto::WorkingDirectory, Error>> + 'static {
@@ -264,16 +239,25 @@ impl Helper {
 
     pub fn running_config(&self) -> impl Future<Output = Result<proto::RunningConfig, Error>> + 'static {
         // A profile and its rewrite in pretty JSON, past tonic's 4 MiB default.
-        self.call(|c| async move { c.max_decoding_message_size(usize::MAX).get_running_config(Empty {}).await })
+        let client = self.client.borrow().clone();
+        let task = self.runtime.spawn(async move {
+            let client = client.ok_or_else(not_connected)?;
+            match client.max_decoding_message_size(usize::MAX).get_running_config(Empty {}).await {
+                Ok(running) => Ok(running.into_inner()),
+                Err(status) if status.code() == tonic::Code::FailedPrecondition => Err(ErrorKind::CoreNotRunning.into()),
+                Err(status) => Err(Error::helper(status)),
+            }
+        });
+        async move { task.await? }
     }
 
     pub fn clear_working_directory_contents(&self) -> impl Future<Output = Result<proto::WorkingDirectory, Error>> + 'static {
         self.command(|reply| Command::Clean { reply })
     }
 
-    fn command<T: 'static, I: Into<Input>>(&self, command: impl FnOnce(oneshot::Sender<Result<T, Error>>) -> I) -> impl Future<Output = Result<T, Error>> + 'static {
+    fn command<T: 'static>(&self, command: impl FnOnce(oneshot::Sender<Result<T, Error>>) -> Command) -> impl Future<Output = Result<T, Error>> + 'static {
         let (reply, result) = oneshot::channel();
-        let sent = self.commands.send(command(reply).into()).is_ok();
+        let sent = self.commands.send(command(reply)).is_ok();
         async move {
             match sent {
                 true => result.await.unwrap_or_else(|_| Err(queue_closed())),
@@ -350,121 +334,12 @@ async fn connect_loop(endpoint: PathBuf, bundle: Option<BundleCheck>, connection
     }
 }
 
-/// Serializes state-mutating requests, coalescing adjacent config publishes and replaying the
-/// latest config after reconnects.
-async fn write_loop(mut client: watch::Receiver<Option<Client>>, mut commands: mpsc::UnboundedReceiver<Input>, failure: watch::Sender<Option<Error>>) {
-    let mut writer = Writer { config: None, pending: false, replay: false, quiet: false, failure };
-    let mut queue = std::collections::VecDeque::new();
-    loop {
-        while let Ok(input) = commands.try_recv() {
-            queue.push_back(input);
+async fn write_loop(client: watch::Receiver<Option<Client>>, mut commands: mpsc::UnboundedReceiver<Command>) {
+    while let Some(command) = commands.recv().await {
+        let current = client.borrow().clone();
+        if write(current, command).await {
+            return;
         }
-        if let Some(input) = queue.pop_front() {
-            let current = writer.connection(&mut client);
-            match input {
-                Input::Config(config) => {
-                    writer.config = Some(config);
-                    (writer.pending, writer.quiet) = (true, false);
-                }
-                Input::SwitchOn { system_proxy, tun, config, reply } => {
-                    let _ = reply.send(writer.switch_on(current, system_proxy, tun, config).await);
-                }
-                Input::Command(command) => {
-                    if writer.pending {
-                        writer.send_config(current.clone()).await;
-                    }
-                    if write(current, command).await {
-                        return;
-                    }
-                }
-            }
-            continue;
-        }
-        if writer.pending || writer.replay {
-            let current = writer.connection(&mut client);
-            writer.send_config(current).await;
-            continue;
-        }
-        tokio::select! {
-            biased;
-            changed = client.changed() => {
-                if changed.is_err() { return }
-                writer.replay = writer.config.is_some();
-            }
-            input = commands.recv() => match input {
-                Some(input) => queue.push_back(input),
-                None => return,
-            },
-        }
-    }
-}
-
-struct Writer {
-    config: Option<RunConfig>,
-    pending: bool,
-    replay: bool,
-    /// Set when a switch-on carrying this config failed: the user already sees that failure, and
-    /// sending the config alone on the same connection fails for the same reason, so that send is
-    /// not reported again.
-    quiet: bool,
-    failure: watch::Sender<Option<Error>>,
-}
-
-impl Writer {
-    fn connection(&mut self, client: &mut watch::Receiver<Option<Client>>) -> Option<Client> {
-        let current = client.borrow_and_update();
-        if current.has_changed() {
-            (self.replay, self.quiet) = (self.config.is_some(), false);
-        }
-        current.clone()
-    }
-
-    async fn send_config(&mut self, client: Option<Client>) {
-        (self.pending, self.replay) = (false, false);
-        let quiet = std::mem::take(&mut self.quiet);
-        let (Some(mut client), Some(run)) = (client, self.config.clone()) else { return };
-        let request = ApplyRequest {
-            overrides: Some(proto::Overrides::from(&run.overrides)),
-            config_json: Some(run.config_json),
-            profile_id: run.profile_id.to_string(),
-            ..Default::default()
-        };
-        match client.apply(request).await.map(drop).map_err(Error::helper) {
-            Err(error) if quiet => tracing::warn!(%error, "sending the config after the switch failed"),
-            result => self.accepted(result.as_ref().err()),
-        }
-    }
-
-    async fn switch_on(&mut self, client: Option<Client>, system_proxy: Option<bool>, tun: Option<bool>, run: RunConfig) -> Result<(), Error> {
-        self.config = Some(run.clone());
-        (self.pending, self.quiet) = (true, false);
-        let mut client = client.ok_or_else(not_connected)?;
-        let request = ApplyRequest {
-            enable_system_proxy: system_proxy,
-            enable_tun_mode: tun,
-            overrides: Some(proto::Overrides::from(&run.overrides)),
-            config_json: Some(run.config_json),
-            profile_id: run.profile_id.to_string(),
-        };
-        let result = client.apply(request).await.map(drop).map_err(Error::helper);
-        match result {
-            Ok(()) => {
-                (self.pending, self.replay) = (false, false);
-                self.accepted(None);
-            }
-            Err(_) => self.quiet = true,
-        }
-        result
-    }
-
-    fn accepted(&self, error: Option<&Error>) {
-        if let Some(error) = error {
-            tracing::warn!(%error, "sending the config");
-        }
-        self.failure.send_if_modified(|failure| {
-            let next = error.cloned();
-            (*failure != next).then(|| *failure = next).is_some() || error.is_some()
-        });
     }
 }
 
@@ -479,17 +354,27 @@ fn queue_closed() -> Error {
 async fn write(client: Option<Client>, command: Command) -> bool {
     let rpc = Error::helper;
     match command {
-        Command::SwitchOff { system_proxy, tun, reply } => {
-            let request = ApplyRequest { enable_system_proxy: system_proxy, enable_tun_mode: tun, ..Default::default() };
+        Command::Start { run, tun, system_proxy, reply } => {
+            let request = proto::StartRequest {
+                config_json: run.config_json,
+                overrides: Some(proto::Overrides::from(&run.overrides)),
+                profile_id: run.profile_id.to_string(),
+                tun,
+                system_proxy,
+            };
             let result = match client {
-                Some(mut client) => client.apply(request).await.map(drop).map_err(rpc),
+                Some(mut client) => client.start_core(request).await.map(drop).map_err(rpc),
                 None => Err(not_connected()),
             };
             let _ = reply.send(result);
         }
-        Command::ResetFailed { reply } => {
+        #[cfg(not(windows))]
+        Command::SetSystemProxy { on, reply } => {
             let result = match client {
-                Some(mut client) => client.reset_failed(Empty {}).await.map(drop).map_err(rpc),
+                Some(mut client) => client.set_system_proxy(proto::SetSystemProxyRequest { on }).await.map(drop).map_err(|status| match status.code() {
+                    tonic::Code::FailedPrecondition => ErrorKind::CoreNotRunning.into(),
+                    _ => Error::helper(status),
+                }),
                 None => Err(not_connected()),
             };
             let _ = reply.send(result);
@@ -524,7 +409,7 @@ async fn write(client: Option<Client>, command: Command) -> bool {
                 if quit {
                     local_proxy.restore(status.invocation_id).await?;
                 } else {
-                    local_proxy.restore_and_follow(Some(status.invocation_id)).await?;
+                    local_proxy.restore_and_follow(status.invocation_id).await?;
                 }
                 Ok(())
             }

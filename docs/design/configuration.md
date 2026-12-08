@@ -8,7 +8,7 @@ GUI 管理用户的 sing-box 配置（profile），只接受 sing-box 原生 JSO
 
 - 配置分本地、远程、内置三种。内置配置的内容在代码中，只读，始终排在第一。
 - 文件以原子替换写入。索引无法解析时备份为 `profiles.json.bad`，以空索引继续，内容文件保留。
-- `settings.json` 不存在时使用默认值。文件无法读取或不是 JSON 对象时，本次运行使用默认值并一直显示错误，不写入该文件（不生成 API 密钥，设置的修改不保存），文件保持原样。是 JSON 对象时忽略未知字段；值无法解析的字段（包括 `overrides` 下的嵌套字段）单独取默认值并记入日志，其余字段保留。
+- `settings.json` 不存在时使用默认值。文件无法读取或不是 JSON 对象时，本次运行使用默认值并一直显示错误，不写入该文件（不生成 API 密钥，设置的修改不保存），文件保持原样；错误提供查看该文件与重置为默认值两个操作。是 JSON 对象时忽略未知字段；值无法解析的字段（包括 `overrides` 下的嵌套字段）单独取默认值并记入日志，其余字段保留。
 - `settings.json` 以明文保存 GitHub Token（[distribution.md](distribution.md#应用内更新)）。
 - 核心运行的配置（`Status.profile_id`），以及核心启动或运行中时的选中配置，不能删除。
 - 导入、新建、复制不改变选中配置。核心启动或运行中（`CheckingConfig`、`Starting`、`Running`、`Replacing`）时，在主窗口切换选中配置先确认，托盘菜单的「配置」不可用；其余状态直接切换。
@@ -21,7 +21,7 @@ GUI 管理用户的 sing-box 配置（profile），只接受 sing-box 原生 JSO
 | 解析 | JSON（允许注释）可解析为配置模型 | 所有写入 |
 | check | app 包内的 `sing-box check` | 保存内容、新建或更新远程配置；失败时不写入 |
 
-GUI 校验的是用户配置；运行配置由 helperd 在启动前另行校验（[lifecycle.md](lifecycle.md#apply)）。check 结果按内容哈希缓存在内存中。
+GUI 校验的是用户配置；运行配置由 helperd 在启动前另行校验（[lifecycle.md](lifecycle.md#startcore)）。check 结果按内容哈希缓存在内存中。
 
 ## 远程配置
 

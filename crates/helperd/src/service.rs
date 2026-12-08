@@ -3,7 +3,7 @@ use std::pin::Pin;
 use helper_api::proto::{self, helper_server::Helper};
 use lifecycle::events::{Event, EventKind, NotRestored, Operation, SystemSetting};
 use lifecycle::startup::Delta;
-use lifecycle::supervisor::{self, CoreState, FailureReason, Handle};
+use lifecycle::supervisor::{self, CoreState, FailureReason, Handle, PortKind};
 use lifecycle::system_setting::SettingState;
 use tokio::sync::watch;
 use tokio_stream::wrappers::WatchStream;
@@ -79,22 +79,21 @@ impl Helper for HelperService {
         Ok(Response::new(Box::pin(stream)))
     }
 
-    async fn apply(&self, request: Request<proto::ApplyRequest>) -> Result<Response<proto::Empty>, Status> {
+    async fn start_core(&self, request: Request<proto::StartRequest>) -> Result<Response<proto::Empty>, Status> {
         let request = request.into_inner();
-        let config = match (request.config_json, request.overrides) {
-            (Some(config_json), Some(overrides)) => Some(supervisor::Run { config_json, overrides: from_proto(overrides)?, profile_id: request.profile_id }),
-            (None, None) if request.profile_id.is_empty() => None,
-            (None, None) => return Err(Status::invalid_argument("profile_id is set only with config_json")),
-            _ => return Err(Status::invalid_argument("config_json and overrides must be set together")),
-        };
-        let request = supervisor::ApplyRequest { enable_system_proxy: request.enable_system_proxy, enable_tun_mode: request.enable_tun_mode, config };
-        self.core.apply(request).await.map_err(to_status)?;
+        let Some(overrides) = request.overrides else { return Err(Status::invalid_argument("overrides are required")) };
+        let run = supervisor::Run { config_json: request.config_json, overrides: from_proto(overrides)?, profile_id: request.profile_id };
+        let request = supervisor::StartRequest { run, tun: request.tun, system_proxy: request.system_proxy };
+        self.core.start_core(request).await.map_err(to_status)?;
         Ok(Response::new(proto::Empty {}))
     }
 
-    async fn reset_failed(&self, _: Request<proto::Empty>) -> Result<Response<proto::Status>, Status> {
-        let status = self.core.reset_failed().await.map_err(to_status)?;
-        Ok(Response::new(to_proto(&status)))
+    async fn set_system_proxy(&self, request: Request<proto::SetSystemProxyRequest>) -> Result<Response<proto::Empty>, Status> {
+        if self.proxy.is_none() {
+            return Err(Status::unimplemented("the helper does not manage the system proxy"));
+        }
+        self.core.set_system_proxy(request.into_inner().on).await.map_err(to_status)?;
+        Ok(Response::new(proto::Empty {}))
     }
 
     async fn get_working_directory(&self, _: Request<proto::Empty>) -> Result<Response<proto::WorkingDirectory>, Status> {
@@ -193,7 +192,6 @@ fn to_proto(status: &supervisor::Status) -> proto::Status {
     proto::Status {
         state: state.into(),
         invocation_id: status.invocation_id,
-        switch_request_count: status.switch_request_count,
         api: running.map(|r| proto::ApiEndpoint {
             port: r.endpoint.port.into(),
             secret: r.endpoint.secret.clone(),
@@ -216,8 +214,21 @@ fn to_proto(status: &supervisor::Status) -> proto::Status {
             FailureReason::ConfigCheckFailed => proto::FailureReason::ConfigCheckFailed,
             FailureReason::StartFailed => proto::FailureReason::StartFailed,
             FailureReason::ExitedUnexpectedly => proto::FailureReason::ExitedUnexpectedly,
+            FailureReason::PortUnavailable => proto::FailureReason::PortUnavailable,
         }).into(),
-        desired_switches: Some(proto::Switches { system_proxy: status.desired_switches.enable_system_proxy, tun: status.desired_switches.enable_tun_mode }),
+        unavailable_ports: status
+            .unavailable_ports
+            .iter()
+            .map(|p| proto::PortUnavailable {
+                kind: match p.kind {
+                    PortKind::Proxy => proto::PortKind::Proxy,
+                    PortKind::Api => proto::PortKind::Api,
+                }
+                .into(),
+                port: p.port.into(),
+                suggested: p.suggested.into(),
+            })
+            .collect(),
         tun: running.and_then(|r| r.tun.as_ref()).map(|tun| proto::TunStatus {
             address: tun.address.clone(),
             dns_mode: proto::DnsMode::from(tun.dns_mode).into(),
@@ -238,6 +249,7 @@ fn to_status(error: supervisor::Error) -> Status {
     use supervisor::Error as E;
     let message = lifecycle::error::chain(&error);
     match error {
-        E::StateWriteFailed(_) | E::WorkDir(_) | E::Disconnected => Status::internal(message),
+        E::NoGuiSession | E::NoCore => Status::failed_precondition(message),
+        E::WorkDir(_) | E::Disconnected => Status::internal(message),
     }
 }

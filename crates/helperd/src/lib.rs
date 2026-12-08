@@ -9,21 +9,6 @@ pub mod uds;
 #[cfg(windows)]
 pub mod windows;
 
-pub async fn watch_user_session_activity(core: lifecycle::supervisor::Handle, mut user_session_active: tokio::sync::watch::Receiver<bool>) {
-    let now = *user_session_active.borrow_and_update();
-    tracing::info!(user_session_active = now, "owner presence");
-    let _ = core.set_user_session_active(now).await;
-    tokio::spawn(async move {
-        while user_session_active.changed().await.is_ok() {
-            let now = *user_session_active.borrow_and_update();
-            tracing::info!(user_session_active = now, "owner presence");
-            if core.set_user_session_active(now).await.is_err() {
-                return;
-            }
-        }
-    });
-}
-
 /// Ends serving with the listener's error even if the server treats the closed stream as clean.
 pub async fn serve<E: Into<Box<dyn std::error::Error>>>(
     server: impl std::future::Future<Output = Result<(), E>>,

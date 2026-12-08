@@ -2,7 +2,7 @@
 
 开关、hook 与系统设置的时序，macOS。Windows 的差异见 [external-interactions.drawio](external-interactions.drawio)。
 
-## 打开与换配置
+## 启动与换配置
 
 ```mermaid
 sequenceDiagram
@@ -12,13 +12,11 @@ sequenceDiagram
   participant D as 默认 resolver
   participant C as 核心
   participant X as 系统设置
-  Note over G,X: 打开系统代理（Stopped，有会话，属主在场）
-  G->>G: 读取选中配置
-  G->>S: Apply(系统代理 开，读取的配置)
-  S->>S: 写入 helper-settings.json，switch_request_count+1，记下配置，发布 Status（仍 Stopped）
-  S-->>G: Apply 返回
-  S-->>P: Stopped + 开关开：journal 存在时 restore
-  S->>C: sing-box check（CheckingConfig）
+  Note over G,X: 打开系统代理（Stopped，有会话）
+  G->>G: 读取选中配置，写入开关
+  G->>S: StartCore(配置，system_proxy 开)
+  S-->>G: StartCore 返回
+  S->>C: sing-box check（CheckingConfig，记下系统代理请求）
   S->>C: spawn（Starting，invocation_id=g）
   S->>C: GetVersion 轮询
   C-->>S: 版本
@@ -29,8 +27,8 @@ sequenceDiagram
   S-->>G: Status 流
   Note over G,X: 换配置（Running(g)）
   G->>G: 写入选中项，读取选中配置
-  G->>S: Apply(只带配置)
-  S-->>G: Apply 返回
+  G->>S: StartCore(配置)
+  S-->>G: StartCore 返回
   S->>C: sing-box check（CheckingConfig，对账不动）
   S->>P: hook Replace(g)：设置保留，g 记为 dead
   S->>D: hook Replace(g)：删除 resolver
@@ -49,27 +47,23 @@ sequenceDiagram
   participant P as 系统代理对账
   participant D as 默认 resolver
   participant C as 核心
-  Note over G,C: 关闭开关：Apply(皆关) · StopCore
-  G->>S: Apply(皆关) 或 StopCore（退出）
-  S-->>P: 写入开关皆关并发布：journal 存在时 restore
-  S->>P: hook Stop(g)：restore（与上一步先后不定）
-  S->>D: hook Stop(g)：删除 resolver
-  S->>C: SIGTERM（Stopping），超时 SIGKILL
-  S-->>G: settle：Stopped；StopCore 此时返回
-  Note over G,C: 属主离开：开关保留
+  Note over G,C: 两个开关皆关 · 退出 · 最后一个会话结束
+  G->>S: StopCore（或会话结束）
   S->>P: hook Stop(g)：restore
   S->>D: hook Stop(g)：删除 resolver
-  S->>C: SIGTERM（Stopping）
-  S-->>P: Stopped + 开关开：journal 存在时 restore
+  S->>C: SIGTERM（Stopping），超时 SIGKILL
+  S-->>P: Stopped：journal 存在时 restore
+  S-->>G: settle：Stopped；StopCore 此时返回
   Note over G,C: 核心自行退出
   C-->>S: 进程退出
   S->>P: hook Exited(g)：restore
   S->>D: hook Exited(g)：删除 resolver
-  S-->>P: 开关皆关，Failed：journal 存在时 restore
+  S-->>P: Failed：journal 存在时 restore
   S-->>G: Failed，last_error
+  G->>G: 两个开关写为关
   Note over G,C: helperd 退出（SIGTERM）
   S->>P: hook Shutdown(g)：restore
   S->>D: hook Shutdown(g)：删除 resolver
-  S->>C: SIGTERM，helper-settings.json 保留开关
+  S->>C: SIGTERM
   S->>P: proxy.restore()，删除 socket
 ```

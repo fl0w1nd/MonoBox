@@ -15,7 +15,7 @@ pub const ENABLE_FAILURE_THRESHOLD: u32 = 3;
 pub struct CoreStatus {
     pub state: CoreState,
     pub invocation_id: u64,
-    pub switch_request_count: u64,
+    pub proxy_request: u64,
     pub system_proxy: bool,
     pub overrides: Option<Overrides>,
 }
@@ -25,8 +25,8 @@ impl CoreStatus {
         Self {
             state: status.state.clone(),
             invocation_id: status.invocation_id,
-            switch_request_count: status.switch_request_count,
-            system_proxy: status.desired_switches.enable_system_proxy,
+            proxy_request: status.proxy_request,
+            system_proxy: status.system_proxy,
             overrides: status.running.as_ref().map(|r| r.overrides.clone()),
         }
     }
@@ -42,7 +42,7 @@ struct Inner<T: Setting, S, J> {
     controller: Controller<T, S, J>,
     /// Highest invocation ID of a process that went down; never applied again.
     dead: Option<u64>,
-    /// Enabling failed for this (invocation ID, [`CoreStatus::switch_request_count`]) this many
+    /// Enabling failed for this (invocation ID, [`CoreStatus::proxy_request`]) this many
     /// times; after [`ENABLE_FAILURE_THRESHOLD`] not retried until either changes.
     failed: Option<((u64, u64), u32)>,
     apply_error: Option<String>,
@@ -200,7 +200,7 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Inner<T, S, J> {
             }
             return;
         }
-        let at = (invocation_id, status.switch_request_count);
+        let at = (invocation_id, status.proxy_request);
         let attempts = match self.failed {
             Some((failed_at, attempts)) if failed_at == at => attempts,
             _ => 0,
@@ -386,7 +386,7 @@ mod tests {
     }
 
     fn on(mut status: Status) -> Status {
-        status.desired_switches.enable_system_proxy = true;
+        status.system_proxy = true;
         status
     }
 
@@ -403,11 +403,11 @@ mod tests {
         settle().await;
         assert_eq!(f.store.http_port("wifi"), None, "switched off, no proxy");
 
-        f.status.send_modify(|s| s.desired_switches.enable_system_proxy = true);
+        f.status.send_modify(|s| s.system_proxy = true);
         f.state.wait_for(|s| !s.applied.is_empty()).await.unwrap();
         assert_eq!(f.store.http_port("wifi"), Some(json!(7890)));
 
-        f.status.send_modify(|s| s.desired_switches.enable_system_proxy = false);
+        f.status.send_modify(|s| s.system_proxy = false);
         f.state.wait_for(|s| s.applied.is_empty()).await.unwrap();
         assert_eq!(f.store.http_port("wifi"), None);
         assert!(f.journal.0.lock().unwrap().is_none());
@@ -422,7 +422,7 @@ mod tests {
         // The hook runs before the supervisor publishes the state change.
         f.proxy.hooks().core_going_down(DownReason::Stop, 1);
         assert_eq!(f.store.http_port("wifi"), None);
-        f.status.send_modify(|s| s.switch_request_count += 1); // any change wakes the loop
+        f.status.send_modify(|s| s.proxy_request += 1); // any change wakes the loop
         settle().await;
         assert_eq!(f.store.http_port("wifi"), None, "not re-applied to the dying core");
 
@@ -585,7 +585,7 @@ mod tests {
         assert_eq!(failing(&f.proxy), [Operation::Apply]);
 
         f.store.1.store(0, Ordering::SeqCst);
-        f.status.send_modify(|s| s.switch_request_count += 1);
+        f.status.send_modify(|s| s.proxy_request += 1);
         f.state.wait_for(|s| s.settled).await.unwrap();
         assert_eq!(f.store.http_port("wifi"), Some(json!(7891)));
     }
@@ -641,7 +641,7 @@ mod tests {
         failed.sort_by_key(|o| *o as u8);
         assert_eq!(failed, [Operation::Apply, Operation::Restore], "the rollback of the failed takeover failed too");
 
-        f.status.send_modify(|s| s.desired_switches.enable_system_proxy = false);
+        f.status.send_modify(|s| s.system_proxy = false);
         settle().await;
         assert_eq!(failing(&f.proxy), [Operation::Restore], "the restore still failing is reported");
         assert!(f.journal.0.lock().unwrap().is_some());
@@ -738,7 +738,7 @@ mod tests {
             assert_eq!(overwritten(&proxy), ["wifi"], "{way}");
             let writes = store.2.load(Ordering::SeqCst);
             match restore {
-                0 => status.desired_switches.enable_system_proxy = false,
+                0 => status.system_proxy = false,
                 1 => assert_eq!(proxy.hooks().core_going_down(DownReason::Stop, 1), []),
                 2 => assert_eq!(proxy.hooks().core_going_down(DownReason::Exited, 1), []),
                 3 => status.state = CoreState::Stopped,
@@ -783,7 +783,7 @@ mod tests {
         let mut status = on(status(CoreState::Running, 1, Some(7890)));
         proxy.reconcile(&CoreStatus::of(&status));
         assert!(proxy.state().borrow().settled);
-        status.desired_switches.enable_system_proxy = false;
+        status.system_proxy = false;
         proxy.reconcile(&CoreStatus::of(&status));
         drop(proxy);
         assert!(journal.0.lock().unwrap().is_none());
@@ -794,14 +794,14 @@ mod tests {
         let (_restarted_dir, restarted) = new_proxy(&store, journal.clone());
         assert_eq!(restarted.restore(), None);
         assert_eq!(store.2.load(Ordering::SeqCst), writes);
-        status.desired_switches.enable_system_proxy = true;
+        status.system_proxy = true;
         restarted.reconcile(&CoreStatus::of(&status));
         assert_eq!(store.http_port("wifi"), Some(json!(7890)));
         assert!(restarted.state().borrow().settled);
         assert!(overwritten(&restarted).is_empty());
         let original = journal.0.lock().unwrap().as_ref().unwrap().entries[0].original.clone();
         assert_eq!(original.get("HTTPPort"), Some(&json!(9999)));
-        status.desired_switches.enable_system_proxy = false;
+        status.system_proxy = false;
         restarted.reconcile(&CoreStatus::of(&status));
         assert_eq!(store.http_port("wifi"), Some(json!(9999)));
     }
@@ -816,12 +816,12 @@ mod tests {
             let mut status = on(status(CoreState::Running, 1, Some(7890)));
             proxy.reconcile(&CoreStatus::of(&status));
             store.0.lock().unwrap().get_mut("wifi").unwrap().insert("HTTPPort".into(), json!(9999));
-            status.desired_switches.enable_system_proxy = false;
+            status.system_proxy = false;
             proxy.reconcile(&CoreStatus::of(&status));
             assert!(journal.0.lock().unwrap().is_none());
             let saves = journal.1.load(Ordering::SeqCst);
             let writes = store.2.load(Ordering::SeqCst);
-            status.desired_switches.enable_system_proxy = true;
+            status.system_proxy = true;
             status.state = terminal;
             for _ in 0..5 {
                 proxy.reconcile(&CoreStatus::of(&status));
@@ -847,7 +847,7 @@ mod tests {
             // Another program changes the proxy; the switch goes off and the core stops, the hook
             // running before or after the status with the switch off is reconciled.
             store.0.lock().unwrap().get_mut("Wi-Fi").unwrap().insert("HTTPPort".into(), json!(9999));
-            status.desired_switches.enable_system_proxy = false;
+            status.system_proxy = false;
             if hook_first {
                 proxy.hooks().core_going_down(DownReason::Stop, 1);
             }
@@ -861,7 +861,7 @@ mod tests {
             assert!(journal.0.lock().unwrap().is_none());
 
             // The switch on again is published while the core is still stopped.
-            status.desired_switches.enable_system_proxy = true;
+            status.system_proxy = true;
             proxy.reconcile(&CoreStatus::of(&status));
             assert!(journal.0.lock().unwrap().is_none());
             status.state = CoreState::Running;

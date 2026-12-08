@@ -14,7 +14,7 @@
 
 ## 恢复
 
-`restore` 把 journal 中的每个服务写回原值；已消失的服务不重建，从 journal 删除。执行时机：系统代理开关为关、停止钩子、核心 `Stopping`、`Stopped`、`Failed`、接管失败、helperd 启动与退出、Windows GUI 启动与已连接 Helper 时退出、卸载。
+`restore` 把 journal 中的每个服务写回原值；已消失的服务不重建，从 journal 删除。执行时机：系统代理请求为关、停止钩子、核心 `Stopping`、`Stopped`、`Failed`、接管失败、helperd 启动与退出、Windows GUI 启动与已连接 Helper 时退出、macOS 卸载。
 
 恢复时，原值中指向 `127.0.0.1` 且端口与本应用写入的端口相同的手动代理改为关闭（Windows 上只清除已启用的手动代理，PAC 与自动检测不变），不恢复成指向本应用。写入失败时保留这次写入涉及的全部记录，下次恢复时重写，包括回读已是原值的服务；写入成功且回读一致的服务从 journal 删除，其余保留供重试；全部恢复后删除 journal。
 
@@ -24,13 +24,13 @@
 
 | 条件 | 动作 |
 |---|---|
-| 系统代理开关为关（优先于核心状态） | journal 存在时 `restore` |
-| 开关为开，核心 `Stopping`、`Stopped`、`Failed` | journal 存在时 `restore` |
-| 开关为开，核心 `Replacing`、`CheckingConfig`、`Starting` | 保持现状：换配置不撤销接管 |
+| 系统代理请求为关（优先于核心状态） | journal 存在时 `restore` |
+| 请求为开，核心 `Stopping`、`Stopped`、`Failed` | journal 存在时 `restore` |
+| 请求为开，核心 `Replacing`、`CheckingConfig`、`Starting` | 保持现状：换配置不撤销接管 |
 | 核心 `Running`，尚未接管 | 接管 |
 | 已接管 | 检测外部修改、更新端口、接管新服务 |
 
-接管失败时恢复全部服务，按（核心代号、`Status.switch_request_count`）计次，共尝试 3 次（含首次）后等待核心换代或下一次带开关的 `Apply`。已接管后更新端口或接管新服务失败只上报，保留归属，下次对账重试。接管时，上次恢复未完成而留在 journal 中的服务沿用其中的原值。已停止的代迟到的 `Running` 不接管。
+系统代理请求：macOS 为 `StartRequest.system_proxy` 与 `SetSystemProxy`，Windows 为 GUI 的系统代理开关。接管失败时恢复全部服务，按（核心代号、请求次数）计次，共尝试 3 次（含首次）后等待核心换代或下一次请求。已接管后更新端口或接管新服务失败只上报，保留归属，下次对账重试。接管时，上次恢复未完成而留在 journal 中的服务沿用其中的原值。已停止的代迟到的 `Running` 不接管。
 
 helperd 被强制结束且不再启动时，系统代理保持写入值，直到下次 helperd 启动时恢复。
 
@@ -50,7 +50,8 @@ macOS 上，虚拟网卡运行且核心应答 DNS 时（`Status.tun` 的 `dns_mo
 
 GUI 在用户会话中写入当前用户的连接设置（HKCU），不需要提权；helperd 以 LocalSystem 运行，不写用户的系统代理。journal 位于 GUI 数据目录。
 
-- GUI 启动时先按 journal 恢复；恢复失败时在首次连接 Helper 之前重试。连接后以 helperd 的 `Status` 驱动本地对账；断开期间状态未知，不写入也不恢复，重新连接后按当时的 `Status` 对账。
+- 本地对账以 GUI 的系统代理开关为请求，以 helperd 的 `Status` 为核心状态。未连接 Helper 时按 `Stopped` 处理：会话结束时 helperd 已停止核心。
+- GUI 启动时先按 journal 恢复。
 - GUI 已连接 Helper 时退出：`StopCore` 成功后恢复，再退出；本次连接中，已停止的核心不再接管。恢复失败时不退出，本地对账照常进行，再次退出时重试。
-- 卸载 Helper 前：已连接且核心启动或运行中时先 `StopCore`，再恢复 GUI 写入的系统代理，之后照常对账；恢复失败时不卸载。
-- GUI 未连接 Helper 时退出、GUI 崩溃或被系统结束：不恢复，系统代理继续指向核心。此后核心停止时，代理指向已关闭的端口，直到下次 GUI 启动时恢复。
+- 卸载 Helper 不另做处理：服务停止使连接断开，按 `Stopped` 恢复。
+- GUI 崩溃或被系统结束：不恢复。会话随之结束，核心停止，代理指向已关闭的端口，直到下次 GUI 启动时恢复。

@@ -45,21 +45,31 @@ fn context_menu(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEle
 }
 
 fn startup(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
-    let model = model.clone();
-    let toggle = TactileSwitch::new("launch-at-login")
-        .checked(m.launch_at_login == Some(true))
-        .disabled(m.launch_at_login.is_none())
-        .accessibility_label("登录时启动")
-        .on_click(move |on: &bool, _, cx| {
+    let toggle = {
+        let model = model.clone();
+        TactileSwitch::new("launch-at-login")
+            .checked(m.launch_at_login == Some(true))
+            .disabled(m.launch_at_login.is_none())
+            .accessibility_label("登录时启动")
+            .on_click(move |on: &bool, _, cx| {
+                let on = *on;
+                model.update(cx, |m, cx| m.set_launch_at_login(on, cx));
+            })
+    };
+    let auto_run = {
+        let model = model.clone();
+        TactileSwitch::new("auto-run").checked(m.settings.auto_run).accessibility_label("自动运行").on_click(move |on: &bool, _, cx| {
             let on = *on;
-            model.update(cx, |m, cx| m.set_launch_at_login(on, cx));
-        });
+            model.update(cx, |m, cx| m.set_auto_run(on, cx));
+        })
+    };
     setting_card(theme)
         .id("startup")
         .role(Role::Group)
         .aria_label("启动")
         .child(section_header(AppIcon::Power, amber_color(), "启动", None))
         .child(setting_row("登录时启动", toggle, theme))
+        .child(setting_row("自动运行", auto_run, theme))
 }
 
 const MENU_BAR_RATES: [(MenuBarRate, &str); 3] =

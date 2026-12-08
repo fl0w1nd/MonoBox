@@ -8,11 +8,11 @@
 #
 # The owner defaults to the user running sudo; only that user (and root) may use the socket.
 # install replaces a running helper: bootout sends SIGTERM, the helper restores the system proxy
-# and the system DNS and stops the core, launchd waits up to ExitTimeOut. The switches survive;
-# the core starts again once the GUI reconnects and sends its config.
+# and the system DNS and stops the core, launchd waits up to ExitTimeOut. The core starts again
+# only when the GUI sends a start.
 # uninstall restores what the journals still record (`monobox-helper restore-system-proxy`) before removing
 # the binaries; while a journal is left, it keeps the state directory, --purge or not, and fails.
-# --purge also deletes state (switches, journals) and logs.
+# --purge also deletes state (journals, event record, core working directory) and logs.
 set -euo pipefail
 
 LABEL=dev.monobox.helper

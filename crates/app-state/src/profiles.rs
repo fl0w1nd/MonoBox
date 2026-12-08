@@ -144,6 +144,9 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
 pub struct Settings {
     pub selected_profile_id: Option<ProfileId>,
     pub overrides: Overrides,
+    pub system_proxy: bool,
+    pub tun: bool,
+    pub auto_run: bool,
     pub menu_bar_rate: MenuBarRate,
     pub tray_selection: bool,
     pub taildrop_menu: bool,
@@ -162,6 +165,9 @@ impl Default for Settings {
         Self {
             selected_profile_id: None,
             overrides: Overrides::default(),
+            system_proxy: false,
+            tun: false,
+            auto_run: false,
             menu_bar_rate: MenuBarRate::default(),
             tray_selection: true,
             taildrop_menu: true,
@@ -230,6 +236,9 @@ mod lenient {
         let settings = Settings {
             selected_profile_id: f.get("selected_profile_id", d.selected_profile_id),
             overrides: f.nested("overrides", d.overrides, overrides),
+            system_proxy: f.get("system_proxy", d.system_proxy),
+            tun: f.get("tun", d.tun),
+            auto_run: f.get("auto_run", d.auto_run),
             menu_bar_rate: f.get("menu_bar_rate", d.menu_bar_rate),
             tray_selection: f.get("tray_selection", d.tray_selection),
             taildrop_menu: f.get("taildrop_menu", d.taildrop_menu),
@@ -478,12 +487,17 @@ impl Profiles {
         std::fs::read_to_string(&path).map_err(io(&path))
     }
 
-    pub fn write(&mut self, id: ProfileId, content: &Checked) -> Result<(), Error> {
+    pub fn write(&mut self, id: ProfileId, content: &Checked) -> Result<bool, Error> {
         let entry = self.entry(id)?;
         if entry.source != Source::Local {
             return Err(Error::NotLocal);
         }
-        write_atomic(&self.content_path(id), content.as_bytes())
+        let path = self.content_path(id);
+        let changed = std::fs::read_to_string(&path).ok().as_deref() != Some(content);
+        if changed {
+            write_atomic(&path, content.as_bytes())?;
+        }
+        Ok(changed)
     }
 
     pub fn edit(&mut self, id: ProfileId, name: &str, source: Source, download: Option<&Checked>) -> Result<String, Error> {
@@ -648,6 +662,12 @@ impl Profiles {
         Ok(Some(changed))
     }
 
+    pub fn reset_settings(&self) -> Result<Settings, Error> {
+        let settings = Settings::default();
+        write_atomic(&self.settings_path(), &serde_json::to_vec_pretty(&settings).expect("settings serialize"))?;
+        Ok(settings)
+    }
+
     fn entry(&self, id: ProfileId) -> Result<&Entry, Error> {
         if id == DEFAULT_ID {
             return Err(Error::BuiltIn);
@@ -696,7 +716,7 @@ impl Profiles {
         self.data_dir.join("profiles.json")
     }
 
-    fn settings_path(&self) -> PathBuf {
+    pub fn settings_path(&self) -> PathBuf {
         self.data_dir.join("settings.json")
     }
 }
@@ -917,6 +937,19 @@ mod tests {
         for path in [profiles.index_path(), profiles.content_path(id), profiles.settings_path()] {
             assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, mode);
         }
+    }
+
+    #[test]
+    fn a_write_says_whether_the_content_changed() {
+        let data = tempfile::tempdir().unwrap();
+        let mut profiles = Profiles::open(data.path()).unwrap();
+        let id = profiles.create("local", Source::Local, &c("{}")).unwrap();
+        assert!(!profiles.write(id, &c("{}")).unwrap());
+        assert!(profiles.write(id, &c(r#"{"log": {}}"#)).unwrap());
+        assert_eq!(profiles.read(id).unwrap(), r#"{"log": {}}"#);
+        std::fs::remove_file(profiles.content_path(id)).unwrap();
+        assert!(profiles.write(id, &c("{}")).unwrap(), "a missing file is written");
+        assert_eq!(profiles.read(id).unwrap(), "{}");
     }
 
     #[test]
@@ -1230,7 +1263,7 @@ mod tests {
         assert!(profiles.settings().unwrap().settings.overrides.tun.strict_route);
         let mut overrides = Overrides { proxy_port: 2080, allow_lan: true, api: ApiOverrides { secret: new_secret(), ..Default::default() }, ..Default::default() };
         overrides.tun.strict_route = false;
-        let settings = Settings { selected_profile_id: Some(ProfileId::random()), overrides, menu_bar_rate: MenuBarRate::Split, tray_selection: false, taildrop_menu: false, events_seen: 42,
+        let settings = Settings { selected_profile_id: Some(ProfileId::random()), overrides, system_proxy: true, tun: true, auto_run: true, menu_bar_rate: MenuBarRate::Split, tray_selection: false, taildrop_menu: false, events_seen: 42,
             auto_check_updates: false,
             auto_download_updates: false,
             update_channel: Channel::Beta,
@@ -1426,6 +1459,17 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_settings_reset_to_the_defaults() {
+        let data = tempfile::tempdir().unwrap();
+        let profiles = Profiles::open(data.path()).unwrap();
+        write(data.path(), "settings.json", "[1, 2");
+        assert!(profiles.settings().is_err());
+        assert_eq!(profiles.reset_settings().unwrap(), Settings::default());
+        let loaded = profiles.settings().unwrap();
+        assert_eq!((loaded.settings, loaded.defaulted), (Settings::default(), Vec::<String>::new()));
+    }
+
+    #[test]
     fn unknown_settings_fields_are_ignored() {
         let data = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(data.path()).unwrap();
@@ -1457,13 +1501,16 @@ mod tests {
             "tray_selection": "yes",
             "taildrop_menu": false,
             "events_seen": 7,
+            "system_proxy": 1,
+            "tun": true,
+            "auto_run": true,
             "overrides": { "proxy_port": 2080, "api": { "secret": "kept" } }
         }"#;
         write(data.path(), "settings.json", text);
         let loaded = profiles.settings().unwrap();
-        assert_eq!(loaded.defaulted, ["selected_profile_id", "menu_bar_rate", "tray_selection"]);
+        assert_eq!(loaded.defaulted, ["selected_profile_id", "system_proxy", "menu_bar_rate", "tray_selection"]);
         let overrides = Overrides { proxy_port: 2080, api: ApiOverrides { secret: "kept".into(), ..Default::default() }, ..Default::default() };
-        assert_eq!(loaded.settings, Settings { taildrop_menu: false, events_seen: 7, overrides, ..Settings::default() });
+        assert_eq!(loaded.settings, Settings { taildrop_menu: false, events_seen: 7, tun: true, auto_run: true, overrides, ..Settings::default() });
         assert_eq!(std::fs::read_to_string(profiles.settings_path()).unwrap(), text, "not rewritten");
     }
 
@@ -1563,6 +1610,9 @@ mod tests {
       "dns_mode": "hijack"
     }
   },
+  "system_proxy": true,
+  "tun": true,
+  "auto_run": true,
   "menu_bar_rate": "total",
   "tray_selection": false,
   "taildrop_menu": false,

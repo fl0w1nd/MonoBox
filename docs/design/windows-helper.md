@@ -26,9 +26,9 @@
 ## 服务
 
 - 自动启动；进程崩溃或服务以错误停止（退出码非 0，例如管道无法创建新实例）后重启（3 次，计数 24 h 重置），正常停止不重启。
-- 接受 Stop、Shutdown 与 SessionChange（[属主在场](lifecycle.md#属主在场)）。
-- 启动：创建状态目录 → 打开[事件记录](lifecycle.md#事件记录) → 启动 supervisor（`Stopped`，开关取自 `helper-settings.json`）→ 读取属主在场 → 创建管道 → 事件记录进入服务中并报告运行。核心在 GUI 连接后发来配置时启动。
-- 退出：打断进行中的启动，停止核心，开关不变，关闭事件记录。
+- 接受 Stop 与 Shutdown。
+- 启动：创建状态目录 → 打开[事件记录](lifecycle.md#事件记录) → 启动 supervisor（`Stopped`）→ 创建管道 → 事件记录进入服务中并报告运行。核心在 GUI 发来 `StartCore` 时启动。
+- 退出：打断进行中的启动，停止核心，关闭事件记录。
 - helperd 不写系统代理和系统 DNS；`WatchSystemProxy` 返回 `UNIMPLEMENTED`，系统代理由 GUI 负责（[system-proxy.md](system-proxy.md#windows)）。
 
 ## 管道
@@ -57,10 +57,10 @@
 
 `uninstall [--purge]`：停止并删除服务，删除防火墙规则与安装目录；规则删除失败不使卸载失败。默认保留状态与日志，`--purge` 一并删除。
 
-`restart`：经 SCM 停止并启动服务，等待管道就绪；不替换二进制，不改配置。核心是否恢复取决于 GUI 会话。
+`restart`：经 SCM 停止并启动服务，等待管道就绪；不替换二进制，不改配置。会话随服务停止而结束，核心不自行恢复（[lifecycle.md](lifecycle.md#开关)）。
 
 ## GUI 侧（`app-state/src/installer/windows.rs`）
 
 - 安装版通常由[安装程序](distribution.md#windows-安装程序)装好 Helper。GUI 在 Helper 未安装且包内文件完整时提供安装，包括 ZIP 版和安装程序未取得桌面用户的情况。
-- 安装、更新、卸载、重启以 UAC 提权（`runas`）执行 `monobox.exe` 所在目录 `helper\` 中的 `monobox-helper.exe`，参数 `install --client-pid <GUI pid>` 等。用户取消 UAC 视为取消；失败时报告 `install.log` 的内容。卸载前先恢复 GUI 写入的系统代理（[system-proxy.md](system-proxy.md#windows)）。
+- 安装、更新、卸载、重启以 UAC 提权（`runas`）执行 `monobox.exe` 所在目录 `helper\` 中的 `monobox-helper.exe`，参数 `install --client-pid <GUI pid>` 等。用户取消 UAC 视为取消；失败时报告 `install.log` 的内容。卸载后的系统代理恢复见 [system-proxy.md](system-proxy.md#windows)。
 - 已安装的 Helper 与核心须与包内的相符，否则 GUI 不打开会话（[lifecycle.md](lifecycle.md#gui-连接)）。

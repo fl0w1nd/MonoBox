@@ -4,11 +4,11 @@
 
 | 名称 | 所有者 | 传递 |
 |---|---|---|
-| 配置（profile）：sing-box JSON 文本；选中项 | GUI | 用户数据目录；选中配置的内容经 `ApplyRequest.config_json`（[启动配置](architecture.md#启动配置)），其标识经 `ApplyRequest.profile_id` |
+| 配置（profile）：sing-box JSON 文本；选中项 | GUI | 用户数据目录；选中配置的内容经 `StartRequest.config_json`（[启动配置](architecture.md#启动配置)），其标识经 `StartRequest.profile_id` |
 | 运行中的配置标识 | helperd | `Status.profile_id`，与其他运行事实同时设置与清除（[lifecycle.md](lifecycle.md#状态)） |
-| 首选覆写：端口为首选值，`api.secret` 为 GUI 保存的值 | GUI | `settings.json`；`ApplyRequest.overrides` |
-| 开关（[lifecycle.md](lifecycle.md#开关)） | helperd | `ApplyRequest` 中要改变的开关；`Status.desired_switches` |
-| 实际覆写：端口为分配结果，不含 API 端点 | helperd | `Status.overrides`；端点在 `Status.api` |
+| 覆写：端口（0 为默认值），`api.secret` 为 GUI 保存的值 | GUI | `settings.json`；`StartRequest.overrides` |
+| 开关、自动运行（[lifecycle.md](lifecycle.md#开关)） | GUI | `settings.json`；`StartRequest.tun`、`StartRequest.system_proxy`，macOS 另有 `SetSystemProxy` |
+| 实际覆写：端口为绑定的值，不含 API 端点 | helperd | `Status.overrides`；端点在 `Status.api` |
 | 运行配置（[runtime-config.md](runtime-config.md)） | helperd | 核心的 `-c` 参数 |
 | tun 运行事实 | helperd | `Status.tun` |
 | 核心状态 | helperd | `WatchStatus` |
@@ -57,7 +57,7 @@ GUI 使用以下 StartedService RPC：
 | Tailscale Ping | `StartTailscalePing` | — |
 | Taildrop | `SubscribeTaildropInbox`、`DownloadTaildropFile` | `SendTaildropFiles`、`MarkTaildropInboxRead`、`DeleteTaildropFile`、`CancelTaildropReceiving` |
 
-日志页在会话的日志之前显示该进程的启动输出（helperd 的 `WatchStartupOutput`，[lifecycle.md](lifecycle.md#apply)），清空日志时一并清除。日志行只带距核心创建的秒数，时刻以 `Status.spawn_time_ms`（helperd 创建进程的时刻）为起点计算；`GetStartedAt` 是 API 开始服务的时刻，晚于创建一个启动耗时，只用于运行时长。
+日志页在会话的日志之前显示该进程的启动输出（helperd 的 `WatchStartupOutput`，[lifecycle.md](lifecycle.md#startcore)），清空日志时一并清除。日志行只带距核心创建的秒数，时刻以 `Status.spawn_time_ms`（helperd 创建进程的时刻）为起点计算；`GetStartedAt` 是 API 开始服务的时刻，晚于创建一个启动耗时，只用于运行时长。
 
 GUI 使用 fork 的 ExtendedService RPC：
 
@@ -69,16 +69,13 @@ GUI 使用 fork 的 ExtendedService RPC：
 
 ## GUI 发往 helperd 的请求
 
-改变 helperd 状态的请求（`Apply`、`StopCore`、`ResetFailed`、`ClearWorkingDirectoryContents`）与配置发布进入 GUI 中同一个任务的队列，按发出顺序发送。相邻的配置发布只发最后一个。打开开关的请求带上此时读取的配置，取代此前尚未发出的配置发布。连接上 helperd 后，当前配置在已排队的请求之后重发。GUI 不保存开关，不按请求结果回退设置；界面呈现 helperd 发布的 `Status`。
+请求在 GUI 的一个任务中按发出顺序逐个发送，不合并，不重发。何时发出由开关的规则决定（[lifecycle.md](lifecycle.md#开关)）。
 
-当前配置是选中配置的内容加覆写，由 GUI 在一处计算，只在变化时发布：读取设置之后，配置库的每次写入（成功与否）之后，改变选中配置或覆写的设置更新之后。读取失败时显示错误，不发布，helperd 保留上次接受的配置。
-
-| 事件 | 请求 |
+| 请求 | 内容 |
 |---|---|
-| 连接上 helperd、当前配置变化 | 只带配置的 `Apply` |
-| 打开系统代理或虚拟网卡开关 | 被切换的开关与此时从磁盘读取的选中配置加覆写；读取失败时显示错误，不发送 |
-| 关闭开关 | 被切换的开关，不带配置 |
-| 清空工作目录 | `ClearWorkingDirectoryContents`（[lifecycle.md](lifecycle.md#工作目录)） |
-| 退出（[lifecycle.md](lifecycle.md#gui-连接)） | 已连接时发 `StopCore`（helperd 保存两个开关皆关），成功后不再发送任何请求 |
+| `StartCore` | 两个开关，以及发出时从磁盘读取的选中配置与覆写 |
+| `SetSystemProxy`（macOS） | 系统代理开关 |
+| `StopCore` | 停止；退出时发出的这一次成功后不再发送任何请求（[lifecycle.md](lifecycle.md#gui-连接)） |
+| `ClearWorkingDirectoryContents` | [lifecycle.md](lifecycle.md#工作目录) |
 
-只带配置的 `Apply` 失败时显示错误（打开开关失败后在同一连接上发出的那一次只记日志，界面显示开关的错误），不重试，下一次配置变化、打开开关或重新连接时再发。配置正文的上限见 [configuration.md](configuration.md#校验)。
+配置的来源见[启动配置](architecture.md#启动配置)，正文的上限见 [configuration.md](configuration.md#校验)。

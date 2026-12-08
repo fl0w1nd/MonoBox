@@ -1,6 +1,6 @@
 # 运行配置
 
-helperd 不直接运行用户的配置，而是运行由 `rewrite::apply`（`crates/singbox-config/src/rewrite/`）生成的运行配置。端口与 secret 的分配见 [lifecycle.md](lifecycle.md#端口分配)。
+helperd 不直接运行用户的配置，而是运行由 `rewrite::apply`（`crates/singbox-config/src/rewrite/`）生成的运行配置。端口与 secret 的使用见 [lifecycle.md](lifecycle.md#端口)。
 
 ## 改写
 
@@ -11,7 +11,7 @@ helperd 不直接运行用户的配置，而是运行由 `rewrite::apply`（`cra
 | 对象 | 规则 |
 |---|---|
 | `api` 服务 | 第一个 `api` 服务的监听地址、端口、secret 与访问控制写入 GUI 的覆写值，删除 `tls`；没有时追加一个。Web 面板开关开启时启用该服务的 `dashboard`，保留其余字段，设置的下载地址非空时覆盖 `download_url`；开关关闭时保留 `dashboard` 原样。运行中的面板启用状态随 [`Status.api`](lifecycle.md#状态) 发布 |
-| 系统代理入站 | 追加一个 `mixed` 入站，监听 `127.0.0.1`（允许局域网时 `0.0.0.0`）与分配的端口；系统代理指向它 |
+| 系统代理入站 | 追加一个 `mixed` 入站，监听 `127.0.0.1`（允许局域网时 `0.0.0.0`）与覆写的端口；系统代理指向它 |
 | 其余入站 | 删除 `set_system_proxy` |
 | tun 入站 | 见[tun 入站](#tun-入站) |
 | `log.output`、`log.timestamp` | 删除；核心日志写 stderr，由 helperd 读取，每行带距核心创建的秒数，与核心 API 的日志行一致 |

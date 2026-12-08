@@ -1,7 +1,6 @@
 use std::future::Future;
 use std::net::{Ipv4Addr, TcpListener};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -15,7 +14,6 @@ use tokio::time::sleep;
 
 use crate::events::NotRestored;
 use crate::startup::{OutputSink, StartupOutput};
-use crate::state_file::{JsonFile, SaveError};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExitInfo {
@@ -116,30 +114,17 @@ pub enum CoreState {
     Failed,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Switches {
-    pub enable_system_proxy: bool,
-    pub enable_tun_mode: bool,
-}
-
-impl Switches {
-    pub const OFF: Self = Self { enable_system_proxy: false, enable_tun_mode: false };
-
-    pub fn any(self) -> bool {
-        self.enable_system_proxy || self.enable_tun_mode
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
     pub state: CoreState,
-    pub desired_switches: Switches,
-    pub switch_request_count: u64,
     pub invocation_id: u64,
     pub running: Option<RunningCore>,
     pub last_exit: Option<ExitInfo>,
     pub last_error: Option<String>,
     pub failure_reason: Option<FailureReason>,
+    pub unavailable_ports: Vec<PortUnavailable>,
+    pub system_proxy: bool,
+    pub proxy_request: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +133,21 @@ pub enum FailureReason {
     ConfigCheckFailed,
     StartFailed,
     ExitedUnexpectedly,
+    PortUnavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortKind {
+    Proxy,
+    Api,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortUnavailable {
+    pub kind: PortKind,
+    pub port: u16,
+    /// 0: none found.
+    pub suggested: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,8 +168,10 @@ pub struct RunningCore {
 pub enum Error {
     #[error("working directory")]
     WorkDir(#[source] Arc<std::io::Error>),
-    #[error("failed to save helper settings")]
-    StateWriteFailed(#[source] Arc<std::io::Error>),
+    #[error("no GUI session is open")]
+    NoGuiSession,
+    #[error("no core is running or starting")]
+    NoCore,
     #[error("supervisor stopped")]
     Disconnected,
 }
@@ -182,6 +184,8 @@ enum Failure {
     Check(String),
     #[error("{0}")]
     Start(String),
+    #[error("{}", unavailable_message(.0))]
+    PortUnavailable(Vec<PortUnavailable>),
 }
 
 impl Failure {
@@ -190,38 +194,44 @@ impl Failure {
             Failure::Config(_) => FailureReason::ConfigInvalid,
             Failure::Check(_) => FailureReason::ConfigCheckFailed,
             Failure::Start(_) => FailureReason::StartFailed,
+            Failure::PortUnavailable(_) => FailureReason::PortUnavailable,
         }
     }
+}
+
+fn unavailable_message(ports: &[PortUnavailable]) -> String {
+    let ports: Vec<String> = ports
+        .iter()
+        .map(|p| {
+            let kind = match p.kind {
+                PortKind::Proxy => "proxy",
+                PortKind::Api => "API",
+            };
+            format!("the {kind} port {} cannot be bound", p.port)
+        })
+        .collect();
+    ports.join("; ")
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Run {
     pub config_json: String,
     pub overrides: Overrides,
-    /// Opaque GUI profile identifier; differing only in this still counts as a different config.
+    /// Opaque GUI profile identifier, published while the config runs.
     pub profile_id: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct ApplyRequest {
-    pub enable_system_proxy: Option<bool>,
-    pub enable_tun_mode: Option<bool>,
-    pub config: Option<Run>,
-}
-
-impl ApplyRequest {
-    const SWITCHES_OFF: Self = Self { enable_system_proxy: Some(false), enable_tun_mode: Some(false), config: None };
-
-    fn sets_switches(&self) -> bool {
-        self.enable_system_proxy.is_some() || self.enable_tun_mode.is_some()
-    }
+pub struct StartRequest {
+    pub run: Run,
+    pub tun: bool,
+    pub system_proxy: bool,
 }
 
 enum Command {
-    Apply { request: ApplyRequest, reply: oneshot::Sender<Result<(), Error>> },
-    ResetFailed { reply: oneshot::Sender<Status> },
+    Start(StartRequest),
+    SetSystemProxy { on: bool, reply: oneshot::Sender<Result<(), Error>> },
     StopCore { reply: oneshot::Sender<Result<Stopped, Error>> },
-    UserSessionActive(bool),
     Shutdown { reply: oneshot::Sender<()> },
     WorkDirSize { reply: oneshot::Sender<Result<u64, Error>> },
     ClearWorkDir { reply: oneshot::Sender<Result<u64, Error>> },
@@ -233,41 +243,51 @@ pub struct Handle {
     status: watch::Receiver<Status>,
     startup_output: watch::Receiver<StartupOutput>,
     work_dir: std::path::PathBuf,
-    sessions: Arc<AtomicUsize>,
+    sessions: Arc<watch::Sender<Sessions>>,
+}
+
+/// `ended` counts the times the last open session closed, so a close followed at once by another
+/// session opening is not missed.
+#[derive(Debug, Clone, Copy, Default)]
+struct Sessions {
+    open: usize,
+    ended: u64,
 }
 
 pub struct GuiSession {
-    sessions: Arc<AtomicUsize>,
+    sessions: Arc<watch::Sender<Sessions>>,
 }
 
 impl Drop for GuiSession {
     fn drop(&mut self) {
-        self.sessions.fetch_sub(1, Ordering::SeqCst);
+        self.sessions.send_modify(|s| {
+            s.open -= 1;
+            if s.open == 0 {
+                s.ended += 1;
+            }
+        });
     }
 }
 
 impl Handle {
-    /// Gates starting a core; opening starts nothing and dropping the last session leaves a
-    /// running core alone.
     pub fn open_gui_session(&self) -> GuiSession {
-        self.sessions.fetch_add(1, Ordering::SeqCst);
+        self.sessions.send_modify(|s| s.open += 1);
         GuiSession { sessions: Arc::clone(&self.sessions) }
     }
 
-    pub async fn set_user_session_active(&self, user_session_active: bool) -> Result<(), Error> {
-        self.tx.send(Command::UserSessionActive(user_session_active)).await.map_err(|_| Error::Disconnected)
+    pub async fn start_core(&self, request: StartRequest) -> Result<(), Error> {
+        if self.sessions.borrow().open == 0 {
+            return Err(Error::NoGuiSession);
+        }
+        self.tx.send(Command::Start(request)).await.map_err(|_| Error::Disconnected)
+    }
+
+    pub async fn set_system_proxy(&self, on: bool) -> Result<(), Error> {
+        self.call(|reply| Command::SetSystemProxy { on, reply }).await?
     }
 
     pub async fn stop_core(&self) -> Result<Stopped, Error> {
         self.call(|reply| Command::StopCore { reply }).await?
-    }
-
-    pub async fn apply(&self, request: ApplyRequest) -> Result<(), Error> {
-        self.call(|reply| Command::Apply { request, reply }).await?
-    }
-
-    pub async fn reset_failed(&self) -> Result<Status, Error> {
-        self.call(|reply| Command::ResetFailed { reply }).await
     }
 
     pub async fn work_dir_size(&self) -> Result<u64, Error> {
@@ -278,7 +298,6 @@ impl Handle {
         self.call(|reply| Command::ClearWorkDir { reply }).await?
     }
 
-    /// Stops the core without changing the saved switches.
     pub async fn shutdown(&self) {
         let _ = self.call(|reply| Command::Shutdown { reply }).await;
     }
@@ -302,32 +321,35 @@ impl Handle {
     }
 }
 
-struct Running<P> {
-    process: P,
-    run: Run,
-    tun: bool,
-}
-
 enum Outcome {
     Running,
     Failed,
     Interrupted,
 }
 
+enum Next {
+    Start(StartRequest),
+    Stop,
+}
+
+enum Input {
+    Command(Option<Command>),
+    SessionsChanged,
+}
+
 pub struct Supervisor<L: CoreLauncher, H> {
     launcher: Arc<L>,
     hooks: H,
     policy: Policy,
-    desired_switches: Switches,
-    settings_file: JsonFile<Switches>,
-    config: Option<Run>,
-    user_session_active: bool,
-    sessions: Arc<AtomicUsize>,
+    next: Option<Next>,
+    sessions: watch::Receiver<Sessions>,
+    sessions_ended: u64,
     work_dir: std::path::PathBuf,
     rx: mpsc::Receiver<Command>,
     status: watch::Sender<Status>,
     startup_output: watch::Sender<StartupOutput>,
-    running: Option<Running<L::Process>>,
+    running: Option<L::Process>,
+    starting: bool,
     failed: bool,
     stop_core_replies: Vec<oneshot::Sender<Result<Stopped, Error>>>,
     not_restored: Vec<NotRestored>,
@@ -338,43 +360,35 @@ pub struct Supervisor<L: CoreLauncher, H> {
 }
 
 impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
-    pub fn spawn(launcher: L, hooks: H, policy: Policy, state_dir: &std::path::Path, work_dir: std::path::PathBuf) -> Handle {
-        let settings_file = JsonFile::new(state_dir.join("helper-settings.json"));
-        let desired_switches = settings_file
-            .load()
-            .unwrap_or_else(|error| {
-                tracing::error!(%error, "unreadable helper settings, both switches off");
-                None
-            })
-            .unwrap_or_default();
+    pub fn spawn(launcher: L, hooks: H, policy: Policy, work_dir: std::path::PathBuf) -> Handle {
         let (tx, rx) = mpsc::channel(16);
         let (status, status_rx) = watch::channel(Status {
             state: CoreState::Stopped,
-            desired_switches,
-            switch_request_count: 0,
             invocation_id: 0,
             running: None,
             last_exit: None,
             last_error: None,
             failure_reason: None,
+            unavailable_ports: Vec::new(),
+            system_proxy: false,
+            proxy_request: 0,
         });
         let (startup_output, startup_output_rx) = watch::channel(StartupOutput::default());
-        let sessions = Arc::new(AtomicUsize::new(0));
-        let handle = Handle { tx, status: status_rx, startup_output: startup_output_rx, work_dir: work_dir.clone(), sessions: Arc::clone(&sessions) };
+        let (sessions, sessions_rx) = watch::channel(Sessions::default());
+        let handle = Handle { tx, status: status_rx, startup_output: startup_output_rx, work_dir: work_dir.clone(), sessions: Arc::new(sessions) };
         let supervisor = Self {
             launcher: Arc::new(launcher),
             hooks,
             policy,
-            desired_switches,
-            settings_file,
-            config: None,
-            user_session_active: true,
-            sessions,
+            next: None,
+            sessions: sessions_rx,
+            sessions_ended: 0,
             work_dir,
             rx,
             status,
             startup_output,
             running: None,
+            starting: false,
             failed: false,
             stop_core_replies: Vec::new(),
             not_restored: Vec::new(),
@@ -391,15 +405,10 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         while !self.closing {
             tokio::select! {
                 biased;
-                command = self.rx.recv() => match command {
-                    Some(command) => if self.handle(command) {
-                        self.reconcile().await;
-                    },
-                    // Every handle dropped: helperd is exiting.
-                    None => self.close(None),
-                },
+                input = input(&mut self.rx, &mut self.sessions) => self.take(input),
                 exit = wait_for(&mut self.running) => self.exited(exit),
             }
+            self.act().await;
         }
         let stopped = self.stop_core(DownReason::Shutdown).await;
         self.settle(stopped);
@@ -415,117 +424,87 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         }
     }
 
-    fn handle(&mut self, command: Command) -> bool {
-        match command {
-            Command::Apply { request, reply } => {
-                let result = self.accept(request);
-                let accepted = result.is_ok();
-                let _ = reply.send(result);
-                accepted
+    fn take(&mut self, input: Input) {
+        match input {
+            Input::Command(Some(command)) => self.handle(command),
+            // Every handle dropped: helperd is exiting.
+            Input::Command(None) => self.close(None),
+            Input::SessionsChanged => {
+                let ended = self.sessions.borrow_and_update().ended;
+                if ended != self.sessions_ended {
+                    self.sessions_ended = ended;
+                    tracing::info!("no GUI session left, stopping the core");
+                    self.reset_failed();
+                    self.next = Some(Next::Stop);
+                }
             }
-            Command::ResetFailed { reply } => {
-                self.reset_failed();
-                let _ = reply.send(self.status.borrow().clone());
-                false
+        }
+    }
+
+    fn handle(&mut self, command: Command) {
+        match command {
+            Command::Start(request) => {
+                // The session closed after the request was accepted.
+                if self.sessions.borrow().open == 0 {
+                    tracing::info!("no GUI session, not starting the core");
+                    return;
+                }
+                self.next = Some(Next::Start(request));
+            }
+            Command::SetSystemProxy { on, reply } => {
+                let result = match self.has_core() {
+                    true => {
+                        self.set_system_proxy(on);
+                        Ok(())
+                    }
+                    false => Err(Error::NoCore),
+                };
+                let _ = reply.send(result);
             }
             Command::StopCore { reply } => {
-                if let Err(error) = self.accept(ApplyRequest::SWITCHES_OFF) {
-                    let _ = reply.send(Err(error));
-                    return false;
-                }
+                self.reset_failed();
                 if self.stop_core_replies.is_empty() {
                     self.down_since_stop_core = false;
                 }
                 self.stop_core_replies.push(reply);
-                true
+                self.next = Some(Next::Stop);
             }
-            Command::UserSessionActive(user_session_active) => {
-                if user_session_active == self.user_session_active {
-                    return false;
-                }
-                tracing::info!(user_session_active, "owner presence changed");
-                self.user_session_active = user_session_active;
-                true
-            }
-            Command::Shutdown { reply } => {
-                self.close(Some(reply));
-                true
-            }
+            Command::Shutdown { reply } => self.close(Some(reply)),
             Command::WorkDirSize { reply } => {
                 let _ = reply.send(dir_size(&self.work_dir).map_err(|e| Error::WorkDir(Arc::new(e))));
-                false
             }
             Command::ClearWorkDir { reply } => {
-                if let Err(error) = self.accept(ApplyRequest::SWITCHES_OFF) {
-                    let _ = reply.send(Err(error));
-                    return false;
-                }
-                self.clear_work_dir_reply = Some(reply);
-                true
-            }
-        }
-    }
-
-    /// Saves switches first; `Unsynced` still takes effect because the file already changed.
-    fn accept(&mut self, request: ApplyRequest) -> Result<(), Error> {
-        if request.sets_switches() {
-            let desired_switches = Switches {
-                enable_system_proxy: request.enable_system_proxy.unwrap_or(self.desired_switches.enable_system_proxy),
-                enable_tun_mode: request.enable_tun_mode.unwrap_or(self.desired_switches.enable_tun_mode),
-            };
-            match self.settings_file.save(&desired_switches) {
-                Ok(()) => {}
-                Err(error @ SaveError::Unsynced { .. }) => tracing::warn!(%error, "helper settings saved"),
-                Err(error) => {
-                    tracing::warn!(%error, "saving helper settings");
-                    return Err(Error::StateWriteFailed(Arc::new(error.into_io())));
-                }
-            }
-            self.desired_switches = desired_switches;
-            self.set(|s| {
-                s.desired_switches = desired_switches;
-                s.switch_request_count += 1;
-            });
-            if !desired_switches.any() {
                 self.reset_failed();
+                self.clear_work_dir_reply = Some(reply);
+                self.next = Some(Next::Stop);
             }
         }
-        if let Some(run) = request.config {
-            self.config = Some(run);
-        }
-        Ok(())
     }
 
-    fn pursues(&self, run: &Run, tun: bool) -> bool {
-        self.wants_core() && self.desired_switches.enable_tun_mode == tun && self.config.as_ref() == Some(run)
+    /// A start or stop taken is acted on before the next command, so `next` is empty here.
+    fn has_core(&self) -> bool {
+        self.running.is_some() || self.starting
     }
 
-    fn wants_core(&self) -> bool {
-        self.desired_switches.any() && self.user_session_active && !self.closing
+    fn set_system_proxy(&self, on: bool) {
+        self.set(|s| {
+            s.system_proxy = on;
+            s.proxy_request += 1;
+        });
     }
 
-    async fn reconcile(&mut self) {
+    async fn act(&mut self) {
         let mut stopped = None;
         while !self.closing {
-            if !self.wants_core() {
-                stopped = self.stop_core(DownReason::Stop).await;
-                break;
-            }
-            let Some(run) = self.config.clone() else {
-                tracing::info!("switches on, waiting for a config");
-                break;
-            };
-            let tun = self.desired_switches.enable_tun_mode;
-            if self.running.as_ref().is_some_and(|r| r.run == run && r.tun == tun) {
-                break;
-            }
-            if self.sessions.load(Ordering::SeqCst) == 0 {
-                tracing::info!("no GUI session, not starting the core");
-                break;
-            }
-            match self.start(run, tun).await {
-                Outcome::Running | Outcome::Failed => break,
-                Outcome::Interrupted => {}
+            match self.next.take() {
+                None => break,
+                Some(Next::Stop) => stopped = self.stop_core(DownReason::Stop).await.or(stopped),
+                Some(Next::Start(request)) => {
+                    stopped = None;
+                    self.starting = true;
+                    self.start(request).await;
+                    self.starting = false;
+                }
             }
         }
         // Closing: the core stops next, and the state follows from that.
@@ -540,8 +519,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         for reply in self.stop_core_replies.drain(..) {
             let _ = reply.send(Ok(Stopped { status: self.status.borrow().clone(), not_restored: self.not_restored.clone() }));
         }
-        // Both switches are off since the clear was accepted, and no command is taken until here,
-        // so the core is down.
         if let Some(reply) = self.clear_work_dir_reply.take() {
             let _ = reply.send(self.clear_work_dir());
         }
@@ -571,6 +548,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             s.last_error = None;
             s.last_exit = None;
             s.failure_reason = None;
+            s.unavailable_ports.clear();
             if s.state == CoreState::Failed {
                 s.state = CoreState::Stopped;
             }
@@ -583,14 +561,13 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         Ok(0)
     }
 
-    fn interrupts(&mut self, command: Option<Command>, run: &Run, tun: bool) -> bool {
-        match command {
-            Some(command) => {
-                self.handle(command);
-            }
-            None => self.close(None),
-        }
-        !self.pursues(run, tun)
+    fn superseded(&self) -> bool {
+        self.next.is_some() || self.closing
+    }
+
+    fn interrupts(&mut self, input: Input) -> bool {
+        self.take(input);
+        self.superseded()
     }
 
     /// Why a start that ends unfinished takes the core down: no spawn follows it, so the system
@@ -599,7 +576,8 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         if self.closing { DownReason::Shutdown } else { DownReason::Stop }
     }
 
-    async fn start(&mut self, run: Run, tun: bool) -> Outcome {
+    async fn start(&mut self, request: StartRequest) -> Outcome {
+        let StartRequest { run, tun, system_proxy } = request;
         let runtime = match self.prepare(&run, tun) {
             Ok(runtime) => runtime,
             Err(error) => {
@@ -614,9 +592,12 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         self.failed = false;
         self.set(|s| {
             s.state = CoreState::CheckingConfig;
+            s.system_proxy = system_proxy;
+            s.proxy_request += 1;
             s.last_error = None;
             s.last_exit = None;
             s.failure_reason = None;
+            s.unavailable_ports.clear();
         });
         let checked = {
             let launcher = Arc::clone(&self.launcher);
@@ -626,7 +607,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             let checked = loop {
                 tokio::select! {
                     biased;
-                    command = self.rx.recv() => if self.interrupts(command, &run, tun) {
+                    input = input(&mut self.rx, &mut self.sessions) => if self.interrupts(input) {
                         break None;
                     },
                     exit = wait_for(&mut self.running) => {
@@ -658,30 +639,31 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 s.last_exit = exit;
             });
         }
-        // Commands that queued while the old core stopped.
-        while self.pursues(&run, tun) {
+        // What happened while the old core stopped, in the order `input` takes it.
+        while !self.superseded() {
+            if self.sessions.has_changed().unwrap_or(false) {
+                self.take(Input::SessionsChanged);
+                continue;
+            }
             match self.rx.try_recv() {
-                Ok(command) => {
-                    self.handle(command);
-                }
+                Ok(command) => self.handle(command),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => self.close(None),
             }
         }
-        if !self.pursues(&run, tun) {
+        if self.superseded() {
             if replaced {
                 // The old core went down as replaced; no spawn follows it now.
                 self.down(self.interruption());
             }
             return Outcome::Interrupted;
         }
-        self.launch(runtime, run, tun).await
+        self.launch(runtime, run).await
     }
 
     fn prepare(&self, run: &Run, tun: bool) -> Result<Prepared, Failure> {
         let config = Config::parse(&run.config_json).map_err(|e| Failure::Config(e.to_string()))?;
         let preferred = &run.overrides;
-        let mut taken: Vec<u16> = config.listen_ports().collect();
         // The core being replaced holds its ports, and gives them up before the new one binds.
         let replaced = self.status.borrow().running.as_ref().map(|r| r.overrides.clone());
         let held = |port: u16| {
@@ -690,9 +672,13 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         };
         let interfaces = if preferred.allow_lan || preferred.api.allow_lan { interface_addresses()? } else { Vec::new() };
         let mut overrides = preferred.clone();
-        overrides.proxy_port = next_free(or(preferred.proxy_port, DEFAULT_PROXY_PORT), preferred.allow_lan, &taken, held, &interfaces)?;
-        taken.push(overrides.proxy_port);
-        overrides.api.port = next_free(or(preferred.api.port, DEFAULT_API_PORT), preferred.api.allow_lan, &taken, held, &interfaces)?;
+        overrides.proxy_port = or(preferred.proxy_port, DEFAULT_PROXY_PORT);
+        overrides.api.port = or(preferred.api.port, DEFAULT_API_PORT);
+        let wanted = [(PortKind::Proxy, overrides.proxy_port, overrides.allow_lan), (PortKind::Api, overrides.api.port, overrides.api.allow_lan)];
+        let unavailable = unavailable_ports(&wanted, config.listen_ports().collect(), |port, lan| port_is_free(port, lan, held(port), &interfaces));
+        if !unavailable.is_empty() {
+            return Err(Failure::PortUnavailable(unavailable));
+        }
         if overrides.api.secret.is_empty() {
             overrides.api.secret = random_secret().map_err(|e| Failure::Start(format!("generating the API secret: {e}")))?;
         }
@@ -709,7 +695,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         Ok(Prepared { config: output.config.to_json(), endpoint, tun: report.facts.tun, overrides })
     }
 
-    async fn launch(&mut self, runtime: Prepared, run: Run, tun: bool) -> Outcome {
+    async fn launch(&mut self, runtime: Prepared, run: Run) -> Outcome {
         let invocation_id = self.status.borrow().invocation_id + 1;
         self.set(|s| {
             s.state = CoreState::Starting;
@@ -726,7 +712,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         let (pid, spawn_time_ms) = (process.pid(), crate::events::now());
 
         // No deadline: a first start downloads remote rule-sets and providers before the API listens,
-        // and nothing is taken over before readiness, so the wait ends only by exit or a new desire.
+        // and nothing is taken over before readiness, so the wait ends only by exit or a command.
         // One probe-and-retry run for the whole wait: commands handled in between do not restart it.
         let ready = {
             let (launcher, endpoint, interval) = (Arc::clone(&self.launcher), runtime.endpoint.clone(), self.policy.probe_interval);
@@ -743,7 +729,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         let version = loop {
             tokio::select! {
                 biased;
-                command = self.rx.recv() => if self.interrupts(command, &run, tun) {
+                input = input(&mut self.rx, &mut self.sessions) => if self.interrupts(input) {
                     self.down(self.interruption());
                     // Never ready, so no running core is published with it.
                     self.set(|s| s.state = CoreState::Stopping);
@@ -761,7 +747,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         output.close();
 
         let (profile_id, config_json, runtime_json) = (run.profile_id.clone(), Arc::from(run.config_json.as_str()), Arc::from(runtime.config));
-        self.running = Some(Running { process, run, tun });
+        self.running = Some(process);
         self.set(|s| {
             s.state = CoreState::Running;
             s.running = Some(RunningCore {
@@ -784,7 +770,11 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
     async fn fail_start(&mut self, error: Failure, exit: Option<ExitInfo>) -> Outcome {
         tracing::warn!(%error, "start failed");
         self.stop_core(DownReason::Stop).await;
-        self.fail(error.to_string(), exit, error.reason());
+        let unavailable_ports = match &error {
+            Failure::PortUnavailable(ports) => ports.clone(),
+            _ => Vec::new(),
+        };
+        self.fail(error.to_string(), exit, error.reason(), unavailable_ports);
         Outcome::Failed
     }
 
@@ -792,32 +782,28 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         self.running.take();
         self.down(DownReason::Exited);
         tracing::warn!(?exit, "core exited");
-        self.fail(exit_reason(&exit), Some(exit), FailureReason::ExitedUnexpectedly);
+        self.fail(exit_reason(&exit), Some(exit), FailureReason::ExitedUnexpectedly, Vec::new());
     }
 
-    fn fail(&mut self, error: String, exit: Option<ExitInfo>, reason: FailureReason) {
+    fn fail(&mut self, error: String, exit: Option<ExitInfo>, reason: FailureReason, unavailable_ports: Vec<PortUnavailable>) {
         self.failed = true;
-        self.desired_switches = Switches::OFF;
-        if let Err(error) = self.settings_file.save(&Switches::OFF) {
-            tracing::error!(%error, "saving helper settings with both switches off");
-        }
         self.set(|s| {
             s.state = CoreState::Failed;
-            s.desired_switches = Switches::OFF;
             s.running = None;
             s.last_error = Some(error);
             s.last_exit = exit;
             s.failure_reason = Some(reason);
+            s.unavailable_ports = unavailable_ports;
         });
     }
 
     async fn stop_core(&mut self, reason: DownReason) -> Option<ExitInfo> {
-        let mut running = self.running.take()?;
+        let mut process = self.running.take()?;
         self.down(reason);
         if reason != DownReason::Replace {
             self.set(|s| s.state = CoreState::Stopping);
         }
-        Some(terminate(&mut running.process, self.policy.stop_timeout).await)
+        Some(terminate(&mut process, self.policy.stop_timeout).await)
     }
 
     fn down(&mut self, reason: DownReason) {
@@ -852,12 +838,22 @@ struct Prepared {
     overrides: Overrides,
 }
 
-async fn wait_for<P: CoreProcess>(running: &mut Option<Running<P>>) -> ExitInfo {
+/// A session ending is taken before commands: it happened before any command a new session sends.
+async fn input(rx: &mut mpsc::Receiver<Command>, sessions: &mut watch::Receiver<Sessions>) -> Input {
+    tokio::select! {
+        biased;
+        Ok(()) = sessions.changed() => Input::SessionsChanged,
+        command = rx.recv() => Input::Command(command),
+    }
+}
+
+async fn wait_for<P: CoreProcess>(running: &mut Option<P>) -> ExitInfo {
     match running {
-        Some(running) => running.process.wait().await,
+        Some(process) => process.wait().await,
         None => std::future::pending().await,
     }
 }
+
 async fn terminate<P: CoreProcess>(process: &mut P, timeout: Duration) -> ExitInfo {
     process.terminate();
     match tokio::time::timeout(timeout, process.wait()).await {
@@ -890,14 +886,21 @@ fn or(port: u16, default: u16) -> u16 {
     if port == 0 { default } else { port }
 }
 
-fn next_free(preferred: u16, lan: bool, taken: &[u16], held: impl Fn(u16) -> Option<bool>, interfaces: &[Ipv4Addr]) -> Result<u16, Failure> {
-    let port = (preferred..=u16::MAX)
-        .find(|port| !taken.contains(port) && port_is_free(*port, lan, held(*port), interfaces))
-        .ok_or_else(|| Failure::Start(format!("no free port from {preferred} up")))?;
-    if port != preferred {
-        tracing::info!(preferred, port, "preferred port is taken");
+fn unavailable_ports(wanted: &[(PortKind, u16, bool)], mut taken: Vec<u16>, free: impl Fn(u16, bool) -> bool) -> Vec<PortUnavailable> {
+    let mut unavailable = Vec::new();
+    for &(kind, port, lan) in wanted {
+        if taken.contains(&port) || !free(port, lan) {
+            let suggested = (port..=u16::MAX)
+                .skip(1)
+                .find(|p| !taken.contains(p) && !wanted.iter().any(|w| w.1 == *p) && free(*p, lan))
+                .unwrap_or(0);
+            tracing::info!(?kind, port, suggested, "port unavailable");
+            taken.push(suggested);
+            unavailable.push(PortUnavailable { kind, port, suggested });
+        }
+        taken.push(port);
     }
-    Ok(port)
+    unavailable
 }
 
 /// With `lan`, probes both wildcard and each interface address because a specific-address listener
@@ -1011,19 +1014,61 @@ mod tests {
         let _other = listening(Ipv4Addr::LOCALHOST, port);
         assert!(!port_is_free(port, false, Some(true), LOOPBACK));
     }
+
+    const PROXY: (PortKind, u16, bool) = (PortKind::Proxy, 7890, false);
+    const API: (PortKind, u16, bool) = (PortKind::Api, 9090, false);
+
+    #[test]
+    fn free_ports_are_not_reported() {
+        assert!(unavailable_ports(&[PROXY, API], vec![], |_, _| true).is_empty());
+    }
+
+    #[test]
+    fn a_port_that_cannot_be_bound_is_reported_with_the_next_free_one() {
+        let busy = [7890, 7891];
+        let unavailable = unavailable_ports(&[PROXY, API], vec![], |p, _| !busy.contains(&p));
+        assert_eq!(unavailable, [PortUnavailable { kind: PortKind::Proxy, port: 7890, suggested: 7892 }]);
+    }
+
+    #[test]
+    fn the_lan_setting_of_each_port_is_probed() {
+        let unavailable = unavailable_ports(&[(PortKind::Proxy, 7890, true), API], vec![], |p, lan| !(p == 7890 && lan));
+        assert_eq!(unavailable, [PortUnavailable { kind: PortKind::Proxy, port: 7890, suggested: 7891 }]);
+    }
+
+    #[test]
+    fn suggestions_skip_the_configs_ports_the_wanted_ports_and_each_other() {
+        let unavailable = unavailable_ports(&[PROXY, (PortKind::Api, 7892, false)], vec![7890, 7891], |p, _| p != 7892);
+        assert_eq!(
+            unavailable,
+            [PortUnavailable { kind: PortKind::Proxy, port: 7890, suggested: 7893 }, PortUnavailable { kind: PortKind::Api, port: 7892, suggested: 7894 }]
+        );
+    }
+
+    #[test]
+    fn the_same_port_twice_is_unavailable_the_second_time() {
+        let unavailable = unavailable_ports(&[PROXY, (PortKind::Api, 7890, false)], vec![], |_, _| true);
+        assert_eq!(unavailable, [PortUnavailable { kind: PortKind::Api, port: 7890, suggested: 7891 }]);
+    }
+
+    #[test]
+    fn with_no_free_port_up_to_the_last_none_is_suggested() {
+        let unavailable = unavailable_ports(&[(PortKind::Proxy, u16::MAX, false)], vec![], |p, _| p != u16::MAX);
+        assert_eq!(unavailable, [PortUnavailable { kind: PortKind::Proxy, port: u16::MAX, suggested: 0 }]);
+        let unavailable = unavailable_ports(&[(PortKind::Proxy, 65534, false)], vec![], |p, _| p < 65534);
+        assert_eq!(unavailable, [PortUnavailable { kind: PortKind::Proxy, port: 65534, suggested: 0 }]);
+    }
 }
 
 #[cfg(test)]
 pub(crate) mod testing {
     use std::sync::Arc;
 
-    use super::{ApiEndpoint, CoreState, Overrides, RunningCore, Status, Switches};
+    use super::{ApiEndpoint, CoreState, Overrides, RunningCore, Status};
 
     pub fn status(state: CoreState, invocation_id: u64, port: Option<u16>) -> Status {
         Status {
             state,
-            desired_switches: Switches::OFF,
-            switch_request_count: 0,
             invocation_id,
             running: port.map(|proxy_port| RunningCore {
                 endpoint: ApiEndpoint { port: 9090, secret: String::new(), web_dashboard: false },
@@ -1039,6 +1084,9 @@ pub(crate) mod testing {
             last_exit: None,
             last_error: None,
             failure_reason: None,
+            unavailable_ports: Vec::new(),
+            system_proxy: false,
+            proxy_request: 0,
         }
     }
 }

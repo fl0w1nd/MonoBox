@@ -4,7 +4,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, div, px};
 use helper_api::proto::{self, CoreState};
 
-use super::MainView;
+use super::{MainView, Page};
 use super::details::{self, Details};
 use super::widgets::{action_button, card_shadow, quiet_button};
 use crate::assets::AppIcon;
@@ -12,7 +12,11 @@ use crate::model::Model;
 
 pub fn banner(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView>) -> Option<impl IntoElement> {
     let Connection::Connected { status, .. } = &m.connection else { return None };
-    let details = details(status)?;
+    let mut details = details(status)?;
+    let ports = unavailable_ports(status);
+    if let Some(ports) = &ports {
+        details.reason = ports.reason.clone().into();
+    }
     let danger = theme.danger;
     let dismiss = model.clone();
     let model = model.clone();
@@ -42,6 +46,19 @@ pub fn banner(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<Main
                         el.child(div().text_xs().text_color(theme.muted_foreground).truncate().child(line))
                     }),
             )
+            .when_some(ports.as_ref().and_then(|p| p.suggestion.clone()), |el, suggestion| {
+                el.child(
+                    action_button("core-failure-use-ports", cx)
+                        .label(suggestion)
+                        .on_click(cx.listener(|this, _, _, cx| this.model.update(cx, |m, cx| m.use_suggested_ports(cx)))),
+                )
+            })
+            .when(ports.is_some(), |el| {
+                el.child(action_button("core-failure-settings", cx).label("前往设置").on_click(cx.listener(|this, _, window, cx| {
+                    this.model.update(cx, |m, cx| m.stop(cx));
+                    this.show_page(Page::Network, window, cx);
+                })))
+            })
             .child(
                 action_button("core-failure-details", cx)
                     .label("详情")
@@ -52,7 +69,7 @@ pub fn banner(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<Main
                     .accessibility_label("关闭")
                     .xsmall()
                     .icon(Icon::new(AppIcon::Close))
-                    .on_click(move |_, _, cx| dismiss.update(cx, |m, cx| m.dismiss_failure(cx))),
+                    .on_click(move |_, _, cx| dismiss.update(cx, |m, cx| m.stop(cx))),
             ),
     )
 }
@@ -68,4 +85,50 @@ fn details(status: &proto::Status) -> Option<Details> {
         log: log.map(|tail| tail.to_owned().into()),
         logs: app_state::events::LogSource::Helper,
     })
+}
+
+struct UnavailablePorts {
+    reason: String,
+    suggestion: Option<String>,
+}
+
+fn unavailable_ports(status: &proto::Status) -> Option<UnavailablePorts> {
+    if status.failure_reason() != proto::FailureReason::PortUnavailable || status.unavailable_ports.is_empty() {
+        return None;
+    }
+    let name = |port: &proto::PortUnavailable| match port.kind() {
+        proto::PortKind::Api => "API 端口",
+        proto::PortKind::Proxy | proto::PortKind::Unspecified => "系统代理端口",
+    };
+    let ports = &status.unavailable_ports;
+    let reason = ports.iter().map(|p| format!("{} {} 不可用", name(p), p.port)).collect::<Vec<_>>().join("，");
+    let suggested: Vec<_> = ports.iter().filter(|p| p.suggested != 0).map(|p| p.suggested.to_string()).collect();
+    let suggestion = (!suggested.is_empty()).then(|| format!("改用 {}", suggested.join("、")));
+    Some(UnavailablePorts { reason, suggestion })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn port(kind: proto::PortKind, port: u32, suggested: u32) -> proto::PortUnavailable {
+        proto::PortUnavailable { kind: kind.into(), port, suggested }
+    }
+
+    fn status(reason: proto::FailureReason, ports: Vec<proto::PortUnavailable>) -> proto::Status {
+        proto::Status { state: CoreState::Failed.into(), failure_reason: reason.into(), unavailable_ports: ports, ..Default::default() }
+    }
+
+    #[test]
+    fn unavailable_ports_name_each_port_and_offer_the_suggestions() {
+        use proto::{FailureReason as R, PortKind as K};
+        let both = unavailable_ports(&status(R::PortUnavailable, vec![port(K::Proxy, 7890, 7891), port(K::Api, 9090, 9091)])).unwrap();
+        assert_eq!(both.reason, "系统代理端口 7890 不可用，API 端口 9090 不可用");
+        assert_eq!(both.suggestion.as_deref(), Some("改用 7891、9091"));
+        let partly = unavailable_ports(&status(R::PortUnavailable, vec![port(K::Proxy, 7890, 0), port(K::Api, 9090, 9091)])).unwrap();
+        assert_eq!(partly.suggestion.as_deref(), Some("改用 9091"));
+        let none = unavailable_ports(&status(R::PortUnavailable, vec![port(K::Api, 65535, 0)])).unwrap();
+        assert_eq!((none.reason.as_str(), none.suggestion), ("API 端口 65535 不可用", None));
+        assert!(unavailable_ports(&status(R::StartFailed, vec![])).is_none());
+    }
 }

@@ -13,8 +13,6 @@ mod overrides;
 #[cfg(windows)]
 pub mod windows;
 
-pub use overrides::dns_mode;
-
 pub use proto::helper_client::HelperClient;
 
 #[cfg(unix)]

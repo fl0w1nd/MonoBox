@@ -1,5 +1,6 @@
 use app_state::core::SessionId;
 use app_state::installer;
+use app_state::ErrorKind;
 use app_state::profiles::{MenuBarRate, Overrides};
 use gpui_kit::Context;
 
@@ -37,6 +38,7 @@ impl Model {
     }
 
     pub fn clear_working_directory_contents(&mut self, cx: &mut Context<Self>) {
+        self.update_settings(|s| (s.system_proxy, s.tun) = (false, false), cx);
         let clean = self.helper.clear_working_directory_contents();
         cx.spawn(async move |this, cx| {
             let result = clean.await;
@@ -136,19 +138,81 @@ impl Model {
         if self.quitting {
             return;
         }
-        self.message = None;
-        cx.notify();
-        if system_proxy != Some(true) && tun != Some(true) {
-            let call = self.helper.switch_off(system_proxy, tun);
-            self.report(operation, call, cx);
+        let was = (self.settings.system_proxy, self.settings.tun);
+        let now = (system_proxy.unwrap_or(was.0), tun.unwrap_or(was.1));
+        if now == was {
             return;
         }
+        self.message = None;
+        cx.notify();
+        let request = switch_request(was, now);
+        let run = match request {
+            SwitchRequest::Start => match self.profiles.run_config(&self.settings) {
+                Ok(run) => Some(run),
+                Err(error) => return self.fail("读取配置", error),
+            },
+            SwitchRequest::SystemProxy | SwitchRequest::Stop => None,
+        };
+        if !self.update_settings(|s| (s.system_proxy, s.tun) = now, cx) {
+            return;
+        }
+        let turns_on = (now.0 && !was.0) || (now.1 && !was.1);
+        if !self.connected() && !turns_on {
+            return;
+        }
+        let call: std::pin::Pin<Box<dyn Future<Output = Result<(), app_state::Error>>>> = match (request, run) {
+            (SwitchRequest::Start, Some(run)) => Box::pin(self.helper.start(run, now.1, now.0)),
+            (SwitchRequest::SystemProxy, _) => Box::pin(self.helper.set_system_proxy(now.0)),
+            (SwitchRequest::Stop, _) => Box::pin(self.helper.stop()),
+            (SwitchRequest::Start, None) => return,
+        };
+        let toggled = (system_proxy.is_some(), tun.is_some());
+        cx.spawn(async move |this, cx| {
+            let Err(error) = call.await else { return };
+            let stopped = matches!(error.kind(), ErrorKind::SystemProxyNotRestored | ErrorKind::SystemDnsNotRestored | ErrorKind::CoreNotRunning);
+            this.update(cx, |m, cx| {
+                m.fail(operation, error);
+                let running = m.is_starting_or_running();
+                m.update_settings(|s| (s.system_proxy, s.tun) = put_back((s.system_proxy, s.tun), was, toggled, stopped, running), cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn start_core(&mut self, operation: &'static str, cx: &mut Context<Self>) -> bool {
         match self.profiles.run_config(&self.settings) {
             Ok(run) => {
-                let call = self.helper.switch_on(system_proxy, tun, run);
+                let call = self.helper.start(run, self.settings.tun, self.settings.system_proxy);
                 self.report(operation, call, cx);
+                true
             }
-            Err(error) => self.fail("读取配置", error),
+            Err(error) => {
+                self.fail("读取配置", error);
+                false
+            }
+        }
+    }
+
+    pub(super) fn restart_core(&mut self, cx: &mut Context<Self>) {
+        if self.connected() && self.switched_on() && !self.quitting && !self.auto_run_pending {
+            self.start_core("应用配置", cx);
+        }
+    }
+
+    pub(super) fn follow_connection(&mut self, follow: super::Follow, cx: &mut Context<Self>) {
+        if self.quitting {
+            return;
+        }
+        if let Some(ended) = follow.ended {
+            if ended == super::Ended::Failed {
+                self.failed_switches = failed_switches(self.failed_switches, (self.settings.system_proxy, self.settings.tun));
+            }
+            self.update_settings(|s| (s.system_proxy, s.tun) = (false, false), cx);
+        }
+        if follow.connected && std::mem::take(&mut self.auto_run_pending) && !(self.settings.auto_run && self.switched_on() && self.start_core("自动运行", cx)) {
+            self.update_settings(|s| (s.system_proxy, s.tun) = (false, false), cx);
         }
     }
 
@@ -160,9 +224,39 @@ impl Model {
         self.switch(None, Some(on), if on { "开启虚拟网卡" } else { "关闭虚拟网卡" }, cx);
     }
 
-    /// Turns off both switches, which stops the core.
-    pub fn stop_launch(&mut self, cx: &mut Context<Self>) {
-        self.switch(Some(false), Some(false), "停止", cx);
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.quitting {
+            return;
+        }
+        self.message = None;
+        self.update_settings(|s| (s.system_proxy, s.tun) = (false, false), cx);
+        let call = self.helper.stop();
+        self.report("停止", call, cx);
+    }
+
+    pub fn set_auto_run(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.update_settings(|s| s.auto_run = on, cx);
+    }
+
+    pub fn use_suggested_ports(&mut self, cx: &mut Context<Self>) {
+        let Some(status) = self.status() else { return };
+        let ports = status.unavailable_ports.clone();
+        let (system_proxy, tun) = self.failed_switches;
+        if (system_proxy, tun) == (false, false) || ports.iter().all(|p| p.suggested == 0) {
+            return;
+        }
+        let mut overrides = self.settings.overrides.clone();
+        for port in ports.iter().filter(|p| p.suggested != 0) {
+            match port.kind() {
+                helper_api::proto::PortKind::Proxy => overrides.proxy_port = port.suggested as u16,
+                helper_api::proto::PortKind::Api => overrides.api.port = port.suggested as u16,
+                helper_api::proto::PortKind::Unspecified => {}
+            }
+        }
+        if overrides != self.settings.overrides && !self.set_overrides(|o| *o = overrides, cx) {
+            return;
+        }
+        self.switch(Some(system_proxy), Some(tun), "改用端口", cx);
     }
 
     pub fn set_allow_lan(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -256,32 +350,6 @@ impl Model {
         };
         let bundled = bundled.clone();
         let uninstall = move || bundled.uninstall("卸载 MonoBox Helper");
-        #[cfg(windows)]
-        {
-            if self.helper_action.is_some() {
-                return;
-            }
-            self.helper_action = Some(HelperAction::Uninstall);
-            self.message = None;
-            cx.notify();
-            let restored = self.helper.restore_system_proxy(self.connected() && self.is_starting_or_running());
-            cx.spawn(async move |this, cx| {
-                let result = restored.await;
-                this.update(cx, |m, cx| {
-                    m.helper_action = None;
-                    match result {
-                        Ok(()) => m.admin(HelperAction::Uninstall, uninstall, "卸载 MonoBox Helper", "MonoBox Helper 已卸载", cx),
-                        Err(error) => {
-                            m.fail("卸载 MonoBox Helper", error);
-                            cx.notify();
-                        }
-                    }
-                })
-                .ok();
-            })
-            .detach();
-        }
-        #[cfg(not(windows))]
         self.admin(HelperAction::Uninstall, uninstall, "卸载 MonoBox Helper", "MonoBox Helper 已卸载", cx);
     }
 
@@ -332,4 +400,68 @@ impl Model {
 
 pub(super) fn read_launch_at_login() -> Option<bool> {
     app_state::launch_at_login::enabled().inspect_err(|error| tracing::warn!(%error, "reading launch at login failed")).ok()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SwitchRequest {
+    Start,
+    SystemProxy,
+    Stop,
+}
+
+fn switch_request(was: (bool, bool), now: (bool, bool)) -> SwitchRequest {
+    match now {
+        (false, false) => SwitchRequest::Stop,
+        _ if was != (false, false) && now.1 == was.1 => SwitchRequest::SystemProxy,
+        _ => SwitchRequest::Start,
+    }
+}
+
+fn failed_switches(recorded: (bool, bool), current: (bool, bool)) -> (bool, bool) {
+    if current == (false, false) { recorded } else { current }
+}
+
+fn put_back(current: (bool, bool), was: (bool, bool), toggled: (bool, bool), stopped: bool, running: bool) -> (bool, bool) {
+    let back = |current: bool, was: bool, toggled: bool| if toggled && !stopped && (!was || running) { was } else { current };
+    (back(current.0, was.0, toggled.0), back(current.1, was.1, toggled.1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SwitchRequest as R, failed_switches, put_back, switch_request};
+
+    #[test]
+    fn the_switches_at_a_failure_are_kept_until_a_failure_with_switches_on() {
+        assert_eq!(failed_switches((false, false), (true, false)), (true, false));
+        assert_eq!(failed_switches((true, false), (false, false)), (true, false));
+        assert_eq!(failed_switches((true, false), (false, true)), (false, true));
+    }
+
+    #[test]
+    fn a_failed_switch_goes_back_unless_the_core_is_down_anyway() {
+        // Turned on: back off, running or not.
+        assert_eq!(put_back((true, false), (false, false), (true, false), false, false), (false, false));
+        assert_eq!(put_back((true, true), (false, true), (true, false), false, true), (false, true));
+        // Turned off, core running: back on.
+        assert_eq!(put_back((false, true), (true, true), (true, false), false, true), (true, true));
+        // Turned off, core down: stays off.
+        assert_eq!(put_back((false, false), (true, false), (true, false), false, false), (false, false));
+        assert_eq!(put_back((false, false), (true, true), (true, false), false, false), (false, false));
+        // Stopped, system settings not restored: stays off.
+        assert_eq!(put_back((false, false), (true, false), (true, false), true, true), (false, false));
+        // The switch not toggled stays as it is.
+        assert_eq!(put_back((true, false), (false, true), (true, false), false, true), (false, false));
+    }
+
+    #[test]
+    fn only_a_system_proxy_change_on_a_running_core_spares_a_restart() {
+        assert_eq!(switch_request((false, false), (true, false)), R::Start);
+        assert_eq!(switch_request((false, false), (false, true)), R::Start);
+        assert_eq!(switch_request((false, true), (true, true)), R::SystemProxy);
+        assert_eq!(switch_request((true, true), (false, true)), R::SystemProxy);
+        assert_eq!(switch_request((true, false), (true, true)), R::Start);
+        assert_eq!(switch_request((true, true), (true, false)), R::Start);
+        assert_eq!(switch_request((true, false), (false, false)), R::Stop);
+        assert_eq!(switch_request((false, true), (false, false)), R::Stop);
+    }
 }

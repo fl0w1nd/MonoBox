@@ -1,24 +1,23 @@
-//! Drives the installed helperd as the GUI would, for development. `apply` holds a GUI session,
-//! without which helperd starts no core, and prints the status once the core settles; leaving
-//! the session leaves the core running. `off` returns once helperd accepted it; `watch` follows
-//! the outcome:
+//! Drives the installed helperd as the GUI would, for development. `start` holds a GUI session,
+//! without which helperd starts no core, prints the status once the core settles and stays until
+//! interrupted; the session closing stops the core. `stop` stops it from another terminal:
 //!
-//!     cargo run -p helper-api --example ctl -- status|watch|apply <profile.json> proxy|tun|both [<proxy port>]|off|watch-proxy [--helper-endpoint <path>]
+//!     cargo run -p helper-api --example ctl -- status|watch|start <profile.json> proxy|tun|both [<proxy port>]|stop|watch-proxy [--helper-endpoint <path>]
 
-use helper_api::proto::{self, ApplyRequest};
+use helper_api::proto::{self, StartRequest};
 use tokio_stream::StreamExt;
 
 fn print(status: &proto::Status) {
     let api = status.api.as_ref().map(|a| format!("127.0.0.1:{} secret={}", a.port, a.secret)).unwrap_or_default();
     println!(
-        "{:?} desired_switches={:?} invocation_id={} pid={} core={} api={api} proxy_port={} error={:?}",
+        "{:?} invocation_id={} pid={} core={} api={api} proxy_port={} error={:?} unavailable_ports={:?}",
         status.state(),
-        status.desired_switches.unwrap_or_default(),
         status.invocation_id,
         status.pid,
         status.core_version,
         status.overrides.as_ref().map_or(0, |o| o.proxy_port),
-        status.last_error
+        status.last_error,
+        status.unavailable_ports
     );
     if let Some(exit) = &status.last_exit {
         println!("  last exit: code={:?} signal={:?}\n{}", exit.code, exit.signal, exit.process_output_excerpt);
@@ -55,36 +54,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 print(&status?);
             }
         }
-        Some("apply") => {
-            let path = args.get(1).ok_or("apply needs a profile path")?;
+        Some("start") => {
+            let path = args.get(1).ok_or("start needs a profile path")?;
             let profile = tokio::fs::read_to_string(path).await?;
             let (system_proxy, tun) = switches(args.get(2))?;
             let proxy_port = args.get(3).map(|p| p.parse()).transpose()?.unwrap_or(0);
             let overrides = proto::Overrides { proxy_port, ..Default::default() };
-            let request = ApplyRequest {
-                enable_system_proxy: Some(system_proxy),
-                enable_tun_mode: Some(tun),
-                config_json: Some(profile),
-                overrides: Some(overrides),
-                profile_id: path.clone(),
-            };
+            let request = StartRequest { config_json: profile, overrides: Some(overrides), profile_id: path.clone(), tun, system_proxy };
             let _session = client.open_gui_session(proto::Empty {}).await?.into_inner();
-            client.apply(request).await?;
-            // Answered once helperd has taken the request and reconciled, or while it starts; only
-            // the order matters, so an unreadable working directory does not stop here.
-            let _ = client.get_working_directory(proto::Empty {}).await;
             let mut statuses = client.watch_status(proto::Empty {}).await?.into_inner();
+            let before = statuses.next().await.ok_or("no status")??.invocation_id;
+            client.start_core(request).await?;
             loop {
                 let status = statuses.next().await.ok_or("helperd ended the status stream before the core settled")??;
-                if matches!(status.state(), proto::CoreState::Running | proto::CoreState::Stopped | proto::CoreState::Failed) {
+                let settled = match status.state() {
+                    proto::CoreState::Running => status.invocation_id > before,
+                    proto::CoreState::Failed => true,
+                    _ => false,
+                };
+                if settled {
                     print(&status);
                     break;
                 }
             }
+            std::future::pending::<()>().await;
         }
-        Some("off") => {
-            let request = ApplyRequest { enable_system_proxy: Some(false), enable_tun_mode: Some(false), ..Default::default() };
-            client.apply(request).await?;
+        Some("stop") => {
+            let reply = client.stop_core(empty).await?.into_inner();
+            for not_restored in reply.not_restored {
+                println!("not restored: {:?} {}", not_restored.setting(), not_restored.error);
+            }
         }
         Some("watch-proxy") => {
             let mut states = client.watch_system_proxy(empty).await?.into_inner();
@@ -92,7 +91,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 print_proxy(&state?);
             }
         }
-        _ => return Err("usage: ctl status|watch|apply <profile.json> proxy|tun|both [<proxy port>]|off|watch-proxy [--helper-endpoint <path>]".into()),
+        _ => return Err("usage: ctl status|watch|start <profile.json> proxy|tun|both [<proxy port>]|stop|watch-proxy [--helper-endpoint <path>]".into()),
     }
     Ok(())
 }

@@ -18,7 +18,7 @@ use app_state::profiles::{DEFAULT_API_PORT, DEFAULT_PROXY_PORT, Overrides, Profi
 use app_state::remote::{Downloader, ProviderUsages, Updates};
 use app_state::updater::Updater;
 use gpui_kit::{Context, SharedString, Task};
-use helper_api::proto::{CoreState, Switches, SystemProxyState, WorkingDirectory};
+use helper_api::proto::{CoreState, SystemProxyState, WorkingDirectory};
 use tokio::sync::watch;
 
 mod check;
@@ -54,6 +54,8 @@ pub struct Model {
     launches: Launches,
     pub tailscale: Tailscale,
     quitting: bool,
+    auto_run_pending: bool,
+    failed_switches: (bool, bool),
     pub quit_dialog: std::rc::Weak<()>,
     pub update_dialog: std::rc::Weak<()>,
     #[cfg(windows)]
@@ -179,8 +181,10 @@ impl Model {
     pub fn new(helper: Helper, core: Core, profiles: Profiles, downloader: Downloader, updater: Updater, last_panic: Option<&str>, cx: &mut Context<Self>) -> Self {
         mirror(helper.connection(), cx, |m, c, cx| {
             let was_connected = m.connected();
+            let follow = follow_connection(&m.connection, &c);
             m.connection = c;
             m.observe_launch(cx);
+            m.follow_connection(follow, cx);
             if m.connected() != was_connected {
                 m.work_dir = None;
                 m.work_dir_request = None;
@@ -190,11 +194,6 @@ impl Model {
             }
         });
         mirror(helper.system_proxy(), cx, |m, p, _| m.proxy = p);
-        mirror(helper.config_failure(), cx, |m, failure, _| {
-            if let Some(error) = failure {
-                m.fail("应用配置", error);
-            }
-        });
         mirror(helper.events(), cx, |m, items, _| m.events.set_helper(items.as_ref()));
         mirror(helper.local_events(), cx, |m, items, _| m.events.set_local(&items));
         mirror(core.snapshot(), cx, |m, s, _| m.runtime = s);
@@ -240,6 +239,8 @@ impl Model {
             interface_addresses: app_state::paths::interface_addresses(),
             list: Vec::new(),
             quitting: false,
+            auto_run_pending: false,
+            failed_switches: (false, false),
             quit_dialog: std::rc::Weak::new(),
             update_dialog: std::rc::Weak::new(),
             #[cfg(windows)]
@@ -266,10 +267,13 @@ impl Model {
             last_panic: last_panic.and_then(app_state::last_panic::parse),
             app_update: AppUpdate::new(updater),
         };
-        // Kept from the first launch on, so a dashboard keeps working across starts.
-        if model.settings_error.is_none() && model.settings.overrides.api.secret.is_empty() {
-            model.update_settings(|s| s.overrides.api.secret = app_state::profiles::new_secret(), cx);
+        if model.settings.auto_run {
+            model.auto_run_pending = model.switched_on();
+        } else {
+            model.update_settings(|s| (s.system_proxy, s.tun) = (false, false), cx);
         }
+        model.follow_system_proxy_switch();
+        model.keep_api_secret(cx);
         #[cfg(windows)]
         model.sync_taildrop_menu(cx);
         model.reload(cx);
@@ -346,15 +350,12 @@ impl Model {
         matches!(self.connection, Connection::Connected { .. })
     }
 
-    pub fn desired_switches(&self) -> Switches {
-        match &self.connection {
-            Connection::Connected { status, .. } => status.desired_switches.unwrap_or_default(),
-            _ => Switches::default(),
-        }
+    pub fn system_proxy_on(&self) -> bool {
+        self.settings.system_proxy
     }
 
-    pub fn system_proxy_on(&self) -> bool {
-        self.desired_switches().system_proxy
+    pub fn switched_on(&self) -> bool {
+        self.settings.system_proxy || self.settings.tun
     }
 
     pub fn tray_icon(&self) -> app_state::tray::IconState {
@@ -368,7 +369,7 @@ impl Model {
     }
 
     pub fn tun_on(&self) -> bool {
-        self.desired_switches().tun
+        self.settings.tun
     }
 
     pub fn overrides(&self) -> &Overrides {
@@ -507,11 +508,6 @@ impl Model {
         cx.notify();
     }
 
-    pub fn dismiss_failure(&mut self, cx: &mut Context<Self>) {
-        let call = self.helper.reset_failed();
-        self.report("关闭", call, cx);
-    }
-
     pub fn running_tun(&self) -> Option<&helper_api::proto::TunStatus> {
         self.status()?.tun.as_ref()
     }
@@ -591,6 +587,29 @@ fn mirror<T: Clone + Send + Sync + 'static>(
     .detach();
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct Follow {
+    ended: Option<Ended>,
+    connected: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Ended {
+    Disconnected,
+    Failed,
+}
+
+fn follow_connection(was: &Connection, now: &Connection) -> Follow {
+    let connected = |c: &Connection| matches!(c, Connection::Connected { .. });
+    let failed = |c: &Connection| matches!(c, Connection::Connected { status } if status.state() == CoreState::Failed);
+    let ended = match () {
+        () if connected(was) && !connected(now) => Some(Ended::Disconnected),
+        () if failed(now) => Some(Ended::Failed),
+        () => None,
+    };
+    Follow { ended, connected: connected(now) }
+}
+
 fn or(port: u16, default: u16) -> u16 {
     if port == 0 { default } else { port }
 }
@@ -598,6 +617,28 @@ fn or(port: u16, default: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn connected(state: CoreState) -> Connection {
+        Connection::Connected { status: Box::new(helper_api::proto::Status { state: state.into(), ..Default::default() }) }
+    }
+
+    #[test]
+    fn the_switches_go_off_when_the_session_ends_or_the_core_fails() {
+        use CoreState as S;
+        let follow = |was: &Connection, now: &Connection| follow_connection(was, now);
+        let ended = |was: &Connection, now: &Connection| follow(was, now).ended;
+        assert_eq!(follow(&Connection::Connecting, &connected(S::Stopped)), Follow { ended: None, connected: true });
+        assert_eq!(follow(&Connection::Mismatch, &Connection::Mismatch), Follow { ended: None, connected: false });
+        assert_eq!(ended(&connected(S::Running), &connected(S::Running)), None);
+        for now in [Connection::Unreachable("gone".into()), Connection::EndpointMissing, Connection::Mismatch, Connection::Connecting] {
+            assert_eq!(follow(&connected(S::Running), &now), Follow { ended: Some(Ended::Disconnected), connected: false });
+        }
+        assert_eq!(ended(&connected(S::Starting), &connected(S::Failed)), Some(Ended::Failed));
+        assert_eq!(ended(&Connection::Connecting, &connected(S::Failed)), Some(Ended::Failed));
+        assert_eq!(ended(&connected(S::Failed), &connected(S::Failed)), Some(Ended::Failed));
+        assert_eq!(ended(&connected(S::Failed), &connected(S::Stopped)), None);
+        assert_eq!(ended(&connected(S::Failed), &Connection::Connecting), Some(Ended::Disconnected));
+    }
 
     #[test]
     fn a_dialog_that_failed_is_an_error_and_a_cancelled_one_is_nothing() {
