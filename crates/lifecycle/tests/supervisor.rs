@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fs::File;
 use std::net::{Ipv4Addr, TcpListener};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
@@ -221,14 +222,15 @@ static NEXT_PORT: AtomicU16 = AtomicU16::new(20000);
 const PORT_BLOCK: u16 = 4;
 
 thread_local! {
-    static PORTS: (u16, u16) = own_ports();
+    static PORTS: (u16, u16, File) = own_ports();
 }
 
-fn own_ports() -> (u16, u16) {
+fn own_ports() -> (u16, u16, File) {
     loop {
         let base = NEXT_PORT.fetch_add(PORT_BLOCK, Ordering::Relaxed);
-        if (base..base + PORT_BLOCK).all(is_free) {
-            return (base, base + 1);
+        let lock = File::create(std::env::temp_dir().join(format!("monobox-lifecycle-ports-{base}"))).unwrap();
+        if lock.try_lock().is_ok() && (base..base + PORT_BLOCK).all(is_free) {
+            return (base, base + 1, lock);
         }
     }
 }
@@ -238,7 +240,7 @@ fn is_free(port: u16) -> bool {
 }
 
 fn ports() -> (u16, u16) {
-    PORTS.with(|ports| *ports)
+    PORTS.with(|&(proxy, api, _)| (proxy, api))
 }
 
 fn prefer(proxy_port: u16) -> Overrides {
