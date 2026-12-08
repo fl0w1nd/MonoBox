@@ -226,7 +226,7 @@ fn to_proto(status: &supervisor::Status) -> proto::Status {
                 }
                 .into(),
                 port: p.port.into(),
-                suggested: p.suggested.into(),
+                suggested: p.suggested.map(u32::from),
             })
             .collect(),
         tun: running.and_then(|r| r.tun.as_ref()).map(|tun| proto::TunStatus {

@@ -1,9 +1,3 @@
-//! Drives the installed helperd as the GUI would, for development. `start` holds a GUI session,
-//! without which helperd starts no core, prints the status once the core settles and stays until
-//! interrupted; the session closing stops the core. `stop` stops it from another terminal:
-//!
-//!     cargo run -p helper-api --example ctl -- status|watch|start <profile.json> proxy|tun|both [<proxy port>]|stop|watch-proxy [--helper-endpoint <path>]
-
 use helper_api::proto::{self, StartRequest};
 use tokio_stream::StreamExt;
 
@@ -91,7 +85,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 print_proxy(&state?);
             }
         }
-        _ => return Err("usage: ctl status|watch|start <profile.json> proxy|tun|both [<proxy port>]|stop|watch-proxy [--helper-endpoint <path>]".into()),
+        _ => return Err("usage: cargo run -p helper-api --example ctl -- status|watch|start <profile.json> proxy|tun|both [<proxy port>]|stop|watch-proxy [--helper-endpoint <path>]".into()),
     }
     Ok(())
 }

@@ -245,7 +245,7 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     assert_eq!((failed.state(), failed.failure_reason()), (CoreState::Failed, proto::FailureReason::PortUnavailable));
     let [unavailable] = &failed.unavailable_ports[..] else { panic!("{:?}", failed.unavailable_ports) };
     assert_eq!((unavailable.kind(), unavailable.port), (proto::PortKind::Proxy, u32::from(port)));
-    assert!(unavailable.suggested > u32::from(port));
+    assert!(unavailable.suggested.is_some_and(|suggested| suggested > u32::from(port)));
     drop(session);
 }
 

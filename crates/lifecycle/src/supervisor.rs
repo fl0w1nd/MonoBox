@@ -146,8 +146,7 @@ pub enum PortKind {
 pub struct PortUnavailable {
     pub kind: PortKind,
     pub port: u16,
-    /// 0: none found.
-    pub suggested: u16,
+    pub suggested: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,7 +216,6 @@ fn unavailable_message(ports: &[PortUnavailable]) -> String {
 pub struct Run {
     pub config_json: String,
     pub overrides: Overrides,
-    /// Opaque GUI profile identifier, published while the config runs.
     pub profile_id: String,
 }
 
@@ -892,10 +890,9 @@ fn unavailable_ports(wanted: &[(PortKind, u16, bool)], mut taken: Vec<u16>, free
         if taken.contains(&port) || !free(port, lan) {
             let suggested = (port..=u16::MAX)
                 .skip(1)
-                .find(|p| !taken.contains(p) && !wanted.iter().any(|w| w.1 == *p) && free(*p, lan))
-                .unwrap_or(0);
-            tracing::info!(?kind, port, suggested, "port unavailable");
-            taken.push(suggested);
+                .find(|p| !taken.contains(p) && !wanted.iter().any(|w| w.1 == *p) && free(*p, lan));
+            tracing::info!(?kind, port, ?suggested, "port unavailable");
+            taken.extend(suggested);
             unavailable.push(PortUnavailable { kind, port, suggested });
         }
         taken.push(port);
@@ -1027,13 +1024,13 @@ mod tests {
     fn a_port_that_cannot_be_bound_is_reported_with_the_next_free_one() {
         let busy = [7890, 7891];
         let unavailable = unavailable_ports(&[PROXY, API], vec![], |p, _| !busy.contains(&p));
-        assert_eq!(unavailable, [PortUnavailable { kind: PortKind::Proxy, port: 7890, suggested: 7892 }]);
+        assert_eq!(unavailable, [PortUnavailable { kind: PortKind::Proxy, port: 7890, suggested: Some(7892) }]);
     }
 
     #[test]
     fn the_lan_setting_of_each_port_is_probed() {
         let unavailable = unavailable_ports(&[(PortKind::Proxy, 7890, true), API], vec![], |p, lan| !(p == 7890 && lan));
-        assert_eq!(unavailable, [PortUnavailable { kind: PortKind::Proxy, port: 7890, suggested: 7891 }]);
+        assert_eq!(unavailable, [PortUnavailable { kind: PortKind::Proxy, port: 7890, suggested: Some(7891) }]);
     }
 
     #[test]
@@ -1041,22 +1038,22 @@ mod tests {
         let unavailable = unavailable_ports(&[PROXY, (PortKind::Api, 7892, false)], vec![7890, 7891], |p, _| p != 7892);
         assert_eq!(
             unavailable,
-            [PortUnavailable { kind: PortKind::Proxy, port: 7890, suggested: 7893 }, PortUnavailable { kind: PortKind::Api, port: 7892, suggested: 7894 }]
+            [PortUnavailable { kind: PortKind::Proxy, port: 7890, suggested: Some(7893) }, PortUnavailable { kind: PortKind::Api, port: 7892, suggested: Some(7894) }]
         );
     }
 
     #[test]
     fn the_same_port_twice_is_unavailable_the_second_time() {
         let unavailable = unavailable_ports(&[PROXY, (PortKind::Api, 7890, false)], vec![], |_, _| true);
-        assert_eq!(unavailable, [PortUnavailable { kind: PortKind::Api, port: 7890, suggested: 7891 }]);
+        assert_eq!(unavailable, [PortUnavailable { kind: PortKind::Api, port: 7890, suggested: Some(7891) }]);
     }
 
     #[test]
     fn with_no_free_port_up_to_the_last_none_is_suggested() {
         let unavailable = unavailable_ports(&[(PortKind::Proxy, u16::MAX, false)], vec![], |p, _| p != u16::MAX);
-        assert_eq!(unavailable, [PortUnavailable { kind: PortKind::Proxy, port: u16::MAX, suggested: 0 }]);
+        assert_eq!(unavailable, [PortUnavailable { kind: PortKind::Proxy, port: u16::MAX, suggested: None }]);
         let unavailable = unavailable_ports(&[(PortKind::Proxy, 65534, false)], vec![], |p, _| p < 65534);
-        assert_eq!(unavailable, [PortUnavailable { kind: PortKind::Proxy, port: 65534, suggested: 0 }]);
+        assert_eq!(unavailable, [PortUnavailable { kind: PortKind::Proxy, port: 65534, suggested: None }]);
     }
 }
 

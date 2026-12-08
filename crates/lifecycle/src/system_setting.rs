@@ -38,13 +38,23 @@ pub struct SettingState {
     pub settled: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EnableRequest {
+    invocation_id: u64,
+    proxy_request: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FailedEnable {
+    request: EnableRequest,
+    attempts: u32,
+}
+
 struct Inner<T: Setting, S, J> {
     controller: Controller<T, S, J>,
     /// Highest invocation ID of a process that went down; never applied again.
     dead: Option<u64>,
-    /// Enabling failed for this (invocation ID, [`CoreStatus::proxy_request`]) this many
-    /// times; after [`ENABLE_FAILURE_THRESHOLD`] not retried until either changes.
-    failed: Option<((u64, u64), u32)>,
+    failed_enable: Option<FailedEnable>,
     apply_error: Option<String>,
     keep_error: Option<String>,
     restore_error: Option<String>,
@@ -115,7 +125,7 @@ impl<T: Setting, S, J> Clone for SystemSettingsController<T, S, J> {
 impl<T: Setting, S: SettingsStore + Send + 'static, J: JournalStore<T::Spec> + Send + 'static> SystemSettingsController<T, S, J> {
     pub fn new(controller: Controller<T, S, J>, record: EventLog) -> Self {
         let (state, _) = watch::channel(SettingState::default());
-        let inner = Inner { controller, dead: None, failed: None, apply_error: None, keep_error: None, restore_error: None, overwritten: Vec::new(), state, record };
+        let inner = Inner { controller, dead: None, failed_enable: None, apply_error: None, keep_error: None, restore_error: None, overwritten: Vec::new(), state, record };
         Self { inner: Arc::new(Mutex::new(inner)) }
     }
 
@@ -162,7 +172,7 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Inner<T, S, J> {
         let invocation_id = status.invocation_id;
         match (status.system_proxy, &status.state) {
             (false, _) | (true, CoreState::Stopping | CoreState::Stopped | CoreState::Failed) => {
-                if self.failed.take().is_some() {
+                if self.failed_enable.take().is_some() {
                     self.apply_error = None;
                     self.sync();
                 }
@@ -200,9 +210,9 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Inner<T, S, J> {
             }
             return;
         }
-        let at = (invocation_id, status.proxy_request);
-        let attempts = match self.failed {
-            Some((failed_at, attempts)) if failed_at == at => attempts,
+        let request = EnableRequest { invocation_id, proxy_request: status.proxy_request };
+        let attempts = match self.failed_enable {
+            Some(failed) if failed.request == request => failed.attempts,
             _ => 0,
         };
         if attempts >= ENABLE_FAILURE_THRESHOLD {
@@ -215,7 +225,7 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Inner<T, S, J> {
         match result {
             Ok((services, overwritten)) => {
                 tracing::info!(setting = T::ENTITY, ?services, ?spec, "applied");
-                self.failed = None;
+                self.failed_enable = None;
                 self.state.send_modify(|state| {
                     state.applied = services;
                     state.settled = true;
@@ -228,7 +238,7 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Inner<T, S, J> {
             Err((error, rollback)) => {
                 let error = crate::error::chain(&error);
                 tracing::error!(setting = T::ENTITY, error, attempt = attempts + 1, "applying failed");
-                self.failed = Some((at, attempts + 1));
+                self.failed_enable = Some(FailedEnable { request, attempts: attempts + 1 });
                 self.state.send_modify(|state| state.applied.clear());
                 self.apply_error = Some(error);
                 // Only a rollback that ran says anything about what an earlier restore left.
@@ -422,7 +432,7 @@ mod tests {
         // The hook runs before the supervisor publishes the state change.
         f.proxy.hooks().core_going_down(DownReason::Stop, 1);
         assert_eq!(f.store.http_port("wifi"), None);
-        f.status.send_modify(|s| s.proxy_request += 1); // any change wakes the loop
+        f.status.send_modify(|_| {});
         settle().await;
         assert_eq!(f.store.http_port("wifi"), None, "not re-applied to the dying core");
 

@@ -96,7 +96,7 @@ enum PortKind {
 message PortUnavailable {
   PortKind kind = 1;
   uint32 port = 2;
-  uint32 suggested = 3;
+  optional uint32 suggested = 3;
 }
 
 message Status {

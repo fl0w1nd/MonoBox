@@ -1099,14 +1099,15 @@ async fn a_port_that_cannot_be_bound_fails_the_start_and_names_a_free_one() {
     assert_eq!((status.state, status.failure_reason, &status.running), (CoreState::Failed, Some(FailureReason::PortUnavailable), &None));
     let [unavailable] = status.unavailable_ports[..] else { panic!("{:?}", status.unavailable_ports) };
     assert_eq!((unavailable.kind, unavailable.port), (PortKind::Proxy, port));
-    assert!(unavailable.suggested > port);
+    let suggested = unavailable.suggested.unwrap();
+    assert!(suggested > port);
     assert!(status.last_error.unwrap().contains(&port.to_string()));
     assert!(!h.fake.live(core(&running).pid), "the running core stops as with any failed start");
     assert_eq!(h.fake.world().checks, 1, "nothing was checked");
 
-    let status = h.start(proxy(with(profile("ok"), prefer(unavailable.suggested)))).await;
+    let status = h.start(proxy(with(profile("ok"), prefer(suggested)))).await;
     assert_eq!((&status.state, errors(&status)), (&CoreState::Running, NO_ERRORS));
-    assert_eq!(proxy_port(&status), Some(unavailable.suggested));
+    assert_eq!(proxy_port(&status), Some(suggested));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1149,7 +1150,7 @@ async fn a_port_the_config_uses_itself_is_unavailable() {
     assert_eq!(status.failure_reason, Some(FailureReason::PortUnavailable));
     let [unavailable] = status.unavailable_ports[..] else { panic!("{:?}", status.unavailable_ports) };
     assert_eq!((unavailable.kind, unavailable.port), (PortKind::Proxy, port));
-    assert!(unavailable.suggested > port && unavailable.suggested != ports().1);
+    assert!(unavailable.suggested.is_some_and(|suggested| suggested > port && suggested != ports().1));
 }
 
 #[tokio::test(start_paused = true)]

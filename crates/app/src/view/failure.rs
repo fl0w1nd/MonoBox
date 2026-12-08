@@ -102,7 +102,7 @@ fn unavailable_ports(status: &proto::Status) -> Option<UnavailablePorts> {
     };
     let ports = &status.unavailable_ports;
     let reason = ports.iter().map(|p| format!("{} {} 不可用", name(p), p.port)).collect::<Vec<_>>().join("，");
-    let suggested: Vec<_> = ports.iter().filter(|p| p.suggested != 0).map(|p| p.suggested.to_string()).collect();
+    let suggested: Vec<_> = ports.iter().filter_map(|p| p.suggested).map(|p| p.to_string()).collect();
     let suggestion = (!suggested.is_empty()).then(|| format!("改用 {}", suggested.join("、")));
     Some(UnavailablePorts { reason, suggestion })
 }
@@ -111,7 +111,7 @@ fn unavailable_ports(status: &proto::Status) -> Option<UnavailablePorts> {
 mod tests {
     use super::*;
 
-    fn port(kind: proto::PortKind, port: u32, suggested: u32) -> proto::PortUnavailable {
+    fn port(kind: proto::PortKind, port: u32, suggested: Option<u32>) -> proto::PortUnavailable {
         proto::PortUnavailable { kind: kind.into(), port, suggested }
     }
 
@@ -122,12 +122,12 @@ mod tests {
     #[test]
     fn unavailable_ports_name_each_port_and_offer_the_suggestions() {
         use proto::{FailureReason as R, PortKind as K};
-        let both = unavailable_ports(&status(R::PortUnavailable, vec![port(K::Proxy, 7890, 7891), port(K::Api, 9090, 9091)])).unwrap();
+        let both = unavailable_ports(&status(R::PortUnavailable, vec![port(K::Proxy, 7890, Some(7891)), port(K::Api, 9090, Some(9091))])).unwrap();
         assert_eq!(both.reason, "系统代理端口 7890 不可用，API 端口 9090 不可用");
         assert_eq!(both.suggestion.as_deref(), Some("改用 7891、9091"));
-        let partly = unavailable_ports(&status(R::PortUnavailable, vec![port(K::Proxy, 7890, 0), port(K::Api, 9090, 9091)])).unwrap();
+        let partly = unavailable_ports(&status(R::PortUnavailable, vec![port(K::Proxy, 7890, None), port(K::Api, 9090, Some(9091))])).unwrap();
         assert_eq!(partly.suggestion.as_deref(), Some("改用 9091"));
-        let none = unavailable_ports(&status(R::PortUnavailable, vec![port(K::Api, 65535, 0)])).unwrap();
+        let none = unavailable_ports(&status(R::PortUnavailable, vec![port(K::Api, 65535, None)])).unwrap();
         assert_eq!((none.reason.as_str(), none.suggestion), ("API 端口 65535 不可用", None));
         assert!(unavailable_ports(&status(R::StartFailed, vec![])).is_none());
     }

@@ -251,14 +251,15 @@ impl Model {
         let Some(status) = self.status() else { return };
         let ports = status.unavailable_ports.clone();
         let (system_proxy, tun) = self.failed_switches;
-        if (system_proxy, tun) == (false, false) || ports.iter().all(|p| p.suggested == 0) {
+        if (system_proxy, tun) == (false, false) || ports.iter().all(|p| p.suggested.is_none()) {
             return;
         }
         let mut overrides = self.settings.overrides.clone();
-        for port in ports.iter().filter(|p| p.suggested != 0) {
+        for port in &ports {
+            let Some(suggested) = port.suggested else { continue };
             match port.kind() {
-                helper_api::proto::PortKind::Proxy => overrides.proxy_port = port.suggested as u16,
-                helper_api::proto::PortKind::Api => overrides.api.port = port.suggested as u16,
+                helper_api::proto::PortKind::Proxy => overrides.proxy_port = suggested as u16,
+                helper_api::proto::PortKind::Api => overrides.api.port = suggested as u16,
                 helper_api::proto::PortKind::Unspecified => {}
             }
         }
