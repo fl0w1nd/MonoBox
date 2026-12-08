@@ -1,7 +1,3 @@
-//! The helperd binary on Windows in the foreground (`run`), as the SCM runs it minus LocalSystem:
-//! its own pipe and directories. Needs `.cache\bin\<triple>\sing-box.exe` beside the target
-//! directory (or `SING_BOX_BIN`); skipped otherwise.
-
 #![cfg(windows)]
 
 mod common;
@@ -16,8 +12,6 @@ use tokio_stream::StreamExt;
 
 use common::{connect, eventually, free_port, settled};
 
-/// `target\<triple>\<profile>\deps\<test>.exe`: the helper is in `<profile>`, the repository three
-/// levels up. The paths compiled in are the build machine's.
 fn profile_dir() -> PathBuf {
     std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned()
 }
@@ -70,7 +64,6 @@ async fn wait_for(client: &mut helper_api::HelperClient<tonic::transport::Channe
 fn alive(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
     use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-    // SAFETY: the process is opened for status queries only; its handle is closed once.
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if process.is_null() {
@@ -119,7 +112,6 @@ async fn session_and_job_lifecycle(flags: u32) {
     let info = client.get_info(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(info.core_sha256, helper_api::executable_sha256(&core).unwrap());
 
-    // helperd leaves the system proxy to the GUI on Windows.
     let refused = client.watch_system_proxy(proto::Empty {}).await.unwrap_err();
     assert_eq!(refused.code(), tonic::Code::Unimplemented);
     let refused = client.set_system_proxy(proto::SetSystemProxyRequest { on: true }).await.unwrap_err();
@@ -157,7 +149,6 @@ async fn session_and_job_lifecycle(flags: u32) {
     assert_eq!(restarted.state(), CoreState::Running);
     assert_ne!(restarted.pid, first);
 
-    // helperd killed outright: closing its job handle ends the core.
     helperd.start_kill().unwrap();
     helperd.wait().await.unwrap();
     eventually("the core to die with helperd", || !alive(restarted.pid)).await;

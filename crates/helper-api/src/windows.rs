@@ -20,7 +20,6 @@ pub const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
 
 pub const INSTALL_LOG: &str = "install.log";
 
-/// Folders come from Known Folders rather than environment variables, which the user controls.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dirs {
     pub bin: PathBuf,
@@ -44,14 +43,13 @@ impl Dirs {
     }
 }
 
-/// `System32`, for the system tools an elevated helper runs.
 pub fn system_dir() -> io::Result<PathBuf> {
     known_folder(&FOLDERID_System)
 }
 
 fn known_folder(id: &GUID) -> io::Result<PathBuf> {
     let mut path: PWSTR = std::ptr::null_mut();
-    // SAFETY: `path` receives a CoTaskMemAlloc'd, NUL-terminated string, freed below.
+    // SAFETY: SHGetKnownFolderPath returns a NUL-terminated path on success and requires CoTaskMemFree even on failure.
     let result = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut path) };
     let folder = (result >= 0).then(|| unsafe { wide_to_os(path) });
     unsafe { CoTaskMemFree(path as *const c_void) };
@@ -59,7 +57,6 @@ fn known_folder(id: &GUID) -> io::Result<PathBuf> {
 }
 
 pub fn process_sid(pid: u32) -> io::Result<String> {
-    // SAFETY: the handle is checked and closed once.
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if process.is_null() {
         return Err(io::Error::last_os_error());
@@ -70,17 +67,15 @@ pub fn process_sid(pid: u32) -> io::Result<String> {
 }
 
 pub fn current_sid() -> io::Result<String> {
-    // SAFETY: the pseudo handle needs no closing.
+    // GetCurrentProcess returns a pseudohandle that does not need closing.
     token_sid(unsafe { GetCurrentProcess() })
 }
 
 fn token_sid(process: HANDLE) -> io::Result<String> {
     let mut token: HANDLE = std::ptr::null_mut();
-    // SAFETY: plain token query; the token handle is closed below.
     if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: the token was just opened with TOKEN_QUERY.
     let sid = unsafe { token_user_sid(token) };
     unsafe { CloseHandle(token) };
     sid
@@ -96,14 +91,14 @@ pub unsafe fn token_user_sid(token: HANDLE) -> io::Result<String> {
     if unsafe { GetTokenInformation(token, TokenUser, buffer.as_mut_ptr().cast(), size, &mut len) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: GetTokenInformation filled in a TOKEN_USER.
+    // SAFETY: A successful TokenUser query initializes a TOKEN_USER in the aligned buffer.
     let user = unsafe { &*(buffer.as_ptr() as *const TOKEN_USER) };
     sid_string(user.User.Sid)
 }
 
 fn sid_string(sid: PSID) -> io::Result<String> {
     let mut text: PWSTR = std::ptr::null_mut();
-    // SAFETY: `sid` is valid for the call; `text` is LocalAlloc'd and freed below.
+    // SAFETY: The SID's backing buffer is live, and the returned string is freed with LocalFree.
     if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -112,12 +107,10 @@ fn sid_string(sid: PSID) -> io::Result<String> {
     Ok(string)
 }
 
-/// Refuses a pipe whose owner is not SYSTEM, Administrators or this user: another user may have
-/// created it before helperd did.
 pub(crate) fn check_pipe_owner(pipe: &impl AsRawHandle) -> io::Result<()> {
     let mut owner: PSID = std::ptr::null_mut();
     let mut descriptor = std::ptr::null_mut();
-    // SAFETY: `owner` points into `descriptor`, which is LocalAlloc'd and freed below.
+    // SAFETY: The owner SID borrows the security descriptor until LocalFree.
     let result = unsafe {
         GetSecurityInfo(
             pipe.as_raw_handle(),

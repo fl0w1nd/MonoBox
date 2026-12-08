@@ -8,26 +8,25 @@ use system_configuration::dynamic_store::{SCDynamicStore, SCDynamicStoreBuilder}
 
 const KEY: &str = "State:/Network/Service/C216FE0B-EC1C-4C07-906C-1B2DF90B4A3C/DNS";
 
-/// Session keys: configd removes the key when helperd's process ends, however it ends.
 pub struct DynamicStoreResolver(SCDynamicStore);
 
-// SAFETY: the store has no callback and is not scheduled on a run loop; it is used only through
-// `&mut self`, one call at a time.
+// SAFETY: The store has no callback or run-loop source, and access is serialized.
 unsafe impl Send for DynamicStoreResolver {}
 
 impl Default for DynamicStoreResolver {
     fn default() -> Self {
+        // configd removes session keys when the dynamic-store session closes.
         Self(SCDynamicStoreBuilder::new("monobox-helperd-dns").session_keys(true).build())
     }
 }
 
 impl DefaultResolver for DynamicStoreResolver {
-    /// `SupplementalMatchDomains` of one empty domain makes it a default resolver.
     fn set(&mut self, servers: &[String]) -> Result<(), String> {
         let servers: Vec<_> = servers.iter().map(|s| CFString::new(s)).collect();
         let value = CFDictionary::from_CFType_pairs(&[
             (CFString::new("SearchOrder"), CFNumber::from(100000i32).as_CFType()),
             (CFString::new("ServerAddresses"), CFArray::from_CFTypes(&servers).as_CFType()),
+            // One empty match domain makes this a supplemental default resolver.
             (CFString::new("SupplementalMatchDomains"), CFArray::from_CFTypes(&[CFString::new("")]).as_CFType()),
         ]);
         if !self.0.set(KEY, value.into_untyped()) {

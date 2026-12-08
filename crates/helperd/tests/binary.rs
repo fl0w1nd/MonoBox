@@ -1,6 +1,3 @@
-//! The helperd binary as launchd runs it, minus root: own socket and directories in a temp dir.
-//! Needs `.cache/bin/sing-box`; skipped otherwise.
-
 #![cfg(target_os = "macos")]
 
 mod common;
@@ -85,7 +82,6 @@ async fn the_core_lives_with_the_gui_session_and_helperd_starts_nothing_by_itsel
     assert_eq!(status.state(), CoreState::Running);
     let first_core = status.pid;
 
-    // Without root the settings cannot be written: the open event says why, nothing is left over.
     let mut recorded = client.watch_events(proto::Empty {}).await.unwrap().into_inner();
     let failed = loop {
         let items = recorded.next().await.unwrap().unwrap().items;
@@ -117,8 +113,6 @@ async fn the_core_lives_with_the_gui_session_and_helperd_starts_nothing_by_itsel
 
     let mut helperd = spawn_helperd(dir.path(), &core);
     let mut client = connect(&mut helperd, dir.path().join("run/helper.sock")).await;
-    // The exit was clean; the takeover failure ended when the core stopped, and is kept however
-    // short.
     let kinds = recorded_kinds(&mut client).await;
     assert!(!kinds.is_empty() && kinds.iter().all(|kind| *kind == proto::EventKind::SystemProxyFailed), "{kinds:?}");
     let _session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
@@ -129,7 +123,6 @@ async fn the_core_lives_with_the_gui_session_and_helperd_starts_nothing_by_itsel
     assert_eq!(restarted.state(), CoreState::Running);
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
 
-    // A helperd killed while serving is recorded by the next one.
     helperd.kill().await.unwrap();
     let mut helperd = spawn_helperd(dir.path(), &core);
     let mut client = connect(&mut helperd, dir.path().join("run/helper.sock")).await;

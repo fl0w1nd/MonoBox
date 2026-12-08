@@ -9,9 +9,9 @@ use windows_service::{define_windows_service, service_dispatcher};
 
 use super::Args;
 
-/// Longer than the supervisor takes to stop a core.
-const STOP_WAIT: Duration = Duration::from_secs(20);
-const START_WAIT: Duration = Duration::from_secs(10);
+// Above the supervisor's 12 s core stop timeout.
+const STOP_WAIT_HINT: Duration = Duration::from_secs(20);
+const START_WAIT_HINT: Duration = Duration::from_secs(10);
 
 static ARGS: OnceLock<Args> = OnceLock::new();
 
@@ -39,13 +39,13 @@ fn run_service() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => ServiceControlHandlerResult::NotImplemented,
     })?;
-    handle.set_service_status(status(ServiceState::StartPending, ServiceControlAccept::empty(), START_WAIT, 0))?;
+    handle.set_service_status(status(ServiceState::StartPending, ServiceControlAccept::empty(), START_WAIT_HINT, 0))?;
     let result = tokio::runtime::Runtime::new().map_err(Into::into).and_then(|runtime| {
         runtime.block_on(super::run(
             args,
             async {
                 let _ = stop_rx.wait_for(|stop| *stop).await;
-                let _ = handle.set_service_status(status(ServiceState::StopPending, ServiceControlAccept::empty(), STOP_WAIT, 0));
+                let _ = handle.set_service_status(status(ServiceState::StopPending, ServiceControlAccept::empty(), STOP_WAIT_HINT, 0));
             },
             || {
                 let accept = ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN;

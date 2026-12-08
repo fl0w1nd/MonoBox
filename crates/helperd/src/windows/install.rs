@@ -14,7 +14,6 @@ use super::{acl, firewall};
 
 const HELPER: &str = "monobox-helper.exe";
 const CORE: &str = "sing-box.exe";
-/// Loaded by the core at run time when shipped (`with_naive_outbound` through `with_purego`).
 const CORE_LIBRARIES: &[&str] = &["libcronet.dll"];
 const TIMEOUT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(100);
@@ -86,12 +85,9 @@ pub fn uninstall(purge: bool) -> Result<String, String> {
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .map_err(|e| format!("failed to open the service control manager: {}", winapi(&e)))?;
     remove_service(&manager)?;
-    // netsh fails the same way when no rule matches as on any other error. A rule left behind only
-    // names a program that no longer exists.
     let _ = firewall::remove(&dirs.bin.join(CORE));
     remove_dir(&dirs.bin)?;
     if let Some(parent) = dirs.bin.parent() {
-        // `%ProgramFiles%\monobox`, once empty.
         let _ = std::fs::remove_dir(parent);
     }
     if purge {
@@ -113,8 +109,6 @@ pub fn restart() -> Result<String, String> {
     Ok(format!("{SERVICE_DISPLAY_NAME} restarted"))
 }
 
-/// Without the rule the core is unreachable from the LAN, but the helper works, so a failure is
-/// reported rather than failing the installation.
 fn allow_core(dirs: &Dirs) -> String {
     match firewall::allow(&dirs.bin.join(CORE)) {
         Ok(()) => String::new(),
@@ -131,15 +125,12 @@ fn source() -> Result<PathBuf, String> {
     Ok(source.to_owned())
 }
 
-/// The helper, the core and the core's libraries copied beside the installed ones, so that a
-/// failed copy leaves the installed helper running. The copies are removed unless committed.
 struct Staged {
     renames: Vec<(PathBuf, PathBuf)>,
     removals: Vec<PathBuf>,
 }
 
 impl Staged {
-    /// A library not shipped is removed on commit.
     fn copy(source: &Path, bin: &Path) -> Result<Self, String> {
         std::fs::create_dir_all(bin).map_err(|e| format!("failed to create {}: {e}", bin.display()))?;
         let mut staged = Staged { renames: Vec::new(), removals: Vec::new() };
@@ -151,8 +142,9 @@ impl Staged {
                 let mut copy = to.as_os_str().to_owned();
                 copy.push(".new");
                 let copy = PathBuf::from(copy);
+                // Windows file copies preserve the read-only attribute.
                 std::fs::copy(&from, &copy)
-                    .and_then(|_| writable(&copy))
+                    .and_then(|_| clear_readonly(&copy))
                     .map_err(|e| format!("failed to copy {} to {}: {e}", from.display(), copy.display()))?;
                 staged.renames.push((copy, to));
             }
@@ -184,10 +176,8 @@ impl Drop for Staged {
     }
 }
 
-/// CopyFileEx keeps the source's read-only attribute, and a read-only file cannot be replaced by
-/// the next upgrade.
-#[allow(clippy::permissions_set_readonly_false)] // Windows: clears only FILE_ATTRIBUTE_READONLY.
-fn writable(path: &Path) -> std::io::Result<()> {
+#[allow(clippy::permissions_set_readonly_false)]
+fn clear_readonly(path: &Path) -> std::io::Result<()> {
     let mut permissions = std::fs::metadata(path)?.permissions();
     permissions.set_readonly(false);
     std::fs::set_permissions(path, permissions)
@@ -219,7 +209,6 @@ fn service_info(dirs: &Dirs, user_sid: &str) -> ServiceInfo {
 fn configure(service: &Service) -> Result<(), String> {
     let _ = service.set_description("Runs the sing-box core for MonoBox");
     service.update_failure_actions(restart_on_failure()).map_err(|e| format!("failed to set the service recovery actions: {}", winapi(&e)))?;
-    // Also when the service stops with an error, not only when its process dies.
     service
         .set_failure_actions_on_non_crash_failures(true)
         .map_err(|e| format!("failed to set the service recovery actions: {}", winapi(&e)))
@@ -340,7 +329,6 @@ fn has_code(error: &windows_service::Error, code: i32) -> bool {
     matches!(error, windows_service::Error::Winapi(e) if e.raw_os_error() == Some(code))
 }
 
-/// The OS error behind a windows-service error, which its own message leaves out.
 fn winapi(error: &windows_service::Error) -> String {
     match error {
         windows_service::Error::Winapi(e) => e.to_string(),

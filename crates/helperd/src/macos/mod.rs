@@ -3,7 +3,6 @@ use std::ffi::{CStr, c_char, c_int};
 pub mod dns;
 pub mod settings_store;
 
-// system-configuration-sys does not provide these bindings.
 #[link(name = "SystemConfiguration", kind = "framework")]
 unsafe extern "C" {
     fn SCError() -> c_int;
@@ -13,7 +12,6 @@ unsafe extern "C" {
 const SC_STATUS_NO_KEY: c_int = 1004;
 
 fn sc_status() -> c_int {
-    // SAFETY: no arguments; reads thread-local state.
     unsafe { SCError() }
 }
 

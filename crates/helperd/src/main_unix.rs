@@ -84,7 +84,6 @@ pub fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // SAFETY: plain umask(2); files that hold secrets set 0600 themselves.
     unsafe { libc::umask(0o022) };
     if let Err(error) = helperd::init_logging(&args.log_dir) {
         eprintln!("logging to {}: {error}", args.log_dir.display());
@@ -129,8 +128,6 @@ fn print_launchd_plist() -> ExitCode {
     }
 }
 
-/// The LaunchDaemon helper.sh installs. It is in the binary so that a change to it changes the
-/// executable's hash, which makes the GUI ask for the helper to be updated.
 fn launchd_plist(uid: &str, dirs: &Dirs) -> String {
     let exe = dirs.bin.join("monobox-helper");
     let stderr = dirs.logs.join("helper.stderr.log");
@@ -153,15 +150,12 @@ fn launchd_plist(uid: &str, dirs: &Dirs) -> String {
 	<true/>
 	<key>ThrottleInterval</key>
 	<integer>5</integer>
-	<!-- SIGTERM → the system proxy and DNS restores, then the core stop (up to 12 s, then SIGKILL), must fit. -->
 	<key>ExitTimeOut</key>
 	<integer>25</integer>
-	<!-- The core carries interactive traffic; keep it out of background QoS. -->
 	<key>ProcessType</key>
 	<string>Interactive</string>
 	<key>Umask</key>
 	<integer>18</integer>
-	<!-- Output before the helper's own log is set up (bad arguments, early panics). -->
 	<key>StandardErrorPath</key>
 	<string>{stderr}</string>
 </dict>
@@ -252,7 +246,6 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     create_private_dir(&args.state_dir)?;
     create_private_dir(&work_dir)?;
 
-    // Opened before anything reports to it; an exit before serving is not an unclean one.
     let record = EventLog::open(args.state_dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
     let proxy_journal = JsonFile::new(args.state_dir.join(PROXY_JOURNAL));
     let store = if args.sandbox {
@@ -287,8 +280,6 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let listener = listen(&args.socket, args.uid)?;
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;
-    // Once nothing can fail before serving, so only a process that died while serving leaves the
-    // record open.
     record.serving();
     let service = HelperService { core: core.clone(), proxy: Some(proxy.state()), executable_sha256, core_sha256, events: record.subscribe() };
     let server = tonic::transport::Server::builder()
@@ -307,7 +298,6 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let _ = proxy_task.await;
     let _ = dns_task.await;
     core.shutdown().await;
-    // Covers a leftover journal with no running core or a failed shutdown hook restore.
     if let Some(problem) = proxy.restore() {
         tracing::warn!(problem, "shutdown restore");
     }
@@ -431,7 +421,6 @@ mod tests {
             );
             assert_eq!(path.exists(), fail);
             if fail {
-                // Kept, with the original pending so the next restore writes it again.
                 let journal: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
                 assert_eq!(journal["entries"][0]["pending"], serde_json::json!([{}]));
                 assert_eq!(store.dict, applied);

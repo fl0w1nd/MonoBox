@@ -14,7 +14,6 @@ use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 
-/// Full access for `user_sid`, SYSTEM and Administrators; the DACL is protected from inheritance.
 pub fn sddl(user_sid: &str) -> String {
     format!("D:P(A;;GA;;;{user_sid})(A;;GA;;;SY)(A;;GA;;;BA)")
 }
@@ -29,7 +28,7 @@ impl Descriptor {
     fn new(sddl: &str) -> io::Result<Self> {
         let wide: Vec<u16> = std::ffi::OsStr::new(sddl).encode_wide().chain([0]).collect();
         let mut descriptor = std::ptr::null_mut();
-        // SAFETY: `wide` is NUL-terminated; the descriptor is LocalAlloc'd and freed on drop.
+        // SAFETY: The input is NUL-terminated, and the descriptor is owned until LocalFree.
         let ok = unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(wide.as_ptr(), SDDL_REVISION_1, &mut descriptor, std::ptr::null_mut())
         };
@@ -59,7 +58,6 @@ impl Drop for Descriptor {
     }
 }
 
-/// Fails if the pipe already exists; subsequent creation errors are sent on the oneshot.
 pub fn incoming(name: &Path, user_sid: &str) -> io::Result<(ReceiverStream<io::Result<Pipe>>, oneshot::Receiver<io::Error>)> {
     let descriptor = Arc::new(Descriptor::new(&sddl(user_sid))?);
     let mut server = descriptor.create(name, true)?;

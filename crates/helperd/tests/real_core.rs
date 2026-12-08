@@ -1,6 +1,3 @@
-//! The supervisor and runtime config against a real sing-box. `SING_BOX_BIN` overrides the
-//! platform binary in `.cache/bin/`; skipped when it is missing.
-
 mod common;
 
 #[cfg(target_os = "macos")]
@@ -26,7 +23,6 @@ fn binary() -> Option<PathBuf> {
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             if cfg!(windows) {
-                // `<repository>\target\<triple>\<profile>\deps\<test>.exe`
                 let exe = std::env::current_exe().unwrap();
                 let triple = exe.ancestors().nth(3).and_then(|p| p.file_name()).expect("target triple directory");
                 exe.ancestors().nth(5).expect("repository above target").join(".cache/bin").join(triple).join("sing-box.exe")
@@ -90,7 +86,6 @@ fn serving(port: u16) -> bool {
 
 #[cfg(target_os = "macos")]
 fn pid_alive(pid: u32) -> bool {
-    // SAFETY: signal 0 only checks for existence.
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
@@ -119,7 +114,6 @@ async fn lifecycle_against_real_sing_box() {
     );
     let _session = handle.open_gui_session();
 
-    // Start: API answers with the injected secret only, the profile's inbound is served.
     let (port, proxy, api) = (free_port(), free_port(), free_port());
     let status = start(&handle, on(profile(port, "direct"), prefer(proxy, api))).await;
     assert_eq!(status.state, CoreState::Running);
@@ -140,7 +134,6 @@ async fn lifecycle_against_real_sing_box() {
     assert!(!pid_alive(status.running.as_ref().unwrap().pid), "old core is gone");
     assert!(!serving(port));
 
-    // Passes check but cannot bind: a failed start.
     let taken = TcpListener::bind("127.0.0.1:0").unwrap();
     let taken_port = taken.local_addr().unwrap().port();
     let failed = start(&handle, on(profile(taken_port, "direct"), prefer(proxy, api))).await;

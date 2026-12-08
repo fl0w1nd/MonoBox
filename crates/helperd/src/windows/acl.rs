@@ -8,17 +8,14 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION};
 
-/// `%ProgramData%\monobox` and what inherits from it (the state): SYSTEM and Administrators only.
 pub const DATA: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
-/// `Logs`: the same, and every user reads.
 pub const LOGS: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)";
 
 pub fn protect(path: &Path, sddl: &str) -> io::Result<()> {
     let wide = |s: &std::ffi::OsStr| s.encode_wide().chain([0]).collect::<Vec<u16>>();
     let (sddl, path) = (wide(sddl.as_ref()), wide(path.as_os_str()));
     let mut descriptor = std::ptr::null_mut();
-    // SAFETY: `sddl` is NUL-terminated; the descriptor is LocalAlloc'd and freed below, after the
-    // DACL that points into it has been applied.
+    // SAFETY: Both strings are NUL-terminated, and the DACL borrows the descriptor until LocalFree.
     unsafe {
         if ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut descriptor, std::ptr::null_mut()) == 0 {
             return Err(io::Error::last_os_error());
@@ -59,7 +56,6 @@ mod tests {
         assert!(LOGS.ends_with("(A;OICI;FRFX;;;BU)"));
     }
 
-    /// Applying a protected DACL needs WRITE_DAC, which the creator of a directory has.
     #[test]
     fn applies_to_a_directory_this_user_created() {
         let dir = tempfile::tempdir().unwrap();

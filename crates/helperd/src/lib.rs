@@ -9,7 +9,6 @@ pub mod uds;
 #[cfg(windows)]
 pub mod windows;
 
-/// Ends serving with the listener's error even if the server treats the closed stream as clean.
 pub async fn serve<E: Into<Box<dyn std::error::Error>>>(
     server: impl std::future::Future<Output = Result<(), E>>,
     mut listener_failed: tokio::sync::oneshot::Receiver<std::io::Error>,
@@ -71,7 +70,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_listener_ends_serving_with_its_error() {
-        // The failure is sent, then the server sees its connections end and stops cleanly.
         let (failed_tx, failed) = oneshot::channel();
         let (ended_tx, ended) = oneshot::channel::<()>();
         tokio::spawn(async move {
@@ -85,12 +83,10 @@ mod tests {
         let error = serve(server, failed, std::future::pending()).await.unwrap_err();
         assert_eq!(error.to_string(), "creating the next pipe instance");
 
-        // Both ready in the same poll.
         let (failed_tx, failed) = oneshot::channel();
         failed_tx.send(failure()).unwrap();
         assert!(serve(async { Ok::<(), std::io::Error>(()) }, failed, std::future::pending()).await.is_err());
 
-        // A failure sent once the server has returned, before it is checked.
         let (failed_tx, failed) = oneshot::channel();
         let server = async move {
             failed_tx.send(failure()).unwrap();

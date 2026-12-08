@@ -1,6 +1,3 @@
-//! On macOS the child stays in helperd's process group so launchd kills it with helperd.
-//! On Windows it runs in a `KILL_ON_JOB_CLOSE` job object so closing the handle ends the core.
-
 use std::collections::VecDeque;
 #[cfg(target_os = "macos")]
 use std::os::unix::fs::OpenOptionsExt;
@@ -17,7 +14,6 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 const TAIL_LINES: usize = 20;
-/// Cap on what is kept from a crash header on: the message and the crashing goroutine come first.
 const CRASH_BYTES: usize = 16 * 1024;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -44,7 +40,7 @@ impl SingBox {
         options.mode(0o600);
         let file = options.open(&path).map_err(|e| format!("failed to write {}: {e}", path.display()))?;
         let mut file = tokio::fs::File::from_std(file);
-        // The write is done once flushed, before the core reads the file.
+        // Tokio file writes can return before the blocking write finishes.
         let written = async {
             tokio::io::AsyncWriteExt::write_all(&mut file, config.as_bytes()).await?;
             tokio::io::AsyncWriteExt::flush(&mut file).await
@@ -98,7 +94,6 @@ impl CoreLauncher for SingBox {
         let output = match ended {
             Ok(output) => output,
             Err(message) => {
-                // Waits for the exit, so the process no longer holds its files.
                 let _ = child.kill().await;
                 return Err(message);
             }
@@ -160,18 +155,16 @@ async fn read_lines(stream: impl AsyncRead + Unpin, pid: u32, tail: Arc<Mutex<Ta
     }
 }
 
-/// Rolls the last `TAIL_LINES` lines until a Go crash header appears, then preserves up to
-/// `CRASH_BYTES` from that header so the panic message survives the stack trace.
 #[derive(Default)]
 struct Tail {
     lines: VecDeque<String>,
-    crash: Option<usize>,
+    crash_bytes: Option<usize>,
 }
 
 impl Tail {
     fn push(&mut self, line: String) {
-        match &mut self.crash {
-            None if crash_header(&line) => self.crash = Some(line.len()),
+        match &mut self.crash_bytes {
+            None if crash_header(&line) => self.crash_bytes = Some(line.len()),
             None if self.lines.len() == TAIL_LINES => _ = self.lines.pop_front(),
             None => {}
             Some(bytes) if *bytes >= CRASH_BYTES => return,
@@ -213,9 +206,7 @@ impl CoreProcess for SingBoxProcess {
         if let Some(exit) = &self.exit {
             return exit.clone();
         }
-        // Child::wait is cancel-safe; everything after it runs to completion in one poll chain.
         let status = self.child.wait().await;
-        // Let the readers drain what the core printed last.
         for reader in self.readers.iter_mut().filter_map(Option::take) {
             let _ = tokio::time::timeout(Duration::from_millis(500), reader).await;
         }
@@ -238,7 +229,7 @@ impl CoreProcess for SingBoxProcess {
     fn terminate(&mut self) {
         #[cfg(target_os = "macos")]
         if self.exit.is_none() {
-            // SAFETY: plain kill(2) on our own unreaped child, so the PID cannot be reused yet.
+            // SAFETY: our own unreaped child, so its PID cannot be reused yet.
             unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGTERM) };
         }
         #[cfg(windows)]
@@ -300,8 +291,7 @@ mod job {
     impl Job {
         pub fn bind(child: &tokio::process::Child) -> io::Result<Self> {
             let process = child.raw_handle().ok_or_else(|| io::Error::other("the core exited"))?;
-            // SAFETY: plain kernel32 calls on handles this process owns; the job handle is closed
-            // by Drop and the process handle stays with `child`.
+            // SAFETY: The child owns the process handle, and the Job owns the new handle.
             unsafe {
                 let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
                 if job.is_null() {
@@ -309,6 +299,7 @@ mod job {
                 }
                 let job = Self(job);
                 let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                // With this flag, closing the last job handle terminates its processes.
                 limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
                 if SetInformationJobObject(
                     job.0,
@@ -329,7 +320,6 @@ mod job {
 
     impl Drop for Job {
         fn drop(&mut self) {
-            // SAFETY: the handle came from CreateJobObjectW and is closed once.
             unsafe { CloseHandle(self.0) };
         }
     }

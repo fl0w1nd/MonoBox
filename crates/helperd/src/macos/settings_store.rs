@@ -1,6 +1,3 @@
-//! Every call opens a fresh SCPreferences session because it caches the plist and a stale
-//! session cannot be locked. Writing whole entity dicts preserves keys `networksetup` drops.
-
 use lifecycle::service_settings::{Dict, NetworkService, SettingsStore, StoreError};
 use serde_json::{Map, Number, Value};
 use system_configuration::core_foundation::array::CFArray;
@@ -16,7 +13,6 @@ use system_configuration::sys::preferences::{
     SCPreferencesUnlock,
 };
 
-// system-configuration-sys does not provide these bindings.
 #[link(name = "SystemConfiguration", kind = "framework")]
 unsafe extern "C" {
     fn SCPreferencesPathGetValue(prefs: SCPreferencesRef, path: CFStringRef) -> CFDictionaryRef;
@@ -31,9 +27,10 @@ fn sc_ok(ok: Boolean, what: &str) -> Result<(), StoreError> {
 struct Session(SCPreferences);
 
 impl Session {
+    // SCPreferencesLock rejects a session that has already read superseded preferences.
     fn open() -> Result<Self, StoreError> {
         let name = CFString::from_static_string("monobox-helperd");
-        // SAFETY: Create returns a +1 reference (or NULL), owned by SCPreferences from here on.
+        // SAFETY: SCPreferencesCreate returns an owned reference on success.
         let prefs = unsafe { SCPreferencesCreate(kCFAllocatorDefault, name.as_concrete_TypeRef(), std::ptr::null()) };
         if prefs.is_null() {
             return Err(super::sc_error("SCPreferencesCreate").into());
@@ -47,23 +44,21 @@ impl Session {
 
     fn value(&self, key: &str) -> Option<CFType> {
         let key = CFString::new(key);
-        // SAFETY: get rule; the CFType retains it.
+        // SAFETY: The session keeps the borrowed value alive until the wrapper retains it.
         let value = unsafe { SCPreferencesGetValue(self.raw(), key.as_concrete_TypeRef()) };
         (!value.is_null()).then(|| unsafe { CFType::wrap_under_get_rule(value) })
     }
 
     fn path(&self, path: &str) -> Option<CFDictionary> {
         let path = CFString::new(path);
-        // SAFETY: get rule; the CFDictionary retains it.
+        // SAFETY: The session keeps the borrowed dictionary alive until the wrapper retains it.
         let value = unsafe { SCPreferencesPathGetValue(self.raw(), path.as_concrete_TypeRef()) };
         (!value.is_null()).then(|| unsafe { CFDictionary::wrap_under_get_rule(value) })
     }
 
-    /// The name System Settings and networksetup show, which for unrenamed services is derived
-    /// from the interface (the plist says "iPhone", the UI "iPhone USB").
     fn service_name(&self, id: &str) -> Option<String> {
         let id = CFString::new(id);
-        // SAFETY: Copy returns +1 (or NULL), owned by the CFType; the name is borrowed from it.
+        // SAFETY: SCNetworkServiceCopy transfers ownership, and its name borrows the live service.
         unsafe {
             let service = SCNetworkServiceCopy(self.raw(), id.as_concrete_TypeRef());
             if service.is_null() {
@@ -83,8 +78,6 @@ impl Session {
 pub struct ScPreferencesStore;
 
 impl SettingsStore for ScPreferencesStore {
-    /// Enabled, visible, Ethernet-type services (Wi-Fi, Ethernet, bridges, iPhone USB) of the
-    /// current set, in service order. VPN-type services are left alone.
     fn services(&self) -> Result<Vec<NetworkService>, StoreError> {
         let prefs = Session::open()?;
         let set = prefs
@@ -103,12 +96,10 @@ impl SettingsStore for ScPreferencesStore {
 
         let mut services = Vec::new();
         for id in members.keys() {
-            // Service dictionaries also hold CFData, so only the needed fields are converted.
             let Some(service) = prefs.path(&format!("/NetworkServices/{id}")) else { continue };
             let inactive = field(&service, "__INACTIVE__")?.is_some_and(|v| v != 0 && v != false);
             let Some(interface) = prefs.path(&format!("/NetworkServices/{id}/Interface")) else { continue };
             let ethernet = field(&interface, "Type")?.as_ref().and_then(Value::as_str) == Some("Ethernet");
-            // Built-in adapters (en4–en6 on Apple silicon) that the UI and networksetup hide.
             let hidden = field(&interface, "HiddenConfiguration")?.is_some_and(|v| v == Value::Bool(true));
             if inactive || !ethernet || hidden {
                 continue;
@@ -130,7 +121,6 @@ impl SettingsStore for ScPreferencesStore {
 
     fn write(&mut self, entity: &str, changes: &[(String, Dict)]) -> Result<(), StoreError> {
         let prefs = Session::open()?;
-        // SAFETY: valid session; waits for other writers.
         sc_ok(unsafe { SCPreferencesLock(prefs.raw(), 1) }, "SCPreferencesLock")?;
         let result = (|| {
             for (id, dict) in changes {
@@ -160,7 +150,7 @@ impl SettingsStore for ScPreferencesStore {
 
 fn field(dict: &CFDictionary, key: &str) -> Result<Option<Value>, StoreError> {
     let key = CFString::new(key);
-    // SAFETY: borrowed from the live dictionary; wrapping retains it.
+    // SAFETY: The dictionary keeps the borrowed value alive until the wrapper retains it.
     dict.find(key.as_CFTypeRef()).map(|v| to_json(&unsafe { CFType::wrap_under_get_rule(*v) })).transpose()
 }
 
@@ -168,7 +158,7 @@ fn dict_to_json(dict: &CFDictionary) -> Result<Map<String, Value>, StoreError> {
     let (keys, values) = dict.get_keys_and_values();
     let mut map = Map::new();
     for (key, value) in keys.into_iter().zip(values) {
-        // SAFETY: borrowed from the live dictionary; wrapping retains them.
+        // SAFETY: The dictionary keeps the borrowed keys and values alive until the wrappers retain them.
         let (key, value) = unsafe { (CFType::wrap_under_get_rule(key), CFType::wrap_under_get_rule(value)) };
         let key = key.downcast::<CFString>().ok_or("proxy settings have a non-string key")?.to_string();
         map.insert(key, to_json(&value)?);
@@ -176,8 +166,6 @@ fn dict_to_json(dict: &CFDictionary) -> Result<Map<String, Value>, StoreError> {
     Ok(map)
 }
 
-/// Property list → JSON. Integers and floats stay distinct so values compare exactly after a
-/// round trip through the journal.
 fn to_json(value: &CFType) -> Result<Value, StoreError> {
     if let Some(s) = value.downcast::<CFString>() {
         return Ok(Value::String(s.to_string()));

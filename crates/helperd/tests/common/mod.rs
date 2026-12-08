@@ -25,7 +25,6 @@ pub async fn connect(child: &mut tokio::process::Child, endpoint: std::path::Pat
 }
 
 pub async fn settled(client: &mut Client) -> proto::Status {
-    // Answered once the actor has taken every command sent before it.
     client.get_working_directory(proto::Empty {}).await.unwrap();
     let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
     loop {

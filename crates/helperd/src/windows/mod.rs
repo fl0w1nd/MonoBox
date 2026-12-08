@@ -122,8 +122,6 @@ pub fn ctrl_break(pid: u32) -> Result<(), String> {
     use windows_sys::Win32::Foundation::TRUE;
     use windows_sys::Win32::System::Console::{AttachConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent, SetConsoleCtrlHandler};
 
-    // SAFETY: these calls change only this short-lived process's console association and send
-    // the event to the process group identified by pid. No pointers are passed to handlers.
     unsafe {
         if FreeConsole() == 0 {
             return Err(format!("FreeConsole failed: {}", std::io::Error::last_os_error()));
@@ -141,8 +139,6 @@ pub fn ctrl_break(pid: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// The owner in the service command line `install` registers: the executable, quoted when its
-/// path has spaces, then the `service` arguments.
 pub fn service_owner(command_line: &str, dirs: &Dirs) -> Result<String, String> {
     let arguments = match command_line.strip_prefix('"') {
         Some(rest) => rest.split_once('"').map(|(_, rest)| rest),
@@ -169,7 +165,6 @@ pub async fn run(
     tracing::info!(executable_sha256, core_sha256, pid = std::process::id(), owner = args.user_sid, "helperd starting");
     let work_dir = helper_api::core_dir(&args.state_dir);
     std::fs::create_dir_all(&work_dir)?;
-    // Opened before the supervisor reports to it; an exit before serving is not an unclean one.
     let record = EventLog::open(args.state_dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
     let core = Supervisor::spawn(
         SingBox { binary: args.core.clone(), work_dir: work_dir.clone() },
@@ -178,8 +173,6 @@ pub async fn run(
         work_dir,
     );
     let (incoming, listener_failed) = pipe::incoming(&args.pipe, &args.user_sid)?;
-    // Once nothing can fail before serving, so only a process that died while serving leaves the
-    // record open.
     record.serving();
     let service = HelperService { core: core.clone(), proxy: None, executable_sha256, core_sha256, events: record.subscribe() };
     let server = tonic::transport::Server::builder().add_service(service.into_server()).serve_with_incoming(incoming);

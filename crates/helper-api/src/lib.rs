@@ -32,7 +32,7 @@ pub fn endpoint_exists(endpoint: &Path) -> bool {
     endpoint.exists()
 }
 
-/// A pipe whose instances are all busy still counts as existing.
+// WaitNamedPipeW reports ERROR_SEM_TIMEOUT when every pipe instance stays busy.
 #[cfg(windows)]
 pub fn endpoint_exists(endpoint: &Path) -> bool {
     use std::os::windows::ffi::OsStrExt;
@@ -51,15 +51,14 @@ pub fn executable_sha256(executable: &Path) -> std::io::Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// Pins the client to one transport connection so calls fail on drop instead of silently
-/// reconnecting to a different helperd process.
+// Tonic can invoke the connector again after the transport drops.
 pub async fn connect(endpoint: impl Into<PathBuf>) -> Result<HelperClient<Channel>, tonic::transport::Error> {
     let endpoint = endpoint.into();
-    let opened = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let attempted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let channel = Endpoint::from_static("http://helperd.invalid")
         .connect_with_connector(tower::service_fn(move |_: Uri| {
             let endpoint = endpoint.clone();
-            let first = !opened.swap(true, std::sync::atomic::Ordering::SeqCst);
+            let first = !attempted.swap(true, std::sync::atomic::Ordering::SeqCst);
             async move {
                 if !first {
                     return Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "helperd connection closed"));

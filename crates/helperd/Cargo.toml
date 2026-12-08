@@ -1,12 +1,9 @@
 [package]
 name = "helperd"
-# Fixed, not the workspace version: the version goes into the binary, and the GUI asks to update
-# an installed helper whose executable differs from the bundled one.
 version = "0.0.1"
 edition.workspace = true
 publish.workspace = true
 
-# Installed as "MonoBox Helper"; helperd stays the crate's (internal) name.
 [[bin]]
 name = "monobox-helper"
 path = "src/main.rs"

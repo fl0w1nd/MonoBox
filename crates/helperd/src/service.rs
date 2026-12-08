@@ -14,7 +14,6 @@ pub use helper_api::proto::helper_server::HelperServer;
 
 pub struct HelperService {
     pub core: Handle,
-    /// `None` on Windows, where the GUI owns the system proxy.
     pub proxy: Option<watch::Receiver<SettingState>>,
     pub executable_sha256: String,
     pub core_sha256: String,
@@ -55,7 +54,6 @@ impl Helper for HelperService {
 
     type OpenGuiSessionStream = Stream_<proto::Empty>;
 
-    /// Never yields; the session ends when the stream is dropped (the GUI hung up or died).
     async fn open_gui_session(&self, _: Request<proto::Empty>) -> Result<Response<Self::OpenGuiSessionStream>, Status> {
         let session = self.core.open_gui_session();
         tracing::info!("GUI session opened");
@@ -207,7 +205,6 @@ fn to_proto(status: &supervisor::Status) -> proto::Status {
             process_output_excerpt: e.process_output_excerpt.clone(),
         }),
         last_error: status.last_error.clone().unwrap_or_default(),
-        // The endpoint is `api`; input-only in `Overrides`.
         overrides: running.map(|r| proto::Overrides { api_port: 0, api_secret: String::new(), ..proto::Overrides::from(&r.overrides) }),
         failure_reason: status.failure_reason.map_or(proto::FailureReason::Unspecified, |reason| match reason {
             FailureReason::ConfigInvalid => proto::FailureReason::ConfigInvalid,

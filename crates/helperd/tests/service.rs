@@ -1,6 +1,3 @@
-//! The GUI control plane end to end: a client on the Unix socket, helperd's service, a real
-//! sing-box (skipped when `.cache/bin/sing-box` is missing), and an in-memory settings store.
-
 #![cfg(target_os = "macos")]
 
 mod common;
@@ -166,13 +163,11 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     let version = core_client::version(api.port as u16, &api.secret, Duration::from_secs(1)).await.unwrap();
     assert_eq!(version.version, status.core_version);
 
-    // What the core wrote while it started, for this process.
     let mut output = client.watch_startup_output(proto::Empty {}).await.unwrap().into_inner();
     let first = output.next().await.unwrap().unwrap();
     assert_eq!((first.invocation_id, first.reset), (status.invocation_id, true));
     assert!(first.lines.iter().any(|line| line.contains("sing-box started")), "{:?}", first.lines);
 
-    // The running config: the profile as sent, and what the core runs with the bound overrides.
     let config = client.get_running_config(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!((config.profile_id.as_str(), config.config_json), (PROFILE_ID, profile(own)));
     let runtime: serde_json::Value = serde_json::from_str(&config.runtime_json).unwrap();
@@ -232,7 +227,6 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     let mut recorded = client.watch_events(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!(recorded.next().await.unwrap().unwrap().items, []);
 
-    // A config that cannot be parsed fails the start, with the proxy restored.
     start(&mut client, proxy_on(profile(own), overrides.clone())).await;
     eventually("proxy applied for the last start", || store.http_port() == Some(preferred.into())).await;
     let failed = start(&mut client, proxy_on("{".into(), overrides.clone())).await;
@@ -266,7 +260,6 @@ async fn a_core_exit_is_recorded_once_acknowledged() {
     let overrides = proto::Overrides { proxy_port: proxy_port.into(), api_port: api_port.into(), ..Default::default() };
     let started = start(&mut client, proxy_on(profile(own), overrides)).await;
 
-    // SAFETY: plain kill(2) on the core this test started.
     unsafe { libc::kill(started.pid as i32, libc::SIGKILL) };
     let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
     while statuses.next().await.unwrap().unwrap().failure_reason() != proto::FailureReason::ExitedUnexpectedly {}
@@ -296,7 +289,6 @@ async fn a_failure_is_cleared_by_stop_core_or_the_gui_leaving() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("helperd.sock");
     let _core = serve(dir.path(), &socket, uid(), binary);
-    // The profile passes check, but cannot bind its inbound at startup.
     let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
     let profile = profile(occupied.local_addr().unwrap().port());
 
@@ -336,7 +328,6 @@ async fn other_users_are_turned_away() {
     let Some(binary) = binary() else { return };
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("helperd.sock");
-    // Pretend the helper belongs to someone else; this process's UID is then a stranger.
     serve(dir.path(), &socket, uid() + 1, binary);
     let result = async { helper_api::connect(&socket).await?.get_info(proto::Empty {}).await.map_err(Into::into) };
     let result: Result<_, Box<dyn std::error::Error>> = tokio::time::timeout(Duration::from_secs(5), result).await.unwrap();
