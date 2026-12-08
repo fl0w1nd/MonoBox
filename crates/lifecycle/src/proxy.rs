@@ -31,7 +31,6 @@ impl ProxySpec {
 impl Setting for Proxies {
     const ENTITY: &'static str = "Proxies";
     const LABEL: &'static str = "system proxy";
-    /// An endpoint is only meaningful with its enable flag.
     const GROUPS: &'static [&'static [&'static str]] = &[
         &["HTTPEnable", "HTTPProxy", "HTTPPort"],
         &["HTTPSEnable", "HTTPSProxy", "HTTPSPort"],
@@ -65,7 +64,7 @@ impl Setting for Proxies {
             exceptions.extend(missing.into_iter().map(|e| Value::from(e.as_str())));
             set("ExceptionsList", exceptions.into());
         }
-        // PAC and auto-discovery would take precedence over the manual proxy.
+        // macOS clients can prefer PAC or auto-discovery over a manual proxy.
         for key in ["ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable"] {
             if original.get(key).and_then(Value::as_i64) == Some(1) {
                 set(key, 0.into());
@@ -108,7 +107,6 @@ mod tests {
         ProxySpec::mixed(2080)
     }
 
-    /// Wi-Fi as macOS 27 leaves it untouched; Ethernet with leftovers from another client and PAC on.
     fn machine() -> FakeStore {
         FakeStore::with(&[
             ("wifi", "Wi-Fi", json!({"ExceptionsList": [""]})),

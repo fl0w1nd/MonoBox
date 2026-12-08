@@ -1,7 +1,3 @@
-//! Write-ahead journal for network settings: values are journaled as pending before writing and
-//! confirmed as applied after readback. Externally modified services are left alone while active
-//! and restored to their originals on restore.
-
 use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::marker::PhantomData;
@@ -19,12 +15,10 @@ pub type StoreError = Box<dyn std::error::Error + Send + Sync>;
 pub trait Setting: Send + 'static {
     const ENTITY: &'static str;
     const LABEL: &'static str;
-    /// Keys compared and restored atomically as a group.
     const GROUPS: &'static [&'static [&'static str]];
     type Spec: Clone + Debug + PartialEq + Serialize + DeserializeOwned + Send + 'static;
 
     fn apply(original: &Dict, spec: &Self::Spec) -> Dict;
-    /// Returns `original` with any proxy pointing at our own port disabled.
     fn restore_target(original: &Dict, spec: &Self::Spec) -> Dict;
     fn desired_settings(overrides: &Overrides) -> Self::Spec;
 }
@@ -90,9 +84,7 @@ pub struct JournalEntry {
     pub service_id: String,
     pub service_name: String,
     pub original: Dict,
-    /// What the last confirmed write put in place; the original before the first.
     pub applied: Dict,
-    /// Values written, or about to be, since the last confirmed write.
     pub pending: Vec<Dict>,
 }
 
@@ -146,8 +138,6 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
         self.store.read(T::ENTITY, id).map_err(Self::store_error)
     }
 
-    /// Keeps the original of any service left over from a failed restore, and retains the journal
-    /// even when no services exist so later ones are covered.
     pub fn enable(&mut self, spec: &T::Spec) -> Result<Vec<String>, EnableError> {
         let before_writing = |error| EnableError { error, rollback: None };
         let mut journal = self
@@ -162,7 +152,7 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
             let Some(current) = self.read(&entry.service_id).map_err(before_writing)? else {
                 continue;
             };
-            let value = value::<T>(entry, &current, spec);
+            let value = desired_value::<T>(entry, &current, spec);
             let dict = target::<T>(entry, &current, &value);
             changes.push((entry.service_id.clone(), value, dict));
         }
@@ -223,7 +213,7 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
                 foreign.insert(entry.service_id.clone());
                 continue;
             }
-            let value = value::<T>(entry, &current, spec);
+            let value = desired_value::<T>(entry, &current, spec);
             if entry.applied != value || !entry.pending.is_empty() {
                 let dict = target::<T>(entry, &current, &value);
                 changes.push((entry.service_id.clone(), value, dict));
@@ -249,8 +239,7 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
         Ok((applied, overwritten))
     }
 
-    /// Treats an unreadable journal as owning so restore still runs.
-    pub fn owning(&self) -> bool {
+    pub fn needs_restore(&self) -> bool {
         !matches!(self.journal.load(), Ok(None))
     }
 
@@ -274,8 +263,6 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
         self.commit(journal, changes)
     }
 
-    /// Restores every journaled service (even if modified externally); untouched groups keep their
-    /// current values. Services with a pending write are rewritten even if readback matches.
     pub fn restore(&mut self) -> Result<RestoreReport, Error> {
         let Some(mut journal) = self.journal.load().map_err(Self::journal_error)? else {
             return Ok(RestoreReport::default());
@@ -334,16 +321,14 @@ impl<T: Setting, S: SettingsStore, J: JournalStore<T::Spec>> Controller<T, S, J>
     }
 }
 
-/// The entry's value for `spec`. A group it changes that the entry does not touch yet starts from
-/// what `current` holds, so a group's original is what it held right before its first write.
-fn value<T: Setting>(entry: &mut JournalEntry, current: &Dict, spec: &T::Spec) -> Dict {
+fn desired_value<T: Setting>(entry: &mut JournalEntry, current: &Dict, spec: &T::Spec) -> Dict {
     let value = T::apply(&entry.original, spec);
     let touched: Vec<_> = touched::<T>(entry).collect();
-    let first: Vec<_> = T::GROUPS.iter().copied().filter(|keys| !touched.contains(keys) && group(&value, keys) != group(&entry.original, keys)).collect();
-    if first.is_empty() {
+    let newly_touched: Vec<_> = T::GROUPS.iter().copied().filter(|keys| !touched.contains(keys) && group(&value, keys) != group(&entry.original, keys)).collect();
+    if newly_touched.is_empty() {
         return value;
     }
-    rebase(entry, current, &first);
+    rebase(entry, current, &newly_touched);
     T::apply(&entry.original, spec)
 }
 
@@ -409,11 +394,8 @@ pub(crate) mod testing {
     pub struct FakeStore {
         pub services: BTreeMap<String, (String, Dict)>,
         pub fail_writes: bool,
-        /// Simulates settings that silently do not stick (e.g. a profile-managed service).
         pub ignore_writes_to: Option<String>,
-        /// The next write commits, then this and every later write fails (process died).
         pub die_after_next_write: bool,
-        /// Writes stop with a failure after this service.
         pub fail_after_writing: Option<String>,
         pub writes: usize,
     }
@@ -475,7 +457,6 @@ pub(crate) mod testing {
 
     impl<Spec: Clone + Serialize + DeserializeOwned> JournalStore<Spec> for &mut MemJournal<Spec> {
         fn load(&self) -> Result<Option<Journal<Spec>>, StoreError> {
-            // Round-trip through JSON like the file store does.
             Ok(self.0.as_ref().map(|j| serde_json::from_str(&serde_json::to_string(j).unwrap()).unwrap()))
         }
         fn save(&mut self, journal: &Journal<Spec>) -> Result<(), StoreError> {
@@ -504,7 +485,6 @@ mod tests {
 
     type Proxy<'a> = Controller<Proxies, &'a mut FakeStore, &'a mut MemJournal<ProxySpec>>;
 
-    /// Wi-Fi as macOS 27 leaves it untouched; Ethernet with leftovers from another client and PAC on.
     fn machine() -> FakeStore {
         FakeStore::with(&[
             ("wifi", "Wi-Fi", json!({"ExceptionsList": [""]})),
@@ -531,13 +511,11 @@ mod tests {
         let report = proxy.restore().unwrap();
         assert_eq!(report.restored, ["Ethernet", "Wi-Fi"]);
         assert!(journal.0.is_none());
-        // Keys we added (HTTPSProxy, SOCKSPort, ...) are removed again, not left behind as "off".
         assert_eq!((store.dict("wifi"), store.dict("eth")), before);
     }
 
     #[test]
     fn journal_is_written_before_the_settings() {
-        // The commit lands, then helperd "dies" before it can confirm or roll back.
         let mut store = machine();
         let before = (store.dict("wifi"), store.dict("eth"));
         store.die_after_next_write = true;
@@ -546,7 +524,6 @@ mod tests {
         assert_eq!(store.dict("eth")["HTTPPort"], 2080, "settings were changed");
         assert!(journal.0.is_some(), "and the originals are on disk");
 
-        // Next helperd start: recovery puts everything back from the journal.
         store.fail_writes = false;
         store.die_after_next_write = false;
         Proxy::new(&mut store, &mut journal).restore().unwrap();
@@ -558,7 +535,6 @@ mod tests {
         let mut store = machine();
         let before = store.dict("eth");
         let mut journal = MemJournal::default();
-        // Prepare the journal as enable() would, then "crash" before writing the settings.
         let entries = ["wifi", "eth"]
             .iter()
             .map(|id| {
@@ -588,7 +564,6 @@ mod tests {
         let originals = (store.dict("wifi"), store.dict("eth"));
         let mut journal = MemJournal::default();
         Proxy::new(&mut store, &mut journal).enable(&spec()).unwrap();
-        // Another client takes over SOCKS on Wi-Fi and turns PAC on, a group never written.
         store.set("wifi", "SOCKSProxy", "10.0.0.1".into());
         store.set("wifi", "ProxyAutoConfigEnable", json!(1));
         let changed = store.dict("wifi");
@@ -614,7 +589,6 @@ mod tests {
         let originals = (store.dict("wifi"), store.dict("eth"));
         let mut journal = MemJournal::default();
         Proxy::new(&mut store, &mut journal).enable(&spec()).unwrap();
-        // Wi-Fi's proxies turned off; Ethernet put back as it was.
         for key in ["HTTPEnable", "HTTPSEnable", "SOCKSEnable"] {
             store.set("wifi", key, json!(0));
         }
@@ -634,7 +608,6 @@ mod tests {
             let originals = (store.dict("wifi"), store.dict("eth"));
             let mut journal = MemJournal::default();
             Proxy::new(&mut store, &mut journal).enable(&spec()).unwrap();
-            // Cut short after Ethernet, or written whole but failing to take effect.
             if cut_short {
                 store.fail_after_writing = Some("eth".into());
             } else {
@@ -662,7 +635,6 @@ mod tests {
         let original = store.dict("eth");
         let mut journal = MemJournal::default();
         Proxy::new(&mut store, &mut journal).enable(&spec()).unwrap();
-        // A restore writes Ethernet and is cut short; the user then edits Ethernet.
         store.fail_after_writing = Some("eth".into());
         assert!(Proxy::new(&mut store, &mut journal).restore().is_err());
         store.fail_after_writing = None;
@@ -682,7 +654,6 @@ mod tests {
             let originals = (store.dict("wifi"), store.dict("eth"));
             let mut journal = MemJournal::default();
             Proxy::new(&mut store, &mut journal).enable(&spec()).unwrap();
-            // helperd dies with the new port journaled as pending, before or after writing it.
             if written {
                 store.die_after_next_write = true;
             } else {
@@ -868,7 +839,6 @@ mod tests {
         let mut store = machine();
         let mut journal = MemJournal::default();
         Proxy::new(&mut store, &mut journal).enable(&spec()).unwrap();
-        // Committed, then applying the changes failed: the value reads back, but is not confirmed.
         store.die_after_next_write = true;
         let next = ProxySpec::mixed(2081);
         assert!(Proxy::new(&mut store, &mut journal).reconcile(&next).is_err());

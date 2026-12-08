@@ -32,8 +32,7 @@ pub struct DnsConfigurationController<R> {
 struct Inner<R> {
     resolver: R,
     set_for: Option<u64>,
-    /// Highest invocation ID of a process that went down; never set for again.
-    stopped: Option<u64>,
+    stopped_through: Option<u64>,
     apply_error: Option<String>,
     restore_error: Option<String>,
     record: EventLog,
@@ -41,7 +40,7 @@ struct Inner<R> {
 
 impl<R: DefaultResolver> DnsConfigurationController<R> {
     pub fn new(resolver: R, record: EventLog) -> Self {
-        Self { inner: Arc::new(Mutex::new(Inner { resolver, set_for: None, stopped: None, apply_error: None, restore_error: None, record })) }
+        Self { inner: Arc::new(Mutex::new(Inner { resolver, set_for: None, stopped_through: None, apply_error: None, restore_error: None, record })) }
     }
 
     pub fn hooks(&self) -> DnsHooks<R> {
@@ -71,15 +70,13 @@ impl<R: DefaultResolver> DnsConfigurationController<R> {
 impl<R: DefaultResolver> Inner<R> {
     fn reconcile(&mut self, status: &Status) {
         let invocation_id = status.invocation_id;
-        let live = !self.stopped.is_some_and(|stopped| invocation_id <= stopped);
+        let live = !self.stopped_through.is_some_and(|stopped| invocation_id <= stopped);
         let tun = status.running.as_ref().and_then(|r| r.tun.as_ref()).filter(|tun| live && tun.dns_mode != DnsMode::Disabled && !tun.dns_address.is_empty());
         match tun {
             Some(tun) if self.set_for != Some(invocation_id) => match self.resolver.set(&tun.dns_address) {
                 Ok(()) => {
                     self.set_for = Some(invocation_id);
                     self.apply_error = None;
-                    // The one key now holds this invocation's servers, whatever an earlier
-                    // removal left.
                     self.restore_error = None;
                 }
                 Err(error) => {
@@ -93,14 +90,13 @@ impl<R: DefaultResolver> Inner<R> {
                 self.remove_stale();
             }
         }
-        self.sync();
+        self.publish_events();
     }
 
     fn remove_stale(&mut self) -> Option<String> {
         let error = match self.set_for {
-            Some(set_for) if self.stopped.is_some_and(|stopped| set_for <= stopped) => {
-                // Publish the apply change before removing the resolver.
-                self.sync();
+            Some(set_for) if self.stopped_through.is_some_and(|stopped| set_for <= stopped) => {
+                self.publish_events();
                 let error = self.resolver.remove().err();
                 if error.is_none() {
                     self.set_for = None;
@@ -110,11 +106,11 @@ impl<R: DefaultResolver> Inner<R> {
             }
             _ => None,
         };
-        self.sync();
+        self.publish_events();
         error
     }
 
-    fn sync(&self) {
+    fn publish_events(&self) {
         self.record.set(EventKind::SystemDnsFailed(Operation::Apply), self.apply_error.clone().map(Condition::error));
         self.record.set(EventKind::SystemDnsFailed(Operation::Restore), self.restore_error.clone().map(Condition::error));
     }
@@ -127,7 +123,7 @@ pub struct DnsHooks<R> {
 impl<R: DefaultResolver> Hooks for DnsHooks<R> {
     fn core_going_down(&mut self, _: DownReason, invocation_id: u64) -> Vec<NotRestored> {
         let mut inner = self.inner.lock().unwrap();
-        inner.stopped = inner.stopped.max(Some(invocation_id));
+        inner.stopped_through = inner.stopped_through.max(Some(invocation_id));
         inner.apply_error = None;
         inner.remove_stale().map(|error| NotRestored { setting: SystemSetting::SystemDns, error }).into_iter().collect()
     }

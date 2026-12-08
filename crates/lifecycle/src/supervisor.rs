@@ -31,23 +31,18 @@ pub struct ApiEndpoint {
 
 pub trait CoreLauncher: Send + Sync + 'static {
     type Process: CoreProcess;
-    /// Must not resolve after `stop` fires until the check process has exited.
     fn check(&self, runtime_config: &str, stop: oneshot::Receiver<()>) -> impl Future<Output = Result<(), String>> + Send;
-    /// The process writes its output to `output` until the supervisor closes it on readiness.
     fn spawn(&self, runtime_config: &str, output: OutputSink) -> impl Future<Output = Result<Self::Process, String>> + Send;
     fn probe(&self, endpoint: &ApiEndpoint) -> impl Future<Output = Result<String, String>> + Send;
 }
 
 pub trait CoreProcess: Send + 'static {
     fn pid(&self) -> u32;
-    /// Resolves when the process has exited and been reaped. Must be cancel-safe.
     fn wait(&mut self) -> impl Future<Output = ExitInfo> + Send;
     fn terminate(&mut self);
     fn kill(&mut self);
 }
 
-/// Called before a planned stop and after an unexpected exit, so system settings can be restored
-/// while the proxy port is still served when possible.
 pub trait Hooks: Send + 'static {
     fn core_going_down(&mut self, reason: DownReason, invocation_id: u64) -> Vec<NotRestored>;
 
@@ -90,7 +85,6 @@ pub enum DownReason {
 #[derive(Debug, Clone)]
 pub struct Policy {
     pub probe_interval: Duration,
-    /// SIGTERM → SIGKILL. sing-box's own close watchdog is 10 s.
     pub stop_timeout: Duration,
 }
 
@@ -98,6 +92,7 @@ impl Default for Policy {
     fn default() -> Self {
         Self {
             probe_interval: Duration::from_millis(200),
+            // sing-box's shutdown watchdog fires after 10 seconds.
             stop_timeout: Duration::from_secs(12),
         }
     }
@@ -154,7 +149,6 @@ pub struct RunningCore {
     pub endpoint: ApiEndpoint,
     pub core_version: String,
     pub pid: u32,
-    /// Unix ms; the core's log `elapsed` counts from shortly after.
     pub spawn_time_ms: i64,
     pub overrides: Overrides,
     pub tun: Option<TunFacts>,
@@ -244,12 +238,11 @@ pub struct Handle {
     sessions: Arc<watch::Sender<Sessions>>,
 }
 
-/// `ended` counts the times the last open session closed, so a close followed at once by another
-/// session opening is not missed.
 #[derive(Debug, Clone, Copy, Default)]
 struct Sessions {
     open: usize,
-    ended: u64,
+    // A watch receiver can miss the zero-session snapshot if another session opens before it reads.
+    empty_transitions: u64,
 }
 
 pub struct GuiSession {
@@ -261,7 +254,7 @@ impl Drop for GuiSession {
         self.sessions.send_modify(|s| {
             s.open -= 1;
             if s.open == 0 {
-                s.ended += 1;
+                s.empty_transitions += 1;
             }
         });
     }
@@ -341,7 +334,7 @@ pub struct Supervisor<L: CoreLauncher, H> {
     policy: Policy,
     next: Option<Next>,
     sessions: watch::Receiver<Sessions>,
-    sessions_ended: u64,
+    seen_empty_transitions: u64,
     work_dir: std::path::PathBuf,
     rx: mpsc::Receiver<Command>,
     status: watch::Sender<Status>,
@@ -380,7 +373,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             policy,
             next: None,
             sessions: sessions_rx,
-            sessions_ended: 0,
+            seen_empty_transitions: 0,
             work_dir,
             rx,
             status,
@@ -425,12 +418,11 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
     fn take(&mut self, input: Input) {
         match input {
             Input::Command(Some(command)) => self.handle(command),
-            // Every handle dropped: helperd is exiting.
             Input::Command(None) => self.close(None),
             Input::SessionsChanged => {
-                let ended = self.sessions.borrow_and_update().ended;
-                if ended != self.sessions_ended {
-                    self.sessions_ended = ended;
+                let empty_transitions = self.sessions.borrow_and_update().empty_transitions;
+                if empty_transitions != self.seen_empty_transitions {
+                    self.seen_empty_transitions = empty_transitions;
                     tracing::info!("no GUI session left, stopping the core");
                     self.reset_failed();
                     self.next = Some(Next::Stop);
@@ -442,7 +434,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
     fn handle(&mut self, command: Command) {
         match command {
             Command::Start(request) => {
-                // The session closed after the request was accepted.
                 if self.sessions.borrow().open == 0 {
                     tracing::info!("no GUI session, not starting the core");
                     return;
@@ -479,7 +470,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         }
     }
 
-    /// A start or stop taken is acted on before the next command, so `next` is empty here.
     fn has_core(&self) -> bool {
         self.running.is_some() || self.starting
     }
@@ -505,10 +495,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 }
             }
         }
-        // Closing: the core stops next, and the state follows from that.
         if !self.closing {
-            // A StopCore with no core to stop runs the hooks again, so what they failed to put
-            // back for the last core is tried again.
             if !self.stop_core_replies.is_empty() && !self.down_since_stop_core {
                 self.down(DownReason::Stop);
             }
@@ -568,8 +555,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         self.superseded()
     }
 
-    /// Why a start that ends unfinished takes the core down: no spawn follows it, so the system
-    /// settings are restored even when another start comes next.
     fn interruption(&self) -> DownReason {
         if self.closing { DownReason::Shutdown } else { DownReason::Stop }
     }
@@ -579,14 +564,10 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         let runtime = match self.prepare(&run, tun) {
             Ok(runtime) => runtime,
             Err(error) => {
-                // No process is created, so the failure keeps the previous invocation ID; the
-                // previous process's output does not describe it.
                 self.startup_output.send_replace(StartupOutput::default());
                 return self.fail_start(error, None).await;
             }
         };
-        // Trying a start acknowledges an earlier failure: a start a command ends settles to the
-        // running core or `Stopped`.
         self.failed = false;
         self.set(|s| {
             s.state = CoreState::CheckingConfig;
@@ -616,8 +597,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 }
             };
             let Some(checked) = checked else {
-                // The check's process is gone before the next command runs; the running core, if
-                // any, is untouched.
                 let _ = stop.send(());
                 let _ = check.await;
                 return Outcome::Interrupted;
@@ -637,7 +616,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 s.last_exit = exit;
             });
         }
-        // What happened while the old core stopped, in the order `input` takes it.
         while !self.superseded() {
             if self.sessions.has_changed().unwrap_or(false) {
                 self.take(Input::SessionsChanged);
@@ -651,7 +629,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         }
         if self.superseded() {
             if replaced {
-                // The old core went down as replaced; no spawn follows it now.
                 self.down(self.interruption());
             }
             return Outcome::Interrupted;
@@ -662,7 +639,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
     fn prepare(&self, run: &Run, tun: bool) -> Result<Prepared, Failure> {
         let config = Config::parse(&run.config_json).map_err(|e| Failure::Config(e.to_string()))?;
         let preferred = &run.overrides;
-        // The core being replaced holds its ports, and gives them up before the new one binds.
         let replaced = self.status.borrow().running.as_ref().map(|r| r.overrides.clone());
         let held = |port: u16| {
             let o = replaced.as_ref()?;
@@ -683,7 +659,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         let output = rewrite::apply(config, &Context { overrides: &overrides, tun });
         let report = output.report;
         let endpoint = ApiEndpoint { port: overrides.api.port, secret: overrides.api.secret.clone(), web_dashboard: report.facts.web_dashboard };
-        // The core does not start (or panics) answering DNS with no address to answer on.
         if report.facts.tun.as_ref().is_some_and(|tun| tun.dns_mode != DnsMode::Disabled && tun.dns_address.is_empty()) {
             return Err(Failure::Config("the tun inbound's addresses leave no DNS address".into()));
         }
@@ -709,9 +684,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         };
         let (pid, spawn_time_ms) = (process.pid(), crate::events::now());
 
-        // No deadline: a first start downloads remote rule-sets and providers before the API listens,
-        // and nothing is taken over before readiness, so the wait ends only by exit or a command.
-        // One probe-and-retry run for the whole wait: commands handled in between do not restart it.
+        // sing-box can download remote rule-sets and providers before its API starts listening.
         let ready = {
             let (launcher, endpoint, interval) = (Arc::clone(&self.launcher), runtime.endpoint.clone(), self.policy.probe_interval);
             async move {
@@ -729,7 +702,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 biased;
                 input = input(&mut self.rx, &mut self.sessions) => if self.interrupts(input) {
                     self.down(self.interruption());
-                    // Never ready, so no running core is published with it.
                     self.set(|s| s.state = CoreState::Stopping);
                     terminate(&mut process, self.policy.stop_timeout).await;
                     return Outcome::Interrupted;
@@ -742,7 +714,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 version = &mut ready => break version,
             }
         };
-        output.close();
+        output.stop_recording();
 
         let (profile_id, config_json, runtime_json) = (run.profile_id.clone(), Arc::from(run.config_json.as_str()), Arc::from(runtime.config));
         self.running = Some(process);
@@ -759,7 +731,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 config_json,
                 runtime_json,
             });
-            // The replaced core's exit.
             s.last_exit = None;
         });
         Outcome::Running
@@ -836,7 +807,6 @@ struct Prepared {
     overrides: Overrides,
 }
 
-/// A session ending is taken before commands: it happened before any command a new session sends.
 async fn input(rx: &mut mpsc::Receiver<Command>, sessions: &mut watch::Receiver<Sessions>) -> Input {
     tokio::select! {
         biased;
@@ -900,8 +870,7 @@ fn unavailable_ports(wanted: &[(PortKind, u16, bool)], mut taken: Vec<u16>, free
     unavailable
 }
 
-/// With `lan`, probes both wildcard and each interface address because a specific-address listener
-/// can coexist with wildcard. Skips the address `held` by the replaced core (released before bind).
+// A wildcard bind can succeed while a specific address on the same port is in use.
 fn port_is_free(port: u16, lan: bool, held: Option<bool>, interfaces: &[Ipv4Addr]) -> bool {
     let mut addresses = if lan { [&[Ipv4Addr::UNSPECIFIED][..], interfaces].concat() } else { vec![Ipv4Addr::LOCALHOST] };
     if let Some(held_lan) = held {
@@ -940,7 +909,6 @@ fn dir_size(dir: &std::path::Path) -> std::io::Result<u64> {
     let mut size = 0;
     for entry in entries {
         let entry = entry?;
-        // Not following links: only what is in the directory itself counts.
         size += if entry.file_type()?.is_dir() { dir_size(&entry.path())? } else { entry.metadata()?.len() };
     }
     Ok(size)
@@ -954,7 +922,6 @@ fn empty_dir(dir: &std::path::Path) -> std::io::Result<()> {
     };
     for entry in entries {
         let entry = entry?;
-        // A link goes, not what it points at.
         if entry.file_type()?.is_dir() { std::fs::remove_dir_all(entry.path())? } else { std::fs::remove_file(entry.path())? }
     }
     Ok(())
@@ -981,33 +948,28 @@ mod tests {
         assert!(port_is_free(port, true, None, LOOPBACK));
         let _other = listening(Ipv4Addr::LOCALHOST, port);
         assert!(!port_is_free(port, false, None, LOOPBACK));
-        // Every interface could share the port with the listener on 127.0.0.1.
         assert!(!port_is_free(port, true, None, LOOPBACK));
     }
 
     #[test]
     fn an_interface_address_gone_since_it_was_listed_is_not_tried() {
-        // 192.0.2.0/24 is reserved for documentation (RFC 5737); no interface has it.
+        // RFC 5737 reserves 192.0.2.0/24 for documentation.
         assert!(port_is_free(free_port(), true, None, &[Ipv4Addr::LOCALHOST, Ipv4Addr::new(192, 0, 2, 1)]));
     }
 
     #[test]
     fn the_replaced_cores_own_address_is_the_only_one_not_tried() {
-        // The replaced core on 127.0.0.1: every interface can be bound beside it.
         let port = free_port();
         let _core = listening(Ipv4Addr::LOCALHOST, port);
         assert!(port_is_free(port, false, Some(false), LOOPBACK));
         assert!(port_is_free(port, true, Some(false), LOOPBACK));
-        // Something else on every interface is found.
         let _other = listening(Ipv4Addr::UNSPECIFIED, port);
         assert!(!port_is_free(port, true, Some(false), LOOPBACK));
 
-        // The replaced core on every interface: 127.0.0.1 can be bound beside it.
         let port = free_port();
         let _core = listening(Ipv4Addr::UNSPECIFIED, port);
         assert!(port_is_free(port, false, Some(true), LOOPBACK));
         assert!(port_is_free(port, true, Some(true), LOOPBACK));
-        // Something else on 127.0.0.1 is found.
         let _other = listening(Ipv4Addr::LOCALHOST, port);
         assert!(!port_is_free(port, false, Some(true), LOOPBACK));
     }

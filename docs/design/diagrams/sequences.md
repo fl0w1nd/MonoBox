@@ -30,7 +30,7 @@ sequenceDiagram
   G->>S: StartCore(配置)
   S-->>G: StartCore 返回
   S->>C: sing-box check（CheckingConfig，对账不动）
-  S->>P: hook Replace(g)：设置保留，g 记为 dead
+  S->>P: hook Replace(g)：设置保留，记下 g 已停止
   S->>D: hook Replace(g)：删除 resolver
   S->>C: 终止旧进程（Replacing），spawn（g+1）
   C-->>S: GetVersion 成功

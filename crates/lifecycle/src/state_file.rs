@@ -1,6 +1,3 @@
-//! Atomic JSON files (temp, fsync, rename, fsync-dir; `MOVEFILE_WRITE_THROUGH` on Windows
-//! where directories cannot be synced).
-
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::marker::PhantomData;
@@ -13,11 +10,9 @@ use crate::service_settings::{JOURNAL_VERSION, Journal, JournalStore, StoreError
 
 #[derive(Debug, thiserror::Error)]
 pub enum SaveError {
-    /// The file as it was. `path` is the file that failed.
     #[error("{}: {error}", path.display())]
     Unchanged { path: PathBuf, error: io::Error },
-    /// The new content, or no file after a removal; syncing `path`, its directory, failed, so a
-    /// crash may bring back the old.
+    // A crash can undo the rename or removal until the parent directory is synced.
     #[error("{} not synced: {error}", path.display())]
     Unsynced { path: PathBuf, error: io::Error },
 }
@@ -92,6 +87,7 @@ fn sync_dir(path: &Path) -> Result<(), SaveError> {
 
 #[cfg(windows)]
 fn sync_dir(_: &Path) -> Result<(), SaveError> {
+    // Win32 does not document support for flushing directory handles with FlushFileBuffers.
     Ok(())
 }
 
@@ -123,12 +119,9 @@ impl<Spec: Serialize + DeserializeOwned> JournalStore<Spec> for JsonFile<Journal
         }
         Ok(journal)
     }
-    /// Both failures are errors: a journal must be on disk before the settings it covers change.
     fn save(&mut self, journal: &Journal<Spec>) -> Result<(), StoreError> {
         Ok(JsonFile::save(self, journal)?)
     }
-    /// A removal that is not synced is done: a journal a crash brings back is restored again, to
-    /// the originals already in place.
     fn clear(&mut self) -> Result<(), StoreError> {
         match JsonFile::remove(self) {
             Err(error @ SaveError::Unsynced { .. }) => {
@@ -168,8 +161,6 @@ mod tests {
         assert_eq!(fs::metadata(&file.path).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
-    /// Makes `dir` writable but not readable until dropped, so a rename in it succeeds and syncing
-    /// it fails; `None` where that does not hold (root).
     #[cfg(unix)]
     struct Unreadable(PathBuf);
 
@@ -199,7 +190,6 @@ mod tests {
         let file = JsonFile::<u8>::new(dir.path().join("state.json"));
         file.save(&1).unwrap();
 
-        // Not writable: the temporary file cannot be made.
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
         let unchanged = file.save(&2);
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
@@ -227,11 +217,9 @@ mod tests {
         let spec = ProxySpec::mixed(2080);
         let Some(guard) = Unreadable::dir(dir.path()) else { return };
         assert!(matches!(Controller::<Proxies, _, _>::new(&mut store, JsonFile::new(&path)).enable(&spec), Err(EnableError { error: Error::Journal { .. }, rollback: Some(Ok(_)) })));
-        // The failed enable restored: nothing was written, and its removal of the journal counts.
         assert_eq!((store.writes, store.dict("wifi")), (0, json!({})));
         assert!(!path.exists());
 
-        // A restore journals the originals before writing them: not synced, nothing is written.
         drop(guard);
         Controller::<Proxies, _, _>::new(&mut store, JsonFile::new(&path)).enable(&spec).unwrap();
         let taken = store.dict("wifi");
@@ -243,7 +231,6 @@ mod tests {
         assert_eq!(store.dict("wifi"), json!({}));
         assert!(!path.exists());
 
-        // Back at the originals already, a restore only removes the journal; not synced, it is done.
         Controller::<Proxies, _, _>::new(&mut store, JsonFile::new(&path)).enable(&spec).unwrap();
         store.services.get_mut("wifi").unwrap().1.clear();
         let guard = Unreadable::dir(dir.path()).unwrap();
@@ -280,7 +267,7 @@ mod tests {
             let settings = store.dict("wifi");
             let writes = store.writes;
             let mut controller = Controller::<Proxies, _, _>::new(&mut store, file);
-            assert!(controller.owning());
+            assert!(controller.needs_restore());
             assert!(matches!(controller.enable(&spec), Err(EnableError { error: Error::Journal { .. }, rollback: None })));
             assert!(matches!(controller.reconcile(&spec), Err(Error::Journal { .. })));
             assert!(matches!(controller.restore(), Err(Error::Journal { .. })));

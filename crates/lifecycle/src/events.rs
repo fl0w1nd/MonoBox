@@ -29,7 +29,6 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    /// Entries ending sooner are dropped as transient; apply/restore failures are always kept.
     pub fn grace(self) -> Duration {
         match self {
             Self::SystemProxyOverwritten | Self::SystemProxyFailed(Operation::Keep) | Self::SystemDnsFailed(Operation::Keep) => Duration::from_secs(10),
@@ -96,8 +95,6 @@ struct Inner {
 }
 
 impl EventLog {
-    /// Ends entries left open by a previous process; exits before [`serving`](Self::serving) do
-    /// not count as unclean.
     pub fn open(path: impl Into<PathBuf>, unclean_exit: Option<EventKind>) -> Self {
         Self::open_at(path, unclean_exit, now())
     }
@@ -188,7 +185,6 @@ impl Inner {
     fn push(&mut self, kind: EventKind, start_time_ms: i64, end_time_ms: Option<i64>, condition: Condition) {
         let Condition { detail, services, process_output_excerpt } = condition;
         self.saved.entries.insert(0, Event { kind, start_time_ms, end_time_ms, detail, services, process_output_excerpt });
-        // Open entries stay whatever their age; the ones that ended first go.
         while self.saved.entries.len() > MAX_ENTRIES {
             let first_ended = self.saved.entries.iter().enumerate().filter_map(|(index, entry)| Some((entry.end_time_ms?, index))).min();
             let Some((_, index)) = first_ended else { break };
@@ -219,8 +215,6 @@ pub fn core_exited_unexpectedly(status: &Status) -> Option<Condition> {
     })
 }
 
-/// Records the core's exits from every status the supervisor publishes, in order, so one
-/// acknowledged right away is not missed.
 impl Hooks for EventLog {
     fn core_going_down(&mut self, _: DownReason, _: u64) -> Vec<NotRestored> {
         Vec::new()
@@ -372,7 +366,6 @@ mod tests {
             record.set_at(EventKind::CoreExitedUnexpectedly, None, 15 + i * 10);
         }
         record.set_at(EventKind::SystemProxyOverwritten, None, 60_000);
-        // It ended last, so a newer entry pushes out an older ending instead.
         record.set_at(EventKind::CoreExitedUnexpectedly, condition("next"), 70_000);
         record.set_at(EventKind::CoreExitedUnexpectedly, None, 80_000);
         let entries = record.subscribe().borrow().clone();

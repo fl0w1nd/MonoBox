@@ -6,17 +6,13 @@ use tokio::sync::watch;
 
 pub const KEPT_LINES: usize = 1000;
 
-/// What the latest core process wrote from its creation until its API answered.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StartupOutput {
     pub invocation_id: u64,
-    /// The last `KEPT_LINES` lines.
     pub lines: VecDeque<String>,
-    /// Every line written, including those no longer kept.
-    pub written: u64,
+    pub lines_written: u64,
 }
 
-/// Where one process writes its output; lines written after `close` are not recorded.
 #[derive(Clone)]
 pub struct OutputSink {
     output: watch::Sender<StartupOutput>,
@@ -30,7 +26,6 @@ impl OutputSink {
         Self { output: output.clone(), invocation_id, open: Arc::new(AtomicBool::new(true)) }
     }
 
-    /// A sink that records nothing, for launching outside a supervisor.
     pub fn discard() -> Self {
         Self { output: watch::channel(StartupOutput::default()).0, invocation_id: 0, open: Arc::new(AtomicBool::new(false)) }
     }
@@ -47,18 +42,16 @@ impl OutputSink {
                 output.lines.pop_front();
             }
             output.lines.push_back(line.to_owned());
-            output.written += 1;
+            output.lines_written += 1;
             true
         });
     }
 
-    pub(crate) fn close(&self) {
+    pub(crate) fn stop_recording(&self) {
         self.open.store(false, Ordering::Release);
     }
 }
 
-/// Turns successive snapshots into what a subscriber has not seen: `(reset, lines)`, where
-/// `reset` replaces everything before (another process, or lines dropped before they were sent).
 #[derive(Default)]
 pub struct Delta {
     seen: Option<(u64, u64)>,
@@ -66,12 +59,12 @@ pub struct Delta {
 
 impl Delta {
     pub fn next(&mut self, output: &StartupOutput) -> Option<(bool, Vec<String>)> {
-        let first_kept = output.written - output.lines.len() as u64;
+        let first_kept = output.lines_written - output.lines.len() as u64;
         let (reset, from) = match self.seen {
             Some((invocation_id, sent)) if invocation_id == output.invocation_id && sent >= first_kept => (false, sent),
             _ => (true, first_kept),
         };
-        self.seen = Some((output.invocation_id, output.written));
+        self.seen = Some((output.invocation_id, output.lines_written));
         let lines: Vec<String> = output.lines.iter().skip((from - first_kept) as usize).cloned().collect();
         (reset || !lines.is_empty()).then_some((reset, lines))
     }
@@ -94,10 +87,10 @@ mod tests {
         let second = OutputSink::start(&tx, 2);
         first.write("late");
         second.write("b");
-        second.close();
+        second.stop_recording();
         second.write("after ready");
         let output = tx.borrow().clone();
-        assert_eq!((output.invocation_id, Vec::from(output.lines), output.written), (2, vec!["b".to_owned()], 1));
+        assert_eq!((output.invocation_id, Vec::from(output.lines), output.lines_written), (2, vec!["b".to_owned()], 1));
     }
 
     #[test]
@@ -105,7 +98,7 @@ mod tests {
         let (tx, sink) = sink(1);
         (0..KEPT_LINES + 5).for_each(|i| sink.write(&i.to_string()));
         let output = tx.borrow().clone();
-        assert_eq!((output.lines.len(), output.written), (KEPT_LINES, KEPT_LINES as u64 + 5));
+        assert_eq!((output.lines.len(), output.lines_written), (KEPT_LINES, KEPT_LINES as u64 + 5));
         assert_eq!(output.lines.front().unwrap(), "5");
     }
 
@@ -121,7 +114,6 @@ mod tests {
         sink.write("c");
         assert_eq!(delta.next(&tx.borrow()), Some((false, vec!["c".into()])));
 
-        // Dropped before being sent: everything kept again.
         (0..=KEPT_LINES).for_each(|i| sink.write(&i.to_string()));
         let (reset, lines) = delta.next(&tx.borrow()).unwrap();
         assert!(reset);

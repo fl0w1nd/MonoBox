@@ -1,10 +1,3 @@
-//! Supervisor behavior against a fake sing-box. A config picks the fake's behavior through the
-//! tag of its first outbound: "ok", "bad-check", "slow-check" (checks for 60 s), "dies-on-start",
-//! "fails-to-spawn" (cannot be executed), "never-ready", "slow-ready" (answers 2 s after
-//! spawning), "slow-probe" (each probe takes 200 ms), "gated" (answers once the test opens the
-//! gate), "ignores-sigterm", "stuck-starting" (never ready and ignores SIGTERM), "no-tun" (dies on
-//! start with a tun inbound).
-
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, TcpListener};
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -222,14 +215,12 @@ impl Downs {
     }
 }
 
+// The starting port is below the default ephemeral ranges used by port 0 binds.
 static NEXT_PORT: AtomicU16 = AtomicU16::new(20000);
 
 const PORT_BLOCK: u16 = 4;
 
 thread_local! {
-    /// Each test's own block, since two probes of one port at once fail each other and a suggestion
-    /// probes the ports above an unavailable one. Free when taken, and below every system's
-    /// ephemeral range so no listener a test opens on port 0 gets them; the fake core binds nothing.
     static PORTS: (u16, u16) = own_ports();
 }
 
@@ -311,7 +302,6 @@ impl Harness {
     async fn stop(&self) -> Status {
         self.handle.stop_core().await.unwrap().status
     }
-    /// Once everything sent before is taken.
     async fn settled(&self) -> Status {
         self.handle.work_dir_size().await.unwrap();
         self.wait_state(|s| matches!(s, CoreState::Running | CoreState::Stopped | CoreState::Failed)).await
@@ -379,7 +369,6 @@ async fn the_running_core_carries_the_config_it_was_started_from_and_runs() {
     assert_eq!(&*core(&running).runtime_json, h.fake.runtime_config_of(core(&running).pid));
     assert!(core(&running).endpoint.web_dashboard);
 
-    // A replacement under check leaves the running process, and its configs, in the status.
     h.handle.start_core(proxy(run("slow-check"))).await.unwrap();
     let checking = h.wait_state(|s| *s == CoreState::CheckingConfig).await;
     assert_eq!(core(&checking).config_json, core(&running).config_json);
@@ -480,7 +469,6 @@ async fn a_replacement_that_fails_to_start_is_fatal() {
     assert!(!h.fake.live(core(&running).pid));
     assert_eq!(h.downs.take(), [DownReason::Replace, DownReason::Exited]);
 
-    // Nothing to run at all is the same failure.
     let running = h.start(proxy(run("ok"))).await;
     let status = h.start(proxy(run("fails-to-spawn"))).await;
     assert_eq!((status.state, &status.running), (CoreState::Failed, &None));
@@ -621,7 +609,6 @@ async fn a_retry_that_fails_again_publishes_its_own_failure() {
     assert!(status.last_error.unwrap().contains("address already in use"));
     assert!(status.last_exit.unwrap().process_output_excerpt.contains("bind"));
 
-    // A config that cannot be prepared fails before the check, and still replaces the last exit.
     let status = h.start(proxy(with("{".into(), prefer(ports().0)))).await;
     assert_eq!((status.state, status.failure_reason, &status.last_exit), (CoreState::Failed, Some(FailureReason::ConfigInvalid), &None));
     assert!(!status.last_error.unwrap().is_empty());
@@ -669,12 +656,10 @@ async fn the_running_core_is_published_only_while_its_process_is_up() {
     let h = Harness::new();
     let old = h.start(proxy(run("ok"))).await;
 
-    // Checking a replacement: the old process still runs and is still the one published.
     h.handle.start_core(proxy(run("slow-check"))).await.unwrap();
     let checking = h.wait_state(|s| *s == CoreState::CheckingConfig).await;
     assert_eq!(checking.running, old.running);
 
-    // Once the old process is stopped, nothing is published until the new one answers.
     h.handle.start_core(proxy(run("slow-ready"))).await.unwrap();
     let pid = h.spawned(2).await;
     let starting = h.status();
@@ -692,7 +677,6 @@ async fn the_running_core_carries_the_profile_id_of_its_config() {
     let a = h.start(proxy(of("a", "ok"))).await;
     assert_eq!(core(&a).profile_id, "a");
 
-    // Checking b: the old process and its profile ID are still the ones published.
     h.handle.start_core(proxy(of("b", "slow-check"))).await.unwrap();
     let checking = h.wait_state(|s| *s == CoreState::CheckingConfig).await;
     assert_eq!(core(&checking).profile_id, "a");
@@ -760,9 +744,8 @@ async fn startup_output_is_the_latest_process_until_it_answers() {
     h.fake.world().gate.send_replace(true);
     assert_eq!(h.settled().await.state, CoreState::Running);
     h.fake.write(first, "after the API answered");
-    assert_eq!(h.handle.startup_output().borrow().written, 2);
+    assert_eq!(h.handle.startup_output().borrow().lines_written, 2);
 
-    // A replacement starts another record.
     h.handle.start_core(proxy(run("never-ready"))).await.unwrap();
     let second = h.spawned(2).await;
     let output = h.handle.startup_output().borrow().clone();
@@ -843,7 +826,6 @@ async fn a_new_start_during_a_start_ends_it_and_other_commands_do_not() {
     assert_eq!(h.fake.behavior_of(next), "never-ready");
     let runtime: Value = serde_json::from_str(&h.fake.runtime_config_of(next)).unwrap();
     assert!(runtime["inbounds"].as_array().unwrap().iter().any(|i| i["type"] == "tun"), "the latest request");
-    // The process given way to went down as stopped: the next one is checked before it spawns.
     assert_eq!(h.fake.world().checks, 4);
     assert_eq!(h.downs.take(), [DownReason::Replace, DownReason::Stop]);
 }
@@ -853,7 +835,6 @@ async fn commands_during_readiness_do_not_restart_the_probe() {
     let h = Harness::new();
     h.handle.start_core(proxy(run("slow-probe"))).await.unwrap();
     h.spawned(1).await;
-    // A status query every 50 ms, more often than one probe takes.
     for _ in 0..120 {
         h.handle.work_dir_size().await.unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -963,7 +944,6 @@ async fn stop_core_answers_with_what_its_hooks_failed_to_put_back() {
     *h.downs.1.lock().unwrap() = vec![failure.clone()];
     let stopped = h.handle.stop_core().await.unwrap();
     assert_eq!((stopped.status.state, stopped.not_restored), (CoreState::Stopped, vec![failure]));
-    // With no core, the hooks run again; this time they put everything back.
     h.downs.1.lock().unwrap().clear();
     assert_eq!(h.handle.stop_core().await.unwrap().not_restored, []);
     assert_eq!(h.downs.take(), [DownReason::Stop, DownReason::Stop]);
@@ -978,7 +958,6 @@ async fn the_last_session_closing_as_the_replacement_becomes_ready_stops_it() {
     h.session = None;
     h.fake.world().gate.send_replace(true);
     let status = h.settled().await;
-    // Never running: terminated while starting, not stopped after it started.
     assert_eq!((status.state, status.invocation_id, status.running.is_some()), (CoreState::Stopped, 2, false));
     assert!(!h.fake.live(core(&old).pid) && !h.fake.live(starting));
     assert_eq!(h.downs.take_with_generations(), [(DownReason::Replace, 1), (DownReason::Stop, 2)]);
@@ -1023,7 +1002,6 @@ async fn clearing_the_working_directory_stops_the_core_first() {
     assert!(work.is_dir(), "the directory itself stays");
     assert!(h.dir.path().join("outside").exists(), "what is outside it stays");
 
-    // A start in progress ends.
     fill();
     h.handle.start_core(proxy(run("slow-ready"))).await.unwrap();
     let starting = h.spawned(2).await;
@@ -1031,7 +1009,6 @@ async fn clearing_the_working_directory_stops_the_core_first() {
     assert!(!h.fake.live(starting));
     assert_eq!(h.handle.work_dir_size().await.unwrap(), 0);
 
-    // So does a check in progress, before the directory is emptied.
     fill();
     h.handle.start_core(proxy(run("slow-check"))).await.unwrap();
     h.wait_state(|s| *s == CoreState::CheckingConfig).await;
@@ -1054,7 +1031,6 @@ async fn a_clear_sent_while_another_is_in_progress_runs_after_it() {
         std::fs::write(work.join("cache.db"), [0u8; 100]).unwrap();
     };
 
-    // The first waits for a core slow to stop; the second arrives meanwhile.
     let running = h.start(proxy(run("ignores-sigterm"))).await;
     let second = async {
         h.wait_state(|s| *s == CoreState::Stopping).await;
@@ -1066,7 +1042,6 @@ async fn a_clear_sent_while_another_is_in_progress_runs_after_it() {
     assert!(!h.fake.live(core(&running).pid));
     assert_eq!(h.handle.work_dir_size().await.unwrap(), 0);
 
-    // The first ends a check in progress; the second arrives before it.
     fill();
     h.handle.start_core(proxy(run("slow-check"))).await.unwrap();
     h.wait_state(|s| *s == CoreState::CheckingConfig).await;
@@ -1117,7 +1092,6 @@ async fn the_ports_the_replaced_core_holds_stay_available_to_its_replacement() {
     drop(listener);
     let first = h.start(proxy(with(profile("ok"), prefer(port)))).await;
     assert_eq!(proxy_port(&first), Some(port));
-    // What the fake core does not do itself: hold its port on 127.0.0.1.
     let _held = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
     let second = h.start(tun(with(profile("ok"), prefer(port)))).await;
     assert_eq!((&second.state, second.invocation_id, proxy_port(&second)), (&CoreState::Running, first.invocation_id + 1, Some(port)));
