@@ -41,10 +41,7 @@ pub struct Output {
 
 type Rule = fn(&mut Config, &Context, &mut Report);
 
-/// `inbounds` runs before `tun`, which removes inbounds: rewrites name the profile's indices.
-/// Rules leave the keys they keep or overwrite in place (`shift_remove`, never `remove`, which
-/// swaps the last key in under `preserve_order`): the GUI compares a profile with its rewrite
-/// line by line.
+// With preserve_order enabled, serde_json's Map::remove swaps in the last entry.
 const RULES: [Rule; 5] = [api::apply, inbounds::apply, tun::apply, route::apply, log::apply];
 
 pub fn apply(mut config: Config, ctx: &Context) -> Output {
@@ -55,7 +52,6 @@ pub fn apply(mut config: Config, ctx: &Context) -> Output {
     Output { config, report }
 }
 
-/// Indices refer to the original profile before removals.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rewrite {
     RemovedApiTls { service: usize },
@@ -72,7 +68,6 @@ pub enum Rewrite {
 pub enum ApiChange {
     ReplacedListen(String),
     ReplacedListenPort(u16),
-    /// Omits the new secret so it never reaches logs.
     ReplacedSecret,
     ReplacedAllowOrigin(Vec<String>),
     RemovedAllowOrigin,
@@ -93,7 +88,6 @@ pub enum TunChange {
     RemovedDnsAddress,
 }
 
-/// Pointers index the original profile; this is a log record, not a JSON Patch.
 impl std::fmt::Display for Rewrite {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

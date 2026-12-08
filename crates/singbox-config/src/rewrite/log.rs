@@ -1,6 +1,3 @@
-//! `log.output` and `log.timestamp` go: the core logs to stderr, which helperd captures, each line
-//! with its seconds since the core began, as its API's log lines carry them.
-
 use super::{Context, Report, Rewrite};
 use crate::Config;
 

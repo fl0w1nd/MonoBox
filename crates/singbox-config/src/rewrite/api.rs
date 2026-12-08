@@ -1,5 +1,3 @@
-//! Rewrites the first `api` service for the GUI (stripping `tls`, since the GUI uses h2c).
-
 use serde_json::{Map, Value};
 
 use super::{ApiChange, Context, Report, Rewrite, free_tag, list, listen};
@@ -85,7 +83,6 @@ fn changes(profile: &Map<String, Value>, api: &ApiOverrides) -> Vec<ApiChange> {
     if !origins.is_empty() && origins != api.allow_origin {
         changes.push(if api.allow_origin.is_empty() { ApiChange::RemovedAllowOrigin } else { ApiChange::ReplacedAllowOrigin(api.allow_origin.clone()) });
     }
-    // Unset is `false`.
     let private = profile.get("access_control_allow_private_network");
     if private.is_some_and(|was| *was != Value::Bool(api.allow_private_network)) {
         changes.push(if api.allow_private_network { ApiChange::EnabledAllowPrivateNetwork } else { ApiChange::RemovedAllowPrivateNetwork });

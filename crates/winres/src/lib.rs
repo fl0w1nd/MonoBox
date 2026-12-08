@@ -5,8 +5,6 @@ const RELEASE_BUILD: u16 = u16::MAX;
 const PRERELEASE_STAGES: [&str; 3] = ["alpha", "beta", "rc"];
 const PRERELEASE_NUMBER_LIMIT: u16 = 10_000;
 
-/// Fourth VERSIONINFO component. Windows compares the four numbers, so it orders
-/// `alpha.N` < `beta.N` < `rc.N` below the release of the same `major.minor.patch`.
 fn build_component(pre: &str) -> Result<u16, String> {
     if pre.is_empty() {
         return Ok(RELEASE_BUILD);
@@ -33,8 +31,6 @@ fn build_component(pre: &str) -> Result<u16, String> {
     Ok((stage as u16 + 1) * PRERELEASE_NUMBER_LIMIT + number)
 }
 
-/// The `[workspace.package]` version, the app's: the helper, whose own crate version stays fixed,
-/// carries it too.
 fn workspace_version() -> String {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
         .join("../../Cargo.toml");
@@ -53,8 +49,7 @@ fn workspace_version() -> String {
         .to_owned()
 }
 
-/// `X.Y.Z` or `X.Y.Z-<pre>`: the three numbers and the pre-release.
-fn numbers(version: &str) -> Result<([u16; 3], &str), String> {
+fn parse_version(version: &str) -> Result<([u16; 3], &str), String> {
     if version.contains('+') {
         return Err("build metadata has no VERSIONINFO mapping".into());
     }
@@ -80,7 +75,7 @@ pub fn compile(name: &str, display_name: &str, icon: Option<&std::path::Path>) {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     let version = workspace_version();
     let ([major, minor, patch], pre) =
-        numbers(&version).unwrap_or_else(|error| panic!("version {version}: {error}"));
+        parse_version(&version).unwrap_or_else(|error| panic!("version {version}: {error}"));
     let build = build_component(pre).unwrap_or_else(|error| panic!("version {version}: {error}"));
     let flags = if pre.is_empty() { 0 } else { VS_FF_PRERELEASE };
     let mut source = String::from("LANGUAGE 0x09, 0x01\n");
@@ -156,11 +151,11 @@ mod tests {
 
     #[test]
     fn versions_split_into_numbers_and_pre_release() {
-        assert_eq!(numbers("1.2.3"), Ok(([1, 2, 3], "")));
-        assert_eq!(numbers("0.0.1-beta.2"), Ok(([0, 0, 1], "beta.2")));
-        assert_eq!(numbers("65535.0.0"), Ok(([65535, 0, 0], "")));
+        assert_eq!(parse_version("1.2.3"), Ok(([1, 2, 3], "")));
+        assert_eq!(parse_version("0.0.1-beta.2"), Ok(([0, 0, 1], "beta.2")));
+        assert_eq!(parse_version("65535.0.0"), Ok(([65535, 0, 0], "")));
         for version in ["1.2", "1.2.3.4", "01.2.3", "1.2.x", "1..3", "65536.0.0", "1.2.3+build", ""] {
-            assert!(numbers(version).is_err(), "{version}");
+            assert!(parse_version(version).is_err(), "{version}");
         }
     }
 

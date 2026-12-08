@@ -1,7 +1,3 @@
-//! Keeps at most one tun inbound when enabled (multiple `auto_route` tuns overwrite each other),
-//! stripping `interface_name` (macOS requires `utunN`) and `dns_address` (derived by the core from
-//! `address`).
-
 use std::net::IpAddr;
 
 use serde_json::{Map, Value};
@@ -53,6 +49,7 @@ fn set_fields(rest: &mut Map<String, Value>, tun: &TunOverrides) -> Vec<TunChang
     if rest.insert("auto_route".into(), true.into()).is_some_and(|was| was != true) {
         changes.push(TunChange::EnabledAutoRoute);
     }
+    // On macOS, sing-tun requires an explicit TUN name to use the utunN form.
     if rest.shift_remove("interface_name").is_some() {
         changes.push(TunChange::RemovedInterfaceName);
     }
@@ -86,13 +83,13 @@ fn set_fields(rest: &mut Map<String, Value>, tun: &TunOverrides) -> Vec<TunChang
 
 fn facts(inbound: &Inbound) -> TunFacts {
     let address = list(inbound.rest.get("address"));
-    // Unset, the core runs `hijack`.
+    // With auto_route enabled, sing-box defaults an unset dns_mode to hijack.
     let dns_mode = inbound.rest.get("dns_mode").and_then(Value::as_str).and_then(DnsMode::parse).unwrap_or(DnsMode::Hijack);
     let dns_address = if dns_mode == DnsMode::Disabled { Vec::new() } else { dns_address(&address) };
     TunFacts { address, dns_mode, dns_address }
 }
 
-/// Matches the core's derivation: next address after the first IPv4 and IPv6 prefixes.
+// Without dns_address, sing-tun uses the successor of the first address of each family if it fits the prefix.
 fn dns_address(address: &[String]) -> Vec<String> {
     let prefixes: Vec<(IpAddr, u8)> = address.iter().filter_map(|text| prefix(text)).collect();
     let first = |v4: bool| prefixes.iter().find(|(address, _)| address.is_ipv4() == v4);

@@ -35,7 +35,6 @@ impl Interceptor for Bearer {
 pub type Client = StartedServiceClient<InterceptedService<Channel, Bearer>>;
 pub type ExtendedClient = ExtendedServiceClient<InterceptedService<Channel, Bearer>>;
 
-/// Requests have no deadline because subscriptions live as long as the core.
 pub async fn connect_services(port: u16, secret: &str, connect_timeout: Duration) -> Result<(Client, ExtendedClient), Error> {
     let endpoint = endpoint(port)?.connect_timeout(connect_timeout);
     let (channel, bearer) = transport(endpoint, secret).await?;

@@ -1,7 +1,3 @@
-//! With the tun inbound on, `route.auto_detect_interface` is forced on unless the profile names a
-//! non-empty `default_interface`: otherwise the core's own outbound connections would go back into
-//! the tun. The core takes an empty one as unset.
-
 use super::{Context, Report, Rewrite};
 use crate::{Config, Route};
 
@@ -10,6 +6,7 @@ pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
         return;
     }
     let route = config.route.get_or_insert_with(Route::default);
+    // sing-box treats an empty default_interface as unset.
     if route.default_interface.as_deref().is_some_and(|name| !name.is_empty()) {
         return;
     }

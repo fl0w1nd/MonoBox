@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_PROXY_PORT: u16 = 7890;
 pub const DEFAULT_API_PORT: u16 = 9090;
 
-/// Ports are preferred values (0 = default) in Apply and bound values in Status.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Overrides {
@@ -19,7 +18,6 @@ pub struct Overrides {
 #[serde(default)]
 pub struct ApiOverrides {
     pub port: u16,
-    /// Empty: helperd makes one up.
     pub secret: String,
     pub allow_lan: bool,
     pub allow_origin: Vec<String>,
@@ -83,7 +81,6 @@ pub fn is_prefix(text: &str) -> bool {
     length <= if address.is_ipv4() { 32 } else { 128 }
 }
 
-/// The API client sends the secret in an HTTP header, which carries only visible ASCII and spaces.
 pub fn is_api_secret(text: &str) -> bool {
     text.bytes().all(|b| (0x20..0x7f).contains(&b))
 }
@@ -94,7 +91,7 @@ pub fn is_web_dashboard_url(text: &str) -> bool {
     }
     let Some((_, rest)) = text.split_once("://") else { return false };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    // The URL parser can recover a missing authority; Go's HTTP client uses the original text.
+    // The url crate can infer a host after extra slashes that Go's URL parser leaves in the path.
     text == text.trim() && !authority.is_empty() && !authority.contains(['\\', '\t', '\n', '\r'])
         && url::Url::parse(text).is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
 }

@@ -1,5 +1,3 @@
-//! Strips `set_system_proxy` (managed outside the core) and adds the mixed system-proxy inbound.
-
 use serde_json::Map;
 
 use super::{Context, Report, Rewrite, free_tag, listen};

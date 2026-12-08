@@ -28,7 +28,6 @@ message ExtensionCapability {
   int32 version = 2;
 }
 
-// Force relay is process-wide: it applies to every Tailscale endpoint.
 message SetTailscaleForceRelayRequest {
   bool enabled = 1;
 }
@@ -73,7 +72,6 @@ message DNSQueryLogStatus {
   bool enabled = 1;
   bool persistent = 2;
   string path = 3;
-  // Seconds.
   int64 retention = 4;
   int64 maxSize = 5;
   int64 diskUsage = 6;
@@ -82,37 +80,27 @@ message DNSQueryLogStatus {
   int32 pendingEntries = 9;
 }
 
-// Empty fields match everything. Queries return entries newest first;
-// subscriptions ignore before and limit.
 message DNSQueryLogRequest {
-  // Matches the domain, source, process or answers, case-insensitive.
   string search = 1;
   string queryType = 2;
   string status = 3;
   string server = 4;
   string inbound = 5;
-  // Unix milliseconds.
   int64 since = 6;
   int64 until = 7;
-  // Returns entries with an ID below this cursor when not zero.
   uint64 before = 8;
   int32 limit = 9;
-  // exchange for the queries of clients, lookup for the lookups of the core,
-  // or background.
   string method = 10;
 }
 
 message DNSQueryLogPage {
   repeated DNSQueryLogEntry entries = 1;
-  // Cursor for the next page, or zero when there is none.
   uint64 next = 2;
 }
 
 message DNSQueryLogEntry {
   uint64 id = 1;
-  // Unix milliseconds.
   int64 time = 2;
-  // Microseconds.
   int64 duration = 3;
   string method = 4;
   string domain = 5;
@@ -148,72 +136,41 @@ message DNSQueryLogUpstream {
   string server = 1;
   string type = 2;
   string queryType = 3;
-  // Microseconds.
   int64 duration = 4;
   string rcode = 5;
   string error = 6;
   bool rejected = 7;
   repeated string answers = 8;
-  // The configured address, such as https://dns.google/dns-query, or the
-  // addresses a local or dhcp server used.
   string address = 9;
-  // The configured detour, or the endpoint of a tailscale server.
   string detour = 10;
 }
 
 message DNSQueryLogStatsRequest {
-  // Selects the entries as in queries; before and limit are ignored.
   DNSQueryLogRequest filter = 1;
-  // Seconds; zero picks one hour. It grows when the range would need more
-  // than 1000 buckets.
   int64 bucket = 2;
-  // Entries in each ranking; zero picks 10, at most 100.
   int32 top = 3;
 }
 
 message DNSQueryLogStats {
   int64 total = 1;
   map<string, int64> statuses = 2;
-  // Seconds, the bucket length used.
   int64 bucket = 3;
-  // From since, or the oldest entry, to until, or now, empty buckets
-  // included. Buckets start at a multiple of the bucket length in Unix time.
   repeated DNSQueryLogStatsBucket buckets = 4;
-  // Domains of exchanges: the queries the core received from clients.
-  // Reverse lookups, of domains under in-addr.arpa or ip6.arpa, are left out
-  // and counted in reverseQueries.
   repeated DNSQueryLogStatsCount topDomains = 5;
-  // Domains of the entries answered by a reject rule.
   repeated DNSQueryLogStatsCount topBlockedDomains = 6;
-  // Source addresses without the port; entries without a source, such as
-  // background refreshes, are left out.
   repeated DNSQueryLogStatsCount topClients = 7;
-  // Every query type of an entry counts, so a lookup of A and AAAA counts
-  // for both.
   repeated DNSQueryLogStatsCount queryTypes = 8;
   repeated DNSQueryLogUpstreamStats upstreams = 9;
-  // Of all entries.
   DNSQueryLogDuration duration = 10;
-  // Of entries with the upstream status.
   DNSQueryLogDuration upstreamDuration = 11;
-  // Entries by method.
   map<string, int64> methods = 12;
-  // Domains of lookups and background queries: the ones the core made
-  // itself. Reverse lookups are left out and counted in
-  // internalReverseQueries.
   repeated DNSQueryLogStatsCount topInternalDomains = 13;
-  // Reject rules by the queries they answered. Predefined answers are not
-  // blocks; they count only by status.
   repeated DNSQueryLogStatsRule topBlockedRules = 14;
   reserved 15 to 17;
-  // Exchanges, and lookups and background queries, of domains under
-  // in-addr.arpa or ip6.arpa.
   int64 reverseQueries = 18;
   int64 internalReverseQueries = 19;
 }
 
-// Rules are told apart by their conditions and action; index is of the
-// newest entry.
 message DNSQueryLogStatsRule {
   int32 index = 1;
   string rule = 2;
@@ -223,7 +180,6 @@ message DNSQueryLogStatsRule {
 }
 
 message DNSQueryLogStatsBucket {
-  // Unix milliseconds, the start of the bucket.
   int64 time = 1;
   int64 total = 2;
   map<string, int64> statuses = 3;
@@ -241,14 +197,11 @@ message DNSQueryLogUpstreamStats {
   int64 exchanges = 3;
   int64 failed = 4;
   int64 rejected = 5;
-  // Of the exchanges that did not fail.
   DNSQueryLogDuration duration = 6;
-  // Of the newest exchange.
   string address = 7;
   string detour = 8;
 }
 
-// Microseconds; p95 is the 95th percentile by the nearest rank.
 message DNSQueryLogDuration {
   int64 average = 1;
   int64 p95 = 2;

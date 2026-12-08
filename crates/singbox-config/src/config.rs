@@ -70,7 +70,6 @@ impl Config {
         serde_json::to_string_pretty(self).expect("config serializes")
     }
 
-    /// Excludes the first `api` service, whose port is overridden.
     pub fn listen_ports(&self) -> impl Iterator<Item = u16> + '_ {
         let overridden = self.services.iter().position(|s| s.kind == "api");
         let services = self.services.iter().enumerate().filter(move |(i, _)| Some(*i) != overridden).map(|(_, s)| &s.rest);

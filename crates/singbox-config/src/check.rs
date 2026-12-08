@@ -16,7 +16,7 @@ fn check_message(output: &str) -> String {
 const LEVELS: [&str; 7] = ["PANIC", "FATAL", "ERROR", "WARN", "INFO", "DEBUG", "TRACE"];
 const ERROR_LEVELS: [&str; 3] = ["PANIC", "FATAL", "ERROR"];
 
-/// sing-box exits after a fatal record, so nothing after one is a record of its own.
+// The sing-box logger exits the process after emitting FATAL.
 const FINAL_LEVELS: [&str; 2] = ["PANIC", "FATAL"];
 
 struct Record<'a> {

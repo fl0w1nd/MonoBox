@@ -32,7 +32,7 @@ impl Daily {
 
 impl State {
     fn open(&mut self) -> io::Result<()> {
-        // Close the deleted handle before recreating its path on Windows.
+        // Windows can keep a deleted path unavailable until its last handle closes.
         self.appender = None;
         std::fs::create_dir_all(&self.dir)?;
         self.appender = Some(
