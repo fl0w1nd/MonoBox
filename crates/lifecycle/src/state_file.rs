@@ -98,14 +98,25 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(windows)]
 fn rename(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
     use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW};
     let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
     let (from, to) = (wide(from), wide(to));
-    // SAFETY: both are NUL-terminated UTF-16 strings that outlive the call.
-    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) } == 0 {
-        return Err(io::Error::last_os_error());
+    // Antivirus and indexing services briefly hold files they scan, failing the replace with access denied or a sharing violation.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        // SAFETY: both are NUL-terminated UTF-16 strings that outlive the call.
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) } != 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        let held = matches!(error.raw_os_error(), Some(code) if code == ERROR_ACCESS_DENIED as i32 || code == ERROR_SHARING_VIOLATION as i32);
+        if !held || Instant::now() >= deadline {
+            return Err(error);
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -177,6 +188,26 @@ mod tests {
         assert!(matches!(file.remove(), Err(SaveError::Unsynced { .. })));
         assert_eq!(file.load().unwrap(), None);
         drop(guard);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_replace_waits_for_a_brief_hold_on_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, tmp) = (dir.path().join("state.json"), dir.path().join("state.json.tmp"));
+        fs::write(&target, "1").unwrap();
+        fs::write(&tmp, "2").unwrap();
+        let held = std::os::windows::fs::OpenOptionsExt::share_mode(OpenOptions::new().read(true), 0).open(&target).unwrap();
+        let start = std::time::Instant::now();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(held);
+        });
+        rename(&tmp, &target).unwrap();
+        assert!(start.elapsed() >= std::time::Duration::from_millis(150));
+        release.join().unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "2");
+        assert!(!tmp.exists());
     }
 
     #[test]
