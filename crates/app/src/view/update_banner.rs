@@ -9,12 +9,11 @@ use gpui_kit::{
 
 use super::widgets::RaisedButton as _;
 use super::update_dialog;
-use super::widgets::{POPOVER_RADIUS, action_button, popover_shadow, primary_button, quiet_button};
+use super::widgets::{NOTICE_INSET, POPOVER_RADIUS, action_button, popover_shadow, primary_button, quiet_button};
 use crate::assets::logo;
 use crate::model::Model;
 
 const WIDTH: f32 = 300.;
-const INSET: f32 = 12.;
 const LOGO: f32 = 32.;
 
 pub fn banner(model: &Entity<Model>, m: &Model, cx: &App) -> Option<impl IntoElement> {
@@ -58,8 +57,8 @@ pub fn banner(model: &Entity<Model>, m: &Model, cx: &App) -> Option<impl IntoEle
             .aria_label(SharedString::from(format!("{title} 已下载")))
             .occlude()
             .absolute()
-            .left(px(INSET))
-            .bottom(px(INSET))
+            .left(px(NOTICE_INSET))
+            .bottom(px(NOTICE_INSET))
             .w(px(WIDTH))
             .p_3()
             .gap_3()
@@ -85,7 +84,7 @@ pub fn banner(model: &Entity<Model>, m: &Model, cx: &App) -> Option<impl IntoEle
             .with_animation(
                 ElementId::Name(SharedString::from(format!("update-banner-in-{version}"))),
                 Animation::new(Duration::from_millis(180)).with_easing(|t: f32| 1. - (1. - t).powi(3)),
-                |banner, delta| banner.bottom(px(INSET - 8. * (1. - delta))).opacity(delta),
+                |banner, delta| banner.bottom(px(NOTICE_INSET - 8. * (1. - delta))).opacity(delta),
             ),
     )
 }

@@ -509,6 +509,7 @@ pub fn tab_key(key: &str, index: usize, count: usize, vertical: bool) -> Option<
 }
 
 pub const POPOVER_RADIUS: f32 = CARD_RADIUS;
+pub const NOTICE_INSET: f32 = 12.;
 
 pub fn menu_row_hover(theme: &Theme) -> Hsla {
     node_background(theme)

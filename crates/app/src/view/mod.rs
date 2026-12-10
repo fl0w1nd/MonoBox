@@ -66,6 +66,10 @@ const PAGE_PADDING: f32 = 24.;
 const TITLE_BAR_HEIGHT: f32 = 34.;
 const SIDEBAR_TOP_PADDING: f32 = if cfg!(windows) { 16. } else { 52. };
 const CONTENT_TOP_PADDING: f32 = if cfg!(windows) { 14. } else { 44. };
+const TOAST_WIDTH: f32 = 360.;
+const TOAST_LINE: f32 = 20.;
+const TOAST_ICON: f32 = 16.;
+const TOAST_ICON_GAP: f32 = 8.;
 
 pub(crate) fn content_width(window: &Window) -> Pixels {
     window.viewport_size().width - px(SIDEBAR_WIDTH + 2. * PAGE_PADDING)
@@ -819,36 +823,46 @@ impl MainView {
         if m.message.is_none() && m.settings_error.is_none() {
             return None;
         }
-        let toast = |id: SharedString, text: SharedString, error: Option<&app_state::Error>, controls: Option<AnyElement>| {
+        let toast = |id: SharedString, text: SharedString, error: Option<&app_state::Error>, corner: Vec<AnyElement>, actions: Vec<AnyElement>| {
             let (summary, detail): (Option<SharedString>, Option<SharedString>) =
                 error.map_or((None, None), |e| (e.summary().map(Into::into), e.detail().map(|d| d.to_owned().into())));
             let label: SharedString = [Some(&text), summary.as_ref(), detail.as_ref()].into_iter().flatten().map(|s| s.as_ref()).collect::<Vec<&str>>().join("\n").into();
             let (icon, color) = if error.is_some() { (AppIcon::XCircle, theme.danger) } else { (AppIcon::CheckCircle, theme.success) };
-            h_flex()
+            v_flex()
                 .id(id.clone())
                 .role(Role::Status)
                 .aria_label(label)
                 .relative()
-                .max_w(px(420.))
-                .min_h(px(40.))
-                .pl_3()
-                .pr_3()
-                .py_2()
-                .gap_2()
+                .w(px(TOAST_WIDTH))
+                .p_3()
+                .gap_3()
                 .rounded(px(widgets::POPOVER_RADIUS))
                 .bg(theme.popover)
                 .shadow(widgets::popover_shadow(theme))
                 .text_sm()
-                .child(div().flex_shrink_0().text_color(color).child(Icon::new(icon).size(px(16.))))
+                .line_height(px(TOAST_LINE))
                 .child(
                     v_flex()
-                        .min_w_0()
-                        .gap_1()
-                        .child(div().font_weight(FontWeight::NORMAL).child(text))
-                        .children(summary.map(|summary| div().child(summary)))
-                        .children(detail.map(|detail| div().text_xs().text_color(theme.muted_foreground).child(detail))),
+                        .gap_0p5()
+                        .child(
+                            h_flex()
+                                .items_start()
+                                .gap(px(TOAST_ICON_GAP))
+                                .child(h_flex().flex_shrink_0().h(px(TOAST_LINE)).text_color(color).child(Icon::new(icon).size(px(TOAST_ICON))))
+                                .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).child(text))
+                                .when(!corner.is_empty(), |el| el.child(h_flex().flex_shrink_0().h(px(TOAST_LINE)).gap_0p5().children(corner))),
+                        )
+                        .when(summary.is_some() || detail.is_some(), |el| {
+                            el.child(
+                                v_flex()
+                                    .pl(px(TOAST_ICON + TOAST_ICON_GAP))
+                                    .gap_0p5()
+                                    .children(summary.map(|summary| div().child(summary)))
+                                    .children(detail.map(|detail| div().text_xs().line_height(px(16.)).text_color(theme.muted_foreground).child(detail))),
+                            )
+                        }),
                 )
-                .children(controls)
+                .when(!actions.is_empty(), |el| el.child(h_flex().justify_end().gap_2().children(actions)))
                 .with_animation(
                     id,
                     Animation::new(Duration::from_millis(180)).with_easing(|t: f32| 1. - (1. - t).powi(3)),
@@ -857,37 +871,33 @@ impl MainView {
         };
         let copy = |key: SharedString, error: &app_state::Error| {
             let copied = error.detail().map(str::to_owned).or_else(|| error.summary()).unwrap_or_default();
-            widgets::copy_button(key, copied, cx).accessibility_label("复制")
+            widgets::copy_button(key, copied, cx).accessibility_label("复制").into_any_element()
         };
         let settings = m.settings_error.as_ref().map(|error| {
             let (reveal, reset) = (self.model.clone(), self.model.clone());
-            let controls = h_flex()
-                .flex_shrink_0()
-                .gap_0p5()
-                .child(copy("toast-settings-copy".into(), error))
-                .child(widgets::compact_button("toast-settings-reveal", cx).label("查看").on_click(move |_, _, cx| reveal.update(cx, |m, cx| m.reveal_settings(cx))))
-                .child(widgets::compact_button("toast-settings-reset", cx).label("重置设置").on_click(move |_, _, cx| reset.update(cx, |m, cx| m.reset_settings(cx))))
-                .into_any_element();
-            toast("toast-settings".into(), "读取设置失败".into(), Some(error), Some(controls))
+            let actions = vec![
+                widgets::action_button("toast-settings-reveal", cx).label("查看").on_click(move |_, _, cx| reveal.update(cx, |m, cx| m.reveal_settings(cx))).into_any_element(),
+                widgets::action_button("toast-settings-reset", cx).label("重置设置").on_click(move |_, _, cx| reset.update(cx, |m, cx| m.reset_settings(cx))).into_any_element(),
+            ];
+            toast("toast-settings".into(), "读取设置失败".into(), Some(error), vec![copy("toast-settings-copy".into(), error)], actions)
         });
         let message = m.message.as_ref().map(|msg| {
-            let controls = msg.error.as_ref().map(|error| {
-                let copy = copy(format!("toast-copy-{}", msg.id).into(), error);
+            let corner = msg.error.as_ref().map_or_else(Vec::new, |error| {
                 let model = self.model.clone();
                 let close = widgets::quiet_button("toast-close", cx)
                     .xsmall()
                     .accessibility_label("关闭")
                     .icon(Icon::new(AppIcon::Close))
                     .on_click(move |_, _, cx| model.update(cx, |m, cx| m.dismiss_message(cx)));
-                h_flex().flex_shrink_0().gap_0p5().child(copy).child(close).into_any_element()
+                vec![copy(format!("toast-copy-{}", msg.id).into(), error), close.into_any_element()]
             });
-            toast(SharedString::from(format!("toast-{}", msg.id)), msg.text.clone(), msg.error.as_ref(), controls)
+            toast(SharedString::from(format!("toast-{}", msg.id)), msg.text.clone(), msg.error.as_ref(), corner, Vec::new())
         });
         Some(
             v_flex()
                 .absolute()
-                .right_10()
-                .bottom_10()
+                .right(px(widgets::NOTICE_INSET))
+                .bottom(px(widgets::NOTICE_INSET))
                 .items_end()
                 .gap_2()
                 .children(settings)
