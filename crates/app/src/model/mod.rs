@@ -201,12 +201,7 @@ impl Model {
             m.tailscale = t;
         });
         let (settings, settings_error) = match profiles.settings() {
-            Ok(loaded) => {
-                for field in &loaded.defaulted {
-                    tracing::warn!(%field, "settings field not readable; using its default");
-                }
-                (loaded.settings, None)
-            }
+            Ok(settings) => (settings, None),
             Err(error) => {
                 match &error {
                     app_state::profiles::Error::MalformedSettings { .. } => tracing::error!(%error, "settings file malformed; using the defaults, not saving over it"),

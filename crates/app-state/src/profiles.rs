@@ -181,110 +181,6 @@ impl Default for Settings {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LoadedSettings {
-    pub settings: Settings,
-    pub defaulted: Vec<String>,
-}
-
-mod lenient {
-    use serde::de::DeserializeOwned;
-    use serde_json::{Map, Value};
-
-    use super::{ApiOverrides, LoadedSettings, Overrides, Settings, TunOverrides};
-
-    struct Fields<'a, 'b> {
-        object: &'a Map<String, Value>,
-        prefix: String,
-        defaulted: &'b mut Vec<String>,
-    }
-
-    impl Fields<'_, '_> {
-        fn path(&self, key: &str) -> String {
-            if self.prefix.is_empty() { key.to_owned() } else { format!("{}.{key}", self.prefix) }
-        }
-
-        fn get<T: DeserializeOwned>(&mut self, key: &str, default: T) -> T {
-            let Some(value) = self.object.get(key) else { return default };
-            T::deserialize(value).unwrap_or_else(|_| {
-                self.defaulted.push(self.path(key));
-                default
-            })
-        }
-
-        fn nested<T>(&mut self, key: &str, default: T, read: impl FnOnce(&mut Fields) -> T) -> T {
-            let object = self.object;
-            match object.get(key) {
-                None => default,
-                Some(Value::Object(object)) => read(&mut Fields { object, prefix: self.path(key), defaulted: self.defaulted }),
-                Some(_) => {
-                    self.defaulted.push(self.path(key));
-                    default
-                }
-            }
-        }
-    }
-
-    pub(super) fn settings(object: &Map<String, Value>) -> LoadedSettings {
-        let mut defaulted = Vec::new();
-        let d = Settings::default();
-        let f = &mut Fields { object, prefix: String::new(), defaulted: &mut defaulted };
-        let settings = Settings {
-            selected_profile_id: f.get("selected_profile_id", d.selected_profile_id),
-            overrides: f.nested("overrides", d.overrides, overrides),
-            system_proxy: f.get("system_proxy", d.system_proxy),
-            tun: f.get("tun", d.tun),
-            auto_run: f.get("auto_run", d.auto_run),
-            menu_bar_rate: f.get("menu_bar_rate", d.menu_bar_rate),
-            tray_selection: f.get("tray_selection", d.tray_selection),
-            taildrop_menu: f.get("taildrop_menu", d.taildrop_menu),
-            events_seen: f.get("events_seen", d.events_seen),
-            auto_check_updates: f.get("auto_check_updates", d.auto_check_updates),
-            auto_download_updates: f.get("auto_download_updates", d.auto_download_updates),
-            update_channel: f.get("update_channel", d.update_channel),
-            github_proxy: f.get("github_proxy", d.github_proxy),
-            github_token: f.get("github_token", d.github_token),
-            send_token_to_github_proxy: f.get("send_token_to_github_proxy", d.send_token_to_github_proxy),
-            ignored_update_version: f.get("ignored_update_version", d.ignored_update_version),
-        };
-        LoadedSettings { settings, defaulted }
-    }
-
-    fn overrides(f: &mut Fields) -> Overrides {
-        let d = Overrides::default();
-        Overrides {
-            proxy_port: f.get("proxy_port", d.proxy_port),
-            allow_lan: f.get("allow_lan", d.allow_lan),
-            api: f.nested("api", d.api, api),
-            tun: f.nested("tun", d.tun, tun),
-        }
-    }
-
-    fn api(f: &mut Fields) -> ApiOverrides {
-        let d = ApiOverrides::default();
-        ApiOverrides {
-            port: f.get("port", d.port),
-            secret: f.get("secret", d.secret),
-            allow_lan: f.get("allow_lan", d.allow_lan),
-            allow_origin: f.get("allow_origin", d.allow_origin),
-            allow_private_network: f.get("allow_private_network", d.allow_private_network),
-            web_dashboard: f.get("web_dashboard", d.web_dashboard),
-            web_dashboard_url: f.get("web_dashboard_url", d.web_dashboard_url),
-        }
-    }
-
-    fn tun(f: &mut Fields) -> TunOverrides {
-        let d = TunOverrides::default();
-        TunOverrides {
-            address: f.get("address", d.address),
-            route_exclude_address: f.get("route_exclude_address", d.route_exclude_address),
-            exclude_apns: f.get("exclude_apns", d.exclude_apns),
-            strict_route: f.get("strict_route", d.strict_route),
-            dns_mode: f.get("dns_mode", d.dns_mode),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MenuBarRate {
@@ -451,13 +347,7 @@ impl Profiles {
         let name = self.unique_name(name, None)?;
         let id = ProfileId::random();
         let path = self.content_path(id);
-        if let Err(error) = replace(&path, content.as_bytes()) {
-            // A crash can lose a newly written profile whose parent directory was not synced.
-            if matches!(error, SaveError::Unsynced { .. }) {
-                let _ = std::fs::remove_file(&path);
-            }
-            return Err(save_error(error));
-        }
+        write_atomic(&path, content.as_bytes())?;
         self.index.profiles.insert(at, Entry { id, name, source });
         if let Err(error) = self.save_index() {
             self.index.profiles.remove(at);
@@ -509,13 +399,7 @@ impl Profiles {
         let replaced = match download {
             Some(content) => {
                 let old = std::fs::read(&path).map_err(io(&path))?;
-                if let Err(error) = replace(&path, content.as_bytes()) {
-                    // After a crash, unsynced content can revert while a synced index retains the new URL.
-                    if matches!(error, SaveError::Unsynced { .. }) {
-                        let _ = write_atomic(&path, &old);
-                    }
-                    return Err(save_error(error));
-                }
+                write_atomic(&path, content.as_bytes())?;
                 Some(old)
             }
             None => None,
@@ -592,17 +476,9 @@ impl Profiles {
     pub fn remove(&mut self, id: ProfileId) -> Result<(), Error> {
         let at = self.position(id)?;
         let entry = self.index.profiles.remove(at);
-        match replace(&self.index_path(), &self.index_bytes()) {
-            Ok(()) => {}
-            // A crash can restore the old index while its directory entry is unsynced.
-            Err(error @ SaveError::Unsynced { .. }) => {
-                tracing::warn!(%error, "profile index written; the removed profile's content kept");
-                return Ok(());
-            }
-            Err(error) => {
-                self.index.profiles.insert(at, entry);
-                return Err(save_error(error));
-            }
+        if let Err(error) = self.save_index() {
+            self.index.profiles.insert(at, entry);
+            return Err(error);
         }
         let path = self.content_path(id);
         match std::fs::remove_file(&path) {
@@ -629,18 +505,14 @@ impl Profiles {
         Ok(crate::helper::RunConfig { config_json, overrides: settings.overrides.clone(), profile_id })
     }
 
-    pub fn settings(&self) -> Result<LoadedSettings, Error> {
+    pub fn settings(&self) -> Result<Settings, Error> {
         let path = self.settings_path();
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(LoadedSettings { settings: Settings::default(), defaulted: Vec::new() }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Settings::default()),
             Err(e) => return Err(io(&path)(e)),
         };
-        let malformed = |message: String| Error::MalformedSettings { path: path.clone(), message };
-        match serde_json::from_slice(&bytes).map_err(|e| malformed(e.to_string()))? {
-            serde_json::Value::Object(object) => Ok(lenient::settings(&object)),
-            _ => Err(malformed("not a JSON object".into())),
-        }
+        serde_json::from_slice(&bytes).map_err(|e| Error::MalformedSettings { path, message: e.to_string() })
     }
 
     pub fn update_settings(&self, settings: &Settings, change: impl FnOnce(&mut Settings)) -> Result<Option<Settings>, Error> {
@@ -814,26 +686,16 @@ pub fn set_tun_address(tun: &mut TunOverrides, family: Family, text: &str) -> bo
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
-    match replace(path, bytes) {
+    let tmp = path.with_extension("json.tmp");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    match lifecycle::state_file::write_atomic(path, bytes, &tmp, &options) {
         Ok(()) => Ok(()),
         Err(error @ SaveError::Unsynced { .. }) => {
             tracing::warn!(%error, "profile data written");
             Ok(())
         }
-        Err(error) => Err(save_error(error)),
-    }
-}
-
-fn replace(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
-    let tmp = path.with_extension("json.tmp");
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    lifecycle::state_file::write_atomic(path, bytes, &tmp, &options)
-}
-
-fn save_error(error: SaveError) -> Error {
-    match error {
-        SaveError::Unchanged { path, error } | SaveError::Unsynced { path, error } => Error::Io { path, source: error },
+        Err(SaveError::Unchanged { path, error }) => Err(Error::Io { path, source: error }),
     }
 }
 
@@ -1234,8 +1096,8 @@ mod tests {
     fn settings_round_trip_and_default() {
         let data = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(data.path()).unwrap();
-        assert_eq!(profiles.settings().unwrap().settings, Settings::default());
-        assert!(profiles.settings().unwrap().settings.overrides.tun.strict_route);
+        assert_eq!(profiles.settings().unwrap(), Settings::default());
+        assert!(profiles.settings().unwrap().overrides.tun.strict_route);
         let mut overrides = Overrides { proxy_port: 2080, allow_lan: true, api: ApiOverrides { secret: new_secret(), ..Default::default() }, ..Default::default() };
         overrides.tun.strict_route = false;
         let settings = Settings { selected_profile_id: Some(ProfileId::random()), overrides, system_proxy: true, tun: true, auto_run: true, menu_bar_rate: MenuBarRate::Split, tray_selection: false, taildrop_menu: false, events_seen: 42,
@@ -1249,7 +1111,7 @@ mod tests {
         };
         let saved = profiles.update_settings(&Settings::default(), |s| *s = settings.clone()).unwrap();
         assert_eq!(saved.as_ref(), Some(&settings));
-        assert_eq!(Profiles::open(data.path()).unwrap().settings().unwrap().settings, settings);
+        assert_eq!(Profiles::open(data.path()).unwrap().settings().unwrap(), settings);
         let text = std::fs::read_to_string(data.path().join("settings.json")).unwrap();
         assert!(text.contains(r#""menu_bar_rate": "split""#), "{text}");
         assert!(text.contains(r#""tray_selection": false"#), "{text}");
@@ -1305,9 +1167,12 @@ mod tests {
         }
         let created = profiles.create("b", Source::Local, &c("{}"));
         let copied = profiles.duplicate(a);
+        let removed = profiles.remove(a);
         std::fs::set_permissions(data.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let (b, copy) = (created.unwrap(), copied.unwrap());
-        assert_eq!(names(&profiles), [DEFAULT, "a", "a 副本", "b"]);
+        removed.unwrap();
+        assert!(!profiles.content_path(a).exists());
+        assert_eq!(names(&profiles), [DEFAULT, "a 副本", "b"]);
         let reopened = Profiles::open(data.path()).unwrap();
         assert_eq!(names(&reopened), names(&profiles));
         assert_eq!((reopened.read(b).unwrap(), reopened.read(copy).unwrap()), ("{}".to_owned(), "{}".to_owned()));
@@ -1315,39 +1180,25 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn content_the_index_depends_on_is_synced_first() {
+    fn content_saved_but_not_synced_is_kept() {
         use std::os::unix::fs::PermissionsExt;
         let data = tempfile::tempdir().unwrap();
         let contents = data.path().join("profiles");
         let mut profiles = Profiles::open(data.path()).unwrap();
         let remote = profiles.create("r", Source::Remote(Remote::new("https://a", true, 0, 0)), &c("{}")).unwrap();
-        let gone = profiles.create("gone", Source::Local, &c("{}")).unwrap();
-        let unreadable = |dir: &Path| {
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o300)).unwrap();
-            std::fs::File::open(dir).is_err()
-        };
-        let readable = |dir: &Path| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let files = || std::fs::read_dir(&contents).unwrap().count();
-
-        if !unreadable(&contents) {
+        std::fs::set_permissions(&contents, std::fs::Permissions::from_mode(0o300)).unwrap();
+        if std::fs::File::open(&contents).is_ok() {
             return;
         }
         let created = profiles.create("new", Source::Local, &c("{}"));
         let edited = profiles.edit(remote, "r", Source::Remote(Remote::new("https://b", true, 0, 0)), Some(&c(r#"{"log":{}}"#)));
-        readable(&contents);
-        assert!(matches!(created, Err(Error::Io { .. })), "{created:?}");
-        assert!(matches!(edited, Err(Error::Io { .. })), "{edited:?}");
-        assert_eq!((names(&profiles), files()), (vec![DEFAULT.to_owned(), "r".into(), "gone".into()], 2));
-        assert_eq!(profiles.read(remote).unwrap(), "{}");
-        assert_eq!(profiles.get(remote).unwrap().remote().unwrap().url, "https://a");
-
-        assert!(unreadable(data.path()));
-        let removed = profiles.remove(gone);
-        readable(data.path());
-        removed.unwrap();
-        assert_eq!(names(&profiles), [DEFAULT, "r"]);
-        assert_eq!(names(&Profiles::open(data.path()).unwrap()), [DEFAULT, "r"]);
-        assert!(profiles.content_path(gone).exists(), "kept for an index a crash brings back");
+        std::fs::set_permissions(&contents, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let created = created.unwrap();
+        edited.unwrap();
+        let reopened = Profiles::open(data.path()).unwrap();
+        assert_eq!(names(&reopened), [DEFAULT, "r", "new"]);
+        assert_eq!((reopened.read(created).unwrap(), reopened.read(remote).unwrap()), ("{}".to_owned(), r#"{"log":{}}"#.to_owned()));
+        assert_eq!(reopened.get(remote).unwrap().remote().unwrap().url, "https://b");
     }
 
     #[test]
@@ -1362,7 +1213,7 @@ mod tests {
         assert!(matches!(profiles.update_settings(&saved, |s| s.events_seen = 2), Err(Error::Io { .. })));
         #[cfg(windows)]
         drop(held);
-        assert_eq!(profiles.settings().unwrap().settings, saved);
+        assert_eq!(profiles.settings().unwrap(), saved);
     }
 
     #[test]
@@ -1382,15 +1233,15 @@ mod tests {
     fn missing_settings_are_the_defaults() {
         let data = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(data.path()).unwrap();
-        assert_eq!(profiles.settings().unwrap(), LoadedSettings { settings: Settings::default(), defaulted: Vec::new() });
+        assert_eq!(profiles.settings().unwrap(), Settings::default());
         assert!(!profiles.settings_path().exists());
     }
 
     #[test]
-    fn settings_that_are_not_a_json_object_are_an_error_and_left_as_they_are() {
+    fn settings_that_cannot_be_parsed_are_an_error_and_left_as_they_are() {
         let data = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(data.path()).unwrap();
-        for text in ["{broken", "[]", r#""text""#, "123", "null", ""] {
+        for text in ["{broken", r#""text""#, "123", "null", "", r#"{"tray_selection": "yes"}"#, r#"{"overrides": {"proxy_port": 70000}}"#, r#"{"github_proxy": "http://ghfast.top"}"#] {
             write(data.path(), "settings.json", text);
             assert!(matches!(profiles.settings(), Err(Error::MalformedSettings { .. })), "{text}");
             assert_eq!(std::fs::read(profiles.settings_path()).unwrap(), text.as_bytes());
@@ -1431,8 +1282,7 @@ mod tests {
         write(data.path(), "settings.json", "[1, 2");
         assert!(profiles.settings().is_err());
         assert_eq!(profiles.reset_settings().unwrap(), Settings::default());
-        let loaded = profiles.settings().unwrap();
-        assert_eq!((loaded.settings, loaded.defaulted), (Settings::default(), Vec::<String>::new()));
+        assert_eq!(profiles.settings().unwrap(), Settings::default());
     }
 
     #[test]
@@ -1451,100 +1301,9 @@ mod tests {
         }"#;
         write(data.path(), "settings.json", text);
         let loaded = profiles.settings().unwrap();
-        assert_eq!(loaded.defaulted, Vec::<String>::new());
         let mut overrides = Overrides { proxy_port: 2080, api: ApiOverrides { secret: "kept".into(), ..Default::default() }, ..Default::default() };
         overrides.tun.strict_route = false;
-        assert_eq!(loaded.settings, Settings { menu_bar_rate: MenuBarRate::Split, overrides, ..Settings::default() });
-    }
-
-    #[test]
-    fn a_top_level_setting_that_cannot_be_read_takes_its_default_alone() {
-        let data = tempfile::tempdir().unwrap();
-        let profiles = Profiles::open(data.path()).unwrap();
-        let text = r#"{
-            "selected_profile_id": "not-an-id",
-            "menu_bar_rate": "sideways",
-            "tray_selection": "yes",
-            "taildrop_menu": false,
-            "events_seen": 7,
-            "system_proxy": 1,
-            "tun": true,
-            "auto_run": true,
-            "overrides": { "proxy_port": 2080, "api": { "secret": "kept" } }
-        }"#;
-        write(data.path(), "settings.json", text);
-        let loaded = profiles.settings().unwrap();
-        assert_eq!(loaded.defaulted, ["selected_profile_id", "system_proxy", "menu_bar_rate", "tray_selection"]);
-        let overrides = Overrides { proxy_port: 2080, api: ApiOverrides { secret: "kept".into(), ..Default::default() }, ..Default::default() };
-        assert_eq!(loaded.settings, Settings { taildrop_menu: false, events_seen: 7, tun: true, auto_run: true, overrides, ..Settings::default() });
-        assert_eq!(std::fs::read_to_string(profiles.settings_path()).unwrap(), text, "not rewritten");
-    }
-
-    #[test]
-    fn a_nested_setting_that_cannot_be_read_takes_its_default_alone() {
-        let data = tempfile::tempdir().unwrap();
-        let profiles = Profiles::open(data.path()).unwrap();
-        write(
-            data.path(),
-            "settings.json",
-            r#"{
-                "tray_selection": false,
-                "overrides": {
-                    "proxy_port": 70000,
-                    "allow_lan": true,
-                    "api": { "port": 9091, "secret": "kept", "allow_origin": "*" },
-                    "tun": { "address": ["10.0.0.1/30"], "strict_route": false, "dns_mode": "fake-ip" }
-                }
-            }"#,
-        );
-        let loaded = profiles.settings().unwrap();
-        assert_eq!(loaded.defaulted, ["overrides.proxy_port", "overrides.api.allow_origin", "overrides.tun.dns_mode"]);
-        let overrides = &loaded.settings.overrides;
-        assert_eq!((overrides.proxy_port, overrides.allow_lan, loaded.settings.tray_selection), (0, true, false));
-        assert_eq!(overrides.api, ApiOverrides { port: 9091, secret: "kept".into(), ..Default::default() });
-        assert_eq!(overrides.tun, TunOverrides { address: vec!["10.0.0.1/30".into()], strict_route: false, ..Default::default() });
-
-        write(data.path(), "settings.json", r#"{"overrides": {"proxy_port": 2080, "api": {"secret": "kept"}, "tun": [1]}}"#);
-        let loaded = profiles.settings().unwrap();
-        assert_eq!(loaded.defaulted, ["overrides.tun"]);
-        let overrides = &loaded.settings.overrides;
-        assert_eq!((overrides.proxy_port, overrides.api.secret.as_str(), &overrides.tun), (2080, "kept", &TunOverrides::default()));
-        write(data.path(), "settings.json", r#"{"tray_selection": false, "overrides": "none"}"#);
-        let loaded = profiles.settings().unwrap();
-        assert_eq!(loaded.defaulted, ["overrides"]);
-        assert_eq!(loaded.settings, Settings { tray_selection: false, ..Settings::default() });
-    }
-
-    #[test]
-    fn update_settings_that_cannot_be_read_take_their_defaults_alone() {
-        let data = tempfile::tempdir().unwrap();
-        let profiles = Profiles::open(data.path()).unwrap();
-        let text = r#"{
-            "tray_selection": false,
-            "auto_check_updates": "yes",
-            "auto_download_updates": "no",
-            "update_channel": "nightly",
-            "github_proxy": "http://ghfast.top",
-            "github_token": "ghp secret",
-            "send_token_to_github_proxy": 1,
-            "ignored_update_version": 120
-        }"#;
-        write(data.path(), "settings.json", text);
-        let loaded = profiles.settings().unwrap();
-        assert_eq!(
-            loaded.defaulted,
-            ["auto_check_updates", "auto_download_updates", "update_channel", "github_proxy", "github_token", "send_token_to_github_proxy", "ignored_update_version"]
-        );
-        assert_eq!(loaded.settings, Settings { tray_selection: false, ..Settings::default() });
-
-        let text = r#"{"update_channel": "beta", "github_proxy": "https://user:pw@ghfast.top", "github_token": "ghp_ok", "send_token_to_github_proxy": true}"#;
-        write(data.path(), "settings.json", text);
-        let loaded = profiles.settings().unwrap();
-        assert_eq!(loaded.defaulted, ["github_proxy"]);
-        let settings = &loaded.settings;
-        assert_eq!((settings.update_channel, settings.github_proxy.is_empty(), settings.github_token.expose(), settings.send_token_to_github_proxy), (Channel::Beta, true, "ghp_ok", true));
-        assert!(settings.auto_check_updates && settings.auto_download_updates && settings.ignored_update_version.is_none());
-        assert!(!format!("{settings:?}").contains("ghp_ok"), "the token stays out of debug output");
+        assert_eq!(loaded, Settings { menu_bar_rate: MenuBarRate::Split, overrides, ..Settings::default() });
     }
 
     #[test]
@@ -1589,10 +1348,7 @@ mod tests {
   "ignored_update_version": "1.2.0"
 }"#;
         write(data.path(), "settings.json", text);
-        let loaded = profiles.settings().unwrap();
-        assert_eq!(loaded.defaulted, Vec::<String>::new());
         let sample: serde_json::Value = serde_json::from_str(text).unwrap();
-        assert_eq!(serde_json::to_value(&loaded.settings).unwrap(), sample);
-        assert_eq!(loaded.settings, serde_json::from_str::<Settings>(text).unwrap());
+        assert_eq!(serde_json::to_value(profiles.settings().unwrap()).unwrap(), sample);
     }
 }
