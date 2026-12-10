@@ -21,7 +21,7 @@ sequenceDiagram
   S->>C: GetVersion 轮询
   C-->>S: 版本
   S-->>P: Running(g)
-  P->>X: enable：先写 journal，再写代理（settled）
+  P->>X: 写入：先记端口，再写代理（settled）
   S-->>D: Running(g)，tun 回答 DNS
   D->>X: 设置默认 resolver
   S-->>G: Status 流
@@ -34,7 +34,7 @@ sequenceDiagram
   S->>D: hook Replace(g)：删除 resolver
   S->>C: 终止旧进程（Replacing），spawn（g+1）
   C-->>S: GetVersion 成功
-  S-->>P: Running(g+1)：reconcile 改端口
+  S-->>P: Running(g+1)：新一轮，写入新端口
   S-->>D: Running(g+1)：设置 resolver
 ```
 
@@ -49,21 +49,20 @@ sequenceDiagram
   participant C as 核心
   Note over G,C: 两个开关皆关 · 退出 · 最后一个会话结束
   G->>S: StopCore（或会话结束）
-  S->>P: hook Stop(g)：restore
+  S->>P: hook Stop(g)：清除
   S->>D: hook Stop(g)：删除 resolver
   S->>C: SIGTERM（Stopping），超时 SIGKILL
-  S-->>P: Stopped：journal 存在时 restore
+  S-->>P: Stopped：已清除，不动作
   S-->>G: settle：Stopped；StopCore 此时返回
   Note over G,C: 核心自行退出
   C-->>S: 进程退出
-  S->>P: hook Exited(g)：restore
+  S->>P: hook Exited(g)：清除
   S->>D: hook Exited(g)：删除 resolver
-  S-->>P: Failed：journal 存在时 restore
+  S-->>P: Failed：已清除，不动作
   S-->>G: Failed，last_error
   G->>G: 两个开关写为关
   Note over G,C: helperd 退出（SIGTERM）
-  S->>P: hook Shutdown(g)：restore
+  S->>P: hook Shutdown(g)：清除
   S->>D: hook Shutdown(g)：删除 resolver
   S->>C: SIGTERM
-  S->>P: proxy.restore()，删除 socket
 ```

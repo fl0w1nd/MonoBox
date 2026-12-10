@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::service_settings::{JOURNAL_VERSION, Journal, JournalStore, StoreError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SaveError {
@@ -109,30 +108,6 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-impl<Spec: Serialize + DeserializeOwned> JournalStore<Spec> for JsonFile<Journal<Spec>> {
-    fn load(&self) -> Result<Option<Journal<Spec>>, StoreError> {
-        let journal: Option<Journal<Spec>> = JsonFile::load(self)?;
-        if let Some(journal) = &journal
-            && journal.version != JOURNAL_VERSION
-        {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("unsupported journal version {}", journal.version)).into());
-        }
-        Ok(journal)
-    }
-    fn save(&mut self, journal: &Journal<Spec>) -> Result<(), StoreError> {
-        Ok(JsonFile::save(self, journal)?)
-    }
-    fn clear(&mut self) -> Result<(), StoreError> {
-        match JsonFile::remove(self) {
-            Err(error @ SaveError::Unsynced { .. }) => {
-                tracing::warn!(%error, "journal removed");
-                Ok(())
-            }
-            result => Ok(result?),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,7 +131,7 @@ mod tests {
     fn file_is_private() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let file = JsonFile::<u8>::new(dir.path().join("journal.json"));
+        let file = JsonFile::<u8>::new(dir.path().join("file.json"));
         file.save(&1).unwrap();
         assert_eq!(fs::metadata(&file.path).unwrap().permissions().mode() & 0o777, 0o600);
     }
@@ -204,76 +179,11 @@ mod tests {
         drop(guard);
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_journal_not_synced_blocks_the_write_and_one_removed_is_gone() {
-        use crate::proxy::{Proxies, ProxySpec};
-        use crate::service_settings::{Controller, EnableError, Error, testing::FakeStore};
-        use serde_json::json;
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("journal.json");
-        let mut store = FakeStore::with(&[("wifi", "Wi-Fi", json!({}))]);
-        let spec = ProxySpec::mixed(2080);
-        let Some(guard) = Unreadable::dir(dir.path()) else { return };
-        assert!(matches!(Controller::<Proxies, _, _>::new(&mut store, JsonFile::new(&path)).enable(&spec), Err(EnableError { error: Error::Journal { .. }, rollback: Some(Ok(_)) })));
-        assert_eq!((store.writes, store.dict("wifi")), (0, json!({})));
-        assert!(!path.exists());
-
-        drop(guard);
-        Controller::<Proxies, _, _>::new(&mut store, JsonFile::new(&path)).enable(&spec).unwrap();
-        let taken = store.dict("wifi");
-        let guard = Unreadable::dir(dir.path()).unwrap();
-        assert!(matches!(Controller::<Proxies, _, _>::new(&mut store, JsonFile::new(&path)).restore(), Err(Error::Journal { .. })));
-        assert_eq!(store.dict("wifi"), taken);
-        drop(guard);
-        Controller::<Proxies, _, _>::new(&mut store, JsonFile::new(&path)).restore().unwrap();
-        assert_eq!(store.dict("wifi"), json!({}));
-        assert!(!path.exists());
-
-        Controller::<Proxies, _, _>::new(&mut store, JsonFile::new(&path)).enable(&spec).unwrap();
-        store.services.get_mut("wifi").unwrap().1.clear();
-        let guard = Unreadable::dir(dir.path()).unwrap();
-        Controller::<Proxies, _, _>::new(&mut store, JsonFile::new(&path)).restore().unwrap();
-        drop(guard);
-        assert!(!path.exists());
-    }
-
     #[test]
     fn corrupt_file_is_an_error_not_empty() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("journal.json");
+        let path = dir.path().join("file.json");
         fs::write(&path, b"{not json").unwrap();
-        assert!(JsonFile::<Journal<crate::proxy::ProxySpec>>::new(path).load().is_err());
-    }
-
-    #[test]
-    fn unsupported_journal_version_is_retained_and_blocks_settings_changes() {
-        use crate::proxy::{Proxies, ProxySpec};
-        use crate::service_settings::{Controller, EnableError, Error, testing::FakeStore};
-        use serde_json::json;
-
-        for version in [0, JOURNAL_VERSION + 1] {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("journal.json");
-            let file = JsonFile::new(&path);
-            let mut store = FakeStore::with(&[("wifi", "Wi-Fi", json!({}))]);
-            let spec = ProxySpec::mixed(2080);
-            Controller::<Proxies, _, _>::new(&mut store, JsonFile::new(&path)).enable(&spec).unwrap();
-            let mut journal: Journal<ProxySpec> = JsonFile::load(&file).unwrap().unwrap();
-            journal.version = version;
-            file.save(&journal).unwrap();
-            let bytes = fs::read(&path).unwrap();
-            let settings = store.dict("wifi");
-            let writes = store.writes;
-            let mut controller = Controller::<Proxies, _, _>::new(&mut store, file);
-            assert!(controller.needs_restore());
-            assert!(matches!(controller.enable(&spec), Err(EnableError { error: Error::Journal { .. }, rollback: None })));
-            assert!(matches!(controller.reconcile(&spec), Err(Error::Journal { .. })));
-            assert!(matches!(controller.restore(), Err(Error::Journal { .. })));
-            assert_eq!(fs::read(&path).unwrap(), bytes);
-            assert_eq!(store.dict("wifi"), settings);
-            assert_eq!(store.writes, writes);
-        }
+        assert!(JsonFile::<u16>::new(path).load().is_err());
     }
 }

@@ -127,7 +127,7 @@ async fn session_and_job_lifecycle(flags: u32) {
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
 
     let reply = client.stop_core(proto::Empty {}).await.unwrap().into_inner();
-    assert!(reply.not_restored.is_empty());
+    assert!(reply.cleanup_failures.is_empty());
     let stopped = reply.status.unwrap();
     assert_eq!(stopped.state(), CoreState::Stopped);
     let exit = stopped.last_exit.as_ref().expect("core exit status");

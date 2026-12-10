@@ -62,5 +62,5 @@
 ## GUI 侧（`app-state/src/installer/windows.rs`）
 
 - 安装版通常由[安装程序](distribution.md#windows-安装程序)装好 Helper。GUI 在 Helper 未安装且包内文件完整时提供安装，包括 ZIP 版和安装程序未取得桌面用户的情况。
-- 安装、更新、卸载、重启以 UAC 提权（`runas`）执行 `monobox.exe` 所在目录 `helper\` 中的 `monobox-helper.exe`，参数 `install --client-pid <GUI pid>` 等。用户取消 UAC 视为取消；失败时报告 `install.log` 的内容。卸载后的系统代理恢复见 [system-proxy.md](system-proxy.md#windows)。
+- 安装、更新、卸载、重启以 UAC 提权（`runas`）执行 `monobox.exe` 所在目录 `helper\` 中的 `monobox-helper.exe`，参数 `install --client-pid <GUI pid>` 等。用户取消 UAC 视为取消；失败时报告 `install.log` 的内容。卸载后的系统代理清除见 [system-proxy.md](system-proxy.md#windows)。
 - 已安装的 Helper 与核心须与包内的相符，否则 GUI 不打开会话（[lifecycle.md](lifecycle.md#gui-连接)）。

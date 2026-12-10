@@ -136,8 +136,7 @@ fn wininet_error(function: &str) -> StoreError {
 
 #[cfg(test)]
 mod tests {
-    use lifecycle::service_settings::{Controller, Setting};
-    use lifecycle::state_file::JsonFile;
+    use lifecycle::service_settings::Setting;
     use lifecycle::wininet::{ProxySpec, WinInet};
 
     use super::*;
@@ -159,6 +158,13 @@ mod tests {
         }
     }
 
+    fn write_and_read_back(changes: &[(String, Dict)]) {
+        WinInetStore.write(WinInet::ENTITY, changes).unwrap();
+        for (id, expected) in changes {
+            assert_eq!(WinInetStore.read(WinInet::ENTITY, id).unwrap().as_ref(), Some(expected));
+        }
+    }
+
     #[test]
     #[ignore = "writes the current user's WinINet settings and restores them"]
     fn wininet_round_trip() {
@@ -166,17 +172,11 @@ mod tests {
             let original = WinInetStore.read(WinInet::ENTITY, &service.id).unwrap().unwrap();
             (service.id, original)
         }).collect();
-        let mut restore = Restore { originals, armed: true };
-        let dir = tempfile::tempdir().unwrap();
-        let mut controller = Controller::<WinInet, _, _>::new(WinInetStore, JsonFile::new(dir.path().join("proxy-journal.json")));
-        controller.enable(&ProxySpec { port: 17890 }).unwrap();
-        for (id, original) in &restore.originals {
-            assert_eq!(WinInetStore.read(WinInet::ENTITY, id).unwrap().unwrap(), WinInet::apply(original, &ProxySpec { port: 17890 }));
-        }
-        controller.restore().unwrap();
-        for (id, original) in &restore.originals {
-            assert_eq!(WinInetStore.read(WinInet::ENTITY, id).unwrap().as_ref(), Some(original));
-        }
-        restore.armed = false;
+        let restore = Restore { originals, armed: true };
+        let applied: Vec<_> = restore.originals.iter().map(|(id, original)| (id.clone(), WinInet::apply(original, &ProxySpec { port: 17890 }))).collect();
+        write_and_read_back(&applied);
+        let cleared: Vec<_> = applied.iter().map(|(id, dict)| (id.clone(), WinInet::clear(dict))).collect();
+        write_and_read_back(&cleared);
+        drop(restore);
     }
 }

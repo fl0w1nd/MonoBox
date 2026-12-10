@@ -53,7 +53,7 @@ helperd ─┬─▶ lifecycle
 | `singbox-config` | 配置的 serde 模型；生成运行配置（[runtime-config.md](runtime-config.md)） |
 | `core-client` | StartedService 与 fork 的 ExtendedService 客户端 |
 | `helper-api` | Helper 服务的 proto、端点与连接；覆写的转换与校验 |
-| `lifecycle` | 核心状态机与事件记录（[lifecycle.md](lifecycle.md)）；系统设置的 journal 与对账、默认 resolver（[system-proxy.md](system-proxy.md)） |
+| `lifecycle` | 核心状态机与事件记录（[lifecycle.md](lifecycle.md)）；系统代理的写入、清除与对账，默认 resolver（[system-proxy.md](system-proxy.md)） |
 | `helperd` | 进程入口、gRPC 服务、核心启动器、平台系统接口与服务管理 |
 | `app-state` | GUI 的逻辑：配置库与远程更新、按 `sing-box schema` 解析配置结构、helperd 连接与 Helper 安装、核心运行数据、事件列表的合并；Windows 的系统代理读写、对账与事件记录 |
 | `logfile` | GUI 与 helperd 的按日轮转日志 |
@@ -66,7 +66,6 @@ helperd ─┬─▶ lifecycle
 |---|---|---|---|
 | `CoreLauncher`、`CoreProcess` | 核心进程 | `helperd`（`SingBox`） | 同左，进程放入 Job Object |
 | `SettingsStore` | 系统代理设置 | `helperd`（SCPreferences） | `app-state`（WinINet） |
-| `JournalStore` | journal | `state_file::JsonFile` | 同左 |
 | `DefaultResolver` | 系统 DNS | `helperd`（SCDynamicStore） | — |
 
 ## 数据所有权
@@ -74,9 +73,9 @@ helperd ─┬─▶ lifecycle
 | 数据 | 写入方 | 位置 |
 |---|---|---|
 | 配置库、GUI 设置（含开关） | GUI | 用户数据目录：macOS `~/Library/Application Support/monobox`，Windows `%APPDATA%\monobox`（属主的漫游 AppData） |
-| Windows 系统代理 journal | GUI | 用户数据目录 |
+| Windows 系统代理端口记录 | GUI | 用户数据目录 |
 | GUI 日志、上次 panic | GUI | 用户日志目录：macOS `~/Library/Logs/monobox`，Windows `%LOCALAPPDATA%\monobox\logs` |
-| macOS 系统代理 journal、事件记录 | helperd | Helper 状态目录：macOS 只有 root 可访问，Windows 只有 SYSTEM 与 Administrators 可访问 |
+| macOS 系统代理端口记录、事件记录 | helperd | Helper 状态目录：macOS 只有 root 可访问，Windows 只有 SYSTEM 与 Administrators 可访问 |
 | 核心工作目录（运行配置；配置未指定路径时的缓存文件；配置未指定目录时的 Tailscale 状态与 Taildrop 收到的文件） | helperd、核心 | Helper 状态目录下的 `core/` |
 | helperd 与核心日志 | helperd | Helper 日志目录 |
 

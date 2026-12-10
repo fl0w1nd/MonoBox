@@ -89,9 +89,9 @@ restart)
 uninstall)
 	need_root
 	bootout
-	if [ -e "$STATE/proxy-journal.json" ]; then
-		[ -x "$BIN/$EXE" ] || die "settings not restored; journals in $STATE, no $BIN/$EXE to restore them"
-		"$BIN/$EXE" restore-system-proxy "$STATE" || die "settings not restored; $BIN and $STATE kept"
+	if [ -e "$STATE/proxy-port.json" ]; then
+		[ -x "$BIN/$EXE" ] || die "system proxy not cleaned up; port record in $STATE, no $BIN/$EXE to clean it up"
+		"$BIN/$EXE" clear-system-proxy "$STATE" || die "system proxy not cleaned up; $BIN and $STATE kept"
 	fi
 	rm -f "$PLIST"
 	rm -rf "$BIN" "$RUN"

@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use crate::events::{Condition, EventKind, EventLog, NotRestored, Operation, SystemSetting};
+use crate::events::{Condition, EventKind, EventLog, CleanupFailure, Operation, SystemSetting};
 use crate::supervisor::{DnsMode, DownReason, Hooks, Status};
 use crate::system_setting::RECONCILE_INTERVAL;
 
@@ -112,7 +112,7 @@ impl<R: DefaultResolver> Inner<R> {
 
     fn publish_events(&self) {
         self.record.set(EventKind::SystemDnsFailed(Operation::Apply), self.apply_error.clone().map(Condition::error));
-        self.record.set(EventKind::SystemDnsFailed(Operation::Restore), self.restore_error.clone().map(Condition::error));
+        self.record.set(EventKind::SystemDnsFailed(Operation::Clear), self.restore_error.clone().map(Condition::error));
     }
 }
 
@@ -121,11 +121,11 @@ pub struct DnsHooks<R> {
 }
 
 impl<R: DefaultResolver> Hooks for DnsHooks<R> {
-    fn core_going_down(&mut self, _: DownReason, invocation_id: u64) -> Vec<NotRestored> {
+    fn core_going_down(&mut self, _: DownReason, invocation_id: u64) -> Vec<CleanupFailure> {
         let mut inner = self.inner.lock().unwrap();
         inner.stopped_through = inner.stopped_through.max(Some(invocation_id));
         inner.apply_error = None;
-        inner.remove_stale().map(|error| NotRestored { setting: SystemSetting::SystemDns, error }).into_iter().collect()
+        inner.remove_stale().map(|error| CleanupFailure { setting: SystemSetting::SystemDns, error }).into_iter().collect()
     }
 }
 
@@ -259,9 +259,9 @@ mod tests {
 
         inner.resolver.fail_remove = true;
         drop(inner);
-        let not_restored = dns.hooks().core_going_down(DownReason::Stop, 1);
-        assert_eq!(not_restored, [NotRestored { setting: SystemSetting::SystemDns, error: "failed".into() }]);
-        assert_eq!(failing(&record), [Operation::Restore]);
+        let failures = dns.hooks().core_going_down(DownReason::Stop, 1);
+        assert_eq!(failures, [CleanupFailure { setting: SystemSetting::SystemDns, error: "failed".into() }]);
+        assert_eq!(failing(&record), [Operation::Clear]);
         let mut inner = dns.inner.lock().unwrap();
         inner.reconcile(&status(CoreState::Stopped, 1, None));
         assert_eq!(calls.lock().unwrap().len(), 5, "removed again");
@@ -273,7 +273,7 @@ mod tests {
         drop(inner);
         assert_eq!(dns.hooks().core_going_down(DownReason::Stop, 1), [], "nothing left to remove");
         let ended: Vec<EventKind> = record.subscribe().borrow().iter().map(|e| e.kind).collect();
-        assert_eq!(ended, [EventKind::SystemDnsFailed(Operation::Restore), EventKind::SystemDnsFailed(Operation::Apply)], "both kept, however short");
+        assert_eq!(ended, [EventKind::SystemDnsFailed(Operation::Clear), EventKind::SystemDnsFailed(Operation::Apply)], "both kept, however short");
     }
 
     #[test]
@@ -289,7 +289,7 @@ mod tests {
         }
         dns.hooks().core_going_down(DownReason::Replace, 1);
         dns.inner.lock().unwrap().reconcile(&up(2));
-        assert_eq!(failing(&record), [Operation::Apply, Operation::Restore], "the next invocation's set does not end the removal's failure");
+        assert_eq!(failing(&record), [Operation::Apply, Operation::Clear], "the next invocation's set does not end the removal's failure");
         dns.inner.lock().unwrap().resolver.fail_set = false;
         dns.inner.lock().unwrap().reconcile(&up(2));
         assert_eq!(failing(&record), [], "set over by the next invocation");
@@ -309,7 +309,7 @@ mod tests {
         let mut inner = dns.inner.lock().unwrap();
         inner.resolver.fail_set = true;
         inner.reconcile(&up(2));
-        assert_eq!(failing(&record), [Operation::Apply, Operation::Restore]);
+        assert_eq!(failing(&record), [Operation::Apply, Operation::Clear]);
 
         inner.resolver.fail_remove = false;
         inner.reconcile(&up(2));
@@ -333,14 +333,14 @@ mod tests {
                 inner.resolver.fail_set = true;
                 inner.reconcile(&up(2));
             }
-            assert_eq!(failing(&record), [Operation::Apply, Operation::Restore]);
+            assert_eq!(failing(&record), [Operation::Apply, Operation::Clear]);
 
             if stop {
                 assert!(!dns.hooks().core_going_down(DownReason::Stop, 2).is_empty());
             } else {
                 dns.inner.lock().unwrap().reconcile(&status(CoreState::Running, 2, Some(7890)));
             }
-            assert_eq!(failing(&record), [Operation::Restore], "stop hook: {stop}");
+            assert_eq!(failing(&record), [Operation::Clear], "stop hook: {stop}");
         }
     }
 

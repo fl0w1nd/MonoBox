@@ -1,7 +1,7 @@
 use std::pin::Pin;
 
 use helper_api::proto::{self, helper_server::Helper};
-use lifecycle::events::{Event, EventKind, NotRestored, Operation, SystemSetting};
+use lifecycle::events::{CleanupFailure, Event, EventKind, Operation, SystemSetting};
 use lifecycle::startup::Delta;
 use lifecycle::supervisor::{self, CoreState, FailureReason, Handle, PortKind};
 use lifecycle::system_setting::SettingState;
@@ -66,8 +66,8 @@ impl Helper for HelperService {
 
     async fn stop_core(&self, _: Request<proto::Empty>) -> Result<Response<proto::StopCoreReply>, Status> {
         let stopped = self.core.stop_core().await.map_err(to_status)?;
-        let not_restored = stopped.not_restored.iter().map(not_restored_to_proto).collect();
-        Ok(Response::new(proto::StopCoreReply { status: Some(to_proto(&stopped.status)), not_restored }))
+        let cleanup_failures = stopped.cleanup_failures.iter().map(cleanup_failure_to_proto).collect();
+        Ok(Response::new(proto::StopCoreReply { status: Some(to_proto(&stopped.status)), cleanup_failures }))
     }
 
     type WatchStatusStream = Stream_<proto::Status>;
@@ -153,8 +153,7 @@ fn event_to_proto(entry: &Event) -> proto::Event {
     };
     let operation = operation.map_or(proto::Operation::Unspecified, |operation| match operation {
         Operation::Apply => proto::Operation::Apply,
-        Operation::Keep => proto::Operation::Keep,
-        Operation::Restore => proto::Operation::Restore,
+        Operation::Clear => proto::Operation::Clear,
     });
     proto::Event {
         kind: kind.into(),
@@ -167,12 +166,12 @@ fn event_to_proto(entry: &Event) -> proto::Event {
     }
 }
 
-fn not_restored_to_proto(not_restored: &NotRestored) -> proto::NotRestored {
-    let setting = match not_restored.setting {
+fn cleanup_failure_to_proto(failure: &CleanupFailure) -> proto::CleanupFailure {
+    let setting = match failure.setting {
         SystemSetting::SystemProxy => proto::SystemSetting::SystemProxy,
         SystemSetting::SystemDns => proto::SystemSetting::SystemDns,
     };
-    proto::NotRestored { setting: setting.into(), error: not_restored.error.clone() }
+    proto::CleanupFailure { setting: setting.into(), error: failure.error.clone() }
 }
 
 fn to_proto(status: &supervisor::Status) -> proto::Status {

@@ -40,7 +40,7 @@
 | 从皆关打开一个开关，或虚拟网卡改变 | 先写开关，再以此时读取的选中配置与覆写发 `StartCore`；读取失败时提示，不写开关 |
 | 另一开关为开时改变系统代理 | macOS 发 `SetSystemProxy`；Windows 由 GUI 自己改写系统代理（[system-proxy.md](system-proxy.md#windows)）。不重启核心 |
 | 两个开关都关 | 发 `StopCore` |
-| 上面的请求失败 | 提示失败。被打开的开关改回关；被关闭的开关只在核心仍在启动或运行、且失败不是“核心未运行”或“系统设置未能恢复”时改回开 |
+| 上面的请求失败 | 提示失败。被打开的开关改回关；被关闭的开关只在核心仍在启动或运行、且失败不是“核心未运行”或“系统设置清理失败”时改回开 |
 | 开关为开且已连接时，选中配置、覆写或选中配置的内容改变 | `StartCore` |
 | 收到 `Failed` 状态 | 两个开关写为关；按状态处理，重复收到结果相同。开关不全关时记下它们，供“改用”恢复 |
 | 已建立的会话断开 | 两个开关写为关：helperd 随会话结束停止核心 |
@@ -60,7 +60,7 @@
 
 启动：生成运行配置（[runtime-config.md](runtime-config.md)）→ `sing-box check` → 停止旧进程（有时）→ 创建进程并轮询 `GetVersion` 直到成功。系统代理请求（`system_proxy`）随进入 `CheckingConfig` 一并生效。
 
-**就绪不设时限**：核心在下载远程规则集与订阅源之后才监听 API，首次启动的耗时取决于网络。就绪前不接管系统设置，等待只在进程退出或下一个命令结束它时结束。
+**就绪不设时限**：核心在下载远程规则集与订阅源之后才监听 API，首次启动的耗时取决于网络。就绪前不写入系统设置，等待只在进程退出或下一个命令结束它时结束。
 
 **启动输出**：helperd 保存最新进程从创建到就绪写出的输出（有行数上限，保留最近的行），经 `WatchStartupOutput` 提供：先发保存的行，再发新行；新进程从头开始。核心的日志订阅（`SubscribeLog`）只覆盖 API 监听之后，这段输出由此补足。
 
@@ -82,7 +82,7 @@
 
 ### StopCore
 
-清除 `Failed` 并停止进程，正在进行的启动随之结束。进程停止后返回；没有进程可停时，对上一代再执行一次停止钩子。macOS 上停止钩子恢复系统代理、删除默认 resolver，回复列出这次停止未能恢复的系统设置及原始错误；它们同时是事件记录中持续中的条目，未完成的恢复在之后的对账中重试；Windows 的恢复由 GUI 执行（[system-proxy.md](system-proxy.md#windows)）。
+清除 `Failed` 并停止进程，正在进行的启动随之结束。进程停止后返回；没有进程可停时，对上一代再执行一次停止钩子。macOS 上停止钩子清除系统代理、删除默认 resolver，回复列出这次停止清理失败的系统设置及原始错误；它们同时是事件记录中持续中的条目（重试规则见 [system-proxy.md](system-proxy.md)）；Windows 的系统代理由 GUI 清除（[system-proxy.md](system-proxy.md#windows)）。
 
 ### 会话
 
@@ -98,14 +98,14 @@
 
 ## 钩子
 
-`Hooks::core_going_down(reason, invocation_id)` 在进程停止前（`Stop`、`Replace`、`Shutdown`）或之后（`Exited`）同步调用。`Replace` 表示新进程紧接着创建：替换在旧进程停止之后、新进程就绪之前结束时，再以 `Stop` 或 `Shutdown` 调用一次。macOS 的系统代理在 `Replace` 之外的钩子中恢复，`Replace` 保留接管；默认 resolver 在全部钩子中删除（[system-proxy.md](system-proxy.md)）。
+`Hooks::core_going_down(reason, invocation_id)` 在进程停止前（`Stop`、`Replace`、`Shutdown`）或之后（`Exited`）同步调用。`Replace` 表示新进程紧接着创建：替换在旧进程停止之后、新进程就绪之前结束时，再以 `Stop` 或 `Shutdown` 调用一次。macOS 的系统代理在 `Replace` 之外的钩子中清除，`Replace` 保留写入；默认 resolver 在全部钩子中删除（[system-proxy.md](system-proxy.md)）。
 
 ## helperd 进程
 
 macOS（Windows 见 [windows-helper.md](windows-helper.md#服务)）：
 
-- 启动：创建状态目录 → 打开[事件记录](#事件记录) → 按 journal 恢复系统代理 → 启动 supervisor（`Stopped`）→ 启动系统代理对账与默认 resolver 跟随 → 监听 socket → 事件记录进入服务中。
-- 退出（SIGTERM、SIGINT）：停止对账与 resolver 跟随 → 打断启动并停止核心 → 恢复遗留的系统代理 journal → 关闭事件记录 → 删除 socket。
+- 启动：创建状态目录 → 打开[事件记录](#事件记录) → 清理遗留的系统代理 → 启动 supervisor（`Stopped`）→ 启动系统代理对账与默认 resolver 跟随 → 监听 socket → 事件记录进入服务中。
+- 退出（SIGTERM、SIGINT）：停止对账与 resolver 跟随 → 打断启动并停止核心 → 关闭事件记录 → 删除 socket。
 
 ## 事件记录
 
@@ -114,8 +114,8 @@ macOS（Windows 见 [windows-helper.md](windows-helper.md#服务)）：
 | 事件 | 记录者 | 结束 |
 |---|---|---|
 | 核心意外退出（`Failed` 且 `failure_reason` 为意外退出） | helperd | 离开 `Failed`（[状态](#状态)） |
-| 系统代理被其他程序修改 | 系统代理的写入者：macOS 为 helperd，Windows 为 GUI | 服务改回或不再接管；短时间内自行结束的不保留 |
-| 系统代理设置失败：接管、保持、恢复各为一条 | 同上 | 该操作成功或不再需要；保持失败短时间内自行结束的不保留，接管与恢复失败无论长短都保留 |
+| 系统代理被其他程序修改 | 系统代理的写入者：macOS 为 helperd，Windows 为 GUI | 服务改回或本轮结束；短时间内自行结束的不保留 |
+| 系统代理设置失败：写入、清除各为一条 | 同上 | 该操作下一次成功或不再需要 |
 | 系统 DNS 设置失败：写入、删除默认 resolver 各为一条 | helperd（macOS） | 该操作成功或不再需要 |
 | helperd 上次未正常退出 | helperd | 时间点，下次启动时记录 |
 
@@ -141,6 +141,6 @@ GUI 退出入口为托盘、macOS 应用菜单、⌘Q 和 Windows 安装或卸�
 | 条件 | 处理 |
 |---|---|
 | 用户请求退出且核心运行中 | 显示窗口和退出对话框（[ui.md](ui.md#窗口与退出)），选择停止并退出后按下一行处理 |
-| Windows 安装或卸载程序请求退出、核心未运行，或在对话框中选择停止并退出 | 已连接时调用 `StopCore`，成功后不再发送任何请求；Windows 上随后恢复 GUI 写入的系统代理。停止或恢复失败时不退出，再次退出时重试。未连接时直接退出（[system-proxy.md](system-proxy.md#windows)） |
+| Windows 安装或卸载程序请求退出、核心未运行，或在对话框中选择停止并退出 | 已连接时调用 `StopCore`，成功后不再发送任何请求；Windows 上随后清除 GUI 写入的系统代理。停止或清除失败时不退出，再次退出时重试。未连接时直接退出（[system-proxy.md](system-proxy.md#windows)） |
 
 GUI 崩溃或被系统结束时会话随之结束，helperd 停止核心。

@@ -8,18 +8,16 @@ use helperd::uds::{incoming, listen};
 use lifecycle::dns::{DefaultResolver, DnsConfigurationController, NoopResolver};
 use lifecycle::events::{EventKind, EventLog};
 use lifecycle::proxy::Proxies;
-use lifecycle::service_settings::{Controller, Dict, MemoryStore, NetworkService, SettingsStore, StoreError};
+use lifecycle::service_settings::{Dict, MemoryStore, NetworkService, SettingsStore, StoreError};
 use lifecycle::state_file::JsonFile;
 use lifecycle::supervisor::{Policy, Supervisor};
-use lifecycle::system_setting::SystemSettingsController;
+use lifecycle::system_setting::{PORT_RECORD, SystemSettingsController, clean_leftover};
 use tokio::signal::unix::{SignalKind, signal};
 
 const USAGE: &str = "usage: monobox-helper --uid <uid> [--socket <path>] [--state-dir <dir>] [--log-dir <dir>] [--core <path>] [--sandbox]
        monobox-helper ping [<socket>]
-       monobox-helper restore-system-proxy [<state-dir>]
+       monobox-helper clear-system-proxy [<state-dir>]
        monobox-helper launchd-plist <uid>";
-
-const PROXY_JOURNAL: &str = "proxy-journal.json";
 
 #[derive(Debug, PartialEq, Eq)]
 struct Args {
@@ -73,7 +71,7 @@ impl Args {
 pub fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
         Some("ping") => return ping(),
-        Some("restore-system-proxy") => return restore_system_proxy(),
+        Some("clear-system-proxy") => return clear_system_proxy(),
         Some("launchd-plist") => return print_launchd_plist(),
         _ => {}
     }
@@ -166,23 +164,22 @@ fn launchd_plist(uid: &str, dirs: &Dirs) -> String {
     )
 }
 
-fn restore_system_proxy() -> ExitCode {
+fn clear_system_proxy() -> ExitCode {
     let dir = std::env::args()
         .nth(2)
         .map_or_else(|| Dirs::get().state, PathBuf::from);
-    restore_from(&dir, settings_store())
+    clear_from(&dir, settings_store())
 }
 
-fn restore_from(dir: &Path, store: impl SettingsStore) -> ExitCode {
-    let journal = dir.join(PROXY_JOURNAL);
-    if let Err(error) = Controller::<Proxies, _, _>::new(store, JsonFile::new(journal.clone())).restore() {
-        eprintln!("proxy: {error}");
+fn clear_from(dir: &Path, mut store: impl SettingsStore) -> ExitCode {
+    let record = dir.join(PORT_RECORD);
+    match clean_leftover::<Proxies>(&mut store, &JsonFile::new(&record)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("proxy: {error}; {} kept", record.display());
+            ExitCode::FAILURE
+        }
     }
-    if journal.exists() {
-        eprintln!("proxy: not restored, {} kept", journal.display());
-        return ExitCode::FAILURE;
-    }
-    ExitCode::SUCCESS
 }
 
 fn settings_store() -> helperd::macos::settings_store::ScPreferencesStore {
@@ -247,15 +244,14 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     create_private_dir(&work_dir)?;
 
     let record = EventLog::open(args.state_dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
-    let proxy_journal = JsonFile::new(args.state_dir.join(PROXY_JOURNAL));
     let store = if args.sandbox {
         ProxyStore::Memory(MemoryStore::new("sandbox-wifi", "Wi-Fi", Dict::new()))
     } else {
         ProxyStore::Real(settings_store())
     };
-    let proxy = SystemSettingsController::<Proxies, _, _>::new(Controller::new(store, proxy_journal), record.clone());
-    if let Some(problem) = proxy.restore() {
-        tracing::warn!(problem, "startup recovery");
+    let proxy = SystemSettingsController::<Proxies, _>::new(store, JsonFile::new(args.state_dir.join(PORT_RECORD)), record.clone());
+    if let Some(problem) = proxy.clean_leftover() {
+        tracing::warn!(problem, "startup cleanup");
     }
 
     let resolver = if args.sandbox {
@@ -298,9 +294,6 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let _ = proxy_task.await;
     let _ = dns_task.await;
     core.shutdown().await;
-    if let Some(problem) = proxy.restore() {
-        tracing::warn!(problem, "shutdown restore");
-    }
     record.close();
     let _ = std::fs::remove_file(&args.socket);
     tracing::info!("bye");
@@ -316,7 +309,8 @@ fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use lifecycle::proxy::ProxySpec;
-    use lifecycle::service_settings::{Dict, NetworkService, StoreError};
+    use lifecycle::service_settings::Setting;
+    use lifecycle::system_setting::PortRecord;
 
     fn parse(args: &[&str]) -> Result<Args, String> {
         Args::parse(args.iter().map(|s| (*s).to_owned()))
@@ -378,10 +372,7 @@ mod tests {
 
     impl SettingsStore for &mut Store {
         fn services(&self) -> Result<Vec<NetworkService>, StoreError> {
-            Ok(vec![NetworkService {
-                id: "wifi".into(),
-                name: "Wi-Fi".into(),
-            }])
+            Ok(vec![NetworkService { id: "wifi".into(), name: "Wi-Fi".into() }])
         }
         fn read(&self, _: &str, _: &str) -> Result<Option<Dict>, StoreError> {
             Ok(Some(self.dict.clone()))
@@ -398,35 +389,19 @@ mod tests {
     }
 
     #[test]
-    fn restore_removes_journal_on_success_and_keeps_it_on_failure() {
+    fn clearing_removes_the_port_record_on_success_and_keeps_it_on_failure() {
         for fail in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join(PROXY_JOURNAL);
-            let mut store = Store {
-                dict: Dict::new(),
-                fail: false,
-            };
-            Controller::<Proxies, _, _>::new(&mut store, JsonFile::new(&path))
-                .enable(&ProxySpec::mixed(2080))
-                .unwrap();
-            let applied = store.dict.clone();
-            store.fail = fail;
-            assert_eq!(
-                restore_from(dir.path(), &mut store),
-                if fail {
-                    ExitCode::FAILURE
-                } else {
-                    ExitCode::SUCCESS
-                }
-            );
+            let path = dir.path().join(PORT_RECORD);
+            JsonFile::new(&path).save(&PortRecord { port: 2080 }).unwrap();
+            let left = Proxies::apply(&Dict::new(), &ProxySpec { port: 2080, exceptions: Vec::new() });
+            let mut store = Store { dict: left.clone(), fail };
+            assert_eq!(clear_from(dir.path(), &mut store), if fail { ExitCode::FAILURE } else { ExitCode::SUCCESS });
             assert_eq!(path.exists(), fail);
-            if fail {
-                let journal: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-                assert_eq!(journal["entries"][0]["pending"], serde_json::json!([{}]));
-                assert_eq!(store.dict, applied);
-            } else {
-                assert_eq!(store.dict, Dict::new());
-            }
+            assert_eq!(store.dict == left, fail);
         }
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store { dict: Dict::new(), fail: true };
+        assert_eq!(clear_from(dir.path(), &mut store), ExitCode::SUCCESS, "no record, nothing to clear");
     }
 }

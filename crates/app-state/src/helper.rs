@@ -388,20 +388,20 @@ async fn write(client: Option<Client>, command: Command) -> bool {
             let result = async {
                 let mut client = client.ok_or_else(not_connected)?;
                 let stopped = client.stop_core(Empty {}).await.map_err(rpc)?.into_inner();
-                if let Some(not_restored) = stopped.not_restored.into_iter().next() {
-                    let kind = match not_restored.setting() {
-                        proto::SystemSetting::SystemDns => ErrorKind::SystemDnsNotRestored,
-                        proto::SystemSetting::SystemProxy | proto::SystemSetting::Unspecified => ErrorKind::SystemProxyNotRestored,
+                if let Some(failure) = stopped.cleanup_failures.into_iter().next() {
+                    let kind = match failure.setting() {
+                        proto::SystemSetting::SystemDns => ErrorKind::SystemDnsCleanupFailed,
+                        proto::SystemSetting::SystemProxy | proto::SystemSetting::Unspecified => ErrorKind::SystemProxyCleanupFailed,
                     };
-                    return Err(Error::new(kind, not_restored.error));
+                    return Err(Error::new(kind, failure.error));
                 }
                 #[cfg(windows)]
                 let status = stopped.status.unwrap_or_default();
                 #[cfg(windows)]
                 if quit {
-                    local_proxy.restore(status.invocation_id).await?;
+                    local_proxy.clear(status.invocation_id).await?;
                 } else {
-                    local_proxy.restore_and_follow(status.invocation_id).await?;
+                    local_proxy.clear_and_follow(status.invocation_id).await?;
                 }
                 Ok(())
             }

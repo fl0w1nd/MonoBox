@@ -12,8 +12,9 @@ pub fn chain(error: &(dyn std::error::Error + 'static)) -> String {
 mod tests {
     #[test]
     fn joins_the_sources() {
-        let io = std::io::Error::other("disk full");
-        let error = crate::service_settings::Error::Store { label: "system proxy", error: Box::new(io) };
-        assert_eq!(super::chain(&error), "system proxy settings store: disk full");
+        #[derive(Debug, thiserror::Error)]
+        #[error("system proxy settings store")]
+        struct Store(#[source] std::io::Error);
+        assert_eq!(super::chain(&Store(std::io::Error::other("disk full"))), "system proxy settings store: disk full");
     }
 }

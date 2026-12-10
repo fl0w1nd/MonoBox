@@ -20,7 +20,7 @@ struct Seen {
     writes: Arc<Mutex<Vec<Write>>>,
     profile_ids: Arc<Mutex<Vec<String>>>,
     stop_core_error: Arc<Mutex<Option<String>>>,
-    not_restored: Arc<Mutex<Vec<proto::NotRestored>>>,
+    cleanup_failures: Arc<Mutex<Vec<proto::CleanupFailure>>>,
     gate: Arc<watch::Sender<bool>>,
     status: Arc<watch::Sender<proto::Status>>,
     status_opens: Arc<AtomicUsize>,
@@ -58,7 +58,7 @@ impl Seen {
             writes: Default::default(),
             profile_ids: Default::default(),
             stop_core_error: Default::default(),
-            not_restored: Default::default(),
+            cleanup_failures: Default::default(),
             gate: Arc::new(watch::channel(true).0),
             status: Arc::new(watch::channel(status).0),
             status_opens: Default::default(),
@@ -127,8 +127,8 @@ impl HelperRpc for Mock {
         }
         self.seen.status.send_modify(|status| status.state = proto::CoreState::Stopped.into());
         self.seen.proxy.send_replace(proto::SystemProxyState::default());
-        let not_restored = self.seen.not_restored.lock().unwrap().clone();
-        Ok(Response::new(proto::StopCoreReply { status: Some(self.seen.status.borrow().clone()), not_restored }))
+        let cleanup_failures = self.seen.cleanup_failures.lock().unwrap().clone();
+        Ok(Response::new(proto::StopCoreReply { status: Some(self.seen.status.borrow().clone()), cleanup_failures }))
     }
     type WatchStatusStream = Stream_<proto::Status>;
     async fn watch_status(&self, _: Request<Empty>) -> Result<Response<Self::WatchStatusStream>, Status> {
@@ -522,17 +522,17 @@ async fn a_stop_leaves_the_writer_going_and_a_stop_core_ends_it() {
 async fn a_stop_that_leaves_the_system_proxy_or_dns_fails_and_can_be_tried_again() {
     let seen = Seen::new();
     let (_dir, _helperd, helper) = connected(&seen).await;
-    let not_restored = |setting: proto::SystemSetting, error: &str| proto::NotRestored { setting: setting.into(), error: error.into() };
-    *seen.not_restored.lock().unwrap() = vec![
-        not_restored(proto::SystemSetting::SystemProxy, "SCPreferencesCommitChanges failed"),
-        not_restored(proto::SystemSetting::SystemDns, "SCDynamicStoreRemoveValue failed"),
+    let failure = |setting: proto::SystemSetting, error: &str| proto::CleanupFailure { setting: setting.into(), error: error.into() };
+    *seen.cleanup_failures.lock().unwrap() = vec![
+        failure(proto::SystemSetting::SystemProxy, "SCPreferencesCommitChanges failed"),
+        failure(proto::SystemSetting::SystemDns, "SCDynamicStoreRemoveValue failed"),
     ];
     let error = helper.stop().await.unwrap_err();
-    assert_eq!((error.kind(), error.detail()), (&ErrorKind::SystemProxyNotRestored, Some("SCPreferencesCommitChanges failed")));
-    seen.not_restored.lock().unwrap().remove(0);
+    assert_eq!((error.kind(), error.detail()), (&ErrorKind::SystemProxyCleanupFailed, Some("SCPreferencesCommitChanges failed")));
+    seen.cleanup_failures.lock().unwrap().remove(0);
     let error = helper.stop_core().await.unwrap_err();
-    assert_eq!((error.kind(), error.detail()), (&ErrorKind::SystemDnsNotRestored, Some("SCDynamicStoreRemoveValue failed")));
-    seen.not_restored.lock().unwrap().clear();
+    assert_eq!((error.kind(), error.detail()), (&ErrorKind::SystemDnsCleanupFailed, Some("SCDynamicStoreRemoveValue failed")));
+    seen.cleanup_failures.lock().unwrap().clear();
     helper.stop_core().await.unwrap();
     assert_eq!(writes(&seen), [Write::StopCore, Write::StopCore, Write::StopCore]);
 }

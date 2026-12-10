@@ -1,9 +1,9 @@
 use helper_api::proto;
 use lifecycle::events::{Event, EventLog};
-use lifecycle::service_settings::{JournalStore, SettingsStore};
+use lifecycle::service_settings::SettingsStore;
 use lifecycle::supervisor::CoreState;
 use lifecycle::system_setting::{CoreStatus, RECONCILE_INTERVAL, SystemSettingsController};
-use lifecycle::wininet::{ProxySpec, WinInet};
+use lifecycle::wininet::WinInet;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior};
@@ -28,48 +28,49 @@ struct Wanted {
 }
 
 enum Request {
-    Restore { invocation_id: u64, end: bool },
+    Clear { invocation_id: u64, end: bool },
     Leave,
 }
 
 impl LocalProxy {
     #[cfg(windows)]
     pub(crate) fn spawn(runtime: &Handle, connection: watch::Receiver<Connection>, state: watch::Sender<Option<proto::SystemProxyState>>) -> Self {
-        use lifecycle::service_settings::{Controller, Dict, MemoryStore};
+        use lifecycle::service_settings::{Dict, MemoryStore};
         use lifecycle::state_file::JsonFile;
+        use lifecycle::system_setting::PORT_RECORD;
         use lifecycle::wininet::{BYPASS, DIRECT, FLAGS, SERVER};
 
         let dir = crate::paths::data_dir();
         if let Err(error) = std::fs::create_dir_all(&dir) {
-            tracing::error!(%error, "creating system proxy journal directory failed");
+            tracing::error!(%error, "creating the data directory failed");
         }
         let record = EventLog::open(dir.join("events.json"), None);
-        let journal = JsonFile::new(dir.join("proxy-journal.json"));
+        let port_record = JsonFile::new(dir.join(PORT_RECORD));
         if crate::paths::sandboxed() {
             let initial = Dict::from_iter([(FLAGS.into(), DIRECT.into()), (SERVER.into(), "".into()), (BYPASS.into(), "".into())]);
-            let setting = SystemSettingsController::new(Controller::new(MemoryStore::new("", "局域网", initial), journal), record.clone());
+            let setting = SystemSettingsController::new(MemoryStore::new("", "局域网", initial), port_record, record.clone());
             Self::start(runtime, setting, record, connection, state)
         } else {
-            let setting = SystemSettingsController::new(Controller::new(windows::WinInetStore, journal), record.clone());
+            let setting = SystemSettingsController::new(windows::WinInetStore, port_record, record.clone());
             Self::start(runtime, setting, record, connection, state)
         }
     }
 
-    fn start<S, J>(
+    fn start<S>(
         runtime: &Handle,
-        setting: SystemSettingsController<WinInet, S, J>,
+        setting: SystemSettingsController<WinInet, S>,
         record: EventLog,
         mut connection: watch::Receiver<Connection>,
         state: watch::Sender<Option<proto::SystemProxyState>>,
     ) -> Self
     where
         S: SettingsStore + Send + 'static,
-        J: JournalStore<ProxySpec> + Send + 'static,
     {
         let (requests, mut requested) = mpsc::unbounded_channel();
         let (wanted, mut wanted_rx) = watch::channel(Wanted::default());
         let recorded = record.clone();
         runtime.spawn(async move {
+            setting.clean_leftover();
             let states = setting.state();
             let publish = || {
                 let current = Some(proxy_state(&states.borrow()));
@@ -110,9 +111,9 @@ impl LocalProxy {
                         request = requested.recv() => match request {
                             None => break 'run None,
                             Some((Request::Leave, reply)) => break 'run Some(reply),
-                            Some((Request::Restore { invocation_id, end }, reply)) => {
+                            Some((Request::Clear { invocation_id, end }, reply)) => {
                                 stopped = Some(invocation_id);
-                                let error = setting.restore();
+                                let error = setting.clear();
                                 publish();
                                 match error {
                                     None if end => break 'run Some(reply),
@@ -120,7 +121,7 @@ impl LocalProxy {
                                         let _ = reply.send(Ok(()));
                                     }
                                     Some(error) => {
-                                        let _ = reply.send(Err(Error::new(ErrorKind::SystemProxyNotRestored, error)));
+                                        let _ = reply.send(Err(Error::new(ErrorKind::SystemProxyCleanupFailed, error)));
                                     }
                                 }
                             }
@@ -155,12 +156,12 @@ impl LocalProxy {
         self.record.subscribe()
     }
 
-    pub(crate) fn restore(&self, invocation_id: u64) -> impl Future<Output = Result<(), Error>> + Send + 'static {
-        self.request(Request::Restore { invocation_id, end: true })
+    pub(crate) fn clear(&self, invocation_id: u64) -> impl Future<Output = Result<(), Error>> + Send + 'static {
+        self.request(Request::Clear { invocation_id, end: true })
     }
 
-    pub(crate) fn restore_and_follow(&self, invocation_id: u64) -> impl Future<Output = Result<(), Error>> + Send + 'static {
-        self.request(Request::Restore { invocation_id, end: false })
+    pub(crate) fn clear_and_follow(&self, invocation_id: u64) -> impl Future<Output = Result<(), Error>> + Send + 'static {
+        self.request(Request::Clear { invocation_id, end: false })
     }
 
     pub(crate) fn leave(&self) -> impl Future<Output = Result<(), Error>> + Send + 'static {
@@ -218,9 +219,14 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
     use lifecycle::events::{EventKind, Operation};
-    use lifecycle::service_settings::{Controller, Dict, NetworkService, StoreError};
+    use lifecycle::service_settings::{Dict, NetworkService, StoreError};
     use lifecycle::state_file::JsonFile;
+    use lifecycle::system_setting::{PORT_RECORD, PortRecord};
+    use lifecycle::wininet::{DIRECT, FLAGS, PROXY, SERVER};
     use serde_json::json;
 
     use super::*;
@@ -293,179 +299,66 @@ mod tests {
     #[derive(Clone)]
     struct FailingStore {
         store: Store,
-        failing: Arc<std::sync::atomic::AtomicBool>,
-        reads: Arc<std::sync::atomic::AtomicUsize>,
+        failing: Arc<AtomicBool>,
+        write_attempts: Arc<AtomicUsize>,
     }
 
     impl FailingStore {
         fn new(store: &Store) -> Self {
-            Self { store: store.clone(), failing: Arc::new(true.into()), reads: Default::default() }
+            Self { store: store.clone(), failing: Arc::new(false.into()), write_attempts: Default::default() }
         }
     }
 
     impl SettingsStore for FailingStore {
-        fn services(&self) -> Result<Vec<NetworkService>, StoreError> { self.store.services() }
-        fn read(&self, id: &str, key: &str) -> Result<Option<Dict>, StoreError> {
-            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.store.read(id, key)
+        fn services(&self) -> Result<Vec<NetworkService>, StoreError> {
+            self.store.services()
         }
-        fn write(&mut self, id: &str, changes: &[(String, Dict)]) -> Result<(), StoreError> {
-            if self.failing.load(std::sync::atomic::Ordering::SeqCst) {
+        fn read(&self, entity: &str, id: &str) -> Result<Option<Dict>, StoreError> {
+            self.store.read(entity, id)
+        }
+        fn write(&mut self, entity: &str, changes: &[(String, Dict)]) -> Result<(), StoreError> {
+            self.write_attempts.fetch_add(1, Ordering::SeqCst);
+            if self.failing.load(Ordering::SeqCst) {
                 return Err("temporary WinINet failure".into());
             }
-            self.store.write(id, changes)
+            self.store.write(entity, changes)
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn restoring_while_not_connected_is_retried_until_it_succeeds() {
-        use std::sync::atomic::Ordering;
+    fn original() -> Dict {
+        json!({"flags": 9, "server": "old:80", "bypass": "intranet", "autoconfig_url": "https://proxy/pac"}).as_object().unwrap().clone()
+    }
 
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("proxy-journal.json");
-        let original = json!({"flags": 1, "server": "", "bypass": "intranet"}).as_object().unwrap().clone();
-        let store = Store(Arc::new(Mutex::new(original.clone())));
-        Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)).enable(&ProxySpec { port: 2080 }).unwrap();
-        let failing_store = FailingStore::new(&store);
-        let (failing, reads) = (failing_store.failing.clone(), failing_store.reads.clone());
-        let record = EventLog::open(dir.path().join("events.json"), None);
-        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(failing_store, JsonFile::new(&path)), record.clone());
-        let (_connection_tx, connection) = watch::channel(Connection::Unreachable("断开".into()));
+    fn points_at(store: &Store, port: u16) -> bool {
+        let dict = store.0.lock().unwrap();
+        dict[FLAGS].as_u64().unwrap() & u64::from(PROXY) != 0 && dict[SERVER] == format!("127.0.0.1:{port}")
+    }
+
+    fn direct(store: &Store) -> bool {
+        store.0.lock().unwrap()[FLAGS] == DIRECT
+    }
+
+    fn record(path: &Path) -> Option<PortRecord> {
+        JsonFile::<PortRecord>::new(path).load().unwrap()
+    }
+
+    struct Started {
+        local: LocalProxy,
+        connection: watch::Sender<Connection>,
+        state: watch::Receiver<Option<proto::SystemProxyState>>,
+    }
+
+    fn start<S: SettingsStore + Send + 'static>(dir: &Path, store: S, connection: Connection) -> Started {
+        let record = EventLog::open(dir.join("events.json"), None);
+        let setting = SystemSettingsController::new(store, JsonFile::new(dir.join(PORT_RECORD)), record.clone());
+        let (connection_tx, connection) = watch::channel(connection);
         let (state_tx, state) = watch::channel(None);
         let local = LocalProxy::start(&Handle::current(), setting, record, connection, state_tx);
-        let mut events = local.events();
-        tokio::time::timeout(Duration::from_secs(2), events.wait_for(|e| failing_in(e) == [Operation::Restore])).await.unwrap().unwrap();
-        assert!(path.exists());
-        let first = reads.load(Ordering::SeqCst);
-        tokio::time::sleep(RECONCILE_INTERVAL + Duration::from_millis(100)).await;
-        assert!(reads.load(Ordering::SeqCst) > first, "tried again");
-        failing.store(false, Ordering::SeqCst);
-        tokio::time::timeout(RECONCILE_INTERVAL * 2, events.wait_for(|e| failing_in(e).is_empty())).await.unwrap().unwrap();
-        assert!(!state.borrow().as_ref().unwrap().settled);
-        assert_eq!(*store.0.lock().unwrap(), original);
-        assert!(!path.exists());
-        let restored_reads = reads.load(Ordering::SeqCst);
-        tokio::time::sleep(RECONCILE_INTERVAL * 3).await;
-        assert_eq!(reads.load(Ordering::SeqCst), restored_reads, "nothing left to restore");
-        local.restore(1).await.unwrap();
-        let kinds: Vec<EventKind> = local.events().borrow().iter().map(|e| e.kind).collect();
-        assert_eq!(kinds, [EventKind::SystemProxyFailed(Operation::Restore)], "a failed restore is kept however short");
+        Started { local, connection: connection_tx, state }
     }
 
-    #[tokio::test]
-    async fn a_failed_restore_is_answered_and_the_proxy_still_follows_the_core() {
-        use std::sync::atomic::Ordering;
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("proxy-journal.json");
-        let original = json!({"flags": 1, "server": "", "bypass": "intranet"}).as_object().unwrap().clone();
-        let store = Store(Arc::new(Mutex::new(original.clone())));
-        let failing_store = FailingStore::new(&store);
-        let failing = failing_store.failing.clone();
-        failing.store(false, Ordering::SeqCst);
-        let record = EventLog::open(dir.path().join("events.json"), None);
-        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(failing_store, JsonFile::new(&path)), record.clone());
-        let (connection_tx, connection) = watch::channel(connected(proto::CoreState::Running, 1));
-        let (state_tx, mut state) = watch::channel(None);
-        let local = LocalProxy::start(&Handle::current(), setting, record, connection, state_tx);
-        local.set(true);
-        settled(&mut state, true).await;
-        failing.store(true, Ordering::SeqCst);
-        assert_eq!(local.restore(1).await.unwrap_err().kind(), &ErrorKind::SystemProxyNotRestored);
-        failing.store(false, Ordering::SeqCst);
-
-        connection_tx.send_replace(connected(proto::CoreState::Running, 1));
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while path.exists() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap();
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(*store.0.lock().unwrap(), original);
-
-        let Connection::Connected { mut status } = connected(proto::CoreState::Running, 2) else { unreachable!() };
-        status.overrides.as_mut().unwrap().proxy_port = 3080;
-        connection_tx.send_replace(Connection::Connected { status });
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while store.0.lock().unwrap()["server"] != "127.0.0.1:3080" {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap();
-        connection_tx.send_replace(connected(proto::CoreState::Stopped, 2));
-        settled(&mut state, false).await;
-        assert_eq!(*store.0.lock().unwrap(), original);
-
-        connection_tx.send_replace(connected(proto::CoreState::Running, 2));
-        settled(&mut state, true).await;
-        connection_tx.send_replace(Connection::Unreachable("the status stream ended".into()));
-        settled(&mut state, false).await;
-        connection_tx.send_replace(connected(proto::CoreState::Running, 1));
-        settled(&mut state, true).await;
-        local.restore(1).await.unwrap();
-        assert_eq!(*store.0.lock().unwrap(), original);
-        assert!(!path.exists());
-    }
-
-    #[tokio::test]
-    async fn a_disconnect_restores_at_once_and_a_running_core_after_it_is_taken_over() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("proxy-journal.json");
-        let original = json!({"flags": 1, "server": "", "bypass": "intranet"}).as_object().unwrap().clone();
-        let store = Store(Arc::new(Mutex::new(original.clone())));
-        let record = EventLog::open(dir.path().join("events.json"), None);
-        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)), record.clone());
-        let (connection_tx, connection) = watch::channel(connected(proto::CoreState::Running, 1));
-        let (state_tx, mut state) = watch::channel(None);
-        let local = LocalProxy::start(&Handle::current(), setting, record, connection, state_tx);
-        local.set(true);
-        settled(&mut state, true).await;
-        connection_tx.send_replace(Connection::Unreachable("断开".into()));
-        settled(&mut state, false).await;
-        assert_eq!(*store.0.lock().unwrap(), original);
-        assert!(!path.exists());
-        connection_tx.send_replace(connected(proto::CoreState::Running, 1));
-        settled(&mut state, true).await;
-        local.restore(1).await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn ended_without_restore_leaves_the_proxy() {
-        for end in ["leave", "drop", "disconnect"] {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("proxy-journal.json");
-            let store = Store(Arc::new(Mutex::new(Dict::new())));
-            let events = dir.path().join("events.json");
-            let record = EventLog::open(events.clone(), None);
-            let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)), record.clone());
-            let (connection_tx, connection) = watch::channel(connected(proto::CoreState::Running, 1));
-            let (state_tx, mut state) = watch::channel(None);
-            let local = LocalProxy::start(&Handle::current(), setting, record, connection, state_tx);
-            local.set(true);
-            settled(&mut state, true).await;
-            let Connection::Connected { mut status } = connected(proto::CoreState::Running, 2) else { unreachable!() };
-            status.overrides.as_mut().unwrap().proxy_port = 3080;
-            connection_tx.send_replace(Connection::Connected { status });
-            match end {
-                "leave" => local.leave().await.unwrap(),
-                "drop" => {
-                    drop(local);
-                    tokio::time::timeout(Duration::from_secs(2), connection_tx.closed()).await.unwrap();
-                }
-                _ => {
-                    drop(connection_tx);
-                    tokio::time::timeout(Duration::from_secs(2), async { while state.changed().await.is_ok() {} }).await.unwrap();
-                    assert!(local.restore(1).await.is_err(), "no final restore once the task ended");
-                }
-            }
-            assert_eq!(store.0.lock().unwrap()["server"], "127.0.0.1:2080", "{end}");
-            assert!(path.exists(), "{end}");
-            let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&events).unwrap()).unwrap();
-            assert_eq!(saved["clean_shutdown"], true, "{end}");
-        }
+    fn port_record(dir: &tempfile::TempDir) -> PathBuf {
+        dir.path().join(PORT_RECORD)
     }
 
     fn failing_in(entries: &[Event]) -> Vec<Operation> {
@@ -488,172 +381,208 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn startup_cleans_the_leftover_at_the_recorded_port_only() {
+        for (server, cleaned) in [("127.0.0.1:2080", true), ("127.0.0.1:3080", false), ("other:80", false)] {
+            let dir = tempfile::tempdir().unwrap();
+            JsonFile::new(port_record(&dir)).save(&PortRecord { port: 2080 }).unwrap();
+            let mut leftover = original();
+            leftover.insert(FLAGS.into(), (DIRECT | PROXY).into());
+            leftover.insert(SERVER.into(), server.into());
+            let store = Store(Arc::new(Mutex::new(leftover.clone())));
+            let mut started = start(dir.path(), store.clone(), Connection::Connecting);
+            settled(&mut started.state, false).await;
+            assert_eq!(direct(&store), cleaned, "{server}");
+            assert_eq!(store.0.lock().unwrap()[SERVER], server);
+            assert_eq!(record(&port_record(&dir)), None, "{server}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(port_record(&dir), b"{").unwrap();
+        let store = Store(Arc::new(Mutex::new(original())));
+        let mut started = start(dir.path(), store.clone(), Connection::Connecting);
+        settled(&mut started.state, false).await;
+        assert_eq!(failing_in(&started.local.events().borrow()), [Operation::Clear]);
+        assert_eq!(*store.0.lock().unwrap(), original());
+        assert!(port_record(&dir).exists());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_clear_after_a_disconnect_is_reported_not_retried_and_cleaned_at_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store(Arc::new(Mutex::new(original())));
+        let failing_store = FailingStore::new(&store);
+        let (failing, attempts) = (failing_store.failing.clone(), failing_store.write_attempts.clone());
+        let mut started = start(dir.path(), failing_store, connected(proto::CoreState::Running, 1));
+        started.local.set(true);
+        settled(&mut started.state, true).await;
+        failing.store(true, Ordering::SeqCst);
+        started.connection.send_replace(Connection::Unreachable("断开".into()));
+        let mut events = started.local.events();
+        tokio::time::timeout(Duration::from_secs(2), events.wait_for(|e| failing_in(e) == [Operation::Clear])).await.unwrap().unwrap();
+        let tried = attempts.load(Ordering::SeqCst);
+        tokio::time::sleep(RECONCILE_INTERVAL * 3).await;
+        assert_eq!(attempts.load(Ordering::SeqCst), tried, "not retried");
+        assert!(points_at(&store, 2080));
+        assert_eq!(record(&port_record(&dir)), Some(PortRecord { port: 2080 }));
+        started.local.leave().await.unwrap();
+
+        let mut next = start(dir.path(), store.clone(), Connection::Connecting);
+        settled(&mut next.state, false).await;
+        assert!(direct(&store));
+        assert_eq!(record(&port_record(&dir)), None);
+        assert!(failing_in(&next.local.events().borrow()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_clear_that_failed_while_stopping_fails_the_quit_and_the_next_quit_clears_whoever_set_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store(Arc::new(Mutex::new(original())));
+        let failing_store = FailingStore::new(&store);
+        let (failing, attempts) = (failing_store.failing.clone(), failing_store.write_attempts.clone());
+        let mut started = start(dir.path(), failing_store, connected(proto::CoreState::Running, 1));
+        let local = &started.local;
+        local.set(true);
+        settled(&mut started.state, true).await;
+        store.0.lock().unwrap().insert(SERVER.into(), json!("corp:8080"));
+
+        failing.store(true, Ordering::SeqCst);
+        started.connection.send_replace(connected(proto::CoreState::Stopping, 1));
+        tokio::time::timeout(Duration::from_secs(2), local.events().wait_for(|e| failing_in(e) == [Operation::Clear])).await.unwrap().unwrap();
+        let tried = attempts.load(Ordering::SeqCst);
+        started.connection.send_replace(connected(proto::CoreState::Stopped, 1));
+        assert_eq!(local.clear(1).await.unwrap_err().kind(), &ErrorKind::SystemProxyCleanupFailed);
+        assert_eq!(attempts.load(Ordering::SeqCst), tried + 1, "retried only by the request");
+        assert!(!direct(&store));
+
+        failing.store(false, Ordering::SeqCst);
+        local.clear(1).await.unwrap();
+        assert!(direct(&store));
+        assert_eq!(store.0.lock().unwrap()[SERVER], "corp:8080");
+        assert_eq!(record(&port_record(&dir)), None);
+        assert!(failing_in(&local.events().borrow()).is_empty());
+        assert!(local.clear(1).await.is_err(), "nothing more once ended");
+    }
+
+    #[tokio::test]
+    async fn a_disconnect_clears_at_once_and_a_running_core_after_it_is_written_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store(Arc::new(Mutex::new(original())));
+        let mut started = start(dir.path(), store.clone(), connected(proto::CoreState::Running, 1));
+        started.local.set(true);
+        settled(&mut started.state, true).await;
+        started.connection.send_replace(Connection::Unreachable("断开".into()));
+        settled(&mut started.state, false).await;
+        assert!(direct(&store));
+        assert_eq!(record(&port_record(&dir)), None);
+        started.connection.send_replace(connected(proto::CoreState::Running, 1));
+        settled(&mut started.state, true).await;
+        assert!(points_at(&store, 2080));
+        assert_eq!(record(&port_record(&dir)), Some(PortRecord { port: 2080 }));
+        started.local.clear(1).await.unwrap();
+        assert!(direct(&store));
+    }
+
+    #[tokio::test]
+    async fn ended_without_clearing_leaves_the_proxy_and_the_port_record() {
+        for end in ["leave", "drop", "disconnect"] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store(Arc::new(Mutex::new(Dict::new())));
+            let events = dir.path().join("events.json");
+            let Started { local, connection, mut state } = start(dir.path(), store.clone(), connected(proto::CoreState::Running, 1));
+            local.set(true);
+            settled(&mut state, true).await;
+            match end {
+                "leave" => local.leave().await.unwrap(),
+                "drop" => {
+                    drop(local);
+                    tokio::time::timeout(Duration::from_secs(2), connection.closed()).await.unwrap();
+                }
+                _ => {
+                    drop(connection);
+                    tokio::time::timeout(Duration::from_secs(2), async { while state.changed().await.is_ok() {} }).await.unwrap();
+                    assert!(local.clear(1).await.is_err(), "no final clear once the task ended");
+                }
+            }
+            assert!(points_at(&store, 2080), "{end}");
+            assert_eq!(record(&port_record(&dir)), Some(PortRecord { port: 2080 }), "{end}");
+            let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&events).unwrap()).unwrap();
+            assert_eq!(saved["clean_shutdown"], true, "{end}");
+        }
+    }
+
+    #[tokio::test]
     async fn initial_invalid_overrides_wait_for_a_valid_status() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store(Arc::new(Mutex::new(Dict::new())));
-        let record = EventLog::open(dir.path().join("events.json"), None);
-        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(
-            store.clone(),
-            JsonFile::new(dir.path().join("proxy-journal.json")),
-        ), record.clone());
-        let Connection::Connected { mut status } = connected(proto::CoreState::Running, 1)
-        else {
-            unreachable!()
-        };
+        let Connection::Connected { mut status } = connected(proto::CoreState::Running, 1) else { unreachable!() };
         status.overrides.as_mut().unwrap().proxy_port = 65_536;
-        let (connection_tx, connection) = watch::channel(Connection::Connected { status });
-        let (state_tx, mut state) = watch::channel(None);
-        let local = LocalProxy::start(&Handle::current(), setting, record, connection, state_tx);
-        local.set(true);
-        settled(&mut state, false).await;
+        let mut started = start(dir.path(), store.clone(), Connection::Connected { status });
+        started.local.set(true);
+        settled(&mut started.state, false).await;
         assert!(store.0.lock().unwrap().is_empty());
-        connection_tx.send_replace(connected(proto::CoreState::Running, 2));
-        settled(&mut state, true).await;
-        assert_eq!(store.0.lock().unwrap()["server"], "127.0.0.1:2080");
-        local.restore(1).await.unwrap();
+        started.connection.send_replace(connected(proto::CoreState::Running, 2));
+        settled(&mut started.state, true).await;
+        assert!(points_at(&store, 2080));
+        started.local.clear(1).await.unwrap();
     }
 
     #[tokio::test]
-    async fn a_proxy_another_program_changed_is_reported_while_running_and_restored_at_each_end() {
+    async fn a_proxy_another_program_changed_is_reported_while_running_and_cleared_at_each_end() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("proxy-journal.json");
-        let original = json!({"flags": 1, "server": "", "bypass": "intranet"}).as_object().unwrap().clone();
-        let store = Store(Arc::new(Mutex::new(original.clone())));
+        let store = Store(Arc::new(Mutex::new(original())));
         let changed_by_another_program = || {
-            store.0.lock().unwrap().insert("server".into(), json!("other:80"));
+            store.0.lock().unwrap().insert(SERVER.into(), json!("other:80"));
         };
-        Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)).enable(&ProxySpec { port: 2080 }).unwrap();
-        changed_by_another_program();
-        let record = EventLog::open(dir.path().join("events.json"), None);
-        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)), record.clone());
-        let (connection_tx, connection) = watch::channel(Connection::Connecting);
-        let (state_tx, mut state) = watch::channel(None);
-        let local = LocalProxy::start(&Handle::current(), setting, record, connection, state_tx);
+        let Started { local, connection, mut state } = start(dir.path(), store.clone(), Connection::Connecting);
         settled(&mut state, false).await;
-        assert_eq!(*store.0.lock().unwrap(), original);
-        assert!(!path.exists());
 
-        let running = |invocation_id| connected(proto::CoreState::Running, invocation_id);
-        for end in ["switched off", "failed", "stopped", "disconnected"] {
+        for (invocation_id, end) in ["switched off", "failed", "stopped", "disconnected"].into_iter().enumerate() {
+            let invocation_id = invocation_id as u64 + 1;
             local.set(true);
-            connection_tx.send_replace(running(1));
+            connection.send_replace(connected(proto::CoreState::Running, invocation_id));
             settled(&mut state, true).await;
+            assert!(points_at(&store, 2080), "{end}");
             changed_by_another_program();
-            connection_tx.send_replace(running(1));
+            connection.send_replace(connected(proto::CoreState::Running, invocation_id));
             tokio::time::timeout(Duration::from_secs(2), local.events().wait_for(|e| overwritten_in(e) == ["局域网"])).await.unwrap().unwrap();
+            assert_eq!(store.0.lock().unwrap()[SERVER], "other:80", "{end}: not written back");
             match end {
                 "switched off" => local.set(false),
-                "failed" => drop(connection_tx.send_replace(connected(proto::CoreState::Failed, 1))),
-                "stopped" => drop(connection_tx.send_replace(connected(proto::CoreState::Stopped, 1))),
-                _ => drop(connection_tx.send_replace(Connection::Unreachable("断开".into()))),
+                "failed" => drop(connection.send_replace(connected(proto::CoreState::Failed, invocation_id))),
+                "stopped" => drop(connection.send_replace(connected(proto::CoreState::Stopped, invocation_id))),
+                _ => drop(connection.send_replace(Connection::Unreachable("断开".into()))),
             }
             settled(&mut state, false).await;
-            assert_eq!(*store.0.lock().unwrap(), original);
-            assert!(overwritten_in(&local.events().borrow()).is_empty());
-            assert!(!path.exists());
+            assert!(direct(&store), "{end}: cleared whoever set it");
+            assert!(overwritten_in(&local.events().borrow()).is_empty(), "{end}");
+            assert_eq!(record(&port_record(&dir)), None, "{end}");
         }
-
-        local.set(true);
-        connection_tx.send_replace(running(2));
-        settled(&mut state, true).await;
-        changed_by_another_program();
-        local.restore(2).await.unwrap();
-        assert_eq!(*store.0.lock().unwrap(), original);
-        assert!(!path.exists());
     }
 
     #[tokio::test]
-    async fn a_restore_that_follows_on_keeps_the_task_and_takes_over_the_next_core() {
-        use std::sync::atomic::Ordering;
-
+    async fn a_clear_that_follows_on_keeps_the_task_and_writes_for_the_next_core_only() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("proxy-journal.json");
-        let original = json!({"flags": 1, "server": "", "bypass": "intranet"}).as_object().unwrap().clone();
-        let store = Store(Arc::new(Mutex::new(original.clone())));
-        let failing_store = FailingStore::new(&store);
-        let failing = failing_store.failing.clone();
-        failing.store(false, Ordering::SeqCst);
-        let record = EventLog::open(dir.path().join("events.json"), None);
-        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(failing_store, JsonFile::new(&path)), record.clone());
-        let (connection_tx, connection) = watch::channel(connected(proto::CoreState::Running, 1));
-        let (state_tx, mut state) = watch::channel(None);
-        let local = LocalProxy::start(&Handle::current(), setting, record, connection, state_tx);
+        let store = Store(Arc::new(Mutex::new(original())));
+        let Started { local, connection, mut state } = start(dir.path(), store.clone(), connected(proto::CoreState::Running, 1));
         local.set(true);
         settled(&mut state, true).await;
 
-        local.restore_and_follow(1).await.unwrap();
-        assert_eq!(*store.0.lock().unwrap(), original);
-        assert!(!path.exists());
+        local.clear_and_follow(1).await.unwrap();
+        assert!(direct(&store));
+        assert_eq!(record(&port_record(&dir)), None);
         assert!(!state.borrow().as_ref().unwrap().settled);
-        connection_tx.send_replace(connected(proto::CoreState::Running, 1));
+        connection.send_replace(connected(proto::CoreState::Running, 1));
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(*store.0.lock().unwrap(), original);
-        connection_tx.send_replace(connected(proto::CoreState::Running, 2));
+        assert!(direct(&store), "a stopped core is not written");
+
+        let Connection::Connected { mut status } = connected(proto::CoreState::Running, 2) else { unreachable!() };
+        status.overrides.as_mut().unwrap().proxy_port = 3080;
+        connection.send_replace(Connection::Connected { status });
         settled(&mut state, true).await;
-        assert_eq!(store.0.lock().unwrap()["server"], "127.0.0.1:2080");
-
-        failing.store(true, Ordering::SeqCst);
-        connection_tx.send_replace(Connection::Unreachable("断开".into()));
-        tokio::time::timeout(Duration::from_secs(2), local.events().wait_for(|e| failing_in(e) == [Operation::Restore])).await.unwrap().unwrap();
-        assert_eq!(store.0.lock().unwrap()["server"], "127.0.0.1:2080");
-        assert_eq!(local.restore_and_follow(1).await.unwrap_err().kind(), &ErrorKind::SystemProxyNotRestored);
-        assert!(path.exists());
-        failing.store(false, Ordering::SeqCst);
-        local.restore_and_follow(1).await.unwrap();
-        assert_eq!(*store.0.lock().unwrap(), original);
-        assert!(!path.exists());
-
-        connection_tx.send_replace(connected(proto::CoreState::Running, 2));
-        settled(&mut state, true).await;
-        assert_eq!(store.0.lock().unwrap()["server"], "127.0.0.1:2080");
-        local.restore(2).await.unwrap();
-        assert_eq!(*store.0.lock().unwrap(), original);
-        assert!(local.restore_and_follow(2).await.is_err(), "nothing more once ended");
-    }
-
-    #[tokio::test]
-    async fn local_proxy_recovers_startup_stop_switch_off_and_shutdown() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("proxy-journal.json");
-        let original = json!({"flags": 9, "server": "old:80", "bypass": "intranet", "autoconfig_url": "https://proxy/pac"}).as_object().unwrap().clone();
-        let store = Store(Arc::new(Mutex::new(original.clone())));
-        let mut stale = Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path));
-        stale.enable(&ProxySpec { port: 1111 }).unwrap();
-        let record = EventLog::open(dir.path().join("events.json"), None);
-        let setting = SystemSettingsController::new(Controller::<WinInet, _, _>::new(store.clone(), JsonFile::new(&path)), record.clone());
-        let (connection_tx, connection) = watch::channel(Connection::Connecting);
-        let (state_tx, mut state) = watch::channel(None);
-        let local = LocalProxy::start(&Handle::current(), setting, record, connection, state_tx);
-        settled(&mut state, false).await;
-        assert_eq!(*store.0.lock().unwrap(), original);
-        assert!(!path.exists());
-        local.set(true);
-
-        for stopped in [connected(proto::CoreState::Failed, 1), connected(proto::CoreState::Stopped, 1)] {
-            connection_tx.send_replace(connected(proto::CoreState::Running, 1));
-            settled(&mut state, true).await;
-            assert_eq!(state.borrow().as_ref().unwrap().applied, ["局域网"]);
-            assert_eq!(store.0.lock().unwrap()["server"], "127.0.0.1:2080");
-            connection_tx.send_replace(stopped);
-            settled(&mut state, false).await;
-            assert_eq!(*store.0.lock().unwrap(), original);
-            assert!(!path.exists());
-        }
-
-        connection_tx.send_replace(connected(proto::CoreState::Running, 1));
-        settled(&mut state, true).await;
-        local.set(false);
-        settled(&mut state, false).await;
-        assert_eq!(*store.0.lock().unwrap(), original);
-
-        local.set(true);
-        connection_tx.send_replace(connected(proto::CoreState::Running, 2));
-        settled(&mut state, true).await;
-        local.restore(1).await.unwrap();
-        assert_eq!(*store.0.lock().unwrap(), original);
-        assert!(!path.exists());
-        assert!(!state.borrow().as_ref().unwrap().settled);
-        assert!(connection_tx.send(connected(proto::CoreState::Running, 3)).is_err());
-        assert!(local.restore(1).await.is_err(), "nothing more once restored");
+        assert!(points_at(&store, 3080));
+        assert_eq!(record(&port_record(&dir)), Some(PortRecord { port: 3080 }));
+        local.clear(2).await.unwrap();
+        assert!(direct(&store));
+        assert!(local.clear_and_follow(2).await.is_err(), "nothing more once ended");
     }
 }

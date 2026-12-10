@@ -14,8 +14,7 @@ pub const MAX_ENTRIES: usize = 100;
 #[serde(rename_all = "snake_case")]
 pub enum Operation {
     Apply,
-    Keep,
-    Restore,
+    Clear,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -31,7 +30,7 @@ pub enum EventKind {
 impl EventKind {
     pub fn grace(self) -> Duration {
         match self {
-            Self::SystemProxyOverwritten | Self::SystemProxyFailed(Operation::Keep) | Self::SystemDnsFailed(Operation::Keep) => Duration::from_secs(10),
+            Self::SystemProxyOverwritten => Duration::from_secs(10),
             Self::CoreExitedUnexpectedly | Self::HelperExitedUnexpectedly | Self::SystemProxyFailed(_) | Self::SystemDnsFailed(_) => Duration::ZERO,
         }
     }
@@ -44,7 +43,7 @@ pub enum SystemSetting {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NotRestored {
+pub struct CleanupFailure {
     pub setting: SystemSetting,
     pub error: String,
 }
@@ -216,7 +215,7 @@ pub fn core_exited_unexpectedly(status: &Status) -> Option<Condition> {
 }
 
 impl Hooks for EventLog {
-    fn core_going_down(&mut self, _: DownReason, _: u64) -> Vec<NotRestored> {
+    fn core_going_down(&mut self, _: DownReason, _: u64) -> Vec<CleanupFailure> {
         Vec::new()
     }
 
@@ -264,21 +263,19 @@ mod tests {
     }
 
     #[test]
-    fn only_what_another_program_changed_and_keeping_get_a_grace() {
+    fn only_what_another_program_changed_gets_a_grace() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("events.json");
         let record = EventLog::open_at(&path, Some(EventKind::HelperExitedUnexpectedly), 0);
-        record.set_at(EventKind::SystemProxyFailed(Operation::Keep), condition("SCPreferencesCommitChanges failed"), 1_000);
-        record.set_at(EventKind::SystemProxyFailed(Operation::Keep), None, 6_000);
         record.set_at(EventKind::SystemProxyOverwritten, Some(Condition::services(vec!["Wi-Fi".into()])), 1_000);
         record.set_at(EventKind::SystemProxyOverwritten, None, 10_999);
         record.set_at(FAILED, condition("denied"), 7_000);
         record.set_at(FAILED, None, 7_001);
-        record.set_at(EventKind::SystemDnsFailed(Operation::Restore), condition("SCDynamicStoreRemoveValue failed"), 7_500);
-        record.set_at(EventKind::SystemDnsFailed(Operation::Restore), None, 7_600);
+        record.set_at(EventKind::SystemDnsFailed(Operation::Clear), condition("SCDynamicStoreRemoveValue failed"), 7_500);
+        record.set_at(EventKind::SystemDnsFailed(Operation::Clear), None, 7_600);
         assert_eq!(
             ended(&record),
-            [(EventKind::SystemDnsFailed(Operation::Restore), 7_500, Some(7_600), "SCDynamicStoreRemoveValue failed".into()), (FAILED, 7_000, Some(7_001), "denied".into())]
+            [(EventKind::SystemDnsFailed(Operation::Clear), 7_500, Some(7_600), "SCDynamicStoreRemoveValue failed".into()), (FAILED, 7_000, Some(7_001), "denied".into())]
         );
         record.close();
         let saved = JsonFile::<Saved>::new(&path).load().unwrap().unwrap();
@@ -290,15 +287,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let record = EventLog::open_at(dir.path().join("events.json"), None, 0);
         record.set_at(FAILED, condition("a"), 1_000);
-        record.set_at(EventKind::SystemProxyFailed(Operation::Restore), condition("b"), 1_500);
+        record.set_at(EventKind::SystemProxyFailed(Operation::Clear), condition("b"), 1_500);
         record.set_at(EventKind::CoreExitedUnexpectedly, condition("c"), 2_000);
         assert_eq!(open(&record).len(), 3);
         record.set_at(FAILED, None, 30_000);
         record.set_at(EventKind::CoreExitedUnexpectedly, None, 40_000);
-        assert_eq!(open(&record), [(EventKind::SystemProxyFailed(Operation::Restore), "b".into())]);
+        assert_eq!(open(&record), [(EventKind::SystemProxyFailed(Operation::Clear), "b".into())]);
         let kinds: Vec<EventKind> = record.subscribe().borrow().iter().map(|e| e.kind).collect();
         assert_eq!(ended(&record).iter().map(|e| e.0).collect::<Vec<_>>(), [EventKind::CoreExitedUnexpectedly, FAILED]);
-        assert_eq!(kinds, [EventKind::CoreExitedUnexpectedly, EventKind::SystemProxyFailed(Operation::Restore), FAILED]);
+        assert_eq!(kinds, [EventKind::CoreExitedUnexpectedly, EventKind::SystemProxyFailed(Operation::Clear), FAILED]);
     }
 
     #[test]

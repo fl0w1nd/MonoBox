@@ -12,7 +12,7 @@ use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::sleep;
 
-use crate::events::NotRestored;
+use crate::events::CleanupFailure;
 use crate::startup::{OutputSink, StartupOutput};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,22 +44,22 @@ pub trait CoreProcess: Send + 'static {
 }
 
 pub trait Hooks: Send + 'static {
-    fn core_going_down(&mut self, reason: DownReason, invocation_id: u64) -> Vec<NotRestored>;
+    fn core_going_down(&mut self, reason: DownReason, invocation_id: u64) -> Vec<CleanupFailure>;
 
     fn published(&self, _: &Status) {}
 }
 
 impl Hooks for () {
-    fn core_going_down(&mut self, _: DownReason, _: u64) -> Vec<NotRestored> {
+    fn core_going_down(&mut self, _: DownReason, _: u64) -> Vec<CleanupFailure> {
         Vec::new()
     }
 }
 
 impl<A: Hooks, B: Hooks> Hooks for (A, B) {
-    fn core_going_down(&mut self, reason: DownReason, invocation_id: u64) -> Vec<NotRestored> {
-        let mut not_restored = self.0.core_going_down(reason, invocation_id);
-        not_restored.extend(self.1.core_going_down(reason, invocation_id));
-        not_restored
+    fn core_going_down(&mut self, reason: DownReason, invocation_id: u64) -> Vec<CleanupFailure> {
+        let mut cleanup_failures = self.0.core_going_down(reason, invocation_id);
+        cleanup_failures.extend(self.1.core_going_down(reason, invocation_id));
+        cleanup_failures
     }
 
     fn published(&self, status: &Status) {
@@ -71,7 +71,7 @@ impl<A: Hooks, B: Hooks> Hooks for (A, B) {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stopped {
     pub status: Status,
-    pub not_restored: Vec<NotRestored>,
+    pub cleanup_failures: Vec<CleanupFailure>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -343,7 +343,7 @@ pub struct Supervisor<L: CoreLauncher, H> {
     starting: bool,
     failed: bool,
     stop_core_replies: Vec<oneshot::Sender<Result<Stopped, Error>>>,
-    not_restored: Vec<NotRestored>,
+    cleanup_failures: Vec<CleanupFailure>,
     clear_work_dir_reply: Option<oneshot::Sender<Result<u64, Error>>>,
     down_since_stop_core: bool,
     closing: bool,
@@ -382,7 +382,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             starting: false,
             failed: false,
             stop_core_replies: Vec::new(),
-            not_restored: Vec::new(),
+            cleanup_failures: Vec::new(),
             clear_work_dir_reply: None,
             down_since_stop_core: false,
             closing: false,
@@ -502,7 +502,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             self.settle(stopped);
         }
         for reply in self.stop_core_replies.drain(..) {
-            let _ = reply.send(Ok(Stopped { status: self.status.borrow().clone(), not_restored: self.not_restored.clone() }));
+            let _ = reply.send(Ok(Stopped { status: self.status.borrow().clone(), cleanup_failures: self.cleanup_failures.clone() }));
         }
         if let Some(reply) = self.clear_work_dir_reply.take() {
             let _ = reply.send(self.clear_work_dir());
@@ -778,7 +778,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
     fn down(&mut self, reason: DownReason) {
         self.down_since_stop_core = true;
         let invocation_id = self.status.borrow().invocation_id;
-        self.not_restored = self.hooks.core_going_down(reason, invocation_id);
+        self.cleanup_failures = self.hooks.core_going_down(reason, invocation_id);
     }
 
     fn set(&self, change: impl FnOnce(&mut Status)) {

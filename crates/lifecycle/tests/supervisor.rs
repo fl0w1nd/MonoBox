@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use lifecycle::events::{NotRestored, SystemSetting};
+use lifecycle::events::{CleanupFailure, SystemSetting};
 use lifecycle::supervisor::{
     ApiEndpoint, ApiOverrides, CoreLauncher, CoreProcess, CoreState, DnsMode, DownReason, Error, ExitInfo, FailureReason, GuiSession, Handle, Hooks, Overrides,
     Policy, PortKind, PortUnavailable, Run, RunningCore, StartRequest, Status, Supervisor,
@@ -191,10 +191,10 @@ impl CoreProcess for FakeProcess {
 }
 
 #[derive(Clone, Default)]
-struct Downs(Arc<Mutex<Vec<(DownReason, u64)>>>, Arc<Mutex<Vec<NotRestored>>>, Arc<Mutex<Vec<Status>>>);
+struct Downs(Arc<Mutex<Vec<(DownReason, u64)>>>, Arc<Mutex<Vec<CleanupFailure>>>, Arc<Mutex<Vec<Status>>>);
 
 impl Hooks for Downs {
-    fn core_going_down(&mut self, reason: DownReason, invocation_id: u64) -> Vec<NotRestored> {
+    fn core_going_down(&mut self, reason: DownReason, invocation_id: u64) -> Vec<CleanupFailure> {
         self.0.lock().unwrap().push((reason, invocation_id));
         self.1.lock().unwrap().clone()
     }
@@ -942,12 +942,12 @@ async fn a_replacement_abandoned_before_its_spawn_restores_the_system_settings_b
 async fn stop_core_answers_with_what_its_hooks_failed_to_put_back() {
     let h = Harness::new();
     h.start(proxy(run("ok"))).await;
-    let failure = NotRestored { setting: SystemSetting::SystemDns, error: "SCDynamicStoreRemoveValue failed".into() };
+    let failure = CleanupFailure { setting: SystemSetting::SystemDns, error: "SCDynamicStoreRemoveValue failed".into() };
     *h.downs.1.lock().unwrap() = vec![failure.clone()];
     let stopped = h.handle.stop_core().await.unwrap();
-    assert_eq!((stopped.status.state, stopped.not_restored), (CoreState::Stopped, vec![failure]));
+    assert_eq!((stopped.status.state, stopped.cleanup_failures), (CoreState::Stopped, vec![failure]));
     h.downs.1.lock().unwrap().clear();
-    assert_eq!(h.handle.stop_core().await.unwrap().not_restored, []);
+    assert_eq!(h.handle.stop_core().await.unwrap().cleanup_failures, []);
     assert_eq!(h.downs.take(), [DownReason::Stop, DownReason::Stop]);
 }
 

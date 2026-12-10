@@ -1,22 +1,19 @@
 # 系统代理与系统 DNS
 
-系统代理在 macOS 上由 helperd 写入（SCPreferences），在 Windows 上由 GUI 写入当前用户的 WinINet 设置。两个平台共用 `lifecycle` 中的 journal 事务与对账规则（`service_settings`、`system_setting`）；平台只提供读写与写入内容（macOS `proxy`，Windows `wininet`）。系统 DNS 只在 macOS 上由 helperd 写入。核心不写系统代理和系统 DNS（[runtime-config.md](runtime-config.md)）。
+系统代理在 macOS 上由 helperd 写入（SCPreferences），在 Windows 上由 GUI 写入当前用户的 WinINet 设置。两个平台共用 `lifecycle` 中的写入、清除与对账规则；平台只提供读写与写入内容（macOS `proxy`，Windows `wininet`）。系统 DNS 只在 macOS 上由 helperd 写入。核心不写系统代理和系统 DNS（[runtime-config.md](runtime-config.md)）。
 
-## 所有权
+## 写入与清除
 
-- 写入内容：代理指向 `127.0.0.1:<Status.overrides.proxy_port>`（helperd 注入的入站），关闭 PAC 与自动发现，在原有绕过列表后追加缺少的项。macOS 设置 HTTP、HTTPS、SOCKS 三组，排除 APNs 时追加 `push.apple.com`；Windows 写入单个代理服务器，追加本地与私有网段的默认绕过列表。其余设置不变。
-- 范围：每个网络服务（macOS：当前网络位置中启用的物理接口服务；Windows：局域网默认连接与 RAS 连接）。运行中出现的新服务同样接管。
-- 每次写入前先在 journal 中记下待写值，写入成功且回读一致后记为写入值。journal 保存每个服务的原值、写入值与待写值；原值按设置组记录，为该组第一次写入前的值；从未写入的组不改写，恢复时以当前设置为准。无法读取的 journal 不改写系统设置。
-- 在所有改动过的设置组上，当前值等于写入值或待写值的服务属于自己。接管期间（含换配置），其他程序修改过的服务上报为被修改，不写回，也不停止核心；当前值改回写入值或待写值后重新跟随核心。
-- 恢复时不论服务是否被其他程序修改，一律写回 journal 中的原值。
+- 范围：每个网络服务（macOS：当前网络位置中启用的物理接口服务；Windows：局域网默认连接与 RAS 连接）。
+- 写入：代理指向 `127.0.0.1:<Status.overrides.proxy_port>`（helperd 注入的入站），关闭 PAC 与自动发现，绕过列表写为本应用的列表，不保留原有条目。macOS 设置 HTTP、HTTPS、SOCKS 三组，排除 APNs 时绕过列表含 `push.apple.com`；Windows 写入单个代理服务器。
+- 清除：macOS 关闭 HTTP、HTTPS、SOCKS 三组；Windows 将连接设为直连。不还原写入前的设置。
+- 不论当前由谁设置，写入与清除都直接覆盖。
 
-服务的归属变化：[proxy-ownership.drawio](diagrams/proxy-ownership.drawio)。
+## 轮次
 
-## 恢复
+核心 `Running` 且系统代理请求为开时开始一轮，以（核心代号、请求次数）区分：打开开关、换配置、核心重启各开始新的一轮。每轮写入一次，之后只检查。开始写入即算写入过，写入失败也算。清除结束本轮；清除成功后不再算写入过，清除失败时仍算。
 
-`restore` 把 journal 中的每个服务写回原值；已消失的服务不重建，从 journal 删除。执行时机：系统代理请求为关、停止钩子、核心 `Stopping`、`Stopped`、`Failed`、接管失败、helperd 启动与退出、Windows GUI 启动与已连接 Helper 时退出、macOS 卸载。
-
-恢复时，原值中指向 `127.0.0.1` 且端口与本应用写入的端口相同的手动代理改为关闭（Windows 上只清除已启用的手动代理，PAC 与自动检测不变），不恢复成指向本应用。写入失败时保留这次写入涉及的全部记录，下次恢复时重写，包括回读已是原值的服务；写入成功且回读一致的服务从 journal 删除，其余保留供重试；全部恢复后删除 journal。
+系统代理请求：macOS 为 `StartRequest.system_proxy` 与 `SetSystemProxy`，Windows 为 GUI 的系统代理开关。
 
 ## 对账
 
@@ -24,19 +21,28 @@
 
 | 条件 | 动作 |
 |---|---|
-| 系统代理请求为关（优先于核心状态） | journal 存在时 `restore` |
-| 请求为开，核心 `Stopping`、`Stopped`、`Failed` | journal 存在时 `restore` |
-| 请求为开，核心 `Replacing`、`CheckingConfig`、`Starting` | 保持现状：换配置不撤销接管 |
-| 核心 `Running`，尚未接管 | 接管 |
-| 已接管 | 检测外部修改、更新端口、接管新服务 |
+| 系统代理请求为关（优先于核心状态），或核心 `Stopping`、`Stopped`、`Failed` | 写入过时清除 |
+| 请求为开，核心 `Replacing`、`CheckingConfig`、`Starting` | 保持现状：换配置期间不清除 |
+| 核心 `Running`，本轮尚未写入 | 写入 |
+| 本轮已写入 | 检查 |
 
-系统代理请求：macOS 为 `StartRequest.system_proxy` 与 `SetSystemProxy`，Windows 为 GUI 的系统代理开关。接管失败时恢复全部服务，按（核心代号、请求次数）计次，共尝试 3 次（含首次）后等待核心换代或下一次请求。已接管后更新端口或接管新服务失败只上报，保留归属，下次对账重试。接管时，上次恢复未完成而留在 journal 中的服务沿用其中的原值。已停止的代迟到的 `Running` 不接管。
+- 检查：本轮写入成功时，写入的服务中，代理的启用、地址与端口和写入值不一致的，上报为被其他程序修改，不写回，也不停止核心；改回后不再上报。运行中新出现的服务在下一轮写入。
+- 写入或清除失败作为[事件](lifecycle.md#事件记录)上报，对账不重试。清除失败后，下一次停止核心（macOS 停止钩子）或 Windows GUI 的停止、退出再次清除；开始新的一轮时，此前的清除失败不再上报。
+- 已停止的代迟到的 `Running` 不写入。
 
-helperd 被强制结束且不再启动时，系统代理保持写入值，直到下次 helperd 启动时恢复。
+## 端口记录与遗留清理
+
+每轮写入前把端口存入端口记录，存不下时不改写系统设置，作为写入失败上报；清除成功后删除。端口记录用于清理清除失败或断电、崩溃、强制结束后遗留的系统代理：
+
+- 时机：macOS helperd 启动、macOS 卸载（`clear-system-proxy`）、Windows GUI 启动。
+- 端口记录存在时，把仍指向 `127.0.0.1:<记录的端口>` 的代理关闭，指向别处的不动；成功后删除端口记录。
+- 清除失败时端口记录保留，下次遗留清理时再执行。无法读取的端口记录不改写系统设置，作为清除失败上报。
+
+helperd 被强制结束且不再启动时，系统代理保持写入值，直到下次 helperd 启动时清理。
 
 ## 状态上报
 
-`SystemProxyState { applied, settled }`：仍属于自己的服务、是否已完成接管。macOS 经 `WatchSystemProxy` 提供；Windows 由 GUI 本地对账提供。被其他程序修改的服务与设置失败只作为写入者[事件记录](lifecycle.md#事件记录)中的条目上报，GUI 的展示见 [ui.md](ui.md#结果与异常)。
+`SystemProxyState { applied, settled }`：本轮写入且检查一致的服务、本轮是否写入成功并完成检查。macOS 经 `WatchSystemProxy` 提供；Windows 由 GUI 本地对账提供。被其他程序修改的服务与设置失败只作为写入者[事件记录](lifecycle.md#事件记录)中的条目上报，GUI 的展示见 [ui.md](ui.md#结果与异常)。
 
 ## 系统 DNS
 
@@ -48,10 +54,10 @@ macOS 上，虚拟网卡运行且核心应答 DNS 时（`Status.tun` 的 `dns_mo
 
 ## Windows
 
-GUI 在用户会话中写入当前用户的连接设置（HKCU），不需要提权；helperd 以 LocalSystem 运行，不写用户的系统代理。journal 位于 GUI 数据目录。
+GUI 在用户会话中写入当前用户的连接设置（HKCU），不需要提权；helperd 以 LocalSystem 运行，不写用户的系统代理。端口记录位于 GUI 数据目录。
 
 - 本地对账以 GUI 的系统代理开关为请求，以 helperd 的 `Status` 为核心状态。未连接 Helper 时按 `Stopped` 处理：会话结束时 helperd 已停止核心。
-- GUI 启动时先按 journal 恢复。
-- GUI 已连接 Helper 时退出：`StopCore` 成功后恢复，再退出；本次连接中，已停止的核心不再接管。恢复失败时不退出，本地对账照常进行，再次退出时重试。
-- 卸载 Helper 不另做处理：服务停止使连接断开，按 `Stopped` 恢复。
-- GUI 崩溃或被系统结束：不恢复。会话随之结束，核心停止，代理指向已关闭的端口，直到下次 GUI 启动时恢复。
+- GUI 启动时先做遗留清理。
+- GUI 已连接 Helper 时退出：`StopCore` 成功后清除，再退出；本次连接中，已停止的核心不再写入。清除失败时不退出，再次退出时重试。
+- 卸载 Helper 不另做处理：服务停止使连接断开，按 `Stopped` 清除。
+- GUI 崩溃或被系统结束：不清除。会话随之结束，核心停止，代理指向已关闭的端口，直到下次 GUI 启动时清理。

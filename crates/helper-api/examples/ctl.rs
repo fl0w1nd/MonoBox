@@ -75,8 +75,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some("stop") => {
             let reply = client.stop_core(empty).await?.into_inner();
-            for not_restored in reply.not_restored {
-                println!("not restored: {:?} {}", not_restored.setting(), not_restored.error);
+            for failure in reply.cleanup_failures {
+                println!("cleanup failed: {:?} {}", failure.setting(), failure.error);
             }
         }
         Some("watch-proxy") => {

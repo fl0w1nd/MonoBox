@@ -170,8 +170,7 @@ fn from_proto(item: &proto::Event) -> Option<lifecycle::events::Event> {
     use proto::EventKind as P;
     let operation = || match item.operation() {
         proto::Operation::Apply => Some(Operation::Apply),
-        proto::Operation::Keep => Some(Operation::Keep),
-        proto::Operation::Restore => Some(Operation::Restore),
+        proto::Operation::Clear => Some(Operation::Clear),
         proto::Operation::Unspecified => None,
     };
     let kind = match item.kind() {
@@ -250,7 +249,7 @@ mod tests {
         let mut events = Events::default();
         let items = proto::Events {
             items: vec![
-                with_operation(remote(proto::EventKind::SystemDnsFailed, 3_000, None), proto::Operation::Restore),
+                with_operation(remote(proto::EventKind::SystemDnsFailed, 3_000, None), proto::Operation::Clear),
                 with_operation(remote(proto::EventKind::SystemDnsFailed, 2_000, None), proto::Operation::Apply),
                 remote(proto::EventKind::CoreExitedUnexpectedly, 1_000, None),
             ],
@@ -264,7 +263,7 @@ mod tests {
         let proxy = events.problems(Switch::SystemProxy);
         assert_eq!((proxy.note(), proxy.detail().as_deref(), proxy.failed()), (Some("被修改"), Some("Wi-Fi、以太网 被其他程序修改"), false));
 
-        events.set_local(&[local(EventKind::SystemProxyFailed(Operation::Keep), 2_000, None), local(EventKind::SystemProxyOverwritten, 1_000, None)]);
+        events.set_local(&[local(EventKind::SystemProxyFailed(Operation::Clear), 2_000, None), local(EventKind::SystemProxyOverwritten, 1_000, None)]);
         let proxy = events.problems(Switch::SystemProxy);
         assert_eq!((proxy.note(), proxy.detail().as_deref(), proxy.failed()), (Some("被修改、出错"), Some("Wi-Fi、以太网 被其他程序修改\n系统代理设置失败\ndenied"), true));
 

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use helper_api::proto::{self, CoreState};
+use lifecycle::system_setting::{PORT_RECORD, PortRecord};
 use tokio::process::{Child, Command};
 use tokio_stream::StreamExt;
 
@@ -81,6 +82,7 @@ async fn the_core_lives_with_the_gui_session_and_helperd_starts_nothing_by_itsel
     let status = settled(&mut client).await;
     assert_eq!(status.state(), CoreState::Running);
     let first_core = status.pid;
+    let proxy_port = u16::try_from(status.overrides.unwrap().proxy_port).unwrap();
 
     let mut recorded = client.watch_events(proto::Empty {}).await.unwrap().into_inner();
     let failed = loop {
@@ -91,7 +93,8 @@ async fn the_core_lives_with_the_gui_session_and_helperd_starts_nothing_by_itsel
     };
     assert_eq!(failed.operation(), proto::Operation::Apply);
     assert!(failed.detail.contains("SCPreferencesLock"), "{failed:?}");
-    assert!(!dir.path().join("state/proxy-journal.json").exists());
+    let recorded_port = lifecycle::state_file::JsonFile::<PortRecord>::new(dir.path().join("state").join(PORT_RECORD)).load().unwrap();
+    assert_eq!(recorded_port, Some(PortRecord { port: proxy_port }), "recorded before the write");
 
     drop((client, session, recorded));
     common::eventually("core stopped with the session", || !alive(first_core)).await;

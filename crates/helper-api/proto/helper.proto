@@ -119,10 +119,10 @@ message Status {
 message StopCoreReply {
   Status status = 1;
   reserved 2;
-  repeated NotRestored not_restored = 3;
+  repeated CleanupFailure cleanup_failures = 3;
 }
 
-message NotRestored {
+message CleanupFailure {
   SystemSetting setting = 1;
   string error = 2;
 }
@@ -193,8 +193,8 @@ message Event {
 enum Operation {
   OPERATION_UNSPECIFIED = 0;
   OPERATION_APPLY = 1;
-  OPERATION_KEEP = 2;
-  OPERATION_RESTORE = 3;
+  reserved 2;
+  OPERATION_CLEAR = 3;
 }
 
 enum EventKind {

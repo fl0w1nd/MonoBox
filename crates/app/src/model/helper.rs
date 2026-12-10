@@ -164,7 +164,7 @@ impl Model {
         let before_request = (system_proxy.map(|_| was.0), tun.map(|_| was.1));
         cx.spawn(async move |this, cx| {
             let Err(error) = call.await else { return };
-            let stopped = matches!(error.kind(), ErrorKind::SystemProxyNotRestored | ErrorKind::SystemDnsNotRestored | ErrorKind::CoreNotRunning);
+            let stopped = matches!(error.kind(), ErrorKind::SystemProxyCleanupFailed | ErrorKind::SystemDnsCleanupFailed | ErrorKind::CoreNotRunning);
             this.update(cx, |m, cx| {
                 m.fail(operation, error);
                 let core = if stopped {

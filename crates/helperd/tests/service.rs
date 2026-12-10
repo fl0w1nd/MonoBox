@@ -14,10 +14,10 @@ use helperd::service::HelperService;
 use helperd::uds::{incoming, listen};
 use lifecycle::events::{EventKind, EventLog};
 use lifecycle::proxy::Proxies;
-use lifecycle::service_settings::{Controller, Dict, NetworkService, SettingsStore, StoreError};
+use lifecycle::service_settings::{Dict, NetworkService, SettingsStore, StoreError};
 use lifecycle::state_file::JsonFile;
 use lifecycle::supervisor::{Handle, Policy, Supervisor};
-use lifecycle::system_setting::SystemSettingsController;
+use lifecycle::system_setting::{PORT_RECORD, SystemSettingsController};
 use serde_json::json;
 use tokio_stream::StreamExt;
 
@@ -65,7 +65,7 @@ fn serve(dir: &Path, socket: &Path, owner: u32, binary: PathBuf) -> (Store, Hand
     let store = Store::default();
     store.0.lock().unwrap().insert("wifi".into(), Dict::new());
     let record = EventLog::open(dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
-    let proxy = SystemSettingsController::<Proxies, _, _>::new(Controller::new(store.clone(), JsonFile::new(dir.join("proxy-journal.json"))), record.clone());
+    let proxy = SystemSettingsController::<Proxies, _>::new(store.clone(), JsonFile::new(dir.join(PORT_RECORD)), record.clone());
     let core = Supervisor::spawn(
         SingBox { binary, work_dir: dir.to_owned() },
         (proxy.hooks(), record.clone()),
@@ -192,19 +192,19 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     assert_eq!(store.http_port(), Some(preferred.into()));
 
     client.set_system_proxy(proto::SetSystemProxyRequest { on: false }).await.unwrap();
-    eventually("proxy restored", || store.http_port().is_none()).await;
+    eventually("proxy cleared", || store.http_port().is_none()).await;
     client.set_system_proxy(proto::SetSystemProxyRequest { on: true }).await.unwrap();
     eventually("proxy applied again", || store.http_port() == Some(preferred.into())).await;
     let same = settled(&mut client).await;
     assert_eq!((same.invocation_id, same.pid), (status.invocation_id, status.pid));
 
     let reply = client.stop_core(proto::Empty {}).await.unwrap().into_inner();
-    assert_eq!(reply.not_restored, [], "restored without error");
+    assert_eq!(reply.cleanup_failures, [], "cleared without error");
     let stopped = reply.status.unwrap();
     assert_eq!(stopped.state(), CoreState::Stopped);
     assert!(stopped.api.is_none());
     assert_eq!(stopped.profile_id, "", "no process, no profile");
-    assert_eq!(store.http_port(), None, "restored before StopCore returned");
+    assert_eq!(store.http_port(), None, "cleared before StopCore returned");
     let error = client.get_running_config(proto::Empty {}).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     let error = client.set_system_proxy(proto::SetSystemProxyRequest { on: true }).await.unwrap_err();
@@ -217,7 +217,7 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     let running = start(&mut client, proxy_on(profile(own), overrides.clone())).await;
     eventually("proxy applied once more", || store.http_port() == Some(preferred.into())).await;
     drop((client, session, statuses, states, output));
-    eventually("proxy restored after the GUI left", || store.http_port().is_none()).await;
+    eventually("proxy cleared after the GUI left", || store.http_port().is_none()).await;
     let mut client = helper_api::connect(&socket).await.unwrap();
     let session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
     let left = settled(&mut client).await;

@@ -12,7 +12,7 @@
 | 运行配置（[runtime-config.md](runtime-config.md)） | helperd | 核心的 `-c` 参数 |
 | tun 运行事实 | helperd | `Status.tun` |
 | 核心状态 | helperd | `WatchStatus` |
-| 系统代理 journal（[system-proxy.md](system-proxy.md)） | macOS helperd；Windows GUI | 系统代理状态 |
+| 系统代理端口记录（[system-proxy.md](system-proxy.md#端口记录与遗留清理)） | macOS helperd；Windows GUI | 系统代理状态 |
 | 运行数据：流量、出站组、节点、订阅源、模式、连接、日志、Tailscale 端点 | 核心 | StartedService、ExtendedService |
 
 ## GUI 内部
