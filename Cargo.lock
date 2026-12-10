@@ -189,7 +189,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "app"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "app-state",
  "block2 0.6.2",
@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "app-state"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64 0.22.1",
  "chrono",
