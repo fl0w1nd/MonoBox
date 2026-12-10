@@ -146,7 +146,7 @@ pub struct Settings {
     pub tun: bool,
     pub auto_run: bool,
     pub menu_bar_rate: MenuBarRate,
-    pub tray_selection: bool,
+    pub tray_groups: TrayGroups,
     pub taildrop_menu: bool,
     pub events_seen: i64,
     pub auto_check_updates: bool,
@@ -167,7 +167,7 @@ impl Default for Settings {
             tun: false,
             auto_run: false,
             menu_bar_rate: MenuBarRate::default(),
-            tray_selection: true,
+            tray_groups: TrayGroups::default(),
             taildrop_menu: true,
             events_seen: 0,
             auto_check_updates: true,
@@ -188,6 +188,15 @@ pub enum MenuBarRate {
     Off,
     Split,
     Total,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrayGroups {
+    #[default]
+    Submenu,
+    Inline,
+    Off,
 }
 
 pub fn new_secret() -> String {
@@ -1070,10 +1079,10 @@ mod tests {
     #[test]
     fn settings_missing_fields_take_their_defaults_and_keep_the_rest() {
         let settings: Settings = serde_json::from_str(
-            r#"{"selected":"x","overrides":{"proxy_port":2080,"proxy_lan":true,"api":{"port":9091,"secret":"s","lan":true},"tun":{"strict_route":false}},"tray_selection":false}"#,
+            r#"{"selected":"x","overrides":{"proxy_port":2080,"proxy_lan":true,"api":{"port":9091,"secret":"s","lan":true},"tun":{"strict_route":false}},"tray_groups":"inline","tray_selection":false}"#,
         )
         .unwrap();
-        let mut expected = Settings { tray_selection: false, ..Settings::default() };
+        let mut expected = Settings { tray_groups: TrayGroups::Inline, ..Settings::default() };
         expected.overrides.proxy_port = 2080;
         expected.overrides.api.port = 9091;
         expected.overrides.api.secret = "s".into();
@@ -1089,7 +1098,7 @@ mod tests {
         .unwrap();
         assert!(settings.overrides.tun.strict_route);
         assert!(settings.overrides.tun.exclude_apns);
-        assert!(settings.tray_selection);
+        assert_eq!(settings.tray_groups, TrayGroups::Submenu);
     }
 
     #[test]
@@ -1100,7 +1109,7 @@ mod tests {
         assert!(profiles.settings().unwrap().overrides.tun.strict_route);
         let mut overrides = Overrides { proxy_port: 2080, allow_lan: true, api: ApiOverrides { secret: new_secret(), ..Default::default() }, ..Default::default() };
         overrides.tun.strict_route = false;
-        let settings = Settings { selected_profile_id: Some(ProfileId::random()), overrides, system_proxy: true, tun: true, auto_run: true, menu_bar_rate: MenuBarRate::Split, tray_selection: false, taildrop_menu: false, events_seen: 42,
+        let settings = Settings { selected_profile_id: Some(ProfileId::random()), overrides, system_proxy: true, tun: true, auto_run: true, menu_bar_rate: MenuBarRate::Split, tray_groups: TrayGroups::Inline, taildrop_menu: false, events_seen: 42,
             auto_check_updates: false,
             auto_download_updates: false,
             update_channel: Channel::Beta,
@@ -1114,7 +1123,7 @@ mod tests {
         assert_eq!(Profiles::open(data.path()).unwrap().settings().unwrap(), settings);
         let text = std::fs::read_to_string(data.path().join("settings.json")).unwrap();
         assert!(text.contains(r#""menu_bar_rate": "split""#), "{text}");
-        assert!(text.contains(r#""tray_selection": false"#), "{text}");
+        assert!(text.contains(r#""tray_groups": "inline""#), "{text}");
         assert!(text.contains(r#""github_token": "ghp_saved""#), "{text}");
     }
 
@@ -1122,7 +1131,7 @@ mod tests {
     fn an_unchanged_setting_is_not_saved() {
         let data = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(data.path()).unwrap();
-        assert_eq!(profiles.update_settings(&Settings::default(), |s| s.tray_selection = true).unwrap(), None);
+        assert_eq!(profiles.update_settings(&Settings::default(), |s| s.tray_groups = TrayGroups::Submenu).unwrap(), None);
         assert!(!profiles.settings_path().exists());
     }
 
@@ -1241,7 +1250,7 @@ mod tests {
     fn settings_that_cannot_be_parsed_are_an_error_and_left_as_they_are() {
         let data = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(data.path()).unwrap();
-        for text in ["{broken", r#""text""#, "123", "null", "", r#"{"tray_selection": "yes"}"#, r#"{"overrides": {"proxy_port": 70000}}"#, r#"{"github_proxy": "http://ghfast.top"}"#] {
+        for text in ["{broken", r#""text""#, "123", "null", "", r#"{"tray_groups": "yes"}"#, r#"{"overrides": {"proxy_port": 70000}}"#, r#"{"github_proxy": "http://ghfast.top"}"#] {
             write(data.path(), "settings.json", text);
             assert!(matches!(profiles.settings(), Err(Error::MalformedSettings { .. })), "{text}");
             assert_eq!(std::fs::read(profiles.settings_path()).unwrap(), text.as_bytes());
@@ -1336,7 +1345,7 @@ mod tests {
   "tun": true,
   "auto_run": true,
   "menu_bar_rate": "total",
-  "tray_selection": false,
+  "tray_groups": "inline",
   "taildrop_menu": false,
   "events_seen": 1700000000000,
   "auto_check_updates": false,

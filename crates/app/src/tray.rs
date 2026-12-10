@@ -264,7 +264,7 @@ impl Model {
             selected_profile_id: self.selected_profile_id(),
             running_profile_id: self.running_profile_id(),
             proxy_port: self.running_overrides().map(|o| o.proxy_port as u16),
-            group_selection: self.settings.tray_selection,
+            groups: self.settings.tray_groups,
             update: update.as_deref(),
         })
     }
@@ -347,6 +347,7 @@ fn icon_svg(icon: spec::Icon) -> Cow<'static, [u8]> {
 fn icon_path(icon: spec::Icon) -> gpui_kit::SharedString {
     use spec::Icon as I;
     match icon {
+        I::Groups => AppIcon::Proxies.path(),
         I::Selector => AppIcon::Send.path(),
         I::Automatic => AppIcon::Overview.path(),
         I::UrlTest => AppIcon::Lightning.path(),
@@ -1576,7 +1577,7 @@ mod tests {
     fn every_row_icon_is_among_the_assets_and_draws() {
         use spec::Icon as I;
         let icons = [
-            I::Selector, I::Automatic, I::UrlTest, I::SystemProxy, I::Tun, I::Mode, I::ProxyCommand, I::CloseConnections, I::Profiles, I::Logs, I::About, I::MainWindow, I::Quit,
+            I::Groups, I::Selector, I::Automatic, I::UrlTest, I::SystemProxy, I::Tun, I::Mode, I::ProxyCommand, I::CloseConnections, I::Profiles, I::Logs, I::About, I::Update, I::MainWindow, I::Quit,
         ];
         for icon in icons {
             let pixmap = render_svg(&icon_svg(icon), 32, 0);

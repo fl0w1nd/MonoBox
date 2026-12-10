@@ -1,7 +1,7 @@
 use app_state::core::SessionId;
 use app_state::installer;
 use app_state::ErrorKind;
-use app_state::profiles::{MenuBarRate, Overrides};
+use app_state::profiles::{MenuBarRate, Overrides, TrayGroups};
 use gpui_kit::Context;
 
 use super::{HelperAction, Model, blocking};
@@ -68,8 +68,8 @@ impl Model {
         self.update_settings(|s| s.menu_bar_rate = rate, cx);
     }
 
-    pub fn set_tray_selection(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.update_settings(|s| s.tray_selection = on, cx);
+    pub fn set_tray_groups(&mut self, groups: TrayGroups, cx: &mut Context<Self>) {
+        self.update_settings(|s| s.tray_groups = groups, cx);
     }
 
     pub fn refresh_launch_at_login(&mut self, cx: &mut Context<Self>) {

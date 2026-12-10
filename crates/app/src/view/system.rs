@@ -1,7 +1,7 @@
 use app_state::helper::Connection;
 use app_state::events::LogSource;
 use app_state::{format, installer};
-use app_state::profiles::MenuBarRate;
+use app_state::profiles::{MenuBarRate, TrayGroups};
 use gpui_kit::component::{Disableable, Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -75,13 +75,17 @@ fn startup(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement 
 const MENU_BAR_RATES: [(MenuBarRate, &str); 3] =
     [(MenuBarRate::Off, "不显示"), (MenuBarRate::Split, "上下行"), (MenuBarRate::Total, "合计")];
 
+const TRAY_GROUPS: [(TrayGroups, &str); 3] =
+    [(TrayGroups::Submenu, "子菜单"), (TrayGroups::Inline, "平铺"), (TrayGroups::Off, "不显示")];
+
 fn menu_bar(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
     let title = if cfg!(target_os = "macos") { "菜单栏" } else { "托盘" };
-    let selection = {
+    let groups = {
+        let selected = TRAY_GROUPS.iter().position(|(mode, _)| *mode == m.settings.tray_groups).unwrap_or(0);
         let model = model.clone();
-        TactileSwitch::new("tray-selection").checked(m.settings.tray_selection).accessibility_label("策略组当前节点").on_click(move |on: &bool, _, cx| {
-            let on = *on;
-            model.update(cx, |m, cx| m.set_tray_selection(on, cx));
+        Segmented::new("tray-groups", TRAY_GROUPS.map(|(_, label)| label), selected, move |index, _, cx| {
+            let mode = TRAY_GROUPS[*index].0;
+            model.update(cx, |m, cx| m.set_tray_groups(mode, cx));
         })
     };
     setting_card(theme)
@@ -98,7 +102,7 @@ fn menu_bar(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement
             });
             el.child(setting_row("实时速率", control, theme))
         })
-        .child(setting_row("策略组当前节点", selection, theme))
+        .child(setting_row("策略组", groups, theme))
 }
 
 fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {

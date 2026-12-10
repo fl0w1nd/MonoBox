@@ -1,7 +1,7 @@
 use crate::core::{SessionId, Snapshot, Traffic};
 use crate::format;
 use crate::helper::Health;
-use crate::profiles::{MenuBarRate, Profile, ProfileId};
+use crate::profiles::{MenuBarRate, Profile, ProfileId, TrayGroups};
 
 pub struct Input<'a> {
     pub status: &'a str,
@@ -19,7 +19,7 @@ pub struct Input<'a> {
     pub selected_profile_id: ProfileId,
     pub running_profile_id: Option<ProfileId>,
     pub proxy_port: Option<u16>,
-    pub group_selection: bool,
+    pub groups: TrayGroups,
     pub update: Option<&'a str>,
 }
 
@@ -63,6 +63,7 @@ impl Stat {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
+    Groups,
     Selector,
     Automatic,
     UrlTest,
@@ -166,25 +167,6 @@ pub fn menu(input: &Input) -> Vec<Entry> {
         action: Action::ShowWindow,
     })];
 
-    if !runtime.groups.is_empty() {
-        entries.push(Entry::Separator);
-        entries.extend(runtime.groups.iter().map(|group| {
-            let testing = runtime.is_group_testing(&group.tag);
-            let mut rows = vec![button(if testing { "测速中…" } else { "测速" }, !testing, Action::UrlTest { session, group: group.tag.clone() }).icon(Icon::UrlTest).into(), Entry::Separator];
-            rows.extend(group.items.iter().map(|item| {
-                let action = (group.selectable && item.tag != group.selected).then(|| Action::Select { session, group: group.tag.clone(), item: item.tag.clone() });
-                let label = match runtime.groups.iter().find(|g| g.tag == item.tag && !g.selected.is_empty()) {
-                    Some(inner) => format!("{} ({})", item.tag, inner.selected),
-                    None => item.tag.clone(),
-                };
-                Item { delay: item.delay, ..Item::new(label, group.selectable, action) }.checked(item.tag == group.selected).into()
-            }));
-            let icon = if group.selectable { Icon::Selector } else { Icon::Automatic };
-            let value = (input.group_selection && !group.selected.is_empty()).then(|| group.selected.clone());
-            Entry::Submenu(Submenu { label: group.tag.clone(), icon: Some(icon), value, enabled: true, entries: rows })
-        }));
-    }
-
     entries.push(Entry::Separator);
     let proxy_label = match input.system_proxy_note {
         Some(note) => format!("系统代理 · {note}"),
@@ -210,6 +192,40 @@ pub fn menu(input: &Input) -> Vec<Entry> {
             .icon(Icon::CloseConnections)
             .into(),
     );
+
+    if !runtime.groups.is_empty() && input.groups != TrayGroups::Off {
+        entries.push(Entry::Separator);
+        let groups: Vec<Entry> = runtime
+            .groups
+            .iter()
+            .map(|group| {
+                let testing = runtime.is_group_testing(&group.tag);
+                let mut rows = vec![button(if testing { "测速中…" } else { "测速" }, !testing, Action::UrlTest { session, group: group.tag.clone() }).icon(Icon::UrlTest).into(), Entry::Separator];
+                rows.extend(group.items.iter().map(|item| {
+                    let action = (group.selectable && item.tag != group.selected).then(|| Action::Select { session, group: group.tag.clone(), item: item.tag.clone() });
+                    let label = match runtime.groups.iter().find(|g| g.tag == item.tag && !g.selected.is_empty()) {
+                        Some(inner) => format!("{} ({})", item.tag, inner.selected),
+                        None => item.tag.clone(),
+                    };
+                    Item { delay: item.delay, ..Item::new(label, group.selectable, action) }.checked(item.tag == group.selected).into()
+                }));
+                let icon = if group.selectable { Icon::Selector } else { Icon::Automatic };
+                let value = (!group.selected.is_empty()).then(|| group.selected.clone());
+                Entry::Submenu(Submenu { label: group.tag.clone(), icon: Some(icon), value, enabled: true, entries: rows })
+            })
+            .collect();
+        match input.groups {
+            TrayGroups::Submenu => entries.push(Entry::Submenu(Submenu {
+                label: "策略组".into(),
+                icon: Some(Icon::Groups),
+                value: None,
+                enabled: true,
+                entries: groups,
+            })),
+            TrayGroups::Inline => entries.extend(groups),
+            TrayGroups::Off => {}
+        }
+    }
 
     entries.push(Entry::Separator);
     let shown = input.running_profile_id.unwrap_or(input.selected_profile_id);
@@ -412,7 +428,7 @@ mod tests {
             selected_profile_id: DEFAULT_ID,
             running_profile_id: None,
             proxy_port: runtime.sampled.then_some(7890),
-            group_selection: true,
+            groups: TrayGroups::Submenu,
             update: None,
         }
     }
@@ -455,7 +471,7 @@ mod tests {
         assert_eq!(
             labels(&menu),
             [
-                "[header]", "—", "节点选择", "自动", "—", "系统代理", "虚拟网卡", "出站模式", "复制终端代理命令", "断开所有连接", "—", "配置", "日志",
+                "[header]", "—", "系统代理", "虚拟网卡", "出站模式", "复制终端代理命令", "断开所有连接", "—", "策略组", "—", "配置", "日志",
                 "关于", "—", "主窗口", "退出",
             ]
         );
@@ -497,7 +513,9 @@ mod tests {
         assert_eq!(item(&menu, "复制终端代理命令").action, Some(Action::CopyProxyCommand(7890)));
         let close = item(&menu, "断开所有连接");
         assert_eq!((close.enabled, close.badge.as_deref()), (true, Some("6 活跃")));
-        assert_eq!(submenu(&menu, "节点选择").value.as_deref(), Some("香港"));
+        let groups = submenu(&menu, "策略组");
+        assert_eq!((groups.icon, &groups.value, labels(&groups.entries)), (Some(Icon::Groups), &None, vec!["节点选择", "自动"]));
+        assert_eq!(submenu(&groups.entries, "节点选择").value.as_deref(), Some("香港"));
         assert_eq!(item(&menu, "日志").action, Some(Action::ShowPage(Page::Logs)));
         assert_eq!(item(&menu, "关于").action, Some(Action::ShowPage(Page::About)));
         assert_eq!(item(&menu, "主窗口").action, Some(Action::ShowWindow));
@@ -552,11 +570,37 @@ mod tests {
     }
 
     #[test]
+    fn groups_can_fold_inline_or_hide() {
+        let runtime = running();
+        let profiles = [profile(0, "默认配置")];
+        let inline = menu(&Input { groups: TrayGroups::Inline, ..input(&runtime, &profiles) });
+        assert_eq!(
+            labels(&inline),
+            [
+                "[header]", "—", "系统代理", "虚拟网卡", "出站模式", "复制终端代理命令", "断开所有连接", "—", "节点选择", "自动", "—", "配置", "日志",
+                "关于", "—", "主窗口", "退出",
+            ]
+        );
+        assert_eq!(submenu(&inline, "节点选择").value.as_deref(), Some("香港"));
+        assert_eq!(submenu(&inline, "自动").value.as_deref(), Some("日本"));
+
+        let off = menu(&Input { groups: TrayGroups::Off, ..input(&runtime, &profiles) });
+        assert_eq!(
+            labels(&off),
+            [
+                "[header]", "—", "系统代理", "虚拟网卡", "出站模式", "复制终端代理命令", "断开所有连接", "—", "配置", "日志", "关于", "—", "主窗口",
+                "退出",
+            ]
+        );
+    }
+
+    #[test]
     fn a_selector_picks_and_an_automatic_group_only_shows() {
         let runtime = running();
         let menu = menu(&input(&runtime, &[]));
+        let groups = &submenu(&menu, "策略组").entries;
 
-        let manual = submenu(&menu, "节点选择");
+        let manual = submenu(groups, "节点选择");
         assert_eq!(manual.icon, Some(Icon::Selector));
         assert_eq!(labels(&manual.entries), ["测速", "—", "香港", "日本", "美国"]);
         assert_eq!(item(&manual.entries, "测速").icon, Some(Icon::UrlTest));
@@ -565,7 +609,7 @@ mod tests {
         assert_eq!(item(&manual.entries, "日本").action, Some(Action::Select { session: None, group: "节点选择".into(), item: "日本".into() }));
         assert_eq!(item(&manual.entries, "美国").delay, None);
 
-        let auto = submenu(&menu, "自动");
+        let auto = submenu(groups, "自动");
         assert_eq!((auto.icon, auto.value.as_deref()), (Some(Icon::Automatic), Some("日本")));
         assert!(!item(&auto.entries, "测速中…").enabled);
         let chosen = item(&auto.entries, "日本");
@@ -577,14 +621,16 @@ mod tests {
         let mut runtime = running();
         runtime.testing = BTreeMap::from([(crate::core::groups::ALL_GROUPS_TEST.to_owned(), 1)]);
         let menu = menu(&input(&runtime, &[]));
+        let groups = &submenu(&menu, "策略组").entries;
         for label in ["节点选择", "自动"] {
-            let entries = &submenu(&menu, label).entries;
+            let entries = &submenu(groups, label).entries;
             assert_eq!(labels(entries)[0], "测速中…", "{label}");
             assert!(!item(entries, "测速中…").enabled, "{label}");
         }
         runtime.testing.clear();
         let idle = super::menu(&input(&runtime, &[]));
-        assert!(item(&submenu(&idle, "节点选择").entries, "测速").enabled);
+        let idle_groups = &submenu(&idle, "策略组").entries;
+        assert!(item(&submenu(idle_groups, "节点选择").entries, "测速").enabled);
     }
 
     #[test]
@@ -603,17 +649,13 @@ mod tests {
     }
 
     #[test]
-    fn a_group_inside_a_group_shows_its_pick_and_rows_can_hide_theirs() {
+    fn a_group_inside_a_group_shows_its_pick() {
         let mut runtime = running();
         runtime.groups[0].items.push(Member { tag: "自动".into(), kind: "urltest".into(), delay: Some(130) });
-        let mut input = input(&runtime, &[]);
-        let menu = menu(&input);
-        let nested = item(&submenu(&menu, "节点选择").entries, "自动 (日本)");
+        let menu = menu(&input(&runtime, &[]));
+        let groups = &submenu(&menu, "策略组").entries;
+        let nested = item(&submenu(groups, "节点选择").entries, "自动 (日本)");
         assert_eq!(nested.action, Some(Action::Select { session: None, group: "节点选择".into(), item: "自动".into() }));
-
-        input.group_selection = false;
-        let menu = super::menu(&input);
-        assert_eq!([submenu(&menu, "节点选择").value.clone(), submenu(&menu, "自动").value.clone()], [None, None]);
     }
 
     #[test]
@@ -656,8 +698,16 @@ mod tests {
         let stopped = Snapshot::default();
         assert!(!same_shape(&before, &menu(&input(&stopped, &profiles))));
 
-        let hidden = menu(&Input { group_selection: false, ..input(&runtime, &profiles) });
-        assert!(!same_shape(&before, &hidden));
+        let inline = menu(&Input { groups: TrayGroups::Inline, ..input(&runtime, &profiles) });
+        assert!(!same_shape(&before, &inline));
+        let off = menu(&Input { groups: TrayGroups::Off, ..input(&runtime, &profiles) });
+        assert!(!same_shape(&before, &off));
+
+        let mut single = running();
+        single.groups.truncate(1);
+        let single_submenu = menu(&input(&single, &profiles));
+        let single_inline = menu(&Input { groups: TrayGroups::Inline, ..input(&single, &profiles) });
+        assert!(!same_shape(&single_submenu, &single_inline));
     }
 
     #[test]

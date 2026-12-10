@@ -91,7 +91,8 @@ impl Anchor {
     }
 
     fn layout(&self, entries: &[Entry]) -> spec::Cascade {
-        spec::cascade(self.pointer, (WIDTH, rows_height(entries, self.scale)), (SUBMENU_WIDTH, tallest_submenu(entries, self.scale)), MARGIN, self.area)
+        let depth = submenu_depth(entries).max(1) as f32;
+        spec::cascade(self.pointer, (WIDTH, rows_height(entries, self.scale)), (depth * SUBMENU_WIDTH, tallest_submenu(entries, self.scale)), MARGIN, self.area)
     }
 
     fn physical(&self, rect: spec::Rect) -> (i32, i32, i32, i32) {
@@ -135,11 +136,22 @@ fn checked(entries: &[Entry]) -> Option<usize> {
     entries.iter().position(|entry| matches!(entry, Entry::Item(item) if item.checked == Some(true)))
 }
 
+fn submenu_depth(entries: &[Entry]) -> usize {
+    entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Submenu(submenu) => Some(1 + submenu_depth(&submenu.entries)),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 fn tallest_submenu(entries: &[Entry], scale: f32) -> f32 {
     entries
         .iter()
         .filter_map(|entry| match entry {
-            Entry::Submenu(submenu) => Some(submenu_height(submenu, scale)),
+            Entry::Submenu(submenu) => Some(submenu_height(submenu, scale).max(tallest_submenu(&submenu.entries, scale))),
             _ => None,
         })
         .fold(0., f32::max)
@@ -176,22 +188,26 @@ fn handles(handles: &mut Vec<FocusHandle>, count: usize, cx: &mut App) {
     }
 }
 
+struct SubmenuState {
+    key: Key,
+    rows: Vec<FocusHandle>,
+    scroll: ScrollHandle,
+    parent_hovered: bool,
+    panel_hovered: bool,
+}
+
 struct Popup {
     model: Entity<Model>,
     entries: Vec<Entry>,
-    open: Option<Key>,
+    open: Vec<SubmenuState>,
     anchor: Anchor,
     layout: spec::Cascade,
     frame: (i32, i32, i32, i32),
     hwnd: isize,
     focus: FocusHandle,
     rows: Vec<FocusHandle>,
-    submenu_rows: Vec<FocusHandle>,
     scroll: ScrollHandle,
-    submenu_scroll: ScrollHandle,
     revealed: Option<FocusHandle>,
-    on_parent: bool,
-    on_submenu: bool,
     closing: Option<Task<()>>,
     _subscriptions: [Subscription; 2],
     _samples: Task<()>,
@@ -218,19 +234,15 @@ impl Popup {
         let popup = Popup {
             model,
             entries,
-            open: None,
+            open: Vec::new(),
             anchor,
             layout,
             frame: anchor.physical(layout.window),
             hwnd: win::hwnd(window),
             focus,
             rows: Vec::new(),
-            submenu_rows: Vec::new(),
             scroll: ScrollHandle::new(),
-            submenu_scroll: ScrollHandle::new(),
             revealed: None,
-            on_parent: false,
-            on_submenu: false,
             closing: None,
             _subscriptions: [rows, activation],
             _samples: samples,
@@ -247,8 +259,16 @@ impl Popup {
     fn reload_rows(&mut self, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
         self.entries = m.tray_menu(m.traffic().as_ref());
-        if self.open.as_ref().is_some_and(|open| find(&self.entries, open).is_none()) {
-            self.close_submenu(cx);
+        let mut entries = self.entries.as_slice();
+        let mut valid = 0;
+        for state in &self.open {
+            let Some(index) = find(entries, &state.key) else { break };
+            let Entry::Submenu(submenu) = &entries[index] else { break };
+            entries = &submenu.entries;
+            valid += 1;
+        }
+        if valid < self.open.len() {
+            self.close_from(valid, cx);
         }
         self.fit(cx);
         cx.notify();
@@ -269,19 +289,49 @@ impl Popup {
         cx.spawn(async move |_, _| win::place(hwnd, frame)).detach();
     }
 
-    fn open_submenu(&mut self, key: Key, cx: &mut Context<Self>) {
-        self.closing = None;
-        if self.open.as_ref() != Some(&key) {
-            let offset = match find(&self.entries, &key).map(|index| &self.entries[index]) {
-                Some(Entry::Submenu(submenu)) => checked(&submenu.entries)
-                    .map_or(0., |index| reveal(&submenu.entries, index, self.submenu_panel_height(submenu), 0., snap(PADDING, self.anchor.scale), self.anchor.scale)),
-                _ => 0.,
-            };
-            self.open = Some(key);
-            self.on_submenu = false;
-            self.submenu_rows.clear();
-            self.submenu_scroll.set_offset(point(px(0.), px(-offset)));
+    fn submenu_at(&self, level: usize) -> Option<&Submenu> {
+        let mut entries = self.entries.as_slice();
+        let mut current = None;
+        for state in self.open.iter().take(level + 1) {
+            let index = find(entries, &state.key)?;
+            let Entry::Submenu(submenu) = &entries[index] else { return None };
+            current = Some(submenu);
+            entries = &submenu.entries;
         }
+        current
+    }
+
+    fn parent_entries(&self, level: usize) -> Option<&[Entry]> {
+        if level == 0 {
+            Some(&self.entries)
+        } else {
+            self.submenu_at(level - 1).map(|submenu| submenu.entries.as_slice())
+        }
+    }
+
+    fn open_submenu(&mut self, level: usize, key: Key, cx: &mut Context<Self>) {
+        self.closing = None;
+        if self.open.get(level).is_some_and(|state| state.key == key) {
+            if self.open.len() > level + 1 {
+                self.open.truncate(level + 1);
+                cx.notify();
+            }
+            return;
+        }
+        self.open.truncate(level);
+        let offset = self
+            .parent_entries(level)
+            .and_then(|entries| find(entries, &key).map(|index| &entries[index]))
+            .and_then(|entry| match entry {
+                Entry::Submenu(submenu) => checked(&submenu.entries).map(|index| {
+                    reveal(&submenu.entries, index, self.submenu_panel_height(submenu), 0., snap(PADDING, self.anchor.scale), self.anchor.scale)
+                }),
+                _ => None,
+            })
+            .unwrap_or(0.);
+        let scroll = ScrollHandle::new();
+        scroll.set_offset(point(px(0.), px(-offset)));
+        self.open.push(SubmenuState { key, rows: Vec::new(), scroll, parent_hovered: false, panel_hovered: false });
         cx.notify();
     }
 
@@ -293,23 +343,18 @@ impl Popup {
         submenu_height(submenu, self.anchor.scale).min(self.layout.window.height - 2. * MARGIN)
     }
 
-    fn open_entry(&self) -> Option<&Submenu> {
-        match &self.entries[find(&self.entries, self.open.as_ref()?)?] {
-            Entry::Submenu(submenu) => Some(submenu),
-            _ => None,
-        }
-    }
-
     // GPUI changes focus without scrolling the focused element into view.
     fn reveal_focus(&mut self, window: &Window, cx: &App) {
         let keyboard = window.last_input_was_keyboard();
         let focused = |rows: &[FocusHandle]| rows.iter().position(|row| row.is_focused(window) || (keyboard && row.contains_focused(window, cx)));
         let target = match focused(&self.rows) {
             Some(index) => Some((self.rows[index].clone(), &self.scroll, &self.entries[..], index, self.menu_panel_height())),
-            None => self.open_entry().and_then(|submenu| {
+            None => (0..self.open.len()).find_map(|level| {
+                let submenu = self.submenu_at(level)?;
+                let state = &self.open[level];
                 // A reload can replace the entries before the next render refreshes the focus handles.
-                let index = focused(&self.submenu_rows[..self.submenu_rows.len().min(submenu.entries.len())])?;
-                Some((self.submenu_rows[index].clone(), &self.submenu_scroll, &submenu.entries[..], index, self.submenu_panel_height(submenu)))
+                let index = focused(&state.rows[..state.rows.len().min(submenu.entries.len())])?;
+                Some((state.rows[index].clone(), &state.scroll, &submenu.entries[..], index, self.submenu_panel_height(submenu)))
             }),
         };
         let Some((row, scroll, entries, index, height)) = target else {
@@ -323,45 +368,52 @@ impl Popup {
         }
     }
 
-    fn close_submenu(&mut self, cx: &mut Context<Self>) {
+    fn close_from(&mut self, level: usize, cx: &mut Context<Self>) {
         self.closing = None;
-        if self.open.take().is_some() {
-            self.on_parent = false;
-            self.on_submenu = false;
+        if self.open.len() > level {
+            self.open.truncate(level);
             cx.notify();
         }
     }
 
     fn schedule_close(&mut self, cx: &mut Context<Self>) {
-        if self.open.is_none() {
+        if self.open.is_empty() {
             return;
         }
         self.closing = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(CLOSE_DELAY).await;
             let _ = this.update(cx, |this, cx| {
                 this.closing = None;
-                if !this.on_parent && !this.on_submenu {
-                    this.close_submenu(cx);
+                let keep = this
+                    .open
+                    .iter()
+                    .rposition(|state| state.parent_hovered || state.panel_hovered)
+                    .map_or(0, |index| index + 1);
+                if keep < this.open.len() {
+                    this.open.truncate(keep);
+                    cx.notify();
                 }
             });
         }));
     }
 
     fn close_submenu_to_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let parent = self.open.as_ref().and_then(|open| find(&self.entries, open));
-        if self.submenu_rows.iter().any(|row| row.is_focused(window))
-            && let Some(row) = parent.and_then(|index| self.rows.get(index))
-        {
-            window.focus(row, cx);
+        let Some(last) = self.open.len().checked_sub(1) else { return };
+        if self.open[last].rows.iter().any(|row| row.is_focused(window)) {
+            let parent_index = self.parent_entries(last).and_then(|entries| find(entries, &self.open[last].key));
+            let parent_rows = if last == 0 { &self.rows } else { &self.open[last - 1].rows };
+            if let Some(row) = parent_index.and_then(|index| parent_rows.get(index)) {
+                window.focus(row, cx);
+            }
         }
-        self.close_submenu(cx);
+        self.close_from(last, cx);
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
-            "escape" if self.open.is_some() => self.close_submenu_to_parent(window, cx),
+            "escape" if !self.open.is_empty() => self.close_submenu_to_parent(window, cx),
             "escape" => window.remove_window(),
-            "left" if self.open.is_some() => self.close_submenu_to_parent(window, cx),
+            "left" if !self.open.is_empty() => self.close_submenu_to_parent(window, cx),
             "down" => window.focus_next(cx),
             "up" => window.focus_prev(cx),
             _ => return,
@@ -374,6 +426,13 @@ impl Render for Popup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         handles(&mut self.rows, self.entries.len(), cx);
+        let mut cursor = self.entries.as_slice();
+        for state in &mut self.open {
+            let Some(index) = find(cursor, &state.key) else { break };
+            let Entry::Submenu(submenu) = &cursor[index] else { break };
+            handles(&mut state.rows, submenu.entries.len(), cx);
+            cursor = &submenu.entries;
+        }
         self.reveal_focus(window, cx);
         let content = self.layout.window.height - 2. * MARGIN;
         let (left, top) = self.layout.menu;
@@ -386,24 +445,31 @@ impl Render for Popup {
             .w(px(WIDTH))
             .h(px(self.menu_panel_height()))
             .child(v_flex().id("tray-rows").size_full().p(px(PADDING)).overflow_y_scroll().track_scroll(&self.scroll).children(rows));
-        let mut submenu = None;
-        if let Some(index) = self.open.as_ref().and_then(|open| find(&self.entries, open))
-            && let Entry::Submenu(open) = &self.entries[index]
-        {
-            handles(&mut self.submenu_rows, open.entries.len(), cx);
+        let mut submenus = Vec::with_capacity(self.open.len());
+        let mut parent_entries = self.entries.as_slice();
+        let mut parent_top = top;
+        let mut parent_height = self.menu_panel_height();
+        let mut parent_scroll = &self.scroll;
+        let scale = self.anchor.scale;
+        for (level, state) in self.open.iter().enumerate() {
+            let Some(index) = find(parent_entries, &state.key) else { break };
+            let Entry::Submenu(open) = &parent_entries[index] else { break };
             let height = self.submenu_panel_height(open);
-            let scale = self.anchor.scale;
-            let preceding: f32 = self.entries[..index].iter().map(|entry| entry_height(entry, scale)).sum();
+            let preceding: f32 = parent_entries[..index].iter().map(|entry| entry_height(entry, scale)).sum();
             // GPUI clamps tracked scroll offsets during prepaint.
-            let max = (rows_height(&self.entries, scale) - snap(self.menu_panel_height(), scale)).max(0.);
-            let offset = f32::from(self.scroll.offset().y).clamp(-max, 0.);
-            let row_top = top + snap(BORDER, scale) + snap(PADDING, scale) + preceding + offset;
+            let max = (rows_height(parent_entries, scale) - snap(parent_height, scale)).max(0.);
+            let offset = f32::from(parent_scroll.offset().y).clamp(-max, 0.);
+            let row_top = parent_top + snap(BORDER, scale) + snap(PADDING, scale) + preceding + offset;
             let y = row_top.min(MARGIN + content - height).max(MARGIN);
             let x = match self.layout.side {
-                Side::Right => left + WIDTH,
-                Side::Left => left - SUBMENU_WIDTH,
+                Side::Right => left + WIDTH + level as f32 * SUBMENU_WIDTH,
+                Side::Left => left - (level + 1) as f32 * SUBMENU_WIDTH,
             };
-            submenu = Some(self.submenu(open, &theme, cx).left(px(x)).top(px(y)).w(px(SUBMENU_WIDTH)).h(px(height)));
+            submenus.push(self.submenu(level, open, state, &theme, cx).left(px(x)).top(px(y)).w(px(SUBMENU_WIDTH)).h(px(height)));
+            parent_entries = &open.entries;
+            parent_top = y;
+            parent_height = height;
+            parent_scroll = &state.scroll;
         }
         div()
             .id("tray-window")
@@ -420,11 +486,11 @@ impl Render for Popup {
                 }
             }))
             .child(menu)
-            .children(submenu)
+            .children(submenus)
     }
 }
 
-fn panel(id: &'static str, theme: &Theme) -> Stateful<Div> {
+fn panel(id: impl Into<gpui_kit::ElementId>, theme: &Theme) -> Stateful<Div> {
     div()
         .id(id)
         .absolute()
@@ -438,47 +504,60 @@ fn panel(id: &'static str, theme: &Theme) -> Stateful<Div> {
 }
 
 impl Popup {
-    fn submenu(&self, submenu: &Submenu, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn submenu(&self, level: usize, submenu: &Submenu, state: &SubmenuState, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let model = &self.model;
+        let row_offset = level * 100_000;
         let rows: Vec<AnyElement> = submenu
             .entries
             .iter()
             .enumerate()
             .map(|(index, entry)| {
-                let focus = &self.submenu_rows[index];
+                let focus = &state.rows[index];
+                let id = ("tray-subrow", row_offset + index);
                 let row = match entry {
                     Entry::Separator => return separator(theme),
-                    Entry::Item(item) => item_row(("tray-subrow", index), item, SUBMENU_WIDTH, model, theme),
-                    Entry::Switch(item) => switch_row(("tray-subrow", index), item, model, theme),
-                    Entry::Header(_) | Entry::Choice(_) | Entry::Submenu(_) => return div().into_any_element(),
+                    Entry::Submenu(child) if child.enabled => return self.parent_row(level + 1, id, focus, child, SUBMENU_WIDTH, theme, cx),
+                    Entry::Submenu(child) => submenu_row(id, child, SUBMENU_WIDTH, false, theme),
+                    Entry::Item(item) => item_row(id, item, SUBMENU_WIDTH, model, theme),
+                    Entry::Switch(item) => switch_row(id, item, model, theme),
+                    Entry::Header(_) | Entry::Choice(_) => return div().into_any_element(),
                 };
-                row.track_focus(focus).into_any_element()
+                row.track_focus(focus)
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            this.close_from(level + 1, cx);
+                        }
+                    }))
+                    .into_any_element()
             })
             .collect();
-        panel("tray-submenu", theme)
+        panel(("tray-submenu", level), theme)
             .role(Role::Menu)
             .aria_label(submenu.label.clone())
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                this.on_submenu = *hovered;
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if let Some(state) = this.open.get_mut(level) {
+                    state.panel_hovered = *hovered;
+                }
                 if *hovered {
                     this.closing = None;
                 } else {
                     this.schedule_close(cx);
                 }
             }))
-            .child(v_flex().id("tray-subrows").size_full().p(px(PADDING)).overflow_y_scroll().track_scroll(&self.submenu_scroll).children(rows))
+            .child(v_flex().id(("tray-subrows", level)).size_full().p(px(PADDING)).overflow_y_scroll().track_scroll(&state.scroll).children(rows))
     }
 
     fn row(&self, index: usize, entry: &Entry, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let model = &self.model;
         let focus = &self.rows[index];
+        let id = ("tray-row", index);
         let row = match entry {
             Entry::Separator => return separator(theme),
-            Entry::Submenu(submenu) if submenu.enabled => return self.parent_row(index, submenu, theme, cx),
+            Entry::Submenu(submenu) if submenu.enabled => return self.parent_row(0, id, focus, submenu, WIDTH, theme, cx),
             Entry::Header(header) => header_card(header, model, theme),
-            Entry::Item(item) => item_row(("tray-row", index), item, WIDTH, model, theme),
-            Entry::Switch(item) => switch_row(("tray-row", index), item, model, theme),
-            Entry::Submenu(submenu) => submenu_row(index, submenu, false, theme),
+            Entry::Item(item) => item_row(id, item, WIDTH, model, theme),
+            Entry::Switch(item) => switch_row(id, item, model, theme),
+            Entry::Submenu(submenu) => submenu_row(id, submenu, WIDTH, false, theme),
             Entry::Choice(choice) => {
                 let model = model.clone();
                 let actions: Vec<Action> = choice.options.iter().map(|(_, action)| action.clone()).collect();
@@ -488,7 +567,7 @@ impl Popup {
                     }
                 });
                 h_flex()
-                    .id(("tray-row", index))
+                    .id(id)
                     .h(px(CHOICE_ROW))
                     .flex_shrink_0()
                     .px_2()
@@ -501,30 +580,34 @@ impl Popup {
         row.track_focus(focus)
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if *hovered {
-                    this.close_submenu(cx);
+                    this.close_from(0, cx);
                 }
             }))
             .into_any_element()
     }
 
-    fn parent_row(&self, index: usize, submenu: &Submenu, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    fn parent_row(&self, level: usize, id: (&'static str, usize), focus: &FocusHandle, submenu: &Submenu, width: f32, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let key = key(submenu);
-        let open = self.open.as_ref() == Some(&key);
+        let open = self.open.get(level).is_some_and(|state| state.key == key);
         let (on_hover, on_click, on_key) = (key.clone(), key.clone(), key.clone());
-        submenu_row(index, submenu, open, theme)
-            .track_focus(&self.rows[index])
+        submenu_row(id, submenu, width, open, theme)
+            .track_focus(focus)
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if *hovered {
-                    this.on_parent = true;
-                    this.open_submenu(on_hover.clone(), cx);
-                } else if this.open.as_ref() == Some(&on_hover) {
-                    this.on_parent = false;
+                    this.open_submenu(level, on_hover.clone(), cx);
+                    if let Some(state) = this.open.get_mut(level) {
+                        state.parent_hovered = true;
+                    }
+                } else if let Some(state) = this.open.get_mut(level).filter(|state| state.key == on_hover) {
+                    state.parent_hovered = false;
+                    this.schedule_close(cx);
                 }
             }))
-            .on_click(cx.listener(move |this, _, _, cx| this.open_submenu(on_click.clone(), cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_submenu(level, on_click.clone(), cx)))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "right" {
-                    this.open_submenu(on_key.clone(), cx);
+                    this.open_submenu(level, on_key.clone(), cx);
                     cx.stop_propagation();
                 }
             }))
@@ -585,10 +668,10 @@ fn separator(theme: &Theme) -> AnyElement {
     div().h(px(SEPARATOR)).flex_shrink_0().flex().items_center().px_1().child(div().h(px(1.)).w_full().bg(crate::view::widgets::hairline(theme))).into_any_element()
 }
 
-fn submenu_row(index: usize, submenu: &Submenu, open: bool, theme: &Theme) -> Stateful<Div> {
-    let trailing = submenu.value.as_ref().map(|value| value_text(value, WIDTH, submenu.enabled, theme));
+fn submenu_row(id: (&'static str, usize), submenu: &Submenu, width: f32, open: bool, theme: &Theme) -> Stateful<Div> {
+    let trailing = submenu.value.as_ref().map(|value| value_text(value, width, submenu.enabled, theme));
     let hovered = hover(theme);
-    row_base(("tray-row", index), &submenu.label, submenu.enabled, theme)
+    row_base(id, &submenu.label, submenu.enabled, theme)
         .role(Role::MenuItem)
         .aria_expanded(open)
         .when(open, |row| row.bg(hovered))
@@ -858,5 +941,14 @@ mod tests {
         assert_eq!(device(reveal(&entries, 2 + 11, SUBMENU_HEIGHT, 0., snap(PADDING, 1.33), 1.33), 1.33), 12.);
         assert_eq!(device(reveal(&entries, 2 + 11, SUBMENU_HEIGHT, 0., snap(PADDING, 1.25), 1.25), 1.25), 4.);
         assert_eq!(device(reveal(&entries, 2 + 12, SUBMENU_HEIGHT, 0., snap(PADDING, 1.25), 1.25), 1.25), 41.);
+    }
+
+    #[test]
+    fn nested_submenus_report_their_depth_and_tallest_panel() {
+        let leaf = Entry::Submenu(Submenu { label: "节点选择".into(), icon: None, value: None, enabled: true, entries: group(20, None) });
+        let outer = Entry::Submenu(Submenu { label: "策略组".into(), icon: None, value: None, enabled: true, entries: vec![leaf] });
+        let entries = [outer];
+        assert_eq!(submenu_depth(&entries), 2);
+        assert_eq!(tallest_submenu(&entries, 1.), SUBMENU_HEIGHT);
     }
 }
