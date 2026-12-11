@@ -125,6 +125,19 @@ app_icons! {
     DeviceMobile => "device-mobile",
     TrayArrowDown => "tray-arrow-down",
     Signpost => "signpost",
+    ServiceGoogle => "service-google",
+    ServiceGithub => "service-github",
+    ServiceYoutube => "service-youtube",
+    ServiceChatgpt => "service-openai",
+    ServiceClaude => "service-claude",
+    ServiceGemini => "service-gemini",
+    ServiceNetflix => "service-netflix",
+    ServiceDisneyPlus => "service-disneyplus",
+    ServicePrimeVideo => "service-primevideo",
+    ServiceSpotify => "service-spotify",
+    ServiceTiktok => "service-tiktok",
+    ServiceDiscord => "service-discord",
+    ServiceBilibili => "service-bilibili",
 }
 
 impl IconNamed for AppIcon {

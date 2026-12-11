@@ -176,6 +176,7 @@ async fn client(endpoints: &Endpoints, via: &Via) -> Result<reqwest::Client, Err
     let build = move || {
         let builder = reqwest::Client::builder()
             .no_proxy()
+            .no_gzip()
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_TIMEOUT)
             .https_only(https_only)

@@ -18,7 +18,8 @@ lifecycle = { path = "../lifecycle" }
 mime = "0.3"
 minisign-verify = "0.3"
 percent-encoding = "2"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots", "http2", "charset", "socks"] }
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots", "http2", "charset", "socks", "system-proxy", "gzip"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"

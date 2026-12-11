@@ -14,6 +14,7 @@ mod network;
 mod overview;
 mod profile_dialogs;
 mod runtime_dialog;
+mod service_status;
 mod profiles;
 mod proxies;
 mod picker;
@@ -884,6 +885,17 @@ impl MainView {
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content_width = content_width(window);
+        if self.page == Page::Overview {
+            let m = self.model.read(cx);
+            if m.can_check_services() && m.launch_stage().is_none() {
+                let targets: Vec<_> = service_status::shown(m, f32::from(content_width))
+                    .into_iter().filter(|&service| m.needs_service_check(service)).collect();
+                if !targets.is_empty() {
+                    let model = self.model.clone();
+                    window.defer(cx, move |_, cx| model.update(cx, |m, cx| m.check_services(targets, false, cx)));
+                }
+            }
+        }
         let m = self.model.read(cx);
         let theme = cx.theme();
         let scrolling = |page: Page, content: AnyElement| {

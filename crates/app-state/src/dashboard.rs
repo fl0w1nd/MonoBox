@@ -5,11 +5,21 @@ use crate::format;
 use crate::paths::InterfaceAddress;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Card { Upload, Download, Groups, Lan, System, Profile, Top }
+pub enum Card { Upload, Download, ServiceStatus, Groups, Lan, System, Profile, Top }
 
 pub const GAP: f32 = 14.0;
 pub const WIDE: f32 = 780.0;
 pub const STACKED_GROUPS: f32 = 102.0;
+
+const SERVICE_PAIR: f32 = 290.0;
+
+pub fn service_grid(snapshot: &Snapshot, traffic: Option<&Traffic>, profile: bool, width: f32) -> (usize, usize) {
+    let card = rows(snapshot, traffic, profile, width).iter().find_map(|row| {
+        let index = row.columns.iter().position(|(cards, _)| cards.contains(&Card::ServiceStatus))?;
+        Some(row.widths(width)[index])
+    }).unwrap_or(width);
+    (if card >= SERVICE_PAIR { 2 } else { 1 }, if width >= WIDE { 2 } else { 1 })
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
@@ -37,9 +47,11 @@ pub fn rows(snapshot: &Snapshot, traffic: Option<&Traffic>, profile: bool, width
             .collect(),
     };
     let groups: &[Card] = if wide { &[Card::Groups] } else { &[] };
+    let (services, narrow_services): (&[Card], &[Card]) = if wide { (&[Card::ServiceStatus], &[]) } else { (&[], &[Card::ServiceStatus]) };
     let side: &[Card] = if stacked { &[Card::Groups, Card::Top] } else { &[Card::Top] };
     [
-        row(if wide { 184.0 } else { 168.0 }, &[(&[Card::Upload], 1.0), (&[Card::Download], 1.0), (groups, 1.05)]),
+        row(if wide { 184.0 } else { 168.0 }, &[(&[Card::Upload], 1.0), (&[Card::Download], 1.0), (services, 1.0), (groups, 1.05)]),
+        row(112.0, &[(narrow_services, 1.0)]),
         row(114.0, &[(&[Card::Lan], 1.15), (&[Card::System], 1.0)]),
         row(if stacked { 288.0 } else { 276.0 }, &[(&[Card::Profile], 1.15), (side, 1.0)]),
     ]
@@ -53,7 +65,7 @@ fn available(card: Card, snapshot: &Snapshot, traffic: bool, profile: bool) -> b
         Card::Groups => !snapshot.groups.is_empty(),
         Card::Profile => profile,
         Card::Upload | Card::Download => traffic,
-        Card::Lan | Card::System | Card::Top => true,
+        Card::ServiceStatus | Card::Lan | Card::System | Card::Top => true,
     }
 }
 
@@ -118,17 +130,17 @@ mod tests {
     }
 
     #[test]
-    fn a_wide_dashboard_puts_groups_beside_the_rates() {
+    fn a_wide_dashboard_puts_rates_services_and_groups_in_one_row() {
         let rows = rows(&with_groups(), Some(&Traffic::default()), true, 900.0);
         assert_eq!(rows.iter().map(columns).collect::<Vec<_>>(), [
-            vec![vec![Upload], vec![Download], vec![Groups]],
+            vec![vec![Upload], vec![Download], vec![ServiceStatus], vec![Groups]],
             vec![vec![Lan], vec![System]],
             vec![vec![Profile], vec![Top]],
         ]);
         assert_eq!(rows.iter().map(|r| r.height).collect::<Vec<_>>(), [184.0, 114.0, 276.0]);
         let widths = rows[0].widths(900.0);
-        assert!((widths[2] / widths[0] - 1.05).abs() < 0.001);
-        assert!((widths.iter().sum::<f32>() + 2.0 * GAP - 900.0).abs() < 0.01);
+        assert!((widths[3] / widths[0] - 1.05).abs() < 0.001);
+        assert!((widths.iter().sum::<f32>() + 3.0 * GAP - 900.0).abs() < 0.01);
     }
 
     #[test]
@@ -136,19 +148,31 @@ mod tests {
         let rows = rows(&with_groups(), Some(&Traffic::default()), true, WIDE - 1.0);
         assert_eq!(rows.iter().map(columns).collect::<Vec<_>>(), [
             vec![vec![Upload], vec![Download]],
+            vec![vec![ServiceStatus]],
             vec![vec![Lan], vec![System]],
             vec![vec![Profile], vec![Groups, Top]],
         ]);
-        assert_eq!(rows.iter().map(|r| r.height).collect::<Vec<_>>(), [168.0, 114.0, 288.0]);
+        assert_eq!(rows.iter().map(|r| r.height).collect::<Vec<_>>(), [168.0, 112.0, 114.0, 288.0]);
+    }
+
+    #[test]
+    fn the_service_grid_pairs_columns_only_when_its_card_is_wide_enough() {
+        let traffic = Some(&Traffic::default());
+        assert_eq!(service_grid(&with_groups(), traffic, true, WIDE - 1.0), (2, 1));
+        assert_eq!(service_grid(&with_groups(), traffic, true, WIDE), (1, 2));
+        assert_eq!(service_grid(&with_groups(), traffic, true, 988.0), (1, 2));
+        assert_eq!(service_grid(&Snapshot::default(), traffic, true, 988.0), (2, 2));
+        assert_eq!(service_grid(&with_groups(), traffic, true, 1508.0), (2, 2));
     }
 
     #[test]
     fn a_card_without_data_leaves_its_row_to_the_others() {
         let rows = rows(&Snapshot::default(), None, false, 900.0);
-        assert_eq!(rows.iter().map(columns).collect::<Vec<_>>(), [vec![vec![Lan], vec![System]], vec![vec![Top]]]);
-        assert_eq!(rows[1].widths(900.0), [900.0]);
+        assert_eq!(rows.iter().map(columns).collect::<Vec<_>>(), [vec![vec![ServiceStatus]], vec![vec![Lan], vec![System]], vec![vec![Top]]]);
+        assert_eq!(rows[2].widths(900.0), [900.0]);
         let rates = super::rows(&Snapshot::default(), Some(&Traffic::default()), true, 900.0);
-        assert_eq!(rates[0].widths(900.0), [443.0, 443.0]);
+        assert_eq!(columns(&rates[0]), [vec![Upload], vec![Download], vec![ServiceStatus]]);
+        assert!(rates[0].widths(900.0).iter().all(|w| (w - (900.0 - 2.0 * GAP) / 3.0).abs() < 0.01));
         assert_eq!(rates[2].height, 276.0);
     }
 

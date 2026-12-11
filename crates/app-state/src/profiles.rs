@@ -156,6 +156,7 @@ pub struct Settings {
     pub github_token: GithubToken,
     pub send_token_to_github_proxy: bool,
     pub ignored_update_version: Option<String>,
+    pub services: crate::service_status::Preferences,
 }
 
 impl Default for Settings {
@@ -177,6 +178,7 @@ impl Default for Settings {
             github_token: GithubToken::default(),
             send_token_to_github_proxy: false,
             ignored_update_version: None,
+            services: Default::default(),
         }
     }
 }
@@ -1117,6 +1119,7 @@ mod tests {
             github_token: GithubToken::parse("ghp_saved").unwrap(),
             send_token_to_github_proxy: true,
             ignored_update_version: Some("1.2.0".into()),
+            services: Default::default(),
         };
         let saved = profiles.update_settings(&Settings::default(), |s| *s = settings.clone()).unwrap();
         assert_eq!(saved.as_ref(), Some(&settings));
@@ -1354,7 +1357,11 @@ mod tests {
   "github_proxy": "https://ghfast.top",
   "github_token": "ghp_0123456789",
   "send_token_to_github_proxy": true,
-  "ignored_update_version": "1.2.0"
+  "ignored_update_version": "1.2.0",
+  "services": {
+    "order": ["netflix", "disney-plus"],
+    "disabled": ["tiktok"]
+  }
 }"#;
         write(data.path(), "settings.json", text);
         let sample: serde_json::Value = serde_json::from_str(text).unwrap();

@@ -19,6 +19,7 @@ pub mod proxy_switch;
 mod registry;
 pub mod remote;
 pub mod runtime_config;
+pub mod service_status;
 pub mod startup;
 pub mod subscription;
 pub mod tray;

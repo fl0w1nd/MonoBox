@@ -12,7 +12,6 @@ use std::path::PathBuf;
 use app_state::core::Core;
 use app_state::helper::Helper;
 use app_state::profiles::Profiles;
-use app_state::remote::Downloader;
 #[cfg(windows)]
 use app_state::single_instance::Request;
 use gpui_kit::{
@@ -170,7 +169,7 @@ pub fn show_window(model: Entity<Model>, cx: &mut App) {
     if let Some(window) = main_window(cx) {
         let _ = window.update(cx, |_, window, _| window.activate_window());
     } else {
-        let bounds = Bounds::centered(None, size(px(1152.), px(800.)), cx);
+        let bounds = Bounds::centered(None, size(px(1240.), px(800.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(920.), px(640.))),
@@ -215,8 +214,7 @@ fn main() {
     let endpoint = std::env::var_os("MONOBOX_HELPER_ENDPOINT").map(PathBuf::from).unwrap_or_else(|| helper_api::ENDPOINT.into());
     let helper = Helper::spawn(runtime.handle(), endpoint, app_state::installer::bundle_check());
     let core = Core::spawn(runtime.handle(), helper.connection());
-    let downloader = Downloader::new(runtime.handle());
-    let updater = app_state::updater::Updater::new(runtime.handle());
+    let runtime_handle = runtime.handle().clone();
 
     let app = gpui_kit::application().with_assets(assets::AppAssets);
     // GPUI sets the macOS activation policy to Regular at launch unless headless windowing is requested.
@@ -244,7 +242,7 @@ fn main() {
         })
         .detach();
         view::init(cx);
-        let model = cx.new(|cx| Model::new(helper, core, profiles, downloader, updater, last_panic.as_deref(), cx));
+        let model = cx.new(|cx| Model::new(helper, core, profiles, &runtime_handle, last_panic.as_deref(), cx));
         let tray = tray::install(model.clone(), cx);
         cx.set_global(AppModel(model.clone(), tray));
         #[cfg(windows)]

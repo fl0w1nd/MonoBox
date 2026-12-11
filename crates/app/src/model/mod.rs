@@ -25,6 +25,7 @@ mod check;
 mod helper;
 mod preview;
 mod profiles;
+mod service_status;
 mod tailscale;
 mod tools;
 mod update;
@@ -44,6 +45,7 @@ pub struct Model {
     pub connection: Connection,
     pub proxy: Option<SystemProxyState>,
     pub runtime: Snapshot,
+    service_status: service_status::ServiceStatus,
     pub metrics: watch::Receiver<Metrics>,
     pub connections: watch::Receiver<Connections>,
     pub logs: watch::Receiver<Logs>,
@@ -174,11 +176,16 @@ impl Message {
 }
 
 impl Model {
-    pub fn new(helper: Helper, core: Core, profiles: Profiles, downloader: Downloader, updater: Updater, last_panic: Option<&str>, cx: &mut Context<Self>) -> Self {
+    pub fn new(helper: Helper, core: Core, profiles: Profiles, runtime: &tokio::runtime::Handle, last_panic: Option<&str>, cx: &mut Context<Self>) -> Self {
         mirror(helper.connection(), cx, |m, c, cx| {
             let was_connected = m.connected();
             let follow = follow_connection(&m.connection, &c);
+            let service_route = m.service_route();
+            let profile = m.running_profile_id();
             m.connection = c;
+            if m.service_route() != service_route || m.running_profile_id() != profile {
+                m.service_status.invalidate();
+            }
             m.observe_launch(cx);
             m.follow_connection(follow, cx);
             if m.connected() != was_connected {
@@ -192,8 +199,16 @@ impl Model {
         mirror(helper.system_proxy(), cx, |m, p, _| m.proxy = p);
         mirror(helper.events(), cx, |m, items, _| m.events.set_helper(items.as_ref()));
         mirror(helper.local_events(), cx, |m, items, _| m.events.set_local(&items));
-        mirror(core.snapshot(), cx, |m, s, _| m.runtime = s);
+        mirror(core.snapshot(), cx, |m, snapshot, _| {
+            if app_state::service_status::route_changed(&m.runtime, &snapshot) {
+                m.service_status.invalidate();
+            }
+            m.runtime = snapshot;
+        });
         mirror(core.tailscale(), cx, |m, t, _| {
+            if service_status::exit_nodes_changed(&m.tailscale, &t) {
+                m.service_status.invalidate();
+            }
             let failures: Vec<(String, Error)> = t.new_failures(&m.tailscale).filter_map(|s| Some((s.peer.clone(), s.error.clone()?))).collect();
             for (peer, error) in failures {
                 m.fail(format!("发送到 {peer}"), error);
@@ -214,6 +229,7 @@ impl Model {
             connection: helper.connection().borrow().clone(),
             proxy: None,
             runtime: Snapshot::default(),
+            service_status: service_status::ServiceStatus::new(runtime),
             metrics: core.metrics(),
             connections: core.connections(),
             logs: core.logs(),
@@ -223,7 +239,7 @@ impl Model {
             helper,
             core,
             profiles,
-            downloader,
+            downloader: Downloader::new(runtime),
             settings,
             settings_error,
             launch_at_login: helper::read_launch_at_login(),
@@ -256,7 +272,7 @@ impl Model {
             checks: HashMap::new(),
             events: Events::default(),
             last_panic: last_panic.and_then(app_state::last_panic::parse),
-            app_update: AppUpdate::new(updater),
+            app_update: AppUpdate::new(Updater::new(runtime)),
         };
         if model.settings.auto_run {
             model.auto_run_pending = model.switched_on();
@@ -283,6 +299,7 @@ impl Model {
                 let addresses = cx.background_executor().spawn(async { app_state::paths::interface_addresses() }).await;
                 if this.update(cx, |m, cx| {
                     if m.interface_addresses != addresses {
+                        m.service_status.invalidate();
                         m.interface_addresses = addresses;
                         cx.notify();
                     }

@@ -30,9 +30,9 @@ use crate::assets::AppIcon;
 use crate::model::Model;
 use helper_api::proto::CoreState;
 
-const PAD: f32 = 18.;
-const HEADER: f32 = 24.;
-const HEADER_GAP: f32 = 12.;
+pub(super) const PAD: f32 = 18.;
+pub(super) const HEADER: f32 = 24.;
+pub(super) const HEADER_GAP: f32 = 12.;
 const TOP_PAD: f32 = 16.;
 const TOP_ROW: (f32, f32) = (36., 7.);
 const STACKED_TOP_ROW: (f32, f32) = (28., 6.);
@@ -104,11 +104,11 @@ fn grow<E: Styled>(mut el: E, share: f32) -> E {
     el.min_w_0()
 }
 
-fn title(text: impl Into<SharedString>) -> Div {
+pub(super) fn title(text: impl Into<SharedString>) -> Div {
     div().min_w_0().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).truncate().child(text.into())
 }
 
-fn glyph(icon: impl Into<Icon>, size: f32, color: Hsla) -> Div {
+pub(super) fn glyph(icon: impl Into<Icon>, size: f32, color: Hsla) -> Div {
     div().flex_shrink_0().text_color(color).child(Icon::new(icon).size(px(size)))
 }
 
@@ -448,6 +448,7 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window
                 let t = traffic?;
                 rate_card("download", "download-chart", AppIcon::ArrowDown, down_color(), "下载", t.down, t.down_total, |r| r.down, &history, theme)
             }
+            Card::ServiceStatus => super::service_status::card(model, m, ui.width, theme, cx),
             Card::Groups => groups_card(model, m.runtime.session, &m.runtime.groups, stacked, ui.groups_scroll, theme, cx),
             Card::Lan => lan_card(model, m, m.running_overrides()?, ui.lan_address, theme, cx),
             Card::System => system_card(traffic.map(|t| t.memory), process::resident_memory_bytes(), wide, theme),

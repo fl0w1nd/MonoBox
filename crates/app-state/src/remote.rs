@@ -394,7 +394,7 @@ impl Clients {
         #[cfg(test)]
         self.built.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let build = move || {
-            let builder = reqwest::Client::builder().no_proxy().timeout(TIMEOUT).pool_max_idle_per_host(0);
+            let builder = reqwest::Client::builder().no_proxy().no_gzip().timeout(TIMEOUT).pool_max_idle_per_host(0);
             #[cfg(test)]
             let builder = builder.tls_built_in_root_certs(false);
             let builder = match proxy {
