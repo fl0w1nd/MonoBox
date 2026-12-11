@@ -4,6 +4,7 @@ use app_state::format;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
@@ -287,8 +288,7 @@ fn outbound_picker(
 fn result(label: &'static str, value: AnyElement, aside: Option<AnyElement>, pending: bool, theme: &Theme) -> Div {
     let aside = if pending { Some(Spinner::new().color(theme.muted_foreground).with_size(px(11.)).into_any_element()) } else { aside };
     tile(theme)
-        .border_1()
-        .border_color(recessed_border(theme))
+        .when(theme.is_dark(), |el| el.border_1().border_color(recessed_border(theme)))
         .min_w_0()
         .h(px(RESULT_HEIGHT))
         .px_3()

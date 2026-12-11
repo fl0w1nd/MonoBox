@@ -19,10 +19,10 @@ use gpui_kit::{
 use super::Followed;
 use super::picker::{self, Picker, PickerItem};
 use super::widgets::{
-    ALERT_HEIGHT, DIALOG_CHROME, Pressable, TILE_RADIUS, TabFocus, TactileSwitch, action_button, badge, compact_button,
+    ALERT_HEIGHT, CARD_RADIUS, DIALOG_CHROME, accent_well, icon_ink, master_background, master_row, secondary_ink, Pressable, TILE_RADIUS, TabFocus, TactileSwitch, action_button, compact_button,
     bad_color, card, centered_top, control_press, copy, copy_button, copy_icon, count_badge, danger_button, failure, focus_halo, good_color, grade_color, hairline,
     halo_dot, measure, node_background, primary_button, quiet_button, recessed_border, accent_color, tabular, tag, tint,
-    tint_ink, untested_color, up_color,
+    untested_color,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -339,12 +339,18 @@ impl Render for TailscaleView {
                 self.device(e, peer, theme, cx).into_any_element()
             }
         };
-        v_flex()
-            .size_full()
-            .gap(px(SPLIT_GAP))
-            .child(band)
-            .child(h_flex().flex_1().min_h_0().gap(px(SPLIT_GAP)).child(master).child(detail))
-            .into_any_element()
+        let split = card(theme)
+            .id("tailscale-split")
+            .flex_row()
+            .flex_1()
+            .min_h_0()
+            .p_0()
+            .gap_0()
+            .overflow_hidden()
+            .child(master)
+            .child(div().w(px(1.)).h_full().flex_shrink_0().bg(hairline(theme)))
+            .child(detail);
+        v_flex().size_full().gap(px(SPLIT_GAP)).child(band).child(split).into_any_element()
     }
 }
 
@@ -389,7 +395,7 @@ impl TailscaleView {
             .child(
                 h_flex()
                     .gap_3()
-                    .child(badge(AppIcon::Tailscale, accent_color(), 32., theme))
+                    .child(accent_well(AppIcon::Tailscale, 32., theme))
                     .child(
                         v_flex()
                             .flex_1()
@@ -454,9 +460,8 @@ impl TailscaleView {
             let item = order[index].clone();
             let picked = index == active;
             let (keys, all) = (focus.clone(), order.clone());
-            let accent = accent_color();
-            let (ring, drop_fill) = (theme.ring, tint(accent, theme));
-            content
+            let (ring, drop_fill) = (theme.ring, tint(accent_color(), theme));
+            let row = content
                 .id(("tailscale-row", index))
                 .role(Role::Tab)
                 .aria_label(label)
@@ -471,16 +476,13 @@ impl TailscaleView {
                 }))
                 .flex_shrink_0()
                 .h(px(ROW_HEIGHT))
-                .px(px(10.))
+                .px(px(12.))
                 .gap(px(10.))
-                .rounded(px(TILE_RADIUS))
-                .border_1()
-                .border_color(if picked { accent.opacity(if theme.is_dark() { 0.38 } else { 0.30 }) } else { gpui_kit::transparent_black() })
-                .when(picked, |el| el.bg(tint(accent, theme)))
-                .when(!picked, |el| el.cursor_pointer().hover(|s| s.bg(theme.list_hover)).active(|s| s.bg(control_press(theme))))
+                .rounded(px(TILE_RADIUS));
+            master_row(row, picked, ROW_HEIGHT, theme)
                 .on_click(cx.listener(move |this, _, _, cx| this.select(item.clone(), cx)))
                 .when_some(drop_to, |el, id| {
-                    el.drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_fill).border_color(accent))
+                    el.drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_fill))
                         .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| this.send(&id, paths.paths().to_vec(), cx)))
                 })
         };
@@ -495,7 +497,7 @@ impl TailscaleView {
                     index,
                     "Taildrop".into(),
                     h_flex()
-                        .child(badge(AppIcon::TrayArrowDown, up_color(theme), 28., theme))
+                        .child(row_icon(AppIcon::TrayArrowDown, if picked { accent_color() } else { icon_ink(theme) }))
                         .child(two_lines("Taildrop".into(), div().child(status), picked, theme))
                         .children(notice.map(|(text, color)| count_chip(text, color))),
                     None,
@@ -513,7 +515,11 @@ impl TailscaleView {
                 index,
                 peer.name().to_owned().into(),
                 h_flex()
-                    .child(badge(device_icon(&peer.os), if peer.online { accent_color() } else { theme.muted_foreground }, 28., theme))
+                    .child(row_icon(device_icon(&peer.os), match (picked, peer.online) {
+                        (true, _) => accent_color(),
+                        (false, true) => icon_ink(theme),
+                        (false, false) => theme.muted_foreground,
+                    }))
                     .child(two_lines(
                         peer.name().to_owned().into(),
                         h_flex()
@@ -550,14 +556,13 @@ impl TailscaleView {
             .gap_1p5()
             .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child("设备"))
             .child(count_badge(count, theme));
-        card(theme)
+        v_flex()
             .id("tailscale-devices")
             .w(px(MASTER_WIDTH))
             .h_full()
             .flex_shrink_0()
-            .p_0()
-            .gap_0()
-            .overflow_hidden()
+            .rounded_l(px(CARD_RADIUS))
+            .bg(master_background(theme))
             .child(header)
             .child(div().h(px(1.)).flex_shrink_0().bg(hairline(theme)))
             .child(
@@ -577,21 +582,30 @@ impl TailscaleView {
 }
 
 pub(super) fn two_lines(title: SharedString, second: impl IntoElement, picked: bool, theme: &Theme) -> Div {
-    let accent = accent_color();
-    let title_ink: Hsla = if picked && !theme.is_dark() { gpui_kit::rgb(0x0c4a6e).into() } else { theme.foreground };
     v_flex()
         .flex_1()
         .min_w_0()
         .gap_0p5()
-        .child(div().truncate().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(title_ink).child(title))
+        .child(
+            div()
+                .truncate()
+                .text_size(px(13.5))
+                .font_weight(if picked { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                .text_color(theme.foreground)
+                .child(title),
+        )
         .child(
             div()
                 .min_w_0()
                 .text_size(px(11.5))
                 .font_features(tabular())
-                .text_color(if picked { tint_ink(accent, theme) } else { theme.muted_foreground })
+                .text_color(if picked { secondary_ink(theme) } else { theme.muted_foreground })
                 .child(second),
         )
+}
+
+pub(super) fn row_icon(icon: AppIcon, ink: Hsla) -> Div {
+    div().flex_shrink_0().text_color(ink).child(Icon::new(icon).size(px(16.)))
 }
 
 pub(super) fn heading(text: &str, theme: &Theme) -> Div {
@@ -657,7 +671,7 @@ fn peer_tag(peer: &Peer, now: i64, theme: &Theme) -> Option<Div> {
     } else if let Some(at) = peer.expires_soon(now) {
         Some(tag(format!("{}到期", format::relative(now, at)), super::widgets::fair_color(), theme))
     } else if peer.shared {
-        Some(tag("共享", super::widgets::amber_color(), theme))
+        Some(tag("共享", theme.muted_foreground, theme))
     } else if peer.ssh {
         Some(tag("SSH", good_color(), theme))
     } else {
@@ -673,14 +687,14 @@ pub(super) fn device_icon(os: &str) -> AppIcon {
     }
 }
 
-fn detail_header(icon: AppIcon, color: Hsla, title: String, second: Option<String>, trailing: impl IntoIterator<Item = AnyElement>, theme: &Theme) -> Div {
+fn detail_header(icon: AppIcon, title: String, second: Option<String>, trailing: impl IntoIterator<Item = AnyElement>, theme: &Theme) -> Div {
     h_flex()
         .flex_shrink_0()
         .px(px(DETAIL_PADDING_X))
         .pt(px(15.))
         .pb(px(13.))
         .gap_2p5()
-        .child(badge(icon, color, 28., theme))
+        .child(row_icon(icon, icon_ink(theme)))
         .child(
             v_flex()
                 .flex_1()
@@ -692,14 +706,11 @@ fn detail_header(icon: AppIcon, color: Hsla, title: String, second: Option<Strin
 }
 
 fn detail_card(id: &'static str, header: Div, body: Div, scroll: &ScrollHandle, theme: &Theme) -> impl IntoElement {
-    card(theme)
+    v_flex()
         .id(id)
         .flex_1()
         .min_w_0()
         .h_full()
-        .p_0()
-        .gap_0()
-        .overflow_hidden()
         .child(header)
         .child(div().h(px(1.)).flex_shrink_0().bg(hairline(theme)))
         .child(
@@ -732,8 +743,7 @@ pub(super) fn rows(items: impl IntoIterator<Item = Div>, theme: &Theme) -> Div {
     v_flex()
         .rounded(px(TILE_RADIUS))
         .bg(node_background(theme))
-        .border_1()
-        .border_color(recessed_border(theme))
+        .when(theme.is_dark(), |el| el.border_1().border_color(recessed_border(theme)))
         .children(items.into_iter().enumerate().map(|(i, row)| row.when(i > 0, |el| el.border_t_1().border_color(hairline(theme)))))
 }
 
@@ -761,8 +771,7 @@ pub(super) fn note(text: impl Into<SharedString>, busy: bool, theme: &Theme) -> 
         .gap_2()
         .rounded(px(TILE_RADIUS))
         .bg(node_background(theme))
-        .border_1()
-        .border_color(recessed_border(theme))
+        .when(theme.is_dark(), |el| el.border_1().border_color(recessed_border(theme)))
         .text_size(px(12.5))
         .text_color(theme.muted_foreground)
         .when(busy, |el| el.child(Spinner::new().color(theme.muted_foreground).with_size(px(12.))))
@@ -794,8 +803,7 @@ impl TailscaleView {
                 .into_any_element()
         });
         let second = (!peer.dns_name.is_empty()).then(|| peer.dns_name.clone());
-        let color = if peer.online { accent_color() } else { theme.muted_foreground };
-        let header = detail_header(device_icon(&peer.os), color, peer.name().to_owned(), second, [state.into_any_element()].into_iter().chain(logout), theme);
+        let header = detail_header(device_icon(&peer.os), peer.name().to_owned(), second, [state.into_any_element()].into_iter().chain(logout), theme);
 
         let mut body = v_flex();
         if this_device && !e.tailnet_name.is_empty() {
@@ -888,7 +896,7 @@ impl TailscaleView {
             .bg(node_background(theme))
             .border_1()
             .border_dashed()
-            .border_color(super::widgets::control_border(theme))
+            .border_color(if theme.is_dark() { super::widgets::control_border(theme) } else { super::widgets::control_border(theme).opacity(0.65) })
             .text_color(theme.muted_foreground)
             .pressable(theme)
             .cursor_pointer()
@@ -975,7 +983,7 @@ impl TailscaleView {
                 .on_click(move |_, window, cx| confirm_delete(model.clone(), session, tag.clone(), names.clone(), window, cx))
                 .into_any_element()
         });
-        let header = detail_header(AppIcon::TrayArrowDown, up_color(theme), "Taildrop".to_owned(), None, delete_all, theme);
+        let header = detail_header(AppIcon::TrayArrowDown, "Taildrop".to_owned(), None, delete_all, theme);
 
         let mut body = v_flex();
         for send in &outgoing_transfers {
@@ -1163,7 +1171,7 @@ impl Render for LoginCode {
                     .rounded(px(TILE_RADIUS))
                     .bg(gpui_kit::white())
                     .border_1()
-                    .border_color(recessed_border(theme))
+                    .border_color(super::widgets::frame_border(theme))
                     .child(qr(code, QR_SIZE))
             }))
             .child(

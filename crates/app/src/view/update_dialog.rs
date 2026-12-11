@@ -150,8 +150,7 @@ fn release(m: &Model, manifest: &Manifest, cx: &App) -> AnyElement {
             .py_3()
             .rounded(px(TILE_RADIUS))
             .bg(node_background(theme))
-            .border_1()
-            .border_color(recessed_border(theme))
+            .when(theme.is_dark(), |el| el.border_1().border_color(recessed_border(theme)))
             .text_sm()
             .child(TextView::markdown(id, manifest.notes.clone()))
     });

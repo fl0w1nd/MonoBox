@@ -10,13 +10,13 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, AppContext, BoxShadow, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
+    App, AppContext, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
     KeyBinding, KeyDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
     point, px,
 };
 
 use super::widgets::{
-    CARD_RADIUS, CONTROL_HEIGHT, CONTROL_RADIUS, DIALOG_CHROME, FOCUS_RING_ROOM, Pressable, Segmented, TabFocus, card, centered_top, control_hover, control_press, delay_color,
+    CARD_RADIUS, CONTROL_HEIGHT, CONTROL_RADIUS, DIALOG_CHROME, choice_tile, master_background, master_row, FOCUS_RING_ROOM, Pressable, Segmented, TabFocus, card, centered_top, control_hover, control_press, delay_color,
     focus_halo, hairline, icon_ink, inset_background, measure, accent_color, secondary_ink, tab_key, tabular, text_input,
     tint_ink, untested_color,
 };
@@ -31,14 +31,12 @@ const MASTER_WIDTH: f32 = 260.;
 const MASTER_HEADER: f32 = 46.;
 const GROUP_ROW_HEIGHT: f32 = 58.;
 const GROUP_ROW_RADIUS: f32 = 10.;
-const INDICATOR: (f32, f32) = (3., 22.);
 const DETAIL_PADDING_X: f32 = 20.;
 const SEARCH_WIDTH: f32 = 220.;
 const CARD_MIN_WIDTH: f32 = 172.;
 const CARD_GAP: f32 = 10.;
 const NODE_HEIGHT: f32 = 58.;
 const NODE_RADIUS: f32 = 11.;
-const NODE_RING: f32 = 1.5;
 
 const DIALOG_WIDTH: f32 = 620.;
 const DIALOG_COLUMNS: usize = 3;
@@ -169,17 +167,6 @@ impl ProxiesView {
         let accent = accent_color();
         let ring = theme.ring;
         let muted = theme.muted_foreground;
-        let dark = theme.is_dark();
-        let (hover, press) = if dark { (control_hover(theme), control_press(theme)) } else { (gpui_kit::black().opacity(0.04), gpui_kit::black().opacity(0.075)) };
-        let lifted: Vec<BoxShadow> = if dark {
-            Vec::new()
-        } else {
-            vec![
-                BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.05)).blur_radius(px(2.)),
-                BoxShadow::new(px(0.), px(0.), gpui_kit::black().opacity(0.04)).spread_radius(px(0.5)),
-            ]
-        };
-
         let rows = runtime.groups.iter().enumerate().map(|(index, g)| {
             let active = index == active_ix;
             let delay = groups::group_delay(runtime, g);
@@ -187,9 +174,8 @@ impl ProxiesView {
             let dot = if active || picked_is_group { accent } else { delay.map_or(untested_color(theme), delay_color) };
             let (keys, all_tags) = (focus.clone(), tags.clone());
             let clicked_tag = g.tag.clone();
-            let lifted = lifted.clone();
 
-            v_flex()
+            let row = v_flex()
                 .id(("group-tab", index))
                 .role(Role::Tab)
                 .aria_label(SharedString::from(g.tag.clone()))
@@ -202,31 +188,13 @@ impl ProxiesView {
                     window.focus(&keys[next], cx);
                     cx.stop_propagation();
                 }))
-                .relative()
                 .flex_shrink_0()
                 .h(px(GROUP_ROW_HEIGHT))
                 .px(px(12.))
                 .py(px(9.))
                 .justify_between()
-                .rounded(px(GROUP_ROW_RADIUS))
-                .map(|el| {
-                    if active {
-                        el.bg(if dark { gpui_kit::white().opacity(0.08) } else { gpui_kit::white() })
-                            .shadow(lifted)
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(3.))
-                                    .top(px((GROUP_ROW_HEIGHT - INDICATOR.1) / 2.))
-                                    .w(px(INDICATOR.0))
-                                    .h(px(INDICATOR.1))
-                                    .rounded_full()
-                                    .bg(accent),
-                            )
-                    } else {
-                        el.cursor_pointer().hover(move |s| s.bg(hover)).active(move |s| s.bg(press))
-                    }
-                })
+                .rounded(px(GROUP_ROW_RADIUS));
+            master_row(row, active, GROUP_ROW_HEIGHT, theme)
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_group(clicked_tag.clone(), cx)))
                 .child(
                     h_flex()
@@ -279,7 +247,7 @@ impl ProxiesView {
             .h_full()
             .flex_shrink_0()
             .rounded_l(px(CARD_RADIUS))
-            .bg(if dark { gpui_kit::white().opacity(0.02) } else { gpui_kit::rgb(0xf8f8fa).into() })
+            .bg(master_background(theme))
             .child(header)
             .child(
                 v_flex()
@@ -459,20 +427,7 @@ fn node(model: &Entity<Model>, id: impl Into<ElementId>, runtime: &Snapshot, g: 
     let untested = matches!(readout, DelayReadout::Untested);
     let subtitle = groups::item_subtitle(runtime, item);
     let referenced = runtime.groups.iter().find(|rg| rg.tag == item.tag);
-    let dark = theme.is_dark();
-
     let accent = accent_color();
-    let fill = inset_background(theme);
-    let (hover, press) = if dark {
-        (fill.blend(control_hover(theme)), fill.blend(control_press(theme)))
-    } else {
-        (fill.blend(gpui_kit::black().opacity(0.035)), fill.blend(gpui_kit::black().opacity(0.07)))
-    };
-    let (bg, ring, shadow): (Hsla, Hsla, Vec<BoxShadow>) = match (selected, dark) {
-        (true, true) => (accent.opacity(0.14), accent.opacity(0.65), Vec::new()),
-        (true, false) => (gpui_kit::white(), accent, vec![BoxShadow::new(px(0.), px(2.), accent.opacity(0.12)).blur_radius(px(8.))]),
-        (false, _) => (fill, gpui_kit::transparent_black(), Vec::new()),
-    };
     let (name_ink, name_weight) = if untested && !selected { (secondary_ink(theme), FontWeight::MEDIUM) } else { (theme.foreground, FontWeight::SEMIBOLD) };
 
     let mark = if selected {
@@ -486,7 +441,7 @@ fn node(model: &Entity<Model>, id: impl Into<ElementId>, runtime: &Snapshot, g: 
     };
 
     let (model, session, group_tag, item_tag) = (model.clone(), runtime.session, g.tag.clone(), item.tag.clone());
-    v_flex()
+    let tile = v_flex()
         .id(id)
         .role(Role::RadioButton)
         .aria_label(SharedString::from(item.tag.clone()))
@@ -496,16 +451,11 @@ fn node(model: &Entity<Model>, id: impl Into<ElementId>, runtime: &Snapshot, g: 
         .px(px(13.))
         .py(px(10.))
         .justify_between()
-        .rounded(px(NODE_RADIUS))
-        .border(px(NODE_RING))
-        .border_color(ring)
-        .bg(bg)
-        .when(!shadow.is_empty(), |el| el.shadow(shadow))
+        .rounded(px(NODE_RADIUS));
+    choice_tile(tile, selected, clickable, theme)
         .when(clickable, |el| {
             el.pressable(theme)
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .active(move |s| s.bg(press))
                 .on_click(move |_, _, cx: &mut App| model.update(cx, |m, cx| m.select_outbound(session, &group_tag, &item_tag, cx)))
         })
         .child(

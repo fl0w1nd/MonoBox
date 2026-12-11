@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 
 use super::summary::{Tile, strip};
-use super::widgets::{FOCUS_RING_ROOM, Pressable, RingRoom, amber_color, avatar, badge, card, dot, measure, name_color, accent_color, tabular, teal_color, ui_spring, up_color};
+use super::widgets::{FOCUS_RING_ROOM, Pressable, RingRoom, card, dot, measure, name_color, accent_color, tabular, ui_spring};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -38,12 +38,24 @@ const PAGES: &[(&str, &[&str])] = &[
     ("inbound", &["inbounds"]),
 ];
 
-pub(super) fn green_color() -> Hsla {
-    super::widgets::good_color()
-}
-
 pub(super) fn grey_color() -> Hsla {
     gpui_kit::rgb(0x8a8f98).into()
+}
+
+fn initial(label: &str, theme: &Theme) -> Div {
+    let letter: String = label.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
+    div()
+        .flex_shrink_0()
+        .size(px(28.))
+        .rounded(px(8.))
+        .bg(if theme.is_dark() { gpui_kit::white().opacity(0.07) } else { gpui_kit::black().opacity(0.055) })
+        .text_color(super::widgets::secondary_ink(theme))
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(letter)
 }
 
 fn title(key: &str) -> SharedString {
@@ -70,24 +82,24 @@ fn title(key: &str) -> SharedString {
     name.into()
 }
 
-fn style(section: &str, list: Option<&str>, theme: &Theme) -> (Icon, Hsla) {
+fn style(section: &str, list: Option<&str>) -> Icon {
     match (section, list) {
-        ("route", Some("rule_set")) => (Icon::new(AppIcon::Stack), amber_color()),
-        ("route", _) => (Icon::new(AppIcon::Route), amber_color()),
-        ("dns", Some("servers")) => (Icon::new(AppIcon::Server), up_color(theme)),
-        ("dns", _) => (Icon::new(AppIcon::Globe), up_color(theme)),
-        ("outbounds", _) => (Icon::new(AppIcon::Proxies), accent_color()),
-        ("endpoints", _) => (Icon::new(AppIcon::Network), accent_color()),
-        ("providers", _) => (Icon::new(AppIcon::Cloud), teal_color()),
-        ("inbounds", _) => (Icon::new(AppIcon::Plugs), green_color()),
-        ("log", _) => (Icon::new(AppIcon::Logs), grey_color()),
-        ("services", _) => (Icon::new(AppIcon::Core), grey_color()),
-        ("http_clients", _) => (Icon::new(AppIcon::Link), grey_color()),
-        ("certificate" | "certificate_providers", _) => (Icon::new(AppIcon::System), grey_color()),
-        ("experimental", _) => (Icon::new(AppIcon::Flask), grey_color()),
-        ("ntp", _) => (Icon::new(AppIcon::Clock), grey_color()),
-        ("network_namespaces", _) => (Icon::new(AppIcon::Cube), grey_color()),
-        _ => (Icon::new(AppIcon::Core), grey_color()),
+        ("route", Some("rule_set")) => Icon::new(AppIcon::Stack),
+        ("route", _) => Icon::new(AppIcon::Route),
+        ("dns", Some("servers")) => Icon::new(AppIcon::Server),
+        ("dns", _) => Icon::new(AppIcon::Globe),
+        ("outbounds", _) => Icon::new(AppIcon::Proxies),
+        ("endpoints", _) => Icon::new(AppIcon::Network),
+        ("providers", _) => Icon::new(AppIcon::Cloud),
+        ("inbounds", _) => Icon::new(AppIcon::Plugs),
+        ("log", _) => Icon::new(AppIcon::Logs),
+        ("services", _) => Icon::new(AppIcon::Core),
+        ("http_clients", _) => Icon::new(AppIcon::Link),
+        ("certificate" | "certificate_providers", _) => Icon::new(AppIcon::System),
+        ("experimental", _) => Icon::new(AppIcon::Flask),
+        ("ntp", _) => Icon::new(AppIcon::Clock),
+        ("network_namespaces", _) => Icon::new(AppIcon::Cube),
+        _ => Icon::new(AppIcon::Core),
     }
 }
 
@@ -147,17 +159,16 @@ fn tabbed(page: &Page, parts: &[Part]) -> bool {
     page.id != "other" && parts.len() > 1
 }
 
-fn part_style(outline: &Outline, part: Part, theme: &Theme) -> (SharedString, Icon, Hsla) {
+fn part_style(outline: &Outline, part: Part) -> (SharedString, Icon) {
     match part {
         Part::List(s, l) => {
             let section = &outline.sections[s];
             let list = &section.lists[l];
             let top_level = section.lists.len() == 1 && list.key == section.key;
             let name = if top_level { title(&section.key) } else { title(&list.key) };
-            let (icon, color) = style(&section.key, Some(&list.key), theme);
-            (name, icon, color)
+            (name, style(&section.key, Some(&list.key)))
         }
-        Part::Settings(_) => ("设置".into(), Icon::new(AppIcon::Sliders), grey_color()),
+        Part::Settings(_) => ("设置".into(), Icon::new(AppIcon::Sliders)),
     }
 }
 
@@ -507,7 +518,8 @@ impl PreviewView {
         let (ring, total) = (theme.ring, parts.len());
         tabbed.then(|| {
             h_flex().gap_1().children(parts.iter().enumerate().map(|(i, &part)| {
-                let (name, icon, color) = part_style(outline, part, theme);
+                let (name, icon) = part_style(outline, part);
+                let accent = accent_color();
                 let count = part_count(outline, part).to_string();
                 let selected = i == shown;
                 let keys = focus.clone();
@@ -537,11 +549,11 @@ impl PreviewView {
                         this.navigate(page, i);
                         cx.notify();
                     }))
-                    .child(icon.size(px(14.)).text_color(color))
+                    .child(icon.size(px(14.)).when(selected, |icon| icon.text_color(accent)))
                     .child(name)
                     .child(div().text_xs().font_features(tabular()).text_color(theme.muted_foreground).child(count))
                     .with_spring(("part-selection", i), SpringAnimation::new(ui_spring()).to(if selected { 1_f32 } else { 0. }), move |el, v| {
-                        el.bg(color.opacity(0.1 * v.clamp(0., 1.)))
+                        el.bg(accent.opacity(0.1 * v.clamp(0., 1.)))
                     })
             }))
         })
@@ -713,17 +725,14 @@ impl PreviewView {
         match *row {
             Row::Heading(s, l) => {
                 let section = &outline.sections[s];
-                let (name, icon, color, count) = match l {
-                    None => {
-                        let (icon, color) = style(&section.key, None, theme);
-                        (title(&section.key), icon, color, None)
-                    }
+                let (name, icon, count) = match l {
+                    None => (title(&section.key), style(&section.key, None), None),
                     Some(l) => {
-                        let (name, icon, color) = part_style(&outline, Part::List(s, l), theme);
-                        (name, icon, color, Some(part_count(&outline, Part::List(s, l))))
+                        let (name, icon) = part_style(&outline, Part::List(s, l));
+                        (name, icon, Some(part_count(&outline, Part::List(s, l))))
                     }
                 };
-                heading(icon, color, name, count, ix == 0, theme)
+                heading(icon, name, count, ix == 0, theme)
             }
             Row::Facts(s) => {
                 let facts = outline.sections[s]
@@ -779,7 +788,7 @@ impl PreviewView {
         let refs = item.links.first().map(|f| self.value(f, ROW_REFS, outline, theme, cx));
         let line = h_flex()
             .gap_3()
-            .child(avatar(&label, 28.))
+            .child(initial(&label, theme))
             .child(
                 v_flex()
                     .flex_1()
@@ -874,16 +883,14 @@ impl PreviewView {
                     .when(!openable, |el| el.invisible()),
             );
         let accent = accent_color();
-        let edge_border = super::widgets::recessed_border(theme);
+        let dark = theme.is_dark();
         v_flex()
             .relative()
             .mx_4()
             .bg(background)
-            .border_l_1()
-            .border_r_1()
-            .border_color(edge_border)
-            .when(edge.first, |el| el.rounded_t(radius).border_t_1())
-            .when(edge.last, |el| el.rounded_b(radius).border_b_1())
+            .when(dark, |el| el.border_l_1().border_r_1().border_color(super::widgets::recessed_border(theme)))
+            .when(edge.first, |el| el.rounded_t(radius).when(dark, |el| el.border_t_1()))
+            .when(edge.last, |el| el.rounded_b(radius).when(dark, |el| el.border_b_1()))
             .when(!edge.first, |el| {
                 el.child(div().absolute().top_0().left(px(TEXT_INSET)).right_0().h(px(1.)).bg(super::widgets::hairline(theme)))
             })
@@ -976,14 +983,14 @@ fn text(field: &Field) -> String {
     }
 }
 
-fn heading(icon: Icon, color: Hsla, name: SharedString, count: Option<usize>, first: bool, theme: &Theme) -> AnyElement {
+fn heading(icon: Icon, name: SharedString, count: Option<usize>, first: bool, theme: &Theme) -> AnyElement {
     h_flex()
         .px_4()
         .when(first, |el| el.pt_4())
         .when(!first, |el| el.pt_5())
         .pb_2p5()
-        .gap_2p5()
-        .child(badge(icon, color, 24., theme))
+        .gap_2()
+        .child(div().flex_shrink_0().text_color(super::widgets::icon_ink(theme)).child(icon.size(px(15.))))
         .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(name))
         .children(count.map(|n| {
             div()

@@ -12,7 +12,7 @@ use gpui_kit::{
 
 use crate::assets::AppIcon;
 use crate::model::Model;
-use crate::view::widgets::{Segmented, TactileSwitch, amber_color, tabular};
+use crate::view::widgets::{Segmented, TactileSwitch, tabular};
 
 const WIDTH: f32 = 320.;
 const SUBMENU_WIDTH: f32 = 260.;
@@ -649,9 +649,13 @@ fn icon_slot(icon: Option<Icon>, enabled: bool, theme: &Theme) -> impl IntoEleme
         .children(icon.map(|icon| icon.size(px(ICON))))
 }
 
+fn url_test_color() -> Hsla {
+    gpui_kit::rgb(0xd97706).into()
+}
+
 fn row_icon(icon: spec::Icon) -> Icon {
     let icon_view = Icon::default().path(super::icon_path(icon));
-    if icon == spec::Icon::UrlTest { icon_view.text_color(amber_color()) } else { icon_view }
+    if icon == spec::Icon::UrlTest { icon_view.text_color(url_test_color()) } else { icon_view }
 }
 
 fn value_text(value: &str, width: f32, enabled: bool, theme: &Theme) -> impl IntoElement {

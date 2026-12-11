@@ -563,7 +563,7 @@ impl Render for ContentEditor {
                     .h(self.height)
                     .rounded(px(super::widgets::TILE_RADIUS))
                     .border_1()
-                    .border_color(if focused { theme.ring } else { super::widgets::recessed_border(&theme) })
+                    .border_color(if focused { theme.ring } else { super::widgets::frame_border(&theme) })
                     .overflow_hidden()
                     .child(Editor::new(&self.editor).h_full().bordered(false).readonly(self.readonly || self.busy).aria_label("配置内容")),
             )

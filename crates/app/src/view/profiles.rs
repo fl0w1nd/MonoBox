@@ -11,7 +11,7 @@ use gpui_kit::component::{ActiveTheme, Disableable, Icon, Theme, h_flex, v_flex}
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, AppContext, BoxShadow, Context, Entity, ExternalPaths, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, hsla, px,
+    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use super::dashboard::{standing_ink, standing_tone};
@@ -20,7 +20,7 @@ use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
 use super::runtime_dialog::runtime_config_button;
 use super::summary::{check_capsule, strip};
 use super::widgets::RaisedButton as _;
-use super::widgets::{CONTROL_HEIGHT, TILE_RADIUS, action_button, surface_button, badge, card, control_press, hairline, inbound_color, measure, quiet_button, accent_color};
+use super::widgets::{CONTROL_HEIGHT, TILE_RADIUS, accent_color, accent_well, action_button, card, control_press, hairline, icon_well, measure, quiet_button, surface_button};
 use crate::assets::AppIcon;
 use crate::model::Model;
 use helper_api::proto::CoreState;
@@ -50,23 +50,19 @@ impl RowFocus {
     }
 }
 
-fn builtin_color() -> Hsla {
-    hsla(215. / 360., 0.16, 0.46, 1.)
-}
-
-fn hero_icon(profile: &Profile) -> (Icon, Hsla) {
+fn hero_well(profile: &Profile, theme: &Theme) -> gpui_kit::Div {
     match profile.remote() {
-        Some(_) => (Icon::new(AppIcon::CloudFill), accent_color()),
-        None if profile.builtin => (Icon::new(AppIcon::CoreActive), builtin_color()),
-        None => (Icon::new(AppIcon::ProfilesActive), accent_color()),
+        Some(_) => accent_well(AppIcon::CloudFill, ICON, theme),
+        None if profile.builtin => icon_well(AppIcon::CoreActive, ICON, theme),
+        None => accent_well(AppIcon::ProfilesActive, ICON, theme),
     }
 }
 
-fn row_icon(profile: &Profile) -> (Icon, Hsla) {
+fn row_icon(profile: &Profile) -> AppIcon {
     match profile.remote() {
-        Some(_) => (Icon::new(AppIcon::Cloud), accent_color()),
-        None if profile.builtin => (Icon::new(AppIcon::Core), builtin_color()),
-        None => (Icon::new(AppIcon::LocalProfile), inbound_color()),
+        Some(_) => AppIcon::Cloud,
+        None if profile.builtin => AppIcon::Core,
+        None => AppIcon::LocalProfile,
     }
 }
 
@@ -82,7 +78,7 @@ struct DragPreview(Profile);
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (icon, color) = row_icon(&self.0);
+        let icon = row_icon(&self.0);
         h_flex()
             .h(px(42.))
             .px_3()
@@ -90,7 +86,7 @@ impl Render for DragPreview {
             .rounded(px(TILE_RADIUS))
             .bg(theme.popover.opacity(0.95))
             .shadow(super::widgets::popover_shadow(theme))
-            .child(badge(icon, color, 26., theme))
+            .child(icon_well(icon, 26., theme))
             .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme.popover_foreground).child(self.0.name.clone()))
     }
 }
@@ -112,13 +108,12 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
     let open = preview_view.read(cx).is_open();
     let id = profile.id;
     let name: SharedString = profile.name.clone().into();
-    let (icon, color) = hero_icon(profile);
     let updating = m.updates.is_updating(id);
     let preview = m.preview.as_ref().filter(|p| p.id == id);
     let check = preview.filter(|p| p.outline.is_ok()).and_then(|p| check_capsule(p.check.as_ref(), theme));
     let usage = usage(&remote::usage_lines(profile, m.provider_usages.get(id)), theme);
 
-    let hero = badge(icon, color, ICON, theme);
+    let hero = hero_well(profile, theme);
 
     let model_ = model.clone();
     let labeled = match profile.remote() {
@@ -399,7 +394,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
     let failure = m.updates.error(id);
     let name: SharedString = profile.name.clone().into();
     let group = SharedString::from(format!("profile-row-{index}"));
-    let (icon, color) = row_icon(profile);
+    let icon = row_icon(profile);
 
     let kind = format::profile_kind(profile);
     let digest = match m.digests.get(&id).map(|d| &d.summary) {
@@ -469,7 +464,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
             let dragged = DraggedProfile { id, index, profile: profile.clone() };
             el.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| DragPreview(dragged.profile.clone())))
         })
-        .child(badge(icon, color, ROW_ICON, theme))
+        .child(icon_well(icon, ROW_ICON, theme))
         .child(
             h_flex()
                 .flex_1()

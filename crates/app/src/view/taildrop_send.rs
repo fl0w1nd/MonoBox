@@ -16,11 +16,11 @@ use gpui_kit::{
 
 use super::MainView;
 use super::picker::{self, Picker, PickerItem};
-use super::tailscale::{device_icon, heading, note, rows, two_lines};
+use super::tailscale::{device_icon, heading, note, row_icon, rows, two_lines};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    DIALOG_CHROME, FOCUS_RING_ROOM, RingRoom, TILE_RADIUS, TabFocus, action_button, badge, centered_top, control_press, focus_halo, measure, tab_key, primary_button, accent_color, tabular,
-    tint,
+    DIALOG_CHROME, FOCUS_RING_ROOM, RingRoom, TILE_RADIUS, TabFocus, accent_color, action_button, centered_top, choice_tile, focus_halo, icon_ink, measure,
+    primary_button, tab_key, tabular,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -194,7 +194,7 @@ impl SendDialog {
             cx.listener(move |this, _, _, cx| select(this, index, cx))
         };
         let count = peers.len();
-        h_flex()
+        let row = h_flex()
             .id(("taildrop-send-device", index))
             .role(Role::RadioButton)
             .aria_label(SharedString::from(peer.name().to_owned()))
@@ -217,13 +217,11 @@ impl SendDialog {
             .h(px(DEVICE_ROW))
             .px(px(10.))
             .gap(px(10.))
-            .rounded(px(TILE_RADIUS))
-            .border_1()
-            .border_color(if picked { accent.opacity(if theme.is_dark() { 0.38 } else { 0.30 }) } else { gpui_kit::transparent_black() })
-            .when(picked, |el| el.bg(tint(accent, theme)))
-            .when(!picked, |el| el.cursor_pointer().hover(|s| s.bg(theme.list_hover)).active(|s| s.bg(control_press(theme))))
+            .rounded(px(TILE_RADIUS));
+        choice_tile(row, picked, !picked, theme)
+            .when(!picked, |el| el.cursor_pointer())
             .on_click(on_click)
-            .child(badge(device_icon(&peer.os), accent, 26., theme))
+            .child(row_icon(device_icon(&peer.os), if picked { accent } else { icon_ink(theme) }))
             .child(two_lines(
                 peer.name().to_owned().into(),
                 div().truncate().child(peer.address().unwrap_or_default().to_owned()),

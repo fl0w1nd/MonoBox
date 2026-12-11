@@ -505,18 +505,6 @@ pub fn accent_pressed() -> Hsla {
     gpui_kit::rgb(0x0058ba).into()
 }
 
-pub fn teal_color() -> Hsla {
-    gpui_kit::rgb(0x0d9488).into()
-}
-
-pub fn amber_color() -> Hsla {
-    gpui_kit::rgb(0xd97706).into()
-}
-
-pub fn inbound_color() -> Hsla {
-    gpui_kit::rgb(0x059669).into()
-}
-
 pub fn window_background(theme: &Theme) -> Hsla {
     if theme.is_dark() { gpui_kit::rgb(0x121418).into() } else { gpui_kit::rgb(0xf1f2f4).into() }
 }
@@ -572,6 +560,10 @@ pub fn control_border(theme: &Theme) -> Hsla {
 
 pub fn control_border_hover(theme: &Theme) -> Hsla {
     if theme.is_dark() { gpui_kit::white().opacity(0.20) } else { gpui_kit::rgb(0xc5c7cd).into() }
+}
+
+pub fn frame_border(theme: &Theme) -> Hsla {
+    if theme.is_dark() { recessed_border(theme) } else { hairline(theme) }
 }
 
 pub fn recessed_border(theme: &Theme) -> Hsla {
@@ -763,10 +755,6 @@ pub fn untested_color(theme: &Theme) -> Hsla {
 
 pub fn delay_color(delay: u32) -> Hsla {
     grade_color(core_state::Grade::of_delay(delay))
-}
-
-pub fn icon_fill(color: Hsla) -> Hsla {
-    color.opacity(0.11)
 }
 
 pub fn word_fill(color: Hsla) -> Hsla {
@@ -1212,21 +1200,65 @@ pub fn name_color(name: &str) -> Hsla {
     hsla((hash % 360) as f32 / 360., 0.42, 0.47, 1.)
 }
 
-pub fn avatar(name: &str, size: f32) -> Div {
-    let color = name_color(name);
-    let letter: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
-    div()
-        .flex_shrink_0()
-        .size(px(size))
-        .rounded_full()
-        .bg(icon_fill(color))
-        .text_color(color)
-        .text_size(px(size * 0.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(letter)
+pub const SELECTION_BAR: (f32, f32) = (3., 22.);
+pub const CHOICE_RING: f32 = 1.5;
+
+pub fn master_background(theme: &Theme) -> Hsla {
+    if theme.is_dark() { gpui_kit::white().opacity(0.02) } else { gpui_kit::rgb(0xf8f8fa).into() }
+}
+
+pub fn master_row(row: gpui_kit::Stateful<Div>, picked: bool, height: f32, theme: &Theme) -> gpui_kit::Stateful<Div> {
+    let (dark, black) = (theme.is_dark(), gpui_kit::black());
+    if picked {
+        let lifted = if dark {
+            Vec::new()
+        } else {
+            vec![
+                BoxShadow::new(px(0.), px(1.), black.opacity(0.05)).blur_radius(px(2.)),
+                BoxShadow::new(px(0.), px(0.), black.opacity(0.04)).spread_radius(px(0.5)),
+            ]
+        };
+        row.relative().bg(if dark { gpui_kit::white().opacity(0.08) } else { gpui_kit::white() }).shadow(lifted).child(
+            div()
+                .absolute()
+                .left(px(3.))
+                .top(px((height - SELECTION_BAR.1) / 2.))
+                .w(px(SELECTION_BAR.0))
+                .h(px(SELECTION_BAR.1))
+                .rounded_full()
+                .bg(accent_color()),
+        )
+    } else {
+        let (hover, press) = if dark { (control_hover(theme), control_press(theme)) } else { (black.opacity(0.04), black.opacity(0.075)) };
+        row.relative().cursor_pointer().hover(move |s| s.bg(hover)).active(move |s| s.bg(press))
+    }
+}
+
+pub fn choice_tile(tile: gpui_kit::Stateful<Div>, selected: bool, hoverable: bool, theme: &Theme) -> gpui_kit::Stateful<Div> {
+    let (dark, accent, fill) = (theme.is_dark(), accent_color(), inset_background(theme));
+    let (bg, ring, shadow): (Hsla, Hsla, Vec<BoxShadow>) = match (selected, dark) {
+        (true, true) => (accent.opacity(0.14), accent.opacity(0.65), Vec::new()),
+        (true, false) => (gpui_kit::white(), accent, vec![BoxShadow::new(px(0.), px(2.), accent.opacity(0.12)).blur_radius(px(8.))]),
+        (false, _) => (fill, gpui_kit::transparent_black(), Vec::new()),
+    };
+    let (hover, press) = if dark {
+        (fill.blend(control_hover(theme)), fill.blend(control_press(theme)))
+    } else {
+        (fill.blend(gpui_kit::black().opacity(0.035)), fill.blend(gpui_kit::black().opacity(0.07)))
+    };
+    tile.border(px(CHOICE_RING))
+        .border_color(ring)
+        .bg(bg)
+        .shadow(shadow)
+        .when(hoverable, |el| el.hover(move |s| s.bg(hover)).active(move |s| s.bg(press)))
+}
+
+pub fn icon_well(icon: impl Into<Icon>, size: f32, theme: &Theme) -> Div {
+    badge(icon, icon_ink(theme), size, theme).bg(inset_background(theme))
+}
+
+pub fn accent_well(icon: impl Into<Icon>, size: f32, theme: &Theme) -> Div {
+    badge(icon, accent_color(), size, theme).bg(accent_color().opacity(0.10))
 }
 
 #[cfg(test)]

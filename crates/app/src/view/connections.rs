@@ -363,7 +363,7 @@ impl ConnectionsView {
             .join(" · ");
         let header = h_flex()
             .gap_3()
-            .child(widgets::avatar(c.process_name().unwrap_or(c.host_name()), 32.))
+            .child(widgets::icon_well(AppIcon::Network, 32., theme))
             .child(
                 v_flex()
                     .flex_1()
