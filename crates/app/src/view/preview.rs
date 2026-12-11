@@ -47,7 +47,7 @@ fn initial(label: &str, theme: &Theme) -> Div {
     div()
         .flex_shrink_0()
         .size(px(28.))
-        .rounded(px(8.))
+        .rounded(px(super::widgets::CONTROL_RADIUS))
         .bg(if theme.is_dark() { gpui_kit::white().opacity(0.07) } else { gpui_kit::black().opacity(0.055) })
         .text_color(super::widgets::secondary_ink(theme))
         .text_size(px(12.))

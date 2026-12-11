@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use super::widgets::{
-    action_button, bad_color, card, control_hover, fair_color, good_color, hairline, halo_dot, accent_color, tabular, tint, tint_ink,
+    CHIP_RADIUS, CONTROL_RADIUS, TILE_RADIUS, action_button, bad_color, card, control_hover, fair_color, good_color, hairline, halo_dot, accent_color, tabular, tint, tint_ink,
 };
 use super::{MainView, Page};
 use crate::assets::AppIcon;
@@ -99,7 +99,7 @@ fn status_card(stage: Stage, model: &Entity<Model>, m: &Model, theme: &Theme, cx
                         .flex_shrink_0()
                         .px(px(7.))
                         .py(px(1.))
-                        .rounded(px(6.))
+                        .rounded(px(CHIP_RADIUS))
                         .bg(tint(color, theme))
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
@@ -174,7 +174,7 @@ fn badge(stage: Stage, theme: &Theme) -> impl IntoElement {
         .flex_shrink_0()
         .size(px(BADGE))
         .justify_center()
-        .rounded(px(10.))
+        .rounded(px(TILE_RADIUS))
         .bg(tint(color, theme))
         .border_1()
         .border_color(color.opacity(0.22))
@@ -261,7 +261,7 @@ fn output_card(stage: Stage, lines: &[Arc<Line>], theme: &Theme, cx: &Context<Ma
         .gap_1()
         .px_2()
         .py_1()
-        .rounded(px(6.))
+        .rounded(px(CHIP_RADIUS))
         .text_sm()
         .text_color(muted)
         .cursor_pointer()
@@ -321,7 +321,7 @@ fn row(launch: u64, line: &Line, age: usize, theme: &Theme) -> impl IntoElement 
         .h(px(ROW_HEIGHT))
         .px(px(12.))
         .gap(px(10.))
-        .rounded(px(8.))
+        .rounded(px(CONTROL_RADIUS))
         .when_some(fill, |el, fill| el.bg(fill))
         .child(div().flex_shrink_0().w(px(32.)).text_right().font_features(tabular()).text_color(time_ink).child(time))
         .child(div().flex_shrink_0().size(px(6.)).rounded_full().bg(dot))

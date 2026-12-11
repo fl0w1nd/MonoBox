@@ -465,7 +465,7 @@ impl RenderOnce for TabStrip {
                         .items_center()
                         .gap(px(4.))
                         .pt(px(6.))
-                        .rounded(px(4.))
+                        .rounded(px(CHIP_RADIUS))
                         .text_size(px(13.))
                         .whitespace_nowrap()
                         .map(|el| {
@@ -740,9 +740,9 @@ pub fn menu_trigger(id: &'static str, name: &'static str, icon: impl Into<Icon>,
         .child(div().text_color(theme.muted_foreground).child(Icon::new(AppIcon::CaretDown).size(px(11.))))
 }
 
-pub const CARD_RADIUS: f32 = 16.;
-pub const TILE_RADIUS: f32 = 10.;
-pub const CONTROL_RADIUS: f32 = 9.;
+pub const CARD_RADIUS: f32 = 20.;
+pub const TILE_RADIUS: f32 = 12.;
+pub const CONTROL_RADIUS: f32 = 8.;
 pub const CONTROL_HEIGHT: f32 = 30.;
 pub const CHIP_RADIUS: f32 = 6.;
 

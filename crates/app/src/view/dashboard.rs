@@ -22,7 +22,7 @@ use gpui_kit::{
 use super::MainView;
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
-    ALERT_HEIGHT, HEADING_WEIGHT, Pressable, RingRoom, TILE_RADIUS, TabFocus, TabStrip, TabStyle, TactileSwitch, accent_color, alert_fill, bad_color, card,
+    ALERT_HEIGHT, CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, HEADING_WEIGHT, Pressable, RingRoom, TILE_RADIUS, TabFocus, TabStrip, TabStyle, TactileSwitch, accent_color, alert_fill, bad_color, card,
     centered_top, control_hover, control_press, copy, copy_icon, count_badge, down_color, fair_color, focus_halo, good_color, heading_ink, icon_ink,
     inset_background, node_background, quiet_ink, quiet_button, rate_chart, secondary_ink, tab_key, tabular, tile, up_color,
 };
@@ -41,7 +41,6 @@ const GROUP_ROW_GAP: f32 = 8.;
 const STACKED_GROUP_WIDTH: f32 = 168.;
 const CONTROL_HEIGHT: f32 = 54.;
 const HERO_HEIGHT: f32 = 92.;
-const HERO_RADIUS: f32 = 18.;
 const HERO_GAP: f32 = 14.;
 const CONTROL_GAP: f32 = 12.;
 const WRAPPED_CONTROL_HEIGHT: f32 = 50.;
@@ -50,7 +49,6 @@ const WRAPPED_GAP: f32 = 10.;
 const MODE_SHARE: f32 = 1.45;
 const MODES_IN_ROW: usize = 3;
 const MODE_GAP: f32 = 6.;
-const MODE_RADIUS: f32 = 11.;
 const MODE_MIN_WIDTH: f32 = 84.;
 const TICK_WIDTH: f32 = 5.;
 const TICK_PITCH: f32 = 10.;
@@ -308,7 +306,7 @@ fn hero_card(toggle: Toggle, theme: &Theme) -> Stateful<Div> {
     };
     toggle_shell(&toggle, theme)
         .h(px(HERO_HEIGHT))
-        .rounded(px(HERO_RADIUS))
+        .rounded(px(CARD_RADIUS))
         .px(px(22.))
         .py(px(18.))
         .gap(px(14.))
@@ -316,7 +314,7 @@ fn hero_card(toggle: Toggle, theme: &Theme) -> Stateful<Div> {
             div()
                 .flex_shrink_0()
                 .size(px(44.))
-                .rounded(px(12.))
+                .rounded(px(TILE_RADIUS))
                 .bg(well)
                 .when(toggle.tone == Tone::Off, |el| el.border_1().border_color(if dark { gpui_kit::white().opacity(0.04) } else { gpui_kit::black().opacity(0.04) }))
                 .flex()
@@ -379,7 +377,7 @@ fn mode_card(model: &Entity<Model>, session: Option<SessionId>, modes: &Modes, w
             .px_2()
             .justify_center()
             .gap(px(6.))
-            .rounded(px(MODE_RADIUS))
+            .rounded(px(TILE_RADIUS))
             .text_size(px(13.))
             .map(|el| {
                 if current {
@@ -711,7 +709,7 @@ fn lan_card(model: &Entity<Model>, m: &Model, running: &helper_api::proto::Overr
                         .aria_label(SharedString::from(format!("局域网地址 {text}")))
                         .min_w_0()
                         .gap_1()
-                        .rounded(px(6.))
+                        .rounded(px(CHIP_RADIUS))
                         .pressable(&trigger_theme)
                         .cursor_pointer()
                         .child(address_text(text.clone(), trigger_theme.foreground))
@@ -743,7 +741,7 @@ fn lan_card(model: &Entity<Model>, m: &Model, running: &helper_api::proto::Overr
             .aria_label("复制地址")
             .flex_shrink_0()
             .size(px(32.))
-            .rounded(px(9.))
+            .rounded(px(CONTROL_RADIUS))
             .bg(fill)
             .flex()
             .items_center()
@@ -1030,7 +1028,7 @@ fn refresh_button(model: &Entity<Model>, session: Option<SessionId>, provider: &
         .aria_label("更新订阅源")
         .flex_shrink_0()
         .size(px(26.))
-        .rounded(px(7.))
+        .rounded(px(CONTROL_RADIUS))
         .flex()
         .items_center()
         .justify_center()
@@ -1195,7 +1193,7 @@ fn protocol_view(nodes: &[&Item], subscription: Option<&SubscriptionInfo>, fresh
                 .child(dashboard::protocol_summary(nodes.iter().copied())),
         );
     let bar = h_flex().flex_shrink_0().h(px(20.)).gap(px(3.)).children(counts.iter().zip(shades).map(|((_, n), color)| {
-        let mut segment = div().h_full().min_w(px(6.)).rounded(px(5.)).bg(color);
+        let mut segment = div().h_full().min_w(px(6.)).rounded(px(CHIP_RADIUS)).bg(color);
         segment.style().flex_grow = Some(*n as f32);
         segment.style().flex_basis = Some(relative(0.).into());
         segment

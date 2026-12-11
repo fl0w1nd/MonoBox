@@ -12,7 +12,7 @@ use gpui_kit::{
 
 use crate::assets::AppIcon;
 use crate::model::Model;
-use crate::view::widgets::{Segmented, TactileSwitch, tabular};
+use crate::view::widgets::{CHIP_RADIUS, Segmented, TactileSwitch, tabular};
 
 const WIDTH: f32 = 320.;
 const SUBMENU_WIDTH: f32 = 260.;
@@ -628,7 +628,7 @@ fn row_base(id: impl Into<gpui_kit::ElementId>, label: &str, enabled: bool, them
         .flex_shrink_0()
         .px_2()
         .gap_2p5()
-        .rounded(px(4.))
+        .rounded(px(CHIP_RADIUS))
         .focus_visible(move |s| s.bg(hovered))
         .when(enabled, |row| row.hover(move |s| s.bg(hovered)).active(move |s| s.bg(pressed)))
         .when(!enabled, |row| row.text_color(theme.muted_foreground))
@@ -763,7 +763,7 @@ fn header_card(header: &Header, model: &Entity<Model>, theme: &Theme) -> Statefu
             .h(px(FIGURES - FIGURES_GAP))
             .px_2p5()
             .gap_1p5()
-            .rounded(px(6.))
+            .rounded(px(CHIP_RADIUS))
             .bg(theme.foreground.opacity(0.05))
             .children(stats.iter().map(|(stat, value)| figure(*stat, value, theme)))
     });
@@ -774,7 +774,7 @@ fn header_card(header: &Header, model: &Entity<Model>, theme: &Theme) -> Statefu
         .role(Role::MenuItem)
         .aria_label(header.status.clone())
         .flex_shrink_0()
-        .rounded(px(4.))
+        .rounded(px(CHIP_RADIUS))
         .hover(move |s| s.bg(hovered))
         .focus_visible(move |s| s.bg(hovered))
         .child(status)

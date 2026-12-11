@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 
 use super::widgets::{
-    CARD_RADIUS, CONTROL_HEIGHT, CONTROL_RADIUS, choice_tile, master_background, master_row, FOCUS_RING_ROOM, Pressable, Segmented, TabFocus, card, control_hover, control_press, delay_color,
+    CARD_RADIUS, CONTROL_HEIGHT, CONTROL_RADIUS, TILE_RADIUS, choice_tile, master_background, master_row, FOCUS_RING_ROOM, Pressable, Segmented, TabFocus, card, control_hover, control_press, delay_color,
     focus_halo, hairline, icon_ink, inset_background, accent_color, quiet_button, secondary_ink, tab_key, tabular, text_input,
     tint_ink, untested_color,
 };
@@ -29,13 +29,11 @@ const PAGE_CONTEXT: &str = "Proxies";
 const MASTER_WIDTH: f32 = 260.;
 const MASTER_HEADER: f32 = 46.;
 const GROUP_ROW_HEIGHT: f32 = 58.;
-const GROUP_ROW_RADIUS: f32 = 10.;
 const DETAIL_PADDING_X: f32 = 20.;
 const SEARCH_WIDTH: f32 = 220.;
 const CARD_MIN_WIDTH: f32 = 172.;
 const CARD_GAP: f32 = 10.;
 const NODE_HEIGHT: f32 = 58.;
-const NODE_RADIUS: f32 = 11.;
 
 const ORDERS: [(GroupOrder, &str); 2] = [(GroupOrder::Default, "默认"), (GroupOrder::Delay, "延迟")];
 
@@ -88,7 +86,7 @@ fn test_button(id: &'static str, label: &'static str, aria: SharedString, busy: 
         .h(px(if filled { CONTROL_HEIGHT } else { 26. }))
         .px(px(if filled { 11. } else { 8. }))
         .gap(px(5.))
-        .rounded(px(if filled { CONTROL_RADIUS } else { 7. }))
+        .rounded(px(CONTROL_RADIUS))
         .when(filled, |el| el.bg(fill))
         .text_size(px(if filled { 12.5 } else { 12. }))
         .font_weight(FontWeight::MEDIUM)
@@ -188,7 +186,7 @@ impl ProxiesView {
                 .px(px(12.))
                 .py(px(9.))
                 .justify_between()
-                .rounded(px(GROUP_ROW_RADIUS));
+                .rounded(px(TILE_RADIUS));
             master_row(row, active, GROUP_ROW_HEIGHT, theme)
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_group(clicked_tag.clone(), cx)))
                 .child(
@@ -446,7 +444,7 @@ fn node(model: &Entity<Model>, id: impl Into<ElementId>, runtime: &Snapshot, g: 
         .px(px(13.))
         .py(px(10.))
         .justify_between()
-        .rounded(px(NODE_RADIUS));
+        .rounded(px(TILE_RADIUS));
     choice_tile(tile, selected, clickable, theme)
         .when(clickable, |el| {
             el.pressable(theme)

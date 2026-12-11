@@ -449,6 +449,7 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
     let tokens = &mut theme.tokens;
     (tokens.button_danger, tokens.button_danger_hover, tokens.button_danger_active) =
         (danger.into(), danger_pressed.into(), danger_pressed.into());
+    theme.radius_lg = px(widgets::POPOVER_RADIUS);
     theme.motion.duration_normal = Duration::from_millis(150);
     theme.motion.distance_short = gpui_kit::rems(0.45);
 }
@@ -770,7 +771,7 @@ impl MainView {
                         .h(px(28.))
                         .px(px(9.))
                         .gap(px(5.))
-                        .rounded(px(7.))
+                        .rounded(px(widgets::CONTROL_RADIUS))
                         .text_size(px(12.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(widgets::secondary_ink(theme))
