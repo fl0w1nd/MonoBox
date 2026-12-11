@@ -24,7 +24,7 @@ use super::picker::{Picker, PickerItem};
 use super::widgets::{
     ALERT_HEIGHT, CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, HEADING_WEIGHT, Pressable, RingRoom, TILE_RADIUS, TabFocus, TabStrip, TabStyle, TactileSwitch, accent_color, alert_fill, bad_color, card,
     centered_top, control_hover, control_press, copy, copy_icon, count_badge, down_color, fair_color, focus_halo, good_color, heading_ink, icon_ink,
-    inset_background, node_background, quiet_ink, quiet_button, rate_chart, secondary_ink, tab_key, tabular, tile, up_color,
+    inset_background, node_background, quiet_ink, quiet_button, raised_background, raised_shadow, rate_chart, secondary_ink, tab_key, tabular, tile, up_color,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -54,9 +54,9 @@ const TICK_WIDTH: f32 = 5.;
 const TICK_PITCH: f32 = 10.;
 const TICKS: (f32, f32) = (24., 44.);
 const LEGEND_COLUMNS: usize = 4;
-const PROTOCOL_SHADES: [u32; LEGEND_COLUMNS] = [0x2e86ff, 0x73aeff, 0xabcfff, 0xd6e7ff];
+const PROTOCOL_SHADES: [u32; LEGEND_COLUMNS] = [0x497ce0, 0x87a8ed, 0xb2c9f6, 0xd9e5fc];
 const PROTOCOL_DARK_ALPHAS: [f32; LEGEND_COLUMNS] = [1., 0.7, 0.45, 0.28];
-const CORE_MEMORY: u32 = 0x73aeff;
+const CORE_MEMORY: u32 = 0x87a8ed;
 const STATIC: &str = "\u{0}static";
 const STATIC_NAME: &str = "静态节点";
 const UNLIMITED: &str = "不限";
@@ -103,7 +103,7 @@ fn grow<E: Styled>(mut el: E, share: f32) -> E {
 }
 
 pub(super) fn title(text: impl Into<SharedString>, theme: &Theme) -> Div {
-    div().min_w_0().text_size(px(14.)).font_weight(HEADING_WEIGHT).text_color(heading_ink(theme)).truncate().child(text.into())
+    div().min_w_0().text_size(px(13.5)).font_weight(HEADING_WEIGHT).text_color(heading_ink(theme)).truncate().child(text.into())
 }
 
 pub(super) fn glyph(icon: impl Into<Icon>, size: f32, color: Hsla) -> Div {
@@ -281,6 +281,7 @@ fn compact_card(toggle: Toggle, theme: &Theme) -> Stateful<Div> {
     };
     toggle_shell(&toggle, theme)
         .h_full()
+        .rounded_full()
         .px(px(16.))
         .py_0()
         .gap(px(10.))
@@ -294,7 +295,7 @@ fn hero_card(toggle: Toggle, theme: &Theme) -> Stateful<Div> {
     let dark = theme.is_dark();
     let well = match toggle.tone {
         Tone::Off if dark => gpui_kit::white().opacity(0.06),
-        Tone::Off => gpui_kit::rgb(0xf1f2f4).into(),
+        Tone::Off => node_background(theme),
         Tone::On => accent_color().opacity(0.10),
         Tone::Waiting => fair_color().opacity(0.12),
         Tone::Failed => bad_color().opacity(0.10),
@@ -377,7 +378,7 @@ fn mode_card(model: &Entity<Model>, session: Option<SessionId>, modes: &Modes, w
             .px_2()
             .justify_center()
             .gap(px(6.))
-            .rounded(px(TILE_RADIUS))
+            .rounded_full()
             .text_size(px(13.))
             .map(|el| {
                 if current {
@@ -402,7 +403,8 @@ fn mode_card(model: &Entity<Model>, session: Option<SessionId>, modes: &Modes, w
         .flex_row()
         .items_center()
         .h_full()
-        .px(px(10.))
+        .rounded_full()
+        .px(px(7.))
         .py(px(if wrapped { 6. } else { 7. }))
         .gap(px(MODE_GAP))
         .child(
@@ -423,7 +425,7 @@ fn mode_card(model: &Entity<Model>, session: Option<SessionId>, modes: &Modes, w
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .gap(px(MODE_GAP))
+                .gap(px(4.))
                 .overflow_x_scroll()
                 .children(buttons),
         )
@@ -554,7 +556,7 @@ fn rate_card(
                 .pt(px(16.))
                 .gap(px(2.))
                 .child(header)
-                .child(figure(&format::rate(rate), 27., 13., theme))
+                .child(figure(&format::rate(rate), 30., 12.5, theme))
                 .child(caption(format!("累计 {}", format::bytes(total)), theme)),
         )
         .child(div().flex_1().min_h_0().w_full().px(px(10.)).pb(px(8.)).child(rate_chart(chart_id, label, color, history, select)))
@@ -563,7 +565,7 @@ fn rate_card(
 fn group_row(model: &Entity<Model>, session: Option<SessionId>, i: usize, group: &Group, theme: &Theme) -> Stateful<Div> {
     let muted = theme.muted_foreground;
     let (model, tag) = (model.clone(), group.tag.clone());
-    let fill = inset_background(theme);
+    let fill = node_background(theme);
     let dot = match group.kind.as_str() {
         "selector" => good_color(),
         "urltest" => accent_color(),
@@ -588,7 +590,7 @@ fn group_row(model: &Entity<Model>, session: Option<SessionId>, i: usize, group:
                 .flex_1()
                 .min_w_0()
                 .gap(px(2.))
-                .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).truncate().child(group.tag.clone()))
+                .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).truncate().child(group.tag.clone()))
                 .child(
                     h_flex()
                         .gap(px(6.))
@@ -743,7 +745,10 @@ fn lan_card(model: &Entity<Model>, m: &Model, running: &helper_api::proto::Overr
             .flex_shrink_0()
             .size(px(32.))
             .rounded(px(CONTROL_RADIUS))
-            .bg(fill)
+            .bg(raised_background(theme))
+            .border_1()
+            .border_color(super::widgets::control_border(theme))
+            .shadow(raised_shadow(theme))
             .flex()
             .items_center()
             .justify_center()
@@ -964,7 +969,7 @@ fn profile_card(
         .flex_shrink_0()
         .gap_2()
         .child(glyph(icon, 14.5, icon_ink(theme)))
-        .child(div().min_w_0().text_size(px(14.5)).font_weight(HEADING_WEIGHT).text_color(heading_ink(theme)).truncate().child(profile.name.clone()))
+        .child(div().min_w_0().text_size(px(13.5)).font_weight(HEADING_WEIGHT).text_color(heading_ink(theme)).truncate().child(profile.name.clone()))
         .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme.muted_foreground).child(format!("{}配置", format::profile_kind(profile))))
         .child(div().flex_1())
         .child(open_profile_drawer(model, picked, cx));
@@ -1116,7 +1121,7 @@ fn traffic_view(sub: &SubscriptionInfo, nodes: usize, freshness: &Freshness, inn
         )
         .child(summary);
     let count = ((inner + TICK_WIDTH) / TICK_PITCH).floor().clamp(TICKS.0, TICKS.1) as usize;
-    let idle: Hsla = if theme.is_dark() { gpui_kit::white().opacity(0.10) } else { gpui_kit::rgb(0xe6e8ec).into() };
+    let idle: Hsla = if theme.is_dark() { gpui_kit::white().opacity(0.10) } else { gpui_kit::rgb(0xe5e2ea).into() };
     let tick = |i: usize| -> Hsla {
         match fraction {
             Some(fraction) if i < (count as f32 * fraction).round() as usize => tone,
@@ -1202,7 +1207,7 @@ fn protocol_view(nodes: &[&Item], subscription: Option<&SubscriptionInfo>, fresh
                 .truncate()
                 .child(dashboard::protocol_summary(nodes.iter().copied())),
         );
-    let bar = h_flex().flex_shrink_0().h(px(20.)).gap(px(3.)).children(counts.iter().zip(shades).map(|((_, n), color)| {
+    let bar = h_flex().flex_shrink_0().h(px(8.)).gap(px(3.)).children(counts.iter().zip(shades).map(|((_, n), color)| {
         let mut segment = div().h_full().min_w(px(6.)).rounded(px(CHIP_RADIUS)).bg(color);
         segment.style().flex_grow = Some(*n as f32);
         segment.style().flex_basis = Some(relative(0.).into());
@@ -1270,11 +1275,10 @@ fn top_card(m: &Model, top_by: TopBy, height: f32, stacked: bool, wide: bool, ru
             }),
         ));
     let empty = rows.is_empty().then(|| if top_by == TopBy::Process { "暂无进程信息" } else { "暂无连接" });
-    let base = inset_background(theme);
     let (lead, rest) = if theme.is_dark() {
         (accent_color().opacity(0.18), gpui_kit::white().opacity(0.06))
     } else {
-        (accent_color().opacity(0.095), gpui_kit::black().opacity(0.045))
+        (accent_color().opacity(0.085), secondary_ink(theme).opacity(0.08))
     };
     let ranked = rows.into_iter().enumerate().map(|(i, u)| {
         let total = u.total();
@@ -1288,7 +1292,7 @@ fn top_card(m: &Model, top_by: TopBy, height: f32, stacked: bool, wide: bool, ru
             .h(px(row_height))
             .rounded(px(TILE_RADIUS))
             .overflow_hidden()
-            .bg(base)
+            .bg(inset_background(theme))
             .when(total > 0, |el| {
                 el.child(div().absolute().left_0().top_0().h_full().w(relative(fraction.clamp(0.06, 1.))).rounded(px(TILE_RADIUS)).bg(if i == 0 { lead } else { rest }))
             })
@@ -1310,7 +1314,7 @@ fn top_card(m: &Model, top_by: TopBy, height: f32, stacked: bool, wide: bool, ru
                             .text_color(if i == 0 { accent_color() } else { muted })
                             .child((i + 1).to_string()),
                     )
-                    .child(div().flex_1().min_w_0().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).truncate().child(u.name.clone()))
+                    .child(div().flex_1().min_w_0().text_size(px(12.5)).truncate().child(u.name.clone()))
                     .when(wide, |el| {
                         el.child(div().w(px(count_width)).flex_shrink_0().text_right().font_features(tabular()).text_size(px(11.)).text_color(muted).child(format!("{} 条", u.connections)))
                     })

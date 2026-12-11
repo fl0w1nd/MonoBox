@@ -20,7 +20,7 @@ use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
 use super::runtime_dialog::runtime_config_button;
 use super::summary::{check_capsule, strip};
 use super::widgets::RaisedButton as _;
-use super::widgets::{CONTROL_HEIGHT, TILE_RADIUS, accent_color, accent_well, action_button, card, control_press, hairline, icon_well, measure, quiet_button, surface_button};
+use super::widgets::{CONTROL_HEIGHT, TILE_RADIUS, accent_color, accent_well, action_button, card, control_press, hairline, icon_well, measure, quiet_button};
 use crate::assets::AppIcon;
 use crate::model::Model;
 use helper_api::proto::CoreState;
@@ -341,7 +341,7 @@ fn others(model: &Entity<Model>, m: &Model, rows: &RowFocus, theme: &Theme, wind
         .label("导入文件…")
         .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.import(cx)));
     let model_ = model.clone();
-    let new = surface_button("new", cx)
+    let new = action_button("new", cx)
         .icon(Icon::new(AppIcon::Plus))
         .label("新建配置")
         .on_click(move |_, window, cx| open_new(model_.clone(), window, cx));

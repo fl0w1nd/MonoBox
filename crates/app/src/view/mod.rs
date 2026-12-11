@@ -409,16 +409,16 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
         theme.border = gpui_kit::white().opacity(0.085);
         theme.list_hover = gpui_kit::white().opacity(0.045);
     } else {
-        theme.background = gpui_kit::white();
+        theme.background = gpui_kit::rgb(0xfdfafb).into();
         theme.popover = gpui_kit::white();
-        theme.foreground = gpui_kit::rgb(0x18191b).into();
-        theme.muted_foreground = gpui_kit::rgb(if cfg!(windows) { 0x6b6d72 } else { 0x8b8d94 }).into();
-        theme.border = gpui_kit::rgb(0xe3e4e8).into();
-        theme.list_hover = gpui_kit::rgb(0xf3f3f5).into();
+        theme.foreground = gpui_kit::rgb(0x1c1d29).into();
+        theme.muted_foreground = gpui_kit::rgb(0x626273).into();
+        theme.border = gpui_kit::rgb(0xe1dee5).into();
+        theme.list_hover = gpui_kit::rgb(0xf2eff4).into();
     }
     theme.sheet.margin_top = px(if cfg!(windows) { TITLE_BAR_HEIGHT } else { 0. });
     let (btn_color, btn_active): (Hsla, Hsla) =
-        if dark { (gpui_kit::rgb(0x232730).into(), gpui_kit::rgb(0x303643).into()) } else { (gpui_kit::white(), gpui_kit::rgb(0xededf0).into()) };
+        if dark { (gpui_kit::rgb(0x232730).into(), gpui_kit::rgb(0x303643).into()) } else { (gpui_kit::white(), gpui_kit::rgb(0xe9e6ed).into()) };
     let (btn_hover, btn_fg, btn_border) = (widgets::raised_hover(theme), theme.foreground, widgets::control_border(theme));
     let btn_bg = widgets::raised_background(theme);
     theme.button = btn_color;
@@ -440,7 +440,7 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
     (tokens.button_hover, tokens.button_active, tokens.button_foreground) =
         (btn_hover.into(), btn_active.into(), btn_fg.into());
     (tokens.button_primary, tokens.button_primary_hover, tokens.button_primary_active, tokens.button_primary_foreground) =
-        (accent.into(), hover.into(), active.into(), white.into());
+        (ThemeToken::new(accent, widgets::primary_background()), hover.into(), active.into(), white.into());
     let danger = theme.danger;
     let danger_pressed = danger.blend(gpui_kit::black().opacity(0.12));
     theme.button_danger = danger;
@@ -582,7 +582,7 @@ impl MainView {
         let ring = theme.ring;
         let several = endpoints.len() > 1;
         let (caption, ink, icon_ink) = (
-            if theme.is_dark() { theme.muted_foreground } else { gpui_kit::rgb(0x7e8086).into() },
+            theme.muted_foreground,
             widgets::secondary_ink(theme),
             widgets::icon_ink(theme),
         );
@@ -629,7 +629,6 @@ impl MainView {
                         .child(
                             div().absolute().inset_0().rounded(px(widgets::CONTROL_RADIUS))
                                 .bg(widgets::sidebar_selection(theme))
-                                .child(div().absolute().left(px(2.)).top(px((NAV_ROW_HEIGHT - 16.) / 2.)).w(px(3.)).h(px(16.)).rounded_full().bg(accent))
                                 .with_spring("selection", SpringAnimation::new(widgets::ui_spring()).to(if active { 1.0_f32 } else { 0. }),
                                     |el, value| el.opacity(value.clamp(0., 1.))),
                         )
@@ -639,7 +638,7 @@ impl MainView {
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_color(if active { theme.foreground } else { icon_ink })
+                                .text_color(if active { accent } else { icon_ink })
                                 .child(page.icon(active).size(px(NAV_ICON))),
                         )
                         .child(
@@ -647,8 +646,8 @@ impl MainView {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .when(active, |el| el.font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground))
-                                .when(!active, |el| el.font_weight(FontWeight::MEDIUM).text_color(ink))
+                                .when(active, |el| el.font_weight(FontWeight::MEDIUM).text_color(theme.foreground))
+                                .when(!active, |el| el.text_color(ink))
                                 .child(label),
                         )
                         .children(notice)
@@ -899,13 +898,16 @@ impl Render for MainView {
         let m = self.model.read(cx);
         let theme = cx.theme();
         let scrolling = |page: Page, content: AnyElement| {
-            div()
-                .id("content")
-                .size_full()
-                .overflow_y_scroll()
-                .track_scroll(&self.page_scroll[page as usize])
-                .child(v_flex().min_h_full().pb(px(PAGE_PADDING)).child(content))
-                .into_any_element()
+            let top = px(10.);
+            let side = px(16.);
+            div().relative().size_full().child(
+                div()
+                    .id("content")
+                    .absolute().top(-top).bottom_0().left(-side).right(-side)
+                    .overflow_y_scroll()
+                    .track_scroll(&self.page_scroll[page as usize])
+                    .child(v_flex().min_h_full().pt(top).px(side).pb(px(PAGE_PADDING)).child(content)),
+            ).into_any_element()
         };
         let pages = self.visible_pages.iter().map(|&page| {
             let active = page == self.page;

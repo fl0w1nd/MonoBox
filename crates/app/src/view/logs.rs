@@ -506,7 +506,7 @@ impl LogsView {
         let pause = if self.paused {
             widgets::primary_button("log-pause").icon(AppIcon::Play).label("继续")
         } else {
-            widgets::surface_button("log-pause", cx).icon(AppIcon::Pause).label("暂停")
+            widgets::action_button("log-pause", cx).icon(AppIcon::Pause).label("暂停")
         }
         .tooltip(if self.paused { "继续跟随" } else { "暂停跟随" })
         .disabled_raised(!running)

@@ -64,6 +64,7 @@ fn tone(status: Status) -> Hsla {
 
 fn glyph(service: Service, status: Option<Status>, size: f32, theme: &Theme) -> Div {
     icon_well(icon(service), size, theme)
+        .bg(theme.background).rounded_full()
         .flex_shrink_0()
         .relative()
         .children(status.map(|status| {
@@ -75,7 +76,7 @@ fn glyph(service: Service, status: Option<Status>, size: f32, theme: &Theme) -> 
 fn readout(m: &Model, service: Service, theme: &Theme) -> (String, Hsla, Option<Status>) {
     if let Some(check) = m.service_check(service) {
         let label = check.latency.map_or_else(|| check.status.label().to_owned(), |duration| format!("{} ms", duration.as_millis()));
-        let ink = if check.status == Status::Available { theme.muted_foreground } else { tint_ink(tone(check.status), theme) };
+        let ink = if check.status == Status::Available { super::widgets::secondary_ink(theme) } else { tint_ink(tone(check.status), theme) };
         (label, ink, Some(check.status))
     } else {
         let label = if m.checking_service(service) { LOADING } else { PENDING };

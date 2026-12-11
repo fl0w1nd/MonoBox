@@ -108,20 +108,7 @@ fn filled_button(id: impl Into<ElementId>, fill: Fill, cx: &App) -> Button {
 
 pub fn action_button(id: impl Into<ElementId>, cx: &App) -> Button {
     let theme = gpui_kit::component::ActiveTheme::theme(cx);
-    if theme.is_dark() {
-        return control_button(id).shadow(raised_shadow(theme));
-    }
-    let fill = Fill { rest: inset_background(theme), hover: gpui_kit::rgb(0xe7e8ec).into(), press: gpui_kit::rgb(0xdddfe4).into(), ink: theme.foreground };
-    filled_button(id, fill, cx)
-}
-
-pub fn surface_button(id: impl Into<ElementId>, cx: &App) -> Button {
-    let theme = gpui_kit::component::ActiveTheme::theme(cx);
-    if theme.is_dark() {
-        return action_button(id, cx);
-    }
-    let fill = Fill { rest: gpui_kit::white(), hover: gpui_kit::rgb(0xf7f7f9).into(), press: gpui_kit::rgb(0xefeff2).into(), ink: theme.foreground };
-    filled_button(id, fill, cx).shadow(surface_shadow(theme))
+    control_button(id).shadow(raised_shadow(theme))
 }
 
 pub fn compact_button(id: impl Into<ElementId>, cx: &App) -> Button {
@@ -207,24 +194,18 @@ pub fn text_input(state: &Entity<InputState>, cx: &App) -> Input {
         .small()
         .px_2p5()
         .rounded(px(CONTROL_RADIUS))
-        .bg(node_background(theme))
-        .border_color(if theme.is_dark() { recessed_border(theme) } else { gpui_kit::transparent_black() });
+        .bg(if theme.is_dark() { theme.background } else { gpui_kit::rgb(0xf8f6f9).into() })
+        .border_color(control_border(theme))
+        .shadow(vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(if theme.is_dark() { 0.18 } else { 0.045 })).blur_radius(px(2.)).inset()]);
     input.style().size.height = Some(px(CONTROL_HEIGHT).into());
     input
 }
 
 pub fn toolbar_search(state: &Entity<InputState>, cx: &App) -> Input {
     let theme = gpui_kit::component::ActiveTheme::theme(cx);
-    let mut input = Input::new(state)
-        .small()
+    text_input(state, cx)
         .cleanable(true)
         .prefix(Icon::new(AppIcon::Search).size(px(13.5)).text_color(theme.muted_foreground))
-        .px_2p5()
-        .rounded(px(CONTROL_RADIUS))
-        .when(theme.is_dark(), |el| el.bg(theme.background).border_color(control_border(theme)).shadow(raised_shadow(theme)))
-        .when(!theme.is_dark(), |el| el.bg(gpui_kit::white()).border_color(gpui_kit::transparent_black()).shadow(surface_shadow(theme)));
-    input.style().size.height = Some(px(CONTROL_HEIGHT).into());
-    input
 }
 
 type SegmentHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
@@ -514,43 +495,43 @@ pub fn down_color() -> Hsla {
 }
 
 pub fn up_color(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::rgb(0xb4b6bd).into() } else { gpui_kit::rgb(0x3a3c42).into() }
+    if theme.is_dark() { gpui_kit::rgb(0xb4b6bd).into() } else { gpui_kit::rgb(0x42465f).into() }
 }
 
 pub fn accent_color() -> Hsla {
-    gpui_kit::rgb(0x007aff).into()
+    gpui_kit::rgb(0x1664df).into()
 }
 
 pub fn accent_hover() -> Hsla {
-    gpui_kit::rgb(0x0066d6).into()
+    gpui_kit::rgb(0x1059ce).into()
 }
 
 pub fn accent_pressed() -> Hsla {
-    gpui_kit::rgb(0x0058ba).into()
+    gpui_kit::rgb(0x0c4bb2).into()
 }
 
 pub fn window_background(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::rgb(0x121418).into() } else { gpui_kit::rgb(0xf1f2f4).into() }
+    if theme.is_dark() { gpui_kit::rgb(0x121418).into() } else { gpui_kit::rgb(0xefedf2).into() }
 }
 
 pub fn sidebar_background(theme: &Theme) -> Hsla {
-    if theme.is_dark() { window_background(theme) } else { gpui_kit::rgb(0xe4e5e8).into() }
+    if theme.is_dark() { window_background(theme) } else { gpui_kit::rgb(0xe4e1e7).into() }
 }
 
 pub fn sidebar_selection(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.09) } else { gpui_kit::black().opacity(0.068) }
+    if theme.is_dark() { theme.primary.opacity(0.22) } else { gpui_kit::rgb(0x403757).opacity(0.10).into() }
 }
 
 pub fn node_background(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.045) } else { gpui_kit::rgb(0xefeff2).into() }
+    if theme.is_dark() { gpui_kit::white().opacity(0.045) } else { gpui_kit::rgb(0xeeecf1).into() }
 }
 
 pub fn inset_background(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.04) } else { gpui_kit::rgb(0xf3f3f5).into() }
+    if theme.is_dark() { gpui_kit::white().opacity(0.04) } else { gpui_kit::rgb(0xf3f0f4).into() }
 }
 
 pub fn quiet_ink(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.foreground.opacity(0.6) } else { gpui_kit::rgb(0x6b6d72).into() }
+    if theme.is_dark() { theme.foreground.opacity(0.6) } else { gpui_kit::rgb(0x56586b).into() }
 }
 
 pub fn hairline(theme: &Theme) -> Hsla {
@@ -558,39 +539,38 @@ pub fn hairline(theme: &Theme) -> Hsla {
 }
 
 pub fn secondary_ink(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.foreground.opacity(0.78) } else { gpui_kit::rgb(0x4a4c52).into() }
+    if theme.is_dark() { theme.foreground.opacity(0.78) } else { gpui_kit::rgb(0x404256).into() }
 }
 
 // Microsoft YaHei UI has no medium or semibold face; DirectWrite resolves semibold to bold.
-pub const HEADING_WEIGHT: FontWeight = if cfg!(windows) { FontWeight::NORMAL } else { FontWeight::SEMIBOLD };
+pub const HEADING_WEIGHT: FontWeight = if cfg!(windows) { FontWeight::NORMAL } else { FontWeight::MEDIUM };
 
 pub fn heading_ink(theme: &Theme) -> Hsla {
-    if cfg!(windows) { secondary_ink(theme) } else { theme.foreground }
+    if theme.is_dark() { theme.foreground } else { secondary_ink(theme) }
 }
 
 pub fn icon_ink(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.foreground.opacity(0.68) } else { gpui_kit::rgb(0x5e6066).into() }
+    if theme.is_dark() { theme.foreground.opacity(0.68) } else { gpui_kit::rgb(0x46495f).into() }
 }
 
 pub fn card_shadow(theme: &Theme) -> Vec<BoxShadow> {
     if theme.is_dark() {
         vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.22)).blur_radius(px(4.))]
     } else {
-        let black = gpui_kit::black();
+        let shade: Hsla = gpui_kit::rgb(0x292038).into();
         vec![
-            BoxShadow::new(px(0.), px(0.5), black.opacity(0.05)).blur_radius(px(1.)),
-            BoxShadow::new(px(0.), px(1.), black.opacity(0.035)).blur_radius(px(3.)),
-            BoxShadow::new(px(0.), px(4.), black.opacity(0.04)).blur_radius(px(10.)).spread_radius(px(-4.)),
+            BoxShadow::new(px(0.), px(1.), shade.opacity(0.055)).blur_radius(px(3.)),
+            BoxShadow::new(px(0.), px(5.), shade.opacity(0.085)).blur_radius(px(12.)).spread_radius(px(-3.)),
         ]
     }
 }
 
 pub fn control_border(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.13) } else { gpui_kit::rgb(0xd6d7dc).into() }
+    if theme.is_dark() { gpui_kit::white().opacity(0.13) } else { gpui_kit::rgb(0xd7d3dd).into() }
 }
 
 pub fn control_border_hover(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.20) } else { gpui_kit::rgb(0xc5c7cd).into() }
+    if theme.is_dark() { gpui_kit::white().opacity(0.20) } else { gpui_kit::rgb(0xbdb9c8).into() }
 }
 
 pub fn frame_border(theme: &Theme) -> Hsla {
@@ -598,19 +578,23 @@ pub fn frame_border(theme: &Theme) -> Hsla {
 }
 
 pub fn recessed_border(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.085) } else { gpui_kit::rgb(0xe3e4e8).into() }
+    if theme.is_dark() { gpui_kit::white().opacity(0.085) } else { gpui_kit::rgb(0xe1dee5).into() }
 }
 
 pub fn raised_background(theme: &Theme) -> Background {
     if theme.is_dark() {
         linear_gradient(180., linear_color_stop(gpui_kit::rgb(0x252932), 0.), linear_color_stop(gpui_kit::rgb(0x20242c), 1.))
     } else {
-        gpui_kit::white().into()
+        linear_gradient(180., linear_color_stop(gpui_kit::white(), 0.), linear_color_stop(gpui_kit::rgb(0xfaf8fb), 1.))
     }
 }
 
+pub fn primary_background() -> Background {
+    linear_gradient(180., linear_color_stop(gpui_kit::rgb(0x1b6ce5), 0.), linear_color_stop(gpui_kit::rgb(0x125ed9), 1.))
+}
+
 pub fn raised_hover(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::rgb(0x2a2f3a).into() } else { gpui_kit::rgb(0xf6f6f8).into() }
+    if theme.is_dark() { gpui_kit::rgb(0x2a2f3a).into() } else { gpui_kit::rgb(0xf5f2f7).into() }
 }
 
 pub fn raised_shadow(theme: &Theme) -> Vec<BoxShadow> {
@@ -618,18 +602,6 @@ pub fn raised_shadow(theme: &Theme) -> Vec<BoxShadow> {
         vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.22)).blur_radius(px(2.))]
     } else {
         vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.05)).blur_radius(px(2.))]
-    }
-}
-
-fn surface_shadow(theme: &Theme) -> Vec<BoxShadow> {
-    let black = gpui_kit::black();
-    if theme.is_dark() {
-        raised_shadow(theme)
-    } else {
-        vec![
-            BoxShadow::new(px(0.), px(0.5), black.opacity(0.06)).blur_radius(px(1.)),
-            BoxShadow::new(px(0.), px(1.), black.opacity(0.04)).blur_radius(px(3.)),
-        ]
     }
 }
 
@@ -722,10 +694,8 @@ pub fn row_selection(theme: &Theme) -> Hsla {
 
 pub fn menu_trigger(id: &'static str, name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedString>, open: bool, cx: &App) -> gpui_kit::Stateful<Div> {
     let theme = gpui_kit::component::ActiveTheme::theme(cx);
-    let dark = theme.is_dark();
-    let hover_bg = if dark { raised_hover(theme) } else { gpui_kit::rgb(0xf7f7f9).into() };
-    let (rest_border, hover_border) =
-        if dark { (control_border(theme), control_border_hover(theme)) } else { (gpui_kit::transparent_black(), gpui_kit::transparent_black()) };
+    let hover_bg = raised_hover(theme);
+    let (rest_border, hover_border) = (control_border(theme), control_border_hover(theme));
     h_flex()
         .id(id)
         .role(Role::ComboBox)
@@ -739,7 +709,7 @@ pub fn menu_trigger(id: &'static str, name: &'static str, icon: impl Into<Icon>,
         .border_1()
         .border_color(if open { theme.ring } else { rest_border })
         .bg(raised_background(theme))
-        .shadow(if dark { raised_shadow(theme) } else { surface_shadow(theme) })
+        .shadow(raised_shadow(theme))
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
         .pressable(theme)
@@ -750,11 +720,11 @@ pub fn menu_trigger(id: &'static str, name: &'static str, icon: impl Into<Icon>,
         .child(div().text_color(theme.muted_foreground).child(Icon::new(AppIcon::CaretDown).size(px(11.))))
 }
 
-pub const CARD_RADIUS: f32 = 20.;
+pub const CARD_RADIUS: f32 = 19.;
 pub const TILE_RADIUS: f32 = 12.;
-pub const CONTROL_RADIUS: f32 = 8.;
+pub const CONTROL_RADIUS: f32 = 7.;
 pub const CONTROL_HEIGHT: f32 = 30.;
-pub const CHIP_RADIUS: f32 = 6.;
+pub const CHIP_RADIUS: f32 = 5.;
 
 pub fn running_color() -> Hsla {
     gpui_kit::rgb(0x28c840).into()
@@ -781,7 +751,7 @@ pub fn grade_color(grade: core_state::Grade) -> Hsla {
 }
 
 pub fn untested_color(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.foreground.opacity(0.25) } else { gpui_kit::rgb(0xc8cad0).into() }
+    if theme.is_dark() { theme.foreground.opacity(0.25) } else { gpui_kit::rgb(0xc9c6d1).into() }
 }
 
 pub fn delay_color(delay: u32) -> Hsla {
@@ -997,8 +967,8 @@ impl RenderOnce for TactileSwitch {
             cx,
         );
 
-        let unchecked_bg: Hsla = if dark { gpui_kit::rgb(0x383e4a).into() } else { gpui_kit::rgb(0xc8cad0).into() };
-        let unchecked_hover: Hsla = if dark { gpui_kit::rgb(0x434a58).into() } else { gpui_kit::rgb(0xb9bbc2).into() };
+        let unchecked_bg: Hsla = if dark { gpui_kit::rgb(0x383e4a).into() } else { gpui_kit::rgb(0xc9c6d1).into() };
+        let unchecked_hover: Hsla = if dark { gpui_kit::rgb(0x434a58).into() } else { gpui_kit::rgb(0xbab6c5).into() };
         let checked_bg = accent_color();
         let checked_hover = accent_hover();
         let disabled_checked_bg = checked_bg.opacity(0.4);
@@ -1075,7 +1045,7 @@ pub fn section_header(
         .gap_2()
         .pb_3()
         .child(div().flex_shrink_0().text_color(icon_ink(theme)).child(Icon::new(icon).size(px(15.))))
-        .child(div().flex_1().min_w_0().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(title.into()))
+        .child(div().flex_1().min_w_0().text_size(px(14.)).font_weight(HEADING_WEIGHT).text_color(heading_ink(theme)).child(title.into()))
         .children(trailing)
 }
 
@@ -1215,7 +1185,7 @@ pub fn big_button(icon: impl Into<Icon>, label: impl Into<SharedString>, enabled
         .text_sm()
         .font_weight(FontWeight::MEDIUM);
     if enabled {
-        base.bg(accent)
+        base.bg(primary_background())
             .text_color(gpui_kit::white())
             .cursor_pointer()
             .hover(|s| s.bg(accent_hover()))
@@ -1235,7 +1205,7 @@ pub const SELECTION_BAR: (f32, f32) = (3., 22.);
 pub const CHOICE_RING: f32 = 1.5;
 
 pub fn master_background(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.02) } else { gpui_kit::rgb(0xf8f8fa).into() }
+    if theme.is_dark() { gpui_kit::white().opacity(0.02) } else { gpui_kit::rgb(0xf8f6f9).into() }
 }
 
 pub fn master_row(row: gpui_kit::Stateful<Div>, picked: bool, height: f32, theme: &Theme) -> gpui_kit::Stateful<Div> {

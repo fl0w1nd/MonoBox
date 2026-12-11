@@ -225,7 +225,7 @@ pub fn field(name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedS
     } else {
         (super::widgets::node_background(theme).into(), gpui_kit::transparent_black(), Vec::new())
     };
-    let hover_bg: gpui_kit::Hsla = if dark { super::widgets::raised_hover(theme) } else { gpui_kit::rgb(0xe6e7ec).into() };
+    let hover_bg: gpui_kit::Hsla = if dark { super::widgets::raised_hover(theme) } else { gpui_kit::rgb(0xe5e2ea).into() };
     let hover_border = if dark { super::widgets::control_border_hover(theme) } else { rest_border };
     h_flex()
         .id("picker-field")
