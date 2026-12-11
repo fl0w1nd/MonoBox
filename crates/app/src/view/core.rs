@@ -12,11 +12,11 @@ use super::widgets::{ALERT_HEIGHT, centered_top, danger_button, section_header, 
 use crate::assets::AppIcon;
 use crate::model::Model;
 
-pub fn core(model: &Entity<Model>, m: &Model, theme: &Theme) -> AnyElement {
+pub fn core(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> AnyElement {
     v_flex()
         .gap_4()
         .child(info(m, theme))
-        .child(work_dir(model, m, theme))
+        .child(work_dir(model, m, theme, cx))
         .into_any_element()
 }
 
@@ -56,11 +56,11 @@ fn info(m: &Model, theme: &Theme) -> impl IntoElement {
         .child(setting_row("数据大小", size, theme))
 }
 
-fn work_dir(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
+fn work_dir(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {
     let known = m.work_dir.as_ref().and_then(|d| d.as_ref().ok());
     let path = known.map_or_else(|| installer::installed_core_dir().display().to_string(), |d| d.path.clone());
     let model_ = model.clone();
-    let clean = danger_button("clean-work-dir")
+    let clean = danger_button("clean-work-dir", cx)
         .icon(Icon::new(AppIcon::Delete))
         .label("清空…")
         .disabled(known.is_none())

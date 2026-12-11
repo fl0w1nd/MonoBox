@@ -147,7 +147,6 @@ impl ToolsView {
                 cx.notify();
             }),
         )
-        .squared()
         .disabled(running);
         let switch = |id: &'static str, label: &'static str, on: bool, set: fn(&mut Self, bool)| {
             let view = cx.entity();

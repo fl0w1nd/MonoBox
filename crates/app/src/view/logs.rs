@@ -484,11 +484,11 @@ impl LogsView {
                 .role(Role::Button)
                 .aria_label(SharedString::from(format!("取消筛选连接 {id}")))
                 .flex_shrink_0()
-                .h(px(29.))
+                .h(px(widgets::CONTROL_HEIGHT))
                 .pl_2p5()
                 .pr_1p5()
                 .gap_1p5()
-                .rounded_full()
+                .rounded(px(widgets::CONTROL_RADIUS))
                 .bg(widgets::word_fill(theme.primary))
                 .text_color(widgets::tint_ink(theme.primary, theme))
                 .text_size(px(12.))
@@ -504,9 +504,9 @@ impl LogsView {
                 .child(div().text_color(theme.muted_foreground).child(Icon::new(AppIcon::Close).size(px(12.))))
         });
         let pause = if self.paused {
-            widgets::primary_button("log-pause").rounded_full().icon(AppIcon::Play).label("继续")
+            widgets::primary_button("log-pause").icon(AppIcon::Play).label("继续")
         } else {
-            widgets::action_button("log-pause", cx).rounded_full().icon(AppIcon::Pause).label("暂停")
+            widgets::surface_button("log-pause", cx).icon(AppIcon::Pause).label("暂停")
         }
         .tooltip(if self.paused { "继续跟随" } else { "暂停跟随" })
         .disabled_raised(!running)

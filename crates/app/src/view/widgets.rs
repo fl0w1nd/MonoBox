@@ -88,14 +88,40 @@ pub fn windows_title_bar(window: &Window, cx: &App) -> impl IntoElement {
         }))
 }
 
+struct Fill {
+    rest: Hsla,
+    hover: Hsla,
+    press: Hsla,
+    ink: Hsla,
+}
+
+fn control_button(id: impl Into<ElementId>) -> Button {
+    Button::new(id).small().h(px(CONTROL_HEIGHT)).px_3().rounded(px(CONTROL_RADIUS))
+}
+
+// ButtonCustomVariant renders its rest color at 20% alpha, so the rest fill goes on the instance style.
+fn filled_button(id: impl Into<ElementId>, fill: Fill, cx: &App) -> Button {
+    control_button(id)
+        .custom(ButtonCustomVariant::new(cx).foreground(fill.ink).hover(fill.hover).active(fill.press))
+        .bg(fill.rest)
+}
+
 pub fn action_button(id: impl Into<ElementId>, cx: &App) -> Button {
     let theme = gpui_kit::component::ActiveTheme::theme(cx);
-    Button::new(id)
-        .small()
-        .h(px(29.))
-        .px_3()
-        .rounded(px(CONTROL_RADIUS))
-        .shadow(raised_shadow(theme))
+    if theme.is_dark() {
+        return control_button(id).shadow(raised_shadow(theme));
+    }
+    let fill = Fill { rest: inset_background(theme), hover: gpui_kit::rgb(0xe7e8ec).into(), press: gpui_kit::rgb(0xdddfe4).into(), ink: theme.foreground };
+    filled_button(id, fill, cx)
+}
+
+pub fn surface_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    let theme = gpui_kit::component::ActiveTheme::theme(cx);
+    if theme.is_dark() {
+        return action_button(id, cx);
+    }
+    let fill = Fill { rest: gpui_kit::white(), hover: gpui_kit::rgb(0xf7f7f9).into(), press: gpui_kit::rgb(0xefeff2).into(), ink: theme.foreground };
+    filled_button(id, fill, cx).shadow(surface_shadow(theme))
 }
 
 pub fn compact_button(id: impl Into<ElementId>, cx: &App) -> Button {
@@ -162,22 +188,16 @@ impl RaisedButton for Button {
 }
 
 pub fn primary_button(id: impl Into<ElementId>) -> Button {
-    Button::new(id)
-        .small()
-        .primary()
-        .h(px(29.))
-        .px_3()
-        .rounded(px(CONTROL_RADIUS))
+    control_button(id).primary()
 }
 
-pub fn danger_button(id: impl Into<ElementId>) -> Button {
-    Button::new(id)
-        .small()
-        .danger()
-        .outline()
-        .h(px(29.))
-        .px_2p5()
-        .rounded(px(CONTROL_RADIUS))
+pub fn danger_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    let theme = gpui_kit::component::ActiveTheme::theme(cx);
+    if theme.is_dark() {
+        return control_button(id).danger().outline().px_2p5();
+    }
+    let red = bad_color();
+    filled_button(id, Fill { rest: red.opacity(0.09), hover: red.opacity(0.15), press: red.opacity(0.21), ink: tint_ink(red, theme) }, cx).px_2p5()
 }
 
 // gpui-component applies Input::h() only to multiline inputs.
@@ -188,8 +208,8 @@ pub fn text_input(state: &Entity<InputState>, cx: &App) -> Input {
         .px_2p5()
         .rounded(px(CONTROL_RADIUS))
         .bg(node_background(theme))
-        .border_color(recessed_border(theme));
-    input.style().size.height = Some(px(29.).into());
+        .border_color(if theme.is_dark() { recessed_border(theme) } else { gpui_kit::transparent_black() });
+    input.style().size.height = Some(px(CONTROL_HEIGHT).into());
     input
 }
 
@@ -200,11 +220,10 @@ pub fn toolbar_search(state: &Entity<InputState>, cx: &App) -> Input {
         .cleanable(true)
         .prefix(Icon::new(AppIcon::Search).size(px(13.5)).text_color(theme.muted_foreground))
         .px_2p5()
-        .rounded_full()
-        .bg(theme.background)
-        .border_color(control_border(theme))
-        .shadow(raised_shadow(theme));
-    input.style().size.height = Some(px(29.).into());
+        .rounded(px(CONTROL_RADIUS))
+        .when(theme.is_dark(), |el| el.bg(theme.background).border_color(control_border(theme)).shadow(raised_shadow(theme)))
+        .when(!theme.is_dark(), |el| el.bg(gpui_kit::white()).border_color(gpui_kit::transparent_black()).shadow(surface_shadow(theme)));
+    input.style().size.height = Some(px(CONTROL_HEIGHT).into());
     input
 }
 
@@ -216,7 +235,6 @@ pub struct Segmented {
     labels: Vec<SharedString>,
     selected: usize,
     on_select: SegmentHandler,
-    squared: bool,
     disabled: bool,
 }
 
@@ -232,14 +250,8 @@ impl Segmented {
             labels: labels.into_iter().map(Into::into).collect(),
             selected,
             on_select: Rc::new(on_select),
-            squared: false,
             disabled: false,
         }
-    }
-
-    pub fn squared(mut self) -> Self {
-        self.squared = true;
-        self
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -255,7 +267,7 @@ impl RenderOnce for Segmented {
             let theme = cx.theme();
             (
                 if theme.is_dark() { 1. } else { 0. },
-                node_background(theme),
+                if theme.is_dark() { node_background(theme) } else { gpui_kit::black().opacity(0.055) },
                 recessed_border(theme),
                 raised_background(theme),
                 control_border(theme),
@@ -269,11 +281,7 @@ impl RenderOnce for Segmented {
         let font = window.text_style().font();
         let mut medium_font = font.clone();
         medium_font.weight = FontWeight::MEDIUM;
-        let (height, inset, text, padding, outer) = if self.squared {
-            (29., 2., 11.5, 20., CONTROL_RADIUS)
-        } else {
-            (29., 2., 12., 24., 14.5)
-        };
+        let (height, inset, text, padding, outer) = (CONTROL_HEIGHT, 2., 12., 24., CONTROL_RADIUS);
         let inner = outer - edge - inset;
         let widths = self.labels.iter().map(|label| {
             let label_w = window.text_system().shape_line(label.clone(), px(text), &[TextRun {
@@ -590,6 +598,18 @@ pub fn raised_shadow(theme: &Theme) -> Vec<BoxShadow> {
     }
 }
 
+fn surface_shadow(theme: &Theme) -> Vec<BoxShadow> {
+    let black = gpui_kit::black();
+    if theme.is_dark() {
+        raised_shadow(theme)
+    } else {
+        vec![
+            BoxShadow::new(px(0.), px(0.5), black.opacity(0.06)).blur_radius(px(1.)),
+            BoxShadow::new(px(0.), px(1.), black.opacity(0.04)).blur_radius(px(3.)),
+        ]
+    }
+}
+
 fn segment_shadow(theme: &Theme) -> Vec<BoxShadow> {
     if theme.is_dark() {
         raised_shadow(theme)
@@ -679,22 +699,24 @@ pub fn row_selection(theme: &Theme) -> Hsla {
 
 pub fn menu_trigger(id: &'static str, name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedString>, open: bool, cx: &App) -> gpui_kit::Stateful<Div> {
     let theme = gpui_kit::component::ActiveTheme::theme(cx);
-    let hover_bg = raised_hover(theme);
-    let hover_border = control_border_hover(theme);
+    let dark = theme.is_dark();
+    let hover_bg = if dark { raised_hover(theme) } else { gpui_kit::rgb(0xf7f7f9).into() };
+    let (rest_border, hover_border) =
+        if dark { (control_border(theme), control_border_hover(theme)) } else { (gpui_kit::transparent_black(), gpui_kit::transparent_black()) };
     h_flex()
         .id(id)
         .role(Role::ComboBox)
         .aria_label(name)
         .flex_shrink_0()
-        .h(px(29.))
+        .h(px(CONTROL_HEIGHT))
         .pl_2p5()
         .pr_2()
         .gap_1p5()
-        .rounded_full()
+        .rounded(px(CONTROL_RADIUS))
         .border_1()
-        .border_color(if open { theme.ring } else { control_border(theme) })
+        .border_color(if open { theme.ring } else { rest_border })
         .bg(raised_background(theme))
-        .shadow(raised_shadow(theme))
+        .shadow(if dark { raised_shadow(theme) } else { surface_shadow(theme) })
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
         .pressable(theme)
@@ -708,6 +730,7 @@ pub fn menu_trigger(id: &'static str, name: &'static str, icon: impl Into<Icon>,
 pub const CARD_RADIUS: f32 = 16.;
 pub const TILE_RADIUS: f32 = 10.;
 pub const CONTROL_RADIUS: f32 = 9.;
+pub const CONTROL_HEIGHT: f32 = 30.;
 pub const CHIP_RADIUS: f32 = 6.;
 
 pub fn running_color() -> Hsla {
@@ -848,12 +871,12 @@ pub fn measure(height: Rc<Cell<f32>>) -> impl IntoElement {
 
 pub fn setting_row(label: &'static str, value: impl IntoElement, theme: &Theme) -> Div {
     h_flex()
-        .min_h(px(42.))
-        .py_2()
+        .min_h(px(46.))
+        .py(px(9.))
         .gap_4()
         .border_t_1()
         .border_color(hairline(theme))
-        .child(div().flex_1().text_sm().child(label))
+        .child(div().flex_1().text_size(px(13.5)).child(label))
         .child(value)
 }
 
@@ -1019,7 +1042,7 @@ impl RenderOnce for TactileSwitch {
 }
 
 pub fn setting_card(theme: &Theme) -> Div {
-    card(theme).px_4().pt_3p5().pb_1p5().gap_0()
+    card(theme).px_5().pt_4().pb_2().gap_0()
 }
 
 pub fn section_header(

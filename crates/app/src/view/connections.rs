@@ -374,7 +374,7 @@ impl ConnectionsView {
             )
             .child(if active { widgets::tag("活跃", theme.success, theme) } else { widgets::tag("已关闭", muted, theme) })
             .when(active, |el| {
-                el.child(widgets::danger_button("details-close-connection").label("断开").on_click(move |_, _, cx| {
+                el.child(widgets::danger_button("details-close-connection", cx).label("断开").on_click(move |_, _, cx| {
                     model.update(cx, |m, cx| m.close_connection(session, &id, cx));
                 }))
             })
@@ -551,8 +551,7 @@ impl Render for ConnectionsView {
             .child(self.sort_picker(cx))
             .child(div().flex_1().min_w_0().child(widgets::toolbar_search(&self.search, cx).aria_label("搜索")))
             .child(
-                widgets::danger_button("close-all")
-                    .rounded_full()
+                widgets::danger_button("close-all", cx)
                     .px_3()
                     .label("全部断开")
                     .disabled(!running || active == 0)

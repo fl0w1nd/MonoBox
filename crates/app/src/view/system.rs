@@ -157,7 +157,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .disabled_raised(busy)
         .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.restart_helper(cx)));
     let model_ = model.clone();
-    let uninstall = danger_button("helper-uninstall")
+    let uninstall = danger_button("helper-uninstall", cx)
         .icon(Icon::new(AppIcon::Delete))
         .label("卸载…")
         .loading(m.helper_action == Some(HelperAction::Uninstall))

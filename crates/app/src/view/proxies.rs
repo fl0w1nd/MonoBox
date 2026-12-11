@@ -16,8 +16,8 @@ use gpui_kit::{
 };
 
 use super::widgets::{
-    CARD_RADIUS, DIALOG_CHROME, FOCUS_RING_ROOM, Pressable, Segmented, TabFocus, card, centered_top, control_hover, control_press, delay_color,
-    focus_halo, hairline, icon_ink, inset_background, measure, node_background, recessed_border, accent_color, secondary_ink, tab_key, tabular,
+    CARD_RADIUS, CONTROL_HEIGHT, CONTROL_RADIUS, DIALOG_CHROME, FOCUS_RING_ROOM, Pressable, Segmented, TabFocus, card, centered_top, control_hover, control_press, delay_color,
+    focus_halo, hairline, icon_ink, inset_background, measure, accent_color, secondary_ink, tab_key, tabular, text_input,
     tint_ink, untested_color,
 };
 use crate::assets::AppIcon;
@@ -72,16 +72,7 @@ fn delay_text(ms: Option<u32>, theme: &Theme) -> Div {
 
 fn search_field(state: &Entity<InputState>, cx: &App) -> Input {
     let theme = cx.theme();
-    let mut input = Input::new(state)
-        .small()
-        .cleanable(true)
-        .prefix(Icon::new(AppIcon::Search).size(px(13.5)).text_color(theme.muted_foreground))
-        .px_2p5()
-        .rounded(px(8.))
-        .bg(node_background(theme))
-        .border_color(if theme.is_dark() { recessed_border(theme) } else { gpui_kit::transparent_black() });
-    input.style().size.height = Some(px(30.).into());
-    input
+    text_input(state, cx).cleanable(true).prefix(Icon::new(AppIcon::Search).size(px(13.5)).text_color(theme.muted_foreground))
 }
 
 fn test_button(id: &'static str, label: &'static str, aria: SharedString, busy: bool, filled: bool, theme: &Theme) -> Stateful<Div> {
@@ -101,10 +92,10 @@ fn test_button(id: &'static str, label: &'static str, aria: SharedString, busy: 
         .role(Role::Button)
         .aria_label(aria)
         .flex_shrink_0()
-        .h(px(if filled { 28. } else { 26. }))
+        .h(px(if filled { CONTROL_HEIGHT } else { 26. }))
         .px(px(if filled { 11. } else { 8. }))
         .gap(px(5.))
-        .rounded(px(if filled { 8. } else { 7. }))
+        .rounded(px(if filled { CONTROL_RADIUS } else { 7. }))
         .when(filled, |el| el.bg(fill))
         .text_size(px(if filled { 12.5 } else { 12. }))
         .font_weight(FontWeight::MEDIUM)
@@ -326,8 +317,7 @@ impl ProxiesView {
                     cx.notify();
                 }
             }),
-        )
-        .squared();
+        );
 
         let header = v_flex()
             .px(px(DETAIL_PADDING_X))
@@ -645,8 +635,7 @@ impl Render for GroupDialog {
                     cx.notify();
                 }
             }),
-        )
-        .squared();
+        );
 
         let controls = h_flex()
             .items_center()

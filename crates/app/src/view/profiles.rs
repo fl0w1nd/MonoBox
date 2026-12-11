@@ -20,7 +20,7 @@ use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
 use super::runtime_dialog::runtime_config_button;
 use super::summary::{check_capsule, strip};
 use super::widgets::RaisedButton as _;
-use super::widgets::{TILE_RADIUS, action_button, badge, card, control_press, hairline, inbound_color, measure, quiet_button, accent_color};
+use super::widgets::{CONTROL_HEIGHT, TILE_RADIUS, action_button, surface_button, badge, card, control_press, hairline, inbound_color, measure, quiet_button, accent_color};
 use crate::assets::AppIcon;
 use crate::model::Model;
 use helper_api::proto::CoreState;
@@ -331,7 +331,7 @@ fn others(model: &Entity<Model>, m: &Model, rows: &RowFocus, theme: &Theme, wind
     let model_ = model.clone();
     let update_all = remotes().next().is_some().then(|| {
         quiet_button("update-all", cx)
-            .h(px(29.))
+            .h(px(CONTROL_HEIGHT))
             .px_2p5()
             .icon(Icon::new(AppIcon::Refresh))
             .label("全部更新")
@@ -340,13 +340,13 @@ fn others(model: &Entity<Model>, m: &Model, rows: &RowFocus, theme: &Theme, wind
     });
     let model_ = model.clone();
     let import = quiet_button("import", cx)
-        .h(px(29.))
+        .h(px(CONTROL_HEIGHT))
         .px_2p5()
         .icon(Icon::new(AppIcon::Import))
         .label("导入文件…")
         .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.import(cx)));
     let model_ = model.clone();
-    let new = action_button("new", cx)
+    let new = surface_button("new", cx)
         .icon(Icon::new(AppIcon::Plus))
         .label("新建配置")
         .on_click(move |_, window, cx| open_new(model_.clone(), window, cx));

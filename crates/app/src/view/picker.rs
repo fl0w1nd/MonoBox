@@ -219,21 +219,27 @@ impl RenderOnce for Picker {
 
 pub fn field(name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedString>, open: bool, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
     let theme = cx.theme();
-    let hover_bg = super::widgets::raised_hover(theme);
-    let hover_border = super::widgets::control_border_hover(theme);
+    let dark = theme.is_dark();
+    let (rest_bg, rest_border, shadow): (gpui_kit::Background, _, _) = if dark {
+        (super::widgets::raised_background(theme), super::widgets::control_border(theme), super::widgets::raised_shadow(theme))
+    } else {
+        (super::widgets::node_background(theme).into(), gpui_kit::transparent_black(), Vec::new())
+    };
+    let hover_bg: gpui_kit::Hsla = if dark { super::widgets::raised_hover(theme) } else { gpui_kit::rgb(0xe6e7ec).into() };
+    let hover_border = if dark { super::widgets::control_border_hover(theme) } else { rest_border };
     h_flex()
         .id("picker-field")
         .role(Role::ComboBox)
         .aria_label(name)
         .w_full()
-        .h(px(29.))
+        .h(px(super::widgets::CONTROL_HEIGHT))
         .px_2p5()
         .gap_2()
         .rounded(px(super::widgets::CONTROL_RADIUS))
         .border_1()
-        .border_color(if open { theme.ring } else { super::widgets::control_border(theme) })
-        .bg(super::widgets::raised_background(theme))
-        .shadow(super::widgets::raised_shadow(theme))
+        .border_color(if open { theme.ring } else { rest_border })
+        .bg(rest_bg)
+        .shadow(shadow)
         .pressable(theme)
         .cursor_pointer()
         .when(!open, |el| el.hover(move |s| s.bg(hover_bg).border_color(hover_border)))

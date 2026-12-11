@@ -920,7 +920,7 @@ impl Render for MainView {
                     }
                 }
                 Page::Network => scrolling(page, network::network(&self.model, m, &self.network_inputs, theme, cx)),
-                Page::Core => scrolling(page, core::core(&self.model, m, theme)),
+                Page::Core => scrolling(page, core::core(&self.model, m, theme, cx)),
                 Page::System => scrolling(page, system::system(&self.model, m, theme, cx)),
                 Page::About => scrolling(page, about::about(&self.model, m, &self.about, theme, cx)),
             };

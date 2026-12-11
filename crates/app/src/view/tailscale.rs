@@ -787,7 +787,7 @@ impl TailscaleView {
         let logout = (this_device && !e.key_auth).then(|| {
             let (model, tag, tailnet_name) = (self.model.clone(), e.tag.clone(), if e.tailnet_name.is_empty() { e.tag.clone() } else { e.tailnet_name.clone() });
             let session = self.session;
-            danger_button("tailscale-logout")
+            danger_button("tailscale-logout", cx)
                 .icon(Icon::new(AppIcon::SignOut))
                 .label("退出登录")
                 .on_click(move |_, window, cx| confirm_logout(model.clone(), session, tag.clone(), tailnet_name.clone(), window, cx))
@@ -969,7 +969,7 @@ impl TailscaleView {
         let outgoing_transfers: Vec<&OutgoingTransfer> = m.tailscale.outgoing_transfers_of(&e.tag).collect();
         let delete_all = (self.taildrop.is_some() && !inbox.files.is_empty()).then(|| {
             let (model, session, tag, names) = (self.model.clone(), self.session, e.tag.clone(), inbox.files.iter().map(|f| f.name.clone()).collect::<Vec<_>>());
-            danger_button("taildrop-delete-all")
+            danger_button("taildrop-delete-all", cx)
                 .icon(Icon::new(AppIcon::Delete))
                 .label("全部删除")
                 .on_click(move |_, window, cx| confirm_delete(model.clone(), session, tag.clone(), names.clone(), window, cx))
