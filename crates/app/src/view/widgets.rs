@@ -551,6 +551,13 @@ pub fn secondary_ink(theme: &Theme) -> Hsla {
     if theme.is_dark() { theme.foreground.opacity(0.78) } else { gpui_kit::rgb(0x4a4c52).into() }
 }
 
+// Microsoft YaHei UI has no medium or semibold face; DirectWrite resolves semibold to bold.
+pub const HEADING_WEIGHT: FontWeight = if cfg!(windows) { FontWeight::NORMAL } else { FontWeight::SEMIBOLD };
+
+pub fn heading_ink(theme: &Theme) -> Hsla {
+    if cfg!(windows) { secondary_ink(theme) } else { theme.foreground }
+}
+
 pub fn icon_ink(theme: &Theme) -> Hsla {
     if theme.is_dark() { theme.foreground.opacity(0.68) } else { gpui_kit::rgb(0x5e6066).into() }
 }

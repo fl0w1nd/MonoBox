@@ -411,7 +411,7 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
         theme.background = gpui_kit::white();
         theme.popover = gpui_kit::white();
         theme.foreground = gpui_kit::rgb(0x18191b).into();
-        theme.muted_foreground = gpui_kit::rgb(0x8b8d94).into();
+        theme.muted_foreground = gpui_kit::rgb(if cfg!(windows) { 0x6b6d72 } else { 0x8b8d94 }).into();
         theme.border = gpui_kit::rgb(0xe3e4e8).into();
         theme.list_hover = gpui_kit::rgb(0xf3f3f5).into();
     }

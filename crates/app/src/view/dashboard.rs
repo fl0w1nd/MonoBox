@@ -22,8 +22,8 @@ use gpui_kit::{
 use super::MainView;
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
-    ALERT_HEIGHT, Pressable, RingRoom, TILE_RADIUS, TabFocus, TabStrip, TabStyle, TactileSwitch, accent_color, alert_fill, bad_color, card,
-    centered_top, control_hover, control_press, copy, copy_icon, count_badge, down_color, fair_color, focus_halo, good_color, icon_ink,
+    ALERT_HEIGHT, HEADING_WEIGHT, Pressable, RingRoom, TILE_RADIUS, TabFocus, TabStrip, TabStyle, TactileSwitch, accent_color, alert_fill, bad_color, card,
+    centered_top, control_hover, control_press, copy, copy_icon, count_badge, down_color, fair_color, focus_halo, good_color, heading_ink, icon_ink,
     inset_background, node_background, quiet_ink, quiet_button, rate_chart, secondary_ink, tab_key, tabular, tile, up_color,
 };
 use crate::assets::AppIcon;
@@ -104,8 +104,8 @@ fn grow<E: Styled>(mut el: E, share: f32) -> E {
     el.min_w_0()
 }
 
-pub(super) fn title(text: impl Into<SharedString>) -> Div {
-    div().min_w_0().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).truncate().child(text.into())
+pub(super) fn title(text: impl Into<SharedString>, theme: &Theme) -> Div {
+    div().min_w_0().text_size(px(14.)).font_weight(HEADING_WEIGHT).text_color(heading_ink(theme)).truncate().child(text.into())
 }
 
 pub(super) fn glyph(icon: impl Into<Icon>, size: f32, color: Hsla) -> Div {
@@ -287,7 +287,7 @@ fn compact_card(toggle: Toggle, theme: &Theme) -> Stateful<Div> {
         .py_0()
         .gap(px(10.))
         .child(glyph(toggle.icon, 16., toggle.tone.color(theme)))
-        .child(div().flex_shrink_0().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child(toggle.name))
+        .child(div().flex_shrink_0().text_size(px(13.5)).font_weight(HEADING_WEIGHT).text_color(heading_ink(theme)).child(toggle.name))
         .child(div().flex_1().min_w_0().text_size(px(12.)).truncate().children(note))
         .children(toggle.switch)
 }
@@ -539,7 +539,7 @@ fn rate_card(
         .h(px(HEADER))
         .gap_2()
         .child(glyph(icon, 15., color))
-        .child(div().flex_shrink_0().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child(label))
+        .child(div().flex_shrink_0().text_size(px(13.5)).font_weight(HEADING_WEIGHT).text_color(heading_ink(theme)).child(label))
         .child(div().flex_1())
         .child(caption(peak, theme).flex_shrink_0());
     card(theme)
@@ -614,7 +614,7 @@ fn groups_card(
         .flex_shrink_0()
         .gap_2()
         .child(glyph(AppIcon::Proxies, 15., icon_ink(theme)))
-        .child(title("策略组"))
+        .child(title("策略组", theme))
         .child(count_badge(groups.len(), theme).flex_shrink_0())
         .child(div().flex_1())
         .child(open_groups(model, session, cx));
@@ -666,13 +666,12 @@ fn confirm_allow_lan(model: Entity<Model>, on: bool, window: &mut Window, cx: &m
     });
 }
 
-fn address_text(text: impl Into<SharedString>, ink: Hsla, theme: &Theme) -> Div {
+fn address_text(text: impl Into<SharedString>, ink: Hsla) -> Div {
     div()
         .min_w_0()
         .text_size(px(19.))
         .line_height(px(23.))
-        .font_weight(FontWeight::BOLD)
-        .font_family(theme.mono_font_family.clone())
+        .font_weight(FontWeight::SEMIBOLD)
         .font_features(tabular())
         .text_color(ink)
         .truncate()
@@ -698,7 +697,7 @@ fn lan_card(model: &Entity<Model>, m: &Model, running: &helper_api::proto::Overr
         None => ("无局域网地址".into(), None),
     };
     let value = match (&address, shown) {
-        (None, _) => address_text("—", muted, theme).into_any_element(),
+        (None, _) => address_text("—", muted).into_any_element(),
         (Some(text), Some(shown)) if lan.len() > 1 => {
             let trigger_theme = theme.clone();
             let text = text.clone();
@@ -715,7 +714,7 @@ fn lan_card(model: &Entity<Model>, m: &Model, running: &helper_api::proto::Overr
                         .rounded(px(6.))
                         .pressable(&trigger_theme)
                         .cursor_pointer()
-                        .child(address_text(text.clone(), trigger_theme.foreground, &trigger_theme))
+                        .child(address_text(text.clone(), trigger_theme.foreground))
                         .child(glyph(AppIcon::CaretDown, 13., trigger_theme.muted_foreground))
                         .into_any_element()
                 },
@@ -732,7 +731,7 @@ fn lan_card(model: &Entity<Model>, m: &Model, running: &helper_api::proto::Overr
             .items(lan.iter().map(|address| PickerItem::new(address.ip.to_string()).label(format!("{}:{port}", address.ip)).detail(address.name.clone())))
             .into_any_element()
         }
-        (Some(text), _) => address_text(text.clone(), theme.foreground, theme).into_any_element(),
+        (Some(text), _) => address_text(text.clone(), theme.foreground).into_any_element(),
     };
     let spoken = SharedString::from(address.clone().unwrap_or_else(|| "—".into()));
     let copy_button = address.map(|address| {
@@ -771,7 +770,7 @@ fn lan_card(model: &Entity<Model>, m: &Model, running: &helper_api::proto::Overr
                 .flex_shrink_0()
                 .gap_2()
                 .child(glyph(AppIcon::Network, 15., icon_ink(theme)))
-                .child(title("局域网代理").flex_1())
+                .child(title("局域网代理", theme).flex_1())
                 .child(toggle),
         )
         .child(
@@ -826,7 +825,7 @@ fn system_card(core: Option<u64>, app: Option<u64>, wide: bool, theme: &Theme) -
                 .flex_shrink_0()
                 .gap_2()
                 .child(glyph(AppIcon::Cpu, 15., icon_ink(theme)))
-                .child(title("系统信息"))
+                .child(title("系统信息", theme))
                 .child(div().flex_1())
                 .child(figure(&total.map_or_else(|| "—".to_owned(), format::bytes), 18., 12., theme)),
         )
@@ -944,7 +943,7 @@ fn profile_card(
         .flex_shrink_0()
         .gap_2()
         .child(glyph(icon, 14.5, icon_ink(theme)))
-        .child(div().min_w_0().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).truncate().child(profile.name.clone()))
+        .child(div().min_w_0().text_size(px(14.5)).font_weight(HEADING_WEIGHT).text_color(heading_ink(theme)).truncate().child(profile.name.clone()))
         .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme.muted_foreground).child(format!("{}配置", format::profile_kind(profile))))
         .child(div().flex_1())
         .child(open_page("open-profiles", "打开配置", super::Page::Profiles, cx));
@@ -1250,7 +1249,7 @@ fn top_card(m: &Model, top_by: TopBy, height: f32, stacked: bool, wide: bool, ru
         .flex_shrink_0()
         .gap_2()
         .child(glyph(AppIcon::ChartBar, 15., icon_ink(theme)))
-        .child(title("流量排行"))
+        .child(title("流量排行", theme))
         .child(div().flex_1())
         .child(TabStrip::new(
             "top-by",

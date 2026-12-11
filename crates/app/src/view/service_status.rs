@@ -141,7 +141,7 @@ pub fn card(model: &Entity<Model>, m: &Model, width: f32, theme: &Theme, cx: &Ap
         .child(
             h_flex().h(px(dashboard::HEADER)).flex_shrink_0().gap_2()
                 .child(dashboard::glyph(AppIcon::ListChecks, 15., icon_ink(theme)))
-                .child(dashboard::title(TITLE))
+                .child(dashboard::title(TITLE, theme))
                 .when(paired, |el| el.children(summary))
                 .child(div().flex_1())
                 .when(paired, |el| el.child(check))
