@@ -6,9 +6,9 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, div, px,
 };
 
-use super::preview::{PreviewView, green_color, grey_color};
+use super::preview::{PreviewView, grey_color};
 use crate::assets::AppIcon;
-use super::widgets::{Pressable, amber_color, metric, accent_color, tabular, teal_color, ui_spring, up_color};
+use super::widgets::{Pressable, accent_color, icon_ink, metric, tabular, ui_spring};
 
 const TILE_MIN: f32 = 112.;
 const TILE_MARGIN: f32 = 8.;
@@ -46,19 +46,22 @@ fn per_row(count: usize, width: f32) -> usize {
 pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<PreviewView>, width: f32, theme: &Theme) -> AnyElement {
     let rules = |n: usize| format!("{n} 条规则");
     let tiles = [
-        summary.outbounds.map(|n| (Tile::Outbounds, "出站", accent_color(), n.to_string())),
-        summary.providers.map(|n| (Tile::Providers, "订阅源", teal_color(), n.to_string())),
-        summary.inbounds.map(|n| (Tile::Inbounds, "入站", green_color(), n.to_string())),
-        summary.route.map(|n| (Tile::Route, "路由", amber_color(), rules(n))),
-        summary.dns.map(|n| (Tile::Dns, "DNS", up_color(theme), rules(n))),
-        (summary.other > 0).then(|| (Tile::Other, "其他", grey_color(), summary.other.to_string())),
+        summary.outbounds.map(|n| (Tile::Outbounds, "出站", n.to_string())),
+        summary.providers.map(|n| (Tile::Providers, "订阅源", n.to_string())),
+        summary.inbounds.map(|n| (Tile::Inbounds, "入站", n.to_string())),
+        summary.route.map(|n| (Tile::Route, "路由", rules(n))),
+        summary.dns.map(|n| (Tile::Dns, "DNS", rules(n))),
+        (summary.other > 0).then(|| (Tile::Other, "其他", summary.other.to_string())),
     ];
     let tiles: Vec<_> = tiles.into_iter().flatten().collect();
     let per_row = per_row(tiles.len(), width);
     let line = super::widgets::hairline(theme);
+    let accent = accent_color();
+    let idle: Hsla = if theme.is_dark() { theme.muted_foreground.opacity(0.6) } else { gpui_kit::rgb(0xb0b2b8).into() };
+    let ink = icon_ink(theme);
     let mut rows: Vec<AnyElement> = Vec::new();
     let mut elements: Vec<AnyElement> = Vec::new();
-    for (index, (tile, label, color, value)) in tiles.into_iter().enumerate() {
+    for (index, (tile, label, value)) in tiles.into_iter().enumerate() {
         if index > 0 && index % per_row == 0 {
             rows.push(h_flex().w_full().items_center().children(elements.drain(..)).into_any_element());
         } else if index > 0 {
@@ -88,18 +91,18 @@ pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<Preview
             .child(
                 h_flex()
                     .gap_1p5()
-                    .child(div().flex_shrink_0().size(px(6.)).rounded(px(2.)).bg(color))
+                    .child(div().flex_shrink_0().size(px(6.)).rounded(px(2.)).bg(if selected { accent } else { idle }))
                     .child(
                         div()
                             .text_size(px(12.5))
-                            .when(selected, |el| el.font_weight(FontWeight::SEMIBOLD).text_color(color))
-                            .when(!selected, |el| el.font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground))
+                            .when(selected, |el| el.font_weight(FontWeight::SEMIBOLD).text_color(accent))
+                            .when(!selected, |el| el.font_weight(FontWeight::MEDIUM).text_color(ink))
                             .child(label),
                     ),
             )
             .child(metric(&value, 21., theme.foreground, theme).font_features(tabular()))
             .with_spring(("summary-selection", tile as usize), SpringAnimation::new(ui_spring()).to(if selected { 1_f32 } else { 0. }), move |el, v| {
-                el.bg(color.opacity(0.09 * v.clamp(0., 1.)))
+                el.bg(accent.opacity(0.09 * v.clamp(0., 1.)))
             })
             .into_any_element();
         elements.push(cell);

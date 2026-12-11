@@ -8,7 +8,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::widgets::{Pressable, badge, big_button, card, copy_button, inbound_color, recessed_border, accent_color};
+use super::widgets::{Pressable, badge, big_button, card, copy_button, recessed_border, accent_color};
 use super::dashboard;
 use super::preview::PreviewView;
 use super::{MainView, Page, profile_picker};
@@ -28,7 +28,9 @@ pub fn overview(
     window: &Window,
     cx: &Context<MainView>,
 ) -> AnyElement {
-    let page = v_flex().flex_1().min_h_0().gap_4();
+    let running = m.connected() && m.launch_stage().is_none() && m.running_api().is_some();
+    let controls = dashboard::controls(model, m, running, ui.width, ui.mode_focus, theme, cx);
+    let page = v_flex().flex_1().min_h_0().gap(px(app_state::dashboard::GAP)).children(controls);
     if !m.connected() {
         return page.child(onboarding(model, m, theme)).into_any_element();
     }
@@ -38,7 +40,7 @@ pub fn overview(
     if m.running_api().is_none() {
         return page.child(stopped(model, m, preview, theme, cx)).into_any_element();
     }
-    dashboard::dashboard(model, m, ui, theme, window, cx)
+    page.child(dashboard::dashboard(model, m, ui, theme, window, cx)).into_any_element()
 }
 
 fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
@@ -169,15 +171,14 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
         .pr_2()
         .rounded(px(super::widgets::CONTROL_RADIUS))
         .bg(super::widgets::node_background(theme))
-        .border_1()
-        .border_color(recessed_border(theme))
+        .when(theme.is_dark(), |el| el.border_1().border_color(recessed_border(theme)))
         .text_size(px(12.5))
         .font_family(theme.mono_font_family.clone())
         .text_color(theme.foreground.opacity(0.92))
         .child(div().flex_1().min_w_0().truncate().child(address))
         .child(copy)
         .into_any_element();
-    let proxy = row(AppIcon::Globe, inbound_color(), "系统代理", detail, port)
+    let proxy = row(AppIcon::Globe, accent_color(), "系统代理", detail, port)
         .id("local-proxy")
         .role(Role::Button)
         .aria_label("系统代理设置")

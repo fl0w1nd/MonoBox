@@ -216,7 +216,6 @@ pub struct Segmented {
     labels: Vec<SharedString>,
     selected: usize,
     on_select: SegmentHandler,
-    compact: bool,
     squared: bool,
     disabled: bool,
 }
@@ -233,15 +232,9 @@ impl Segmented {
             labels: labels.into_iter().map(Into::into).collect(),
             selected,
             on_select: Rc::new(on_select),
-            compact: false,
             squared: false,
             disabled: false,
         }
-    }
-
-    pub fn compact(mut self) -> Self {
-        self.compact = true;
-        self
     }
 
     pub fn squared(mut self) -> Self {
@@ -276,9 +269,7 @@ impl RenderOnce for Segmented {
         let font = window.text_style().font();
         let mut medium_font = font.clone();
         medium_font.weight = FontWeight::MEDIUM;
-        let (height, inset, text, padding, outer) = if self.compact {
-            (24., 1., 11., 20., CONTROL_RADIUS)
-        } else if self.squared {
+        let (height, inset, text, padding, outer) = if self.squared {
             (29., 2., 11.5, 20., CONTROL_RADIUS)
         } else {
             (29., 2., 12., 24., 14.5)
@@ -371,6 +362,121 @@ impl RenderOnce for Segmented {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TabStyle {
+    Pills,
+    Text,
+}
+
+#[derive(IntoElement)]
+pub struct TabStrip {
+    id: ElementId,
+    labels: Vec<SharedString>,
+    selected: usize,
+    on_select: SegmentHandler,
+    style: TabStyle,
+}
+
+impl TabStrip {
+    pub fn new(
+        id: impl Into<ElementId>,
+        labels: impl IntoIterator<Item = impl Into<SharedString>>,
+        selected: usize,
+        style: TabStyle,
+        on_select: impl Fn(&usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self { id: id.into(), labels: labels.into_iter().map(Into::into).collect(), selected, on_select: Rc::new(on_select), style }
+    }
+}
+
+impl RenderOnce for TabStrip {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use gpui_kit::component::ActiveTheme;
+        let (ink, muted, secondary, ring, fill, hover, press) = {
+            let theme = cx.theme();
+            (
+                theme.foreground,
+                theme.muted_foreground,
+                secondary_ink(theme),
+                theme.ring,
+                node_background(theme),
+                node_background(theme).blend(control_hover(theme)),
+                node_background(theme).blend(control_press(theme)),
+            )
+        };
+        let count = self.labels.len();
+        let selected = self.selected.min(count.saturating_sub(1));
+        let focus_state = window.use_keyed_state(self.id.clone(), cx, |_, cx| (0..count).map(|_| cx.focus_handle()).collect::<Vec<_>>());
+        let focus = focus_state.update(cx, |handles, cx| {
+            handles.resize_with(count, || cx.focus_handle());
+            handles.iter().enumerate().map(|(i, h)| h.clone().tab_stop(i == selected)).collect::<Vec<_>>()
+        });
+        let style = self.style;
+        h_flex()
+            .id(self.id)
+            .role(Role::TabList)
+            .flex_shrink_0()
+            .gap(px(if style == TabStyle::Pills { 4. } else { 18. }))
+            .children(self.labels.into_iter().enumerate().map(|(index, label)| {
+                let on_click = self.on_select.clone();
+                let on_key = self.on_select.clone();
+                let clicked_focus = focus[index].clone();
+                let key_focus = focus.clone();
+                let current = index == selected;
+                let tab = match style {
+                    TabStyle::Pills => h_flex()
+                        .id(index)
+                        .h(px(23.))
+                        .px(px(9.))
+                        .rounded_full()
+                        .text_size(px(11.5))
+                        .map(|el| {
+                            if current {
+                                el.bg(accent_color()).text_color(gpui_kit::white()).font_weight(FontWeight::SEMIBOLD)
+                            } else {
+                                el.bg(fill).text_color(secondary).font_weight(FontWeight::MEDIUM).hover(move |s| s.bg(hover)).active(move |s| s.bg(press))
+                            }
+                        })
+                        .child(label.clone()),
+                    TabStyle::Text => v_flex()
+                        .id(index)
+                        .items_center()
+                        .gap(px(4.))
+                        .pt(px(6.))
+                        .rounded(px(4.))
+                        .text_size(px(13.))
+                        .whitespace_nowrap()
+                        .map(|el| {
+                            if current {
+                                el.font_weight(FontWeight::SEMIBOLD).text_color(ink)
+                            } else {
+                                el.font_weight(FontWeight::MEDIUM).text_color(muted).hover(move |s| s.text_color(secondary))
+                            }
+                        })
+                        .child(label.clone())
+                        .child(div().w(px(18.)).h(px(2.)).rounded_full().when(current, |el| el.bg(accent_color()))),
+                };
+                tab.role(Role::Tab)
+                    .aria_label(label)
+                    .aria_selected(current)
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .track_focus(&focus[index])
+                    .focus_visible(move |s| s.shadow(focus_halo(ring)))
+                    .on_click(move |_, window, cx| {
+                        window.focus(&clicked_focus, cx);
+                        on_click(&index, window, cx);
+                    })
+                    .on_key_down(move |event, window, cx| {
+                        let Some(next) = tab_key(&event.keystroke.key, index, count, false) else { return };
+                        window.focus(&key_focus[next], cx);
+                        on_key(&next, window, cx);
+                        cx.stop_propagation();
+                    })
+            }))
+    }
+}
+
 pub fn down_color() -> Hsla {
     accent_color()
 }
@@ -419,6 +525,14 @@ pub fn node_background(theme: &Theme) -> Hsla {
     if theme.is_dark() { gpui_kit::white().opacity(0.045) } else { gpui_kit::rgb(0xefeff2).into() }
 }
 
+pub fn inset_background(theme: &Theme) -> Hsla {
+    if theme.is_dark() { gpui_kit::white().opacity(0.04) } else { gpui_kit::rgb(0xf3f3f5).into() }
+}
+
+pub fn quiet_ink(theme: &Theme) -> Hsla {
+    if theme.is_dark() { theme.foreground.opacity(0.6) } else { gpui_kit::rgb(0x6b6d72).into() }
+}
+
 pub fn hairline(theme: &Theme) -> Hsla {
     if theme.is_dark() { gpui_kit::white().opacity(0.07) } else { gpui_kit::black().opacity(0.06) }
 }
@@ -437,9 +551,9 @@ pub fn card_shadow(theme: &Theme) -> Vec<BoxShadow> {
     } else {
         let black = gpui_kit::black();
         vec![
-            BoxShadow::new(px(0.), px(0.5), black.opacity(0.045)).blur_radius(px(1.)),
-            BoxShadow::new(px(0.), px(2.), black.opacity(0.03)).blur_radius(px(6.)),
-            BoxShadow::new(px(0.), px(10.), black.opacity(0.065)).blur_radius(px(26.)).spread_radius(px(-8.)),
+            BoxShadow::new(px(0.), px(0.5), black.opacity(0.05)).blur_radius(px(1.)),
+            BoxShadow::new(px(0.), px(1.), black.opacity(0.035)).blur_radius(px(3.)),
+            BoxShadow::new(px(0.), px(4.), black.opacity(0.04)).blur_radius(px(10.)).spread_radius(px(-4.)),
         ]
     }
 }
@@ -751,6 +865,7 @@ pub struct TactileSwitch {
     checked: bool,
     disabled: bool,
     small: bool,
+    large: bool,
     tab_stop: bool,
     accessibility_label: Option<SharedString>,
     on_click: Option<SwitchCallback>,
@@ -763,6 +878,7 @@ impl TactileSwitch {
             checked: false,
             disabled: false,
             small: false,
+            large: false,
             tab_stop: true,
             accessibility_label: None,
             on_click: None,
@@ -776,6 +892,11 @@ impl TactileSwitch {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub fn large(mut self) -> Self {
+        self.large = true;
         self
     }
 
@@ -820,6 +941,8 @@ impl RenderOnce for TactileSwitch {
 
         let (track_w, track_h, thumb_size) = if self.small {
             (px(28.), px(16.), px(12.))
+        } else if self.large {
+            (px(44.), px(26.), px(22.))
         } else {
             (px(36.), px(20.), px(16.))
         };
@@ -973,65 +1096,6 @@ pub fn count_badge(count: usize, theme: &Theme) -> Div {
 
 pub fn dot(color: Hsla) -> Div {
     div().flex_shrink_0().size(px(8.)).rounded_full().bg(color)
-}
-
-const DOT: f32 = 7.;
-
-pub fn pill(label: impl Into<SharedString>, tone: Option<Hsla>, breathing: bool, theme: &Theme) -> Div {
-    let (fill, border, dot, ink, weight, shadow): (Background, Hsla, Hsla, Hsla, FontWeight, Vec<BoxShadow>) = match tone {
-        Some(tone) => (
-            tint(tone, theme).into(),
-            tone.opacity(if theme.is_dark() { 0.34 } else { 0.28 }),
-            tone,
-            tint_ink(tone, theme),
-            FontWeight::SEMIBOLD,
-            vec![BoxShadow::new(px(0.), px(1.), tone.opacity(0.08)).blur_radius(px(2.))],
-        ),
-        None if theme.is_dark() => (
-            raised_background(theme),
-            control_border(theme),
-            theme.muted_foreground.opacity(0.65),
-            theme.foreground.opacity(0.88),
-            FontWeight::MEDIUM,
-            raised_shadow(theme),
-        ),
-        None => (
-            raised_background(theme),
-            control_border(theme),
-            untested_color(theme),
-            secondary_ink(theme),
-            FontWeight::MEDIUM,
-            raised_shadow(theme),
-        ),
-    };
-    h_flex()
-        .flex_shrink_0()
-        .gap(px(7.))
-        .pl(px(10.))
-        .pr_3()
-        .h(px(29.))
-        .rounded_full()
-        .bg(fill)
-        .border_1()
-        .border_color(border)
-        .shadow(shadow)
-        .text_size(px(12.5))
-        .font_weight(weight)
-        .text_color(ink)
-        .child(
-            div().relative().flex_shrink_0().size(px(DOT)).rounded_full().bg(dot).when(breathing, |el| {
-                el.child(div().absolute().rounded_full().border(px(1.5)).border_color(dot).with_animation(
-                    "breath",
-                    gpui_kit::Animation::new(std::time::Duration::from_millis(1600)).repeat().with_max_fps(15.),
-                    |el, t| {
-                        let size = DOT * (1.2 + 1.6 * (1. - (1. - t).powi(3)));
-                        let offset = (DOT - size) / 2.;
-                        el.left(px(offset)).top(px(offset)).size(px(size)).opacity(0.9 * (1. - t))
-                    },
-                ))
-            }),
-        )
-        .child(label.into())
 }
 
 pub fn tag(text: impl Into<SharedString>, color: Hsla, theme: &Theme) -> Div {

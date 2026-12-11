@@ -24,13 +24,12 @@ pub struct PickerItem {
     pub detail: Option<SharedString>,
     pub apart: bool,
     pub trailing: Option<(SharedString, Option<Hsla>)>,
-    pub meter: Option<(f32, Hsla)>,
 }
 
 impl PickerItem {
     pub fn new(value: impl Into<SharedString>) -> Self {
         let value = value.into();
-        Self { label: value.clone(), value, detail: None, apart: false, trailing: None, meter: None }
+        Self { label: value.clone(), value, detail: None, apart: false, trailing: None }
     }
 
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
@@ -50,11 +49,6 @@ impl PickerItem {
 
     pub fn trailing(mut self, text: impl Into<SharedString>, color: Option<Hsla>) -> Self {
         self.trailing = Some((text.into(), color));
-        self
-    }
-
-    pub fn meter(mut self, fraction: f32, color: Hsla) -> Self {
-        self.meter = Some((fraction, color));
         self
     }
 }
@@ -173,13 +167,6 @@ impl RenderOnce for Picker {
                         .children(item.trailing.map(|(text, color)| {
                             div().flex_shrink_0().text_xs().text_color(color.unwrap_or(theme.muted_foreground)).child(text)
                         }));
-                    let meter = item.meter.map(|(fraction, color)| {
-                        div()
-                            .h(px(4.))
-                            .rounded_full()
-                            .bg(theme.foreground.opacity(0.07))
-                            .child(div().h_full().rounded_full().w(gpui_kit::relative(fraction.clamp(0., 1.))).bg(color))
-                    });
                     let row = v_flex()
                         .id(("pick", i))
                         .role(Role::MenuItemRadio)
@@ -200,7 +187,6 @@ impl RenderOnce for Picker {
                             on_pick(&value, window, cx);
                         })
                         .child(line)
-                        .children(meter)
                         .into_any_element();
                     rule.into_iter().chain([row])
                 });

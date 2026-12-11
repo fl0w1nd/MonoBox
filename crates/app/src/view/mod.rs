@@ -37,16 +37,13 @@ use app_state::core::connections::TopBy;
 use app_state::core::{Ends, Live};
 use app_state::helper::{Connection, Health};
 use app_state::profiles::ProfileId;
-use app_state::events::{Problems, Switch};
-use app_state::proxy_switch::SystemProxyStatus;
 use app_state::launch::Phase;
 use gpui_kit::component::dialog::DialogEntrance;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, ThemeToken, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, AppContext, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render,
-    Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Task, Toggled, Window, div, px,
+    Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use helper_api::proto::CoreState;
 
@@ -57,7 +54,7 @@ use self::preview::{Host, PreviewView};
 use self::proxies::ProxiesView;
 use self::tailscale::TailscaleView;
 use self::tools::ToolsView;
-use self::widgets::{Pressable, pill};
+use self::widgets::Pressable;
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -211,7 +208,6 @@ pub struct MainView {
     preview: Entity<PreviewView>,
     profile_preview: Entity<PreviewView>,
     groups_scroll: ScrollHandle,
-    pub(crate) providers_scroll: ScrollHandle,
     pub(crate) provider: Option<SharedString>,
     pub(crate) lan_address: Option<SharedString>,
     page_scroll: [ScrollHandle; PAGES],
@@ -299,7 +295,7 @@ impl MainView {
         let profile_preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Profiles, cx));
         Self {
             model, page: Page::Overview, top_by: TopBy::Host, connections, logs, proxies, tools, tailscale, network_inputs, about, preview, profile_preview,
-            groups_scroll: ScrollHandle::new(), providers_scroll: ScrollHandle::new(), provider: None, lan_address: None,
+            groups_scroll: ScrollHandle::new(), provider: None, lan_address: None,
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             blank_focus: cx.focus_handle(), page_focus: cx.focus_handle(), nav_focus: Default::default(), mode_focus: Default::default(), profile_rows: Default::default(),
             visible_pages: vec![Page::Overview], page_transition: None,
@@ -757,79 +753,7 @@ impl MainView {
     }
 
     fn page_header(&self, page: Page, m: &Model, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
-        let on = m.system_proxy_on();
-        let proxy_problems = m.events.problems(Switch::SystemProxy);
-        let proxy_tone = match m.system_proxy_status() {
-            _ if proxy_problems.failed() => Some(widgets::bad_color()),
-            _ if !proxy_problems.is_empty() => Some(widgets::fair_color()),
-            SystemProxyStatus::Off => None,
-            SystemProxyStatus::Applied => Some(widgets::good_color()),
-            SystemProxyStatus::Waiting => Some(widgets::fair_color()),
-        };
-        let name = |label: &str, problems: &Problems| -> SharedString {
-            match (problems.note(), problems.detail()) {
-                (Some(note), Some(detail)) => format!("{label} · {note}：{detail}").into(),
-                _ => SharedString::from(label.to_owned()),
-            }
-        };
-        let proxy_name = name("系统代理", &proxy_problems);
-        let detail = proxy_problems.detail();
-        let connected = m.connected();
-        let show_proxy = connected || !proxy_problems.is_empty();
-        let pill_hover = |tone: Option<Hsla>| {
-            let (bg, border) = match tone {
-                Some(t) => (widgets::tint(t, theme).blend(t.opacity(0.06)), t.opacity(if theme.is_dark() { 0.45 } else { 0.38 })),
-                None => (widgets::raised_hover(theme), widgets::control_border_hover(theme)),
-            };
-            let active_bg = bg.blend(theme.foreground.opacity(0.05));
-            (bg, border, active_bg)
-        };
-        let (p_bg, p_border, p_active) = pill_hover(proxy_tone);
-        let model = self.model.clone();
-        let starting = m.launch_stage().is_some_and(|s| matches!(s.phase, Phase::Checking | Phase::Starting));
-        let proxy_waiting = proxy_problems.is_empty() && m.system_proxy_status() == SystemProxyStatus::Waiting;
-        let proxy_pill = pill("系统代理", proxy_tone, starting && proxy_waiting, theme)
-            .id("system-proxy")
-            .aria_label(proxy_name)
-            .when_some(detail, |el, detail| el.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx)))
-            .when(!connected, |el| el.role(Role::Status))
-            .when(connected, |el| {
-                el.role(Role::Switch)
-                    .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                    .pressable(theme)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(p_bg).border_color(p_border))
-                    .active(move |s| s.bg(p_active))
-                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_system_proxy(!on, cx)))
-            });
-
-        let tun_on = m.tun_on();
-        let tun_up = m.running_tun().is_some();
-        let tun_problems = m.events.problems(Switch::Tun);
-        let tun_tone = match (tun_on, tun_up) {
-            _ if tun_problems.failed() => Some(widgets::bad_color()),
-            (false, _) => None,
-            (true, true) => Some(widgets::good_color()),
-            (true, false) => Some(widgets::fair_color()),
-        };
-        let tun_name = name("虚拟网卡", &tun_problems);
-        let tun_detail = tun_problems.detail();
-        let (t_bg, t_border, t_active) = pill_hover(tun_tone);
-        let model = self.model.clone();
-        let tun_pill = pill("虚拟网卡", tun_tone, starting && tun_on && !tun_up && tun_problems.is_empty(), theme)
-            .id("tun")
-            .role(Role::Switch)
-            .aria_label(tun_name)
-            .aria_toggled(if tun_on { Toggled::True } else { Toggled::False })
-            .when_some(tun_detail, |el, detail| el.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx)))
-            .pressable(theme)
-            .cursor_pointer()
-            .hover(move |s| s.bg(t_bg).border_color(t_border))
-            .active(move |s| s.bg(t_active))
-            .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_tun(!tun_on, cx)));
-
-        let overview = page == Page::Overview;
-        let show_dashboard = overview && m.web_dashboard_url().is_some();
+        let show_dashboard = page == Page::Overview && m.web_dashboard_url().is_some();
         let hover = if theme.is_dark() { widgets::control_hover(theme) } else { gpui_kit::black().opacity(0.05) };
         let press = nav_press(theme);
         h_flex()
@@ -854,12 +778,11 @@ impl MainView {
                         .hover(move |s| s.bg(hover))
                         .active(move |s| s.bg(press))
                         .on_click(cx.listener(|this, _, window, cx| this.confirm_web_dashboard(window, cx)))
-                        .child(div().text_color(widgets::icon_ink(theme)).child(Icon::new(AppIcon::Overview).size(px(13.5))))
+                        .child(div().text_color(widgets::icon_ink(theme)).child(Icon::new(AppIcon::WebDashboard).size(px(13.5))))
                         .child("Web 面板")
                         .child(div().text_color(theme.muted_foreground).child(Icon::new(AppIcon::ArrowUpRight).size(px(12.)))),
                 )
             })
-            .when(overview, |el| el.children(connected.then_some(tun_pill)).children(show_proxy.then_some(proxy_pill)))
     }
 
     fn title(&self, page: Page, m: &Model, cx: &gpui_kit::App) -> SharedString {
@@ -974,7 +897,7 @@ impl Render for MainView {
             let active = page == self.page;
             let content = match page {
                 Page::Overview => {
-                    let ui = dashboard::Ui { width: f32::from(content_width), top_by: self.top_by, groups_scroll: &self.groups_scroll, providers_scroll: &self.providers_scroll, provider: self.provider.as_ref(), lan_address: self.lan_address.as_ref(), mode_focus: &self.mode_focus };
+                    let ui = dashboard::Ui { width: f32::from(content_width), top_by: self.top_by, groups_scroll: &self.groups_scroll, provider: self.provider.as_ref(), lan_address: self.lan_address.as_ref(), mode_focus: &self.mode_focus };
                     let content = overview::overview(&self.model, m, ui, &self.preview, theme, window, cx);
                     if m.connected() && !m.runtime.sampled {
                         v_flex().h_full().min_h_0().pb(px(PAGE_PADDING)).child(content).into_any_element()

@@ -1,47 +1,55 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::core::{Grade, Item, Snapshot, Traffic};
-use crate::subscription::{Standing, SubscriptionInfo};
+use crate::core::{Item, Snapshot, Traffic};
 use crate::format;
 use crate::paths::InterfaceAddress;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Card { Upload, Download, Groups, Lan, System, Mode, Profile, Top }
+pub enum Card { Upload, Download, Groups, Lan, System, Profile, Top }
 
-pub const GAP: f32 = 16.0;
+pub const GAP: f32 = 14.0;
+pub const WIDE: f32 = 780.0;
+pub const STACKED_GROUPS: f32 = 102.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub height: f32,
-    pub cards: Vec<(Card, f32)>,
+    pub columns: Vec<(Vec<Card>, f32)>,
 }
 
 impl Row {
     pub fn widths(&self, width: f32) -> Vec<f32> {
-        let shares: f32 = self.cards.iter().map(|(_, share)| share).sum();
-        let space = (width - GAP * self.cards.len().saturating_sub(1) as f32).max(0.0);
-        self.cards.iter().map(|(_, share)| space * share / shares).collect()
+        let shares: f32 = self.columns.iter().map(|(_, share)| share).sum();
+        let space = (width - GAP * self.columns.len().saturating_sub(1) as f32).max(0.0);
+        self.columns.iter().map(|(_, share)| space * share / shares).collect()
     }
 }
 
-pub fn rows(snapshot: &Snapshot, traffic: Option<&Traffic>, profile: bool) -> Vec<Row> {
-    let row = |height: f32, cards: &[(Card, f32)]| Row {
+pub fn rows(snapshot: &Snapshot, traffic: Option<&Traffic>, profile: bool, width: f32) -> Vec<Row> {
+    let wide = width >= WIDE;
+    let stacked = !wide && !snapshot.groups.is_empty();
+    let row = |height: f32, columns: &[(&[Card], f32)]| Row {
         height,
-        cards: cards.iter().copied().filter(|(card, _)| available(*card, snapshot, traffic.is_some(), profile)).collect(),
+        columns: columns
+            .iter()
+            .map(|&(cards, share)| (cards.iter().copied().filter(|&card| available(card, snapshot, traffic.is_some(), profile)).collect::<Vec<_>>(), share))
+            .filter(|(cards, _)| !cards.is_empty())
+            .collect(),
     };
+    let groups: &[Card] = if wide { &[Card::Groups] } else { &[] };
+    let side: &[Card] = if stacked { &[Card::Groups, Card::Top] } else { &[Card::Top] };
     [
-        row(192.0, &[(Card::Upload, 1.0), (Card::Download, 1.0), (Card::Groups, 1.0)]),
-        row(132.0, &[(Card::Lan, 1.0), (Card::System, 1.0), (Card::Mode, 1.0)]),
-        row(312.0, &[(Card::Profile, 1.0), (Card::Top, 1.0)]),
+        row(if wide { 184.0 } else { 168.0 }, &[(&[Card::Upload], 1.0), (&[Card::Download], 1.0), (groups, 1.05)]),
+        row(114.0, &[(&[Card::Lan], 1.15), (&[Card::System], 1.0)]),
+        row(if stacked { 288.0 } else { 276.0 }, &[(&[Card::Profile], 1.15), (side, 1.0)]),
     ]
     .into_iter()
-    .filter(|row| !row.cards.is_empty())
+    .filter(|row| !row.columns.is_empty())
     .collect()
 }
 
 fn available(card: Card, snapshot: &Snapshot, traffic: bool, profile: bool) -> bool {
     match card {
-        Card::Mode => snapshot.modes.is_some(),
         Card::Groups => !snapshot.groups.is_empty(),
         Card::Profile => profile,
         Card::Upload | Card::Download => traffic,
@@ -63,47 +71,6 @@ pub fn fit(space: f32, row: f32, gap: f32) -> (usize, f32) {
     (count, height)
 }
 
-pub fn delay_counts<'a>(nodes: impl IntoIterator<Item = &'a Item>) -> [usize; 4] {
-    let mut delay_bucket_counts = [0usize; 4];
-    for node in nodes {
-        delay_bucket_counts[match node.delay.map(Grade::of_delay) {
-            Some(Grade::Good) => 0,
-            Some(Grade::Fair) => 1,
-            Some(Grade::Bad) => 2,
-            None => 3,
-        }] += 1;
-    }
-    delay_bucket_counts
-}
-
-pub fn ordered_nodes<'a>(nodes: impl IntoIterator<Item = &'a Item>) -> Vec<&'a Item> {
-    let mut indexed: Vec<(usize, &'a Item)> = nodes.into_iter().enumerate().collect();
-    if indexed.iter().any(|(_, n)| n.delay.is_some()) {
-        indexed.sort_by_key(|&(ix, n)| (n.delay.is_none(), n.delay.unwrap_or(u32::MAX), ix));
-    }
-    indexed.into_iter().map(|(_, n)| n).collect()
-}
-
-fn is_prefix_separator(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '/' | '-' | '_' | ':' | '|' | '·')
-}
-
-pub fn split_prefix(source: &str, tag: &str) -> Option<usize> {
-    if source.is_empty() {
-        return None;
-    }
-    let rest = tag.strip_prefix(source)?;
-    let first = rest.chars().next()?;
-    if !is_prefix_separator(first) {
-        return None;
-    }
-    let trimmed = rest.trim_start_matches(is_prefix_separator);
-    if trimmed.is_empty() {
-        return None;
-    }
-    Some(tag.len() - trimmed.len())
-}
-
 pub fn protocol_summary<'a>(nodes: impl IntoIterator<Item = &'a Item>) -> String {
     let kinds: BTreeSet<&str> = nodes.into_iter().map(|n| n.kind.as_str()).collect();
     match kinds.len() {
@@ -113,170 +80,76 @@ pub fn protocol_summary<'a>(nodes: impl IntoIterator<Item = &'a Item>) -> String
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum SourceFact {
-    Quota {
-        used_percent: u32,
-        value: String,
-        fraction: f32,
-        standing: Standing,
-    },
-    UsedTraffic {
-        value: String,
-    },
-    Expiry {
-        date: String,
-        value: String,
-        standing: Standing,
-    },
-    Scale {
-        protocol_note: String,
-        lowest_note: Option<u32>,
-        count: usize,
-    },
-    Delay {
-        label: &'static str,
-        reachable: Option<(usize, usize)>,
-        untested_note: bool,
-        lowest: Option<u32>,
-    },
-}
+pub const OTHER_PROTOCOLS: &str = "其他";
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct SourceSummary {
-    pub facts: [SourceFact; 2],
-    pub spectrum_count: Option<usize>,
-    pub spectrum_lowest: Option<u32>,
-    pub delay_bucket_counts: [usize; 4],
-}
-
-pub fn summarize_source(subscription: Option<&SubscriptionInfo>, nodes: &[&Item], now_ms: i64) -> SourceSummary {
-    let total_nodes = nodes.len();
-    let delay_bucket_counts = delay_counts(nodes.iter().copied());
-    let lowest = nodes.iter().filter_map(|n| n.delay).min();
-    let reachable = total_nodes - delay_bucket_counts[3];
-    let protocols = protocol_summary(nodes.iter().copied());
-
-    let traffic = subscription.and_then(|sub| {
-        if let Some(fraction) = sub.fraction() {
-            Some(SourceFact::Quota {
-                used_percent: (fraction * 100.0).round() as u32,
-                value: format::quota(sub.used(), sub.quota_bytes),
-                fraction,
-                standing: sub.traffic_standing(),
-            })
-        } else if sub.used() > 0 {
-            Some(SourceFact::UsedTraffic { value: format::bytes(sub.used()) })
-        } else {
-            None
-        }
-    });
-
-    let expiry = subscription.and_then(|sub| {
-        let at = sub.expire_time_ms?;
-        Some(SourceFact::Expiry {
-            date: format::date(at),
-            value: format::remaining(now_ms, at),
-            standing: sub.expiry_standing(now_ms),
-        })
-    });
-
-    let scale_with_delay = || SourceFact::Scale {
-        protocol_note: if lowest.is_none() && total_nodes > 1 { protocols.clone() } else { String::new() },
-        lowest_note: lowest,
-        count: total_nodes,
-    };
-
-    match (traffic, expiry) {
-        (Some(t), Some(e)) => SourceSummary {
-            facts: [t, e],
-            spectrum_count: Some(total_nodes),
-            spectrum_lowest: lowest,
-            delay_bucket_counts,
-        },
-        (Some(t), None) => SourceSummary {
-            facts: [t, scale_with_delay()],
-            spectrum_count: None,
-            spectrum_lowest: None,
-            delay_bucket_counts,
-        },
-        (None, Some(e)) => SourceSummary {
-            facts: [scale_with_delay(), e],
-            spectrum_count: None,
-            spectrum_lowest: None,
-            delay_bucket_counts,
-        },
-        (None, None) => {
-            let scale = SourceFact::Scale {
-                protocol_note: if total_nodes > 1 { protocols } else { String::new() },
-                lowest_note: None,
-                count: total_nodes,
-            };
-            let delay = if total_nodes == 1 {
-                SourceFact::Delay {
-                    label: "当前延迟",
-                    reachable: None,
-                    untested_note: lowest.is_none(),
-                    lowest,
-                }
-            } else {
-                SourceFact::Delay {
-                    label: "最低延迟",
-                    reachable: lowest.is_some().then_some((reachable, total_nodes)),
-                    untested_note: lowest.is_none() && total_nodes > 0,
-                    lowest,
-                }
-            };
-            SourceSummary {
-                facts: [scale, delay],
-                spectrum_count: None,
-                spectrum_lowest: None,
-                delay_bucket_counts,
-            }
-        }
+pub fn protocol_counts<'a>(nodes: impl IntoIterator<Item = &'a Item>) -> Vec<(String, usize)> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for node in nodes {
+        *counts.entry(format::outbound_kind(&node.kind)).or_default() += 1;
     }
+    let mut counts: Vec<(String, usize)> = counts.into_iter().collect();
+    counts.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    if counts.len() > 4 {
+        let rest = counts.split_off(3).into_iter().map(|(_, n)| n).sum();
+        counts.push((OTHER_PROTOCOLS.into(), rest));
+    }
+    counts
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Card::*, *};
 
-    fn cards(row: &Row) -> Vec<Card> {
-        row.cards.iter().map(|(card, _)| *card).collect()
+    fn columns(row: &Row) -> Vec<Vec<Card>> {
+        row.columns.iter().map(|(cards, _)| cards.clone()).collect()
     }
 
-    fn node(tag: &str, kind: &str, delay: Option<u32>) -> Item {
-        Item { tag: tag.into(), kind: kind.into(), delay }
+    fn node(tag: &str, kind: &str) -> Item {
+        Item { tag: tag.into(), kind: kind.into(), delay: None }
+    }
+
+    fn with_groups() -> Snapshot {
+        use crate::core::Group;
+        Snapshot {
+            groups: vec![Group { tag: "proxy".into(), kind: "selector".into(), selectable: true, selected: "node".into(), items: Vec::new() }],
+            outbounds: vec![node("node", "vless")],
+            ..Default::default()
+        }
     }
 
     #[test]
-    fn every_card_in_its_preset_row() {
-        use crate::core::{Group, Modes};
-        let snapshot = Snapshot {
-            modes: Some(Modes { list: vec!["rule".into()], current: "rule".into() }),
-            groups: vec![Group { tag: "proxy".into(), kind: "selector".into(), selectable: true, selected: "node".into(), items: Vec::new() }],
-            outbounds: vec![Item { tag: "node".into(), kind: "vless".into(), delay: None }],
-            ..Default::default()
-        };
-        let rows = rows(&snapshot, Some(&Traffic::default()), true);
-        assert_eq!(rows.iter().map(cards).collect::<Vec<_>>(), [
-            vec![Upload, Download, Groups],
-            vec![Lan, System, Mode],
-            vec![Profile, Top],
+    fn a_wide_dashboard_puts_groups_beside_the_rates() {
+        let rows = rows(&with_groups(), Some(&Traffic::default()), true, 900.0);
+        assert_eq!(rows.iter().map(columns).collect::<Vec<_>>(), [
+            vec![vec![Upload], vec![Download], vec![Groups]],
+            vec![vec![Lan], vec![System]],
+            vec![vec![Profile], vec![Top]],
         ]);
-        assert_eq!(rows.iter().map(|r| r.height).collect::<Vec<_>>(), [192.0, 132.0, 312.0]);
-        let thirds = rows[1].widths(824.0);
-        assert_eq!(rows[0].widths(824.0), thirds);
-        assert!(thirds.iter().all(|w| (w - thirds[0]).abs() < 0.01));
-        assert!((thirds.iter().sum::<f32>() + 2.0 * GAP - 824.0).abs() < 0.01);
+        assert_eq!(rows.iter().map(|r| r.height).collect::<Vec<_>>(), [184.0, 114.0, 276.0]);
+        let widths = rows[0].widths(900.0);
+        assert!((widths[2] / widths[0] - 1.05).abs() < 0.001);
+        assert!((widths.iter().sum::<f32>() + 2.0 * GAP - 900.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_narrow_dashboard_stacks_groups_over_the_ranking() {
+        let rows = rows(&with_groups(), Some(&Traffic::default()), true, WIDE - 1.0);
+        assert_eq!(rows.iter().map(columns).collect::<Vec<_>>(), [
+            vec![vec![Upload], vec![Download]],
+            vec![vec![Lan], vec![System]],
+            vec![vec![Profile], vec![Groups, Top]],
+        ]);
+        assert_eq!(rows.iter().map(|r| r.height).collect::<Vec<_>>(), [168.0, 114.0, 288.0]);
     }
 
     #[test]
     fn a_card_without_data_leaves_its_row_to_the_others() {
-        let rows = rows(&Snapshot::default(), None, false);
-        assert_eq!(rows.iter().map(cards).collect::<Vec<_>>(), [vec![Lan, System], vec![Top]]);
-        assert_eq!(rows[0].widths(824.0), [404.0, 404.0]);
-        assert_eq!(rows[1].widths(824.0), [824.0]);
+        let rows = rows(&Snapshot::default(), None, false, 900.0);
+        assert_eq!(rows.iter().map(columns).collect::<Vec<_>>(), [vec![vec![Lan], vec![System]], vec![vec![Top]]]);
+        assert_eq!(rows[1].widths(900.0), [900.0]);
+        let rates = super::rows(&Snapshot::default(), Some(&Traffic::default()), true, 900.0);
+        assert_eq!(rates[0].widths(900.0), [443.0, 443.0]);
+        assert_eq!(rates[2].height, 276.0);
     }
 
     #[test]
@@ -308,92 +181,28 @@ mod tests {
     }
 
     #[test]
-    fn delay_counts_and_ordering_keep_ties_and_untested_last() {
-        let items = [
-            node("a", "socks", None),
-            node("b", "socks", Some(850)),
-            node("c", "socks", Some(42)),
-            node("d", "socks", Some(42)),
-            node("e", "socks", Some(1600)),
-        ];
-        assert_eq!(delay_counts(&items), [2, 1, 1, 1]);
-        let tags: Vec<&str> = ordered_nodes(&items).into_iter().map(|n| n.tag.as_str()).collect();
-        assert_eq!(tags, ["c", "d", "b", "e", "a"]);
-
-        let untested = [node("first", "socks", None), node("second", "socks", None)];
-        let tags: Vec<&str> = ordered_nodes(&untested).into_iter().map(|n| n.tag.as_str()).collect();
-        assert_eq!(tags, ["first", "second"]);
-    }
-
-    #[test]
-    fn split_prefix_matches_source_name_only_before_a_delimiter_and_suffix() {
-        let tag = "substore-test/香港 01";
-        let end = split_prefix("substore-test", tag).unwrap();
-        assert_eq!((&tag[..end], &tag[end..]), ("substore-test/", "香港 01"));
-
-        let spaced = "TAG · 日本 02";
-        let end = split_prefix("TAG", spaced).unwrap();
-        assert_eq!((&spaced[..end], &spaced[end..]), ("TAG · ", "日本 02"));
-
-        assert_eq!(split_prefix("", tag), None);
-        assert_eq!(split_prefix("substore-test", "substore-test"), None);
-        assert_eq!(split_prefix("substore-test", "substore-test/"), None);
-        assert_eq!(split_prefix("substore", "substore2/香港 01"), None);
-        assert_eq!(split_prefix("other", tag), None);
-    }
-
-    #[test]
     fn protocol_summary_names_one_kind_or_counts_distinct_kinds() {
         assert_eq!(protocol_summary(&[] as &[Item]), "");
-        assert_eq!(protocol_summary(&[node("a", "socks", None), node("b", "socks", Some(20))]), "SOCKS");
-        assert_eq!(protocol_summary(&[node("a", "vless", None), node("b", "hysteria2", None), node("c", "vless", None)]), "2 种协议");
+        assert_eq!(protocol_summary(&[node("a", "socks"), node("b", "socks")]), "SOCKS");
+        assert_eq!(protocol_summary(&[node("a", "vless"), node("b", "hysteria2"), node("c", "vless")]), "2 种协议");
     }
 
     #[test]
-    fn summarize_source_fills_both_tiles_across_all_subscription_shapes() {
-        const DAY: i64 = 86_400_000;
-        let items = [node("hk", "socks", Some(34)), node("sg", "socks", None)];
-        let refs: Vec<&Item> = items.iter().collect();
+    fn protocol_counts_rank_kinds_by_count_and_fold_the_tail() {
+        assert_eq!(protocol_counts(&[] as &[Item]), []);
+        let few = [node("a", "vless"), node("b", "shadowsocks"), node("c", "vless")];
+        assert_eq!(protocol_counts(&few), [("VLESS".to_owned(), 2), ("Shadowsocks".to_owned(), 1)]);
 
-        let none = summarize_source(None, &refs, 0);
-        assert_eq!(none.spectrum_count, None);
-        assert_eq!(none.spectrum_lowest, None);
-        assert_eq!(none.delay_bucket_counts, [1, 0, 0, 1]);
-        assert_eq!(none.facts, [
-            SourceFact::Scale { protocol_note: "SOCKS".into(), lowest_note: None, count: 2 },
-            SourceFact::Delay { label: "最低延迟", reachable: Some((1, 2)), untested_note: false, lowest: Some(34) },
-        ]);
+        let kinds = ["vless", "vless", "vless", "trojan", "trojan", "hysteria2", "socks", "http"];
+        let many: Vec<Item> = kinds.iter().enumerate().map(|(i, kind)| node(&i.to_string(), kind)).collect();
+        let counts = protocol_counts(&many);
+        assert_eq!(counts.len(), 4);
+        assert_eq!(counts[..2], [("VLESS".to_owned(), 3), ("Trojan".to_owned(), 2)]);
+        assert_eq!(counts[3], (OTHER_PROTOCOLS.to_owned(), 2));
+        assert_eq!(counts.iter().map(|(_, n)| n).sum::<usize>(), many.len());
 
-        let single_summary = summarize_source(None, &[&items[0]], 0);
-        assert_eq!(single_summary.facts, [
-            SourceFact::Scale { protocol_note: String::new(), lowest_note: None, count: 1 },
-            SourceFact::Delay { label: "当前延迟", reachable: None, untested_note: false, lowest: Some(34) },
-        ]);
-
-        let traffic_only = SubscriptionInfo { upload: 90, download: 100, quota_bytes: 200, expire_time_ms: None };
-        let partial = summarize_source(Some(&traffic_only), &refs, 0);
-        assert_eq!(partial.spectrum_count, None);
-        assert_eq!(partial.facts[0], SourceFact::Quota {
-            used_percent: 95,
-            value: "190 / 200 B".into(),
-            fraction: 0.95,
-            standing: Standing::Low,
-        });
-        assert_eq!(partial.facts[1], SourceFact::Scale {
-            protocol_note: String::new(),
-            lowest_note: Some(34),
-            count: 2,
-        });
-
-        let uncapped = SubscriptionInfo { upload: 512, download: 512, quota_bytes: 0, expire_time_ms: None };
-        let used = summarize_source(Some(&uncapped), &refs, 0);
-        assert_eq!(used.facts[0], SourceFact::UsedTraffic { value: "1.00 KB".into() });
-
-        let full_sub = SubscriptionInfo { upload: 20, download: 30, quota_bytes: 100, expire_time_ms: Some(10 * DAY) };
-        let full = summarize_source(Some(&full_sub), &refs, 0);
-        assert_eq!(full.spectrum_count, Some(2));
-        assert_eq!(full.spectrum_lowest, Some(34));
-        assert!(matches!(full.facts[0], SourceFact::Quota { used_percent: 50, standing: Standing::Fine, .. }));
-        assert!(matches!(full.facts[1], SourceFact::Expiry { ref value, standing: Standing::Fine, .. } if value == "剩余 10 天"));
+        let four = [node("a", "vless"), node("b", "trojan"), node("c", "socks"), node("d", "http")];
+        assert_eq!(protocol_counts(&four).len(), 4);
+        assert!(protocol_counts(&four).iter().all(|(name, _)| name != OTHER_PROTOCOLS));
     }
 }

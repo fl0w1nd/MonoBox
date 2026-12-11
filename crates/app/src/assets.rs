@@ -107,6 +107,8 @@ app_icons! {
     ArrowUpRight => "arrow-up-right",
     Github => "github",
     Bell => "bell",
+    Shield => "shield",
+    WebDashboard => "squares-four",
     Tools => "tools",
     ToolsActive => "tools-active",
     Tailscale => "tailscale",
