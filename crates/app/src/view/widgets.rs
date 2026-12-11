@@ -384,6 +384,7 @@ pub struct TabStrip {
     on_select: SegmentHandler,
     style: TabStyle,
     scroll: Option<ScrollHandle>,
+    marked: Vec<bool>,
 }
 
 impl TabStrip {
@@ -394,11 +395,16 @@ impl TabStrip {
         style: TabStyle,
         on_select: impl Fn(&usize, &mut Window, &mut App) + 'static,
     ) -> Self {
-        Self { id: id.into(), labels: labels.into_iter().map(Into::into).collect(), selected, on_select: Rc::new(on_select), style, scroll: None }
+        Self { id: id.into(), labels: labels.into_iter().map(Into::into).collect(), selected, on_select: Rc::new(on_select), style, scroll: None, marked: Vec::new() }
     }
 
     pub fn scroll(mut self, scroll: &ScrollHandle) -> Self {
         self.scroll = Some(scroll.clone());
+        self
+    }
+
+    pub fn marked(mut self, marked: impl IntoIterator<Item = bool>) -> Self {
+        self.marked = marked.into_iter().collect();
         self
     }
 }
@@ -445,6 +451,10 @@ impl RenderOnce for TabStrip {
                 let clicked_focus = focus[index].clone();
                 let key_focus = focus.clone();
                 let current = index == selected;
+                let text = h_flex()
+                    .gap(px(5.))
+                    .child(label.clone())
+                    .when(self.marked.get(index).copied().unwrap_or(false), |el| el.child(div().flex_shrink_0().size(px(5.)).rounded_full().bg(bad_color())));
                 let tab = match style {
                     TabStyle::Pills => h_flex()
                         .id(index)
@@ -459,7 +469,7 @@ impl RenderOnce for TabStrip {
                                 el.bg(fill).text_color(secondary).font_weight(FontWeight::MEDIUM).hover(move |s| s.bg(hover)).active(move |s| s.bg(press))
                             }
                         })
-                        .child(label.clone()),
+                        .child(text),
                     TabStyle::Text => v_flex()
                         .id(index)
                         .items_center()
@@ -475,7 +485,7 @@ impl RenderOnce for TabStrip {
                                 el.font_weight(FontWeight::MEDIUM).text_color(muted).hover(move |s| s.text_color(secondary))
                             }
                         })
-                        .child(label.clone())
+                        .child(text)
                         .child(div().w(px(18.)).h(px(2.)).rounded_full().when(current, |el| el.bg(accent_color()))),
                 };
                 tab.role(Role::Tab)

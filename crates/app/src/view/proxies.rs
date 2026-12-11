@@ -35,7 +35,7 @@ const CARD_MIN_WIDTH: f32 = 172.;
 const CARD_GAP: f32 = 10.;
 const NODE_HEIGHT: f32 = 58.;
 
-const ORDERS: [(GroupOrder, &str); 2] = [(GroupOrder::Default, "默认"), (GroupOrder::Delay, "延迟")];
+pub(super) const ORDERS: [(GroupOrder, &str); 2] = [(GroupOrder::Default, "默认"), (GroupOrder::Delay, "延迟")];
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("secondary-f", FocusSearch, Some(PAGE_CONTEXT))]);
@@ -53,7 +53,7 @@ fn delay_ink(ms: u32, theme: &Theme) -> Hsla {
     if theme.is_dark() { delay_color(ms) } else { tint_ink(delay_color(ms), theme) }
 }
 
-fn delay_text(ms: Option<u32>, theme: &Theme) -> Div {
+pub(super) fn delay_text(ms: Option<u32>, theme: &Theme) -> Div {
     let el = div().flex_shrink_0().text_size(px(11.5)).font_features(tabular());
     match ms {
         Some(ms) => el.font_weight(FontWeight::SEMIBOLD).text_color(delay_ink(ms, theme)).child(format::delay(ms)),
@@ -61,12 +61,12 @@ fn delay_text(ms: Option<u32>, theme: &Theme) -> Div {
     }
 }
 
-fn search_field(state: &Entity<InputState>, cx: &App) -> Input {
+pub(super) fn search_field(state: &Entity<InputState>, cx: &App) -> Input {
     let theme = cx.theme();
     text_input(state, cx).cleanable(true).prefix(Icon::new(AppIcon::Search).size(px(13.5)).text_color(theme.muted_foreground))
 }
 
-fn test_button(id: &'static str, label: &'static str, aria: SharedString, busy: bool, filled: bool, theme: &Theme) -> Stateful<Div> {
+pub(super) fn test_button(id: &'static str, label: &'static str, aria: SharedString, busy: bool, filled: bool, theme: &Theme) -> Stateful<Div> {
     let fill = inset_background(theme);
     let (hover, press) = if filled {
         (fill.blend(control_hover(theme)), fill.blend(control_press(theme)))

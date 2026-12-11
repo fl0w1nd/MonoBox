@@ -12,6 +12,7 @@ mod logs;
 mod network;
 mod overview;
 mod profile_dialogs;
+mod profile_drawer;
 mod runtime_dialog;
 mod service_status;
 mod profiles;

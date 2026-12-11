@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use app_state::core::connections::TopBy;
-use app_state::core::{Group, Item, Modes, Provider, Rate, SessionId};
+use app_state::core::{Group, Item, Modes, Provider, Rate, SessionId, Snapshot};
 use app_state::dashboard::{self, Card, GAP, STACKED_GROUPS, WIDE};
 use app_state::events::{Problems, Switch};
 use app_state::profiles::{FileMetadata, Profile};
@@ -500,13 +500,14 @@ pub(super) fn standing_ink(standing: Standing, theme: &Theme) -> Option<Hsla> {
     }
 }
 
-fn open_page(id: &'static str, label: &'static str, page: super::Page, cx: &Context<MainView>) -> Button {
-    quiet_button(id, cx)
-        .accessibility_label(label)
+fn open_profile_drawer(model: &Entity<Model>, picked: Option<&SharedString>, cx: &Context<MainView>) -> Button {
+    let (model, picked) = (model.clone(), picked.cloned());
+    quiet_button("open-profile-drawer", cx)
+        .accessibility_label("配置详情")
         .xsmall()
         .mr(px(-4.))
         .icon(Icon::new(AppIcon::CaretRight))
-        .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
+        .on_click(move |_, window, cx| super::profile_drawer::open(model.clone(), picked.clone(), window, cx))
 }
 
 fn open_groups(model: &Entity<Model>, session: Option<SessionId>, cx: &Context<MainView>) -> Button {
@@ -846,7 +847,7 @@ fn system_card(core: Option<u64>, app: Option<u64>, wide: bool, theme: &Theme) -
         )
 }
 
-fn failure_strip(id: &'static str, title: impl Into<SharedString>, error: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
+pub(super) fn failure_strip(id: &'static str, title: impl Into<SharedString>, error: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
     let (ink, quiet) = red_ink(theme);
     let (title, error): (SharedString, SharedString) = (title.into(), error.into());
     tile(theme)
@@ -868,24 +869,46 @@ fn failure_strip(id: &'static str, title: impl Into<SharedString>, error: impl I
         .child(div().flex_1().min_w_0().text_size(px(11.)).text_color(quiet).truncate().child(error))
 }
 
-fn placeholder(text: &'static str, theme: &Theme) -> Div {
+pub(super) fn placeholder(text: &'static str, theme: &Theme) -> Div {
     div().flex_1().min_h_0().flex().items_center().justify_center().text_xs().text_color(theme.muted_foreground).child(text)
 }
 
-enum Source<'a> {
+pub(super) enum Source<'a> {
     Provider(&'a Provider),
     Static(Vec<&'a Item>),
 }
 
+pub(super) fn sources(runtime: &Snapshot) -> Vec<Source<'_>> {
+    let statics = runtime.static_nodes();
+    let mut sources: Vec<Source> = runtime.providers.iter().map(Source::Provider).collect();
+    if !statics.is_empty() || sources.is_empty() {
+        sources.push(Source::Static(statics));
+    }
+    sources
+}
+
+pub(super) fn picked_source(sources: &[Source], picked: Option<&SharedString>, own: Option<&SubscriptionInfo>) -> usize {
+    let metered = |source: &Source| {
+        let subscription = match source {
+            Source::Provider(p) => p.subscription.as_ref(),
+            Source::Static(_) => own,
+        };
+        subscription.is_some_and(has_traffic)
+    };
+    picked
+        .and_then(|v| sources.iter().position(|s| s.value() == *v))
+        .unwrap_or_else(|| sources.iter().position(metered).unwrap_or(0))
+}
+
 impl Source<'_> {
-    fn value(&self) -> SharedString {
+    pub(super) fn value(&self) -> SharedString {
         match self {
             Source::Provider(p) => p.tag.clone().into(),
             Source::Static(_) => STATIC.into(),
         }
     }
 
-    fn label(&self) -> SharedString {
+    pub(super) fn label(&self) -> SharedString {
         match self {
             Source::Provider(p) => p.tag.clone().into(),
             Source::Static(_) => STATIC_NAME.into(),
@@ -893,13 +916,13 @@ impl Source<'_> {
     }
 }
 
-enum Freshness {
+pub(super) enum Freshness {
     Remote { updating: bool, at: Option<i64> },
     Local(Option<FileMetadata>),
 }
 
 impl Freshness {
-    fn status(&self, now: i64, theme: &Theme) -> Option<Div> {
+    pub(super) fn status(&self, now: i64, theme: &Theme) -> Option<Div> {
         let quiet = |text: String| div().flex_shrink_0().text_size(px(12.)).text_color(theme.muted_foreground).child(text);
         match self {
             Freshness::Remote { updating: true, .. } => {
@@ -944,7 +967,7 @@ fn profile_card(
         .child(div().min_w_0().text_size(px(14.5)).font_weight(HEADING_WEIGHT).text_color(heading_ink(theme)).truncate().child(profile.name.clone()))
         .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme.muted_foreground).child(format!("{}配置", format::profile_kind(profile))))
         .child(div().flex_1())
-        .child(open_page("open-profiles", "打开配置", super::Page::Profiles, cx));
+        .child(open_profile_drawer(model, picked, cx));
     let card = card(theme).id("profile-card").role(Role::Group).aria_label("配置").p(px(PAD)).gap(px(HEADER_GAP)).child(header);
     if m.core_state() != Some(CoreState::Running) {
         let (state, _) = app_state::helper::status_line(&m.connection);
@@ -957,22 +980,9 @@ fn profile_card(
         .error(id)
         .filter(|_| !updating)
         .map(|error| failure_strip("dashboard-profile-failure", format!("配置更新失败 · {}", format::hour_minute(error.at)), error.error.text(), theme));
-    let statics = m.runtime.static_nodes();
-    let mut sources: Vec<Source> = m.runtime.providers.iter().map(Source::Provider).collect();
-    if !statics.is_empty() || sources.is_empty() {
-        sources.push(Source::Static(statics));
-    }
+    let sources = sources(&m.runtime);
     let own = remote.and_then(|r| r.subscription.as_ref());
-    let metered = |source: &Source| {
-        let subscription = match source {
-            Source::Provider(p) => p.subscription.as_ref(),
-            Source::Static(_) => own,
-        };
-        subscription.is_some_and(has_traffic)
-    };
-    let index = picked
-        .and_then(|v| sources.iter().position(|s| s.value() == *v))
-        .unwrap_or_else(|| sources.iter().position(metered).unwrap_or(0));
+    let index = picked_source(&sources, picked, own);
     let values: Vec<SharedString> = sources.iter().map(Source::value).collect();
     let tabs = TabStrip::new(
         "dashboard-sources",
@@ -1134,7 +1144,7 @@ fn traffic_view(sub: &SubscriptionInfo, nodes: usize, freshness: &Freshness, inn
         .when(!compact, |el| el.child(footer(format!("{nodes} 个节点"), freshness, now, theme)))
 }
 
-fn has_traffic(sub: &SubscriptionInfo) -> bool {
+pub(super) fn has_traffic(sub: &SubscriptionInfo) -> bool {
     sub.quota_bytes > 0 || sub.used() > 0
 }
 
@@ -1161,7 +1171,7 @@ fn expiry_row(sub: &SubscriptionInfo, now: i64, theme: &Theme) -> Option<Div> {
     })
 }
 
-fn protocol_shades(theme: &Theme) -> [Hsla; LEGEND_COLUMNS] {
+pub(super) fn protocol_shades(theme: &Theme) -> [Hsla; LEGEND_COLUMNS] {
     if theme.is_dark() { PROTOCOL_DARK_ALPHAS.map(|alpha| accent_color().opacity(alpha)) } else { PROTOCOL_SHADES.map(|hex| gpui_kit::rgb(hex).into()) }
 }
 

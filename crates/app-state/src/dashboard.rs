@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::core::{Item, Snapshot, Traffic};
+use crate::core::groups::GroupOrder;
+use crate::core::{Grade, Item, Snapshot, Traffic};
 use crate::format;
 use crate::paths::InterfaceAddress;
 
@@ -108,6 +109,67 @@ pub fn protocol_counts<'a>(nodes: impl IntoIterator<Item = &'a Item>) -> Vec<(St
     counts
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DelaySpread {
+    pub good: usize,
+    pub fair: usize,
+    pub bad: usize,
+    pub missing: usize,
+    pub median: Option<u32>,
+}
+
+impl DelaySpread {
+    pub fn measured(&self) -> usize {
+        self.good + self.fair + self.bad
+    }
+}
+
+pub fn delay_spread<'a>(nodes: impl IntoIterator<Item = &'a Item>) -> DelaySpread {
+    let mut spread = DelaySpread::default();
+    let mut delays = Vec::new();
+    for node in nodes {
+        match node.delay {
+            Some(ms) => {
+                delays.push(ms);
+                match Grade::of_delay(ms) {
+                    Grade::Good => spread.good += 1,
+                    Grade::Fair => spread.fair += 1,
+                    Grade::Bad => spread.bad += 1,
+                }
+            }
+            None => spread.missing += 1,
+        }
+    }
+    delays.sort_unstable();
+    spread.median = delays.get(delays.len().saturating_sub(1) / 2).copied();
+    spread
+}
+
+pub fn filter_nodes<'a>(nodes: &[&'a Item], query: &str, order: GroupOrder) -> Vec<&'a Item> {
+    let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let mut kept: Vec<&'a Item> = nodes
+        .iter()
+        .copied()
+        .filter(|node| {
+            let tag = node.tag.to_lowercase();
+            let kind = node.kind.to_lowercase();
+            let shown_kind = format::outbound_kind(&node.kind).to_lowercase();
+            terms.iter().all(|term| tag.contains(term) || kind.contains(term) || shown_kind.contains(term))
+        })
+        .collect();
+    if order == GroupOrder::Delay {
+        kept.sort_by_key(|node| (node.delay.is_none(), node.delay.unwrap_or(u32::MAX)));
+    }
+    kept
+}
+
+pub fn source_test_key(provider: Option<&str>) -> String {
+    match provider {
+        Some(tag) => format!("\u{0}provider:{tag}"),
+        None => "\u{0}static".to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Card::*, *};
@@ -118,6 +180,10 @@ mod tests {
 
     fn node(tag: &str, kind: &str) -> Item {
         Item { tag: tag.into(), kind: kind.into(), delay: None }
+    }
+
+    fn timed(tag: &str, kind: &str, delay: Option<u32>) -> Item {
+        Item { tag: tag.into(), kind: kind.into(), delay }
     }
 
     fn with_groups() -> Snapshot {
@@ -228,5 +294,47 @@ mod tests {
         let four = [node("a", "vless"), node("b", "trojan"), node("c", "socks"), node("d", "http")];
         assert_eq!(protocol_counts(&four).len(), 4);
         assert!(protocol_counts(&four).iter().all(|(name, _)| name != OTHER_PROTOCOLS));
+    }
+
+    #[test]
+    fn delay_spread_grades_measured_nodes_and_counts_the_rest_as_missing() {
+        assert_eq!(delay_spread(&[] as &[Item]), DelaySpread::default());
+        let nodes = [
+            timed("a", "vless", Some(120)),
+            timed("b", "vless", Some(799)),
+            timed("c", "vless", Some(800)),
+            timed("d", "vless", Some(1500)),
+            timed("e", "vless", None),
+        ];
+        let spread = delay_spread(&nodes);
+        assert_eq!((spread.good, spread.fair, spread.bad, spread.missing), (2, 1, 1, 1));
+        assert_eq!(spread.measured(), 4);
+        assert_eq!(spread.median, Some(799));
+        assert_eq!(delay_spread(&nodes[..3]).median, Some(799));
+        assert_eq!(delay_spread(&nodes[4..]).median, None);
+    }
+
+    #[test]
+    fn filter_nodes_matches_every_term_and_sorts_untested_last() {
+        let nodes = [
+            timed("HK 01", "vless", Some(300)),
+            timed("JP 02", "hysteria2", None),
+            timed("HK 03", "trojan", Some(90)),
+            timed("US 04", "shadowsocks", Some(900)),
+        ];
+        let all: Vec<&Item> = nodes.iter().collect();
+        let tags = |items: Vec<&Item>| items.into_iter().map(|i| i.tag.clone()).collect::<Vec<_>>();
+        assert_eq!(tags(filter_nodes(&all, "", GroupOrder::Default)), ["HK 01", "JP 02", "HK 03", "US 04"]);
+        assert_eq!(tags(filter_nodes(&all, "", GroupOrder::Delay)), ["HK 03", "HK 01", "US 04", "JP 02"]);
+        assert_eq!(tags(filter_nodes(&all, "hk TROJAN", GroupOrder::Default)), ["HK 03"]);
+        assert_eq!(tags(filter_nodes(&all, "Hysteria", GroupOrder::Default)), ["JP 02"]);
+        assert!(filter_nodes(&all, "SG", GroupOrder::Default).is_empty());
+    }
+
+    #[test]
+    fn source_test_keys_do_not_collide_with_tags() {
+        assert_ne!(source_test_key(Some("static")), source_test_key(None));
+        assert_ne!(source_test_key(Some("HK")), "HK");
+        assert_ne!(source_test_key(None), crate::core::groups::ALL_GROUPS_TEST);
     }
 }

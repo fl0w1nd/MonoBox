@@ -70,11 +70,14 @@ pub enum Grade {
     Bad,
 }
 
+pub const FAIR_DELAY: u32 = 800;
+pub const BAD_DELAY: u32 = 1500;
+
 impl Grade {
     pub fn of_delay(delay: u32) -> Self {
         match delay {
-            0..800 => Self::Good,
-            800..1500 => Self::Fair,
+            0..FAIR_DELAY => Self::Good,
+            FAIR_DELAY..BAD_DELAY => Self::Fair,
             _ => Self::Bad,
         }
     }
