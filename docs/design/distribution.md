@@ -72,7 +72,7 @@ Cloudflare R2 上的镜像与 GitHub 并列，基址内置于客户端。客户�
 - 版本被取代：检查结果不再是已下载或下载中的版本时（出现更高版本、切换渠道），取消下载；更新目录中已下载的文件随即删除（安装进行中时留到下次启动清理），保存到下载文件夹的文件保留。随后按自动下载的规则下载新版本。
 - Windows 安装版（存在卸载项且其 `InstallLocation` 为当前程序所在目录）：下载 `installer`，以当前用户身份创建安装程序进程但暂不运行，执行 GUI 退出的处理（[lifecycle.md](lifecycle.md#gui-连接)）；处理失败时结束该进程，GUI 不退出。处理完成后以 `/SILENT /SUPPRESSMSGBOXES /NORESTART /LAUNCH` 运行安装程序，GUI 退出。安装程序自行请求提权；未获提权时不安装，已退出的 GUI 不会重新启动。
 - Windows 免安装版：下载 `archive` 到用户的下载文件夹，由用户替换。
-- macOS：从 `.app` 运行、不在 App Translocation 路径、所在卷与文件夹可写时，下载 `archive`，在 `.app` 同级目录解压，校验包标识、版本与代码签名后与当前 `.app` 原子交换，失败时恢复原包；随后 GUI 退出，等待旧进程结束后打开新包。不停止核心，新 GUI 重新连接（[lifecycle.md](lifecycle.md#gui-连接)）。不满足条件时同 Windows 免安装版。
+- macOS：从 `.app` 运行、不在 App Translocation 路径、所在卷与文件夹可写时，下载 `archive`，在 `.app` 同级目录解压，校验包标识、版本与代码签名。随后已连接时发 `StopCore`，系统代理或 DNS 清理失败视为停止失败；停止失败时删除解压的文件，GUI 不退出。停止完成后与当前 `.app` 原子交换，失败时恢复原包，GUI 不退出（开关见 [lifecycle.md](lifecycle.md#开关)）；成功后 GUI 退出，等待旧进程结束后打开新包，新 GUI 按“自动运行”恢复开关。不满足条件时同 Windows 免安装版。
 
 ## Windows 安装程序
 

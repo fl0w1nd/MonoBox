@@ -3,7 +3,7 @@ use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{Relauncher, replace};
+pub use macos::{Relauncher, Staged, stage};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

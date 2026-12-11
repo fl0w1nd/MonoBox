@@ -437,12 +437,7 @@ impl Model {
                     }
                 }
             };
-            this.update(cx, |m, cx| {
-                m.quitting = false;
-                m.app_update.installing = false;
-                m.install_failed(error, cx);
-            })
-            .ok();
+            this.update(cx, |m, cx| m.end_install(error, cx)).ok();
         })
         .detach();
     }
@@ -455,31 +450,55 @@ impl Model {
         }
         self.app_update.installing = true;
         self.quitting = true;
+        self.message = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = blocking(move || {
+            let staging = {
+                let (app, archive) = (app.clone(), archive.clone());
+                blocking(move || install::stage(&app, &archive, version))
+            };
+            let staged = match staging.await {
+                Ok(staged) => staged,
+                Err(error) => {
+                    this.update(cx, |m, cx| m.end_install(error, cx)).ok();
+                    return;
+                }
+            };
+            let Ok(stop) = this.update(cx, |m, _| m.stop_before_replacing()) else { return };
+            if let Err(error) = stop.await {
+                blocking(move || drop(staged)).await;
+                this.update(cx, |m, cx| m.end_install(error, cx)).ok();
+                return;
+            }
+            let swapped = blocking(move || {
                 let relauncher = install::Relauncher::start(&app)?;
-                install::replace(&app, &archive, version)?;
+                staged.swap()?;
                 if let Err(error) = std::fs::remove_file(&archive) {
                     tracing::info!(path = %archive.display(), %error, "removing the update archive failed");
                 }
                 Ok::<_, Error>(relauncher)
             })
             .await;
-            this.update(cx, |m, cx| match result {
+            this.update(cx, |m, cx| match swapped {
                 Ok(relauncher) => {
                     relauncher.release();
                     crate::quit_app(cx);
                 }
                 Err(error) => {
-                    m.quitting = false;
-                    m.app_update.installing = false;
-                    m.install_failed(error, cx);
+                    m.update_settings(|s| (s.system_proxy, s.tun) = (false, false), cx);
+                    m.end_install(error, cx);
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn end_install(&mut self, error: Error, cx: &mut Context<Self>) {
+        self.quitting = false;
+        self.app_update.installing = false;
+        self.install_failed(error, cx);
     }
 }
 

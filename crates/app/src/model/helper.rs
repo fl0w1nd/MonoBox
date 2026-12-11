@@ -129,6 +129,11 @@ impl Model {
         if self.connected() { Box::pin(self.helper.stop_core()) } else { Box::pin(self.helper.leave_system_proxy()) }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn stop_before_replacing(&self) -> std::pin::Pin<Box<dyn Future<Output = Result<(), app_state::Error>>>> {
+        if self.connected() { Box::pin(self.helper.stop()) } else { Box::pin(std::future::ready(Ok(()))) }
+    }
+
     fn switch(&mut self, system_proxy: Option<bool>, tun: Option<bool>, operation: &'static str, cx: &mut Context<Self>) {
         if self.quitting {
             return;

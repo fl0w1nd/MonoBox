@@ -55,27 +55,50 @@ fn replaceable(app: &Path) -> Result<(), Unreplaceable> {
     Ok(())
 }
 
-pub fn replace(app: &Path, archive: &Path, version: Version) -> Result<(), Error> {
-    replace_with(app, archive, version, swap)
+pub struct Staged {
+    app: PathBuf,
+    stage: PathBuf,
+    keep: bool,
 }
 
-fn replace_with(app: &Path, archive: &Path, version: Version, swap: impl FnOnce(&Path, &Path, &Path) -> io::Result<()>) -> Result<(), Error> {
+pub fn stage(app: &Path, archive: &Path, version: Version) -> Result<Staged, Error> {
     let parent = app.parent().ok_or_else(|| Error::other(format!("{} has no parent folder", app.display())))?;
     let stage = crate::paths::fresh_dir(parent, ".monobox-update-").map_err(|e| Error::io(parent, &e))?;
-    let aside = stage.join("previous.app");
-    let result = (|| {
-        run(Command::new("/usr/bin/tar").arg("-xzf").arg(archive).arg("-C").arg(&stage))?;
-        let new = stage.join(ARCHIVED_APP);
-        check(&new, app, version)?;
-        swap(&new, app, &aside).map_err(|e| Error::io(app, &e))
-    })();
-    if result.is_err() && aside.exists() {
-        return result;
+    let staged = Staged { app: app.to_owned(), stage, keep: false };
+    run(Command::new("/usr/bin/tar").arg("-xzf").arg(archive).arg("-C").arg(&staged.stage))?;
+    check(&staged.new_app(), app, version)?;
+    Ok(staged)
+}
+
+impl Staged {
+    fn new_app(&self) -> PathBuf {
+        self.stage.join(ARCHIVED_APP)
     }
-    if let Err(error) = std::fs::remove_dir_all(&stage) {
-        tracing::warn!(path = %stage.display(), %error, "removing the update folder failed");
+
+    fn aside(&self) -> PathBuf {
+        self.stage.join("previous.app")
     }
-    result
+
+    pub fn swap(self) -> Result<(), Error> {
+        self.swap_with(swap)
+    }
+
+    fn swap_with(mut self, swap: impl FnOnce(&Path, &Path, &Path) -> io::Result<()>) -> Result<(), Error> {
+        let result = swap(&self.new_app(), &self.app, &self.aside()).map_err(|e| Error::io(&self.app, &e));
+        self.keep = result.is_err() && self.aside().exists();
+        result
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if self.keep {
+            return;
+        }
+        if let Err(error) = std::fs::remove_dir_all(&self.stage) {
+            tracing::warn!(path = %self.stage.display(), %error, "removing the update folder failed");
+        }
+    }
 }
 
 fn run(command: &mut Command) -> Result<String, Error> {
@@ -253,10 +276,35 @@ mod tests {
         let next = signed_bundle(build.path(), ARCHIVED_APP, "dev.monobox.app", "1.3.0");
         let archive = archive(build.path(), &next);
         let app = signed_bundle(install.path(), "My Box.app", "dev.monobox.app", "1.2.0");
-        replace(&app, &archive, "1.3.0".parse().unwrap()).unwrap();
+        stage(&app, &archive, "1.3.0".parse().unwrap()).unwrap().swap().unwrap();
         assert_eq!(version(&app), "1.3.0");
         run(Command::new("/usr/bin/codesign").args(["--verify", "--strict", "--deep"]).arg(&app)).unwrap();
         assert_eq!(only_entries(install.path()), ["My Box.app"], "no update folder or old bundle is left");
+    }
+
+    #[test]
+    fn a_staged_update_dropped_before_the_swap_leaves_the_app_as_it_was() {
+        let (build, install) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let next = signed_bundle(build.path(), ARCHIVED_APP, "dev.monobox.app", "1.3.0");
+        let app = signed_bundle(install.path(), "MonoBox.app", "dev.monobox.app", "1.2.0");
+        let staged = stage(&app, &archive(build.path(), &next), "1.3.0".parse().unwrap()).unwrap();
+        assert_eq!(version(&staged.new_app()), "1.3.0");
+        assert_eq!(version(&app), "1.2.0");
+        drop(staged);
+        assert_eq!(version(&app), "1.2.0");
+        assert_eq!(only_entries(install.path()), ["MonoBox.app"]);
+    }
+
+    #[test]
+    fn a_swap_that_fails_before_moving_anything_removes_the_update_folder() {
+        let (build, install) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let next = signed_bundle(build.path(), ARCHIVED_APP, "dev.monobox.app", "1.3.0");
+        let app = signed_bundle(install.path(), "MonoBox.app", "dev.monobox.app", "1.2.0");
+        let staged = stage(&app, &archive(build.path(), &next), "1.3.0".parse().unwrap()).unwrap();
+        let error = staged.swap_with(|_, _, _| Err(io::Error::from(io::ErrorKind::PermissionDenied))).unwrap_err();
+        assert!(error.to_string().contains(&app.display().to_string()), "{error}");
+        assert_eq!(version(&app), "1.2.0");
+        assert_eq!(only_entries(install.path()), ["MonoBox.app"]);
     }
 
     #[test]
@@ -281,11 +329,11 @@ mod tests {
             if tamper {
                 std::fs::write(next.join("Contents/MacOS/monobox"), "#!/bin/sh\n").unwrap();
             }
-            let error = replace(&app, &archive(source.path(), &next), "1.3.0".parse().unwrap()).expect_err(case);
+            let error = stage(&app, &archive(source.path(), &next), "1.3.0".parse().unwrap()).err().expect(case);
             assert_eq!(version(&app), "1.2.0", "{case}: {error}");
             assert_eq!(only_entries(install.path()), ["MonoBox.app"], "{case}");
         }
-        let error = replace(&app, &build.path().join("missing.tar.gz"), "1.3.0".parse().unwrap()).unwrap_err();
+        let error = stage(&app, &build.path().join("missing.tar.gz"), "1.3.0".parse().unwrap()).err().unwrap();
         assert!(error.to_string().contains("tar"), "{error}");
         assert_eq!(only_entries(install.path()), ["MonoBox.app"]);
     }
@@ -331,7 +379,8 @@ mod tests {
             calls.set(calls.get() + 1);
             if calls.get() == 1 { std::fs::rename(from, to) } else { Err(io::Error::from(io::ErrorKind::PermissionDenied)) }
         };
-        let error = replace_with(&app, &archive(build.path(), &next), "1.3.0".parse().unwrap(), |new, app, aside| swap_by_renames(new, app, aside, only_first)).unwrap_err();
+        let staged = stage(&app, &archive(build.path(), &next), "1.3.0".parse().unwrap()).unwrap();
+        let error = staged.swap_with(|new, app, aside| swap_by_renames(new, app, aside, only_first)).unwrap_err();
         let stage = install.path().join(only_entries(install.path()).into_iter().find(|name| name.starts_with(".monobox-update-")).expect("the update folder is kept"));
         assert!(error.to_string().contains(&stage.join("previous.app").display().to_string()), "{error}");
         assert_eq!(version(&stage.join("previous.app")), "1.2.0");
