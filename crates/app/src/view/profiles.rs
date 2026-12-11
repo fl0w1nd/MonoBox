@@ -20,7 +20,7 @@ use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
 use super::runtime_dialog::runtime_config_button;
 use super::summary::{check_capsule, strip};
 use super::widgets::RaisedButton as _;
-use super::widgets::{TILE_RADIUS, action_button, badge, card, control_press, hairline, inbound_color, measure, quiet_button, sky_color, tile_icon};
+use super::widgets::{TILE_RADIUS, action_button, badge, card, control_press, hairline, inbound_color, measure, quiet_button, accent_color};
 use crate::assets::AppIcon;
 use crate::model::Model;
 use helper_api::proto::CoreState;
@@ -56,15 +56,15 @@ fn builtin_color() -> Hsla {
 
 fn hero_icon(profile: &Profile) -> (Icon, Hsla) {
     match profile.remote() {
-        Some(_) => (Icon::new(AppIcon::CloudFill), sky_color()),
+        Some(_) => (Icon::new(AppIcon::CloudFill), accent_color()),
         None if profile.builtin => (Icon::new(AppIcon::CoreActive), builtin_color()),
-        None => (Icon::new(AppIcon::ProfilesActive), sky_color()),
+        None => (Icon::new(AppIcon::ProfilesActive), accent_color()),
     }
 }
 
 fn row_icon(profile: &Profile) -> (Icon, Hsla) {
     match profile.remote() {
-        Some(_) => (Icon::new(AppIcon::Cloud), sky_color()),
+        Some(_) => (Icon::new(AppIcon::Cloud), accent_color()),
         None if profile.builtin => (Icon::new(AppIcon::Core), builtin_color()),
         None => (Icon::new(AppIcon::LocalProfile), inbound_color()),
     }
@@ -90,7 +90,7 @@ impl Render for DragPreview {
             .rounded(px(TILE_RADIUS))
             .bg(theme.popover.opacity(0.95))
             .shadow(super::widgets::popover_shadow(theme))
-            .child(badge(icon, color, 26.))
+            .child(badge(icon, color, 26., theme))
             .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme.popover_foreground).child(self.0.name.clone()))
     }
 }
@@ -118,7 +118,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
     let check = preview.filter(|p| p.outline.is_ok()).and_then(|p| check_capsule(p.check.as_ref(), theme));
     let usage = usage(&remote::usage_lines(profile, m.provider_usages.get(id)), theme);
 
-    let hero = tile_icon(icon, color, ICON);
+    let hero = badge(icon, color, ICON, theme);
 
     let model_ = model.clone();
     let labeled = match profile.remote() {
@@ -201,7 +201,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
             let paths = paths.paths().to_vec();
             model_.update(cx, |m, cx| m.import_paths(paths, cx));
         })
-        .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(sky_color().opacity(0.08)))
+        .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(accent_color().opacity(0.08)))
         .when(open, |el| el.flex_shrink_0().max_h_full())
         .child(
             v_flex()
@@ -271,7 +271,7 @@ fn usage(lines: &[UsageLine], theme: &Theme) -> Option<AnyElement> {
                         .h(px(4.))
                         .rounded_full()
                         .bg(theme.foreground.opacity(0.07))
-                        .child(div().h_full().rounded_full().w(gpui_kit::relative(fraction)).bg(standing_tone(standing).unwrap_or(sky_color())))
+                        .child(div().h_full().rounded_full().w(gpui_kit::relative(fraction)).bg(standing_tone(standing).unwrap_or(accent_color())))
                 });
                 (standing_ink(standing, theme).unwrap_or(muted), meter)
             }
@@ -376,7 +376,7 @@ fn others(model: &Entity<Model>, m: &Model, rows: &RowFocus, theme: &Theme, wind
                 let paths = paths.paths().to_vec();
                 model_.update(cx, |m, cx| m.import_paths(paths, cx));
             })
-            .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(sky_color().opacity(0.08)))
+            .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(accent_color().opacity(0.08)))
             .children(rows)
     });
 
@@ -469,7 +469,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
             let dragged = DraggedProfile { id, index, profile: profile.clone() };
             el.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| DragPreview(dragged.profile.clone())))
         })
-        .child(badge(icon, color, ROW_ICON))
+        .child(badge(icon, color, ROW_ICON, theme))
         .child(
             h_flex()
                 .flex_1()
@@ -521,9 +521,9 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
                 if dragged.index == index {
                     style.opacity(0.5)
                 } else if dragged.index > index {
-                    style.border_t_2().border_color(sky_color()).bg(sky_color().opacity(0.04))
+                    style.border_t_2().border_color(accent_color()).bg(accent_color().opacity(0.04))
                 } else {
-                    style.border_b_2().border_color(sky_color()).bg(sky_color().opacity(0.04))
+                    style.border_b_2().border_color(accent_color()).bg(accent_color().opacity(0.04))
                 }
             })
             .on_drop(move |dragged: &DraggedProfile, _, cx| {

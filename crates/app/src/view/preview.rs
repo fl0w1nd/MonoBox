@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 
 use super::summary::{Tile, strip};
-use super::widgets::{FOCUS_RING_ROOM, Pressable, RingRoom, amber_color, avatar, badge, card, dot, measure, name_color, sky_color, tabular, teal_color, ui_spring, up_color};
+use super::widgets::{FOCUS_RING_ROOM, Pressable, RingRoom, amber_color, avatar, badge, card, dot, measure, name_color, accent_color, tabular, teal_color, ui_spring, up_color};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -70,14 +70,14 @@ fn title(key: &str) -> SharedString {
     name.into()
 }
 
-fn style(section: &str, list: Option<&str>) -> (Icon, Hsla) {
+fn style(section: &str, list: Option<&str>, theme: &Theme) -> (Icon, Hsla) {
     match (section, list) {
         ("route", Some("rule_set")) => (Icon::new(AppIcon::Stack), amber_color()),
         ("route", _) => (Icon::new(AppIcon::Route), amber_color()),
-        ("dns", Some("servers")) => (Icon::new(AppIcon::Server), up_color()),
-        ("dns", _) => (Icon::new(AppIcon::Globe), up_color()),
-        ("outbounds", _) => (Icon::new(AppIcon::Proxies), sky_color()),
-        ("endpoints", _) => (Icon::new(AppIcon::Network), sky_color()),
+        ("dns", Some("servers")) => (Icon::new(AppIcon::Server), up_color(theme)),
+        ("dns", _) => (Icon::new(AppIcon::Globe), up_color(theme)),
+        ("outbounds", _) => (Icon::new(AppIcon::Proxies), accent_color()),
+        ("endpoints", _) => (Icon::new(AppIcon::Network), accent_color()),
         ("providers", _) => (Icon::new(AppIcon::Cloud), teal_color()),
         ("inbounds", _) => (Icon::new(AppIcon::Plugs), green_color()),
         ("log", _) => (Icon::new(AppIcon::Logs), grey_color()),
@@ -147,14 +147,14 @@ fn tabbed(page: &Page, parts: &[Part]) -> bool {
     page.id != "other" && parts.len() > 1
 }
 
-fn part_style(outline: &Outline, part: Part) -> (SharedString, Icon, Hsla) {
+fn part_style(outline: &Outline, part: Part, theme: &Theme) -> (SharedString, Icon, Hsla) {
     match part {
         Part::List(s, l) => {
             let section = &outline.sections[s];
             let list = &section.lists[l];
             let top_level = section.lists.len() == 1 && list.key == section.key;
             let name = if top_level { title(&section.key) } else { title(&list.key) };
-            let (icon, color) = style(&section.key, Some(&list.key));
+            let (icon, color) = style(&section.key, Some(&list.key), theme);
             (name, icon, color)
         }
         Part::Settings(_) => ("设置".into(), Icon::new(AppIcon::Sliders), grey_color()),
@@ -507,7 +507,7 @@ impl PreviewView {
         let (ring, total) = (theme.ring, parts.len());
         tabbed.then(|| {
             h_flex().gap_1().children(parts.iter().enumerate().map(|(i, &part)| {
-                let (name, icon, color) = part_style(outline, part);
+                let (name, icon, color) = part_style(outline, part, theme);
                 let count = part_count(outline, part).to_string();
                 let selected = i == shown;
                 let keys = focus.clone();
@@ -715,11 +715,11 @@ impl PreviewView {
                 let section = &outline.sections[s];
                 let (name, icon, color, count) = match l {
                     None => {
-                        let (icon, color) = style(&section.key, None);
+                        let (icon, color) = style(&section.key, None, theme);
                         (title(&section.key), icon, color, None)
                     }
                     Some(l) => {
-                        let (name, icon, color) = part_style(&outline, Part::List(s, l));
+                        let (name, icon, color) = part_style(&outline, Part::List(s, l), theme);
                         (name, icon, color, Some(part_count(&outline, Part::List(s, l))))
                     }
                 };
@@ -873,7 +873,7 @@ impl PreviewView {
                     .text_color(theme.muted_foreground.opacity(0.6))
                     .when(!openable, |el| el.invisible()),
             );
-        let sky = sky_color();
+        let accent = accent_color();
         let edge_border = super::widgets::recessed_border(theme);
         v_flex()
             .relative()
@@ -919,7 +919,7 @@ impl PreviewView {
                     .inset_0()
                     .when(edge.first, |el| el.rounded_t(radius))
                     .when(edge.last, |el| el.rounded_b(radius))
-                    .with_animation((id, n), Animation::new(Duration::from_millis(1600)), move |el, t| el.bg(sky.opacity(0.16 * (1. - t * t))))
+                    .with_animation((id, n), Animation::new(Duration::from_millis(1600)), move |el, t| el.bg(accent.opacity(0.16 * (1. - t * t))))
             }))
             .into_any_element()
     }
@@ -930,7 +930,7 @@ impl PreviewView {
         };
         let shown = reference.tags.iter().take(limit).enumerate().map(|(j, tag)| {
             let target = outline.find(&reference.kind, tag);
-            let color = if target.is_some() { sky_color() } else { theme.danger };
+            let color = if target.is_some() { accent_color() } else { theme.danger };
             let chip = div()
                 .id(SharedString::from(format!("{}-{j}", field.key)))
                 .flex_shrink_0()
@@ -983,7 +983,7 @@ fn heading(icon: Icon, color: Hsla, name: SharedString, count: Option<usize>, fi
         .when(!first, |el| el.pt_5())
         .pb_2p5()
         .gap_2p5()
-        .child(badge(icon, color, 24.))
+        .child(badge(icon, color, 24., theme))
         .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(name))
         .children(count.map(|n| {
             div()
@@ -1035,7 +1035,7 @@ fn key_label(key: String, theme: &Theme) -> Div {
 }
 
 fn chip(id: impl Into<gpui_kit::ElementId>, color: Option<Hsla>, name: SharedString, count: usize, selected: bool, theme: &Theme) -> gpui_kit::Stateful<Div> {
-    let sky = sky_color();
+    let accent = accent_color();
     h_flex()
         .id(id)
         .role(Role::RadioButton)
@@ -1049,14 +1049,14 @@ fn chip(id: impl Into<gpui_kit::ElementId>, color: Option<Hsla>, name: SharedStr
         .text_xs()
         .pressable(theme)
         .cursor_pointer()
-        .when(selected, |el| el.bg(super::widgets::word_fill(sky)).text_color(super::widgets::tint_ink(sky, theme)).font_weight(FontWeight::MEDIUM))
+        .when(selected, |el| el.bg(super::widgets::word_fill(accent)).text_color(super::widgets::tint_ink(accent, theme)).font_weight(FontWeight::MEDIUM))
         .when(!selected, |el| {
             let fill = super::widgets::node_background(theme);
             el.bg(fill).text_color(theme.foreground.opacity(0.75)).hover(move |s| s.bg(fill.blend(super::widgets::control_hover(theme))))
         })
         .children(color.map(|c| dot(c).size(px(6.))))
         .child(name)
-        .child(div().font_features(tabular()).text_color(if selected { sky } else { theme.muted_foreground }).child(count.to_string()))
+        .child(div().font_features(tabular()).text_color(if selected { accent } else { theme.muted_foreground }).child(count.to_string()))
 }
 
 pub(super) fn unreadable(error: &app_state::Error) -> &'static str {

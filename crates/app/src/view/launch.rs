@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use super::widgets::{
-    action_button, bad_color, card, control_hover, fair_color, good_color, hairline, halo_dot, sky_color, tabular, tint, tint_ink,
+    action_button, bad_color, card, control_hover, fair_color, good_color, hairline, halo_dot, accent_color, tabular, tint, tint_ink,
 };
 use super::{MainView, Page};
 use crate::assets::AppIcon;
@@ -39,7 +39,7 @@ const ENTER_RISE: f32 = 10.;
 
 fn tone(phase: Phase) -> Hsla {
     match phase {
-        Phase::Checking | Phase::Starting => sky_color(),
+        Phase::Checking | Phase::Starting => accent_color(),
         Phase::Ready => good_color(),
         Phase::Failed => bad_color(),
     }
@@ -155,7 +155,7 @@ fn status_card(stage: Stage, model: &Entity<Model>, m: &Model, theme: &Theme, cx
 
 fn sweep(id: u64) -> impl IntoElement {
     let half = |from: Hsla, to: Hsla| div().h_full().flex_1().bg(linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.)));
-    let (clear, lit) = (sky_color().opacity(0.), sky_color().opacity(0.85));
+    let (clear, lit) = (accent_color().opacity(0.), accent_color().opacity(0.85));
     h_flex()
         .absolute()
         .top_0()
@@ -187,7 +187,7 @@ fn badge(stage: Stage, theme: &Theme) -> impl IntoElement {
 }
 
 fn spinner(stage: Stage) -> AnyElement {
-    let color = sky_color();
+    let color = accent_color();
     div()
         .size(px(SPINNER))
         .child(
@@ -310,7 +310,7 @@ fn row(launch: u64, line: &Line, age: usize, theme: &Theme) -> impl IntoElement 
         }
         None => {
             let fill = (age == 0).then(|| theme.foreground.opacity(if theme.is_dark() { 0.06 } else { 0.035 }));
-            let dot = if matches!(line.level, Level::Trace | Level::Debug) { theme.muted_foreground.opacity(0.5) } else { sky_color().opacity(fade) };
+            let dot = if matches!(line.level, Level::Trace | Level::Debug) { theme.muted_foreground.opacity(0.5) } else { accent_color().opacity(fade) };
             (fill, theme.foreground.opacity(fade), theme.muted_foreground.opacity(fade), dot)
         }
     };

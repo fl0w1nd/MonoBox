@@ -18,7 +18,7 @@ use gpui_kit::{
 
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    CHIP_RADIUS, DIALOG_CHROME, TILE_RADIUS, action_button, centered_top, measure, node_background, primary_button, recessed_border, sky_color,
+    CHIP_RADIUS, DIALOG_CHROME, TILE_RADIUS, action_button, centered_top, measure, node_background, primary_button, recessed_border, accent_color,
     tabular, tint_ink, word_fill,
 };
 use crate::assets::{AppIcon, logo};
@@ -244,7 +244,7 @@ fn progress_bar(downloaded: u64, total: u64, rate: u64, theme: &Theme) -> AnyEle
         .id("update-progress")
         .role(Role::ProgressIndicator)
         .gap_1()
-        .child(div().h(px(6.)).w_full().rounded_full().bg(node_background(theme)).child(div().h_full().w(relative(fraction)).rounded_full().bg(sky_color())))
+        .child(div().h(px(6.)).w_full().rounded_full().bg(node_background(theme)).child(div().h_full().w(relative(fraction)).rounded_full().bg(accent_color())))
         .child(
             h_flex()
                 .justify_between()

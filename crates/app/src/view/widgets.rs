@@ -37,7 +37,7 @@ pub fn quiet_button(id: impl Into<ElementId>, cx: &App) -> Button {
             .active(control_press(theme)))
 }
 
-pub fn windows_title_bar(events: Option<gpui_kit::AnyElement>, window: &Window, cx: &App) -> impl IntoElement {
+pub fn windows_title_bar(window: &Window, cx: &App) -> impl IntoElement {
     use gpui_kit::WindowControlArea;
     use gpui_kit::component::ActiveTheme;
     let theme = cx.theme();
@@ -58,8 +58,16 @@ pub fn windows_title_bar(events: Option<gpui_kit::AnyElement>, window: &Window, 
         .left_0()
         .w_full()
         .h(px(super::TITLE_BAR_HEIGHT))
-        .child(div().w(px(super::SIDEBAR_WIDTH + super::PAGE_PADDING)).h_full().window_control_area(WindowControlArea::Drag))
-        .children(events)
+        .child(
+            div()
+                .w(px(super::SIDEBAR_WIDTH))
+                .h_full()
+                .flex_shrink_0()
+                .bg(sidebar_background(theme))
+                .border_r_1()
+                .border_color(hairline(theme))
+                .window_control_area(WindowControlArea::Drag),
+        )
         .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
         .children(controls.into_iter().map(|(id, label, icon, area)| {
             let close = area == WindowControlArea::Close;
@@ -160,7 +168,6 @@ pub fn primary_button(id: impl Into<ElementId>) -> Button {
         .h(px(29.))
         .px_3()
         .rounded(px(CONTROL_RADIUS))
-        .shadow(vec![BoxShadow::new(px(0.), px(1.), sky_color().opacity(0.22)).blur_radius(px(2.))])
 }
 
 pub fn danger_button(id: impl Into<ElementId>) -> Button {
@@ -251,14 +258,15 @@ impl Segmented {
 impl RenderOnce for Segmented {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         use gpui_kit::component::ActiveTheme;
-        let (track_bg, track_edge, pill_bg, pill_edge, pill_shadow, ink, muted, ring, press) = {
+        let (edge, track_bg, track_edge, pill_bg, pill_edge, pill_shadow, ink, muted, ring, press) = {
             let theme = cx.theme();
             (
+                if theme.is_dark() { 1. } else { 0. },
                 node_background(theme),
                 recessed_border(theme),
                 raised_background(theme),
                 control_border(theme),
-                raised_shadow(theme),
+                segment_shadow(theme),
                 theme.foreground,
                 theme.muted_foreground,
                 theme.ring,
@@ -275,7 +283,6 @@ impl RenderOnce for Segmented {
         } else {
             (29., 2., 12., 24., 14.5)
         };
-        let edge = 1.;
         let inner = outer - edge - inset;
         let widths = self.labels.iter().map(|label| {
             let label_w = window.text_system().shape_line(label.clone(), px(text), &[TextRun {
@@ -310,13 +317,13 @@ impl RenderOnce for Segmented {
             .p(px(inset))
             .rounded(px(outer))
             .bg(track_bg)
-            .border_1()
+            .border(px(edge))
             .border_color(track_edge)
             .when(disabled, |el| el.opacity(0.5))
             .children((count > 0).then(|| {
                 div().absolute().top(px(inset)).h(px(height - 2. * (edge + inset))).rounded(px(inner))
                     .bg(pill_bg)
-                    .border_1()
+                    .border(px(edge))
                     .border_color(pill_edge)
                     .shadow(pill_shadow)
                     .with_spring("segment-pill", SpringAnimation::new(ui_spring()).to(selected as f32), move |el, value| {
@@ -365,23 +372,23 @@ impl RenderOnce for Segmented {
 }
 
 pub fn down_color() -> Hsla {
-    gpui_kit::rgb(0x2563eb).into()
+    accent_color()
 }
 
-pub fn up_color() -> Hsla {
-    gpui_kit::rgb(0x4f46e5).into()
+pub fn up_color(theme: &Theme) -> Hsla {
+    if theme.is_dark() { gpui_kit::rgb(0xb4b6bd).into() } else { gpui_kit::rgb(0x3a3c42).into() }
 }
 
-pub fn sky_color() -> Hsla {
-    gpui_kit::rgb(0x0284c7).into()
+pub fn accent_color() -> Hsla {
+    gpui_kit::rgb(0x007aff).into()
 }
 
-pub fn sky_top() -> Hsla {
-    gpui_kit::rgb(0x0ea5e9).into()
+pub fn accent_hover() -> Hsla {
+    gpui_kit::rgb(0x0066d6).into()
 }
 
-pub fn sky_pressed() -> Hsla {
-    gpui_kit::rgb(0x0369a1).into()
+pub fn accent_pressed() -> Hsla {
+    gpui_kit::rgb(0x0058ba).into()
 }
 
 pub fn teal_color() -> Hsla {
@@ -397,62 +404,87 @@ pub fn inbound_color() -> Hsla {
 }
 
 pub fn window_background(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::rgb(0x121418).into() } else { gpui_kit::rgb(0xeff1f5).into() }
+    if theme.is_dark() { gpui_kit::rgb(0x121418).into() } else { gpui_kit::rgb(0xf1f2f4).into() }
+}
+
+pub fn sidebar_background(theme: &Theme) -> Hsla {
+    if theme.is_dark() { window_background(theme) } else { gpui_kit::rgb(0xe4e5e8).into() }
 }
 
 pub fn sidebar_selection(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.09) } else { gpui_kit::rgb(0xdfe4ec).into() }
+    if theme.is_dark() { gpui_kit::white().opacity(0.09) } else { gpui_kit::black().opacity(0.068) }
 }
 
 pub fn node_background(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.045) } else { gpui_kit::rgb(0xf4f6f9).into() }
+    if theme.is_dark() { gpui_kit::white().opacity(0.045) } else { gpui_kit::rgb(0xefeff2).into() }
 }
 
 pub fn hairline(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.07) } else { Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(0.055) }
+    if theme.is_dark() { gpui_kit::white().opacity(0.07) } else { gpui_kit::black().opacity(0.06) }
 }
 
-pub fn card_border(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.075) } else { gpui_kit::rgb(0xe2e7ef).into() }
+pub fn secondary_ink(theme: &Theme) -> Hsla {
+    if theme.is_dark() { theme.foreground.opacity(0.78) } else { gpui_kit::rgb(0x4a4c52).into() }
+}
+
+pub fn icon_ink(theme: &Theme) -> Hsla {
+    if theme.is_dark() { theme.foreground.opacity(0.68) } else { gpui_kit::rgb(0x5e6066).into() }
 }
 
 pub fn card_shadow(theme: &Theme) -> Vec<BoxShadow> {
     if theme.is_dark() {
         vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.22)).blur_radius(px(4.))]
     } else {
-        vec![BoxShadow::new(px(0.), px(1.), Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(0.03)).blur_radius(px(3.))]
+        let black = gpui_kit::black();
+        vec![
+            BoxShadow::new(px(0.), px(0.5), black.opacity(0.045)).blur_radius(px(1.)),
+            BoxShadow::new(px(0.), px(2.), black.opacity(0.03)).blur_radius(px(6.)),
+            BoxShadow::new(px(0.), px(10.), black.opacity(0.065)).blur_radius(px(26.)).spread_radius(px(-8.)),
+        ]
     }
 }
 
 pub fn control_border(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.13) } else { gpui_kit::rgb(0xd5dce6).into() }
+    if theme.is_dark() { gpui_kit::white().opacity(0.13) } else { gpui_kit::rgb(0xd6d7dc).into() }
 }
 
 pub fn control_border_hover(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.20) } else { gpui_kit::rgb(0xc3ccd9).into() }
+    if theme.is_dark() { gpui_kit::white().opacity(0.20) } else { gpui_kit::rgb(0xc5c7cd).into() }
 }
 
 pub fn recessed_border(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.085) } else { gpui_kit::rgb(0xe2e7ee).into() }
+    if theme.is_dark() { gpui_kit::white().opacity(0.085) } else { gpui_kit::rgb(0xe3e4e8).into() }
 }
 
 pub fn raised_background(theme: &Theme) -> Background {
     if theme.is_dark() {
         linear_gradient(180., linear_color_stop(gpui_kit::rgb(0x252932), 0.), linear_color_stop(gpui_kit::rgb(0x20242c), 1.))
     } else {
-        linear_gradient(180., linear_color_stop(gpui_kit::white(), 0.), linear_color_stop(gpui_kit::rgb(0xf9fafb), 1.))
+        gpui_kit::white().into()
     }
 }
 
 pub fn raised_hover(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::rgb(0x2a2f3a).into() } else { gpui_kit::rgb(0xf4f6f9).into() }
+    if theme.is_dark() { gpui_kit::rgb(0x2a2f3a).into() } else { gpui_kit::rgb(0xf6f6f8).into() }
 }
 
 pub fn raised_shadow(theme: &Theme) -> Vec<BoxShadow> {
     if theme.is_dark() {
         vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.22)).blur_radius(px(2.))]
     } else {
-        vec![BoxShadow::new(px(0.), px(1.), Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(0.04)).blur_radius(px(2.))]
+        vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.05)).blur_radius(px(2.))]
+    }
+}
+
+fn segment_shadow(theme: &Theme) -> Vec<BoxShadow> {
+    if theme.is_dark() {
+        raised_shadow(theme)
+    } else {
+        let black = gpui_kit::black();
+        vec![
+            BoxShadow::new(px(0.), px(0.), black.opacity(0.04)).spread_radius(px(0.5)),
+            BoxShadow::new(px(0.), px(1.), black.opacity(0.08)).blur_radius(px(2.)),
+        ]
     }
 }
 
@@ -463,7 +495,7 @@ pub fn popover_shadow(theme: &Theme) -> Vec<BoxShadow> {
 pub fn fading_popover_shadow(ring: Hsla, strength: f32) -> Vec<BoxShadow> {
     vec![
         BoxShadow::new(px(0.), px(0.), ring.opacity(strength)).spread_radius(px(1.)),
-        BoxShadow::new(px(0.), px(12.), Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(0.14 * strength)).blur_radius(px(32.)),
+        BoxShadow::new(px(0.), px(12.), gpui_kit::black().opacity(0.14 * strength)).blur_radius(px(32.)),
     ]
 }
 
@@ -512,15 +544,15 @@ pub const POPOVER_RADIUS: f32 = CARD_RADIUS;
 pub const NOTICE_INSET: f32 = 12.;
 
 pub fn menu_row_hover(theme: &Theme) -> Hsla {
-    node_background(theme)
+    if theme.is_dark() { node_background(theme) } else { control_hover(theme) }
 }
 
 pub fn control_hover(theme: &Theme) -> Hsla {
-    theme.foreground.opacity(0.065)
+    if theme.is_dark() { theme.foreground.opacity(0.065) } else { gpui_kit::black().opacity(0.055) }
 }
 
 pub fn control_press(theme: &Theme) -> Hsla {
-    theme.foreground.opacity(0.11)
+    if theme.is_dark() { theme.foreground.opacity(0.11) } else { gpui_kit::black().opacity(0.09) }
 }
 
 pub fn row_stripe(theme: &Theme) -> Hsla {
@@ -559,10 +591,14 @@ pub fn menu_trigger(id: &'static str, name: &'static str, icon: impl Into<Icon>,
         .child(div().text_color(theme.muted_foreground).child(Icon::new(AppIcon::CaretDown).size(px(11.))))
 }
 
-pub const CARD_RADIUS: f32 = 13.;
-pub const TILE_RADIUS: f32 = 9.;
-pub const CONTROL_RADIUS: f32 = 8.;
+pub const CARD_RADIUS: f32 = 16.;
+pub const TILE_RADIUS: f32 = 10.;
+pub const CONTROL_RADIUS: f32 = 9.;
 pub const CHIP_RADIUS: f32 = 6.;
+
+pub fn running_color() -> Hsla {
+    gpui_kit::rgb(0x28c840).into()
+}
 
 pub fn good_color() -> Hsla {
     gpui_kit::rgb(0x10b981).into()
@@ -585,7 +621,7 @@ pub fn grade_color(grade: core_state::Grade) -> Hsla {
 }
 
 pub fn untested_color(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.foreground.opacity(0.25) } else { gpui_kit::rgb(0xcbd5e1).into() }
+    if theme.is_dark() { theme.foreground.opacity(0.25) } else { gpui_kit::rgb(0xc8cad0).into() }
 }
 
 pub fn delay_color(delay: u32) -> Hsla {
@@ -642,8 +678,7 @@ pub fn card(theme: &Theme) -> Div {
         .gap_3()
         .rounded(px(CARD_RADIUS))
         .bg(theme.background)
-        .border_1()
-        .border_color(card_border(theme))
+        .when(theme.is_dark(), |el| el.border_1().border_color(gpui_kit::white().opacity(0.08)))
         .shadow(card_shadow(theme))
 }
 
@@ -797,24 +832,21 @@ impl RenderOnce for TactileSwitch {
             cx,
         );
 
-        let unchecked_bg: Hsla = if dark { gpui_kit::rgb(0x383e4a).into() } else { gpui_kit::rgb(0xcbd5e1).into() };
-        let unchecked_hover: Hsla = if dark { gpui_kit::rgb(0x434a58).into() } else { gpui_kit::rgb(0xbcc7d6).into() };
-        let checked_bg = sky_top();
-        let checked_hover: Hsla = sky_color();
-        let disabled_checked_bg: Hsla = if dark { checked_bg.opacity(0.45) } else { gpui_kit::rgb(0x7dd3fc).into() };
+        let unchecked_bg: Hsla = if dark { gpui_kit::rgb(0x383e4a).into() } else { gpui_kit::rgb(0xc8cad0).into() };
+        let unchecked_hover: Hsla = if dark { gpui_kit::rgb(0x434a58).into() } else { gpui_kit::rgb(0xb9bbc2).into() };
+        let checked_bg = accent_color();
+        let checked_hover = accent_hover();
+        let disabled_checked_bg = checked_bg.opacity(0.4);
         let disabled_unchecked_bg = unchecked_bg.opacity(0.55);
 
-        let mut track_shadow = if checked {
-            vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.08)).blur_radius(px(1.5)).inset()]
-        } else {
-            vec![BoxShadow::new(px(0.), px(1.), Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(0.10)).blur_radius(px(1.5)).inset()]
-        };
+        let black = gpui_kit::black();
+        let mut track_shadow = vec![BoxShadow::new(px(0.), px(1.), black.opacity(if checked { 0.08 } else { 0.06 })).blur_radius(px(1.5)).inset()];
         if is_focused {
             track_shadow.extend(focus_halo(ring));
         }
         let thumb_shadow = vec![
-            BoxShadow::new(px(0.), px(1.), Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(if disabled { 0.14 } else { 0.22 })).blur_radius(px(2.5)),
-            BoxShadow::new(px(0.), px(0.), Hsla::from(gpui_kit::rgb(0x0f172a)).opacity(0.08)).spread_radius(px(0.5)),
+            BoxShadow::new(px(0.), px(1.), black.opacity(if disabled { 0.12 } else { 0.2 })).blur_radius(px(2.5)),
+            BoxShadow::new(px(0.), px(0.), black.opacity(0.06)).spread_radius(px(0.5)),
         ];
 
         div()
@@ -869,46 +901,30 @@ pub fn setting_card(theme: &Theme) -> Div {
 
 pub fn section_header(
     icon: impl Into<Icon>,
-    color: Hsla,
     title: impl Into<SharedString>,
     trailing: Option<gpui_kit::AnyElement>,
+    theme: &Theme,
 ) -> Div {
     h_flex()
-        .gap_2p5()
+        .min_h(px(26.))
+        .gap_2()
         .pb_3()
-        .child(badge(icon, color, 26.))
-        .child(div().flex_1().min_w_0().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).child(title.into()))
+        .child(div().flex_shrink_0().text_color(icon_ink(theme)).child(Icon::new(icon).size(px(15.))))
+        .child(div().flex_1().min_w_0().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(title.into()))
         .children(trailing)
 }
 
-pub fn badge(icon: impl Into<Icon>, color: Hsla, size: f32) -> Div {
+pub fn badge(icon: impl Into<Icon>, color: Hsla, size: f32, theme: &Theme) -> Div {
     div()
         .flex_shrink_0()
         .size(px(size))
         .rounded(px((size * 0.25).round().max(6.)))
-        .bg(icon_fill(color))
+        .bg(node_background(theme))
         .text_color(color)
         .flex()
         .items_center()
         .justify_center()
         .child(Icon::new(icon).size(px((size * 0.54).round())))
-}
-
-pub fn tile_icon(icon: impl Into<Icon>, color: Hsla, size: f32) -> Div {
-    div()
-        .flex_shrink_0()
-        .size(px(size))
-        .rounded(px((size * 0.25).round()))
-        .bg(linear_gradient(180., linear_color_stop(color.blend(gpui_kit::white().opacity(0.16)), 0.), linear_color_stop(color, 1.)))
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(1.), gpui_kit::white().opacity(0.28)).inset(),
-            BoxShadow::new(px(0.), px(2.), color.opacity(0.22)).blur_radius(px(6.)),
-        ])
-        .text_color(gpui_kit::white())
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(Icon::new(icon).size(px((size * 0.48).round())))
 }
 
 pub fn metric(text: &str, size: f32, color: Hsla, theme: &Theme) -> Div {
@@ -982,8 +998,8 @@ pub fn pill(label: impl Into<SharedString>, tone: Option<Hsla>, breathing: bool,
         None => (
             raised_background(theme),
             control_border(theme),
-            gpui_kit::rgb(0x94a3b8).into(),
-            gpui_kit::rgb(0x334155).into(),
+            untested_color(theme),
+            secondary_ink(theme),
             FontWeight::MEDIUM,
             raised_shadow(theme),
         ),
@@ -1082,7 +1098,7 @@ pub fn rate_chart(
 }
 
 pub fn big_button(icon: impl Into<Icon>, label: impl Into<SharedString>, enabled: bool, theme: &Theme) -> Div {
-    let accent = sky_color();
+    let accent = accent_color();
     let base = h_flex()
         .min_w(px(108.))
         .h(px(32.))
@@ -1093,16 +1109,10 @@ pub fn big_button(icon: impl Into<Icon>, label: impl Into<SharedString>, enabled
         .text_sm()
         .font_weight(FontWeight::MEDIUM);
     if enabled {
-        base.border_1()
-            .border_color(sky_pressed())
-            .bg(linear_gradient(180., linear_color_stop(sky_top(), 0.), linear_color_stop(accent, 1.)))
+        base.bg(accent)
             .text_color(gpui_kit::white())
-            .shadow(vec![
-                BoxShadow::new(px(0.), px(1.), gpui_kit::white().opacity(0.22)).inset(),
-                BoxShadow::new(px(0.), px(1.), accent.opacity(0.24)).blur_radius(px(3.)),
-            ])
             .cursor_pointer()
-            .hover(move |s| s.bg(sky_pressed()))
+            .hover(|s| s.bg(accent_hover()))
     } else {
         base.bg(accent.opacity(0.15)).text_color(theme.muted_foreground.opacity(0.5))
     }

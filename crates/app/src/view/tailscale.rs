@@ -21,7 +21,7 @@ use super::picker::{self, Picker, PickerItem};
 use super::widgets::{
     ALERT_HEIGHT, DIALOG_CHROME, Pressable, TILE_RADIUS, TabFocus, TactileSwitch, action_button, badge, compact_button,
     bad_color, card, centered_top, control_press, copy, copy_button, copy_icon, count_badge, danger_button, failure, focus_halo, good_color, grade_color, hairline,
-    halo_dot, measure, node_background, primary_button, quiet_button, recessed_border, sky_color, tabular, tag, tint,
+    halo_dot, measure, node_background, primary_button, quiet_button, recessed_border, accent_color, tabular, tag, tint,
     tint_ink, untested_color, up_color,
 };
 use crate::assets::AppIcon;
@@ -389,7 +389,7 @@ impl TailscaleView {
             .child(
                 h_flex()
                     .gap_3()
-                    .child(badge(AppIcon::Tailscale, sky_color(), 32.))
+                    .child(badge(AppIcon::Tailscale, accent_color(), 32., theme))
                     .child(
                         v_flex()
                             .flex_1()
@@ -454,8 +454,8 @@ impl TailscaleView {
             let item = order[index].clone();
             let picked = index == active;
             let (keys, all) = (focus.clone(), order.clone());
-            let sky = sky_color();
-            let (ring, drop_fill) = (theme.ring, tint(sky, theme));
+            let accent = accent_color();
+            let (ring, drop_fill) = (theme.ring, tint(accent, theme));
             content
                 .id(("tailscale-row", index))
                 .role(Role::Tab)
@@ -475,12 +475,12 @@ impl TailscaleView {
                 .gap(px(10.))
                 .rounded(px(TILE_RADIUS))
                 .border_1()
-                .border_color(if picked { sky.opacity(if theme.is_dark() { 0.38 } else { 0.30 }) } else { gpui_kit::transparent_black() })
-                .when(picked, |el| el.bg(tint(sky, theme)))
+                .border_color(if picked { accent.opacity(if theme.is_dark() { 0.38 } else { 0.30 }) } else { gpui_kit::transparent_black() })
+                .when(picked, |el| el.bg(tint(accent, theme)))
                 .when(!picked, |el| el.cursor_pointer().hover(|s| s.bg(theme.list_hover)).active(|s| s.bg(control_press(theme))))
                 .on_click(cx.listener(move |this, _, _, cx| this.select(item.clone(), cx)))
                 .when_some(drop_to, |el, id| {
-                    el.drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_fill).border_color(sky))
+                    el.drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_fill).border_color(accent))
                         .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| this.send(&id, paths.paths().to_vec(), cx)))
                 })
         };
@@ -495,7 +495,7 @@ impl TailscaleView {
                     index,
                     "Taildrop".into(),
                     h_flex()
-                        .child(badge(AppIcon::TrayArrowDown, up_color(), 28.))
+                        .child(badge(AppIcon::TrayArrowDown, up_color(theme), 28., theme))
                         .child(two_lines("Taildrop".into(), div().child(status), picked, theme))
                         .children(notice.map(|(text, color)| count_chip(text, color))),
                     None,
@@ -513,7 +513,7 @@ impl TailscaleView {
                 index,
                 peer.name().to_owned().into(),
                 h_flex()
-                    .child(badge(device_icon(&peer.os), if peer.online { sky_color() } else { theme.muted_foreground }, 28.))
+                    .child(badge(device_icon(&peer.os), if peer.online { accent_color() } else { theme.muted_foreground }, 28., theme))
                     .child(two_lines(
                         peer.name().to_owned().into(),
                         h_flex()
@@ -577,7 +577,7 @@ impl TailscaleView {
 }
 
 pub(super) fn two_lines(title: SharedString, second: impl IntoElement, picked: bool, theme: &Theme) -> Div {
-    let sky = sky_color();
+    let accent = accent_color();
     let title_ink: Hsla = if picked && !theme.is_dark() { gpui_kit::rgb(0x0c4a6e).into() } else { theme.foreground };
     v_flex()
         .flex_1()
@@ -589,7 +589,7 @@ pub(super) fn two_lines(title: SharedString, second: impl IntoElement, picked: b
                 .min_w_0()
                 .text_size(px(11.5))
                 .font_features(tabular())
-                .text_color(if picked { tint_ink(sky, theme) } else { theme.muted_foreground })
+                .text_color(if picked { tint_ink(accent, theme) } else { theme.muted_foreground })
                 .child(second),
         )
 }
@@ -640,7 +640,7 @@ fn taildrop_status(e: &Endpoint, m: &Model) -> (String, Option<(String, Hsla)>) 
     let notice = if m.tailscale.send_failed(&e.tag) {
         Some(("!".to_owned(), bad_color()))
     } else {
-        (e.unread_files > 0).then(|| (e.unread_files.to_string(), sky_color()))
+        (e.unread_files > 0).then(|| (e.unread_files.to_string(), accent_color()))
     };
     (status, notice)
 }
@@ -653,7 +653,7 @@ fn peer_tag(peer: &Peer, now: i64, theme: &Theme) -> Option<Div> {
         return None;
     }
     if peer.exit_node {
-        Some(tag("出口节点", sky_color(), theme))
+        Some(tag("出口节点", accent_color(), theme))
     } else if let Some(at) = peer.expires_soon(now) {
         Some(tag(format!("{}到期", format::relative(now, at)), super::widgets::fair_color(), theme))
     } else if peer.shared {
@@ -680,7 +680,7 @@ fn detail_header(icon: AppIcon, color: Hsla, title: String, second: Option<Strin
         .pt(px(15.))
         .pb(px(13.))
         .gap_2p5()
-        .child(badge(icon, color, 28.))
+        .child(badge(icon, color, 28., theme))
         .child(
             v_flex()
                 .flex_1()
@@ -778,7 +778,7 @@ impl TailscaleView {
         let this_device = e.self_peer.as_ref().is_some_and(|t| t.stable_id == peer.stable_id);
         let now = format::now_ms();
         let state = if this_device {
-            tag("本机", sky_color(), theme)
+            tag("本机", accent_color(), theme)
         } else if peer.online {
             tag("在线", good_color(), theme)
         } else {
@@ -794,7 +794,7 @@ impl TailscaleView {
                 .into_any_element()
         });
         let second = (!peer.dns_name.is_empty()).then(|| peer.dns_name.clone());
-        let color = if peer.online { sky_color() } else { theme.muted_foreground };
+        let color = if peer.online { accent_color() } else { theme.muted_foreground };
         let header = detail_header(device_icon(&peer.os), color, peer.name().to_owned(), second, [state.into_any_element()].into_iter().chain(logout), theme);
 
         let mut body = v_flex();
@@ -874,8 +874,8 @@ impl TailscaleView {
 
     fn drop_zone(&self, peer: &Peer, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let (pick, drop) = (peer.stable_id.clone(), peer.stable_id.clone());
-        let sky = sky_color();
-        let (drop_fill, hover_fill) = (tint(sky, theme), node_background(theme).blend(super::widgets::control_hover(theme)));
+        let accent = accent_color();
+        let (drop_fill, hover_fill) = (tint(accent, theme), node_background(theme).blend(super::widgets::control_hover(theme)));
         v_flex()
             .id("tailscale-drop")
             .role(Role::Button)
@@ -895,7 +895,7 @@ impl TailscaleView {
             .hover(move |s| s.bg(hover_fill))
             .active(|s| s.bg(control_press(theme)))
             .on_click(cx.listener(move |this, _, _, cx| this.pick_files(pick.clone(), cx)))
-            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_fill).border_color(sky).text_color(sky))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_fill).border_color(accent).text_color(accent))
             .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| this.send(&drop, paths.paths().to_vec(), cx)))
             .child(Icon::new(AppIcon::FileArrowUp).size(px(18.)))
             .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child("发送文件"))
@@ -911,7 +911,7 @@ fn ping_bars(ping: &Ping) -> impl IntoElement {
         .gap(px(2.))
         .children((0..padding).map(|_| div().flex_1()))
         .children(ping.replies.iter().map(move |r| {
-            let color = if matches!(r.path, Route::Direct { .. }) { good_color() } else { sky_color() };
+            let color = if matches!(r.path, Route::Direct { .. }) { good_color() } else { accent_color() };
             div()
                 .flex_1()
                 .min_h(px(2.))
@@ -975,7 +975,7 @@ impl TailscaleView {
                 .on_click(move |_, window, cx| confirm_delete(model.clone(), session, tag.clone(), names.clone(), window, cx))
                 .into_any_element()
         });
-        let header = detail_header(AppIcon::TrayArrowDown, up_color(), "Taildrop".to_owned(), None, delete_all, theme);
+        let header = detail_header(AppIcon::TrayArrowDown, up_color(theme), "Taildrop".to_owned(), None, delete_all, theme);
 
         let mut body = v_flex();
         for send in &outgoing_transfers {
@@ -1090,7 +1090,7 @@ fn transfer(icon: AppIcon, name: &str, meta: String, meta_color: Hsla, progress:
                         .h(px(3.))
                         .rounded_full()
                         .bg(theme.foreground.opacity(0.08))
-                        .child(div().h_full().rounded_full().w(gpui_kit::relative(fraction.clamp(0., 1.))).bg(sky_color()))
+                        .child(div().h_full().rounded_full().w(gpui_kit::relative(fraction.clamp(0., 1.))).bg(accent_color()))
                 })),
         )
         .child(h_flex().flex_shrink_0().gap_0p5().children(actions))

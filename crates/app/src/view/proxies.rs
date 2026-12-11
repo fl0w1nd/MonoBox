@@ -20,7 +20,7 @@ use super::widgets::{
     CONTROL_RADIUS, DIALOG_CHROME, FOCUS_RING_ROOM, Pressable, Segmented, TILE_RADIUS, TabFocus,
     action_button, badge, card, compact_button, control_border, count_badge, control_border_hover, control_hover, control_press,
     centered_top, delay_color, focus_halo, good_color, hairline, measure, node_background,
-    raised_background, raised_hover, raised_shadow, recessed_border, sky_color, sky_top, tab_key,
+    raised_background, raised_hover, raised_shadow, recessed_border, accent_color, tab_key,
     tabular, tint, tint_ink, untested_color, up_color,
 };
 use crate::assets::AppIcon;
@@ -45,11 +45,11 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("secondary-f", FocusSearch, Some(PAGE_CONTEXT))]);
 }
 
-fn group_badge(kind: &str) -> (AppIcon, Hsla) {
+fn group_badge(kind: &str, theme: &Theme) -> (AppIcon, Hsla) {
     match kind {
-        "urltest" => (AppIcon::Overview, up_color()),
-        "selector" => (AppIcon::Send, sky_color()),
-        _ => (AppIcon::Proxies, sky_color()),
+        "urltest" => (AppIcon::Overview, up_color(theme)),
+        "selector" => (AppIcon::Send, accent_color()),
+        _ => (AppIcon::Proxies, accent_color()),
     }
 }
 
@@ -112,7 +112,7 @@ impl ProxiesView {
         let testing_all = runtime.testing.contains_key(ALL_GROUPS_TEST);
         let (model, session) = (self.model.clone(), runtime.session);
         let test_all = compact_button("url-test-all", cx)
-            .icon(Icon::new(AppIcon::Lightning).text_color(sky_color()))
+            .icon(Icon::new(AppIcon::Lightning).text_color(accent_color()))
             .label("全部测速")
             .loading(testing_all)
             .disabled_raised(testing_all)
@@ -137,7 +137,7 @@ impl ProxiesView {
 
         let focus = self.master_focus.handles(count, active_ix, cx);
         let tags: Rc<[String]> = runtime.groups.iter().map(|g| g.tag.clone()).collect();
-        let sky = sky_color();
+        let accent = accent_color();
         let ring = theme.ring;
         let muted = theme.muted_foreground;
 
@@ -146,7 +146,7 @@ impl ProxiesView {
             let delay = groups::group_delay(runtime, g);
             let picked_is_group = runtime.groups.iter().any(|other| other.tag == g.selected);
             let dot_color = if active || picked_is_group {
-                sky
+                accent
             } else if let Some(ms) = delay {
                 delay_color(ms)
             } else {
@@ -158,13 +158,13 @@ impl ProxiesView {
                 theme.foreground
             };
             let kind_ink: Hsla = if active {
-                if theme.is_dark() { tint_ink(sky, theme) } else { sky }
+                if theme.is_dark() { tint_ink(accent, theme) } else { accent }
             } else if g.kind == "urltest" {
-                up_color()
+                up_color(theme)
             } else {
                 muted
             };
-            let picked_ink: Hsla = if active { tint_ink(sky, theme) } else { muted };
+            let picked_ink: Hsla = if active { tint_ink(accent, theme) } else { muted };
             let trailing = match delay {
                 Some(ms) => delay_label(ms, active, theme),
                 None => div()
@@ -198,11 +198,11 @@ impl ProxiesView {
                 .rounded(px(TILE_RADIUS))
                 .border_1()
                 .border_color(if active {
-                    sky.opacity(if theme.is_dark() { 0.38 } else { 0.30 })
+                    accent.opacity(if theme.is_dark() { 0.38 } else { 0.30 })
                 } else {
                     gpui_kit::transparent_black()
                 })
-                .when(active, |el| el.bg(tint(sky, theme)))
+                .when(active, |el| el.bg(tint(accent, theme)))
                 .when(!active, |el| {
                     el.cursor_pointer()
                         .hover(|s| s.bg(theme.list_hover))
@@ -286,12 +286,12 @@ impl ProxiesView {
     }
 
     fn detail_card(&self, runtime: &Snapshot, g: &Group, columns: u16, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
-        let (icon, color) = group_badge(&g.kind);
+        let (icon, color) = group_badge(&g.kind, theme);
         let testing = runtime.is_group_testing(&g.tag);
         let (test_model, session) = (self.model.clone(), runtime.session);
         let test_tag = g.tag.clone();
         let test = action_button("group-url-test", cx)
-            .icon(Icon::new(AppIcon::Lightning).text_color(sky_color()))
+            .icon(Icon::new(AppIcon::Lightning).text_color(accent_color()))
             .label("测速")
             .accessibility_label(SharedString::from(format!("测速 {}", g.tag)))
             .loading(testing)
@@ -331,7 +331,7 @@ impl ProxiesView {
                             .min_w_0()
                             .items_center()
                             .gap_2p5()
-                            .child(badge(icon, color, 28.))
+                            .child(badge(icon, color, 28., theme))
                             .child(
                                 div()
                                     .flex_1()
@@ -505,7 +505,7 @@ fn node(
     let subtitle = groups::item_subtitle(runtime, item);
     let referenced = runtime.groups.iter().find(|rg| rg.tag == item.tag);
 
-    let sky = sky_color();
+    let accent = accent_color();
     let (base_bg, base_border, hover_bg, active_bg): (Background, Hsla, Hsla, Hsla) = if in_dialog {
         if untested {
             let fill = node_background(theme);
@@ -530,9 +530,9 @@ fn node(
         )
     };
     let hover_border = control_border_hover(theme);
-    let selected_border = sky_top().opacity(if theme.is_dark() { 0.55 } else { 0.72 });
+    let selected_border = accent_color().opacity(if theme.is_dark() { 0.55 } else { 0.72 });
     let shadow: Vec<BoxShadow> = if selected {
-        vec![BoxShadow::new(px(0.), px(1.), sky.opacity(0.10)).blur_radius(px(3.))]
+        vec![BoxShadow::new(px(0.), px(1.), accent.opacity(0.10)).blur_radius(px(3.))]
     } else if in_dialog && !untested {
         raised_shadow(theme)
     } else {
@@ -547,7 +547,7 @@ fn node(
         theme.foreground
     };
     let subtitle_ink: Hsla = if selected {
-        tint_ink(sky, theme)
+        tint_ink(accent, theme)
     } else if untested {
         theme.muted_foreground.opacity(0.74)
     } else {
@@ -555,10 +555,10 @@ fn node(
     };
 
     let mark = if selected {
-        Some(div().flex_shrink_0().text_color(sky).child(Icon::new(AppIcon::Check).size(px(13.))))
+        Some(div().flex_shrink_0().text_color(accent).child(Icon::new(AppIcon::Check).size(px(13.))))
     } else {
         referenced.map(|rg| {
-            let (icon, color) = group_badge(&rg.kind);
+            let (icon, color) = group_badge(&rg.kind, theme);
             div().flex_shrink_0().text_color(color).child(Icon::new(icon).size(px(13.)))
         })
     };
@@ -587,7 +587,7 @@ fn node(
         .rounded(px(TILE_RADIUS))
         .border_1()
         .border_color(if selected { selected_border } else { base_border })
-        .bg(if selected { tint(sky, theme).into() } else { base_bg })
+        .bg(if selected { tint(accent, theme).into() } else { base_bg })
         .when(!shadow.is_empty(), |el| el.shadow(shadow))
         .when(clickable, |el| {
             el.pressable(theme)
@@ -636,6 +636,7 @@ pub fn open_dialog(model: Entity<Model>, session: Option<SessionId>, tag: String
     let title = SharedString::from(tag.clone());
     let view = cx.new(|cx| GroupDialog::new(model.clone(), session, tag.clone(), window, cx));
     window.open_dialog(cx, move |dialog, window, cx| {
+        let theme = cx.theme();
         let kind = model
             .read(cx)
             .runtime
@@ -644,12 +645,12 @@ pub fn open_dialog(model: Entity<Model>, session: Option<SessionId>, tag: String
             .find(|g| g.tag == tag)
             .map(|g| g.kind.as_str())
             .unwrap_or("selector");
-        let (icon, color) = group_badge(kind);
+        let (icon, color) = group_badge(kind, theme);
         let heading = h_flex()
             .min_w_0()
             .items_center()
             .gap_2p5()
-            .child(badge(icon, color, 28.))
+            .child(badge(icon, color, 28., theme))
             .child(div().min_w_0().truncate().child(title.clone()));
         let top = centered_top(window, view.read(cx).height.get() + DIALOG_CHROME);
         dialog
@@ -727,7 +728,7 @@ impl Render for GroupDialog {
         let (test_model, session) = (self.model.clone(), m.runtime.session);
         let test_tag = g.tag.clone();
         let test = action_button("dialog-url-test", cx)
-            .icon(Icon::new(AppIcon::Lightning).text_color(sky_color()))
+            .icon(Icon::new(AppIcon::Lightning).text_color(accent_color()))
             .label("测速")
             .accessibility_label(SharedString::from(format!("测速 {}", g.tag)))
             .loading(testing)

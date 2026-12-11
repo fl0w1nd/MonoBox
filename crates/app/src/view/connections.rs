@@ -392,7 +392,7 @@ impl ConnectionsView {
         };
         let tiles = h_flex()
             .gap_2()
-            .child(tile("上传", theme).child(widgets::metric(&format::bytes(c.up_total), 16., widgets::up_color(), theme)))
+            .child(tile("上传", theme).child(widgets::metric(&format::bytes(c.up_total), 16., widgets::up_color(theme), theme)))
             .child(tile("下载", theme).child(widgets::metric(&format::bytes(c.down_total), 16., widgets::down_color(), theme)))
             .when(active, |el| {
                 el.child(
@@ -402,7 +402,7 @@ impl ConnectionsView {
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
                             .font_features(widgets::tabular())
-                            .child(div().text_color(widgets::up_color()).child(format!("↑ {}", format::rate(c.up))))
+                            .child(div().text_color(widgets::up_color(theme)).child(format!("↑ {}", format::rate(c.up))))
                             .child(div().text_color(widgets::down_color()).child(format!("↓ {}", format::rate(c.down)))),
                     ),
                 )
@@ -578,7 +578,7 @@ impl Render for ConnectionsView {
             .children(rate.map(|(up, down)| {
                 h_flex()
                     .gap_3()
-                    .child(div().text_color(widgets::up_color()).child(format!("↑ {}", format::rate(up))))
+                    .child(div().text_color(widgets::up_color(&theme)).child(format!("↑ {}", format::rate(up))))
                     .child(div().text_color(widgets::down_color()).child(format!("↓ {}", format::rate(down))))
             }));
 

@@ -46,7 +46,7 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, ThemeToken, WindowE
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, AppContext, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render,
-    Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Task, Toggled, Window, div, linear_color_stop, linear_gradient, px,
+    Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Task, Toggled, Window, div, px,
 };
 use helper_api::proto::CoreState;
 
@@ -61,7 +61,12 @@ use self::widgets::{Pressable, pill};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
-const SIDEBAR_WIDTH: f32 = 208.;
+const SIDEBAR_WIDTH: f32 = 204.;
+const NAV_ROW_HEIGHT: f32 = 33.;
+const NAV_ROW_PADDING: f32 = 12.;
+const NAV_ROW_GAP: f32 = 10.;
+const NAV_ICON: f32 = 15.;
+const NAV_TEXT: f32 = 13.;
 const PAGE_PADDING: f32 = 24.;
 const TITLE_BAR_HEIGHT: f32 = 34.;
 const SIDEBAR_TOP_PADDING: f32 = if cfg!(windows) { 16. } else { 52. };
@@ -387,16 +392,14 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
     Theme::sync_system_appearance(Some(window), cx);
     let theme = Theme::global_mut(cx);
     let dark = theme.is_dark();
-    let accent = widgets::sky_color();
-    let (pressed, white) = (widgets::sky_pressed(), gpui_kit::white());
-    let active = pressed.blend(gpui_kit::black().opacity(0.08));
+    let (accent, hover, active, white) = (widgets::accent_color(), widgets::accent_hover(), widgets::accent_pressed(), gpui_kit::white());
     theme.primary = accent;
-    theme.primary_hover = pressed;
+    theme.primary_hover = hover;
     theme.primary_active = active;
     theme.primary_foreground = white;
     theme.ring = accent;
     theme.button_primary = accent;
-    theme.button_primary_hover = pressed;
+    theme.button_primary_hover = hover;
     theme.button_primary_active = active;
     theme.button_primary_foreground = white;
     let (success, warning, danger) = (widgets::good_color(), widgets::fair_color(), widgets::bad_color());
@@ -411,16 +414,15 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
     } else {
         theme.background = gpui_kit::white();
         theme.popover = gpui_kit::white();
-        theme.foreground = gpui_kit::rgb(0x0f172a).into();
-        theme.muted_foreground = gpui_kit::rgb(0x64748b).into();
-        theme.border = gpui_kit::rgb(0xe2e7ef).into();
-        theme.list_hover = gpui_kit::rgb(0xf5f7fa).into();
+        theme.foreground = gpui_kit::rgb(0x18191b).into();
+        theme.muted_foreground = gpui_kit::rgb(0x8b8d94).into();
+        theme.border = gpui_kit::rgb(0xe3e4e8).into();
+        theme.list_hover = gpui_kit::rgb(0xf3f3f5).into();
     }
     let (btn_color, btn_active): (Hsla, Hsla) =
-        if dark { (gpui_kit::rgb(0x232730).into(), gpui_kit::rgb(0x303643).into()) } else { (gpui_kit::white(), gpui_kit::rgb(0xeaeef4).into()) };
+        if dark { (gpui_kit::rgb(0x232730).into(), gpui_kit::rgb(0x303643).into()) } else { (gpui_kit::white(), gpui_kit::rgb(0xededf0).into()) };
     let (btn_hover, btn_fg, btn_border) = (widgets::raised_hover(theme), theme.foreground, widgets::control_border(theme));
     let btn_bg = widgets::raised_background(theme);
-    let primary_bg = linear_gradient(180., linear_color_stop(widgets::sky_top(), 0.), linear_color_stop(accent, 1.));
     theme.button = btn_color;
     theme.button_hover = btn_hover;
     theme.button_active = btn_active;
@@ -435,13 +437,12 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
     (tokens.success, tokens.warning, tokens.danger, tokens.foreground, tokens.muted_foreground) =
         (success.into(), warning.into(), danger.into(), foreground.into(), muted.into());
     (tokens.primary, tokens.primary_hover, tokens.primary_active, tokens.primary_foreground, tokens.ring) =
-        (accent.into(), pressed.into(), active.into(), white.into(), accent.into());
+        (accent.into(), hover.into(), active.into(), white.into(), accent.into());
     tokens.button = ThemeToken::new(btn_color, btn_bg);
     (tokens.button_hover, tokens.button_active, tokens.button_foreground) =
         (btn_hover.into(), btn_active.into(), btn_fg.into());
-    tokens.button_primary = ThemeToken::new(accent, primary_bg);
-    (tokens.button_primary_hover, tokens.button_primary_active, tokens.button_primary_foreground) =
-        (pressed.into(), active.into(), white.into());
+    (tokens.button_primary, tokens.button_primary_hover, tokens.button_primary_active, tokens.button_primary_foreground) =
+        (accent.into(), hover.into(), active.into(), white.into());
     let danger = theme.danger;
     let danger_pressed = danger.blend(gpui_kit::black().opacity(0.12));
     theme.button_danger = danger;
@@ -543,12 +544,21 @@ fn tailscale_notice(m: &Model, tag: &str, theme: &Theme) -> Option<AnyElement> {
     )
 }
 
+fn nav_hover(theme: &Theme) -> Hsla {
+    if theme.is_dark() { widgets::control_hover(theme) } else { gpui_kit::black().opacity(0.045) }
+}
+
+fn nav_press(theme: &Theme) -> Hsla {
+    if theme.is_dark() { widgets::control_press(theme) } else { gpui_kit::black().opacity(0.085) }
+}
+
 fn core_badge(connection: &Connection, theme: &Theme) -> (&'static str, Hsla, Option<Page>) {
     let (text, health) = app_state::helper::status_line(connection);
     let color = match health {
-        Health::Running => theme.success,
+        Health::Running => widgets::running_color(),
         Health::Failed => theme.danger,
-        Health::Idle => theme.muted_foreground.opacity(0.5),
+        Health::Idle if theme.is_dark() => theme.muted_foreground.opacity(0.5),
+        Health::Idle => gpui_kit::rgb(0xb0b2b8).into(),
     };
     let link = matches!(connection, Connection::EndpointMissing | Connection::Unreachable(_) | Connection::Mismatch).then_some(Page::System);
     (text, color, link)
@@ -572,11 +582,17 @@ impl MainView {
         let focus = self.nav_focus.handles(all.len(), all.iter().position(|e| *e == current).unwrap_or(0), cx);
         let ring = theme.ring;
         let several = endpoints.len() > 1;
+        let (caption, ink, icon_ink) = (
+            if theme.is_dark() { theme.muted_foreground } else { gpui_kit::rgb(0x7e8086).into() },
+            widgets::secondary_ink(theme),
+            widgets::icon_ink(theme),
+        );
+        let (hover, press, accent) = (nav_hover(theme), nav_press(theme), theme.primary);
         let nav = sections.into_iter().map(|(section, entries)| {
             let (all, focus, current) = (all.clone(), focus.clone(), current.clone());
             v_flex()
-                .gap_0p5()
-                .child(div().px_2().pb_1().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(section))
+                .gap(px(2.))
+                .child(div().px(px(NAV_ROW_PADDING)).pb(px(3.)).text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(caption).child(section))
                 .children(entries.into_iter().map(move |entry| {
                     let page = entry.page;
                     let active = entry == current;
@@ -605,25 +621,27 @@ impl MainView {
                         .aria_label(label.clone())
                         .aria_selected(active)
                         .relative()
-                        .h(px(36.))
-                        .px_2()
-                        .gap_2()
+                        .h(px(NAV_ROW_HEIGHT))
+                        .px(px(NAV_ROW_PADDING))
+                        .gap(px(NAV_ROW_GAP))
                         .rounded(px(widgets::CONTROL_RADIUS))
-                        .text_sm()
+                        .text_size(px(NAV_TEXT))
                         .cursor_pointer()
                         .child(
                             div().absolute().inset_0().rounded(px(widgets::CONTROL_RADIUS))
                                 .bg(widgets::sidebar_selection(theme))
+                                .child(div().absolute().left(px(2.)).top(px((NAV_ROW_HEIGHT - 16.) / 2.)).w(px(3.)).h(px(16.)).rounded_full().bg(accent))
                                 .with_spring("selection", SpringAnimation::new(widgets::ui_spring()).to(if active { 1.0_f32 } else { 0. }),
                                     |el, value| el.opacity(value.clamp(0., 1.))),
                         )
-                        .when(!active, |el| el.hover(|s| s.bg(widgets::control_hover(theme))))
-                        .active(|s| s.bg(widgets::control_press(theme)))
+                        .when(!active, |el| el.hover(|s| s.bg(hover)))
+                        .active(|s| s.bg(press))
                         .on_click(cx.listener(move |this, _, window, cx| this.show_entry(&entry, window, cx)))
                         .child(
                             div()
-                                .text_color(if active { theme.foreground } else { theme.muted_foreground })
-                                .child(page.icon(active).size(px(16.))),
+                                .flex_shrink_0()
+                                .text_color(if active { theme.foreground } else { icon_ink })
+                                .child(page.icon(active).size(px(NAV_ICON))),
                         )
                         .child(
                             div()
@@ -631,7 +649,7 @@ impl MainView {
                                 .min_w_0()
                                 .truncate()
                                 .when(active, |el| el.font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground))
-                                .when(!active, |el| el.text_color(theme.foreground.opacity(0.84)))
+                                .when(!active, |el| el.font_weight(FontWeight::MEDIUM).text_color(ink))
                                 .child(label),
                         )
                         .children(notice)
@@ -646,12 +664,21 @@ impl MainView {
             .flex_shrink_0()
             .h_full()
             .pt(px(SIDEBAR_TOP_PADDING))
-            .px_3()
-            .pb_3()
-            .gap_5()
+            .px(px(10.))
+            .pb(px(14.))
+            .bg(widgets::sidebar_background(theme))
+            .border_r_1()
+            .border_color(widgets::hairline(theme))
             .text_color(theme.sidebar_foreground)
-            .child(v_flex().id("sidebar-nav").flex_1().min_h_0().gap_5().overflow_y_scroll().children(nav))
-            .child(self.status_footer(m, theme, cx))
+            .child(v_flex().id("sidebar-nav").flex_1().min_h_0().gap_4().overflow_y_scroll().children(nav))
+            .child(
+                v_flex()
+                    .flex_shrink_0()
+                    .pt_2()
+                    .gap(px(6.))
+                    .child(events::sidebar_entry(&self.model, m.events.list(), m.unread_events()))
+                    .child(self.status_footer(m, theme, cx)),
+            )
     }
 
     fn status_footer(&self, m: &Model, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
@@ -668,25 +695,28 @@ impl MainView {
             .into_any_element()
         });
         let uptime = uptime.or(starting);
+        let (hover, press) = (nav_hover(theme), nav_press(theme));
         h_flex()
             .id("core-status")
             .role(Role::Status)
             .aria_label(state)
-            .h(px(32.))
-            .px_2()
-            .gap_2()
+            .h(px(29.))
+            .px(px(NAV_ROW_PADDING))
+            .gap(px(NAV_ROW_GAP))
             .rounded(px(widgets::CONTROL_RADIUS))
-            .text_sm()
-            .child(h_flex().w(px(16.)).justify_center().child(widgets::dot(color).size(px(7.))))
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(widgets::icon_ink(theme))
+            .child(h_flex().w(px(NAV_ICON)).flex_shrink_0().justify_center().child(widgets::dot(color).size(px(7.))))
             .child(div().flex_1().min_w_0().truncate().child(state))
-            .children(uptime.map(|t| div().text_xs().text_color(theme.muted_foreground).font_features(widgets::tabular()).child(t)))
+            .children(uptime.map(|t| div().flex_shrink_0().text_size(px(11.5)).font_weight(FontWeight::NORMAL).font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground).child(t)))
             .when_some(link, |el, page| {
                 el.pressable(theme)
                     .cursor_pointer()
-                    .hover(|s| s.bg(widgets::control_hover(theme)))
-                    .active(|s| s.bg(widgets::control_press(theme)))
+                    .hover(move |s| s.bg(hover))
+                    .active(move |s| s.bg(press))
                     .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
-                    .child(Icon::new(AppIcon::CaretRight).size(px(14.)).text_color(theme.muted_foreground))
+                    .child(Icon::new(AppIcon::CaretRight).size(px(13.)).text_color(theme.muted_foreground))
             })
     }
 
@@ -798,18 +828,38 @@ impl MainView {
             .active(move |s| s.bg(t_active))
             .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_tun(!tun_on, cx)));
 
-        let show_dashboard = page == Page::Overview && m.web_dashboard_url().is_some();
+        let overview = page == Page::Overview;
+        let show_dashboard = overview && m.web_dashboard_url().is_some();
+        let hover = if theme.is_dark() { widgets::control_hover(theme) } else { gpui_kit::black().opacity(0.05) };
+        let press = nav_press(theme);
         h_flex()
             .gap_2()
-            .child(div().flex_1().min_w_0().truncate().text_2xl().font_weight(FontWeight::BOLD).child(self.title(page, m, cx)))
+            .child(div().flex_1().min_w_0().truncate().text_size(px(22.)).font_weight(FontWeight::BOLD).child(self.title(page, m, cx)))
             .when(show_dashboard, |el| {
-                el.child(widgets::action_button("web-dashboard", cx)
-                    .icon(Icon::new(AppIcon::ExternalLink))
-                    .label("Web 面板")
-                    .on_click(cx.listener(|this, _, window, cx| this.confirm_web_dashboard(window, cx))))
+                el.child(
+                    h_flex()
+                        .id("web-dashboard")
+                        .role(Role::Button)
+                        .aria_label("Web 面板")
+                        .flex_shrink_0()
+                        .h(px(28.))
+                        .px(px(9.))
+                        .gap(px(5.))
+                        .rounded(px(7.))
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(widgets::secondary_ink(theme))
+                        .pressable(theme)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .active(move |s| s.bg(press))
+                        .on_click(cx.listener(|this, _, window, cx| this.confirm_web_dashboard(window, cx)))
+                        .child(div().text_color(widgets::icon_ink(theme)).child(Icon::new(AppIcon::Overview).size(px(13.5))))
+                        .child("Web 面板")
+                        .child(div().text_color(theme.muted_foreground).child(Icon::new(AppIcon::ArrowUpRight).size(px(12.)))),
+                )
             })
-            .children(connected.then_some(tun_pill))
-            .children(show_proxy.then_some(proxy_pill))
+            .when(overview, |el| el.children(connected.then_some(tun_pill)).children(show_proxy.then_some(proxy_pill)))
     }
 
     fn title(&self, page: Page, m: &Model, cx: &gpui_kit::App) -> SharedString {
@@ -991,15 +1041,9 @@ impl Render for MainView {
                     .gap_4()
                     .children(failure::banner(&self.model, m, theme, cx).map(|banner| div().flex_shrink_0().child(banner)))
                     .child(div().relative().flex_1().min_h_0().children(pages))
-                    .when(cfg!(not(windows)) && self.page == Page::Overview, |el| {
-                        el.child(div().absolute().top(px(13.)).left(px(PAGE_PADDING)).child(events::capsule(&self.model, m.events.list(), m.unread_events())))
-                    })
                     .children(self.toasts(m, theme, cx)),
             )
             .children(update_banner::banner(&self.model, m, cx))
-            .when(cfg!(windows), |el| {
-                let events = (self.page == Page::Overview).then(|| events::capsule(&self.model, m.events.list(), m.unread_events()).into_any_element());
-                el.child(widgets::windows_title_bar(events, window, cx))
-            })
+            .when(cfg!(windows), |el| el.child(widgets::windows_title_bar(window, cx)))
     }
 }

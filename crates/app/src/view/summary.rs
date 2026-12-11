@@ -8,7 +8,7 @@ use gpui_kit::{
 
 use super::preview::{PreviewView, green_color, grey_color};
 use crate::assets::AppIcon;
-use super::widgets::{Pressable, amber_color, metric, sky_color, tabular, teal_color, ui_spring, up_color};
+use super::widgets::{Pressable, amber_color, metric, accent_color, tabular, teal_color, ui_spring, up_color};
 
 const TILE_MIN: f32 = 112.;
 const TILE_MARGIN: f32 = 8.;
@@ -46,11 +46,11 @@ fn per_row(count: usize, width: f32) -> usize {
 pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<PreviewView>, width: f32, theme: &Theme) -> AnyElement {
     let rules = |n: usize| format!("{n} 条规则");
     let tiles = [
-        summary.outbounds.map(|n| (Tile::Outbounds, "出站", sky_color(), n.to_string())),
+        summary.outbounds.map(|n| (Tile::Outbounds, "出站", accent_color(), n.to_string())),
         summary.providers.map(|n| (Tile::Providers, "订阅源", teal_color(), n.to_string())),
         summary.inbounds.map(|n| (Tile::Inbounds, "入站", green_color(), n.to_string())),
         summary.route.map(|n| (Tile::Route, "路由", amber_color(), rules(n))),
-        summary.dns.map(|n| (Tile::Dns, "DNS", up_color(), rules(n))),
+        summary.dns.map(|n| (Tile::Dns, "DNS", up_color(theme), rules(n))),
         (summary.other > 0).then(|| (Tile::Other, "其他", grey_color(), summary.other.to_string())),
     ];
     let tiles: Vec<_> = tiles.into_iter().flatten().collect();

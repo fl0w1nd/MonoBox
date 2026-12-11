@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    Segmented, TactileSwitch, action_button, card, hairline, primary_button, quiet_button, section_header, setting_card, setting_row, teal_color,
+    Segmented, TactileSwitch, action_button, card, hairline, primary_button, quiet_button, section_header, setting_card, setting_row,
     text_input,
 };
 use super::{MainView, update_dialog};
@@ -201,7 +201,7 @@ fn update(model: &Entity<Model>, m: &Model, about: &About, theme: &Theme, cx: &A
         .id("update")
         .role(Role::Group)
         .aria_label("更新")
-        .child(section_header(AppIcon::Refresh, teal_color(), "更新", Some(trailing)))
+        .child(section_header(AppIcon::Refresh, "更新", Some(trailing), theme))
         .children(settings(model, m, about, theme, cx))
 }
 

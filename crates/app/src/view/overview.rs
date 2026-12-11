@@ -8,7 +8,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::widgets::{Pressable, badge, big_button, card, copy_button, inbound_color, recessed_border, sky_color};
+use super::widgets::{Pressable, badge, big_button, card, copy_button, inbound_color, recessed_border, accent_color};
 use super::dashboard;
 use super::preview::PreviewView;
 use super::{MainView, Page, profile_picker};
@@ -48,10 +48,10 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         _ => None,
     };
     let (icon, color, title) = match &m.connection {
-        Connection::Connecting => (AppIcon::System, sky_color(), "MonoBox Helper 连接中…"),
+        Connection::Connecting => (AppIcon::System, accent_color(), "MonoBox Helper 连接中…"),
         Connection::Unreachable(_) => (AppIcon::Warning, theme.warning, "MonoBox Helper 未连接"),
         Connection::Mismatch => (AppIcon::Warning, theme.warning, "MonoBox Helper 需要更新"),
-        _ => (AppIcon::System, sky_color(), "安装 MonoBox Helper"),
+        _ => (AppIcon::System, accent_color(), "安装 MonoBox Helper"),
     };
     let label = if m.helper_action == Some(crate::model::HelperAction::Install) { "安装中…" } else { crate::model::InstallKind::of(&m.connection).label() };
     let can_install = m.helper_action.is_none() && m.bundled.is_some() && !matches!(m.connection, Connection::Connecting);
@@ -88,7 +88,7 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
             v_flex()
                 .items_center()
                 .gap_3()
-                .child(badge(icon, color, 56.).rounded_full())
+                .child(badge(icon, color, 56., theme).rounded_full())
                 .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title)),
         )
         .children(unreachable.map(|error| {
@@ -127,7 +127,7 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
             .px(px(18.))
             .py_3()
             .gap_3()
-            .child(badge(icon, color, ROW_ICON))
+            .child(badge(icon, color, ROW_ICON, theme))
             .child(
                 v_flex()
                     .flex_1()
@@ -194,7 +194,7 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
         .p_0()
         .gap_0()
         .overflow_hidden()
-        .child(row(AppIcon::LocalProfile, sky_color(), "当前配置", summary, profile))
+        .child(row(AppIcon::LocalProfile, accent_color(), "当前配置", summary, profile))
         .child(div().mx(px(18.)).h(px(1.)).bg(super::widgets::hairline(theme)))
         .child(proxy)
 }

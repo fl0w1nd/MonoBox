@@ -19,7 +19,7 @@ use super::picker::{self, Picker, PickerItem};
 use super::tailscale::{device_icon, heading, note, rows, two_lines};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    DIALOG_CHROME, FOCUS_RING_ROOM, RingRoom, TILE_RADIUS, TabFocus, action_button, badge, centered_top, control_press, focus_halo, measure, tab_key, primary_button, sky_color, tabular,
+    DIALOG_CHROME, FOCUS_RING_ROOM, RingRoom, TILE_RADIUS, TabFocus, action_button, badge, centered_top, control_press, focus_halo, measure, tab_key, primary_button, accent_color, tabular,
     tint,
 };
 use crate::assets::AppIcon;
@@ -182,7 +182,7 @@ impl SendDialog {
     fn device(&self, (session, tag): (Option<SessionId>, &str), peers: &Rc<[Peer]>, index: usize, focus: &Rc<[FocusHandle]>, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let peer = &peers[index];
         let picked = self.peer.as_ref().is_some_and(|(s, t, id)| *s == session && t == tag && *id == peer.stable_id);
-        let sky = sky_color();
+        let accent = accent_color();
         let ring = theme.ring;
         let (tag, all, keys) = (tag.to_owned(), peers.clone(), focus.clone());
         let select = move |this: &mut Self, index: usize, cx: &mut Context<Self>| {
@@ -219,11 +219,11 @@ impl SendDialog {
             .gap(px(10.))
             .rounded(px(TILE_RADIUS))
             .border_1()
-            .border_color(if picked { sky.opacity(if theme.is_dark() { 0.38 } else { 0.30 }) } else { gpui_kit::transparent_black() })
-            .when(picked, |el| el.bg(tint(sky, theme)))
+            .border_color(if picked { accent.opacity(if theme.is_dark() { 0.38 } else { 0.30 }) } else { gpui_kit::transparent_black() })
+            .when(picked, |el| el.bg(tint(accent, theme)))
             .when(!picked, |el| el.cursor_pointer().hover(|s| s.bg(theme.list_hover)).active(|s| s.bg(control_press(theme))))
             .on_click(on_click)
-            .child(badge(device_icon(&peer.os), sky, 26.))
+            .child(badge(device_icon(&peer.os), accent, 26., theme))
             .child(two_lines(
                 peer.name().to_owned().into(),
                 div().truncate().child(peer.address().unwrap_or_default().to_owned()),

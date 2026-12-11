@@ -13,8 +13,8 @@ use gpui_kit::{
 use super::details::{self, Details, log_dir};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    Segmented, TactileSwitch, action_button, amber_color, danger_button, down_color, halo_dot, primary_button, section_header,
-    setting_card, setting_row, sky_color, teal_color,
+    Segmented, TactileSwitch, action_button, danger_button, halo_dot, primary_button, section_header,
+    setting_card, setting_row,
 };
 use crate::assets::AppIcon;
 use crate::model::{HelperAction, InstallKind, Model};
@@ -40,7 +40,7 @@ fn context_menu(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEle
         .id("context-menu")
         .role(Role::Group)
         .aria_label("右键菜单")
-        .child(section_header(AppIcon::Send, sky_color(), "右键菜单", None))
+        .child(section_header(AppIcon::Send, "右键菜单", None, theme))
         .child(setting_row(app_state::taildrop_menu::VERB, taildrop, theme))
 }
 
@@ -67,7 +67,7 @@ fn startup(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement 
         .id("startup")
         .role(Role::Group)
         .aria_label("启动")
-        .child(section_header(AppIcon::Power, amber_color(), "启动", None))
+        .child(section_header(AppIcon::Power, "启动", None, theme))
         .child(setting_row("登录时启动", toggle, theme))
         .child(setting_row("自动运行", auto_run, theme))
 }
@@ -92,7 +92,7 @@ fn menu_bar(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement
         .id("menu-bar")
         .role(Role::Group)
         .aria_label(title)
-        .child(section_header(AppIcon::AppWindow, down_color(), title, None))
+        .child(section_header(AppIcon::AppWindow, title, None, theme))
         .when(cfg!(target_os = "macos"), |el| {
             let selected = MENU_BAR_RATES.iter().position(|(rate, _)| *rate == m.settings.menu_bar_rate).unwrap_or(0);
             let model = model.clone();
@@ -176,7 +176,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .id("helper")
         .role(Role::Group)
         .aria_label("MonoBox Helper")
-        .child(section_header(AppIcon::System, sky_color(), "MonoBox Helper", Some(status_pill)))
+        .child(section_header(AppIcon::System, "MonoBox Helper", Some(status_pill), theme))
         .child(setting_row(
             "安装位置",
             div().text_xs().font_family(theme.mono_font_family.clone()).text_color(muted).child(installer::installed_bin().display().to_string()),
@@ -203,7 +203,7 @@ fn logs(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> 
         .id("logs")
         .role(Role::Group)
         .aria_label("日志")
-        .child(section_header(AppIcon::Logs, teal_color(), "日志", None))
+        .child(section_header(AppIcon::Logs, "日志", None, theme))
         .children(entries.into_iter().map(|(id, label, shown, dir)| {
             let model = model.clone();
             setting_row(

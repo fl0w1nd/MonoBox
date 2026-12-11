@@ -9,71 +9,71 @@ use gpui_kit::{
 };
 
 use super::details::{self, Details};
-use super::widgets::{Pressable, control_hover, dot, halo_dot, word_fill, word_fill_hover};
+use super::widgets::{CONTROL_RADIUS, Pressable, fair_color, icon_ink, secondary_ink, tabular};
+use super::{NAV_ICON, NAV_ROW_GAP, NAV_ROW_HEIGHT, NAV_ROW_PADDING, NAV_TEXT, nav_hover, nav_press};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
 const WIDTH: f32 = 400.;
 
-pub fn capsule(model: &Entity<Model>, events: Vec<Event>, unread: usize) -> impl IntoElement {
+pub fn sidebar_entry(model: &Entity<Model>, events: Vec<Event>, unread: usize) -> impl IntoElement {
     let (opened, model) = (model.clone(), model.clone());
-    let any = !events.is_empty();
     Popover::new("events")
-        .anchor(Anchor::TopLeft)
+        .anchor(Anchor::BottomLeft)
         .offset(px(6.))
         .on_open_change(move |open, _, cx| {
             if *open {
                 opened.update(cx, |m, cx| m.mark_events_seen(cx));
             }
         })
-        .trigger_with(move |open, _, cx| trigger(any, unread, open, cx).into_any_element())
+        .trigger_with(move |open, _, cx| trigger(unread, open, cx).into_any_element())
         .content(move |_, _, cx| {
             let popover = cx.entity().downgrade();
             list(&model, &popover, &events, cx.theme())
         })
 }
 
-fn trigger(any: bool, unread: usize, open: bool, cx: &App) -> impl IntoElement {
+fn trigger(unread: usize, open: bool, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
-    let color = theme.warning;
-    let (label, indicator, bg, border, text_color, weight): (SharedString, AnyElement, _, _, _, _) = match unread {
-        0 => (
-            if any { "事件" } else { "无事件" }.into(),
-            dot(theme.muted_foreground.opacity(0.6)).size(px(5.)).into_any_element(),
-            if open { control_hover(theme) } else { theme.foreground.opacity(0.042) },
-            theme.transparent,
-            theme.muted_foreground,
-            FontWeight::MEDIUM,
-        ),
-        n => (
-            format!("{n} 个新事件").into(),
-            halo_dot(color).into_any_element(),
-            if open { word_fill_hover(color) } else { word_fill(color) },
-            color.opacity(0.24),
-            if theme.is_dark() { theme.foreground } else { gpui_kit::rgb(0x92400e).into() },
-            FontWeight::SEMIBOLD,
-        ),
-    };
+    let (hover, press) = (nav_hover(theme), nav_press(theme));
     h_flex()
-        .id("events-capsule")
+        .id("events-entry")
         .role(Role::Button)
-        .aria_label(label.clone())
-        .h(px(22.))
-        .pl_2()
-        .pr_2p5()
-        .gap_1p5()
-        .rounded_full()
-        .bg(bg)
-        .border_1()
-        .border_color(border)
-        .text_size(px(11.))
-        .font_weight(weight)
-        .text_color(text_color)
+        .aria_label("系统事件")
+        .h(px(NAV_ROW_HEIGHT))
+        .px(px(NAV_ROW_PADDING))
+        .gap(px(NAV_ROW_GAP))
+        .rounded(px(CONTROL_RADIUS))
+        .text_size(px(NAV_TEXT))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(secondary_ink(theme))
+        .when(open, |el| el.bg(hover))
         .pressable(theme)
         .cursor_pointer()
-        .hover(move |s| s.bg(if unread == 0 { control_hover(theme) } else { word_fill_hover(color) }))
-        .child(indicator)
-        .child(label)
+        .hover(move |s| s.bg(hover))
+        .active(move |s| s.bg(press))
+        .child(div().flex_shrink_0().text_color(icon_ink(theme)).child(Icon::new(AppIcon::Bell).size(px(NAV_ICON))))
+        .child(div().flex_1().min_w_0().truncate().child("系统事件"))
+        .when(unread > 0, |el| {
+            el.child(
+                div()
+                    .flex_shrink_0()
+                    .h(px(17.))
+                    .min_w(px(17.))
+                    .px(px(5.))
+                    .rounded_full()
+                    .bg(fair_color())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_features(tabular())
+                    .text_color(gpui_kit::white())
+                    .child(unread.to_string()),
+            )
+        })
+        .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AppIcon::CaretRight).size(px(13.))))
 }
 
 fn list(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, events: &[Event], theme: &Theme) -> AnyElement {

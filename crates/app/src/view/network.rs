@@ -12,8 +12,8 @@ use super::MainView;
 use super::picker::{self, Picker, PickerItem};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    TactileSwitch, action_button, compact_button, copy, copy_button, copy_icon, inbound_color, recessed_border, section_header, setting_card,
-    setting_row, sky_color, text_input, up_color,
+    TactileSwitch, action_button, compact_button, copy, copy_button, copy_icon, recessed_border, section_header, setting_card,
+    setting_row, text_input,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -302,7 +302,7 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         .id("tun")
         .role(Role::Group)
         .aria_label("虚拟网卡")
-        .child(section_header(AppIcon::Plugs, inbound_color(), "虚拟网卡", None))
+        .child(section_header(AppIcon::Plugs, "虚拟网卡", None, theme))
         .child(setting(
             "地址",
             v_flex().gap_1p5().child(prefix_input("tun-ipv4-lock", &inputs.tun_ipv4, "IPv4 地址")).child(prefix_input("tun-ipv6-lock", &inputs.tun_ipv6, "IPv6 地址")),
@@ -349,7 +349,7 @@ fn local_proxy(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme,
         .id("local-proxy")
         .role(Role::Group)
         .aria_label("系统代理")
-        .child(section_header(AppIcon::Globe, sky_color(), "系统代理", None))
+        .child(section_header(AppIcon::Globe, "系统代理", None, theme))
         .child(setting_row("地址", addresses("proxy-address", "", port, &lan_ips, theme, cx), theme))
         .child(setting(
             "端口",
@@ -425,7 +425,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         .id("api")
         .role(Role::Group)
         .aria_label("API")
-        .child(section_header(AppIcon::Key, up_color(), "API", web_dashboard))
+        .child(section_header(AppIcon::Key, "API", web_dashboard, theme))
         .child(setting_row("地址", addresses("api-address", "http://", port, &lan_ips, theme, cx), theme))
         .child(setting(
             "端口",

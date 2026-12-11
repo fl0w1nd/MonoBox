@@ -25,8 +25,8 @@ use super::widgets::{
     ALERT_HEIGHT, CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, Pressable, RingRoom, Segmented, TILE_RADIUS,
     TabFocus, TactileSwitch, avatar, bad_color, card, centered_top, control_border, count_badge, control_border_hover, control_hover, control_press,
     copy, copy_icon, delay_color, down_color, fair_color, focus_halo, good_color, hairline, halo_dot, metric, node_background,
-    quiet_button, raised_background, raised_hover, raised_shadow, rate_chart, recessed_border, sky_color,
-    tab_key, tabular, tag, tint_ink, untested_color, up_color,
+    quiet_button, raised_background, raised_hover, raised_shadow, rate_chart, recessed_border, accent_color,
+    tab_key, tabular, tag, tint, tint_ink, untested_color, up_color,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -117,7 +117,7 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window
         Some(match which {
             Card::Upload => {
                 let t = traffic?;
-                rate_card("upload", "upload-chart", AppIcon::Upload, up_color(), "上传", t.up, t.up_total, |r| r.up, &history, theme)
+                rate_card("upload", "upload-chart", AppIcon::Upload, up_color(theme), "上传", t.up, t.up_total, |r| r.up, &history, theme)
             }
             Card::Download => {
                 let t = traffic?;
@@ -158,8 +158,8 @@ fn card_header(icon: impl Into<Icon>, text: impl Into<SharedString>, theme: &The
         .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(text.into()))
 }
 
-fn sky_accent(theme: &Theme) -> (Hsla, Hsla) {
-    if theme.is_dark() { (sky_color().opacity(0.2), sky_color()) } else { (gpui_kit::rgb(0xe0f2fb).into(), gpui_kit::rgb(0x0b85ba).into()) }
+fn accent_tint(theme: &Theme) -> (Hsla, Hsla) {
+    if theme.is_dark() { (accent_color().opacity(0.2), accent_color()) } else { (tint(accent_color(), theme), tint_ink(accent_color(), theme)) }
 }
 
 fn wash(tone: Hsla, alpha: f32, theme: &Theme) -> Hsla {
@@ -175,7 +175,7 @@ fn red_ink(theme: &Theme) -> (Hsla, Hsla) {
 }
 
 fn square_button(id: impl Into<ElementId>, label: &'static str, icon: impl Into<Icon>, busy: bool, theme: &Theme) -> Stateful<Div> {
-    let (busy_fill, busy_ink) = sky_accent(theme);
+    let (busy_fill, busy_ink) = accent_tint(theme);
     let hover_bg = raised_hover(theme);
     let hover_border = control_border_hover(theme);
     div()
@@ -341,7 +341,7 @@ fn groups_card(model: &Entity<Model>, session: Option<SessionId>, groups: &[Grou
                         h_flex().gap_1p5()
                             .child(div().flex_shrink_0().size(px(6.)).rounded_full().bg(match group.kind.as_str() {
                                 "selector" => good_color(),
-                                "urltest" => sky_color(),
+                                "urltest" => accent_color(),
                                 _ => muted,
                             }))
                             .child(div().min_w_0().text_xs().text_color(muted).truncate().child(group.selected.clone())),
@@ -511,7 +511,7 @@ fn profile_picker(model: &Entity<Model>, m: &Model, profile: &Profile, now: i64,
                 item = item.trailing(format::remaining(now, at), standing_ink(standing, theme));
             }
             if let Some(fraction) = subscription.fraction() {
-                item = item.meter(fraction, standing_tone(standing).unwrap_or(sky_color()));
+                item = item.meter(fraction, standing_tone(standing).unwrap_or(accent_color()));
             }
         }
         item
@@ -570,7 +570,7 @@ fn subscription_brief(subscription: &SubscriptionInfo, now: i64, theme: &Theme) 
                 .h(px(4.))
                 .rounded_full()
                 .bg(theme.foreground.opacity(if theme.is_dark() { 0.12 } else { 0.08 }))
-                .child(div().h_full().rounded_full().w(relative(fraction.clamp(0.03, 1.))).bg(standing_tone(standing).unwrap_or(sky_color())))
+                .child(div().h_full().rounded_full().w(relative(fraction.clamp(0.03, 1.))).bg(standing_tone(standing).unwrap_or(accent_color())))
         }))
         .child(
             div()
@@ -605,7 +605,7 @@ fn failure_strip(id: &'static str, title: impl Into<SharedString>, error: impl I
 fn source_status(updating: bool, text: Option<String>, theme: &Theme) -> Div {
     let status = div().min_w_0().text_xs().truncate();
     if updating {
-        status.font_weight(FontWeight::MEDIUM).text_color(sky_accent(theme).1).child("正在更新")
+        status.font_weight(FontWeight::MEDIUM).text_color(accent_tint(theme).1).child("正在更新")
     } else {
         status.text_color(theme.muted_foreground).children(text)
     }
@@ -849,9 +849,9 @@ fn source_fact_tile(fact_item: &SourceFact, theme: &Theme) -> Div {
                     node_background(theme),
                     recessed_border(theme),
                     muted,
-                    if theme.is_dark() { sky_color() } else { gpui_kit::rgb(0x0284c7).into() },
+                    accent_color(),
                     theme.foreground,
-                    sky_color(),
+                    accent_color(),
                     theme.foreground.opacity(if theme.is_dark() { 0.12 } else { 0.08 }),
                 ),
                 Standing::Low => {
@@ -1260,7 +1260,7 @@ fn mode_icon(mode: &str) -> Icon {
 }
 
 fn mode_card(model: &Entity<Model>, session: Option<SessionId>, modes: &Modes, width: f32, focus: &TabFocus, theme: &Theme, cx: &App) -> Stateful<Div> {
-    let selected = sky_color();
+    let selected = accent_color();
     let (active_bg, active_border, active_icon, active_ink): (Hsla, Hsla, Hsla, Hsla) = if theme.is_dark() {
         (selected.opacity(0.18), selected.opacity(0.42), selected.blend(gpui_kit::white().opacity(0.22)), selected.blend(gpui_kit::white().opacity(0.32)))
     } else {
@@ -1347,7 +1347,7 @@ fn system_card(core: Option<u64>, app: Option<u64>, theme: &Theme) -> Stateful<D
             .flex_1()
             .min_h_0()
             .gap_2()
-            .child(memory_tile("核心内存", core, sky_color(), &CORE_WAVE, theme))
+            .child(memory_tile("核心内存", core, accent_color(), &CORE_WAVE, theme))
             .child(memory_tile("应用内存", app, down_color(), &APP_WAVE, theme)),
     )
 }

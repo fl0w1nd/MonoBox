@@ -14,7 +14,7 @@ use super::picker::{self, Picker, PickerItem};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
     Segmented, TactileSwitch, action_button, copy_button, delay_color, failure, grade_color, hairline, primary_button,
-    recessed_border, section_header, setting_card, setting_row, sky_color, tag, teal_color, text_input, tile,
+    recessed_border, section_header, setting_card, setting_row, tag, text_input, tile,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -163,7 +163,7 @@ impl ToolsView {
             .id("network-quality")
             .role(Role::Group)
             .aria_label("网络质量")
-            .child(section_header(AppIcon::Gauge, sky_color(), "网络质量", Some(button)))
+            .child(section_header(AppIcon::Gauge, "网络质量", Some(button), theme))
             .child(setting_row("配置地址", control(text_input(&self.quality_url, cx).aria_label("配置地址").disabled(running).font_family(theme.mono_font_family.clone()).text_xs()), theme))
             .child(setting_row("出站", control(outbound), theme))
             .child(setting_row("最长时间", runtimes, theme))
@@ -189,7 +189,7 @@ impl ToolsView {
             .id("stun")
             .role(Role::Group)
             .aria_label("STUN")
-            .child(section_header(AppIcon::ArrowsLeftRight, teal_color(), "STUN", Some(button)))
+            .child(section_header(AppIcon::ArrowsLeftRight, "STUN", Some(button), theme))
             .child(setting_row("服务器", control(text_input(&self.stun_server, cx).aria_label("STUN 服务器").disabled(running).font_family(theme.mono_font_family.clone()).text_xs()), theme))
             .child(setting_row("出站", control(outbound), theme))
             .children(test.map(|t| stun_results(&t, theme, cx)))
