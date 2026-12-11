@@ -510,6 +510,16 @@ fn open_page(id: &'static str, label: &'static str, page: super::Page, cx: &Cont
         .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
 }
 
+fn open_groups(model: &Entity<Model>, session: Option<SessionId>, cx: &Context<MainView>) -> Button {
+    let model = model.clone();
+    quiet_button("open-proxies", cx)
+        .accessibility_label("打开策略组")
+        .xsmall()
+        .mr(px(-4.))
+        .icon(Icon::new(AppIcon::CaretRight))
+        .on_click(move |_, window, cx| super::proxies::open_drawer(model.clone(), session, None, window, cx))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn rate_card(
     id: &'static str,
@@ -572,7 +582,7 @@ fn group_row(model: &Entity<Model>, session: Option<SessionId>, i: usize, group:
         .cursor_pointer()
         .hover(|s| s.bg(fill.blend(control_hover(theme))))
         .active(|s| s.bg(fill.blend(control_press(theme))))
-        .on_click(move |_, window, cx| super::proxies::open_dialog(model.clone(), session, tag.clone(), window, cx))
+        .on_click(move |_, window, cx| super::proxies::open_drawer(model.clone(), session, Some(tag.clone()), window, cx))
         .child(
             v_flex()
                 .flex_1()
@@ -606,7 +616,7 @@ fn groups_card(
         .child(title("策略组"))
         .child(count_badge(groups.len(), theme).flex_shrink_0())
         .child(div().flex_1())
-        .child(open_page("open-proxies", "打开策略组", super::Page::Proxies, cx));
+        .child(open_groups(model, session, cx));
     let list = h_flex()
         .id("overview-groups")
         .role(Role::List)

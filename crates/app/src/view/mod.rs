@@ -3,6 +3,7 @@ mod connections;
 mod core;
 mod dashboard;
 mod details;
+mod drawer;
 mod events;
 mod failure;
 mod launch;
@@ -415,6 +416,7 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
         theme.border = gpui_kit::rgb(0xe3e4e8).into();
         theme.list_hover = gpui_kit::rgb(0xf3f3f5).into();
     }
+    theme.sheet.margin_top = px(if cfg!(windows) { TITLE_BAR_HEIGHT } else { 0. });
     let (btn_color, btn_active): (Hsla, Hsla) =
         if dark { (gpui_kit::rgb(0x232730).into(), gpui_kit::rgb(0x303643).into()) } else { (gpui_kit::white(), gpui_kit::rgb(0xededf0).into()) };
     let (btn_hover, btn_fg, btn_border) = (widgets::raised_hover(theme), theme.foreground, widgets::control_border(theme));

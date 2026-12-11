@@ -15,7 +15,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnimationExt, App, Background, BoxShadow, ClickEvent, ClipboardItem, Div, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Global, Hsla,
     InteractiveElement,
-    IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, SpringAnimation, SpringConfig,
+    IntoElement, ParentElement, Pixels, RenderOnce, Role, ScrollHandle, SharedString, SpringAnimation, SpringConfig,
     StatefulInteractiveElement, Styled, TextRun, Window, canvas, div, hsla, linear_color_stop, linear_gradient, px,
 };
 
@@ -383,6 +383,7 @@ pub struct TabStrip {
     selected: usize,
     on_select: SegmentHandler,
     style: TabStyle,
+    scroll: Option<ScrollHandle>,
 }
 
 impl TabStrip {
@@ -393,7 +394,19 @@ impl TabStrip {
         style: TabStyle,
         on_select: impl Fn(&usize, &mut Window, &mut App) + 'static,
     ) -> Self {
-        Self { id: id.into(), labels: labels.into_iter().map(Into::into).collect(), selected, on_select: Rc::new(on_select), style }
+        Self { id: id.into(), labels: labels.into_iter().map(Into::into).collect(), selected, on_select: Rc::new(on_select), style, scroll: None }
+    }
+
+    pub fn scroll(mut self, scroll: &ScrollHandle) -> Self {
+        self.scroll = Some(scroll.clone());
+        self
+    }
+}
+
+pub fn center_tab(scroll: &ScrollHandle, index: usize) {
+    if let Some(item) = scroll.bounds_for_item(index) {
+        let view = scroll.bounds();
+        scroll.set_offset(gpui_kit::point(view.size.width / 2. - (item.center().x - view.left()), scroll.offset().y));
     }
 }
 
@@ -425,6 +438,7 @@ impl RenderOnce for TabStrip {
             .role(Role::TabList)
             .flex_shrink_0()
             .gap(px(if style == TabStyle::Pills { 4. } else { 18. }))
+            .when_some(self.scroll, |el, scroll| el.min_w_0().overflow_x_scroll().track_scroll(&scroll))
             .children(self.labels.into_iter().enumerate().map(|(index, label)| {
                 let on_click = self.on_select.clone();
                 let on_key = self.on_select.clone();

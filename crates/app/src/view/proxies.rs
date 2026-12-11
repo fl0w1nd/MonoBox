@@ -1,23 +1,22 @@
-use std::cell::Cell;
 use std::rc::Rc;
 
 use app_state::core::groups::{self, ALL_GROUPS_TEST, DelayReadout, GroupOrder};
 use app_state::core::{Group, Item, SessionId, Snapshot};
 use app_state::format;
-use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, AppContext, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
+    App, AppContext, Context, Div, ElementId, Entity, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
     KeyBinding, KeyDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
     point, px,
 };
 
 use super::widgets::{
-    CARD_RADIUS, CONTROL_HEIGHT, CONTROL_RADIUS, DIALOG_CHROME, choice_tile, master_background, master_row, FOCUS_RING_ROOM, Pressable, Segmented, TabFocus, card, centered_top, control_hover, control_press, delay_color,
-    focus_halo, hairline, icon_ink, inset_background, measure, accent_color, secondary_ink, tab_key, tabular, text_input,
+    CARD_RADIUS, CONTROL_HEIGHT, CONTROL_RADIUS, choice_tile, master_background, master_row, FOCUS_RING_ROOM, Pressable, Segmented, TabFocus, card, control_hover, control_press, delay_color,
+    focus_halo, hairline, icon_ink, inset_background, accent_color, quiet_button, secondary_ink, tab_key, tabular, text_input,
     tint_ink, untested_color,
 };
 use crate::assets::AppIcon;
@@ -37,10 +36,6 @@ const CARD_MIN_WIDTH: f32 = 172.;
 const CARD_GAP: f32 = 10.;
 const NODE_HEIGHT: f32 = 58.;
 const NODE_RADIUS: f32 = 11.;
-
-const DIALOG_WIDTH: f32 = 620.;
-const DIALOG_COLUMNS: usize = 3;
-const DIALOG_GRID_MAX: f32 = 386.;
 
 const ORDERS: [(GroupOrder, &str); 2] = [(GroupOrder::Default, "默认"), (GroupOrder::Delay, "延迟")];
 
@@ -398,7 +393,7 @@ impl Render for ProxiesView {
 
         let page_width = f32::from(super::content_width(window));
         let grid_width = (page_width - MASTER_WIDTH - 1. - 2. * DETAIL_PADDING_X - 2.).max(CARD_MIN_WIDTH);
-        let columns = ((grid_width + CARD_GAP) / (CARD_MIN_WIDTH + CARD_GAP)).floor().max(1.) as u16;
+        let columns = columns_for(grid_width);
 
         let search = self.search.clone();
         let master = self.master(&m.runtime, active_ix, theme, cx);
@@ -480,47 +475,27 @@ fn node(model: &Entity<Model>, id: impl Into<ElementId>, runtime: &Snapshot, g: 
         )
 }
 
-pub fn open_dialog(model: Entity<Model>, session: Option<SessionId>, tag: String, window: &mut Window, cx: &mut App) {
-    let title = SharedString::from(tag.clone());
-    let view = cx.new(|cx| GroupDialog::new(model.clone(), session, tag.clone(), window, cx));
-    window.open_dialog(cx, move |dialog, window, cx| {
-        let theme = cx.theme();
-        let kind = model
-            .read(cx)
-            .runtime
-            .groups
-            .iter()
-            .find(|g| g.tag == tag)
-            .map(|g| g.kind.as_str())
-            .unwrap_or("selector");
-        let heading = group_title(&title, kind, theme);
-        let top = centered_top(window, view.read(cx).height.get() + DIALOG_CHROME);
-        dialog
-            .title(heading)
-            .w(px(DIALOG_WIDTH))
-            .margin_top(top)
-            .entrance(DialogEntrance::FadeSlide)
-            .child(view.clone())
-    });
+pub fn open_drawer(model: Entity<Model>, session: Option<SessionId>, tag: Option<String>, window: &mut Window, cx: &mut App) {
+    let view = cx.new(|cx| GroupDrawer::new(model, session, tag, window, cx));
+    super::drawer::open("策略组", view, window, cx);
 }
 
-struct GroupDialog {
+struct GroupDrawer {
     model: Entity<Model>,
     session: Option<SessionId>,
-    tag: String,
+    tag: Option<String>,
     order: GroupOrder,
     search: Entity<InputState>,
+    tabs: ScrollHandle,
+    tabs_overflow: bool,
     scroll: ScrollHandle,
     reveal: bool,
-    height: Rc<Cell<f32>>,
-// gpui-component occludes the dialog focus target with the panel's hitbox.
-    blank_focus: FocusHandle,
 }
 
-impl GroupDialog {
-    fn new(model: Entity<Model>, session: Option<SessionId>, tag: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+impl GroupDrawer {
+    fn new(model: Entity<Model>, session: Option<SessionId>, tag: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索节点").clean_on_escape());
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索组内节点").clean_on_escape());
         cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.scroll.set_offset(point(px(0.), px(0.)));
@@ -528,53 +503,92 @@ impl GroupDialog {
             }
         })
         .detach();
-        let group = model.read(cx).runtime.groups.iter().find(|g| g.tag == tag);
-        let rows = group.map_or(1, |g| g.items.len().div_ceil(DIALOG_COLUMNS).max(1));
-        let grid = (rows as f32 * NODE_HEIGHT + rows.saturating_sub(1) as f32 * CARD_GAP).min(DIALOG_GRID_MAX);
-        Self {
-            model,
-            session,
-            tag,
-            order: GroupOrder::Default,
-            search,
-            scroll: ScrollHandle::new(),
-            reveal: true,
-            height: Rc::new(Cell::new(41. + grid)),
-            blank_focus: cx.focus_handle(),
+        Self { model, session, tag, order: GroupOrder::Default, search, tabs: ScrollHandle::new(), tabs_overflow: false, scroll: ScrollHandle::new(), reveal: true }
+    }
+
+    fn pick(&mut self, tag: String, cx: &mut Context<Self>) {
+        if self.tag.as_deref() != Some(tag.as_str()) {
+            self.tag = Some(tag);
+            self.reveal = true;
+            self.scroll.set_offset(point(px(0.), px(0.)));
+            cx.notify();
         }
     }
 }
 
-impl Render for GroupDialog {
+impl Render for GroupDrawer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let m = self.model.read(cx);
-        let Some(g) = m.runtime.groups.iter().find(|g| g.tag == self.tag).filter(|_| m.runtime.session == self.session) else {
-            window.defer(cx, |window, cx| window.close_dialog(cx));
+        let groups = &m.runtime.groups;
+        if m.runtime.session != self.session || groups.is_empty() {
+            window.defer(cx, |window, cx| window.close_sheet(cx));
             return div().into_any_element();
-        };
+        }
+        let active_ix = self.tag.as_ref().and_then(|tag| groups.iter().position(|g| &g.tag == tag)).unwrap_or(0);
+        let g = &groups[active_ix];
 
         let query = self.search.read(cx).value();
         let items = groups::filter_items(&m.runtime, g, &query, self.order);
 
-        if std::mem::take(&mut self.reveal)
-            && let Some(ix) = items.iter().position(|item| item.tag == g.selected)
-        {
+        let tabs_overflow = self.tabs.max_offset().x > px(0.);
+        if tabs_overflow != self.tabs_overflow {
+            self.tabs_overflow = tabs_overflow;
+            self.reveal = true;
+        }
+        if std::mem::take(&mut self.reveal) {
+            let selected_ix = items.iter().position(|item| item.tag == g.selected);
             cx.on_next_frame(window, move |this, _, cx| {
-                this.scroll.scroll_to_item(ix);
+                super::widgets::center_tab(&this.tabs, active_ix);
+                if let Some(ix) = selected_ix {
+                    this.scroll.scroll_to_item(ix);
+                }
                 cx.notify();
             });
         }
 
+        let tags: Rc<[String]> = groups.iter().map(|g| g.tag.clone()).collect();
+        let tab_tags = tags.clone();
+        let strip = super::widgets::TabStrip::new(
+            "drawer-group-tabs",
+            groups.iter().map(|g| g.tag.clone()),
+            active_ix,
+            super::widgets::TabStyle::Text,
+            cx.listener(move |this, index: &usize, _, cx| this.pick(tab_tags[*index].clone(), cx)),
+        )
+        .scroll(&self.tabs);
+        let this = cx.entity().downgrade();
+        let tabs = h_flex()
+            .flex_shrink_0()
+            .px(px(super::drawer::PADDING_X))
+            .gap_2()
+            .child(v_flex().flex_1().min_w_0().child(strip))
+            .when(self.tabs_overflow, |el| {
+                el.child(
+                    quiet_button("drawer-group-menu", cx)
+                        .accessibility_label("全部策略组")
+                        .xsmall()
+                        .icon(AppIcon::CaretDown)
+                        .tooltip("全部策略组")
+                        .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
+                            tags.iter().enumerate().fold(menu.scrollable(true), |menu, (ix, tag)| {
+                                let (this, tag) = (this.clone(), tag.clone());
+                                menu.item(PopupMenuItem::new(tag.clone()).checked(ix == active_ix).on_click(move |_, _, cx| {
+                                    this.update(cx, |this, cx| this.pick(tag.clone(), cx)).ok();
+                                }))
+                            })
+                        }),
+                )
+            });
+
         let testing = m.runtime.is_group_testing(&g.tag);
-        let (test_model, session) = (self.model.clone(), m.runtime.session);
-        let test_tag = g.tag.clone();
-        let test = test_button("dialog-url-test", "测速", SharedString::from(format!("测速 {}", g.tag)), testing, true, theme)
+        let (test_model, session, test_tag) = (self.model.clone(), m.runtime.session, g.tag.clone());
+        let test = test_button("drawer-url-test", "测速", SharedString::from(format!("测速 {}", g.tag)), testing, true, theme)
             .when(!testing, |el| el.on_click(move |_, _, cx| test_model.update(cx, |m, cx| m.url_test(session, &test_tag, cx))));
 
         let order_ix = ORDERS.iter().position(|(o, _)| *o == self.order).unwrap_or(0);
         let sort = Segmented::new(
-            "dialog-group-sort",
+            "drawer-group-sort",
             ORDERS.map(|(_, label)| label),
             order_ix,
             cx.listener(|this, index: &usize, _, cx| {
@@ -587,15 +601,32 @@ impl Render for GroupDialog {
             }),
         );
 
-        let controls = h_flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(div().w(px(SEARCH_WIDTH)).child(search_field(&self.search, cx).aria_label("搜索节点")))
-            .child(h_flex().items_center().gap_2().child(sort).child(test));
+        let header = v_flex()
+            .flex_shrink_0()
+            .px(px(super::drawer::PADDING_X))
+            .pt(px(14.))
+            .pb(px(12.))
+            .gap(px(10.))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(group_title(&g.tag, &g.kind, theme).flex_1().min_w_0())
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(12.))
+                            .font_features(tabular())
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{} · {} 项", format::outbound_kind(&g.kind), g.items.len())),
+                    )
+                    .child(test),
+            )
+            .child(h_flex().gap_2().child(div().flex_1().min_w_0().child(search_field(&self.search, cx).aria_label("搜索组内节点"))).child(sort));
 
+        let columns = columns_for(super::drawer::content_width(window)).max(2);
         let body = if items.is_empty() {
             div()
+                .px(px(super::drawer::PADDING_X))
                 .py_3()
                 .text_sm()
                 .text_color(theme.muted_foreground)
@@ -603,29 +634,34 @@ impl Render for GroupDialog {
                 .into_any_element()
         } else {
             div()
-                .id("dialog-nodes")
+                .id("drawer-nodes")
                 .role(Role::RadioGroup)
                 .aria_label(SharedString::from(g.tag.clone()))
-                .mx(px(-FOCUS_RING_ROOM))
-                .p(px(FOCUS_RING_ROOM))
-                .max_h(px(DIALOG_GRID_MAX))
+                .flex_1()
+                .min_h_0()
+                .px(px(super::drawer::PADDING_X))
+                .pt(px(FOCUS_RING_ROOM))
+                .pb(px(super::drawer::PADDING_X))
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
-                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                 .grid()
-                .grid_cols(DIALOG_COLUMNS as u16)
+                .content_start()
+                .grid_cols(columns)
                 .gap(px(CARD_GAP))
-                .children(items.into_iter().enumerate().map(|(j, item)| node(&self.model, SharedString::from(format!("dialog-node-{j}")), &m.runtime, g, item, theme)))
+                .children(items.into_iter().enumerate().map(|(j, item)| node(&self.model, SharedString::from(format!("drawer-node-{j}")), &m.runtime, g, item, theme)))
                 .into_any_element()
         };
 
         v_flex()
-            .track_focus(&self.blank_focus)
-            .relative()
-            .gap_3()
-            .child(measure(self.height.clone()))
-            .child(controls)
+            .size_full()
+            .child(tabs)
+            .child(div().h(px(1.)).flex_shrink_0().bg(hairline(theme)))
+            .child(header)
             .child(body)
             .into_any_element()
     }
+}
+
+fn columns_for(width: f32) -> u16 {
+    ((width + CARD_GAP) / (CARD_MIN_WIDTH + CARD_GAP)).floor().max(1.) as u16
 }
