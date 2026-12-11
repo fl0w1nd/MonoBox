@@ -9,9 +9,10 @@ use gpui_kit::{
     App, AppContext, Context, Div, ElementId, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, Render, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use isocountry::CountryCode;
 
-use super::dashboard;
 use super::drawer::{self, PADDING_X};
+use super::{dashboard, fonts};
 use super::widgets::{
     Pressable, TILE_RADIUS, TactileSwitch, accent_color, bad_color, control_press, fair_color, good_color,
     icon_ink, icon_well, quiet_button, tabular, tile, tint, tint_ink,
@@ -38,8 +39,6 @@ pub fn shown(m: &Model, width: f32) -> Vec<Service> {
 
 fn icon(service: Service) -> AppIcon {
     match service {
-        Service::Google => AppIcon::ServiceGoogle,
-        Service::Github => AppIcon::ServiceGithub,
         Service::Youtube => AppIcon::ServiceYoutube,
         Service::Chatgpt => AppIcon::ServiceChatgpt,
         Service::Claude => AppIcon::ServiceClaude,
@@ -215,18 +214,28 @@ impl Render for ServiceDrawer {
 
 fn check_row(model: &Entity<Model>, m: &Model, service: Service, theme: &Theme) -> Stateful<Div> {
     let (status, ink, dot) = readout(m, service, theme);
-    let outlet = m.service_check(service).map(|check| match (&check.region, check.ip) {
-        (Some(region), Some(ip)) => format!("{region} · {ip}"),
-        (Some(region), None) => region.clone(),
-        (None, Some(ip)) => ip.to_string(),
-        (None, None) => "—".into(),
-    }).unwrap_or_else(|| "—".into());
+    let outlet = m.service_check(service).map_or_else(|| "—".into(), |check| {
+        let region = check.region.as_deref().map(|region| {
+            region_flag(region).map_or_else(|| region.into(), |flag| format!("{flag} {region}"))
+        });
+        match (region, check.ip) {
+            (Some(region), Some(ip)) => format!("{region} · {ip}"),
+            (Some(region), None) => region,
+            (None, Some(ip)) => ip.to_string(),
+            (None, None) => "—".into(),
+        }
+    });
     let active = m.can_check_services() && !m.checking_service(service);
     let model = model.clone();
     let label: SharedString = format!("{} · {status} · {outlet}", service.name()).into();
     row(("service-check-row", service as usize))
         .aria_label(label.clone())
-        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+        .tooltip(move |window, cx| {
+            let mut tooltip = Tooltip::new(label.clone());
+            // GPUI lays out this tooltip outside the window root's text style.
+            tooltip.text_style().font_fallbacks = Some(fonts::fallbacks());
+            tooltip.build(window, cx)
+        })
         .when(active, |el| el.role(Role::Button).pressable_row(theme).cursor_pointer()
             .hover(|style| style.bg(theme.list_hover))
             .active(|style| style.bg(control_press(theme)))
@@ -234,6 +243,26 @@ fn check_row(model: &Entity<Model>, m: &Model, service: Service, theme: &Theme) 
         .child(glyph(service, dot, 34., theme))
         .child(row_title(service, Some(outlet), theme))
         .child(div().flex_shrink_0().text_xs().font_features(tabular()).text_color(ink).child(status))
+}
+
+fn region_flag(region: &str) -> Option<String> {
+    let alpha2 = match region {
+        "AC" | "CP" | "DG" | "EA" | "EU" | "IC" | "TA" | "UN" | "XK" => region,
+        _ => CountryCode::for_alpha2(region).or_else(|_| CountryCode::for_alpha3(region)).ok()?.alpha2(),
+    };
+    Some(alpha2.bytes()
+        .map(|letter| char::from_u32(u32::from('🇦') + u32::from(letter - b'A')).unwrap())
+        .collect())
+}
+
+#[cfg(test)]
+#[test]
+fn flags_for_service_region_codes() {
+    assert_eq!(region_flag("SG").as_deref(), Some("🇸🇬"));
+    assert_eq!(region_flag("JPN").as_deref(), Some("🇯🇵"));
+    assert_eq!(region_flag("HK").as_deref(), Some("🇭🇰"));
+    assert_eq!(region_flag("XK").as_deref(), Some("🇽🇰"));
+    assert_eq!(region_flag("ZZ"), None);
 }
 
 fn row(id: impl Into<ElementId>) -> Stateful<Div> {

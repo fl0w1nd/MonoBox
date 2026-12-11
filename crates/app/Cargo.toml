@@ -12,6 +12,7 @@ path = "src/main.rs"
 app-state = { path = "../app-state" }
 gpui-kit = "=0.8.0"
 helper-api = { path = "../helper-api" }
+isocountry = "0.3"
 logfile = { path = "../logfile" }
 qrcodegen = "1.8"
 resvg = { version = "0.46", default-features = false }
@@ -23,6 +24,9 @@ tray-icon = "0.26"
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFData"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGDataProvider", "CGFont"] }
+objc2-core-text = { version = "0.3", default-features = false, features = ["CTFontManager", "objc2-core-graphics"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSAttributedString", "NSData", "NSDictionary", "NSGeometry", "NSRange", "NSString"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std", "block2", "objc2-core-foundation", "NSAttributedString", "NSBox", "NSButton", "NSCell", "NSColor", "NSControl", "NSEvent", "NSFont", "NSFontDescriptor",

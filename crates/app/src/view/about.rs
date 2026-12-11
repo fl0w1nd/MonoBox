@@ -1,6 +1,7 @@
 use app_state::updater::install::Method;
 use app_state::updater::{Channel, GithubProxy, GithubToken, InvalidProxy, InvalidToken, github_repository_url};
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::link::Link;
 use gpui_kit::component::{Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -102,7 +103,30 @@ fn commit(this: &mut MainView, field: Field, leaving: bool, window: &mut Window,
 }
 
 pub fn about(model: &Entity<Model>, m: &Model, about: &About, theme: &Theme, cx: &App) -> AnyElement {
-    v_flex().gap_4().child(brand(m, theme, cx)).child(update(model, m, about, theme, cx)).into_any_element()
+    v_flex().gap_4()
+        .child(brand(m, theme, cx))
+        .child(update(model, m, about, theme, cx))
+        .child(third_party_licenses(theme))
+        .into_any_element()
+}
+
+fn third_party_licenses(theme: &Theme) -> impl IntoElement {
+    v_flex().id("third-party-licenses").gap_2().px_4().pt_3().pb_2().border_t_1().border_color(hairline(theme))
+        .role(Role::Group).aria_label("第三方许可")
+        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child("第三方许可"))
+        .child(
+            h_flex().items_center().justify_between().gap_4()
+                .child(
+                    v_flex().items_start().gap_0p5()
+                        .child(Link::new("twemoji-source").text_sm()
+                            .href("https://github.com/mozilla/twemoji-colr/tree/v0.7.0")
+                            .child("Twemoji Mozilla"))
+                        .child(div().text_xs().text_color(theme.muted_foreground).child("Twemoji 图稿 © Twitter, Inc.")),
+                )
+                .child(Link::new("twemoji-license").text_xs()
+                    .href("https://github.com/mozilla/twemoji-colr/blob/v0.7.0/LICENSE.md#license-for-the-visual-design")
+                    .child("CC BY 4.0")),
+        )
 }
 
 fn platform() -> &'static str {

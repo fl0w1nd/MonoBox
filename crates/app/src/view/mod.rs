@@ -7,7 +7,6 @@ mod drawer;
 mod events;
 mod failure;
 mod launch;
-#[cfg(windows)]
 pub(crate) mod fonts;
 mod logs;
 mod network;
@@ -80,7 +79,6 @@ pub(crate) fn content_width(window: &Window) -> Pixels {
 }
 
 pub(crate) fn init(cx: &mut gpui_kit::App) {
-    #[cfg(windows)]
     fonts::init(cx);
     logs::init(cx);
     proxies::init(cx);

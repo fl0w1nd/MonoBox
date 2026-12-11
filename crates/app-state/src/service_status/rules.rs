@@ -46,6 +46,10 @@ fn country(code: &str) -> Option<String> {
         .then(|| code.to_ascii_uppercase())
 }
 
+fn ip_address(value: &str) -> Option<IpAddr> {
+    value.parse::<IpAddr>().ok().map(|ip| ip.to_canonical())
+}
+
 fn capture<'a>(pattern: &Regex, text: &'a str) -> Option<&'a str> {
     Some(pattern.captures(text)?.get(1)?.as_str())
 }
@@ -61,7 +65,7 @@ fn find_field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
 fn trace(reply: &Reply) -> (Option<String>, Option<IpAddr>) {
     let value = |key| reply.body.lines().filter_map(|line| line.split_once('='))
         .find(|(name, _)| *name == key).map(|(_, value)| value.trim());
-    (value("loc").and_then(country), value("ip").and_then(|ip| ip.parse::<IpAddr>().ok()).map(|ip| ip.to_canonical()))
+    (value("loc").and_then(country), value("ip").and_then(ip_address))
 }
 
 pub(super) fn reachable(reply: &Reply) -> Check {
@@ -130,9 +134,11 @@ pub(super) fn netflix_cdn(reply: &Reply) -> Option<Check> {
         return None;
     }
     let body: Value = serde_json::from_str(&reply.body).ok()?;
-    let target = body.get("targets")?.as_array()?.first()?;
-    let region = target["location"]["country"].as_str().and_then(country);
-    Some(reply.with_region(Available, region))
+    body.get("targets")?.as_array()?.first()?;
+    let client = &body["client"];
+    let region = client["location"]["country"].as_str().and_then(country);
+    let ip = client["ip"].as_str().and_then(ip_address);
+    Some(Check { ip, ..reply.with_region(Available, region) })
 }
 
 pub(super) fn netflix_region(url: &Url) -> Option<String> {
@@ -244,6 +250,14 @@ pub(super) fn bilibili(mainland: &Reply, regional: Option<&Reply>) -> Check {
     }
 }
 
+pub(super) fn bilibili_ip(reply: &Reply) -> Option<IpAddr> {
+    let body: Value = serde_json::from_str(&reply.body).ok()?;
+    if !reply.success() || body["code"].as_i64() != Some(0) {
+        return None;
+    }
+    body["data"]["addr"].as_str().and_then(ip_address)
+}
+
 fn episode(reply: &Reply) -> Status {
     static CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^\s*\{\s*"code"\s*:\s*(-?\d+)"#).unwrap());
     match capture(&CODE, &reply.body) {
@@ -262,15 +276,10 @@ mod tests {
     }
 
     #[test]
-    fn google_204_is_reachable_and_a_gateway_failure_is_unavailable() {
+    fn reachability_distinguishes_success_restrictions_and_gateway_failure() {
         assert_eq!(reachable(&reply(204, "")).latency, Some(Duration::from_millis(42)));
-        assert_eq!(reachable(&reply(502, "Bad Gateway")).status, Unavailable);
-    }
-
-    #[test]
-    fn github_reports_http_access_restrictions() {
-        assert_eq!(reachable(&reply(200, "<title>GitHub</title>")).status, Available);
         assert_eq!(reachable(&reply(429, "Too many requests")).status, Restricted);
+        assert_eq!(reachable(&reply(502, "Bad Gateway")).status, Unavailable);
     }
 
     #[test]
@@ -318,11 +327,15 @@ mod tests {
     }
 
     #[test]
-    fn netflix_reads_the_cdn_location_and_distinguishes_limited_catalogs() {
-        let cdn = reply(200, r#"{"targets":[{"url":"https://example.org/","location":{"country":"NL"}}]}"#);
+    fn netflix_reads_the_client_location_and_distinguishes_limited_catalogs() {
+        let cdn = reply(200, r#"{"client":{"ip":"2001:db8::1","location":{"country":"GB"}},"targets":[{"url":"https://example.org/","location":{"country":"NL"}}]}"#);
         let check = netflix_cdn(&cdn).unwrap();
         assert_eq!(check.status, Available);
-        assert_eq!(check.region.as_deref(), Some("NL"));
+        assert_eq!(check.region.as_deref(), Some("GB"));
+        assert_eq!(check.ip, Some("2001:db8::1".parse().unwrap()));
+        let cdn = reply(200, r#"{"targets":[{"location":{"country":"NL"}}]}"#);
+        let check = netflix_cdn(&cdn).unwrap();
+        assert_eq!((check.region, check.ip), (None, None));
         assert_eq!(netflix_cdn(&reply(403, "")).unwrap().status, Blocked);
         assert!(netflix_cdn(&reply(200, r#"{"targets":[]}"#)).is_none());
         assert_eq!(netflix_titles(&reply(404, ""), &reply(404, "")).status, OriginalsOnly);
@@ -393,5 +406,14 @@ mod tests {
         assert_eq!(check.status, Available);
         assert_eq!(check.region, None);
         assert_eq!(bilibili(&reply(200, r#"{"code":-404}"#), Some(&hk_tw)).status, Failed);
+    }
+
+    #[test]
+    fn bilibili_reads_a_valid_client_ip_from_a_successful_zone_reply() {
+        let zone = r#"{"code":0,"data":{"addr":"192.0.2.10"}}"#;
+        assert_eq!(bilibili_ip(&reply(200, zone)), Some("192.0.2.10".parse().unwrap()));
+        assert_eq!(bilibili_ip(&reply(403, zone)), None);
+        assert_eq!(bilibili_ip(&reply(200, r#"{"code":-1,"data":{"addr":"192.0.2.10"}}"#)), None);
+        assert_eq!(bilibili_ip(&reply(200, r#"{"code":0,"data":{"addr":"invalid"}}"#)), None);
     }
 }

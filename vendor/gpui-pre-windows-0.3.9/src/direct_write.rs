@@ -324,7 +324,7 @@ impl DirectWriteState {
                         font,
                         font_collection,
                         &components.factory,
-                        &this.system_font_collection,
+                        [&this.custom_font_collection, &this.system_font_collection],
                         &components.system_ui_font_name,
                     )
                 })?;
@@ -398,7 +398,7 @@ impl DirectWriteState {
     fn generate_font_fallbacks(
         fallbacks: &FontFallbacks,
         factory: &IDWriteFactory5,
-        system_font_collection: &IDWriteFontCollection1,
+        collections: [&IDWriteFontCollection1; 2],
     ) -> Result<Option<IDWriteFontFallback>> {
         let fallback_list = fallbacks.fallback_list();
         if fallback_list.is_empty() {
@@ -406,22 +406,19 @@ impl DirectWriteState {
         }
         unsafe {
             let builder = factory.CreateFontFallbackBuilder()?;
-            let font_set = &system_font_collection.GetFontSet()?;
+            let font_sets = [collections[0].GetFontSet()?, collections[1].GetFontSet()?];
             let mut unicode_ranges = Vec::new();
             for family_name in fallback_list {
                 let family_name = HSTRING::from(family_name);
-                let Some(fonts) = font_set
-                    .GetMatchingFonts(
+                let Some((font_face, collection)) = font_sets.iter().zip(collections).find_map(|(font_set, collection)| {
+                    let fonts = font_set.GetMatchingFonts(
                         &family_name,
                         DWRITE_FONT_WEIGHT_NORMAL,
                         DWRITE_FONT_STRETCH_NORMAL,
                         DWRITE_FONT_STYLE_NORMAL,
-                    )
-                    .log_err()
-                else {
-                    continue;
-                };
-                let Ok(font_face) = fonts.GetFontFaceReference(0) else {
+                    ).log_err()?;
+                    fonts.GetFontFaceReference(0).ok().map(|font_face| (font_face, collection))
+                }) else {
                     continue;
                 };
                 let font = font_face.CreateFontFace()?;
@@ -441,7 +438,7 @@ impl DirectWriteState {
                 builder.AddMapping(
                     &unicode_ranges,
                     &[family_name.as_ptr()],
-                    None,
+                    collection,
                     None,
                     None,
                     1.0,
@@ -472,7 +469,7 @@ impl DirectWriteState {
         }: &Font,
         collection: &IDWriteFontCollection1,
         factory: &IDWriteFactory5,
-        system_font_collection: &IDWriteFontCollection1,
+        fallback_collections: [&IDWriteFontCollection1; 2],
         system_ui_font_name: &SharedString,
     ) -> Option<FontInfo> {
         const SYSTEM_UI_FONT_NAME: &str = ".SystemUIFont";
@@ -501,7 +498,7 @@ impl DirectWriteState {
                 let direct_write_features =
                     unsafe { Self::generate_font_features(factory, features).log_err()? };
                 let fallbacks = fallbacks.as_ref().and_then(|fallbacks| {
-                    Self::generate_font_fallbacks(fallbacks, factory, system_font_collection)
+                    Self::generate_font_fallbacks(fallbacks, factory, fallback_collections)
                         .log_err()
                         .flatten()
                 });
@@ -764,6 +761,21 @@ impl DirectWriteState {
 
         let bounds = unsafe { glyph_analysis.GetAlphaTextureBounds(texture_type)? };
 
+        // A layered COLR glyph can have an empty base outline.
+        if params.is_emoji && (bounds.right <= bounds.left || bounds.bottom <= bounds.top) {
+            let font_bounds = self.font_metrics(params.font_id)
+                .bounding_box(params.font_size)
+                .map(|value| value.as_f32() * params.scale_factor);
+            let left = font_bounds.left().floor() as i32;
+            let top = (-font_bounds.bottom()).floor() as i32;
+            let right = font_bounds.right().ceil() as i32 + 1;
+            let bottom = (-font_bounds.top()).ceil() as i32 + 1;
+            return Ok(gpui::bounds(
+                point(left.into(), top.into()),
+                size((right - left).into(), (bottom - top).into()),
+            ));
+        }
+
         if bounds.right < bounds.left {
             Ok(Bounds {
                 origin: point(0.into(), 0.into()),
@@ -948,7 +960,7 @@ impl DirectWriteState {
 
         let mut glyph_layers = Vec::new();
         let mut alpha_data = Vec::new();
-        loop {
+        while unsafe { color_enumerator.MoveNext()? }.as_bool() {
             let color_run = unsafe { color_enumerator.GetCurrentRun() }?;
             let color_run = unsafe { &*color_run };
             let image_format = color_run.glyphImageFormat & !DWRITE_GLYPH_IMAGE_FORMATS_TRUETYPE;
@@ -1003,12 +1015,6 @@ impl DirectWriteState {
                 }
             }
 
-            let has_next = unsafe { color_enumerator.MoveNext() }
-                .map(|e| e.as_bool())
-                .unwrap_or(false);
-            if !has_next {
-                break;
-            }
         }
 
         let render_target_texture = {

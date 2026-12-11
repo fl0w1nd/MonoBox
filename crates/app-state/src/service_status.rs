@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use reqwest::{Client, RequestBuilder};
-use serde::{Deserialize, Serialize};
+use serde::de::IntoDeserializer;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use tokio::runtime::Handle;
 use tokio::sync::{Semaphore, oneshot};
@@ -24,8 +25,6 @@ const NETFLIX_REGION_PATH: &str = "/title/80018499";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Service {
-    Google,
-    Github,
     Youtube,
     Chatgpt,
     Claude,
@@ -40,16 +39,14 @@ pub enum Service {
 }
 
 impl Service {
-    pub const ALL: [Self; 13] = [
-        Self::Google, Self::Github, Self::Youtube, Self::Chatgpt, Self::Claude,
-        Self::Gemini, Self::Netflix, Self::DisneyPlus, Self::PrimeVideo, Self::Spotify,
-        Self::Tiktok, Self::Discord, Self::Bilibili,
+    pub const ALL: [Self; 11] = [
+        Self::Youtube, Self::Chatgpt, Self::Claude, Self::Gemini, Self::Netflix,
+        Self::DisneyPlus, Self::PrimeVideo, Self::Spotify, Self::Tiktok, Self::Discord,
+        Self::Bilibili,
     ];
 
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Google => "Google",
-            Self::Github => "GitHub",
             Self::Youtube => "YouTube",
             Self::Chatgpt => "ChatGPT",
             Self::Claude => "Claude",
@@ -68,8 +65,18 @@ impl Service {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    #[serde(deserialize_with = "deserialize_services")]
     order: Vec<Service>,
+    #[serde(deserialize_with = "deserialize_services")]
     disabled: Vec<Service>,
+}
+
+fn deserialize_services<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Service>, D::Error> {
+    Vec::<String>::deserialize(deserializer)?
+        .into_iter()
+        .filter(|name| !matches!(name.as_str(), "google" | "github"))
+        .map(|name| Service::deserialize(name.into_deserializer()))
+        .collect()
 }
 
 impl Preferences {
@@ -242,8 +249,6 @@ fn client() -> Result<Client, reqwest::Error> {
 async fn probe(client: &Client, service: Service) -> Result<Check, reqwest::Error> {
     let get = |url, limit| read(client.get(url), limit);
     let check = match service {
-        Service::Google => rules::reachable(&get("https://www.google.com/generate_204", 0).await?),
-        Service::Github => rules::reachable(&get("https://github.com/", 0).await?),
         Service::Youtube => rules::youtube(&get("https://www.youtube.com/premium?hl=en", HTML).await?),
         Service::Chatgpt => {
             let (ios, trace, web) = tokio::join!(
@@ -267,13 +272,18 @@ async fn probe(client: &Client, service: Service) -> Result<Check, reqwest::Erro
         Service::Tiktok => rules::tiktok(&get("https://www.tiktok.com/", PAGE).await?),
         Service::Discord => rules::discord(&get("https://discord.com/api/v9/auth/location-metadata", SMALL).await?),
         Service::Bilibili => {
-            let cn = get("https://api.bilibili.com/pgc/player/web/playurl?avid=82846771&qn=0&type=&otype=json&ep_id=307247&fourk=1&fnver=0&fnval=16&module=bangumi", SMALL).await?;
-            let other = if rules::bilibili(&cn, None).status == Status::UnsupportedRegion {
-                Some(get("https://api.bilibili.com/pgc/player/web/playurl?avid=18281381&cid=29892777&qn=0&type=&otype=json&ep_id=183799&fourk=1&fnver=0&fnval=16&module=bangumi", SMALL).await?)
-            } else {
-                None
+            let playback = async {
+                let cn = get("https://api.bilibili.com/pgc/player/web/playurl?avid=82846771&qn=0&type=&otype=json&ep_id=307247&fourk=1&fnver=0&fnval=16&module=bangumi", SMALL).await?;
+                let other = if rules::bilibili(&cn, None).status == Status::UnsupportedRegion {
+                    Some(get("https://api.bilibili.com/pgc/player/web/playurl?avid=18281381&cid=29892777&qn=0&type=&otype=json&ep_id=183799&fourk=1&fnver=0&fnval=16&module=bangumi", SMALL).await?)
+                } else {
+                    None
+                };
+                Ok::<_, reqwest::Error>(rules::bilibili(&cn, other.as_ref()))
             };
-            rules::bilibili(&cn, other.as_ref())
+            let (check, zone) = tokio::join!(playback, get("https://api.bilibili.com/x/web-interface/zone", SMALL));
+            let ip = zone.as_ref().ok().and_then(rules::bilibili_ip);
+            Check { ip, ..check? }
         }
     };
     Ok(check)
@@ -351,7 +361,7 @@ mod tests {
     fn settings_keep_order_and_at_least_one_enabled_service() {
         let mut settings: crate::profiles::Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings.services.enabled(), Service::ALL);
-        settings.services.reorder(Service::Discord, Service::Google, false);
+        settings.services.reorder(Service::Discord, Service::Youtube, false);
         for service in Service::ALL.into_iter().filter(|&service| service != Service::Discord) {
             settings.services.set_enabled(service, false);
         }
@@ -360,7 +370,22 @@ mod tests {
         assert_eq!(saved["services"]["order"][0], "discord");
         let settings: crate::profiles::Settings = serde_json::from_value(saved).unwrap();
         assert_eq!(settings.services.enabled(), [Service::Discord]);
-        assert_eq!(settings.services.ordered()[..2], [Service::Discord, Service::Google]);
+        assert_eq!(settings.services.ordered()[..2], [Service::Discord, Service::Youtube]);
+    }
+
+    #[test]
+    fn settings_keep_preferences_for_services_that_are_still_listed() {
+        let settings: crate::profiles::Settings = serde_json::from_value(json!({
+            "services": {
+                "order": ["google", "netflix", "github", "bilibili"],
+                "disabled": ["github", "discord", "google"]
+            }
+        })).unwrap();
+        assert_eq!(settings.services.ordered()[..2], [Service::Netflix, Service::Bilibili]);
+        assert!(!settings.services.enabled().contains(&Service::Discord));
+        let saved = serde_json::to_value(settings).unwrap();
+        assert_eq!(saved["services"]["order"], json!(["netflix", "bilibili"]));
+        assert_eq!(saved["services"]["disabled"], json!(["discord"]));
     }
 
     #[test]
