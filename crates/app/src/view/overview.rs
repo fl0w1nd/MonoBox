@@ -8,7 +8,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::widgets::{Pressable, badge, big_button, card, copy_button, recessed_border, accent_color};
+use super::widgets::{Pressable, Recessed, accent_ink, badge, big_button, card, copy_button, focus_ring};
 use super::dashboard;
 use super::preview::PreviewView;
 use super::{MainView, Page, profile_picker};
@@ -50,10 +50,10 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         _ => None,
     };
     let (icon, color, title) = match &m.connection {
-        Connection::Connecting => (AppIcon::System, accent_color(), "MonoBox Helper 连接中…"),
+        Connection::Connecting => (AppIcon::System, accent_ink(theme), "MonoBox Helper 连接中…"),
         Connection::Unreachable(_) => (AppIcon::Warning, theme.warning, "MonoBox Helper 未连接"),
         Connection::Mismatch => (AppIcon::Warning, theme.warning, "MonoBox Helper 需要更新"),
-        _ => (AppIcon::System, accent_color(), "安装 MonoBox Helper"),
+        _ => (AppIcon::System, accent_ink(theme), "安装 MonoBox Helper"),
     };
     let label = if m.helper_action == Some(crate::model::HelperAction::Install) { "安装中…" } else { crate::model::InstallKind::of(&m.connection).label() };
     let can_install = m.helper_action.is_none() && m.bundled.is_some() && !matches!(m.connection, Connection::Connecting);
@@ -62,7 +62,7 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         .id("install-helper")
         .role(Role::Button)
         .aria_label(label)
-        .when(can_install, |el| el.pressable(theme).active(|s| s.bg(theme.primary_active)))
+        .when(can_install, |el| el.tab_index(0).focus_visible(|s| s.shadow(focus_ring(gpui_kit::white()))).active(|s| s.bg(theme.primary_active)))
         .when(can_install, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.install_helper(cx))));
 
     let panel = v_flex()
@@ -170,15 +170,14 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
         .pl_3()
         .pr_2()
         .rounded(px(super::widgets::CONTROL_RADIUS))
-        .bg(super::widgets::node_background(theme))
-        .when(theme.is_dark(), |el| el.border_1().border_color(recessed_border(theme)))
+        .recessed(theme)
         .text_size(px(12.5))
         .font_family(theme.mono_font_family.clone())
         .text_color(theme.foreground.opacity(0.92))
         .child(div().flex_1().min_w_0().truncate().child(address))
         .child(copy)
         .into_any_element();
-    let proxy = row(AppIcon::Globe, accent_color(), "系统代理", detail, port)
+    let proxy = row(AppIcon::Globe, accent_ink(theme), "系统代理", detail, port)
         .id("local-proxy")
         .role(Role::Button)
         .aria_label("系统代理设置")
@@ -195,7 +194,7 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
         .p_0()
         .gap_0()
         .overflow_hidden()
-        .child(row(AppIcon::LocalProfile, accent_color(), "当前配置", summary, profile))
+        .child(row(AppIcon::LocalProfile, accent_ink(theme), "当前配置", summary, profile))
         .child(div().mx(px(18.)).h(px(1.)).bg(super::widgets::hairline(theme)))
         .child(proxy)
 }

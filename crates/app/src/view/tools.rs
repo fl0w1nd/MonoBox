@@ -4,7 +4,6 @@ use app_state::format;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
@@ -14,8 +13,8 @@ use super::Followed;
 use super::picker::{self, Picker, PickerItem};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    Segmented, TactileSwitch, action_button, copy_button, delay_color, failure, grade_color, hairline, primary_button,
-    recessed_border, section_header, setting_card, setting_row, tag, text_input, tile,
+    Segmented, TactileSwitch, action_button, copy_button, delay_ink, failure, grade_color, hairline, primary_button,
+    Recessed, TILE_RADIUS, section_header, setting_card, setting_row, tag, text_input,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -275,7 +274,7 @@ fn outbound_picker(
                 .map(|(i, o)| {
                     let item = PickerItem::new(o.tag.clone()).detail(format::outbound_kind(&o.kind));
                     let item = match o.delay {
-                        Some(ms) => item.trailing(format::delay(ms), Some(delay_color(ms))),
+                        Some(ms) => item.trailing(format::delay(ms), Some(delay_ink(ms, cx.theme()))),
                         None => item,
                     };
                     if i == 0 { item.apart() } else { item }
@@ -287,8 +286,9 @@ fn outbound_picker(
 
 fn result(label: &'static str, value: AnyElement, aside: Option<AnyElement>, pending: bool, theme: &Theme) -> Div {
     let aside = if pending { Some(Spinner::new().color(theme.muted_foreground).with_size(px(11.)).into_any_element()) } else { aside };
-    tile(theme)
-        .when(theme.is_dark(), |el| el.border_1().border_color(recessed_border(theme)))
+    div()
+        .rounded(px(TILE_RADIUS))
+        .recessed(theme)
         .min_w_0()
         .h(px(RESULT_HEIGHT))
         .px_3()

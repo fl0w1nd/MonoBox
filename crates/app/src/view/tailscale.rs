@@ -20,8 +20,8 @@ use super::Followed;
 use super::picker::{self, Picker, PickerItem};
 use super::widgets::{
     ALERT_HEIGHT, CARD_RADIUS, DIALOG_CHROME, accent_well, icon_ink, master_background, master_row, secondary_ink, Pressable, TILE_RADIUS, TabFocus, TactileSwitch, action_button, compact_button,
-    bad_color, card, centered_top, control_press, copy, copy_button, copy_icon, count_badge, danger_button, failure, focus_halo, good_color, grade_color, hairline,
-    halo_dot, measure, node_background, primary_button, quiet_button, recessed_border, accent_color, tabular, tag, tint,
+    bad_color, card, centered_top, control_press, copy, copy_button, copy_icon, count_badge, danger_button, failure, focus_ring, good_color, grade_color, hairline,
+    halo_dot, measure, node_background, primary_button, quiet_button, Recessed, accent_color, accent_ink, tabular, tag, tint,
     untested_color,
 };
 use crate::assets::AppIcon;
@@ -467,7 +467,7 @@ impl TailscaleView {
                 .aria_label(label)
                 .aria_selected(picked)
                 .track_focus(&focus[index])
-                .focus_visible(move |s| s.shadow(focus_halo(ring)))
+                .focus_visible(move |s| s.shadow(focus_ring(ring)))
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     let Some(next) = super::widgets::tab_key(&event.keystroke.key, index, all.len(), true) else { return };
                     this.select(all[next].clone(), cx);
@@ -497,7 +497,7 @@ impl TailscaleView {
                     index,
                     "Taildrop".into(),
                     h_flex()
-                        .child(row_icon(AppIcon::TrayArrowDown, if picked { accent_color() } else { icon_ink(theme) }))
+                        .child(row_icon(AppIcon::TrayArrowDown, if picked { accent_ink(theme) } else { icon_ink(theme) }))
                         .child(two_lines("Taildrop".into(), div().child(status), picked, theme))
                         .children(notice.map(|(text, color)| count_chip(text, color))),
                     None,
@@ -516,7 +516,7 @@ impl TailscaleView {
                 peer.name().to_owned().into(),
                 h_flex()
                     .child(row_icon(device_icon(&peer.os), match (picked, peer.online) {
-                        (true, _) => accent_color(),
+                        (true, _) => accent_ink(theme),
                         (false, true) => icon_ink(theme),
                         (false, false) => theme.muted_foreground,
                     }))
@@ -652,7 +652,7 @@ fn taildrop_status(e: &Endpoint, m: &Model) -> (String, Option<(String, Hsla)>) 
         "无文件".to_owned()
     };
     let notice = if m.tailscale.send_failed(&e.tag) {
-        Some(("!".to_owned(), bad_color()))
+        Some(("!".to_owned(), super::widgets::bad_badge()))
     } else {
         (e.unread_files > 0).then(|| (e.unread_files.to_string(), accent_color()))
     };
@@ -742,8 +742,7 @@ fn section(title: &str, action: Option<AnyElement>, content: impl IntoElement, t
 pub(super) fn rows(items: impl IntoIterator<Item = Div>, theme: &Theme) -> Div {
     v_flex()
         .rounded(px(TILE_RADIUS))
-        .bg(node_background(theme))
-        .when(theme.is_dark(), |el| el.border_1().border_color(recessed_border(theme)))
+        .recessed(theme)
         .children(items.into_iter().enumerate().map(|(i, row)| row.when(i > 0, |el| el.border_t_1().border_color(hairline(theme)))))
 }
 
@@ -770,8 +769,7 @@ pub(super) fn note(text: impl Into<SharedString>, busy: bool, theme: &Theme) -> 
         .px_3()
         .gap_2()
         .rounded(px(TILE_RADIUS))
-        .bg(node_background(theme))
-        .when(theme.is_dark(), |el| el.border_1().border_color(recessed_border(theme)))
+        .recessed(theme)
         .text_size(px(12.5))
         .text_color(theme.muted_foreground)
         .when(busy, |el| el.child(Spinner::new().color(theme.muted_foreground).with_size(px(12.))))
@@ -868,9 +866,9 @@ impl TailscaleView {
                     _ => {}
                 }
                 if let Some(error) = &ping.error {
-                    lines.push(h_flex().min_h(px(36.)).px_3().text_size(px(12.5)).text_color(bad_color()).child(error.text()));
+                    lines.push(h_flex().min_h(px(36.)).px_3().text_size(px(12.5)).text_color(theme.danger).child(error.text()));
                 }
-                lines.push(div().px_3().pt_2p5().pb_2().child(ping_bars(ping)));
+                lines.push(div().px_3().pt_2p5().pb_2().child(ping_bars(ping, theme)));
                 rows(lines, theme).into_any_element()
             }
             Some(Ping { error: Some(error), .. }) => failure("Ping 失败", error, theme).into_any_element(),
@@ -882,8 +880,8 @@ impl TailscaleView {
 
     fn drop_zone(&self, peer: &Peer, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let (pick, drop) = (peer.stable_id.clone(), peer.stable_id.clone());
-        let accent = accent_color();
-        let (drop_fill, hover_fill) = (tint(accent, theme), node_background(theme).blend(super::widgets::control_hover(theme)));
+        let (accent, ink) = (accent_color(), accent_ink(theme));
+        let (drop_fill, hover_fill) = (tint(accent, theme), super::widgets::layer(node_background(theme), super::widgets::control_hover(theme)));
         v_flex()
             .id("tailscale-drop")
             .role(Role::Button)
@@ -903,14 +901,14 @@ impl TailscaleView {
             .hover(move |s| s.bg(hover_fill))
             .active(|s| s.bg(control_press(theme)))
             .on_click(cx.listener(move |this, _, _, cx| this.pick_files(pick.clone(), cx)))
-            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_fill).border_color(accent).text_color(accent))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_fill).border_color(accent).text_color(ink))
             .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| this.send(&drop, paths.paths().to_vec(), cx)))
             .child(Icon::new(AppIcon::FileArrowUp).size(px(18.)))
             .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child("发送文件"))
     }
 }
 
-fn ping_bars(ping: &Ping) -> impl IntoElement {
+fn ping_bars(ping: &Ping, theme: &Theme) -> impl IntoElement {
     let peak = ping.replies.iter().map(|r| r.latency_ms).fold(1., f64::max);
     let padding = PING_HISTORY.saturating_sub(ping.replies.len());
     h_flex()
@@ -919,7 +917,7 @@ fn ping_bars(ping: &Ping) -> impl IntoElement {
         .gap(px(2.))
         .children((0..padding).map(|_| div().flex_1()))
         .children(ping.replies.iter().map(move |r| {
-            let color = if matches!(r.path, Route::Direct { .. }) { good_color() } else { accent_color() };
+            let color = if matches!(r.path, Route::Direct { .. }) { good_color() } else { accent_ink(theme) };
             div()
                 .flex_1()
                 .min_h(px(2.))
@@ -1106,7 +1104,7 @@ fn transfer(icon: AppIcon, name: &str, meta: String, meta_color: Hsla, progress:
 
 fn sent_row(send: &OutgoingTransfer, file: &OutgoingFileProgress, theme: &Theme) -> Div {
     let (meta, color) = match &send.error {
-        Some(error) if !file.done => (format!("发送失败：{error}"), bad_color()),
+        Some(error) if !file.done => (format!("发送失败：{error}"), theme.danger),
         _ if file.done => (format!("{} · 已发送", format::bytes(file.size)), theme.muted_foreground),
         _ => (format!("{} / {}", format::bytes(file.sent), format::bytes(file.size)), theme.muted_foreground),
     };

@@ -373,6 +373,13 @@ pub fn cascade(pointer: (f32, f32), menu: (f32, f32), submenu: (f32, f32), margi
     }
 }
 
+// Windows 10 before build 18282 has no SystemUsesLightTheme and always draws a dark taskbar.
+#[cfg(windows)]
+pub fn taskbar_dark() -> std::io::Result<bool> {
+    let light = crate::registry::read_dword(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme")?;
+    Ok(light.is_none_or(|light| light == 0))
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;

@@ -145,6 +145,7 @@ pub struct Settings {
     pub system_proxy: bool,
     pub tun: bool,
     pub auto_run: bool,
+    pub appearance: Appearance,
     pub menu_bar_rate: MenuBarRate,
     pub tray_groups: TrayGroups,
     pub taildrop_menu: bool,
@@ -167,6 +168,7 @@ impl Default for Settings {
             system_proxy: false,
             tun: false,
             auto_run: false,
+            appearance: Appearance::default(),
             menu_bar_rate: MenuBarRate::default(),
             tray_groups: TrayGroups::default(),
             taildrop_menu: true,
@@ -181,6 +183,15 @@ impl Default for Settings {
             services: Default::default(),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1111,7 +1122,7 @@ mod tests {
         assert!(profiles.settings().unwrap().overrides.tun.strict_route);
         let mut overrides = Overrides { proxy_port: 2080, allow_lan: true, api: ApiOverrides { secret: new_secret(), ..Default::default() }, ..Default::default() };
         overrides.tun.strict_route = false;
-        let settings = Settings { selected_profile_id: Some(ProfileId::random()), overrides, system_proxy: true, tun: true, auto_run: true, menu_bar_rate: MenuBarRate::Split, tray_groups: TrayGroups::Inline, taildrop_menu: false, events_seen: 42,
+        let settings = Settings { selected_profile_id: Some(ProfileId::random()), overrides, system_proxy: true, tun: true, auto_run: true, appearance: Appearance::Dark, menu_bar_rate: MenuBarRate::Split, tray_groups: TrayGroups::Inline, taildrop_menu: false, events_seen: 42,
             auto_check_updates: false,
             auto_download_updates: false,
             update_channel: Channel::Beta,
@@ -1125,6 +1136,7 @@ mod tests {
         assert_eq!(saved.as_ref(), Some(&settings));
         assert_eq!(Profiles::open(data.path()).unwrap().settings().unwrap(), settings);
         let text = std::fs::read_to_string(data.path().join("settings.json")).unwrap();
+        assert!(text.contains(r#""appearance": "dark""#), "{text}");
         assert!(text.contains(r#""menu_bar_rate": "split""#), "{text}");
         assert!(text.contains(r#""tray_groups": "inline""#), "{text}");
         assert!(text.contains(r#""github_token": "ghp_saved""#), "{text}");
@@ -1347,6 +1359,7 @@ mod tests {
   "system_proxy": true,
   "tun": true,
   "auto_run": true,
+  "appearance": "light",
   "menu_bar_rate": "total",
   "tray_groups": "inline",
   "taildrop_menu": false,

@@ -38,14 +38,14 @@ use app_state::format;
 use app_state::core::connections::TopBy;
 use app_state::core::{Ends, Live};
 use app_state::helper::{Connection, Health};
-use app_state::profiles::ProfileId;
+use app_state::profiles::{Appearance, ProfileId};
 use app_state::launch::Phase;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, ThemeToken, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, AppContext, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render,
-    Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Task, Window, div, px,
+    Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Task, Window, WindowAppearance, div, px,
 };
 use helper_api::proto::CoreState;
 
@@ -276,8 +276,12 @@ impl MainView {
                 cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
             }
         });
-        sync_theme(window, cx);
-        cx.observe_window_appearance(window, |_, window, cx| sync_theme(window, cx)).detach();
+        apply_appearance(model.read(cx).settings.appearance, window, cx);
+        cx.observe_window_appearance(window, |this, window, cx| {
+            let appearance = this.model.read(cx).settings.appearance;
+            sync_theme(appearance, window, cx);
+        })
+        .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() && this.page == Page::System {
                 this.model.update(cx, |m, cx| m.refresh_launch_at_login(cx));
@@ -385,29 +389,59 @@ impl MainView {
     }
 }
 
-fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
-    Theme::sync_system_appearance(Some(window), cx);
-    let theme = Theme::global_mut(cx);
+fn forced_appearance(appearance: Appearance) -> Option<WindowAppearance> {
+    match appearance {
+        Appearance::System => None,
+        Appearance::Light => Some(WindowAppearance::Light),
+        Appearance::Dark => Some(WindowAppearance::Dark),
+    }
+}
+
+fn apply_appearance(appearance: Appearance, window: &mut Window, cx: &mut gpui_kit::App) {
+    cx.set_window_appearance(forced_appearance(appearance));
+    sync_theme(appearance, window, cx);
+}
+
+fn sync_theme(appearance: Appearance, window: &mut Window, cx: &mut gpui_kit::App) {
+    let mode = forced_appearance(appearance).unwrap_or_else(|| window.appearance());
+    Theme::change(mode, Some(window), cx);
+    Theme::update(cx, style_theme);
+}
+
+#[cfg(windows)]
+pub(crate) fn themed(dark: bool, cx: &gpui_kit::App) -> Theme {
+    let mut theme = Theme::global(cx).clone();
+    let config = if dark { theme.dark_theme.clone() } else { theme.light_theme.clone() };
+    theme.apply_config(&config);
+    style_theme(&mut theme);
+    theme
+}
+
+fn style_theme(theme: &mut Theme) {
     let dark = theme.is_dark();
     let (accent, hover, active, white) = (widgets::accent_color(), widgets::accent_hover(), widgets::accent_pressed(), gpui_kit::white());
+    let ring = widgets::accent_ink(theme);
     theme.primary = accent;
     theme.primary_hover = hover;
     theme.primary_active = active;
     theme.primary_foreground = white;
-    theme.ring = accent;
+    theme.ring = ring;
     theme.button_primary = accent;
     theme.button_primary_hover = hover;
     theme.button_primary_active = active;
     theme.button_primary_foreground = white;
-    let (success, warning, danger) = (widgets::good_color(), widgets::fair_color(), widgets::bad_color());
+    let (success, warning, danger) = (widgets::good_color(), widgets::fair_color(), widgets::bad_ink(theme));
     (theme.success, theme.warning, theme.danger) = (success, warning, danger);
     if dark {
         theme.background = gpui_kit::rgb(0x181b21).into();
         theme.popover = gpui_kit::rgb(0x1e222a).into();
         theme.foreground = gpui_kit::rgb(0xf1f5f9).into();
-        theme.muted_foreground = gpui_kit::rgb(0x8e98a8).into();
+        theme.muted_foreground = gpui_kit::rgb(0x9ba7ba).into();
         theme.border = gpui_kit::white().opacity(0.085);
         theme.list_hover = gpui_kit::white().opacity(0.045);
+        theme.selection = gpui_kit::rgb(0x326cba).into();
+        theme.scrollbar_thumb = gpui_kit::rgb(0x828ea1).into();
+        theme.scrollbar_thumb_hover = gpui_kit::rgb(0xa7b3c7).into();
     } else {
         theme.background = gpui_kit::rgb(0xfdfafb).into();
         theme.popover = gpui_kit::white();
@@ -435,13 +469,13 @@ fn sync_theme(window: &mut Window, cx: &mut gpui_kit::App) {
     (tokens.success, tokens.warning, tokens.danger, tokens.foreground, tokens.muted_foreground) =
         (success.into(), warning.into(), danger.into(), foreground.into(), muted.into());
     (tokens.primary, tokens.primary_hover, tokens.primary_active, tokens.primary_foreground, tokens.ring) =
-        (accent.into(), hover.into(), active.into(), white.into(), accent.into());
+        (accent.into(), hover.into(), active.into(), white.into(), ring.into());
     tokens.button = ThemeToken::new(btn_color, btn_bg);
     (tokens.button_hover, tokens.button_active, tokens.button_foreground) =
         (btn_hover.into(), btn_active.into(), btn_fg.into());
     (tokens.button_primary, tokens.button_primary_hover, tokens.button_primary_active, tokens.button_primary_foreground) =
         (ThemeToken::new(accent, widgets::primary_background()), hover.into(), active.into(), white.into());
-    let danger = theme.danger;
+    let danger = widgets::bad_color();
     let danger_pressed = danger.blend(gpui_kit::black().opacity(0.12));
     theme.button_danger = danger;
     theme.button_danger_hover = danger_pressed;
@@ -515,7 +549,7 @@ pub(crate) fn profile_picker(id: &'static str, model: &Entity<Model>, m: &Model,
 
 fn tailscale_notice(m: &Model, tag: &str, theme: &Theme) -> Option<AnyElement> {
     let (text, color) = if m.tailscale.send_failed(tag) {
-        ("!".to_owned(), widgets::bad_color())
+        ("!".to_owned(), widgets::bad_badge())
     } else {
         let unread = m.tailscale.endpoint(tag)?.unread_files;
         if unread == 0 {
@@ -586,7 +620,7 @@ impl MainView {
             widgets::secondary_ink(theme),
             widgets::icon_ink(theme),
         );
-        let (hover, press, accent) = (nav_hover(theme), nav_press(theme), theme.primary);
+        let (hover, press, active_ink) = (nav_hover(theme), nav_press(theme), widgets::accent_ink(theme));
         let nav = sections.into_iter().map(|(section, entries)| {
             let (all, focus, current) = (all.clone(), focus.clone(), current.clone());
             v_flex()
@@ -609,7 +643,7 @@ impl MainView {
                     h_flex()
                         .id(id)
                         .track_focus(&focus[index])
-                        .focus_visible(move |s| s.shadow(widgets::focus_halo(ring)))
+                        .focus_visible(move |s| s.shadow(widgets::focus_ring(ring)))
                         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                             let Some(next) = widgets::tab_key(&event.keystroke.key, index, all.len(), true) else { return };
                             this.show_entry(&all[next], window, cx);
@@ -638,7 +672,7 @@ impl MainView {
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_color(if active { accent } else { icon_ink })
+                                .text_color(if active { active_ink } else { icon_ink })
                                 .child(page.icon(active).size(px(NAV_ICON))),
                         )
                         .child(

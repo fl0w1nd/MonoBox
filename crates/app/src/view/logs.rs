@@ -698,7 +698,7 @@ impl LogsView {
                     .hover(|s| s.bg(widgets::menu_row_hover(theme)))
                     .on_click(cx.listener(|this, _, _, cx| this.jump_to_latest(cx)))
             })
-            .child(div().text_color(theme.primary).child(Icon::new(AppIcon::ArrowDown).size(px(13.))))
+            .child(div().text_color(widgets::accent_ink(theme)).child(Icon::new(AppIcon::ArrowDown).size(px(13.))))
             .child(label)
             .with_spring("log-jump", SpringAnimation::new(widgets::ui_spring()).to(if away { 1.0_f32 } else { 0. }), |el, v| {
                 let v = v.clamp(0., 1.);
@@ -792,11 +792,12 @@ struct RowStyle {
     muted: Hsla,
     hover: Hsla,
     selection: Hsla,
+    marker: Hsla,
     mark: Hsla,
     info: Hsla,
     warning: Hsla,
     danger: Hsla,
-    background: Hsla,
+    backgrounds: [Rgba; 5],
     rule: Hsla,
 }
 
@@ -813,11 +814,13 @@ impl RowStyle {
             muted: theme.muted_foreground,
             hover: theme.list_hover,
             selection: widgets::row_selection(theme),
+            marker: widgets::accent_ink(theme),
             mark: theme.warning.opacity(if dark { 0.38 } else { 0.32 }),
-            info: theme.primary,
+            info: widgets::accent_ink(theme),
             warning: theme.warning,
             danger: theme.danger,
-            background: theme.background,
+            backgrounds: [gpui_kit::transparent_black(), theme.list_hover, widgets::row_selection(theme), widgets::alert_fill(theme.warning), widgets::alert_fill(theme.danger)]
+                .map(|top| widgets::layer(theme.background, top).into()),
             rule: widgets::hairline(theme),
         }
     }
@@ -857,7 +860,7 @@ fn row(line: &Arc<Line>, style: &RowStyle, view: &WeakEntity<LogsView>) -> AnyEl
         .py(px(ROW_PADDING))
         .gap_3()
         .when_some(alert.filter(|_| !selected), |el, color| el.bg(widgets::alert_fill(color)))
-        .when(selected, |el| el.bg(style.selection))
+        .when(selected, |el| el.bg(style.selection).child(widgets::edge_bar(style.marker)))
         .when(!selected, |el| el.hover(|s| s.bg(style.hover)))
         .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
             press.update(cx, |this, cx| this.press(seq, e.modifiers.shift, window, cx)).ok();
@@ -870,7 +873,7 @@ fn row(line: &Arc<Line>, style: &RowStyle, view: &WeakEntity<LogsView>) -> AnyEl
                 drag.update(cx, |this, cx| this.drag_to(seq, cx)).ok();
             }
         })
-        .children(alert.map(|color| div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(color)))
+        .children(alert.filter(|_| !selected).map(widgets::edge_bar))
         .child(div().w(px(TIME_WIDTH)).flex_shrink_0().text_color(style.muted).child(time))
         .child(
             div()
@@ -895,7 +898,7 @@ fn highlights(line: &Line, style: &RowStyle, quiet: bool) -> Vec<(Range<usize>, 
     let quieter = HighlightStyle { color: Some(style.muted), ..Default::default() };
     let mut base: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
     if let Some(conn) = &line.conn {
-        let color = line.color_at(conn.id_range.start).map(|c| readable(xterm(c), style.background)).unwrap_or(style.foreground);
+        let color = line.color_at(conn.id_range.start).map(|c| widgets::readable(xterm(c), &style.backgrounds)).unwrap_or(style.foreground);
         base.push((conn.range.start..conn.id_range.start, quieter));
         base.push((conn.id_range.clone(), HighlightStyle { color: Some(color), font_weight: Some(FontWeight::MEDIUM), ..Default::default() }));
         base.push((conn.id_range.end..conn.range.end, quieter));
@@ -911,7 +914,7 @@ fn highlights(line: &Line, style: &RowStyle, quiet: bool) -> Vec<(Range<usize>, 
     let mut edges: Vec<usize> = base.iter().map(|(r, _)| r).chain(&marks).flat_map(|r| [r.start, r.end]).collect();
     edges.sort_unstable();
     edges.dedup();
-    let mark = HighlightStyle { background_color: Some(style.mark), ..Default::default() };
+    let mark = HighlightStyle { color: Some(style.foreground), background_color: Some(style.mark), ..Default::default() };
     edges
         .windows(2)
         .filter_map(|w| {
@@ -923,7 +926,7 @@ fn highlights(line: &Line, style: &RowStyle, quiet: bool) -> Vec<(Range<usize>, 
                 (Some(s), false) => Some((piece, s)),
                 (None, true) => Some((piece, mark)),
                 (Some(mut s), true) => {
-                    s.background_color = mark.background_color;
+                    (s.color, s.background_color) = (mark.color, mark.background_color);
                     Some((piece, s))
                 }
             }
@@ -949,32 +952,6 @@ fn xterm(index: u8) -> Rgba {
         }
     };
     gpui_kit::rgb(rgb)
-}
-
-fn readable(color: Rgba, background: Hsla) -> Hsla {
-    let background = Rgba::from(background);
-    let luminance = |c: Rgba| {
-        let f = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-        0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
-    };
-    let contrast = |c: Rgba| {
-        let (a, b) = (luminance(c), luminance(background));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
-    };
-    if contrast(color) >= 4.5 {
-        return color.into();
-    }
-    let darken = luminance(background) > 0.5;
-    let mix = |t: f32| {
-        let to = if darken { 0. } else { 1. };
-        Rgba { r: color.r + (to - color.r) * t, g: color.g + (to - color.g) * t, b: color.b + (to - color.b) * t, a: 1. }
-    };
-    let (mut low, mut high) = (0., 1.);
-    for _ in 0..10 {
-        let mid = (low + high) / 2.;
-        if contrast(mix(mid)) >= 4.5 { high = mid } else { low = mid }
-    }
-    mix(high).into()
 }
 
 fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {

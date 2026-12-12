@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 
 use super::summary::{Tile, strip};
-use super::widgets::{FOCUS_RING_ROOM, Pressable, RingRoom, card, dot, measure, name_color, accent_color, tabular, ui_spring};
+use super::widgets::{Pressable, card, dot, measure, name_color, accent_color, tabular, ui_spring};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -519,14 +519,14 @@ impl PreviewView {
         tabbed.then(|| {
             h_flex().gap_1().children(parts.iter().enumerate().map(|(i, &part)| {
                 let (name, icon) = part_style(outline, part);
-                let accent = accent_color();
+                let (accent, ink) = (accent_color(), super::widgets::accent_ink(theme));
                 let count = part_count(outline, part).to_string();
                 let selected = i == shown;
                 let keys = focus.clone();
                 h_flex()
                     .id(("part", i))
                     .track_focus(&focus[i])
-                    .focus_visible(move |s| s.shadow(super::widgets::focus_halo(ring)))
+                    .focus_visible(move |s| s.shadow(super::widgets::focus_ring(ring)))
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                         let Some(next) = super::widgets::tab_key(&event.keystroke.key, i, total, false) else { return };
                         window.focus(&keys[next], cx);
@@ -549,7 +549,7 @@ impl PreviewView {
                         this.navigate(page, i);
                         cx.notify();
                     }))
-                    .child(icon.size(px(14.)).when(selected, |icon| icon.text_color(accent)))
+                    .child(icon.size(px(14.)).when(selected, |icon| icon.text_color(ink)))
                     .child(name)
                     .child(div().text_xs().font_features(tabular()).text_color(theme.muted_foreground).child(count))
                     .with_spring(("part-selection", i), SpringAnimation::new(ui_spring()).to(if selected { 1_f32 } else { 0. }), move |el, v| {
@@ -811,18 +811,21 @@ impl PreviewView {
                 .map(|f| {
                     h_flex()
                         .flex_shrink_0()
-                        .max_w(px(320. + 2. * FOCUS_RING_ROOM))
+                        .max_w(px(320.))
                         .gap_1p5()
-                        .ring_room()
                         .overflow_hidden()
                         .text_xs()
                         .child(key_label(f.key.clone(), theme))
-                        .child(div().min_w_0().ring_room().truncate().child(self.value(f, 2, outline, theme, cx)))
+                        .child(div().min_w_0().truncate().child(self.value(f, 2, outline, theme, cx)))
                         .into_any_element()
                 })
                 .collect()
         };
-        let action = { let c = name_color(&rule.action); hsla(c.h, 0.6, 0.42, 1.) };
+        let action = {
+            let c = name_color(&rule.action);
+            let rows = [super::widgets::node_background(theme), theme.list_hover].map(|row| super::widgets::layer(theme.background, row).into());
+            super::widgets::readable(hsla(c.h, 0.6, if theme.is_dark() { 0.78 } else { 0.42 }, 1.).into(), &rows)
+        };
         let targets: Vec<AnyElement> = rule.targets.iter().map(|f| self.value(f, ROW_REFS, outline, theme, cx)).collect();
         let line = h_flex()
             .gap_3()
@@ -832,10 +835,10 @@ impl PreviewView {
                     .flex_shrink_0()
                     .text_xs()
                     .font_family(theme.mono_font_family.clone())
-                    .text_color(theme.muted_foreground.opacity(0.7))
+                    .text_color(theme.muted_foreground)
                     .child((at.index + 1).to_string()),
             )
-            .child(h_flex().flex_1().min_w_0().gap_4().ring_room().overflow_hidden().children(matches))
+            .child(h_flex().flex_1().min_w_0().gap_4().overflow_hidden().children(matches))
             .child(
                 h_flex()
                     .flex_shrink_0()
@@ -1024,12 +1027,11 @@ fn fact_strip(facts: Vec<(AnyElement, AnyElement)>, theme: &Theme) -> AnyElement
                 .child(label)
                 .child(
                     h_flex()
-                        .min_h(px(22. + 2. * FOCUS_RING_ROOM))
+                        .min_h(px(22.))
                         .items_center()
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
                         .min_w_0()
-                        .ring_room()
                         .truncate()
                         .child(value),
                 )
@@ -1059,11 +1061,11 @@ fn chip(id: impl Into<gpui_kit::ElementId>, color: Option<Hsla>, name: SharedStr
         .when(selected, |el| el.bg(super::widgets::word_fill(accent)).text_color(super::widgets::tint_ink(accent, theme)).font_weight(FontWeight::MEDIUM))
         .when(!selected, |el| {
             let fill = super::widgets::node_background(theme);
-            el.bg(fill).text_color(theme.foreground.opacity(0.75)).hover(move |s| s.bg(fill.blend(super::widgets::control_hover(theme))))
+            el.bg(fill).text_color(theme.foreground.opacity(0.75)).hover(move |s| s.bg(super::widgets::layer(fill, super::widgets::control_hover(theme))))
         })
         .children(color.map(|c| dot(c).size(px(6.))))
         .child(name)
-        .child(div().font_features(tabular()).text_color(if selected { accent } else { theme.muted_foreground }).child(count.to_string()))
+        .child(div().font_features(tabular()).text_color(if selected { super::widgets::tint_ink(accent, theme) } else { theme.muted_foreground }).child(count.to_string()))
 }
 
 pub(super) fn unreadable(error: &app_state::Error) -> &'static str {

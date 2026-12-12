@@ -12,7 +12,7 @@ use super::MainView;
 use super::picker::{self, Picker, PickerItem};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    TactileSwitch, action_button, compact_button, copy, copy_button, copy_icon, recessed_border, section_header, setting_card,
+    TactileSwitch, action_button, compact_button, copy, copy_button, copy_icon, Recessed, section_header, setting_card,
     setting_row, text_input,
 };
 use crate::assets::AppIcon;
@@ -246,8 +246,7 @@ fn addresses(id: &'static str, scheme: &str, port: u16, lan_ips: &[app_state::pa
             .pr_1()
             .gap_1p5()
             .rounded(px(super::widgets::CONTROL_RADIUS))
-            .bg(super::widgets::node_background(theme))
-            .when(theme.is_dark(), |el| el.border_1().border_color(recessed_border(theme)))
+            .recessed(theme)
             .child(div().flex_1().min_w_0().truncate().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(address.clone()))
             .child(copy_button(format!("{id}-copy-{i}"), address, cx).accessibility_label("复制"))
     }))

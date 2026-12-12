@@ -9,15 +9,15 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, AppContext, Context, Div, ElementId, Entity, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
+    App, AppContext, Context, Div, ElementId, Entity, Focusable, FontWeight, InteractiveElement, IntoElement,
     KeyBinding, KeyDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
     point, px,
 };
 
 use super::widgets::{
-    CARD_RADIUS, CONTROL_HEIGHT, CONTROL_RADIUS, TILE_RADIUS, choice_tile, master_background, master_row, FOCUS_RING_ROOM, Pressable, Segmented, TabFocus, card, control_hover, control_press, delay_color,
-    focus_halo, hairline, icon_ink, inset_background, accent_color, quiet_button, secondary_ink, tab_key, tabular, text_input,
-    tint_ink, untested_color,
+    CARD_RADIUS, CONTROL_HEIGHT, CONTROL_RADIUS, TILE_RADIUS, choice_tile, master_background, master_row, Pressable, Segmented, TabFocus, card, control_hover, control_press, delay_color, delay_ink, layer,
+    focus_ring, hairline, icon_ink, inset_background, accent_color, accent_ink, quiet_button, secondary_ink, tab_key, tabular, text_input,
+    untested_color,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -49,10 +49,6 @@ fn group_icon(kind: &str) -> AppIcon {
     }
 }
 
-fn delay_ink(ms: u32, theme: &Theme) -> Hsla {
-    if theme.is_dark() { delay_color(ms) } else { tint_ink(delay_color(ms), theme) }
-}
-
 pub(super) fn delay_text(ms: Option<u32>, theme: &Theme) -> Div {
     let el = div().flex_shrink_0().text_size(px(11.5)).font_features(tabular());
     match ms {
@@ -69,14 +65,14 @@ pub(super) fn search_field(state: &Entity<InputState>, cx: &App) -> Input {
 pub(super) fn test_button(id: &'static str, label: &'static str, aria: SharedString, busy: bool, filled: bool, theme: &Theme) -> Stateful<Div> {
     let fill = inset_background(theme);
     let (hover, press) = if filled {
-        (fill.blend(control_hover(theme)), fill.blend(control_press(theme)))
+        (layer(fill, control_hover(theme)), layer(fill, control_press(theme)))
     } else {
         (control_hover(theme), control_press(theme))
     };
     let icon = if busy {
         Spinner::new().color(accent_color()).with_size(px(13.)).into_any_element()
     } else {
-        div().text_color(accent_color()).child(Icon::new(AppIcon::Lightning).size(px(13.))).into_any_element()
+        div().text_color(accent_ink(theme)).child(Icon::new(AppIcon::Lightning).size(px(13.))).into_any_element()
     };
     h_flex()
         .id(id)
@@ -174,7 +170,7 @@ impl ProxiesView {
                 .aria_label(SharedString::from(g.tag.clone()))
                 .aria_selected(active)
                 .track_focus(&focus[index])
-                .focus_visible(move |s| s.shadow(focus_halo(ring)))
+                .focus_visible(move |s| s.shadow(focus_ring(ring)))
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     let Some(next) = tab_key(&event.keystroke.key, index, count, true) else { return };
                     this.pick_group(all_tags[next].clone(), cx);
@@ -420,7 +416,7 @@ fn node(model: &Entity<Model>, id: impl Into<ElementId>, runtime: &Snapshot, g: 
     let untested = matches!(readout, DelayReadout::Untested);
     let subtitle = groups::item_subtitle(runtime, item);
     let referenced = runtime.groups.iter().find(|rg| rg.tag == item.tag);
-    let accent = accent_color();
+    let accent = accent_ink(theme);
     let (name_ink, name_weight) = if untested && !selected { (secondary_ink(theme), FontWeight::MEDIUM) } else { (theme.foreground, FontWeight::SEMIBOLD) };
 
     let mark = if selected {
@@ -638,7 +634,6 @@ impl Render for GroupDrawer {
                 .flex_1()
                 .min_h_0()
                 .px(px(super::drawer::PADDING_X))
-                .pt(px(FOCUS_RING_ROOM))
                 .pb(px(super::drawer::PADDING_X))
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)

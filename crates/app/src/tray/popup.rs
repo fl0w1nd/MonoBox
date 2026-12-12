@@ -1,8 +1,8 @@
+use std::rc::Rc;
 use std::time::Duration;
 
-use app_state::core::Grade;
 use app_state::tray::{self as spec, Action, Entry, Header, Item, Side, Submenu};
-use gpui_kit::component::{ActiveTheme, Icon, Theme, h_flex, v_flex};
+use gpui_kit::component::{Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, Div, DisplayId, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement,
@@ -12,7 +12,7 @@ use gpui_kit::{
 
 use crate::assets::AppIcon;
 use crate::model::Model;
-use crate::view::widgets::{CHIP_RADIUS, Segmented, TactileSwitch, tabular};
+use crate::view::widgets::{CHIP_RADIUS, Segmented, TactileSwitch, focus_ring, tabular};
 
 const WIDTH: f32 = 320.;
 const SUBMENU_WIDTH: f32 = 260.;
@@ -209,6 +209,7 @@ struct Popup {
     scroll: ScrollHandle,
     revealed: Option<FocusHandle>,
     closing: Option<Task<()>>,
+    theme: Rc<Theme>,
     _subscriptions: [Subscription; 2],
     _samples: Task<()>,
 }
@@ -231,6 +232,10 @@ impl Popup {
         });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let dark = app_state::tray::taskbar_dark().unwrap_or_else(|error| {
+            tracing::warn!(%error, "reading the taskbar color mode");
+            true
+        });
         let popup = Popup {
             model,
             entries,
@@ -244,6 +249,7 @@ impl Popup {
             scroll: ScrollHandle::new(),
             revealed: None,
             closing: None,
+            theme: Rc::new(crate::view::themed(dark, cx)),
             _subscriptions: [rows, activation],
             _samples: samples,
         };
@@ -424,7 +430,7 @@ impl Popup {
 
 impl Render for Popup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let theme = self.theme.clone();
         handles(&mut self.rows, self.entries.len(), cx);
         let mut cursor = self.entries.as_slice();
         for state in &mut self.open {
@@ -504,7 +510,7 @@ fn panel(id: impl Into<gpui_kit::ElementId>, theme: &Theme) -> Stateful<Div> {
 }
 
 impl Popup {
-    fn submenu(&self, level: usize, submenu: &Submenu, state: &SubmenuState, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn submenu(&self, level: usize, submenu: &Submenu, state: &SubmenuState, theme: &Rc<Theme>, cx: &mut Context<Self>) -> Stateful<Div> {
         let model = &self.model;
         let row_offset = level * 100_000;
         let rows: Vec<AnyElement> = submenu
@@ -547,7 +553,7 @@ impl Popup {
             .child(v_flex().id(("tray-subrows", level)).size_full().p(px(PADDING)).overflow_y_scroll().track_scroll(&state.scroll).children(rows))
     }
 
-    fn row(&self, index: usize, entry: &Entry, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&self, index: usize, entry: &Entry, theme: &Rc<Theme>, cx: &mut Context<Self>) -> AnyElement {
         let model = &self.model;
         let focus = &self.rows[index];
         let id = ("tray-row", index);
@@ -565,7 +571,8 @@ impl Popup {
                     if let Some(action) = actions.get(*option) {
                         super::perform(action.clone(), model.clone(), cx);
                     }
-                });
+                })
+                .theme(theme.clone());
                 h_flex()
                     .id(id)
                     .h(px(CHOICE_ROW))
@@ -577,7 +584,7 @@ impl Popup {
                     .child(control)
             }
         };
-        row.track_focus(focus)
+        row.track_focus(&focus.clone().tab_stop(!matches!(entry, Entry::Choice(_))))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if *hovered {
                     this.close_from(0, cx);
@@ -620,7 +627,7 @@ fn hover(theme: &Theme) -> Hsla {
 }
 
 fn row_base(id: impl Into<gpui_kit::ElementId>, label: &str, enabled: bool, theme: &Theme) -> Stateful<Div> {
-    let (hovered, pressed) = (hover(theme), theme.foreground.opacity(0.11));
+    let (hovered, pressed, ring) = (hover(theme), theme.foreground.opacity(0.11), theme.ring);
     h_flex()
         .id(id)
         .aria_label(label.to_owned())
@@ -629,7 +636,7 @@ fn row_base(id: impl Into<gpui_kit::ElementId>, label: &str, enabled: bool, them
         .px_2()
         .gap_2p5()
         .rounded(px(CHIP_RADIUS))
-        .focus_visible(move |s| s.bg(hovered))
+        .focus_visible(move |s| s.bg(hovered).shadow(focus_ring(ring)))
         .when(enabled, |row| row.hover(move |s| s.bg(hovered)).active(move |s| s.bg(pressed)))
         .when(!enabled, |row| row.text_color(theme.muted_foreground))
 }
@@ -700,11 +707,7 @@ fn item_row(id: impl Into<gpui_kit::ElementId>, item: &Item, width: f32, model: 
     };
     let trailing = match (item.delay, &item.badge) {
         (Some(delay), _) => {
-            let color = match Grade::of_delay(delay) {
-                Grade::Good => theme.success,
-                Grade::Fair => theme.warning,
-                Grade::Bad => theme.danger,
-            };
+            let color = crate::view::widgets::delay_ink(delay, theme);
             let color = if item.enabled { color } else { color.opacity(0.6) };
             Some(div().flex_shrink_0().text_size(px(VALUE_SIZE)).font_features(tabular()).text_color(color).child(app_state::format::delay(delay)).into_any_element())
         }
@@ -723,7 +726,7 @@ fn item_row(id: impl Into<gpui_kit::ElementId>, item: &Item, width: f32, model: 
         .when(item.enabled, |row| row.on_click(move |_, window, cx| act(&model, action.clone(), window, cx)))
 }
 
-fn switch_row(id: (&'static str, usize), item: &Item, model: &Entity<Model>, theme: &Theme) -> Stateful<Div> {
+fn switch_row(id: (&'static str, usize), item: &Item, model: &Entity<Model>, theme: &Rc<Theme>) -> Stateful<Div> {
     let on = item.checked == Some(true);
     let (model, action) = (model.clone(), item.action.clone());
     row_base(id, &item.label, item.enabled, theme)
@@ -731,7 +734,7 @@ fn switch_row(id: (&'static str, usize), item: &Item, model: &Entity<Model>, the
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .child(icon_slot(item.icon.map(row_icon), item.enabled, theme))
         .child(label(&item.label))
-        .child(TactileSwitch::new(("tray-switch", id.1)).checked(on).small().tab_stop(false).disabled(!item.enabled).accessibility_label(item.label.clone()))
+        .child(TactileSwitch::new(("tray-switch", id.1)).checked(on).small().tab_stop(false).disabled(!item.enabled).accessibility_label(item.label.clone()).theme(theme.clone()))
         .when_some(action.filter(|_| item.enabled), |row, action| {
             row.on_click(move |_, _, cx| super::perform(action.clone(), model.clone(), cx))
         })
@@ -768,7 +771,7 @@ fn header_card(header: &Header, model: &Entity<Model>, theme: &Theme) -> Statefu
             .children(stats.iter().map(|(stat, value)| figure(*stat, value, theme)))
     });
     let (model, action) = (model.clone(), header.action.clone());
-    let hovered = hover(theme);
+    let (hovered, ring) = (hover(theme), theme.ring);
     v_flex()
         .id("tray-header")
         .role(Role::MenuItem)
@@ -776,7 +779,7 @@ fn header_card(header: &Header, model: &Entity<Model>, theme: &Theme) -> Statefu
         .flex_shrink_0()
         .rounded(px(CHIP_RADIUS))
         .hover(move |s| s.bg(hovered))
-        .focus_visible(move |s| s.bg(hovered))
+        .focus_visible(move |s| s.bg(hovered).shadow(focus_ring(ring)))
         .child(status)
         .children(figures)
         .on_click(move |_, window, cx| act(&model, Some(action.clone()), window, cx))

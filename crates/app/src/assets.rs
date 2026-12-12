@@ -125,6 +125,7 @@ app_icons! {
     DeviceMobile => "device-mobile",
     TrayArrowDown => "tray-arrow-down",
     Signpost => "signpost",
+    CircleHalf => "circle-half",
     ServiceYoutube => "service-youtube",
     ServiceChatgpt => "service-openai",
     ServiceClaude => "service-claude",

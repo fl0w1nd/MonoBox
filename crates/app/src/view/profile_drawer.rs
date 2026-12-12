@@ -18,8 +18,8 @@ use super::picker::{Picker, PickerItem};
 use super::proxies::{ORDERS, delay_text, search_field, test_button};
 use super::runtime_dialog::runtime_config_button;
 use super::widgets::{
-    CHIP_RADIUS, HEADING_WEIGHT, Pressable, RingRoom, Segmented, TILE_RADIUS, TabStrip, TabStyle, accent_color, accent_well, bad_color, badge, control_hover,
-    control_press, fair_color, good_color, hairline, icon_ink, inset_background, quiet_button, quiet_ink, running_color, tabular, tint_ink, untested_color,
+    CHIP_RADIUS, HEADING_WEIGHT, Pressable, Segmented, TILE_RADIUS, TabStrip, TabStyle, accent_color, accent_well, bad_color, badge, control_hover,
+    control_press, fair_color, good_color, hairline, icon_ink, inset_background, layer, quiet_button, quiet_ink, running_color, tabular, tint_ink, untested_color,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -114,7 +114,7 @@ impl ProfileDrawer {
             }),
         )
         .marked(sources.iter().map(|s| matches!(s, Source::Provider(p) if p.error.is_some() && !p.updating)));
-        let tabs = div().px(px(PAD)).mt(px(12.)).child(div().id("profile-drawer-source-tabs").ring_room().overflow_x_scroll().child(tabs));
+        let tabs = div().px(px(PAD)).mt(px(12.)).child(div().id("profile-drawer-source-tabs").overflow_x_scroll().child(tabs));
 
         let source = &sources[index];
         let session = m.runtime.session;
@@ -256,7 +256,7 @@ fn switcher(model: &Entity<Model>, m: &Model, shown: &Profile, width: f32, now: 
         move |open, cx| {
             let theme = cx.theme();
             let fill = inset_background(theme);
-            let (hover, press) = (fill.blend(control_hover(theme)), fill.blend(control_press(theme)));
+            let (hover, press) = (layer(fill, control_hover(theme)), layer(fill, control_press(theme)));
             let status = h_flex()
                 .flex_shrink_0()
                 .gap(px(5.))
@@ -426,7 +426,7 @@ fn traffic_tile(sub: &SubscriptionInfo, now: i64, theme: &Theme) -> Stateful<Div
                 div()
                     .text_size(px(15.5))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(standing_ink(standing, theme).unwrap_or(accent_color()))
+                    .text_color(standing_ink(standing, theme).unwrap_or(super::widgets::accent_ink(theme)))
                     .child(format!("{:.1}%", fraction * 100.)),
             )
             .child(caption(format!("剩余 {}", format::bytes(sub.quota_bytes.saturating_sub(sub.used()))), theme)),

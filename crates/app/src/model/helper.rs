@@ -1,7 +1,7 @@
 use app_state::core::SessionId;
 use app_state::installer;
 use app_state::ErrorKind;
-use app_state::profiles::{MenuBarRate, Overrides, TrayGroups};
+use app_state::profiles::{Appearance, MenuBarRate, Overrides, TrayGroups};
 use gpui_kit::Context;
 
 use super::{HelperAction, Model, blocking};
@@ -62,6 +62,10 @@ impl Model {
 
     pub fn quit_asks(&self) -> bool {
         !self.quitting && self.is_starting_or_running()
+    }
+
+    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        self.update_settings(|s| s.appearance = appearance, cx);
     }
 
     pub fn set_menu_bar_rate(&mut self, rate: MenuBarRate, cx: &mut Context<Self>) {

@@ -23,7 +23,7 @@ const TICKER_LINES: usize = 6;
 const ROW_HEIGHT: f32 = 27.;
 const ROW_INSET: f32 = 10.;
 const LINE_ENTER: Duration = Duration::from_millis(320);
-const AGE_OPACITY: [f32; TICKER_LINES] = [1., 0.74, 0.62, 0.52, 0.42, 0.34];
+const AGE_OPACITY: [f32; TICKER_LINES] = [1., 0.9, 0.82, 0.75, 0.7, 0.65];
 const BADGE: f32 = 38.;
 const SPINNER: f32 = 20.;
 const SPINNER_RING: f32 = 2.5;
@@ -231,7 +231,7 @@ fn phases(phase: Phase, theme: &Theme) -> impl IntoElement {
                 let ink = if phase == Phase::Failed { theme.danger } else { theme.foreground };
                 el.text_color(ink).font_weight(FontWeight::SEMIBOLD).child(div().size(px(7.)).rounded_full().bg(tone(phase))).child(label)
             }
-            std::cmp::Ordering::Greater => el.text_color(muted.opacity(0.7)).child(label),
+            std::cmp::Ordering::Greater => el.text_color(muted).child(label),
         }
     };
     let chevron = || Icon::new(AppIcon::CaretRight).size(px(12.)).text_color(muted.opacity(0.6));
@@ -311,7 +311,7 @@ fn row(launch: u64, line: &Line, age: usize, theme: &Theme) -> impl IntoElement 
         None => {
             let fill = (age == 0).then(|| theme.foreground.opacity(if theme.is_dark() { 0.06 } else { 0.035 }));
             let dot = if matches!(line.level, Level::Trace | Level::Debug) { theme.muted_foreground.opacity(0.5) } else { accent_color().opacity(fade) };
-            (fill, theme.foreground.opacity(fade), theme.muted_foreground.opacity(fade), dot)
+            (fill, theme.foreground.opacity(fade), theme.muted_foreground, dot)
         }
     };
     let time = line.elapsed.map(|s| format!("+{s}s")).unwrap_or_default();

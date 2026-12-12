@@ -80,9 +80,9 @@ pub fn windows_title_bar(window: &Window, cx: &App) -> impl IntoElement {
                 .flex_shrink_0()
                 .justify_center()
                 .text_color(theme.foreground)
-                .hover(|s| s.bg(if close { theme.danger } else { theme.secondary_hover })
-                    .text_color(if close { theme.danger_foreground } else { theme.foreground }))
-                .active(|s| s.bg(if close { theme.danger_active } else { theme.secondary_active }))
+                .hover(|s| s.bg(if close { theme.button_danger } else { theme.secondary_hover })
+                    .text_color(if close { theme.button_danger_foreground } else { theme.foreground }))
+                .active(|s| s.bg(if close { theme.button_danger_active } else { theme.secondary_active }))
                 .window_control_area(area)
                 .child(Icon::new(icon).size(px(16.)))
         }))
@@ -195,7 +195,7 @@ pub fn text_input(state: &Entity<InputState>, cx: &App) -> Input {
         .px_2p5()
         .rounded(px(CONTROL_RADIUS))
         .bg(if theme.is_dark() { theme.background } else { gpui_kit::rgb(0xf8f6f9).into() })
-        .border_color(control_border(theme))
+        .border_color(input_border(theme))
         .shadow(vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(if theme.is_dark() { 0.18 } else { 0.045 })).blur_radius(px(2.)).inset()]);
     input.style().size.height = Some(px(CONTROL_HEIGHT).into());
     input
@@ -217,6 +217,7 @@ pub struct Segmented {
     selected: usize,
     on_select: SegmentHandler,
     disabled: bool,
+    theme: Option<Rc<Theme>>,
 }
 
 impl Segmented {
@@ -232,11 +233,18 @@ impl Segmented {
             selected,
             on_select: Rc::new(on_select),
             disabled: false,
+            theme: None,
         }
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    #[cfg(windows)]
+    pub fn theme(mut self, theme: Rc<Theme>) -> Self {
+        self.theme = Some(theme);
         self
     }
 }
@@ -245,13 +253,13 @@ impl RenderOnce for Segmented {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         use gpui_kit::component::ActiveTheme;
         let (edge, track_bg, track_edge, pill_bg, pill_edge, pill_shadow, ink, muted, ring, press) = {
-            let theme = cx.theme();
+            let theme = self.theme.as_deref().unwrap_or_else(|| cx.theme());
             (
                 if theme.is_dark() { 1. } else { 0. },
                 if theme.is_dark() { node_background(theme) } else { gpui_kit::black().opacity(0.055) },
                 recessed_border(theme),
                 raised_background(theme),
-                control_border(theme),
+                if theme.is_dark() { gpui_kit::rgb(0x818b9b).into() } else { control_border(theme) },
                 segment_shadow(theme),
                 theme.foreground,
                 theme.muted_foreground,
@@ -334,7 +342,7 @@ impl RenderOnce for Segmented {
                         el.track_focus(&focus[index])
                             .when(!is_selected, |el| el.hover(move |s| s.text_color(ink)))
                             .active(move |s| s.bg(press))
-                            .focus_visible(move |s| s.shadow(focus_halo(ring)))
+                            .focus_visible(move |s| s.shadow(focus_ring(ring)))
                             .on_click(move |_, window, cx| {
                                 window.focus(&clicked_focus, cx);
                                 on_click(&index, window, cx);
@@ -408,8 +416,8 @@ impl RenderOnce for TabStrip {
                 secondary_ink(theme),
                 theme.ring,
                 node_background(theme),
-                node_background(theme).blend(control_hover(theme)),
-                node_background(theme).blend(control_press(theme)),
+                layer(node_background(theme), control_hover(theme)),
+                layer(node_background(theme), control_press(theme)),
             )
         };
         let count = self.labels.len();
@@ -475,7 +483,7 @@ impl RenderOnce for TabStrip {
                     .flex_shrink_0()
                     .cursor_pointer()
                     .track_focus(&focus[index])
-                    .focus_visible(move |s| s.shadow(focus_halo(ring)))
+                    .focus_visible(move |s| s.shadow(focus_ring(focus_ink(current && style == TabStyle::Pills, ring))))
                     .on_click(move |_, window, cx| {
                         window.focus(&clicked_focus, cx);
                         on_click(&index, window, cx);
@@ -500,6 +508,10 @@ pub fn up_color(theme: &Theme) -> Hsla {
 
 pub fn accent_color() -> Hsla {
     gpui_kit::rgb(0x1664df).into()
+}
+
+pub fn accent_ink(theme: &Theme) -> Hsla {
+    if theme.is_dark() { gpui_kit::rgb(0x5594ff).into() } else { accent_color() }
 }
 
 pub fn accent_hover() -> Hsla {
@@ -569,6 +581,10 @@ pub fn control_border(theme: &Theme) -> Hsla {
     if theme.is_dark() { gpui_kit::white().opacity(0.13) } else { gpui_kit::rgb(0xd7d3dd).into() }
 }
 
+pub fn input_border(theme: &Theme) -> Hsla {
+    if theme.is_dark() { gpui_kit::rgb(0x687383).into() } else { control_border(theme) }
+}
+
 pub fn control_border_hover(theme: &Theme) -> Hsla {
     if theme.is_dark() { gpui_kit::white().opacity(0.20) } else { gpui_kit::rgb(0xbdb9c8).into() }
 }
@@ -628,19 +644,23 @@ pub fn fading_popover_shadow(ring: Hsla, strength: f32) -> Vec<BoxShadow> {
     ]
 }
 
-pub fn focus_halo(ring: Hsla) -> Vec<BoxShadow> {
-    vec![BoxShadow::new(px(0.), px(0.), ring.opacity(0.5)).spread_radius(px(3.))]
+pub fn focus_ring(ring: Hsla) -> Vec<BoxShadow> {
+    vec![BoxShadow::new(px(0.), px(0.), ring).spread_radius(px(2.)).inset()]
+}
+
+pub fn focus_ink(on_accent: bool, ring: Hsla) -> Hsla {
+    if on_accent { gpui_kit::white() } else { ring }
 }
 
 pub trait Pressable: InteractiveElement {
     fn pressable(self, theme: &Theme) -> Self {
         let ring = theme.ring;
-        self.tab_index(0).focus_visible(move |s| s.shadow(focus_halo(ring)))
+        self.tab_index(0).focus_visible(move |s| s.shadow(focus_ring(ring)))
     }
 
     fn pressable_row(self, theme: &Theme) -> Self {
         let (ring, fill) = (theme.ring, menu_row_hover(theme));
-        self.tab_index(0).focus_visible(move |s| s.bg(fill).shadow(vec![BoxShadow::new(px(0.), px(0.), ring).spread_radius(px(1.)).inset()]))
+        self.tab_index(0).focus_visible(move |s| s.bg(fill).shadow(focus_ring(ring)))
     }
 }
 
@@ -690,6 +710,10 @@ pub fn row_stripe(theme: &Theme) -> Hsla {
 
 pub fn row_selection(theme: &Theme) -> Hsla {
     theme.primary.opacity(if theme.is_dark() { 0.22 } else { 0.1 })
+}
+
+pub fn edge_bar(ink: Hsla) -> Div {
+    div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(ink)
 }
 
 pub fn menu_trigger(id: &'static str, name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedString>, open: bool, cx: &App) -> gpui_kit::Stateful<Div> {
@@ -742,6 +766,14 @@ pub fn bad_color() -> Hsla {
     gpui_kit::rgb(0xe5484d).into()
 }
 
+pub fn bad_badge() -> Hsla {
+    gpui_kit::rgb(0xd43c43).into()
+}
+
+pub fn bad_ink(theme: &Theme) -> Hsla {
+    if theme.is_dark() { gpui_kit::rgb(0xff8588).into() } else { gpui_kit::rgb(0xbf222a).into() }
+}
+
 pub fn grade_color(grade: core_state::Grade) -> Hsla {
     match grade {
         core_state::Grade::Good => good_color(),
@@ -758,12 +790,64 @@ pub fn delay_color(delay: u32) -> Hsla {
     grade_color(core_state::Grade::of_delay(delay))
 }
 
+pub fn grade_ink(grade: core_state::Grade, theme: &Theme) -> Hsla {
+    match (grade, theme.is_dark()) {
+        (core_state::Grade::Bad, _) => bad_ink(theme),
+        (core_state::Grade::Good, true) => gpui_kit::rgb(0x34d399).into(),
+        (core_state::Grade::Fair, true) => fair_color(),
+        (core_state::Grade::Good, false) => gpui_kit::rgb(0x065f46).into(),
+        (core_state::Grade::Fair, false) => gpui_kit::rgb(0x9c4609).into(),
+    }
+}
+
+pub fn delay_ink(delay: u32, theme: &Theme) -> Hsla {
+    grade_ink(core_state::Grade::of_delay(delay), theme)
+}
+
 pub fn word_fill(color: Hsla) -> Hsla {
     color.opacity(0.12)
 }
 
 pub fn word_fill_hover(color: Hsla) -> Hsla {
     color.opacity(0.18)
+}
+
+pub fn layer(base: Hsla, top: Hsla) -> Hsla {
+    let (base, top) = (gpui_kit::Rgba::from(base), gpui_kit::Rgba::from(top));
+    let a = top.a + base.a * (1. - top.a);
+    if a <= 0. {
+        return gpui_kit::transparent_black();
+    }
+    let mix = |t: f32, b: f32| (t * top.a + b * base.a * (1. - top.a)) / a;
+    gpui_kit::Rgba { r: mix(top.r, base.r), g: mix(top.g, base.g), b: mix(top.b, base.b), a }.into()
+}
+
+pub fn luminance(c: gpui_kit::Rgba) -> f32 {
+    let f = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+}
+
+pub fn contrast(a: gpui_kit::Rgba, b: gpui_kit::Rgba) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+pub fn readable(color: gpui_kit::Rgba, backgrounds: &[gpui_kit::Rgba]) -> Hsla {
+    let contrast = |c: gpui_kit::Rgba| backgrounds.iter().map(|&background| contrast(c, background)).fold(f32::INFINITY, f32::min);
+    if contrast(color) >= 4.5 {
+        return color.into();
+    }
+    let darken = backgrounds.first().is_some_and(|&background| luminance(background) > 0.5);
+    let mix = |t: f32| {
+        let to = if darken { 0. } else { 1. };
+        gpui_kit::Rgba { r: color.r + (to - color.r) * t, g: color.g + (to - color.g) * t, b: color.b + (to - color.b) * t, a: 1. }
+    };
+    let (mut low, mut high) = (0., 1.);
+    for _ in 0..10 {
+        let mid = (low + high) / 2.;
+        if contrast(mix(mid)) >= 4.5 { high = mid } else { low = mid }
+    }
+    mix(high).into()
 }
 
 pub fn alert_fill(color: Hsla) -> Hsla {
@@ -775,7 +859,7 @@ pub fn tint(tone: Hsla, theme: &Theme) -> Hsla {
 }
 
 pub fn tint_ink(tone: Hsla, theme: &Theme) -> Hsla {
-    if theme.is_dark() { tone.blend(gpui_kit::white().opacity(0.12)) } else { tone.blend(gpui_kit::black().opacity(0.28)) }
+    if theme.is_dark() { tone.blend(gpui_kit::white().opacity(0.45)) } else { tone.blend(gpui_kit::black().opacity(0.28)) }
 }
 
 pub fn tile(theme: &Theme) -> Div {
@@ -828,13 +912,15 @@ pub fn empty_list(
 pub const DIALOG_CHROME: f32 = 56.;
 pub const FOCUS_RING_ROOM: f32 = 3.;
 
-pub trait RingRoom: Styled + Sized {
-    fn ring_room(self) -> Self {
-        self.m(px(-FOCUS_RING_ROOM)).p(px(FOCUS_RING_ROOM))
+
+pub trait Recessed: Styled + Sized {
+    fn recessed(self, theme: &Theme) -> Self {
+        let well = self.bg(node_background(theme));
+        if theme.is_dark() { well.border_1().border_color(recessed_border(theme)) } else { well }
     }
 }
 
-impl<E: Styled> RingRoom for E {}
+impl<E: Styled> Recessed for E {}
 
 pub const ALERT_HEIGHT: f32 = 120.;
 
@@ -881,6 +967,7 @@ pub struct TactileSwitch {
     tab_stop: bool,
     accessibility_label: Option<SharedString>,
     on_click: Option<SwitchCallback>,
+    theme: Option<Rc<Theme>>,
 }
 
 impl TactileSwitch {
@@ -894,6 +981,7 @@ impl TactileSwitch {
             tab_stop: true,
             accessibility_label: None,
             on_click: None,
+            theme: None,
         }
     }
 
@@ -924,6 +1012,12 @@ impl TactileSwitch {
         self
     }
 
+    #[cfg(windows)]
+    pub fn theme(mut self, theme: Rc<Theme>) -> Self {
+        self.theme = Some(theme);
+        self
+    }
+
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
         self
@@ -939,7 +1033,7 @@ impl RenderOnce for TactileSwitch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         use gpui_kit::component::ActiveTheme;
         let (dark, ring, spring_move) = {
-            let theme = cx.theme();
+            let theme = self.theme.as_deref().unwrap_or_else(|| cx.theme());
             (theme.is_dark(), theme.ring, theme.motion_tokens().spring_move)
         };
         let checked = self.checked;
@@ -977,7 +1071,7 @@ impl RenderOnce for TactileSwitch {
         let black = gpui_kit::black();
         let mut track_shadow = vec![BoxShadow::new(px(0.), px(1.), black.opacity(if checked { 0.08 } else { 0.06 })).blur_radius(px(1.5)).inset()];
         if is_focused {
-            track_shadow.extend(focus_halo(ring));
+            track_shadow.extend(focus_ring(focus_ink(checked, ring)));
         }
         let thumb_shadow = vec![
             BoxShadow::new(px(0.), px(1.), black.opacity(if disabled { 0.12 } else { 0.2 })).blur_radius(px(2.5)),
@@ -1227,7 +1321,7 @@ pub fn master_row(row: gpui_kit::Stateful<Div>, picked: bool, height: f32, theme
                 .w(px(SELECTION_BAR.0))
                 .h(px(SELECTION_BAR.1))
                 .rounded_full()
-                .bg(accent_color()),
+                .bg(accent_ink(theme)),
         )
     } else {
         let (hover, press) = if dark { (control_hover(theme), control_press(theme)) } else { (black.opacity(0.04), black.opacity(0.075)) };
@@ -1243,9 +1337,9 @@ pub fn choice_tile(tile: gpui_kit::Stateful<Div>, selected: bool, hoverable: boo
         (false, _) => (fill, gpui_kit::transparent_black(), Vec::new()),
     };
     let (hover, press) = if dark {
-        (fill.blend(control_hover(theme)), fill.blend(control_press(theme)))
+        (layer(fill, control_hover(theme)), layer(fill, control_press(theme)))
     } else {
-        (fill.blend(gpui_kit::black().opacity(0.035)), fill.blend(gpui_kit::black().opacity(0.07)))
+        (layer(fill, gpui_kit::black().opacity(0.035)), layer(fill, gpui_kit::black().opacity(0.07)))
     };
     tile.border(px(CHOICE_RING))
         .border_color(ring)
@@ -1259,7 +1353,7 @@ pub fn icon_well(icon: impl Into<Icon>, size: f32, theme: &Theme) -> Div {
 }
 
 pub fn accent_well(icon: impl Into<Icon>, size: f32, theme: &Theme) -> Div {
-    badge(icon, accent_color(), size, theme).bg(accent_color().opacity(0.10))
+    badge(icon, accent_ink(theme), size, theme).bg(accent_color().opacity(0.10))
 }
 
 #[cfg(test)]
@@ -1286,5 +1380,17 @@ mod tests {
         assert_eq!(tab_key("home", 2, 3, true), Some(0));
         assert_eq!(tab_key("end", 0, 3, false), Some(2));
         assert_eq!(tab_key("right", 0, 0, false), None);
+    }
+
+    #[test]
+    fn a_color_is_adjusted_until_readable_on_every_background() {
+        let backgrounds = [gpui_kit::rgb(0x181b21), gpui_kit::rgb(0x22252b), gpui_kit::rgb(0x182b4b), gpui_kit::rgb(0x262026)];
+        let adjusted = gpui_kit::Rgba::from(readable(gpui_kit::rgb(0x005faf), &backgrounds));
+        assert!(backgrounds.iter().all(|&background| contrast(adjusted, background) >= 4.5));
+        let bright = gpui_kit::rgb(0xe5e5e5);
+        assert_eq!(gpui_kit::Rgba::from(readable(bright, &backgrounds)), bright);
+        let light = [gpui_kit::rgb(0xfdfafb), gpui_kit::rgb(0xeae7f0)];
+        let darkened = gpui_kit::Rgba::from(readable(gpui_kit::rgb(0x5fd7ff), &light));
+        assert!(light.iter().all(|&background| contrast(darkened, background) >= 4.5));
     }
 }

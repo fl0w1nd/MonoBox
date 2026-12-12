@@ -325,6 +325,7 @@ impl ConnectionsView {
                     .absolute()
                     .inset_0()
                     .bg(selection)
+                    .child(widgets::edge_bar(widgets::accent_ink(theme)))
                     .with_spring("selection", SpringAnimation::new(widgets::ui_spring()).to(if selected { 1.0_f32 } else { 0. }), |el, v| {
                         el.opacity(v.clamp(0., 1.))
                     }),
@@ -393,7 +394,7 @@ impl ConnectionsView {
         let tiles = h_flex()
             .gap_2()
             .child(tile("上传", theme).child(widgets::metric(&format::bytes(c.up_total), 16., widgets::up_color(theme), theme)))
-            .child(tile("下载", theme).child(widgets::metric(&format::bytes(c.down_total), 16., widgets::down_color(), theme)))
+            .child(tile("下载", theme).child(widgets::metric(&format::bytes(c.down_total), 16., widgets::accent_ink(theme), theme)))
             .when(active, |el| {
                 el.child(
                     tile("速率", theme).child(
@@ -403,7 +404,7 @@ impl ConnectionsView {
                             .font_weight(FontWeight::MEDIUM)
                             .font_features(widgets::tabular())
                             .child(div().text_color(widgets::up_color(theme)).child(format!("↑ {}", format::rate(c.up))))
-                            .child(div().text_color(widgets::down_color()).child(format!("↓ {}", format::rate(c.down)))),
+                            .child(div().text_color(widgets::accent_ink(theme)).child(format!("↓ {}", format::rate(c.down)))),
                     ),
                 )
             })
@@ -578,7 +579,7 @@ impl Render for ConnectionsView {
                 h_flex()
                     .gap_3()
                     .child(div().text_color(widgets::up_color(&theme)).child(format!("↑ {}", format::rate(up))))
-                    .child(div().text_color(widgets::down_color()).child(format!("↓ {}", format::rate(down))))
+                    .child(div().text_color(widgets::accent_ink(&theme)).child(format!("↓ {}", format::rate(down))))
             }));
 
         let list = if self.rows.is_empty() {

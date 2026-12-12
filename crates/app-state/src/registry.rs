@@ -70,6 +70,12 @@ fn string(bytes: Option<Vec<u8>>) -> io::Result<Option<String>> {
     String::from_utf16(&text[..end]).map(Some).map_err(io::Error::other)
 }
 
+pub fn read_dword(path: &str, name: &str) -> io::Result<Option<u32>> {
+    let Some(bytes) = read(HKEY_CURRENT_USER, path, name, RRF_RT_REG_DWORD)? else { return Ok(None) };
+    let bytes: [u8; 4] = bytes.try_into().map_err(|_| io::Error::other("a DWORD value is not 4 bytes"))?;
+    Ok(Some(u32::from_le_bytes(bytes)))
+}
+
 pub fn read_binary(path: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
     read(HKEY_CURRENT_USER, path, name, RRF_RT_REG_BINARY)
 }
@@ -107,10 +113,16 @@ mod tests {
         set_string(&key, "", "default").unwrap();
         let long = "x".repeat(600);
         set_string(&key, "text", &long).unwrap();
+        let (name, dword) = (wide("dword"), 1u32.to_le_bytes());
+        // SAFETY: name is NUL-terminated and `dword` holds 4 bytes.
+        check(unsafe { RegSetValueExW(key.0, name.as_ptr(), 0, REG_DWORD, dword.as_ptr(), 4) }).unwrap();
         drop(key);
         assert_eq!(read_string(&path, "").unwrap().as_deref(), Some("default"));
         assert_eq!(read_string(&path, "text").unwrap(), Some(long));
         assert!(read_binary(&path, "text").is_err(), "a string value is not read as binary");
+        assert!(read_dword(&path, "text").is_err(), "a string value is not read as a DWORD");
+        assert_eq!(read_dword(&path, "missing").unwrap(), None);
+        assert_eq!(read_dword(&path, "dword").unwrap(), Some(1));
         assert!(delete_value(&path, "text").unwrap());
         assert_eq!(read_string(&path, "text").unwrap(), None);
         assert!(!delete_value(&path, "text").unwrap());

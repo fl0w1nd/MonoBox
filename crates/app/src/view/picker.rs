@@ -146,7 +146,7 @@ impl RenderOnce for Picker {
                             div()
                                 .w(px(16.))
                                 .flex_shrink_0()
-                                .text_color(theme.primary)
+                                .text_color(super::widgets::accent_ink(&theme))
                                 .when(current, |el| el.child(Icon::new(AppIcon::Check).size(px(14.)))),
                         )
                         .child(

@@ -1,7 +1,7 @@
 use app_state::helper::Connection;
 use app_state::events::LogSource;
 use app_state::{format, installer};
-use app_state::profiles::{MenuBarRate, TrayGroups};
+use app_state::profiles::{Appearance, MenuBarRate, TrayGroups};
 use gpui_kit::component::{Disableable, Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -20,7 +20,7 @@ use crate::assets::AppIcon;
 use crate::model::{HelperAction, InstallKind, Model};
 
 pub fn system(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> AnyElement {
-    let page = v_flex().gap_4().child(helper(model, m, theme, cx)).child(startup(model, m, theme)).child(menu_bar(model, m, theme));
+    let page = v_flex().gap_4().child(helper(model, m, theme, cx)).child(startup(model, m, theme)).child(appearance(model, m, theme)).child(menu_bar(model, m, theme));
     #[cfg(windows)]
     let page = page.child(context_menu(model, m, theme));
     page.child(logs(model, m, theme, cx)).into_any_element()
@@ -70,6 +70,27 @@ fn startup(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement 
         .child(section_header(AppIcon::Power, "启动", None, theme))
         .child(setting_row("登录时启动", toggle, theme))
         .child(setting_row("自动运行", auto_run, theme))
+}
+
+const APPEARANCES: [(Appearance, &str); 3] = [(Appearance::System, "跟随系统"), (Appearance::Light, "浅色"), (Appearance::Dark, "深色")];
+
+fn appearance(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement {
+    let selected = APPEARANCES.iter().position(|(appearance, _)| *appearance == m.settings.appearance).unwrap_or(0);
+    let model = model.clone();
+    let control = Segmented::new("appearance", APPEARANCES.map(|(_, label)| label), selected, move |index, window, cx| {
+        let appearance = APPEARANCES[*index].0;
+        let appearance = model.update(cx, |m, cx| {
+            m.set_appearance(appearance, cx);
+            m.settings.appearance
+        });
+        super::apply_appearance(appearance, window, cx);
+    });
+    setting_card(theme)
+        .id("appearance")
+        .role(Role::Group)
+        .aria_label("外观")
+        .child(section_header(AppIcon::CircleHalf, "外观", None, theme))
+        .child(setting_row("主题", control, theme))
 }
 
 const MENU_BAR_RATES: [(MenuBarRate, &str); 3] =

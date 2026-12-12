@@ -18,7 +18,7 @@ use gpui_kit::{
 
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    CHIP_RADIUS, DIALOG_CHROME, TILE_RADIUS, action_button, centered_top, measure, node_background, primary_button, recessed_border, accent_color,
+    CHIP_RADIUS, DIALOG_CHROME, TILE_RADIUS, action_button, centered_top, measure, node_background, primary_button, Recessed, accent_color,
     tabular, tint_ink, word_fill,
 };
 use crate::assets::{AppIcon, logo};
@@ -149,8 +149,7 @@ fn release(m: &Model, manifest: &Manifest, cx: &App) -> AnyElement {
             .px_4()
             .py_3()
             .rounded(px(TILE_RADIUS))
-            .bg(node_background(theme))
-            .when(theme.is_dark(), |el| el.border_1().border_color(recessed_border(theme)))
+            .recessed(theme)
             .text_sm()
             .child(TextView::markdown(id, manifest.notes.clone()))
     });

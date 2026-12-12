@@ -22,9 +22,9 @@ use gpui_kit::{
 use super::MainView;
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
-    ALERT_HEIGHT, CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, HEADING_WEIGHT, Pressable, RingRoom, TILE_RADIUS, TabFocus, TabStrip, TabStyle, TactileSwitch, accent_color, alert_fill, bad_color, card,
-    centered_top, control_hover, control_press, copy, copy_icon, count_badge, down_color, fair_color, focus_halo, good_color, heading_ink, icon_ink,
-    inset_background, node_background, quiet_ink, quiet_button, raised_background, raised_shadow, rate_chart, secondary_ink, tab_key, tabular, tile, up_color,
+    ALERT_HEIGHT, CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, HEADING_WEIGHT, Pressable, TILE_RADIUS, TabFocus, TabStrip, TabStyle, TactileSwitch, accent_color, accent_ink, alert_fill, bad_color, bad_ink, card,
+    centered_top, control_hover, control_press, copy, copy_icon, count_badge, down_color, fair_color, focus_ink, focus_ring, good_color, heading_ink, icon_ink,
+    inset_background, layer, node_background, quiet_ink, quiet_button, raised_background, raised_shadow, rate_chart, secondary_ink, tab_key, tabular, tile, tint_ink, up_color,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -55,7 +55,7 @@ const TICK_PITCH: f32 = 10.;
 const TICKS: (f32, f32) = (24., 44.);
 const LEGEND_COLUMNS: usize = 4;
 const PROTOCOL_SHADES: [u32; LEGEND_COLUMNS] = [0x497ce0, 0x87a8ed, 0xb2c9f6, 0xd9e5fc];
-const PROTOCOL_DARK_ALPHAS: [f32; LEGEND_COLUMNS] = [1., 0.7, 0.45, 0.28];
+const PROTOCOL_DARK_SHADES: [u32; LEGEND_COLUMNS] = [0x487ac9, 0x5b8cd9, 0x83acef, 0xb3ccf8];
 const CORE_MEMORY: u32 = 0x87a8ed;
 const STATIC: &str = "\u{0}static";
 const STATIC_NAME: &str = "静态节点";
@@ -178,7 +178,7 @@ impl Tone {
     fn color(self, theme: &Theme) -> Hsla {
         match self {
             Tone::Off => icon_ink(theme),
-            Tone::On => accent_color(),
+            Tone::On => accent_ink(theme),
             Tone::Waiting => fair_color(),
             Tone::Failed => bad_color(),
         }
@@ -187,9 +187,9 @@ impl Tone {
     fn ink(self, theme: &Theme) -> Hsla {
         match self {
             Tone::Off => theme.muted_foreground,
-            Tone::On => accent_color(),
-            Tone::Waiting => amber_ink(theme).0,
-            Tone::Failed => red_ink(theme).0,
+            Tone::On => accent_ink(theme),
+            Tone::Waiting => amber_ink(theme),
+            Tone::Failed => bad_ink(theme),
         }
     }
 }
@@ -349,7 +349,7 @@ fn mode_card(model: &Entity<Model>, session: Option<SessionId>, modes: &Modes, w
     let focus = focus.handles(count, modes.list.iter().position(|m| *m == modes.current).unwrap_or(0), cx);
     let ring = theme.ring;
     let fill = node_background(theme);
-    let (hover, press) = (fill.blend(control_hover(theme)), fill.blend(control_press(theme)));
+    let (hover, press) = (layer(fill, control_hover(theme)), layer(fill, control_press(theme)));
     let (ink, quiet) = (secondary_ink(theme), icon_ink(theme));
     let buttons = modes.list.iter().enumerate().map(|(i, mode)| {
         let current = *mode == modes.current;
@@ -358,7 +358,7 @@ fn mode_card(model: &Entity<Model>, session: Option<SessionId>, modes: &Modes, w
         h_flex()
             .id(("mode", i))
             .track_focus(&focus[i])
-            .focus_visible(move |s| s.shadow(focus_halo(ring)))
+            .focus_visible(move |s| s.shadow(focus_ring(focus_ink(current, ring))))
             .on_key_down(move |event, window, cx| {
                 let Some(next) = tab_key(&event.keystroke.key, i, count, false) else { return };
                 cx.stop_propagation();
@@ -478,12 +478,8 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window
         .into_any_element()
 }
 
-fn amber_ink(theme: &Theme) -> (Hsla, Hsla) {
-    if theme.is_dark() { (fair_color(), fair_color().opacity(0.8)) } else { (gpui_kit::rgb(0xb45309).into(), gpui_kit::rgb(0xc2741a).into()) }
-}
-
-fn red_ink(theme: &Theme) -> (Hsla, Hsla) {
-    if theme.is_dark() { (bad_color(), bad_color().opacity(0.8)) } else { (gpui_kit::rgb(0xc9262c).into(), gpui_kit::rgb(0xb5585b).into()) }
+fn amber_ink(theme: &Theme) -> Hsla {
+    if theme.is_dark() { fair_color() } else { gpui_kit::rgb(0xb45309).into() }
 }
 
 pub(super) fn standing_tone(standing: Standing) -> Option<Hsla> {
@@ -497,8 +493,8 @@ pub(super) fn standing_tone(standing: Standing) -> Option<Hsla> {
 pub(super) fn standing_ink(standing: Standing, theme: &Theme) -> Option<Hsla> {
     match standing {
         Standing::Fine => None,
-        Standing::Low => Some(amber_ink(theme).0),
-        Standing::Out => Some(red_ink(theme).0),
+        Standing::Low => Some(amber_ink(theme)),
+        Standing::Out => Some(bad_ink(theme)),
     }
 }
 
@@ -582,8 +578,8 @@ fn group_row(model: &Entity<Model>, session: Option<SessionId>, i: usize, group:
         .bg(fill)
         .pressable_row(theme)
         .cursor_pointer()
-        .hover(|s| s.bg(fill.blend(control_hover(theme))))
-        .active(|s| s.bg(fill.blend(control_press(theme))))
+        .hover(|s| s.bg(layer(fill, control_hover(theme))))
+        .active(|s| s.bg(layer(fill, control_press(theme))))
         .on_click(move |_, window, cx| super::proxies::open_drawer(model.clone(), session, Some(tag.clone()), window, cx))
         .child(
             v_flex()
@@ -737,7 +733,7 @@ fn lan_card(model: &Entity<Model>, m: &Model, running: &helper_api::proto::Overr
     let spoken = SharedString::from(address.clone().unwrap_or_else(|| "—".into()));
     let copy_button = address.map(|address| {
         let fill = inset_background(theme);
-        let (hover, press) = (fill.blend(control_hover(theme)), fill.blend(control_press(theme)));
+        let (hover, press) = (layer(fill, control_hover(theme)), layer(fill, control_press(theme)));
         div()
             .id("dashboard-copy-address")
             .role(Role::Button)
@@ -853,7 +849,6 @@ fn system_card(core: Option<u64>, app: Option<u64>, wide: bool, theme: &Theme) -
 }
 
 pub(super) fn failure_strip(id: &'static str, title: impl Into<SharedString>, error: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
-    let (ink, quiet) = red_ink(theme);
     let (title, error): (SharedString, SharedString) = (title.into(), error.into());
     tile(theme)
         .id(id)
@@ -870,8 +865,8 @@ pub(super) fn failure_strip(id: &'static str, title: impl Into<SharedString>, er
         .items_center()
         .gap_2()
         .child(glyph(AppIcon::Warning, 13., bad_color()))
-        .child(div().flex_shrink_0().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(ink).child(title))
-        .child(div().flex_1().min_w_0().text_size(px(11.)).text_color(quiet).truncate().child(error))
+        .child(div().flex_shrink_0().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(bad_ink(theme)).child(title))
+        .child(div().flex_1().min_w_0().text_size(px(11.)).text_color(theme.muted_foreground).truncate().child(error))
 }
 
 pub(super) fn placeholder(text: &'static str, theme: &Theme) -> Div {
@@ -931,7 +926,7 @@ impl Freshness {
         let quiet = |text: String| div().flex_shrink_0().text_size(px(12.)).text_color(theme.muted_foreground).child(text);
         match self {
             Freshness::Remote { updating: true, .. } => {
-                Some(div().flex_shrink_0().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(accent_color()).child("正在更新"))
+                Some(div().flex_shrink_0().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(accent_ink(theme)).child("正在更新"))
             }
             Freshness::Remote { at, .. } => at.map(|at| quiet(format::updated_ago(now - at))),
             Freshness::Local(file) => file.and_then(|f| f.modified).map(|at| quiet(format!("{}修改", format::ago(now - at)))),
@@ -1025,7 +1020,7 @@ fn profile_card(
     let tabs_row = h_flex()
         .flex_shrink_0()
         .gap_2()
-        .child(div().id("dashboard-source-tabs").flex_1().min_w_0().ring_room().overflow_x_scroll().child(tabs))
+        .child(div().id("dashboard-source-tabs").flex_1().min_w_0().overflow_x_scroll().child(tabs))
         .children(refresh);
     let body = match subscription {
         Some(sub) if has_traffic(sub) => traffic_view(sub, nodes.len(), &freshness, width - 2. * PAD, compact, now, theme),
@@ -1090,7 +1085,7 @@ fn traffic_view(sub: &SubscriptionInfo, nodes: usize, freshness: &Freshness, inn
                     .text_size(px(15.5))
                     .font_weight(FontWeight::BOLD)
                     .font_features(tabular())
-                    .text_color(standing_ink(standing, theme).unwrap_or(accent_color()))
+                    .text_color(standing_ink(standing, theme).unwrap_or(accent_ink(theme)))
                     .child(format!("{:.1}%", fraction * 100.)),
             )
             .child(caption(format!("剩余 {}", format::bytes(sub.quota_bytes.saturating_sub(sub.used()))), theme)),
@@ -1126,7 +1121,7 @@ fn traffic_view(sub: &SubscriptionInfo, nodes: usize, freshness: &Freshness, inn
         match fraction {
             Some(fraction) if i < (count as f32 * fraction).round() as usize => tone,
             Some(_) => idle,
-            None => idle.blend(accent_color().opacity(1. - i as f32 / count as f32)),
+            None => layer(idle, accent_color().opacity(1. - i as f32 / count as f32)),
         }
     };
     let marks: Vec<String> = match fraction {
@@ -1177,7 +1172,7 @@ fn expiry_row(sub: &SubscriptionInfo, now: i64, theme: &Theme) -> Option<Div> {
 }
 
 pub(super) fn protocol_shades(theme: &Theme) -> [Hsla; LEGEND_COLUMNS] {
-    if theme.is_dark() { PROTOCOL_DARK_ALPHAS.map(|alpha| accent_color().opacity(alpha)) } else { PROTOCOL_SHADES.map(|hex| gpui_kit::rgb(hex).into()) }
+    if theme.is_dark() { PROTOCOL_DARK_SHADES } else { PROTOCOL_SHADES }.map(|hex| gpui_kit::rgb(hex).into())
 }
 
 fn protocol_view(nodes: &[&Item], subscription: Option<&SubscriptionInfo>, freshness: &Freshness, compact: bool, now: i64, theme: &Theme) -> Div {
@@ -1311,7 +1306,7 @@ fn top_card(m: &Model, top_by: TopBy, height: f32, stacked: bool, wide: bool, ru
                             .text_size(px(11.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .font_features(tabular())
-                            .text_color(if i == 0 { accent_color() } else { muted })
+                            .text_color(if i == 0 { tint_ink(accent_color(), theme) } else { muted })
                             .child((i + 1).to_string()),
                     )
                     .child(div().flex_1().min_w_0().text_size(px(12.5)).truncate().child(u.name.clone()))

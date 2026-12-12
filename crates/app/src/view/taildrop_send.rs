@@ -19,7 +19,7 @@ use super::picker::{self, Picker, PickerItem};
 use super::tailscale::{device_icon, heading, note, row_icon, rows, two_lines};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    DIALOG_CHROME, FOCUS_RING_ROOM, RingRoom, TILE_RADIUS, TabFocus, accent_color, action_button, centered_top, choice_tile, focus_halo, icon_ink, measure,
+    DIALOG_CHROME, TILE_RADIUS, TabFocus, accent_ink, action_button, centered_top, choice_tile, focus_ring, icon_ink, measure,
     primary_button, tab_key, tabular,
 };
 use crate::assets::AppIcon;
@@ -182,7 +182,6 @@ impl SendDialog {
     fn device(&self, (session, tag): (Option<SessionId>, &str), peers: &Rc<[Peer]>, index: usize, focus: &Rc<[FocusHandle]>, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let peer = &peers[index];
         let picked = self.peer.as_ref().is_some_and(|(s, t, id)| *s == session && t == tag && *id == peer.stable_id);
-        let accent = accent_color();
         let ring = theme.ring;
         let (tag, all, keys) = (tag.to_owned(), peers.clone(), focus.clone());
         let select = move |this: &mut Self, index: usize, cx: &mut Context<Self>| {
@@ -200,7 +199,7 @@ impl SendDialog {
             .aria_label(SharedString::from(peer.name().to_owned()))
             .aria_toggled(if picked { gpui_kit::Toggled::True } else { gpui_kit::Toggled::False })
             .track_focus(&focus[index])
-            .focus_visible(move |s| s.shadow(focus_halo(ring)))
+            .focus_visible(move |s| s.shadow(focus_ring(ring)))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 let next = match event.keystroke.key.as_str() {
                     "space" | "enter" => index,
@@ -221,7 +220,7 @@ impl SendDialog {
         choice_tile(row, picked, !picked, theme)
             .when(!picked, |el| el.cursor_pointer())
             .on_click(on_click)
-            .child(row_icon(device_icon(&peer.os), if picked { accent } else { icon_ink(theme) }))
+            .child(row_icon(device_icon(&peer.os), if picked { accent_ink(theme) } else { icon_ink(theme) }))
             .child(two_lines(
                 peer.name().to_owned().into(),
                 div().truncate().child(peer.address().unwrap_or_default().to_owned()),
@@ -266,8 +265,7 @@ impl Render for SendDialog {
                                 .id("taildrop-send-devices")
                                 .role(Role::RadioGroup)
                                 .aria_label("设备")
-                                .h(px(shown * (DEVICE_ROW + 3.) + 2. * FOCUS_RING_ROOM))
-                                .ring_room()
+                                .h(px(shown * (DEVICE_ROW + 3.)))
                                 .gap(px(3.))
                                 .overflow_y_scroll()
                                 .track_scroll(&self.devices_scroll)
