@@ -9,8 +9,8 @@ use gpui_kit::{
 };
 
 use super::details::{self, Details};
-use super::widgets::{CONTROL_RADIUS, Pressable, fair_color, icon_ink, secondary_ink, tabular};
-use super::{NAV_ICON, NAV_ROW_GAP, NAV_ROW_HEIGHT, NAV_ROW_PADDING, NAV_TEXT, nav_hover, nav_press};
+use super::widgets::{CONTROL_RADIUS, Pressable, fair_color, tabular};
+use super::{NAV_ICON, NAV_ROW_GAP, NAV_ROW_HEIGHT, NAV_ROW_PADDING, NAV_TEXT, nav_colors, nav_hover, nav_press};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -35,6 +35,7 @@ pub fn sidebar_entry(model: &Entity<Model>, events: Vec<Event>, unread: usize) -
 
 fn trigger(unread: usize, open: bool, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
+    let (ink, icon_ink) = nav_colors(theme);
     let (hover, press) = (nav_hover(theme), nav_press(theme));
     h_flex()
         .id("events-entry")
@@ -46,13 +47,13 @@ fn trigger(unread: usize, open: bool, cx: &App) -> impl IntoElement {
         .rounded(px(CONTROL_RADIUS))
         .text_size(px(NAV_TEXT))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(secondary_ink(theme))
+        .text_color(ink)
         .when(open, |el| el.bg(hover))
         .pressable(theme)
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .active(move |s| s.bg(press))
-        .child(div().flex_shrink_0().text_color(icon_ink(theme)).child(Icon::new(AppIcon::Bell).size(px(NAV_ICON))))
+        .child(div().flex_shrink_0().text_color(icon_ink).child(Icon::new(AppIcon::Bell).size(px(NAV_ICON))))
         .child(div().flex_1().min_w_0().truncate().child("系统事件"))
         .when(unread > 0, |el| {
             el.child(

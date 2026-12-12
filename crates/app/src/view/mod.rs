@@ -61,11 +61,12 @@ use crate::assets::AppIcon;
 use crate::model::Model;
 
 const SIDEBAR_WIDTH: f32 = 204.;
-const NAV_ROW_HEIGHT: f32 = 33.;
+const NAV_ROW_HEIGHT: f32 = if cfg!(windows) { 40. } else { 33. };
 const NAV_ROW_PADDING: f32 = 12.;
-const NAV_ROW_GAP: f32 = 10.;
-const NAV_ICON: f32 = 15.;
-const NAV_TEXT: f32 = 13.;
+const NAV_ROW_GAP: f32 = if cfg!(windows) { 12. } else { 10. };
+const NAV_ICON: f32 = if cfg!(windows) { 20. } else { 15. };
+const NAV_TEXT: f32 = if cfg!(windows) { 15. } else { 13. };
+const NAV_CAPTION: f32 = if cfg!(windows) { 12. } else { 11. };
 const PAGE_PADDING: f32 = 24.;
 const TITLE_BAR_HEIGHT: f32 = 34.;
 const SIDEBAR_TOP_PADDING: f32 = if cfg!(windows) { 16. } else { 52. };
@@ -564,6 +565,14 @@ fn tailscale_notice(m: &Model, tag: &str, theme: &Theme) -> Option<AnyElement> {
     )
 }
 
+fn nav_colors(theme: &Theme) -> (Hsla, Hsla) {
+    if cfg!(windows) && !theme.is_dark() {
+        (gpui_kit::rgb(0x1b1d25).into(), gpui_kit::rgb(0x404554).into())
+    } else {
+        (widgets::secondary_ink(theme), widgets::icon_ink(theme))
+    }
+}
+
 fn nav_hover(theme: &Theme) -> Hsla {
     if theme.is_dark() { widgets::control_hover(theme) } else { gpui_kit::black().opacity(0.045) }
 }
@@ -602,17 +611,14 @@ impl MainView {
         let focus = self.nav_focus.handles(all.len(), all.iter().position(|e| *e == current).unwrap_or(0), cx);
         let ring = theme.ring;
         let several = endpoints.len() > 1;
-        let (caption, ink, icon_ink) = (
-            theme.muted_foreground,
-            widgets::secondary_ink(theme),
-            widgets::icon_ink(theme),
-        );
+        let caption = theme.muted_foreground;
+        let (ink, icon_ink) = nav_colors(theme);
         let (hover, press, active_ink) = (nav_hover(theme), nav_press(theme), widgets::accent_ink(theme));
         let nav = sections.into_iter().map(|(section, entries)| {
             let (all, focus, current) = (all.clone(), focus.clone(), current.clone());
             v_flex()
                 .gap(px(2.))
-                .child(div().px(px(NAV_ROW_PADDING)).pb(px(3.)).text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(caption).child(section))
+                .child(div().px(px(NAV_ROW_PADDING)).pb(px(3.)).text_size(px(NAV_CAPTION)).font_weight(FontWeight::MEDIUM).text_color(caption).child(section))
                 .children(entries.into_iter().map(move |entry| {
                     let page = entry.page;
                     let active = entry == current;
