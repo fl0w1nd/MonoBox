@@ -112,15 +112,6 @@ pub fn quota(used: u64, total: u64) -> String {
     format!("{value:.decimals$} / {number} {unit}")
 }
 
-pub fn quota_scale(total: u64) -> [String; 5] {
-    let whole = bytes(total);
-    let (number, unit) = whole.split_once(' ').unwrap_or((whole.as_str(), ""));
-    let decimals = number.split_once('.').map_or(0, |(_, fraction)| fraction.len());
-    let scale = unit_scale(unit);
-    let mark = |quarter: u64| format!("{:.decimals$}", (total * quarter) as f64 / 4.0 / scale);
-    ["0".to_owned(), mark(1), mark(2), mark(3), whole.clone()]
-}
-
 pub fn subscription_facts(subscription: &SubscriptionInfo, now_ms: i64) -> String {
     let traffic = match (subscription.quota_bytes, subscription.used()) {
         (0, 0) => None,
@@ -526,9 +517,5 @@ mod tests {
         assert_eq!(quota(GB * 421 / 10, 100 * GB), "42.1 / 100 GB");
         assert_eq!(quota(GB * 182, 200 * GB), "182 / 200 GB");
         assert_eq!(quota(512 * 1024 * 1024, 2 * GB), "0.5 / 2.00 GB");
-        assert_eq!(quota_scale(500 * GB), ["0", "125", "250", "375", "500 GB"]);
-        assert_eq!(quota_scale(1024 * GB), ["0", "0.25", "0.50", "0.75", "1.00 TB"]);
-        assert_eq!(quota_scale(15 * GB), ["0", "3.8", "7.5", "11.2", "15.0 GB"]);
-        assert_eq!(quota_scale(600), ["0", "150", "300", "450", "600 B"]);
     }
 }

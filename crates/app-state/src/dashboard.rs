@@ -297,6 +297,20 @@ mod tests {
     }
 
     #[test]
+    fn dozens_of_protocols_keep_the_full_summary_and_every_node() {
+        let mut nodes = Vec::new();
+        for i in 0..40 {
+            for j in 0..=i {
+                nodes.push(node(&format!("{i}-{j}"), &format!("kind-{i}")));
+            }
+        }
+        assert_eq!(protocol_summary(&nodes), "40 种协议");
+        assert_eq!(protocol_counts(&nodes), [
+            ("Kind-39".into(), 40), ("Kind-38".into(), 39), ("Kind-37".into(), 38), (OTHER_PROTOCOLS.into(), 703),
+        ]);
+    }
+
+    #[test]
     fn delay_spread_grades_measured_nodes_and_counts_the_rest_as_missing() {
         assert_eq!(delay_spread(&[] as &[Item]), DelaySpread::default());
         let nodes = [

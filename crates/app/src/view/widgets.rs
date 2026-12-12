@@ -362,6 +362,7 @@ impl RenderOnce for Segmented {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TabStyle {
     Pills,
+    Soft,
     Text,
 }
 
@@ -432,7 +433,7 @@ impl RenderOnce for TabStrip {
             .id(self.id)
             .role(Role::TabList)
             .flex_shrink_0()
-            .gap(px(if style == TabStyle::Pills { 4. } else { 18. }))
+            .gap(px(if style == TabStyle::Text { 18. } else { 4. }))
             .when_some(self.scroll, |el, scroll| el.min_w_0().overflow_x_scroll().track_scroll(&scroll))
             .children(self.labels.into_iter().enumerate().map(|(index, label)| {
                 let on_click = self.on_select.clone();
@@ -456,6 +457,21 @@ impl RenderOnce for TabStrip {
                                 el.bg(accent_color()).text_color(gpui_kit::white()).font_weight(FontWeight::SEMIBOLD)
                             } else {
                                 el.bg(fill).text_color(secondary).font_weight(FontWeight::MEDIUM).hover(move |s| s.bg(hover)).active(move |s| s.bg(press))
+                            }
+                        })
+                        .child(text),
+                    TabStyle::Soft => h_flex()
+                        .id(index)
+                        .h(px(26.))
+                        .px(px(9.))
+                        .rounded(px(CHIP_RADIUS))
+                        .text_size(px(12.))
+                        .whitespace_nowrap()
+                        .map(|el| {
+                            if current {
+                                el.bg(accent_color().opacity(0.12)).text_color(accent_ink(cx.theme())).font_weight(FontWeight::SEMIBOLD)
+                            } else {
+                                el.text_color(muted).font_weight(FontWeight::MEDIUM).hover(move |s| s.bg(hover)).active(move |s| s.bg(press))
                             }
                         })
                         .child(text),

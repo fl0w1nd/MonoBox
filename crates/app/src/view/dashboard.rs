@@ -23,7 +23,7 @@ use super::MainView;
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
     ALERT_HEIGHT, CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, HEADING_WEIGHT, Pressable, TILE_RADIUS, TabFocus, TabStrip, TabStyle, TactileSwitch, accent_color, accent_ink, alert_fill, bad_color, bad_ink, card,
-    centered_top, control_hover, control_press, copy, copy_icon, count_badge, down_color, fair_color, focus_ink, focus_ring, good_color, heading_ink, icon_ink,
+    centered_top, control_hover, control_press, copy, copy_icon, count_badge, down_color, fair_color, focus_ink, focus_ring, good_color, hairline, heading_ink, icon_ink,
     inset_background, layer, node_background, quiet_ink, quiet_button, raised_background, raised_shadow, rate_chart, secondary_ink, tab_key, tabular, tile, tint_ink, up_color,
 };
 use crate::assets::AppIcon;
@@ -50,16 +50,12 @@ const MODE_SHARE: f32 = 1.45;
 const MODES_IN_ROW: usize = 3;
 const MODE_GAP: f32 = 6.;
 const MODE_MIN_WIDTH: f32 = 84.;
-const TICK_WIDTH: f32 = 5.;
-const TICK_PITCH: f32 = 10.;
-const TICKS: (f32, f32) = (24., 44.);
 const LEGEND_COLUMNS: usize = 4;
 const PROTOCOL_SHADES: [u32; LEGEND_COLUMNS] = [0x497ce0, 0x87a8ed, 0xb2c9f6, 0xd9e5fc];
 const PROTOCOL_DARK_SHADES: [u32; LEGEND_COLUMNS] = [0x487ac9, 0x5b8cd9, 0x83acef, 0xb3ccf8];
 const CORE_MEMORY: u32 = 0x87a8ed;
 const STATIC: &str = "\u{0}static";
 const STATIC_NAME: &str = "静态节点";
-const UNLIMITED: &str = "不限";
 const TOP_BY: [(TopBy, &str); 3] = [(TopBy::Host, "域名"), (TopBy::Outbound, "出站"), (TopBy::Process, "进程")];
 
 pub struct Ui<'a> {
@@ -452,7 +448,7 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window
             Card::Groups => groups_card(model, m.runtime.session, &m.runtime.groups, stacked, ui.groups_scroll, theme, cx),
             Card::Lan => lan_card(model, m, m.running_overrides()?, ui.lan_address, theme, cx),
             Card::System => system_card(traffic.map(|t| t.memory), process::resident_memory_bytes(), wide, theme),
-            Card::Profile => profile_card(model, m, m.card_profile()?, ui.provider, width, theme, cx),
+            Card::Profile => profile_card(model, m, m.card_profile()?, ui.provider, width, &ruler, theme, cx),
             Card::Top => top_card(m, ui.top_by, height, stacked, wide, &ruler, theme, cx),
         })
     };
@@ -934,20 +930,77 @@ impl Freshness {
     }
 }
 
-fn footer(left: String, freshness: &Freshness, now: i64, theme: &Theme) -> Div {
-    h_flex()
-        .flex_shrink_0()
-        .gap_2()
-        .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(theme.muted_foreground).truncate().child(left))
-        .children(freshness.status(now, theme))
+fn inline_sources(widths: impl ExactSizeIterator<Item = f32>, available: f32) -> bool {
+    let count = widths.len();
+    (2..=3).contains(&count) && widths.sum::<f32>() + 18. * count as f32 + 4. * (count - 1) as f32 <= available
 }
 
+fn source_selector(sources: &[Source], index: usize, available: f32, ruler: &Ruler, theme: &Theme, cx: &Context<MainView>) -> AnyElement {
+    let selected = &sources[index];
+    let label = selected.label();
+    if sources.len() == 1 {
+        return div().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(label).into_any_element();
+    }
+    let widths = sources.iter().map(|s| ruler.widest([s.label()], 12., FontWeight::SEMIBOLD));
+    if inline_sources(widths, available) {
+        let values: Vec<_> = sources.iter().map(Source::value).collect();
+        return TabStrip::new(
+            "dashboard-sources",
+            sources.iter().map(Source::label),
+            index,
+            TabStyle::Soft,
+            cx.listener(move |this, index: &usize, _, cx| {
+                this.provider = Some(values[*index].clone());
+                cx.notify();
+            }),
+        )
+        .into_any_element();
+    }
+    let theme = theme.clone();
+    Picker::new(
+        "dashboard-source-picker",
+        move |_, _| {
+            let ink = accent_ink(&theme);
+            h_flex()
+                .id("dashboard-source-switch")
+                .role(Role::ComboBox)
+                .aria_label(SharedString::from(format!("节点来源 {label}")))
+                .pressable(&theme)
+                .cursor_pointer()
+                .max_w(px(available))
+                .h(px(26.))
+                .px(px(9.))
+                .gap_1()
+                .rounded(px(CHIP_RADIUS))
+                .bg(accent_color().opacity(0.12))
+                .text_color(ink)
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(div().min_w_0().truncate().child(label))
+                .child(glyph(AppIcon::CaretDown, 13., ink))
+                .into_any_element()
+        },
+        cx.listener(|this, value: &SharedString, _, cx| {
+            this.provider = Some(value.clone());
+            cx.notify();
+        }),
+    )
+    .selected(Some(selected.value()))
+    .items(sources.iter().map(|source| {
+        let item = PickerItem::new(source.value()).label(source.label());
+        if matches!(source, Source::Static(_)) { item.apart() } else { item }
+    }))
+    .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn profile_card(
     model: &Entity<Model>,
     m: &Model,
     profile: &Profile,
     picked: Option<&SharedString>,
     width: f32,
+    ruler: &Ruler,
     theme: &Theme,
     cx: &Context<MainView>,
 ) -> Stateful<Div> {
@@ -968,7 +1021,7 @@ fn profile_card(
         .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme.muted_foreground).child(format!("{}配置", format::profile_kind(profile))))
         .child(div().flex_1())
         .child(open_profile_drawer(model, picked, cx));
-    let card = card(theme).id("profile-card").role(Role::Group).aria_label("配置").p(px(PAD)).gap(px(HEADER_GAP)).child(header);
+    let card = card(theme).id("profile-card").role(Role::Group).aria_label("配置").p(px(PAD)).gap(px(7.)).child(header);
     if m.core_state() != Some(CoreState::Running) {
         let (state, _) = app_state::helper::status_line(&m.connection);
         return card.child(placeholder(state, theme));
@@ -983,17 +1036,6 @@ fn profile_card(
     let sources = sources(&m.runtime);
     let own = remote.and_then(|r| r.subscription.as_ref());
     let index = picked_source(&sources, picked, own);
-    let values: Vec<SharedString> = sources.iter().map(Source::value).collect();
-    let tabs = TabStrip::new(
-        "dashboard-sources",
-        sources.iter().map(Source::label),
-        index,
-        TabStyle::Text,
-        cx.listener(move |this, index: &usize, _, cx| {
-            this.provider = values.get(*index).cloned();
-            cx.notify();
-        }),
-    );
     let source = &sources[index];
     let (subscription, nodes, freshness, source_failure) = match source {
         Source::Provider(p) => (
@@ -1017,16 +1059,41 @@ fn profile_card(
         Source::Static(_) => None,
     };
     let compact = profile_failure.is_some() || source_failure.is_some();
-    let tabs_row = h_flex()
+    let inner = width - 2. * PAD;
+    let branch = 18.;
+    let status = 96.;
+    let refresh_width = 26.;
+    let gap = 8.;
+    let available = inner - branch - status - refresh_width - 3. * gap;
+    let row = h_flex()
         .flex_shrink_0()
-        .gap_2()
-        .child(div().id("dashboard-source-tabs").flex_1().min_w_0().overflow_x_scroll().child(tabs))
+        .h(px(26.))
+        .gap(px(gap))
+        .child(
+            div()
+                .flex_shrink_0()
+                .ml(px(7.))
+                .mt(px(-5.))
+                .size(px(branch - 7.))
+                .border_l_1()
+                .border_b_1()
+                .rounded_bl(px(5.))
+                .border_color(theme.muted_foreground.opacity(0.55)),
+        )
+        .child(h_flex().flex_1().min_w_0().child(source_selector(&sources, index, available, ruler, theme, cx)))
+        .children(freshness.status(now, theme))
         .children(refresh);
-    let body = match subscription {
-        Some(sub) if has_traffic(sub) => traffic_view(sub, nodes.len(), &freshness, width - 2. * PAD, compact, now, theme),
-        _ => protocol_view(&nodes, subscription, &freshness, compact, now, theme),
+    let metered = subscription.filter(|sub| has_traffic(sub));
+    let body = match metered {
+        Some(sub) => traffic_view(sub, inner, compact, theme),
+        None => protocol_view(&nodes, inner, ruler, theme),
     };
-    card.children(profile_failure).child(tabs_row).children(source_failure).child(body)
+    let footer = if profile_failure.is_some() && source_failure.is_some() {
+        None
+    } else {
+        profile_footer(subscription, metered.map(|_| nodes.len()), &freshness, now, theme)
+    };
+    card.children(profile_failure).child(row).children(source_failure).child(body).children(footer)
 }
 
 fn refresh_button(model: &Entity<Model>, session: Option<SessionId>, provider: &Provider, theme: &Theme) -> Stateful<Div> {
@@ -1055,189 +1122,152 @@ fn refresh_button(model: &Entity<Model>, session: Option<SessionId>, provider: &
         .on_click(move |_, _, cx| model.update(cx, |m, cx| m.update_provider(session, &tag, cx)))
 }
 
-fn traffic_view(sub: &SubscriptionInfo, nodes: usize, freshness: &Freshness, inner: f32, compact: bool, now: i64, theme: &Theme) -> Div {
+fn traffic_view(sub: &SubscriptionInfo, inner: f32, compact: bool, theme: &Theme) -> Div {
     let muted = theme.muted_foreground;
-    let fraction = sub.fraction();
+    let used = format::bytes(sub.used());
+    let body = v_flex().flex_1().min_h_0().justify_center().gap(px(if compact { 5. } else { 10. }));
+    let Some(fraction) = sub.fraction() else {
+        let direction = |icon: AppIcon, label, bytes| {
+            v_flex()
+                .flex_1()
+                .pl(px(if inner < 380. { 10. } else { 22. }))
+                .border_l_1()
+                .border_color(hairline(theme))
+                .gap(px(5.))
+                .child(h_flex().gap_1().child(glyph(icon, 12., muted)).child(caption(label, theme)))
+                .child(figure(&format::bytes(bytes), if inner < 380. { 17. } else { 20. }, 12., theme))
+        };
+        return body.child(
+            h_flex()
+                .child(grow(v_flex(), 1.15).gap_1().child(caption("已用流量 · 不限", theme)).child(figure(&used, if inner < 380. { 25. } else { 32. }, 15., theme)))
+                .child(direction(AppIcon::ArrowUp, "上传", sub.upload))
+                .child(direction(AppIcon::ArrowDown, "下载", sub.download)),
+        );
+    };
     let standing = sub.traffic_standing();
     let tone = standing_tone(standing).unwrap_or(accent_color());
-    let (used, rest) = match fraction {
-        Some(_) => {
-            let usage = format::quota(sub.used(), sub.quota_bytes);
-            let (used, whole) = usage.split_once(" / ").unwrap_or((usage.as_str(), ""));
-            (used.to_owned(), format!("/ {whole}"))
-        }
-        None => {
-            let used = format::bytes(sub.used());
-            let (number, unit) = used.split_once(' ').unwrap_or((used.as_str(), ""));
-            (number.to_owned(), format!("{unit} / {UNLIMITED}"))
-        }
-    };
     let direction = |icon: AppIcon, bytes: u64| {
         h_flex().gap(px(3.)).text_size(px(11.5)).font_features(tabular()).text_color(muted).child(glyph(icon, 11., muted)).child(format::bytes(bytes))
     };
-    let summary = match fraction {
-        Some(fraction) => v_flex()
-            .flex_shrink_0()
+    let usage = format!("{used} / {}", format::bytes(sub.quota_bytes));
+    let size = if compact || inner < 380. { 24. } else { 32. };
+    body.child(
+        h_flex()
             .items_end()
-            .gap(px(2.))
-            .child(
-                div()
-                    .text_size(px(15.5))
-                    .font_weight(FontWeight::BOLD)
-                    .font_features(tabular())
-                    .text_color(standing_ink(standing, theme).unwrap_or(accent_ink(theme)))
-                    .child(format!("{:.1}%", fraction * 100.)),
-            )
-            .child(caption(format!("剩余 {}", format::bytes(sub.quota_bytes.saturating_sub(sub.used()))), theme)),
-        None => v_flex()
+            .justify_between()
+            .child(v_flex().gap(px(2.)).child(caption("已用流量", theme)).child(figure(&usage, size, 14., theme)))
+            .child(v_flex().items_end().gap(px(3.)).child(direction(AppIcon::ArrowUp, sub.upload)).child(direction(AppIcon::ArrowDown, sub.download))),
+    )
+    .child(
+        div()
             .flex_shrink_0()
-            .items_end()
-            .gap(px(4.))
-            .child(direction(AppIcon::ArrowUp, sub.upload))
-            .child(direction(AppIcon::ArrowDown, sub.download)),
-    };
-    let numbers = h_flex()
-        .flex_shrink_0()
-        .items_end()
-        .justify_between()
-        .gap_3()
-        .child(
-            v_flex()
-                .min_w_0()
-                .gap(px(2.))
-                .child(caption("已用流量", theme))
-                .child(
-                    h_flex()
-                        .items_baseline()
-                        .gap(px(4.))
-                        .child(div().text_size(px(22.)).line_height(px(26.)).font_weight(FontWeight::BOLD).font_features(tabular()).child(used))
-                        .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).font_features(tabular()).text_color(muted).child(rest)),
-                ),
-        )
-        .child(summary);
-    let count = ((inner + TICK_WIDTH) / TICK_PITCH).floor().clamp(TICKS.0, TICKS.1) as usize;
-    let idle: Hsla = if theme.is_dark() { gpui_kit::white().opacity(0.10) } else { gpui_kit::rgb(0xe5e2ea).into() };
-    let tick = |i: usize| -> Hsla {
-        match fraction {
-            Some(fraction) if i < (count as f32 * fraction).round() as usize => tone,
-            Some(_) => idle,
-            None => layer(idle, accent_color().opacity(1. - i as f32 / count as f32)),
-        }
-    };
-    let marks: Vec<String> = match fraction {
-        Some(_) => format::quota_scale(sub.quota_bytes).into(),
-        None => vec!["0".to_owned(), UNLIMITED.to_owned()],
-    };
-    let meter = v_flex()
-        .flex_shrink_0()
-        .gap(px(5.))
-        .child(h_flex().h(px(24.)).justify_between().children((0..count).map(|i| div().w(px(TICK_WIDTH)).h_full().rounded(px(2.)).bg(tick(i)))))
-        .child(h_flex().justify_between().text_size(px(11.)).font_features(tabular()).text_color(muted).children(marks.into_iter().map(|mark| div().child(mark))));
-    v_flex()
-        .flex_1()
-        .min_h_0()
-        .justify_between()
-        .overflow_hidden()
-        .child(numbers)
-        .child(meter)
-        .children(expiry_row(sub, now, theme))
-        .when(!compact, |el| el.child(footer(format!("{nodes} 个节点"), freshness, now, theme)))
+            .h(px(8.))
+            .rounded_full()
+            .bg(inset_background(theme))
+            .child(div().w(relative(fraction)).h_full().rounded_full().bg(tone)),
+    )
+    .child(
+        h_flex()
+            .justify_between()
+            .child(caption(format!("剩余 {}", format::bytes(sub.quota_bytes.saturating_sub(sub.used()))), theme).text_color(standing_ink(standing, theme).unwrap_or(muted)))
+            .child(caption(format!("{:.1}%", fraction * 100.), theme)),
+    )
 }
 
 pub(super) fn has_traffic(sub: &SubscriptionInfo) -> bool {
     sub.quota_bytes > 0 || sub.used() > 0
 }
 
-fn expiry_row(sub: &SubscriptionInfo, now: i64, theme: &Theme) -> Option<Div> {
-    let muted = theme.muted_foreground;
-    sub.expire_time_ms.map(|at| {
+fn profile_footer(sub: Option<&SubscriptionInfo>, nodes: Option<usize>, freshness: &Freshness, now: i64, theme: &Theme) -> Option<Div> {
+    let expiry = sub.and_then(|sub| {
+        let at = sub.expire_time_ms?;
         let ink = standing_ink(sub.expiry_standing(now), theme).unwrap_or(theme.foreground);
-        let left = match format::days_left(now, at) {
-            0 => "已到期".to_owned(),
-            days => format!("{days} 天"),
-        };
+        Some(
+            h_flex()
+                .min_w_0()
+                .gap(px(6.))
+                .child(glyph(AppIcon::Clock, 14., theme.muted_foreground))
+                .child(div().flex_shrink_0().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(ink).child(format::remaining(now, at)))
+                .child(caption(format!("· {} 到期", format::date(at)), theme)),
+        )
+    });
+    let file = match freshness {
+        Freshness::Local(Some(file)) => Some(caption(format!("本地文件 · {}", format::bytes(file.size)), theme)),
+        _ => None,
+    };
+    if expiry.is_none() && file.is_none() && nodes.is_none() {
+        return None;
+    }
+    Some(
         h_flex()
             .flex_shrink_0()
-            .gap(px(10.))
-            .child(glyph(AppIcon::Clock, 16., muted))
-            .child(
-                v_flex()
-                    .gap(px(1.))
-                    .child(div().text_size(px(11.)).text_color(muted).child("剩余有效期"))
-                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).font_features(tabular()).text_color(ink).child(left)),
-            )
+            .border_t_1()
+            .border_color(hairline(theme))
+            .pt(px(12.))
+            .children(expiry)
+            .children(file)
             .child(div().flex_1())
-            .child(div().flex_shrink_0().text_size(px(12.)).font_features(tabular()).text_color(quiet_ink(theme)).child(format!("{} 到期", format::date(at))))
-    })
+            .when_some(nodes, |el, n| el.child(caption(format!("{n} 个节点"), theme).flex_shrink_0())),
+    )
 }
 
 pub(super) fn protocol_shades(theme: &Theme) -> [Hsla; LEGEND_COLUMNS] {
     if theme.is_dark() { PROTOCOL_DARK_SHADES } else { PROTOCOL_SHADES }.map(|hex| gpui_kit::rgb(hex).into())
 }
 
-fn protocol_view(nodes: &[&Item], subscription: Option<&SubscriptionInfo>, freshness: &Freshness, compact: bool, now: i64, theme: &Theme) -> Div {
+fn protocol_columns(widths: &[f32], inner: f32) -> usize {
+    if widths.iter().sum::<f32>() + 14. * widths.len().saturating_sub(1) as f32 <= inner {
+        widths.len()
+    } else {
+        2
+    }
+}
+
+fn protocol_view(nodes: &[&Item], inner: f32, ruler: &Ruler, theme: &Theme) -> Div {
     if nodes.is_empty() {
         return placeholder("暂无节点", theme);
     }
     let counts = dashboard::protocol_counts(nodes.iter().copied());
     let shades = protocol_shades(theme);
-    let total = h_flex()
-        .flex_shrink_0()
-        .items_end()
-        .justify_between()
-        .gap_3()
-        .child(
-            v_flex()
-                .gap(px(2.))
-                .child(caption("节点总数", theme))
-                .child(div().text_size(px(32.)).line_height(px(36.)).font_weight(FontWeight::BOLD).font_features(tabular()).child(nodes.len().to_string())),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .pb(px(4.))
-                .text_size(px(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.muted_foreground)
-                .truncate()
-                .child(dashboard::protocol_summary(nodes.iter().copied())),
-        );
+    let title = if counts.last().is_some_and(|(name, _)| name == dashboard::OTHER_PROTOCOLS) {
+        format!("节点总数 · {}", dashboard::protocol_summary(nodes.iter().copied()))
+    } else {
+        "节点总数".to_owned()
+    };
+    let total = v_flex().gap(px(2.)).child(caption(title, theme)).child(figure(&nodes.len().to_string(), 32., 12., theme));
+    let body = v_flex().flex_1().min_h_0().justify_center().gap(px(10.)).child(total);
     let bar = h_flex().flex_shrink_0().h(px(8.)).gap(px(3.)).children(counts.iter().zip(shades).map(|((_, n), color)| {
         let mut segment = div().h_full().min_w(px(6.)).rounded(px(CHIP_RADIUS)).bg(color);
         segment.style().flex_grow = Some(*n as f32);
         segment.style().flex_basis = Some(relative(0.).into());
         segment
     }));
-    let legend = h_flex().flex_shrink_0().gap_3().children((0..LEGEND_COLUMNS).map(|i| {
-        let column = v_flex().flex_1().flex_basis(px(0.)).min_w_0().gap(px(3.));
-        match counts.get(i) {
-            Some((name, n)) => column
-                .child(
-                    h_flex()
-                        .gap(px(6.))
-                        .child(div().flex_shrink_0().size(px(6.)).rounded_full().bg(shades[i]))
-                        .child(div().min_w_0().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(quiet_ink(theme)).truncate().child(name.clone())),
-                )
-                .child(div().text_size(px(15.5)).font_weight(FontWeight::BOLD).font_features(tabular()).child(n.to_string())),
-            None => column,
-        }
+    if let [(name, _)] = counts.as_slice() {
+        let legend = h_flex()
+            .gap(px(5.))
+            .child(div().flex_shrink_0().size(px(7.)).rounded_full().bg(shades[0]))
+            .child(caption(name.clone(), theme).flex_1().min_w_0())
+            .child(caption("100%", theme).flex_shrink_0());
+        return body.child(bar).child(legend);
+    }
+    let widths: Vec<_> = counts.iter().map(|(name, n)| {
+        let label = ruler.widest([name], 11.5, FontWeight::NORMAL);
+        let count = ruler.widest([n.to_string()], 13., FontWeight::SEMIBOLD);
+        7. + 2. * 5. + label + count
+    }).collect();
+    let columns = protocol_columns(&widths, inner);
+    let legend = v_flex().gap(px(3.)).children(counts.chunks(columns).enumerate().map(|(row, entries)| {
+        h_flex().gap(px(14.)).children(entries.iter().enumerate().map(|(col, (name, n))| {
+            h_flex()
+                .min_w_0()
+                .when(columns < counts.len(), |el| el.w(px((inner - 14.) / 2.)))
+                .gap(px(5.))
+                .child(div().flex_shrink_0().size(px(7.)).rounded_full().bg(shades[row * columns + col]))
+                .child(caption(name.clone(), theme).min_w_0())
+                .child(div().flex_shrink_0().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).font_features(tabular()).child(n.to_string()))
+        }))
     }));
-    let left = match freshness {
-        Freshness::Local(file) => file.map_or_else(|| STATIC_NAME.to_owned(), |f| format!("本地文件 · {}", format::bytes(f.size))),
-        Freshness::Remote { .. } => {
-            let facts = subscription.map(|s| format::subscription_facts(s, now)).filter(|facts| !facts.is_empty());
-            [Some(format!("{} 个节点", nodes.len())), facts].into_iter().flatten().collect::<Vec<_>>().join(" · ")
-        }
-    };
-    v_flex()
-        .flex_1()
-        .min_h_0()
-        .justify_between()
-        .overflow_hidden()
-        .child(total)
-        .child(bar)
-        .child(legend)
-        .when(!compact, |el| el.child(footer(left, freshness, now, theme)))
+    body.child(bar).child(legend)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1328,4 +1358,41 @@ fn top_card(m: &Model, top_by: TopBy, height: f32, stacked: bool, wide: bool, ru
             Some(text) => el.child(placeholder(text, theme)),
             None => el.child(list),
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protocol_legend_wraps_long_entries_in_at_most_two_rows() {
+        assert_eq!(protocol_columns(&[58., 61., 59., 52.], 310.), 4);
+        assert_eq!(protocol_columns(&[110., 96., 90., 52.], 380.), 2);
+        assert_eq!(protocol_columns(&[110., 96., 90., 52.], 480.), 4);
+        assert_eq!(protocol_columns(&[130., 120., 100.], 310.), 2);
+    }
+
+    #[test]
+    fn source_tabs_fit_short_names_and_collapse_long_or_many_sources() {
+        assert!(inline_sources([36., 48., 48.].into_iter(), 220.));
+        assert!(!inline_sources([36., 48., 48.].into_iter(), 160.));
+        assert!(!inline_sources([36., 240.].into_iter(), 220.));
+        assert!(!inline_sources([24.; 4].into_iter(), 400.));
+    }
+
+    #[test]
+    fn mixed_sources_keep_the_explicit_selection_over_the_metered_default() {
+        let provider = Provider {
+            tag: "主订阅".into(),
+            updated_at: None,
+            updating: false,
+            error: None,
+            subscription: Some(SubscriptionInfo { upload: 0, download: 0, quota_bytes: 500, expire_time_ms: None }),
+            items: vec![],
+        };
+        let sources = [Source::Provider(&provider), Source::Static(vec![])];
+        assert_eq!(picked_source(&sources, None, None), 0);
+        assert_eq!(picked_source(&sources, Some(&sources[1].value()), None), 1);
+        assert_eq!(picked_source(&sources, Some(&sources[0].value()), None), 0);
+    }
 }
