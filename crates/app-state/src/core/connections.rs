@@ -45,6 +45,15 @@ impl Process {
         (p.pid != 0 || !p.path.is_empty() || !p.packages.is_empty()).then_some(p)
     }
 
+    fn application(&self) -> Option<(&str, Option<&str>)> {
+        if let Some((bundle, _)) = self.path.split_once(".app/Contents/") {
+            let name = bundle.rsplit('/').next()?;
+            return Some((name, Some(&self.path[..bundle.len() + ".app".len()])));
+        }
+        let name = self.name()?;
+        Some((name, (!self.path.is_empty()).then_some(self.path.as_str())))
+    }
+
     pub fn name(&self) -> Option<&str> {
         if !self.path.is_empty() {
             let path = self.path.trim_end_matches(['/', '\\']);
@@ -150,11 +159,12 @@ pub fn sort(rows: &mut [Connection], by: SortBy) {
 pub enum TopBy {
     Host,
     Outbound,
-    Process,
+    Application,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Usage {
+    pub app_path: Option<String>,
     pub name: String,
     pub up: u64,
     pub down: u64,
@@ -199,21 +209,23 @@ impl Connections {
     pub fn top(&self, by: TopBy, n: usize) -> Vec<Usage> {
         let mut groups: HashMap<&str, Usage> = HashMap::new();
         for c in self.by_id.values() {
-            let name = match by {
-                TopBy::Host => c.host_name(),
-                TopBy::Outbound => c.outbound.as_str(),
-                TopBy::Process => match c.process_name() {
-                    Some(name) => name,
+            let (name, app_path) = match by {
+                TopBy::Host => (c.host_name(), None),
+                TopBy::Outbound => (c.outbound.as_str(), None),
+                TopBy::Application => match c.process.as_ref().and_then(Process::application) {
+                    Some(app) => app,
                     None => continue,
                 },
             };
-            let usage = groups.entry(name).or_insert_with(|| Usage { name: name.to_owned(), up: 0, down: 0, connections: 0 });
+            let usage = groups.entry(app_path.unwrap_or(name)).or_insert_with(|| Usage {
+                name: name.to_owned(), app_path: app_path.map(str::to_owned), up: 0, down: 0, connections: 0,
+            });
             usage.up += c.up_total;
             usage.down += c.down_total;
             usage.connections += 1;
         }
         let mut top: Vec<Usage> = groups.into_values().collect();
-        top.sort_by(|a, b| b.total().cmp(&a.total()).then_with(|| a.name.cmp(&b.name)));
+        top.sort_by(|a, b| b.total().cmp(&a.total()).then_with(|| a.name.cmp(&b.name)).then_with(|| a.app_path.cmp(&b.app_path)));
         top.truncate(n);
         top
     }
@@ -494,8 +506,35 @@ mod tests {
         assert_eq!(hosts, [("b.com".into(), 505, 1), ("a.com".into(), 160, 2)]);
         let outbounds: Vec<_> = t.top(TopBy::Outbound, 1).into_iter().map(|u| (u.total(), u.name)).map(|(t, name)| (name, t)).collect();
         assert_eq!(outbounds, [("proxy".to_owned(), 615)]);
-        let processes: Vec<_> = t.top(TopBy::Process, 10).into_iter().map(|u| u.name).collect();
+        let processes: Vec<_> = t.top(TopBy::Application, 10).into_iter().map(|u| u.name).collect();
         assert_eq!(processes, ["curl", "Safari"]);
+    }
+
+    #[test]
+    fn application_usage_groups_nested_helpers_and_separates_distinct_installations() {
+        let mut table = Connections::default();
+        let paths = [
+            "/Applications/Editor.app/Contents/MacOS/editor",
+            "/Applications/Editor.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper",
+            r"C:\One\client.exe",
+            r"C:\Two\client.exe",
+        ];
+        let events = paths.iter().enumerate().map(|(i, path)| {
+            let mut c = conn(path, 0);
+            c.uplink_total = 10;
+            c.downlink_total = i as i64;
+            c.process_info = Some(proto::ProcessInfo { process_path: path.to_string(), ..Default::default() });
+            proto::ConnectionEvent { connection: Some(c), ..event(ConnectionEventType::ConnectionEventNew, path) }
+        }).collect();
+        table.apply(batch(true, events));
+        let rows = table.top(TopBy::Application, 3);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].name, "Editor");
+        assert_eq!(rows[0].app_path.as_deref(), Some("/Applications/Editor.app"));
+        assert_eq!((rows[0].up, rows[0].down, rows[0].connections), (20, 1, 2));
+        assert_eq!(rows[1].app_path.as_deref(), Some(paths[3]));
+        assert_eq!(rows[2].app_path.as_deref(), Some(paths[2]));
+        assert_eq!(table.get(paths[1]).unwrap().process_name(), Some("Helper"));
     }
 
     #[test]

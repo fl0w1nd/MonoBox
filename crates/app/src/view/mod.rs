@@ -1,4 +1,5 @@
 mod about;
+mod application_icon;
 mod connections;
 mod core;
 mod dashboard;

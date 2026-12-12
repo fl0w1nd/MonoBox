@@ -20,6 +20,7 @@ use gpui_kit::{
 };
 
 use super::MainView;
+use super::application_icon::ApplicationIcon;
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
     ALERT_HEIGHT, CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, HEADING_WEIGHT, Pressable, TILE_RADIUS, TabFocus, TabStrip, TabStyle, TactileSwitch, accent_color, accent_ink, alert_fill, bad_color, bad_ink, card,
@@ -56,7 +57,7 @@ const PROTOCOL_DARK_SHADES: [u32; LEGEND_COLUMNS] = [0x487ac9, 0x5b8cd9, 0x83ace
 const CORE_MEMORY: u32 = 0x87a8ed;
 const STATIC: &str = "\u{0}static";
 const STATIC_NAME: &str = "静态节点";
-const TOP_BY: [(TopBy, &str); 3] = [(TopBy::Host, "域名"), (TopBy::Outbound, "出站"), (TopBy::Process, "进程")];
+const TOP_BY: [(TopBy, &str); 3] = [(TopBy::Host, "域名"), (TopBy::Outbound, "出站"), (TopBy::Application, "应用")];
 
 pub struct Ui<'a> {
     pub width: f32,
@@ -1298,7 +1299,7 @@ fn top_card(m: &Model, top_by: TopBy, height: f32, stacked: bool, wide: bool, ru
                 cx.notify();
             }),
         ));
-    let empty = rows.is_empty().then(|| if top_by == TopBy::Process { "暂无进程信息" } else { "暂无连接" });
+    let empty = rows.is_empty().then(|| if top_by == TopBy::Application { "暂无应用信息" } else { "暂无连接" });
     let (lead, rest) = if theme.is_dark() {
         (accent_color().opacity(0.18), gpui_kit::white().opacity(0.06))
     } else {
@@ -1338,7 +1339,8 @@ fn top_card(m: &Model, top_by: TopBy, height: f32, stacked: bool, wide: bool, ru
                             .text_color(if i == 0 { tint_ink(accent_color(), theme) } else { muted })
                             .child((i + 1).to_string()),
                     )
-                    .child(div().flex_1().min_w_0().text_size(px(12.5)).truncate().child(u.name.clone()))
+                    .when(top_by == TopBy::Application, |el| el.child(ApplicationIcon { path: u.app_path, muted }))
+                    .child(div().flex_1().min_w_0().text_size(px(12.5)).truncate().child(u.name))
                     .when(wide, |el| {
                         el.child(div().w(px(count_width)).flex_shrink_0().text_right().font_features(tabular()).text_size(px(11.)).text_color(muted).child(format!("{} 条", u.connections)))
                     })

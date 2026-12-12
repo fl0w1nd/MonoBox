@@ -9,6 +9,7 @@ name = "monobox"
 path = "src/main.rs"
 
 [dependencies]
+image = { version = "0.25", default-features = false }
 app-state = { path = "../app-state" }
 gpui-kit = "=0.8.0"
 helper-api = { path = "../helper-api" }
@@ -25,17 +26,18 @@ tray-icon = "0.26"
 block2 = "0.6"
 objc2 = "0.6"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFData"] }
-objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGDataProvider", "CGFont"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGDataProvider", "CGFont", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }
 objc2-core-text = { version = "0.3", default-features = false, features = ["CTFontManager", "objc2-core-graphics"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSAttributedString", "NSData", "NSDictionary", "NSGeometry", "NSRange", "NSString"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std", "block2", "objc2-core-foundation", "NSAttributedString", "NSBox", "NSButton", "NSCell", "NSColor", "NSControl", "NSEvent", "NSFont", "NSFontDescriptor",
-    "NSImage", "NSImageView", "NSMenu", "NSMenuItem", "NSParagraphStyle", "NSResponder", "NSSegmentedControl", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSStringDrawing", "NSSwitch",
+    "NSWorkspace", "NSGraphicsContext", "NSImageRep", "objc2-core-graphics", "NSImage", "NSImageView", "NSMenu", "NSMenuItem", "NSParagraphStyle", "NSResponder", "NSSegmentedControl", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSStringDrawing", "NSSwitch",
     "NSBezierPath", "NSText", "NSTextField", "NSView", "NSVisualEffectView",
 ] }
 
 # Without debug-embed, RustEmbed reads the icons from the build machine's path in debug builds.
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Graphics_Imaging", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 rust-embed = { version = "8", features = ["debug-embed"] }
 raw-window-handle = "0.6"
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
