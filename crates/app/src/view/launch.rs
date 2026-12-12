@@ -130,12 +130,14 @@ fn status_card(stage: Stage, model: &Entity<Model>, m: &Model, theme: &Theme, cx
                 .child(format::uptime(elapsed.as_millis() as i64)),
         )
         .when(starting, |el| {
-            el.child(div().w(px(1.)).h(px(22.)).bg(hairline(theme))).child(
-                action_button("launch-stop", cx)
-                    .accessibility_label("停止")
-                    .child(h_flex().gap(px(7.)).child(div().size(px(8.)).rounded(px(2.)).bg(theme.muted_foreground)).child("停止"))
-                    .on_click(move |_, _, cx| model.update(cx, |m, cx| m.stop(cx))),
-            )
+            let stop = action_button("launch-stop", cx)
+                .accessibility_label("停止")
+                .on_click(move |_, _, cx| model.update(cx, |m, cx| m.stop(cx)));
+            let label = h_flex().gap(px(7.)).child(div().size(px(8.)).rounded(px(2.)).bg(theme.muted_foreground)).child("停止");
+            el.child(div().w(px(1.)).h(px(22.)).bg(hairline(theme)))
+                .child(super::press::Surface::new(div().id("launch-stop-press"), true, move |depth, _| {
+                    stop.child(label.relative().top(px(depth)))
+                }))
         });
 
     card(theme)

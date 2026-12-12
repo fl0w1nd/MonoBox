@@ -6,7 +6,7 @@ use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Anchor, Animation, AnimationExt, AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    IntoElement, ParentElement, Pixels, RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
     div, px,
 };
 
@@ -130,14 +130,32 @@ impl RenderOnce for Picker {
             .offset(px(6.))
             .min_w_0()
             .trigger_with(move |open, _, cx| trigger(open, cx))
-            .content(move |_, _, cx| {
+            .content(move |_, window, cx| {
                 let state = cx.entity();
+                let scroll = window.use_keyed_state((surface_id.clone(), "scroll"), cx, |window, _| {
+                    let scroll = ScrollHandle::new();
+                    let mut index = usize::from(title.is_some());
+                    for item in &items {
+                        index += usize::from(item.apart);
+                        if selected.as_ref() == Some(&item.value) {
+                            let handle = scroll.clone();
+                            let view = window.current_view();
+                            window.on_next_frame(move |_, cx| {
+                                handle.scroll_to_item(index);
+                                cx.notify(view);
+                            });
+                            break;
+                        }
+                        index += 1;
+                    }
+                    scroll
+                });
                 let theme = cx.theme().clone();
                 let ring = super::widgets::hairline(&theme);
                 let rows = items.into_iter().enumerate().flat_map(|(i, item)| {
                     let current = selected.as_ref() == Some(&item.value);
                     let (state, on_pick, value) = (state.clone(), on_pick.clone(), item.value.clone());
-                    let rule = item.apart.then(|| div().mx_2().my_1().h(px(1.)).bg(ring).into_any_element());
+                    let rule = item.apart.then(|| div().flex_shrink_0().mx_2().my_1().h(px(1.)).bg(ring).into_any_element());
                     let tile = super::widgets::menu_row_hover(&theme);
                     let name = item.label.clone();
                     let line = h_flex()
@@ -172,6 +190,7 @@ impl RenderOnce for Picker {
                         .role(Role::MenuItemRadio)
                         .aria_label(name)
                         .aria_selected(current)
+                        .flex_shrink_0()
                         .min_h(px(36.))
                         .justify_center()
                         .px_2p5()
@@ -197,12 +216,13 @@ impl RenderOnce for Picker {
                     .w(width)
                     .max_h(px(360.))
                     .overflow_y_scroll()
+                    .track_scroll(scroll.read(cx))
                     .p_1p5()
                     .rounded(px(super::widgets::POPOVER_RADIUS))
                     .bg(theme.popover)
                     .text_color(theme.popover_foreground)
                     .children(title.map(|t| {
-                        div().px_2p5().pt_1p5().pb_1().text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(t)
+                        div().flex_shrink_0().px_2p5().pt_1p5().pb_1().text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(t)
                     }))
                     .children(rows)
                     .with_animation(

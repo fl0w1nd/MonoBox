@@ -158,8 +158,9 @@ impl ProfileDrawer {
         let test = (!nodes.is_empty()).then(|| {
             let (model, tags) = (self.model.clone(), nodes.iter().map(|n| n.tag.clone()).collect::<Vec<_>>());
             let label = label.clone();
-            test_button("profile-drawer-test", "测速", SharedString::from(format!("测速 {label}")), testing, true, theme)
-                .when(!testing, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.test_nodes(session, &key, &label, tags.clone(), cx))))
+            test_button("profile-drawer-test", "测速", SharedString::from(format!("测速 {label}")), testing, true, theme, move |cx| {
+                model.update(cx, |m, cx| m.test_nodes(session, &key, &label, tags.clone(), cx))
+            })
         });
         let bar = h_flex()
             .mx(px(PAD))

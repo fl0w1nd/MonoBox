@@ -10,7 +10,7 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, WindowExt, h_flex, 
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, AppContext, Context, Div, ElementId, Entity, Focusable, FontWeight, InteractiveElement, IntoElement,
-    KeyBinding, KeyDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    KeyBinding, KeyDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div,
     point, px,
 };
 
@@ -62,7 +62,10 @@ pub(super) fn search_field(state: &Entity<InputState>, cx: &App) -> Input {
     text_input(state, cx).cleanable(true).prefix(Icon::new(AppIcon::Search).size(px(13.5)).text_color(theme.muted_foreground))
 }
 
-pub(super) fn test_button(id: &'static str, label: &'static str, aria: SharedString, busy: bool, filled: bool, theme: &Theme) -> Stateful<Div> {
+pub(super) fn test_button(
+    id: &'static str, label: &'static str, aria: SharedString, busy: bool, filled: bool, theme: &Theme,
+    on_click: impl Fn(&mut App) + 'static,
+) -> impl IntoElement {
     let fill = inset_background(theme);
     let (hover, press) = if filled {
         (layer(fill, control_hover(theme)), layer(fill, control_press(theme)))
@@ -74,22 +77,22 @@ pub(super) fn test_button(id: &'static str, label: &'static str, aria: SharedStr
     } else {
         div().text_color(accent_ink(theme)).child(Icon::new(AppIcon::Lightning).size(px(13.))).into_any_element()
     };
-    h_flex()
+    let base = h_flex()
         .id(id)
         .role(Role::Button)
         .aria_label(aria)
         .flex_shrink_0()
         .h(px(if filled { CONTROL_HEIGHT } else { 26. }))
         .px(px(if filled { 11. } else { 8. }))
-        .gap(px(5.))
         .rounded(px(CONTROL_RADIUS))
         .when(filled, |el| el.bg(fill))
         .text_size(px(if filled { 12.5 } else { 12. }))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if filled { theme.foreground } else { secondary_ink(theme) })
-        .child(icon)
-        .child(label)
-        .when(!busy, |el| el.pressable(theme).cursor_pointer().hover(move |s| s.bg(hover)).active(move |s| s.bg(press)))
+        .when(!busy, |el| el.pressable(theme).cursor_pointer().hover(move |s| s.bg(hover)).active(move |s| s.bg(press)).on_click(move |_, _, cx| on_click(cx)));
+    super::press::Surface::new(base, !busy, move |depth, _| {
+        h_flex().relative().top(px(depth)).gap(px(5.)).child(icon).child(label)
+    })
 }
 
 pub struct ProxiesView {
@@ -136,8 +139,9 @@ impl ProxiesView {
         let count = runtime.groups.len();
         let testing_all = runtime.testing.contains_key(ALL_GROUPS_TEST);
         let (model, session) = (self.model.clone(), runtime.session);
-        let test_all = test_button("url-test-all", "全部测速", "全部测速".into(), testing_all, false, theme)
-            .when(!testing_all, |el| el.on_click(move |_, _, cx| model.update(cx, |m, cx| m.url_test_all_groups(session, cx))));
+        let test_all = test_button("url-test-all", "全部测速", "全部测速".into(), testing_all, false, theme, move |cx| {
+            model.update(cx, |m, cx| m.url_test_all_groups(session, cx))
+        });
 
         let header = h_flex()
             .h(px(MASTER_HEADER))
@@ -258,8 +262,9 @@ impl ProxiesView {
         let testing = runtime.is_group_testing(&g.tag);
         let (test_model, session) = (self.model.clone(), runtime.session);
         let test_tag = g.tag.clone();
-        let test = test_button("group-url-test", "测速", SharedString::from(format!("测速 {}", g.tag)), testing, true, theme)
-            .when(!testing, |el| el.on_click(move |_, _, cx| test_model.update(cx, |m, cx| m.url_test(session, &test_tag, cx))));
+        let test = test_button("group-url-test", "测速", SharedString::from(format!("测速 {}", g.tag)), testing, true, theme, move |cx| {
+            test_model.update(cx, |m, cx| m.url_test(session, &test_tag, cx))
+        });
 
         let order_ix = ORDERS.iter().position(|(o, _)| *o == self.order).unwrap_or(0);
         let sort = Segmented::new(
@@ -430,23 +435,26 @@ fn node(model: &Entity<Model>, id: impl Into<ElementId>, runtime: &Snapshot, g: 
     };
 
     let (model, session, group_tag, item_tag) = (model.clone(), runtime.session, g.tag.clone(), item.tag.clone());
-    let tile = v_flex()
+    let ring = theme.ring;
+    let focus_width = px(2.);
+    let base = v_flex()
         .id(id)
         .role(Role::RadioButton)
         .aria_label(SharedString::from(item.tag.clone()))
         .aria_selected(selected)
         .min_w_0()
         .h(px(NODE_HEIGHT))
-        .px(px(13.))
-        .py(px(10.))
-        .justify_between()
-        .rounded(px(TILE_RADIUS));
-    choice_tile(tile, selected, clickable, theme)
+        .border(focus_width)
+        .border_color(gpui_kit::transparent_black())
+        .rounded(px(TILE_RADIUS))
         .when(clickable, |el| {
-            el.pressable(theme)
+            el.tab_index(0)
+                .focus_visible(move |s| s.border_color(ring))
                 .cursor_pointer()
                 .on_click(move |_, _, cx: &mut App| model.update(cx, |m, cx| m.select_outbound(session, &group_tag, &item_tag, cx)))
-        })
+        });
+    let tile = v_flex().id("face").flex_1().min_w_0().justify_between().rounded(px(TILE_RADIUS));
+    let face = choice_tile(tile, selected, clickable, theme)
         .child(
             h_flex()
                 .gap_1p5()
@@ -466,7 +474,14 @@ fn node(model: &Entity<Model>, id: impl Into<ElementId>, runtime: &Snapshot, g: 
                         .child(subtitle),
                 )
                 .child(delay_text(delay, theme)),
-        )
+        );
+    super::press::Surface::new(base, clickable, move |depth, _| {
+        let inset = px(1.5 * depth);
+        face.m(inset - focus_width)
+            .px(px(13.) - inset)
+            .pt(px(10.) - inset + px(depth))
+            .pb(px(10.) - inset - px(depth))
+    })
 }
 
 pub fn open_drawer(model: Entity<Model>, session: Option<SessionId>, tag: Option<String>, window: &mut Window, cx: &mut App) {
@@ -577,8 +592,9 @@ impl Render for GroupDrawer {
 
         let testing = m.runtime.is_group_testing(&g.tag);
         let (test_model, session, test_tag) = (self.model.clone(), m.runtime.session, g.tag.clone());
-        let test = test_button("drawer-url-test", "测速", SharedString::from(format!("测速 {}", g.tag)), testing, true, theme)
-            .when(!testing, |el| el.on_click(move |_, _, cx| test_model.update(cx, |m, cx| m.url_test(session, &test_tag, cx))));
+        let test = test_button("drawer-url-test", "测速", SharedString::from(format!("测速 {}", g.tag)), testing, true, theme, move |cx| {
+            test_model.update(cx, |m, cx| m.url_test(session, &test_tag, cx))
+        });
 
         let order_ix = ORDERS.iter().position(|(o, _)| *o == self.order).unwrap_or(0);
         let sort = Segmented::new(

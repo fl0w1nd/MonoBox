@@ -1053,9 +1053,12 @@ impl RenderOnce for TactileSwitch {
             (px(36.), px(20.), px(16.))
         };
         let inset = px(2.);
+        let (switch, depth) = super::press::feedback(BaseSwitch::new(self.id.clone()), self.id.clone(), !disabled && on_click.is_some(), window, cx);
+        let stretch = px(if self.large { 4. } else { 3. }) * depth;
+        let travel = track_w - thumb_size - inset * 2.;
         let thumb_x = spring(
             (self.id.clone(), "thumb"),
-            if checked { track_w - thumb_size - inset * 2. } else { px(0.) },
+            if checked { travel } else { px(0.) },
             spring_move,
             window,
             cx,
@@ -1081,7 +1084,7 @@ impl RenderOnce for TactileSwitch {
         div()
             .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .child(
-                BaseSwitch::new(self.id.clone())
+                switch
                     .checked(checked)
                     .disabled(disabled)
                     .tab_stop(self.tab_stop)
@@ -1114,8 +1117,9 @@ impl RenderOnce for TactileSwitch {
                                 SwitchThumb::new(checked)
                                     .disabled(disabled)
                                     .rounded_full()
-                                    .size(thumb_size)
-                                    .left(thumb_x)
+                                    .h(thumb_size)
+                                    .w(thumb_size + stretch)
+                                    .left(thumb_x * (1. - stretch / travel))
                                     .bg(gpui_kit::white())
                                     .shadow(thumb_shadow),
                             ),

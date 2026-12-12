@@ -70,7 +70,7 @@ pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<Preview
         let selected = selected == Some(tile);
         let preview = preview.clone();
         let (number, _) = value.split_once(' ').unwrap_or((&value, ""));
-        let cell = v_flex()
+        let base = v_flex()
             .id(("summary-tile", tile as usize))
             .role(Role::Button)
             .aria_label(SharedString::from(format!("{label} {number}")))
@@ -80,14 +80,17 @@ pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<Preview
             .min_w(px(TILE_MIN))
             .mx(px(TILE_MARGIN / 2.))
             .my_1()
+            .rounded(px(super::widgets::TILE_RADIUS))
+            .pressable(theme)
+            .cursor_pointer()
+            .on_click(move |_, window, cx| preview.update(cx, |p, cx| p.toggle(tile, window, cx)));
+        let face = v_flex()
+            .relative()
             .px_3p5()
             .py_2p5()
             .gap_1()
             .rounded(px(super::widgets::TILE_RADIUS))
-            .pressable(theme)
-            .cursor_pointer()
             .when(!selected, |el| el.hover(|s| s.bg(theme.list_hover)))
-            .on_click(move |_, window, cx| preview.update(cx, |p, cx| p.toggle(tile, window, cx)))
             .child(
                 h_flex()
                     .gap_1p5()
@@ -100,12 +103,14 @@ pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<Preview
                             .child(label),
                     ),
             )
-            .child(metric(&value, 21., theme.foreground, theme).font_features(tabular()))
-            .with_spring(("summary-selection", tile as usize), SpringAnimation::new(ui_spring()).to(if selected { 1_f32 } else { 0. }), move |el, v| {
-                el.bg(accent.opacity(0.09 * v.clamp(0., 1.)))
-            })
-            .into_any_element();
-        elements.push(cell);
+            .child(metric(&value, 21., theme.foreground, theme).font_features(tabular()));
+        let cell = super::press::Surface::new(base, true, move |depth, lift| {
+            face.top(px(depth - 2. * lift * (1. - depth)))
+                .with_spring(("summary-selection", tile as usize), SpringAnimation::new(ui_spring()).to(if selected { 1_f32 } else { 0. }), move |el, v| {
+                    el.bg(accent.opacity(0.09 * v.clamp(0., 1.)))
+                })
+        }).lift();
+        elements.push(cell.into_any_element());
     }
     rows.push(h_flex().w_full().items_center().children(elements).into_any_element());
     v_flex().w_full().px(px(STRIP_PADDING / 2.)).py_0p5().children(rows).into_any_element()

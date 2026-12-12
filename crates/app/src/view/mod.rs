@@ -20,6 +20,7 @@ mod proxies;
 mod picker;
 pub(crate) mod quit;
 mod preview;
+mod press;
 mod summary;
 mod system;
 mod tailscale;
@@ -40,8 +41,9 @@ use app_state::core::{Ends, Live};
 use app_state::helper::{Connection, Health};
 use app_state::profiles::{Appearance, ProfileId};
 use app_state::launch::Phase;
+use gpui_kit::base::{Presence, Transition};
 use gpui_kit::component::dialog::DialogEntrance;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, ThemeToken, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, Theme, ThemeToken, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, AppContext, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render,
@@ -196,7 +198,15 @@ struct Entry {
     endpoint: Option<SharedString>,
 }
 
+fn toast_progress(id: SharedString, present: bool, window: &mut Window, cx: &mut gpui_kit::App) -> Option<f32> {
+    let duration = Duration::from_millis(if present { 180 } else { 120 });
+    let sample = Presence::new(id, present).transition(Transition::new(duration)).sample(window, cx);
+    sample.should_render().then_some(sample.progress)
+}
+
 pub struct MainView {
+    message_toast: Option<crate::model::Message>,
+    settings_toast: Option<app_state::Error>,
     model: Entity<Model>,
     pub(crate) page: Page,
     pub(crate) top_by: TopBy,
@@ -298,6 +308,7 @@ impl MainView {
         let preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Overview, cx));
         let profile_preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Profiles, cx));
         Self {
+            message_toast: None, settings_toast: None,
             model, page: Page::Overview, top_by: TopBy::Host, connections, logs, proxies, tools, tailscale, network_inputs, about, preview, profile_preview,
             groups_scroll: ScrollHandle::new(), provider: None, lan_address: None,
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
@@ -821,11 +832,28 @@ impl MainView {
         }
     }
 
-    fn toasts(&self, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> Option<impl IntoElement> {
-        if m.message.is_none() && m.settings_error.is_none() {
+    fn toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let m = self.model.read(cx);
+        let (message_live, settings_live) = (m.message.is_some(), m.settings_error.is_some());
+        if let Some(msg) = &m.message && self.message_toast.as_ref().is_none_or(|old| old.id != msg.id) {
+            self.message_toast = Some(msg.clone());
+        }
+        if settings_live && self.settings_toast != m.settings_error {
+            self.settings_toast.clone_from(&m.settings_error);
+        }
+        let message_progress = self.message_toast.as_ref().and_then(|msg| toast_progress(format!("toast-{}", msg.id).into(), message_live, window, cx));
+        let settings_progress = self.settings_toast.as_ref().and_then(|_| toast_progress("toast-settings".into(), settings_live, window, cx));
+        if message_progress.is_none() {
+            self.message_toast = None;
+        }
+        if settings_progress.is_none() {
+            self.settings_toast = None;
+        }
+        if self.message_toast.is_none() && self.settings_toast.is_none() {
             return None;
         }
-        let toast = |id: SharedString, text: SharedString, error: Option<&app_state::Error>, corner: Vec<AnyElement>, actions: Vec<AnyElement>| {
+        let theme = cx.theme();
+        let toast = |id: SharedString, progress: f32, text: SharedString, error: Option<&app_state::Error>, corner: Vec<AnyElement>, actions: Vec<AnyElement>| {
             let (summary, detail): (Option<SharedString>, Option<SharedString>) =
                 error.map_or((None, None), |e| (e.summary().map(Into::into), e.detail().map(|d| d.to_owned().into())));
             let label: SharedString = [Some(&text), summary.as_ref(), detail.as_ref()].into_iter().flatten().map(|s| s.as_ref()).collect::<Vec<&str>>().join("\n").into();
@@ -865,35 +893,33 @@ impl MainView {
                         }),
                 )
                 .when(!actions.is_empty(), |el| el.child(h_flex().justify_end().gap_2().children(actions)))
-                .with_animation(
-                    id,
-                    Animation::new(Duration::from_millis(180)).with_easing(|t: f32| 1. - (1. - t).powi(3)),
-                    |toast, delta| toast.top(px(8. * (1. - delta))).opacity(delta),
-                )
+                .top(px(8. * (1. - progress)))
+                .opacity(progress)
         };
         let copy = |key: SharedString, error: &app_state::Error| {
             let copied = error.detail().map(str::to_owned).or_else(|| error.summary()).unwrap_or_default();
             widgets::copy_button(key, copied, cx).accessibility_label("复制").into_any_element()
         };
-        let settings = m.settings_error.as_ref().map(|error| {
+        let settings = self.settings_toast.as_ref().zip(settings_progress).map(|(error, progress)| {
             let (reveal, reset) = (self.model.clone(), self.model.clone());
             let actions = vec![
-                widgets::action_button("toast-settings-reveal", cx).label("查看").on_click(move |_, _, cx| reveal.update(cx, |m, cx| m.reveal_settings(cx))).into_any_element(),
-                widgets::action_button("toast-settings-reset", cx).label("重置设置").on_click(move |_, _, cx| reset.update(cx, |m, cx| m.reset_settings(cx))).into_any_element(),
+                widgets::action_button("toast-settings-reveal", cx).disabled(!settings_live).label("查看").on_click(move |_, _, cx| reveal.update(cx, |m, cx| m.reveal_settings(cx))).into_any_element(),
+                widgets::action_button("toast-settings-reset", cx).disabled(!settings_live).label("重置设置").on_click(move |_, _, cx| reset.update(cx, |m, cx| m.reset_settings(cx))).into_any_element(),
             ];
-            toast("toast-settings".into(), "读取设置失败".into(), Some(error), vec![copy("toast-settings-copy".into(), error)], actions)
+            toast("toast-settings".into(), progress, "读取设置失败".into(), Some(error), vec![copy("toast-settings-copy".into(), error)], actions)
         });
-        let message = m.message.as_ref().map(|msg| {
+        let message = self.message_toast.as_ref().zip(message_progress).map(|(msg, progress)| {
             let corner = msg.error.as_ref().map_or_else(Vec::new, |error| {
                 let model = self.model.clone();
                 let close = widgets::quiet_button("toast-close", cx)
+                    .disabled(!message_live)
                     .xsmall()
                     .accessibility_label("关闭")
                     .icon(Icon::new(AppIcon::Close))
                     .on_click(move |_, _, cx| model.update(cx, |m, cx| m.dismiss_message(cx)));
                 vec![copy(format!("toast-copy-{}", msg.id).into(), error), close.into_any_element()]
             });
-            toast(SharedString::from(format!("toast-{}", msg.id)), msg.text.clone(), msg.error.as_ref(), corner, Vec::new())
+            toast(SharedString::from(format!("toast-{}", msg.id)), progress, msg.text.clone(), msg.error.as_ref(), corner, Vec::new())
         });
         Some(
             v_flex()
@@ -910,6 +936,7 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let toasts = self.toasts(window, cx);
         let content_width = content_width(window);
         if self.page == Page::Overview {
             let m = self.model.read(cx);
@@ -996,7 +1023,7 @@ impl Render for MainView {
                     .gap_4()
                     .children(failure::banner(&self.model, m, theme, cx).map(|banner| div().flex_shrink_0().child(banner)))
                     .child(div().relative().flex_1().min_h_0().child(page_view))
-                    .children(self.toasts(m, theme, cx)),
+                    .children(toasts),
             )
             .children(update_banner::banner(&self.model, m, cx))
             .when(cfg!(windows), |el| el.child(widgets::windows_title_bar(window, cx)))
