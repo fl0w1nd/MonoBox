@@ -218,8 +218,6 @@ pub struct MainView {
     nav_focus: widgets::TabFocus,
     mode_focus: widgets::TabFocus,
     profile_rows: profiles::RowFocus,
-    visible_pages: Vec<Page>,
-    page_transition: Option<Task<()>>,
     _samples: Task<()>,
     _startup: Task<()>,
     _connections: Task<()>,
@@ -303,7 +301,6 @@ impl MainView {
             groups_scroll: ScrollHandle::new(), provider: None, lan_address: None,
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             blank_focus: cx.focus_handle(), page_focus: cx.focus_handle(), nav_focus: Default::default(), mode_focus: Default::default(), profile_rows: Default::default(),
-            visible_pages: vec![Page::Overview], page_transition: None,
             _samples: samples, _connections: table_changes, _startup: startup_changes,
         }
     }
@@ -322,16 +319,6 @@ impl MainView {
         }
         self.page = page;
         self.tailscale.update(cx, |view, cx| view.set_shown(page == Page::Tailscale, cx));
-        self.visible_pages.retain(|&p| p != page);
-        self.visible_pages.push(page);
-        self.page_transition = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(500)).await;
-            this.update(cx, |this, cx| {
-                this.visible_pages.retain(|&p| p == this.page);
-                this.page_transition = None;
-                cx.notify();
-            }).ok();
-        }));
         cx.notify();
     }
 
@@ -943,53 +930,42 @@ impl Render for MainView {
                     .child(v_flex().min_h_full().pt(top).px(side).pb(px(PAGE_PADDING)).child(content)),
             ).into_any_element()
         };
-        let pages = self.visible_pages.iter().map(|&page| {
-            let active = page == self.page;
-            let content = match page {
-                Page::Overview => {
-                    let ui = dashboard::Ui { width: f32::from(content_width), top_by: self.top_by, groups_scroll: &self.groups_scroll, provider: self.provider.as_ref(), lan_address: self.lan_address.as_ref(), mode_focus: &self.mode_focus };
-                    let content = overview::overview(&self.model, m, ui, &self.preview, theme, window, cx);
-                    if m.connected() && !m.runtime.sampled {
-                        v_flex().h_full().min_h_0().pb(px(PAGE_PADDING)).child(content).into_any_element()
-                    } else {
-                        scrolling(page, content)
-                    }
-                },
-                Page::Connections => self.connections.clone().into_any_element(),
-                Page::Logs => self.logs.clone().into_any_element(),
-                Page::Tools => scrolling(page, self.tools.clone().into_any_element()),
-                Page::Proxies => self.proxies.clone().into_any_element(),
-                Page::Tailscale => self.tailscale.clone().into_any_element(),
-                Page::Profiles => {
-                    let content = profiles::profiles(&self.model, m, &self.profile_preview, &self.profile_rows, theme, window, cx);
-                    // GPUI keys element state by the full path of ancestor IDs.
-                    if self.profile_preview.read(cx).is_open() {
-                        v_flex().id("content").h_full().min_h_0().pb(px(PAGE_PADDING)).child(content).into_any_element()
-                    } else {
-                        scrolling(page, content)
-                    }
+        let page = self.page;
+        let content = match page {
+            Page::Overview => {
+                let ui = dashboard::Ui { width: f32::from(content_width), top_by: self.top_by, groups_scroll: &self.groups_scroll, provider: self.provider.as_ref(), lan_address: self.lan_address.as_ref(), mode_focus: &self.mode_focus };
+                let content = overview::overview(&self.model, m, ui, &self.preview, theme, window, cx);
+                if m.connected() && !m.runtime.sampled {
+                    v_flex().h_full().min_h_0().pb(px(PAGE_PADDING)).child(content).into_any_element()
+                } else {
+                    scrolling(page, content)
                 }
-                Page::Network => scrolling(page, network::network(&self.model, m, &self.network_inputs, theme, cx)),
-                Page::Core => scrolling(page, core::core(&self.model, m, theme, cx)),
-                Page::System => scrolling(page, system::system(&self.model, m, theme, cx)),
-                Page::About => scrolling(page, about::about(&self.model, m, &self.about, theme, cx)),
-            };
-            v_flex()
-                .id(page.title())
-                .absolute().inset_0().gap_4()
-                .when(active, |el| el.occlude().track_focus(&self.page_focus))
-                .when(!active, |el| el.capture_key_down(|_, window, cx| {
-                    window.blur(cx);
-                    cx.stop_propagation();
-                }))
-                .child(self.page_header(page, m, theme, cx))
-                .child(div().flex_1().min_h_0().when(matches!(page, Page::Connections | Page::Logs | Page::Proxies | Page::Tailscale), |el| el.pb(px(PAGE_PADDING))).child(content))
-                .with_spring(("page-fade", page as usize), SpringAnimation::new(widgets::ui_spring())
-                    .to(if active { 1.0_f32 } else { 0. })
-                    .from(if self.page_transition.is_some() { 0. } else { 1. }),
-                    |el, value| el.opacity(value.clamp(0., 1.)).when(value <= 0.001, |el| el.invisible()))
-                .into_any_element()
-        }).collect::<Vec<_>>();
+            },
+            Page::Connections => self.connections.clone().into_any_element(),
+            Page::Logs => self.logs.clone().into_any_element(),
+            Page::Tools => scrolling(page, self.tools.clone().into_any_element()),
+            Page::Proxies => self.proxies.clone().into_any_element(),
+            Page::Tailscale => self.tailscale.clone().into_any_element(),
+            Page::Profiles => {
+                let content = profiles::profiles(&self.model, m, &self.profile_preview, &self.profile_rows, theme, window, cx);
+                // GPUI keys element state by the full path of ancestor IDs.
+                if self.profile_preview.read(cx).is_open() {
+                    v_flex().id("content").h_full().min_h_0().pb(px(PAGE_PADDING)).child(content).into_any_element()
+                } else {
+                    scrolling(page, content)
+                }
+            }
+            Page::Network => scrolling(page, network::network(&self.model, m, &self.network_inputs, theme, cx)),
+            Page::Core => scrolling(page, core::core(&self.model, m, theme, cx)),
+            Page::System => scrolling(page, system::system(&self.model, m, theme, cx)),
+            Page::About => scrolling(page, about::about(&self.model, m, &self.about, theme, cx)),
+        };
+        let page_view = v_flex()
+            .id(page.title())
+            .absolute().inset_0().gap_4()
+            .track_focus(&self.page_focus)
+            .child(self.page_header(page, m, theme, cx))
+            .child(div().flex_1().min_h_0().when(matches!(page, Page::Connections | Page::Logs | Page::Proxies | Page::Tailscale), |el| el.pb(px(PAGE_PADDING))).child(content));
 
         h_flex()
             .id("main")
@@ -1013,7 +989,7 @@ impl Render for MainView {
                     .px(px(PAGE_PADDING))
                     .gap_4()
                     .children(failure::banner(&self.model, m, theme, cx).map(|banner| div().flex_shrink_0().child(banner)))
-                    .child(div().relative().flex_1().min_h_0().children(pages))
+                    .child(div().relative().flex_1().min_h_0().child(page_view))
                     .children(self.toasts(m, theme, cx)),
             )
             .children(update_banner::banner(&self.model, m, cx))

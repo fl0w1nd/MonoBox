@@ -7,7 +7,7 @@ use std::time::Duration;
 use app_state::format;
 use app_state::outline::{Entries, Field, Item, Location, Outline, Rule, Shown};
 use app_state::profiles::{DEFAULT_ID, ProfileId};
-use gpui_kit::base::motion::{MotionReveal, Spring, Transition, spring, transition};
+use gpui_kit::base::motion::{MotionReveal, Spring, spring};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -284,7 +284,6 @@ pub struct PreviewView {
     seen: Seen,
     page: Option<&'static str>,
     closing: bool,
-    next: Option<(&'static str, usize)>,
     available_height: Rc<Cell<f32>>,
     strip_height: Rc<Cell<f32>>,
     page_height: Rc<Cell<f32>>,
@@ -320,7 +319,6 @@ impl PreviewView {
             seen,
             page: None,
             closing: false,
-            next: None,
             available_height: Rc::default(),
             strip_height: Rc::default(),
             page_height: Rc::default(),
@@ -355,7 +353,6 @@ impl PreviewView {
             self.tab.clear();
             self.open.clear();
             self.flash = None;
-            self.next = None;
         }
         self.outline = outline;
         if self.outline.is_none() {
@@ -366,7 +363,6 @@ impl PreviewView {
         {
             self.page = None;
             self.closing = false;
-            self.next = None;
         }
         let kinds = self.outline.as_ref().map(|outline| self.list_kinds(outline)).unwrap_or_default();
         self.kind = kept_kind(self.kind.take(), same, &kinds);
@@ -379,12 +375,12 @@ impl PreviewView {
     pub fn tile(&self) -> Option<Tile> {
         if self.closing { return None; }
         let outline = self.outline.as_ref()?;
-        let page = self.next.map(|(page, _)| page).or(self.page)?;
+        let page = self.page?;
         Some(match page {
             "outbound" => {
                 let page = pages(outline).into_iter().find(|p| p.id == page)?;
                 let parts = parts(outline, &page);
-                let tab = self.next.map(|(_, tab)| tab).unwrap_or_else(|| self.tab.get(page.id).copied().unwrap_or(0));
+                let tab = self.tab.get(page.id).copied().unwrap_or(0);
                 match parts.get(tab) {
                     Some(Part::List(s, _)) if outline.sections[*s].key == "providers" => Tile::Providers,
                     _ => Tile::Outbounds,
@@ -425,20 +421,16 @@ impl PreviewView {
 
     fn navigate(&mut self, page: &'static str, tab: usize) {
         self.closing = false;
-        if self.page.is_none() {
-            self.page = Some(page);
-            self.tab.insert(page, tab);
-            self.kind = None;
-        } else if self.page == Some(page) && self.tab.get(page).copied().unwrap_or(0) == tab {
-            self.next = None;
-        } else {
-            self.next = Some((page, tab));
+        if self.page == Some(page) && self.tab.get(page).copied().unwrap_or(0) == tab {
+            return;
         }
+        self.page = Some(page);
+        self.tab.insert(page, tab);
+        self.kind = None;
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.closing = self.page.is_some();
-        self.next = None;
         cx.notify();
     }
 
@@ -476,7 +468,6 @@ impl PreviewView {
         let Some(outline) = self.outline.clone() else { return };
         let page = page_of(&to.section);
         self.closing = false;
-        self.next = None;
         self.page = Some(page);
         self.kind = None;
         let (parts, _, tabbed) = self.shown(&outline);
@@ -512,8 +503,7 @@ impl PreviewView {
     fn tabs(&self, outline: &Outline, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let (parts, _, tabbed) = self.shown(outline);
         let page = self.page?;
-        let current = self.tab.get(page).copied().unwrap_or(0).min(parts.len().saturating_sub(1));
-        let shown = self.next.filter(|(next, _)| *next == page).map_or(current, |(_, tab)| tab);
+        let shown = self.tab.get(page).copied().unwrap_or(0).min(parts.len().saturating_sub(1));
         let focus = self.tab_focus.handles(parts.len(), shown, cx);
         let (ring, total) = (theme.ring, parts.len());
         tabbed.then(|| {
@@ -630,17 +620,6 @@ impl Render for PreviewView {
         let m = self.model.read(cx);
         let Some(preview) = &m.preview else { return div().into_any_element() };
         let (error, check) = (preview.outline.as_ref().err().cloned(), preview.check.clone());
-        let opacity = transition(
-            "preview-content-opacity", if self.next.is_some() { 0_f32 } else { 1. },
-            Transition::new(Duration::from_millis(90)), window, cx,
-        );
-        if opacity <= 0.001 && let Some((page, tab)) = self.next.take() {
-            self.page = Some(page);
-            self.tab.insert(page, tab);
-            self.kind = None;
-            cx.notify();
-            window.request_animation_frame();
-        }
         let chrome = self.strip_height.get() + 2.;
         let limit = (self.available_height.get() - chrome).max(0.);
         let target = if self.closing || self.page.is_none() { 0. } else { self.page_height.get().min(limit) };
@@ -661,7 +640,7 @@ impl Render for PreviewView {
         let panel = |body: Div| {
             v_flex().min_h_0().h(px(height.max(0.))).overflow_hidden().child(
                 v_flex().flex_shrink_0().w_full().h(px(limit)).child(
-                    body.relative().min_h_0().max_h_full().opacity(opacity).child(measure(self.page_height.clone())),
+                    body.relative().min_h_0().max_h_full().child(measure(self.page_height.clone())),
                 ),
             )
         };
