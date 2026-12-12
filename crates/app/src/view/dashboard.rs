@@ -718,7 +718,6 @@ fn lan_card(model: &Entity<Model>, m: &Model, running: &helper_api::proto::Overr
                     })
                 },
             )
-            .title("局域网地址")
             .width(px(300.))
             .selected(Some(shown.ip.to_string()))
             .items(lan.iter().map(|address| PickerItem::new(address.ip.to_string()).label(format!("{}:{port}", address.ip)).detail(address.name.clone())))

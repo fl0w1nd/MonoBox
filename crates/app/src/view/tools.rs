@@ -261,7 +261,6 @@ fn outbound_picker(
             cx.notify();
         })
     })
-    .title("出站")
     .disabled(disabled)
     .width(px(CONTROL_WIDTH))
     .selected(Some(current.to_owned()))

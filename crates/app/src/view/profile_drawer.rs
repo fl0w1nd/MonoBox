@@ -306,7 +306,6 @@ fn switcher(model: &Entity<Model>, m: &Model, shown: &Profile, width: f32, now: 
             }
         },
     )
-    .title("配置")
     .width(px(width))
     .selected(Some(m.selected_profile_id().to_string()))
     .items(m.list.iter().map(|p| option(m, p, now, theme)))

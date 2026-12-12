@@ -283,7 +283,6 @@ fn dns_mode_picker(model: &Entity<Model>, m: &Model) -> Picker {
             save(&model, |o| o.tun.dns_mode = mode, cx);
         },
     )
-    .title("DNS 模式")
     .disabled(m.is_starting_or_running())
     .width(px(CONTROL_WIDTH))
     .selected(Some(mode_label(current)))

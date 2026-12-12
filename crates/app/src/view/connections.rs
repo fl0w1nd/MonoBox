@@ -228,7 +228,6 @@ impl ConnectionsView {
                 .ok();
             },
         )
-        .title("排序")
         .width(px(200.))
         .selected(Some(current))
         .items(SORTS.iter().map(|(_, name, detail)| PickerItem::new(*name).detail(*detail)))

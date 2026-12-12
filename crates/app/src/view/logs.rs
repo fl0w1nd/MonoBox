@@ -468,7 +468,6 @@ impl LogsView {
                 .ok();
             },
         )
-        .title("级别")
         .width(px(200.))
         .selected(current)
         .items(LEVELS.iter().map(|(level, name, detail)| {

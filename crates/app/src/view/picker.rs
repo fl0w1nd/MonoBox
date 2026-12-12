@@ -62,7 +62,6 @@ pub struct Picker {
     items: Vec<PickerItem>,
     selected: Option<SharedString>,
     width: Pixels,
-    title: Option<SharedString>,
     trigger: Trigger,
     on_pick: OnPick,
     disabled: bool,
@@ -79,7 +78,6 @@ impl Picker {
             items: Vec::new(),
             selected: None,
             width: px(240.),
-            title: None,
             trigger: Box::new(trigger),
             on_pick: Rc::new(on_pick),
             disabled: false,
@@ -105,16 +103,11 @@ impl Picker {
         self.disabled = disabled;
         self
     }
-
-    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
-        self.title = Some(title.into());
-        self
-    }
 }
 
 impl RenderOnce for Picker {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Picker { id, items, selected, width, title, trigger, on_pick, disabled } = self;
+        let Picker { id, items, selected, width, trigger, on_pick, disabled } = self;
         if disabled {
             return div()
                 .relative()
@@ -134,7 +127,7 @@ impl RenderOnce for Picker {
                 let state = cx.entity();
                 let scroll = window.use_keyed_state((surface_id.clone(), "scroll"), cx, |window, _| {
                     let scroll = ScrollHandle::new();
-                    let mut index = usize::from(title.is_some());
+                    let mut index = 0;
                     for item in &items {
                         index += usize::from(item.apart);
                         if selected.as_ref() == Some(&item.value) {
@@ -221,9 +214,6 @@ impl RenderOnce for Picker {
                     .rounded(px(super::widgets::POPOVER_RADIUS))
                     .bg(theme.popover)
                     .text_color(theme.popover_foreground)
-                    .children(title.map(|t| {
-                        div().flex_shrink_0().px_2p5().pt_1p5().pb_1().text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(t)
-                    }))
                     .children(rows)
                     .with_animation(
                         surface_id,

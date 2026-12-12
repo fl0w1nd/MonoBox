@@ -537,7 +537,6 @@ pub(crate) fn profile_picker(id: &'static str, model: &Entity<Model>, m: &Model,
             }
         },
     )
-    .title("配置")
     .width(width)
     .selected(Some(m.selected_profile_id().to_string()))
     .items(m.list.iter().map(|p| {

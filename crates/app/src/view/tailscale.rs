@@ -429,7 +429,6 @@ impl TailscaleView {
                 model.update(cx, |m, cx| m.set_exit_node(session, &tag, &id, cx));
             },
         )
-        .title("出口节点")
         .width(px(EXIT_PICKER_WIDTH + 40.))
         .selected(Some(current))
         .items(std::iter::once(PickerItem::new("").label("不使用")).chain(gone.into_iter().chain(e.exit_nodes()).enumerate().map(|(i, p)| {

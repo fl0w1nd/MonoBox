@@ -170,7 +170,6 @@ impl SendDialog {
                 .ok();
             },
         )
-        .title("端点")
         .width(px(WIDTH - 48.))
         .selected(Some(current.to_owned()))
         .items(senders(m).map(|e| {
