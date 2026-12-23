@@ -425,6 +425,7 @@ async fn get(client: &reqwest::Client, url: &str, agent: &str, headers: &[(Strin
 
 fn describe(error: reqwest::Error) -> Error {
     let host = error.url().and_then(|url| url.host_str()).map(str::to_owned);
+    let error = error.without_url();
     classify(&error, host, lifecycle::error::chain(&error))
 }
 
@@ -690,6 +691,26 @@ mod tests {
             tokio::spawn(serve_once(listener, "404 Not Found", ""));
             let error = downloader.fetch(url, None, None).await.unwrap_err();
             assert_eq!(error.kind(), &ErrorKind::ServerStatus(404), "{error}");
+        });
+    }
+
+    #[test]
+    fn a_failed_download_does_not_repeat_the_url() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let downloader = Downloader::test(runtime.handle());
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/sub?token=secret", listener.local_addr().unwrap());
+            drop(listener);
+            let refused = downloader.fetch(url, None, None).await.unwrap_err();
+            assert_eq!(refused.kind(), &ErrorKind::CannotConnect { host: "127.0.0.1".into() });
+            assert!(!refused.to_string().contains("secret"), "{refused}");
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/sub?token=secret", listener.local_addr().unwrap());
+            tokio::spawn(serve_with(listener, "200 OK", "transfer-encoding: chunked\r\n", "not a chunk"));
+            let cut = downloader.fetch(url, None, None).await.unwrap_err();
+            assert!(!cut.to_string().contains("secret"), "{cut}");
         });
     }
 
