@@ -15,11 +15,12 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnimationExt, App, Background, BoxShadow, ClickEvent, ClipboardItem, Div, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Global, Hsla,
     InteractiveElement,
-    IntoElement, ParentElement, Pixels, RenderOnce, Role, ScrollHandle, SharedString, SpringAnimation, SpringConfig,
-    StatefulInteractiveElement, Styled, TextRun, Window, canvas, div, hsla, linear_color_stop, linear_gradient, px,
+    IntoElement, ParentElement, Pixels, RenderOnce, Role, ScrollHandle, SharedString, SpringAnimation, SpringConfig, Stateful,
+    StatefulInteractiveElement, Styled, TextRun, Window, canvas, div, img, hsla, linear_color_stop, linear_gradient, px,
 };
 
-use crate::assets::AppIcon;
+use crate::assets::{AppIcon, flag_image, split_flag};
+
 
 pub fn ui_spring() -> SpringConfig {
     let frequency = std::f32::consts::TAU / 0.32;
@@ -493,7 +494,8 @@ impl RenderOnce for TabStrip {
                         .child(text)
                         .child(div().w(px(18.)).h(px(2.)).rounded_full().when(current, |el| el.bg(accent_color()))),
                 };
-                tab.role(Role::Tab)
+                tab
+                    .role(Role::Tab)
                     .aria_label(label)
                     .aria_selected(current)
                     .flex_shrink_0()
@@ -560,6 +562,17 @@ pub fn inset_background(theme: &Theme) -> Hsla {
 
 pub fn quiet_ink(theme: &Theme) -> Hsla {
     if theme.is_dark() { theme.foreground.opacity(0.6) } else { gpui_kit::rgb(0x56586b).into() }
+}
+
+pub fn flagged(text: &str, side: f32) -> Div {
+    match split_flag(text) {
+        Some((flag, rest)) => h_flex()
+            .min_w_0()
+            .gap(px(side * 0.4))
+            .child(img(flag_image(flag, side)).size(px(side)).flex_shrink_0())
+            .child(div().min_w_0().truncate().child(rest.to_owned())),
+        None => div().min_w_0().truncate().child(text.to_owned()),
+    }
 }
 
 pub fn hairline(theme: &Theme) -> Hsla {
@@ -1322,7 +1335,7 @@ pub fn master_background(theme: &Theme) -> Hsla {
     if theme.is_dark() { gpui_kit::white().opacity(0.02) } else { gpui_kit::rgb(0xf8f6f9).into() }
 }
 
-pub fn master_row(row: gpui_kit::Stateful<Div>, picked: bool, height: f32, theme: &Theme) -> gpui_kit::Stateful<Div> {
+pub fn master_row(row: Stateful<Div>, picked: bool, height: f32, theme: &Theme) -> Stateful<Div> {
     let (dark, black) = (theme.is_dark(), gpui_kit::black());
     if picked {
         let lifted = if dark {
@@ -1349,7 +1362,7 @@ pub fn master_row(row: gpui_kit::Stateful<Div>, picked: bool, height: f32, theme
     }
 }
 
-pub fn choice_tile(tile: gpui_kit::Stateful<Div>, selected: bool, hoverable: bool, theme: &Theme) -> gpui_kit::Stateful<Div> {
+pub fn choice_tile<E: StatefulInteractiveElement + Styled + FluentBuilder>(tile: E, selected: bool, hoverable: bool, theme: &Theme) -> E {
     let (dark, accent, fill) = (theme.is_dark(), accent_color(), inset_background(theme));
     let (bg, ring, shadow): (Hsla, Hsla, Vec<BoxShadow>) = match (selected, dark) {
         (true, true) => (accent.opacity(0.14), accent.opacity(0.65), Vec::new()),

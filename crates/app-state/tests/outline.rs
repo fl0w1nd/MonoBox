@@ -15,10 +15,6 @@ fn schema() -> Option<Schema> {
     Some(Schema::parse(&String::from_utf8(output.stdout).unwrap()).unwrap())
 }
 
-fn fixture(name: &str) -> String {
-    std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)).unwrap()
-}
-
 fn items<'a>(outline: &'a Outline, section: &str, list: &str) -> &'a [app_state::outline::Item] {
     match &outline.list(section, list).unwrap().entries {
         Entries::Items(items) => items,
@@ -29,7 +25,7 @@ fn items<'a>(outline: &'a Outline, section: &str, list: &str) -> &'a [app_state:
 #[test]
 fn a_provider_profile_by_the_schema() {
     let Some(schema) = schema() else { return };
-    let outline = schema.outline(&fixture("router-provider.json")).unwrap();
+    let outline = schema.outline(include_str!("fixtures/router-provider.json")).unwrap();
 
     let keys: Vec<&str> = outline.sections.iter().map(|s| s.key.as_str()).collect();
     assert_eq!(keys, ["log", "dns", "http_clients", "endpoints", "inbounds", "outbounds", "providers", "route", "services", "experimental"]);
@@ -72,7 +68,7 @@ fn a_provider_profile_by_the_schema() {
 #[test]
 fn a_template_with_comments_and_empty_groups() {
     let Some(schema) = schema() else { return };
-    let text = format!("// a comment\n{}", fixture("router-template.json"));
+    let text = format!("// a comment\n{}", include_str!("fixtures/router-template.json"));
     let outline = schema.outline(&text).unwrap();
     assert!(outline.section("outbounds").is_some());
     assert!(schema.outline("{ not json").is_err());
@@ -81,7 +77,7 @@ fn a_template_with_comments_and_empty_groups() {
 #[test]
 fn concrete_nodes_by_their_branches() {
     let Some(schema) = schema() else { return };
-    let outline = schema.outline(&fixture("router-nodes.json")).unwrap();
+    let outline = schema.outline(include_str!("fixtures/router-nodes.json")).unwrap();
     let outbounds = items(&outline, "outbounds", "outbounds");
     assert_eq!(outbounds.len(), 60);
     for item in outbounds {
@@ -99,7 +95,7 @@ fn concrete_nodes_by_their_branches() {
 #[test]
 fn summary_counts_by_section() {
     let Some(schema) = schema() else { return };
-    let outline = schema.outline(&fixture("router-provider.json")).unwrap();
+    let outline = schema.outline(include_str!("fixtures/router-provider.json")).unwrap();
     let len = |section: &str, list: &str| outline.list(section, list).unwrap().entries.len();
     let summary = outline.summary();
     assert_eq!(summary.outbounds, Some(len("outbounds", "outbounds") + len("endpoints", "endpoints")));

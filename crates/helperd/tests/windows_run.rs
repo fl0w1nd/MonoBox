@@ -12,16 +12,12 @@ use tokio_stream::StreamExt;
 
 use common::{connect, eventually, free_port, settled};
 
-fn profile_dir() -> PathBuf {
-    std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned()
+fn helper() -> PathBuf {
+    std::env::var_os("CARGO_BIN_EXE_monobox-helper").expect("CARGO_BIN_EXE_monobox-helper").into()
 }
 
 fn core() -> Option<PathBuf> {
-    let path = std::env::var_os("SING_BOX_BIN").map(PathBuf::from).unwrap_or_else(|| {
-        let triple = profile_dir().parent().unwrap().to_owned();
-        triple.join(r"..\..\.cache\bin").join(triple.file_name().unwrap()).join("sing-box.exe")
-    });
-    path.exists().then_some(path)
+    std::env::var_os("SING_BOX_BIN").map(PathBuf::from).filter(|path| path.exists())
 }
 
 fn pipe(dir: &Path) -> PathBuf {
@@ -29,7 +25,7 @@ fn pipe(dir: &Path) -> PathBuf {
 }
 
 fn spawn_helperd(dir: &Path, core: &Path, flags: u32) -> Child {
-    Command::new(profile_dir().join("monobox-helper.exe"))
+    Command::new(helper())
         .env("RUST_LOG", "info")
         .arg("run")
         .arg("--user-sid")
@@ -103,7 +99,7 @@ async fn a_helper_without_a_console_stops_the_core_gracefully() {
 
 async fn session_and_job_lifecycle(flags: u32) {
     let Some(core) = core() else {
-        eprintln!("skipped: no sing-box.exe");
+        eprintln!("skipped: no sing-box binary at SING_BOX_BIN");
         return;
     };
     let dir = tempfile::tempdir().unwrap();
@@ -159,7 +155,7 @@ async fn session_and_job_lifecycle(flags: u32) {
 
 #[tokio::test]
 async fn ctrl_break_fails_for_a_nonexistent_pid() {
-    let output = Command::new(profile_dir().join("monobox-helper.exe"))
+    let output = Command::new(helper())
         .args(["ctrl-break", "4294967294"])
         .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
         .output()

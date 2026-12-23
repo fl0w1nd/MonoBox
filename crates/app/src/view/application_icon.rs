@@ -26,6 +26,7 @@ impl Asset for ApplicationIcon {
     type Source = String;
     type Output = Option<Arc<RenderImage>>;
 
+    #[expect(clippy::manual_async_fn, reason = "an async fn captures the App, which is not Send")]
     fn load(path: String, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
         async move { Some(Arc::new(RenderImage::new([Frame::new(read_icon(&path)?)]))) }
     }

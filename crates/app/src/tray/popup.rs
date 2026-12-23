@@ -12,7 +12,7 @@ use gpui_kit::{
 
 use crate::assets::AppIcon;
 use crate::model::Model;
-use crate::view::widgets::{CHIP_RADIUS, Segmented, TactileSwitch, focus_ring, tabular};
+use crate::view::widgets::{CHIP_RADIUS, Segmented, TactileSwitch, flagged, focus_ring, tabular};
 
 const WIDTH: f32 = 320.;
 const SUBMENU_WIDTH: f32 = 260.;
@@ -30,9 +30,10 @@ const FIGURES_GAP: f32 = 6.;
 const ICON: f32 = 16.;
 const TEXT_SIZE: f32 = 13.;
 const VALUE_SIZE: f32 = 12.;
+const FLAG: f32 = 15.;
 const CLOSE_DELAY: Duration = Duration::from_millis(180);
 
-pub fn open(model: Entity<Model>, pointer: (i32, i32), cx: &mut App) -> Option<AnyWindowHandle> {
+pub fn open(model: Entity<Model>, pointer: (i32, i32), cx: &mut App) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<Popup>)>> {
     let anchor = Anchor::at(pointer);
     let m = model.read(cx);
     let entries = m.tray_menu(m.traffic().as_ref());
@@ -52,22 +53,16 @@ pub fn open(model: Entity<Model>, pointer: (i32, i32), cx: &mut App) -> Option<A
         window_background: WindowBackgroundAppearance::Transparent,
         ..Default::default()
     };
-    let opened = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Popup::new(model, entries, anchor, layout, window, cx)));
-    let (handle, _) = match opened {
-        Ok(opened) => opened,
-        Err(error) => {
-            tracing::error!(%error, "tray menu window");
-            return None;
-        }
-    };
-    crate::view::fonts::configure_window(handle, cx);
-    let _ = handle.update(cx, |_, window, cx| {
-        if let Some(Some(root)) = window.root::<gpui_kit::base::Root>() {
-            root.update(cx, |root, _| root.style().background = Some(gpui_kit::transparent_black().into()));
-        }
-        window.activate_window();
-    });
-    Some(handle)
+    gpui_kit::open_window(options, cx, move |window, cx| {
+        crate::view::fonts::configure_window(window, cx);
+        window.defer(cx, |window, cx| {
+            if let Some(Some(root)) = window.root::<gpui_kit::base::Root>() {
+                root.update(cx, |root, _| root.style().background = Some(gpui_kit::transparent_black().into()));
+            }
+            window.activate_window();
+        });
+        cx.new(|cx| Popup::new(model, entries, anchor, layout, window, cx))
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -196,7 +191,7 @@ struct SubmenuState {
     panel_hovered: bool,
 }
 
-struct Popup {
+pub struct Popup {
     model: Entity<Model>,
     entries: Vec<Entry>,
     open: Vec<SubmenuState>,
@@ -642,7 +637,7 @@ fn row_base(id: impl Into<gpui_kit::ElementId>, label: &str, enabled: bool, them
 }
 
 fn label(text: &str) -> impl IntoElement {
-    div().flex_1().min_w_0().truncate().child(text.to_owned())
+    flagged(text, FLAG).flex_1()
 }
 
 fn icon_slot(icon: Option<Icon>, enabled: bool, theme: &Theme) -> impl IntoElement {
@@ -669,10 +664,9 @@ fn value_text(value: &str, width: f32, enabled: bool, theme: &Theme) -> impl Int
     div()
         .max_w(px(width * 0.45))
         .flex_shrink_0()
-        .truncate()
         .text_size(px(VALUE_SIZE))
         .text_color(if enabled { theme.muted_foreground } else { theme.muted_foreground.opacity(0.6) })
-        .child(value.to_owned())
+        .child(flagged(value, VALUE_SIZE))
 }
 
 fn separator(theme: &Theme) -> AnyElement {

@@ -161,7 +161,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "SING_BOX_BIN=$singbox" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Locate fxc.exe for release shaders
+      - name: Locate fxc.exe
         run: |
           $ErrorActionPreference = 'Stop'
           $kitsBin = 'C:\Program Files (x86)\Windows Kits\10\bin'
@@ -182,8 +182,6 @@ jobs:
       - name: Test
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo build --workspace
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

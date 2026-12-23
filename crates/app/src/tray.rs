@@ -49,8 +49,6 @@ pub struct Tray {
     width: f64,
     #[cfg(target_os = "macos")]
     bar: Option<Vec<String>>,
-    #[cfg(windows)]
-    popup: Option<gpui_kit::AnyWindowHandle>,
 }
 
 #[cfg(target_os = "macos")]
@@ -174,7 +172,7 @@ fn windows_install(icon: TrayIcon, model: Entity<Model>, cx: &mut App) -> Entity
 
     let tray = cx.new(|cx: &mut Context<Tray>| {
         cx.observe(&model, |tray: &mut Tray, model, cx| tray.set_state(model.read(cx).tray_icon())).detach();
-        Tray { icon, state: None, popup: None }
+        Tray { icon, state: None }
     });
     tray.update(cx, |tray, cx| tray.set_state(model.read(cx).tray_icon()));
 
@@ -192,20 +190,23 @@ fn windows_install(icon: TrayIcon, model: Entity<Model>, cx: &mut App) -> Entity
         };
         let _ = tx.send(click);
     }));
-    let (weak_tray, weak_model) = (tray.downgrade(), model.downgrade());
+    let model = model.downgrade();
     cx.spawn(async move |cx| {
+        let mut popup = None::<gpui_kit::AnyWindowHandle>;
         while let Some(click) = rx.recv().await {
-            let (Some(tray), Some(model)) = (weak_tray.upgrade(), weak_model.upgrade()) else { break };
-            cx.update(|cx| match click {
-                Click::Left => crate::show_window(model, cx),
+            let Some(model) = model.upgrade() else { break };
+            match click {
+                Click::Left => cx.update(|cx| crate::show_window(model, cx)),
                 Click::Right(x, y) => {
-                    if let Some(open) = tray.update(cx, |tray, _| tray.popup.take()) {
+                    if let Some(open) = popup.take() {
                         let _ = open.update(cx, |_, window, _| window.remove_window());
                     }
-                    let popup = popup::open(model, (x, y), cx);
-                    tray.update(cx, |tray, _| tray.popup = popup);
+                    match cx.update(|cx| popup::open(model, (x, y), cx)).await {
+                        Ok((window, _)) => popup = Some(window),
+                        Err(error) => tracing::error!(%error, "tray menu window"),
+                    }
                 }
-            });
+            }
         }
     })
     .detach();

@@ -338,7 +338,7 @@ fn polar(center: Point<Pixels>, radius: f32, angle: f32) -> Point<Pixels> {
     point(center.x + px(radius * radians.sin()), center.y - px(radius * radians.cos()))
 }
 
-fn arc(center: Point<Pixels>, radius: f32, from: f32, sweep: f32, width: f32) -> Option<gpui_kit::Path<Pixels>> {
+fn arc(center: Point<Pixels>, radius: f32, from: f32, sweep: f32, width: f32) -> Option<gpui_kit::Path> {
     let steps = (sweep / 6.).ceil().max(1.) as usize;
     let mut path = PathBuilder::stroke(px(width));
     path.move_to(polar(center, radius, from));
@@ -348,7 +348,7 @@ fn arc(center: Point<Pixels>, radius: f32, from: f32, sweep: f32, width: f32) ->
     path.build().ok()
 }
 
-fn disc(center: Point<Pixels>, radius: f32) -> Option<gpui_kit::Path<Pixels>> {
+fn disc(center: Point<Pixels>, radius: f32) -> Option<gpui_kit::Path> {
     let mut path = PathBuilder::fill();
     let radii = point(px(radius), px(radius));
     path.move_to(polar(center, radius, 0.));

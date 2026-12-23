@@ -24,7 +24,7 @@ use super::application_icon::ApplicationIcon;
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
     ALERT_HEIGHT, CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, HEADING_WEIGHT, Pressable, TILE_RADIUS, TabFocus, TabStrip, TabStyle, TactileSwitch, accent_color, accent_ink, alert_fill, bad_color, bad_ink, card,
-    centered_top, control_hover, control_press, copy, copy_icon, count_badge, down_color, fair_color, focus_ink, focus_ring, good_color, hairline, heading_ink, icon_ink,
+    centered_top, control_hover, control_press, copy, copy_icon, count_badge, down_color, fair_color, flagged, focus_ink, focus_ring, good_color, hairline, heading_ink, icon_ink,
     inset_background, layer, node_background, quiet_ink, quiet_button, raised_background, raised_shadow, rate_chart, secondary_ink, tab_key, tabular, tile, tint_ink, up_color,
 };
 use crate::assets::AppIcon;
@@ -583,12 +583,12 @@ fn group_row(model: &Entity<Model>, session: Option<SessionId>, i: usize, group:
                 .flex_1()
                 .min_w_0()
                 .gap(px(2.))
-                .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).truncate().child(group.tag.clone()))
+                .child(flagged(&group.tag, 14.).text_size(px(13.)).font_weight(FontWeight::MEDIUM))
                 .child(
                     h_flex()
                         .gap(px(6.))
                         .child(div().flex_shrink_0().size(px(6.)).rounded_full().bg(dot))
-                        .child(div().min_w_0().text_size(px(12.)).text_color(quiet_ink(theme)).truncate().child(group.selected.clone())),
+                        .child(flagged(&group.selected, 13.).text_size(px(12.)).text_color(quiet_ink(theme))),
                 ),
         )
         .child(glyph(AppIcon::CaretRight, 14., muted))
@@ -620,7 +620,7 @@ fn groups_card(
         .min_h_0()
         .gap(px(GROUP_ROW_GAP))
         .track_scroll(scroll)
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
+        .on_scroll(|_, _, cx| cx.stop_propagation());
     let list = if stacked {
         list.overflow_x_scroll().children(groups.iter().enumerate().map(|(i, group)| group_row(model, session, i, group, theme).w(px(STACKED_GROUP_WIDTH)).h_full()))
     } else {

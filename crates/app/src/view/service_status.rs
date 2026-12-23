@@ -7,17 +7,17 @@ use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, Theme, h_flex
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, AppContext, Context, Div, ElementId, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
+    ParentElement, Render, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, img, px,
 };
 use isocountry::CountryCode;
 
 use super::drawer::{self, PADDING_X};
-use super::{dashboard, fonts};
+use super::dashboard;
 use super::widgets::{
     Pressable, TILE_RADIUS, TactileSwitch, accent_color, bad_color, control_press, fair_color, good_color,
     icon_ink, icon_well, quiet_button, tabular, tile, tint, tint_ink,
 };
-use crate::assets::AppIcon;
+use crate::assets::{AppIcon, Flag, flag_image};
 use crate::model::Model;
 
 const TITLE: &str = "服务状态";
@@ -26,6 +26,7 @@ const MANAGE: &str = "管理服务";
 const PENDING: &str = "待检测";
 const LOADING: &str = "加载中…";
 const ROW_HEIGHT: f32 = 58.;
+const FLAG: f32 = 14.;
 
 fn grid(m: &Model, width: f32) -> (usize, usize) {
     let traffic = m.current_metrics().and_then(|metrics| metrics.traffic);
@@ -216,53 +217,45 @@ impl Render for ServiceDrawer {
 fn check_row(model: &Entity<Model>, m: &Model, service: Service, theme: &Theme) -> Stateful<Div> {
     let (status, ink, dot) = readout(m, service, theme);
     let outlet = m.service_check(service).map_or_else(|| "—".into(), |check| {
-        let region = check.region.as_deref().map(|region| {
-            region_flag(region).map_or_else(|| region.into(), |flag| format!("{flag} {region}"))
-        });
-        match (region, check.ip) {
+        match (check.region.as_deref(), check.ip) {
             (Some(region), Some(ip)) => format!("{region} · {ip}"),
-            (Some(region), None) => region,
+            (Some(region), None) => region.to_owned(),
             (None, Some(ip)) => ip.to_string(),
             (None, None) => "—".into(),
         }
     });
+    let flag = m.service_check(service).and_then(|check| region_flag(check.region.as_deref()?));
     let active = m.can_check_services() && !m.checking_service(service);
     let model = model.clone();
     let label: SharedString = format!("{} · {status} · {outlet}", service.name()).into();
     row(("service-check-row", service as usize))
         .aria_label(label.clone())
-        .tooltip(move |window, cx| {
-            let mut tooltip = Tooltip::new(label.clone());
-            // GPUI lays out this tooltip outside the window root's text style.
-            tooltip.text_style().font_fallbacks = Some(fonts::fallbacks());
-            tooltip.build(window, cx)
-        })
+        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
         .when(active, |el| el.role(Role::Button).pressable_row(theme).cursor_pointer()
             .hover(|style| style.bg(theme.list_hover))
             .active(|style| style.bg(control_press(theme)))
             .on_click(move |_, _, cx| model.update(cx, |m, cx| m.check_services(vec![service], true, cx))))
         .child(glyph(service, dot, 34., theme))
-        .child(row_title(service, Some(outlet), theme))
+        .child(row_title(service, Some((flag, outlet)), theme))
         .child(div().flex_shrink_0().text_xs().font_features(tabular()).text_color(ink).child(status))
 }
 
-fn region_flag(region: &str) -> Option<String> {
-    let alpha2 = match region {
+fn region_flag(region: &str) -> Option<Flag> {
+    Flag::new(match region {
         "AC" | "CP" | "DG" | "EA" | "EU" | "IC" | "TA" | "UN" | "XK" => region,
         _ => CountryCode::for_alpha2(region).or_else(|_| CountryCode::for_alpha3(region)).ok()?.alpha2(),
-    };
-    Some(alpha2.bytes()
-        .map(|letter| char::from_u32(u32::from('🇦') + u32::from(letter - b'A')).unwrap())
-        .collect())
+    })
 }
 
 #[cfg(test)]
 #[test]
 fn flags_for_service_region_codes() {
-    assert_eq!(region_flag("SG").as_deref(), Some("🇸🇬"));
-    assert_eq!(region_flag("JPN").as_deref(), Some("🇯🇵"));
-    assert_eq!(region_flag("HK").as_deref(), Some("🇭🇰"));
-    assert_eq!(region_flag("XK").as_deref(), Some("🇽🇰"));
+    for (region, alpha2) in [("SG", "sg"), ("JPN", "jp"), ("HK", "hk"), ("XK", "xk")] {
+        assert_eq!(region_flag(region), Some(Flag::new(alpha2).unwrap()), "{region}");
+    }
+    for country in isocountry::CountryCode::iter() {
+        assert!(region_flag(country.alpha2()).is_some(), "{country}");
+    }
     assert_eq!(region_flag("ZZ"), None);
 }
 
@@ -270,10 +263,14 @@ fn row(id: impl Into<ElementId>) -> Stateful<Div> {
     h_flex().id(id).h(px(ROW_HEIGHT)).flex_shrink_0().gap_2p5().px_2().rounded(px(TILE_RADIUS))
 }
 
-fn row_title(service: Service, detail: Option<String>, theme: &Theme) -> Div {
+fn row_title(service: Service, detail: Option<(Option<Flag>, String)>, theme: &Theme) -> Div {
     v_flex().flex_1().min_w_0()
         .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(service.name()))
-        .children(detail.map(|detail| div().text_xs().text_color(theme.muted_foreground).truncate().child(detail)))
+        .children(detail.map(|(flag, detail)| {
+            h_flex().gap_1().text_xs().text_color(theme.muted_foreground)
+                .children(flag.map(|flag| img(flag_image(flag, FLAG)).size(px(FLAG)).flex_shrink_0()))
+                .child(div().min_w_0().truncate().child(detail))
+        }))
 }
 
 struct Toggle {
@@ -345,7 +342,7 @@ fn manage_row(model: &Entity<Model>, order: &[Service], index: usize, toggle: To
             .cursor_grab()
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| DragPreview(dragged.service)))
             .child(glyph(service, None, 34., theme).when(!toggle.on, |el| el.opacity(0.55)))
-            .child(row_title(service, toggle.shown.then(|| "显示在概览".into()), theme)))
+            .child(row_title(service, toggle.shown.then(|| (None, "显示在概览".into())), theme)))
         .child(menu)
         .child(switch)
 }

@@ -119,12 +119,12 @@ fn third_party_licenses(theme: &Theme) -> impl IntoElement {
                 .child(
                     v_flex().items_start().gap_0p5()
                         .child(Link::new("twemoji-source").text_sm()
-                            .href("https://github.com/mozilla/twemoji-colr/tree/v0.7.0")
-                            .child("Twemoji Mozilla"))
-                        .child(div().text_xs().text_color(theme.muted_foreground).child("Twemoji 图稿 © Twitter, Inc.")),
+                            .href("https://github.com/jdecked/twemoji/tree/v17.0.3")
+                            .child("Twemoji"))
+                        .child(div().text_xs().text_color(theme.muted_foreground).child("国旗图稿 © Twitter, Inc. 及其他贡献者")),
                 )
                 .child(Link::new("twemoji-license").text_xs()
-                    .href("https://github.com/mozilla/twemoji-colr/blob/v0.7.0/LICENSE.md#license-for-the-visual-design")
+                    .href("https://github.com/jdecked/twemoji/blob/v17.0.3/LICENSE-GRAPHICS")
                     .child("CC BY 4.0")),
         )
 }

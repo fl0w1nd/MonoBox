@@ -15,8 +15,8 @@ use app_state::profiles::Profiles;
 #[cfg(windows)]
 use app_state::single_instance::Request;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Entity, Global, KeyBinding, QuitMode, TitlebarOptions,
-    WindowBounds, WindowOptions, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, Entity, Global, KeyBinding, QuitMode, Task, TitlebarOptions,
+    Window, WindowBounds, WindowOptions, px, size,
 };
 #[cfg(not(windows))]
 use gpui_kit::{Menu, MenuItem, SystemMenuType, point};
@@ -115,13 +115,18 @@ struct AppModel(Entity<Model>, #[allow(dead_code)] Entity<tray::Tray>);
 
 impl Global for AppModel {}
 
-struct MainWindow(AnyWindowHandle);
+type WindowAction = Box<dyn FnOnce(&mut Window, &mut App)>;
+
+enum MainWindow {
+    Opening(Vec<WindowAction>),
+    Open(AnyWindowHandle),
+}
 
 impl Global for MainWindow {}
 
 pub(crate) fn main_window(cx: &App) -> Option<AnyWindowHandle> {
-    let window = cx.try_global::<MainWindow>()?.0;
-    cx.windows().contains(&window).then_some(window)
+    let MainWindow::Open(window) = cx.try_global()? else { return None };
+    cx.windows().contains(window).then_some(*window)
 }
 
 pub(crate) fn quit_app(cx: &mut App) {
@@ -135,59 +140,90 @@ pub fn request_quit(model: Entity<Model>, cx: &mut App) {
         model.update(cx, |m, cx| m.quit(cx));
         return;
     }
-    show_window(model.clone(), cx);
-    cx.defer(move |cx| {
-        if let Some(window) = main_window(cx) {
-            let _ = window.update(cx, |_, window, cx| view::quit::open(model, window, cx));
-        }
-    });
+    with_main_window(model.clone(), cx, |window, cx| view::quit::open(model, window, cx));
 }
 
 pub(crate) fn show_update(model: Entity<Model>, cx: &mut App) {
-    show_page(model.clone(), view::Page::About, cx);
-    cx.defer(move |cx| {
-        if let Some(window) = main_window(cx) {
-            let _ = window.update(cx, |_, window, cx| view::update_dialog::open(model, false, window, cx));
-        }
+    with_main_window(model.clone(), cx, |window, cx| {
+        select_page(view::Page::About, window, cx);
+        view::update_dialog::open(model, false, window, cx);
     });
 }
 
 pub(crate) fn show_page(model: Entity<Model>, page: view::Page, cx: &mut App) {
-    show_window(model, cx);
-    if let Some(window) = main_window(cx) {
-        let _ = window.update(cx, |_, window, cx| {
-            if let Ok(view) = gpui_kit::base::Root::read(window, cx).view().clone().downcast::<MainView>() {
-                view.update(cx, |view, cx| view.show_page(page, window, cx));
-            }
-        });
+    with_main_window(model, cx, move |window, cx| select_page(page, window, cx));
+}
+
+fn select_page(page: view::Page, window: &mut Window, cx: &mut App) {
+    if let Ok(view) = gpui_kit::base::Root::read(window, cx).view().clone().downcast::<MainView>() {
+        view.update(cx, |view, cx| view.show_page(page, window, cx));
     }
 }
 
 pub fn show_window(model: Entity<Model>, cx: &mut App) {
+    with_main_window(model, cx, |_, _| {});
+}
+
+pub(crate) fn with_main_window(model: Entity<Model>, cx: &mut App, action: impl FnOnce(&mut Window, &mut App) + 'static) {
     #[cfg(target_os = "macos")]
     cx.set_activation_policy(ActivationPolicy::Regular);
     if let Some(window) = main_window(cx) {
-        let _ = window.update(cx, |_, window, _| window.activate_window());
-    } else {
-        let bounds = Bounds::centered(None, size(px(1240.), px(800.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(920.), px(640.))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("MonoBox".into()),
-                appears_transparent: true,
-                #[cfg(not(windows))]
-                traffic_light_position: Some(point(px(16.), px(18.))),
-                #[cfg(windows)]
-                traffic_light_position: None,
-            }),
-            ..Default::default()
-        };
-        let (window, _) = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainView::new(model, window, cx))).expect("open window");
-        view::fonts::configure_window(window, cx);
-        cx.set_global(MainWindow(window));
+        // GPUI rejects an update of a window that is already being updated.
+        cx.defer(move |cx| present(window, [Box::new(action) as WindowAction], cx));
+        return;
     }
+    if cx.has_global::<MainWindow>() && let MainWindow::Opening(actions) = cx.global_mut() {
+        actions.push(Box::new(action));
+        return;
+    }
+    cx.set_global(MainWindow::Opening(vec![Box::new(action)]));
+    let opened = open_main_window(model, cx);
+    cx.spawn(async move |cx| {
+        let opened = opened.await;
+        cx.update(|cx| {
+            let MainWindow::Opening(actions) = cx.remove_global() else { return };
+            match opened {
+                Ok((window, _)) => {
+                    cx.set_global(MainWindow::Open(window));
+                    present(window, actions, cx);
+                }
+                Err(error) => tracing::error!(%error, "main window"),
+            }
+        });
+    })
+    .detach();
+}
+
+fn present(window: AnyWindowHandle, actions: impl IntoIterator<Item = WindowAction>, cx: &mut App) {
+    let _ = window.update(cx, |_, window, cx| {
+        window.activate_window();
+        for action in actions {
+            action(window, cx);
+        }
+    });
     cx.activate(true);
+}
+
+fn open_main_window(model: Entity<Model>, cx: &mut App) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainView>)>> {
+    let bounds = Bounds::centered(None, size(px(1240.), px(800.)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(920.), px(640.))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("MonoBox".into()),
+            appears_transparent: true,
+            #[cfg(not(windows))]
+            traffic_light_position: Some(point(px(16.), px(18.))),
+            #[cfg(windows)]
+            traffic_light_position: None,
+        }),
+        ..Default::default()
+    };
+    gpui_kit::open_window(options, cx, |window, cx| {
+        #[cfg(windows)]
+        view::fonts::configure_window(window, cx);
+        cx.new(|cx| MainView::new(model, window, cx))
+    })
 }
 
 fn main() {

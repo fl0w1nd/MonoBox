@@ -32,14 +32,11 @@ const DEVICE_ROW: f32 = 48.;
 pub fn request(model: Entity<Model>, paths: Vec<PathBuf>, cx: &mut App) {
     let open = Rc::new(());
     let opening = model.update(cx, |m, cx| m.queue_taildrop_files(paths, &open, cx));
-    crate::show_window(model.clone(), cx);
-    if opening {
-        cx.defer(move |cx| {
-            if let Some(window) = crate::main_window(cx) {
-                let _ = window.update(cx, |_, window, cx| show(model, open, window, cx));
-            }
-        });
-    }
+    crate::with_main_window(model.clone(), cx, move |window, cx| {
+        if opening {
+            show(model, open, window, cx);
+        }
+    });
 }
 
 fn show(model: Entity<Model>, open: Rc<()>, window: &mut Window, cx: &mut App) {

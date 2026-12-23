@@ -1,8 +1,10 @@
 use std::borrow::Cow;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use gpui_kit::assets::{IconName, IconNamed};
 use gpui_kit::{App, AssetSource, DevicePixels, ImageCacheError, ImageSource, RenderImage, SharedString, SvgSize, size};
+use rust_embed::RustEmbed;
 
 macro_rules! app_icons {
     ($($icon:ident => $file:literal,)*) => {
@@ -152,26 +154,87 @@ pub const LOGO_SMALL_SVG: &[u8] = include_bytes!("../assets/logo/app-small.svg")
 
 const LOGO_DARK_SVG: &[u8] = include_bytes!("../assets/logo/app-dark.svg");
 
-// GPUI rasterizes SVG image sources at twice their intrinsic size.
 pub fn logo(dark: bool, side: f32) -> ImageSource {
+    svg_image(Artwork::Logo { dark }, side)
+}
+
+#[derive(RustEmbed)]
+#[folder = "assets/flags"]
+#[include = "*.svg"]
+struct Flags;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Flag([u8; 2]);
+
+impl Flag {
+    pub fn new(alpha2: &str) -> Option<Self> {
+        let code = <[u8; 2]>::try_from(alpha2.as_bytes()).ok()?.map(|letter| letter.to_ascii_lowercase());
+        Flags::get(&Self(code).file()).map(|_| Self(code))
+    }
+
+    fn file(self) -> String {
+        self.0.into_iter().map(char::from).chain(".svg".chars()).collect()
+    }
+
+    fn outlined_svg(self) -> Cow<'static, [u8]> {
+        const OUTLINE: &[u8] = br##"<rect x=".6" y="5.6" width="34.8" height="24.8" rx="3.4" fill="none" stroke="#000" stroke-opacity=".2" stroke-width="1.2"/></svg>"##;
+        const OTHER_SHAPES: [&[u8; 2]; 4] = [b"be", b"ch", b"np", b"va"];
+        let svg = Flags::get(&self.file()).expect("flag artwork").data;
+        match svg.trim_ascii_end().strip_suffix(b"</svg>") {
+            Some(artwork) if !OTHER_SHAPES.contains(&&self.0) => [artwork, OUTLINE].concat().into(),
+            _ => svg,
+        }
+    }
+}
+
+pub fn split_flag(text: &str) -> Option<(Flag, &str)> {
+    let mut chars = text.chars();
+    let mut letter = || chars.next().filter(|c| ('🇦'..='🇿').contains(c)).map(|c| (u32::from(c) - u32::from('🇦')) as u8 + b'a');
+    let code = [letter()?, letter()?];
+    let flag = Flag::new(std::str::from_utf8(&code).ok()?)?;
+    Some((flag, chars.as_str().trim_start()))
+}
+
+pub fn flag_image(flag: Flag, side: f32) -> ImageSource {
+    svg_image(Artwork::Flag(flag), side)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Artwork {
+    Logo { dark: bool },
+    Flag(Flag),
+}
+
+impl Artwork {
+    fn svg(self) -> Cow<'static, [u8]> {
+        match self {
+            Artwork::Logo { dark: true } => LOGO_DARK_SVG.into(),
+            Artwork::Logo { dark: false } => LOGO_SVG.into(),
+            Artwork::Flag(flag) => flag.outlined_svg(),
+        }
+    }
+}
+
+// GPUI rasterizes SVG image sources at twice their intrinsic size.
+fn svg_image(artwork: Artwork, side: f32) -> ImageSource {
     ImageSource::Custom(Arc::new(move |window, cx| {
         let device = (side * window.scale_factor()).round().max(1.) as i32;
-        Some(logo_raster(dark, device, cx))
+        Some(raster(artwork, device, cx))
     }))
 }
 
-type Rasters = Vec<((bool, i32), Arc<RenderImage>)>;
+type Rasters = HashMap<(Artwork, i32), Arc<RenderImage>>;
 
-fn logo_raster(dark: bool, device: i32, cx: &App) -> Result<Arc<RenderImage>, ImageCacheError> {
-    static RASTERS: Mutex<Rasters> = Mutex::new(Vec::new());
+fn raster(artwork: Artwork, device: i32, cx: &App) -> Result<Arc<RenderImage>, ImageCacheError> {
+    static RASTERS: LazyLock<Mutex<Rasters>> = LazyLock::new(Mutex::default);
     let mut rasters = RASTERS.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, image)) = rasters.iter().find(|(key, _)| *key == (dark, device)) {
+    if let Some(image) = rasters.get(&(artwork, device)) {
         return Ok(image.clone());
     }
     let renderer = cx.svg_renderer();
-    let svg = renderer.parse_svg(if dark { LOGO_DARK_SVG } else { LOGO_SVG })?;
+    let svg = renderer.parse_svg(&artwork.svg())?;
     let image = renderer.render_parsed(&svg, SvgSize::ExactSize(size(DevicePixels(device), DevicePixels(device))))?;
-    rasters.push(((dark, device), image.clone()));
+    rasters.insert((artwork, device), image.clone());
     Ok(image)
 }
 
@@ -222,5 +285,16 @@ impl AssetSource for AppAssets {
         paths.sort();
         paths.dedup();
         Ok(paths)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn leading_flags_are_split_from_names() {
+    let flag = |code| Flag::new(code).unwrap();
+    assert_eq!(split_flag("🇸🇬 新加坡 01"), Some((flag("SG"), "新加坡 01")));
+    assert_eq!(split_flag("🇽🇰"), Some((flag("XK"), "")));
+    for text in ["", "🇸", "🇸 G", "🇿🇿 未知", "🚀 自动选择", "新加坡 🇸🇬", "SG 01"] {
+        assert_eq!(split_flag(text), None, "{text}");
     }
 }

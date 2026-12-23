@@ -410,7 +410,7 @@ mod tests {
             if let Some(path) = self.record_at_write.lock().unwrap().as_ref() {
                 self.records_seen.lock().unwrap().push(JsonFile::new(path).load().unwrap());
             }
-            if self.writes_to_fail.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+            if self.writes_to_fail.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
                 return Err("SCPreferencesCommitChanges failed".into());
             }
             self.writes.fetch_add(1, Ordering::SeqCst);
@@ -420,7 +420,7 @@ mod tests {
                     *current = dict.clone();
                 }
             }
-            if self.writes_saved_then_failing.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+            if self.writes_saved_then_failing.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
                 return Err("SCPreferencesApplyChanges failed".into());
             }
             Ok(())

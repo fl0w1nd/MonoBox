@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 
 use super::widgets::{
-    CARD_RADIUS, CONTROL_HEIGHT, CONTROL_RADIUS, TILE_RADIUS, choice_tile, master_background, master_row, Pressable, Segmented, TabFocus, card, control_hover, control_press, delay_color, delay_ink, layer,
+    CARD_RADIUS, CONTROL_HEIGHT, CONTROL_RADIUS, TILE_RADIUS, choice_tile, master_background, master_row, Pressable, Segmented, TabFocus, card, control_hover, control_press, delay_color, delay_ink, flagged, layer,
     focus_ring, hairline, icon_ink, inset_background, accent_color, accent_ink, quiet_button, secondary_ink, tab_key, tabular, text_input,
     untested_color,
 };
@@ -38,7 +38,7 @@ const NODE_HEIGHT: f32 = 58.;
 pub(super) const ORDERS: [(GroupOrder, &str); 2] = [(GroupOrder::Default, "默认"), (GroupOrder::Delay, "延迟")];
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("secondary-f", FocusSearch, Some(PAGE_CONTEXT))]);
+    cx.bind_keys([KeyBinding::new(super::secondary!("f"), FocusSearch, Some(PAGE_CONTEXT))]);
 }
 
 fn group_icon(kind: &str) -> AppIcon {
@@ -194,13 +194,10 @@ impl ProxiesView {
                         .justify_between()
                         .gap_2()
                         .child(
-                            div()
+                            flagged(&g.tag, 15.)
                                 .flex_1()
-                                .min_w_0()
-                                .truncate()
                                 .text_size(px(13.5))
-                                .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                                .child(g.tag.clone()),
+                                .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }),
                         )
                         .child(
                             div()
@@ -222,12 +219,9 @@ impl ProxiesView {
                                 .gap_1p5()
                                 .child(div().flex_shrink_0().size(px(6.)).rounded_full().bg(dot))
                                 .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
+                                    flagged(&g.selected, 13.)
                                         .text_size(px(12.))
-                                        .map(|el| if active { el.font_weight(FontWeight::MEDIUM).text_color(secondary_ink(theme)) } else { el.text_color(muted) })
-                                        .child(g.selected.clone()),
+                                        .map(|el| if active { el.font_weight(FontWeight::MEDIUM).text_color(secondary_ink(theme)) } else { el.text_color(muted) }),
                                 ),
                         )
                         .child(delay_text(delay, theme)),
@@ -365,7 +359,7 @@ fn group_title(tag: &str, kind: &str, theme: &Theme) -> Div {
         .min_w_0()
         .gap(px(8.))
         .child(div().flex_shrink_0().text_color(icon_ink(theme)).child(Icon::new(group_icon(kind)).size(px(16.))))
-        .child(div().min_w_0().truncate().text_size(px(16.)).font_weight(FontWeight::BOLD).child(tag.to_owned()))
+        .child(flagged(tag, 18.).text_size(px(16.)).font_weight(FontWeight::BOLD))
 }
 
 impl Render for ProxiesView {
@@ -458,7 +452,7 @@ fn node(model: &Entity<Model>, id: impl Into<ElementId>, runtime: &Snapshot, g: 
         .child(
             h_flex()
                 .gap_1p5()
-                .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(name_weight).text_color(name_ink).child(item.tag.clone()))
+                .child(flagged(&item.tag, 14.).flex_1().text_size(px(13.)).font_weight(name_weight).text_color(name_ink))
                 .children(mark),
         )
         .child(

@@ -35,10 +35,10 @@ const PAGE_CONTEXT: &str = "Logs";
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("secondary-c", CopySelection, Some(LIST_CONTEXT)),
-        KeyBinding::new("secondary-a", SelectAll, Some(LIST_CONTEXT)),
+        KeyBinding::new(super::secondary!("c"), CopySelection, Some(LIST_CONTEXT)),
+        KeyBinding::new(super::secondary!("a"), SelectAll, Some(LIST_CONTEXT)),
         KeyBinding::new("escape", Deselect, Some(LIST_CONTEXT)),
-        KeyBinding::new("secondary-f", FocusSearch, Some(PAGE_CONTEXT)),
+        KeyBinding::new(super::secondary!("f"), FocusSearch, Some(PAGE_CONTEXT)),
     ]);
 }
 

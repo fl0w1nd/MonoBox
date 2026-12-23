@@ -14,9 +14,13 @@ singbox="${SING_BOX:-$root/.cache/bin/$target/sing-box.exe}"
 [ -f "$singbox" ] || { echo "missing sing-box at $singbox (set SING_BOX)" >&2; exit 1; }
 flags=()
 [ "$profile" = release ] && flags=(--release)
-for package in helperd app; do
-  cargo xwin build --manifest-path "$root/Cargo.toml" --cross-compiler clang --target "$target" -p "$package" ${flags[@]+"${flags[@]}"} >&2
-done
+GPUI_SHADERS_DIR="$("$root/scripts/windows/shaders.sh")"
+export GPUI_SHADERS_DIR
+build() {
+  cargo xwin build --manifest-path "$root/Cargo.toml" --cross-compiler clang --target "$target" ${flags[@]+"${flags[@]}"} "$@" >&2
+}
+build -p helperd
+build -p app
 
 rm -rf "$dir"
 mkdir -p "$dir/helper"
