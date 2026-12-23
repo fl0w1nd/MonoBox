@@ -1,0 +1,15 @@
+{
+  "outbounds": [
+    {
+      "type": "selector",
+      "tag": "节点选择",
+      "outbounds": [
+        "直连"
+      ]
+    },
+    {
+      "type": "direct",
+      "tag": "直连"
+    }
+  ]
+}

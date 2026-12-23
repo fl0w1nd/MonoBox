@@ -1,0 +1,84 @@
+{
+  "providers": [
+    {
+      "type": "remote",
+      "tag": "充足订阅",
+      "url": "http://127.0.0.1:18081/plenty",
+      "tag_prefix": "充足订阅 ",
+      "http_client": "direct"
+    },
+    {
+      "type": "remote",
+      "tag": "将尽订阅",
+      "url": "http://127.0.0.1:18081/low",
+      "tag_prefix": "将尽订阅 ",
+      "http_client": "direct"
+    },
+    {
+      "type": "remote",
+      "tag": "耗尽订阅",
+      "url": "http://127.0.0.1:18081/used-up",
+      "tag_prefix": "耗尽订阅 ",
+      "http_client": "direct"
+    },
+    {
+      "type": "remote",
+      "tag": "无用量订阅",
+      "url": "http://127.0.0.1:18081/plain",
+      "tag_prefix": "无用量订阅 ",
+      "http_client": "direct"
+    }
+  ],
+  "http_clients": [
+    {
+      "tag": "direct"
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "selector",
+      "tag": "节点选择",
+      "outbounds": [
+        "直连",
+        "香港 IEPL 专线 01",
+        "香港 IEPL 专线 02",
+        "日本 东京 01"
+      ],
+      "providers": [
+        "充足订阅",
+        "将尽订阅",
+        "耗尽订阅",
+        "无用量订阅"
+      ]
+    },
+    {
+      "type": "selector",
+      "tag": "流媒体",
+      "outbounds": [
+        "节点选择",
+        "香港 IEPL 专线 01",
+        "香港 IEPL 专线 02",
+        "日本 东京 01"
+      ]
+    },
+    {
+      "type": "direct",
+      "tag": "直连"
+    },
+    {
+      "type": "direct",
+      "tag": "香港 IEPL 专线 01"
+    },
+    {
+      "type": "direct",
+      "tag": "香港 IEPL 专线 02"
+    },
+    {
+      "type": "direct",
+      "tag": "日本 东京 01"
+    }
+  ],
+  "route": {
+    "final": "节点选择"
+  }
+}

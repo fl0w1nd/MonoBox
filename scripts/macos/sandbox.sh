@@ -44,6 +44,7 @@ esac
 
 helper_pid_file="$dir/helperd.pid"
 app_pid_file="$dir/app.pid"
+subscriptions_pid_file="$dir/subscriptions.pid"
 socket="$dir/helper.sock"
 driver="$dir/driver.sock"
 
@@ -122,6 +123,7 @@ stop_one() {
 do_stop() {
     stop_one "$app_pid_file"
     stop_one "$helper_pid_file"
+    stop_one "$subscriptions_pid_file"
     rm -f "$socket" "$driver"
 }
 
@@ -137,10 +139,25 @@ do_start() {
     fi
 
     do_stop
+    ! nc -z 127.0.0.1 18081 2>/dev/null || { echo "port 18081 is in use" >&2; exit 1; }
     if [ "$fresh" -eq 1 ]; then
         rm -rf "$dir/data" "$dir/state" "$dir/logs"
     fi
     mkdir -p "$dir/data" "$dir/state" "$dir/logs"
+    [ -e "$dir/data/profiles.json" ] || cp -R "$root/scripts/macos/sandbox/data/." "$dir/data"
+
+    local shipped="$dir/app/Resources/helper"
+    mkdir -p "$dir/app/MacOS" "$shipped"
+    ln -sf "$app_bin" "$dir/app/MacOS/monobox"
+    ln -sf "$helper_bin" "$shipped/monobox-helper"
+    ln -sf "$singbox" "$shipped/sing-box"
+    echo 'exit 1' > "$shipped/helper.sh"
+
+    nohup python3 -I "$root/scripts/macos/sandbox/subscriptions.py" \
+        </dev/null >"$dir/logs/subscriptions.log" 2>&1 &
+    echo "$!" > "$subscriptions_pid_file"
+    curl --silent --fail --retry 30 --retry-delay 0 --retry-connrefused --retry-max-time 5 --output /dev/null http://127.0.0.1:18081/recover \
+        || { cat "$dir/logs/subscriptions.log" >&2; do_stop; exit 1; }
 
     nohup "$helper_bin" \
         --uid "$(id -u)" \
@@ -173,7 +190,7 @@ do_start() {
     MONOBOX_HELPER_ENDPOINT="$socket" \
     MONOBOX_SANDBOX=1 \
     GPUI_KIT_DRIVER="socket:$driver" \
-    nohup "$app_bin" \
+    nohup "$dir/app/MacOS/monobox" \
         </dev/null >"$dir/logs/app-stdout.log" 2>"$dir/logs/app-stderr.log" &
     local apid=$!
     echo "$apid" > "$app_pid_file"

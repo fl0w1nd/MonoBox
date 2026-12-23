@@ -41,6 +41,9 @@ fn known(var: &str, under_home: &str) -> PathBuf {
 }
 
 pub fn update_dir() -> PathBuf {
+    if sandboxed() {
+        return data_dir().join("update");
+    }
     #[cfg(windows)]
     return known("LOCALAPPDATA", r"AppData\Local").join(r"monobox\update");
     #[cfg(not(windows))]
