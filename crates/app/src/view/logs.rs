@@ -476,7 +476,7 @@ impl LogsView {
         }))
     }
 
-    fn toolbar(&self, running: bool, default: Option<Level>, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn toolbar(&self, running: bool, default: Option<Level>, selected: usize, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let has_rows = !self.rows.is_empty();
         let conn = self.conn.map(|id| {
             h_flex()
@@ -523,23 +523,27 @@ impl LogsView {
                 this.list.remeasure();
                 cx.notify();
             }));
+        let copy_scope: SharedString = match selected {
+            0 => "复制显示的全部行".into(),
+            selected => format!("复制选中的 {} 行", count(selected)).into(),
+        };
         let copy = widgets::quiet_button("log-copy", cx)
-            .accessibility_label("复制")
+            .accessibility_label(copy_scope.clone())
             .icon(widgets::copy_icon("log-copy", cx))
-            .tooltip(if self.selection.is_some() { "复制选中的行" } else { "复制显示的全部行" })
+            .tooltip(copy_scope)
             .disabled(!has_rows)
             .on_click(cx.listener(|this, _, _, cx| this.copy(cx)));
         let export = widgets::quiet_button("log-export", cx)
-            .accessibility_label("导出")
+            .accessibility_label("导出全部日志")
             .icon(Icon::new(AppIcon::Export))
-            .tooltip("导出全部日志到文件")
+            .tooltip("导出全部日志")
             .disabled(self.source.is_empty() && self.startup.is_empty())
             .on_click(cx.listener(|this, _, _, cx| this.export(cx)));
         let model = self.model.clone();
         let clear = widgets::quiet_button("log-clear", cx)
-            .accessibility_label("清空")
+            .accessibility_label("清空全部日志")
             .icon(Icon::new(AppIcon::Delete))
-            .tooltip("清空日志")
+            .tooltip("清空全部日志")
             .disabled(!running || (self.source.is_empty() && self.startup.is_empty()))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.paused = false;
@@ -556,7 +560,7 @@ impl LogsView {
             .child(h_flex().gap_0p5().child(wrap).child(copy).child(export).child(clear))
     }
 
-    fn footer(&self, running: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn footer(&self, running: bool, selected: usize, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = theme.muted_foreground;
         let following = self.list.is_following_tail();
         let state = running.then(|| {
@@ -575,7 +579,6 @@ impl LogsView {
         });
         let total = self.startup.len().saturating_sub(self.startup_repeated) + self.source.len();
         let mut counts = if self.rows.len() == total { format!("{} 行", count(total)) } else { format!("显示 {} / {} 行", count(self.rows.len()), count(total)) };
-        let selected = self.selected_rows().len();
         if selected > 0 {
             counts.push_str(&format!(" · 已选 {} 行", count(selected)));
         }
@@ -1004,6 +1007,7 @@ impl Render for LogsView {
             self.rows_element(&theme, cx)
         };
 
+        let selected = self.selected_rows().len();
         v_flex()
             .key_context(PAGE_CONTEXT)
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
@@ -1012,7 +1016,7 @@ impl Render for LogsView {
             }))
             .size_full()
             .gap_3()
-            .child(self.toolbar(running, default, &theme, cx))
+            .child(self.toolbar(running, default, selected, &theme, cx))
             .child(
                 widgets::card(&theme)
                     .id("logs-card")
@@ -1025,7 +1029,7 @@ impl Render for LogsView {
                     .min_h_0()
                     .overflow_hidden()
                     .child(body)
-                    .child(self.footer(running, &theme, cx)),
+                    .child(self.footer(running, selected, &theme, cx)),
             )
     }
 }

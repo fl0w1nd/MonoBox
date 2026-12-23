@@ -536,6 +536,8 @@ impl Render for ConnectionsView {
         let open = current.is_some();
         let theme = cx.theme().clone();
 
+        let searching = !self.search.read(cx).value().trim().is_empty();
+        let partial = searching || self.filter != Filter::Active;
         let (model, session) = (self.model.clone(), self.session);
         let toolbar = h_flex()
             .gap_2()
@@ -553,12 +555,11 @@ impl Render for ConnectionsView {
             .child(
                 widgets::danger_button("close-all", cx)
                     .px_3()
-                    .label("全部断开")
+                    .label(if partial && active > 0 { format!("断开全部 {active} 条活跃连接") } else { "全部断开".to_owned() })
                     .disabled(!running || active == 0)
                     .on_click(move |_, _, cx| model.update(cx, |m, cx| m.close_all_connections(session, cx))),
             );
 
-        let searching = !self.search.read(cx).value().trim().is_empty();
         let mut counts = format!("活跃 {active} · 已关闭 {}", total - active);
         if searching {
             counts.push_str(&format!(" · 显示 {}", self.rows.len()));

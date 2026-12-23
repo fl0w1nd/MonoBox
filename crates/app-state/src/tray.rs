@@ -188,7 +188,7 @@ pub fn menu(input: &Input) -> Vec<Entry> {
     }
     entries.push(button("复制终端代理命令", input.proxy_port.is_some(), Action::CopyProxyCommand(input.proxy_port.unwrap_or(0))).icon(Icon::ProxyCommand).into());
     entries.push(
-        Item { badge: input.traffic.map(|t| format!("{} 活跃", t.connections)), ..button("断开所有连接", input.traffic.is_some(), Action::CloseConnections { session }) }
+        Item { badge: input.traffic.map(|t| format!("{} 活跃", t.connections)), ..button("断开所有连接", input.traffic.is_some_and(|t| t.connections > 0), Action::CloseConnections { session }) }
             .icon(Icon::CloseConnections)
             .into(),
     );
@@ -520,6 +520,9 @@ mod tests {
         assert_eq!(item(&menu, "复制终端代理命令").action, Some(Action::CopyProxyCommand(7890)));
         let close = item(&menu, "断开所有连接");
         assert_eq!((close.enabled, close.badge.as_deref()), (true, Some("6 活跃")));
+        let idle = super::menu(&Input { traffic: Some(&Traffic { connections: 0, ..TRAFFIC }), ..input(&runtime, &profiles) });
+        let close = item(&idle, "断开所有连接");
+        assert_eq!((close.enabled, close.badge.as_deref()), (false, Some("0 活跃")));
         let groups = submenu(&menu, "策略组");
         assert_eq!((groups.icon, &groups.value, labels(&groups.entries)), (Some(Icon::Groups), &None, vec!["节点选择", "自动"]));
         assert_eq!(submenu(&groups.entries, "节点选择").value.as_deref(), Some("香港"));
