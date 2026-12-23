@@ -67,7 +67,7 @@ impl RuntimeConfig {
                     Ok((id, files)) => {
                         let name = id.parse().ok().and_then(|id| model.read(cx).profile(id)).map(|p| p.name.clone());
                         let (added, removed) = files.iter().fold((0, 0), |(a, r), f| (a + f.additions(), r + f.deletions()));
-                        let facts = name.into_iter().chain([format!("新增 {added} 行"), format!("删除 {removed} 行")]).collect::<Vec<_>>().join(" · ");
+                        let facts = [format!("新增 {added} 行"), format!("删除 {removed} 行")].into_iter().chain(name).collect::<Vec<_>>().join(" · ");
                         Body::Ready { diff: cx.new(|cx| DiffState::new(files, cx)), facts: facts.into() }
                     }
                     Err(error) => Body::Failed(error),
@@ -93,7 +93,7 @@ impl Render for RuntimeConfig {
                 frame.child(Diff::new(diff)
                     .size_full()
                     .header_visible(false)
-                    .line_number(false)
+                    .line_number(true)
                     .change_indicator(DiffChangeIndicator::Bars)
                     .hunk_separator(DiffHunkSeparator::LineInfo)),
                 Some(facts.clone()),

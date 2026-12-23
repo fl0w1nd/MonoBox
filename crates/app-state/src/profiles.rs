@@ -629,6 +629,17 @@ fn read_limited(path: &Path) -> Result<String, Error> {
     String::from_utf8(bytes).map_err(|e| io(path)(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
 }
 
+pub fn problem(text: &str) -> Option<String> {
+    let error = validate(text).err()?;
+    let Error::Invalid(singbox_config::Error::Json(json)) = &error else { return Some(crate::Error::from(error).text()) };
+    let (line, column, message) = (json.line(), json.column(), json.to_string());
+    if line == 0 {
+        return Some(message);
+    }
+    let reason = message.strip_suffix(&format!(" at line {line} column {column}")).unwrap_or(&message);
+    Some(format!("第 {line} 行第 {column} 列：{reason}"))
+}
+
 pub fn validate(text: &str) -> Result<(), Error> {
     if text.len() > helper_api::MAX_CONFIG_BYTES {
         return Err(Error::TooLarge);
@@ -753,6 +764,17 @@ mod tests {
 
     fn names(profiles: &Profiles) -> Vec<String> {
         profiles.list().into_iter().map(|p| p.name).collect()
+    }
+
+    #[test]
+    fn a_problem_starts_with_its_line_and_column() {
+        assert_eq!(problem("{}"), None);
+        assert_eq!(problem("// note\n{\n  \"log\": }").as_deref(), Some("第 3 行第 10 列：expected value"));
+        assert_eq!(problem("").as_deref(), Some("第 1 行第 0 列：EOF while parsing a value"));
+        let mismatch = problem("{\"inbounds\": 5}").unwrap();
+        assert!(mismatch.starts_with("第 1 行第 "), "{mismatch}");
+        assert!(!mismatch.contains(" at line "), "{mismatch}");
+        assert_eq!(problem(&" ".repeat(helper_api::MAX_CONFIG_BYTES + 1)), Some(crate::Error::from(Error::TooLarge).text()));
     }
 
     #[test]

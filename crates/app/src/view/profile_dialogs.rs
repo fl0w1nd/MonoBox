@@ -8,15 +8,17 @@ use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Icon, WindowExt, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render,
-    SharedString, Styled, Task, Window, div, px,
+    Role, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 
+use super::details::{self, Details};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
     ALERT_HEIGHT, DIALOG_CHROME, Segmented, TactileSwitch, action_button, centered_top, measure, primary_button,
-    text_input,
+    text_input, tooltip,
 };
 use crate::assets::AppIcon;
 use crate::model::{Model, NewKind, NewProfile, RemoteSettings};
@@ -90,6 +92,30 @@ pub fn open_content(model: Entity<Model>, id: ProfileId, window: &mut Window, cx
             .overlay_closable(false)
             .child(editor.clone())
             .on_ok(|_, _, _| false)
+            .on_cancel({
+                let editor = editor.clone();
+                move |_, window, cx| {
+                    editor.update(cx, |e, cx| e.close(window, cx));
+                    false
+                }
+            })
+    });
+}
+
+fn confirm_discard(window: &mut Window, cx: &mut App) {
+    window.open_alert_dialog(cx, |alert, window, _| {
+        alert
+            .confirm()
+            .margin_top(centered_top(window, ALERT_HEIGHT))
+            .entrance(DialogEntrance::FadeSlide)
+            .title("放弃未保存的修改？")
+            .ok_text("放弃修改")
+            .ok_variant(ButtonVariant::Danger)
+            .cancel_text("继续编辑")
+            .on_ok(|_, window, cx| {
+                window.close_dialog(cx);
+                true
+            })
     });
 }
 
@@ -456,9 +482,9 @@ impl ContentEditor {
         let text = self.editor.read(cx).value();
         self.validation = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
-            let problem = cx.background_executor().spawn(async move { problem(&text) }).await;
+            let problem = cx.background_executor().spawn(async move { profiles::problem(&text) }).await;
             this.update(cx, |this, cx| {
-                this.problem = problem;
+                this.problem = problem.map(Into::into);
                 this.validating = false;
                 cx.notify();
             }).ok();
@@ -467,6 +493,17 @@ impl ContentEditor {
 
     fn changed(&self, cx: &App) -> bool {
         self.editor.read(cx).value().as_ref() != self.original
+    }
+
+    fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if self.readonly || !self.changed(cx) {
+            window.close_dialog(cx);
+        } else {
+            confirm_discard(window, cx);
+        }
     }
 
     fn format(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -516,10 +553,6 @@ fn show_save_failure(error: app_state::Error, window: &mut Window, cx: &mut App)
     });
 }
 
-fn problem(text: &str) -> Option<SharedString> {
-    profiles::validate(text).err().map(|e| app_state::Error::from(e).text().into())
-}
-
 impl Render for ContentEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -551,9 +584,19 @@ impl Render for ContentEditor {
                 .disabled_raised(self.busy || self.validating || !changed || self.problem.is_some())
                 .on_click(move |_, window, cx| this.update(cx, |e, cx| e.save(window, cx)))
         });
-        let close = action_button("content-close", cx)
-            .label(if self.readonly { "关闭" } else { "取消" })
-            .on_click(|_, window, cx| window.close_dialog(cx));
+        let close = {
+            let this = this.clone();
+            action_button("content-close", cx)
+                .label(if self.readonly { "关闭" } else { "取消" })
+                .disabled_raised(self.busy)
+                .on_click(move |_, window, cx| this.update(cx, |e, cx| e.close(window, cx)))
+        };
+        let full = self.problem.clone().filter(|_| !self.validating);
+        let details = full.clone().map(|problem| {
+            let details = Details { title: "解析失败".into(), reason: problem, log: None, logs: None };
+            let model = self.model.clone();
+            action_button("content-problem", cx).label("详情").on_click(move |_, window, cx| details::open(model.clone(), details.clone(), window, cx))
+        });
         v_flex()
             .relative()
             .gap_3()
@@ -571,10 +614,75 @@ impl Render for ContentEditor {
                 h_flex()
                     .gap_2()
                     .child(div().flex_shrink_0().text_color(status_color).child(Icon::new(status_icon).size(px(14.))))
-                    .child(div().flex_1().min_w_0().text_xs().text_color(status_color).font_weight(FontWeight::MEDIUM).truncate().child(status))
+                    .child(
+                        div()
+                            .id("content-status")
+                            .role(Role::Status)
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(status_color)
+                            .font_weight(FontWeight::MEDIUM)
+                            .truncate()
+                            .when_some(full, |el, problem| el.tooltip(tooltip(problem)))
+                            .child(status),
+                    )
+                    .children(details)
                     .children(format_button)
                     .child(close)
                     .children(save),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+    use gpui_kit::test::TestWindowExt;
+
+    use super::*;
+    use crate::view::test_ui::Ui;
+
+    async fn editor(cx: &mut TestAppContext) -> Ui {
+        let ui = Ui::open(cx).await;
+        let (model, profile) = (ui.fixture.model.clone(), ui.fixture.profile);
+        ui.act(cx, |window, cx| open_content(model, profile, window, cx));
+        assert!(ui.has_dialog(cx));
+        ui
+    }
+
+    fn stored(ui: &Ui, cx: &TestAppContext) -> String {
+        ui.fixture.model.read_with(cx, |model, _| model.read_profile(ui.fixture.profile).unwrap())
+    }
+
+    #[gpui_kit::test]
+    async fn an_unchanged_editor_closes_on_escape(cx: &mut TestAppContext) {
+        let ui = editor(cx).await;
+        ui.press("escape", cx);
+        assert!(!ui.has_dialog(cx));
+    }
+
+    #[gpui_kit::test]
+    async fn a_changed_editor_closes_only_after_the_changes_are_discarded(cx: &mut TestAppContext) {
+        let ui = editor(cx).await;
+        let saved = stored(&ui, cx);
+        ui.input("x", cx);
+        for leave in ["escape", "enter"] {
+            ui.press("escape", cx);
+            ui.press(leave, cx);
+            assert!(ui.has_dialog(cx));
+            ui.act(cx, |window, cx| {
+                window.render_frame(cx);
+                assert!(window.find("content-close").visible() && window.try_find("ok").is_none());
+            });
+        }
+        ui.press("escape", cx);
+        assert!(ui.has_dialog(cx));
+        ui.act(cx, |window, cx| {
+            window.render_frame(cx);
+            window.click("ok", cx);
+        });
+        assert!(!ui.has_dialog(cx));
+        assert_eq!(stored(&ui, cx), saved);
     }
 }

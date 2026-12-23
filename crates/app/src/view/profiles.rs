@@ -6,13 +6,12 @@ use app_state::format;
 use app_state::profiles::{DEFAULT_ID, Profile, ProfileId, ReorderPosition};
 use app_state::remote::{self, UsageLine, UsageOrigin};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Theme, h_flex, v_flex};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, AppContext, BoxShadow, Context, Entity, ExternalPaths, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    Animation, AnimationExt, AnyElement, App, AppContext, BoxShadow, Context, Div, Entity, ExternalPaths, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Render, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use super::dashboard::{standing_ink, standing_tone};
@@ -21,7 +20,9 @@ use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
 use super::runtime_dialog::runtime_config_button;
 use super::summary::{check_capsule, strip};
 use super::widgets::RaisedButton as _;
-use super::widgets::{CONTROL_HEIGHT, TILE_RADIUS, accent_color, accent_well, action_button, card, control_press, hairline, icon_well, measure, quiet_button};
+use super::widgets::{
+    CHIP_RADIUS, CONTROL_HEIGHT, middle_text, ObservedDiv, Pressable, TILE_RADIUS, accent_color, accent_well, action_button, card, control_hover, control_press, hairline, icon_well, measure, quiet_button, tooltip,
+};
 use crate::assets::AppIcon;
 use crate::model::Model;
 use helper_api::proto::CoreState;
@@ -29,6 +30,8 @@ use helper_api::proto::CoreState;
 const ICON: f32 = 40.;
 const ROW_HEIGHT: f32 = 52.;
 const ROW_ICON: f32 = 28.;
+const ROW_NAME_MIN: f32 = 120.;
+const ROW_KIND_WIDTH: f32 = 26.;
 const TEXT_INSET: f32 = 12. + ROW_ICON + 12.;
 
 #[derive(Default)]
@@ -112,7 +115,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
     let updating = m.updates.is_updating(id);
     let preview = m.preview.as_ref().filter(|p| p.id == id);
     let check = preview.filter(|p| p.outline.is_ok()).and_then(|p| check_capsule(p.check.as_ref(), theme));
-    let usage = usage(&remote::usage_lines(profile, m.provider_usages.get(id)), theme);
+    let usage = usage(id, remote::usage_lines(profile, m.provider_usages.get(id)));
 
     let hero = hero_well(profile, theme);
 
@@ -231,7 +234,7 @@ fn source(m: &Model, profile: &Profile, theme: &Theme) -> AnyElement {
                     div()
                         .id("current-update-failure")
                         .text_color(theme.danger)
-                        .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
+                        .tooltip(tooltip(reason))
                         .child("更新失败"),
                 )
             }
@@ -247,67 +250,134 @@ fn source(m: &Model, profile: &Profile, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-fn usage(lines: &[UsageLine], theme: &Theme) -> Option<AnyElement> {
-    if lines.is_empty() {
-        return None;
+const LISTED_USAGES: usize = 3;
+
+fn usage(id: ProfileId, lines: Vec<UsageLine>) -> Option<Usage> {
+    (!lines.is_empty()).then_some(Usage { id, lines })
+}
+
+#[derive(IntoElement)]
+struct Usage {
+    id: ProfileId,
+    lines: Vec<UsageLine>,
+}
+
+impl RenderOnce for Usage {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let now = format::now_ms();
+        let folds = self.lines.len() > LISTED_USAGES;
+        let expanded = window.use_keyed_state(SharedString::from(format!("usage-expanded-{}", self.id)), cx, |_, _| false);
+        let open = *expanded.read(cx);
+        let theme = cx.theme();
+        let list = v_flex().id("current-usage").role(Role::List).aria_label("流量");
+        let body = if !folds {
+            list.gap_0p5().children(self.lines.iter().enumerate().map(|(i, line)| usage_row(i, line, true, now, theme)))
+        } else if open {
+            let mut lines: Vec<&UsageLine> = self.lines.iter().collect();
+            lines.sort_by_key(|line| line.subscription.is_ok());
+            list.mt_1().grid().grid_cols(2).gap_x_8().children(lines.into_iter().enumerate().map(|(i, line)| usage_row(i, line, false, now, theme)))
+        } else {
+            list
+        };
+        v_flex()
+            .px_5()
+            .pb_3p5()
+            .when(folds, |el| el.child(usage_summary(&self.lines, open, theme).on_click(move |_, _, cx| expanded.update(cx, |open, cx| {
+                *open = !*open;
+                cx.notify();
+            }))))
+            .when(!folds || open, |el| el.child(body))
     }
-    let now = format::now_ms();
-    let muted = theme.muted_foreground;
-    let rows = lines.iter().enumerate().map(|(i, line)| {
-        let icon = match line.origin {
-            UsageOrigin::Profile => AppIcon::Cloud,
-            UsageOrigin::Provider => AppIcon::Rss,
-        };
-        let text = format::usage_facts(line, now);
-        let (color, meter) = match &line.subscription {
-            Ok(Some(sub)) => {
-                let standing = sub.standing(now);
-                let meter = sub.fraction().map(|fraction| {
-                    div()
-                        .h(px(4.))
-                        .rounded_full()
-                        .bg(theme.foreground.opacity(0.07))
-                        .child(div().h_full().rounded_full().w(gpui_kit::relative(fraction)).bg(standing_tone(standing).unwrap_or(accent_color())))
-                });
-                (standing_ink(standing, theme).unwrap_or(muted), meter)
-            }
-            Ok(None) => (muted, None),
-            Err(_) => (theme.danger, None),
-        };
-        let error: Option<SharedString> = line.subscription.as_ref().err().map(|e| e.text().into());
-        h_flex()
-            .id(("usage", i))
-            .role(Role::ListItem)
-            .aria_label(SharedString::from(format!("{} {text}", format::usage_label(line))))
-            .h(px(24.))
-            .gap_2p5()
-            .text_xs()
-            .child(div().flex_shrink_0().text_color(muted).child(Icon::new(icon).size(px(13.))))
-            .child(div().flex_shrink_0().w(px(160.)).font_weight(FontWeight::MEDIUM).truncate().child(line.label.clone()))
-            .child(div().flex_1().min_w_0().children(meter))
-            .child(
-                div()
-                    .id(("usage-facts", i))
-                    .flex_shrink_0()
-                    .text_color(color)
-                    .child(text)
-                    .when_some(error, |el, error| el.tooltip(move |window, cx| Tooltip::new(error.clone()).build(window, cx))),
-            )
+}
+
+fn usage_summary(lines: &[UsageLine], open: bool, theme: &Theme) -> ObservedDiv {
+    let total = format!("{} 个流量来源", lines.len());
+    let failures = lines.iter().filter(|line| line.subscription.is_err()).count();
+    let failed = (failures > 0).then(|| format!("{failures} 个请求失败"));
+    let label = std::iter::once(total.as_str()).chain(failed.as_deref()).collect::<Vec<_>>().join("，");
+    h_flex()
+        .id("current-usage-summary")
+        .test_support()
+        .role(Role::Button)
+        .aria_label(SharedString::from(label))
+        .aria_expanded(open)
+        .h(px(28.))
+        .mx(px(-8.))
+        .px_2()
+        .gap_2p5()
+        .rounded(px(CHIP_RADIUS))
+        .text_xs()
+        .pressable(theme)
+        .cursor_pointer()
+        .hover(|s| s.bg(control_hover(theme)))
+        .active(|s| s.bg(control_press(theme)))
+        .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AppIcon::Rss).size(px(13.))))
+        .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).child(total))
+        .children(failed.map(|text| div().flex_shrink_0().text_color(theme.danger).child(text)))
+        .child(div().flex_1())
+        .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(if open { AppIcon::CaretUp } else { AppIcon::CaretDown }).size(px(12.))))
+}
+
+fn usage_row(i: usize, line: &UsageLine, wide: bool, now: i64, theme: &Theme) -> Stateful<Div> {
+    let icon = match line.origin {
+        UsageOrigin::Profile => AppIcon::Cloud,
+        UsageOrigin::Provider => AppIcon::Rss,
+    };
+    let text = format::usage_facts(line, now);
+    let subscription = line.subscription.as_ref().ok().and_then(Option::as_ref);
+    let meter = subscription.and_then(|sub| {
+        let fraction = sub.fraction()?;
+        Some(
+            div()
+                .h(px(4.))
+                .rounded_full()
+                .bg(theme.foreground.opacity(0.07))
+                .child(div().h_full().rounded_full().w(gpui_kit::relative(fraction)).bg(standing_tone(sub.standing(now)).unwrap_or(accent_color()))),
+        )
     });
-    Some(v_flex().id("current-usage").role(Role::List).aria_label("流量").px_5().pb_3p5().gap_0p5().children(rows).into_any_element())
+    let color = match subscription {
+        Some(sub) => standing_ink(sub.standing(now), theme).unwrap_or(theme.muted_foreground),
+        None if line.subscription.is_err() => theme.danger,
+        None => theme.muted_foreground,
+    };
+    let error: Option<SharedString> = line.subscription.as_ref().err().map(|e| e.text().into());
+    let name = div().font_weight(FontWeight::MEDIUM).child(middle_text(line.label.clone()));
+    h_flex()
+        .id(("usage", i))
+        .role(Role::ListItem)
+        .aria_label(SharedString::from(format!("{} {text}", format::usage_label(line))))
+        .h(px(24.))
+        .gap_2p5()
+        .text_xs()
+        .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(icon).size(px(13.))))
+        .map(|el| {
+            if wide {
+                el.child(name.flex_shrink_0().w(px(160.))).child(div().flex_1().min_w_0().children(meter))
+            } else {
+                el.child(name.flex_1().min_w_0())
+            }
+        })
+        .child(
+            div()
+                .id(("usage-facts", i))
+                .flex_shrink_0()
+                .text_color(color)
+                .child(text)
+                .when_some(error, |el, error| el.tooltip(tooltip(error))),
+        )
 }
 
 fn row_usage(lines: &[UsageLine], index: usize, theme: &Theme) -> Option<AnyElement> {
     let now = format::now_ms();
     let (line, subscription, others) = remote::usage_brief(lines)?;
-    let tooltip: SharedString = format::usage_lines(lines, now).into();
+    let usage: SharedString = format::usage_lines(lines, now).into();
     Some(
         div()
             .id(("profile-usage", index))
             .flex_shrink_0()
             .text_xs()
             .text_color(standing_ink(subscription.standing(now), theme).unwrap_or(theme.muted_foreground))
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .tooltip(tooltip(usage))
             .child(format::usage_brief(line, subscription, others, now))
             .into_any_element(),
     )
@@ -412,7 +482,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
                     div()
                         .id(("profile-unparsed", index))
                         .text_color(theme.danger)
-                        .tooltip(move |window, cx| Tooltip::new(error.clone()).build(window, cx))
+                        .tooltip(tooltip(error))
                         .child(label),
                 )
         }
@@ -425,7 +495,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
             (false, Some(_)) => ("更新失败".into(), theme.danger),
             (false, None) => (format::updated_ago(format::now_ms() - remote.last_updated), muted),
         };
-        let tooltip: SharedString = match failure {
+        let detail: SharedString = match failure {
             Some(failure) => failure.error.text().into(),
             None => format!("上次更新：{}", format::date_time(remote.last_updated)).into(),
         };
@@ -435,7 +505,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
             .text_xs()
             .text_color(color)
             .when(failure.is_some(), |el| el.font_weight(FontWeight::MEDIUM))
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .tooltip(tooltip(detail))
             .child(text)
     });
     let model_ = model.clone();
@@ -473,8 +543,8 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
                 .min_w_0()
                 .items_baseline()
                 .gap_2p5()
-                .child(div().flex_shrink_0().max_w(px(240.)).text_size(px(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(name.clone()))
-                .child(div().min_w_0().text_xs().text_color(muted).truncate().child(digest))
+                .child(div().min_w(px(ROW_NAME_MIN)).text_size(px(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(name.clone()))
+                .child(div().min_w(px(ROW_KIND_WIDTH)).text_xs().text_color(muted).truncate().child(digest))
                 .children(row_usage(&remote::usage_lines(profile, m.provider_usages.get(id)), index, theme)),
         )
         .children(status);
@@ -540,9 +610,9 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
                 .gap_1()
                 .when(!at.within, |el| el.opacity(0.).group_hover(group, |s| s.opacity(1.)))
                 .children(edit)
-                .child(content)
-                .child(menu(model, profile, "row", Some((up, down)), cx)),
+                .child(content),
         )
+        .child(menu(model, profile, "row", Some((up, down)), cx))
         .into_any_element()
 }
 

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use app_state::core::{Core, Snapshot};
 use app_state::helper::{Connection, Helper};
-use app_state::profiles::{Checked, Profiles, Settings, Source};
+use app_state::profiles::{Checked, ProfileId, Profiles, Settings, Source};
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, App, AppContext, Bounds, Entity, Point, TestAppContext, Window, WindowBounds, WindowOptions, px, size};
@@ -25,6 +25,7 @@ fn isolate() {
 
 pub struct Fixture {
     pub model: Entity<Model>,
+    pub profile: ProfileId,
     data: tempfile::TempDir,
     // GPUI's test scheduler rejects wakeups from other threads, so nothing polls this runtime.
     _runtime: tokio::runtime::Runtime,
@@ -36,7 +37,7 @@ impl Fixture {
         let data = tempfile::tempdir().unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let mut profiles = Profiles::open(data.path()).unwrap();
-        profiles.create("配置", Source::Local, &Checked::new(r#"{"outbounds":[]}"#.into()).unwrap()).unwrap();
+        let profile = profiles.create("配置", Source::Local, &Checked::new(r#"{"outbounds":[]}"#.into()).unwrap()).unwrap();
         let helper = Helper::spawn(runtime.handle(), data.path().join("absent"), None);
         let core = Core::spawn(runtime.handle(), helper.connection());
         let model = cx.update(|cx| {
@@ -45,7 +46,7 @@ impl Fixture {
             cx.set_reduce_motion(true);
             cx.new(|cx| Model::new(helper, core, profiles, runtime.handle(), None, cx))
         });
-        Self { model, data, _runtime: runtime }
+        Self { model, profile, data, _runtime: runtime }
     }
 
     pub fn stored(&self) -> Settings {
