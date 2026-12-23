@@ -120,6 +120,33 @@ pub fn compact_button(id: impl Into<ElementId>, cx: &App) -> Button {
     action_button(id, cx).xsmall().h(px(26.)).px_2()
 }
 
+pub fn web_dashboard_button(id: &'static str, theme: &Theme, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> ObservedDiv {
+    let (ink, tint) = if theme.is_dark() { (accent_ink(theme), 0.12) } else { (accent_hover(), 0.05) };
+    let fill = |opacity| accent_color().opacity(opacity);
+    h_flex()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label("Web 面板")
+        .flex_shrink_0()
+        .h(px(CONTROL_HEIGHT))
+        .pl(px(10.))
+        .pr(px(12.))
+        .gap(px(6.))
+        .rounded(px(CONTROL_RADIUS))
+        .bg(fill(tint))
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(ink)
+        .pressable(theme)
+        .cursor_pointer()
+        .hover(move |s| s.bg(fill(tint + 0.06)))
+        .active(move |s| s.bg(fill(tint + 0.12)))
+        .on_click(on_click)
+        .child(Icon::new(AppIcon::WebDashboard).size(px(16.)))
+        .child("Web 面板")
+}
+
 #[derive(Default)]
 struct Copied {
     key: Option<SharedString>,

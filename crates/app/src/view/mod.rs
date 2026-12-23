@@ -808,37 +808,13 @@ impl MainView {
         });
     }
 
-    fn page_header(&self, page: Page, m: &Model, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
+    fn page_header(&self, page: Page, m: &Model, cx: &Context<Self>) -> impl IntoElement {
         let show_dashboard = page == Page::Overview && m.web_dashboard_url().is_some();
-        let hover = if theme.is_dark() { widgets::control_hover(theme) } else { gpui_kit::black().opacity(0.05) };
-        let press = nav_press(theme);
         h_flex()
             .gap_2()
             .child(div().flex_1().min_w_0().truncate().text_size(px(22.)).font_weight(FontWeight::BOLD).child(self.title(page, m, cx)))
             .when(show_dashboard, |el| {
-                el.child(
-                    h_flex()
-                        .id("web-dashboard")
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label("Web 面板")
-                        .flex_shrink_0()
-                        .h(px(28.))
-                        .px(px(9.))
-                        .gap(px(5.))
-                        .rounded(px(widgets::CONTROL_RADIUS))
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(widgets::secondary_ink(theme))
-                        .pressable(theme)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover))
-                        .active(move |s| s.bg(press))
-                        .on_click(cx.listener(|this, _, window, cx| this.confirm_web_dashboard(window, cx)))
-                        .child(div().text_color(widgets::icon_ink(theme)).child(Icon::new(AppIcon::WebDashboard).size(px(13.5))))
-                        .child("Web 面板")
-                        .child(div().text_color(theme.muted_foreground).child(Icon::new(AppIcon::ArrowUpRight).size(px(12.)))),
-                )
+                el.child(widgets::web_dashboard_button("web-dashboard", cx.theme(), cx.listener(|this, _, window, cx| this.confirm_web_dashboard(window, cx))))
             })
     }
 
@@ -1014,7 +990,7 @@ impl Render for MainView {
             .id(page.title())
             .absolute().inset_0().gap_4()
             .track_focus(&self.page_focus)
-            .child(self.page_header(page, m, theme, cx))
+            .child(self.page_header(page, m, cx))
             .child(div().flex_1().min_h_0().when(matches!(page, Page::Connections | Page::Logs | Page::Proxies | Page::Tailscale), |el| el.pb(px(PAGE_PADDING))).child(content));
 
         h_flex()

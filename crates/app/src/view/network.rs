@@ -11,8 +11,8 @@ use super::MainView;
 use super::picker::{self, Picker, PickerItem};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    TactileSwitch, action_button, compact_button, copy, copy_button, copy_icon, Recessed, section_header, setting_card,
-    setting_row, text_input, tooltip,
+    TactileSwitch, action_button, copy, copy_button, copy_icon, Recessed, section_header, setting_card,
+    setting_row, text_input, tooltip, web_dashboard_button,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -399,15 +399,12 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
     let lan_ips = if o.api.allow_lan { m.lan_addresses() } else { Vec::new() };
     let web_dashboard = m.web_dashboard_url().map(|_| {
         let model = model.clone();
-        compact_button("api-web-dashboard", cx)
-            .icon(Icon::new(AppIcon::ExternalLink))
-            .label("Web 面板")
-            .on_click(move |_, _, cx| {
-                if let Some(url) = model.read(cx).web_dashboard_url() {
-                    cx.open_url(&url);
-                }
-            })
-            .into_any_element()
+        web_dashboard_button("api-web-dashboard", theme, move |_, _, cx| {
+            if let Some(url) = model.read(cx).web_dashboard_url() {
+                cx.open_url(&url);
+            }
+        })
+        .into_any_element()
     });
     let regenerate = {
         let model = model.clone();
