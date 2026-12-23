@@ -315,7 +315,7 @@ impl MainView {
         let connections = cx.new(|cx| ConnectionsView::new(model.clone(), session, None, window, cx));
         let logs = cx.new(|cx| LogsView::new(model.clone(), session, None, window, cx));
         let proxies = cx.new(|cx| ProxiesView::new(model.clone(), window, cx));
-        let tools = cx.new(|cx| ToolsView::new(model.clone(), session, None, window, cx));
+        let tools = cx.new(|cx| ToolsView::new(model.clone(), window, cx));
         let tailscale = cx.new(|cx| TailscaleView::new(model.clone(), tailscale_session, None, false, None, cx));
         let network_inputs = network::Inputs::new(&model, window, cx);
         let about = about::About::new(&model, window, cx);
@@ -363,10 +363,6 @@ impl MainView {
         if self.logs.read(cx).session() != session {
             let carry = self.logs.read(cx).carry();
             self.logs = cx.new(|cx| LogsView::new(model.clone(), session, Some(carry), window, cx));
-        }
-        if self.tools.read(cx).session() != session {
-            let carry = self.tools.read(cx).carry();
-            self.tools = cx.new(|cx| ToolsView::new(model.clone(), session, Some(carry), window, cx));
         }
         let page = self.tailscale.read(cx);
         if page.session() != tailscale {

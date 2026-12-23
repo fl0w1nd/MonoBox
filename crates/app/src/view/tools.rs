@@ -1,35 +1,63 @@
-use app_state::core::tools::{Nat, NetworkQuality, QUALITY_CONFIG_URL, QUALITY_RUNTIMES, QualityPhase, STUN_SERVER, Stun};
+use app_state::core::tools::{Accuracy, Nat, NetworkQuality, QUALITY_CONFIG_URL, QUALITY_RUNTIMES, QualityPhase, STUN_SERVER, Stun};
 use app_state::core::{Item, SessionId};
-use app_state::format;
+use app_state::{Error, format};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use super::Followed;
-use super::picker::{self, Picker, PickerItem};
-use super::widgets::RaisedButton as _;
+use super::drawer;
+use super::picker::{Picker, PickerItem};
+use super::widgets::{Pressable as _, RaisedButton as _};
 use super::widgets::{
-    Segmented, TactileSwitch, action_button, copy_button, delay_ink, failure, grade_color, hairline, primary_button,
-    Recessed, TILE_RADIUS, section_header, setting_card, setting_row, tag, text_input,
+    CONTROL_HEIGHT, CONTROL_RADIUS, Recessed, Segmented, TILE_RADIUS, TactileSwitch, action_button, card,
+    control_border, control_border_hover, control_hover, control_press, copy_button, delay_ink, down_color,
+    failure, grade_color, hairline, icon_well, inset_background, metric, middle_text, node_background,
+    primary_button, quiet_ink, raised_background, raised_hover, raised_shadow, secondary_ink, tabular, tag,
+    text_input, up_color,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
 
-const CONTROL_WIDTH: f32 = 256.;
-const RESULT_HEIGHT: f32 = 58.;
+const ENTRY_HEIGHT: f32 = 52.;
+const ENTRY_ICON: f32 = 30.;
+const SEPARATOR_INSET: f32 = 12. + ENTRY_ICON + 12.;
+const PICKER_GAP: f32 = 10.;
+const RUN_BUTTON_WIDTH: f32 = 104.;
 
-pub(super) struct Carry {
-    quality_url: Entity<InputState>,
-    quality_outbound: String,
-    runtime: usize,
-    serial: bool,
-    http3: bool,
-    stun_server: Entity<InputState>,
-    stun_outbound: String,
+#[derive(Clone, Copy)]
+enum Tool {
+    Quality,
+    Stun,
+}
+
+impl Tool {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Quality => "网络质量",
+            Self::Stun => "STUN",
+        }
+    }
+
+    fn icon(self) -> AppIcon {
+        match self {
+            Self::Quality => AppIcon::Gauge,
+            Self::Stun => AppIcon::ArrowsLeftRight,
+        }
+    }
+
+    fn entry(self) -> &'static str {
+        match self {
+            Self::Quality => "open-network-quality",
+            Self::Stun => "open-stun",
+        }
+    }
 }
 
 pub struct ToolsView {
@@ -47,51 +75,35 @@ pub struct ToolsView {
 }
 
 impl ToolsView {
-    pub fn new(model: Entity<Model>, session: Option<SessionId>, carry: Option<Carry>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |this, _, cx| {
+            this.follow_session(cx);
             this.drop_missing_outbounds(cx);
             cx.notify();
         })
         .detach();
-        let carry = carry.unwrap_or_else(|| Carry {
+        let session = model.read(cx).runtime.session;
+        Self {
+            model,
+            session,
             quality_url: cx.new(|cx| InputState::new(window, cx).placeholder(QUALITY_CONFIG_URL).default_value(QUALITY_CONFIG_URL)),
             quality_outbound: String::new(),
             runtime: 0,
             serial: false,
             http3: false,
+            quality: None,
             stun_server: cx.new(|cx| InputState::new(window, cx).placeholder(STUN_SERVER).default_value(STUN_SERVER)),
             stun_outbound: String::new(),
-        });
-        let mut view = Self {
-            model,
-            session,
-            quality_url: carry.quality_url,
-            quality_outbound: carry.quality_outbound,
-            runtime: carry.runtime,
-            serial: carry.serial,
-            http3: carry.http3,
-            quality: None,
-            stun_server: carry.stun_server,
-            stun_outbound: carry.stun_outbound,
             stun: None,
-        };
-        view.drop_missing_outbounds(cx);
-        view
+        }
     }
 
-    pub fn session(&self) -> Option<SessionId> {
-        self.session
-    }
-
-    pub(super) fn carry(&self) -> Carry {
-        Carry {
-            quality_url: self.quality_url.clone(),
-            quality_outbound: self.quality_outbound.clone(),
-            runtime: self.runtime,
-            serial: self.serial,
-            http3: self.http3,
-            stun_server: self.stun_server.clone(),
-            stun_outbound: self.stun_outbound.clone(),
+    fn follow_session(&mut self, cx: &mut Context<Self>) {
+        let session = self.model.read(cx).runtime.session;
+        if self.session != session {
+            self.session = session;
+            self.quality = None;
+            self.stun = None;
         }
     }
 
@@ -125,17 +137,18 @@ impl ToolsView {
         cx.notify();
     }
 
-    fn quality_card(&self, m: &Model, session: bool, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
+    fn quality(&self, width: f32, cx: &Context<Self>) -> Div {
+        let (m, theme) = (self.model.read(cx), cx.theme());
         let test = self.quality.as_ref().map(|f| f.get().clone());
         let running = test.as_ref().is_some_and(|t| t.running);
-        let button = run_button("quality-run", "网络质量", running, session, cx, |this: &mut Self, cx| {
+        let button = run_button("quality-run", Tool::Quality, running, self.session.is_some(), cx, |this: &mut Self, cx| {
             match &this.quality {
                 Some(test) if test.get().running => test.stop(),
                 _ => this.start_quality(cx),
             }
             cx.notify();
         });
-        let outbound = outbound_picker("quality-outbound", &self.quality_outbound, &m.runtime.outbounds, running, cx, |this, tag| {
+        let outbound = outbound_picker("quality-outbound", &self.quality_outbound, &m.runtime.outbounds, picker_width(width), running, cx, |this, tag| {
             this.quality_outbound = tag
         });
         let runtimes = Segmented::new(
@@ -158,59 +171,164 @@ impl ToolsView {
                 });
             })
         };
-        setting_card(theme)
-            .id("network-quality")
-            .role(Role::Group)
-            .aria_label("网络质量")
-            .child(section_header(AppIcon::Gauge, "网络质量", Some(button), theme))
-            .child(setting_row("配置地址", control(text_input(&self.quality_url, cx).aria_label("配置地址").disabled(running).font_family(theme.mono_font_family.clone()).text_xs()), theme))
-            .child(setting_row("出站", control(outbound), theme))
-            .child(setting_row("最长时间", runtimes, theme))
-            .child(setting_row("串行", switch("quality-serial", "串行", self.serial, |this, on| this.serial = on), theme))
-            .child(setting_row("HTTP/3", switch("quality-http3", "HTTP/3", self.http3, |this, on| this.http3 = on), theme))
-            .children(test.map(|t| quality_results(&t, theme)))
+        let options = option_group(theme)
+            .child(option_row("最长时间", runtimes, false, theme))
+            .child(option_row("串行", switch("quality-serial", "串行", self.serial, |this, on| this.serial = on), true, theme))
+            .child(option_row("HTTP/3", switch("quality-http3", "HTTP/3", self.http3, |this, on| this.http3 = on), true, theme));
+        v_flex()
+            .child(action_bar(outbound, button))
+            .child(quality_results(test.as_ref(), theme))
+            .child(drawer_divider(theme))
+            .child(
+                params_section(theme)
+                    .child(stacked_field("配置地址", text_input(&self.quality_url, cx).aria_label("配置地址").disabled(running).font_family(theme.mono_font_family.clone()).text_xs(), theme))
+                    .child(options),
+            )
     }
 
-    fn stun_card(&self, m: &Model, session: bool, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
+    fn stun(&self, width: f32, cx: &Context<Self>) -> Div {
+        let (m, theme) = (self.model.read(cx), cx.theme());
         let test = self.stun.as_ref().map(|f| f.get().clone());
         let running = test.as_ref().is_some_and(|t| t.running);
-        let button = run_button("stun-run", "STUN", running, session, cx, |this: &mut Self, cx| {
+        let button = run_button("stun-run", Tool::Stun, running, self.session.is_some(), cx, |this: &mut Self, cx| {
             match &this.stun {
                 Some(test) if test.get().running => test.stop(),
                 _ => this.start_stun(cx),
             }
             cx.notify();
         });
-        let outbound = outbound_picker("stun-outbound", &self.stun_outbound, &m.runtime.outbounds, running, cx, |this, tag| {
+        let outbound = outbound_picker("stun-outbound", &self.stun_outbound, &m.runtime.outbounds, picker_width(width), running, cx, |this, tag| {
             this.stun_outbound = tag
         });
-        setting_card(theme)
-            .id("stun")
-            .role(Role::Group)
-            .aria_label("STUN")
-            .child(section_header(AppIcon::ArrowsLeftRight, "STUN", Some(button), theme))
-            .child(setting_row("服务器", control(text_input(&self.stun_server, cx).aria_label("STUN 服务器").disabled(running).font_family(theme.mono_font_family.clone()).text_xs()), theme))
-            .child(setting_row("出站", control(outbound), theme))
-            .children(test.map(|t| stun_results(&t, theme, cx)))
+        v_flex()
+            .child(action_bar(outbound, button))
+            .child(stun_results(test.as_ref(), theme, cx))
+            .child(drawer_divider(theme))
+            .child(
+                params_section(theme)
+                    .child(stacked_field("服务器", text_input(&self.stun_server, cx).aria_label("STUN 服务器").disabled(running).font_family(theme.mono_font_family.clone()).text_xs(), theme)),
+            )
+    }
+
+    fn entry(&self, tool: Tool, index: usize, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
+        let tools = cx.entity();
+        let row = h_flex()
+            .id(tool.entry())
+            .test_support()
+            .role(Role::Button)
+            .aria_label(tool.title())
+            .h(px(ENTRY_HEIGHT))
+            .px_3()
+            .gap_3()
+            .rounded(px(TILE_RADIUS))
+            .pressable_row(theme)
+            .cursor_pointer()
+            .hover(|s| s.bg(control_hover(theme)))
+            .active(|s| s.bg(control_press(theme)))
+            .on_click(move |_, window, cx| {
+                let view = cx.new(|cx| ToolDrawer::new(tools.clone(), tool, cx));
+                drawer::open(tool.title(), view, window, cx);
+            })
+            .child(icon_well(tool.icon(), ENTRY_ICON, theme))
+            .child(div().flex_1().min_w_0().text_size(px(14.)).font_weight(FontWeight::MEDIUM).truncate().child(tool.title()))
+            .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AppIcon::CaretRight).size(px(14.))));
+        v_flex()
+            .when(index > 0, |el| el.child(div().h(px(1.)).ml(px(SEPARATOR_INSET)).mr_3().bg(hairline(theme))))
+            .child(row)
     }
 }
 
 impl Render for ToolsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let m = self.model.read(cx);
         let theme = cx.theme();
-        let session = self.session.is_some() && m.runtime.session == self.session;
-        v_flex().gap_4().child(self.quality_card(m, session, theme, cx)).child(self.stun_card(m, session, theme, cx))
+        card(theme)
+            .id("tools-list")
+            .role(Role::Group)
+            .aria_label("工具")
+            .p_1p5()
+            .gap_0()
+            .children([Tool::Quality, Tool::Stun].into_iter().enumerate().map(|(index, tool)| self.entry(tool, index, theme, cx)))
     }
 }
 
-fn control(element: impl IntoElement) -> Div {
-    div().w(px(CONTROL_WIDTH)).child(element)
+struct ToolDrawer {
+    tools: Entity<ToolsView>,
+    tool: Tool,
+}
+
+impl ToolDrawer {
+    fn new(tools: Entity<ToolsView>, tool: Tool, cx: &mut Context<Self>) -> Self {
+        cx.observe(&tools, |_, _, cx| cx.notify()).detach();
+        Self { tools, tool }
+    }
+}
+
+impl Render for ToolDrawer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tool = self.tool;
+        let width = drawer::content_width(window);
+        let body = self.tools.update(cx, |tools, cx| match tool {
+            Tool::Quality => tools.quality(width, cx),
+            Tool::Stun => tools.stun(width, cx),
+        });
+        div().id("tool-drawer").size_full().overflow_y_scroll().child(body.px(px(drawer::PADDING_X)).pb(px(drawer::PADDING_X)))
+    }
+}
+
+fn picker_width(content_width: f32) -> f32 {
+    (content_width - RUN_BUTTON_WIDTH - PICKER_GAP).max(200.)
+}
+
+fn action_bar(outbound: AnyElement, button: AnyElement) -> Div {
+    h_flex()
+        .pt_1()
+        .pb_4()
+        .gap(px(PICKER_GAP))
+        .child(div().flex_1().min_w_0().child(outbound))
+        .child(button)
+}
+
+fn drawer_divider(theme: &Theme) -> Div {
+    div().mx(px(-drawer::PADDING_X)).h(px(1.)).flex_shrink_0().bg(hairline(theme))
+}
+
+fn params_section(theme: &Theme) -> Div {
+    v_flex()
+        .pt_4()
+        .gap_3p5()
+        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(quiet_ink(theme)).child("参数"))
+}
+
+fn stacked_field(label: &'static str, input: impl IntoElement, theme: &Theme) -> Div {
+    v_flex()
+        .gap_1p5()
+        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(secondary_ink(theme)).child(label))
+        .child(input)
+}
+
+fn option_group(theme: &Theme) -> Div {
+    let fill = if theme.is_dark() { gpui_kit::white().opacity(0.03) } else { gpui_kit::rgb(0xf8f7fa).into() };
+    v_flex()
+        .rounded(px(TILE_RADIUS))
+        .bg(fill)
+        .border_1()
+        .border_color(hairline(theme))
+        .px_3p5()
+}
+
+fn option_row(label: &'static str, value: impl IntoElement, separated: bool, theme: &Theme) -> Div {
+    h_flex()
+        .min_h(px(44.))
+        .py_2()
+        .gap_3()
+        .when(separated, |el| el.border_t_1().border_color(hairline(theme)))
+        .child(div().flex_1().text_size(px(13.)).child(label))
+        .child(value)
 }
 
 fn run_button(
     id: &'static str,
-    name: &'static str,
+    tool: Tool,
     running: bool,
     session: bool,
     cx: &Context<ToolsView>,
@@ -219,16 +337,18 @@ fn run_button(
     let click = cx.listener(move |this, _, _, cx| toggle(this, cx));
     if running {
         action_button(id, cx)
+            .flex_shrink_0()
             .icon(Icon::new(AppIcon::Stop))
             .label("停止")
-            .accessibility_label(SharedString::from(format!("停止 {name}")))
+            .accessibility_label(SharedString::from(format!("停止 {}", tool.title())))
             .on_click(click)
             .into_any_element()
     } else {
         primary_button(id)
+            .flex_shrink_0()
             .icon(Icon::new(AppIcon::Play))
             .label("开始测试")
-            .accessibility_label(SharedString::from(format!("开始 {name}")))
+            .accessibility_label(SharedString::from(format!("开始 {}", tool.title())))
             .disabled_raised(!session)
             .on_click(click)
             .into_any_element()
@@ -243,17 +363,51 @@ fn missing_outbound(current: &str, outbounds: &[Item]) -> bool {
     !current.is_empty() && !outbounds.is_empty() && !outbounds.iter().any(|o| selectable(o) && o.tag == current)
 }
 
+fn outbound_field(label: String, open: bool, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let dark = theme.is_dark();
+    let (rest_bg, rest_border, shadow): (gpui_kit::Background, _, _) = if dark {
+        (raised_background(theme), control_border(theme), raised_shadow(theme))
+    } else {
+        (node_background(theme).into(), gpui_kit::transparent_black(), Vec::new())
+    };
+    let hover_bg: Hsla = if dark { raised_hover(theme) } else { gpui_kit::rgb(0xe5e2ea).into() };
+    let hover_border = if dark { control_border_hover(theme) } else { rest_border };
+    h_flex()
+        .id("picker-field")
+        .role(Role::ComboBox)
+        .aria_label("出站")
+        .w_full()
+        .h(px(CONTROL_HEIGHT))
+        .px_2p5()
+        .gap_2()
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(if open { theme.ring } else { rest_border })
+        .bg(rest_bg)
+        .shadow(shadow)
+        .pressable(theme)
+        .cursor_pointer()
+        .when(!open, |el| el.hover(move |s| s.bg(hover_bg).border_color(hover_border)))
+        .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AppIcon::Route).size(px(14.))))
+        .child(div().flex_shrink_0().text_xs().text_color(theme.muted_foreground).child("出站"))
+        .child(div().flex_1().min_w_0().text_size(px(13.)).font_weight(FontWeight::MEDIUM).truncate().child(label))
+        .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AppIcon::CaretUpDown).size(px(13.))))
+        .into_any_element()
+}
+
 fn outbound_picker(
     id: &'static str,
     current: &str,
     outbounds: &[Item],
+    width: f32,
     disabled: bool,
     cx: &Context<ToolsView>,
     set: fn(&mut ToolsView, String),
 ) -> AnyElement {
     let label = if current.is_empty() { "默认".to_owned() } else { current.to_owned() };
     let view = cx.entity();
-    let field = move |open, cx: &App| picker::field("出站", AppIcon::Route, label, open, cx).into_any_element();
+    let field = move |open, cx: &App| outbound_field(label, open, cx);
     Picker::new(id, field, move |value, _, cx| {
         let tag = value.to_string();
         view.update(cx, |this, cx| {
@@ -262,7 +416,7 @@ fn outbound_picker(
         })
     })
     .disabled(disabled)
-    .width(px(CONTROL_WIDTH))
+    .width(px(width))
     .selected(Some(current.to_owned()))
     .items(
         std::iter::once(PickerItem::new("").label("默认")).chain(
@@ -283,132 +437,258 @@ fn outbound_picker(
     .into_any_element()
 }
 
-fn result(label: &'static str, value: AnyElement, aside: Option<AnyElement>, pending: bool, theme: &Theme) -> Div {
-    let aside = if pending { Some(Spinner::new().color(theme.muted_foreground).with_size(px(11.)).into_any_element()) } else { aside };
+fn dash(size: f32, theme: &Theme) -> AnyElement {
     div()
-        .rounded(px(TILE_RADIUS))
-        .recessed(theme)
-        .min_w_0()
-        .h(px(RESULT_HEIGHT))
-        .px_3()
-        .py(px(9.))
-        .flex()
-        .flex_col()
-        .justify_between()
-        .child(
-            h_flex()
-                .h(px(16.))
-                .gap_1p5()
-                .child(div().flex_1().min_w_0().text_size(px(11.)).text_color(theme.muted_foreground).truncate().child(label))
-                .children(aside),
-        )
-        .child(value)
+        .text_size(px(size))
+        .line_height(px(size * 1.15))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.muted_foreground.opacity(0.55))
+        .child("—")
+        .into_any_element()
 }
 
-fn figure(text: Option<String>, theme: &Theme) -> AnyElement {
+fn hero_figure(text: Option<String>, theme: &Theme) -> AnyElement {
     match text {
-        Some(text) => super::widgets::metric(&text, 16., theme.foreground, theme).into_any_element(),
-        None => dash(theme),
+        Some(text) => metric(&text, 24., theme.foreground, theme).into_any_element(),
+        None => dash(24., theme),
     }
 }
 
-fn dash(theme: &Theme) -> AnyElement {
-    div().text_size(px(16.)).line_height(px(18.4)).font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground.opacity(0.6)).child("—").into_any_element()
+fn small_figure(text: Option<String>, theme: &Theme) -> AnyElement {
+    match text {
+        Some(text) => div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).font_features(tabular()).text_color(theme.foreground).child(text).into_any_element(),
+        None => div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground.opacity(0.55)).child("—").into_any_element(),
+    }
 }
 
-fn words(text: impl Into<SharedString>, color: Hsla) -> AnyElement {
-    div().text_size(px(13.)).line_height(px(18.4)).font_weight(FontWeight::SEMIBOLD).text_color(color).truncate().child(text.into()).into_any_element()
-}
-
-fn results(waiting: Option<&'static str>, figures: Option<Div>, error: Option<&app_state::Error>, theme: &Theme) -> Div {
-    v_flex()
-        .mt_1()
-        .pt_3()
-        .pb_2p5()
+fn waiting_bar(text: &'static str, theme: &Theme) -> Div {
+    h_flex()
+        .h(px(56.))
+        .rounded(px(TILE_RADIUS))
+        .recessed(theme)
         .gap_2()
-        .border_t_1()
-        .border_color(hairline(theme))
-        .children(waiting.map(|text| {
-            h_flex()
-                .h(px(RESULT_HEIGHT))
-                .gap_2()
-                .justify_center()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(Spinner::new().color(theme.muted_foreground).with_size(px(13.)))
-                .child(text)
-        }))
-        .children(figures)
+        .justify_center()
+        .text_sm()
+        .text_color(theme.muted_foreground)
+        .child(Spinner::new().color(theme.muted_foreground).with_size(px(13.)))
+        .child(text)
+}
+
+fn results_container(body: Div, error: Option<&Error>, theme: &Theme) -> Div {
+    v_flex()
+        .pb_4()
+        .gap_2p5()
+        .child(body)
         .children(error.map(|error| failure("测试失败", error, theme)))
 }
 
-fn quality_results(t: &NetworkQuality, theme: &Theme) -> Div {
-    let accuracy = |accuracy: Option<app_state::core::tools::Accuracy>, measured: bool| {
-        accuracy.filter(|_| measured).map(|a| tag(format!("精度{}", a.text()), grade_color(a.grade()), theme).into_any_element())
-    };
-    let positive = |n: u64, text: fn(u64) -> String| (n > 0).then(|| text(n));
-    let bitrate = |bps: u64| {
-        let (value, unit) = format::bitrate(bps);
-        format!("{value} {unit}")
-    };
-    let a = t.accuracy;
-    let figures = t.reported.then(|| {
-        div()
-            .grid()
-            .grid_cols(3)
-            .gap_2()
-            .child(result("下载", figure(positive(t.download, bitrate), theme), accuracy(a.map(|a| a.download), t.download > 0), t.measuring(QualityPhase::Download), theme))
-            .child(result("上传", figure(positive(t.upload, bitrate), theme), accuracy(a.map(|a| a.upload), t.upload > 0), t.measuring(QualityPhase::Upload), theme))
-            .child(result("空闲延迟", figure((t.idle_latency_ms > 0).then(|| format::delay(t.idle_latency_ms)), theme), None, false, theme))
-            .child(result("下载 RPM", figure(positive(t.download_rpm.into(), |n| n.to_string()), theme), accuracy(a.map(|a| a.download_rpm), t.download_rpm > 0), t.measuring(QualityPhase::Download), theme))
-            .child(result("上传 RPM", figure(positive(t.upload_rpm.into(), |n| n.to_string()), theme), accuracy(a.map(|a| a.upload_rpm), t.upload_rpm > 0), t.measuring(QualityPhase::Upload), theme))
-            .child(result("用时", figure(positive(t.elapsed_ms, |ms| format!("{:.1} s", ms as f64 / 1000.)), theme), None, false, theme))
-    });
-    let waiting = (t.running && !t.reported).then_some("正在获取配置");
-    results(waiting, figures, t.error.as_ref(), theme)
+fn bitrate(bps: u64) -> String {
+    let (value, unit) = format::bitrate(bps);
+    format!("{value} {unit}")
 }
 
-fn stun_results(t: &Stun, theme: &Theme, cx: &App) -> Div {
-    let nat = |nat: Option<Nat>| match nat {
-        Some(nat) => {
-            let color = nat.grade().map_or(theme.muted_foreground, grade_color);
-            h_flex().child(tag(nat.text(), color, theme)).into_any_element()
+fn accuracy_tag(accuracy: Option<Accuracy>, measured: bool, theme: &Theme) -> Option<AnyElement> {
+    accuracy.filter(|_| measured).map(|a| tag(format!("精度{}", a.text()), grade_color(a.grade()), theme).into_any_element())
+}
+
+fn quality_hero_tile(
+    icon: AppIcon,
+    icon_color: Hsla,
+    label: &'static str,
+    speed: Option<String>,
+    speed_accuracy: Option<AnyElement>,
+    rpm: Option<String>,
+    rpm_accuracy: Option<AnyElement>,
+    measuring: bool,
+    theme: &Theme,
+) -> Div {
+    let aside = if measuring { Some(Spinner::new().color(theme.muted_foreground).with_size(px(11.)).into_any_element()) } else { speed_accuracy };
+    let surface = if theme.is_dark() { node_background(theme) } else { inset_background(theme) };
+    v_flex()
+        .min_w_0()
+        .rounded(px(TILE_RADIUS))
+        .bg(surface)
+        .when(theme.is_dark(), |el| el.border_1().border_color(super::widgets::recessed_border(theme)))
+        .px_3p5()
+        .pt_3()
+        .pb_2p5()
+        .gap_2p5()
+        .child(
+            h_flex()
+                .h(px(18.))
+                .gap_1p5()
+                .child(div().flex_shrink_0().text_color(icon_color).child(Icon::new(icon).size(px(12.))))
+                .child(div().flex_1().min_w_0().text_xs().font_weight(FontWeight::MEDIUM).text_color(quiet_ink(theme)).truncate().child(label))
+                .children(aside),
+        )
+        .child(hero_figure(speed, theme))
+        .child(
+            h_flex()
+                .pt_2()
+                .gap_1p5()
+                .border_t_1()
+                .border_color(hairline(theme))
+                .child(div().flex_1().text_xs().text_color(theme.muted_foreground).child("RPM"))
+                .children(rpm_accuracy)
+                .child(match rpm {
+                    Some(n) => div().text_xs().font_weight(FontWeight::SEMIBOLD).font_features(tabular()).text_color(secondary_ink(theme)).child(n).into_any_element(),
+                    None => div().text_xs().text_color(theme.muted_foreground.opacity(0.55)).child("—").into_any_element(),
+                }),
+        )
+}
+
+fn quality_results(test: Option<&NetworkQuality>, theme: &Theme) -> Div {
+    let error = test.and_then(|t| t.error.as_ref());
+    if let Some(t) = test && t.running && !t.reported {
+        return results_container(waiting_bar("正在获取配置", theme), error, theme);
+    }
+    let positive = |n: u64, text: fn(u64) -> String| (n > 0).then(|| text(n));
+    let (dl, ul, dl_rpm, ul_rpm, idle, elapsed, dl_acc, ul_acc, dl_rpm_acc, ul_rpm_acc, dl_busy, ul_busy) = match test.filter(|t| t.reported) {
+        Some(t) => {
+            let a = t.accuracy;
+            (
+                positive(t.download, bitrate),
+                positive(t.upload, bitrate),
+                positive(t.download_rpm.into(), |n| n.to_string()),
+                positive(t.upload_rpm.into(), |n| n.to_string()),
+                (t.idle_latency_ms > 0).then(|| format::delay(t.idle_latency_ms)),
+                positive(t.elapsed_ms, |ms| format!("{:.1} s", ms as f64 / 1000.)),
+                accuracy_tag(a.map(|a| a.download), t.download > 0, theme),
+                accuracy_tag(a.map(|a| a.upload), t.upload > 0, theme),
+                accuracy_tag(a.map(|a| a.download_rpm), t.download_rpm > 0, theme),
+                accuracy_tag(a.map(|a| a.upload_rpm), t.upload_rpm > 0, theme),
+                t.measuring(QualityPhase::Download),
+                t.measuring(QualityPhase::Upload),
+            )
         }
-        None => dash(theme),
+        None => (None, None, None, None, None, None, None, None, None, None, false, false),
     };
-    let copy = (!t.address.is_empty()).then(|| {
-        copy_button("stun-copy-address", t.address.clone(), cx)
+    let surface = if theme.is_dark() { node_background(theme) } else { inset_background(theme) };
+    let grid = div()
+        .grid()
+        .grid_cols(2)
+        .gap_2p5()
+        .child(quality_hero_tile(AppIcon::ArrowDown, down_color(), "下载", dl, dl_acc, dl_rpm, dl_rpm_acc, dl_busy, theme))
+        .child(quality_hero_tile(AppIcon::ArrowUp, up_color(theme), "上传", ul, ul_acc, ul_rpm, ul_rpm_acc, ul_busy, theme));
+    let facts = h_flex()
+        .rounded(px(TILE_RADIUS))
+        .bg(surface)
+        .when(theme.is_dark(), |el| el.border_1().border_color(super::widgets::recessed_border(theme)))
+        .px_3p5()
+        .py_2p5()
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .pr_3p5()
+                .border_r_1()
+                .border_color(hairline(theme))
+                .justify_between()
+                .gap_2()
+                .child(div().text_xs().text_color(theme.muted_foreground).child("空闲延迟"))
+                .child(small_figure(idle, theme)),
+        )
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .pl_3p5()
+                .justify_between()
+                .gap_2()
+                .child(div().text_xs().text_color(theme.muted_foreground).child("用时"))
+                .child(small_figure(elapsed, theme)),
+        );
+    results_container(v_flex().gap_2p5().child(grid).child(facts), error, theme)
+}
+
+fn kv_row(label: &'static str, value: AnyElement, separated: bool, theme: &Theme) -> Div {
+    h_flex()
+        .min_h(px(44.))
+        .py_2()
+        .gap_3()
+        .when(separated, |el| el.border_t_1().border_color(hairline(theme)))
+        .child(div().flex_1().text_size(px(13.)).text_color(quiet_ink(theme)).child(label))
+        .child(value)
+}
+
+fn stun_results(test: Option<&Stun>, theme: &Theme, cx: &App) -> Div {
+    let error = test.and_then(|t| t.error.as_ref());
+    if let Some(t) = test && t.running && !t.reported {
+        return results_container(waiting_bar("正在绑定", theme), error, theme);
+    }
+    let nat_value = |nat: Option<Nat>, pending: bool| -> AnyElement {
+        if pending {
+            Spinner::new().color(theme.muted_foreground).with_size(px(12.)).into_any_element()
+        } else if let Some(nat) = nat {
+            let color = nat.grade().map_or(theme.muted_foreground, grade_color);
+            tag(nat.text(), color, theme).into_any_element()
+        } else {
+            small_figure(None, theme)
+        }
+    };
+    let surface = if theme.is_dark() { node_background(theme) } else { inset_background(theme) };
+    let reported = test.filter(|t| t.reported);
+    let address_text = reported.map(|t| t.address.as_str()).filter(|s| !s.is_empty());
+    let copy = address_text.map(|addr| {
+        copy_button("stun-copy-address", addr.to_owned(), cx)
             .tooltip("复制外部地址")
             .accessibility_label("复制外部地址")
             .into_any_element()
     });
-    let address = if t.address.is_empty() {
-        dash(theme)
-    } else {
-        div().text_size(px(13.)).line_height(px(18.4)).font_weight(FontWeight::SEMIBOLD).font_family(theme.mono_font_family.clone()).truncate().child(t.address.clone()).into_any_element()
+    let address_el = match address_text {
+        Some(addr) => div()
+            .text_size(px(18.))
+            .line_height(px(22.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .font_family(theme.mono_font_family.clone())
+            .text_color(theme.foreground)
+            .child(middle_text(addr.to_owned()))
+            .into_any_element(),
+        None => dash(20., theme),
     };
-    let detecting = t.running && t.nat_detectable.is_none();
-    let figures = t.reported.then(|| {
-        let grid = div()
-            .grid()
-            .grid_cols(2)
-            .gap_2()
-            .child(result("外部地址", address, copy, false, theme))
-            .child(result("延迟", figure((t.latency_ms > 0).then(|| format::delay(t.latency_ms)), theme), None, false, theme));
-        if t.nat_detectable == Some(false) {
-            grid.child(result("NAT 类型", words("服务器不支持检测", theme.muted_foreground), None, false, theme).col_span(2))
-        } else {
-            grid.child(result("NAT 映射", nat(t.mapping), None, detecting && t.mapping.is_none(), theme))
-                .child(result("NAT 过滤", nat(t.filtering), None, detecting && t.filtering.is_none(), theme))
-        }
-    });
-    let waiting = (t.running && !t.reported).then_some("正在绑定");
-    results(waiting, figures, t.error.as_ref(), theme)
+    let hero = v_flex()
+        .rounded(px(TILE_RADIUS))
+        .bg(surface)
+        .when(theme.is_dark(), |el| el.border_1().border_color(super::widgets::recessed_border(theme)))
+        .px_4()
+        .py_3p5()
+        .gap_1p5()
+        .child(
+            h_flex()
+                .h(px(20.))
+                .justify_between()
+                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child("外部地址"))
+                .children(copy),
+        )
+        .child(address_el);
+    let latency = reported.and_then(|t| (t.latency_ms > 0).then(|| format::delay(t.latency_ms)));
+    let detecting = reported.is_some_and(|t| t.running && t.nat_detectable.is_none());
+    let details = v_flex()
+        .rounded(px(TILE_RADIUS))
+        .bg(surface)
+        .when(theme.is_dark(), |el| el.border_1().border_color(super::widgets::recessed_border(theme)))
+        .px_4()
+        .child(kv_row("延迟", small_figure(latency, theme), false, theme));
+    let details = if reported.is_some_and(|t| t.nat_detectable == Some(false)) {
+        details.child(kv_row("NAT 类型", div().text_xs().text_color(theme.muted_foreground).child("服务器不支持检测").into_any_element(), true, theme))
+    } else {
+        let (mapping, filtering) = reported.map_or((None, None), |t| (t.mapping, t.filtering));
+        details
+            .child(kv_row("NAT 映射", nat_value(mapping, detecting && mapping.is_none()), true, theme))
+            .child(kv_row("NAT 过滤", nat_value(filtering, detecting && filtering.is_none()), true, theme))
+    };
+    results_container(v_flex().gap_2p5().child(hero).child(details), error, theme)
 }
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::component::WindowExt;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{Focusable, TestAppContext};
+
     use super::*;
+    use crate::view::Page;
+    use crate::view::test_ui::Ui;
 
     fn item(tag: &str, kind: &str) -> Item {
         Item { tag: tag.into(), kind: kind.into(), delay: None }
@@ -426,5 +706,39 @@ mod tests {
     #[test]
     fn nothing_missing_before_the_core_lists_outbounds() {
         assert!(!missing_outbound("a", &[]));
+    }
+
+    #[gpui_kit::test]
+    async fn closing_the_drawer_keeps_the_input_and_the_test(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        ui.show(Page::Tools, cx);
+        let tools = ui.view.read_with(cx, |view, _| view.tools.clone());
+        let open = |entry: &'static str, cx: &mut TestAppContext| {
+            ui.act(cx, |window, cx| {
+                window.render_frame(cx);
+                window.click(entry, cx);
+            });
+            ui.act(cx, |window, cx| {
+                window.render_frame(cx);
+                assert!(window.has_active_sheet(cx));
+                (window.try_find("quality-run").is_some(), window.try_find("stun-run").is_some())
+            })
+        };
+        assert_eq!(open("open-stun", cx), (false, true));
+        ui.act(cx, |window, cx| tools.read(cx).stun_server.focus_handle(cx).focus(window, cx));
+        ui.press("secondary-a", cx);
+        ui.input("stun.example.com:3478", cx);
+        tools.update(cx, |tools, cx| tools.start_stun(cx));
+        ui.act(cx, |window, cx| window.close_sheet(cx));
+        assert!(!ui.act(cx, |window, cx| window.has_active_sheet(cx)));
+
+        assert_eq!(open("open-network-quality", cx), (true, false));
+        ui.act(cx, |window, cx| window.close_sheet(cx));
+        assert_eq!(open("open-stun", cx), (false, true));
+        tools.read_with(cx, |tools, cx| {
+            assert_eq!(tools.stun_server.read(cx).value(), "stun.example.com:3478");
+            assert!(tools.stun.as_ref().is_some_and(|test| test.get().running));
+            assert!(tools.quality.is_none());
+        });
     }
 }

@@ -29,7 +29,7 @@ use view::MainView;
 
 const VARIANTS: [(&str, (f32, f32), Appearance); 3] =
     [("", (1240., 800.), Appearance::Light), ("-dark", (1240., 800.), Appearance::Dark), ("-compact", (920., 640.), Appearance::Light)];
-const OVERLAYS: [&str; 3] = ["events-entry", "open-profile-drawer", "service-card-open"];
+const OVERLAYS: [(&str, &[&str]); 2] = [("概览", &["events-entry", "open-profile-drawer", "service-card-open"]), ("工具", &["open-network-quality", "open-stun"])];
 
 pub struct Profile {
     name: &'static str,
@@ -157,16 +157,17 @@ fn main() {
                 let path = Path::new(&out).join(format!("{view}-{world_name}{variant}.png"));
                 saving.push(std::thread::spawn(move || image.save(path).expect("PNG")));
             };
-            for overlay in OVERLAYS {
-                if stage.act(|window, cx| window.try_find(overlay).is_some_and(|e| e.visible()).then(|| window.click(overlay, cx))).is_some() {
-                    shoot(&mut stage, overlay);
-                    stage.act(|window, cx| window.press("escape", cx));
-                }
-            }
             for page in stage.act(|window, _| window.within("sidebar-nav").find_all_by_role(Role::Tab)) {
                 let id = page.path().last().expect("page id").clone();
                 stage.act(|window, cx| window.click(id, cx));
-                shoot(&mut stage, page.label().expect("page name"));
+                let name = page.label().expect("page name");
+                shoot(&mut stage, name);
+                for overlay in OVERLAYS.iter().filter(|(page, _)| *page == name).flat_map(|(_, overlays)| *overlays).copied() {
+                    if stage.act(|window, cx| window.try_find(overlay).is_some_and(|e| e.visible()).then(|| window.click(overlay, cx))).is_some() {
+                        shoot(&mut stage, overlay);
+                        stage.act(|window, cx| window.press("escape", cx));
+                    }
+                }
             }
         }
     }
