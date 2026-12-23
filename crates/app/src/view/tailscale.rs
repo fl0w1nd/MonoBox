@@ -20,9 +20,9 @@ use gpui_kit::{
 use super::Followed;
 use super::picker::{self, Picker, PickerItem};
 use super::widgets::{
-    ALERT_HEIGHT, CARD_RADIUS, DIALOG_CHROME, accent_well, icon_ink, master_background, master_row, secondary_ink, Pressable, TILE_RADIUS, TabFocus, TactileSwitch, action_button, compact_button,
+    ALERT_HEIGHT, CARD_RADIUS, DIALOG_CHROME, accent_well, icon_ink, master_background, master_row, secondary_ink, middle_text, Pressable, TILE_RADIUS, TabFocus, TactileSwitch, action_button, compact_button,
     bad_color, card, centered_top, control_press, copy, copy_button, copy_icon, count_badge, danger_button, failure, focus_ring, good_color, grade_color, hairline,
-    halo_dot, measure, node_background, primary_button, quiet_button, Recessed, accent_color, accent_ink, tabular, tag, tint,
+    halo_dot, measure, node_background, primary_button, quiet_button, Recessed, accent_color, accent_ink, tabular, tag, tint, tooltip,
     untested_color,
 };
 use crate::assets::AppIcon;
@@ -993,7 +993,7 @@ impl TailscaleView {
                 this.model.update(cx, |m, _| m.close_taildrop_send(id));
                 cx.notify();
             }));
-            let lines = send.files.iter().map(|f| sent_row(send, f, theme));
+            let lines = send.files.iter().enumerate().map(|(i, f)| sent_row(send, i, f, theme));
             body = body.child(section(&format!("发送到 {} · {}", send.peer, send.files.len()), Some(close.into_any_element()), rows(lines, theme), theme));
         }
         if !inbox.receiving.is_empty() {
@@ -1028,10 +1028,10 @@ impl TailscaleView {
         let cancel = quiet_button(("taildrop-receive", index), cx)
             .xsmall()
             .tooltip("取消接收")
-            .accessibility_label("取消接收")
+            .accessibility_label(format!("取消接收 {}", file.name))
             .icon(Icon::new(AppIcon::Close))
             .on_click(move |_, _, cx| model.update(cx, |m, cx| m.cancel_taildrop_receiving(session, &tag, &sender, &name, cx)));
-        transfer(AppIcon::TrayArrowDown, &file.name, meta, theme.muted_foreground, Some(progress.unwrap_or(0.)), [cancel.into_any_element()], theme)
+        transfer(("taildrop-incoming", index), AppIcon::TrayArrowDown, &file.name, meta, theme.muted_foreground, Some(progress.unwrap_or(0.)), [cancel.into_any_element()], theme)
     }
 
     fn file_row(&self, tag: &str, index: usize, file: &InboxFile, now: i64, theme: &Theme, cx: &Context<Self>) -> Div {
@@ -1054,31 +1054,32 @@ impl TailscaleView {
                 quiet_button(("taildrop-open", index), cx)
                     .xsmall()
                     .tooltip("打开")
-                    .accessibility_label("打开")
+                    .accessibility_label(format!("打开 {}", file.name))
                     .icon(Icon::new(AppIcon::ExternalLink))
                     .on_click(cx.listener(move |this, _, _, cx| this.open_file(&open, cx)))
                     .into_any_element(),
                 quiet_button(("taildrop-save", index), cx)
                     .xsmall()
                     .tooltip("保存")
-                    .accessibility_label("保存")
+                    .accessibility_label(format!("保存 {}", file.name))
                     .icon(Icon::new(AppIcon::Save))
                     .on_click(cx.listener(move |this, _, _, cx| this.save_file(&save, cx)))
                     .into_any_element(),
                 quiet_button(("taildrop-delete", index), cx)
                     .xsmall()
                     .tooltip("删除")
-                    .accessibility_label("删除")
+                    .accessibility_label(format!("删除 {}", file.name))
                     .icon(Icon::new(AppIcon::Delete))
                     .on_click(move |_, window, cx| confirm_delete(model.clone(), session, tag.clone(), vec![delete.clone()], window, cx))
                     .into_any_element(),
             ]
         };
-        transfer(AppIcon::File, &file.name, meta, theme.muted_foreground, downloading, actions, theme)
+        transfer(("taildrop-file", index), AppIcon::File, &file.name, meta, theme.muted_foreground, downloading, actions, theme)
     }
 }
 
-fn transfer(icon: AppIcon, name: &str, meta: String, meta_color: Hsla, progress: Option<f32>, actions: impl IntoIterator<Item = AnyElement>, theme: &Theme) -> Div {
+#[allow(clippy::too_many_arguments)]
+fn transfer(id: impl Into<ElementId>, icon: AppIcon, name: &str, meta: String, meta_color: Hsla, progress: Option<f32>, actions: impl IntoIterator<Item = AnyElement>, theme: &Theme) -> Div {
     h_flex()
         .min_h(px(52.))
         .px_3()
@@ -1090,8 +1091,15 @@ fn transfer(icon: AppIcon, name: &str, meta: String, meta_color: Hsla, progress:
                 .flex_1()
                 .min_w_0()
                 .gap_0p5()
-                .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(name.to_owned()))
-                .child(div().truncate().text_size(px(11.5)).font_features(tabular()).text_color(meta_color).child(meta))
+                .child(
+                    div()
+                        .id(id)
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .tooltip(tooltip(name.to_owned()))
+                        .child(middle_text(name.to_owned())),
+                )
+                .child(div().whitespace_normal().text_size(px(11.5)).font_features(tabular()).text_color(meta_color).child(meta))
                 .children(progress.map(|fraction| {
                     div()
                         .mt_1()
@@ -1104,14 +1112,14 @@ fn transfer(icon: AppIcon, name: &str, meta: String, meta_color: Hsla, progress:
         .child(h_flex().flex_shrink_0().gap_0p5().children(actions))
 }
 
-fn sent_row(send: &OutgoingTransfer, file: &OutgoingFileProgress, theme: &Theme) -> Div {
+fn sent_row(send: &OutgoingTransfer, index: usize, file: &OutgoingFileProgress, theme: &Theme) -> Div {
     let (meta, color) = match &send.error {
         Some(error) if !file.done => (format!("发送失败：{error}"), theme.danger),
         _ if file.done => (format!("{} · 已发送", format::bytes(file.size)), theme.muted_foreground),
         _ => (format!("{} / {}", format::bytes(file.sent), format::bytes(file.size)), theme.muted_foreground),
     };
     let progress = (!send.finished && !file.done).then(|| if file.size == 0 { 0. } else { file.sent as f32 / file.size as f32 });
-    transfer(AppIcon::FileArrowUp, &file.name, meta, color, progress, std::iter::empty(), theme)
+    transfer(SharedString::from(format!("taildrop-sent-{}-{index}", send.id)), AppIcon::FileArrowUp, &file.name, meta, color, progress, std::iter::empty(), theme)
 }
 
 fn open_login_code(model: Entity<Model>, session: Option<SessionId>, tag: String, window: &mut Window, cx: &mut App) {

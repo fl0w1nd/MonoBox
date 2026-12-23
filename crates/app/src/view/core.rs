@@ -8,7 +8,7 @@ use gpui_kit::{
     px,
 };
 
-use super::widgets::{ALERT_HEIGHT, centered_top, danger_button, section_header, setting_card, setting_row};
+use super::widgets::{ALERT_HEIGHT, middle_text, centered_top, copy_button, danger_button, section_header, setting_card, setting_row, tooltip};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -59,6 +59,7 @@ fn info(m: &Model, theme: &Theme) -> impl IntoElement {
 fn work_dir(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {
     let known = m.work_dir.as_ref().and_then(|d| d.as_ref().ok());
     let path = known.map_or_else(|| installer::installed_core_dir().display().to_string(), |d| d.path.clone());
+    let copy = copy_button("copy-work-dir", path.clone(), cx).accessibility_label("复制工作目录路径").tooltip("复制路径");
     let model_ = model.clone();
     let clean = danger_button("clean-work-dir", cx)
         .icon(Icon::new(AppIcon::Delete))
@@ -79,14 +80,16 @@ fn work_dir(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App)
                 .border_color(super::widgets::hairline(theme))
                 .child(
                     div()
+                        .id("core-work-dir-path")
                         .flex_1()
                         .min_w_0()
                         .text_xs()
                         .font_family(theme.mono_font_family.clone())
                         .text_color(theme.muted_foreground)
-                        .truncate()
-                        .child(path),
+                        .tooltip(tooltip(path.clone()))
+                        .child(middle_text(path)),
                 )
+                .child(copy)
                 .child(clean),
         )
 }

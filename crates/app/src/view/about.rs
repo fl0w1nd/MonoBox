@@ -11,8 +11,8 @@ use gpui_kit::{
 
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    Segmented, TactileSwitch, action_button, card, hairline, primary_button, quiet_button, section_header, setting_card, setting_row,
-    text_input,
+    Segmented, TactileSwitch, action_button, card, copy, copy_icon, hairline, primary_button, quiet_button, section_header, setting_card, setting_row,
+    text_input, tooltip,
 };
 use super::{MainView, update_dialog};
 use crate::assets::{AppIcon, logo};
@@ -140,20 +140,28 @@ fn platform() -> &'static str {
 
 fn brand(m: &Model, theme: &Theme, cx: &App) -> impl IntoElement {
     let muted = theme.muted_foreground;
-    let fact = |label: &'static str, value: Option<String>| {
+    let core = super::core::version_text(m);
+    let versions = [("MonoBox", Some(env!("CARGO_PKG_VERSION"))), ("sing-box", core.as_deref()), ("平台", Some(platform()))]
+        .into_iter()
+        .filter_map(|(name, value)| Some(format!("{name} {}", value?)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let fact = |id: &'static str, label: &'static str, value: Option<String>| {
         v_flex()
-            .flex_1()
+            .flex_auto()
             .min_w_0()
             .items_center()
             .gap_1()
             .child(div().text_xs().text_color(muted).child(label))
             .child(
                 div()
+                    .id(id)
                     .max_w_full()
                     .truncate()
                     .text_sm()
                     .font_family(theme.mono_font_family.clone())
                     .when(value.is_none(), |el| el.text_color(muted))
+                    .when_some(value.clone(), |el, value| el.tooltip(tooltip(value)))
                     .child(value.unwrap_or_else(|| "—".into())),
             )
     };
@@ -181,21 +189,32 @@ fn brand(m: &Model, theme: &Theme, cx: &App) -> impl IntoElement {
                 .pt_4()
                 .border_t_1()
                 .border_color(hairline(theme))
-                .child(fact("版本", Some(env!("CARGO_PKG_VERSION").into())))
+                .child(fact("about-app-version", "版本", Some(env!("CARGO_PKG_VERSION").into())))
                 .child(divider())
-                .child(fact("核心", super::core::version_text(m)))
+                .child(fact("about-core-version", "核心", core.clone()))
                 .child(divider())
-                .child(fact("平台", Some(platform().into()))),
+                .child(fact("about-platform", "平台", Some(platform().into()))),
         )
         .child(
-            quiet_button("about-github", cx)
+            h_flex()
                 .absolute()
                 .top_5()
                 .right_5()
-                .accessibility_label("GitHub")
-                .icon(Icon::new(AppIcon::Github))
-                .tooltip(github_url.clone())
-                .on_click(move |_, _, cx| cx.open_url(github_url.as_str())),
+                .gap_1()
+                .child(
+                    quiet_button("about-copy-versions", cx)
+                        .accessibility_label("复制版本信息")
+                        .icon(copy_icon("about-copy-versions", cx))
+                        .tooltip("复制版本信息")
+                        .on_click(move |_, _, cx| copy("about-copy-versions", versions.clone(), cx)),
+                )
+                .child(
+                    quiet_button("about-github", cx)
+                        .accessibility_label("GitHub")
+                        .icon(Icon::new(AppIcon::Github))
+                        .tooltip(github_url.clone())
+                        .on_click(move |_, _, cx| cx.open_url(github_url.as_str())),
+                ),
         )
 }
 

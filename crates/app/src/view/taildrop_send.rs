@@ -20,8 +20,8 @@ use super::picker::{self, Picker, PickerItem};
 use super::tailscale::{device_icon, heading, note, row_icon, rows, two_lines};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    DIALOG_CHROME, TILE_RADIUS, TabFocus, accent_ink, action_button, centered_top, choice_tile, focus_ring, icon_ink, measure,
-    primary_button, tab_key, tabular,
+    DIALOG_CHROME, middle_text, TILE_RADIUS, TabFocus, accent_ink, action_button, centered_top, choice_tile, focus_ring, icon_ink, measure,
+    primary_button, tab_key, tabular, tooltip,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -125,13 +125,21 @@ impl SendDialog {
 
     fn files(&self, m: &Model, theme: &Theme) -> Div {
         let outbox = &m.taildrop_outbox;
-        let lines = outbox.files().iter().map(|file| {
+        let lines = outbox.files().iter().enumerate().map(|(index, file)| {
             h_flex()
                 .h(px(FILE_ROW))
                 .px_3()
                 .gap_2p5()
                 .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AppIcon::FileArrowUp).size(px(15.))))
-                .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).child(file.name.clone()))
+                .child(
+                    div()
+                        .id(("taildrop-send-file", index))
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(13.))
+                        .tooltip(tooltip(file.name.clone()))
+                        .child(middle_text(file.name.clone())),
+                )
                 .child(div().flex_shrink_0().text_size(px(12.)).font_features(tabular()).text_color(theme.muted_foreground).child(format::bytes(file.size)))
         });
         let shown = outbox.files().len().clamp(1, 5) as f32;
