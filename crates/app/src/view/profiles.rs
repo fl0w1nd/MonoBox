@@ -8,6 +8,7 @@ use app_state::remote::{self, UsageLine, UsageOrigin};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Theme, h_flex, v_flex};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, AppContext, BoxShadow, Context, Entity, ExternalPaths, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
@@ -451,6 +452,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
     let model_ = model.clone();
     let select = h_flex()
         .id(("profile-select", index))
+        .test_support()
         .role(Role::Button)
         .aria_label(name.clone())
         .flex_1()

@@ -2,9 +2,11 @@ use std::time::Duration;
 
 use gpui_kit::base::{Spring, spring};
 use gpui_kit::{
-    AnyElement, App, Div, Element, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, Stateful,
+    AnyElement, App, Element, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce,
     StatefulInteractiveElement, Window,
 };
+
+use super::widgets::ObservedDiv;
 
 #[derive(Default)]
 struct Press {
@@ -69,14 +71,14 @@ pub(super) fn feedback<E: InteractiveElement>(el: E, id: ElementId, enabled: boo
 
 #[derive(IntoElement)]
 pub(super) struct Surface {
-    base: Stateful<Div>,
+    base: ObservedDiv,
     enabled: bool,
     lift: bool,
     face: Box<dyn FnOnce(f32, f32) -> AnyElement>,
 }
 
 impl Surface {
-    pub fn new<E: IntoElement + 'static>(base: Stateful<Div>, enabled: bool, face: impl FnOnce(f32, f32) -> E + 'static) -> Self {
+    pub fn new<E: IntoElement + 'static>(base: ObservedDiv, enabled: bool, face: impl FnOnce(f32, f32) -> E + 'static) -> Self {
         Self { base, enabled, lift: false, face: Box::new(move |depth, lift| face(depth, lift).into_any_element()) }
     }
 

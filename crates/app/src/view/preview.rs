@@ -10,6 +10,7 @@ use app_state::profiles::{DEFAULT_ID, ProfileId};
 use gpui_kit::base::motion::{MotionReveal, Spring, spring};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Icon, Theme, h_flex, v_flex};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, Context, Div, ElementId, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement,
@@ -515,6 +516,7 @@ impl PreviewView {
                 let keys = focus.clone();
                 h_flex()
                     .id(("part", i))
+                    .test_support()
                     .track_focus(&focus[i])
                     .focus_visible(move |s| s.shadow(super::widgets::focus_ring(ring)))
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
@@ -935,6 +937,7 @@ impl PreviewView {
                 .child(tag.clone());
             match target {
                 Some(target) => chip
+                    .test_support()
                     .role(Role::Link)
                     .aria_label(tag.clone())
                     .pressable(theme)
@@ -1022,10 +1025,11 @@ fn key_label(key: String, theme: &Theme) -> Div {
     div().flex_shrink_0().px_1().rounded_sm().bg(theme.foreground.opacity(0.06)).font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground).child(key)
 }
 
-fn chip(id: impl Into<gpui_kit::ElementId>, color: Option<Hsla>, name: SharedString, count: usize, selected: bool, theme: &Theme) -> gpui_kit::Stateful<Div> {
+fn chip(id: impl Into<gpui_kit::ElementId>, color: Option<Hsla>, name: SharedString, count: usize, selected: bool, theme: &Theme) -> super::widgets::ObservedDiv {
     let accent = accent_color();
     h_flex()
         .id(id)
+        .test_support()
         .role(Role::RadioButton)
         .aria_label(name.clone())
         .aria_toggled(if selected { Toggled::True } else { Toggled::False })

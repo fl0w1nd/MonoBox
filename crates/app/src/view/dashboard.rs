@@ -13,6 +13,7 @@ use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Theme, WindowExt, h_flex, v_flex};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, Font, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle,
@@ -23,7 +24,7 @@ use super::MainView;
 use super::application_icon::ApplicationIcon;
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
-    ALERT_HEIGHT, CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, HEADING_WEIGHT, Pressable, TILE_RADIUS, TabFocus, TabStrip, TabStyle, TactileSwitch, accent_color, accent_ink, alert_fill, bad_color, bad_ink, card,
+    ALERT_HEIGHT, CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, HEADING_WEIGHT, ObservedDiv, Pressable, TILE_RADIUS, TabFocus, TabStrip, TabStyle, TactileSwitch, accent_color, accent_ink, alert_fill, bad_color, bad_ink, card,
     centered_top, control_hover, control_press, copy, copy_icon, count_badge, down_color, fair_color, flagged, focus_ink, focus_ring, good_color, hairline, heading_ink, icon_ink,
     inset_background, layer, node_background, quiet_ink, quiet_button, raised_background, raised_shadow, rate_chart, secondary_ink, tab_key, tabular, tile, tint_ink, up_color,
 };
@@ -354,6 +355,7 @@ fn mode_card(model: &Entity<Model>, session: Option<SessionId>, modes: &Modes, w
         let (key_model, list, keys) = (model.clone(), modes.list.clone(), focus.clone());
         h_flex()
             .id(("mode", i))
+            .test_support()
             .track_focus(&focus[i])
             .focus_visible(move |s| s.shadow(focus_ring(focus_ink(current, ring))))
             .on_key_down(move |event, window, cx| {
@@ -555,7 +557,7 @@ fn rate_card(
         .child(div().flex_1().min_h_0().w_full().px(px(10.)).pb(px(8.)).child(rate_chart(chart_id, label, color, history, select)))
 }
 
-fn group_row(model: &Entity<Model>, session: Option<SessionId>, i: usize, group: &Group, theme: &Theme) -> Stateful<Div> {
+fn group_row(model: &Entity<Model>, session: Option<SessionId>, i: usize, group: &Group, theme: &Theme) -> ObservedDiv {
     let muted = theme.muted_foreground;
     let (model, tag) = (model.clone(), group.tag.clone());
     let fill = node_background(theme);
@@ -566,6 +568,7 @@ fn group_row(model: &Entity<Model>, session: Option<SessionId>, i: usize, group:
     };
     h_flex()
         .id(("overview-group", i))
+        .test_support()
         .role(Role::Button)
         .aria_label(SharedString::from(format!("{} {}", group.tag, group.selected)))
         .flex_shrink_0()
@@ -732,6 +735,7 @@ fn lan_card(model: &Entity<Model>, m: &Model, running: &helper_api::proto::Overr
         let (hover, press) = (layer(fill, control_hover(theme)), layer(fill, control_press(theme)));
         div()
             .id("dashboard-copy-address")
+            .test_support()
             .role(Role::Button)
             .aria_label("复制地址")
             .flex_shrink_0()
@@ -1096,11 +1100,12 @@ fn profile_card(
     card.children(profile_failure).child(row).children(source_failure).child(body).children(footer)
 }
 
-fn refresh_button(model: &Entity<Model>, session: Option<SessionId>, provider: &Provider, theme: &Theme) -> Stateful<Div> {
+fn refresh_button(model: &Entity<Model>, session: Option<SessionId>, provider: &Provider, theme: &Theme) -> ObservedDiv {
     let hover = control_hover(theme);
     let press = control_press(theme);
     let el = div()
         .id("dashboard-provider-update")
+        .test_support()
         .role(Role::Button)
         .aria_label("更新订阅源")
         .flex_shrink_0()

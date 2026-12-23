@@ -9,6 +9,7 @@ use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, WindowExt, h_flex, v_flex};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, Context, Div, ElementId, Entity, ExternalPaths, FontWeight, Hsla,
@@ -462,6 +463,7 @@ impl TailscaleView {
             let (ring, drop_fill) = (theme.ring, tint(accent_color(), theme));
             let row = content
                 .id(("tailscale-row", index))
+                .test_support()
                 .role(Role::Tab)
                 .aria_label(label)
                 .aria_selected(picked)
@@ -883,6 +885,7 @@ impl TailscaleView {
         let (drop_fill, hover_fill) = (tint(accent, theme), super::widgets::layer(node_background(theme), super::widgets::control_hover(theme)));
         v_flex()
             .id("tailscale-drop")
+            .test_support()
             .role(Role::Button)
             .aria_label("发送文件")
             .h(px(76.))

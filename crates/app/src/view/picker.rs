@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use gpui_kit::base::Popover;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Anchor, Animation, AnimationExt, AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement,
@@ -180,6 +181,7 @@ impl RenderOnce for Picker {
                         }));
                     let row = v_flex()
                         .id(("pick", i))
+                        .test_support()
                         .role(Role::MenuItemRadio)
                         .aria_label(name)
                         .aria_selected(current)

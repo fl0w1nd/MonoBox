@@ -2,6 +2,7 @@ use app_state::events::Event;
 use app_state::format;
 use gpui_kit::base::{Popover, PopoverState};
 use gpui_kit::component::{ActiveTheme, Icon, Theme, h_flex, v_flex};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Anchor, AnyElement, App, Entity, WeakEntity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
@@ -39,6 +40,7 @@ fn trigger(unread: usize, open: bool, cx: &App) -> impl IntoElement {
     let (hover, press) = (nav_hover(theme), nav_press(theme));
     h_flex()
         .id("events-entry")
+        .test_support()
         .role(Role::Button)
         .aria_label("系统事件")
         .h(px(NAV_ROW_HEIGHT))

@@ -20,7 +20,7 @@ build() {
   cargo xwin build --manifest-path "$root/Cargo.toml" --cross-compiler clang --target "$target" ${flags[@]+"${flags[@]}"} "$@" >&2
 }
 build -p helperd
-build -p app
+if [ "$profile" = debug ]; then build -p app --features driver; else build -p app; fi
 
 rm -rf "$dir"
 mkdir -p "$dir/helper"

@@ -33,6 +33,8 @@ mod press;
 mod summary;
 mod system;
 mod tailscale;
+#[cfg(test)]
+pub(crate) mod test_ui;
 #[cfg(windows)]
 pub(crate) mod taildrop_send;
 mod tools;
@@ -53,6 +55,7 @@ use app_state::launch::Phase;
 use gpui_kit::base::{Presence, Transition};
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, Theme, ThemeToken, WindowExt, h_flex, v_flex};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, AppContext, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render,
@@ -655,6 +658,7 @@ impl MainView {
                     };
                     h_flex()
                         .id(id)
+                        .test_support()
                         .track_focus(&focus[index])
                         .focus_visible(move |s| s.shadow(widgets::focus_ring(ring)))
                         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
@@ -812,6 +816,7 @@ impl MainView {
                 el.child(
                     h_flex()
                         .id("web-dashboard")
+                        .test_support()
                         .role(Role::Button)
                         .aria_label("Web 面板")
                         .flex_shrink_0()

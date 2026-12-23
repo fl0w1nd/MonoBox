@@ -1,5 +1,6 @@
 use app_state::outline::Summary;
 use gpui_kit::component::{Icon, Theme, h_flex, v_flex};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnimationExt, AnyElement, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString, SpringAnimation,
@@ -72,6 +73,7 @@ pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<Preview
         let (number, _) = value.split_once(' ').unwrap_or((&value, ""));
         let base = v_flex()
             .id(("summary-tile", tile as usize))
+            .test_support()
             .role(Role::Button)
             .aria_label(SharedString::from(format!("{label} {number}")))
             .aria_selected(selected)

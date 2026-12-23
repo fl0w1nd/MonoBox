@@ -308,3 +308,37 @@ fn main() {
     });
     drop(runtime);
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+    use crate::view::test_ui::Fixture;
+
+    #[gpui_kit::test]
+    fn requests_share_one_main_window(cx: &mut TestAppContext) {
+        let fixture = Fixture::new(cx);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let request = |name: &'static str, cx: &mut App| {
+            let seen = seen.clone();
+            with_main_window(fixture.model.clone(), cx, move |window, _| seen.borrow_mut().push((name, window.window_handle())));
+        };
+        cx.update(|cx| ["first", "while opening"].map(|name| request(name, cx)));
+        cx.run_until_parked();
+        cx.update(|cx| request("open", cx));
+        cx.run_until_parked();
+        let window = cx.windows()[0];
+        assert_eq!(*seen.borrow(), [("first", window), ("while opening", window), ("open", window)]);
+
+        cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| request("closed", cx));
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+        assert_eq!(seen.borrow().last(), Some(&("closed", cx.windows()[0])));
+    }
+}

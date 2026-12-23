@@ -7,6 +7,7 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, WindowExt, h_flex, v_flex};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, AppContext, Context, Div, ElementId, Entity, Focusable, FontWeight, InteractiveElement, IntoElement,
@@ -79,6 +80,7 @@ pub(super) fn test_button(
     };
     let base = h_flex()
         .id(id)
+        .test_support()
         .role(Role::Button)
         .aria_label(aria)
         .flex_shrink_0()
@@ -170,6 +172,7 @@ impl ProxiesView {
 
             let row = v_flex()
                 .id(("group-tab", index))
+                .test_support()
                 .role(Role::Tab)
                 .aria_label(SharedString::from(g.tag.clone()))
                 .aria_selected(active)
@@ -433,6 +436,7 @@ fn node(model: &Entity<Model>, id: impl Into<ElementId>, runtime: &Snapshot, g: 
     let focus_width = px(2.);
     let base = v_flex()
         .id(id)
+        .test_support()
         .role(Role::RadioButton)
         .aria_label(SharedString::from(item.tag.clone()))
         .aria_selected(selected)

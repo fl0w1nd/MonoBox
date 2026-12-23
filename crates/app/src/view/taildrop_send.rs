@@ -8,6 +8,7 @@ use app_state::format;
 use app_state::taildrop_menu::VERB;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::{ActiveTheme, Icon, Theme, WindowExt, h_flex, v_flex};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, AppContext, Context, Div, Entity, FocusHandle, InteractiveElement, KeyDownEvent, IntoElement, ParentElement, Render, Role, ScrollHandle,
@@ -191,6 +192,7 @@ impl SendDialog {
         let count = peers.len();
         let row = h_flex()
             .id(("taildrop-send-device", index))
+            .test_support()
             .role(Role::RadioButton)
             .aria_label(SharedString::from(peer.name().to_owned()))
             .aria_toggled(if picked { gpui_kit::Toggled::True } else { gpui_kit::Toggled::False })

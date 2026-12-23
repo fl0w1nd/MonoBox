@@ -5,6 +5,7 @@ use app_state::core::logs::{Level, Line};
 use app_state::format;
 use app_state::launch::{Phase, READY_HOLD, Stage};
 use gpui_kit::component::{Icon, Theme, h_flex, v_flex};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, PathBuilder,
@@ -135,7 +136,7 @@ fn status_card(stage: Stage, model: &Entity<Model>, m: &Model, theme: &Theme, cx
                 .on_click(move |_, _, cx| model.update(cx, |m, cx| m.stop(cx)));
             let label = h_flex().gap(px(7.)).child(div().size(px(8.)).rounded(px(2.)).bg(theme.muted_foreground)).child("停止");
             el.child(div().w(px(1.)).h(px(22.)).bg(hairline(theme)))
-                .child(super::press::Surface::new(div().id("launch-stop-press"), true, move |depth, _| {
+                .child(super::press::Surface::new(div().id("launch-stop-press").test_support(), true, move |depth, _| {
                     stop.child(label.relative().top(px(depth)))
                 }))
         });
@@ -258,6 +259,7 @@ fn output_card(stage: Stage, lines: &[Arc<Line>], theme: &Theme, cx: &Context<Ma
     let muted = theme.muted_foreground;
     let all_logs = h_flex()
         .id("launch-logs")
+        .test_support()
         .role(Role::Button)
         .aria_label("全部日志")
         .gap_1()

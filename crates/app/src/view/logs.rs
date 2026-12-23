@@ -13,6 +13,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Theme, h_flex, v_flex};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnimationExt, AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FollowMode, FontWeight, HighlightStyle,
@@ -480,6 +481,7 @@ impl LogsView {
         let conn = self.conn.map(|id| {
             h_flex()
                 .id("log-conn")
+                .test_support()
                 .role(Role::Button)
                 .aria_label(SharedString::from(format!("取消筛选连接 {id}")))
                 .flex_shrink_0()
@@ -588,6 +590,7 @@ impl LogsView {
             let label = format!("{} {}", if level == Level::Warn { "警告" } else { "错误" }, count(n));
             h_flex()
                 .id(id)
+                .test_support()
                 .role(Role::Button)
                 .aria_label(SharedString::from(label.clone()))
                 .aria_selected(active)
@@ -680,6 +683,7 @@ impl LogsView {
         let label = if self.unseen > 0 { format!("{} 条新日志", count(self.unseen)) } else { "回到最新".into() };
         let jump = h_flex()
             .id("log-jump")
+            .test_support()
             .role(Role::Button)
             .aria_label(SharedString::from(label.clone()))
             .h(px(30.))

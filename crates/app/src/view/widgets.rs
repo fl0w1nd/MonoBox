@@ -6,11 +6,12 @@ use std::sync::Arc;
 use app_state::core::{self as core_state, Rate};
 use app_state::format;
 use gpui_kit::base::motion::spring;
-use gpui_kit::base::{Switch as BaseSwitch, SwitchThumb, SwitchTrack};
+use gpui_kit::base::{ObservedElement, Switch as BaseSwitch, SwitchThumb, SwitchTrack};
 use gpui_kit::component::chart::AreaChart;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Icon, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnimationExt, App, Background, BoxShadow, ClickEvent, ClipboardItem, Div, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Global, Hsla,
@@ -21,6 +22,7 @@ use gpui_kit::{
 
 use crate::assets::{AppIcon, flag_image, split_flag};
 
+pub type ObservedDiv = ObservedElement<Stateful<Div>>;
 
 pub fn ui_spring() -> SpringConfig {
     let frequency = std::f32::consts::TAU / 0.32;
@@ -74,6 +76,7 @@ pub fn windows_title_bar(window: &Window, cx: &App) -> impl IntoElement {
             let close = area == WindowControlArea::Close;
             h_flex()
                 .id(id)
+                .test_support()
                 .role(Role::Button)
                 .aria_label(label)
                 .w(px(46.))
@@ -332,6 +335,7 @@ impl RenderOnce for Segmented {
                 let is_selected = index == selected;
                 h_flex()
                     .id(index)
+                    .test_support()
                     .role(Role::Tab)
                     .aria_label(label.clone())
                     .aria_selected(is_selected)
@@ -494,7 +498,7 @@ impl RenderOnce for TabStrip {
                         .child(text)
                         .child(div().w(px(18.)).h(px(2.)).rounded_full().when(current, |el| el.bg(accent_color()))),
                 };
-                tab
+                tab.test_support()
                     .role(Role::Tab)
                     .aria_label(label)
                     .aria_selected(current)
@@ -1335,7 +1339,7 @@ pub fn master_background(theme: &Theme) -> Hsla {
     if theme.is_dark() { gpui_kit::white().opacity(0.02) } else { gpui_kit::rgb(0xf8f6f9).into() }
 }
 
-pub fn master_row(row: Stateful<Div>, picked: bool, height: f32, theme: &Theme) -> Stateful<Div> {
+pub fn master_row(row: ObservedDiv, picked: bool, height: f32, theme: &Theme) -> ObservedDiv {
     let (dark, black) = (theme.is_dark(), gpui_kit::black());
     if picked {
         let lifted = if dark {

@@ -3,11 +3,10 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cmd="${1:-}"
-[ -n "$cmd" ] || { echo "usage: $0 <start|status|screenshot|ax-tree|logs|stop> [--dir <dir>] ..." >&2; exit 2; }
+[ -n "$cmd" ] || { echo "usage: $0 <start|status|drive|screenshot|ax-tree|logs|stop> [--dir <dir>] ..." >&2; exit 2; }
 shift
 
 dir="$root/target/sandbox"
-profile="debug"
 no_build=0
 fresh=0
 out_path=""
@@ -24,10 +23,6 @@ while [ $# -gt 0 ]; do
             ;;
         --no-build)
             no_build=1
-            shift
-            ;;
-        debug | release)
-            profile="$1"
             shift
             ;;
         *)
@@ -50,6 +45,7 @@ esac
 helper_pid_file="$dir/helperd.pid"
 app_pid_file="$dir/app.pid"
 socket="$dir/helper.sock"
+driver="$dir/driver.sock"
 
 pid_alive() {
     [ -f "$1" ] || return 1
@@ -58,32 +54,12 @@ pid_alive() {
     [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
 }
 
-window_info() {
-    local pid="$1"
-    swift - "$pid" <<'SWIFT'
-import CoreGraphics
-import Foundation
-
-guard CommandLine.arguments.count > 1, let targetPid = Int32(CommandLine.arguments[1]) else {
-    exit(2)
-}
-let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-for w in list {
-    guard let ownerPid = w[kCGWindowOwnerPID as String] as? Int32, ownerPid == targetPid else { continue }
-    let layer = w[kCGWindowLayer as String] as? Int ?? -1
-    if layer != 0 { continue }
-    guard let wid = w[kCGWindowNumber as String] as? Int else { continue }
-    let bounds = w[kCGWindowBounds as String] as? [String: Any] ?? [:]
-    let x = Int((bounds["X"] as? Double) ?? 0)
-    let y = Int((bounds["Y"] as? Double) ?? 0)
-    let width = Int((bounds["Width"] as? Double) ?? 0)
-    let height = Int((bounds["Height"] as? Double) ?? 0)
-    if width < 100 || height < 100 { continue }
-    print("\(wid) \(x),\(y) \(width)x\(height)")
-    exit(0)
-}
-exit(1)
-SWIFT
+drive() {
+    pid_alive "$app_pid_file" || { echo "sandbox MonoBox is not running in $dir" >&2; exit 1; }
+    local replies
+    replies="$(/usr/bin/nc -U "$driver")"
+    printf '%s\n' "$replies"
+    ! grep -q '^{"ok":false' <<<"$replies"
 }
 
 dump_ax_tree() {
@@ -146,21 +122,19 @@ stop_one() {
 do_stop() {
     stop_one "$app_pid_file"
     stop_one "$helper_pid_file"
-    rm -f "$socket"
+    rm -f "$socket" "$driver"
 }
 
 do_start() {
     local singbox="${SING_BOX:-$root/.cache/bin/sing-box}"
     [ -x "$singbox" ] || { echo "missing sing-box at $singbox (set SING_BOX)" >&2; exit 1; }
 
-    local bin_dir="$root/target/$profile"
+    local bin_dir="$root/target/debug"
     local app_bin="$bin_dir/monobox"
     local helper_bin="$bin_dir/monobox-helper"
     if [ "$no_build" -eq 0 ] || [ ! -x "$app_bin" ] || [ ! -x "$helper_bin" ]; then
-        local flags=()
-        [ "$profile" = release ] && flags=(--release)
-        cargo build --manifest-path "$root/Cargo.toml" -p helperd ${flags[@]+"${flags[@]}"} >&2
-        cargo build --manifest-path "$root/Cargo.toml" -p app ${flags[@]+"${flags[@]}"} >&2
+        cargo build --manifest-path "$root/Cargo.toml" -p helperd >&2
+        cargo build --manifest-path "$root/Cargo.toml" -p app --features driver >&2
     fi
 
     do_stop
@@ -199,6 +173,7 @@ do_start() {
     MONOBOX_LOG_DIR="$dir/logs" \
     MONOBOX_HELPER_ENDPOINT="$socket" \
     MONOBOX_SANDBOX=1 \
+    GPUI_KIT_DRIVER="socket:$driver" \
     nohup "$app_bin" \
         </dev/null >"$dir/logs/app-stdout.log" 2>"$dir/logs/app-stderr.log" &
     local apid=$!
@@ -212,9 +187,10 @@ do_start() {
             do_stop
             exit 1
         fi
-        if info="$(window_info "$apid" 2>/dev/null)"; then
+        if [ -S "$driver" ] && info="$(drive <<<windows)" && [[ "$info" == *'"id"'* ]]; then
             break
         fi
+        info=""
         sleep 0.1
     done
     [ -n "$info" ] || { echo "timed out waiting for MonoBox window (pid $apid)" >&2; exit 1; }
@@ -233,29 +209,16 @@ do_status() {
         echo "helperd=stopped"
     fi
     if pid_alive "$app_pid_file"; then
-        local apid
-        apid="$(cat "$app_pid_file")"
-        local info
-        info="$(window_info "$apid" 2>/dev/null || echo 'no-window')"
-        echo "app_pid=$apid (running) window=$info"
+        echo "app_pid=$(cat "$app_pid_file") (running) window=$(drive <<<windows)"
     else
         echo "app=stopped"
     fi
 }
 
 do_screenshot() {
-    pid_alive "$app_pid_file" || { echo "sandbox MonoBox is not running in $dir" >&2; exit 1; }
-    local apid
-    apid="$(cat "$app_pid_file")"
-    local info
-    info="$(window_info "$apid")" || { echo "no visible window for pid $apid" >&2; exit 1; }
-    local wid="${info%% *}"
     local target="${out_path:-$dir/shot.png}"
     mkdir -p "$(dirname "$target")"
-    if ! screencapture -x -o -l "$wid" "$target"; then
-        echo "screencapture failed; grant Screen Recording permission in System Settings -> Privacy & Security -> Screen & System Audio Recording" >&2
-        exit 1
-    fi
+    drive <<<"screenshot \"$target\"" >&2
     echo "$target"
 }
 
@@ -275,6 +238,7 @@ do_logs() {
 case "$cmd" in
     start) do_start ;;
     status) do_status ;;
+    drive) drive ;;
     screenshot) do_screenshot ;;
     ax-tree) do_ax_tree ;;
     logs) do_logs ;;

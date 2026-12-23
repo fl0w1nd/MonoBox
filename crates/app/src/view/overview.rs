@@ -1,6 +1,7 @@
 use app_state::{format, installer};
 use app_state::helper::Connection;
 use app_state::profiles::Profile;
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::component::{Theme, h_flex, v_flex};
 use gpui_kit::{
@@ -60,6 +61,7 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
     let model = model.clone();
     let install = big_button(AppIcon::Import, label, can_install, theme)
         .id("install-helper")
+        .test_support()
         .role(Role::Button)
         .aria_label(label)
         .when(can_install, |el| el.tab_index(0).focus_visible(|s| s.shadow(focus_ring(gpui_kit::white()))).active(|s| s.bg(theme.primary_active)))
@@ -179,6 +181,7 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
         .into_any_element();
     let proxy = row(AppIcon::Globe, accent_ink(theme), "系统代理", detail, port)
         .id("local-proxy")
+        .test_support()
         .role(Role::Button)
         .aria_label("系统代理设置")
         .pressable_row(theme)

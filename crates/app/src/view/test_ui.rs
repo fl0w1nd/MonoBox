@@ -1,0 +1,85 @@
+use std::sync::Once;
+
+use app_state::core::Core;
+use app_state::helper::Helper;
+use app_state::profiles::{Checked, Profiles, Source};
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{AnyWindowHandle, App, AppContext, Bounds, Entity, Point, TestAppContext, Window, WindowBounds, WindowOptions, px, size};
+
+use super::{MainView, NAV};
+use crate::model::Model;
+
+fn isolate() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: std, Apple's libc and Win32 serialize environment access, and these variables are never written again.
+        unsafe {
+            std::env::set_var("MONOBOX_SANDBOX", "1");
+            std::env::set_var("MONOBOX_DATA_DIR", std::env::temp_dir().join("monobox-ui-tests"));
+        }
+    });
+}
+
+pub struct Fixture {
+    pub model: Entity<Model>,
+    _data: tempfile::TempDir,
+    // GPUI's test scheduler rejects wakeups from other threads, so nothing polls this runtime.
+    _runtime: tokio::runtime::Runtime,
+}
+
+impl Fixture {
+    pub fn new(cx: &mut TestAppContext) -> Self {
+        isolate();
+        let data = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let mut profiles = Profiles::open(data.path()).unwrap();
+        profiles.create("配置", Source::Local, &Checked::new(r#"{"outbounds":[]}"#.into()).unwrap()).unwrap();
+        let helper = Helper::spawn(runtime.handle(), data.path().join("absent"), None);
+        let core = Core::spawn(runtime.handle(), helper.connection());
+        let model = cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::init(cx);
+            cx.set_reduce_motion(true);
+            cx.new(|cx| Model::new(helper, core, profiles, runtime.handle(), None, cx))
+        });
+        Self { model, _data: data, _runtime: runtime }
+    }
+}
+
+pub struct Ui {
+    pub window: AnyWindowHandle,
+    pub view: Entity<MainView>,
+    _fixture: Fixture,
+}
+
+impl Ui {
+    pub async fn open(cx: &mut TestAppContext) -> Self {
+        let fixture = Fixture::new(cx);
+        let model = fixture.model.clone();
+        let bounds = Bounds { origin: Point::default(), size: size(px(1240.), px(800.)) };
+        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+        let opening = cx.update(|cx| gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainView::new(model, window, cx))));
+        let (window, view) = opening.await.unwrap();
+        Self { window, view, _fixture: fixture }
+    }
+
+    pub fn act<R>(&self, cx: &mut TestAppContext, action: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        cx.update_window(self.window, |_, window, cx| action(window, cx)).unwrap()
+    }
+}
+
+#[gpui_kit::test]
+async fn sidebar_opens_every_page(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx).await;
+    for page in NAV.iter().flat_map(|(_, pages)| pages.iter().copied()) {
+        let selected = ui.act(cx, |window, cx| {
+            window.render_frame(cx);
+            let mut sidebar = window.within("sidebar-nav");
+            sidebar.click(page.title(), cx);
+            sidebar.find(page.title()).selected()
+        });
+        cx.run_until_parked();
+        assert_eq!(selected, Some(true), "{}", page.title());
+        assert!(ui.view.read_with(cx, |view, _| view.page == page), "{}", page.title());
+    }
+}

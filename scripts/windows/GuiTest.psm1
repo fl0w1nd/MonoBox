@@ -128,6 +128,7 @@ function Start-SandboxApp {
         MONOBOX_HELPER_ENDPOINT = $pipe
         MONOBOX_INSTANCE_ID = "dev.monobox.sandbox.$tag"
         MONOBOX_SANDBOX = '1'
+        GPUI_KIT_DRIVER = 'socket:monobox-sandbox-driver'
     }
     $saved = @{}
     try {
@@ -135,7 +136,8 @@ function Start-SandboxApp {
             $saved[$k] = [Environment]::GetEnvironmentVariable($k)
             [Environment]::SetEnvironmentVariable($k, $envMap[$k])
         }
-        $p = Start-Process -FilePath (Join-Path $binDir 'monobox.exe') -WorkingDirectory $binDir -PassThru `
+        New-Item -ItemType Directory -Force $script:ShotDir | Out-Null
+        $p = Start-Process -FilePath (Join-Path $binDir 'monobox.exe') -WorkingDirectory $script:ShotDir -PassThru `
             -RedirectStandardOutput (Join-Path $logDir 'app-stdout.log') `
             -RedirectStandardError (Join-Path $logDir 'app-stderr.log')
     } finally {
