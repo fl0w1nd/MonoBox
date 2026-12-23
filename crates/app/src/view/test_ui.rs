@@ -1,8 +1,10 @@
 use std::sync::Once;
+use std::time::Duration;
 
 use app_state::core::{Core, Snapshot};
 use app_state::helper::{Connection, Helper};
 use app_state::profiles::{Checked, Profiles, Settings, Source};
+use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, App, AppContext, Bounds, Entity, Point, TestAppContext, Window, WindowBounds, WindowOptions, px, size};
 use helper_api::proto::{CoreState, Status};
@@ -86,6 +88,11 @@ impl Ui {
 
     pub fn input(&self, text: &str, cx: &mut TestAppContext) {
         self.act(cx, |window, cx| window.input(text, cx));
+    }
+
+    pub fn has_dialog(&self, cx: &mut TestAppContext) -> bool {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        self.act(cx, |window, cx| window.has_active_dialog(cx))
     }
 
     pub fn run_core(&self, runtime: Snapshot, cx: &mut TestAppContext) {

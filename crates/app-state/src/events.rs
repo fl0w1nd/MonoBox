@@ -116,6 +116,7 @@ impl Problems {
 pub struct Events {
     helper: Vec<lifecycle::events::Event>,
     local: Vec<lifecycle::events::Event>,
+    closed: Vec<Event>,
 }
 
 impl Events {
@@ -128,6 +129,10 @@ impl Events {
 
     pub fn set_local(&mut self, items: &[lifecycle::events::Event]) {
         self.local = items.to_vec();
+    }
+
+    pub fn close(&mut self, event: Event) {
+        self.closed.push(event);
     }
 
     fn all(&self) -> impl Iterator<Item = (&lifecycle::events::Event, LogSource)> {
@@ -143,6 +148,7 @@ impl Events {
     pub fn list(&self) -> Vec<Event> {
         let mut events: Vec<Event> =
             self.all().filter(|(event, _)| event.end_time_ms.is_some()).map(|(event, log_source)| Event { event: event.clone(), log_source }).collect();
+        events.retain(|event| !self.closed.contains(event));
         events.sort_by_key(|event| std::cmp::Reverse(event.end_time_ms()));
         events
     }
@@ -158,7 +164,7 @@ impl Events {
     }
 
     pub fn unread(&self, seen: i64) -> usize {
-        self.ends().filter(|&end| end > seen).count()
+        self.list().iter().filter(|event| event.end_time_ms() > seen).count()
     }
 
     pub fn latest_end_time_ms(&self) -> Option<i64> {
@@ -242,6 +248,22 @@ mod tests {
         assert_eq!(list[0].event.process_output_excerpt, None);
         assert_eq!(events.latest_end_time_ms(), Some(5_000));
         assert_eq!((events.unread(0), events.unread(3_000), events.unread(5_000)), (3, 2, 0));
+    }
+
+    #[test]
+    fn a_closed_entry_stays_out_of_the_list_when_the_records_are_sent_again() {
+        let mut events = Events::default();
+        let items = proto::Events {
+            items: vec![
+                remote(proto::EventKind::CoreExitedUnexpectedly, 1_000, Some(3_000)),
+                remote(proto::EventKind::CoreExitedUnexpectedly, 1_000, Some(4_000)),
+            ],
+        };
+        events.set_helper(Some(&items));
+        events.close(events.list()[0].clone());
+        events.set_helper(Some(&items));
+        assert_eq!(events.list().iter().map(Event::end_time_ms).collect::<Vec<_>>(), [3_000]);
+        assert_eq!((events.unread(0), events.unread(3_000), events.latest_end_time_ms()), (1, 0, Some(4_000)));
     }
 
     #[test]
