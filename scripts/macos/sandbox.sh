@@ -133,8 +133,7 @@ do_start() {
     local app_bin="$bin_dir/monobox"
     local helper_bin="$bin_dir/monobox-helper"
     if [ "$no_build" -eq 0 ] || [ ! -x "$app_bin" ] || [ ! -x "$helper_bin" ]; then
-        cargo build --manifest-path "$root/Cargo.toml" -p helperd >&2
-        cargo build --manifest-path "$root/Cargo.toml" -p app --features driver >&2
+        (cd "$root" && cargo build -p helperd && cargo build -p app --features driver) >&2
     fi
 
     do_stop
