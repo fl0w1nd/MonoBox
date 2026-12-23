@@ -1,5 +1,5 @@
 use app_state::core::Live;
-use app_state::diagnostics::{Details, Diagnosis, MonoBox, Tun};
+use app_state::diagnostics::{Details, Diagnosis, Lookup, MonoBox, Tun};
 use app_state::helper::{Health, status_line};
 use helper_api::proto::{CoreState, DnsMode, PortKind};
 
@@ -16,6 +16,10 @@ impl Model {
 
     pub fn network_details(&self, previous: Details) -> Live<Details> {
         Details::read(&self.tokio, previous, crate::DIAGNOSTICS)
+    }
+
+    pub fn look_up(&self, domain: String, server: String) -> Live<Lookup> {
+        Lookup::run(&self.tokio, domain, server, self.diagnosed_state(), crate::DIAGNOSTICS)
     }
 
     pub fn recent_core_output(&self) -> String {

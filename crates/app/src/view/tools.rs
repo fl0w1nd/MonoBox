@@ -14,6 +14,7 @@ use gpui_kit::{
 use super::Followed;
 use super::diagnostics::DiagnosticsView;
 use super::drawer;
+use super::probes::LookupView;
 use super::picker::{Picker, PickerItem};
 use super::widgets::{Pressable as _, RaisedButton as _};
 use super::widgets::{
@@ -36,16 +37,18 @@ const CORE_REQUIRED: &str = "该功能需要启动核心";
 #[derive(Clone, Copy)]
 enum Tool {
     Diagnostics,
+    Lookup,
     Quality,
     Stun,
 }
 
 impl Tool {
-    const ALL: [Self; 3] = [Self::Diagnostics, Self::Quality, Self::Stun];
+    const ALL: [Self; 4] = [Self::Diagnostics, Self::Lookup, Self::Quality, Self::Stun];
 
     fn title(self) -> &'static str {
         match self {
             Self::Diagnostics => "网络诊断",
+            Self::Lookup => "DNS 查询",
             Self::Quality => "网络质量",
             Self::Stun => "STUN",
         }
@@ -54,6 +57,7 @@ impl Tool {
     fn icon(self) -> AppIcon {
         match self {
             Self::Diagnostics => AppIcon::Stethoscope,
+            Self::Lookup => AppIcon::Globe,
             Self::Quality => AppIcon::Gauge,
             Self::Stun => AppIcon::ArrowsLeftRight,
         }
@@ -62,6 +66,7 @@ impl Tool {
     fn entry(self) -> &'static str {
         match self {
             Self::Diagnostics => "open-network-diagnostics",
+            Self::Lookup => "open-dns-lookup",
             Self::Quality => "open-network-quality",
             Self::Stun => "open-stun",
         }
@@ -72,6 +77,7 @@ pub struct ToolsView {
     model: Entity<Model>,
     session: Option<SessionId>,
     pub(super) diagnostics: Entity<DiagnosticsView>,
+    pub(super) lookup: Entity<LookupView>,
     quality_url: Entity<InputState>,
     quality_outbound: String,
     runtime: usize,
@@ -94,6 +100,7 @@ impl ToolsView {
         let session = model.read(cx).runtime.session;
         Self {
             diagnostics: cx.new(|_| DiagnosticsView::new(model.clone())),
+            lookup: cx.new(|cx| LookupView::new(model.clone(), window, cx)),
             model,
             session,
             quality_url: cx.new(|cx| InputState::new(window, cx).placeholder(QUALITY_CONFIG_URL).default_value(QUALITY_CONFIG_URL)),
@@ -286,6 +293,7 @@ impl Render for ToolDrawer {
         let width = drawer::content_width(window);
         let body = self.tools.update(cx, |tools, cx| match tool {
             Tool::Diagnostics => div().child(tools.diagnostics.clone()),
+            Tool::Lookup => div().child(tools.lookup.clone()),
             Tool::Quality => tools.quality(width, cx),
             Tool::Stun => tools.stun(width, cx),
         });
@@ -297,27 +305,27 @@ fn picker_width(content_width: f32) -> f32 {
     (content_width - RUN_BUTTON_WIDTH - PICKER_GAP).max(200.)
 }
 
-fn action_bar(outbound: AnyElement, button: AnyElement) -> Div {
+pub(super) fn action_bar(field: impl IntoElement, button: impl IntoElement) -> Div {
     h_flex()
         .pt_1()
         .pb_4()
         .gap(px(PICKER_GAP))
-        .child(div().flex_1().min_w_0().child(outbound))
+        .child(div().flex_1().min_w_0().child(field))
         .child(button)
 }
 
-fn drawer_divider(theme: &Theme) -> Div {
+pub(super) fn drawer_divider(theme: &Theme) -> Div {
     div().mx(px(-drawer::PADDING_X)).h(px(1.)).flex_shrink_0().bg(hairline(theme))
 }
 
-fn params_section(theme: &Theme) -> Div {
+pub(super) fn params_section(theme: &Theme) -> Div {
     v_flex()
         .pt_4()
         .gap_3p5()
         .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(quiet_ink(theme)).child("参数"))
 }
 
-fn stacked_field(label: &'static str, input: impl IntoElement, theme: &Theme) -> Div {
+pub(super) fn stacked_field(label: &'static str, input: impl IntoElement, theme: &Theme) -> Div {
     v_flex()
         .gap_1p5()
         .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(secondary_ink(theme)).child(label))

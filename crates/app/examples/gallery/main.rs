@@ -29,7 +29,7 @@ use view::MainView;
 
 const VARIANTS: [(&str, (f32, f32), Appearance); 3] =
     [("", (1240., 800.), Appearance::Light), ("-dark", (1240., 800.), Appearance::Dark), ("-compact", (920., 640.), Appearance::Light)];
-const OVERLAYS: [(&str, &[&str]); 2] = [("概览", &["events-entry", "open-profile-drawer", "service-card-open"]), ("工具", &["open-network-diagnostics", "open-network-quality", "open-stun"])];
+const OVERLAYS: [(&str, &[&str]); 2] = [("概览", &["events-entry", "open-profile-drawer", "service-card-open"]), ("工具", &["open-network-diagnostics", "open-dns-lookup", "open-network-quality", "open-stun"])];
 
 pub struct Profile {
     name: &'static str,

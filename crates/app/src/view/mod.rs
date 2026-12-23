@@ -21,6 +21,7 @@ pub(crate) mod fonts;
 mod logs;
 mod network;
 mod overview;
+mod probes;
 mod profile_dialogs;
 mod profile_drawer;
 mod runtime_dialog;

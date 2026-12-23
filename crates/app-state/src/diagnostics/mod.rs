@@ -12,6 +12,7 @@ mod connectivity;
 mod dns;
 mod echo;
 pub mod export;
+mod host;
 mod nameserver;
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
@@ -19,6 +20,7 @@ mod platform;
 mod sections;
 
 pub use connectivity::{Check, Checks, Outcome};
+pub use dns::{LOOKUP_DOMAIN, LOOKUP_SERVERS, Lookup};
 pub use sections::{Details, Section};
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;

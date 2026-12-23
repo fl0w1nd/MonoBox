@@ -63,6 +63,7 @@ pub struct Picker {
     items: Vec<PickerItem>,
     selected: Option<SharedString>,
     width: Pixels,
+    anchor: Anchor,
     trigger: Trigger,
     on_pick: OnPick,
     disabled: bool,
@@ -79,6 +80,7 @@ impl Picker {
             items: Vec::new(),
             selected: None,
             width: px(240.),
+            anchor: Anchor::TopLeft,
             trigger: Box::new(trigger),
             on_pick: Rc::new(on_pick),
             disabled: false,
@@ -100,6 +102,11 @@ impl Picker {
         self
     }
 
+    pub fn anchor(mut self, anchor: Anchor) -> Self {
+        self.anchor = anchor;
+        self
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -108,7 +115,7 @@ impl Picker {
 
 impl RenderOnce for Picker {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Picker { id, items, selected, width, trigger, on_pick, disabled } = self;
+        let Picker { id, items, selected, width, anchor, trigger, on_pick, disabled } = self;
         if disabled {
             return div()
                 .relative()
@@ -120,7 +127,7 @@ impl RenderOnce for Picker {
         }
         let surface_id = ElementId::from(SharedString::from(format!("{id:?}-surface")));
         Popover::new(id)
-            .anchor(Anchor::TopLeft)
+            .anchor(anchor)
             .offset(px(6.))
             .min_w_0()
             .trigger_with(move |open, _, cx| trigger(open, cx))
