@@ -4,6 +4,9 @@ version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
 
+[features]
+server = ["tonic/server"]
+
 [dependencies]
 prost.workspace = true
 thiserror.workspace = true

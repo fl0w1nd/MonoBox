@@ -10,6 +10,11 @@ path = "src/main.rs"
 
 [features]
 driver = ["gpui-kit/driver"]
+gallery = ["dep:core-client", "dep:tokio-stream", "dep:tonic"]
+
+[[example]]
+name = "gallery"
+required-features = ["gallery"]
 
 [dependencies]
 image = { version = "0.25", default-features = false }
@@ -28,6 +33,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tray-icon = "0.26"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+core-client = { path = "../core-client", features = ["server"], optional = true }
+tokio-stream = { workspace = true, features = ["net"], optional = true }
+tonic = { workspace = true, features = ["codegen", "router", "server"], optional = true }
 block2 = "0.6"
 objc2 = "0.6"
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }

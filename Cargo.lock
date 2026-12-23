@@ -332,6 +332,7 @@ version = "0.0.6"
 dependencies = [
  "app-state",
  "block2 0.6.2",
+ "core-client",
  "gpui-kit",
  "helper-api",
  "image",
@@ -347,6 +348,8 @@ dependencies = [
  "rust-embed",
  "tempfile",
  "tokio",
+ "tokio-stream",
+ "tonic",
  "tracing",
  "tracing-subscriber",
  "tray-icon",

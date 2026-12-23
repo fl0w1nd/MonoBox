@@ -1,0 +1,174 @@
+#[path = "../../src/assets.rs"]
+#[allow(dead_code)]
+mod assets;
+mod backend;
+mod fixtures;
+#[path = "../../src/model/mod.rs"]
+#[allow(dead_code)]
+mod model;
+mod system;
+#[path = "../../src/view/mod.rs"]
+#[allow(dead_code)]
+mod view;
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use app_state::core::Core;
+use app_state::helper::Helper;
+use app_state::profiles::{Appearance, Checked, Profiles, Remote, Settings, Source};
+use app_state::service_status::Service;
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{AnyWindowHandle, App, AppContext, Bounds, Entity, HeadlessAppContext, Point, Role, Window, WindowBounds, WindowOptions, px, size};
+use tokio::runtime::Runtime;
+
+use backend::{CoreState, HelperState};
+use model::Model;
+use view::MainView;
+
+const VARIANTS: [(&str, (f32, f32), Appearance); 3] =
+    [("", (1240., 800.), Appearance::Light), ("-dark", (1240., 800.), Appearance::Dark), ("-compact", (920., 640.), Appearance::Light)];
+const OVERLAYS: [&str; 3] = ["events-entry", "open-profile-drawer", "service-card-open"];
+
+pub struct Profile {
+    name: &'static str,
+    url: Option<&'static str>,
+    content: String,
+}
+
+pub struct World {
+    helper: HelperState,
+    core: CoreState,
+    profiles: Vec<Profile>,
+    settings: fn(&mut Settings),
+}
+
+pub(crate) fn main_window(cx: &App) -> Option<AnyWindowHandle> {
+    cx.windows().first().copied()
+}
+
+pub(crate) fn quit_app(_: &mut App) {}
+
+pub(crate) fn show_window(_: Entity<Model>, _: &mut App) {}
+
+struct Stage {
+    model: Entity<Model>,
+    window: AnyWindowHandle,
+    cx: HeadlessAppContext,
+    runtime: Runtime,
+    _data: tempfile::TempDir,
+}
+
+impl Stage {
+    fn open(world: World, (width, height): (f32, f32), appearance: Appearance) -> Self {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio");
+        let data = tempfile::tempdir().expect("data directory");
+        let mut profiles = Profiles::open(data.path()).expect("profiles");
+        let mut selected = None;
+        for profile in world.profiles {
+            let source = profile.url.map_or(Source::Local, |url| Source::Remote(Remote::new(url, false, 0, system::NOW)));
+            let id = profiles.create(profile.name, source, &Checked::new(profile.content).expect("content")).expect("profile");
+            let file = std::fs::File::options().append(true).open(profiles.content_path(id)).expect("profile file");
+            file.set_modified(std::time::SystemTime::now()).expect("profile time");
+            selected = selected.or(Some(id));
+        }
+        profiles
+            .update_settings(&Settings::default(), |s| {
+                s.selected_profile_id = selected;
+                s.appearance = appearance;
+                s.overrides.api.secret = "gallery-secret".into();
+                (world.settings)(s);
+            })
+            .expect("settings");
+        let mut state = world.helper;
+        state.status.profile_id = selected.map(|id| id.to_string()).unwrap_or_default();
+
+        let socket = data.path().join("helper.sock");
+        runtime.block_on(backend::serve(&socket, state, world.core));
+        let helper = Helper::spawn(runtime.handle(), socket, None);
+        let core = Core::spawn(runtime.handle(), helper.connection());
+
+        let text = gpui_kit::platform::current_platform(true).text_system();
+        let mut cx = HeadlessAppContext::with_platform(text, Arc::new(assets::AppAssets), gpui_kit::platform::current_headless_renderer);
+        // The scheduler accepts wakeups from Tokio's blocking pool only after parking has been allowed once.
+        cx.allow_parking();
+        cx.forbid_parking();
+        let model = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::component::set_locale("zh-CN");
+            view::init(cx);
+            cx.set_reduce_motion(true);
+            cx.new(|cx| Model::new(helper, core, profiles, runtime.handle(), None, cx))
+        });
+        let bounds = Bounds { origin: Point::default(), size: size(px(width), px(height)) };
+        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+        let shown = model.clone();
+        cx.update(|cx| gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainView::new(shown, window, cx)))).detach();
+        cx.run_until_parked();
+        let window = cx.update(|cx| main_window(cx)).expect("window");
+        let mut stage = Self { model, window, cx, runtime, _data: data };
+        stage.act(|window, _| window.activate_window());
+        stage
+    }
+
+    fn act<R>(&mut self, action: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        let result = self.cx.update_window(self.window, |_, window, cx| action(window, cx)).expect("window");
+        self.settle();
+        result
+    }
+
+    fn settle(&mut self) {
+        loop {
+            for _ in 0..5 {
+                self.cx.run_until_parked();
+                self.runtime.block_on(async { tokio::time::sleep(Duration::from_millis(2)).await });
+            }
+            self.cx.advance_clock(Duration::from_secs(1));
+            self.cx.update_window(self.window, |_, window, cx| window.render_frame(cx)).expect("window");
+            if !self.model.read_with(&self.cx, |m, _| Service::ALL.iter().any(|service| m.checking_service(*service))) {
+                return;
+            }
+        }
+    }
+}
+
+fn main() {
+    let out = std::env::args().nth(1).expect("usage: gallery <directory>");
+    let isolated = tempfile::tempdir().expect("data directory");
+    // SAFETY: no other thread has started.
+    unsafe {
+        std::env::set_var("TZ", "Asia/Shanghai");
+        std::env::set_var("HOME", isolated.path());
+        std::env::set_var("MONOBOX_SANDBOX", "1");
+        std::env::set_var("MONOBOX_DATA_DIR", isolated.path());
+        for name in ["HTTP_PROXY", "HTTPS_PROXY"] {
+            std::env::set_var(name, "http://127.0.0.1:9");
+        }
+        std::env::remove_var("NO_PROXY");
+    }
+    std::fs::create_dir_all(&out).expect("output directory");
+    let mut saving = Vec::new();
+    for (world_name, world) in [("stopped", fixtures::stopped as fn() -> World), ("failed", fixtures::failed), ("running", fixtures::running)] {
+        for (variant, size, appearance) in VARIANTS {
+            let mut stage = Stage::open(world(), size, appearance);
+            let mut shoot = |stage: &mut Stage, view: &str| {
+                let image = stage.cx.capture_screenshot(stage.window).expect("Metal frame");
+                let path = Path::new(&out).join(format!("{view}-{world_name}{variant}.png"));
+                saving.push(std::thread::spawn(move || image.save(path).expect("PNG")));
+            };
+            for overlay in OVERLAYS {
+                if stage.act(|window, cx| window.try_find(overlay).is_some_and(|e| e.visible()).then(|| window.click(overlay, cx))).is_some() {
+                    shoot(&mut stage, overlay);
+                    stage.act(|window, cx| window.press("escape", cx));
+                }
+            }
+            for page in stage.act(|window, _| window.within("sidebar-nav").find_all_by_role(Role::Tab)) {
+                let id = page.path().last().expect("page id").clone();
+                stage.act(|window, cx| window.click(id, cx));
+                shoot(&mut stage, page.label().expect("page name"));
+            }
+        }
+    }
+    saving.into_iter().for_each(|image| image.join().expect("PNG"));
+}
