@@ -200,9 +200,9 @@ impl Page {
 }
 
 const NAV: [(&str, &[Page]); 3] = [
-    ("活动", &[Page::Overview, Page::Connections, Page::Logs, Page::Tools]),
+    ("活动", &[Page::Overview, Page::Connections, Page::Logs]),
     ("代理", &[Page::Proxies, Page::Network, Page::Profiles]),
-    ("设置", &[Page::Core, Page::System, Page::About]),
+    ("设置", &[Page::Core, Page::System, Page::Tools, Page::About]),
 ];
 
 #[derive(Clone, PartialEq, Eq)]
