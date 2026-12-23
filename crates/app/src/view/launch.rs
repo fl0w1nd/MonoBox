@@ -150,7 +150,7 @@ fn status_card(stage: Stage, model: &Entity<Model>, m: &Model, theme: &Theme, cx
         .py(px(18.))
         .gap(px(14.))
         .when(starting, |el| el.child(sweep(stage.id)))
-        .child(badge(stage, theme))
+        .child(badge(stage, cx.reduce_motion(), theme))
         .child(title)
         .child(phases(stage.phase, theme))
         .child(controls)
@@ -171,7 +171,7 @@ fn sweep(id: u64) -> impl IntoElement {
         })
 }
 
-fn badge(stage: Stage, theme: &Theme) -> impl IntoElement {
+fn badge(stage: Stage, still: bool, theme: &Theme) -> impl IntoElement {
     let color = tone(stage.phase);
     let frame = h_flex()
         .flex_shrink_0()
@@ -183,13 +183,13 @@ fn badge(stage: Stage, theme: &Theme) -> impl IntoElement {
         .border_color(color.opacity(0.22))
         .text_color(tint_ink(color, theme));
     match stage.phase {
-        Phase::Checking | Phase::Starting => frame.child(spinner(stage)),
+        Phase::Checking | Phase::Starting => frame.child(spinner(stage, still)),
         Phase::Ready => frame.child(Icon::new(AppIcon::Check).size(px(18.))),
         Phase::Failed => frame.child(Icon::new(AppIcon::Warning).size(px(18.))),
     }
 }
 
-fn spinner(stage: Stage) -> AnyElement {
+fn spinner(stage: Stage, still: bool) -> AnyElement {
     let color = accent_color();
     div()
         .size(px(SPINNER))
@@ -200,7 +200,7 @@ fn spinner(stage: Stage) -> AnyElement {
                 if let Some(path) = arc(center, radius, 0., 360., SPINNER_RING) {
                     window.paint_path(path, color.opacity(0.2));
                 }
-                let head = stage.began.elapsed().as_secs_f32() * SPIN % 360.;
+                let head = if still { SPINNER_ARC } else { stage.began.elapsed().as_secs_f32() * SPIN % 360. };
                 if let Some(path) = arc(center, radius, head - SPINNER_ARC, SPINNER_ARC, SPINNER_RING) {
                     window.paint_path(path, color);
                 }
