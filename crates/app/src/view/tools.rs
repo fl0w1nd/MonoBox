@@ -14,7 +14,7 @@ use gpui_kit::{
 use super::Followed;
 use super::diagnostics::DiagnosticsView;
 use super::drawer;
-use super::probes::LookupView;
+use super::probes::{LookupView, PingView};
 use super::picker::{Picker, PickerItem};
 use super::widgets::{Pressable as _, RaisedButton as _};
 use super::widgets::{
@@ -38,17 +38,19 @@ const CORE_REQUIRED: &str = "该功能需要启动核心";
 enum Tool {
     Diagnostics,
     Lookup,
+    Ping,
     Quality,
     Stun,
 }
 
 impl Tool {
-    const ALL: [Self; 4] = [Self::Diagnostics, Self::Lookup, Self::Quality, Self::Stun];
+    const ALL: [Self; 5] = [Self::Diagnostics, Self::Lookup, Self::Ping, Self::Quality, Self::Stun];
 
     fn title(self) -> &'static str {
         match self {
             Self::Diagnostics => "网络诊断",
             Self::Lookup => "DNS 查询",
+            Self::Ping => "Ping",
             Self::Quality => "网络质量",
             Self::Stun => "STUN",
         }
@@ -58,6 +60,7 @@ impl Tool {
         match self {
             Self::Diagnostics => AppIcon::Stethoscope,
             Self::Lookup => AppIcon::Globe,
+            Self::Ping => AppIcon::Pulse,
             Self::Quality => AppIcon::Gauge,
             Self::Stun => AppIcon::ArrowsLeftRight,
         }
@@ -67,6 +70,7 @@ impl Tool {
         match self {
             Self::Diagnostics => "open-network-diagnostics",
             Self::Lookup => "open-dns-lookup",
+            Self::Ping => "open-ping",
             Self::Quality => "open-network-quality",
             Self::Stun => "open-stun",
         }
@@ -78,6 +82,7 @@ pub struct ToolsView {
     session: Option<SessionId>,
     pub(super) diagnostics: Entity<DiagnosticsView>,
     pub(super) lookup: Entity<LookupView>,
+    pub(super) ping: Entity<PingView>,
     quality_url: Entity<InputState>,
     quality_outbound: String,
     runtime: usize,
@@ -101,6 +106,7 @@ impl ToolsView {
         Self {
             diagnostics: cx.new(|_| DiagnosticsView::new(model.clone())),
             lookup: cx.new(|cx| LookupView::new(model.clone(), window, cx)),
+            ping: cx.new(|cx| PingView::new(model.clone(), window, cx)),
             model,
             session,
             quality_url: cx.new(|cx| InputState::new(window, cx).placeholder(QUALITY_CONFIG_URL).default_value(QUALITY_CONFIG_URL)),
@@ -162,7 +168,7 @@ impl ToolsView {
         let (m, theme) = (self.model.read(cx), cx.theme());
         let test = self.quality.as_ref().map(|f| f.get().clone());
         let running = test.as_ref().is_some_and(|t| t.running);
-        let button = run_button("quality-run", Tool::Quality, running, self.blocked(), cx, |this: &mut Self, cx| {
+        let button = run_button("quality-run", Tool::Quality.title(), running, self.blocked(), cx, |this: &mut Self, cx| {
             match &this.quality {
                 Some(test) if test.get().running => test.stop(),
                 _ => this.start_quality(cx),
@@ -211,7 +217,7 @@ impl ToolsView {
         let (m, theme) = (self.model.read(cx), cx.theme());
         let test = self.stun.as_ref().map(|f| f.get().clone());
         let running = test.as_ref().is_some_and(|t| t.running);
-        let button = run_button("stun-run", Tool::Stun, running, self.blocked(), cx, |this: &mut Self, cx| {
+        let button = run_button("stun-run", Tool::Stun.title(), running, self.blocked(), cx, |this: &mut Self, cx| {
             match &this.stun {
                 Some(test) if test.get().running => test.stop(),
                 _ => this.start_stun(cx),
@@ -294,6 +300,7 @@ impl Render for ToolDrawer {
         let body = self.tools.update(cx, |tools, cx| match tool {
             Tool::Diagnostics => div().child(tools.diagnostics.clone()),
             Tool::Lookup => div().child(tools.lookup.clone()),
+            Tool::Ping => div().child(tools.ping.clone()),
             Tool::Quality => tools.quality(width, cx),
             Tool::Stun => tools.stun(width, cx),
         });
@@ -355,13 +362,13 @@ fn option_row(label: &'static str, value: impl IntoElement, separated: bool, the
         .child(value)
 }
 
-fn run_button(
+pub(super) fn run_button<V: 'static>(
     id: &'static str,
-    tool: Tool,
+    title: &'static str,
     running: bool,
     blocked: Option<&'static str>,
-    cx: &Context<ToolsView>,
-    toggle: fn(&mut ToolsView, &mut Context<ToolsView>),
+    cx: &Context<V>,
+    toggle: fn(&mut V, &mut Context<V>),
 ) -> AnyElement {
     let click = cx.listener(move |this, _, _, cx| toggle(this, cx));
     if running {
@@ -369,7 +376,7 @@ fn run_button(
             .flex_shrink_0()
             .icon(Icon::new(AppIcon::Stop))
             .label("停止")
-            .accessibility_label(SharedString::from(format!("停止 {}", tool.title())))
+            .accessibility_label(SharedString::from(format!("停止 {title}")))
             .on_click(click)
             .into_any_element()
     } else {
@@ -377,7 +384,7 @@ fn run_button(
             .flex_shrink_0()
             .icon(Icon::new(AppIcon::Play))
             .label("开始测试")
-            .accessibility_label(SharedString::from(format!("开始 {}", tool.title())))
+            .accessibility_label(SharedString::from(format!("开始 {title}")))
             .disabled_raised(blocked.is_some())
             .when_some(blocked, |el, reason| el.tooltip(reason))
             .on_click(click)

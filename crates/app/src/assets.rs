@@ -52,6 +52,7 @@ app_icons! {
     Key => "key",
     Copy => "copy",
     Stethoscope => "stethoscope",
+    Pulse => "pulse",
     CaretUpDown => "caret-up-down",
     CaretRight => "caret-right",
     CaretDown => "caret-down",

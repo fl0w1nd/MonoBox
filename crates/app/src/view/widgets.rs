@@ -1341,6 +1341,24 @@ pub fn metric(text: &str, size: f32, color: Hsla, theme: &Theme) -> Div {
         })
 }
 
+pub struct LatencyBar {
+    pub delay: Option<f64>,
+    pub color: Hsla,
+}
+
+pub fn latency_bars(slots: impl Iterator<Item = Option<LatencyBar>>) -> Div {
+    let slots: Vec<_> = slots.collect();
+    let peak = slots.iter().flatten().filter_map(|bar| bar.delay).fold(f64::MIN_POSITIVE, f64::max);
+    h_flex().h(px(44.)).items_end().gap(px(2.)).children(slots.into_iter().map(move |slot| {
+        div().flex_1().when_some(slot, |el, LatencyBar { delay, color }| {
+            el.min_h(px(2.))
+                .h(gpui_kit::relative(delay.map_or(1., |delay| (delay / peak) as f32)))
+                .rounded_t(px(2.))
+                .bg(color.opacity(if delay.is_some() { 0.85 } else { 0.3 }))
+        })
+    }))
+}
+
 pub fn halo_dot(color: Hsla) -> Div {
     div()
         .flex_shrink_0()

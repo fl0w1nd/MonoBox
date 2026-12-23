@@ -21,7 +21,7 @@ use super::Followed;
 use super::picker::{self, Picker, PickerItem};
 use super::widgets::{
     ALERT_HEIGHT, CARD_RADIUS, DIALOG_CHROME, accent_well, icon_ink, master_background, master_row, secondary_ink, middle_text, Pressable, TILE_RADIUS, TabFocus, TactileSwitch, action_button, compact_button,
-    bad_color, card, centered_top, control_press, copy, copy_button, copy_icon, count_badge, danger_button, failure, focus_ring, good_color, grade_color, hairline,
+    bad_color, card, centered_top, control_press, copy, copy_button, copy_icon, count_badge, danger_button, failure, focus_ring, good_color, grade_color, hairline, latency_bars, LatencyBar,
     halo_dot, measure, node_background, primary_button, quiet_button, Recessed, accent_color, accent_ink, tabular, tag, tint, tooltip,
     untested_color,
 };
@@ -911,22 +911,10 @@ impl TailscaleView {
 }
 
 fn ping_bars(ping: &Ping, theme: &Theme) -> impl IntoElement {
-    let peak = ping.replies.iter().map(|r| r.latency_ms).fold(1., f64::max);
-    let padding = PING_HISTORY.saturating_sub(ping.replies.len());
-    h_flex()
-        .h(px(44.))
-        .items_end()
-        .gap(px(2.))
-        .children((0..padding).map(|_| div().flex_1()))
-        .children(ping.replies.iter().map(move |r| {
-            let color = if matches!(r.path, Route::Direct { .. }) { good_color() } else { accent_ink(theme) };
-            div()
-                .flex_1()
-                .min_h(px(2.))
-                .h(gpui_kit::relative((r.latency_ms / peak) as f32))
-                .rounded_t(px(2.))
-                .bg(color.opacity(0.85))
-        }))
+    let ink = |route: &Route| if matches!(route, Route::Direct { .. }) { good_color() } else { accent_ink(theme) };
+    let empty = PING_HISTORY.saturating_sub(ping.replies.len());
+    let bars = ping.replies.iter().map(|reply| Some(LatencyBar { delay: Some(reply.latency_ms), color: ink(&reply.path) }));
+    latency_bars(std::iter::repeat_with(|| None).take(empty).chain(bars))
 }
 
 fn confirm_logout(model: Entity<Model>, session: Option<SessionId>, tag: String, network: String, window: &mut Window, cx: &mut App) {

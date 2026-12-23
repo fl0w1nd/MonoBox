@@ -14,6 +14,7 @@ mod echo;
 pub mod export;
 mod host;
 mod nameserver;
+mod ping;
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
 mod platform;
@@ -21,6 +22,7 @@ mod sections;
 
 pub use connectivity::{Check, Checks, Outcome};
 pub use dns::{LOOKUP_DOMAIN, LOOKUP_SERVERS, Lookup};
+pub use ping::{PING_COUNT, PING_TARGET, Ping};
 pub use sections::{Details, Section};
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
@@ -167,7 +169,6 @@ impl System {
 }
 
 impl Uplink {
-    #[cfg(windows)]
     fn address(&self, ipv4: bool) -> std::io::Result<IpAddr> {
         let address = if ipv4 { self.ipv4.map(IpAddr::V4) } else { self.ipv6.map(IpAddr::V6) };
         address.ok_or_else(|| std::io::ErrorKind::AddrNotAvailable.into())

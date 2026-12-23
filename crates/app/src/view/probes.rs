@@ -1,4 +1,4 @@
-use app_state::diagnostics::{LOOKUP_DOMAIN, LOOKUP_SERVERS, Lookup};
+use app_state::diagnostics::{LOOKUP_DOMAIN, LOOKUP_SERVERS, Lookup, PING_COUNT, PING_TARGET, Ping};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -8,10 +8,10 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 
-use super::diagnostics::rows;
+use super::diagnostics::{FIGURE_NARROW, FIGURE_WIDE, NARROW, figure, figure_ink, rows};
 use super::picker::{Picker, PickerItem};
-use super::tools::{RUN_BUTTON_WIDTH, action_bar, drawer_divider, params_section, stacked_field};
-use super::widgets::{Pressable as _, control_hover, failure, primary_button, text_input};
+use super::tools::{RUN_BUTTON_WIDTH, action_bar, drawer_divider, group, params_section, run_button, stacked_field};
+use super::widgets::{LatencyBar, Pressable as _, bad_color, control_hover, failure, good_color, latency_bars, primary_button, text_input};
 use super::{Followed, drawer};
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -117,6 +117,71 @@ impl Render for LookupView {
     }
 }
 
+pub struct PingView {
+    model: Entity<Model>,
+    target: Entity<InputState>,
+    ping: Option<Followed<Ping>>,
+    _submit: Subscription,
+}
+
+impl PingView {
+    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let target = field(PING_TARGET, window, cx);
+        let submit = cx.subscribe(&target, |this, _, event: &InputEvent, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.start(cx);
+            }
+        });
+        Self { model, target, ping: None, _submit: submit }
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) {
+        let target = text_or(&self.target, PING_TARGET, cx);
+        let live = self.model.read(cx).ping_host(target);
+        self.ping = Some(Followed::new(live, cx));
+        cx.notify();
+    }
+
+    fn toggle(&mut self, cx: &mut Context<Self>) {
+        match &self.ping {
+            Some(ping) if ping.get().running => ping.stop(),
+            _ => self.start(cx),
+        }
+        cx.notify();
+    }
+}
+
+impl Render for PingView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let ping = self.ping.as_ref().map(|live| live.get().clone()).unwrap_or_default();
+        let button = run_button("ping-run", "Ping", ping.running, None, cx, Self::toggle);
+        let target = text_input(&self.target, cx).aria_label("目标").disabled(ping.running).font_family(theme.mono_font_family.clone()).text_xs();
+        let size = if drawer::content_width(window) < NARROW { FIGURE_NARROW } else { FIGURE_WIDE };
+        let figures = ping.figures().into_iter().enumerate().map(|(index, row)| {
+            let ink = figure_ink(row.grade, row.value != "—", theme);
+            figure(row.label.into(), index > 0, size, theme, |value| value.text_color(ink).child(row.value))
+        });
+        let bars = ping.replies.iter().map(|reply| {
+            let delay = reply.delay().map(|delay| delay.as_secs_f64());
+            Some(LatencyBar { delay, color: if delay.is_some() { good_color() } else { bad_color() } })
+        });
+        let slots = bars.chain(std::iter::repeat_with(|| None)).take(PING_COUNT);
+        v_flex()
+            .id("ping")
+            .child(action_bar(target, button))
+            .child(match &ping.error {
+                Some(error) => failure("Ping 失败", error, theme).into_any_element(),
+                None => v_flex()
+                    .gap_2p5()
+                    .child(group(theme).py_2p5().child(h_flex().children(figures)))
+                    .child(rows("ping", &ping.rows(), false, window, cx))
+                    .when(!ping.replies.is_empty(), |el| el.child(group(theme).px_3p5().py_3().child(latency_bars(slots))))
+                    .into_any_element(),
+            })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gpui_kit::component::WindowExt;
@@ -185,5 +250,20 @@ mod tests {
         }
         ui.press("escape", cx);
         assert!(!ui.act(cx, |window, cx| window.has_active_sheet(cx)));
+    }
+
+    #[gpui_kit::test]
+    async fn a_ping_goes_on_after_the_drawer_closes_until_it_is_stopped(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        open(&ui, "open-ping", cx);
+        let view = ui.view.read_with(cx, |view, cx| view.tools.read(cx).ping.clone());
+        let running = |cx: &mut TestAppContext| view.read_with(cx, |view, _| view.ping.as_ref().is_some_and(|live| live.get().running));
+        ui.act(cx, |window, cx| window.click("ping-run", cx));
+        assert!(running(cx));
+        ui.act(cx, |window, cx| window.close_sheet(cx));
+        assert!(running(cx));
+        open(&ui, "open-ping", cx);
+        ui.act(cx, |window, cx| window.click("ping-run", cx));
+        assert!(!running(cx));
     }
 }
