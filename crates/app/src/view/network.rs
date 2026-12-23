@@ -1,10 +1,9 @@
 use app_state::profiles::{self, DnsMode, Family, Overrides};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Role,
+    AnyElement, App, AppContext, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Role,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
@@ -13,13 +12,15 @@ use super::picker::{self, Picker, PickerItem};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
     TactileSwitch, action_button, compact_button, copy, copy_button, copy_icon, Recessed, section_header, setting_card,
-    setting_row, text_input,
+    setting_row, text_input, tooltip,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
 
 const CONTROL_WIDTH: f32 = 256.;
 const LOCKED: &str = "核心运行时无法修改";
+const DEFAULT: &str = "默认";
+const UNSET: &str = "不设置";
 
 pub fn network(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &App) -> AnyElement {
     v_flex()
@@ -30,174 +31,228 @@ pub fn network(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme,
         .into_any_element()
 }
 
-type Read = fn(&Model) -> String;
-
-pub struct Inputs {
-    proxy_port: Entity<InputState>,
-    api_port: Entity<InputState>,
-    api_secret: Entity<InputState>,
-    api_origin: Entity<InputState>,
-    api_web_dashboard_url: Entity<InputState>,
-    tun_ipv4: Entity<InputState>,
-    tun_ipv6: Entity<InputState>,
-    tun_exclude: Entity<InputState>,
-    follows: Vec<(Entity<InputState>, Read)>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Field {
+    ProxyPort,
+    ApiPort,
+    ApiSecret,
+    ApiOrigin,
+    WebDashboardUrl,
+    TunIpv4,
+    TunIpv6,
+    TunExclude,
 }
+
+const FIELDS: [Field; 8] = [
+    Field::ProxyPort,
+    Field::ApiPort,
+    Field::ApiSecret,
+    Field::ApiOrigin,
+    Field::WebDashboardUrl,
+    Field::TunIpv4,
+    Field::TunIpv6,
+    Field::TunExclude,
+];
+
+impl Field {
+    fn placeholder(self) -> &'static str {
+        match self {
+            Field::ProxyPort => "例如：7890",
+            Field::ApiPort => "例如：9090",
+            Field::ApiSecret => "",
+            Field::ApiOrigin => "例如：https://example.com",
+            Field::WebDashboardUrl => DEFAULT,
+            Field::TunIpv4 => "例如：172.19.0.1/30",
+            Field::TunIpv6 => "例如：fdfe:dcba:9876::1/126",
+            Field::TunExclude => "例如：192.168.0.0/16, 10.0.0.0/8",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Field::ProxyPort => "系统代理端口",
+            Field::ApiPort => "API 端口",
+            Field::ApiSecret => "密钥",
+            Field::ApiOrigin => "允许的来源",
+            Field::WebDashboardUrl => "API Web 面板下载地址",
+            Field::TunIpv4 => "IPv4 地址",
+            Field::TunIpv6 => "IPv6 地址",
+            Field::TunExclude => "排除网段",
+        }
+    }
+
+    fn accepts(self, text: &str) -> bool {
+        match self {
+            Field::ProxyPort | Field::ApiPort => text.chars().all(|c| c.is_ascii_digit()),
+            Field::ApiSecret => profiles::is_api_secret(text),
+            _ => true,
+        }
+    }
+
+    fn saved(self, m: &Model) -> String {
+        let o = m.overrides();
+        let tun_address = |family| profiles::tun_address(&o.tun, family).unwrap_or_default().to_owned();
+        match self {
+            Field::ProxyPort => m.preferred_proxy_port().to_string(),
+            Field::ApiPort => m.preferred_api_port().to_string(),
+            Field::ApiSecret => o.api.secret.clone(),
+            Field::ApiOrigin => o.api.allow_origin.join(", "),
+            Field::WebDashboardUrl => o.api.web_dashboard_url.clone(),
+            Field::TunIpv4 => tun_address(Family::V4),
+            Field::TunIpv6 => tun_address(Family::V6),
+            Field::TunExclude => o.tun.route_exclude_address.join(", "),
+        }
+    }
+
+    fn apply(self, text: &str, o: &mut Overrides) -> Result<(), &'static str> {
+        let text = text.trim();
+        let port = || text.parse::<u16>().ok().filter(|&p| p != 0).ok_or("端口范围 1–65535");
+        let list = || text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+        let mut tun_address = |family, invalid| {
+            if profiles::set_tun_address(&mut o.tun, family, text) {
+                Ok(())
+            } else {
+                Err(if text.is_empty() { "IPv4 与 IPv6 地址至少保留一个" } else { invalid })
+            }
+        };
+        match self {
+            Field::ProxyPort => o.proxy_port = port()?,
+            Field::ApiPort => o.api.port = port()?,
+            Field::ApiSecret if text.is_empty() => return Err("密钥不能为空"),
+            Field::ApiSecret => o.api.secret = text.to_owned(),
+            Field::ApiOrigin => o.api.allow_origin = list(),
+            Field::WebDashboardUrl if !profiles::is_web_dashboard_url(text) => return Err("地址格式无效"),
+            Field::WebDashboardUrl => o.api.web_dashboard_url = text.to_owned(),
+            Field::TunIpv4 => tun_address(Family::V4, "IPv4 地址格式无效")?,
+            Field::TunIpv6 => tun_address(Family::V6, "IPv6 地址格式无效")?,
+            Field::TunExclude => {
+                let prefixes = list();
+                if !prefixes.iter().all(|p| profiles::is_prefix(p)) {
+                    return Err("网段格式无效");
+                }
+                o.tun.route_exclude_address = prefixes;
+            }
+        }
+        Ok(())
+    }
+
+    fn rejection(self, reason: &str, saved: &str) -> String {
+        match self {
+            Field::ApiSecret => reason.to_owned(),
+            Field::WebDashboardUrl if saved.is_empty() => format!("{reason}，当前使用默认地址"),
+            _ if saved.is_empty() => format!("{reason}，当前未设置"),
+            _ => format!("{reason}，已保存 {saved}"),
+        }
+    }
+}
+
+struct Draft {
+    saved: String,
+    rejected: Option<&'static str>,
+}
+
+struct Entry {
+    state: Entity<InputState>,
+    draft: Option<Draft>,
+}
+
+pub struct Inputs([Entry; FIELDS.len()]);
 
 impl Inputs {
     pub fn new(model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>) -> Self {
-        let digits = |text: &str| text.len() <= 5 && text.chars().all(|c| c.is_ascii_digit());
-        let mut follows = Vec::new();
-        let mut follow = |(state, read): (Entity<InputState>, Read)| {
-            follows.push((state.clone(), read));
-            state
-        };
-        Self {
-            proxy_port: follow(field(model, window, cx, |m| m.preferred_proxy_port().to_string(), digits, |text, o| {
-                port(text).map(|p| o.proxy_port = p).is_some()
-            }, "例如：7890")),
-            api_port: follow(field(model, window, cx, |m| m.preferred_api_port().to_string(), digits, |text, o| {
-                port(text).map(|p| o.api.port = p).is_some()
-            }, "例如：9090")),
-            api_secret: follow(field(model, window, cx, |m| m.overrides().api.secret.clone(), profiles::is_api_secret, |text, o| {
-                let secret = text.trim();
-                !secret.is_empty() && {
-                    o.api.secret = secret.to_owned();
-                    true
+        Self(FIELDS.map(|field| {
+            let value = field.saved(model.read(cx));
+            let state =
+                cx.new(|cx| InputState::new(window, cx).placeholder(field.placeholder()).default_value(value).validate(move |text, _| field.accepts(text)));
+            cx.subscribe_in(&state, window, move |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change if locked(&this.model, cx) => this.network_inputs.show_saved(field, &this.model, window, cx),
+                InputEvent::Change => {
+                    let saved = field.saved(this.model.read(cx));
+                    this.network_inputs.0[field as usize].draft = Some(Draft { saved, rejected: None });
+                    cx.notify();
                 }
-            }, "")),
-            api_origin: follow(field(
-                model,
-                window,
-                cx,
-                |m| m.overrides().api.allow_origin.join(", "),
-                |_| true,
-                |text, o| {
-                    o.api.allow_origin = list(text);
-                    true
-                },
-                "例如：https://example.com",
-            )),
-            api_web_dashboard_url: follow(field(
-                model,
-                window,
-                cx,
-                |m| m.overrides().api.web_dashboard_url.clone(),
-                |_| true,
-                |text, o| {
-                    let url = text.trim();
-                    if !profiles::is_web_dashboard_url(url) {
-                        return false;
-                    }
-                    o.api.web_dashboard_url = url.to_owned();
-                    true
-                },
-                "默认",
-            )),
-            tun_ipv4: follow(tun_address(model, window, cx, Family::V4)),
-            tun_ipv6: follow(tun_address(model, window, cx, Family::V6)),
-            tun_exclude: follow(tun_exclude(model, window, cx)),
-            follows,
+                InputEvent::Blur | InputEvent::PressEnter { .. } => this.network_inputs.commit(field, &this.model, window, cx),
+                InputEvent::Focus => {}
+            })
+            .detach();
+            Entry { state, draft: None }
+        }))
+    }
+
+    pub fn follow(&mut self, model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>) {
+        let locked = locked(model, cx);
+        for field in FIELDS {
+            let drafting = self.0[field as usize].draft.as_ref().is_some_and(|d| d.saved == field.saved(model.read(cx)));
+            if locked || !drafting {
+                self.show_saved(field, model, window, cx);
+            }
         }
     }
 
-    pub fn follow(&self, model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>) {
-        for (state, read) in &self.follows {
-            if !state.read(cx).focus_handle(cx).is_focused(window) {
-                set_text(state, read(model.read(cx)), window, cx);
-            }
+    pub fn leave(&mut self, model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>) {
+        for field in FIELDS {
+            self.commit(field, model, window, cx);
+            self.show_saved(field, model, window, cx);
         }
     }
-}
 
-fn port(text: &str) -> Option<u16> {
-    text.parse::<u16>().ok().filter(|&p| p != 0)
-}
-
-fn list(text: &str) -> Vec<String> {
-    text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()
-}
-
-fn field(
-    model: &Entity<Model>,
-    window: &mut Window,
-    cx: &mut Context<MainView>,
-    read: Read,
-    validate: fn(&str) -> bool,
-    commit: fn(&str, &mut Overrides) -> bool,
-    example: &'static str,
-) -> (Entity<InputState>, Read) {
-    let value = read(model.read(cx));
-    let state = cx.new(|cx| InputState::new(window, cx).placeholder(example).default_value(value).validate(move |text, _| validate(text)));
-    cx.subscribe_in(&state, window, move |this, state, event: &InputEvent, window, cx| match event {
-        InputEvent::Change if locked(&this.model, cx) => revert(state, read, this, window, cx),
-        InputEvent::Change => {
-            let text = state.read(cx).value().to_string();
-            save(
-                &this.model,
-                |o| {
-                    let mut changed = o.clone();
-                    if commit(&text, &mut changed) {
-                        *o = changed;
-                    }
-                },
-                cx,
-            );
+    pub fn save_drafts(&self, model: &Entity<Model>, cx: &mut App) {
+        for field in FIELDS {
+            let _ = self.save_draft(field, model, cx);
         }
-        InputEvent::Blur | InputEvent::PressEnter { .. } => revert(state, read, this, window, cx),
-        InputEvent::Focus => {}
-    })
-    .detach();
-    (state, read)
-}
+    }
 
-fn tun_address_text(m: &Model, family: Family) -> String {
-    profiles::tun_address(&m.overrides().tun, family).unwrap_or_default().to_owned()
-}
+    fn save_draft(&self, field: Field, model: &Entity<Model>, cx: &mut App) -> Result<(), &'static str> {
+        let Entry { state, draft: Some(_) } = &self.0[field as usize] else { return Ok(()) };
+        let mut changed = model.read(cx).overrides().clone();
+        field.apply(&state.read(cx).value(), &mut changed)?;
+        save(model, |o| *o = changed, cx);
+        Ok(())
+    }
 
-fn tun_address(model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>, family: Family) -> (Entity<InputState>, Read) {
-    let read: Read = match family {
-        Family::V4 => |m| tun_address_text(m, Family::V4),
-        Family::V6 => |m| tun_address_text(m, Family::V6),
-    };
-    let example = match family {
-        Family::V4 => "例如：172.19.0.1/30",
-        Family::V6 => "例如：fdfe:dcba:9876::1/126",
-    };
-    let value = read(model.read(cx));
-    let state = cx.new(|cx| InputState::new(window, cx).placeholder(example).default_value(value));
-    cx.subscribe_in(&state, window, move |this, state, event: &InputEvent, window, cx| match event {
-        InputEvent::Change if locked(&this.model, cx) => set_text(state, read(this.model.read(cx)), window, cx),
-        InputEvent::Change => {
-            let mut changed = this.model.read(cx).overrides().tun.clone();
-            if profiles::set_tun_address(&mut changed, family, &state.read(cx).value()) {
-                save(&this.model, |o| o.tun = changed, cx);
-            }
+    fn commit(&mut self, field: Field, model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>) {
+        if !locked(model, cx)
+            && let Err(reason) = self.save_draft(field, model, cx)
+            && let Some(draft) = &mut self.0[field as usize].draft
+        {
+            draft.rejected = Some(reason);
+            cx.notify();
+            return;
         }
-        InputEvent::Blur | InputEvent::PressEnter { .. } => set_text(state, read(this.model.read(cx)), window, cx),
-        InputEvent::Focus => {}
-    })
-    .detach();
-    (state, read)
-}
+        self.show_saved(field, model, window, cx);
+    }
 
-fn tun_exclude(model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>) -> (Entity<InputState>, Read) {
-    let read: Read = |m| m.overrides().tun.route_exclude_address.join(", ");
-    let value = read(model.read(cx));
-    let state = cx.new(|cx| InputState::new(window, cx).placeholder("例如：192.168.0.0/16, 10.0.0.0/8").default_value(value));
-    cx.subscribe_in(&state, window, move |this, state, event: &InputEvent, window, cx| match event {
-        InputEvent::Change if locked(&this.model, cx) => revert(state, read, this, window, cx),
-        InputEvent::Change => {
-            let prefixes = list(&state.read(cx).value());
-            if prefixes.iter().all(|p| profiles::is_prefix(p)) {
-                save(&this.model, |o| o.tun.route_exclude_address = prefixes, cx);
-            }
+    fn show_saved(&mut self, field: Field, model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>) {
+        let entry = &mut self.0[field as usize];
+        let value = field.saved(model.read(cx));
+        if entry.state.read(cx).value() != value {
+            entry.state.update(cx, |s, cx| s.set_value(value, window, cx));
         }
-        InputEvent::Blur | InputEvent::PressEnter { .. } => revert(state, read, this, window, cx),
-        InputEvent::Focus => {}
-    })
-    .detach();
-    (state, read)
+        if entry.draft.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn valid_text(&self, field: Field, m: &Model, cx: &App) -> String {
+        let text = self.0[field as usize].state.read(cx).value().trim().to_owned();
+        if field.apply(&text, &mut m.overrides().clone()).is_ok() { text } else { field.saved(m) }
+    }
+
+    fn control(&self, field: Field, m: &Model, theme: &Theme, cx: &App) -> AnyElement {
+        let Entry { state, draft } = &self.0[field as usize];
+        let rejection = draft.as_ref().and_then(|d| Some(field.rejection(d.rejected?, &d.saved)));
+        let input = text_input(state, cx)
+            .disabled(m.is_starting_or_running())
+            .aria_label(field.label())
+            .font_family(theme.mono_font_family.clone())
+            .text_xs();
+        let control = v_flex()
+            .w(px(CONTROL_WIDTH))
+            .gap_1()
+            .child(if field == Field::ApiSecret { input.mask_toggle() } else { input })
+            .children(rejection.map(|text| div().text_xs().text_color(theme.danger).child(text)));
+        lockable(("network-field-lock", field as usize), control, m)
+    }
 }
 
 fn locked(model: &Entity<Model>, cx: &App) -> bool {
@@ -208,25 +263,14 @@ fn save(model: &Entity<Model>, change: impl FnOnce(&mut Overrides), cx: &mut App
     !locked(model, cx) && model.update(cx, |m, cx| m.set_overrides(change, cx))
 }
 
-fn revert(state: &Entity<InputState>, read: Read, this: &MainView, window: &mut Window, cx: &mut Context<MainView>) {
-    let value = read(this.model.read(cx));
-    set_text(state, value, window, cx);
-}
-
-fn set_text(state: &Entity<InputState>, value: String, window: &mut Window, cx: &mut Context<MainView>) {
-    if state.read(cx).value() != value {
-        state.update(cx, |s, cx| s.set_value(value, window, cx));
-    }
-}
-
-fn lockable(id: &'static str, control: impl IntoElement, m: &Model) -> AnyElement {
+fn lockable(id: impl Into<ElementId>, control: impl IntoElement, m: &Model) -> AnyElement {
     if !m.is_starting_or_running() {
         return control.into_any_element();
     }
     div()
         .relative()
         .child(control)
-        .child(div().id(id).absolute().inset_0().block_mouse_except_scroll().tooltip(|window, cx| Tooltip::new(LOCKED).build(window, cx)))
+        .child(div().id(id).absolute().inset_0().block_mouse_except_scroll().tooltip(tooltip(LOCKED)))
         .into_any_element()
 }
 
@@ -258,15 +302,14 @@ fn facts(values: &[String], theme: &Theme) -> impl IntoElement {
     }))
 }
 
-fn switch(id: &'static str, label: &'static str, on: bool, m: &Model, model: &Entity<Model>, set: fn(&mut Overrides, bool)) -> TactileSwitch {
+fn switch(id: &'static str, label: &'static str, on: bool, m: &Model, model: &Entity<Model>, set: fn(&mut Overrides, bool)) -> AnyElement {
     let model = model.clone();
-    TactileSwitch::new(id).checked(on).accessibility_label(label).disabled(m.is_starting_or_running()).on_click(move |on: &bool, _, cx| {
+    let control = TactileSwitch::new(id).checked(on).accessibility_label(label).disabled(m.is_starting_or_running()).on_click(move |on: &bool, _, cx| {
         let on = *on;
         save(&model, |o| set(o, on), cx);
-    })
+    });
+    lockable((id, 0usize), control, m)
 }
-
-const UNSET: &str = "不设置";
 
 fn mode_label(mode: Option<DnsMode>) -> &'static str {
     mode.map_or(UNSET, DnsMode::as_str)
@@ -292,9 +335,6 @@ fn dns_mode_picker(model: &Entity<Model>, m: &Model) -> Picker {
 fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &App) -> impl IntoElement {
     let saved = &m.overrides().tun;
     let running = m.running_tun();
-    let prefix_input = |id, state, label| {
-        lockable(id, div().w(px(CONTROL_WIDTH)).child(text_input(state, cx).disabled(m.is_starting_or_running()).aria_label(label).font_family(theme.mono_font_family.clone()).text_xs()), m)
-    };
     let mut card = setting_card(theme)
         .id("tun")
         .role(Role::Group)
@@ -302,25 +342,21 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         .child(section_header(AppIcon::Plugs, "虚拟网卡", None, theme))
         .child(setting(
             "地址",
-            v_flex().gap_1p5().child(prefix_input("tun-ipv4-lock", &inputs.tun_ipv4, "IPv4 地址")).child(prefix_input("tun-ipv6-lock", &inputs.tun_ipv6, "IPv6 地址")),
+            v_flex().gap_1p5().child(inputs.control(Field::TunIpv4, m, theme, cx)).child(inputs.control(Field::TunIpv6, m, theme, cx)),
             theme,
         ))
         .child(setting_row("自动路由", TactileSwitch::new("tun-auto-route").checked(true).disabled(true).accessibility_label("自动路由"), theme))
         .when(cfg!(windows), |card| {
             card.child(setting(
                 "严格路由",
-                lockable("tun-strict-route-lock", switch("tun-strict-route", "严格路由", saved.strict_route, m, model, |o, on| o.tun.strict_route = on), m),
+                switch("tun-strict-route", "严格路由", saved.strict_route, m, model, |o, on| o.tun.strict_route = on),
                 theme,
             ))
         })
-        .child(setting(
-            "排除网段",
-            prefix_input("tun-exclude-lock", &inputs.tun_exclude, "排除网段"),
-            theme,
-        ))
+        .child(setting("排除网段", inputs.control(Field::TunExclude, m, theme, cx), theme))
         .when(cfg!(not(windows)), |card| card.child(setting(
             "排除 APNs",
-            lockable("tun-exclude-apns-lock", switch("tun-exclude-apns", "排除 APNs", saved.exclude_apns, m, model, |o, on| o.tun.exclude_apns = on), m),
+            switch("tun-exclude-apns", "排除 APNs", saved.exclude_apns, m, model, |o, on| o.tun.exclude_apns = on),
             theme,
         )))
         .child(setting(
@@ -348,18 +384,10 @@ fn local_proxy(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme,
         .aria_label("系统代理")
         .child(section_header(AppIcon::Globe, "系统代理", None, theme))
         .child(setting_row("地址", addresses("proxy-address", "", port, &lan_ips, theme, cx), theme))
-        .child(setting(
-            "端口",
-            lockable(
-                "proxy-port-lock",
-                div().w(px(CONTROL_WIDTH)).child(text_input(&inputs.proxy_port, cx).disabled(m.is_starting_or_running()).aria_label("系统代理端口").font_family(theme.mono_font_family.clone()).text_xs()),
-                m,
-            ),
-            theme,
-        ))
+        .child(setting("端口", inputs.control(Field::ProxyPort, m, theme, cx), theme))
         .child(setting(
             "允许局域网连接",
-            lockable("proxy-lan-lock", switch("proxy-lan", "系统代理允许局域网连接", o.allow_lan, m, model, |o, on| o.allow_lan = on), m),
+            switch("proxy-lan", "系统代理允许局域网连接", o.allow_lan, m, model, |o, on| o.allow_lan = on),
             theme,
         ))
 }
@@ -392,19 +420,9 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
             })
     };
     let secret = h_flex()
+        .items_start()
         .gap_1p5()
-        .child(lockable(
-            "api-secret-lock",
-            div().w(px(CONTROL_WIDTH)).child(
-                text_input(&inputs.api_secret, cx)
-                    .disabled(m.is_starting_or_running())
-                    .aria_label("密钥")
-                    .font_family(theme.mono_font_family.clone())
-                    .text_xs()
-                    .mask_toggle(),
-            ),
-            m,
-        ))
+        .child(inputs.control(Field::ApiSecret, m, theme, cx))
         .child(
             action_button("copy-secret", cx)
                 .accessibility_label("复制")
@@ -413,7 +431,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
                 .icon(copy_icon("copy-secret", cx))
                 .tooltip("复制密钥")
                 .on_click({
-                    let text = endpoint.map_or_else(|| o.api.secret.clone(), |e| e.secret.clone());
+                    let text = endpoint.map_or_else(|| inputs.valid_text(Field::ApiSecret, m, cx), |e| e.secret.clone());
                     move |_, _, cx| copy("copy-secret", text.clone(), cx)
                 }),
         )
@@ -424,61 +442,203 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         .aria_label("API")
         .child(section_header(AppIcon::Key, "API", web_dashboard, theme))
         .child(setting_row("地址", addresses("api-address", "http://", port, &lan_ips, theme, cx), theme))
-        .child(setting(
-            "端口",
-            lockable(
-                "api-port-lock",
-                div().w(px(CONTROL_WIDTH)).child(text_input(&inputs.api_port, cx).disabled(m.is_starting_or_running()).aria_label("API 端口").font_family(theme.mono_font_family.clone()).text_xs()),
-                m,
-            ),
-            theme,
-        ))
-        .child(setting(
-            "密钥",
-            secret,
-            theme,
-        ))
+        .child(setting("端口", inputs.control(Field::ApiPort, m, theme, cx), theme))
+        .child(setting("密钥", secret, theme))
         .child(setting(
             "允许局域网连接",
-            lockable("api-lan-lock", switch("api-lan", "API 允许局域网连接", o.api.allow_lan, m, model, |o, on| o.api.allow_lan = on), m),
+            switch("api-lan", "API 允许局域网连接", o.api.allow_lan, m, model, |o, on| o.api.allow_lan = on),
             theme,
         ))
-        .child(setting(
-            "允许的来源",
-            lockable(
-                "api-origin-lock",
-                div().w(px(CONTROL_WIDTH)).child(text_input(&inputs.api_origin, cx).disabled(m.is_starting_or_running()).aria_label("允许的来源").font_family(theme.mono_font_family.clone()).text_xs()),
-                m,
-            ),
-            theme,
-        ))
+        .child(setting("允许的来源", inputs.control(Field::ApiOrigin, m, theme, cx), theme))
         .child(setting(
             "允许私有网络访问",
-            lockable(
-                "api-private-network-lock",
-                switch("api-private-network", "API 允许私有网络访问", o.api.allow_private_network, m, model, |o, on| o.api.allow_private_network = on),
-                m,
-            ),
+            switch("api-private-network", "API 允许私有网络访问", o.api.allow_private_network, m, model, |o, on| o.api.allow_private_network = on),
             theme,
         ))
         .child(setting(
             "Web 面板",
-            lockable("api-web-dashboard-lock", switch("api-web-dashboard-switch", "API Web 面板", o.api.web_dashboard, m, model, |o, on| o.api.web_dashboard = on), m),
+            switch("api-web-dashboard-switch", "API Web 面板", o.api.web_dashboard, m, model, |o, on| o.api.web_dashboard = on),
             theme,
         ))
-        .child(setting(
-            "Web 面板下载地址",
-            lockable(
-                "api-web-dashboard-url-lock",
-                div().w(px(CONTROL_WIDTH)).child(
-                    text_input(&inputs.api_web_dashboard_url, cx)
-                        .disabled(m.is_starting_or_running())
-                        .aria_label("API Web 面板下载地址")
-                        .font_family(theme.mono_font_family.clone())
-                        .text_xs(),
-                ),
-                m,
-            ),
-            theme,
-        ))
+        .child(setting("Web 面板下载地址", inputs.control(Field::WebDashboardUrl, m, theme, cx), theme))
+}
+
+#[cfg(test)]
+mod tests {
+    use app_state::core::Snapshot;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{Focusable, TestAppContext};
+
+    use super::*;
+    use crate::view::Page;
+    use crate::view::test_ui::Ui;
+
+    fn apply(field: Field, text: &str) -> Result<Overrides, &'static str> {
+        let mut overrides = Overrides { proxy_port: 7890, ..Default::default() };
+        overrides.api.port = 9090;
+        overrides.api.secret = "saved".into();
+        field.apply(text, &mut overrides).map(|()| overrides)
+    }
+
+    #[test]
+    fn ports_are_taken_whole_and_in_range() {
+        for text in ["", "0", "65536", "70000", "99999", "7 890", "-1"] {
+            assert!(apply(Field::ProxyPort, text).is_err(), "{text}");
+            assert!(apply(Field::ApiPort, text).is_err(), "{text}");
+        }
+        for (text, port) in [("1", 1), ("65535", 65535), ("07890", 7890), (" 8080 ", 8080)] {
+            assert_eq!(apply(Field::ProxyPort, text).unwrap().proxy_port, port);
+            assert_eq!(apply(Field::ApiPort, text).unwrap().api.port, port);
+        }
+    }
+
+    #[test]
+    fn a_rejected_value_leaves_every_override_alone() {
+        let saved = apply(Field::ProxyPort, "7890").unwrap();
+        for (field, text) in [
+            (Field::ProxyPort, "70000"),
+            (Field::ApiPort, "0"),
+            (Field::ApiSecret, "  "),
+            (Field::WebDashboardUrl, "example.com/ui.zip"),
+            (Field::TunIpv4, "10.0.0.1"),
+            (Field::TunIpv4, "10.0.0.1/33"),
+            (Field::TunIpv4, "fd00::1/126"),
+            (Field::TunIpv6, "fd00::1"),
+            (Field::TunExclude, "10.0.0.0/8, 192.168.0.0"),
+        ] {
+            let mut overrides = saved.clone();
+            assert!(field.apply(text, &mut overrides).is_err(), "{field:?} {text}");
+            assert_eq!(overrides, saved, "{field:?} {text}");
+        }
+    }
+
+    #[test]
+    fn the_last_tun_address_cannot_be_cleared() {
+        let mut overrides = apply(Field::TunIpv4, "").unwrap();
+        assert_eq!(Field::TunIpv6.apply("", &mut overrides), Err("IPv4 与 IPv6 地址至少保留一个"));
+        assert_eq!(overrides.tun.address.len(), 1);
+    }
+
+    #[test]
+    fn a_rejection_names_the_saved_value_but_not_the_secret() {
+        assert_eq!(Field::ProxyPort.rejection("端口范围 1–65535", "7890"), "端口范围 1–65535，已保存 7890");
+        assert_eq!(Field::WebDashboardUrl.rejection("地址格式无效", ""), "地址格式无效，当前使用默认地址");
+        assert_eq!(Field::TunExclude.rejection("网段格式无效", ""), "网段格式无效，当前未设置");
+        assert_eq!(Field::ApiSecret.rejection("密钥不能为空", "saved"), "密钥不能为空");
+    }
+
+    #[test]
+    fn every_field_finds_its_own_entry() {
+        for (index, field) in FIELDS.into_iter().enumerate() {
+            assert_eq!(field as usize, index);
+        }
+    }
+
+    fn replace(ui: &Ui, field: Field, text: &str, cx: &mut TestAppContext) {
+        ui.act(cx, |window, cx| {
+            let input = ui.view.read(cx).network_inputs.0[field as usize].state.clone();
+            input.focus_handle(cx).focus(window, cx);
+        });
+        ui.press("secondary-a", cx);
+        ui.input(text, cx);
+    }
+
+    fn port(ui: &Ui, cx: &TestAppContext) -> (String, bool, u16) {
+        let (text, rejected) = cx.read(|cx| {
+            let Entry { state, draft } = &ui.view.read(cx).network_inputs.0[Field::ProxyPort as usize];
+            (state.read(cx).value().to_string(), draft.as_ref().is_some_and(|d| d.rejected.is_some()))
+        });
+        (text, rejected, ui.fixture.stored().overrides.proxy_port)
+    }
+
+    #[gpui_kit::test]
+    async fn a_port_is_saved_only_when_its_field_loses_focus(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        ui.show(Page::Network, cx);
+        let (_, _, before) = port(&ui, cx);
+        replace(&ui, Field::ProxyPort, "1", cx);
+        assert_eq!(port(&ui, cx), ("1".into(), false, before));
+        for (key, text) in [("8", "18"), ("0", "180"), ("8", "1808"), ("0", "18080")] {
+            ui.input(key, cx);
+            assert_eq!(port(&ui, cx), (text.into(), false, before));
+        }
+        ui.press("tab", cx);
+        assert_eq!(port(&ui, cx), ("18080".into(), false, 18080));
+    }
+
+    #[gpui_kit::test]
+    async fn a_port_out_of_range_stays_a_draft_until_the_page_is_left(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        ui.show(Page::Network, cx);
+        replace(&ui, Field::ProxyPort, "18080", cx);
+        ui.press("enter", cx);
+        assert_eq!(port(&ui, cx), ("18080".into(), false, 18080));
+        for refused in ["70000", "100000", "0", ""] {
+            replace(&ui, Field::ProxyPort, "", cx);
+            for digit in refused.chars() {
+                ui.input(&digit.to_string(), cx);
+            }
+            if refused.is_empty() {
+                ui.press("backspace", cx);
+            }
+            ui.press("tab", cx);
+            assert_eq!(port(&ui, cx), (refused.into(), true, 18080));
+        }
+        ui.show(Page::Overview, cx);
+        ui.show(Page::Network, cx);
+        assert_eq!(port(&ui, cx), ("18080".into(), false, 18080));
+    }
+
+    #[gpui_kit::test]
+    async fn copying_the_secret_takes_the_edited_text_unless_it_is_empty(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        ui.show(Page::Network, cx);
+        let saved = ui.fixture.stored().overrides.api.secret;
+        ui.act(cx, |window, cx| {
+            window.render_frame(cx);
+            ui.view.read(cx).page_scroll[Page::Network as usize].scroll_to_bottom();
+        });
+        for (text, copied) in [("edited", "edited"), ("", saved.as_str())] {
+            replace(&ui, Field::ApiSecret, text, cx);
+            if text.is_empty() {
+                ui.press("backspace", cx);
+            }
+            ui.act(cx, |window, cx| {
+                window.render_frame(cx);
+                window.click("copy-secret", cx);
+            });
+            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(copied));
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn leaving_the_page_saves_a_valid_draft(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        ui.show(Page::Network, cx);
+        replace(&ui, Field::ProxyPort, "65535", cx);
+        ui.show(Page::Overview, cx);
+        assert_eq!(port(&ui, cx).2, 65535);
+    }
+
+    #[gpui_kit::test]
+    async fn closing_the_window_saves_a_valid_draft(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        ui.show(Page::Network, cx);
+        replace(&ui, Field::ProxyPort, "65535", cx);
+        let Ui { window, view, fixture } = ui;
+        drop(view);
+        cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.stored().overrides.proxy_port, 65535);
+    }
+
+    #[gpui_kit::test]
+    async fn a_core_that_starts_discards_the_draft(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        ui.show(Page::Network, cx);
+        let (saved, _, before) = port(&ui, cx);
+        replace(&ui, Field::ProxyPort, "18080", cx);
+        ui.run_core(Snapshot::default(), cx);
+        assert_eq!(port(&ui, cx), (saved, false, before));
+    }
 }

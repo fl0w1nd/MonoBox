@@ -250,6 +250,7 @@ pub struct MainView {
 impl MainView {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
+        cx.on_release(|this, cx| this.network_inputs.save_drafts(&this.model, cx)).detach();
         cx.observe_in(&model, window, |this, model, window, cx| {
             this.network_inputs.follow(&model, window, cx);
             this.follow_sessions(window, cx);
@@ -339,8 +340,10 @@ impl MainView {
             self.model.update(cx, |m, cx| m.refresh_launch_at_login(cx));
         }
         window.blur(cx);
-        if self.page == Page::About {
-            about::About::leave(self, window, cx);
+        match self.page {
+            Page::About => about::About::leave(self, window, cx),
+            Page::Network => self.network_inputs.leave(&self.model, window, cx),
+            _ => {}
         }
         self.page = page;
         self.tailscale.update(cx, |view, cx| view.set_shown(page == Page::Tailscale, cx));

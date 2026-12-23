@@ -2,7 +2,7 @@ use std::sync::Once;
 
 use app_state::core::{Core, Snapshot};
 use app_state::helper::{Connection, Helper};
-use app_state::profiles::{Checked, Profiles, Source};
+use app_state::profiles::{Checked, Profiles, Settings, Source};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, App, AppContext, Bounds, Entity, Point, TestAppContext, Window, WindowBounds, WindowOptions, px, size};
 use helper_api::proto::{CoreState, Status};
@@ -23,7 +23,7 @@ fn isolate() {
 
 pub struct Fixture {
     pub model: Entity<Model>,
-    _data: tempfile::TempDir,
+    data: tempfile::TempDir,
     // GPUI's test scheduler rejects wakeups from other threads, so nothing polls this runtime.
     _runtime: tokio::runtime::Runtime,
 }
@@ -43,7 +43,11 @@ impl Fixture {
             cx.set_reduce_motion(true);
             cx.new(|cx| Model::new(helper, core, profiles, runtime.handle(), None, cx))
         });
-        Self { model, _data: data, _runtime: runtime }
+        Self { model, data, _runtime: runtime }
+    }
+
+    pub fn stored(&self) -> Settings {
+        Profiles::open(self.data.path()).unwrap().settings().unwrap()
     }
 }
 
@@ -78,6 +82,10 @@ impl Ui {
 
     pub fn press(&self, key: &str, cx: &mut TestAppContext) {
         self.act(cx, |window, cx| window.press(key, cx));
+    }
+
+    pub fn input(&self, text: &str, cx: &mut TestAppContext) {
+        self.act(cx, |window, cx| window.input(text, cx));
     }
 
     pub fn run_core(&self, runtime: Snapshot, cx: &mut TestAppContext) {
