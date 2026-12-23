@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 
 use super::Followed;
+use super::diagnostics::DiagnosticsView;
 use super::drawer;
 use super::picker::{Picker, PickerItem};
 use super::widgets::{Pressable as _, RaisedButton as _};
@@ -29,18 +30,22 @@ const ENTRY_HEIGHT: f32 = 52.;
 const ENTRY_ICON: f32 = 30.;
 const SEPARATOR_INSET: f32 = 12. + ENTRY_ICON + 12.;
 const PICKER_GAP: f32 = 10.;
-const RUN_BUTTON_WIDTH: f32 = 104.;
+pub(super) const RUN_BUTTON_WIDTH: f32 = 104.;
 const CORE_REQUIRED: &str = "该功能需要启动核心";
 
 #[derive(Clone, Copy)]
 enum Tool {
+    Diagnostics,
     Quality,
     Stun,
 }
 
 impl Tool {
+    const ALL: [Self; 3] = [Self::Diagnostics, Self::Quality, Self::Stun];
+
     fn title(self) -> &'static str {
         match self {
+            Self::Diagnostics => "网络诊断",
             Self::Quality => "网络质量",
             Self::Stun => "STUN",
         }
@@ -48,6 +53,7 @@ impl Tool {
 
     fn icon(self) -> AppIcon {
         match self {
+            Self::Diagnostics => AppIcon::Stethoscope,
             Self::Quality => AppIcon::Gauge,
             Self::Stun => AppIcon::ArrowsLeftRight,
         }
@@ -55,6 +61,7 @@ impl Tool {
 
     fn entry(self) -> &'static str {
         match self {
+            Self::Diagnostics => "open-network-diagnostics",
             Self::Quality => "open-network-quality",
             Self::Stun => "open-stun",
         }
@@ -64,6 +71,7 @@ impl Tool {
 pub struct ToolsView {
     model: Entity<Model>,
     session: Option<SessionId>,
+    pub(super) diagnostics: Entity<DiagnosticsView>,
     quality_url: Entity<InputState>,
     quality_outbound: String,
     runtime: usize,
@@ -85,6 +93,7 @@ impl ToolsView {
         .detach();
         let session = model.read(cx).runtime.session;
         Self {
+            diagnostics: cx.new(|_| DiagnosticsView::new(model.clone())),
             model,
             session,
             quality_url: cx.new(|cx| InputState::new(window, cx).placeholder(QUALITY_CONFIG_URL).default_value(QUALITY_CONFIG_URL)),
@@ -231,6 +240,9 @@ impl ToolsView {
             .hover(|s| s.bg(control_hover(theme)))
             .active(|s| s.bg(control_press(theme)))
             .on_click(move |_, window, cx| {
+                if let Tool::Diagnostics = tool {
+                    tools.read(cx).diagnostics.clone().update(cx, DiagnosticsView::refresh);
+                }
                 let view = cx.new(|cx| ToolDrawer::new(tools.clone(), tool, cx));
                 drawer::open(tool.title(), view, window, cx);
             })
@@ -252,7 +264,7 @@ impl Render for ToolsView {
             .aria_label("工具")
             .p_1p5()
             .gap_0()
-            .children([Tool::Quality, Tool::Stun].into_iter().enumerate().map(|(index, tool)| self.entry(tool, index, theme, cx)))
+            .children(Tool::ALL.into_iter().enumerate().map(|(index, tool)| self.entry(tool, index, theme, cx)))
     }
 }
 
@@ -273,6 +285,7 @@ impl Render for ToolDrawer {
         let tool = self.tool;
         let width = drawer::content_width(window);
         let body = self.tools.update(cx, |tools, cx| match tool {
+            Tool::Diagnostics => div().child(tools.diagnostics.clone()),
             Tool::Quality => tools.quality(width, cx),
             Tool::Stun => tools.stun(width, cx),
         });
@@ -311,14 +324,17 @@ fn stacked_field(label: &'static str, input: impl IntoElement, theme: &Theme) ->
         .child(input)
 }
 
-fn option_group(theme: &Theme) -> Div {
+pub(super) fn group(theme: &Theme) -> Div {
     let fill = if theme.is_dark() { gpui_kit::white().opacity(0.03) } else { gpui_kit::rgb(0xf8f7fa).into() };
     v_flex()
         .rounded(px(TILE_RADIUS))
         .bg(fill)
         .border_1()
         .border_color(hairline(theme))
-        .px_3p5()
+}
+
+fn option_group(theme: &Theme) -> Div {
+    group(theme).px_3p5()
 }
 
 fn option_row(label: &'static str, value: impl IntoElement, separated: bool, theme: &Theme) -> Div {

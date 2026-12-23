@@ -4,7 +4,7 @@ use std::sync::Arc;
 use helper_api::proto;
 use lifecycle::startup::KEPT_LINES;
 
-use crate::core::logs::Line;
+use crate::core::logs::{Line, Logs, overlap, plain};
 
 #[derive(Debug, Clone, Default)]
 pub struct StartupLog {
@@ -49,10 +49,35 @@ impl StartupLog {
     }
 }
 
+pub fn recent_output(startup: &StartupLog, logs: &Logs) -> String {
+    let started = !logs.cleared && logs.invocation_id.is_none_or(|id| id == startup.invocation_id);
+    let mut lines: Vec<Arc<Line>> = if started { startup.lines.iter().cloned().collect() } else { Vec::new() };
+    lines.truncate(lines.len() - overlap(&lines, logs.lines()));
+    lines.extend(logs.lines().iter().cloned());
+    plain(&lines, logs.spawn_time_ms)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::logs::Level;
+
+    #[test]
+    fn recent_output_joins_one_run_and_never_two() {
+        use core_client::proto as core;
+        let mut startup = StartupLog::default();
+        startup.apply(output(4, true, &["INFO[0000] router: updated", "INFO[0001] sing-box started"]));
+        let mut logs = Logs::default();
+        assert_eq!(recent_output(&startup, &logs), "+0s INFO  router: updated\n+1s INFO  sing-box started");
+        logs.apply(core::Log { reset: true, messages: ["INFO[0001] sing-box started", "INFO[0002] dns: later"].map(|message| core::log::Message { level: core::LogLevel::Info as i32, message: message.into() }).to_vec() });
+        logs.invocation_id = Some(4);
+        assert_eq!(recent_output(&startup, &logs), "+0s INFO  router: updated\n+1s INFO  sing-box started\n+2s INFO  dns: later");
+        logs.invocation_id = Some(5);
+        assert_eq!(recent_output(&startup, &logs), "+1s INFO  sing-box started\n+2s INFO  dns: later");
+        logs.invocation_id = Some(4);
+        logs.cleared = true;
+        assert_eq!(recent_output(&startup, &logs), "+1s INFO  sing-box started\n+2s INFO  dns: later");
+    }
 
     fn output(invocation_id: u64, reset: bool, lines: &[&str]) -> proto::StartupOutput {
         proto::StartupOutput { invocation_id, reset, lines: lines.iter().map(|l| (*l).to_owned()).collect() }

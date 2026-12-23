@@ -22,6 +22,7 @@ use helper_api::proto::{CoreState, SystemProxyState, WorkingDirectory};
 use tokio::sync::watch;
 
 mod check;
+mod diagnostics;
 mod helper;
 mod preview;
 mod profiles;
@@ -33,6 +34,7 @@ mod update;
 pub use update::{AppUpdate, Download, Shown};
 
 pub struct Model {
+    tokio: tokio::runtime::Handle,
     helper: Helper,
     core: Core,
     profiles: Profiles,
@@ -226,6 +228,7 @@ impl Model {
             }
         };
         let mut model = Self {
+            tokio: runtime.clone(),
             connection: helper.connection().borrow().clone(),
             proxy: None,
             runtime: Snapshot::default(),

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use app_state::core::{Logs, SessionId};
-use app_state::core::logs::{Level, Line, Query};
+use app_state::core::logs::{Level, Line, Query, overlap, plain};
 use app_state::format;
 use app_state::startup::StartupLog;
 use gpui_kit::base::ScrollBounce;
@@ -762,17 +762,6 @@ fn time(line: &Line, spawn_time_ms: Option<i64>) -> String {
     }
 }
 
-fn plain(lines: &[Arc<Line>], spawn_time_ms: Option<i64>) -> String {
-    lines.iter().map(|l| l.to_plain(spawn_time_ms)).collect::<Vec<_>>().join("\n")
-}
-
-fn overlap(startup: &[Arc<Line>], log: &VecDeque<Arc<Line>>) -> usize {
-    let same = |a: &Line, b: &Line| (a.level, a.elapsed, &a.text) == (b.level, b.elapsed, &b.text);
-    (startup.len().saturating_sub(log.len())..startup.len())
-        .find(|&from| startup[from..].iter().zip(log).all(|(a, b)| same(a, b)))
-        .map_or(0, |from| startup.len() - from)
-}
-
 fn ready_divider(style: &RowStyle) -> impl IntoElement {
     h_flex()
         .px_3()
@@ -1031,26 +1020,5 @@ impl Render for LogsView {
                     .child(body)
                     .child(self.footer(running, selected, &theme, cx)),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn lines(seq: u64, raw: &[&str]) -> Vec<Arc<Line>> {
-        raw.iter().enumerate().map(|(i, raw)| Arc::new(Line::parse_output(seq + i as u64, raw, None))).collect()
-    }
-
-    #[test]
-    fn the_startup_output_drops_only_the_lines_the_log_starts_with() {
-        let startup = lines(0, &["INFO[0003] router: updated", "INFO[0018] api started", "INFO[0018] sing-box started (18.01s)"]);
-        let log: VecDeque<_> = lines(1 << 32, &["INFO[0018] api started", "INFO[0018] sing-box started (18.01s)", "INFO[0019] later"]).into();
-        assert_eq!(overlap(&startup, &log), 2);
-        assert_eq!(overlap(&startup, &log.iter().skip(1).cloned().collect()), 1);
-        assert_eq!(overlap(&startup, &log.iter().skip(2).cloned().collect()), 0);
-        assert_eq!(overlap(&startup, &lines(1 << 32, &["INFO[0019] api started"]).into()), 0);
-        assert_eq!(overlap(&startup, &VecDeque::new()), 0);
-        assert_eq!(overlap(&[], &log), 0);
     }
 }

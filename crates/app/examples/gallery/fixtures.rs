@@ -1,3 +1,6 @@
+use std::net::{IpAddr, Ipv4Addr};
+
+use app_state::diagnostics::{Details, LinkInfo, MonoBox, Nic, ProxyServer, Section, Source, System, SystemProxy, Uplink};
 use app_state::profiles::Settings;
 use core_client::proto as core;
 use helper_api::proto as helper;
@@ -24,6 +27,39 @@ const NODES: [(&str, &str, i32); 12] = [
     ("台湾 中华电信 TPE-G01", "vmess", 55),
     ("韩国 首尔 SEL-H01", "anytls", 63),
 ];
+
+const LAN: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 23);
+const ROUTER: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1));
+
+pub const DIAGNOSTICS: Source = Source { system, details };
+
+fn system(monobox: &MonoBox) -> System {
+    let tun = monobox.tun.as_ref();
+    let nic = |name: &str, virtual_, addresses| Nic { name: name.into(), virtual_, addresses };
+    let mut nics = vec![nic("en0", false, vec![LAN.into()])];
+    nics.extend(tun.map(|tun| nic("utun4", true, tun.addresses.clone())));
+    System {
+        proxy: monobox.proxy_port.map_or(SystemProxy::Off, |_| SystemProxy::Servers(vec![ProxyServer { host: "127.0.0.1".into(), port: 7897, reachable: true }])),
+        nics,
+        exit: tun.and_then(|tun| tun.addresses.first().copied()).or(Some(LAN.into())),
+        dns: tun.map(|tun| tun.dns.clone()).filter(|dns| !dns.is_empty()).unwrap_or_else(|| vec![ROUTER]),
+        uplink: Some(Uplink {
+            index: 14,
+            name: "en0".into(),
+            label: "Wi-Fi (en0)".into(),
+            link: Some(LinkInfo::Wifi { band: Some("5 GHz"), channel: 44, rssi: -51 }),
+            ipv4: Some(LAN),
+            ipv6: None,
+            gateway: ROUTER,
+            dns: vec![ROUTER],
+        }),
+    }
+}
+
+fn details() -> Details {
+    let text = "Destination        Gateway            Flags               Netif Expire\n0/1                utun4              UScg                utun4\ndefault            192.168.1.1        UGScg                 en0\n127                127.0.0.1          UCS                   lo0\n192.168.1          link#14            UCS                   en0      !";
+    Details { os: "macOS 27.0".into(), sections: Section::pending().into_iter().map(|section| Section { text: text.into(), ..section }).collect() }
+}
 
 fn nodes() -> Vec<core::GroupItem> {
     NODES.iter().map(|&(tag, kind, delay)| core::GroupItem { tag: tag.into(), r#type: kind.into(), url_test_time: 1, url_test_delay: delay }).collect()

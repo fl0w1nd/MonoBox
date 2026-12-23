@@ -13,6 +13,8 @@ use crate::{Error, ErrorKind};
 
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub(crate) use windows::WinInetStore;
 
 #[derive(Clone)]
 pub(crate) struct LocalProxy {

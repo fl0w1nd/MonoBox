@@ -26,6 +26,8 @@ use gpui_kit::{ActivationPolicy, WindowingRequest};
 use crate::model::Model;
 use crate::view::MainView;
 
+pub(crate) const DIAGNOSTICS: app_state::diagnostics::Source = app_state::diagnostics::Source::DEVICE;
+
 fn panic_file() -> PathBuf {
     app_state::paths::log_dir().join("last-panic.txt")
 }

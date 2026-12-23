@@ -354,6 +354,17 @@ fn sgr_color(code: &str) -> Option<u8> {
     color
 }
 
+pub fn plain(lines: &[Arc<Line>], spawn_time_ms: Option<i64>) -> String {
+    lines.iter().map(|l| l.to_plain(spawn_time_ms)).collect::<Vec<_>>().join("\n")
+}
+
+pub fn overlap(startup: &[Arc<Line>], log: &VecDeque<Arc<Line>>) -> usize {
+    let same = |a: &Line, b: &Line| (a.level, a.elapsed, &a.text) == (b.level, b.elapsed, &b.text);
+    (startup.len().saturating_sub(log.len())..startup.len())
+        .find(|&from| startup[from..].iter().zip(log).all(|(a, b)| same(a, b)))
+        .map_or(0, |from| startup.len() - from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,5 +464,21 @@ mod tests {
         assert_eq!(Query::parse("香港").ranges("vless[香港 01]"), vec![6..12]);
         assert!(Query::parse("").is_empty());
         assert!(Query::parse("").matches("anything"));
+    }
+
+    fn lines(seq: u64, raw: &[&str]) -> Vec<Arc<Line>> {
+        raw.iter().enumerate().map(|(i, raw)| Arc::new(Line::parse_output(seq + i as u64, raw, None))).collect()
+    }
+
+    #[test]
+    fn the_startup_output_drops_only_the_lines_the_log_starts_with() {
+        let startup = lines(0, &["INFO[0003] router: updated", "INFO[0018] api started", "INFO[0018] sing-box started (18.01s)"]);
+        let log: VecDeque<_> = lines(1 << 32, &["INFO[0018] api started", "INFO[0018] sing-box started (18.01s)", "INFO[0019] later"]).into();
+        assert_eq!(overlap(&startup, &log), 2);
+        assert_eq!(overlap(&startup, &log.iter().skip(1).cloned().collect()), 1);
+        assert_eq!(overlap(&startup, &log.iter().skip(2).cloned().collect()), 0);
+        assert_eq!(overlap(&startup, &lines(1 << 32, &["INFO[0019] api started"]).into()), 0);
+        assert_eq!(overlap(&startup, &VecDeque::new()), 0);
+        assert_eq!(overlap(&[], &log), 0);
     }
 }

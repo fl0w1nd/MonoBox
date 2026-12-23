@@ -11,6 +11,7 @@ mod connections;
 mod core;
 mod dashboard;
 mod details;
+mod diagnostics;
 mod drawer;
 mod events;
 mod failure;

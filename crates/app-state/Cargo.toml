@@ -12,11 +12,13 @@ encoding_rs = "0.8"
 getrandom.workspace = true
 json_comments.workspace = true
 helper-api = { path = "../helper-api" }
+hickory-net = { version = "0.26", default-features = false, features = ["tokio"] }
 hyper-util = { version = "0.1", features = ["client-proxy", "client-proxy-system"] }
 if-addrs.workspace = true
 lifecycle = { path = "../lifecycle" }
 mime = "0.3"
 minisign-verify = "0.3"
+netdev = "0.48"
 percent-encoding = "2"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots", "http2", "charset", "socks", "system-proxy", "gzip"] }
@@ -25,22 +27,27 @@ serde_json.workspace = true
 sha2 = "0.10"
 similar = "2.7"
 singbox-config = { path = "../singbox-config" }
+socket2 = { version = "0.6", features = ["all"] }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["fs"] }
+tokio = { workspace = true, features = ["fs", "net"] }
 tokio-stream.workspace = true
 tonic = { workspace = true, features = ["codegen", "channel"] }
 tracing.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Networking_WinInet", "Win32_NetworkManagement_Rras", "Win32_Security", "Win32_System_DataExchange", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+ping-async = "1"
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Networking_WinInet", "Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_Rras", "Win32_NetworkManagement_WiFi", "Win32_Security", "Win32_System_DataExchange", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+objc2-core-wlan = { version = "0.3", default-features = false, features = ["std", "CWChannel", "CWInterface", "CWWiFiClient", "CoreWLANTypes"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSError", "NSString"] }
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
+surge-ping = "0.9"
 system-configuration.workspace = true
 
 [build-dependencies]

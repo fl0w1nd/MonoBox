@@ -92,6 +92,22 @@ pub struct Live<T> {
     task: AbortHandle,
 }
 
+impl<T: Ends + Send + Sync + 'static> Live<T> {
+    pub(crate) fn spawn<Fut>(runtime: &Handle, initial: T, run: impl FnOnce(watch::Sender<T>) -> Fut) -> Self
+    where
+        Fut: Future<Output = Result<(), Error>> + Send + 'static,
+    {
+        let (state, _) = watch::channel(initial);
+        let run = run(state.clone());
+        let sender = state.clone();
+        let task = runtime.spawn(async move {
+            let result = run.await;
+            sender.send_modify(|s| s.end(result.err().filter(|e| e.kind() != &ErrorKind::Superseded)));
+        });
+        Self { state, task: task.abort_handle() }
+    }
+}
+
 impl<T: Ends> Live<T> {
     pub fn get(&self) -> watch::Ref<'_, T> {
         self.state.borrow()
@@ -496,16 +512,10 @@ impl Core {
         Fut: Future<Output = Result<(), Error>> + Send,
     {
         let clients = self.shared.clients(session);
-        let (state, _) = watch::channel(initial);
-        let sender = state.clone();
-        let task = self.runtime.spawn(async move {
-            let result = match clients {
-                Ok((clients, ended)) => ended.guard(run(clients, sender.clone())).await,
-                Err(error) => Err(error),
-            };
-            sender.send_modify(|s| s.end(result.err().filter(|e| e.kind() != &ErrorKind::Superseded)));
-        });
-        Live { state, task: task.abort_handle() }
+        Live::spawn(&self.runtime, initial, |state| async move {
+            let (clients, ended) = clients?;
+            ended.guard(run(clients, state)).await
+        })
     }
 }
 

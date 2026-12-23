@@ -8,7 +8,7 @@ use windows_sys::Win32::Foundation::GlobalFree;
 use windows_sys::Win32::NetworkManagement::Rras::{ERROR_BUFFER_TOO_SMALL, RASENTRYNAMEW, RasEnumEntriesW};
 use windows_sys::Win32::Networking::WinInet::*;
 
-pub(super) struct WinInetStore;
+pub(crate) struct WinInetStore;
 
 impl SettingsStore for WinInetStore {
     fn services(&self) -> Result<Vec<NetworkService>, StoreError> {
