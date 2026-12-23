@@ -23,6 +23,20 @@ pub fn bytes(n: u64) -> String {
     format!("{value:.decimals$} {}", UNITS[unit])
 }
 
+pub fn aligned_bytes(n: u64) -> (String, &'static str) {
+    const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
+    if n < 1024 {
+        return (n.to_string(), UNITS[0]);
+    }
+    let mut value = n as f64;
+    let mut unit = 0;
+    while (value * 10.0).round() >= 10240.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    (format!("{value:.1}"), UNITS[unit])
+}
+
 pub fn rate(bytes_per_second: u64) -> String {
     format!("{}/s", bytes(bytes_per_second))
 }
@@ -500,6 +514,24 @@ mod tests {
         assert_eq!(usage_lines(&lines, 0), "配置 same：42.0 / 100 GB\n订阅源 same：无流量信息\n订阅源 b：请求失败");
         assert_eq!(usage_brief(&lines[0], &quota, 0, 0), "same 42.0 / 100 GB");
         assert_eq!(usage_brief(&lines[0], &quota, 2, 0), "same 42.0 / 100 GB +2");
+    }
+
+    #[test]
+    fn aligned_bytes_keep_one_decimal_and_carry_into_the_next_unit() {
+        const KB: f64 = 1024.0;
+        let at = |n: f64| {
+            let (value, unit) = aligned_bytes(n as u64);
+            format!("{value} {unit}")
+        };
+        assert_eq!(at(0.0), "0 B");
+        assert_eq!(at(1023.0), "1023 B");
+        assert_eq!(at(KB), "1.0 KB");
+        assert_eq!(at(9.996 * KB), "10.0 KB");
+        assert_eq!(at(99.96 * KB), "100.0 KB");
+        assert_eq!(at(1023.94 * KB), "1023.9 KB");
+        assert_eq!(at(1023.96 * KB), "1.0 MB");
+        assert_eq!(at(4.98 * KB * KB), "5.0 MB");
+        assert!(at(u64::MAX as f64).ends_with(" PB"));
     }
 
     #[test]

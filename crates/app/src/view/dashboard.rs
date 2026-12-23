@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use app_state::core::connections::TopBy;
 use app_state::core::{Group, Item, Modes, Provider, Rate, SessionId, Snapshot};
 use app_state::dashboard::{self, Card, GAP, STACKED_GROUPS, WIDE};
-use app_state::events::{Problems, Switch};
+use app_state::events::{LogSource, Problems, Switch};
 use app_state::profiles::{FileMetadata, Profile};
 use app_state::proxy_switch::SystemProxyStatus;
 use app_state::subscription::{Standing, SubscriptionInfo};
@@ -11,7 +11,6 @@ use app_state::{format, process};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
@@ -22,11 +21,12 @@ use gpui_kit::{
 
 use super::MainView;
 use super::application_icon::ApplicationIcon;
+use super::details::{self, Details};
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
-    ALERT_HEIGHT, CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, HEADING_WEIGHT, ObservedDiv, Pressable, TILE_RADIUS, TabFocus, TabStrip, TabStyle, TactileSwitch, accent_color, accent_ink, alert_fill, bad_color, bad_ink, card,
+    ALERT_HEIGHT, CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, HEADING_WEIGHT, ObservedDiv, Pressable, TILE_RADIUS, TabFocus, Segmented, TabStrip, TabStyle, TactileSwitch, accent_color, accent_ink, alert_fill, bad_color, bad_ink, card,
     centered_top, control_hover, control_press, copy, copy_icon, count_badge, down_color, fair_color, flagged, focus_ink, focus_ring, good_color, hairline, heading_ink, icon_ink,
-    inset_background, layer, node_background, quiet_ink, quiet_button, raised_background, raised_shadow, rate_chart, secondary_ink, tab_key, tabular, tile, tint_ink, up_color,
+    inset_background, layer, node_background, quiet_ink, quiet_button, raised_background, raised_shadow, rate_chart, secondary_ink, tab_key, tabular, tile, tint_ink, tooltip, up_color,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -262,14 +262,14 @@ fn tun_toggle(model: &Entity<Model>, m: &Model) -> Toggle {
 }
 
 fn toggle_shell(toggle: &Toggle, theme: &Theme) -> Stateful<Div> {
-    let tooltip = toggle.problems.detail();
+    let problems = toggle.problems.detail();
     card(theme)
         .id(toggle.id)
         .role(if toggle.switch.is_some() { Role::Group } else { Role::Status })
         .aria_label(toggle.label())
         .flex_row()
         .items_center()
-        .when_some(tooltip, |el, detail| el.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx)))
+        .when_some(problems, |el, detail| el.tooltip(tooltip(detail)))
 }
 
 fn compact_card(toggle: Toggle, theme: &Theme) -> Stateful<Div> {
@@ -447,7 +447,7 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window
                 let t = traffic?;
                 rate_card("download", "download-chart", AppIcon::ArrowDown, down_color(), "下载", t.down, t.down_total, |r| r.down, &history, theme)
             }
-            Card::ServiceStatus => super::service_status::card(model, m, ui.width, theme, cx),
+            Card::ServiceStatus => super::service_status::card(model, m, ui.width, theme, window, cx),
             Card::Groups => groups_card(model, m.runtime.session, &m.runtime.groups, stacked, ui.groups_scroll, theme, cx),
             Card::Lan => lan_card(model, m, m.running_overrides()?, ui.lan_address, theme, cx),
             Card::System => system_card(traffic.map(|t| t.memory), process::resident_memory_bytes(), wide, theme),
@@ -554,7 +554,7 @@ fn rate_card(
                 .child(figure(&format::rate(rate), 30., 12.5, theme))
                 .child(caption(format!("累计 {}", format::bytes(total)), theme)),
         )
-        .child(div().flex_1().min_h_0().w_full().px(px(10.)).pb(px(8.)).child(rate_chart(chart_id, label, color, history, select)))
+        .child(div().flex_1().min_h_0().w_full().px(px(PAD)).pb(px(8.)).child(rate_chart(chart_id, label, color, history, select)))
 }
 
 fn group_row(model: &Entity<Model>, session: Option<SessionId>, i: usize, group: &Group, theme: &Theme) -> ObservedDiv {
@@ -848,11 +848,20 @@ fn system_card(core: Option<u64>, app: Option<u64>, wide: bool, theme: &Theme) -
         )
 }
 
-pub(super) fn failure_strip(id: &'static str, title: impl Into<SharedString>, error: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
+pub(super) fn failure_strip(id: &'static str, title: impl Into<SharedString>, error: impl Into<SharedString>, logs: LogSource, model: &Entity<Model>, theme: &Theme) -> Stateful<Div> {
     let (title, error): (SharedString, SharedString) = (title.into(), error.into());
+    let line = error.split_whitespace().collect::<Vec<_>>().join(" ");
+    let details = Details { title: title.clone(), reason: error.clone(), log: None, logs: Some(logs) };
+    let model = model.clone();
+    let hover = layer(alert_fill(bad_color()), control_hover(theme));
     tile(theme)
         .id(id)
-        .role(Role::Status)
+        .role(Role::Button)
+        .pressable(theme)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .tooltip(tooltip(error.clone()))
+        .on_click(move |_, window, cx| details::open(model.clone(), details.clone(), window, cx))
         .aria_label(title.clone())
         .aria_description(error.clone())
         .bg(alert_fill(bad_color()))
@@ -866,7 +875,7 @@ pub(super) fn failure_strip(id: &'static str, title: impl Into<SharedString>, er
         .gap_2()
         .child(glyph(AppIcon::Warning, 13., bad_color()))
         .child(div().flex_shrink_0().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(bad_ink(theme)).child(title))
-        .child(div().flex_1().min_w_0().text_size(px(11.)).text_color(theme.muted_foreground).truncate().child(error))
+        .child(div().flex_1().min_w_0().text_size(px(11.)).text_color(secondary_ink(theme)).truncate().child(line))
 }
 
 pub(super) fn placeholder(text: &'static str, theme: &Theme) -> Div {
@@ -1036,7 +1045,7 @@ fn profile_card(
         .updates
         .error(id)
         .filter(|_| !updating)
-        .map(|error| failure_strip("dashboard-profile-failure", format!("配置更新失败 · {}", format::hour_minute(error.at)), error.error.text(), theme));
+        .map(|error| failure_strip("dashboard-profile-failure", format!("配置更新失败 · {}", format::hour_minute(error.at)), error.error.text(), LogSource::App, model, theme));
     let sources = sources(&m.runtime);
     let own = remote.and_then(|r| r.subscription.as_ref());
     let index = picked_source(&sources, picked, own);
@@ -1046,7 +1055,7 @@ fn profile_card(
             p.subscription.as_ref(),
             p.items.iter().collect::<Vec<_>>(),
             Freshness::Remote { updating: p.updating, at: p.updated_at },
-            p.error.as_ref().filter(|_| !p.updating).map(|error| failure_strip("dashboard-provider-failure", "订阅源更新失败", error.clone(), theme)),
+            p.error.as_ref().filter(|_| !p.updating).map(|error| failure_strip("dashboard-provider-failure", "订阅源更新失败", error.clone(), LogSource::Helper, model, theme)),
         ),
         Source::Static(nodes) => (
             own,
@@ -1294,11 +1303,10 @@ fn top_card(m: &Model, top_by: TopBy, height: f32, stacked: bool, wide: bool, ru
         .child(glyph(AppIcon::ChartBar, 15., icon_ink(theme)))
         .child(title("流量排行", theme))
         .child(div().flex_1())
-        .child(TabStrip::new(
+        .child(Segmented::new(
             "top-by",
             TOP_BY.map(|(_, label)| label),
             TOP_BY.iter().position(|(b, _)| *b == top_by).unwrap_or(0),
-            TabStyle::Pills,
             cx.listener(|this, index: &usize, _, cx| {
                 this.top_by = TOP_BY[*index].0;
                 cx.notify();
@@ -1310,7 +1318,10 @@ fn top_card(m: &Model, top_by: TopBy, height: f32, stacked: bool, wide: bool, ru
     } else {
         (accent_color().opacity(0.085), secondary_ink(theme).opacity(0.08))
     };
-    let ranked = rows.into_iter().enumerate().map(|(i, u)| {
+    let amounts: Vec<_> = rows.iter().map(|u| format::aligned_bytes(u.total())).collect();
+    let amount_width = ruler.widest(amounts.iter().map(|(value, _)| value.as_str()).chain(["1023.9"]), 12., FontWeight::SEMIBOLD);
+    let unit_width = ruler.widest(["KB", "MB"], 11., FontWeight::NORMAL);
+    let ranked = rows.into_iter().zip(amounts).enumerate().map(|(i, (u, (amount, unit)))| {
         let total = u.total();
         let fraction = total as f32 / max as f32;
         div()
@@ -1320,11 +1331,8 @@ fn top_card(m: &Model, top_by: TopBy, height: f32, stacked: bool, wide: bool, ru
             .relative()
             .flex_shrink_0()
             .h(px(row_height))
-            .rounded(px(TILE_RADIUS))
-            .overflow_hidden()
-            .bg(inset_background(theme))
             .when(total > 0, |el| {
-                el.child(div().absolute().left_0().top_0().h_full().w(relative(fraction.clamp(0.06, 1.))).rounded(px(TILE_RADIUS)).bg(if i == 0 { lead } else { rest }))
+                el.child(div().absolute().left_0().top_0().h_full().w(relative(fraction)).rounded(px(CHIP_RADIUS)).bg(if i == 0 { lead } else { rest }))
             })
             .child(
                 h_flex()
@@ -1349,7 +1357,15 @@ fn top_card(m: &Model, top_by: TopBy, height: f32, stacked: bool, wide: bool, ru
                     .when(wide, |el| {
                         el.child(div().w(px(count_width)).flex_shrink_0().text_right().font_features(tabular()).text_size(px(11.)).text_color(muted).child(format!("{} 条", u.connections)))
                     })
-                    .child(div().flex_shrink_0().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).font_features(tabular()).child(format::bytes(total))),
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .gap(px(4.))
+                            .items_baseline()
+                            .font_features(tabular())
+                            .child(div().w(px(amount_width)).text_right().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(amount))
+                            .child(div().w(px(unit_width)).text_size(px(11.)).text_color(muted).child(unit)),
+                    ),
             )
     });
     let list = v_flex().id("top-list").role(Role::List).aria_label("流量排行").flex_1().min_h_0().gap(px(gap)).children(ranked);

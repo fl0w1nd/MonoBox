@@ -246,7 +246,7 @@ fn logs(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> 
                 title: "MonoBox 上次运行时崩溃".into(),
                 reason: panic.detail.clone().into(),
                 log: Some(panic.log.clone().into()),
-                logs: LogSource::App,
+                logs: Some(LogSource::App),
             };
             let model = model.clone();
             setting_row(

@@ -1,6 +1,7 @@
 use app_state::core::groups::GroupOrder;
 use app_state::core::{BAD_DELAY, FAIR_DELAY, Item};
 use app_state::dashboard::{delay_spread, filter_nodes, protocol_counts, protocol_summary, source_test_key};
+use app_state::events::LogSource;
 use app_state::profiles::Profile;
 use app_state::subscription::SubscriptionInfo;
 use app_state::{format, remote};
@@ -8,18 +9,18 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
+    AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render, Role, ScrollHandle, SharedString,
     Stateful, StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 use helper_api::proto::CoreState;
 
 use super::dashboard::{Freshness, Source, failure_strip, has_traffic, picked_source, placeholder, protocol_shades, sources, standing_ink, standing_tone};
 use super::picker::{Picker, PickerItem};
-use super::proxies::{ORDERS, delay_text, search_field, test_button};
+use super::proxies::{ORDERS, delay_text, match_count, search_field, test_button};
 use super::runtime_dialog::runtime_config_button;
 use super::widgets::{
-    CHIP_RADIUS, HEADING_WEIGHT, Pressable, Segmented, TILE_RADIUS, TabStrip, TabStyle, accent_color, accent_well, bad_color, badge, control_hover,
-    control_press, fair_color, good_color, hairline, icon_ink, inset_background, layer, quiet_button, quiet_ink, running_color, tabular, tint_ink, untested_color,
+    CHIP_RADIUS, HEADING_WEIGHT, middle_text, Pressable, Segmented, TILE_RADIUS, TabStrip, TabStyle, accent_color, accent_well, bad_color, badge, center_tab, control_hover,
+    control_press, fair_color, good_color, hairline, icon_ink, inset_background, layer, quiet_button, quiet_ink, scroll_edges, tabular, untested_color,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -43,6 +44,8 @@ struct ProfileDrawer {
     source: Option<SharedString>,
     order: GroupOrder,
     search: Entity<InputState>,
+    tabs: ScrollHandle,
+    reveal: bool,
 }
 
 impl ProfileDrawer {
@@ -55,7 +58,7 @@ impl ProfileDrawer {
             }
         })
         .detach();
-        Self { model, source, order: GroupOrder::Default, search }
+        Self { model, source, order: GroupOrder::Default, search, tabs: ScrollHandle::new(), reveal: true }
     }
 }
 
@@ -71,10 +74,17 @@ impl Render for ProfileDrawer {
         let width = super::drawer::content_width(window);
         let updating = m.updates.is_updating(profile.id);
         let failure = m.updates.error(profile.id).filter(|_| !updating).map(|error| {
-            failure_strip("profile-drawer-failure", format!("配置更新失败 · {}", format::hour_minute(error.at)), error.error.text(), theme).mx(px(PAD)).mt(px(8.))
+            failure_strip("profile-drawer-failure", format!("配置更新失败 · {}", format::hour_minute(error.at)), error.error.text(), LogSource::App, &self.model, theme).mx(px(PAD)).mt(px(8.))
         });
-        let own = profile.remote().and_then(|r| r.subscription.as_ref()).filter(|sub| has_traffic(sub));
+        let own = profile.remote().and_then(|r| r.subscription.as_ref());
         let body = if m.core_state() == Some(CoreState::Running) {
+            if std::mem::take(&mut self.reveal) {
+                let index = picked_source(&sources(&m.runtime), self.source.as_ref(), own);
+                cx.on_next_frame(window, move |this, _, cx| {
+                    center_tab(&this.tabs, index);
+                    cx.notify();
+                });
+            }
             self.sources(m, profile, now, theme, cx)
         } else {
             placeholder(app_state::helper::status_line(&m.connection).0, theme).py(px(40.)).into_any_element()
@@ -88,7 +98,7 @@ impl Render for ProfileDrawer {
                         .child(div().mx(px(PAD)).mt(px(14.)).w(px(width)).child(switcher(&self.model, m, profile, width, now, theme)))
                         .child(facts(&self.model, m, profile, updating, now, theme, cx))
                         .children(failure)
-                        .children(own.map(|sub| own_usage(sub, now, theme)))
+                        .children(own.filter(|sub| has_traffic(sub)).map(|sub| own_usage(sub, now, theme)))
                         .child(div().mt(px(14.)).h(px(1.)).flex_shrink_0().bg(hairline(theme)))
                         .child(body),
                 ),
@@ -110,11 +120,16 @@ impl ProfileDrawer {
             TabStyle::Text,
             cx.listener(move |this, index: &usize, _, cx| {
                 this.source = values.get(*index).cloned();
+                this.reveal = true;
                 cx.notify();
             }),
         )
         .marked(sources.iter().map(|s| matches!(s, Source::Provider(p) if p.error.is_some() && !p.updating)));
-        let tabs = div().px(px(PAD)).mt(px(12.)).child(div().id("profile-drawer-source-tabs").overflow_x_scroll().child(tabs));
+        let tabs = v_flex()
+            .relative()
+            .mt(px(12.))
+            .child(tabs.scroll(&self.tabs).bleed(PAD))
+            .child(scroll_edges(&self.tabs, PAD, theme.background));
 
         let source = &sources[index];
         let session = m.runtime.session;
@@ -123,18 +138,15 @@ impl ProfileDrawer {
                 p.items.iter().collect::<Vec<&Item>>(),
                 source_test_key(Some(&p.tag)),
                 p.tag.clone(),
-                Freshness::Remote { updating: p.updating, at: p.updated_at },
+                Some(Freshness::Remote { updating: p.updating, at: p.updated_at }),
                 p.subscription.as_ref().filter(|sub| has_traffic(sub)),
-                p.error.as_ref().filter(|_| !p.updating).map(|error| failure_strip("profile-drawer-source-failure", "订阅源更新失败", error.clone(), theme)),
+                p.error.as_ref().filter(|_| !p.updating).map(|error| failure_strip("profile-drawer-source-failure", "订阅源更新失败", error.clone(), LogSource::Helper, &self.model, theme)),
             ),
             Source::Static(nodes) => (
                 nodes.clone(),
                 source_test_key(None),
                 source.label().to_string(),
-                match profile.remote() {
-                    Some(r) => Freshness::Remote { updating: m.updates.is_updating(profile.id), at: Some(r.last_updated) },
-                    None => Freshness::Local(profile.file_metadata),
-                },
+                None,
                 None,
                 None,
             ),
@@ -155,10 +167,12 @@ impl ProfileDrawer {
             Source::Static(_) => None,
         };
         let testing = m.runtime.testing.contains_key(&key);
+        let filtering = !self.search.read(cx).value().trim().is_empty();
         let test = (!nodes.is_empty()).then(|| {
             let (model, tags) = (self.model.clone(), nodes.iter().map(|n| n.tag.clone()).collect::<Vec<_>>());
             let label = label.clone();
-            test_button("profile-drawer-test", "测速", SharedString::from(format!("测速 {label}")), testing, true, theme, move |cx| {
+            let text = if filtering { "当前来源全部测速" } else { "测速" };
+            test_button("profile-drawer-test", text, SharedString::from(format!("{text} {label}")), testing, true, theme, move |cx| {
                 model.update(cx, |m, cx| m.test_nodes(session, &key, &label, tags.clone(), cx))
             })
         });
@@ -166,7 +180,7 @@ impl ProfileDrawer {
             .mx(px(PAD))
             .mt(px(10.))
             .gap_1()
-            .child(div().flex_1().min_w_0().children(freshness.status(now, theme)))
+            .child(div().flex_1().min_w_0().children(freshness.and_then(|f| f.status(now, theme))))
             .children(update)
             .children(test);
 
@@ -206,6 +220,7 @@ impl ProfileDrawer {
             .pb(px(8.))
             .gap_2()
             .child(div().flex_1().min_w_0().child(search_field(&self.search, cx).aria_label("搜索节点")))
+            .when(!query.trim().is_empty(), |el| el.child(match_count(shown.len(), nodes.len(), theme)))
             .child(sort);
         let rows = if shown.is_empty() {
             div().py_3().text_center().text_xs().text_color(theme.muted_foreground).child("没有符合条件的节点").into_any_element()
@@ -247,8 +262,6 @@ fn well(profile: &Profile, theme: &Theme) -> Div {
 }
 
 fn switcher(model: &Entity<Model>, m: &Model, shown: &Profile, width: f32, now: i64, theme: &Theme) -> Picker {
-    let running = m.core_state() == Some(CoreState::Running);
-    let state = if running { "运行中" } else { app_state::helper::status_line(&m.connection).0 };
     let well = well(shown, theme);
     let (name, place) = (SharedString::from(shown.name.clone()), place(shown));
     let model = model.clone();
@@ -258,16 +271,6 @@ fn switcher(model: &Entity<Model>, m: &Model, shown: &Profile, width: f32, now: 
             let theme = cx.theme();
             let fill = inset_background(theme);
             let (hover, press) = (layer(fill, control_hover(theme)), layer(fill, control_press(theme)));
-            let status = h_flex()
-                .flex_shrink_0()
-                .gap(px(5.))
-                .when(running, |el| el.child(div().size(px(6.)).rounded_full().bg(running_color())))
-                .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if running { tint_ink(good_color(), theme) } else { quiet_ink(theme) })
-                        .child(state),
-                );
             h_flex()
                 .id("profile-drawer-current")
                 .role(Role::ComboBox)
@@ -289,13 +292,7 @@ fn switcher(model: &Entity<Model>, m: &Model, shown: &Profile, width: f32, now: 
                         .min_w_0()
                         .gap(px(3.))
                         .child(div().text_size(px(15.)).font_weight(HEADING_WEIGHT).truncate().child(name))
-                        .child(
-                            h_flex()
-                                .text_size(px(12.))
-                                .text_color(theme.muted_foreground)
-                                .child(div().min_w_0().truncate().child(format!("{place} · ")))
-                                .child(status),
-                        ),
+                        .child(div().text_size(px(12.)).text_color(theme.muted_foreground).truncate().child(place)),
                 )
                 .child(div().flex_shrink_0().text_color(icon_ink(theme)).child(Icon::new(AppIcon::CaretUpDown).size(px(14.))))
                 .into_any_element()
@@ -555,7 +552,7 @@ fn node_row(index: usize, node: &Item, theme: &Theme) -> impl IntoElement {
                 .min_w_0()
                 .items_baseline()
                 .gap(px(10.))
-                .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(node.tag.clone()))
+                .child(div().flex_1().min_w_0().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(middle_text(node.tag.clone())))
                 .child(div().w(px(KIND_WIDTH)).flex_shrink_0().truncate().text_size(px(11.)).text_color(theme.muted_foreground).child(format::outbound_kind(&node.kind)))
                 .child(div().w(px(DELAY_WIDTH)).flex_shrink_0().flex().justify_end().child(delay_text(node.delay, theme))),
         )

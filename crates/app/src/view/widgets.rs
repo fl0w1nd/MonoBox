@@ -367,7 +367,6 @@ impl RenderOnce for Segmented {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TabStyle {
-    Pills,
     Soft,
     Text,
 }
@@ -380,6 +379,7 @@ pub struct TabStrip {
     on_select: SegmentHandler,
     style: TabStyle,
     scroll: Option<ScrollHandle>,
+    bleed: f32,
     marked: Vec<bool>,
 }
 
@@ -391,11 +391,16 @@ impl TabStrip {
         style: TabStyle,
         on_select: impl Fn(&usize, &mut Window, &mut App) + 'static,
     ) -> Self {
-        Self { id: id.into(), labels: labels.into_iter().map(Into::into).collect(), selected, on_select: Rc::new(on_select), style, scroll: None, marked: Vec::new() }
+        Self { id: id.into(), labels: labels.into_iter().map(Into::into).collect(), selected, on_select: Rc::new(on_select), style, scroll: None, bleed: 0., marked: Vec::new() }
     }
 
     pub fn scroll(mut self, scroll: &ScrollHandle) -> Self {
         self.scroll = Some(scroll.clone());
+        self
+    }
+
+    pub fn bleed(mut self, bleed: f32) -> Self {
+        self.bleed = bleed;
         self
     }
 
@@ -405,6 +410,29 @@ impl TabStrip {
     }
 }
 
+fn hidden_sides(offset: Pixels, max: Pixels) -> (bool, bool) {
+    let slack = px(0.5);
+    (offset < -slack, offset > slack - max)
+}
+
+pub fn scroll_edges(scroll: &ScrollHandle, width: f32, background: Hsla) -> impl IntoElement {
+    let scroll = scroll.clone();
+    let clear = background.opacity(0.);
+    canvas(|_, _, _| {}, move |bounds, _, window, _| {
+        let (left, right) = hidden_sides(scroll.offset().x, scroll.max_offset().x);
+        let mut fade = |shown: bool, x: Pixels, from: Hsla, to: Hsla| {
+            if shown {
+                let area = gpui_kit::Bounds::new(gpui_kit::point(x, bounds.top()), gpui_kit::size(px(width), bounds.size.height));
+                window.paint_quad(gpui_kit::fill(area, linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.))));
+            }
+        };
+        fade(left, bounds.left(), background, clear);
+        fade(right, bounds.right() - px(width), clear, background);
+    })
+    .absolute()
+    .inset_0()
+}
+
 pub fn center_tab(scroll: &ScrollHandle, index: usize) {
     if let Some(item) = scroll.bounds_for_item(index) {
         let view = scroll.bounds();
@@ -412,17 +440,18 @@ pub fn center_tab(scroll: &ScrollHandle, index: usize) {
     }
 }
 
+pub const TEXT_TAB_PAD: f32 = 5.;
+
 impl RenderOnce for TabStrip {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         use gpui_kit::component::ActiveTheme;
-        let (ink, muted, secondary, ring, fill, hover, press) = {
+        let (ink, muted, secondary, ring, hover, press) = {
             let theme = cx.theme();
             (
                 theme.foreground,
                 theme.muted_foreground,
                 secondary_ink(theme),
                 theme.ring,
-                node_background(theme),
                 layer(node_background(theme), control_hover(theme)),
                 layer(node_background(theme), control_press(theme)),
             )
@@ -435,12 +464,13 @@ impl RenderOnce for TabStrip {
             handles.iter().enumerate().map(|(i, h)| h.clone().tab_stop(i == selected)).collect::<Vec<_>>()
         });
         let style = self.style;
+        let pad = if style == TabStyle::Text { TEXT_TAB_PAD } else { 0. };
         h_flex()
             .id(self.id)
             .role(Role::TabList)
             .flex_shrink_0()
-            .gap(px(if style == TabStyle::Text { 18. } else { 4. }))
-            .when_some(self.scroll, |el, scroll| el.min_w_0().overflow_x_scroll().track_scroll(&scroll))
+            .gap(px(if style == TabStyle::Text { 18. - 2. * TEXT_TAB_PAD } else { 4. }))
+            .when_some(self.scroll, |el, scroll| el.min_w_0().px(px((self.bleed - pad).max(0.))).overflow_x_scroll().track_scroll(&scroll))
             .children(self.labels.into_iter().enumerate().map(|(index, label)| {
                 let on_click = self.on_select.clone();
                 let on_key = self.on_select.clone();
@@ -452,20 +482,6 @@ impl RenderOnce for TabStrip {
                     .child(label.clone())
                     .when(self.marked.get(index).copied().unwrap_or(false), |el| el.child(div().flex_shrink_0().size(px(5.)).rounded_full().bg(bad_color())));
                 let tab = match style {
-                    TabStyle::Pills => h_flex()
-                        .id(index)
-                        .h(px(23.))
-                        .px(px(9.))
-                        .rounded_full()
-                        .text_size(px(11.5))
-                        .map(|el| {
-                            if current {
-                                el.bg(accent_color()).text_color(gpui_kit::white()).font_weight(FontWeight::SEMIBOLD)
-                            } else {
-                                el.bg(fill).text_color(secondary).font_weight(FontWeight::MEDIUM).hover(move |s| s.bg(hover)).active(move |s| s.bg(press))
-                            }
-                        })
-                        .child(text),
                     TabStyle::Soft => h_flex()
                         .id(index)
                         .h(px(26.))
@@ -486,6 +502,7 @@ impl RenderOnce for TabStrip {
                         .items_center()
                         .gap(px(4.))
                         .pt(px(6.))
+                        .px(px(TEXT_TAB_PAD))
                         .rounded(px(CHIP_RADIUS))
                         .text_size(px(13.))
                         .whitespace_nowrap()
@@ -506,7 +523,7 @@ impl RenderOnce for TabStrip {
                     .flex_shrink_0()
                     .cursor_pointer()
                     .track_focus(&focus[index])
-                    .focus_visible(move |s| s.shadow(focus_ring(focus_ink(current && style == TabStyle::Pills, ring))))
+                    .focus_visible(move |s| s.shadow(focus_ring(ring)))
                     .on_click(move |_, window, cx| {
                         window.focus(&clicked_focus, cx);
                         on_click(&index, window, cx);
@@ -1346,11 +1363,10 @@ pub fn tag(text: impl Into<SharedString>, color: Hsla, theme: &Theme) -> Div {
         .child(text.into())
 }
 
-fn padded(history: &VecDeque<Rate>, len: usize) -> Vec<(usize, Rate)> {
-    let skip = history.len().saturating_sub(len);
-    let padding = len.saturating_sub(history.len());
-    let rates = std::iter::repeat_n(Rate::default(), padding).chain(history.iter().skip(skip).copied());
-    rates.enumerate().map(|(i, r)| (len - 1 - i, r)).collect()
+fn sampled(history: &VecDeque<Rate>, len: usize) -> (Vec<(usize, Rate)>, f32) {
+    let samples: Vec<_> = history.iter().rev().take(len).copied().enumerate().collect();
+    let span = samples.len().saturating_sub(1) as f32 / (len - 1) as f32;
+    (samples.into_iter().rev().collect(), span)
 }
 
 fn fade(color: Hsla) -> gpui_kit::Background {
@@ -1359,7 +1375,7 @@ fn fade(color: Hsla) -> gpui_kit::Background {
 
 fn chart_ceiling(peak: u64) -> u64 {
     const STEPS: [u64; 9] = [2, 4, 10, 20, 40, 100, 200, 400, 800];
-    let peak = peak.max(10 * 1024);
+    let peak = peak.max(4 * 1024);
     let mut unit = 1024;
     loop {
         if let Some(top) = STEPS.iter().map(|s| s * unit).find(|top| *top >= peak) {
@@ -1377,7 +1393,8 @@ pub fn rate_chart(
     select: fn(Rate) -> u64,
 ) -> impl IntoElement {
     let peak = history.iter().copied().map(select).max().unwrap_or(0);
-    let chart = AreaChart::new(padded(history, core_state::HISTORY))
+    let (samples, span) = sampled(history, core_state::HISTORY);
+    let chart = AreaChart::new(samples)
         .id(id)
         .appear(false)
         .x(|(ago, _)| SharedString::from(ago.to_string()))
@@ -1389,12 +1406,12 @@ pub fn rate_chart(
         .stroke(color)
         .fill(fade(color))
         .name(label)
-        .natural()
+        .linear()
         .y_domain(0.0, chart_ceiling(peak) as f64)
         .y_padding(10., 0.)
         .tooltip_title(|(ago, _)| SharedString::from(if *ago == 0 { "现在".into() } else { format!("{ago} 秒前") }))
         .tooltip_value(|_, _, v| SharedString::from(format::rate(v.max(0.0) as u64)));
-    div().size_full().child(chart)
+    h_flex().size_full().justify_end().when(span > 0., |el| el.child(div().h_full().w(gpui_kit::relative(span)).child(chart)))
 }
 
 pub fn big_button(icon: impl Into<Icon>, label: impl Into<SharedString>, enabled: bool, theme: &Theme) -> Div {
@@ -1507,11 +1524,25 @@ mod tests {
 
     #[test]
     fn chart_ceilings_are_round() {
-        assert_eq!(chart_ceiling(0), 10 * 1024);
+        assert_eq!(chart_ceiling(0), 4 * 1024);
+        assert_eq!(chart_ceiling(4 * 1024), 4 * 1024);
+        assert_eq!(chart_ceiling(4 * 1024 + 1), 10 * 1024);
         assert_eq!(chart_ceiling(319 * 1024), 400 * 1024);
         assert_eq!(chart_ceiling(900 * 1024), 2 * 1024 * 1024);
         assert_eq!(chart_ceiling(1080 * 1024), 2 * 1024 * 1024);
         assert_eq!(chart_ceiling(30 * 1024 * 1024), 40 * 1024 * 1024);
+    }
+
+    #[test]
+    fn a_chart_covers_only_the_time_that_was_sampled() {
+        let history = |count: u64| (0..count).map(|up| Rate { up, down: 0 }).collect::<VecDeque<_>>();
+        assert_eq!(sampled(&history(0), 5), (Vec::new(), 0.));
+        assert_eq!(sampled(&history(1), 5).1, 0.);
+        let (samples, span) = sampled(&history(3), 5);
+        assert_eq!(samples.iter().map(|(ago, r)| (*ago, r.up)).collect::<Vec<_>>(), [(2, 0), (1, 1), (0, 2)]);
+        assert_eq!(span, 0.5);
+        let (samples, span) = sampled(&history(9), 5);
+        assert_eq!((samples.len(), samples[0].1.up, span), (5, 4, 1.));
     }
 
     #[test]

@@ -706,7 +706,8 @@ impl Render for GroupDrawer {
         let this = cx.entity().downgrade();
         let tabs = h_flex()
             .flex_shrink_0()
-            .px(px(super::drawer::PADDING_X))
+            .pl(px(super::drawer::PADDING_X - super::widgets::TEXT_TAB_PAD))
+            .pr(px(super::drawer::PADDING_X))
             .gap_2()
             .child(v_flex().flex_1().min_w_0().child(strip))
             .when(self.tabs_overflow, |el| {

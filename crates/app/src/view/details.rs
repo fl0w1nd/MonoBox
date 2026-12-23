@@ -21,7 +21,7 @@ pub struct Details {
     pub title: SharedString,
     pub reason: SharedString,
     pub log: Option<SharedString>,
-    pub logs: LogSource,
+    pub logs: Option<LogSource>,
 }
 
 pub fn log_dir(logs: LogSource) -> PathBuf {
@@ -56,18 +56,24 @@ pub fn open(model: Entity<Model>, details: Details, window: &mut Window, cx: &mu
                     .whitespace_normal()
                     .child(log)
             }));
-        let copy = details.log.clone().map(|log| {
+        let (label, text) = match &details.log {
+            Some(log) => ("复制日志", log.clone()),
+            None => ("复制", details.reason.clone()),
+        };
+        let copy = (!text.is_empty()).then(|| {
             action_button("details-copy", cx)
                 .icon(copy_icon("details-copy", cx))
-                .label("复制日志")
-                .on_click(move |_, _, cx| copy("details-copy", log.to_string(), cx))
+                .label(label)
+                .on_click(move |_, _, cx| copy("details-copy", text.to_string(), cx))
         });
-        let (model, logs) = (model.clone(), details.logs);
-        let reveal = action_button("details-logs", cx)
-            .label("打开日志目录")
-            .on_click(move |_, _, cx| model.update(cx, |m, cx| m.open_dir(log_dir(logs), cx)));
+        let reveal = details.logs.map(|logs| {
+            let model = model.clone();
+            action_button("details-logs", cx)
+                .label("打开日志目录")
+                .on_click(move |_, _, cx| model.update(cx, |m, cx| m.open_dir(log_dir(logs), cx)))
+        });
         let close = primary_button("details-close").label("关闭").on_click(|_, window, cx| window.close_dialog(cx));
-        let footer = h_flex().gap_2().child(reveal).child(div().flex_1()).children(copy).child(close);
+        let footer = h_flex().gap_2().children(reveal).child(div().flex_1()).children(copy).child(close);
         let top = centered_top(window, height.get() + DIALOG_CHROME + FOOTER);
         dialog
             .title(details.title.clone())

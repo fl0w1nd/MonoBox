@@ -83,7 +83,7 @@ fn details(status: &proto::Status) -> Option<Details> {
         title: app_state::helper::failed_text(status).into(),
         reason: status.last_error.clone().into(),
         log: log.map(|tail| tail.to_owned().into()),
-        logs: app_state::events::LogSource::Helper,
+        logs: Some(app_state::events::LogSource::Helper),
     })
 }
 

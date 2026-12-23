@@ -114,7 +114,7 @@ fn row(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, index: usize, 
         title: event.title().into(),
         reason: if detail.is_empty() { when.clone() } else { format!("{when}\n{detail}") }.into(),
         log: event.event.process_output_excerpt.clone().map(Into::into),
-        logs: event.log_source,
+        logs: Some(event.log_source),
     };
     let (model, popover) = (model.clone(), popover.clone());
     h_flex()

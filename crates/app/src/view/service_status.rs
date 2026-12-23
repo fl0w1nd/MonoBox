@@ -1,4 +1,4 @@
-use app_state::dashboard::service_grid;
+use app_state::dashboard::{ServiceGrid, service_grid};
 use app_state::service_status::{Service, Status};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
@@ -15,7 +15,7 @@ use super::drawer::{self, PADDING_X};
 use super::dashboard;
 use super::widgets::{
     Pressable, TILE_RADIUS, TactileSwitch, accent_color, bad_color, control_press, fair_color, good_color,
-    icon_ink, icon_well, quiet_button, tabular, tile, tint, tint_ink,
+    icon_ink, icon_well, quiet_button, tabular, text_width, tile, tint, tint_ink,
 };
 use crate::assets::{AppIcon, Flag, flag_image};
 use crate::model::Model;
@@ -27,14 +27,16 @@ const PENDING: &str = "待检测";
 const LOADING: &str = "加载中…";
 const ROW_HEIGHT: f32 = 58.;
 const FLAG: f32 = 14.;
+const CELL_GAP: f32 = 8.;
+const CELL_ICON: f32 = 26.;
 
-fn grid(m: &Model, width: f32) -> (usize, usize) {
+fn grid(m: &Model, width: f32) -> ServiceGrid {
     let traffic = m.current_metrics().and_then(|metrics| metrics.traffic);
     service_grid(&m.runtime, traffic.as_ref(), m.card_profile().is_some(), width)
 }
 
 pub fn shown(m: &Model, width: f32) -> Vec<Service> {
-    let (columns, rows) = grid(m, width);
+    let ServiceGrid { columns, rows, .. } = grid(m, width);
     m.settings.services.enabled().into_iter().take(columns * rows).collect()
 }
 
@@ -98,9 +100,9 @@ fn check_all(id: &'static str, model: &Entity<Model>, m: &Model, targets: Vec<Se
         .on_click(move |_, _, cx| model.update(cx, |m, cx| m.check_services(targets.clone(), true, cx)))
 }
 
-pub fn card(model: &Entity<Model>, m: &Model, width: f32, theme: &Theme, cx: &App) -> Stateful<Div> {
+pub fn card(model: &Entity<Model>, m: &Model, width: f32, theme: &Theme, window: &Window, cx: &App) -> Stateful<Div> {
     let targets = shown(m, width);
-    let (columns, _) = grid(m, width);
+    let ServiceGrid { columns, width, .. } = grid(m, width);
     let paired = columns > 1;
     let completed = targets.iter().filter_map(|&service| m.service_check(service));
     let problems = completed.clone().filter(|check| check.status != Status::Available).count();
@@ -127,9 +129,14 @@ pub fn card(model: &Entity<Model>, m: &Model, width: f32, theme: &Theme, cx: &Ap
             let view = cx.new(|cx| ServiceDrawer::new(model.clone(), cx));
             drawer::open(TITLE, view, window, cx);
         });
+    let cell_width = (width - 2. * dashboard::PAD - CELL_GAP * (columns - 1) as f32) / columns as f32;
+    let named = targets.iter().all(|&service| {
+        let status = text_width(&readout(m, service, theme).0, 12., FontWeight::NORMAL, window).max(text_width("9999 ms", 12., FontWeight::NORMAL, window));
+        2. * CELL_GAP + CELL_ICON + 2. * CELL_GAP + text_width(service.name(), 12., FontWeight::MEDIUM, window) + status < cell_width
+    });
     let grid = v_flex().flex_1().min_h_0().gap_2().children(targets.chunks(columns).map(|row| {
         h_flex().flex_1().min_h_0().gap_2()
-            .children(row.iter().map(|&service| cell(m, service, theme)))
+            .children(row.iter().map(|&service| cell(m, service, named, theme)))
             .children((row.len()..columns).map(|_| div().flex_1()))
     }));
 
@@ -152,7 +159,7 @@ pub fn card(model: &Entity<Model>, m: &Model, width: f32, theme: &Theme, cx: &Ap
         .child(grid)
 }
 
-fn cell(m: &Model, service: Service, theme: &Theme) -> Stateful<Div> {
+fn cell(m: &Model, service: Service, named: bool, theme: &Theme) -> Stateful<Div> {
     let (status, ink, dot) = readout(m, service, theme);
     let label: SharedString = format!("{} · {status}", service.name()).into();
     tile(theme)
@@ -161,7 +168,8 @@ fn cell(m: &Model, service: Service, theme: &Theme) -> Stateful<Div> {
         .aria_label(label.clone())
         .flex_1().min_w_0().h_full().px_2().flex().items_center().gap_2()
         .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-        .child(glyph(service, dot, 26., theme))
+        .child(glyph(service, dot, CELL_ICON, theme))
+        .when(named, |el| el.child(div().flex_1().min_w_0().truncate().text_xs().font_weight(FontWeight::MEDIUM).child(service.name())))
         .child(div().min_w_0().truncate().text_xs().font_features(tabular()).text_color(ink).child(status))
 }
 
