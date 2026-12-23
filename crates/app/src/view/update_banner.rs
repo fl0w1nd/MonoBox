@@ -22,6 +22,7 @@ pub fn banner(model: &Entity<Model>, m: &Model, cx: &App) -> Option<impl IntoEle
     let update = &m.app_update;
     let version = manifest.version;
     let title = format!("MonoBox {version}");
+    let state = if update.file_missing() { "安装包已丢失" } else { "已下载" };
 
     let model_ = model.clone();
     let notes = quiet_button("update-banner-notes", cx).label("更新说明").on_click(move |_, window, cx| update_dialog::open(model_.clone(), false, window, cx));
@@ -46,7 +47,7 @@ pub fn banner(model: &Entity<Model>, m: &Model, cx: &App) -> Option<impl IntoEle
             .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.install_update(cx)))
     };
 
-    let error = update.install_error.as_ref().map(|error| {
+    let error = update.install_error.as_ref().filter(|_| !update.file_missing()).map(|error| {
         div().text_xs().text_color(theme.danger).whitespace_normal().child(error.summary().unwrap_or_else(|| "安装失败".into()))
     });
 
@@ -54,7 +55,7 @@ pub fn banner(model: &Entity<Model>, m: &Model, cx: &App) -> Option<impl IntoEle
         v_flex()
             .id(ElementId::Name(SharedString::from(format!("update-banner-{version}"))))
             .role(Role::Status)
-            .aria_label(SharedString::from(format!("{title} 已下载")))
+            .aria_label(SharedString::from(format!("{title} {state}")))
             .occlude()
             .absolute()
             .left(px(NOTICE_INSET))
@@ -75,7 +76,7 @@ pub fn banner(model: &Entity<Model>, m: &Model, cx: &App) -> Option<impl IntoEle
                             .flex_1()
                             .min_w_0()
                             .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
-                            .child(div().text_xs().text_color(theme.muted_foreground).child("已下载")),
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(state)),
                     )
                     .child(notes),
             )

@@ -168,6 +168,7 @@ fn release(m: &Model, manifest: &Manifest, cx: &App) -> AnyElement {
                 status.push(progress_bar(p.downloaded, p.total, p.rate, theme));
             }
             Download::Failed(error) => status.push(note(error.summary().unwrap_or_else(|| "下载失败".into()), theme.danger)),
+            Download::Done(_) if update.file_missing() => status.push(note("安装包已丢失".into(), theme.danger)),
             Download::Done(path) if matches!(update.method, Method::Save(_)) => status.push(
                 div()
                     .text_xs()
@@ -179,7 +180,7 @@ fn release(m: &Model, manifest: &Manifest, cx: &App) -> AnyElement {
             ),
             Download::Done(_) | Download::Idle => {}
         }
-        if let (Download::Done(_), Some(error)) = (&update.download, &update.install_error) {
+        if let (Download::Done(_), Some(error)) = (&update.download, update.install_error.as_ref().filter(|_| !update.file_missing())) {
             status.push(note(error.summary().unwrap_or_else(|| "安装失败".into()), theme.danger));
         }
     }
