@@ -1,12 +1,13 @@
 use std::sync::Once;
 
-use app_state::core::Core;
-use app_state::helper::Helper;
+use app_state::core::{Core, Snapshot};
+use app_state::helper::{Connection, Helper};
 use app_state::profiles::{Checked, Profiles, Source};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, App, AppContext, Bounds, Entity, Point, TestAppContext, Window, WindowBounds, WindowOptions, px, size};
+use helper_api::proto::{CoreState, Status};
 
-use super::{MainView, NAV};
+use super::{MainView, NAV, Page};
 use crate::model::Model;
 
 fn isolate() {
@@ -49,7 +50,7 @@ impl Fixture {
 pub struct Ui {
     pub window: AnyWindowHandle,
     pub view: Entity<MainView>,
-    _fixture: Fixture,
+    pub fixture: Fixture,
 }
 
 impl Ui {
@@ -60,11 +61,33 @@ impl Ui {
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
         let opening = cx.update(|cx| gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainView::new(model, window, cx))));
         let (window, view) = opening.await.unwrap();
-        Self { window, view, _fixture: fixture }
+        let ui = Self { window, view, fixture };
+        ui.act(cx, |window, _| window.activate_window());
+        ui
     }
 
     pub fn act<R>(&self, cx: &mut TestAppContext, action: impl FnOnce(&mut Window, &mut App) -> R) -> R {
-        cx.update_window(self.window, |_, window, cx| action(window, cx)).unwrap()
+        let result = cx.update_window(self.window, |_, window, cx| action(window, cx)).unwrap();
+        cx.run_until_parked();
+        result
+    }
+
+    pub fn show(&self, page: Page, cx: &mut TestAppContext) {
+        self.act(cx, |window, cx| self.view.update(cx, |view, cx| view.show_page(page, window, cx)));
+    }
+
+    pub fn press(&self, key: &str, cx: &mut TestAppContext) {
+        self.act(cx, |window, cx| window.press(key, cx));
+    }
+
+    pub fn run_core(&self, runtime: Snapshot, cx: &mut TestAppContext) {
+        let status = Box::new(Status { state: CoreState::Running.into(), ..Default::default() });
+        self.fixture.model.update(cx, |model, cx| {
+            model.connection = Connection::Connected { status };
+            model.runtime = runtime;
+            cx.notify();
+        });
+        cx.run_until_parked();
     }
 }
 
@@ -78,7 +101,6 @@ async fn sidebar_opens_every_page(cx: &mut TestAppContext) {
             sidebar.click(page.title(), cx);
             sidebar.find(page.title()).selected()
         });
-        cx.run_until_parked();
         assert_eq!(selected, Some(true), "{}", page.title());
         assert!(ui.view.read_with(cx, |view, _| view.page == page), "{}", page.title());
     }

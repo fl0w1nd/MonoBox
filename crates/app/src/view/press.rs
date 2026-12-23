@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gpui_kit::base::{Spring, spring};
+use gpui_kit::base::{A11yDisabledExt, Spring, spring};
 use gpui_kit::{
     AnyElement, App, Element, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce,
     StatefulInteractiveElement, Window,
@@ -106,6 +106,6 @@ impl RenderOnce for Surface {
                 })
             });
         }
-        base.child((self.face)(depth, lift))
+        base.child((self.face)(depth, lift)).a11y_disabled(false)
     }
 }

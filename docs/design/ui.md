@@ -75,3 +75,5 @@
 ## 无障碍
 
 需要被 UIA 测试的元素声明角色与名称：图标按钮用 `accessibility_label`，输入框用 `aria_label`，自绘控件声明对应角色（如下拉触发器为 `ComboBox`）。gpui-component 组件自带角色。
+
+策略组的节点网格是一个 Tab 停靠点，方向键只移动焦点，确认后才切换节点。

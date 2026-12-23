@@ -9,15 +9,16 @@ use gpui_kit::base::motion::spring;
 use gpui_kit::base::{ObservedElement, Switch as BaseSwitch, SwitchThumb, SwitchTrack};
 use gpui_kit::component::chart::AreaChart;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnimationExt, App, Background, BoxShadow, ClickEvent, ClipboardItem, Div, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Global, Hsla,
-    InteractiveElement,
-    IntoElement, ParentElement, Pixels, RenderOnce, Role, ScrollHandle, SharedString, SpringAnimation, SpringConfig, Stateful,
-    StatefulInteractiveElement, Styled, TextRun, Window, canvas, div, img, hsla, linear_color_stop, linear_gradient, px,
+    AnimationExt, AnyView, App, AvailableSpace, Background, Bounds, BoxShadow, ClickEvent, ClipboardItem, Div, Element, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Global, GlobalElementId, Hsla,
+    InspectorElementId, InteractiveElement,
+    IntoElement, LayoutId, ParentElement, Pixels, RenderOnce, Role, ScrollHandle, ShapedLine, SharedString, SpringAnimation, SpringConfig, Stateful,
+    StatefulInteractiveElement, Style, Styled, TextAlign, TextRun, TextStyle, Window, canvas, div, img, hsla, linear_color_stop, linear_gradient, px, size,
 };
 
 use crate::assets::{AppIcon, flag_image, split_flag};
@@ -568,14 +569,23 @@ pub fn quiet_ink(theme: &Theme) -> Hsla {
     if theme.is_dark() { theme.foreground.opacity(0.6) } else { gpui_kit::rgb(0x56586b).into() }
 }
 
+const FLAG_GAP: f32 = 0.4;
+
+pub fn flagged_width(text: &str, side: f32, size: f32, weight: FontWeight, window: &Window) -> f32 {
+    match split_flag(text) {
+        Some((_, rest)) => side * (1. + FLAG_GAP) + text_width(rest, size, weight, window),
+        None => text_width(text, size, weight, window),
+    }
+}
+
 pub fn flagged(text: &str, side: f32) -> Div {
     match split_flag(text) {
         Some((flag, rest)) => h_flex()
             .min_w_0()
-            .gap(px(side * 0.4))
+            .gap(px(side * FLAG_GAP))
             .child(img(flag_image(flag, side)).size(px(side)).flex_shrink_0())
-            .child(div().min_w_0().truncate().child(rest.to_owned())),
-        None => div().min_w_0().truncate().child(text.to_owned()),
+            .child(div().min_w_0().child(middle_text(rest.to_owned()))),
+        None => div().min_w_0().child(middle_text(text.to_owned())),
     }
 }
 
@@ -719,6 +729,89 @@ pub fn tab_key(key: &str, index: usize, count: usize, vertical: bool) -> Option<
         "home" => Some(0),
         "end" => Some(count - 1),
         _ => None,
+    }
+}
+
+const TOOLTIP_WIDTH: f32 = 480.;
+
+pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    move |window, cx| {
+        let text = text.clone();
+        Tooltip::element(move |_, _| div().max_w(px(TOOLTIP_WIDTH)).whitespace_normal().child(text.clone())).build(window, cx)
+    }
+}
+
+pub fn text_width(text: &str, size: f32, weight: FontWeight, window: &Window) -> f32 {
+    let mut font = window.text_style().font();
+    font.weight = weight;
+    let run = TextRun { len: text.len(), font, color: gpui_kit::black(), background_color: None, underline: None, strikethrough: None };
+    window.text_system().shape_line(SharedString::from(text.to_owned()), px(size), &[run], None).width.into()
+}
+
+fn middle_ellipsis(text: &str, fits: impl Fn(&str) -> bool) -> SharedString {
+    if fits(text) {
+        return SharedString::from(text.to_owned());
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let keep = |count: usize| -> String {
+        let head = count.div_ceil(2);
+        chars[..head].iter().chain(&['…']).chain(&chars[chars.len() - (count - head)..]).collect()
+    };
+    let (mut fitting, mut cut) = (0, chars.len());
+    while cut - fitting > 1 {
+        let middle = (fitting + cut) / 2;
+        if fits(&keep(middle)) { fitting = middle } else { cut = middle }
+    }
+    keep(fitting).into()
+}
+
+// GPUI's own middle ellipsis sums glyph advances, which leaves out the spacing macOS adds between CJK and Latin text, and the tail is clipped.
+pub struct MiddleText(SharedString);
+
+pub fn middle_text(text: impl Into<SharedString>) -> MiddleText {
+    MiddleText(text.into())
+}
+
+fn shape_with(text: &str, style: &TextStyle, window: &Window) -> ShapedLine {
+    let size = style.font_size.to_pixels(window.rem_size());
+    window.text_system().shape_line(SharedString::from(text.to_owned()), size, &[style.to_run(text.len())], None)
+}
+
+impl Element for MiddleText {
+    type RequestLayoutState = TextStyle;
+    type PrepaintState = ShapedLine;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, _: &mut App) -> (LayoutId, TextStyle) {
+        let style = window.text_style();
+        let width = shape_with(&self.0, &style, window).width.ceil();
+        let height = window.pixel_snap(style.line_height_in_pixels(window.rem_size()));
+        let layout = window.request_measured_layout(Style::default(), move |known, available, _, _| {
+            let width = known.width.unwrap_or(match available.width {
+                AvailableSpace::Definite(room) => width.min(room),
+                AvailableSpace::MinContent => Pixels::ZERO,
+                AvailableSpace::MaxContent => width,
+            });
+            size(width, height)
+        });
+        (layout, style)
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, style: &mut TextStyle, window: &mut Window, _: &mut App) -> ShapedLine {
+        let shown = middle_ellipsis(&self.0, |text| shape_with(text, style, window).width <= bounds.size.width);
+        shape_with(&shown, style, window)
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut TextStyle, line: &mut ShapedLine, window: &mut Window, cx: &mut App) {
+        let _ = line.paint(bounds.origin, bounds.size.height, TextAlign::Left, None, window, cx);
     }
 }
 
@@ -1396,6 +1489,21 @@ pub fn accent_well(icon: impl Into<Icon>, size: f32, theme: &Theme) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn middle_ellipsis_keeps_both_ends_within_the_measured_width() {
+        let width = |text: &str| text.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum::<usize>();
+        let name = "财务报表与附件汇总第02部分.xlsx";
+        assert_eq!(middle_ellipsis(name, |_| true), name);
+        for room in 2..width(name) {
+            let shown = middle_ellipsis(name, |text| width(text) <= room);
+            let (head, tail) = shown.split_once('…').unwrap();
+            assert!(width(&shown) <= room && width(&shown) + 2 >= room, "{room}: {shown}");
+            assert!(name.starts_with(head) && name.ends_with(tail), "{shown}");
+        }
+        assert_eq!(middle_ellipsis(name, |_| false), "…");
+        assert_eq!(middle_ellipsis("", |_| false), "…");
+    }
 
     #[test]
     fn chart_ceilings_are_round() {
