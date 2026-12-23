@@ -30,6 +30,7 @@ const ENTRY_ICON: f32 = 30.;
 const SEPARATOR_INSET: f32 = 12. + ENTRY_ICON + 12.;
 const PICKER_GAP: f32 = 10.;
 const RUN_BUTTON_WIDTH: f32 = 104.;
+const CORE_REQUIRED: &str = "该功能需要启动核心";
 
 #[derive(Clone, Copy)]
 enum Tool {
@@ -121,6 +122,10 @@ impl ToolsView {
         }
     }
 
+    fn blocked(&self) -> Option<&'static str> {
+        self.session.is_none().then_some(CORE_REQUIRED)
+    }
+
     fn start_quality(&mut self, cx: &mut Context<Self>) {
         let url = self.quality_url.read(cx).value().trim().to_owned();
         let url = if url.is_empty() { QUALITY_CONFIG_URL.to_owned() } else { url };
@@ -141,7 +146,7 @@ impl ToolsView {
         let (m, theme) = (self.model.read(cx), cx.theme());
         let test = self.quality.as_ref().map(|f| f.get().clone());
         let running = test.as_ref().is_some_and(|t| t.running);
-        let button = run_button("quality-run", Tool::Quality, running, self.session.is_some(), cx, |this: &mut Self, cx| {
+        let button = run_button("quality-run", Tool::Quality, running, self.blocked(), cx, |this: &mut Self, cx| {
             match &this.quality {
                 Some(test) if test.get().running => test.stop(),
                 _ => this.start_quality(cx),
@@ -190,7 +195,7 @@ impl ToolsView {
         let (m, theme) = (self.model.read(cx), cx.theme());
         let test = self.stun.as_ref().map(|f| f.get().clone());
         let running = test.as_ref().is_some_and(|t| t.running);
-        let button = run_button("stun-run", Tool::Stun, running, self.session.is_some(), cx, |this: &mut Self, cx| {
+        let button = run_button("stun-run", Tool::Stun, running, self.blocked(), cx, |this: &mut Self, cx| {
             match &this.stun {
                 Some(test) if test.get().running => test.stop(),
                 _ => this.start_stun(cx),
@@ -330,7 +335,7 @@ fn run_button(
     id: &'static str,
     tool: Tool,
     running: bool,
-    session: bool,
+    blocked: Option<&'static str>,
     cx: &Context<ToolsView>,
     toggle: fn(&mut ToolsView, &mut Context<ToolsView>),
 ) -> AnyElement {
@@ -349,7 +354,8 @@ fn run_button(
             .icon(Icon::new(AppIcon::Play))
             .label("开始测试")
             .accessibility_label(SharedString::from(format!("开始 {}", tool.title())))
-            .disabled_raised(!session)
+            .disabled_raised(blocked.is_some())
+            .when_some(blocked, |el, reason| el.tooltip(reason))
             .on_click(click)
             .into_any_element()
     }
