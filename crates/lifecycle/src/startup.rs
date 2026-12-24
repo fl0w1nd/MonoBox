@@ -58,15 +58,13 @@ pub struct Delta {
 }
 
 impl Delta {
-    pub fn next(&mut self, output: &StartupOutput) -> Option<(bool, Vec<String>)> {
+    pub fn next(&mut self, output: &StartupOutput) -> Option<(u64, Vec<String>)> {
         let first_kept = output.lines_written - output.lines.len() as u64;
-        let (reset, from) = match self.seen {
-            Some((invocation_id, sent)) if invocation_id == output.invocation_id && sent >= first_kept => (false, sent),
-            _ => (true, first_kept),
-        };
+        let sent = self.seen.filter(|(invocation_id, _)| *invocation_id == output.invocation_id).map(|(_, sent)| sent);
+        let first_seq = sent.map_or(first_kept, |sent| sent.max(first_kept));
         self.seen = Some((output.invocation_id, output.lines_written));
-        let lines: Vec<String> = output.lines.iter().skip((from - first_kept) as usize).cloned().collect();
-        (reset || !lines.is_empty()).then_some((reset, lines))
+        let lines: Vec<String> = output.lines.iter().skip((first_seq - first_kept) as usize).cloned().collect();
+        (sent.is_none() || !lines.is_empty()).then_some((first_seq, lines))
     }
 }
 
@@ -103,24 +101,23 @@ mod tests {
     }
 
     #[test]
-    fn delta_sends_new_lines_and_resets_on_a_new_process_or_a_gap() {
+    fn delta_numbers_new_lines_by_their_place_in_the_output() {
         let (tx, sink) = sink(1);
         let mut delta = Delta::default();
-        assert_eq!(delta.next(&tx.borrow()), Some((true, vec![])));
+        assert_eq!(delta.next(&tx.borrow()), Some((0, vec![])));
         sink.write("a");
         sink.write("b");
-        assert_eq!(delta.next(&tx.borrow()), Some((false, vec!["a".into(), "b".into()])));
+        assert_eq!(delta.next(&tx.borrow()), Some((0, vec!["a".into(), "b".into()])));
         assert_eq!(delta.next(&tx.borrow()), None);
         sink.write("c");
-        assert_eq!(delta.next(&tx.borrow()), Some((false, vec!["c".into()])));
+        assert_eq!(delta.next(&tx.borrow()), Some((2, vec!["c".into()])));
 
         (0..=KEPT_LINES).for_each(|i| sink.write(&i.to_string()));
-        let (reset, lines) = delta.next(&tx.borrow()).unwrap();
-        assert!(reset);
-        assert_eq!(lines.len(), KEPT_LINES);
+        let (first_seq, lines) = delta.next(&tx.borrow()).unwrap();
+        assert_eq!((first_seq, lines.len(), lines[0].as_str()), (4, KEPT_LINES, "1"));
 
         let next = OutputSink::start(&tx, 2);
         next.write("x");
-        assert_eq!(delta.next(&tx.borrow()), Some((true, vec!["x".into()])));
+        assert_eq!(delta.next(&tx.borrow()), Some((0, vec!["x".into()])));
     }
 }

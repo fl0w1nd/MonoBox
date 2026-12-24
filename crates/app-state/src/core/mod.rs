@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use core_client::proto;
 use helper_api::proto::CoreState;
+use serde::Serialize;
 use tokio::runtime::Handle;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
@@ -32,7 +33,20 @@ pub use tailscale::Tailscale;
 type Clients = (core_client::Client, core_client::ExtendedClient);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SessionId(u64);
+pub struct SessionId {
+    number: u64,
+    invocation_id: u64,
+}
+
+impl SessionId {
+    pub(crate) fn new(number: u64, invocation_id: u64) -> Self {
+        Self { number, invocation_id }
+    }
+
+    pub fn invocation_id(self) -> u64 {
+        self.invocation_id
+    }
+}
 
 struct Session {
     id: SessionId,
@@ -133,12 +147,21 @@ impl<T> Drop for Live<T> {
 pub struct Snapshot {
     pub session: Option<SessionId>,
     pub sampled: bool,
+    pub received: Received,
     pub groups: Vec<Group>,
     pub providers: Vec<Provider>,
     pub outbounds: Vec<Item>,
     pub modes: Option<Modes>,
     pub testing: BTreeMap<String, u64>,
     pub started_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Received {
+    pub groups: bool,
+    pub outbounds: bool,
+    pub providers: bool,
+    pub modes: bool,
 }
 
 impl Snapshot {
@@ -163,13 +186,19 @@ pub struct Metrics {
     pub history: VecDeque<Rate>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Traffic {
+    #[serde(rename = "upload_bytes_per_second")]
     pub up: u64,
+    #[serde(rename = "download_bytes_per_second")]
     pub down: u64,
+    #[serde(rename = "upload_total_bytes")]
     pub up_total: u64,
+    #[serde(rename = "download_total_bytes")]
     pub down_total: u64,
+    #[serde(rename = "active_connections")]
     pub connections: u32,
+    #[serde(rename = "memory_bytes")]
     pub memory: u64,
 }
 
@@ -251,6 +280,18 @@ impl Shared {
         });
     }
 
+    fn receive<T: PartialEq>(&self, field: impl FnOnce(&mut Snapshot) -> (&mut T, &mut bool), value: T) {
+        self.snapshot.send_if_modified(|s| {
+            let (field, received) = field(s);
+            let first = !std::mem::replace(received, true);
+            if *field == value {
+                return first;
+            }
+            *field = value;
+            true
+        });
+    }
+
     fn set_groups(&self, groups: Vec<proto::Group>) {
         let mut local = self.local.lock().unwrap();
         let local = &mut *local;
@@ -264,19 +305,23 @@ impl Shared {
                 items: g.items.into_iter().map(|i| Item::from_proto(i, &mut local.delays)).collect(),
             })
             .collect();
-        self.set(|s| &mut s.groups, groups);
+        self.receive(|s| (&mut s.groups, &mut s.received.groups), groups);
     }
 
     fn set_outbounds(&self, outbounds: Vec<proto::GroupItem>) {
         let mut local = self.local.lock().unwrap();
         let outbounds = outbounds.into_iter().map(|i| Item::from_proto(i, &mut local.delays)).collect();
-        self.set(|s| &mut s.outbounds, outbounds);
+        self.receive(|s| (&mut s.outbounds, &mut s.received.outbounds), outbounds);
     }
 
     fn set_providers(&self, providers: Vec<proto::OutboundProviderStatus>) {
         let mut local = self.local.lock().unwrap();
         let providers = providers.into_iter().map(|p| Provider::from_proto(p, &mut local.delays)).collect();
-        self.set(|s| &mut s.providers, providers);
+        self.receive(|s| (&mut s.providers, &mut s.received.providers), providers);
+    }
+
+    fn set_modes(&self, modes: Option<Modes>) {
+        self.receive(|s| (&mut s.modes, &mut s.received.modes), modes);
     }
 
     fn update_send(&self, id: u64, update: impl FnOnce(&mut tailscale::OutgoingTransfer)) {
@@ -316,7 +361,6 @@ impl Shared {
         self.connections.send_modify(|c| c.session = Some(id));
         self.logs.send_modify(|l| {
             l.session = Some(id);
-            l.invocation_id = Some(target.invocation_id);
             l.spawn_time_ms = Some(target.spawn_time_ms).filter(|ms| *ms > 0);
         });
     }
@@ -826,6 +870,10 @@ fn target(connection: &Connection) -> Option<Target> {
     }
 }
 
+pub(crate) fn running_invocation(connection: &Connection) -> Option<u64> {
+    target(connection).map(|target| target.invocation_id)
+}
+
 async fn follow(mut connection: watch::Receiver<Connection>, shared: Arc<Shared>) {
     let mut current = None;
     let mut session: Option<JoinHandle<()>> = None;
@@ -840,7 +888,7 @@ async fn follow(mut connection: watch::Receiver<Connection>, shared: Arc<Shared>
             shared.reset();
             if let Some(target) = &next {
                 sessions += 1;
-                session = Some(tokio::spawn(run_session(target.clone(), SessionId(sessions), shared.clone())));
+                session = Some(tokio::spawn(run_session(target.clone(), SessionId::new(sessions, target.invocation_id), shared.clone())));
             }
             current = next;
         }
@@ -969,19 +1017,23 @@ async fn providers(mut client: core_client::ExtendedClient, shared: &Shared) -> 
 async fn modes(mut client: core_client::Client, shared: &Shared) -> Result<(), tonic::Status> {
     let status = match client.get_clash_mode_status(()).await {
         Ok(status) => status.into_inner(),
-        Err(status) if status.code() == tonic::Code::NotFound => return Ok(()),
+        Err(status) if status.code() == tonic::Code::NotFound => {
+            shared.set_modes(None);
+            return Ok(());
+        }
         Err(status) => return Err(status),
     };
     if status.mode_list.len() < 2 {
+        shared.set_modes(None);
         return Ok(());
     }
     let list = status.mode_list;
-    shared.set(|s| &mut s.modes, Some(Modes { list: list.clone(), current: status.current_mode }));
+    shared.set_modes(Some(Modes { list: list.clone(), current: status.current_mode }));
     let mut stream = client.subscribe_clash_mode(()).await?.into_inner();
     while let Some(mode) = stream.next().await {
         let mode = mode?.mode;
         if !mode.is_empty() {
-            shared.set(|s| &mut s.modes, Some(Modes { list: list.clone(), current: mode }));
+            shared.set_modes(Some(Modes { list: list.clone(), current: mode }));
         }
     }
     Ok(())
@@ -1154,17 +1206,17 @@ mod tests {
         shared.set_groups(groups());
         shared.set_outbounds(vec![node.clone()]);
         shared.set_providers(providers());
-        shared.set(|s| &mut s.modes, Some(Modes { list: vec!["Rule".into(), "Global".into()], current: "Rule".into() }));
+        shared.set_modes(Some(Modes { list: vec!["Rule".into(), "Global".into()], current: "Rule".into() }));
         assert!(snapshot.has_changed().unwrap());
         snapshot.borrow_and_update();
 
         shared.set_groups(groups());
         shared.set_outbounds(vec![node.clone()]);
         shared.set_providers(providers());
-        shared.set(|s| &mut s.modes, Some(Modes { list: vec!["Rule".into(), "Global".into()], current: "Rule".into() }));
+        shared.set_modes(Some(Modes { list: vec!["Rule".into(), "Global".into()], current: "Rule".into() }));
         assert!(!snapshot.has_changed().unwrap());
 
-        shared.set(|s| &mut s.modes, Some(Modes { list: vec!["Rule".into(), "Global".into()], current: "Global".into() }));
+        shared.set_modes(Some(Modes { list: vec!["Rule".into(), "Global".into()], current: "Global".into() }));
         assert!(snapshot.has_changed().unwrap());
         snapshot.borrow_and_update();
         shared.set_outbounds(vec![proto::GroupItem { url_test_delay: 50, url_test_time: 2, ..node }]);
@@ -1211,10 +1263,10 @@ mod tests {
         let core = Core::spawn(&tokio::runtime::Handle::current(), connection);
         let kind = |result: Result<(), Error>| result.unwrap_err().kind().clone();
         assert_eq!(kind(core.clear_logs(None).await), ErrorKind::CoreNotRunning);
-        assert_eq!(kind(core.clear_logs(Some(SessionId(1))).await), ErrorKind::Superseded);
-        assert_eq!(kind(core.url_test(Some(SessionId(1)), "a".into()).await), ErrorKind::Superseded);
+        assert_eq!(kind(core.clear_logs(Some(SessionId::new(1, 1))).await), ErrorKind::Superseded);
+        assert_eq!(kind(core.url_test(Some(SessionId::new(1, 1)), "a".into()).await), ErrorKind::Superseded);
         assert!(core.snapshot().borrow().testing.is_empty());
-        let live = core.ping(Some(SessionId(1)), "ts".into(), "100.64.0.1".into());
+        let live = core.ping(Some(SessionId::new(1, 1)), "ts".into(), "100.64.0.1".into());
         let ping = live.subscribe().wait_for(|p| !p.running).await.unwrap().clone();
         assert_eq!(ping.error, None);
     }

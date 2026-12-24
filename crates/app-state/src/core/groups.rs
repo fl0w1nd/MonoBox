@@ -72,7 +72,7 @@ pub fn group_delay(snapshot: &Snapshot, group: &Group) -> Option<u32> {
     resolved_delay(snapshot, &group.tag)
 }
 
-fn effective_item_delay(snapshot: &Snapshot, item: &Item) -> Option<u32> {
+pub fn effective_item_delay(snapshot: &Snapshot, item: &Item) -> Option<u32> {
     if unmeasured_kind(&item.kind) {
         return None;
     }

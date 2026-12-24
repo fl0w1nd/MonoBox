@@ -219,7 +219,7 @@ impl LogsView {
             return self.model.read(cx).startup_invocation();
         }
         let logs = self.logs.borrow();
-        logs.invocation_id.filter(|_| logs.session == self.session && !logs.cleared)
+        logs.session.filter(|session| Some(*session) == self.session && !logs.cleared).map(SessionId::invocation_id)
     }
 
     fn sync_startup(&mut self, cx: &App) -> Option<Vec<Arc<Line>>> {

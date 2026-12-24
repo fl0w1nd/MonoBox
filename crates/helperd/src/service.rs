@@ -125,8 +125,8 @@ impl Helper for HelperService {
     async fn watch_startup_output(&self, _: Request<proto::Empty>) -> Result<Response<Self::WatchStartupOutputStream>, Status> {
         let mut delta = Delta::default();
         let stream = WatchStream::new(self.core.startup_output()).filter_map(move |output| {
-            let (reset, lines) = delta.next(&output)?;
-            Some(Ok(proto::StartupOutput { invocation_id: output.invocation_id, reset, lines }))
+            let (first_seq, lines) = delta.next(&output)?;
+            Some(Ok(proto::StartupOutput { invocation_id: output.invocation_id, first_seq, lines }))
         });
         Ok(Response::new(Box::pin(stream)))
     }

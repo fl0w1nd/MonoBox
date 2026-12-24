@@ -165,9 +165,10 @@ message RunningConfig {
 }
 
 message StartupOutput {
+  reserved 2;
   uint64 invocation_id = 1;
-  bool reset = 2;
   repeated string lines = 3;
+  uint64 first_seq = 4;
 }
 
 message WorkingDirectory {

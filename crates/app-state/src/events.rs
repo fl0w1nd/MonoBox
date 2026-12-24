@@ -86,6 +86,10 @@ fn switch_of(kind: EventKind) -> Option<Switch> {
 pub struct Problems(Vec<Event>);
 
 impl Problems {
+    pub fn into_events(self) -> Vec<Event> {
+        self.0
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

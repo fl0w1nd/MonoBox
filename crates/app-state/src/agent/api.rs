@@ -11,19 +11,22 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::watch;
 
-use super::{BundledCore, Preferences};
+use super::{BundledCore, Preferences, Sources, records, runtime};
 use crate::docs::{Docs, Language, Page};
 use crate::{Error, ErrorKind};
 
 pub(super) const PREFIX: &str = "/api/v1";
 const GUIDE: &str = "monobox/agent.md";
-const DEFAULT_LIMIT: usize = 50;
+const CAPABILITIES: [&str; 12] =
+    ["info", "docs", "schema", "status", "snapshot", "traffic", "outbounds", "groups", "mode", "providers", "connections", "logs"];
+pub(super) const DEFAULT_LIMIT: usize = 50;
 
 #[derive(Clone)]
-struct Api {
+pub(super) struct Api {
     preferences: watch::Receiver<Option<Preferences>>,
     listening: watch::Receiver<()>,
     bundled: Arc<BundledCore>,
+    pub(super) sources: Arc<Sources>,
 }
 
 impl Api {
@@ -32,8 +35,8 @@ impl Api {
     }
 }
 
-pub(super) fn router(preferences: watch::Receiver<Option<Preferences>>, listening: watch::Receiver<()>, bundled: Arc<BundledCore>) -> Router {
-    let api = Api { preferences, listening, bundled };
+pub(super) fn router(preferences: watch::Receiver<Option<Preferences>>, listening: watch::Receiver<()>, bundled: Arc<BundledCore>, sources: Arc<Sources>) -> Router {
+    let api = Api { preferences, listening, bundled, sources };
     let routes = Router::new()
         .route("/info", get(info))
         .route("/capabilities", get(capabilities))
@@ -41,7 +44,20 @@ pub(super) fn router(preferences: watch::Receiver<Option<Preferences>>, listenin
         .route("/docs", get(list))
         .route("/docs/search", get(search))
         .route("/docs/{*path}", get(read))
-        .route("/schema.json", get(schema));
+        .route("/schema.json", get(schema))
+        .route("/status", get(runtime::status))
+        .route("/snapshot", get(runtime::snapshot))
+        .route("/traffic", get(runtime::traffic))
+        .route("/outbounds", get(runtime::outbounds))
+        .route("/groups", get(runtime::groups))
+        .route("/groups/{tag}", get(runtime::group))
+        .route("/mode", get(runtime::mode))
+        .route("/providers", get(runtime::providers))
+        .route("/providers/{tag}", get(runtime::provider))
+        .route("/connections", get(records::connections))
+        .route("/connections/{id}", get(records::connection))
+        .route("/logs", get(records::logs))
+        .route("/logs/startup", get(records::startup));
     Router::new()
         .nest(PREFIX, routes)
         .fallback(async || Failure::new(StatusCode::NOT_FOUND, "no such endpoint"))
@@ -50,13 +66,13 @@ pub(super) fn router(preferences: watch::Receiver<Option<Preferences>>, listenin
         .with_state(api)
 }
 
-struct Failure {
+pub(super) struct Failure {
     status: StatusCode,
     message: String,
 }
 
 impl Failure {
-    fn new(status: StatusCode, message: impl Into<String>) -> Self {
+    pub(super) fn new(status: StatusCode, message: impl Into<String>) -> Self {
         Self { status, message: message.into() }
     }
 
@@ -64,7 +80,7 @@ impl Failure {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
     }
 
-    fn unavailable(message: &str) -> Self {
+    pub(super) fn unavailable(message: impl Into<String>) -> Self {
         Self::new(StatusCode::SERVICE_UNAVAILABLE, message)
     }
 
@@ -123,7 +139,7 @@ async fn info(State(api): State<Api>) -> Json<serde_json::Value> {
 
 async fn capabilities(State(api): State<Api>) -> Json<serde_json::Value> {
     let access = api.preferences.borrow().as_ref().map(|saved| saved.access);
-    Json(json!({ "access": access, "capabilities": ["info", "docs", "schema"] }))
+    Json(json!({ "access": access, "capabilities": CAPABILITIES }))
 }
 
 async fn guide(State(api): State<Api>) -> Result<Response, Failure> {

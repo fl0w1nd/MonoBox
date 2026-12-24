@@ -3,7 +3,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use app_state::agent::Agent;
+use app_state::agent::{Agent, Sources};
 use app_state::core::{Connections, Core, Logs, Metrics, Snapshot, Tailscale, Traffic};
 use app_state::events::{Events, Switch};
 use app_state::last_panic::LastPanic;
@@ -203,7 +203,7 @@ impl Model {
             }
         });
         let bundled = Bundled::locate();
-        let agent = Agent::spawn(runtime, bundled.as_ref().map(Bundled::docs));
+        let agent = Agent::spawn(runtime, bundled.as_ref().map(Bundled::docs), Sources::new(&helper, &core));
         mirror(agent.failure(), cx, |m, error, _| {
             if let Some(error) = error {
                 m.fail(agent::START_AGENT, error);

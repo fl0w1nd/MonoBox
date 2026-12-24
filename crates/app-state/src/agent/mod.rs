@@ -1,4 +1,6 @@
 mod api;
+mod records;
+mod runtime;
 
 use std::fmt;
 use std::io;
@@ -13,6 +15,7 @@ use tokio::task::JoinHandle;
 use crate::docs::Docs;
 use crate::outline::Schema;
 use crate::{Error, ErrorKind};
+pub use runtime::Sources;
 
 pub const DEFAULT_PORT: u16 = 18421;
 
@@ -23,11 +26,12 @@ pub struct Preferences {
     pub allow_lan: bool,
     pub key: Key,
     pub access: Access,
+    pub confirm_start: bool,
 }
 
 impl Default for Preferences {
     fn default() -> Self {
-        Self { port: DEFAULT_PORT, allow_lan: false, key: Key::default(), access: Access::default() }
+        Self { port: DEFAULT_PORT, allow_lan: false, key: Key::default(), access: Access::default(), confirm_start: true }
     }
 }
 
@@ -96,11 +100,11 @@ struct BundledCore {
 }
 
 impl Agent {
-    pub fn spawn(runtime: &tokio::runtime::Handle, docs: Option<Docs>) -> Self {
+    pub fn spawn(runtime: &tokio::runtime::Handle, docs: Option<Docs>, sources: Sources) -> Self {
         let wanted = watch::Sender::new(None);
         let (failures, failure) = watch::channel(None);
         let bundled = Arc::new(BundledCore { docs, ..Default::default() });
-        let task = runtime.spawn(serve(wanted.clone(), failures, bundled.clone()));
+        let task = runtime.spawn(serve(wanted.clone(), failures, bundled.clone(), Arc::new(sources)));
         Self { wanted, failure, bundled, task }
     }
 
@@ -152,7 +156,7 @@ fn listen(preferences: &Preferences) -> Listen {
     (preferences.port, preferences.allow_lan)
 }
 
-async fn serve(wanted: watch::Sender<Option<Preferences>>, failures: watch::Sender<Option<Error>>, bundled: Arc<BundledCore>) {
+async fn serve(wanted: watch::Sender<Option<Preferences>>, failures: watch::Sender<Option<Error>>, bundled: Arc<BundledCore>, sources: Arc<Sources>) {
     let mut changes = wanted.subscribe();
     let mut server: Option<(Listen, Server)> = None;
     loop {
@@ -162,7 +166,7 @@ async fn serve(wanted: watch::Sender<Option<Preferences>>, failures: watch::Send
                 server.stop().await;
             }
             if let Some(next) = next {
-                match Server::start(next, wanted.subscribe(), bundled.clone()).await {
+                match Server::start(next, wanted.subscribe(), bundled.clone(), sources.clone()).await {
                     Ok(started) => server = Some((next, started)),
                     Err(error) => {
                         wanted.send_if_modified(|wanted| wanted.take_if(|wanted| listen(wanted) == next).is_some());
@@ -183,7 +187,12 @@ struct Server {
 }
 
 impl Server {
-    async fn start((port, allow_lan): Listen, preferences: watch::Receiver<Option<Preferences>>, bundled: Arc<BundledCore>) -> Result<Self, Error> {
+    async fn start(
+        (port, allow_lan): Listen,
+        preferences: watch::Receiver<Option<Preferences>>,
+        bundled: Arc<BundledCore>,
+        sources: Arc<Sources>,
+    ) -> Result<Self, Error> {
         let mut addresses = vec![Ipv4Addr::UNSPECIFIED, Ipv4Addr::LOCALHOST];
         if allow_lan {
             addresses.extend(lifecycle::ports::interface_addresses()?);
@@ -196,7 +205,7 @@ impl Server {
         let listener = TcpListener::bind((ip, port)).await.map_err(|error| if in_use(&error) { ErrorKind::PortInUse(port).into() } else { Error::from(error) })?;
         tracing::info!(%ip, port, "agent service listening");
         let (shutdown, mut listening) = watch::channel(());
-        let router = api::router(preferences, listening.clone(), bundled);
+        let router = api::router(preferences, listening.clone(), bundled, sources);
         let server = axum::serve(listener, router).with_graceful_shutdown(async move {
             let _ = listening.changed().await;
         });

@@ -1,3 +1,5 @@
+mod runtime;
+
 use std::net::TcpListener as StdListener;
 use std::time::Duration;
 
@@ -7,12 +9,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use super::*;
+use runtime::Feeds;
 
 const TUN: &str = "sing-box/configuration/inbound/tun.md";
 const TUN_ZH: &str = "sing-box/configuration/inbound/tun.zh.md";
 
 struct Fixture {
     agent: Agent,
+    feeds: Feeds,
     docs: tempfile::TempDir,
 }
 
@@ -28,7 +32,9 @@ fn fixture() -> Fixture {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, content).unwrap();
     }
-    Fixture { agent: Agent::spawn(&tokio::runtime::Handle::current(), Some(Docs::new(dir.path().to_owned()))), docs: dir }
+    let feeds = Feeds::default();
+    let agent = Agent::spawn(&tokio::runtime::Handle::current(), Some(Docs::new(dir.path().to_owned())), feeds.sources());
+    Fixture { agent, feeds, docs: dir }
 }
 
 fn free_port() -> u16 {
@@ -79,7 +85,7 @@ async fn refused(mut unfinished: TcpStream) {
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder().no_proxy().build().unwrap()
+    reqwest::Client::builder().no_proxy().tls_built_in_root_certs(false).build().unwrap()
 }
 
 async fn send(method: Method, port: u16, path: &str, key: Option<&str>) -> reqwest::Response {
@@ -253,7 +259,7 @@ async fn an_unfinished_request_is_refused_after_a_change_of_port_or_a_restart() 
 
 #[tokio::test]
 async fn dropping_the_agent_ends_the_service() {
-    let (Fixture { agent, docs: _docs }, port) = running().await;
+    let (Fixture { agent, docs: _docs, .. }, port) = running().await;
     let unfinished = unfinished(port).await;
     drop(agent);
     until_released(port).await;

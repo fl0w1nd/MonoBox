@@ -1173,7 +1173,7 @@ mod tests {
             send_token_to_github_proxy: true,
             ignored_update_version: Some("1.2.0".into()),
             services: Default::default(),
-            agent: crate::agent::Preferences { port: 18500, allow_lan: true, key: crate::agent::Key::random(), access: crate::agent::Access::Full },
+            agent: crate::agent::Preferences { port: 18500, allow_lan: true, key: crate::agent::Key::random(), access: crate::agent::Access::Full, confirm_start: false },
         };
         let saved = profiles.update_settings(&Settings::default(), |s| *s = settings.clone()).unwrap();
         assert_eq!(saved.as_ref(), Some(&settings));
@@ -1422,7 +1422,8 @@ mod tests {
     "port": 18500,
     "allow_lan": true,
     "key": "fedcba9876543210fedcba9876543210fedcba9876543210",
-    "access": "full"
+    "access": "full",
+    "confirm_start": false
   }
 }"#;
         write(data.path(), "settings.json", text);

@@ -166,11 +166,11 @@ impl HelperRpc for Mock {
         let stream = WatchStream::new(self.seen.startup.subscribe()).filter_map(move |all| {
             let fresh = &all[sent.min(all.len())..];
             sent = all.len();
-            let from = fresh.iter().rposition(|m| m.reset).unwrap_or(0);
+            let from = fresh.iter().rposition(|m| m.first_seq == 0).unwrap_or(0);
             let last = fresh.last()?;
             Some(Ok(proto::StartupOutput {
                 invocation_id: last.invocation_id,
-                reset: fresh[from].reset,
+                first_seq: fresh[from].first_seq,
                 lines: fresh[from..].iter().flat_map(|m| m.lines.clone()).collect(),
             }))
         });
@@ -372,9 +372,9 @@ async fn reconnects_and_sends_nothing_by_itself() {
     let crash = proto::Event { kind: proto::EventKind::CoreExitedUnexpectedly.into(), start_time_ms: 1, end_time_ms: Some(2), ..Default::default() };
     seen.events.send_replace(proto::Events { items: vec![crash] });
     until("record update", || events(&helper) == Some(1)).await;
-    let output = |reset, lines: &[&str]| proto::StartupOutput { invocation_id: 7, reset, lines: lines.iter().map(|l| (*l).to_owned()).collect() };
-    seen.startup.send_modify(|all| all.push(output(true, &["INFO[0000] a"])));
-    seen.startup.send_modify(|all| all.push(output(false, &["INFO[0001] b"])));
+    let output = |first_seq, lines: &[&str]| proto::StartupOutput { invocation_id: 7, first_seq, lines: lines.iter().map(|l| (*l).to_owned()).collect() };
+    seen.startup.send_modify(|all| all.push(output(0, &["INFO[0000] a"])));
+    seen.startup.send_modify(|all| all.push(output(1, &["INFO[0001] b"])));
     until("startup output", || helper.startup_output().borrow().lines().len() == 2).await;
     helperd.kill(&socket).await;
     until("noticed", || !is_connected(&helper) && proxy_applied(&helper) == idle_proxy && events(&helper).is_none()).await;

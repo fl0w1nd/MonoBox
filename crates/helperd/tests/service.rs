@@ -165,7 +165,7 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
 
     let mut output = client.watch_startup_output(proto::Empty {}).await.unwrap().into_inner();
     let first = output.next().await.unwrap().unwrap();
-    assert_eq!((first.invocation_id, first.reset), (status.invocation_id, true));
+    assert_eq!((first.invocation_id, first.first_seq), (status.invocation_id, 0));
     assert!(first.lines.iter().any(|line| line.contains("sing-box started")), "{:?}", first.lines);
 
     let config = client.get_running_config(proto::Empty {}).await.unwrap().into_inner();

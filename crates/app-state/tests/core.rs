@@ -181,6 +181,7 @@ async fn follows_a_real_core() {
         }
     }
     assert!(quiet, "the snapshot changed with every sample");
+    assert!(s.received.modes);
     let modes = s.modes.unwrap();
     assert_eq!(modes.list, ["Rule", "Global", "Direct"]);
     assert_eq!(modes.current, "Rule");
@@ -200,8 +201,11 @@ async fn follows_a_real_core() {
     .await;
     assert!(s.testing.is_empty());
 
+    let s = wait(&mut snapshot, "an empty provider list", |s| s.received.providers).await;
+    assert!(s.received.groups && s.received.outbounds && s.providers.is_empty());
     let mut connections = core.connections();
     assert_eq!(connections.borrow().session, session);
+    assert_eq!(session.unwrap().invocation_id(), 1);
     let mut stream = TcpStream::connect(("127.0.0.1", mixed_port)).unwrap();
     write!(stream, "GET http://127.0.0.1:{test_port}/ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
     let mut response = String::new();
@@ -248,6 +252,7 @@ async fn follows_a_real_core() {
     connection_tx.send_replace(connected(CoreState::Running, 2, Some((api_port, "s3cret"))));
     let new = wait(&mut snapshot, "the new session", |s| s.session.is_some()).await.session;
     assert_ne!(new, session);
+    assert_eq!(new.unwrap().invocation_id(), 2);
     wait_for(&mut metrics, "the new session's samples", |m| (m.session == new && m.traffic.is_some()).then_some(())).await;
     wait(&mut snapshot, "the new session's first sample", |s| s.session == new && s.sampled).await;
     assert_eq!(core.select(session, "proxy".into(), "b".into()).await, Err(ErrorKind::Superseded.into()));

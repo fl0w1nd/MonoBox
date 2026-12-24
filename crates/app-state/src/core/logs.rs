@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use core_client::proto;
+use serde::{Deserialize, Serialize};
 
 // Matches sing-box's 3,000-line attached log buffer.
 pub const MAX_LINES: usize = 3000;
@@ -10,7 +11,8 @@ pub const MAX_LINES: usize = 3000;
 // This range starts above the startup output, whose sequence numbers count up from zero.
 pub const LOG_FIRST_SEQ: u64 = 1 << 32;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Level {
     Trace,
     Debug,
@@ -143,7 +145,7 @@ impl Line {
 #[derive(Debug, Clone, Default)]
 pub struct Logs {
     pub session: Option<super::SessionId>,
-    pub invocation_id: Option<u64>,
+    pub received: bool,
     pub spawn_time_ms: Option<i64>,
     pub cleared: bool,
     lines: VecDeque<Arc<Line>>,
@@ -158,14 +160,19 @@ impl Logs {
         &self.lines
     }
 
+    pub fn next_seq(&self) -> u64 {
+        LOG_FIRST_SEQ + self.next_seq
+    }
+
     pub fn apply(&mut self, log: proto::Log) {
+        self.received = true;
         if log.reset {
             self.lines.clear();
             self.epoch += 1;
         }
         for message in log.messages {
             let level = Level::from_proto(message.level());
-            self.lines.push_back(Arc::new(Line::parse(LOG_FIRST_SEQ + self.next_seq, level, &message.message)));
+            self.lines.push_back(Arc::new(Line::parse(self.next_seq(), level, &message.message)));
             self.next_seq += 1;
         }
         let excess = self.lines.len().saturating_sub(MAX_LINES);
@@ -185,7 +192,7 @@ impl Logs {
 
     pub fn reset(&mut self) {
         self.session = None;
-        self.invocation_id = None;
+        self.received = false;
         self.spawn_time_ms = None;
         self.cleared = false;
         self.lines.clear();

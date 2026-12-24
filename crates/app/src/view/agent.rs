@@ -2,6 +2,7 @@ use app_state::agent::{Access, instructions};
 use app_state::dashboard::shown_lan_address;
 use app_state::paths::InterfaceAddress;
 use gpui_kit::component::button::ButtonVariant;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Icon, WindowExt, h_flex, v_flex};
@@ -23,6 +24,12 @@ use crate::model::Model;
 
 const PORT_WIDTH: f32 = 96.;
 const FIELD_GAP: f32 = 6.;
+const START_HEIGHT: f32 = 294.;
+const START_WARNINGS: [&str; 3] = [
+    "第三方 Agent 可读取配置文件、节点凭据、订阅地址、连接记录及日志等敏感信息。这些数据可能被发送至第三方服务或云端模型。",
+    "开启完全控制后，Agent 还可修改配置及应用选项、控制核心运行，相关操作可能导致网络中断或配置丢失。",
+    "请仅向可信的 Agent 提供访问密钥，并自行评估第三方服务的数据处理方式及相关风险。",
+];
 const COPY_INSTRUCTIONS: &str = "agent-copy-instructions";
 const ACCESS: [(Access, &str); 2] = [(Access::ReadOnly, "只读"), (Access::Full, "完全控制")];
 
@@ -32,6 +39,7 @@ pub struct AgentView {
     port_error: Option<&'static str>,
     key: Entity<InputState>,
     address: Option<SharedString>,
+    never_ask: bool,
 }
 
 impl AgentView {
@@ -54,7 +62,7 @@ impl AgentView {
             cx.notify();
         })
         .detach();
-        Self { model, port, port_error: None, key, address: None }
+        Self { model, port, port_error: None, key, address: None, never_ask: false }
     }
 
     pub fn show_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -89,14 +97,54 @@ impl AgentView {
         show(&self.key, saved, window, cx);
     }
 
+    fn confirm_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.never_ask = false;
+        let view = cx.entity();
+        window.open_alert_dialog(cx, move |alert, window, cx| {
+            let never_ask = {
+                let view = view.clone();
+                Checkbox::new("agent-never-ask").label("不再提示").checked(view.read(cx).never_ask).on_click(move |on: &bool, window, cx| {
+                    view.update(cx, |this, _| this.never_ask = *on);
+                    window.refresh();
+                })
+            };
+            let view = view.clone();
+            alert
+                .confirm()
+                .margin_top(centered_top(window, START_HEIGHT))
+                .entrance(DialogEntrance::FadeSlide)
+                .title("开启 Agent 服务？")
+                .description(v_flex().gap_3().children(START_WARNINGS).child(never_ask))
+                .ok_text("开启服务")
+                .cancel_text("取消")
+                .on_ok(move |_, _, cx| {
+                    view.update(cx, |this, cx| this.start(cx));
+                    true
+                })
+        });
+    }
+
+    fn start(&self, cx: &mut Context<Self>) {
+        self.model.update(cx, |m, cx| {
+            m.set_agent_on(true, cx);
+            if self.never_ask {
+                m.set_agent_preferences(|agent| agent.confirm_start = false, cx);
+            }
+        });
+    }
+
     fn settings(&self, cx: &Context<Self>) -> impl IntoElement {
         let (m, theme) = (self.model.read(cx), cx.theme());
         let saved = &m.settings.agent;
         let service = {
-            let model = self.model.clone();
-            TactileSwitch::new("agent-service").checked(m.agent_on()).accessibility_label("Agent 服务").on_click(move |on: &bool, _, cx| {
-                model.update(cx, |m, cx| m.set_agent_on(*on, cx));
-            })
+            let toggle = cx.listener(|this, on: &bool, window, cx| {
+                if *on && this.model.read(cx).settings.agent.confirm_start {
+                    this.confirm_start(window, cx);
+                } else {
+                    this.model.update(cx, |m, cx| m.set_agent_on(*on, cx));
+                }
+            });
+            TactileSwitch::new("agent-service").checked(m.agent_on()).accessibility_label("Agent 服务").on_click(toggle)
         };
         let lan = {
             let model = self.model.clone();
@@ -246,6 +294,11 @@ mod tests {
         });
     }
 
+    fn turn_on(ui: &Ui, cx: &mut TestAppContext) {
+        click(ui, "agent-service", cx);
+        click(ui, "ok", cx);
+    }
+
     fn close(ui: &Ui, cx: &mut TestAppContext) {
         ui.act(cx, |window, cx| window.close_sheet(cx));
         ui.act(cx, |window, cx| window.render_frame(cx));
@@ -276,13 +329,54 @@ mod tests {
         let ui = Ui::open(cx).await;
         open(&ui, cx);
         let before = std::fs::read(ui.fixture.library().settings_path()).unwrap();
-        click(&ui, "agent-service", cx);
+        turn_on(&ui, cx);
         assert!(ui.fixture.model.read_with(cx, |m, _| m.agent_on()));
         assert_eq!(std::fs::read(ui.fixture.library().settings_path()).unwrap(), before);
         click(&ui, "agent-lan", cx);
         assert!(ui.fixture.stored().agent.allow_lan);
         click(&ui, "agent-service", cx);
         assert!(!ui.fixture.model.read_with(cx, |m, _| m.agent_on()));
+    }
+
+    #[gpui_kit::test]
+    async fn the_service_starts_only_after_the_warning_is_confirmed(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        open(&ui, cx);
+        let on = |ui: &Ui, cx: &mut TestAppContext| ui.fixture.model.read_with(cx, |m, _| m.agent_on());
+        click(&ui, "agent-service", cx);
+        assert!(ui.has_dialog(cx) && !on(&ui, cx));
+        click(&ui, "agent-never-ask", cx);
+        click(&ui, "cancel", cx);
+        assert!(!ui.has_dialog(cx) && !on(&ui, cx));
+        assert!(ui.fixture.stored().agent.confirm_start);
+
+        turn_on(&ui, cx);
+        assert!(on(&ui, cx) && ui.fixture.stored().agent.confirm_start);
+        click(&ui, "agent-service", cx);
+        assert!(!ui.has_dialog(cx) && !on(&ui, cx));
+
+        click(&ui, "agent-service", cx);
+        click(&ui, "agent-never-ask", cx);
+        assert!(ui.fixture.stored().agent.confirm_start);
+        click(&ui, "ok", cx);
+        assert!(on(&ui, cx) && !ui.fixture.stored().agent.confirm_start);
+        click(&ui, "agent-service", cx);
+        click(&ui, "agent-service", cx);
+        assert!(!ui.has_dialog(cx) && on(&ui, cx));
+    }
+
+    #[gpui_kit::test]
+    async fn permissions_change_without_a_warning(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        open(&ui, cx);
+        for index in [1usize, 0] {
+            ui.act(cx, |window, cx| {
+                window.render_frame(cx);
+                window.within("agent-access").click(index, cx);
+            });
+            assert!(!ui.has_dialog(cx));
+            assert_eq!(ui.fixture.stored().agent.access, ACCESS[index].0);
+        }
     }
 
     #[gpui_kit::test]
@@ -356,7 +450,7 @@ mod tests {
         open(&ui, cx);
         click(&ui, COPY_INSTRUCTIONS, cx);
         assert!(cx.read_from_clipboard().is_none());
-        click(&ui, "agent-service", cx);
+        turn_on(&ui, cx);
         click(&ui, COPY_INSTRUCTIONS, cx);
         let (text, key) = (copied(cx), ui.fixture.stored().agent.key);
         assert_eq!(text, instructions("http://127.0.0.1:18421", &key));

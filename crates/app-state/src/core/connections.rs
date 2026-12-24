@@ -1,13 +1,16 @@
 use std::collections::HashMap;
 
 use core_client::proto::{self, ConnectionEventType};
+use serde::Serialize;
 
 pub const MAX_CLOSED: usize = 1000;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Connection {
     pub id: String,
+    #[serde(rename = "created_at_ms")]
     pub created_at: i64,
+    #[serde(rename = "closed_at_ms")]
     pub closed_at: Option<i64>,
     pub network: String,
     pub ip_version: u8,
@@ -24,13 +27,17 @@ pub struct Connection {
     pub chain: Vec<String>,
     pub rule: String,
     pub process: Option<Process>,
+    #[serde(rename = "upload_total_bytes")]
     pub up_total: u64,
+    #[serde(rename = "download_total_bytes")]
     pub down_total: u64,
+    #[serde(rename = "upload_bytes_per_second")]
     pub up: u64,
+    #[serde(rename = "download_bytes_per_second")]
     pub down: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct Process {
     pub pid: u32,
     pub uid: i32,
@@ -180,6 +187,7 @@ impl Usage {
 #[derive(Debug, Clone, Default)]
 pub struct Connections {
     pub session: Option<super::SessionId>,
+    pub received: bool,
     by_id: HashMap<String, Connection>,
     order: Vec<String>,
     pub version: u64,
@@ -231,6 +239,7 @@ impl Connections {
     }
 
     pub fn apply(&mut self, events: proto::ConnectionEvents) {
+        self.received = true;
         if events.reset {
             self.by_id.clear();
         }
@@ -284,6 +293,7 @@ impl Connections {
 
     pub fn reset(&mut self) {
         self.session = None;
+        self.received = false;
         self.by_id.clear();
         self.order.clear();
         self.version += 1;
