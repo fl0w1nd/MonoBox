@@ -21,6 +21,7 @@ use gpui_kit::{Context, SharedString, Task};
 use helper_api::proto::{CoreState, SystemProxyState, WorkingDirectory};
 use tokio::sync::watch;
 
+mod backup;
 mod check;
 mod diagnostics;
 mod helper;

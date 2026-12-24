@@ -128,13 +128,11 @@ impl Model {
         .detach();
     }
 
-    #[cfg(windows)]
     pub(super) fn stop_for_quit(&self) -> std::pin::Pin<Box<dyn Future<Output = Result<(), app_state::Error>>>> {
         if self.connected() { Box::pin(self.helper.stop_core()) } else { Box::pin(self.helper.leave_system_proxy()) }
     }
 
-    #[cfg(target_os = "macos")]
-    pub(super) fn stop_before_replacing(&self) -> std::pin::Pin<Box<dyn Future<Output = Result<(), app_state::Error>>>> {
+    pub(super) fn stop_if_connected(&self) -> std::pin::Pin<Box<dyn Future<Output = Result<(), app_state::Error>>>> {
         if self.connected() { Box::pin(self.helper.stop()) } else { Box::pin(std::future::ready(Ok(()))) }
     }
 

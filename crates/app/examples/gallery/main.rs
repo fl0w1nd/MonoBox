@@ -52,6 +52,8 @@ pub(crate) fn main_window(cx: &App) -> Option<AnyWindowHandle> {
 
 pub(crate) fn quit_app(_: &mut App) {}
 
+pub(crate) fn restart_app(_: &mut App) {}
+
 pub(crate) fn show_window(_: Entity<Model>, _: &mut App) {}
 
 struct Stage {

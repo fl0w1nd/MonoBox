@@ -287,7 +287,7 @@ impl Model {
 
     pub fn update_remote(&mut self, id: ProfileId, manual: bool, cx: &mut Context<Self>) {
         let Some(remote) = self.profile(id).and_then(Profile::remote).cloned() else { return };
-        if self.updates.is_updating(id) {
+        if self.updates.is_updating(id) || self.profiles.is_restoring() {
             return;
         }
         let fetch = self.downloader.fetch(remote.url, self.download_proxy(), self.agent_core_version());

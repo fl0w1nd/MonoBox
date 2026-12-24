@@ -11,7 +11,7 @@
 | [lifecycle.md](design/lifecycle.md) | 核心状态机、GUI 的开关、helperd 的命令与启停、GUI 连接 |
 | [runtime-config.md](design/runtime-config.md) | 运行配置改写规则 |
 | [system-proxy.md](design/system-proxy.md) | 系统代理的写入、清除与对账；系统 DNS 默认 resolver |
-| [configuration.md](design/configuration.md) | 配置库、写入路径与校验、远程下载、自动更新 |
+| [configuration.md](design/configuration.md) | 配置库、写入路径与校验、远程下载、自动更新、备份与恢复 |
 | [macos-helper.md](design/macos-helper.md) | Helper 的标识、launchd 任务、安装与卸载 |
 | [windows-helper.md](design/windows-helper.md) | Windows 上 Helper 的标识、SCM 服务、命名管道、Job Object、安装与卸载 |
 | [ui.md](design/ui.md) | 界面的跨页面行为约定 |

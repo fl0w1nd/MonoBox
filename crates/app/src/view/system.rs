@@ -23,7 +23,31 @@ pub fn system(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::Ap
     let page = v_flex().gap_4().child(helper(model, m, theme, cx)).child(startup(model, m, theme)).child(appearance(model, m, theme)).child(menu_bar(model, m, theme));
     #[cfg(windows)]
     let page = page.child(context_menu(model, m, theme));
-    page.child(logs(model, m, theme, cx)).into_any_element()
+    page.child(backup(model, theme, cx)).child(logs(model, m, theme, cx)).into_any_element()
+}
+
+fn backup(model: &Entity<Model>, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {
+    let create = {
+        let model = model.clone();
+        action_button("create-backup", cx)
+            .icon(Icon::new(AppIcon::Export))
+            .label("创建备份…")
+            .on_click(move |_, window, cx| super::backup::open_create(model.clone(), window, cx))
+    };
+    let restore = {
+        let model = model.clone();
+        action_button("choose-backup", cx)
+            .icon(Icon::new(AppIcon::Import))
+            .label("选择备份文件…")
+            .on_click(move |_, window, cx| super::backup::choose(model.clone(), window, cx))
+    };
+    setting_card(theme)
+        .id("backup")
+        .role(Role::Group)
+        .aria_label("备份与恢复")
+        .child(section_header(AppIcon::Duplicate, "备份与恢复", None, theme))
+        .child(setting_row("备份", create, theme))
+        .child(setting_row("恢复", restore, theme))
 }
 
 #[cfg(windows)]

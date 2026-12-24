@@ -464,7 +464,7 @@ impl Model {
                     return;
                 }
             };
-            let Ok(stop) = this.update(cx, |m, _| m.stop_before_replacing()) else { return };
+            let Ok(stop) = this.update(cx, |m, _| m.stop_if_connected()) else { return };
             if let Err(error) = stop.await {
                 blocking(move || drop(staged)).await;
                 this.update(cx, |m, cx| m.end_install(error, cx)).ok();

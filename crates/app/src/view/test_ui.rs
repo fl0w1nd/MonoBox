@@ -49,8 +49,12 @@ impl Fixture {
         Self { model, profile, data, _runtime: runtime }
     }
 
+    pub fn library(&self) -> Profiles {
+        Profiles::open(self.data.path()).unwrap()
+    }
+
     pub fn stored(&self) -> Settings {
-        Profiles::open(self.data.path()).unwrap().settings().unwrap()
+        self.library().settings().unwrap()
     }
 }
 

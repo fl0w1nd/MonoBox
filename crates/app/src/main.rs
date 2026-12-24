@@ -137,6 +137,15 @@ pub(crate) fn quit_app(cx: &mut App) {
     cx.quit();
 }
 
+pub(crate) fn restart_app(cx: &mut App) {
+    // The macOS relaunch goes through `open`, which starts the app without the sandbox's environment.
+    if !app_state::paths::sandboxed() {
+        cx.restart();
+    }
+    // GPUI's `restart` keeps the app running when it cannot spawn the relaunch script.
+    quit_app(cx);
+}
+
 pub fn request_quit(model: Entity<Model>, cx: &mut App) {
     if !model.read(cx).quit_asks() {
         model.update(cx, |m, cx| m.quit(cx));

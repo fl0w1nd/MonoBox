@@ -8,6 +8,8 @@ use singbox_config::Config;
 use crate::subscription::SubscriptionInfo;
 use crate::updater::{Channel, GithubProxy, GithubToken};
 
+pub mod backup;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ProfileId(u128);
 
@@ -113,6 +115,8 @@ pub enum Error {
     TooLarge,
     #[error("{path}: {message}")]
     MalformedSettings { path: PathBuf, message: String },
+    #[error("a backup is being restored")]
+    Restoring,
 }
 
 impl From<Error> for crate::Error {
@@ -128,6 +132,7 @@ impl From<Error> for crate::Error {
             Error::MissingDownload => K::Other,
             Error::TooLarge => return K::TooLarge.into(),
             Error::MalformedSettings { .. } => K::MalformedSettings,
+            Error::Restoring => return K::Restoring.into(),
         };
         crate::Error::new(kind, error.to_string())
     }
@@ -305,17 +310,41 @@ struct Index {
     profiles: Vec<Entry>,
 }
 
+impl Index {
+    fn unique_name(&self, name: &str, except: Option<ProfileId>) -> Result<String, Error> {
+        let stem: String = name.trim().chars().filter(|c| !c.is_control()).collect();
+        if stem.is_empty() {
+            return Err(Error::EmptyName);
+        }
+        let taken = |candidate: &str| {
+            candidate == DEFAULT || self.profiles.iter().any(|e| Some(e.id) != except && e.name == candidate)
+        };
+        let mut name = stem.clone();
+        let mut n = 1;
+        while taken(&name) {
+            n += 1;
+            name = format!("{stem} {n}");
+        }
+        Ok(name)
+    }
+
+    fn to_bytes(&self) -> Vec<u8> {
+        serde_json::to_vec_pretty(self).expect("index serializes")
+    }
+}
+
 #[derive(Clone)]
 pub struct Profiles {
     data_dir: PathBuf,
     index: Index,
+    restoring: bool,
 }
 
 impl Profiles {
     pub fn open(data_dir: &Path) -> Result<Self, Error> {
         let dir = data_dir.join("profiles");
         std::fs::create_dir_all(&dir).map_err(io(&dir))?;
-        let mut profiles = Self { data_dir: data_dir.to_owned(), index: Index::default() };
+        let mut profiles = Self { data_dir: data_dir.to_owned(), index: Index::default(), restoring: false };
         let path = profiles.index_path();
         match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice(&bytes) {
@@ -366,10 +395,10 @@ impl Profiles {
     }
 
     fn insert(&mut self, at: usize, name: &str, source: Source, content: &Checked) -> Result<ProfileId, Error> {
-        let name = self.unique_name(name, None)?;
+        let name = self.index.unique_name(name, None)?;
         let id = ProfileId::random();
         let path = self.content_path(id);
-        write_atomic(&path, content.as_bytes())?;
+        self.store(&path, content.as_bytes())?;
         self.index.profiles.insert(at, Entry { id, name, source });
         if let Err(error) = self.save_index() {
             self.index.profiles.remove(at);
@@ -401,13 +430,13 @@ impl Profiles {
         let path = self.content_path(id);
         let changed = std::fs::read_to_string(&path).ok().as_deref() != Some(content);
         if changed {
-            write_atomic(&path, content.as_bytes())?;
+            self.store(&path, content.as_bytes())?;
         }
         Ok(changed)
     }
 
     pub fn edit(&mut self, id: ProfileId, name: &str, source: Source, download: Option<&Checked>) -> Result<String, Error> {
-        let name = self.unique_name(name, Some(id))?;
+        let name = self.index.unique_name(name, Some(id))?;
         let (source, download) = match (&self.entry(id)?.source, source) {
             (Source::Local, _) => (Source::Local, None),
             (Source::Remote(old), Source::Remote(new)) if old.url == new.url => (Source::Remote(Remote { last_updated: old.last_updated, subscription: old.subscription.clone(), ..new }), None),
@@ -421,7 +450,7 @@ impl Profiles {
         let replaced = match download {
             Some(content) => {
                 let old = std::fs::read(&path).map_err(io(&path))?;
-                write_atomic(&path, content.as_bytes())?;
+                self.store(&path, content.as_bytes())?;
                 Some(old)
             }
             None => None,
@@ -431,7 +460,7 @@ impl Profiles {
         if let Err(error) = self.save_index() {
             *self.entry_mut(id)? = previous;
             if let Some(old) = replaced {
-                let _ = write_atomic(&path, &old);
+                let _ = self.store(&path, &old);
             }
             return Err(error);
         }
@@ -445,7 +474,7 @@ impl Profiles {
         let path = self.content_path(id);
         let changed = std::fs::read_to_string(&path).ok().as_deref() != Some(content);
         if changed {
-            write_atomic(&path, content.as_bytes())?;
+            self.store(&path, content.as_bytes())?;
         }
         Ok(changed)
     }
@@ -543,14 +572,13 @@ impl Profiles {
         if changed == *settings {
             return Ok(None);
         }
-        let bytes = serde_json::to_vec_pretty(&changed).expect("settings serialize");
-        write_atomic(&self.settings_path(), &bytes)?;
+        self.store(&self.settings_path(), &settings_bytes(&changed))?;
         Ok(Some(changed))
     }
 
     pub fn reset_settings(&self) -> Result<Settings, Error> {
         let settings = Settings::default();
-        write_atomic(&self.settings_path(), &serde_json::to_vec_pretty(&settings).expect("settings serialize"))?;
+        self.store(&self.settings_path(), &settings_bytes(&settings))?;
         Ok(settings)
     }
 
@@ -573,29 +601,15 @@ impl Profiles {
         Ok(self.index.profiles.iter().position(|e| e.id == id).expect("entry exists"))
     }
 
-    fn unique_name(&self, name: &str, except: Option<ProfileId>) -> Result<String, Error> {
-        let stem: String = name.trim().chars().filter(|c| !c.is_control()).collect();
-        if stem.is_empty() {
-            return Err(Error::EmptyName);
-        }
-        let taken = |candidate: &str| {
-            candidate == DEFAULT || self.index.profiles.iter().any(|e| Some(e.id) != except && e.name == candidate)
-        };
-        let mut name = stem.clone();
-        let mut n = 1;
-        while taken(&name) {
-            n += 1;
-            name = format!("{stem} {n}");
-        }
-        Ok(name)
-    }
-
     fn save_index(&self) -> Result<(), Error> {
-        write_atomic(&self.index_path(), &self.index_bytes())
+        self.store(&self.index_path(), &self.index.to_bytes())
     }
 
-    fn index_bytes(&self) -> Vec<u8> {
-        serde_json::to_vec_pretty(&self.index).expect("index serializes")
+    fn store(&self, path: &Path, bytes: &[u8]) -> Result<(), Error> {
+        if self.restoring {
+            return Err(Error::Restoring);
+        }
+        write_atomic(path, bytes)
     }
 
     fn index_path(&self) -> PathBuf {
@@ -716,6 +730,10 @@ pub fn set_tun_address(tun: &mut TunOverrides, family: Family, text: &str) -> bo
     }
     tun.address = address;
     true
+}
+
+fn settings_bytes(settings: &Settings) -> Vec<u8> {
+    serde_json::to_vec_pretty(settings).expect("settings serialize")
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
