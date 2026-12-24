@@ -1,6 +1,6 @@
 # MonoBox Agent 指南
 
-MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的运行状态、流量、策略组、连接与日志，用户的配置与 MonoBox 的设置，以及随 MonoBox 分发的 sing-box 配置文档与 JSON Schema；用户允许完全控制时，还可以修改配置、更新远程配置、切换配置、修改自动运行与覆写、启动与停止核心、切换节点与模式、测速、更新 Provider，以及创建备份。
+MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的运行状态、流量、策略组、连接与日志，用户的配置与 MonoBox 的设置，以及随 MonoBox 分发的 sing-box 配置文档与 JSON Schema；用户允许完全控制时，还可以修改配置、更新远程配置、切换配置、修改自动运行与覆写、启动与停止核心、切换节点与模式、测速、更新 Provider、断开连接、清空运行日志与 DNS 缓存，以及创建备份。
 
 接手任务时先读取 `GET /snapshot`，了解当前运行情况。
 
@@ -8,7 +8,7 @@ MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的�
 
 - Base URL 形如 `http://127.0.0.1:18421/api/v1`，由用户提供。本文中的路径都相对于 Base URL。
 - 每个请求都携带访问密钥：`Authorization: Bearer <访问密钥>`。
-- 读取使用 `GET`，校验使用 `POST /config/check`，修改使用[修改配置](#修改配置)、[修改设置](#修改设置)、[控制核心](#控制核心)、[控制策略组、模式与 Provider](#控制策略组模式与-provider)与[备份](#备份)中的接口。
+- 读取使用 `GET`，校验使用 `POST /config/check`，修改使用[修改配置](#修改配置)、[修改设置](#修改设置)、[控制核心](#控制核心)、[控制运行中的核心](#控制运行中的核心)与[备份](#备份)中的接口。
 - 服务由用户在 MonoBox 中开启，MonoBox 退出或重启后关闭。核心未运行时服务同样可用，但[运行数据](#运行数据)的部分接口和[核心使用的配置](#核心使用的配置)返回 `503`。
 
 ```bash
@@ -80,6 +80,10 @@ curl -H "Authorization: Bearer $KEY" "$BASE/info"
 | `POST /groups/actions/test` | 对全部策略组测速 |
 | `POST /providers/{tag}/test` | 对 Provider 的全部节点测速 |
 | `POST /providers/{tag}/update` | 更新 Provider |
+| `DELETE /connections/{id}` | 断开一个连接 |
+| `POST /connections/actions/close-all` | 断开全部连接 |
+| `POST /logs/actions/clear` | 清空核心运行日志 |
+| `DELETE /dns/cache` | 清除核心的 DNS 缓存 |
 | `POST /backups` | 创建备份 |
 
 `/info` 的 `bundled_core_version` 是 MonoBox 随包核心的版本，文档与 Schema 对应这个版本。值为 `null` 表示尚未读取到。
@@ -612,7 +616,7 @@ curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -X PUT 
 
 MonoBox 不会自动恢复原来的配置、设置或开关。脚本中断或 Agent 服务无法访问时，由用户在 MonoBox 中选回原配置、改回设置，再打开之前使用的开关。
 
-## 控制策略组、模式与 Provider
+## 控制运行中的核心
 
 以下操作直接作用于正在运行的核心，不修改配置，不重新启动核心。
 
@@ -624,6 +628,10 @@ MonoBox 不会自动恢复原来的配置、设置或开关。脚本中断或 Ag
 | `POST /groups/actions/test` | 无 | `202` |
 | `POST /providers/{tag}/test` | 无 | `202` |
 | `POST /providers/{tag}/update` | 无 | `204` |
+| `DELETE /connections/{id}` | 无 | `204` |
+| `POST /connections/actions/close-all` | 无 | `204` |
+| `POST /logs/actions/clear` | 无 | `204` |
+| `DELETE /dns/cache` | 无 | `204` |
 
 ```bash
 curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -X PUT -d '{ "selected": "HK 01" }' "$BASE/groups/Proxy/selection"
@@ -652,6 +660,11 @@ curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -X PUT 
 
 - 正在更新时返回 `409`。
 - 更新失败时返回 `502`，原因见 `message`。部分节点可能已经更新，读取 `/providers/{tag}` 确认。
+
+### 断开连接与清理
+
+- 断开连接会中断正在进行的传输，全部断开时包括 Agent 自己经过代理的连接。连接不存在或已关闭时同样返回 `204`。
+- 清空的运行日志无法恢复，`/logs/startup` 不受影响。
 
 ## 查询文档
 

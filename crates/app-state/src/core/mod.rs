@@ -483,6 +483,11 @@ impl Core {
         async move { call.await.map(drop) }
     }
 
+    pub fn clear_dns_cache(&self, session: Option<SessionId>) -> impl Future<Output = Result<(), Error>> + 'static {
+        let call = self.call_extended(session, |mut c| async move { c.clear_dns_cache(()).await });
+        async move { call.await.map(drop) }
+    }
+
     pub fn test_nodes(&self, session: Option<SessionId>, key: String, tags: Vec<String>) -> impl Future<Output = Result<(), Error>> + 'static {
         let started = self.shared.start_test(session, &key, |_| (tags.iter().cloned().collect(), tags));
         self.test(started, key, |(client, _), tags| url_test_each(client, tags))

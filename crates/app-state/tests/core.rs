@@ -1,7 +1,9 @@
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use app_state::core::{Core, Metrics, Snapshot};
@@ -41,7 +43,7 @@ fn http_204(port: u16) {
 }
 
 fn stun_server() -> u16 {
-    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     let port = socket.local_addr().unwrap().port();
     std::thread::spawn(move || {
         let mut buf = [0; 1500];
@@ -411,4 +413,111 @@ async fn a_real_core_tells_its_refusals_apart_and_updates_a_provider_before_answ
     ] }).to_string())).unwrap();
     assert_eq!(refused(core.update_provider(session, provider()).await), ErrorKind::CoreStatus(Code::FailedPrecondition));
     wait(&mut snapshot, "the part that could be applied", |s| holds(s, "三/C 03")).await;
+}
+
+fn echo_server() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || std::io::copy(&mut &stream, &mut &stream));
+        }
+    });
+    port
+}
+
+fn dns_server() -> (u16, Arc<AtomicUsize>) {
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let queries = Arc::new(AtomicUsize::new(0));
+    let counted = queries.clone();
+    std::thread::spawn(move || {
+        let mut buf = [0; 512];
+        while let Ok((_, from)) = socket.recv_from(&mut buf) {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let name = 12 + buf[12..].iter().position(|b| *b == 0).unwrap() + 1;
+            let mut reply = [&buf[..2], &[0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0], &buf[12..name + 4]].concat();
+            reply.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0x0e, 0x10, 0, 4, 127, 0, 0, 1]);
+            let _ = socket.send_to(&reply, from);
+        }
+    });
+    (port, queries)
+}
+
+fn tunnel(mixed_port: u16, target: &str) -> TcpStream {
+    let mut stream = TcpStream::connect(("127.0.0.1", mixed_port)).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write!(stream, "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").unwrap();
+    let mut reply = Vec::new();
+    while !reply.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).unwrap();
+        reply.push(byte[0]);
+    }
+    assert!(reply.starts_with(b"HTTP/1.1 200"), "{}", String::from_utf8_lossy(&reply));
+    assert!(echoes(&mut stream));
+    stream
+}
+
+fn echoes(stream: &mut TcpStream) -> bool {
+    let mut back = [0; 4];
+    stream.write_all(b"ping").and_then(|()| stream.read_exact(&mut back)).is_ok() && back == *b"ping"
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_real_core_closes_connections_and_clears_its_logs_and_dns_cache() {
+    let Some(binary) = binary() else {
+        return;
+    };
+    let (api_port, mixed_port, echo_port) = (free_port(), free_port(), echo_server());
+    let (dns_port, queries) = dns_server();
+    let _core = run_core(&binary, json!({
+        "log": {"level": "info"},
+        "dns": {"servers": [{"type": "udp", "tag": "dns", "server": "127.0.0.1", "server_port": dns_port}], "strategy": "ipv4_only"},
+        "inbounds": [{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": mixed_port}],
+        "outbounds": [{"type": "direct", "tag": "direct"}],
+        "route": {"default_domain_resolver": "dns"},
+        "services": [{"type": "api", "tag": "api", "listen": "127.0.0.1", "listen_port": api_port, "secret": "s3cret"}]
+    }));
+    let (_connection, connection) = watch::channel(connected(CoreState::Running, 1, Some((api_port, "s3cret"))));
+    let core = Core::spawn(&tokio::runtime::Handle::current(), connection);
+    let session = wait(&mut core.snapshot(), "the session", |s| s.session.is_some()).await.session;
+    let (mut connections, mut logs) = (core.connections(), core.logs());
+
+    let target = format!("echo.test:{echo_port}");
+    let mut tunnels: Vec<_> = (0..3).map(|_| tunnel(mixed_port, &target)).collect();
+    assert_eq!(queries.load(Ordering::SeqCst), 1);
+    let mut ids = Vec::new();
+    for tunnel in &tunnels {
+        let source = tunnel.local_addr().unwrap().to_string();
+        ids.push(wait_for(&mut connections, "an open tunnel", |t| t.iter().find(|c| c.source == source && c.is_active()).map(|c| c.id.clone())).await);
+    }
+
+    for id in [&ids[0], &ids[0], "00000000-0000-4000-8000-000000000000", "3141592", ""] {
+        core.close_connection(session, id.into()).await.unwrap();
+    }
+    wait_for(&mut connections, "the closed tunnel", |t| t.get(&ids[0]).filter(|c| !c.is_active()).map(drop)).await;
+    assert_eq!(tunnels.iter_mut().map(echoes).collect::<Vec<_>>(), [false, true, true]);
+    assert!(ids[1..].iter().all(|id| connections.borrow().get(id).unwrap().is_active()));
+
+    for _repeated in 0..2 {
+        core.close_all_connections(session).await.unwrap();
+    }
+    wait_for(&mut connections, "no open tunnel", |t| (!t.is_empty() && t.iter().all(|c| !c.is_active())).then_some(())).await;
+    assert_eq!(tunnels.iter_mut().map(echoes).collect::<Vec<_>>(), [false; 3]);
+
+    let last = wait_for(&mut logs, "log lines", |l| l.lines().back().map(|line| line.seq)).await;
+    core.clear_logs(session).await.unwrap();
+    wait_for(&mut logs, "an empty log", |l| l.lines().front().is_none_or(|line| line.seq > last).then_some(())).await;
+    tunnel(mixed_port, &target);
+    wait_for(&mut logs, "lines after clearing", |l| l.lines().iter().find(|line| line.seq > last && line.text.contains("inbound connection")).map(drop)).await;
+
+    assert_eq!(queries.load(Ordering::SeqCst), 1);
+    for expected in 2..4 {
+        core.clear_dns_cache(session).await.unwrap();
+        for _cached in 0..2 {
+            tunnel(mixed_port, &target);
+            assert_eq!(queries.load(Ordering::SeqCst), expected);
+        }
+    }
 }

@@ -58,6 +58,10 @@ pub(super) fn router(preferences: watch::Receiver<Option<Preferences>>, listenin
         .route("/outbounds/{tag}/test", post(control::test_outbound))
         .route("/providers/{tag}/test", post(control::test_provider))
         .route("/providers/{tag}/update", post(control::update_provider))
+        .route("/connections/{id}", delete(control::close_connection))
+        .route("/connections/actions/close-all", post(control::close_all_connections))
+        .route("/logs/actions/clear", post(control::clear_logs))
+        .route("/dns/cache", delete(control::clear_dns_cache))
         .route_layer(middleware::from_fn_with_state(api.clone(), require_full_access));
     let routes = Router::new()
         .route("/info", get(info))

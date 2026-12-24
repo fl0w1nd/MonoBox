@@ -72,3 +72,28 @@ pub(super) async fn update_provider(State(api): State<Api>, path: Result<Path<St
     api.sources.core.update_provider(session, tag).await.map_err(failed)?;
     Ok(StatusCode::NO_CONTENT)
 }
+
+pub(super) async fn close_connection(State(api): State<Api>, path: Result<Path<String>, PathRejection>) -> Result<StatusCode, Failure> {
+    let Path(id) = path?;
+    let (session, ()) = api.sources.now().control(|_| true, |_| ())?;
+    api.sources.core.close_connection(session, id).await.map_err(failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn close_all_connections(State(api): State<Api>) -> Result<StatusCode, Failure> {
+    let (session, ()) = api.sources.now().control(|_| true, |_| ())?;
+    api.sources.core.close_all_connections(session).await.map_err(failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn clear_logs(State(api): State<Api>) -> Result<StatusCode, Failure> {
+    let (session, ()) = api.sources.now().control(|_| true, |_| ())?;
+    api.sources.core.clear_logs(session).await.map_err(failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn clear_dns_cache(State(api): State<Api>) -> Result<StatusCode, Failure> {
+    let (session, ()) = api.sources.now().control(|_| true, |_| ())?;
+    api.sources.core.clear_dns_cache(session).await.map_err(failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}

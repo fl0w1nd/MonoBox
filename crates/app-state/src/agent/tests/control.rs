@@ -114,6 +114,18 @@ impl StartedService for Server {
     async fn url_test(&self, request: Call<wire::UrlTestRequest>) -> Answer<()> {
         self.0.command(format!("test {}", request.into_inner().outbound_tag)).await
     }
+
+    async fn close_connection(&self, request: Call<wire::CloseConnectionRequest>) -> Answer<()> {
+        self.0.command(format!("close {}", request.into_inner().id)).await
+    }
+
+    async fn close_all_connections(&self, _: Call<()>) -> Answer<()> {
+        self.0.command("close all".into()).await
+    }
+
+    async fn clear_logs(&self, _: Call<()>) -> Answer<()> {
+        self.0.command("clear logs".into()).await
+    }
 }
 
 #[tonic::async_trait]
@@ -127,6 +139,10 @@ impl ExtendedService for Server {
         let answer = self.0.command(format!("update {tag}")).await;
         self.0.asked.lock().unwrap().push(format!("updated {tag}"));
         answer
+    }
+
+    async fn clear_dns_cache(&self, _: Call<()>) -> Answer<()> {
+        self.0.command("clear dns cache".into()).await
     }
 }
 
@@ -201,7 +217,7 @@ impl Stage {
 
 const MODES: [&str; 2] = ["Rule", "Global"];
 
-fn all() -> [(Method, &'static str, Option<Value>); 6] {
+fn all() -> [(Method, &'static str, Option<Value>); 10] {
     [
         (Method::PUT, "/groups/%E4%BB%A3%E7%90%86%2F%E4%B8%BB%20A/selection", Some(value!({ "selected": "香港 01/a" }))),
         (Method::PUT, "/mode", Some(value!({ "current": "Global" }))),
@@ -209,19 +225,27 @@ fn all() -> [(Method, &'static str, Option<Value>); 6] {
         (Method::POST, "/groups/actions/test", None),
         (Method::POST, "/providers/%E6%9C%BA%E5%9C%BA%2F%E4%B8%80%20%E5%8F%B7/test", None),
         (Method::POST, "/providers/%E6%9C%BA%E5%9C%BA%2F%E4%B8%80%20%E5%8F%B7/update", None),
+        (Method::DELETE, "/connections/f3a1", None),
+        (Method::POST, "/connections/actions/close-all", None),
+        (Method::POST, "/logs/actions/clear", None),
+        (Method::DELETE, "/dns/cache", None),
     ]
 }
 
 #[tokio::test]
 async fn each_endpoint_asks_the_core_for_what_it_names() {
     let stage = Stage::new(&MODES).await;
-    let expected: [(u16, &[&str]); 6] = [
+    let expected: [(u16, &[&str]); 10] = [
         (204, &["select 代理/主 A: 香港 01/a"]),
         (204, &["mode Global"]),
         (202, &["test 香港 01/a"]),
         (202, &["test 自动", "test 香港 01/a"]),
         (202, &["test 日本 01", "test 香港 01/a"]),
         (204, &["update 机场/一 号", "updated 机场/一 号"]),
+        (204, &["close f3a1"]),
+        (204, &["close all"]),
+        (204, &["clear logs"]),
+        (204, &["clear dns cache"]),
     ];
     for _repeated in 0..2 {
         for ((method, path, body), (status, asked)) in all().into_iter().zip(expected) {
@@ -309,7 +333,11 @@ async fn a_malformed_request_never_reaches_the_core() {
         let method = if path.ends_with("selection") { Method::PUT } else { Method::POST };
         refusal(400, "invalid_request", call(method, stage.port, path, Some(value!({ "selected": "a" }))).await);
     }
-    for (method, path) in [(Method::GET, "/groups/actions/test"), (Method::POST, "/groups/test"), (Method::POST, "/mode"), (Method::GET, "/providers/a/update"), (Method::PUT, "/outbounds/a/test")] {
+    refusal(400, "invalid_request", call(Method::DELETE, stage.port, "/connections/%FF", None).await);
+    for (method, path) in [
+        (Method::DELETE, "/connections"), (Method::DELETE, "/logs"), (Method::GET, "/logs/actions/clear"), (Method::GET, "/dns/cache"),
+        (Method::GET, "/groups/actions/test"), (Method::POST, "/groups/test"), (Method::POST, "/mode"), (Method::GET, "/providers/a/update"), (Method::PUT, "/outbounds/a/test"),
+    ] {
         refusal(405, "method_not_allowed", call(method, stage.port, path, None).await);
     }
     refusal(404, "not_found", call(Method::POST, stage.port, "/providers/absent/test", None).await);
