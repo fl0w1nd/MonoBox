@@ -60,6 +60,6 @@ GUI 校验的是用户配置；运行配置由 helperd 在启动前另行校验�
 |---|---|---|
 | 远程配置的 URL | GUI，随配置下载 | 索引，每次下载成功后替换 |
 | 配置中远程 provider 的 URL | GUI，按 provider 的 `url`、`user_agent`、`headers` 请求，只读响应头；与核心是否运行无关 | 内存 |
-| 运行中核心的 provider | 核心（fork），经 `ExtendedService` 上报 | 核心 |
+| 运行中核心的 provider | 核心，经 `ExtendedService` 上报 | 核心 |
 
 概览的配置卡与配置抽屉中，选中远程配置自身 URL 的值显示在配置一层（配置卡在没有订阅源时显示在静态节点上），provider 只显示核心上报的值。配置页与配置抽屉的配置列表显示 GUI 请求所得的值。
