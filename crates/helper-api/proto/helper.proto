@@ -162,6 +162,7 @@ message RunningConfig {
   string profile_id = 1;
   string config_json = 2;
   string runtime_json = 3;
+  uint64 invocation_id = 4;
 }
 
 message StartupOutput {

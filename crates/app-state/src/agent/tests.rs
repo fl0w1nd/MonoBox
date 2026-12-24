@@ -1,18 +1,24 @@
+mod config;
 mod runtime;
 
 use std::net::TcpListener as StdListener;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use reqwest::{Method, StatusCode};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::RwLock;
 
 use super::*;
 use runtime::Feeds;
 
 const TUN: &str = "sing-box/configuration/inbound/tun.md";
 const TUN_ZH: &str = "sing-box/configuration/inbound/tun.zh.md";
+
+// On macOS a process being started holds this one's sockets until its exec, so a closed port is not free at once.
+static CORE_STARTS: RwLock<()> = RwLock::const_new(());
 
 struct Fixture {
     agent: Agent,
@@ -21,6 +27,10 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_with(Feeds::default())
+}
+
+fn fixture_with(feeds: Feeds) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     for (path, content) in [
         (TUN, format!("# Tun\n\n{}[route](../shared/route/)\n", "auto_route\n".repeat(60))),
@@ -32,7 +42,6 @@ fn fixture() -> Fixture {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, content).unwrap();
     }
-    let feeds = Feeds::default();
     let agent = Agent::spawn(&tokio::runtime::Handle::current(), Some(Docs::new(dir.path().to_owned())), feeds.sources());
     Fixture { agent, feeds, docs: dir }
 }
@@ -113,7 +122,11 @@ async fn json(port: u16, path: &str) -> (StatusCode, Value) {
 }
 
 async fn running() -> (Fixture, u16) {
-    let fixture = fixture();
+    running_with(Feeds::default()).await
+}
+
+async fn running_with(feeds: Feeds) -> (Fixture, u16) {
+    let fixture = fixture_with(feeds);
     let port = free_port();
     fixture.agent.start(preferences(port)).unwrap();
     connect(port).await;
@@ -242,8 +255,8 @@ async fn stopping_releases_the_port_and_ends_what_was_open() {
 #[tokio::test]
 async fn an_unfinished_request_is_refused_after_a_change_of_port_or_a_restart() {
     let (fixture, port) = running().await;
-    let next = free_port();
     let before_change = unfinished(port).await;
+    let next = free_port();
     fixture.agent.apply(&preferences(next));
     connect(next).await;
     refused(before_change).await;
@@ -278,6 +291,7 @@ async fn a_new_port_is_listened_on_in_place_of_the_old_one() {
 
 #[tokio::test]
 async fn the_lan_setting_changes_the_address_listened_on() {
+    let _no_core_starts = CORE_STARTS.write().await;
     let (fixture, port) = running().await;
     let lan = lifecycle::ports::interface_addresses().unwrap().into_iter().find(|ip| !ip.is_loopback());
     let Some(lan) = lan else { return };
@@ -336,6 +350,7 @@ async fn a_change_to_a_port_in_use_stops_the_service() {
 
 #[tokio::test]
 async fn quick_switching_ends_in_the_last_state() {
+    let _no_core_starts = CORE_STARTS.write().await;
     let fixture = fixture();
     let port = free_port();
     for _ in 0..20 {

@@ -18,7 +18,7 @@ use crate::{Error, ErrorKind};
 
 const RETRY: Duration = Duration::from_secs(2);
 
-type Client = HelperClient<Channel>;
+pub(crate) type Client = HelperClient<Channel>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Connection {
@@ -231,17 +231,12 @@ impl Helper {
         self.call(|mut c| async move { c.get_working_directory(Empty {}).await })
     }
 
+    pub(crate) fn client(&self) -> watch::Receiver<Option<Client>> {
+        self.client.clone()
+    }
+
     pub fn running_config(&self) -> impl Future<Output = Result<proto::RunningConfig, Error>> + 'static {
-        // Tonic's default receive limit is 4 MiB.
-        let client = self.client.borrow().clone();
-        let task = self.runtime.spawn(async move {
-            let client = client.ok_or_else(not_connected)?;
-            match client.max_decoding_message_size(usize::MAX).get_running_config(Empty {}).await {
-                Ok(running) => Ok(running.into_inner()),
-                Err(status) if status.code() == tonic::Code::FailedPrecondition => Err(ErrorKind::CoreNotRunning.into()),
-                Err(status) => Err(Error::helper(status)),
-            }
-        });
+        let task = self.runtime.spawn(running_config(self.client.borrow().clone()));
         async move { task.await? }
     }
 
@@ -272,6 +267,16 @@ impl Helper {
             call(client).await.map(tonic::Response::into_inner).map_err(Error::helper)
         });
         async move { task.await? }
+    }
+}
+
+pub(crate) async fn running_config(client: Option<Client>) -> Result<proto::RunningConfig, Error> {
+    let client = client.ok_or_else(not_connected)?;
+    // Tonic's default receive limit is 4 MiB.
+    match client.max_decoding_message_size(usize::MAX).get_running_config(Empty {}).await {
+        Ok(running) => Ok(running.into_inner()),
+        Err(status) if status.code() == tonic::Code::FailedPrecondition => Err(ErrorKind::CoreNotRunning.into()),
+        Err(status) => Err(Error::helper(status)),
     }
 }
 

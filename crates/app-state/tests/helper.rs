@@ -397,7 +397,7 @@ async fn reads_a_running_config_past_the_default_message_limit() {
 
     let large = format!("{{\"outbounds\": [{}]}}", vec![r#"{"type": "direct"}"#; 300_000].join(","));
     assert!(large.len() > 4 << 20);
-    let running = proto::RunningConfig { profile_id: "1".into(), config_json: large.clone(), runtime_json: large };
+    let running = proto::RunningConfig { profile_id: "1".into(), config_json: large.clone(), runtime_json: large, invocation_id: 7 };
     *seen.running_config.lock().unwrap() = Some(running.clone());
     assert_eq!(helper.running_config().await.unwrap(), running);
 }

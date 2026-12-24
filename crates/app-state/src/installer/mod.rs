@@ -12,7 +12,7 @@ mod windows;
 use windows as platform;
 
 pub use platform::{CORE, HELPER, NOT_SHIPPED, installed_bin, installed_core_dir, installed_logs};
-use platform::FILES;
+pub(crate) use platform::FILES;
 
 use crate::helper::Requirement;
 

@@ -3,6 +3,7 @@ pub mod error;
 pub mod events;
 pub mod ports;
 pub mod proxy;
+pub mod runtime_config;
 pub mod service_settings;
 pub mod startup;
 pub mod state_file;

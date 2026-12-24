@@ -70,8 +70,12 @@ impl Config {
         serde_json::to_string_pretty(self).expect("config serializes")
     }
 
+    pub fn overridden_api_service(&self) -> Option<usize> {
+        self.services.iter().position(|service| service.kind == "api")
+    }
+
     pub fn listen_ports(&self) -> impl Iterator<Item = u16> + '_ {
-        let overridden = self.services.iter().position(|s| s.kind == "api");
+        let overridden = self.overridden_api_service();
         let services = self.services.iter().enumerate().filter(move |(i, _)| Some(*i) != overridden).map(|(_, s)| &s.rest);
         let experimental = [("clash_api", "external_controller"), ("v2ray_api", "listen")].into_iter().filter_map(|(api, key)| {
             let address = self.rest.get("experimental")?.get(api)?.get(key)?.as_str()?;

@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use app_state::agent::Key;
@@ -8,7 +7,6 @@ use helper_api::proto::CoreState;
 use app_state::profiles::{Checked, DEFAULT_ID, Profile, ProfileId, ReorderPosition, Remote, Settings, Source};
 use gpui_kit::{ClipboardItem, Context, PathPromptOptions, Task};
 
-use super::check::Checker;
 use super::{Model, NewKind, NewProfile, RemoteSettings, blocking};
 
 impl Model {
@@ -167,7 +165,7 @@ impl Model {
 
     pub fn create(&mut self, request: NewProfile, cx: &mut Context<Self>) -> Task<Result<ProfileId, Error>> {
         let name = request.name.trim().to_owned();
-        let check = self.checker();
+        let check = self.checker.clone();
         let content = match request.kind {
             NewKind::Default => {
                 let name = if name.is_empty() { "新配置".to_owned() } else { name };
@@ -238,7 +236,7 @@ impl Model {
         let Some(fetch) = fetch else {
             return Task::ready(self.edited(id, &name, source(old.last_updated, old.subscription), None, cx));
         };
-        let check = self.checker();
+        let check = self.checker.clone();
         cx.spawn(async move |this, cx| {
             let download = fetch.await?;
             let (content, download) = check.download(download).await?;
@@ -274,7 +272,7 @@ impl Model {
     }
 
     pub fn save_content(&mut self, id: ProfileId, content: String, cx: &mut Context<Self>) -> Task<Result<(), Error>> {
-        let check = self.checker();
+        let check = self.checker.clone();
         cx.spawn(async move |this, cx| {
             let content = check.content(content).await?;
             this.update(cx, |m, cx| {
@@ -290,10 +288,6 @@ impl Model {
         })
     }
 
-    pub(super) fn checker(&self) -> Checker {
-        Checker { bundled: self.bundled.clone(), permits: Arc::clone(&self.check_permits) }
-    }
-
     fn download_proxy(&self) -> Option<String> {
         self.running_overrides().map(|o| format!("http://127.0.0.1:{}", o.proxy_port))
     }
@@ -304,7 +298,7 @@ impl Model {
             return;
         }
         let fetch = self.downloader.fetch(remote.url, self.download_proxy(), self.agent_core_version());
-        let check = self.checker();
+        let check = self.checker.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = async {
                 let download = fetch.await?;

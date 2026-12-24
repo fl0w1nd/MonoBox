@@ -3,7 +3,8 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use app_state::agent::{Agent, Sources};
+use app_state::agent::{Agent, Library, LibraryRead, Sources};
+use app_state::check::Checker;
 use app_state::core::{Connections, Core, Logs, Metrics, Snapshot, Tailscale, Traffic};
 use app_state::events::{Events, Switch};
 use app_state::last_panic::LastPanic;
@@ -14,7 +15,7 @@ use app_state::launch::{Launches, Stage};
 use app_state::startup::StartupLog;
 use app_state::outline::{Outline, Schema, Summary};
 use app_state::format;
-use app_state::{Error, ErrorKind};
+use app_state::{Error, ErrorKind, blocking};
 use app_state::profiles::{DEFAULT_API_PORT, DEFAULT_PROXY_PORT, Overrides, Profile, ProfileId, Profiles, Settings};
 use app_state::remote::{Downloader, ProviderUsages, Updates};
 use app_state::updater::Updater;
@@ -24,7 +25,6 @@ use tokio::sync::watch;
 
 mod agent;
 mod backup;
-mod check;
 mod diagnostics;
 mod helper;
 mod preview;
@@ -80,7 +80,7 @@ pub struct Model {
     pub preview: Option<Preview>,
     scans: preview::Scans,
     preview_check: Option<Task<()>>,
-    check_permits: Arc<tokio::sync::Semaphore>,
+    checker: Checker,
     pub digests: HashMap<ProfileId, Digest>,
     checks: HashMap<ProfileId, (u64, Result<(), Error>)>,
     pub events: Events,
@@ -203,7 +203,10 @@ impl Model {
             }
         });
         let bundled = Bundled::locate();
-        let agent = Agent::spawn(runtime, bundled.as_ref().map(Bundled::docs), Sources::new(&helper, &core));
+        let checker = Checker::new(bundled.clone());
+        let (library, library_reads) = tokio::sync::mpsc::unbounded_channel();
+        let agent = Agent::spawn(runtime, bundled.as_ref().map(Bundled::docs), Sources::new(&helper, &core, library, checker.clone()));
+        serve_library(library_reads, cx);
         mirror(agent.failure(), cx, |m, error, _| {
             if let Some(error) = error {
                 m.fail(agent::START_AGENT, error);
@@ -282,7 +285,7 @@ impl Model {
             preview: None,
             scans: preview::Scans::default(),
             preview_check: None,
-            check_permits: check::Checker::permits(),
+            checker,
             digests: HashMap::new(),
             checks: HashMap::new(),
             events: Events::default(),
@@ -571,12 +574,15 @@ fn hash(text: &str) -> u64 {
     hasher.finish()
 }
 
-fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> impl Future<Output = T> {
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(f());
-    });
-    async move { rx.await.expect("blocking task panicked") }
+fn serve_library(mut reads: tokio::sync::mpsc::UnboundedReceiver<LibraryRead>, cx: &mut Context<Model>) {
+    cx.spawn(async move |this, cx| {
+        while let Some(read) = reads.recv().await {
+            if this.update(cx, |m, _| read(Library { list: &m.list, profiles: &m.profiles, settings: &m.settings })).is_err() {
+                return;
+            }
+        }
+    })
+    .detach();
 }
 
 fn mirror<T: Clone + Send + Sync + 'static>(

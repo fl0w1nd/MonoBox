@@ -1,25 +1,32 @@
 use std::sync::Arc;
 
-use app_state::Error;
-use app_state::installer::Bundled;
-use app_state::profiles::{Checked, check_content};
-use app_state::remote::Download;
+use lifecycle::runtime_config;
+use singbox_config::{Config, Overrides};
 use tokio::sync::Semaphore;
 
-use super::blocking;
+use crate::installer::Bundled;
+use crate::profiles::{Checked, check_content};
+use crate::remote::Download;
+use crate::{Error, ErrorKind, blocking};
+
+const TEMPORARY_SECRET: &str = "monobox-check";
 
 #[derive(Clone)]
-pub(super) struct Checker {
-    pub(super) bundled: Option<Bundled>,
-    pub(super) permits: Arc<Semaphore>,
+pub struct Checker {
+    bundled: Option<Bundled>,
+    permits: Arc<Semaphore>,
 }
 
 impl Checker {
-    pub(super) fn permits() -> Arc<Semaphore> {
-        Arc::new(Semaphore::new(std::thread::available_parallelism().map_or(1, usize::from)))
+    pub fn new(bundled: Option<Bundled>) -> Self {
+        Self { bundled, permits: Arc::new(Semaphore::new(std::thread::available_parallelism().map_or(1, usize::from))) }
     }
 
-    pub(super) async fn content(self, content: String) -> Result<Checked, Error> {
+    pub fn has_core(&self) -> bool {
+        self.bundled.is_some()
+    }
+
+    pub async fn content(self, content: String) -> Result<Checked, Error> {
         self.run(move |bundled| {
             let content = Checked::content(content)?;
             check_bundled(bundled, &content)?;
@@ -28,17 +35,21 @@ impl Checker {
         .await
     }
 
-    pub(super) async fn download(self, mut download: Download) -> Result<(Checked, Download), Error> {
+    pub async fn download(self, mut download: Download) -> Result<(Checked, Download), Error> {
         let content = self.content(std::mem::take(&mut download.text)).await?;
         Ok((content, download))
     }
 
-    pub(super) async fn check(self, content: Arc<str>) -> Result<(), Error> {
+    pub async fn check(self, content: Arc<str>) -> Result<(), Error> {
         self.run(move |bundled| {
             check_content(&content)?;
             check_bundled(bundled, &content)
         })
         .await
+    }
+
+    pub async fn runtime(self, content: Arc<str>, overrides: Overrides, tun: bool) -> Result<(), Error> {
+        self.run(move |bundled| check_bundled(bundled, &runtime_json(&content, overrides, tun)?)).await
     }
 
     // Once spawned, the check holds its permit even if the awaiting future is dropped.
@@ -55,6 +66,19 @@ impl Checker {
 
 fn check_bundled(bundled: Option<&Bundled>, content: &str) -> Result<(), Error> {
     bundled.map_or(Ok(()), |bundled| bundled.check_config(content))
+}
+
+fn runtime_json(content: &str, overrides: Overrides, tun: bool) -> Result<String, Error> {
+    let invalid = |message| Error::new(ErrorKind::InvalidProfile, message);
+    let config = Config::parse(content).map_err(|e| invalid(e.to_string()))?;
+    let mut overrides = overrides.with_default_ports();
+    overrides.api.secret = TEMPORARY_SECRET.into();
+    let conflicts = runtime_config::unavailable_ports(&config, &overrides, |_, _| true);
+    if !conflicts.is_empty() {
+        let conflicts: Vec<_> = conflicts.iter().map(|c| format!("the {} port {} is already used in the configuration", c.kind, c.port)).collect();
+        return Err(invalid(conflicts.join("; ")));
+    }
+    Ok(runtime_config::generate(config, &overrides, tun).map_err(invalid)?.config.to_json())
 }
 
 #[cfg(test)]
@@ -118,17 +142,48 @@ mod tests {
         assert_eq!(running.entered.load(Ordering::SeqCst), 3, "the check dropped while waiting did not run");
         assert_eq!(running.most.load(Ordering::SeqCst), 2);
     }
+
     #[test]
     fn content_and_downloads_are_checked_into_checked() {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let checker = Checker { bundled: None, permits: Checker::permits() };
+        let checker = Checker::new(None);
         runtime.block_on(async {
             let download = Download { text: "{}".into(), subscription: None, title: Some("t".into()) };
             let (content, rest) = checker.clone().download(download).await.unwrap();
             assert_eq!((&*content, rest.title.as_deref()), ("{}", Some("t")));
             let error = checker.clone().content("[]".into()).await.unwrap_err();
-            assert_eq!(error.kind(), &app_state::ErrorKind::NotAProfile);
+            assert_eq!(error.kind(), &ErrorKind::NotAProfile);
             assert!(checker.check("{".into()).await.is_err());
         });
+    }
+
+    #[test]
+    fn a_runtime_config_listens_on_each_port_once() {
+        let mut overrides = Overrides { proxy_port: 7001, ..Default::default() };
+        overrides.api.port = 7002;
+        let error = |content: &str, overrides: &Overrides| runtime_json(content, overrides.clone(), false).unwrap_err().text();
+        let own = r#"{"inbounds": [{"type": "socks", "listen_port": 7001}], "services": [{"type": "api", "listen_port": 7001}, {"type": "api", "listen_port": 7002}]}"#;
+        assert_eq!(error(own, &overrides), "无效的配置：the proxy port 7001 is already used in the configuration; the API port 7002 is already used in the configuration");
+        overrides.api.port = 7001;
+        assert_eq!(error("{}", &overrides), "无效的配置：the API port 7001 is already used in the configuration");
+    }
+
+    #[test]
+    fn a_runtime_config_has_the_default_ports_and_never_the_real_secret() {
+        let mut overrides = Overrides::default();
+        overrides.api.secret = "real".into();
+        let config = Config::parse(&runtime_json("{}", overrides, false).unwrap()).unwrap();
+        assert_eq!(config.inbounds[0].rest["listen_port"], singbox_config::DEFAULT_PROXY_PORT);
+        assert_eq!(config.services[0].rest["listen_port"], singbox_config::DEFAULT_API_PORT);
+        assert_eq!(config.services[0].rest["secret"], TEMPORARY_SECRET);
+    }
+
+    #[test]
+    fn a_tun_inbound_without_a_dns_address_is_invalid_only_with_tun_on() {
+        let mut overrides = Overrides::default();
+        overrides.tun.address = vec!["172.19.0.1/32".into()];
+        overrides.tun.dns_mode = Some(singbox_config::DnsMode::Hijack);
+        assert_eq!(runtime_json("{}", overrides.clone(), true).unwrap_err().kind(), &ErrorKind::InvalidProfile);
+        assert!(runtime_json("{}", overrides, false).is_ok());
     }
 }

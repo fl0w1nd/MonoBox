@@ -132,12 +132,14 @@ impl Helper for HelperService {
     }
 
     async fn get_running_config(&self, _: Request<proto::Empty>) -> Result<Response<proto::RunningConfig>, Status> {
-        let running = self.core.status().borrow().running.clone();
-        let Some(running) = running else { return Err(Status::failed_precondition("no core is running")) };
+        let supervisor::Status { invocation_id, running: Some(running), .. } = self.core.status().borrow().clone() else {
+            return Err(Status::failed_precondition("no core is running"));
+        };
         Ok(Response::new(proto::RunningConfig {
             profile_id: running.profile_id,
             config_json: running.config_json.to_string(),
             runtime_json: running.runtime_json.to_string(),
+            invocation_id,
         }))
     }
 }

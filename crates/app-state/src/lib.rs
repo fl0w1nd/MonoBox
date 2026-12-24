@@ -1,4 +1,6 @@
 pub mod agent;
+mod blocking;
+pub mod check;
 pub mod core;
 pub mod dashboard;
 #[cfg(any(target_os = "macos", windows))]
@@ -35,4 +37,5 @@ mod system_proxy;
 #[cfg(any(windows, test))]
 pub mod taildrop_menu;
 
+pub use blocking::blocking;
 pub use error::{Error, ErrorKind};

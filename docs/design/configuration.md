@@ -21,7 +21,7 @@ GUI 管理用户的 sing-box 配置（profile），只接受 sing-box 原生 JSO
 | 解析 | JSON（允许注释）可解析为配置模型 | 所有写入 |
 | check | app 包内的 `sing-box check` | 保存内容、新建或更新远程配置；失败时不写入 |
 
-GUI 校验的是用户配置；运行配置由 helperd 在启动前另行校验（[lifecycle.md](lifecycle.md#startcore)）。check 结果按内容哈希缓存在内存中。
+GUI 校验的是用户配置；运行配置由 helperd 在启动前另行校验（[lifecycle.md](lifecycle.md#startcore)）。Agent 的校验见 [agent-service.md](agent-service.md#校验配置)。check 在临时目录中以用户权限执行，配置以相对路径引用的本地文件在其中不存在，不能通过校验。check 结果按内容哈希缓存在内存中。
 
 ## 远程配置
 

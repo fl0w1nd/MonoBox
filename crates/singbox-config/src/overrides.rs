@@ -14,6 +14,18 @@ pub struct Overrides {
     pub tun: TunOverrides,
 }
 
+impl Overrides {
+    pub fn with_default_ports(mut self) -> Self {
+        if self.proxy_port == 0 {
+            self.proxy_port = DEFAULT_PROXY_PORT;
+        }
+        if self.api.port == 0 {
+            self.api.port = DEFAULT_API_PORT;
+        }
+        self
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ApiOverrides {

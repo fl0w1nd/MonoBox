@@ -170,6 +170,7 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
 
     let config = client.get_running_config(proto::Empty {}).await.unwrap().into_inner();
     assert_eq!((config.profile_id.as_str(), config.config_json), (PROFILE_ID, profile(own)));
+    assert_eq!(config.invocation_id, status.invocation_id);
     let runtime: serde_json::Value = serde_json::from_str(&config.runtime_json).unwrap();
     assert!(runtime["inbounds"].as_array().unwrap().iter().any(|i| i["type"] == "mixed" && i["listen_port"] == preferred), "{runtime}");
     assert!(runtime["services"].as_array().unwrap().iter().any(|s| s["type"] == "api" && s["secret"] == "secret-asked-for"), "{runtime}");

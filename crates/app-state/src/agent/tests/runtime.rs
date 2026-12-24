@@ -3,10 +3,13 @@ use helper_api::proto::{self, CoreState, FailureReason, PortKind};
 use lifecycle::events::{Event, EventKind, Operation};
 use serde_json::json as value;
 
+use super::config::Gui;
 use super::*;
+use crate::check::Checker;
 use crate::core::connections::Connections;
 use crate::core::{Group, Item, Logs, Metrics, Modes, Provider, Received, SessionId, Snapshot, Traffic};
 use crate::helper::Connection;
+use crate::installer::Bundled;
 use crate::startup::StartupLog;
 use crate::subscription::SubscriptionInfo;
 
@@ -25,6 +28,9 @@ pub(super) struct Feeds {
     metrics: watch::Sender<Metrics>,
     connections: watch::Sender<Connections>,
     logs: watch::Sender<Logs>,
+    pub(super) running_config: Arc<Mutex<Option<proto::RunningConfig>>>,
+    pub(super) gui: Arc<Mutex<Gui>>,
+    core: Option<Bundled>,
 }
 
 impl Default for Feeds {
@@ -39,12 +45,20 @@ impl Default for Feeds {
             metrics: Default::default(),
             connections: Default::default(),
             logs: Default::default(),
+            running_config: Default::default(),
+            gui: Default::default(),
+            core: None,
         }
     }
 }
 
 impl Feeds {
+    pub(super) fn shipped_with(core: Bundled) -> Self {
+        Self { core: Some(core), ..Default::default() }
+    }
+
     pub(super) fn sources(&self) -> Sources {
+        let running_config = self.running_config.clone();
         Sources {
             connection: self.connection.subscribe(),
             startup: self.startup.subscribe(),
@@ -55,10 +69,16 @@ impl Feeds {
             metrics: self.metrics.subscribe(),
             connections: self.connections.subscribe(),
             logs: self.logs.subscribe(),
+            running_config: Box::new(move || {
+                let running = running_config.lock().unwrap().clone();
+                Box::pin(async { running.ok_or_else(|| ErrorKind::CoreNotRunning.into()) })
+            }),
+            library: Gui::serve(&self.gui),
+            checker: Checker::new(self.core.clone()),
         }
     }
 
-    fn status(&self, status: proto::Status) {
+    pub(super) fn status(&self, status: proto::Status) {
         self.connection.send_replace(Connection::Connected { status: Box::new(status) });
     }
 
@@ -94,7 +114,7 @@ impl Feeds {
     }
 }
 
-fn started(invocation_id: u64) -> proto::Status {
+pub(super) fn started(invocation_id: u64) -> proto::Status {
     proto::Status {
         state: CoreState::Running.into(),
         invocation_id,
@@ -109,12 +129,12 @@ fn started(invocation_id: u64) -> proto::Status {
     }
 }
 
-async fn api(port: u16, path: &str) -> (u16, Value) {
+pub(super) async fn api(port: u16, path: &str) -> (u16, Value) {
     let (status, body) = json(port, &format!("/api/v1{path}")).await;
     (status.as_u16(), body)
 }
 
-async fn unavailable(port: u16, path: &str, reason: &str) {
+pub(super) async fn unavailable(port: u16, path: &str, reason: &str) {
     let (status, body) = api(port, path).await;
     assert_eq!((status, &body["error"]["code"]), (503, &value!("unavailable")), "{path}: {body}");
     assert!(body["error"]["message"].as_str().unwrap().contains(reason), "{path}: {body}");
@@ -502,4 +522,21 @@ async fn startup_output_that_outran_the_app_keeps_its_numbers() {
     deliver(1013);
     let (_, rest) = api(port, "/logs/startup?after=1010").await;
     assert_eq!((seqs(&rest), &rest["next_after"], &rest["missed"]), (vec![1011, 1012], &value!(1012), &value!(false)));
+}
+
+#[tokio::test]
+async fn the_system_proxy_is_told_from_its_switch_and_its_state() {
+    let (fixture, port) = running().await;
+    let (_, body) = api(port, "/system-proxy").await;
+    assert_eq!(body, value!({ "enabled": false, "state": "off", "applied": null, "problems": [] }));
+
+    fixture.feeds.gui.lock().unwrap().settings.system_proxy = true;
+    assert_eq!(api(port, "/system-proxy").await.1["state"], "waiting");
+    fixture.feeds.system_proxy.send_replace(Some(proto::SystemProxyState { applied: vec!["Wi-Fi".into()], settled: true }));
+    let detail = "x".repeat(600);
+    let event = |kind| Event { kind, start_time_ms: 10, end_time_ms: None, detail: detail.clone(), services: Vec::new(), process_output_excerpt: None };
+    fixture.feeds.local_events.send_replace(vec![event(EventKind::SystemProxyFailed(Operation::Apply)), event(EventKind::SystemDnsFailed(Operation::Apply))]);
+    let (_, body) = api(port, "/system-proxy").await;
+    assert_eq!((&body["enabled"], &body["state"], &body["applied"]), (&value!(true), &value!("applied"), &value!(["Wi-Fi"])));
+    assert_eq!(body["problems"], value!([{ "kind": "system_proxy_failed", "operation": "apply", "since_ms": 10, "services": [], "detail": detail }]));
 }

@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::Json;
@@ -8,20 +9,25 @@ use axum::http::StatusCode;
 use helper_api::proto::{self, CoreState, FailureReason, SystemProxyState};
 use lifecycle::events::EventKind;
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use super::api::{Api, Failure};
-use super::records;
+use super::{LibraryRead, records};
+use crate::Error;
+use crate::check::Checker;
 use crate::core::groups::{effective_item_delay, group_delay};
 use crate::core::logs::Line;
 use crate::core::{Connections, Core, Group, Item, Logs, Metrics, Modes, Provider, Received, SessionId, Snapshot, Traffic, running_invocation};
 use crate::events::{Events, Switch};
 use crate::format::now_ms;
-use crate::helper::{Connection, Helper};
+use crate::helper::{self, Connection, Helper};
 use crate::startup::StartupLog;
+use crate::subscription::SubscriptionInfo;
 
 const SUMMARY_ERRORS: usize = 5;
 const SUMMARY_TEXT_CHARS: usize = 500;
+
+pub(super) type RunningConfig = Pin<Box<dyn Future<Output = Result<proto::RunningConfig, Error>> + Send>>;
 
 pub struct Sources {
     pub(super) connection: watch::Receiver<Connection>,
@@ -33,10 +39,14 @@ pub struct Sources {
     pub(super) metrics: watch::Receiver<Metrics>,
     pub(super) connections: watch::Receiver<Connections>,
     pub(super) logs: watch::Receiver<Logs>,
+    pub(super) running_config: Box<dyn Fn() -> RunningConfig + Send + Sync>,
+    pub(super) library: mpsc::UnboundedSender<LibraryRead>,
+    pub(super) checker: Checker,
 }
 
 impl Sources {
-    pub fn new(helper: &Helper, core: &Core) -> Self {
+    pub fn new(helper: &Helper, core: &Core, library: mpsc::UnboundedSender<LibraryRead>, checker: Checker) -> Self {
+        let client = helper.client();
         Self {
             connection: helper.connection(),
             startup: helper.startup_output(),
@@ -47,6 +57,9 @@ impl Sources {
             metrics: core.metrics(),
             connections: core.connections(),
             logs: core.logs(),
+            running_config: Box::new(move || Box::pin(helper::running_config(client.borrow().clone()))),
+            library,
+            checker,
         }
     }
 
@@ -68,11 +81,16 @@ impl Now<'_> {
         }
     }
 
-    fn read<T, R>(&self, channel: &watch::Receiver<T>, read: impl FnOnce(&T) -> (Option<SessionId>, Option<R>)) -> Result<R, Failure> {
+    pub(super) fn running_status(&self) -> Result<&proto::Status, Failure> {
         let status = self.status()?;
-        let Some(invocation_id) = running_invocation(&self.connection) else {
-            return Err(Failure::unavailable(format!("the core is not running ({})", core_state(status))));
-        };
+        match running_invocation(&self.connection) {
+            Some(_) => Ok(status),
+            None => Err(Failure::unavailable(format!("the core is not running ({})", core_state(status)))),
+        }
+    }
+
+    fn read<T, R>(&self, channel: &watch::Receiver<T>, read: impl FnOnce(&T) -> (Option<SessionId>, Option<R>)) -> Result<R, Failure> {
+        let invocation_id = self.running_status()?.invocation_id;
         let (session, data) = read(&channel.borrow());
         if session.map(SessionId::invocation_id) != Some(invocation_id) {
             return Err(Failure::unavailable("the core API is not connected yet"));
@@ -132,7 +150,7 @@ pub(super) async fn snapshot(State(api): State<Api>) -> Json<Value> {
     let summary = json!({
         "monobox_version": env!("CARGO_PKG_VERSION"),
         "system_proxy": sources.system_proxy.borrow().as_ref().map(|state| json!({ "applied": state.applied })),
-        "problems": problems(sources),
+        "problems": problems(sources, &[Switch::SystemProxy, Switch::Tun], clip),
         "traffic": now.traffic().ok(),
         "mode": mode,
         "groups": groups,
@@ -184,7 +202,7 @@ pub(super) async fn provider(State(api): State<Api>, path: Result<Path<String>, 
     provider.map(Json).ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, format!("no such provider: {tag}")))
 }
 
-fn merge(body: &mut Value, more: Value) {
+pub(super) fn merge(body: &mut Value, more: Value) {
     if let (Value::Object(body), Value::Object(more)) = (body, more) {
         body.extend(more);
     }
@@ -264,11 +282,11 @@ fn core_json(status: &proto::Status, started_at: Option<i64>, with_output: bool)
     })
 }
 
-fn problems(sources: &Sources) -> Vec<Value> {
+pub(super) fn problems(sources: &Sources, switches: &[Switch], text: fn(&str) -> String) -> Vec<Value> {
     let mut events = Events::default();
     events.set_helper(sources.events.borrow().as_ref());
     events.set_local(&sources.local_events.borrow());
-    [Switch::SystemProxy, Switch::Tun].into_iter().flat_map(|switch| events.problems(switch).into_events()).map(|event| {
+    switches.iter().flat_map(|switch| events.problems(*switch).into_events()).map(|event| {
         let (kind, operation) = match event.event.kind {
             EventKind::CoreExitedUnexpectedly => ("core_exited_unexpectedly", None),
             EventKind::HelperExitedUnexpectedly => ("helper_exited_unexpectedly", None),
@@ -281,7 +299,7 @@ fn problems(sources: &Sources) -> Vec<Value> {
             "operation": operation,
             "since_ms": event.event.start_time_ms,
             "services": event.event.services,
-            "detail": clip(&event.event.detail),
+            "detail": text(&event.event.detail),
         })
     })
     .collect()
@@ -333,17 +351,18 @@ fn provider_summary(provider: &Provider) -> Value {
 }
 
 fn provider_json(provider: &Provider) -> Value {
-    let subscription = provider.subscription.as_ref().map(|info| {
-        json!({
-            "upload_bytes": info.upload,
-            "download_bytes": info.download,
-            "quota_bytes": info.quota_bytes,
-            "expires_at_ms": info.expire_time_ms,
-        })
-    });
     let mut body = provider_summary(provider);
-    merge(&mut body, json!({ "error": provider.error, "subscription": subscription }));
+    merge(&mut body, json!({ "error": provider.error, "subscription": provider.subscription.as_ref().map(subscription_json) }));
     body
+}
+
+pub(super) fn subscription_json(info: &SubscriptionInfo) -> Value {
+    json!({
+        "upload_bytes": info.upload,
+        "download_bytes": info.download,
+        "quota_bytes": info.quota_bytes,
+        "expires_at_ms": info.expire_time_ms,
+    })
 }
 
 fn clip(text: &str) -> String {

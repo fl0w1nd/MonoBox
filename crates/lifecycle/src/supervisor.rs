@@ -6,7 +6,6 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 pub use singbox_config::rewrite::TunFacts;
 pub use singbox_config::{ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, DnsMode, Overrides, TunOverrides};
-use singbox_config::rewrite::{self, Context};
 use singbox_config::Config;
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -14,6 +13,8 @@ use tokio::time::sleep;
 
 use crate::events::CleanupFailure;
 use crate::ports;
+use crate::runtime_config;
+pub use crate::runtime_config::{PortKind, PortUnavailable};
 use crate::startup::{OutputSink, StartupOutput};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,19 +133,6 @@ pub enum FailureReason {
     PortUnavailable,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PortKind {
-    Proxy,
-    Api,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PortUnavailable {
-    pub kind: PortKind,
-    pub port: u16,
-    pub suggested: Option<u16>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunningCore {
     pub endpoint: ApiEndpoint,
@@ -194,17 +182,7 @@ impl Failure {
 }
 
 fn unavailable_message(ports: &[PortUnavailable]) -> String {
-    let ports: Vec<String> = ports
-        .iter()
-        .map(|p| {
-            let kind = match p.kind {
-                PortKind::Proxy => "proxy",
-                PortKind::Api => "API",
-            };
-            format!("the {kind} port {} cannot be bound", p.port)
-        })
-        .collect();
-    ports.join("; ")
+    ports.iter().map(|p| format!("the {} port {} cannot be bound", p.kind, p.port)).collect::<Vec<_>>().join("; ")
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -650,23 +628,20 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         } else {
             Vec::new()
         };
-        let mut overrides = preferred.clone();
-        overrides.proxy_port = or(preferred.proxy_port, DEFAULT_PROXY_PORT);
-        overrides.api.port = or(preferred.api.port, DEFAULT_API_PORT);
-        let wanted = [(PortKind::Proxy, overrides.proxy_port, overrides.allow_lan), (PortKind::Api, overrides.api.port, overrides.api.allow_lan)];
-        let unavailable = unavailable_ports(&wanted, config.listen_ports().collect(), |port, lan| port_is_free(port, lan, held(port), &interfaces));
+        let mut overrides = preferred.clone().with_default_ports();
+        let unavailable = runtime_config::unavailable_ports(&config, &overrides, |port, lan| port_is_free(port, lan, held(port), &interfaces));
         if !unavailable.is_empty() {
+            for PortUnavailable { kind, port, suggested } in &unavailable {
+                tracing::info!(?kind, port, ?suggested, "port unavailable");
+            }
             return Err(Failure::PortUnavailable(unavailable));
         }
         if overrides.api.secret.is_empty() {
             overrides.api.secret = random_secret().map_err(|e| Failure::Start(format!("generating the API secret: {e}")))?;
         }
-        let output = rewrite::apply(config, &Context { overrides: &overrides, tun });
+        let output = runtime_config::generate(config, &overrides, tun).map_err(Failure::Config)?;
         let report = output.report;
         let endpoint = ApiEndpoint { port: overrides.api.port, secret: overrides.api.secret.clone(), web_dashboard: report.facts.web_dashboard };
-        if report.facts.tun.as_ref().is_some_and(|tun| tun.dns_mode != DnsMode::Disabled && tun.dns_address.is_empty()) {
-            return Err(Failure::Config("the tun inbound's addresses leave no DNS address".into()));
-        }
         for rewrite in &report.rewrites {
             tracing::info!(%rewrite, "runtime config rewrite");
         }
@@ -855,26 +830,6 @@ fn start_error(exit: &ExitInfo) -> String {
     }
 }
 
-fn or(port: u16, default: u16) -> u16 {
-    if port == 0 { default } else { port }
-}
-
-fn unavailable_ports(wanted: &[(PortKind, u16, bool)], mut taken: Vec<u16>, free: impl Fn(u16, bool) -> bool) -> Vec<PortUnavailable> {
-    let mut unavailable = Vec::new();
-    for &(kind, port, lan) in wanted {
-        if taken.contains(&port) || !free(port, lan) {
-            let suggested = (port..=u16::MAX)
-                .skip(1)
-                .find(|p| !taken.contains(p) && !wanted.iter().any(|w| w.1 == *p) && free(*p, lan));
-            tracing::info!(?kind, port, ?suggested, "port unavailable");
-            taken.extend(suggested);
-            unavailable.push(PortUnavailable { kind, port, suggested });
-        }
-        taken.push(port);
-    }
-    unavailable
-}
-
 fn port_is_free(port: u16, lan: bool, held: Option<bool>, interfaces: &[Ipv4Addr]) -> bool {
     let mut addresses = if lan { [&[Ipv4Addr::UNSPECIFIED][..], interfaces].concat() } else { vec![Ipv4Addr::LOCALHOST] };
     if let Some(held_lan) = held {
@@ -969,49 +924,6 @@ mod tests {
         assert!(!port_is_free(port, false, Some(true), LOOPBACK));
     }
 
-    const PROXY: (PortKind, u16, bool) = (PortKind::Proxy, 7890, false);
-    const API: (PortKind, u16, bool) = (PortKind::Api, 9090, false);
-
-    #[test]
-    fn free_ports_are_not_reported() {
-        assert!(unavailable_ports(&[PROXY, API], vec![], |_, _| true).is_empty());
-    }
-
-    #[test]
-    fn a_port_that_cannot_be_bound_is_reported_with_the_next_free_one() {
-        let busy = [7890, 7891];
-        let unavailable = unavailable_ports(&[PROXY, API], vec![], |p, _| !busy.contains(&p));
-        assert_eq!(unavailable, [PortUnavailable { kind: PortKind::Proxy, port: 7890, suggested: Some(7892) }]);
-    }
-
-    #[test]
-    fn the_lan_setting_of_each_port_is_probed() {
-        let unavailable = unavailable_ports(&[(PortKind::Proxy, 7890, true), API], vec![], |p, lan| !(p == 7890 && lan));
-        assert_eq!(unavailable, [PortUnavailable { kind: PortKind::Proxy, port: 7890, suggested: Some(7891) }]);
-    }
-
-    #[test]
-    fn suggestions_skip_the_configs_ports_the_wanted_ports_and_each_other() {
-        let unavailable = unavailable_ports(&[PROXY, (PortKind::Api, 7892, false)], vec![7890, 7891], |p, _| p != 7892);
-        assert_eq!(
-            unavailable,
-            [PortUnavailable { kind: PortKind::Proxy, port: 7890, suggested: Some(7893) }, PortUnavailable { kind: PortKind::Api, port: 7892, suggested: Some(7894) }]
-        );
-    }
-
-    #[test]
-    fn the_same_port_twice_is_unavailable_the_second_time() {
-        let unavailable = unavailable_ports(&[PROXY, (PortKind::Api, 7890, false)], vec![], |_, _| true);
-        assert_eq!(unavailable, [PortUnavailable { kind: PortKind::Api, port: 7890, suggested: Some(7891) }]);
-    }
-
-    #[test]
-    fn with_no_free_port_up_to_the_last_none_is_suggested() {
-        let unavailable = unavailable_ports(&[(PortKind::Proxy, u16::MAX, false)], vec![], |p, _| p != u16::MAX);
-        assert_eq!(unavailable, [PortUnavailable { kind: PortKind::Proxy, port: u16::MAX, suggested: None }]);
-        let unavailable = unavailable_ports(&[(PortKind::Proxy, 65534, false)], vec![], |p, _| p < 65534);
-        assert_eq!(unavailable, [PortUnavailable { kind: PortKind::Proxy, port: 65534, suggested: None }]);
-    }
 }
 
 #[cfg(test)]

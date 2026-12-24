@@ -1,24 +1,26 @@
 use std::sync::Arc;
 
-use axum::extract::rejection::{PathRejection, QueryRejection};
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::rejection::{PathRejection, QueryRejection, StringRejection};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::watch;
 
-use super::{BundledCore, Preferences, Sources, records, runtime};
+use super::{BundledCore, Preferences, Sources, config, records, runtime};
 use crate::docs::{Docs, Language, Page};
 use crate::{Error, ErrorKind};
 
 pub(super) const PREFIX: &str = "/api/v1";
 const GUIDE: &str = "monobox/agent.md";
-const CAPABILITIES: [&str; 12] =
-    ["info", "docs", "schema", "status", "snapshot", "traffic", "outbounds", "groups", "mode", "providers", "connections", "logs"];
+const CAPABILITIES: [&str; 16] = [
+    "info", "docs", "schema", "status", "snapshot", "traffic", "outbounds", "groups", "mode", "providers", "connections", "logs", "profiles", "config",
+    "settings", "system_proxy",
+];
 pub(super) const DEFAULT_LIMIT: usize = 50;
 
 #[derive(Clone)]
@@ -57,7 +59,15 @@ pub(super) fn router(preferences: watch::Receiver<Option<Preferences>>, listenin
         .route("/connections", get(records::connections))
         .route("/connections/{id}", get(records::connection))
         .route("/logs", get(records::logs))
-        .route("/logs/startup", get(records::startup));
+        .route("/logs/startup", get(records::startup))
+        .route("/profiles", get(config::profiles))
+        .route("/profiles/{id}", get(config::profile))
+        .route("/profiles/{id}/content", get(config::content))
+        .route("/config/source", get(config::source))
+        .route("/config/runtime", get(config::runtime))
+        .route("/config/check", post(config::check).layer(DefaultBodyLimit::max(helper_api::MAX_CONFIG_BYTES)))
+        .route("/settings", get(config::settings))
+        .route("/system-proxy", get(config::system_proxy));
     Router::new()
         .nest(PREFIX, routes)
         .fallback(async || Failure::new(StatusCode::NOT_FOUND, "no such endpoint"))
@@ -76,7 +86,7 @@ impl Failure {
         Self { status, message: message.into() }
     }
 
-    fn internal(error: impl ToString) -> Self {
+    pub(super) fn internal(error: impl ToString) -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
     }
 
@@ -90,6 +100,7 @@ impl Failure {
             StatusCode::UNAUTHORIZED => "unauthorized",
             StatusCode::NOT_FOUND => "not_found",
             StatusCode::METHOD_NOT_ALLOWED => "method_not_allowed",
+            StatusCode::PAYLOAD_TOO_LARGE => "too_large",
             StatusCode::SERVICE_UNAVAILABLE => "unavailable",
             _ => "internal",
         }
@@ -115,6 +126,12 @@ impl From<QueryRejection> for Failure {
 impl From<PathRejection> for Failure {
     fn from(rejection: PathRejection) -> Self {
         Self::new(StatusCode::BAD_REQUEST, rejection.body_text())
+    }
+}
+
+impl From<StringRejection> for Failure {
+    fn from(rejection: StringRejection) -> Self {
+        Self::new(rejection.status(), rejection.body_text())
     }
 }
 

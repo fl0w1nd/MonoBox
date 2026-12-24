@@ -29,7 +29,7 @@ Windows 上 GUI 经命名管道连接 helperd，自己写系统代理；其余�
 | GUI → helperd | gRPC（`crates/helper-api/proto/helper.proto`）；macOS UDS，Windows 命名管道 | 只接受属主与特权账户：macOS 校验 peer UID，Windows 用管道 DACL（[windows-helper.md](windows-helper.md#管道)） | 启停核心、会话、状态、运行配置、工作目录、事件记录；macOS 另有系统代理请求与状态 |
 | GUI → 核心 | gRPC over h2c（`crates/core-client/proto/started_service.proto`、`extended_service.proto`） | Bearer secret | 运行数据 |
 | helperd → 核心 | 同上，只调用 `GetVersion` | 同上 | 就绪探测 |
-| Agent → GUI | HTTP（[agent-service.md](agent-service.md)），默认关闭 | Bearer 访问密钥 | 核心运行数据、随包文档、JSON Schema |
+| Agent → GUI | HTTP（[agent-service.md](agent-service.md)），默认关闭 | Bearer 访问密钥 | 核心运行数据、配置与设置、配置校验、随包文档、JSON Schema |
 
 GUI 连接核心的端点与 secret 只取自 helperd 的 `Status.api`。
 
@@ -54,9 +54,9 @@ helperd ─┬─▶ lifecycle
 | `singbox-config` | 配置的 serde 模型；生成运行配置（[runtime-config.md](runtime-config.md)） |
 | `core-client` | StartedService 与增强版内核的 ExtendedService 客户端 |
 | `helper-api` | Helper 服务的 proto、端点与连接；覆写的转换与校验 |
-| `lifecycle` | 核心状态机与事件记录（[lifecycle.md](lifecycle.md)）；端口占用检查；系统代理的写入、清除与对账，默认 resolver（[system-proxy.md](system-proxy.md)） |
+| `lifecycle` | 核心状态机与事件记录（[lifecycle.md](lifecycle.md)）；运行配置的端口冲突与 DNS 地址检查，端口占用检查；系统代理的写入、清除与对账，默认 resolver（[system-proxy.md](system-proxy.md)） |
 | `helperd` | 进程入口、gRPC 服务、核心启动器、平台系统接口与服务管理 |
-| `app-state` | GUI 的逻辑：配置库与远程更新、按 `sing-box schema` 解析配置结构、随包文档的查询、Agent 服务（[agent-service.md](agent-service.md)）、helperd 连接与 Helper 安装、核心运行数据、事件列表的合并；Windows 的系统代理读写、对账与事件记录 |
+| `app-state` | GUI 的逻辑：配置库与远程更新、配置校验、按 `sing-box schema` 解析配置结构、随包文档的查询、Agent 服务（[agent-service.md](agent-service.md)）、helperd 连接与 Helper 安装、核心运行数据、事件列表的合并；Windows 的系统代理读写、对账与事件记录 |
 | `logfile` | GUI 与 helperd 的按日轮转日志 |
 | `winres` | Windows exe 资源生成（`app`、`helperd` 的构建依赖） |
 | `app` | GPUI 视图、托盘、`Model`（`app-state` 到视图的映射） |

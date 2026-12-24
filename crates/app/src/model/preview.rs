@@ -56,7 +56,7 @@ impl Model {
         if !changed || preview.outline.is_err() || preview.check.is_some() {
             return;
         }
-        let check = self.checker();
+        let check = self.checker.clone();
         self.preview_check = Some(cx.spawn(async move |this, cx| {
             let result = check.check(content.clone()).await;
             this.update(cx, |m, cx| {

@@ -8,7 +8,7 @@ const OWNED_KEYS: [&str; 5] = ["listen", "listen_port", "secret", "access_contro
 
 pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
     let api = &ctx.overrides.api;
-    let index = config.services.iter().position(|service| service.kind == "api").unwrap_or_else(|| {
+    let index = config.overridden_api_service().unwrap_or_else(|| {
         let tag = free_tag(API_SERVICE_TAG, |tag| config.services.iter().any(|s| s.tag.as_deref() == Some(tag)));
         let index = config.services.len();
         config.services.push(Service { kind: "api".into(), tag: Some(tag), rest: Map::new() });

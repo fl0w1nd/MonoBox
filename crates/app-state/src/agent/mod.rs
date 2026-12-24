@@ -1,4 +1,5 @@
 mod api;
+mod config;
 mod records;
 mod runtime;
 
@@ -15,6 +16,7 @@ use tokio::task::JoinHandle;
 use crate::docs::Docs;
 use crate::outline::Schema;
 use crate::{Error, ErrorKind};
+pub use config::{Library, LibraryRead};
 pub use runtime::Sources;
 
 pub const DEFAULT_PORT: u16 = 18421;

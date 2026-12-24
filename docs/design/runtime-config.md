@@ -38,4 +38,4 @@ helperd 在日志中记录覆盖或删除用户写入的值的改写，每项为
 
 ## 预览
 
-`GetRunningConfig` 返回 `Status.api` 所描述进程的配置：GUI 发送的配置原文与核心运行的配置。GUI 将两者经同一序列化后逐行比较，注释、键序与排版不显示为改写。
+`GetRunningConfig` 返回 `Status.api` 所描述进程的配置：GUI 发送的配置原文、核心运行的配置与该进程的 `invocation_id`。GUI 将两者经同一序列化后逐行比较，注释、键序与排版不显示为改写。

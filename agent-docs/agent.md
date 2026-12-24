@@ -1,6 +1,6 @@
 # MonoBox Agent 指南
 
-MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的运行状态、流量、策略组、连接与日志，以及随 MonoBox 分发的 sing-box 配置文档与 JSON Schema。
+MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的运行状态、流量、策略组、连接与日志，用户的配置与 MonoBox 的设置，以及随 MonoBox 分发的 sing-box 配置文档与 JSON Schema。
 
 接手任务时先读取 `GET /snapshot`，了解当前运行情况。
 
@@ -8,8 +8,8 @@ MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的�
 
 - Base URL 形如 `http://127.0.0.1:18421/api/v1`，由用户提供。本文中的路径都相对于 Base URL。
 - 每个请求都携带访问密钥：`Authorization: Bearer <访问密钥>`。
-- 所有接口都是 `GET`。
-- 服务由用户在 MonoBox 中开启，MonoBox 退出或重启后关闭。核心未运行时服务同样可用，但[运行数据](#运行数据)的部分接口返回 `503`。
+- 除 `POST /config/check` 外，所有接口都是 `GET`。
+- 服务由用户在 MonoBox 中开启，MonoBox 退出或重启后关闭。核心未运行时服务同样可用，但[运行数据](#运行数据)的部分接口和[核心使用的配置](#核心使用的配置)返回 `503`。
 
 ```bash
 curl -H "Authorization: Bearer $KEY" "$BASE/info"
@@ -22,12 +22,12 @@ curl -H "Authorization: Bearer $KEY" "$BASE/info"
 `GET /capabilities` 返回用户选择的访问权限和当前版本支持的能力：
 
 ```json
-{ "access": "read_only", "capabilities": ["info", "docs", "schema", "status", "snapshot", "…"] }
+{ "access": "read_only", "capabilities": ["info", "docs", "schema", "status", "profiles", "…"] }
 ```
 
-`access` 为 `read_only`（只读）或 `full`（完全控制）。两者的区别只在于是否允许修改与控制：读取接口在两种权限下返回相同的数据。当前版本只有读取接口。
+`access` 为 `read_only`（只读）或 `full`（完全控制）。两者的区别只在于是否允许修改与控制：读取接口在两种权限下返回相同的数据。当前版本没有修改与控制的接口。`POST /config/check` 只校验提交的内容，不修改任何数据，两种权限都可以调用。
 
-返回的数据保持原样，不做脱敏。错误文本与日志可能包含完整的订阅地址，连接记录包含访问过的域名与本机进程路径。这些内容只用于完成用户的任务。
+返回的数据保持原样，不做脱敏。配置包含节点凭据与订阅地址，错误文本与日志可能包含完整的订阅地址，连接记录包含访问过的域名与本机进程路径。这些内容只用于完成用户的任务。
 
 ## 接口
 
@@ -50,6 +50,13 @@ curl -H "Authorization: Bearer $KEY" "$BASE/info"
 | `/connections`、`/connections/{id}` | 连接 |
 | `/logs` | 核心运行日志 |
 | `/logs/startup` | 核心启动日志 |
+| `/profiles`、`/profiles/{id}` | 用户的配置列表，选中与正在运行的配置 |
+| `/profiles/{id}/content` | 配置原文 |
+| `/config/source` | 核心启动时使用的配置原文 |
+| `/config/runtime` | 核心实际运行的配置 |
+| `POST /config/check` | 校验一份配置 |
+| `/settings` | 系统代理与虚拟网卡开关、覆写 |
+| `/system-proxy` | 系统代理的应用状态 |
 
 `/info` 的 `bundled_core_version` 是 MonoBox 随包核心的版本，文档与 Schema 对应这个版本。值为 `null` 表示尚未读取到。
 
@@ -179,6 +186,151 @@ curl -H "Authorization: Bearer $KEY" "$BASE/logs?after=4294967420"
 - 失败原因为 `start_failed` 或 `exited_unexpectedly` 时，`/logs/startup` 仍可读取。`config_invalid`、`config_check_failed`、`port_unavailable` 时没有创建核心进程，`/logs/startup` 返回 `503`，错误信息见 `/status` 的 `failure`。
 - 日志文本开头方括号中的连接编号与 `/connections` 的 `id` 不是同一编号。
 
+## 配置
+
+### 配置如何生效
+
+核心运行的不是用户配置的原文，而是在原文上应用 MonoBox 覆写后得到的运行配置。同一时刻存在三份内容：
+
+| 内容 | 含义 | 接口 |
+|---|---|---|
+| 用户配置 | 磁盘上保存的原文。可以有多份，其中一份被选中，核心启动时使用选中的那份 | `/profiles/{id}/content` |
+| 启动原文 | 当前核心启动时读到的用户配置原文 | `/config/source` |
+| 运行配置 | 启动原文加上启动时的覆写，核心实际使用 | `/config/runtime` |
+
+覆写由用户在 MonoBox 中设置，当前值见 [`/settings`](#设置)。它们优先于用户配置，只作用于运行配置，不修改用户配置：
+
+| 位置 | 处理 |
+|---|---|
+| 第一个 `type` 为 `api` 的 `services` 项 | 监听地址、端口、`secret`、`access_control_allow_origin`、`access_control_allow_private_network` 以覆写为准，删除 `tls`；没有 `api` 服务时追加一个。`web_dashboard` 开启时启用 `dashboard`，关闭时保留原样。其余 `api` 服务不变 |
+| `inbounds` | 追加一个 `mixed` 入站供系统代理使用，监听 `overrides.proxy_port`；其余入站删除 `set_system_proxy` |
+| `tun` 入站，虚拟网卡关闭时 | 全部删除 |
+| `tun` 入站，虚拟网卡开启时 | 保留第一个，没有则追加一个。`auto_route` 为 `true`；`address`、`strict_route` 以覆写为准；`dns_mode` 在覆写有值时以覆写为准；`route_exclude_address` 追加覆写的网段；删除 `interface_name`、`dns_address` |
+| `route.auto_detect_interface` | 虚拟网卡开启且没有设置 `default_interface` 时为 `true` |
+| `log.output`、`log.timestamp` | 删除 |
+
+核心运行时，用户在 MonoBox 中修改选中的配置、切换配置、修改覆写或切换虚拟网卡，核心会以新的配置重新启动，`invocation_id` 随之改变。绕过 MonoBox 直接修改磁盘文件不会触发重启。
+
+### 修改为什么没有生效
+
+依次确认：
+
+1. `/profiles` 的 `selected` 是不是修改的那份配置。
+2. 核心是否在运行，`running` 是否与 `selected` 相同。核心失败时原因见 `/status` 的 `failure`。
+3. `/profiles/{id}/content` 与 `/config/source` 的 `content` 是否相同。不同表示核心启动之后配置又有改动，尚未应用。
+4. 相关字段在 `/config/source` 与 `/config/runtime` 中是否相同。先确认两次响应的 `invocation_id` 和 `profile_id` 都一致，不一致表示读取期间核心重新启动过，需要重新读取两者。不同表示被覆写，需要在 MonoBox 的设置中修改，而不是修改配置。运行配置不保留注释与格式，应按 JSON 内容比较，不逐行比较文本。
+5. 以上都一致时，配置已经生效，对照配置文档与 `/logs` 检查配置本身。
+
+### 配置列表与原文
+
+`GET /profiles`：
+
+```json
+{
+  "selected": "6f1c…",
+  "running": "6f1c…",
+  "profiles": [{
+    "id": "6f1c…",
+    "name": "机场",
+    "type": "remote",
+    "size_bytes": 20480,
+    "modified_at_ms": 1766500000000,
+    "remote": {
+      "url": "https://example.com/sub?token=…",
+      "auto_update": true,
+      "interval_minutes": 60,
+      "updated_at_ms": 1766500000000,
+      "subscription": { "upload_bytes": 1, "download_bytes": 2, "quota_bytes": 3, "expires_at_ms": null }
+    }
+  }]
+}
+```
+
+- `running` 是核心正在运行的配置，核心未运行或 Helper 未连接时为 `null`。
+- `type`：`builtin`（MonoBox 内置，只读）、`local`、`remote`（内容来自 `remote.url`，更新时整份替换）。只有 `remote` 类型有 `remote`。
+- `size_bytes` 与 `modified_at_ms` 是 MonoBox 最近一次读取列表时的文件信息，内容以 `/profiles/{id}/content` 为准。
+- `/profiles/{id}` 返回其中一项。
+
+`GET /profiles/{id}/content` 以 `text/plain` 返回原文，保留注释与格式。
+
+### 核心使用的配置
+
+`GET /config/source`：
+
+```json
+{ "invocation_id": 7, "profile_id": "6f1c…", "content": "{\n  // …\n}" }
+```
+
+`GET /config/runtime`：
+
+```json
+{ "invocation_id": 7, "profile_id": "6f1c…", "config": { "inbounds": ["…"], "services": ["…"] } }
+```
+
+- 各自属于 `invocation_id` 标识的那次启动，核心未运行时返回 `503`。
+- `/config/runtime` 省略了第一个 `api` 服务的 `secret`：核心使用的是 MonoBox 写入的密钥，不是用户配置中的值。其余 `secret` 字段保持原样。
+
+### 校验
+
+`POST /config/check` 以配置原文作为请求体，返回校验结果：
+
+```bash
+curl -H "Authorization: Bearer $KEY" --data-binary @config.json "$BASE/config/check?target=both"
+```
+
+| 参数 | 含义 |
+|---|---|
+| `target` | `source` 校验提交的原文，`runtime` 校验应用当前覆写后的配置，`both`（默认）两者都校验 |
+| `tun` | `true` 或 `false`，应用覆写时虚拟网卡是否开启；省略时取当前开关 |
+
+```json
+{
+  "tun": false,
+  "source": { "valid": true, "error": null },
+  "runtime": { "valid": false, "error": "the proxy port 7890 is already used in the configuration" }
+}
+```
+
+- `source` 失败而 `runtime` 通过，表示问题所在的字段会被覆写；MonoBox 保存配置时要求 `source` 通过。`source` 通过而 `runtime` 失败，表示应用覆写后的配置未通过检查，原因可能是配置与覆写冲突，也可能是覆写的参数本身有问题（例如虚拟网卡的地址），具体见 `error`。
+- `runtime` 使用当前的覆写，配置自身的监听端口与代理端口或 API 端口相同时不通过。不检查端口是否被其他程序占用。
+- 校验通过不保证核心能够启动。校验只检查配置能否加载，不监听端口、不创建虚拟网卡、不下载远程资源；实际启动由 Helper 以系统权限在它自己的工作目录中进行，端口占用、文件权限、相对路径与网络都可能不同。启动失败的原因见 `/status` 的 `failure` 与 `/logs/startup`。
+- 核心启动失败后 MonoBox 会关闭系统代理与虚拟网卡两个开关。排查虚拟网卡开启时的失败，使用 `tun=true`。
+- 内容无效时状态码仍为 `200`，结果见 `valid`。随包核心不可用返回 `503`，核心无法执行返回 `500`，此时没有校验结论。内容上限 16 MiB，超出返回 `413`。
+- 使用 `--data-binary` 提交，`-d` 会去掉换行并破坏 `//` 注释。
+- 校验使用随包核心，在临时目录中以当前用户的权限执行，不启动核心，不影响正在运行的核心，核心停止或 Helper 未连接时同样可用。配置中以相对路径引用的本地文件（规则集、证书等）在临时目录中不存在，会报告找不到文件；需要引用本地文件时使用绝对路径。
+
+### 设置
+
+`GET /settings`：
+
+```json
+{
+  "system_proxy": true,
+  "tun": false,
+  "auto_run": false,
+  "overrides": {
+    "proxy_port": 7890,
+    "allow_lan": false,
+    "api": { "port": 9090, "allow_lan": false, "allow_origin": [], "allow_private_network": false, "web_dashboard": false, "web_dashboard_url": "" },
+    "tun": { "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"], "route_exclude_address": [], "exclude_apns": false, "strict_route": true, "dns_mode": null }
+  }
+}
+```
+
+- `system_proxy`、`tun`：用户的开关。任一开启时 MonoBox 运行核心，都关闭时停止。
+- `auto_run`：MonoBox 启动时恢复上次的开关。
+- `overrides`：当前保存的覆写，`allow_lan` 为 `true` 时监听 `0.0.0.0`。`exclude_apns` 为 `true` 时另外排除 `17.0.0.0/8`。`dns_mode` 为 `null` 表示使用配置中的值。正在运行的核心使用启动时的覆写，实际值见 `/config/runtime`。
+
+`GET /system-proxy`：
+
+```json
+{ "enabled": true, "state": "applied", "applied": ["Wi-Fi"], "problems": [] }
+```
+
+- `state`：`off`（开关关闭）、`applied`（已指向 MonoBox）、`waiting`（开关开启但尚未应用）。
+- `applied` 是系统代理当前指向 MonoBox 的网络服务，状态未知时为 `null`。
+- `problems` 的字段同[摘要](#摘要)，只包含系统代理的问题，文本不截断。
+
 ## 查询文档
 
 文档分为两部分：`sing-box/` 是核心的配置文档，`monobox/` 是 MonoBox 自有文档。核心是增强版 sing-box，配置项可能与官方版本不同，以这里的文档和 Schema 为准。
@@ -241,7 +393,8 @@ Schema 用于确认字段名、类型与可选值，文档说明字段的含义�
 |---|---|---|
 | 400 | `invalid_request` | 参数缺失或无效 |
 | 401 | `unauthorized` | 访问密钥缺失或无效 |
-| 404 | `not_found` | 接口、文档、策略组、Provider 或连接不存在 |
+| 404 | `not_found` | 接口、文档、策略组、Provider、连接或配置不存在 |
 | 405 | `method_not_allowed` | 不支持的请求方法 |
-| 500 | `internal` | 读取失败 |
+| 413 | `too_large` | 提交的内容超出上限 |
+| 500 | `internal` | 读取或执行失败 |
 | 503 | `unavailable` | 核心未运行、数据尚未就绪，或此版本未随包提供 |
