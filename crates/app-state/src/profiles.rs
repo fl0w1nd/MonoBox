@@ -129,7 +129,8 @@ impl From<Error> for crate::Error {
             Error::BuiltIn => K::BuiltInProfile,
             Error::NotLocal => K::RemoteProfile,
             Error::EmptyName => return K::EmptyName.into(),
-            Error::NotRemote | Error::MissingDownload => K::Other,
+            Error::NotRemote => K::LocalProfile,
+            Error::MissingDownload => K::Other,
             Error::TooLarge => return K::TooLarge.into(),
             Error::MalformedSettings { .. } => K::MalformedSettings,
             Error::Restoring => return K::Restoring.into(),
@@ -264,6 +265,43 @@ impl Remote {
         let since = last_failure_ms.map_or(self.last_updated, |failed| failed.max(self.last_updated));
         Some(since + i64::from(self.interval()) * 60_000)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteSettings {
+    pub url: String,
+    pub auto_update: bool,
+    pub interval_minutes: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Edit {
+    pub name: Option<String>,
+    pub url: Option<String>,
+    pub auto_update: Option<bool>,
+    pub interval_minutes: Option<u32>,
+}
+
+impl Edit {
+    pub fn changes(old: &Profile, name: String, remote: Option<RemoteSettings>) -> Self {
+        let mut edit = Self { name: Some(name).filter(|name| *name != old.name), ..Self::default() };
+        if let (Some(old), Some(new)) = (old.remote(), remote) {
+            edit.url = Some(new.url).filter(|url| *url != old.url);
+            edit.auto_update = Some(new.auto_update).filter(|on| *on != old.auto_update);
+            edit.interval_minutes = Some(new.interval_minutes).filter(|minutes| *minutes != old.interval());
+        }
+        edit
+    }
+
+    fn is_local(&self) -> bool {
+        self.url.is_none() && self.auto_update.is_none() && self.interval_minutes.is_none()
+    }
+}
+
+pub struct Fetched {
+    pub content: Checked,
+    pub subscription: Option<SubscriptionInfo>,
+    pub at: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -441,28 +479,37 @@ impl Profiles {
         Ok(changed)
     }
 
-    pub fn edit(&mut self, id: ProfileId, name: &str, source: Source, download: Option<&Checked>) -> Result<String, Error> {
-        let name = self.index.unique_name(name, Some(id))?;
-        let (source, download) = match (&self.entry(id)?.source, source) {
-            (Source::Local, _) => (Source::Local, None),
-            (Source::Remote(old), Source::Remote(new)) if old.url == new.url => (Source::Remote(Remote { last_updated: old.last_updated, subscription: old.subscription.clone(), ..new }), None),
-            (Source::Remote(_), Source::Remote(new)) => {
-                let content = download.ok_or(Error::MissingDownload)?;
-                (Source::Remote(new), Some(content))
+    pub fn edit(&mut self, id: ProfileId, edit: &Edit, fetched: Option<&Fetched>) -> Result<bool, Error> {
+        let mut entry = self.entry(id)?.clone();
+        if let Some(name) = &edit.name {
+            entry.name = self.index.unique_name(name, Some(id))?;
+        }
+        let mut content = None;
+        match &mut entry.source {
+            Source::Local if edit.is_local() => {}
+            Source::Local => return Err(Error::NotRemote),
+            Source::Remote(remote) => {
+                if let Some(url) = edit.url.as_ref().filter(|url| **url != remote.url) {
+                    let fetched = fetched.ok_or(Error::MissingDownload)?;
+                    remote.url.clone_from(url);
+                    remote.last_updated = fetched.at;
+                    remote.subscription.clone_from(&fetched.subscription);
+                    content = Some(&fetched.content);
+                }
+                remote.auto_update = edit.auto_update.unwrap_or(remote.auto_update);
+                remote.interval_minutes = edit.interval_minutes.unwrap_or(remote.interval_minutes);
             }
-            (Source::Remote(old), Source::Local) => (Source::Remote(old.clone()), None),
-        };
+        }
         let path = self.content_path(id);
-        let replaced = match download {
-            Some(content) => {
-                let old = std::fs::read(&path).map_err(io(&path))?;
+        let mut replaced = None;
+        if let Some(content) = content {
+            let old = std::fs::read(&path).map_err(io(&path))?;
+            if old != content.as_bytes() {
                 self.store(&path, content.as_bytes())?;
-                Some(old)
+                replaced = Some(old);
             }
-            None => None,
-        };
-        let entry = self.entry_mut(id)?;
-        let previous = std::mem::replace(entry, Entry { id, name: name.clone(), source });
+        }
+        let previous = std::mem::replace(self.entry_mut(id)?, entry);
         if let Err(error) = self.save_index() {
             *self.entry_mut(id)? = previous;
             if let Some(old) = replaced {
@@ -470,7 +517,7 @@ impl Profiles {
             }
             return Err(error);
         }
-        Ok(name)
+        Ok(replaced.is_some())
     }
 
     pub fn store_download(&mut self, id: ProfileId, content: &Checked) -> Result<bool, Error> {
@@ -764,6 +811,14 @@ mod tests {
         Checked::new(text.into()).unwrap()
     }
 
+    fn named(name: &str) -> Edit {
+        Edit { name: Some(name.into()), ..Edit::default() }
+    }
+
+    fn fetched(content: &str, at: i64) -> Fetched {
+        Fetched { content: c(content), subscription: None, at }
+    }
+
     #[test]
     fn the_tun_address_is_set_one_family_at_a_time() {
         let mut tun = TunOverrides::default();
@@ -1025,7 +1080,7 @@ mod tests {
         Config::parse(&profiles.read(DEFAULT_ID).unwrap()).unwrap();
         assert!(matches!(profiles.remove(DEFAULT_ID), Err(Error::BuiltIn)));
         assert!(matches!(profiles.write(DEFAULT_ID, &c("{}")), Err(Error::BuiltIn)));
-        assert!(matches!(profiles.edit(DEFAULT_ID, "x", Source::Local, None), Err(Error::BuiltIn)));
+        assert!(matches!(profiles.edit(DEFAULT_ID, &named("x"), None), Err(Error::BuiltIn)));
 
         let copy = profiles.create(DEFAULT, Source::Local, &c("{}")).unwrap();
         assert_eq!(profiles.get(copy).unwrap().name, format!("{DEFAULT} 2"));
@@ -1038,6 +1093,27 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_holds_only_what_differs_from_the_profile() {
+        let data = tempfile::tempdir().unwrap();
+        let mut profiles = Profiles::open(data.path()).unwrap();
+        let local = profiles.create("a", Source::Local, &c("{}")).unwrap();
+        let remote = profiles.create("b", Source::Remote(Remote::new("https://a", true, 5, 0)), &c("{}")).unwrap();
+        let (local, remote) = (profiles.get(local).unwrap(), profiles.get(remote).unwrap());
+        let shown = RemoteSettings { url: "https://a".into(), auto_update: true, interval_minutes: 15 };
+        assert_eq!(Edit::changes(&local, "a".into(), Some(shown.clone())), Edit::default());
+        assert_eq!(Edit::changes(&local, "".into(), None), named(""));
+        assert_eq!(Edit::changes(&remote, "b".into(), Some(shown.clone())), Edit::default());
+        for (settings, expected) in [
+            (RemoteSettings { url: "https://b".into(), ..shown.clone() }, Edit { url: Some("https://b".into()), ..Edit::default() }),
+            (RemoteSettings { auto_update: false, ..shown.clone() }, Edit { auto_update: Some(false), ..Edit::default() }),
+            (RemoteSettings { interval_minutes: 0, ..shown }, Edit { interval_minutes: Some(0), ..Edit::default() }),
+        ] {
+            assert_eq!(Edit::changes(&remote, "b".into(), Some(settings.clone())), expected);
+            assert_eq!(Edit::changes(&remote, "c".into(), Some(settings)), Edit { name: Some("c".into()), ..expected });
+        }
+    }
+
+    #[test]
     fn edit_rename_and_remote_settings() {
         let data = tempfile::tempdir().unwrap();
         let mut profiles = Profiles::open(data.path()).unwrap();
@@ -1045,11 +1121,12 @@ mod tests {
         let remote = Source::Remote(Remote::new("https://example.com/sub", true, 60, 500));
         let b = profiles.create("b", remote, &c("{}")).unwrap();
 
-        assert!(matches!(profiles.edit(a, "  ", Source::Local, None), Err(Error::EmptyName)));
-        assert_eq!(profiles.edit(a, "b", Source::Local, None).unwrap(), "b 2");
-        assert_eq!(profiles.edit(a, "b 2", Source::Local, None).unwrap(), "b 2");
-        profiles.edit(a, "b 2", Source::Remote(Remote::new("https://x", true, 0, 0)), None).unwrap();
-        assert_eq!(profiles.get(a).unwrap().source, Source::Local);
+        let mut rename = |name: &str| profiles.edit(a, &named(name), None).map(|changed| (changed, profiles.get(a).unwrap().name));
+        assert!(matches!(rename("  "), Err(Error::EmptyName)));
+        assert_eq!(rename("b").unwrap(), (false, "b 2".into()));
+        assert_eq!(rename("b 2").unwrap(), (false, "b 2".into()));
+        assert!(matches!(profiles.edit(a, &Edit { auto_update: Some(true), ..named("c") }, None), Err(Error::NotRemote)));
+        assert_eq!(profiles.get(a).unwrap().name, "b 2");
 
         let used = |download| SubscriptionInfo::from_counts(0, download, 100, 0);
         assert!(profiles.store_download(b, &c("{\"outbounds\": []}")).unwrap());
@@ -1066,15 +1143,23 @@ mod tests {
         assert_eq!(profiles.get(b).unwrap().remote().unwrap().subscription, used(20));
         assert!(matches!(profiles.write(b, &c("{}")), Err(Error::NotLocal)));
 
-        profiles.edit(b, "b", Source::Remote(Remote::new("https://example.com/sub", false, 30, 9_000)), None).unwrap();
+        let same = Edit { url: Some("https://example.com/sub".into()), auto_update: Some(false), ..Edit::default() };
+        assert!(!profiles.edit(b, &same, Some(&fetched("{}", 9_000))).unwrap());
+        profiles.edit(b, &Edit { interval_minutes: Some(30), ..Edit::default() }, None).unwrap();
         let r = profiles.get(b).unwrap().remote().cloned().unwrap();
         assert_eq!((r.auto_update, r.interval_minutes, r.last_updated, r.subscription.clone()), (false, 30, 2_000, used(20)));
-        let other = Source::Remote(Remote::new("https://example.com/other", true, 30, 3_000));
-        assert!(matches!(profiles.edit(b, "b", other.clone(), None), Err(Error::MissingDownload)));
-        assert_eq!(profiles.get(b).unwrap().remote().unwrap().url, "https://example.com/sub");
-        profiles.edit(b, "b", other.clone(), Some(&c("{\"outbounds\": [{\"type\": \"direct\"}]}"))).unwrap();
-        assert_eq!(profiles.get(b).unwrap().source, other);
-        assert!(profiles.read(b).unwrap().contains("direct"));
+        assert_eq!(profiles.read(b).unwrap(), "{\"outbounds\": []}");
+
+        let moved = Edit { url: Some("https://example.com/other".into()), ..named("moved") };
+        let before = profiles.get(b);
+        assert!(matches!(profiles.edit(b, &moved, None), Err(Error::MissingDownload)));
+        assert_eq!(profiles.get(b), before);
+        assert!(!profiles.edit(b, &moved, Some(&fetched("{\"outbounds\": []}", 3_000))).unwrap());
+        assert_eq!(profiles.get(b).unwrap().source, Source::Remote(Remote::new("https://example.com/other", false, 30, 3_000)));
+        assert_eq!(profiles.get(b).unwrap().name, "moved");
+        let back = Edit { url: Some("https://example.com/sub".into()), ..Edit::default() };
+        assert!(profiles.edit(b, &back, Some(&fetched("{\"log\": {}}", 4_000))).unwrap());
+        assert_eq!(profiles.read(b).unwrap(), "{\"log\": {}}");
         profiles.remove(b).unwrap();
         assert_eq!(Profiles::open(data.path()).unwrap().list(), profiles.list());
     }
@@ -1262,7 +1347,7 @@ mod tests {
             return;
         }
         let created = profiles.create("new", Source::Local, &c("{}"));
-        let edited = profiles.edit(remote, "r", Source::Remote(Remote::new("https://b", true, 0, 0)), Some(&c(r#"{"log":{}}"#)));
+        let edited = profiles.edit(remote, &Edit { url: Some("https://b".into()), ..Edit::default() }, Some(&fetched(r#"{"log":{}}"#, 0)));
         std::fs::set_permissions(&contents, std::fs::Permissions::from_mode(0o700)).unwrap();
         let created = created.unwrap();
         edited.unwrap();

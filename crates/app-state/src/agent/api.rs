@@ -17,9 +17,9 @@ use crate::{Error, ErrorKind};
 
 pub(super) const PREFIX: &str = "/api/v1";
 const GUIDE: &str = "monobox/agent.md";
-const CAPABILITIES: [&str; 18] = [
+const CAPABILITIES: [&str; 19] = [
     "info", "docs", "schema", "status", "snapshot", "traffic", "outbounds", "groups", "mode", "providers", "connections", "logs", "profiles", "config",
-    "settings", "system_proxy", "profiles_write", "backups",
+    "settings", "system_proxy", "profiles_write", "remote_profiles", "backups",
 ];
 pub(super) const DEFAULT_LIMIT: usize = 50;
 
@@ -42,11 +42,12 @@ pub(super) fn router(preferences: watch::Receiver<Option<Preferences>>, listenin
     let content_limit = || DefaultBodyLimit::max(helper_api::MAX_CONFIG_BYTES);
     let changes = Router::new()
         .route("/profiles", post(changes::create))
-        .route("/profiles/{id}", patch(changes::rename))
+        .route("/profiles/{id}", patch(changes::edit))
         .route("/profiles/{id}", delete(changes::remove))
         .route("/profiles/{id}/content", put(changes::save).layer(content_limit()))
         .route("/profiles/{id}/duplicate", post(changes::duplicate))
         .route("/profiles/{id}/select", post(changes::select))
+        .route("/profiles/{id}/update", post(changes::update))
         .route("/backups", post(changes::back_up))
         .route_layer(middleware::from_fn_with_state(api.clone(), require_full_access));
     let routes = Router::new()
@@ -115,6 +116,7 @@ impl Failure {
             StatusCode::CONFLICT => "conflict",
             StatusCode::PAYLOAD_TOO_LARGE => "too_large",
             StatusCode::UNPROCESSABLE_ENTITY => "invalid_config",
+            StatusCode::BAD_GATEWAY => "download_failed",
             StatusCode::SERVICE_UNAVAILABLE => "unavailable",
             _ => "internal",
         }

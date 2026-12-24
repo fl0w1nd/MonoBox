@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use app_state::format;
-use app_state::profiles::{self, DEFAULT_INTERVAL_MINUTES, MIN_INTERVAL_MINUTES, ProfileId};
+use app_state::profiles::{self, DEFAULT_INTERVAL_MINUTES, Edit, MIN_INTERVAL_MINUTES, Profile, ProfileId, RemoteSettings};
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, InputState};
@@ -21,7 +21,7 @@ use super::widgets::{
     text_input, tooltip,
 };
 use crate::assets::AppIcon;
-use crate::model::{Model, NewKind, NewProfile, RemoteSettings};
+use crate::model::{Model, NewKind, NewProfile};
 
 const LABEL_WIDTH: f32 = 76.;
 
@@ -31,7 +31,8 @@ pub fn open_new(model: Entity<Model>, window: &mut Window, cx: &mut App) {
 }
 
 pub fn open_edit(model: Entity<Model>, id: ProfileId, window: &mut Window, cx: &mut App) {
-    let form = cx.new(|cx| ProfileForm::new(model, Some(id), window, cx));
+    let Some(profile) = model.read(cx).profile(id).cloned() else { return };
+    let form = cx.new(|cx| ProfileForm::new(model, Some(profile), window, cx));
     open_form(form, "编辑配置", window, cx);
 }
 
@@ -153,7 +154,7 @@ fn field(label: &'static str, control: impl IntoElement, cx: &App) -> impl IntoE
 
 pub struct ProfileForm {
     model: Entity<Model>,
-    editing: Option<ProfileId>,
+    editing: Option<Profile>,
     name: Entity<InputState>,
     url: Entity<InputState>,
     interval: Entity<InputState>,
@@ -172,10 +173,9 @@ pub struct ProfileForm {
 }
 
 impl ProfileForm {
-    fn new(model: Entity<Model>, editing: Option<ProfileId>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let profile = editing.and_then(|id| model.read(cx).profile(id).cloned());
-        let remote = profile.as_ref().and_then(|p| p.remote().cloned());
-        let name_value = profile.as_ref().map(|p| p.name.clone()).unwrap_or_default();
+    fn new(model: Entity<Model>, editing: Option<Profile>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let remote = editing.as_ref().and_then(|p| p.remote().cloned());
+        let name_value = editing.as_ref().map(|p| p.name.clone()).unwrap_or_default();
         let placeholder = if editing.is_some() { "必填" } else { "名称（可选）" };
         let name = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(name_value));
         let url_value = remote.as_ref().map(|r| r.url.clone()).unwrap_or_default();
@@ -272,9 +272,10 @@ impl ProfileForm {
         }
 
         let settings = RemoteSettings { url, auto_update: self.auto_update, interval_minutes: interval };
-        let task = if let Some(id) = self.editing {
-            let remote = self.remote.then_some(settings);
-            self.model.update(cx, |m, cx| m.edit(id, name, remote, cx))
+        let task = if let Some(opened) = &self.editing {
+            let (id, edit) = (opened.id, Edit::changes(opened, name, Some(settings)));
+            let task = self.model.update(cx, |m, cx| m.edit(id, edit, cx));
+            cx.spawn(async move |_, _| task.await.map(drop))
         } else {
             let kind = match (self.remote, self.from_file, self.file.clone()) {
                 (true, _, _) => NewKind::Remote(settings),
@@ -287,7 +288,7 @@ impl ProfileForm {
                 (false, false, _) => NewKind::Default,
             };
             let task = self.model.update(cx, |m, cx| m.create(NewProfile { name, kind }, cx));
-            cx.spawn(async move |_, _| task.await.map(|_| ()))
+            cx.spawn(async move |_, _| task.await.map(drop))
         };
         self.busy = true;
         self.error = None;
@@ -383,10 +384,10 @@ impl ProfileForm {
             field("自动更新", h_flex().child(switch), cx).into_any_element(),
             field("更新间隔", interval, cx).into_any_element(),
         ];
-        let status = self.editing.and_then(|id| {
+        let status = self.editing.as_ref().and_then(|opened| {
             let m = self.model.read(cx);
-            let at = m.profile(id)?.remote()?.last_updated;
-            Some((at, m.updates.error(id).cloned()))
+            let at = m.profile(opened.id)?.remote()?.last_updated;
+            Some((at, m.updates.error(opened.id).cloned()))
         });
         if let Some((at, failure)) = status {
             let text = format!("{}（{}）", format::ago(format::now_ms() - at), format::date_time(at));
@@ -402,7 +403,7 @@ impl ProfileForm {
     fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         let save = primary_button("profile-save")
-            .label(match (self.editing, self.busy) {
+            .label(match (&self.editing, self.busy) {
                 (Some(_), _) => "保存",
                 (None, true) if self.remote => "下载中…",
                 (None, _) => "创建",
@@ -411,8 +412,8 @@ impl ProfileForm {
             .disabled_raised(self.busy)
             .on_click(move |_, window, cx| this.update(cx, |form, cx| form.submit(window, cx)));
         let cancel = action_button("profile-cancel", cx).label("取消").on_click(|_, window, cx| window.close_dialog(cx));
-        let content = self.editing.map(|id| {
-            let model = self.model.clone();
+        let content = self.editing.as_ref().map(|opened| {
+            let (model, id) = (self.model.clone(), opened.id);
             action_button("profile-content", cx)
                 .icon(Icon::new(AppIcon::Braces))
                 .label(if self.remote { "查看内容…" } else { "编辑内容…" })

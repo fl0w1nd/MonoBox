@@ -6,7 +6,8 @@ use super::runtime::{api, started, unavailable};
 use super::*;
 use crate::check::Checker;
 use crate::installer::{Bundled, CORE, FILES};
-use crate::profiles::{Checked, DEFAULT_CONFIG, DEFAULT_ID, Profile, ProfileId, Profiles, Remote, Settings, Source};
+use crate::profiles::{Checked, DEFAULT_CONFIG, DEFAULT_ID, Edit, Fetched, Profile, ProfileId, Profiles, Remote, Settings, Source};
+use crate::remote::Updates;
 use crate::subscription::SubscriptionInfo;
 
 type State = (Vec<(Vec<u8>, std::path::PathBuf)>, Vec<Profile>, Settings);
@@ -18,13 +19,16 @@ pub(super) struct Gui {
     pub(super) settings: Settings,
     pub(super) running: Option<ProfileId>,
     pub(super) gate: Arc<tokio::sync::Mutex<()>>,
+    pub(super) updates: Updates,
+    pub(super) outcome: Option<Result<Updated, Error>>,
+    pub(super) asked: Vec<(ProfileId, Edit)>,
 }
 
 impl Default for Gui {
     fn default() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(dir.path()).unwrap();
-        Self { list: profiles.list(), dir, profiles, settings: Settings::default(), running: None, gate: Arc::default() }
+        Self { list: profiles.list(), dir, profiles, settings: Settings::default(), running: None, gate: Arc::default(), updates: Updates::default(), outcome: None, asked: Vec::new() }
     }
 }
 
@@ -37,7 +41,8 @@ impl Gui {
                 match request {
                     Request::Read(read) => {
                         let gui = gui.lock().unwrap();
-                        read(Library { list: &gui.list, profiles: &gui.profiles, settings: &gui.settings });
+                        let listed = |profile: &_| Listed::new(profile, &gui.updates);
+                        read(Library { list: &gui.list, listed: &listed, profiles: &gui.profiles, settings: &gui.settings });
                     }
                     Request::Save { id, content, reply } => {
                         let saved = match checker.clone().content(content).await {
@@ -63,17 +68,25 @@ impl Gui {
     }
 
     fn answer(&mut self, request: Request) {
-        let found = |gui: &Self, id| gui.profiles.get(id).unwrap();
+        let found = |gui: &Self, id| Listed::new(&gui.profiles.get(id).unwrap(), &gui.updates);
+        let failure = self.outcome.clone().and_then(Result::err);
         match request {
-            Request::Create { name, reply } => {
+            Request::Create { reply, .. } if failure.is_some() => drop(reply.send(Err(failure.unwrap()))),
+            Request::Edit { reply, .. } if failure.is_some() => drop(reply.send(Err(failure.unwrap()))),
+            Request::Create { name, remote, reply } => {
                 let name = if name.is_empty() { "新配置" } else { &name };
-                let created = self.change(|profiles| profiles.create(name, Source::Local, &checked(DEFAULT_CONFIG)));
+                let source = remote.map_or(Source::Local, |remote| Source::Remote(Remote::new(remote.url, remote.auto_update, remote.interval_minutes, 1)));
+                let created = self.change(|profiles| profiles.create(name, source, &checked(DEFAULT_CONFIG)));
                 let _ = reply.send(created.map(|id| found(self, id)).map_err(Error::from));
             }
-            Request::Rename { id, name, reply } => {
-                let renamed = self.change(|profiles| profiles.edit(id, &name, Source::Local, None));
-                let _ = reply.send(renamed.map(|_| found(self, id)).map_err(Error::from));
+            Request::Edit { id, edit, reply } => {
+                let fetched = Fetched { content: checked("{}"), subscription: None, at: 2 };
+                let edited = self.change(|profiles| profiles.edit(id, &edit, Some(&fetched)));
+                self.asked.push((id, edit));
+                let applied = |changed| Applied { changed, restart_requested: changed && self.running == Some(id) };
+                let _ = reply.send(edited.map(|changed| (found(self, id), applied(changed))).map_err(Error::from));
             }
+            Request::Update { reply, .. } => drop(reply.send(self.outcome.clone().unwrap())),
             Request::Duplicate { id, reply } => {
                 let copy = self.change(|profiles| profiles.duplicate(id));
                 let _ = reply.send(copy.map(|id| found(self, id)).map_err(Error::from));
@@ -199,6 +212,7 @@ async fn profiles_follow_what_the_user_does_in_the_app() {
         value!({
             "url": "https://user:pass@example.com/sub?token=secret", "auto_update": true, "interval_minutes": 60, "updated_at_ms": 5,
             "subscription": { "upload_bytes": 1, "download_bytes": 2, "quota_bytes": 3, "expires_at_ms": 4 },
+            "updating": false, "error": null, "failed_at_ms": null,
         })
     );
 

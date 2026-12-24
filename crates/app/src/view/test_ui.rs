@@ -18,6 +18,7 @@ fn isolate() {
         // SAFETY: std, Apple's libc and Win32 serialize environment access, and these variables are never written again.
         unsafe {
             std::env::set_var("MONOBOX_SANDBOX", "1");
+            std::env::set_var("NO_PROXY", "127.0.0.1");
             std::env::set_var("MONOBOX_DATA_DIR", std::env::temp_dir().join("monobox-ui-tests"));
         }
     });

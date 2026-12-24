@@ -1,6 +1,6 @@
 # MonoBox Agent 指南
 
-MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的运行状态、流量、策略组、连接与日志，用户的配置与 MonoBox 的设置，以及随 MonoBox 分发的 sing-box 配置文档与 JSON Schema；用户允许完全控制时，还可以修改配置、切换配置与创建备份。
+MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的运行状态、流量、策略组、连接与日志，用户的配置与 MonoBox 的设置，以及随 MonoBox 分发的 sing-box 配置文档与 JSON Schema；用户允许完全控制时，还可以修改配置、更新远程配置、切换配置与创建备份。
 
 接手任务时先读取 `GET /snapshot`，了解当前运行情况。
 
@@ -27,7 +27,7 @@ curl -H "Authorization: Bearer $KEY" "$BASE/info"
 
 `access` 为 `read_only`（只读）或 `full`（完全控制）。两者的区别只在于是否允许修改：读取接口在两种权限下返回相同的数据，修改接口在只读权限下返回 `403`，需要用户在 MonoBox 的 Agent 服务中改为完全控制。`POST /config/check` 只校验提交的内容，不修改任何数据，两种权限都可以调用。用户改变权限后，后续请求立即按新的权限处理，已开始的修改会执行完。
 
-当前版本不能启动或停止核心，不能修改设置与远程配置的订阅，也不能恢复备份。
+当前版本不能启动或停止核心，不能修改设置，也不能恢复备份。
 
 返回的数据保持原样，不做脱敏。配置包含节点凭据与订阅地址，错误文本与日志可能包含完整的订阅地址，连接记录包含访问过的域名与本机进程路径。这些内容只用于完成用户的任务。
 
@@ -64,8 +64,9 @@ curl -H "Authorization: Bearer $KEY" "$BASE/info"
 
 | 接口 | 作用 |
 |---|---|
-| `POST /profiles` | 创建本地配置 |
-| `PATCH /profiles/{id}` | 修改配置名称 |
+| `POST /profiles` | 创建本地或远程配置 |
+| `PATCH /profiles/{id}` | 修改配置名称、远程配置的地址与自动更新 |
+| `POST /profiles/{id}/update` | 更新远程配置 |
 | `PUT /profiles/{id}/content` | 保存本地配置的原文 |
 | `POST /profiles/{id}/duplicate` | 复制为本地配置 |
 | `POST /profiles/{id}/select` | 切换到该配置 |
@@ -254,14 +255,17 @@ curl -H "Authorization: Bearer $KEY" "$BASE/logs?after=4294967420"
       "auto_update": true,
       "interval_minutes": 60,
       "updated_at_ms": 1766500000000,
-      "subscription": { "upload_bytes": 1, "download_bytes": 2, "quota_bytes": 3, "expires_at_ms": null }
+      "subscription": { "upload_bytes": 1, "download_bytes": 2, "quota_bytes": 3, "expires_at_ms": null },
+      "updating": false,
+      "error": null,
+      "failed_at_ms": null
     }
   }]
 }
 ```
 
 - `running` 是核心正在运行的配置，核心未运行或 Helper 未连接时为 `null`。
-- `type`：`builtin`（MonoBox 内置，只读）、`local`、`remote`（内容来自 `remote.url`，更新时整份替换）。只有 `remote` 类型有 `remote`。
+- `type`：`builtin`（MonoBox 内置，只读）、`local`、`remote`（内容来自 `remote.url`，更新时整份替换）。只有 `remote` 类型有 `remote`，字段见[远程配置](#远程配置)。
 - `size_bytes` 与 `modified_at_ms` 是 MonoBox 最近一次读取列表时的文件信息，内容以 `/profiles/{id}/content` 为准。
 - `/profiles/{id}` 返回其中一项。
 
@@ -319,8 +323,9 @@ curl -H "Authorization: Bearer $KEY" --data-binary @config.json "$BASE/config/ch
 
 | 接口 | 请求体 | 成功时返回 |
 |---|---|---|
-| `POST /profiles` | 可省略，或 `{ "name": "…" }` | `201`，新配置 |
-| `PATCH /profiles/{id}` | `{ "name": "…" }` | `200`，修改后的配置 |
+| `POST /profiles` | 可省略，或 `name`、`remote` | `201`，新配置 |
+| `PATCH /profiles/{id}` | `name`、`remote`，至少一项 | `200`，修改后的配置，以及 `content_changed` 与 `restart_requested` |
+| `POST /profiles/{id}/update` | 无 | `200`，`changed` 与 `restart_requested` |
 | `PUT /profiles/{id}/content` | 配置原文 | `200`，`changed` 与 `restart_requested` |
 | `POST /profiles/{id}/duplicate` | 无 | `201`，新配置 |
 | `POST /profiles/{id}/select` | 无 | `200`，`changed` 与 `restart_requested` |
@@ -328,7 +333,7 @@ curl -H "Authorization: Bearer $KEY" --data-binary @config.json "$BASE/config/ch
 
 返回的配置与 `/profiles/{id}` 的字段相同。JSON 请求体必须是对象，需要 `Content-Type: application/json`，不接受未列出的字段，否则返回 `400`。
 
-- 创建的配置使用 MonoBox 的默认模板，不会自动切换过去。
+- 没有 `remote` 时创建本地配置，使用 MonoBox 的默认模板。`remote` 见[远程配置](#远程配置)。创建后不会自动切换过去。
 - 名称重复时自动追加序号，以返回的 `name` 为准。
 - 复制得到的总是本地配置，与来源不再关联。
 - 内置配置只能读取、复制和切换。远程配置不能保存原文，需要修改时先复制。
@@ -343,8 +348,8 @@ curl -H "Authorization: Bearer $KEY" -X PUT --data-binary @config.json "$BASE/pr
 { "changed": true, "restart_requested": true }
 ```
 
-- `changed`：内容或选中的配置是否改变。提交相同的内容、切换到已选中的配置时为 `false`，核心不会重启。
-- `restart_requested`：MonoBox 是否已请求核心以新的配置启动。只有修改选中的配置或切换配置，并且核心正在使用（任一开关开启、Helper 已连接）时为 `true`。它不表示启动成功。
+- `changed`：内容或选中的配置是否改变。提交相同的内容、切换到已选中的配置时为 `false`，核心不会重启。`PATCH` 返回的 `content_changed` 只表示配置原文是否改变，名称与自动更新的改动不计入。
+- `restart_requested`：MonoBox 是否已请求核心以新的配置启动。只有选中的配置内容改变或切换配置，并且核心正在使用（任一开关开启、Helper 已连接）时为 `true`。它不表示启动成功。
 
 请求返回时核心通常还在启动，结果从 `/status` 读取：
 
@@ -352,13 +357,61 @@ curl -H "Authorization: Bearer $KEY" -X PUT --data-binary @config.json "$BASE/pr
 - `core.state` 为 `failed` 时启动失败，原因见 `failure`。校验未通过或端口不可用时 `invocation_id` 不变，不要只根据它判断。
 - 首次启动可能需要下载规则集等远程资源，耗时取决于网络。
 
+### 远程配置
+
+远程配置的内容由 MonoBox 从 `remote.url` 下载，每次更新整份替换，更新状态在 `/profiles` 的 `remote` 中。它与核心的 Provider 不同：Provider 写在配置里，由核心下载，只提供节点，状态在 `/providers` 中，不受这里的接口影响。
+
+`POST /profiles` 创建远程配置：
+
+```json
+{ "name": "机场", "remote": { "url": "https://example.com/sub", "auto_update": true, "interval_minutes": 60 } }
+```
+
+- `url` 必填，只支持 `http` 与 `https`。`auto_update` 默认为 `true`，`interval_minutes` 默认为 `60`，最小为 `15`，更小的值按 `15` 处理，`0` 按 `60` 处理。
+- 省略 `name` 时使用订阅提供的标题，没有标题时使用 `url` 的主机名。
+- 允许重复的 `url`。下载或校验失败时不创建。
+
+`PATCH /profiles/{id}` 的 `remote` 接受相同的字段，至少提供一项，只修改提供的字段：
+
+```json
+{ "remote": { "url": "https://example.com/new" } }
+```
+
+- `url` 与当前不同时，MonoBox 下载并校验新的内容，成功后所有字段一起生效；失败时全部不变。其他改动不下载，也不重启核心。
+- 下载期间 `url` 被其他操作修改时返回 `409`，这次修改不生效。
+- 本地与内置配置没有 `remote`，提供时返回 `409`。不能在本地与远程之间转换。
+- 开启自动更新后，如果距离上次更新已经超过间隔，MonoBox 会在一分钟内更新，选中的配置内容改变时核心会重启。
+
+`POST /profiles/{id}/update` 立即更新一份，完成下载、校验与保存后返回：
+
+```json
+{ "changed": true, "restart_requested": true }
+```
+
+- `changed` 只表示配置内容是否改变。更新时间与订阅用量的变化不计入，也不重启核心。
+- 出现 `warning` 表示内容已经保存，但更新时间与订阅用量没有保存成功。
+- 正在更新时返回 `409`。更新期间配置的 `url` 被修改、配置被删除或开始恢复备份时，更新取消并返回 `409`。
+- 失败时原内容不变。
+
+`/profiles` 中 `remote` 的状态：
+
+- `updated_at_ms` 与 `subscription`：最近一次成功更新的时间与用量，订阅未提供用量时 `subscription` 为 `null`。
+- `updating`：是否正在更新。
+- `error` 与 `failed_at_ms`：最近一次更新失败的原因与时间，没有失败、之后更新成功或 `url` 修改成功时为 `null`。只在 MonoBox 本次运行期间保留。
+
+下载最多 30 秒，之后还要校验，客户端的超时不应少于 60 秒。断开连接不会取消操作：创建远程配置超时后，先读取 `/profiles` 确认，再决定是否重试。
+
+需要下载的操作在随包核心不可用时返回 `503`。
+
+更新选中的配置与切换配置一样可能中断网络，适用[操作规范](#操作规范)。远程配置的原文不能写回，需要保留当前内容时，先复制一份再更新或修改 `url`。
+
 ### 操作规范
 
 修改可能中断用户的网络，也可能中断 Agent 自身的网络。
 
 1. 默认先复制，在副本上修改。用户明确要求修改原配置时，按用户的要求修改，并在修改前保留原文。
 2. 保存前用 `/config/check` 校验 `source` 与 `runtime`，并对照配置文档确认改动的含义。
-3. 切换配置或修改正在使用的配置前，告知用户以下风险与恢复方式，并取得同意。用户已经明确授权时，告知后直接执行，无需重复确认。
+3. 切换配置、修改或更新正在使用的配置前，告知用户以下风险与恢复方式，并取得同意。用户已经明确授权时，告知后直接执行，无需重复确认。
    - 已有连接会中断。
    - 新配置启动失败时，原来的核心也已停止，系统代理与虚拟网卡两个开关会被关闭，网络不再经过 MonoBox。
    - 恢复方式：在 MonoBox 中选回原配置（告知其名称），再打开之前使用的开关。修改的是原配置时，先恢复保留的原文。
@@ -478,13 +531,14 @@ Schema 用于确认字段名、类型与可选值，文档说明字段的含义�
 
 | 状态码 | `code` | 含义 |
 |---|---|---|
-| 400 | `invalid_request` | 参数缺失或无效 |
+| 400 | `invalid_request` | 参数缺失或无效，包括无效的 `url` |
 | 401 | `unauthorized` | 访问密钥缺失或无效 |
 | 403 | `forbidden` | 当前为只读权限 |
 | 404 | `not_found` | 接口、文档、策略组、Provider、连接或配置不存在 |
 | 405 | `method_not_allowed` | 不支持的请求方法 |
-| 409 | `conflict` | 内置或远程配置不允许此修改、配置正在使用，或正在恢复备份 |
-| 413 | `too_large` | 提交的内容超出上限 |
+| 409 | `conflict` | 此类型的配置不允许此修改、配置正在使用或正在更新、操作期间配置已改变，或正在恢复备份 |
+| 413 | `too_large` | 提交或下载的内容超出上限 |
 | 422 | `invalid_config` | 配置未通过校验，没有保存 |
 | 500 | `internal` | 读取、写入或执行失败 |
+| 502 | `download_failed` | 远程配置下载失败：无法连接、超时、服务器返回错误或传输中断 |
 | 503 | `unavailable` | 核心未运行、数据尚未就绪，或此版本未随包提供 |

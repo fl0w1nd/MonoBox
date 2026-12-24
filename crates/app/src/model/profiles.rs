@@ -1,13 +1,14 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use app_state::agent::{Applied, Key};
+use app_state::agent::{Applied, Key, Updated};
 use app_state::{Error, ErrorKind, format, paths, profiles, remote};
 use helper_api::proto::CoreState;
-use app_state::profiles::{Checked, DEFAULT_ID, Profile, ProfileId, ReorderPosition, Remote, Settings, Source};
+use app_state::profiles::{Checked, DEFAULT_ID, Edit, Fetched, Profile, ProfileId, RemoteSettings, ReorderPosition, Remote, Settings, Source};
 use gpui_kit::{ClipboardItem, Context, PathPromptOptions, Task};
+use tokio::sync::oneshot;
 
-use super::{Model, NewKind, NewProfile, RemoteSettings, blocking};
+use super::{Model, NewKind, NewProfile, blocking};
 
 impl Model {
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
@@ -230,46 +231,42 @@ impl Model {
         Ok(id)
     }
 
-    pub fn edit(&mut self, id: ProfileId, name: String, remote: Option<RemoteSettings>, cx: &mut Context<Self>) -> Task<Result<(), Error>> {
-        let old = self.profile(id).and_then(Profile::remote).cloned();
-        let (Some(old), Some(settings)) = (old, remote) else {
-            return Task::ready(self.edited(id, &name, Source::Local, None, cx));
+    pub(super) fn replaced_url(&self, id: ProfileId, edit: &Edit) -> Option<String> {
+        let current = &self.profile(id)?.remote()?.url;
+        edit.url.as_ref().is_some_and(|url| url != current).then(|| current.clone())
+    }
+
+    pub fn edit(&mut self, id: ProfileId, edit: Edit, cx: &mut Context<Self>) -> Task<Result<Applied, Error>> {
+        let (Some(replaced), Some(url)) = (self.replaced_url(id, &edit), edit.url.clone()) else {
+            return Task::ready(self.edited(id, &edit, None, cx));
         };
-        if let Err(error) = remote::check_url(&settings.url) {
+        if let Err(error) = remote::check_url(&url) {
             return Task::ready(Err(error));
         }
-        let url = settings.url.trim().to_owned();
-        let changed = url != old.url;
-        let fetch = changed.then(|| self.downloader.fetch(url.clone(), self.download_proxy(), self.agent_core_version()));
-        let source = move |last_updated, subscription| {
-            Source::Remote(Remote { subscription, ..Remote::new(url.clone(), settings.auto_update, settings.interval_minutes, last_updated) })
-        };
-        let Some(fetch) = fetch else {
-            return Task::ready(self.edited(id, &name, source(old.last_updated, old.subscription), None, cx));
-        };
+        let fetch = self.downloader.fetch(url, self.download_proxy(), self.agent_core_version());
         let check = self.checker.clone();
         cx.spawn(async move |this, cx| {
             let download = fetch.await?;
             let (content, download) = check.download(download).await?;
             this.update(cx, |m, cx| {
-                m.edited(id, &name, source(format::now_ms(), download.subscription), Some(&content), cx)?;
+                if m.listed(id)?.remote().is_none_or(|remote| remote.url != replaced) {
+                    return Err(ErrorKind::ProfileChanged.into());
+                }
+                let fetched = Fetched { content, subscription: download.subscription, at: format::now_ms() };
+                let applied = m.edited(id, &edit, Some(&fetched), cx)?;
                 m.updates.reset(id);
-                cx.notify();
                 m.probe_providers(id, cx);
-                Ok(())
+                Ok(applied)
             })
             .map_err(|e| Error::other(e.to_string()))?
         })
     }
 
-    fn edited(&mut self, id: ProfileId, name: &str, source: Source, download: Option<&Checked>, cx: &mut Context<Self>) -> Result<(), Error> {
-        let changed = download.is_some_and(|download| self.profiles.read(id).ok().as_deref() != Some(&**download));
-        let result = self.profiles.edit(id, name, source, download).map(drop).map_err(Error::from);
+    fn edited(&mut self, id: ProfileId, edit: &Edit, fetched: Option<&Fetched>, cx: &mut Context<Self>) -> Result<Applied, Error> {
+        let result = self.profiles.edit(id, edit, fetched).map_err(Error::from);
         self.reload(cx);
         cx.notify();
-        result?;
-        self.content_changed(id, changed, cx);
-        Ok(())
+        Ok(self.content_changed(id, result?, cx))
     }
 
     fn content_changed(&mut self, id: ProfileId, changed: bool, cx: &mut Context<Self>) -> Applied {
@@ -304,13 +301,30 @@ impl Model {
         self.running_overrides().map(|o| format!("http://127.0.0.1:{}", o.proxy_port))
     }
 
-    pub fn update_remote(&mut self, id: ProfileId, manual: bool, cx: &mut Context<Self>) {
-        let Some(remote) = self.profile(id).and_then(Profile::remote).cloned() else { return };
-        if self.updates.is_updating(id) || self.profiles.is_restoring() {
-            return;
+    pub fn update_remote(&mut self, id: ProfileId, cx: &mut Context<Self>) {
+        let Ok(updated) = self.start_update(id, cx) else { return };
+        cx.spawn(async move |this, cx| {
+            let Ok(Err(error)) = updated.await else { return };
+            this.update(cx, |m, cx| {
+                let name = m.profile(id).map(|p| p.name.clone()).unwrap_or_default();
+                m.show_error(format!("更新 {name}"), error, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn start_update(&mut self, id: ProfileId, cx: &mut Context<Self>) -> Result<oneshot::Receiver<Result<Updated, Error>>, Error> {
+        let url = self.listed(id)?.remote().ok_or(ErrorKind::LocalProfile)?.url.clone();
+        if self.profiles.is_restoring() {
+            return Err(ErrorKind::Restoring.into());
         }
-        let fetch = self.downloader.fetch(remote.url, self.download_proxy(), self.agent_core_version());
+        if self.updates.is_updating(id) {
+            return Err(ErrorKind::ProfileUpdating.into());
+        }
+        let fetch = self.downloader.fetch(url, self.download_proxy(), self.agent_core_version());
         let check = self.checker.clone();
+        let (reply, updated) = oneshot::channel();
         let task = cx.spawn(async move |this, cx| {
             let result = async {
                 let download = fetch.await?;
@@ -321,42 +335,43 @@ impl Model {
                 let now = format::now_ms();
                 let result = result.and_then(|(content, download)| {
                     let changed = m.profiles.store_download(id, &content).map_err(Error::from)?;
-                    Ok((changed, download.subscription))
+                    Ok((changed, m.profiles.record_download(id, download.subscription, now).err().map(Error::from)))
                 });
-                let recorded = result.as_ref().ok().map(|(_, subscription)| m.profiles.record_download(id, subscription.clone(), now));
                 m.reload(cx);
                 if let Some(task) = m.updates.finish(id, result.as_ref().err(), now) {
                     task.detach();
                 }
                 let name = m.profile(id).map(|p| p.name.clone()).unwrap_or_default();
-                match result {
-                    Ok((changed, _)) => {
+                let result = match result {
+                    Ok((changed, unrecorded)) => {
                         tracing::info!(name, changed, "updated remote profile");
-                        m.content_changed(id, changed, cx);
+                        let applied = m.content_changed(id, changed, cx);
                         m.probe_providers(id, cx);
+                        let warning = unrecorded.as_ref().map(|error| format!("the update time and the subscription info were not saved: {error}"));
+                        if let Some(error) = unrecorded {
+                            m.fail("保存配置列表", error);
+                        }
+                        Ok(Updated { applied, warning })
                     }
                     Err(error) => {
                         tracing::warn!(name, %error, "updating remote profile");
-                        if manual {
-                            m.fail(format!("更新 {name}"), error);
-                        }
+                        Err(error)
                     }
-                }
-                if let Some(Err(error)) = recorded {
-                    m.fail("保存配置列表", error);
-                }
+                };
                 cx.notify();
+                let _ = reply.send(result);
             })
             .ok();
         });
         self.updates.start(id, task);
         cx.notify();
+        Ok(updated)
     }
 
     pub fn update_all(&mut self, cx: &mut Context<Self>) {
         let ids: Vec<_> = self.list.iter().filter(|p| p.remote().is_some()).map(|p| p.id).collect();
         for id in ids {
-            self.update_remote(id, true, cx);
+            self.update_remote(id, cx);
         }
     }
 
@@ -377,7 +392,7 @@ impl Model {
                     let now = format::now_ms();
                     let due = m.updates.due(&m.list, now);
                     for id in due {
-                        m.update_remote(id, false, cx);
+                        drop(m.start_update(id, cx));
                     }
                     cx.notify();
                 });
@@ -506,3 +521,6 @@ impl Model {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

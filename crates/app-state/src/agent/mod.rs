@@ -17,8 +17,8 @@ use tokio::task::JoinHandle;
 use crate::docs::Docs;
 use crate::outline::Schema;
 use crate::{Error, ErrorKind};
-pub use changes::{Applied, Reply, Request};
-pub use config::{Library, LibraryRead};
+pub use changes::{Applied, Reply, Request, Updated};
+pub use config::{Library, LibraryRead, Listed};
 pub use runtime::Sources;
 
 pub const DEFAULT_PORT: u16 = 18421;

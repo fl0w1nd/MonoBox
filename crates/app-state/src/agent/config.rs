@@ -19,12 +19,27 @@ use crate::check::Checker;
 use crate::events::Switch;
 use crate::profiles::{DEFAULT_CONFIG, Profile, ProfileId, Profiles, Settings, Source};
 use crate::proxy_switch::SystemProxyStatus;
+use crate::remote::{UpdateError, Updates};
 use crate::{Error, ErrorKind, blocking};
 
 pub struct Library<'a> {
     pub list: &'a [Profile],
+    pub listed: &'a dyn Fn(&Profile) -> Listed,
     pub profiles: &'a Profiles,
     pub settings: &'a Settings,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub profile: Profile,
+    pub updating: bool,
+    pub failure: Option<UpdateError>,
+}
+
+impl Listed {
+    pub fn new<T>(profile: &Profile, updates: &Updates<T>) -> Self {
+        Self { profile: profile.clone(), updating: updates.is_updating(profile.id), failure: updates.error(profile.id).cloned() }
+    }
 }
 
 pub type LibraryRead = Box<dyn FnOnce(Library<'_>) + Send>;
@@ -47,14 +62,14 @@ pub(super) async fn profiles(State(api): State<Api>) -> Result<Json<Value>, Fail
         Json(json!({
             "selected": library.profiles.selected_profile_id(library.settings),
             "running": running,
-            "profiles": library.list.iter().map(profile_json).collect::<Vec<_>>(),
+            "profiles": library.list.iter().map(|profile| profile_json(&(library.listed)(profile))).collect::<Vec<_>>(),
         }))
     })
     .await
 }
 
 pub(super) async fn profile(State(api): State<Api>, path: Result<Path<String>, PathRejection>) -> Result<Json<Value>, Failure> {
-    find(&api, path, |_, profile| Json(profile_json(profile))).await
+    find(&api, path, |library, profile| Json(profile_json(&(library.listed)(profile)))).await
 }
 
 pub(super) async fn content(State(api): State<Api>, path: Result<Path<String>, PathRejection>) -> Result<Response, Failure> {
@@ -89,7 +104,7 @@ fn running_profile_id(now: &Now) -> Option<String> {
     now.running_status().ok().map(|status| status.profile_id.clone())
 }
 
-pub(super) fn profile_json(profile: &Profile) -> Value {
+pub(super) fn profile_json(Listed { profile, updating, failure }: &Listed) -> Value {
     let kind = match (&profile.source, profile.builtin) {
         (_, true) => "builtin",
         (Source::Local, false) => "local",
@@ -102,6 +117,9 @@ pub(super) fn profile_json(profile: &Profile) -> Value {
             "interval_minutes": remote.interval(),
             "updated_at_ms": remote.last_updated,
             "subscription": remote.subscription.as_ref().map(subscription_json),
+            "updating": updating,
+            "error": failure.as_ref().map(|failure| failure.error.to_string()),
+            "failed_at_ms": failure.as_ref().map(|failure| failure.at),
         })
     });
     json!({

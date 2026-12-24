@@ -433,7 +433,7 @@ pub(crate) fn classify(error: &reqwest::Error, host: Option<String>, detail: Str
     match host {
         _ if error.is_timeout() => Error::new(ErrorKind::DownloadTimeout, detail),
         Some(host) if error.is_connect() => Error::new(ErrorKind::CannotConnect { host }, detail),
-        _ => Error::other(detail),
+        _ => Error::new(ErrorKind::DownloadFailed, detail),
     }
 }
 

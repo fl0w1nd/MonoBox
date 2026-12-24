@@ -4,7 +4,7 @@ use super::config::{COMMENTED, shipped, with_checks};
 use super::runtime::api;
 use super::*;
 use crate::profiles::backup::Backup;
-use crate::profiles::{DEFAULT_CONFIG, DEFAULT_ID, ProfileId, Remote, Source};
+use crate::profiles::{DEFAULT_CONFIG, DEFAULT_ID, Edit, ProfileId, Remote, Source};
 
 async fn call(method: Method, port: u16, path: &str, body: Option<Value>) -> (u16, Value) {
     let request = client().request(method, format!("http://127.0.0.1:{port}/api/v1{path}")).bearer_auth("first");
@@ -83,6 +83,7 @@ async fn every_change_needs_full_access_and_is_refused_without_a_trace() {
             (Method::PUT, format!("/profiles/{id}/content"), Some(value!({ "log": {} }))),
             (Method::POST, format!("/profiles/{id}/duplicate"), None),
             (Method::POST, format!("/profiles/{id}/select"), None),
+            (Method::POST, format!("/profiles/{id}/update"), None),
             (Method::DELETE, format!("/profiles/{id}"), None),
             (Method::DELETE, format!("/profiles/{absent}"), None),
             (Method::POST, "/backups".to_owned(), Some(value!({ "settings": true, "profiles": true }))),
@@ -100,7 +101,7 @@ async fn every_change_needs_full_access_and_is_refused_without_a_trace() {
 
     fixture.agent.apply(&full(port));
     let statuses: Vec<_> = changes().await.into_iter().map(|(status, _)| status).collect();
-    assert_eq!(statuses, [201, 400, 200, 503, 201, 200, 204, 404, 201]);
+    assert_eq!(statuses, [201, 400, 200, 503, 201, 200, 503, 204, 404, 201]);
     let after = gui.lock().unwrap().state();
     assert_ne!(after, before);
 
@@ -343,4 +344,144 @@ async fn a_backup_names_its_file_and_opens_again() {
         assert_eq!((contents.settings, contents.profiles), (settings, profiles));
         assert!(paths.insert(path));
     }
+}
+
+async fn remote_profiles() -> (Fixture, u16, tempfile::TempDir) {
+    let (dir, bundled) = shipped(|_| ());
+    let (fixture, port) = running_with(Feeds::shipped_with(bundled)).await;
+    fixture.agent.apply(&full(port));
+    (fixture, port, dir)
+}
+
+#[tokio::test]
+async fn a_remote_profile_is_created_from_its_url_and_edited_field_by_field() {
+    let (fixture, port, _core) = remote_profiles().await;
+    let gui = &fixture.feeds.gui;
+    let created = async |remote: Value| call(Method::POST, port, "/profiles", Some(value!({ "name": "sub", "remote": remote }))).await;
+    let (status, one) = created(value!({ "url": "https://example.com/a" })).await;
+    let shown = value!({
+        "url": "https://example.com/a", "auto_update": true, "interval_minutes": 60, "updated_at_ms": 1,
+        "subscription": null, "updating": false, "error": null, "failed_at_ms": null,
+    });
+    assert_eq!((status, &one["type"], &one["remote"]), (201, &value!("remote"), &shown));
+    let (_, two) = created(value!({ "url": "https://example.com/a", "auto_update": false, "interval_minutes": 1 })).await;
+    assert_eq!((&two["name"], &two["remote"]["auto_update"], &two["remote"]["interval_minutes"]), (&value!("sub 2"), &value!(false), &value!(15)));
+
+    let id: ProfileId = one["id"].as_str().unwrap().parse().unwrap();
+    let path = format!("/profiles/{id}");
+    let edit = async |body: Value| {
+        let (status, body) = call(Method::PATCH, port, &path, Some(body)).await;
+        assert_eq!(status, 200, "{body}");
+        body
+    };
+    let renamed = edit(value!({ "name": "new" })).await;
+    assert_eq!((&renamed["name"], &renamed["content_changed"], &renamed["restart_requested"], &renamed["remote"]), (&value!("new"), &value!(false), &value!(false), &shown));
+    assert_eq!(edit(value!({ "remote": { "auto_update": false } })).await["remote"]["auto_update"], false);
+    assert_eq!(edit(value!({ "remote": { "interval_minutes": 0 } })).await["remote"]["interval_minutes"], 60);
+    gui.lock().unwrap().running = Some(id);
+    let moved = edit(value!({ "remote": { "url": " https://example.com/b " } })).await;
+    assert_eq!((&moved["name"], &moved["remote"]["url"], &moved["content_changed"], &moved["restart_requested"]), (&value!("new"), &value!("https://example.com/b"), &value!(true), &value!(true)));
+    let none = Edit::default();
+    let expected = [
+        Edit { name: Some("new".into()), ..none.clone() },
+        Edit { auto_update: Some(false), ..none.clone() },
+        Edit { interval_minutes: Some(0), ..none.clone() },
+        Edit { url: Some("https://example.com/b".into()), ..none },
+    ];
+    assert_eq!(gui.lock().unwrap().asked, expected.map(|edit| (id, edit)));
+
+    gui.lock().unwrap().updates.finish(id, Some(&Error::new(ErrorKind::ServerStatus(404), "404 Not Found")), 7);
+    gui.lock().unwrap().updates.start(id, ());
+    let listed = api(port, &path).await.1;
+    assert_eq!((&listed["remote"]["updating"], &listed["remote"]["error"], &listed["remote"]["failed_at_ms"]), (&value!(true), &value!("404 Not Found"), &value!(7)));
+    assert_eq!(api(port, "/profiles").await.1["profiles"][1], listed);
+}
+
+#[tokio::test]
+async fn malformed_remote_settings_are_refused_without_a_trace() {
+    let (fixture, port, _core) = remote_profiles().await;
+    let gui = &fixture.feeds.gui;
+    let (local, subscribed) = {
+        let mut gui = gui.lock().unwrap();
+        (gui.create("local", Source::Local, "{}"), gui.create("remote", remote(), "{}"))
+    };
+    let before = gui.lock().unwrap().state();
+    let url = "https://example.com/a";
+    for remote in [
+        value!(null),
+        value!(url),
+        value!([url]),
+        value!([url, true, 60]),
+        value!({ "url": null }),
+        value!({ "url": 1 }),
+        value!({ "url": url, "auto_update": null }),
+        value!({ "url": url, "auto_update": "yes" }),
+        value!({ "url": url, "interval_minutes": -1 }),
+        value!({ "url": url, "interval_minutes": 1.5 }),
+        value!({ "url": url, "interval_minutes": null }),
+        value!({ "url": url, "user_agent": "x" }),
+        value!({}),
+    ] {
+        let body = || Some(value!({ "remote": remote }));
+        refusal(400, "invalid_request", call(Method::POST, port, "/profiles", body()).await);
+        refusal(400, "invalid_request", call(Method::PATCH, port, &format!("/profiles/{subscribed}"), body()).await);
+    }
+    refusal(400, "invalid_request", call(Method::POST, port, "/profiles", Some(value!({ "remote": { "auto_update": true } }))).await);
+    refusal(400, "invalid_request", call(Method::POST, port, "/profiles", Some(value!({ "url": url }))).await);
+    for id in [local, DEFAULT_ID] {
+        refusal(409, "conflict", call(Method::PATCH, port, &format!("/profiles/{id}"), Some(value!({ "name": "a", "remote": { "auto_update": true } }))).await);
+    }
+    for id in [local, subscribed, DEFAULT_ID] {
+        refusal(400, "invalid_request", call(Method::PATCH, port, &format!("/profiles/{id}"), Some(value!({ "name": "renamed", "remote": {} }))).await);
+    }
+    assert_eq!(gui.lock().unwrap().state(), before);
+}
+
+#[tokio::test]
+async fn an_update_answers_with_its_outcome() {
+    let (fixture, port, _core) = remote_profiles().await;
+    let gui = &fixture.feeds.gui;
+    let id = gui.lock().unwrap().create("remote", remote(), "{}");
+    let update = format!("/profiles/{id}/update");
+    for (applied, warning, expected) in [
+        (Applied::default(), None, value!({ "changed": false, "restart_requested": false })),
+        (Applied { changed: true, restart_requested: true }, None, value!({ "changed": true, "restart_requested": true })),
+        (Applied { changed: true, restart_requested: false }, Some("not saved".to_owned()), value!({ "changed": true, "restart_requested": false, "warning": "not saved" })),
+    ] {
+        gui.lock().unwrap().outcome = Some(Ok(Updated { applied, warning }));
+        assert_eq!(call(Method::POST, port, &update, None).await, (200, expected));
+    }
+    for (kind, status, code) in [
+        (ErrorKind::InvalidUrl, 400, "invalid_request"),
+        (ErrorKind::ProfileNotFound, 404, "not_found"),
+        (ErrorKind::ProfileUpdating, 409, "conflict"),
+        (ErrorKind::ProfileChanged, 409, "conflict"),
+        (ErrorKind::LocalProfile, 409, "conflict"),
+        (ErrorKind::Restoring, 409, "conflict"),
+        (ErrorKind::TooLarge, 413, "too_large"),
+        (ErrorKind::CheckFailed, 422, "invalid_config"),
+        (ErrorKind::InvalidProfile, 422, "invalid_config"),
+        (ErrorKind::DownloadFailed, 502, "download_failed"),
+        (ErrorKind::DownloadTimeout, 502, "download_failed"),
+        (ErrorKind::ServerStatus(404), 502, "download_failed"),
+        (ErrorKind::CannotConnect { host: "example.com".into() }, 502, "download_failed"),
+        (ErrorKind::CoreUnavailable, 503, "unavailable"),
+        (ErrorKind::PermissionDenied, 500, "internal"),
+    ] {
+        gui.lock().unwrap().outcome = Some(Err(kind.into()));
+        refusal(status, code, call(Method::POST, port, &update, None).await);
+        refusal(status, code, call(Method::PATCH, port, &format!("/profiles/{id}"), Some(value!({ "remote": { "url": "https://example.com/b" } }))).await);
+        refusal(status, code, call(Method::POST, port, "/profiles", Some(value!({ "remote": { "url": "https://example.com/b" } }))).await);
+    }
+}
+
+#[tokio::test]
+async fn downloads_need_the_bundled_core() {
+    let (fixture, port) = writable().await;
+    let id = fixture.feeds.gui.lock().unwrap().create("remote", remote(), "{}");
+    let before = fixture.feeds.gui.lock().unwrap().state();
+    refusal(503, "unavailable", call(Method::POST, port, "/profiles", Some(value!({ "remote": { "url": "https://example.com/a" } }))).await);
+    refusal(503, "unavailable", call(Method::POST, port, &format!("/profiles/{id}/update"), None).await);
+    assert_eq!(fixture.feeds.gui.lock().unwrap().state(), before);
+    assert_eq!(call(Method::PATCH, port, &format!("/profiles/{id}"), Some(value!({ "remote": { "auto_update": false } }))).await.0, 200);
 }

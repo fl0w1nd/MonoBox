@@ -14,19 +14,21 @@ use tokio::sync::oneshot;
 
 use super::LibraryRead;
 use super::api::{Api, Failure};
-use super::config::{ensure_core, library_unavailable, profile_id, profile_json};
+use super::config::{Listed, ensure_core, library_unavailable, profile_id, profile_json};
+use super::runtime::merge;
 use crate::profiles::backup::{Contents, SavedBackup};
-use crate::profiles::{Profile, ProfileId};
+use crate::profiles::{DEFAULT_INTERVAL_MINUTES, Edit, ProfileId, RemoteSettings};
 use crate::{Error, ErrorKind};
 
 pub type Reply<T> = oneshot::Sender<Result<T, Error>>;
 
 pub enum Request {
     Read(LibraryRead),
-    Create { name: String, reply: Reply<Profile> },
-    Rename { id: ProfileId, name: String, reply: Reply<Profile> },
+    Create { name: String, remote: Option<RemoteSettings>, reply: Reply<Listed> },
+    Edit { id: ProfileId, edit: Edit, reply: Reply<(Listed, Applied)> },
+    Update { id: ProfileId, reply: Reply<Updated> },
     Save { id: ProfileId, content: String, reply: Reply<Applied> },
-    Duplicate { id: ProfileId, reply: Reply<Profile> },
+    Duplicate { id: ProfileId, reply: Reply<Listed> },
     Select { id: ProfileId, reply: Reply<Applied> },
     Remove { id: ProfileId, reply: Reply<()> },
     BackUp { contents: Contents, reply: Reply<SavedBackup> },
@@ -38,6 +40,14 @@ pub struct Applied {
     pub restart_requested: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Updated {
+    #[serde(flatten)]
+    pub applied: Applied,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
 async fn change<T>(api: &Api, request: impl FnOnce(Reply<T>) -> Request) -> Result<T, Failure> {
     let (reply, result) = oneshot::channel();
     let _ = api.sources.requests.send(request(reply));
@@ -46,11 +56,19 @@ async fn change<T>(api: &Api, request: impl FnOnce(Reply<T>) -> Request) -> Resu
 
 fn failed(error: Error) -> Failure {
     let status = match error.kind() {
-        ErrorKind::EmptyName => StatusCode::BAD_REQUEST,
+        ErrorKind::EmptyName | ErrorKind::InvalidUrl => StatusCode::BAD_REQUEST,
         ErrorKind::ProfileNotFound => StatusCode::NOT_FOUND,
-        ErrorKind::BuiltInProfile | ErrorKind::RemoteProfile | ErrorKind::ProfileInUse | ErrorKind::Restoring => StatusCode::CONFLICT,
+        ErrorKind::BuiltInProfile
+        | ErrorKind::RemoteProfile
+        | ErrorKind::LocalProfile
+        | ErrorKind::ProfileInUse
+        | ErrorKind::ProfileUpdating
+        | ErrorKind::ProfileChanged
+        | ErrorKind::Restoring => StatusCode::CONFLICT,
         ErrorKind::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         ErrorKind::CheckFailed | ErrorKind::InvalidProfile | ErrorKind::NotAProfile => StatusCode::UNPROCESSABLE_ENTITY,
+        ErrorKind::DownloadFailed | ErrorKind::DownloadTimeout | ErrorKind::CannotConnect { .. } | ErrorKind::ServerStatus(_) => StatusCode::BAD_GATEWAY,
+        ErrorKind::CoreUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     Failure::new(status, error.to_string())
@@ -78,41 +96,84 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     }
 }
 
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
 #[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NewProfile {
-    #[serde(default)]
-    name: String,
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Fields {
+    #[serde(deserialize_with = "present")]
+    name: Option<String>,
+    #[serde(deserialize_with = "present")]
+    remote: Option<Object<RemoteFields>>,
+}
+
+#[derive(Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RemoteFields {
+    #[serde(deserialize_with = "present")]
+    url: Option<String>,
+    #[serde(deserialize_with = "present")]
+    auto_update: Option<bool>,
+    #[serde(deserialize_with = "present")]
+    interval_minutes: Option<u32>,
+}
+
+impl RemoteFields {
+    fn settings(self) -> Result<RemoteSettings, Failure> {
+        Ok(RemoteSettings {
+            url: self.url.ok_or_else(|| Failure::new(StatusCode::BAD_REQUEST, "remote.url is missing"))?,
+            auto_update: self.auto_update.unwrap_or(true),
+            interval_minutes: self.interval_minutes.unwrap_or(DEFAULT_INTERVAL_MINUTES),
+        })
+    }
 }
 
 pub(super) async fn create(State(api): State<Api>, request: axum::extract::Request) -> Result<(StatusCode, Json<Value>), Failure> {
     let (head, body) = request.into_parts();
     let body = Bytes::from_request(axum::extract::Request::from_parts(head.clone(), body), &()).await?;
-    let NewProfile { name } = if body.is_empty() {
-        NewProfile::default()
+    let Fields { name, remote } = if body.is_empty() {
+        Fields::default()
     } else {
-        let Json(Object(profile)) = Json::from_request(axum::extract::Request::from_parts(head, body.into()), &()).await?;
-        profile
+        let Json(Object(fields)) = Json::from_request(axum::extract::Request::from_parts(head, body.into()), &()).await?;
+        fields
     };
-    let profile = change(&api, |reply| Request::Create { name, reply }).await?;
-    Ok((StatusCode::CREATED, Json(profile_json(&profile))))
+    let remote = remote.map(|Object(remote)| remote.settings()).transpose()?;
+    if remote.is_some() {
+        ensure_core(&api.sources.checker)?;
+    }
+    let name = name.unwrap_or_default();
+    let created = change(&api, |reply| Request::Create { name, remote, reply }).await?;
+    Ok((StatusCode::CREATED, Json(profile_json(&created))))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct NewName {
-    name: String,
-}
-
-pub(super) async fn rename(
+pub(super) async fn edit(
     State(api): State<Api>,
     path: Result<Path<String>, PathRejection>,
-    body: Result<Json<Object<NewName>>, JsonRejection>,
+    body: Result<Json<Object<Fields>>, JsonRejection>,
 ) -> Result<Json<Value>, Failure> {
     let id = profile_id(path)?;
-    let Json(Object(NewName { name })) = body?;
-    let profile = change(&api, |reply| Request::Rename { id, name, reply }).await?;
-    Ok(Json(profile_json(&profile)))
+    let Json(Object(Fields { name, remote })) = body?;
+    let remote = remote.map(|Object(remote)| remote);
+    if remote.as_ref().is_some_and(|remote| *remote == RemoteFields::default()) {
+        return Err(Failure::new(StatusCode::BAD_REQUEST, "remote is empty"));
+    }
+    let RemoteFields { url, auto_update, interval_minutes } = remote.unwrap_or_default();
+    let edit = Edit { name, url: url.map(|url| url.trim().to_owned()), auto_update, interval_minutes };
+    if edit == Edit::default() {
+        return Err(Failure::new(StatusCode::BAD_REQUEST, "nothing to change"));
+    }
+    let (listed, applied) = change(&api, |reply| Request::Edit { id, edit, reply }).await?;
+    let mut body = profile_json(&listed);
+    merge(&mut body, json!({ "content_changed": applied.changed, "restart_requested": applied.restart_requested }));
+    Ok(Json(body))
+}
+
+pub(super) async fn update(State(api): State<Api>, path: Result<Path<String>, PathRejection>) -> Result<Json<Updated>, Failure> {
+    let id = profile_id(path)?;
+    ensure_core(&api.sources.checker)?;
+    change(&api, |reply| Request::Update { id, reply }).await.map(Json)
 }
 
 pub(super) async fn save(

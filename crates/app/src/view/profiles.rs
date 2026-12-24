@@ -126,7 +126,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
             .label("立即更新")
             .loading(updating)
             .disabled_raised(updating)
-            .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.update_remote(id, true, cx))),
+            .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.update_remote(id, cx))),
         None => action_button("current-content", cx)
             .icon(Icon::new(AppIcon::Braces))
             .label(if profile.editable() { "编辑内容" } else { "查看内容" })
@@ -516,7 +516,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
             .tooltip("立即更新")
             .loading(updating)
             .disabled(updating)
-            .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.update_remote(id, true, cx)))
+            .on_click(move |_, _, cx| model_.update(cx, |m, cx| m.update_remote(id, cx)))
     });
 
     let model_ = model.clone();

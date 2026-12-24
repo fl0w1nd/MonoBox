@@ -1,7 +1,9 @@
 use std::net::Ipv4Addr;
 
-use app_state::agent::{self, Key, Library, MissingKey, Preferences, Request};
+use app_state::agent::{self, Key, Library, Listed, MissingKey, Preferences, Request};
 use app_state::paths::InterfaceAddress;
+use app_state::profiles::ProfileId;
+use app_state::{Error, ErrorKind};
 use gpui_kit::Context;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -45,30 +47,50 @@ impl Model {
         agent::url(address.ip, self.settings.agent.port)
     }
 
+    fn listed_for_agent(&self, id: ProfileId) -> Result<Listed, Error> {
+        self.listed(id).map(|profile| Listed::new(profile, &self.updates))
+    }
+
     pub(crate) fn answer_agent(&mut self, request: Request, cx: &mut Context<Self>) {
         match request {
-            Request::Read(read) => read(Library { list: &self.list, profiles: &self.profiles, settings: &self.settings }),
-            Request::Create { name, reply } => {
-                let created = self.create(NewProfile { name, kind: NewKind::Default }, cx);
+            Request::Read(read) => {
+                let listed = |profile: &_| Listed::new(profile, &self.updates);
+                read(Library { list: &self.list, listed: &listed, profiles: &self.profiles, settings: &self.settings });
+            }
+            Request::Create { name, remote, reply } => {
+                let created = self.create(NewProfile { name, kind: remote.map_or(NewKind::Default, NewKind::Remote) }, cx);
                 cx.spawn(async move |this, cx| {
                     let created = created.await;
-                    this.update(cx, |m, _| drop(reply.send(created.and_then(|id| m.listed(id).cloned())))).ok();
+                    this.update(cx, |m, _| drop(reply.send(created.and_then(|id| m.listed_for_agent(id))))).ok();
                 })
                 .detach();
             }
-            Request::Rename { id, name, reply } => {
-                let renamed = self.edit(id, name, None, cx);
+            Request::Edit { id, edit, reply } => {
+                if self.replaced_url(id, &edit).is_some() && !self.checker.has_core() {
+                    let _ = reply.send(Err(Error::new(ErrorKind::CoreUnavailable, "the bundled core is not available")));
+                    return;
+                }
+                let edited = self.edit(id, edit, cx);
                 cx.spawn(async move |this, cx| {
-                    let renamed = renamed.await;
-                    this.update(cx, |m, _| drop(reply.send(renamed.and_then(|()| m.listed(id).cloned())))).ok();
+                    let edited = edited.await;
+                    this.update(cx, |m, _| drop(reply.send(edited.and_then(|applied| Ok((m.listed_for_agent(id)?, applied)))))).ok();
                 })
                 .detach();
             }
+            Request::Update { id, reply } => match self.start_update(id, cx) {
+                Ok(updated) => cx
+                    .spawn(async move |_, _| {
+                        let cancelled = || Error::new(ErrorKind::ProfileChanged, "the update was cancelled because the profile was changed or removed, or a backup is being restored");
+                        drop(reply.send(updated.await.unwrap_or_else(|_| Err(cancelled()))));
+                    })
+                    .detach(),
+                Err(error) => drop(reply.send(Err(error))),
+            },
             Request::Save { id, content, reply } => {
                 let saved = self.save_content(id, content, cx);
                 cx.spawn(async move |_, _| drop(reply.send(saved.await))).detach();
             }
-            Request::Duplicate { id, reply } => drop(reply.send(self.duplicate(id, cx).and_then(|copy| self.listed(copy).cloned()))),
+            Request::Duplicate { id, reply } => drop(reply.send(self.duplicate(id, cx).and_then(|copy| self.listed_for_agent(copy)))),
             Request::Select { id, reply } => drop(reply.send(self.select_profile(id, cx))),
             Request::Remove { id, reply } => drop(reply.send(self.remove(id, cx))),
             Request::BackUp { contents, reply } => {
@@ -100,7 +122,7 @@ mod tests {
     use app_state::agent::{Applied, Reply};
     use app_state::core::Snapshot;
     use app_state::helper::Connection;
-    use app_state::profiles::{Checked, DEFAULT_CONFIG, DEFAULT_ID, Profile, ProfileId, Remote, Source};
+    use app_state::profiles::{Checked, DEFAULT_CONFIG, DEFAULT_ID, Edit, Profile, ProfileId, Remote, Source};
     use gpui_kit::TestAppContext;
     use tokio::sync::oneshot;
 
@@ -122,7 +144,14 @@ mod tests {
     }
 
     async fn create(ui: &Ui, name: &str, cx: &mut TestAppContext) -> Profile {
-        ask(ui, |reply| Request::Create { name: name.into(), reply }, cx).await.unwrap()
+        ask(ui, |reply| Request::Create { name: name.into(), remote: None, reply }, cx).await.unwrap().profile
+    }
+
+    async fn rename(ui: &Ui, id: ProfileId, name: &str, cx: &mut TestAppContext) -> Profile {
+        let edit = Edit { name: Some(name.into()), ..Edit::default() };
+        let (listed, applied) = ask(ui, |reply| Request::Edit { id, edit, reply }, cx).await.unwrap();
+        assert_eq!(applied, Applied::default());
+        listed.profile
     }
 
     async fn select(ui: &Ui, id: ProfileId, cx: &mut TestAppContext) -> Result<Applied, app_state::Error> {
@@ -147,8 +176,8 @@ mod tests {
         let ui = Ui::open(cx).await;
         let created = create(&ui, "", cx).await;
         assert_eq!((created.name.as_str(), ui.fixture.library().read(created.id).unwrap().as_str()), ("新配置", DEFAULT_CONFIG));
-        let copy = ask(&ui, |reply| Request::Duplicate { id: created.id, reply }, cx).await.unwrap();
-        let renamed = ask(&ui, |reply| Request::Rename { id: copy.id, name: "新配置".into(), reply }, cx).await.unwrap();
+        let copy = ask(&ui, |reply| Request::Duplicate { id: created.id, reply }, cx).await.unwrap().profile;
+        let renamed = rename(&ui, copy.id, "新配置", cx).await;
         assert_eq!((copy.name.as_str(), renamed.name.as_str()), ("新配置 副本", "新配置 2"));
         ask(&ui, |reply| Request::Remove { id: created.id, reply }, cx).await.unwrap();
         ui.fixture.model.read_with(cx, |m, _| {
@@ -204,7 +233,7 @@ mod tests {
         for (id, kind) in [(remote, ErrorKind::RemoteProfile), (DEFAULT_ID, ErrorKind::BuiltInProfile), (ProfileId::random(), ErrorKind::ProfileNotFound)] {
             assert_eq!(save(&ui, id, "{", cx).await.unwrap_err().kind(), &kind);
         }
-        let renamed = ask(&ui, |reply| Request::Rename { id: remote, name: "改名".into(), reply }, cx).await.unwrap();
+        let renamed = rename(&ui, remote, "改名", cx).await;
         assert_eq!((renamed.name.as_str(), renamed.remote().unwrap().url.as_str()), ("改名", "https://example.com/sub"));
     }
 

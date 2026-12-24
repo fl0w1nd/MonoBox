@@ -16,7 +16,7 @@ use app_state::startup::StartupLog;
 use app_state::outline::{Outline, Schema, Summary};
 use app_state::format;
 use app_state::{Error, ErrorKind, blocking};
-use app_state::profiles::{DEFAULT_API_PORT, DEFAULT_PROXY_PORT, Overrides, Profile, ProfileId, Profiles, Settings};
+use app_state::profiles::{DEFAULT_API_PORT, DEFAULT_PROXY_PORT, Overrides, Profile, ProfileId, Profiles, RemoteSettings, Settings};
 use app_state::remote::{Downloader, ProviderUsages, Updates};
 use app_state::updater::Updater;
 use gpui_kit::{Context, SharedString, Task};
@@ -159,12 +159,6 @@ pub enum NewKind {
     Default,
     File(PathBuf),
     Remote(RemoteSettings),
-}
-
-pub struct RemoteSettings {
-    pub url: String,
-    pub auto_update: bool,
-    pub interval_minutes: u32,
 }
 
 #[derive(Clone)]

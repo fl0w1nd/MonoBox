@@ -340,7 +340,7 @@ fn facts(model: &Entity<Model>, m: &Model, profile: &Profile, updating: bool, no
             .icon(Icon::new(AppIcon::Refresh))
             .loading(updating)
             .disabled(updating)
-            .on_click(move |_, _, cx| model.update(cx, |m, cx| m.update_remote(id, true, cx)))
+            .on_click(move |_, _, cx| model.update(cx, |m, cx| m.update_remote(id, cx)))
     });
     let status = freshness.status(now, theme);
     let counts = counts.filter(|c| !c.is_empty()).map(|c| if status.is_some() { format!(" · {c}") } else { c });

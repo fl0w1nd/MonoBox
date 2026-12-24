@@ -24,7 +24,7 @@ mod logs;
 mod network;
 mod overview;
 mod probes;
-mod profile_dialogs;
+pub(crate) mod profile_dialogs;
 mod profile_drawer;
 mod runtime_dialog;
 mod service_status;

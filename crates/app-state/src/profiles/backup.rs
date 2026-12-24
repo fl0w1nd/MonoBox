@@ -770,7 +770,7 @@ mod tests {
         let refused = [
             profiles.create("c", Source::Local, &content).map(drop),
             profiles.write(a, &content).map(drop),
-            profiles.edit(a, "x", Source::Local, None).map(drop),
+            profiles.edit(a, &crate::profiles::Edit { name: Some("x".into()), ..Default::default() }, None).map(drop),
             profiles.store_download(b, &content).map(drop),
             profiles.record_download(b, None, 9),
             profiles.duplicate(a).map(drop),
