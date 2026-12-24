@@ -55,14 +55,14 @@ use app_state::core::{Ends, Live};
 use app_state::helper::{Connection, Health};
 use app_state::profiles::{Appearance, ProfileId};
 use app_state::launch::Phase;
-use gpui_kit::base::{Presence, Transition};
+use gpui_kit::base::{Presence, TOP_PRIORITY, Transition};
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, Theme, ThemeToken, WindowExt, h_flex, v_flex};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, AppContext, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render,
-    Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Task, Window, WindowAppearance, div, px,
+    Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Task, Window, WindowAppearance, deferred, div, px,
 };
 use helper_api::proto::CoreState;
 
@@ -854,6 +854,7 @@ impl MainView {
                 .id(id.clone())
                 .role(Role::Status)
                 .aria_label(label)
+                .occlude()
                 .relative()
                 .w(px(TOAST_WIDTH))
                 .p_3()
@@ -913,16 +914,15 @@ impl MainView {
             });
             toast(SharedString::from(format!("toast-{}", msg.id)), progress, msg.text.clone(), msg.error.as_ref(), corner, Vec::new())
         });
-        Some(
-            v_flex()
-                .absolute()
-                .right(px(widgets::NOTICE_INSET))
-                .bottom(px(widgets::NOTICE_INSET))
-                .items_end()
-                .gap_2()
-                .children(settings)
-                .children(message),
-        )
+        let stack = v_flex()
+            .absolute()
+            .right(px(widgets::NOTICE_INSET))
+            .bottom(px(widgets::NOTICE_INSET))
+            .items_end()
+            .gap_2()
+            .children(settings)
+            .children(message);
+        Some(deferred(stack).with_priority(TOP_PRIORITY))
     }
 }
 
