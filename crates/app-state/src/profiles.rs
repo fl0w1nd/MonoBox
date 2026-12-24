@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-pub use singbox_config::{ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, DnsMode, Overrides, TunOverrides, is_api_secret, is_prefix, is_web_dashboard_url};
+pub use singbox_config::{
+    ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, DNS_QUERY_LOG_FLUSH_SECONDS, DNS_QUERY_LOG_MEMORY_SIZE, DNS_QUERY_LOG_RETENTION_HOURS,
+    DNS_QUERY_LOG_SIZE_MIB, DnsMode, DnsQueryLogOverrides, Overrides, TunOverrides, is_api_secret, is_prefix, is_web_dashboard_url,
+};
 use lifecycle::state_file::SaveError;
 use singbox_config::Config;
 
@@ -1235,7 +1238,7 @@ mod tests {
     #[test]
     fn settings_missing_fields_take_their_defaults_and_keep_the_rest() {
         let settings: Settings = serde_json::from_str(
-            r#"{"selected":"x","overrides":{"proxy_port":2080,"proxy_lan":true,"api":{"port":9091,"secret":"s","lan":true},"tun":{"strict_route":false}},"tray_groups":"inline","tray_selection":false}"#,
+            r#"{"selected":"x","overrides":{"proxy_port":2080,"proxy_lan":true,"api":{"port":9091,"secret":"s","lan":true},"tun":{"strict_route":false},"dns_query_log":{"memory_only":false}},"tray_groups":"inline","tray_selection":false}"#,
         )
         .unwrap();
         let mut expected = Settings { tray_groups: TrayGroups::Inline, ..Settings::default() };
@@ -1243,17 +1246,19 @@ mod tests {
         expected.overrides.api.port = 9091;
         expected.overrides.api.secret = "s".into();
         expected.overrides.tun.strict_route = false;
+        expected.overrides.dns_query_log.memory_only = false;
         assert_eq!(settings, expected);
     }
 
     #[test]
-    fn settings_without_strict_route_enable_it() {
+    fn settings_without_strict_route_or_a_dns_query_log_enable_them() {
         let settings: Settings = serde_json::from_str(
             r#"{"overrides":{"proxy_port":0,"allow_lan":false,"api":{"port":0,"secret":"","allow_lan":false,"allow_origin":[],"allow_private_network":false},"tun":{"exclude_apns":true}}}"#,
         )
         .unwrap();
         assert!(settings.overrides.tun.strict_route);
         assert!(settings.overrides.tun.exclude_apns);
+        assert_eq!(settings.overrides.dns_query_log, DnsQueryLogOverrides::default());
         assert_eq!(settings.tray_groups, TrayGroups::Submenu);
     }
 
@@ -1498,6 +1503,14 @@ mod tests {
       "exclude_apns": true,
       "strict_route": false,
       "dns_mode": "hijack"
+    },
+    "dns_query_log": {
+      "enabled": false,
+      "memory_only": false,
+      "memory_size": 500,
+      "retention_hours": 48,
+      "max_size_mib": 128,
+      "flush_interval_seconds": 10
     }
   },
   "system_proxy": true,

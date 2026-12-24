@@ -646,6 +646,24 @@ mod tests {
     }
 
     #[test]
+    fn settings_backed_up_without_a_dns_query_log_restore_its_defaults() {
+        let manifest = r#"{"format_version":1,"created_at":0,"platform":"macos","app_version":"0","core_version":null,"settings":true,"profiles":false}"#;
+        let old = archive(&[(MANIFEST, manifest), (SETTINGS, r#"{"overrides":{"proxy_port":2080}}"#)]);
+        let mut current = Fixture::new();
+        current.set(|s| s.overrides.dns_query_log.enabled = false);
+        current.restore(&old, Selection { settings: true, profiles: None });
+        let overrides = current.profiles.settings().unwrap().overrides;
+        assert_eq!((overrides.proxy_port, overrides.dns_query_log), (2080, Default::default()));
+
+        current.set(|s| (s.overrides.dns_query_log.memory_only, s.overrides.dns_query_log.retention_hours) = (false, 48));
+        let saved = current.profiles.settings().unwrap().overrides;
+        let backup = current.back_up(Contents { settings: true, profiles: false });
+        let mut other = Fixture::new();
+        other.restore(&backup, Selection { settings: true, profiles: None });
+        assert_eq!(other.profiles.settings().unwrap().overrides.dns_query_log, saved.dns_query_log);
+    }
+
+    #[test]
     fn backups_into_a_folder_never_replace_a_file() {
         let source = Fixture::with(&[(1, "a", Source::Local, A)]);
         let dir = tempfile::tempdir().unwrap();

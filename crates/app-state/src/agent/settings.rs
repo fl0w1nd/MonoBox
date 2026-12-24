@@ -1,4 +1,5 @@
 use std::num::NonZeroU16;
+use std::ops::RangeInclusive;
 
 use axum::Json;
 use axum::extract::State;
@@ -9,7 +10,10 @@ use serde::{Deserialize, Deserializer};
 
 use super::api::{Api, Failure};
 use super::changes::{Applied, Object, Request, change, filled, present};
-use crate::profiles::{self, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, DnsMode, Settings};
+use crate::profiles::{
+    self, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, DNS_QUERY_LOG_FLUSH_SECONDS, DNS_QUERY_LOG_MEMORY_SIZE, DNS_QUERY_LOG_RETENTION_HOURS, DNS_QUERY_LOG_SIZE_MIB,
+    DnsMode, Settings,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -31,6 +35,8 @@ struct OverridesEdit {
     api: Option<ApiEdit>,
     #[serde(deserialize_with = "filled")]
     tun: Option<TunEdit>,
+    #[serde(deserialize_with = "filled")]
+    dns_query_log: Option<DnsQueryLogEdit>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -63,6 +69,23 @@ struct TunEdit {
     strict_route: Option<bool>,
     #[serde(deserialize_with = "dns_mode")]
     dns_mode: Option<Option<DnsMode>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct DnsQueryLogEdit {
+    #[serde(deserialize_with = "present")]
+    enabled: Option<bool>,
+    #[serde(deserialize_with = "present")]
+    memory_only: Option<bool>,
+    #[serde(deserialize_with = "memory_size")]
+    memory_size: Option<u32>,
+    #[serde(deserialize_with = "retention_hours")]
+    retention_hours: Option<u32>,
+    #[serde(deserialize_with = "max_size_mib")]
+    max_size_mib: Option<u32>,
+    #[serde(deserialize_with = "flush_interval_seconds")]
+    flush_interval_seconds: Option<u32>,
 }
 
 fn trimmed<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
@@ -102,6 +125,27 @@ fn dns_mode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<
     Ok(Some(Some(mode)))
 }
 
+fn within<'de, D: Deserializer<'de>>(deserializer: D, range: RangeInclusive<u32>) -> Result<Option<u32>, D::Error> {
+    let value = u32::deserialize(deserializer)?;
+    if range.contains(&value) { Ok(Some(value)) } else { Err(D::Error::custom(format!("expected {} to {}, got {value}", range.start(), range.end()))) }
+}
+
+fn memory_size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+    within(deserializer, DNS_QUERY_LOG_MEMORY_SIZE)
+}
+
+fn retention_hours<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+    within(deserializer, DNS_QUERY_LOG_RETENTION_HOURS)
+}
+
+fn max_size_mib<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+    within(deserializer, DNS_QUERY_LOG_SIZE_MIB)
+}
+
+fn flush_interval_seconds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+    within(deserializer, DNS_QUERY_LOG_FLUSH_SECONDS)
+}
+
 fn set<T: Clone>(to: &mut T, value: &Option<T>) {
     if let Some(value) = value {
         to.clone_from(value);
@@ -120,7 +164,7 @@ impl SettingsEdit {
     pub fn apply(&self, settings: &mut Settings) {
         let Self { auto_run, overrides } = self;
         set(&mut settings.auto_run, auto_run);
-        if let Some(OverridesEdit { proxy_port, allow_lan, api, tun }) = overrides {
+        if let Some(OverridesEdit { proxy_port, allow_lan, api, tun, dns_query_log }) = overrides {
             let to = &mut settings.overrides;
             set_port(&mut to.proxy_port, DEFAULT_PROXY_PORT, *proxy_port);
             set(&mut to.allow_lan, allow_lan);
@@ -138,6 +182,15 @@ impl SettingsEdit {
                 set(&mut to.tun.exclude_apns, exclude_apns);
                 set(&mut to.tun.strict_route, strict_route);
                 set(&mut to.tun.dns_mode, dns_mode);
+            }
+            if let Some(DnsQueryLogEdit { enabled, memory_only, memory_size, retention_hours, max_size_mib, flush_interval_seconds }) = dns_query_log {
+                let to = &mut to.dns_query_log;
+                set(&mut to.enabled, enabled);
+                set(&mut to.memory_only, memory_only);
+                set(&mut to.memory_size, memory_size);
+                set(&mut to.retention_hours, retention_hours);
+                set(&mut to.max_size_mib, max_size_mib);
+                set(&mut to.flush_interval_seconds, flush_interval_seconds);
             }
         }
     }

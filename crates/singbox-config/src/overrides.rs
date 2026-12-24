@@ -1,4 +1,5 @@
 use std::net::IpAddr;
+use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +13,7 @@ pub struct Overrides {
     pub allow_lan: bool,
     pub api: ApiOverrides,
     pub tun: TunOverrides,
+    pub dns_query_log: DnsQueryLogOverrides,
 }
 
 impl Overrides {
@@ -87,6 +89,29 @@ impl DnsMode {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DnsQueryLogOverrides {
+    pub enabled: bool,
+    pub memory_only: bool,
+    pub memory_size: u32,
+    pub retention_hours: u32,
+    pub max_size_mib: u32,
+    pub flush_interval_seconds: u32,
+}
+
+impl Default for DnsQueryLogOverrides {
+    fn default() -> Self {
+        Self { enabled: true, memory_only: true, memory_size: 1000, retention_hours: 24, max_size_mib: 64, flush_interval_seconds: 30 }
+    }
+}
+
+// sing-box allocates memory_size entries of about 320 bytes when it starts.
+pub const DNS_QUERY_LOG_MEMORY_SIZE: RangeInclusive<u32> = 1..=100_000;
+pub const DNS_QUERY_LOG_RETENTION_HOURS: RangeInclusive<u32> = 1..=8760;
+pub const DNS_QUERY_LOG_SIZE_MIB: RangeInclusive<u32> = 1..=u32::MAX;
+pub const DNS_QUERY_LOG_FLUSH_SECONDS: RangeInclusive<u32> = 1..=u32::MAX;
+
 pub fn is_prefix(text: &str) -> bool {
     let Some((address, length)) = text.split_once('/') else { return false };
     let (Ok(address), Ok(length)) = (address.parse::<IpAddr>(), length.parse::<u8>()) else { return false };
@@ -134,5 +159,6 @@ mod tests {
     fn settings_without_tun_read_as_off() {
         let overrides: Overrides = serde_json::from_str(r#"{"proxy_port": 0, "allow_lan": false, "api": {"port": 0, "secret": "", "allow_lan": false, "allow_origin": [], "allow_private_network": false}}"#).unwrap();
         assert_eq!(overrides.tun, TunOverrides::default());
+        assert_eq!(overrides.dns_query_log, DnsQueryLogOverrides::default());
     }
 }

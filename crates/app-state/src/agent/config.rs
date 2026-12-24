@@ -17,7 +17,7 @@ use super::api::{Api, Failure};
 use super::runtime::{Now, Sources, merge, problems, subscription_json};
 use crate::check::Checker;
 use crate::events::Switch;
-use crate::profiles::{DEFAULT_CONFIG, Profile, ProfileId, Profiles, Settings, Source};
+use crate::profiles::{DEFAULT_CONFIG, Overrides, Profile, ProfileId, Profiles, Settings, Source};
 use crate::proxy_switch::SystemProxyStatus;
 use crate::remote::{UpdateError, Updates};
 use crate::{Error, ErrorKind, blocking};
@@ -230,7 +230,7 @@ pub(super) async fn settings(State(api): State<Api>) -> Result<Json<Value>, Fail
 
 fn settings_json(settings: &Settings) -> Value {
     let overrides = settings.overrides.clone().with_default_ports();
-    let (api, tun) = (&overrides.api, &overrides.tun);
+    let Overrides { api, tun, dns_query_log, .. } = &overrides;
     json!({
         "system_proxy": settings.system_proxy,
         "tun": settings.tun,
@@ -253,6 +253,7 @@ fn settings_json(settings: &Settings) -> Value {
                 "strict_route": tun.strict_route,
                 "dns_mode": tun.dns_mode,
             },
+            "dns_query_log": dns_query_log,
         },
     })
 }

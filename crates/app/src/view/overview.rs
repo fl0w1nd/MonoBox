@@ -12,7 +12,7 @@ use gpui_kit::{
 use super::widgets::{Pressable, Recessed, accent_ink, badge, big_button, card, copy_button, focus_ring};
 use super::dashboard;
 use super::preview::PreviewView;
-use super::{MainView, Page, profile_picker};
+use super::{MainView, profile_picker};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -188,7 +188,7 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
         .cursor_pointer()
         .rounded_b(px(super::widgets::CARD_RADIUS))
         .hover(|s| s.bg(theme.list_hover))
-        .on_click(cx.listener(|this, _, window, cx| this.show_page(Page::Network, window, cx)));
+        .on_click(cx.listener(|this, _, window, cx| this.show_network(super::network::Section::Basic, window, cx)));
 
     card(theme)
         .id("launch")

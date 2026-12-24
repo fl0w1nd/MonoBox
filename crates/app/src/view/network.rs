@@ -1,4 +1,8 @@
-use app_state::profiles::{self, DnsMode, Family, Overrides};
+use std::ops::RangeInclusive;
+
+use app_state::profiles::{
+    self, DNS_QUERY_LOG_FLUSH_SECONDS, DNS_QUERY_LOG_MEMORY_SIZE, DNS_QUERY_LOG_RETENTION_HOURS, DNS_QUERY_LOG_SIZE_MIB, DnsMode, Family, Overrides,
+};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -11,7 +15,7 @@ use super::MainView;
 use super::picker::{self, Picker, PickerItem};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    TactileSwitch, action_button, copy_action_button, copy_button, Recessed, section_header, setting_card,
+    Segmented, TactileSwitch, action_button, copy_action_button, copy_button, Recessed, section_header, setting_card,
     setting_row, text_input, tooltip, web_dashboard_button,
 };
 use crate::assets::AppIcon;
@@ -22,13 +26,33 @@ const LOCKED: &str = "核心运行时无法修改";
 const DEFAULT: &str = "默认";
 const UNSET: &str = "不设置";
 
-pub fn network(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &App) -> AnyElement {
-    v_flex()
-        .gap_4()
-        .child(tun(model, m, inputs, theme, cx))
-        .child(local_proxy(model, m, inputs, theme, cx))
-        .child(api(model, m, inputs, theme, cx))
-        .into_any_element()
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Basic,
+    Tun,
+    Experimental,
+}
+
+const SECTIONS: [(Section, &str); 3] = [(Section::Basic, "基础设置"), (Section::Tun, "虚拟网卡"), (Section::Experimental, "实验性")];
+
+pub fn sections(section: Section, cx: &Context<MainView>) -> impl IntoElement {
+    let selected = SECTIONS.iter().position(|(s, _)| *s == section).unwrap_or(0);
+    h_flex().flex_shrink_0().child(Segmented::new(
+        "network-sections",
+        SECTIONS.map(|(_, label)| label),
+        selected,
+        cx.listener(|this, index: &usize, window, cx| this.show_network(SECTIONS[*index].0, window, cx)),
+    ))
+}
+
+pub fn network(section: Section, model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &App) -> AnyElement {
+    let cards = v_flex().gap_4();
+    match section {
+        Section::Basic => cards.child(local_proxy(model, m, inputs, theme, cx)).child(api(model, m, inputs, theme, cx)),
+        Section::Tun => cards.child(tun(model, m, inputs, theme, cx)),
+        Section::Experimental => cards.child(dns_query_log(model, m, inputs, theme, cx)),
+    }
+    .into_any_element()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,9 +65,13 @@ enum Field {
     TunIpv4,
     TunIpv6,
     TunExclude,
+    DnsLogMemorySize,
+    DnsLogRetention,
+    DnsLogMaxSize,
+    DnsLogFlushInterval,
 }
 
-const FIELDS: [Field; 8] = [
+const FIELDS: [Field; 12] = [
     Field::ProxyPort,
     Field::ApiPort,
     Field::ApiSecret,
@@ -52,6 +80,10 @@ const FIELDS: [Field; 8] = [
     Field::TunIpv4,
     Field::TunIpv6,
     Field::TunExclude,
+    Field::DnsLogMemorySize,
+    Field::DnsLogRetention,
+    Field::DnsLogMaxSize,
+    Field::DnsLogFlushInterval,
 ];
 
 impl Field {
@@ -62,6 +94,7 @@ impl Field {
             Field::ApiSecret => "",
             Field::ApiOrigin => "例如：https://example.com",
             Field::WebDashboardUrl => DEFAULT,
+            Field::DnsLogMemorySize | Field::DnsLogRetention | Field::DnsLogMaxSize | Field::DnsLogFlushInterval => "",
             Field::TunIpv4 => "例如：172.19.0.1/30",
             Field::TunIpv6 => "例如：fdfe:dcba:9876::1/126",
             Field::TunExclude => "例如：192.168.0.0/16, 10.0.0.0/8",
@@ -78,12 +111,39 @@ impl Field {
             Field::TunIpv4 => "IPv4 地址",
             Field::TunIpv6 => "IPv6 地址",
             Field::TunExclude => "排除网段",
+            Field::DnsLogMemorySize => "内存记录数量",
+            Field::DnsLogRetention => "保留时间",
+            Field::DnsLogMaxSize => "存储容量上限",
+            Field::DnsLogFlushInterval => "写入间隔",
+        }
+    }
+
+    fn unit(self) -> Option<&'static str> {
+        match self {
+            Field::DnsLogMemorySize => Some("条"),
+            Field::DnsLogRetention => Some("小时"),
+            Field::DnsLogMaxSize => Some("MiB"),
+            Field::DnsLogFlushInterval => Some("秒"),
+            _ => None,
+        }
+    }
+
+    fn applicable(self, o: &Overrides) -> bool {
+        match self {
+            Field::DnsLogMemorySize => o.dns_query_log.enabled,
+            Field::DnsLogRetention | Field::DnsLogMaxSize | Field::DnsLogFlushInterval => o.dns_query_log.enabled && !o.dns_query_log.memory_only,
+            _ => true,
         }
     }
 
     fn accepts(self, text: &str) -> bool {
         match self {
-            Field::ProxyPort | Field::ApiPort => text.chars().all(|c| c.is_ascii_digit()),
+            Field::ProxyPort
+            | Field::ApiPort
+            | Field::DnsLogMemorySize
+            | Field::DnsLogRetention
+            | Field::DnsLogMaxSize
+            | Field::DnsLogFlushInterval => text.chars().all(|c| c.is_ascii_digit()),
             Field::ApiSecret => profiles::is_api_secret(text),
             _ => true,
         }
@@ -101,6 +161,10 @@ impl Field {
             Field::TunIpv4 => tun_address(Family::V4),
             Field::TunIpv6 => tun_address(Family::V6),
             Field::TunExclude => o.tun.route_exclude_address.join(", "),
+            Field::DnsLogMemorySize => o.dns_query_log.memory_size.to_string(),
+            Field::DnsLogRetention => o.dns_query_log.retention_hours.to_string(),
+            Field::DnsLogMaxSize => o.dns_query_log.max_size_mib.to_string(),
+            Field::DnsLogFlushInterval => o.dns_query_log.flush_interval_seconds.to_string(),
         }
     }
 
@@ -131,6 +195,12 @@ impl Field {
                 }
                 o.tun.route_exclude_address = prefixes;
             }
+            Field::DnsLogMemorySize => o.dns_query_log.memory_size = parse_within(text, DNS_QUERY_LOG_MEMORY_SIZE, "范围 1–100000")?,
+            Field::DnsLogRetention => o.dns_query_log.retention_hours = parse_within(text, DNS_QUERY_LOG_RETENTION_HOURS, "范围 1–8760")?,
+            Field::DnsLogMaxSize => o.dns_query_log.max_size_mib = parse_within(text, DNS_QUERY_LOG_SIZE_MIB, "范围 1–4294967295")?,
+            Field::DnsLogFlushInterval => {
+                o.dns_query_log.flush_interval_seconds = parse_within(text, DNS_QUERY_LOG_FLUSH_SECONDS, "范围 1–4294967295")?
+            }
         }
         Ok(())
     }
@@ -147,6 +217,10 @@ impl Field {
 
 pub(super) fn parse_port(text: &str) -> Result<u16, &'static str> {
     text.trim().parse().ok().filter(|&port| port != 0).ok_or("端口范围 1–65535")
+}
+
+fn parse_within(text: &str, range: RangeInclusive<u32>, reason: &'static str) -> Result<u32, &'static str> {
+    text.parse().ok().filter(|value| range.contains(value)).ok_or(reason)
 }
 
 pub(super) fn rejected_text(reason: &str, saved: &str) -> String {
@@ -189,7 +263,8 @@ impl Inputs {
     pub fn follow(&mut self, model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>) {
         let locked = locked(model, cx);
         for field in FIELDS {
-            let drafting = self.0[field as usize].draft.as_ref().is_some_and(|d| d.saved == field.saved(model.read(cx)));
+            let m = model.read(cx);
+            let drafting = field.applicable(m.overrides()) && self.0[field as usize].draft.as_ref().is_some_and(|d| d.saved == field.saved(m));
             if locked || !drafting {
                 self.show_saved(field, model, window, cx);
             }
@@ -249,10 +324,13 @@ impl Inputs {
         let Entry { state, draft } = &self.0[field as usize];
         let rejection = draft.as_ref().and_then(|d| Some(field.rejection(d.rejected?, &d.saved)));
         let input = text_input(state, cx)
-            .disabled(m.is_starting_or_running())
+            .disabled(m.is_starting_or_running() || !field.applicable(m.overrides()))
             .aria_label(field.label())
             .font_family(theme.mono_font_family.clone())
-            .text_xs();
+            .text_xs()
+            .when_some(field.unit(), |input, unit| {
+                input.suffix(div().font_family(theme.font_family.clone()).text_color(theme.muted_foreground).child(unit))
+            });
         let control = v_flex()
             .w(px(CONTROL_WIDTH))
             .gap_1()
@@ -310,8 +388,20 @@ fn facts(values: &[String], theme: &Theme) -> impl IntoElement {
 }
 
 fn switch(id: &'static str, label: &'static str, on: bool, m: &Model, model: &Entity<Model>, set: fn(&mut Overrides, bool)) -> AnyElement {
+    switch_when(true, id, label, on, m, model, set)
+}
+
+fn switch_when(
+    applicable: bool,
+    id: &'static str,
+    label: &'static str,
+    on: bool,
+    m: &Model,
+    model: &Entity<Model>,
+    set: fn(&mut Overrides, bool),
+) -> AnyElement {
     let model = model.clone();
-    let control = TactileSwitch::new(id).checked(on).accessibility_label(label).disabled(m.is_starting_or_running()).on_click(move |on: &bool, _, cx| {
+    let control = TactileSwitch::new(id).checked(on).accessibility_label(label).disabled(m.is_starting_or_running() || !applicable).on_click(move |on: &bool, _, cx| {
         let on = *on;
         save(&model, |o| set(o, on), cx);
     });
@@ -460,10 +550,34 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         .child(setting("Web 面板下载地址", inputs.control(Field::WebDashboardUrl, m, theme, cx), theme))
 }
 
+fn dns_query_log(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &App) -> impl IntoElement {
+    let saved = &m.overrides().dns_query_log;
+    let field = |field: Field| setting(field.label(), inputs.control(field, m, theme, cx), theme);
+    setting_card(theme)
+        .id("dns-query-log")
+        .role(Role::Group)
+        .aria_label("DNS 查询日志")
+        .child(section_header(AppIcon::Logs, "DNS 查询日志", None, theme))
+        .child(setting(
+            "启用 DNS 查询日志",
+            switch("dns-log-enabled", "启用 DNS 查询日志", saved.enabled, m, model, |o, on| o.dns_query_log.enabled = on),
+            theme,
+        ))
+        .child(setting(
+            "仅保存在内存",
+            switch_when(saved.enabled, "dns-log-memory-only", "仅保存在内存", saved.memory_only, m, model, |o, on| o.dns_query_log.memory_only = on),
+            theme,
+        ))
+        .child(field(Field::DnsLogMemorySize))
+        .when(!saved.memory_only, |card| {
+            card.child(field(Field::DnsLogRetention)).child(field(Field::DnsLogMaxSize)).child(field(Field::DnsLogFlushInterval))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use app_state::core::Snapshot;
-    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::test::{TestQueryExt, TestWindowExt};
     use gpui_kit::{Focusable, TestAppContext};
 
     use super::*;
@@ -528,6 +642,27 @@ mod tests {
     fn every_field_finds_its_own_entry() {
         for (index, field) in FIELDS.into_iter().enumerate() {
             assert_eq!(field as usize, index);
+        }
+    }
+
+    #[test]
+    fn dns_query_log_numbers_are_taken_within_the_range_they_name() {
+        type Read = fn(&Overrides) -> u32;
+        let fields: [(Field, RangeInclusive<u32>, Read); 4] = [
+            (Field::DnsLogMemorySize, DNS_QUERY_LOG_MEMORY_SIZE, |o| o.dns_query_log.memory_size),
+            (Field::DnsLogRetention, DNS_QUERY_LOG_RETENTION_HOURS, |o| o.dns_query_log.retention_hours),
+            (Field::DnsLogMaxSize, DNS_QUERY_LOG_SIZE_MIB, |o| o.dns_query_log.max_size_mib),
+            (Field::DnsLogFlushInterval, DNS_QUERY_LOG_FLUSH_SECONDS, |o| o.dns_query_log.flush_interval_seconds),
+        ];
+        for (field, range, read) in fields {
+            for value in [*range.start(), *range.end()] {
+                assert_eq!(read(&apply(field, &value.to_string()).unwrap()), value, "{field:?}");
+            }
+            let named = format!("范围 {}–{}", range.start(), range.end());
+            for text in ["".into(), "0".into(), (u64::from(*range.end()) + 1).to_string()] {
+                assert_eq!(apply(field, &text).unwrap_err(), named, "{field:?} {text}");
+            }
+            assert!(!field.accepts("24h") && field.accepts("24"), "{field:?}");
         }
     }
 
@@ -688,5 +823,127 @@ mod tests {
         replace(&ui, Field::ProxyPort, "2000", cx);
         edit_as_agent(&ui, serde_json::json!({ "overrides": { "proxy_port": 3000 } }), cx);
         assert_eq!(port(&ui, cx), ("3000".into(), false, 3000));
+    }
+
+    fn show_section(ui: &Ui, section: Section, cx: &mut TestAppContext) {
+        ui.act(cx, |window, cx| ui.view.update(cx, |view, cx| view.show_network(section, window, cx)));
+        ui.act(cx, |window, cx| window.render_frame(cx));
+    }
+
+    fn click(ui: &Ui, id: &'static str, cx: &mut TestAppContext) {
+        ui.act(cx, |window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        });
+        ui.act(cx, |window, cx| window.render_frame(cx));
+    }
+
+    fn switches(ui: &Ui, cx: &mut TestAppContext) -> Vec<&'static str> {
+        ui.act(cx, |window, cx| {
+            window.render_frame(cx);
+            ["proxy-lan", "api-lan", "tun-auto-route", "dns-log-enabled"].into_iter().filter(|id| window.try_find(*id).is_some()).collect()
+        })
+    }
+
+    #[gpui_kit::test]
+    async fn each_section_shows_its_own_cards(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        ui.show(Page::Network, cx);
+        assert_eq!(switches(&ui, cx), ["proxy-lan", "api-lan"]);
+        for (section, shown) in [
+            (Section::Tun, vec!["tun-auto-route"]),
+            (Section::Experimental, vec!["dns-log-enabled"]),
+            (Section::Basic, vec!["proxy-lan", "api-lan"]),
+        ] {
+            ui.act(cx, |window, cx| {
+                let index = SECTIONS.iter().position(|(s, _)| *s == section).unwrap();
+                window.within("network-sections").click(index, cx);
+            });
+            assert_eq!(switches(&ui, cx), shown, "{section:?}");
+        }
+        show_section(&ui, Section::Experimental, cx);
+        ui.show(Page::Overview, cx);
+        ui.show(Page::Network, cx);
+        assert_eq!(switches(&ui, cx), ["dns-log-enabled"]);
+    }
+
+    #[gpui_kit::test]
+    async fn changing_the_section_saves_a_valid_draft_and_drops_an_invalid_one(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        ui.show(Page::Network, cx);
+        replace(&ui, Field::ProxyPort, "18080", cx);
+        show_section(&ui, Section::Experimental, cx);
+        assert_eq!(port(&ui, cx), ("18080".into(), false, 18080));
+        replace(&ui, Field::DnsLogMemorySize, "100001", cx);
+        show_section(&ui, Section::Basic, cx);
+        assert_eq!((shown(&ui, Field::DnsLogMemorySize, cx), ui.fixture.stored().overrides.dns_query_log.memory_size), ("1000".into(), 1000));
+    }
+
+    #[gpui_kit::test]
+    async fn dns_query_log_settings_outlive_the_switches_that_disable_them(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        ui.show(Page::Network, cx);
+        show_section(&ui, Section::Experimental, cx);
+        let log = |ui: &Ui| ui.fixture.stored().overrides.dns_query_log;
+        let numbers = |ui: &Ui, cx: &mut TestAppContext| {
+            let fields = [Field::DnsLogMemorySize, Field::DnsLogRetention, Field::DnsLogMaxSize, Field::DnsLogFlushInterval];
+            ui.act(cx, |window, cx| {
+                window.render_frame(cx);
+                fields.into_iter().filter(|field| window.try_find_by_label(field.label()).is_some()).count()
+            })
+        };
+        assert!(log(&ui).enabled && log(&ui).memory_only && numbers(&ui, cx) == 1);
+
+        click(&ui, "dns-log-memory-only", cx);
+        assert!(!log(&ui).memory_only && numbers(&ui, cx) == 4);
+        for (field, text) in [
+            (Field::DnsLogMemorySize, "500"),
+            (Field::DnsLogRetention, "48"),
+            (Field::DnsLogMaxSize, "128"),
+            (Field::DnsLogFlushInterval, "10"),
+        ] {
+            replace(&ui, field, text, cx);
+        }
+        ui.press("enter", cx);
+        let saved = log(&ui);
+        assert_eq!((saved.memory_size, saved.retention_hours, saved.max_size_mib, saved.flush_interval_seconds), (500, 48, 128, 10));
+
+        click(&ui, "dns-log-enabled", cx);
+        assert!(!log(&ui).enabled && numbers(&ui, cx) == 4);
+        click(&ui, "dns-log-memory-only", cx);
+        assert!(!log(&ui).memory_only);
+        click(&ui, "dns-log-enabled", cx);
+        click(&ui, "dns-log-memory-only", cx);
+        assert!(numbers(&ui, cx) == 1);
+        click(&ui, "dns-log-memory-only", cx);
+        assert_eq!(log(&ui), saved);
+        for (field, text) in [(Field::DnsLogRetention, "48"), (Field::DnsLogMaxSize, "128"), (Field::DnsLogFlushInterval, "10")] {
+            assert_eq!(shown(&ui, field, cx), text, "{field:?}");
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn turning_the_dns_query_log_off_drops_a_rejected_draft(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        ui.show(Page::Network, cx);
+        show_section(&ui, Section::Experimental, cx);
+        replace(&ui, Field::DnsLogMemorySize, "0", cx);
+        ui.press("enter", cx);
+        assert_eq!(shown(&ui, Field::DnsLogMemorySize, cx), "0");
+        click(&ui, "dns-log-enabled", cx);
+        assert_eq!(shown(&ui, Field::DnsLogMemorySize, cx), "1000");
+        assert_eq!(ui.fixture.stored().overrides.dns_query_log.memory_size, 1000);
+    }
+
+    #[gpui_kit::test]
+    async fn a_running_core_locks_the_dns_query_log(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        ui.show(Page::Network, cx);
+        show_section(&ui, Section::Experimental, cx);
+        let before = ui.fixture.stored();
+        ui.run_core(Snapshot::default(), cx);
+        click(&ui, "dns-log-enabled", cx);
+        click(&ui, "dns-log-memory-only", cx);
+        assert_eq!(ui.fixture.stored(), before);
     }
 }

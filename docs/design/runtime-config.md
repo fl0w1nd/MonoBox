@@ -14,6 +14,7 @@ helperd 不直接运行用户的配置，而是运行由 `rewrite::apply`（`cra
 | 系统代理入站 | 追加一个 `mixed` 入站，监听 `127.0.0.1`（允许局域网时 `0.0.0.0`）与覆写的端口；系统代理指向它 |
 | 其余入站 | 删除 `set_system_proxy` |
 | tun 入站 | 见[tun 入站](#tun-入站) |
+| `experimental.dns_query_log` | 整体替换为 GUI 的覆写，配置中的值不生效；不写入 `path`，磁盘记录属于核心运行数据，固定在核心工作目录的 `dns_query_log/`；`experimental` 的其余字段保留 |
 | `log.output`、`log.timestamp` | 删除；核心日志写 stderr，由 helperd 读取，每行带距核心创建的秒数，与核心 API 的日志行一致 |
 
 ## tun 入站

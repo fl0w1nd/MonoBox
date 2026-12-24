@@ -6,7 +6,7 @@ use super::runtime::api;
 use super::*;
 use crate::profiles::{DnsMode, ProfileId, Profiles, Settings};
 
-const FIELDS: [&str; 14] = [
+const FIELDS: [&str; 20] = [
     "/auto_run",
     "/overrides/proxy_port",
     "/overrides/allow_lan",
@@ -21,6 +21,12 @@ const FIELDS: [&str; 14] = [
     "/overrides/tun/exclude_apns",
     "/overrides/tun/strict_route",
     "/overrides/tun/dns_mode",
+    "/overrides/dns_query_log/enabled",
+    "/overrides/dns_query_log/memory_only",
+    "/overrides/dns_query_log/memory_size",
+    "/overrides/dns_query_log/retention_hours",
+    "/overrides/dns_query_log/max_size_mib",
+    "/overrides/dns_query_log/flush_interval_seconds",
 ];
 
 fn edited() -> Value {
@@ -35,6 +41,10 @@ fn edited() -> Value {
             "tun": {
                 "address": ["10.0.0.1/30"], "route_exclude_address": ["192.168.0.0/16", "fd00::/8"], "exclude_apns": true, "strict_route": false,
                 "dns_mode": "native",
+            },
+            "dns_query_log": {
+                "enabled": false, "memory_only": false, "memory_size": 100000, "retention_hours": 8760, "max_size_mib": 1,
+                "flush_interval_seconds": 1,
             },
         },
     })
@@ -114,26 +124,30 @@ async fn one_invalid_field_refuses_the_whole_edit() {
     let before = gui.lock().unwrap().state();
 
     let mut refused = vec![value!({}), value!(null), value!([]), value!([true]), value!("x"), value!({ "overrides": {} }), value!({ "auto_run": false, "overrides": {} })];
-    for nested in ["api", "tun"] {
+    for nested in ["api", "tun", "dns_query_log"] {
         refused.push(value!({ "overrides": { nested: {} } }));
         refused.push(value!({ "auto_run": false, "overrides": { "proxy_port": 1080, nested: {} } }));
     }
-    let mut invalid: Vec<(&str, Value)> = vec![("/overrides", value!([])), ("/overrides/api", value!([1])), ("/overrides/tun", value!("x"))];
-    invalid.extend(["/overrides", "/overrides/api", "/overrides/tun"].map(|field| (field, Value::Null)));
+    let mut invalid: Vec<(&str, Value)> = vec![("/overrides", value!([])), ("/overrides/api", value!([1])), ("/overrides/tun", value!("x")), ("/overrides/dns_query_log", value!(true))];
+    invalid.extend(["/overrides", "/overrides/api", "/overrides/tun", "/overrides/dns_query_log"].map(|field| (field, Value::Null)));
     invalid.extend(FIELDS.into_iter().filter(|field| *field != "/overrides/tun/dns_mode").map(|field| (field, Value::Null)));
     invalid.extend(FIELDS.map(|field| (field, value!({ "x": 1 }))));
     invalid.extend(
         [
             "/system_proxy", "/tun", "/agent", "/agent/key", "/github_token", "/selected_profile_id", "/unknown", "/overrides/unknown", "/overrides/secret",
-            "/overrides/api/secret", "/overrides/api/unknown", "/overrides/tun/unknown",
+            "/overrides/api/secret", "/overrides/api/unknown", "/overrides/tun/unknown", "/overrides/dns_query_log/path",
         ]
         .map(|field| (field, value!(true))),
     );
-    for field in ["/auto_run", "/overrides/allow_lan", "/overrides/api/allow_lan", "/overrides/api/web_dashboard", "/overrides/tun/exclude_apns", "/overrides/tun/strict_route"] {
+    for field in ["/auto_run", "/overrides/allow_lan", "/overrides/api/allow_lan", "/overrides/api/web_dashboard", "/overrides/tun/exclude_apns", "/overrides/tun/strict_route", "/overrides/dns_query_log/enabled", "/overrides/dns_query_log/memory_only"] {
         invalid.extend([value!("true"), value!(1)].map(|value| (field, value)));
     }
     for field in ["/overrides/proxy_port", "/overrides/api/port"] {
         invalid.extend([value!(0), value!(-1), value!(65536), value!(80.5), value!("7891")].map(|value| (field, value)));
+    }
+    for (field, above) in [("memory_size", 100_001_u64), ("retention_hours", 8761), ("max_size_mib", 1 << 32), ("flush_interval_seconds", 1 << 32)] {
+        let field = FIELDS.into_iter().find(|name| name.ends_with(field)).unwrap();
+        invalid.extend([value!(0), value!(-1), value!(above), value!(1.5), value!("24h")].map(|value| (field, value)));
     }
     for origins in [value!("*"), value!([""]), value!(["  "]), value!(["https://a.example", ""]), value!(["https://a.example,https://b.example"]), value!([1])] {
         invalid.push(("/overrides/api/allow_origin", origins));

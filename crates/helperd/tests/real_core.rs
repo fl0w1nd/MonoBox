@@ -191,6 +191,83 @@ async fn api_settings_go_over_the_profiles_api_service() {
     handle.stop_core().await.unwrap();
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_dns_query_log_follows_the_overrides_and_not_the_profile() {
+    use core_client::proto::{DnsQueryRequest, DnsQueryLogRequest};
+    use singbox_config::DnsQueryLogOverrides;
+
+    const MIB: i64 = 1024 * 1024;
+    let Some(binary) = binary() else {
+        eprintln!("skipped: no sing-box binary in .cache/bin/ or SING_BOX_BIN");
+        return;
+    };
+    let (dir, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let work_dir = dir.path().to_owned();
+    let handle = Supervisor::spawn(SingBox { binary, work_dir: work_dir.clone() }, Downs::default(), Policy::default(), dir.path().join("core"));
+    let _session = handle.open_gui_session();
+    let profile = |dns_query_log: &serde_json::Value| {
+        json!({
+            "dns": {"servers": [{"type": "hosts", "tag": "hosts", "predefined": {"monobox.test": "192.0.2.1"}}]},
+            "outbounds": [{"type": "direct", "tag": "out"}],
+            "experimental": {"dns_query_log": dns_query_log}
+        })
+        .to_string()
+    };
+    let (absent, present) = (elsewhere.path().join("absent"), elsewhere.path().join("present"));
+    std::fs::create_dir(&present).unwrap();
+    std::fs::write(present.join("1.jsonl"), "kept").unwrap();
+    let persisting = |path: &std::path::Path| json!({"enabled": true, "path": path, "retention": "1h", "max_size": "1MB", "flush_interval": "1s"});
+    let on_disk = DnsQueryLogOverrides { memory_only: false, retention_hours: 48, max_size_mib: 128, flush_interval_seconds: 1, ..Default::default() };
+    let off = DnsQueryLogOverrides { enabled: false, ..on_disk.clone() };
+    let cases = [
+        (persisting(&absent), off.clone()),
+        (persisting(&absent), DnsQueryLogOverrides::default()),
+        (persisting(&absent), on_disk.clone()),
+        (persisting(&present), on_disk.clone()),
+        (persisting("elsewhere".as_ref()), on_disk.clone()),
+        (json!({"enabled": false, "path": absent}), on_disk.clone()),
+        (json!({"enabled": true, "memory_only": true, "memory_size": 7}), on_disk),
+        (json!({"enabled": true}), off),
+        (persisting(&present), DnsQueryLogOverrides::default()),
+    ];
+    let folder = work_dir.join("dns_query_log");
+    let records = || -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let Ok(files) = std::fs::read_dir(&folder) else { return Default::default() };
+        files.map(|file| file.unwrap().path()).map(|path| (path.clone(), std::fs::read(path).unwrap())).collect()
+    };
+    let size = || records().values().map(Vec::len).sum::<usize>();
+    for (original, dns_query_log) in cases {
+        let persistent = dns_query_log.enabled && !dns_query_log.memory_only;
+        let before = (records(), size());
+        let overrides = Overrides { dns_query_log: dns_query_log.clone(), ..prefer(free_port(), free_port()) };
+        let status = start(&handle, on(profile(&original), overrides)).await;
+        assert_eq!(status.state, CoreState::Running, "{original} {status:?}");
+        let endpoint = status.running.as_ref().unwrap().endpoint.clone();
+        let (_, mut client) = core_client::connect_services(endpoint.port, &endpoint.secret, Duration::from_secs(1)).await.unwrap();
+        let log = client.get_dns_query_log_status(()).await.unwrap().into_inner();
+        assert_eq!((log.enabled, log.persistent), (dns_query_log.enabled, persistent), "{original} {log:?}");
+
+        let answer = client.query_dns(DnsQueryRequest { domain: "monobox.test".into(), query_type: "A".into() }).await.unwrap().into_inner();
+        assert!(answer.answers.iter().any(|a| a.contains("192.0.2.1")), "{answer:?}");
+        if dns_query_log.enabled {
+            let page = client.query_dns_query_log(DnsQueryLogRequest { search: "monobox.test".into(), ..Default::default() }).await.unwrap().into_inner();
+            assert!(!page.entries.is_empty(), "{original}");
+        }
+        handle.stop_core().await.unwrap();
+        if persistent {
+            assert_eq!(work_dir.join(&log.path), folder);
+            assert_eq!((log.retention, log.max_size), (48 * 3600, 128 * MIB));
+            assert!(size() > before.1, "{original}");
+        } else {
+            assert_eq!(records(), before.0, "{original}");
+        }
+    }
+    assert!(!absent.exists() && !work_dir.join("elsewhere").exists());
+    assert_eq!(std::fs::read_dir(&present).unwrap().count(), 1);
+    assert_eq!(std::fs::read(present.join("1.jsonl")).unwrap(), b"kept");
+}
+
 #[tokio::test]
 async fn tun_runtime_config_passes_check() {
     use lifecycle::supervisor::CoreLauncher;

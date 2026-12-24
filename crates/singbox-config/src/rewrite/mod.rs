@@ -1,4 +1,5 @@
 mod api;
+mod dns_query_log;
 mod inbounds;
 mod log;
 mod route;
@@ -42,7 +43,7 @@ pub struct Output {
 type Rule = fn(&mut Config, &Context, &mut Report);
 
 // With preserve_order enabled, serde_json's Map::remove swaps in the last entry.
-const RULES: [Rule; 5] = [api::apply, inbounds::apply, tun::apply, route::apply, log::apply];
+const RULES: [Rule; 6] = [api::apply, inbounds::apply, tun::apply, route::apply, log::apply, dns_query_log::apply];
 
 pub fn apply(mut config: Config, ctx: &Context) -> Output {
     let mut report = Report::default();
@@ -62,6 +63,7 @@ pub enum Rewrite {
     DisabledSetSystemProxy { inbound: usize },
     RemovedLogOutput,
     RemovedLogTimestamp,
+    ReplacedDnsQueryLog(Value),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +123,7 @@ impl std::fmt::Display for Rewrite {
             Self::DisabledSetSystemProxy { inbound } => write!(f, "remove /inbounds/{inbound}/set_system_proxy"),
             Self::RemovedLogOutput => write!(f, "remove /log/output"),
             Self::RemovedLogTimestamp => write!(f, "remove /log/timestamp"),
+            Self::ReplacedDnsQueryLog(options) => write!(f, "replace /experimental/dns_query_log {options}"),
         }
     }
 }
@@ -192,6 +195,7 @@ mod tests {
                 "inbounds": [{"type": "mixed", "tag": "system-proxy", "listen": "127.0.0.1", "listen_port": 7890}],
                 "services": [{"type": "api", "tag": "monobox-api", "listen": "127.0.0.1", "listen_port": 9090, "secret": "s3cret"}],
                 "outbounds": [{"type": "direct"}],
+                "experimental": {"dns_query_log": {"enabled": true, "memory_only": true, "memory_size": 1000}},
             })
         );
         assert!(rewrites.is_empty());
@@ -213,8 +217,9 @@ mod tests {
         });
         let (out, rewrites) = rewrite(&profile.to_string());
         assert!(rewrites.is_empty());
-        for key in ["dns", "route", "outbounds", "experimental"] {
+        for key in ["dns", "route", "outbounds"] {
             assert_eq!(out[key], profile[key], "{key}");
         }
+        assert_eq!(out["experimental"]["cache_file"], profile["experimental"]["cache_file"]);
     }
 }

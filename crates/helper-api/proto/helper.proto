@@ -49,6 +49,16 @@ message Overrides {
   TunOverrides tun = 8;
   bool api_web_dashboard = 9;
   string api_web_dashboard_url = 10;
+  DnsQueryLogOverrides dns_query_log = 11;
+}
+
+message DnsQueryLogOverrides {
+  bool enabled = 1;
+  bool memory_only = 2;
+  uint32 memory_size = 3;
+  uint32 retention_hours = 4;
+  uint32 max_size_mib = 5;
+  uint32 flush_interval_seconds = 6;
 }
 
 message TunOverrides {

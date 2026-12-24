@@ -367,6 +367,8 @@ mod tests {
             json!({ "tun": { "exclude_apns": true } }),
             json!({ "tun": { "strict_route": false } }),
             json!({ "tun": { "dns_mode": "native" } }),
+            json!({ "dns_query_log": { "enabled": false } }),
+            json!({ "dns_query_log": { "memory_size": 500 } }),
         ]
     }
 

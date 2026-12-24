@@ -235,6 +235,7 @@ curl -H "Authorization: Bearer $KEY" "$BASE/logs?after=4294967420"
 | `tun` 入站，虚拟网卡关闭时 | 全部删除 |
 | `tun` 入站，虚拟网卡开启时 | 保留第一个，没有则追加一个。`auto_route` 为 `true`；`address`、`strict_route` 以覆写为准；`dns_mode` 在覆写有值时以覆写为准；`route_exclude_address` 追加覆写的网段；删除 `interface_name`、`dns_address` |
 | `route.auto_detect_interface` | 虚拟网卡开启且没有设置 `default_interface` 时为 `true` |
+| `experimental.dns_query_log` | 整体替换为覆写，配置中的值（包括 `path`）不生效；磁盘记录固定存放在核心工作目录的 `dns_query_log`。`experimental` 的其余字段不变 |
 | `log.output`、`log.timestamp` | 删除 |
 
 核心运行时，修改选中的配置、切换配置、修改覆写或切换虚拟网卡，核心会以新的配置重新启动，`invocation_id` 随之改变。绕过 MonoBox 直接修改磁盘文件不会触发重启。
@@ -462,7 +463,8 @@ curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{ "
     "proxy_port": 7890,
     "allow_lan": false,
     "api": { "port": 9090, "allow_lan": false, "allow_origin": [], "allow_private_network": false, "web_dashboard": false, "web_dashboard_url": "" },
-    "tun": { "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"], "route_exclude_address": [], "exclude_apns": false, "strict_route": true, "dns_mode": null }
+    "tun": { "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"], "route_exclude_address": [], "exclude_apns": false, "strict_route": true, "dns_mode": null },
+    "dns_query_log": { "enabled": true, "memory_only": true, "memory_size": 1000, "retention_hours": 24, "max_size_mib": 64, "flush_interval_seconds": 30 }
   }
 }
 ```
@@ -511,6 +513,12 @@ curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -X PATC
 | `tun.exclude_apns` | 排除 `17.0.0.0/8`。两个平台都生效，只在 macOS 的 MonoBox 界面中显示 |
 | `tun.strict_route` | 严格路由。在 Windows 上生效，在 macOS 上可以保存但没有作用；只在 Windows 的 MonoBox 界面中显示 |
 | `tun.dns_mode` | `disabled`、`native`、`hijack` 覆盖配置中的值；`null` 取消覆写，使用配置中的值 |
+| `dns_query_log.enabled` | 核心记录 DNS 查询。`false` 时其余 `dns_query_log` 字段只保存，不生效 |
+| `dns_query_log.memory_only` | 记录只保存在内存。`true` 时 `retention_hours`、`max_size_mib`、`flush_interval_seconds` 只保存，不生效 |
+| `dns_query_log.memory_size` | 内存中的记录数量，`1`–`100000` |
+| `dns_query_log.retention_hours` | 记录的保留时间，单位小时，`1`–`8760` |
+| `dns_query_log.max_size_mib` | 存储容量上限，单位 MiB，`1`–`4294967295` |
+| `dns_query_log.flush_interval_seconds` | 写入间隔，单位秒，`1`–`4294967295` |
 
 运行限制与 MonoBox 界面相同，按值是否实际改变判断：
 
@@ -518,6 +526,7 @@ curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -X PATC
 - `core.state` 为 `running` 时，覆写中只能修改本地代理的 `allow_lan`，保存后核心重新启动。
 - 核心启动或运行期间，请求中有其他覆写实际改变时返回 `409`，全部不生效。需要先[停止核心](#控制核心)，修改后再启动。
 - 核心停止或 Helper 未连接时只保存，下次启动时使用。
+- 关闭 DNS 查询日志或改为只保存在内存时，已写入磁盘的记录不会删除。
 
 修改覆写的步骤：
 

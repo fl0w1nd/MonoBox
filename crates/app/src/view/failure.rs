@@ -4,8 +4,9 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, div, px};
 use helper_api::proto::{self, CoreState};
 
-use super::{MainView, Page};
+use super::MainView;
 use super::details::{self, Details};
+use super::network::Section;
 use super::widgets::{action_button, card_shadow, quiet_button};
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -56,7 +57,7 @@ pub fn banner(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<Main
             .when(ports.is_some(), |el| {
                 el.child(action_button("core-failure-settings", cx).label("前往设置").on_click(cx.listener(|this, _, window, cx| {
                     this.model.update(cx, |m, cx| m.stop(cx));
-                    this.show_page(Page::Network, window, cx);
+                    this.show_network(Section::Basic, window, cx);
                 })))
             })
             .child(

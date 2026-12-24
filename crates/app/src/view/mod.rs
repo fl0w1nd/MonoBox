@@ -233,6 +233,7 @@ pub struct MainView {
     tools: Entity<ToolsView>,
     tailscale: Entity<TailscaleView>,
     network_inputs: network::Inputs,
+    network_section: network::Section,
     about: about::About,
     preview: Entity<PreviewView>,
     profile_preview: Entity<PreviewView>,
@@ -327,7 +328,7 @@ impl MainView {
         let profile_preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Profiles, cx));
         Self {
             message_toast: None, settings_toast: None,
-            model, page: Page::Overview, top_by: TopBy::Host, connections, logs, proxies, tools, tailscale, network_inputs, about, preview, profile_preview,
+            model, page: Page::Overview, top_by: TopBy::Host, connections, logs, proxies, tools, tailscale, network_inputs, network_section: network::Section::Basic, about, preview, profile_preview,
             groups_scroll: ScrollHandle::new(), provider: None, lan_address: None,
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             blank_focus: cx.focus_handle(), page_focus: cx.focus_handle(), nav_focus: Default::default(), mode_focus: Default::default(), profile_rows: Default::default(),
@@ -352,6 +353,16 @@ impl MainView {
         self.page = page;
         self.tailscale.update(cx, |view, cx| view.set_shown(page == Page::Tailscale, cx));
         cx.notify();
+    }
+
+    pub(crate) fn show_network(&mut self, section: network::Section, window: &mut Window, cx: &mut Context<Self>) {
+        if self.network_section != section {
+            self.network_inputs.leave(&self.model, window, cx);
+            self.network_section = section;
+            self.page_scroll[Page::Network as usize].set_offset(Default::default());
+            cx.notify();
+        }
+        self.show_page(Page::Network, window, cx);
     }
 
     fn follow_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -794,8 +805,8 @@ impl MainView {
                         .child(widgets::action_button("web-dashboard-settings", cx).label("查看设置").on_click(move |_, window, cx| {
                             window.close_dialog(cx);
                             let _ = view.update(cx, |this, cx| {
+                                this.show_network(network::Section::Basic, window, cx);
                                 this.page_scroll[Page::Network as usize].scroll_to_bottom();
-                                this.show_page(Page::Network, window, cx);
                             });
                         }))
                         .child(widgets::primary_button("web-dashboard-open").label("确定").on_click(move |_, window, cx| {
@@ -981,7 +992,12 @@ impl Render for MainView {
                     scrolling(page, content)
                 }
             }
-            Page::Network => scrolling(page, network::network(&self.model, m, &self.network_inputs, theme, cx)),
+            Page::Network => v_flex()
+                .size_full()
+                .gap_4()
+                .child(network::sections(self.network_section, cx))
+                .child(div().flex_1().min_h_0().child(scrolling(page, network::network(self.network_section, &self.model, m, &self.network_inputs, theme, cx))))
+                .into_any_element(),
             Page::Core => scrolling(page, core::core(&self.model, m, theme, cx)),
             Page::System => scrolling(page, system::system(&self.model, m, theme, cx)),
             Page::About => scrolling(page, about::about(&self.model, m, &self.about, theme, cx)),
