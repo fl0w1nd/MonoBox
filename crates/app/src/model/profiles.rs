@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use app_state::agent::Key;
-use app_state::{Error, format, paths, remote};
+use app_state::agent::{Applied, Key};
+use app_state::{Error, ErrorKind, format, paths, profiles, remote};
 use helper_api::proto::CoreState;
 use app_state::profiles::{Checked, DEFAULT_ID, Profile, ProfileId, ReorderPosition, Remote, Settings, Source};
 use gpui_kit::{ClipboardItem, Context, PathPromptOptions, Task};
@@ -21,6 +21,10 @@ impl Model {
 
     pub fn profile(&self, id: ProfileId) -> Option<&Profile> {
         self.list.iter().find(|p| p.id == id)
+    }
+
+    pub(super) fn listed(&self, id: ProfileId) -> Result<&Profile, Error> {
+        self.profile(id).ok_or_else(|| profiles::Error::NotFound(id).into())
     }
 
     pub fn selected_profile_id(&self) -> ProfileId {
@@ -44,32 +48,29 @@ impl Model {
     }
 
     pub(super) fn update_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) -> bool {
-        if let Some(error) = self.settings_error.clone() {
-            let mut changed = self.settings.clone();
-            change(&mut changed);
-            if changed != self.settings {
-                self.show_error("保存设置", error, cx);
-            }
-            return false;
-        }
-        match self.profiles.update_settings(&self.settings, change) {
-            Ok(Some(settings)) => {
-                let runs = settings.selected_profile_id != self.settings.selected_profile_id || settings.overrides != self.settings.overrides;
-                self.settings = settings;
-                self.agent.apply(&self.settings.agent);
-                self.follow_system_proxy_switch();
-                if runs {
-                    self.restart_core(cx);
-                }
-                cx.notify();
-                true
-            }
-            Ok(None) => false,
+        match self.change_settings(change, cx) {
+            Ok(applied) => applied.changed,
             Err(error) => {
                 self.show_error("保存设置", error, cx);
                 false
             }
         }
+    }
+
+    fn change_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) -> Result<Applied, Error> {
+        if let Some(error) = &self.settings_error {
+            let mut changed = self.settings.clone();
+            change(&mut changed);
+            return if changed == self.settings { Ok(Applied::default()) } else { Err(error.clone()) };
+        }
+        let Some(settings) = self.profiles.update_settings(&self.settings, change)? else { return Ok(Applied::default()) };
+        let runs = settings.selected_profile_id != self.settings.selected_profile_id || settings.overrides != self.settings.overrides;
+        self.settings = settings;
+        self.agent.apply(&self.settings.agent);
+        self.follow_system_proxy_switch();
+        let restart_requested = runs && self.restart_core(cx);
+        cx.notify();
+        Ok(Applied { changed: true, restart_requested })
     }
 
     pub(super) fn follow_system_proxy_switch(&self) {
@@ -116,9 +117,19 @@ impl Model {
     }
 
     pub fn switch_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) {
-        if self.update_settings(|s| s.selected_profile_id = Some(id), cx) {
-            self.refresh_preview(cx);
+        if let Err(error) = self.select_profile(id, cx) {
+            self.show_error("保存设置", error, cx);
         }
+    }
+
+    pub(super) fn select_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) -> Result<Applied, Error> {
+        self.listed(id)?;
+        if id == self.selected_profile_id() {
+            return Ok(Applied::default());
+        }
+        let applied = self.change_settings(|s| s.selected_profile_id = Some(id), cx)?;
+        self.refresh_preview(cx);
+        Ok(applied)
     }
 
     pub fn import(&mut self, cx: &mut Context<Self>) {
@@ -261,17 +272,19 @@ impl Model {
         Ok(())
     }
 
-    fn content_changed(&mut self, id: ProfileId, changed: bool, cx: &mut Context<Self>) {
-        if changed && id == self.selected_profile_id() {
-            self.restart_core(cx);
-        }
+    fn content_changed(&mut self, id: ProfileId, changed: bool, cx: &mut Context<Self>) -> Applied {
+        let restart_requested = changed && id == self.selected_profile_id() && self.restart_core(cx);
+        Applied { changed, restart_requested }
     }
 
     pub fn read_profile(&self, id: ProfileId) -> Result<String, Error> {
         self.profiles.read(id).map_err(Error::from)
     }
 
-    pub fn save_content(&mut self, id: ProfileId, content: String, cx: &mut Context<Self>) -> Task<Result<(), Error>> {
+    pub fn save_content(&mut self, id: ProfileId, content: String, cx: &mut Context<Self>) -> Task<Result<Applied, Error>> {
+        if let Err(error) = self.profiles.ensure_local(id) {
+            return Task::ready(Err(error.into()));
+        }
         let check = self.checker.clone();
         cx.spawn(async move |this, cx| {
             let content = check.content(content).await?;
@@ -279,10 +292,9 @@ impl Model {
                 let result = m.profiles.write(id, &content).map_err(Error::from);
                 m.reload(cx);
                 cx.notify();
-                let changed = result?;
-                m.content_changed(id, changed, cx);
+                let applied = m.content_changed(id, result?, cx);
                 m.probe_providers(id, cx);
-                Ok(())
+                Ok(applied)
             })
             .map_err(|e| Error::other(e.to_string()))?
         })
@@ -412,13 +424,9 @@ impl Model {
         .detach();
     }
 
-    pub fn duplicate(&mut self, id: ProfileId, cx: &mut Context<Self>) {
-        match self.profiles.duplicate(id) {
-            Ok(copy) => self.probe_providers(copy, cx),
-            Err(error) => self.fail("复制为新配置", error),
-        }
-        self.reload(cx);
-        cx.notify();
+    pub fn duplicate(&mut self, id: ProfileId, cx: &mut Context<Self>) -> Result<ProfileId, Error> {
+        let result = self.profiles.duplicate(id).map_err(Error::from);
+        self.created(result, cx)
     }
 
     pub fn reorder_profile(&mut self, id: ProfileId, place: ReorderPosition, cx: &mut Context<Self>) {
@@ -429,15 +437,14 @@ impl Model {
         cx.notify();
     }
 
-    pub fn remove(&mut self, id: ProfileId, cx: &mut Context<Self>) {
+    pub fn remove(&mut self, id: ProfileId, cx: &mut Context<Self>) -> Result<(), Error> {
         if self.in_use(id) {
-            return;
+            return Err(ErrorKind::ProfileInUse.into());
         }
-        if let Err(error) = self.profiles.remove(id) {
-            self.fail("删除", error);
-        }
+        let result = self.profiles.remove(id);
         self.reload(cx);
         cx.notify();
+        result.map_err(Error::from)
     }
 
     pub fn export(&mut self, id: ProfileId, cx: &mut Context<Self>) {

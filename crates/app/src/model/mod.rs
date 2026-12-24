@@ -3,7 +3,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use app_state::agent::{Agent, Library, LibraryRead, Sources};
+use app_state::agent::{Agent, Sources};
 use app_state::check::Checker;
 use app_state::core::{Connections, Core, Logs, Metrics, Snapshot, Tailscale, Traffic};
 use app_state::events::{Events, Switch};
@@ -204,9 +204,9 @@ impl Model {
         });
         let bundled = Bundled::locate();
         let checker = Checker::new(bundled.clone());
-        let (library, library_reads) = tokio::sync::mpsc::unbounded_channel();
-        let agent = Agent::spawn(runtime, bundled.as_ref().map(Bundled::docs), Sources::new(&helper, &core, library, checker.clone()));
-        serve_library(library_reads, cx);
+        let (requests, agent_requests) = tokio::sync::mpsc::unbounded_channel();
+        let agent = Agent::spawn(runtime, bundled.as_ref().map(Bundled::docs), Sources::new(&helper, &core, requests, checker.clone()));
+        agent::serve(agent_requests, cx);
         mirror(agent.failure(), cx, |m, error, _| {
             if let Some(error) = error {
                 m.fail(agent::START_AGENT, error);
@@ -572,17 +572,6 @@ fn hash(text: &str) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);
     hasher.finish()
-}
-
-fn serve_library(mut reads: tokio::sync::mpsc::UnboundedReceiver<LibraryRead>, cx: &mut Context<Model>) {
-    cx.spawn(async move |this, cx| {
-        while let Some(read) = reads.recv().await {
-            if this.update(cx, |m, _| read(Library { list: &m.list, profiles: &m.profiles, settings: &m.settings })).is_err() {
-                return;
-            }
-        }
-    })
-    .detach();
 }
 
 fn mirror<T: Clone + Send + Sync + 'static>(

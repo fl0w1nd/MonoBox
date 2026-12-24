@@ -1,6 +1,6 @@
 # MonoBox Agent 指南
 
-MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的运行状态、流量、策略组、连接与日志，用户的配置与 MonoBox 的设置，以及随 MonoBox 分发的 sing-box 配置文档与 JSON Schema。
+MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的运行状态、流量、策略组、连接与日志，用户的配置与 MonoBox 的设置，以及随 MonoBox 分发的 sing-box 配置文档与 JSON Schema；用户允许完全控制时，还可以修改配置、切换配置与创建备份。
 
 接手任务时先读取 `GET /snapshot`，了解当前运行情况。
 
@@ -8,7 +8,7 @@ MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的�
 
 - Base URL 形如 `http://127.0.0.1:18421/api/v1`，由用户提供。本文中的路径都相对于 Base URL。
 - 每个请求都携带访问密钥：`Authorization: Bearer <访问密钥>`。
-- 除 `POST /config/check` 外，所有接口都是 `GET`。
+- 读取使用 `GET`，校验使用 `POST /config/check`，修改使用[修改配置](#修改配置)与[备份](#备份)中的接口。
 - 服务由用户在 MonoBox 中开启，MonoBox 退出或重启后关闭。核心未运行时服务同样可用，但[运行数据](#运行数据)的部分接口和[核心使用的配置](#核心使用的配置)返回 `503`。
 
 ```bash
@@ -25,7 +25,9 @@ curl -H "Authorization: Bearer $KEY" "$BASE/info"
 { "access": "read_only", "capabilities": ["info", "docs", "schema", "status", "profiles", "…"] }
 ```
 
-`access` 为 `read_only`（只读）或 `full`（完全控制）。两者的区别只在于是否允许修改与控制：读取接口在两种权限下返回相同的数据。当前版本没有修改与控制的接口。`POST /config/check` 只校验提交的内容，不修改任何数据，两种权限都可以调用。
+`access` 为 `read_only`（只读）或 `full`（完全控制）。两者的区别只在于是否允许修改：读取接口在两种权限下返回相同的数据，修改接口在只读权限下返回 `403`，需要用户在 MonoBox 的 Agent 服务中改为完全控制。`POST /config/check` 只校验提交的内容，不修改任何数据，两种权限都可以调用。用户改变权限后，后续请求立即按新的权限处理，已开始的修改会执行完。
+
+当前版本不能启动或停止核心，不能修改设置与远程配置的订阅，也不能恢复备份。
 
 返回的数据保持原样，不做脱敏。配置包含节点凭据与订阅地址，错误文本与日志可能包含完整的订阅地址，连接记录包含访问过的域名与本机进程路径。这些内容只用于完成用户的任务。
 
@@ -57,6 +59,18 @@ curl -H "Authorization: Bearer $KEY" "$BASE/info"
 | `POST /config/check` | 校验一份配置 |
 | `/settings` | 系统代理与虚拟网卡开关、覆写 |
 | `/system-proxy` | 系统代理的应用状态 |
+
+以下接口需要完全控制权限：
+
+| 接口 | 作用 |
+|---|---|
+| `POST /profiles` | 创建本地配置 |
+| `PATCH /profiles/{id}` | 修改配置名称 |
+| `PUT /profiles/{id}/content` | 保存本地配置的原文 |
+| `POST /profiles/{id}/duplicate` | 复制为本地配置 |
+| `POST /profiles/{id}/select` | 切换到该配置 |
+| `DELETE /profiles/{id}` | 删除配置 |
+| `POST /backups` | 创建备份 |
 
 `/info` 的 `bundled_core_version` 是 MonoBox 随包核心的版本，文档与 Schema 对应这个版本。值为 `null` 表示尚未读取到。
 
@@ -209,7 +223,7 @@ curl -H "Authorization: Bearer $KEY" "$BASE/logs?after=4294967420"
 | `route.auto_detect_interface` | 虚拟网卡开启且没有设置 `default_interface` 时为 `true` |
 | `log.output`、`log.timestamp` | 删除 |
 
-核心运行时，用户在 MonoBox 中修改选中的配置、切换配置、修改覆写或切换虚拟网卡，核心会以新的配置重新启动，`invocation_id` 随之改变。绕过 MonoBox 直接修改磁盘文件不会触发重启。
+核心运行时，修改选中的配置、切换配置、修改覆写或切换虚拟网卡，核心会以新的配置重新启动，`invocation_id` 随之改变。绕过 MonoBox 直接修改磁盘文件不会触发重启。
 
 ### 修改为什么没有生效
 
@@ -293,11 +307,84 @@ curl -H "Authorization: Bearer $KEY" --data-binary @config.json "$BASE/config/ch
 
 - `source` 失败而 `runtime` 通过，表示问题所在的字段会被覆写；MonoBox 保存配置时要求 `source` 通过。`source` 通过而 `runtime` 失败，表示应用覆写后的配置未通过检查，原因可能是配置与覆写冲突，也可能是覆写的参数本身有问题（例如虚拟网卡的地址），具体见 `error`。
 - `runtime` 使用当前的覆写，配置自身的监听端口与代理端口或 API 端口相同时不通过。不检查端口是否被其他程序占用。
-- 校验通过不保证核心能够启动。校验只检查配置能否加载，不监听端口、不创建虚拟网卡、不下载远程资源；实际启动由 Helper 以系统权限在它自己的工作目录中进行，端口占用、文件权限、相对路径与网络都可能不同。启动失败的原因见 `/status` 的 `failure` 与 `/logs/startup`。
+- 校验通过不保证核心能够启动。校验只检查配置能否加载，不监听端口、不创建虚拟网卡、不下载远程资源；实际启动由 Helper 以系统权限在它自己的工作目录中进行，端口占用、文件权限、相对路径与网络都可能不同。部分已废弃的写法也只在启动时报错。启动失败的原因见 `/status` 的 `failure` 与 `/logs/startup`。
 - 核心启动失败后 MonoBox 会关闭系统代理与虚拟网卡两个开关。排查虚拟网卡开启时的失败，使用 `tun=true`。
 - 内容无效时状态码仍为 `200`，结果见 `valid`。随包核心不可用返回 `503`，核心无法执行返回 `500`，此时没有校验结论。内容上限 16 MiB，超出返回 `413`。
 - 使用 `--data-binary` 提交，`-d` 会去掉换行并破坏 `//` 注释。
 - 校验使用随包核心，在临时目录中以当前用户的权限执行，不启动核心，不影响正在运行的核心，核心停止或 Helper 未连接时同样可用。配置中以相对路径引用的本地文件（规则集、证书等）在临时目录中不存在，会报告找不到文件；需要引用本地文件时使用绝对路径。
+
+### 修改配置
+
+先阅读[操作规范](#操作规范)。
+
+| 接口 | 请求体 | 成功时返回 |
+|---|---|---|
+| `POST /profiles` | 可省略，或 `{ "name": "…" }` | `201`，新配置 |
+| `PATCH /profiles/{id}` | `{ "name": "…" }` | `200`，修改后的配置 |
+| `PUT /profiles/{id}/content` | 配置原文 | `200`，`changed` 与 `restart_requested` |
+| `POST /profiles/{id}/duplicate` | 无 | `201`，新配置 |
+| `POST /profiles/{id}/select` | 无 | `200`，`changed` 与 `restart_requested` |
+| `DELETE /profiles/{id}` | 无 | `204` |
+
+返回的配置与 `/profiles/{id}` 的字段相同。JSON 请求体必须是对象，需要 `Content-Type: application/json`，不接受未列出的字段，否则返回 `400`。
+
+- 创建的配置使用 MonoBox 的默认模板，不会自动切换过去。
+- 名称重复时自动追加序号，以返回的 `name` 为准。
+- 复制得到的总是本地配置，与来源不再关联。
+- 内置配置只能读取、复制和切换。远程配置不能保存原文，需要修改时先复制。
+- 正在使用的配置不能删除，返回 `409`。删除不可撤销。核心停止时可以删除选中的配置，此后选中的是内置配置。
+- 保存要求原文通过 `/config/check` 的 `source` 校验，未通过时返回 `422`；随包核心不可用返回 `503`，核心无法执行返回 `500`。这些情况下原文件不变。注释、格式与换行按提交的内容保存，上限 16 MiB。
+
+```bash
+curl -H "Authorization: Bearer $KEY" -X PUT --data-binary @config.json "$BASE/profiles/$ID/content"
+```
+
+```json
+{ "changed": true, "restart_requested": true }
+```
+
+- `changed`：内容或选中的配置是否改变。提交相同的内容、切换到已选中的配置时为 `false`，核心不会重启。
+- `restart_requested`：MonoBox 是否已请求核心以新的配置启动。只有修改选中的配置或切换配置，并且核心正在使用（任一开关开启、Helper 已连接）时为 `true`。它不表示启动成功。
+
+请求返回时核心通常还在启动，结果从 `/status` 读取：
+
+- 修改前记录 `core.invocation_id`。之后它变大且 `core.state` 为 `running` 时启动成功；切换配置时同时确认 `core.profile_id`。
+- `core.state` 为 `failed` 时启动失败，原因见 `failure`。校验未通过或端口不可用时 `invocation_id` 不变，不要只根据它判断。
+- 首次启动可能需要下载规则集等远程资源，耗时取决于网络。
+
+### 操作规范
+
+修改可能中断用户的网络，也可能中断 Agent 自身的网络。
+
+1. 默认先复制，在副本上修改。用户明确要求修改原配置时，按用户的要求修改，并在修改前保留原文。
+2. 保存前用 `/config/check` 校验 `source` 与 `runtime`，并对照配置文档确认改动的含义。
+3. 切换配置或修改正在使用的配置前，告知用户以下风险与恢复方式，并取得同意。用户已经明确授权时，告知后直接执行，无需重复确认。
+   - 已有连接会中断。
+   - 新配置启动失败时，原来的核心也已停止，系统代理与虚拟网卡两个开关会被关闭，网络不再经过 MonoBox。
+   - 恢复方式：在 MonoBox 中选回原配置（告知其名称），再打开之前使用的开关。修改的是原配置时，先恢复保留的原文。
+4. 执行前记录选中配置的 `id`、`/settings` 的 `system_proxy` 与 `tun`，以及 `core.invocation_id`。
+5. 执行后读取 `/status` 确认启动结果，再用 `/connections`、`/logs` 或实际访问确认改动生效。
+6. 启动失败时读取 `failure` 与 `/logs/startup`，把原因告知用户。切回原配置只会改变选择，`restart_requested` 为 `false`：开关已关闭，需要用户在 MonoBox 中重新打开。
+7. 不再需要的副本，在切换到其他配置之后删除。删除用户原有的配置需要用户明确授权。
+
+用户在 MonoBox 的编辑器中打开着同一份配置时，后保存的一方会覆盖先保存的一方。
+
+### 备份
+
+`POST /backups` 把备份保存到用户的下载目录，两个字段都必须提供，至少一个为 `true`：
+
+```bash
+curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{ "settings": true, "profiles": true }' "$BASE/backups"
+```
+
+```json
+{ "path": "/Users/me/Downloads/MonoBox-2026-01-01-120000.zip", "size_bytes": 20480, "settings": true, "profiles": true }
+```
+
+- `settings`：应用选项。`profiles`：全部本地与远程配置，不含内置配置。
+- 不会覆盖已有文件。`path` 是运行 MonoBox 的电脑上的路径。
+- 备份以明文包含配置与设置中的凭据，不要上传或发送。
+- 由用户在 MonoBox 中恢复。
 
 ### 设置
 
@@ -393,8 +480,11 @@ Schema 用于确认字段名、类型与可选值，文档说明字段的含义�
 |---|---|---|
 | 400 | `invalid_request` | 参数缺失或无效 |
 | 401 | `unauthorized` | 访问密钥缺失或无效 |
+| 403 | `forbidden` | 当前为只读权限 |
 | 404 | `not_found` | 接口、文档、策略组、Provider、连接或配置不存在 |
 | 405 | `method_not_allowed` | 不支持的请求方法 |
+| 409 | `conflict` | 内置或远程配置不允许此修改、配置正在使用，或正在恢复备份 |
 | 413 | `too_large` | 提交的内容超出上限 |
-| 500 | `internal` | 读取或执行失败 |
+| 422 | `invalid_config` | 配置未通过校验，没有保存 |
+| 500 | `internal` | 读取、写入或执行失败 |
 | 503 | `unavailable` | 核心未运行、数据尚未就绪，或此版本未随包提供 |

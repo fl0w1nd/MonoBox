@@ -12,8 +12,10 @@ use serde_json::{Value, json};
 use singbox_config::Config;
 use tokio::sync::oneshot;
 
+use super::Request;
 use super::api::{Api, Failure};
 use super::runtime::{Now, Sources, merge, problems, subscription_json};
+use crate::check::Checker;
 use crate::events::Switch;
 use crate::profiles::{DEFAULT_CONFIG, Profile, ProfileId, Profiles, Settings, Source};
 use crate::proxy_switch::SystemProxyStatus;
@@ -29,10 +31,14 @@ pub type LibraryRead = Box<dyn FnOnce(Library<'_>) + Send>;
 
 async fn library<T: Send + 'static>(sources: &Sources, read: impl FnOnce(Library<'_>) -> T + Send + 'static) -> Result<T, Failure> {
     let (tx, rx) = oneshot::channel();
-    let _ = sources.library.send(Box::new(move |library| {
+    let _ = sources.requests.send(Request::Read(Box::new(move |library| {
         let _ = tx.send(read(library));
-    }));
-    rx.await.map_err(|_| Failure::unavailable("the profiles and settings are not available"))
+    })));
+    rx.await.map_err(|_| library_unavailable())
+}
+
+pub(super) fn library_unavailable() -> Failure {
+    Failure::unavailable("the profiles and settings are not available")
 }
 
 pub(super) async fn profiles(State(api): State<Api>) -> Result<Json<Value>, Failure> {
@@ -65,19 +71,25 @@ async fn find<T: Send + 'static>(
     path: Result<Path<String>, PathRejection>,
     read: impl FnOnce(&Library<'_>, &Profile) -> T + Send + 'static,
 ) -> Result<T, Failure> {
+    let id = profile_id(path)?;
+    let found = library(&api.sources, move |library| library.list.iter().find(|profile| profile.id == id).map(|profile| read(&library, profile))).await?;
+    found.ok_or_else(|| no_such_profile(id))
+}
+
+pub(super) fn profile_id(path: Result<Path<String>, PathRejection>) -> Result<ProfileId, Failure> {
     let Path(text) = path?;
-    let found = match text.parse::<ProfileId>() {
-        Ok(id) => library(&api.sources, move |library| library.list.iter().find(|profile| profile.id == id).map(|profile| read(&library, profile))).await?,
-        Err(_) => None,
-    };
-    found.ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, format!("no such profile: {text}")))
+    text.parse().map_err(|_| no_such_profile(text))
+}
+
+fn no_such_profile(id: impl std::fmt::Display) -> Failure {
+    Failure::new(StatusCode::NOT_FOUND, format!("no such profile: {id}"))
 }
 
 fn running_profile_id(now: &Now) -> Option<String> {
     now.running_status().ok().map(|status| status.profile_id.clone())
 }
 
-fn profile_json(profile: &Profile) -> Value {
+pub(super) fn profile_json(profile: &Profile) -> Value {
     let kind = match (&profile.source, profile.builtin) {
         (_, true) => "builtin",
         (Source::Local, false) => "local",
@@ -152,9 +164,7 @@ pub(super) async fn check(
     let Query(CheckQuery { target, tun }) = query?;
     let content: Arc<str> = body?.into();
     let checker = &api.sources.checker;
-    if !checker.has_core() {
-        return Err(Failure::unavailable("the bundled core is not available"));
-    }
+    ensure_core(checker)?;
     let (overrides, switched_on) = library(&api.sources, move |library| {
         let settings = library.settings;
         ((target != Target::Source).then(|| settings.overrides.clone()), settings.tun)
@@ -181,6 +191,10 @@ pub(super) async fn check(
         }
     }
     Ok(Json(body))
+}
+
+pub(super) fn ensure_core(checker: &Checker) -> Result<(), Failure> {
+    if checker.has_core() { Ok(()) } else { Err(Failure::unavailable("the bundled core is not available")) }
 }
 
 fn verdict(result: Result<(), Error>) -> Result<Value, Failure> {

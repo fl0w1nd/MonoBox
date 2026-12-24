@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
 use super::api::{Api, Failure};
-use super::{LibraryRead, records};
+use super::{Request, records};
 use crate::Error;
 use crate::check::Checker;
 use crate::core::groups::{effective_item_delay, group_delay};
@@ -40,12 +40,12 @@ pub struct Sources {
     pub(super) connections: watch::Receiver<Connections>,
     pub(super) logs: watch::Receiver<Logs>,
     pub(super) running_config: Box<dyn Fn() -> RunningConfig + Send + Sync>,
-    pub(super) library: mpsc::UnboundedSender<LibraryRead>,
+    pub(super) requests: mpsc::UnboundedSender<Request>,
     pub(super) checker: Checker,
 }
 
 impl Sources {
-    pub fn new(helper: &Helper, core: &Core, library: mpsc::UnboundedSender<LibraryRead>, checker: Checker) -> Self {
+    pub fn new(helper: &Helper, core: &Core, requests: mpsc::UnboundedSender<Request>, checker: Checker) -> Self {
         let client = helper.client();
         Self {
             connection: helper.connection(),
@@ -58,7 +58,7 @@ impl Sources {
             connections: core.connections(),
             logs: core.logs(),
             running_config: Box::new(move || Box::pin(helper::running_config(client.borrow().clone()))),
-            library,
+            requests,
             checker,
         }
     }

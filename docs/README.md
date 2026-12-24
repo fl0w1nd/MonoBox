@@ -14,7 +14,7 @@
 | [configuration.md](design/configuration.md) | 配置库、写入路径与校验、远程下载、自动更新、备份与恢复 |
 | [macos-helper.md](design/macos-helper.md) | Helper 的标识、launchd 任务、安装与卸载 |
 | [windows-helper.md](design/windows-helper.md) | Windows 上 Helper 的标识、SCM 服务、命名管道、Job Object、安装与卸载 |
-| [agent-service.md](design/agent-service.md) | Agent 服务的监听、认证、权限与数据边界 |
+| [agent-service.md](design/agent-service.md) | Agent 服务的监听、认证、权限、数据边界与写入 |
 | [ui.md](design/ui.md) | 界面的跨页面行为约定 |
 | [distribution.md](design/distribution.md) | 发布资产、更新渠道与清单格式、应用内更新、Windows 安装程序 |
 

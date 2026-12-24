@@ -1,3 +1,4 @@
+mod changes;
 mod config;
 mod runtime;
 
@@ -127,10 +128,26 @@ async fn running() -> (Fixture, u16) {
 
 async fn running_with(feeds: Feeds) -> (Fixture, u16) {
     let fixture = fixture_with(feeds);
-    let port = free_port();
-    fixture.agent.start(preferences(port)).unwrap();
-    connect(port).await;
-    (fixture, port)
+    for _ in 0..20 {
+        let port = free_port();
+        fixture.agent.start(preferences(port)).unwrap();
+        if answers(port).await && fixture.agent.is_on() {
+            return (fixture, port);
+        }
+        fixture.agent.stop();
+    }
+    panic!("the service does not start");
+}
+
+async fn answers(port: u16) -> bool {
+    let request = client().get(format!("http://127.0.0.1:{port}/api/v1/info")).bearer_auth("first");
+    for _ in 0..50 {
+        if request.try_clone().unwrap().send().await.is_ok_and(|response| response.status() == StatusCode::OK) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
 }
 
 async fn next_failure(failure: &mut watch::Receiver<Option<Error>>) -> Error {

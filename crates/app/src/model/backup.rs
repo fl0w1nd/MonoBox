@@ -1,16 +1,16 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use app_state::profiles::backup::{Backup, Contents, Outcome, ProfileChoice, Selection};
+use app_state::profiles::backup::{self, Backup, Contents, Outcome, ProfileChoice, SavedBackup, Selection};
 use app_state::remote::Updates;
-use app_state::{Error, format, paths};
+use app_state::{Error, paths};
 use gpui_kit::{AppContext, Context, Task};
 
 use super::Model;
 
 impl Model {
     pub fn create_backup(&mut self, contents: Contents, cx: &mut Context<Self>) {
-        let name = format!("MonoBox-{}.zip", format::file_stamp(format::now_ms()));
+        let name = format!("{}.zip", backup::file_stem());
         let path = cx.prompt_for_new_path(&paths::downloads(), Some(&name));
         cx.spawn(async move |this, cx| {
             let path = match super::dialog_answer(path, cx).await {
@@ -34,7 +34,12 @@ impl Model {
 
     fn write_backup(&self, path: PathBuf, contents: Contents, cx: &mut Context<Self>) -> Task<Result<(), Error>> {
         let (profiles, core_version) = (self.profiles.clone(), self.agent_core_version());
-        cx.background_spawn(async move { profiles.back_up(&path, contents, env!("CARGO_PKG_VERSION"), core_version) })
+        cx.background_spawn(async move { profiles.back_up(&path, contents, env!("CARGO_PKG_VERSION"), core_version).map(drop) })
+    }
+
+    pub(super) fn back_up_to_downloads(&self, contents: Contents, cx: &mut Context<Self>) -> Task<Result<SavedBackup, Error>> {
+        let (profiles, core_version) = (self.profiles.clone(), self.agent_core_version());
+        cx.background_spawn(async move { profiles.back_up_into(&paths::downloads(), contents, env!("CARGO_PKG_VERSION"), core_version) })
     }
 
     pub fn open_backup(&self, path: PathBuf, cx: &mut Context<Self>) -> Task<Result<Backup, Error>> {

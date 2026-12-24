@@ -133,7 +133,11 @@ pub fn confirm_remove(model: Entity<Model>, id: ProfileId, window: &mut Window, 
             .ok_variant(ButtonVariant::Danger)
             .cancel_text("取消")
             .on_ok(move |_, _, cx| {
-                model.update(cx, |m, cx| m.remove(id, cx));
+                model.update(cx, |m, cx| {
+                    if let Err(error) = m.remove(id, cx) {
+                        m.show_error("删除", error, cx);
+                    }
+                });
                 true
             })
     });
@@ -531,7 +535,7 @@ impl ContentEditor {
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match result {
-                    Ok(()) => window.close_dialog(cx),
+                    Ok(_) => window.close_dialog(cx),
                     Err(error) => show_save_failure(error, window, cx),
                 }
                 cx.notify();

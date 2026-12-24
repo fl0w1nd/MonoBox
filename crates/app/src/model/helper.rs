@@ -206,10 +206,8 @@ impl Model {
         }
     }
 
-    pub(super) fn restart_core(&mut self, cx: &mut Context<Self>) {
-        if self.connected() && self.switched_on() && !self.quitting && !self.auto_run_pending {
-            self.start_core("应用配置", cx);
-        }
+    pub(super) fn restart_core(&mut self, cx: &mut Context<Self>) -> bool {
+        self.connected() && self.switched_on() && !self.quitting && !self.auto_run_pending && self.start_core("应用配置", cx)
     }
 
     pub(super) fn follow_connection(&mut self, follow: super::Follow, cx: &mut Context<Self>) {

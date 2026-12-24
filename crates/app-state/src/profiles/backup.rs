@@ -37,13 +37,33 @@ pub struct Manifest {
     profiles: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedBackup {
+    pub path: PathBuf,
+    pub size_bytes: u64,
+}
+
 #[derive(Deserialize)]
 struct Format {
     format_version: u64,
 }
 
 impl Profiles {
-    pub fn back_up(&self, path: &Path, contents: Contents, app_version: &str, core_version: Option<String>) -> Result<(), Error> {
+    pub fn back_up_into(&self, dir: &Path, contents: Contents, app_version: &str, core_version: Option<String>) -> Result<SavedBackup, Error> {
+        let path = reserve(dir, &file_stem())?;
+        match self.back_up(&path, contents, app_version, core_version) {
+            Ok(size_bytes) => Ok(SavedBackup { path, size_bytes }),
+            Err(error) => {
+                let _ = std::fs::remove_file(&path);
+                Err(error)
+            }
+        }
+    }
+
+    pub fn back_up(&self, path: &Path, contents: Contents, app_version: &str, core_version: Option<String>) -> Result<u64, Error> {
+        if self.restoring {
+            return Err(ErrorKind::Restoring.into());
+        }
         let manifest = Manifest {
             format_version: FORMAT_VERSION,
             created_at: crate::format::now_ms(),
@@ -71,12 +91,28 @@ impl Profiles {
         let tmp = path.with_added_extension("tmp");
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
-        match lifecycle::state_file::write_atomic(path, &archive, &tmp, &options) {
-            Err(lifecycle::state_file::SaveError::Unchanged { path, error }) => {
-                let _ = std::fs::remove_file(&tmp);
-                Err(Error::io(&path, &error))
-            }
-            _ => Ok(()),
+        // Syncing the folder opens it, and for Downloads macOS then asks the user for access.
+        lifecycle::state_file::replace(path, &archive, &tmp, &options).map_err(|error| {
+            let _ = std::fs::remove_file(&tmp);
+            error.into_io()
+        })?;
+        Ok(archive.len() as u64)
+    }
+}
+
+pub fn file_stem() -> String {
+    format!("MonoBox-{}", crate::format::file_stamp(crate::format::now_ms()))
+}
+
+fn reserve(dir: &Path, stem: &str) -> Result<PathBuf, Error> {
+    let mut n = 1;
+    loop {
+        let name = if n == 1 { format!("{stem}.zip") } else { format!("{stem} {n}.zip") };
+        let path = dir.join(name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            Err(error) => return Err(Error::io(&path, &error)),
         }
     }
 }
@@ -607,6 +643,39 @@ mod tests {
         assert!(!path.exists());
         broken.restore(&backup, Selection { settings: true, profiles: None });
         assert_eq!(broken.profiles.settings().unwrap().overrides.proxy_port, 2080);
+    }
+
+    #[test]
+    fn backups_into_a_folder_never_replace_a_file() {
+        let source = Fixture::with(&[(1, "a", Source::Local, A)]);
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = std::thread::scope(|scope| {
+            let saves: Vec<_> = (0..8).map(|_| scope.spawn(|| source.profiles.back_up_into(dir.path(), ALL, "0", None).unwrap())).collect();
+            saves.into_iter().map(|save| save.join().unwrap()).collect()
+        });
+        let distinct: HashSet<_> = paths.iter().map(|saved| &saved.path).collect();
+        assert_eq!((distinct.len(), std::fs::read_dir(dir.path()).unwrap().count()), (8, 8));
+        for SavedBackup { path, size_bytes } in &paths {
+            assert_eq!(std::fs::metadata(path).unwrap().len(), *size_bytes);
+            assert_eq!(source.open(path).contents(), ALL);
+        }
+
+        std::fs::write(dir.path().join("taken.zip"), "kept").unwrap();
+        assert_eq!(reserve(dir.path(), "taken").unwrap(), dir.path().join("taken 2.zip"));
+        assert_eq!(std::fs::read(dir.path().join("taken.zip")).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn a_failed_backup_into_a_folder_leaves_no_file() {
+        let mut source = Fixture::with(&[(1, "a", Source::Local, A)]);
+        let dir = tempfile::tempdir().unwrap();
+        let back_up = |source: &Fixture| source.profiles.back_up_into(dir.path(), ALL, "0", None).unwrap_err();
+        std::fs::remove_file(source.profiles.content_path(ProfileId::test(1))).unwrap();
+        assert_eq!(back_up(&source).kind(), &ErrorKind::FileNotFound);
+        source.profiles.begin_restore();
+        assert_eq!(back_up(&source).kind(), &ErrorKind::Restoring);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert!(source.profiles.back_up_into(&dir.path().join("absent"), ALL, "0", None).is_err());
     }
 
     #[test]

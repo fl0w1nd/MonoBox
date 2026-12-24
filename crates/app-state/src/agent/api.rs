@@ -1,25 +1,25 @@
 use std::sync::Arc;
 
-use axum::extract::rejection::{PathRejection, QueryRejection, StringRejection};
+use axum::extract::rejection::{BytesRejection, JsonRejection, PathRejection, QueryRejection, StringRejection};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::watch;
 
-use super::{BundledCore, Preferences, Sources, config, records, runtime};
+use super::{Access, BundledCore, Preferences, Sources, changes, config, records, runtime};
 use crate::docs::{Docs, Language, Page};
 use crate::{Error, ErrorKind};
 
 pub(super) const PREFIX: &str = "/api/v1";
 const GUIDE: &str = "monobox/agent.md";
-const CAPABILITIES: [&str; 16] = [
+const CAPABILITIES: [&str; 18] = [
     "info", "docs", "schema", "status", "snapshot", "traffic", "outbounds", "groups", "mode", "providers", "connections", "logs", "profiles", "config",
-    "settings", "system_proxy",
+    "settings", "system_proxy", "profiles_write", "backups",
 ];
 pub(super) const DEFAULT_LIMIT: usize = 50;
 
@@ -39,6 +39,16 @@ impl Api {
 
 pub(super) fn router(preferences: watch::Receiver<Option<Preferences>>, listening: watch::Receiver<()>, bundled: Arc<BundledCore>, sources: Arc<Sources>) -> Router {
     let api = Api { preferences, listening, bundled, sources };
+    let content_limit = || DefaultBodyLimit::max(helper_api::MAX_CONFIG_BYTES);
+    let changes = Router::new()
+        .route("/profiles", post(changes::create))
+        .route("/profiles/{id}", patch(changes::rename))
+        .route("/profiles/{id}", delete(changes::remove))
+        .route("/profiles/{id}/content", put(changes::save).layer(content_limit()))
+        .route("/profiles/{id}/duplicate", post(changes::duplicate))
+        .route("/profiles/{id}/select", post(changes::select))
+        .route("/backups", post(changes::back_up))
+        .route_layer(middleware::from_fn_with_state(api.clone(), require_full_access));
     let routes = Router::new()
         .route("/info", get(info))
         .route("/capabilities", get(capabilities))
@@ -65,9 +75,10 @@ pub(super) fn router(preferences: watch::Receiver<Option<Preferences>>, listenin
         .route("/profiles/{id}/content", get(config::content))
         .route("/config/source", get(config::source))
         .route("/config/runtime", get(config::runtime))
-        .route("/config/check", post(config::check).layer(DefaultBodyLimit::max(helper_api::MAX_CONFIG_BYTES)))
+        .route("/config/check", post(config::check).layer(content_limit()))
         .route("/settings", get(config::settings))
-        .route("/system-proxy", get(config::system_proxy));
+        .route("/system-proxy", get(config::system_proxy))
+        .merge(changes);
     Router::new()
         .nest(PREFIX, routes)
         .fallback(async || Failure::new(StatusCode::NOT_FOUND, "no such endpoint"))
@@ -98,9 +109,12 @@ impl Failure {
         match self.status {
             StatusCode::BAD_REQUEST => "invalid_request",
             StatusCode::UNAUTHORIZED => "unauthorized",
+            StatusCode::FORBIDDEN => "forbidden",
             StatusCode::NOT_FOUND => "not_found",
             StatusCode::METHOD_NOT_ALLOWED => "method_not_allowed",
+            StatusCode::CONFLICT => "conflict",
             StatusCode::PAYLOAD_TOO_LARGE => "too_large",
+            StatusCode::UNPROCESSABLE_ENTITY => "invalid_config",
             StatusCode::SERVICE_UNAVAILABLE => "unavailable",
             _ => "internal",
         }
@@ -135,9 +149,30 @@ impl From<StringRejection> for Failure {
     }
 }
 
+impl From<BytesRejection> for Failure {
+    fn from(rejection: BytesRejection) -> Self {
+        Self::new(rejection.status(), rejection.body_text())
+    }
+}
+
+impl From<JsonRejection> for Failure {
+    fn from(rejection: JsonRejection) -> Self {
+        let status = match rejection.status() {
+            StatusCode::PAYLOAD_TOO_LARGE => StatusCode::PAYLOAD_TOO_LARGE,
+            _ => StatusCode::BAD_REQUEST,
+        };
+        Self::new(status, rejection.body_text())
+    }
+}
+
 async fn authorize(State(api): State<Api>, request: Request, next: Next) -> Response {
     let authorized = api.is_listening() && api.preferences.borrow().as_ref().is_some_and(|saved| bearer(request.headers()) == Some(saved.key.expose()));
     if authorized { next.run(request).await } else { Failure::new(StatusCode::UNAUTHORIZED, "missing or invalid access key").into_response() }
+}
+
+async fn require_full_access(State(api): State<Api>, request: Request, next: Next) -> Response {
+    let full = api.preferences.borrow().as_ref().is_some_and(|saved| saved.access == Access::Full);
+    if full { next.run(request).await } else { Failure::new(StatusCode::FORBIDDEN, "full access is required").into_response() }
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {

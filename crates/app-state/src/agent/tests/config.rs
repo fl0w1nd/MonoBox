@@ -4,36 +4,106 @@ use tokio::sync::{RwLockReadGuard, mpsc};
 
 use super::runtime::{api, started, unavailable};
 use super::*;
+use crate::check::Checker;
 use crate::installer::{Bundled, CORE, FILES};
 use crate::profiles::{Checked, DEFAULT_CONFIG, DEFAULT_ID, Profile, ProfileId, Profiles, Remote, Settings, Source};
 use crate::subscription::SubscriptionInfo;
 
+type State = (Vec<(Vec<u8>, std::path::PathBuf)>, Vec<Profile>, Settings);
+
 pub(super) struct Gui {
-    dir: tempfile::TempDir,
-    profiles: Profiles,
+    pub(super) dir: tempfile::TempDir,
+    pub(super) profiles: Profiles,
     list: Vec<Profile>,
     pub(super) settings: Settings,
+    pub(super) running: Option<ProfileId>,
+    pub(super) gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Default for Gui {
     fn default() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(dir.path()).unwrap();
-        Self { list: profiles.list(), dir, profiles, settings: Settings::default() }
+        Self { list: profiles.list(), dir, profiles, settings: Settings::default(), running: None, gate: Arc::default() }
     }
 }
 
 impl Gui {
-    pub(super) fn serve(gui: &Arc<Mutex<Self>>) -> mpsc::UnboundedSender<LibraryRead> {
-        let (library, mut reads) = mpsc::unbounded_channel::<LibraryRead>();
+    pub(super) fn serve(gui: &Arc<Mutex<Self>>, checker: Checker) -> mpsc::UnboundedSender<Request> {
+        let (requests, mut received) = mpsc::unbounded_channel::<Request>();
         let gui = Arc::clone(gui);
         tokio::spawn(async move {
-            while let Some(read) = reads.recv().await {
-                let gui = gui.lock().unwrap();
-                read(Library { list: &gui.list, profiles: &gui.profiles, settings: &gui.settings });
+            while let Some(request) = received.recv().await {
+                match request {
+                    Request::Read(read) => {
+                        let gui = gui.lock().unwrap();
+                        read(Library { list: &gui.list, profiles: &gui.profiles, settings: &gui.settings });
+                    }
+                    Request::Save { id, content, reply } => {
+                        let saved = match checker.clone().content(content).await {
+                            Ok(content) => gui.lock().unwrap().save(id, &content),
+                            Err(error) => Err(error),
+                        };
+                        let _ = reply.send(saved);
+                    }
+                    change => {
+                        let gate = Arc::clone(&gui.lock().unwrap().gate);
+                        let _open = gate.lock().await;
+                        gui.lock().unwrap().answer(change);
+                    }
+                }
             }
         });
-        library
+        requests
+    }
+
+    fn save(&mut self, id: ProfileId, content: &Checked) -> Result<Applied, Error> {
+        let changed = self.change(|profiles| profiles.write(id, content))?;
+        Ok(Applied { changed, restart_requested: changed && self.running == Some(id) })
+    }
+
+    fn answer(&mut self, request: Request) {
+        let found = |gui: &Self, id| gui.profiles.get(id).unwrap();
+        match request {
+            Request::Create { name, reply } => {
+                let name = if name.is_empty() { "新配置" } else { &name };
+                let created = self.change(|profiles| profiles.create(name, Source::Local, &checked(DEFAULT_CONFIG)));
+                let _ = reply.send(created.map(|id| found(self, id)).map_err(Error::from));
+            }
+            Request::Rename { id, name, reply } => {
+                let renamed = self.change(|profiles| profiles.edit(id, &name, Source::Local, None));
+                let _ = reply.send(renamed.map(|_| found(self, id)).map_err(Error::from));
+            }
+            Request::Duplicate { id, reply } => {
+                let copy = self.change(|profiles| profiles.duplicate(id));
+                let _ = reply.send(copy.map(|id| found(self, id)).map_err(Error::from));
+            }
+            Request::Select { id, reply } => {
+                let result = match self.profiles.get(id) {
+                    Some(_) => {
+                        let changed = self.settings.selected_profile_id.replace(id) != Some(id);
+                        Ok(Applied { changed, restart_requested: changed && self.running.is_some() })
+                    }
+                    None => Err(ErrorKind::ProfileNotFound.into()),
+                };
+                let _ = reply.send(result);
+            }
+            Request::Remove { id, reply } => {
+                let result = if self.running == Some(id) { Err(ErrorKind::ProfileInUse.into()) } else { self.change(|profiles| profiles.remove(id)).map_err(Error::from) };
+                let _ = reply.send(result);
+            }
+            Request::BackUp { contents, reply } => {
+                let _ = reply.send(self.profiles.back_up_into(self.dir.path(), contents, "0", None));
+            }
+            Request::Read(_) | Request::Save { .. } => unreachable!(),
+        }
+    }
+
+    pub(super) fn state(&self) -> State {
+        let paths = [self.dir.path().to_owned(), self.dir.path().join("profiles")].into_iter().flat_map(|dir| std::fs::read_dir(dir).unwrap()).map(|entry| entry.unwrap().path());
+        let mut files: Vec<_> = paths.filter(|path| path.is_file()).map(|path| (std::fs::read(&path).unwrap(), path)).collect();
+        files.sort();
+        (files, self.profiles.list(), self.settings.clone())
     }
 
     fn change<T>(&mut self, change: impl FnOnce(&mut Profiles) -> T) -> T {
@@ -42,7 +112,7 @@ impl Gui {
         result
     }
 
-    fn create(&mut self, name: &str, source: Source, content: &str) -> ProfileId {
+    pub(super) fn create(&mut self, name: &str, source: Source, content: &str) -> ProfileId {
         self.change(|profiles| profiles.create(name, source, &checked(content)).unwrap())
     }
 }
@@ -51,7 +121,7 @@ fn checked(content: &str) -> Checked {
     Checked::new(content.into()).unwrap()
 }
 
-fn shipped(core: impl FnOnce(&std::path::Path)) -> (tempfile::TempDir, Bundled) {
+pub(super) fn shipped(core: impl FnOnce(&std::path::Path)) -> (tempfile::TempDir, Bundled) {
     let dir = tempfile::tempdir().unwrap();
     for file in FILES {
         std::fs::write(dir.path().join(file), "").unwrap();
@@ -61,14 +131,14 @@ fn shipped(core: impl FnOnce(&std::path::Path)) -> (tempfile::TempDir, Bundled) 
     (dir, bundled)
 }
 
-struct Checking {
-    fixture: Fixture,
-    port: u16,
+pub(super) struct Checking {
+    pub(super) fixture: Fixture,
+    pub(super) port: u16,
     _core: tempfile::TempDir,
     _starts_core: RwLockReadGuard<'static, ()>,
 }
 
-async fn with_checks() -> Option<Checking> {
+pub(super) async fn with_checks() -> Option<Checking> {
     let path = std::env::var_os("SING_BOX_BIN")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.cache/bin/sing-box"));
@@ -100,7 +170,7 @@ impl Checking {
     }
 }
 
-const COMMENTED: &str = "// 中文注释\n{\n\t\"outbounds\": [ { \"type\": \"direct\" } ] /* trailing */\r\n}\n\n";
+pub(super) const COMMENTED: &str = "// 中文注释\n{\n\t\"outbounds\": [ { \"type\": \"direct\" } ] /* trailing */\r\n}\n\n";
 
 #[tokio::test]
 async fn profiles_follow_what_the_user_does_in_the_app() {
@@ -318,15 +388,9 @@ async fn a_check_changes_neither_the_profiles_nor_the_settings() {
     let Some(checking) = with_checks().await else { return };
     let gui = &checking.fixture.feeds.gui;
     gui.lock().unwrap().create("local", Source::Local, "{}");
-    let state = || {
-        let gui = gui.lock().unwrap();
-        let mut files: Vec<_> = std::fs::read_dir(gui.dir.path().join("profiles")).unwrap().map(|entry| entry.unwrap().path()).map(|path| (std::fs::read(&path).unwrap(), path)).collect();
-        files.sort();
-        (files, gui.profiles.list(), gui.settings.clone())
-    };
-    let before = state();
+    let before = gui.lock().unwrap().state();
     checking.check("?tun=true", "{}").await;
-    assert_eq!(state(), before);
+    assert_eq!(gui.lock().unwrap().state(), before);
 }
 
 #[tokio::test]

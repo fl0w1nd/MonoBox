@@ -1,4 +1,5 @@
 mod api;
+mod changes;
 mod config;
 mod records;
 mod runtime;
@@ -16,6 +17,7 @@ use tokio::task::JoinHandle;
 use crate::docs::Docs;
 use crate::outline::Schema;
 use crate::{Error, ErrorKind};
+pub use changes::{Applied, Reply, Request};
 pub use config::{Library, LibraryRead};
 pub use runtime::Sources;
 

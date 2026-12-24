@@ -127,9 +127,9 @@ impl From<Error> for crate::Error {
             Error::Invalid(_) => K::InvalidProfile,
             Error::NotFound(_) => K::ProfileNotFound,
             Error::BuiltIn => K::BuiltInProfile,
-            Error::NotLocal | Error::NotRemote => K::Other,
+            Error::NotLocal => K::RemoteProfile,
             Error::EmptyName => return K::EmptyName.into(),
-            Error::MissingDownload => K::Other,
+            Error::NotRemote | Error::MissingDownload => K::Other,
             Error::TooLarge => return K::TooLarge.into(),
             Error::MalformedSettings { .. } => K::MalformedSettings,
             Error::Restoring => return K::Restoring.into(),
@@ -424,11 +424,15 @@ impl Profiles {
         std::fs::read_to_string(&path).map_err(io(&path))
     }
 
-    pub fn write(&mut self, id: ProfileId, content: &Checked) -> Result<bool, Error> {
-        let entry = self.entry(id)?;
-        if entry.source != Source::Local {
-            return Err(Error::NotLocal);
+    pub fn ensure_local(&self, id: ProfileId) -> Result<(), Error> {
+        match self.entry(id)?.source {
+            Source::Local => Ok(()),
+            Source::Remote(_) => Err(Error::NotLocal),
         }
+    }
+
+    pub fn write(&mut self, id: ProfileId, content: &Checked) -> Result<bool, Error> {
+        self.ensure_local(id)?;
         let path = self.content_path(id);
         let changed = std::fs::read_to_string(&path).ok().as_deref() != Some(content);
         if changed {

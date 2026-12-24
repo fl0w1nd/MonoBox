@@ -73,7 +73,7 @@ impl Feeds {
                 let running = running_config.lock().unwrap().clone();
                 Box::pin(async { running.ok_or_else(|| ErrorKind::CoreNotRunning.into()) })
             }),
-            library: Gui::serve(&self.gui),
+            requests: Gui::serve(&self.gui, Checker::new(self.core.clone())),
             checker: Checker::new(self.core.clone()),
         }
     }

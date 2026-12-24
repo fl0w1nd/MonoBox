@@ -63,6 +63,11 @@ impl<T: Serialize + DeserializeOwned> JsonFile<T> {
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8], tmp: &Path, options: &OpenOptions) -> Result<(), SaveError> {
+    replace(path, bytes, tmp, options)?;
+    sync_dir(path)
+}
+
+pub fn replace(path: &Path, bytes: &[u8], tmp: &Path, options: &OpenOptions) -> Result<(), SaveError> {
     fn unchanged(at: &Path) -> impl FnOnce(io::Error) -> SaveError + '_ {
         move |error| SaveError::Unchanged { path: at.to_owned(), error }
     }
@@ -70,8 +75,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8], tmp: &Path, options: &OpenOptions
     file.write_all(bytes).map_err(unchanged(tmp))?;
     file.sync_all().map_err(unchanged(tmp))?;
     drop(file);
-    rename(tmp, path).map_err(unchanged(path))?;
-    sync_dir(path)
+    rename(tmp, path).map_err(unchanged(path))
 }
 
 #[cfg(unix)]

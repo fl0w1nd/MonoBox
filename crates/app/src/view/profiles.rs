@@ -645,7 +645,13 @@ fn menu(model: &Entity<Model>, profile: &Profile, at: &'static str, moves: Optio
                 .when(remote, |menu| {
                     menu.item(action("复制订阅链接", Icon::new(AppIcon::Link), Box::new(|m, id, _, cx| m.update(cx, |m, cx| m.copy_url(id, cx))))).separator()
                 })
-                .item(action("复制为新配置", Icon::new(AppIcon::Duplicate), Box::new(|m, id, _, cx| m.update(cx, |m, cx| m.duplicate(id, cx)))))
+                .item(action("复制为新配置", Icon::new(AppIcon::Duplicate), Box::new(|m, id, _, cx| {
+                    m.update(cx, |m, cx| {
+                        if let Err(error) = m.duplicate(id, cx) {
+                            m.show_error("复制为新配置", error, cx);
+                        }
+                    });
+                })))
                 .item(action("导出 JSON…", Icon::new(AppIcon::Export), Box::new(|m, id, _, cx| m.update(cx, |m, cx| m.export(id, cx)))))
                 .when(!builtin && id != DEFAULT_ID, |menu| {
                     let menu = menu.item(action(

@@ -34,6 +34,8 @@ pub struct Fixture {
 impl Fixture {
     pub fn new(cx: &mut TestAppContext) -> Self {
         isolate();
+        // The model reads files on threads of its own, and GPUI's test scheduler rejects their wakeups unless parking is allowed.
+        cx.executor().allow_parking();
         let data = tempfile::tempdir().unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let mut profiles = Profiles::open(data.path()).unwrap();
