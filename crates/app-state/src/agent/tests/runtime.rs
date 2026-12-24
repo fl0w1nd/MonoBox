@@ -7,7 +7,7 @@ use super::config::Gui;
 use super::*;
 use crate::check::Checker;
 use crate::core::connections::Connections;
-use crate::core::{Group, Item, Logs, Metrics, Modes, Provider, Received, SessionId, Snapshot, Traffic};
+use crate::core::{Core, Group, Item, Logs, Metrics, Modes, Provider, Received, SessionId, Snapshot, Traffic};
 use crate::helper::Connection;
 use crate::installer::Bundled;
 use crate::startup::StartupLog;
@@ -31,6 +31,7 @@ pub(super) struct Feeds {
     pub(super) running_config: Arc<Mutex<Option<proto::RunningConfig>>>,
     pub(super) gui: Arc<Mutex<Gui>>,
     core: Option<Bundled>,
+    running: Option<Core>,
 }
 
 impl Default for Feeds {
@@ -48,6 +49,7 @@ impl Default for Feeds {
             running_config: Default::default(),
             gui: Default::default(),
             core: None,
+            running: None,
         }
     }
 }
@@ -57,15 +59,23 @@ impl Feeds {
         Self { core: Some(core), ..Default::default() }
     }
 
+    pub(super) fn follow_core(&mut self) -> Core {
+        let core = Core::spawn(&tokio::runtime::Handle::current(), self.connection.subscribe());
+        self.running = Some(core.clone());
+        core
+    }
+
     pub(super) fn sources(&self) -> Sources {
         let running_config = self.running_config.clone();
+        let idle = || Core::spawn(&tokio::runtime::Handle::current(), watch::Sender::new(Connection::Connecting).subscribe());
         Sources {
             connection: self.connection.subscribe(),
             startup: self.startup.subscribe(),
             system_proxy: self.system_proxy.subscribe(),
             events: self.events.subscribe(),
             local_events: self.local_events.subscribe(),
-            snapshot: self.snapshot.subscribe(),
+            snapshot: self.running.as_ref().map_or_else(|| self.snapshot.subscribe(), Core::snapshot),
+            core: self.running.clone().unwrap_or_else(idle),
             metrics: self.metrics.subscribe(),
             connections: self.connections.subscribe(),
             logs: self.logs.subscribe(),
@@ -76,6 +86,10 @@ impl Feeds {
             requests: Gui::serve(&self.gui, Checker::new(self.core.clone())),
             checker: Checker::new(self.core.clone()),
         }
+    }
+
+    pub(super) fn connection(&self, connection: Connection) {
+        self.connection.send_replace(connection);
     }
 
     pub(super) fn status(&self, status: proto::Status) {

@@ -400,6 +400,7 @@ impl Shared {
     }
 }
 
+#[derive(Clone)]
 pub struct Core {
     shared: Arc<Shared>,
     runtime: Handle,

@@ -11,15 +11,15 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::watch;
 
-use super::{Access, BundledCore, Preferences, Sources, changes, config, core, records, runtime, settings};
+use super::{Access, BundledCore, Preferences, Sources, changes, config, control, core, records, runtime, settings};
 use crate::docs::{Docs, Language, Page};
 use crate::{Error, ErrorKind};
 
 pub(super) const PREFIX: &str = "/api/v1";
 const GUIDE: &str = "monobox/agent.md";
-const CAPABILITIES: [&str; 21] = [
+const CAPABILITIES: [&str; 22] = [
     "info", "docs", "schema", "status", "snapshot", "traffic", "outbounds", "groups", "mode", "providers", "connections", "logs", "profiles", "config",
-    "settings", "system_proxy", "profiles_write", "remote_profiles", "settings_write", "backups", "core_control",
+    "settings", "system_proxy", "profiles_write", "remote_profiles", "settings_write", "backups", "core_control", "runtime_control",
 ];
 pub(super) const DEFAULT_LIMIT: usize = 50;
 
@@ -52,6 +52,12 @@ pub(super) fn router(preferences: watch::Receiver<Option<Preferences>>, listenin
         .route("/backups", post(changes::back_up))
         .route("/core/switches", put(core::switch))
         .route("/core/restart", post(core::restart))
+        .route("/groups/{tag}/selection", put(control::select))
+        .route("/groups/actions/test", post(control::test_groups))
+        .route("/mode", put(control::set_mode))
+        .route("/outbounds/{tag}/test", post(control::test_outbound))
+        .route("/providers/{tag}/test", post(control::test_provider))
+        .route("/providers/{tag}/update", post(control::update_provider))
         .route_layer(middleware::from_fn_with_state(api.clone(), require_full_access));
     let routes = Router::new()
         .route("/info", get(info))

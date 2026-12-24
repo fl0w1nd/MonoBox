@@ -10,6 +10,7 @@ use app_state::helper::Connection;
 use helper_api::proto::{self, ApiEndpoint, CoreState};
 use serde_json::json;
 use tokio::sync::watch;
+use tonic::Code;
 
 fn binary() -> Option<PathBuf> {
     let path = std::env::var_os("SING_BOX_BIN")
@@ -73,8 +74,7 @@ impl Drop for Running {
 }
 
 fn start_core(binary: &PathBuf, api_port: u16, mixed_port: u16, test_port: u16) -> Running {
-    let dir = tempfile::tempdir().unwrap();
-    let config = json!({
+    run_core(binary, json!({
         "log": {"level": "info"},
         "inbounds": [{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": mixed_port}],
         "outbounds": [
@@ -89,7 +89,11 @@ fn start_core(binary: &PathBuf, api_port: u16, mixed_port: u16, test_port: u16) 
             "final": "proxy"
         },
         "services": [{"type": "api", "tag": "api", "listen": "127.0.0.1", "listen_port": api_port, "secret": "s3cret"}]
-    });
+    }))
+}
+
+fn run_core(binary: &PathBuf, config: serde_json::Value) -> Running {
+    let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.json");
     std::fs::write(&path, config.to_string()).unwrap();
     let child = Command::new(binary)
@@ -334,4 +338,77 @@ async fn runs_tests_and_force_relay_through_a_real_core() {
 
     connection_tx.send_replace(connected(CoreState::Stopped, 1, None));
     wait_for(&mut tailscale, "cleared", |t| (*t == app_state::core::Tailscale::default()).then_some(())).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_real_core_tells_its_refusals_apart_and_updates_a_provider_before_answering() {
+    let Some(binary) = binary() else {
+        return;
+    };
+    let (api_port, subscription_port) = (free_port(), free_port());
+    let (replies, pending) = std::sync::mpsc::channel::<(&str, String)>();
+    let listener = TcpListener::bind(("127.0.0.1", subscription_port)).unwrap();
+    let (requested, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.read(&mut [0; 1024]);
+            let _ = requested.send(());
+            let Ok((status, body)) = pending.recv() else { return };
+            let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    let nodes = |tags: &[&str]| {
+        let nodes: Vec<_> = tags.iter().map(|tag| json!({"type": "http", "tag": tag, "server": "127.0.0.1", "server_port": 9})).collect();
+        json!({ "outbounds": nodes }).to_string()
+    };
+    replies.send(("200 OK", nodes(&["一/A 01"]))).unwrap();
+    let _core = run_core(&binary, json!({
+        "log": {"level": "info"},
+        "http_clients": [{"tag": "direct"}],
+        "providers": [{"type": "remote", "tag": "机场/一 号", "url": format!("http://127.0.0.1:{subscription_port}/"), "http_client": "direct", "tag_prefix": ""}],
+        "outbounds": [
+            {"type": "selector", "tag": "代理/主 A", "outbounds": ["直连"], "providers": ["机场/一 号"]},
+            {"type": "urltest", "tag": "自动", "outbounds": ["直连"], "url": "http://127.0.0.1:9/", "interval": "10m"},
+            {"type": "direct", "tag": "直连"}
+        ],
+        "services": [{"type": "api", "tag": "api", "listen": "127.0.0.1", "listen_port": api_port, "secret": "s3cret"}]
+    }));
+    let (_connection, connection) = watch::channel(connected(CoreState::Running, 1, Some((api_port, "s3cret"))));
+    let core = Core::spawn(&tokio::runtime::Handle::current(), connection);
+    let mut snapshot = core.snapshot();
+    let holds = |s: &Snapshot, tag: &str| s.providers.iter().any(|p| !p.updating && p.items.iter().any(|i| i.tag == tag));
+    let session = wait(&mut snapshot, "the first content", |s| holds(s, "一/A 01") && s.received.groups).await.session;
+    requests.recv().await.unwrap();
+    let refused = |result: Result<(), app_state::Error>| result.unwrap_err().kind().clone();
+
+    for _repeated in 0..2 {
+        core.select(session, "代理/主 A".into(), "一/A 01".into()).await.unwrap();
+    }
+    wait(&mut snapshot, "a node of the provider", |s| s.groups.iter().any(|g| g.tag == "代理/主 A" && g.selected == "一/A 01")).await;
+    assert_eq!(refused(core.select(session, "无".into(), "直连".into()).await), ErrorKind::CoreStatus(Code::NotFound));
+    assert_eq!(refused(core.select(session, "代理/主 A".into(), "无".into()).await), ErrorKind::CoreStatus(Code::NotFound));
+    assert_eq!(refused(core.select(session, "自动".into(), "直连".into()).await), ErrorKind::CoreStatus(Code::InvalidArgument));
+    assert_eq!(refused(core.url_test(session, "无".into()).await), ErrorKind::CoreStatus(Code::NotFound));
+    core.url_test(session, "一/A 01".into()).await.unwrap();
+    assert_eq!(refused(core.update_provider(session, "无".into()).await), ErrorKind::CoreStatus(Code::NotFound));
+
+    let provider = || "机场/一 号".to_owned();
+    let update = tokio::spawn(core.update_provider(session, provider()));
+    requests.recv().await.unwrap();
+    assert_eq!(refused(core.update_provider(session, provider()).await), ErrorKind::CoreStatus(Code::Aborted));
+    assert!(!update.is_finished());
+    replies.send(("200 OK", nodes(&["二/B 02"]))).unwrap();
+    update.await.unwrap().unwrap();
+    wait(&mut snapshot, "the new content", |s| holds(s, "二/B 02") && !holds(s, "一/A 01")).await;
+
+    for (status, body) in [("500 Internal Server Error", String::new()), ("200 OK", "not a subscription".into())] {
+        replies.send((status, body)).unwrap();
+        assert_eq!(refused(core.update_provider(session, provider()).await), ErrorKind::CoreStatus(Code::FailedPrecondition), "{status}");
+        wait(&mut snapshot, "the failure", |s| s.providers.iter().any(|p| p.error.is_some() && !p.updating) && holds(s, "二/B 02")).await;
+    }
+    replies.send(("200 OK", json!({ "outbounds": [
+        {"type": "http", "tag": "三/C 03", "server": "127.0.0.1", "server_port": 9}, {"type": "http", "tag": "坏", "server_port": "x"}
+    ] }).to_string())).unwrap();
+    assert_eq!(refused(core.update_provider(session, provider()).await), ErrorKind::CoreStatus(Code::FailedPrecondition));
+    wait(&mut snapshot, "the part that could be applied", |s| holds(s, "三/C 03")).await;
 }

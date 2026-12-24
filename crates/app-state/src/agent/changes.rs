@@ -11,6 +11,7 @@ use serde::de::{Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
+use tonic::Code;
 
 use super::{CoreAction, LibraryRead, SettingsEdit, Switches};
 use super::api::{Api, Failure};
@@ -57,10 +58,10 @@ pub(super) async fn change<T>(api: &Api, request: impl FnOnce(Reply<T>) -> Reque
     result.await.map_err(|_| library_unavailable())?.map_err(failed)
 }
 
-fn failed(error: Error) -> Failure {
+pub(super) fn failed(error: Error) -> Failure {
     let status = match error.kind() {
         ErrorKind::EmptyName | ErrorKind::InvalidUrl => StatusCode::BAD_REQUEST,
-        ErrorKind::ProfileNotFound => StatusCode::NOT_FOUND,
+        ErrorKind::ProfileNotFound | ErrorKind::CoreStatus(Code::NotFound) => StatusCode::NOT_FOUND,
         ErrorKind::BuiltInProfile
         | ErrorKind::RemoteProfile
         | ErrorKind::LocalProfile
@@ -69,10 +70,16 @@ fn failed(error: Error) -> Failure {
         | ErrorKind::ProfileChanged
         | ErrorKind::CoreRunning
         | ErrorKind::CoreNotRunning
-        | ErrorKind::Restoring => StatusCode::CONFLICT,
+        | ErrorKind::Restoring
+        | ErrorKind::Superseded
+        | ErrorKind::CoreStatus(Code::InvalidArgument | Code::Aborted) => StatusCode::CONFLICT,
         ErrorKind::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         ErrorKind::CheckFailed | ErrorKind::InvalidProfile | ErrorKind::NotAProfile => StatusCode::UNPROCESSABLE_ENTITY,
-        ErrorKind::DownloadFailed | ErrorKind::DownloadTimeout | ErrorKind::CannotConnect { .. } | ErrorKind::ServerStatus(_) => StatusCode::BAD_GATEWAY,
+        ErrorKind::DownloadFailed
+        | ErrorKind::DownloadTimeout
+        | ErrorKind::CannotConnect { .. }
+        | ErrorKind::ServerStatus(_)
+        | ErrorKind::CoreStatus(Code::FailedPrecondition) => StatusCode::BAD_GATEWAY,
         ErrorKind::CoreUnavailable | ErrorKind::HelperNotConnected => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };

@@ -55,6 +55,7 @@ system-configuration.workspace = true
 minisign-verify = "0.3"
 
 [dev-dependencies]
+core-client = { path = "../core-client", features = ["server"] }
 minisign = "0.10"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "test-util"] }

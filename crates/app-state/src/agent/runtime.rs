@@ -35,6 +35,7 @@ pub struct Sources {
     pub(super) system_proxy: watch::Receiver<Option<SystemProxyState>>,
     pub(super) events: watch::Receiver<Option<proto::Events>>,
     pub(super) local_events: watch::Receiver<Vec<lifecycle::events::Event>>,
+    pub(super) core: Core,
     pub(super) snapshot: watch::Receiver<Snapshot>,
     pub(super) metrics: watch::Receiver<Metrics>,
     pub(super) connections: watch::Receiver<Connections>,
@@ -53,6 +54,7 @@ impl Sources {
             system_proxy: helper.system_proxy(),
             events: helper.events(),
             local_events: helper.local_events(),
+            core: core.clone(),
             snapshot: core.snapshot(),
             metrics: core.metrics(),
             connections: core.connections(),
@@ -100,6 +102,17 @@ impl Now<'_> {
 
     fn snapshot<R>(&self, received: impl FnOnce(&Received) -> bool, read: impl FnOnce(&Snapshot) -> R) -> Result<R, Failure> {
         self.read(&self.sources.snapshot, |s| (s.session, received(&s.received).then(|| read(s))))
+    }
+
+    pub(super) fn control<R>(&self, received: impl FnOnce(&Received) -> bool, read: impl FnOnce(&Snapshot) -> R) -> Result<(Option<SessionId>, R), Failure> {
+        let status = self.status()?;
+        match status.state() {
+            CoreState::Running => self.snapshot(received, |s| (s.session, read(s))),
+            CoreState::CheckingConfig | CoreState::Starting | CoreState::Replacing | CoreState::Stopping => {
+                Err(Failure::new(StatusCode::CONFLICT, format!("the core is changing ({})", core_state(status))))
+            }
+            CoreState::Stopped | CoreState::Failed => Err(Failure::unavailable(format!("the core is not running ({})", core_state(status)))),
+        }
     }
 
     fn traffic(&self) -> Result<Traffic, Failure> {

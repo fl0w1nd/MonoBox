@@ -1,5 +1,6 @@
 mod changes;
 mod config;
+mod control;
 mod core;
 mod runtime;
 mod settings;

@@ -15,6 +15,7 @@ pub enum ErrorKind {
     CoreUnavailable,
     Timeout,
     Unsupported,
+    CoreStatus(tonic::Code),
     DiskFull,
     PermissionDenied,
     FileNotFound,
@@ -127,7 +128,7 @@ impl Error {
             K::SignatureInvalid => "更新签名无效".into(),
             K::ManifestInvalid => "更新信息无效".into(),
             K::ChecksumMismatch => "安装包校验不符".into(),
-            K::DownloadFailed | K::Other => return None,
+            K::DownloadFailed | K::CoreStatus(_) | K::Other => return None,
         })
     }
 
@@ -152,7 +153,7 @@ impl Error {
             tonic::Code::Unavailable => ErrorKind::CoreUnavailable,
             tonic::Code::DeadlineExceeded => ErrorKind::Timeout,
             tonic::Code::Unimplemented => ErrorKind::Unsupported,
-            _ => ErrorKind::Other,
+            code => ErrorKind::CoreStatus(code),
         };
         Self::new(kind, message(&status))
     }
@@ -189,6 +190,7 @@ impl fmt::Display for Error {
             K::CoreUnavailable => f.write_str("the core is unavailable"),
             K::Timeout => f.write_str("the request timed out"),
             K::Unsupported => f.write_str("unsupported by the core"),
+            K::CoreStatus(code) => write!(f, "{code}"),
             K::DiskFull => f.write_str("no space left on device"),
             K::PermissionDenied => f.write_str("permission denied"),
             K::FileNotFound => f.write_str("file not found"),
@@ -264,7 +266,8 @@ mod tests {
         assert_eq!(Error::core(tonic::Status::unavailable("broken pipe")).kind(), &ErrorKind::CoreUnavailable);
         assert_eq!(Error::core(tonic::Status::deadline_exceeded("")).kind(), &ErrorKind::Timeout);
         let other = Error::core(tonic::Status::not_found("outbound not found: a"));
-        assert_eq!((other.kind(), other.summary(), other.detail()), (&ErrorKind::Other, None, Some("outbound not found: a")));
+        assert_eq!((other.text(), other.to_string()), ("outbound not found: a".into(), "outbound not found: a".into()));
+        assert_eq!((other.kind(), other.summary(), other.detail()), (&ErrorKind::CoreStatus(tonic::Code::NotFound), None, Some("outbound not found: a")));
     }
 
     #[test]

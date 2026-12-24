@@ -1,6 +1,6 @@
 # MonoBox Agent 指南
 
-MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的运行状态、流量、策略组、连接与日志，用户的配置与 MonoBox 的设置，以及随 MonoBox 分发的 sing-box 配置文档与 JSON Schema；用户允许完全控制时，还可以修改配置、更新远程配置、切换配置、修改自动运行与覆写、启动与停止核心，以及创建备份。
+MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的运行状态、流量、策略组、连接与日志，用户的配置与 MonoBox 的设置，以及随 MonoBox 分发的 sing-box 配置文档与 JSON Schema；用户允许完全控制时，还可以修改配置、更新远程配置、切换配置、修改自动运行与覆写、启动与停止核心、切换节点与模式、测速、更新 Provider，以及创建备份。
 
 接手任务时先读取 `GET /snapshot`，了解当前运行情况。
 
@@ -8,7 +8,7 @@ MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的�
 
 - Base URL 形如 `http://127.0.0.1:18421/api/v1`，由用户提供。本文中的路径都相对于 Base URL。
 - 每个请求都携带访问密钥：`Authorization: Bearer <访问密钥>`。
-- 读取使用 `GET`，校验使用 `POST /config/check`，修改使用[修改配置](#修改配置)、[修改设置](#修改设置)、[控制核心](#控制核心)与[备份](#备份)中的接口。
+- 读取使用 `GET`，校验使用 `POST /config/check`，修改使用[修改配置](#修改配置)、[修改设置](#修改设置)、[控制核心](#控制核心)、[控制策略组、模式与 Provider](#控制策略组模式与-provider)与[备份](#备份)中的接口。
 - 服务由用户在 MonoBox 中开启，MonoBox 退出或重启后关闭。核心未运行时服务同样可用，但[运行数据](#运行数据)的部分接口和[核心使用的配置](#核心使用的配置)返回 `503`。
 
 ```bash
@@ -74,6 +74,12 @@ curl -H "Authorization: Bearer $KEY" "$BASE/info"
 | `PATCH /settings` | 修改自动运行与覆写 |
 | `PUT /core/switches` | 设置系统代理与虚拟网卡开关，启动或停止核心 |
 | `POST /core/restart` | 重新启动核心 |
+| `PUT /groups/{tag}/selection` | 切换策略组的节点 |
+| `PUT /mode` | 切换 Clash 模式 |
+| `POST /outbounds/{tag}/test` | 对一个节点或策略组测速 |
+| `POST /groups/actions/test` | 对全部策略组测速 |
+| `POST /providers/{tag}/test` | 对 Provider 的全部节点测速 |
+| `POST /providers/{tag}/update` | 更新 Provider |
 | `POST /backups` | 创建备份 |
 
 `/info` 的 `bundled_core_version` 是 MonoBox 随包核心的版本，文档与 Schema 对应这个版本。值为 `null` 表示尚未读取到。
@@ -606,6 +612,47 @@ curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -X PUT 
 
 MonoBox 不会自动恢复原来的配置、设置或开关。脚本中断或 Agent 服务无法访问时，由用户在 MonoBox 中选回原配置、改回设置，再打开之前使用的开关。
 
+## 控制策略组、模式与 Provider
+
+以下操作直接作用于正在运行的核心，不修改配置，不重新启动核心。
+
+| 接口 | 请求体 | 成功时返回 |
+|---|---|---|
+| `PUT /groups/{tag}/selection` | `{ "selected": "HK 01" }` | `204` |
+| `PUT /mode` | `{ "current": "Global" }` | `204` |
+| `POST /outbounds/{tag}/test` | 无 | `202` |
+| `POST /groups/actions/test` | 无 | `202` |
+| `POST /providers/{tag}/test` | 无 | `202` |
+| `POST /providers/{tag}/update` | 无 | `204` |
+
+```bash
+curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -X PUT -d '{ "selected": "HK 01" }' "$BASE/groups/Proxy/selection"
+```
+
+- 只在 `core.state` 为 `running` 时受理。核心正在切换状态时返回 `409`，核心未运行时返回 `503`。
+- 操作期间核心停止或重新启动时返回 `409` 或 `503`，结果未知，重新读取后再决定是否重试。
+
+### 切换节点与模式
+
+- `selected` 必须是该策略组的成员，否则返回 `404`。`selectable` 为 `false` 的策略组不能切换，返回 `409`。
+- `current` 必须是 [`/mode`](#出站策略组与-provider) 的 `available` 中的一项，否则返回 `400`。没有可切换的模式时返回 `409`。
+- 返回后读取 `/groups/{tag}` 或 `/mode` 确认，数据可能短暂滞后。
+
+切换会改变用户的网络出口，也可能中断 Agent 自身的网络。执行前记录原来的 `selected` 或 `current`，需要恢复时用同一接口切换回去。
+
+### 测速
+
+`/outbounds/{tag}/test` 的 `tag` 是策略组时，测它的全部成员。
+
+`202` 只表示核心已受理，测速在后台进行，没有完成信号。结果见 `/groups/{tag}`、`/outbounds` 或 `/providers/{tag}` 的 `delay_ms`，`null` 表示没有结果：尚未完成或测速失败。
+
+### 更新 Provider
+
+下载并应用完成后才返回，客户端的超时不应少于 60 秒。
+
+- 正在更新时返回 `409`。
+- 更新失败时返回 `502`，原因见 `message`。部分节点可能已经更新，读取 `/providers/{tag}` 确认。
+
 ## 查询文档
 
 文档分为两部分：`sing-box/` 是核心的配置文档，`monobox/` 是 MonoBox 自有文档。核心是增强版 sing-box，配置项可能与官方版本不同，以这里的文档和 Schema 为准。
@@ -666,14 +713,14 @@ Schema 用于确认字段名、类型与可选值，文档说明字段的含义�
 
 | 状态码 | `code` | 含义 |
 |---|---|---|
-| 400 | `invalid_request` | 参数缺失或无效，包括无效的 `url` 与设置 |
+| 400 | `invalid_request` | 参数缺失或无效，包括无效的 `url`、设置与模式 |
 | 401 | `unauthorized` | 访问密钥缺失或无效 |
 | 403 | `forbidden` | 当前为只读权限 |
-| 404 | `not_found` | 接口、文档、策略组、Provider、连接或配置不存在 |
+| 404 | `not_found` | 接口、文档、策略组、节点、Provider、连接或配置不存在 |
 | 405 | `method_not_allowed` | 不支持的请求方法 |
-| 409 | `conflict` | 此类型的配置不允许此修改、配置正在使用或正在更新、操作期间配置已改变、核心运行时不能修改的设置、核心未处于可重新启动的状态，或正在恢复备份 |
+| 409 | `conflict` | 此类型的配置不允许此修改、配置正在使用或正在更新、操作期间配置已改变、核心运行时不能修改的设置、核心的状态不允许此操作、操作期间核心停止或重新启动、策略组或模式不能切换、Provider 正在更新，或正在恢复备份 |
 | 413 | `too_large` | 提交或下载的内容超出上限 |
 | 422 | `invalid_config` | 配置未通过校验，没有保存 |
 | 500 | `internal` | 读取、写入或执行失败 |
-| 502 | `download_failed` | 远程配置下载失败：无法连接、超时、服务器返回错误或传输中断 |
+| 502 | `download_failed` | 远程配置下载失败：无法连接、超时、服务器返回错误或传输中断；或 Provider 更新失败 |
 | 503 | `unavailable` | 核心未运行、Helper 未连接、数据尚未就绪、MonoBox 正在退出，或此版本未随包提供 |

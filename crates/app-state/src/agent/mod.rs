@@ -1,6 +1,7 @@
 mod api;
 mod changes;
 mod config;
+mod control;
 mod core;
 mod records;
 mod runtime;
