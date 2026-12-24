@@ -330,6 +330,7 @@ impl Model {
         cx.spawn(async move |this, cx| match version.await {
             Ok(version) => this
                 .update(cx, |m, cx| {
+                    m.agent.set_core_version(version.clone());
                     m.bundled_core_version = Some(version);
                     cx.notify();
                 })

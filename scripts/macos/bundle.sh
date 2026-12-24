@@ -23,6 +23,7 @@ cp "$out/monobox" "$app/Contents/MacOS/monobox"
 cp "$out/monobox-helper" "$root/scripts/macos/helper.sh" "$app/Contents/Resources/helper/"
 cp "$singbox" "$app/Contents/Resources/helper/sing-box"
 cp -R "$root/.cache/docs" "$app/Contents/Resources/docs"
+cp -R "$root/agent-docs" "$app/Contents/Resources/docs/monobox"
 actool_status=0
 actool_output="$(xcrun actool "$root/crates/app/assets/logo/AppIcon.icon" --compile "$app/Contents/Resources" \
   --platform macosx --minimum-deployment-target 13.0 --app-icon AppIcon \

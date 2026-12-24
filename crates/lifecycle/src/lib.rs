@@ -1,6 +1,7 @@
 pub mod dns;
 pub mod error;
 pub mod events;
+pub mod ports;
 pub mod proxy;
 pub mod service_settings;
 pub mod startup;

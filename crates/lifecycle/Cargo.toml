@@ -10,6 +10,7 @@ if-addrs.workspace = true
 singbox-config = { path = "../singbox-config" }
 serde.workspace = true
 serde_json.workspace = true
+socket2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

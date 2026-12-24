@@ -163,6 +163,7 @@ pub struct Settings {
     pub send_token_to_github_proxy: bool,
     pub ignored_update_version: Option<String>,
     pub services: crate::service_status::Preferences,
+    pub agent: crate::agent::Preferences,
 }
 
 impl Default for Settings {
@@ -186,6 +187,7 @@ impl Default for Settings {
             send_token_to_github_proxy: false,
             ignored_update_version: None,
             services: Default::default(),
+            agent: Default::default(),
         }
     }
 }
@@ -1171,6 +1173,7 @@ mod tests {
             send_token_to_github_proxy: true,
             ignored_update_version: Some("1.2.0".into()),
             services: Default::default(),
+            agent: crate::agent::Preferences { port: 18500, allow_lan: true, key: crate::agent::Key::random(), access: crate::agent::Access::Full },
         };
         let saved = profiles.update_settings(&Settings::default(), |s| *s = settings.clone()).unwrap();
         assert_eq!(saved.as_ref(), Some(&settings));
@@ -1414,6 +1417,12 @@ mod tests {
   "services": {
     "order": ["netflix", "disney-plus"],
     "disabled": ["tiktok"]
+  },
+  "agent": {
+    "port": 18500,
+    "allow_lan": true,
+    "key": "fedcba9876543210fedcba9876543210fedcba9876543210",
+    "access": "full"
   }
 }"#;
         write(data.path(), "settings.json", text);

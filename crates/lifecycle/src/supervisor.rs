@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::sleep;
 
 use crate::events::CleanupFailure;
+use crate::ports;
 use crate::startup::{OutputSink, StartupOutput};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -644,7 +645,11 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             let o = replaced.as_ref()?;
             [(o.proxy_port, o.allow_lan), (o.api.port, o.api.allow_lan)].into_iter().find(|(p, _)| *p == port).map(|(_, lan)| lan)
         };
-        let interfaces = if preferred.allow_lan || preferred.api.allow_lan { interface_addresses()? } else { Vec::new() };
+        let interfaces = if preferred.allow_lan || preferred.api.allow_lan {
+            ports::interface_addresses().map_err(|e| Failure::Start(format!("listing the interface addresses: {e}")))?
+        } else {
+            Vec::new()
+        };
         let mut overrides = preferred.clone();
         overrides.proxy_port = or(preferred.proxy_port, DEFAULT_PROXY_PORT);
         overrides.api.port = or(preferred.api.port, DEFAULT_API_PORT);
@@ -870,28 +875,16 @@ fn unavailable_ports(wanted: &[(PortKind, u16, bool)], mut taken: Vec<u16>, free
     unavailable
 }
 
-// A wildcard bind can succeed while a specific address on the same port is in use.
 fn port_is_free(port: u16, lan: bool, held: Option<bool>, interfaces: &[Ipv4Addr]) -> bool {
     let mut addresses = if lan { [&[Ipv4Addr::UNSPECIFIED][..], interfaces].concat() } else { vec![Ipv4Addr::LOCALHOST] };
     if let Some(held_lan) = held {
         let own = if held_lan { Ipv4Addr::UNSPECIFIED } else { Ipv4Addr::LOCALHOST };
         addresses.retain(|ip| *ip != own);
     }
-    addresses.into_iter().all(|ip| match TcpListener::bind((ip, port)) {
-        Ok(_) => true,
+    addresses.into_iter().all(|ip| match ports::try_bind(ip, port) {
+        Ok(()) => true,
         Err(error) => error.kind() == std::io::ErrorKind::AddrNotAvailable,
     })
-}
-
-fn interface_addresses() -> Result<Vec<Ipv4Addr>, Failure> {
-    let interfaces = if_addrs::get_if_addrs().map_err(|e| Failure::Start(format!("listing the interface addresses: {e}")))?;
-    Ok(interfaces
-        .into_iter()
-        .filter_map(|interface| match interface.ip() {
-            std::net::IpAddr::V4(ip) => Some(ip),
-            std::net::IpAddr::V6(_) => None,
-        })
-        .collect())
 }
 
 pub fn random_secret() -> Result<String, getrandom::Error> {
@@ -929,6 +922,8 @@ fn empty_dir(dir: &std::path::Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::net::TcpListener;
+
     use super::*;
 
     const LOOPBACK: &[Ipv4Addr] = &[Ipv4Addr::LOCALHOST];

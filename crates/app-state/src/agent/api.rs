@@ -1,0 +1,190 @@
+use std::sync::Arc;
+
+use axum::extract::rejection::{PathRejection, QueryRejection};
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::json;
+use tokio::sync::watch;
+
+use super::{BundledCore, Preferences};
+use crate::docs::{Docs, Language, Page};
+use crate::{Error, ErrorKind};
+
+pub(super) const PREFIX: &str = "/api/v1";
+const GUIDE: &str = "monobox/agent.md";
+const DEFAULT_LIMIT: usize = 50;
+
+#[derive(Clone)]
+struct Api {
+    preferences: watch::Receiver<Option<Preferences>>,
+    listening: watch::Receiver<()>,
+    bundled: Arc<BundledCore>,
+}
+
+impl Api {
+    fn is_listening(&self) -> bool {
+        self.listening.has_changed().is_ok()
+    }
+}
+
+pub(super) fn router(preferences: watch::Receiver<Option<Preferences>>, listening: watch::Receiver<()>, bundled: Arc<BundledCore>) -> Router {
+    let api = Api { preferences, listening, bundled };
+    let routes = Router::new()
+        .route("/info", get(info))
+        .route("/capabilities", get(capabilities))
+        .route("/agent.md", get(guide))
+        .route("/docs", get(list))
+        .route("/docs/search", get(search))
+        .route("/docs/{*path}", get(read))
+        .route("/schema.json", get(schema));
+    Router::new()
+        .nest(PREFIX, routes)
+        .fallback(async || Failure::new(StatusCode::NOT_FOUND, "no such endpoint"))
+        .method_not_allowed_fallback(async || Failure::new(StatusCode::METHOD_NOT_ALLOWED, "method not allowed"))
+        .layer(middleware::from_fn_with_state(api.clone(), authorize))
+        .with_state(api)
+}
+
+struct Failure {
+    status: StatusCode,
+    message: String,
+}
+
+impl Failure {
+    fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        Self { status, message: message.into() }
+    }
+
+    fn internal(error: impl ToString) -> Self {
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+    }
+
+    fn unavailable(message: &str) -> Self {
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, message)
+    }
+
+    fn code(&self) -> &'static str {
+        match self.status {
+            StatusCode::BAD_REQUEST => "invalid_request",
+            StatusCode::UNAUTHORIZED => "unauthorized",
+            StatusCode::NOT_FOUND => "not_found",
+            StatusCode::METHOD_NOT_ALLOWED => "method_not_allowed",
+            StatusCode::SERVICE_UNAVAILABLE => "unavailable",
+            _ => "internal",
+        }
+    }
+}
+
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        let body = Json(json!({ "error": { "code": self.code(), "message": self.message } }));
+        match self.status {
+            StatusCode::UNAUTHORIZED => (self.status, [(header::WWW_AUTHENTICATE, "Bearer")], body).into_response(),
+            status => (status, body).into_response(),
+        }
+    }
+}
+
+impl From<QueryRejection> for Failure {
+    fn from(rejection: QueryRejection) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, rejection.body_text())
+    }
+}
+
+impl From<PathRejection> for Failure {
+    fn from(rejection: PathRejection) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, rejection.body_text())
+    }
+}
+
+async fn authorize(State(api): State<Api>, request: Request, next: Next) -> Response {
+    let authorized = api.is_listening() && api.preferences.borrow().as_ref().is_some_and(|saved| bearer(request.headers()) == Some(saved.key.expose()));
+    if authorized { next.run(request).await } else { Failure::new(StatusCode::UNAUTHORIZED, "missing or invalid access key").into_response() }
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let (scheme, key) = headers.get(header::AUTHORIZATION)?.to_str().ok()?.split_once(' ')?;
+    scheme.eq_ignore_ascii_case("bearer").then_some(key.trim())
+}
+
+async fn info(State(api): State<Api>) -> Json<serde_json::Value> {
+    Json(json!({
+        "monobox_version": env!("CARGO_PKG_VERSION"),
+        "bundled_core_version": api.bundled.version.get(),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+    }))
+}
+
+async fn capabilities(State(api): State<Api>) -> Json<serde_json::Value> {
+    let access = api.preferences.borrow().as_ref().map(|saved| saved.access);
+    Json(json!({ "access": access, "capabilities": ["info", "docs", "schema"] }))
+}
+
+async fn guide(State(api): State<Api>) -> Result<Response, Failure> {
+    Ok(markdown(with_docs(&api, |docs| docs.read(GUIDE, None)).await?.map_err(Failure::internal)?))
+}
+
+async fn list(State(api): State<Api>) -> Result<impl IntoResponse, Failure> {
+    let documents = with_docs(&api, |docs| docs.list()).await?.map_err(Failure::internal)?;
+    Ok(Json(json!({ "documents": documents })))
+}
+
+#[derive(Deserialize)]
+struct Search {
+    q: String,
+    lang: Option<Language>,
+    #[serde(default = "default_limit")]
+    limit: usize,
+}
+
+fn default_limit() -> usize {
+    DEFAULT_LIMIT
+}
+
+async fn search(State(api): State<Api>, query: Result<Query<Search>, QueryRejection>) -> Result<impl IntoResponse, Failure> {
+    let Query(Search { q, lang, limit }) = query?;
+    if q.trim().is_empty() {
+        return Err(Failure::new(StatusCode::BAD_REQUEST, "q is empty"));
+    }
+    let mut results = with_docs(&api, move |docs| docs.search(&q, lang)).await?.map_err(Failure::internal)?;
+    let total = results.len();
+    results.truncate(limit);
+    Ok(Json(json!({ "total": total, "results": results })))
+}
+
+#[derive(Deserialize)]
+struct Read {
+    from: Option<String>,
+}
+
+async fn read(State(api): State<Api>, path: Result<Path<String>, PathRejection>, query: Result<Query<Read>, QueryRejection>) -> Result<Response, Failure> {
+    let Path(path) = path?;
+    let Query(Read { from }) = query?;
+    let target = path.clone();
+    let page = with_docs(&api, move |docs| docs.read(&path, from.as_deref())).await?;
+    page.map(markdown).map_err(|error| match error.kind() {
+        ErrorKind::FileNotFound => Failure::new(StatusCode::NOT_FOUND, format!("no such document: {target}")),
+        _ => Failure::internal(error),
+    })
+}
+
+async fn schema(State(api): State<Api>) -> Result<Response, Failure> {
+    let schema = api.bundled.schema.get().ok_or_else(|| Failure::unavailable("the schema is not loaded"))?;
+    Ok(Json(schema.document()).into_response())
+}
+
+async fn with_docs<T: Send + 'static>(api: &Api, call: impl FnOnce(Docs) -> Result<T, Error> + Send + 'static) -> Result<Result<T, Error>, Failure> {
+    let docs = api.bundled.docs.clone().ok_or_else(|| Failure::unavailable("no docs are shipped with this build"))?;
+    tokio::task::spawn_blocking(move || call(docs)).await.map_err(Failure::internal)
+}
+
+fn markdown(page: Page) -> Response {
+    let location = format!("{PREFIX}/docs/{}", page.path);
+    ([(header::CONTENT_TYPE, "text/markdown; charset=utf-8".to_owned()), (header::CONTENT_LOCATION, location)], page.content).into_response()
+}

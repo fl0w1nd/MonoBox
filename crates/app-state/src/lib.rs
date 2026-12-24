@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod core;
 pub mod dashboard;
 #[cfg(any(target_os = "macos", windows))]

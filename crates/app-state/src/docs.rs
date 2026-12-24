@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::{Error, ErrorKind};
 
 const SITE: &str = "https://sing-box.sagernet.org";
@@ -11,13 +13,14 @@ pub struct Docs {
     root: PathBuf,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Language {
     En,
     Zh,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Entry {
     pub path: String,
     pub language: Option<Language>,
@@ -30,7 +33,7 @@ pub struct Page {
     pub content: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Match {
     pub path: String,
     pub line: usize,
@@ -53,7 +56,8 @@ impl Docs {
     }
 
     pub fn read(&self, target: &str, from: Option<&str>) -> Result<Page, Error> {
-        let path = resolve(&self.paths()?, target, from).ok_or_else(|| Error::new(ErrorKind::FileNotFound, target))?;
+        let paths = self.paths()?;
+        let path = resolve(&paths, target, from).or_else(|| resolve(&paths, &format!("/{target}"), None)).ok_or_else(|| Error::new(ErrorKind::FileNotFound, target))?;
         Ok(Page { content: self.content(&path)?, path })
     }
 
@@ -228,6 +232,8 @@ mod tests {
             ("../../../migration/", Some(TUN_ZH), MIGRATION_ZH),
             ("#auto_route", Some(TUN_ZH), TUN_ZH),
             ("../sing-box/migration.zh.md", Some(GUIDE), MIGRATION_ZH),
+            ("zh/configuration/inbound/tun/", None, TUN_ZH),
+            ("configuration/inbound/tun/", Some(INBOUND_ZH), TUN),
         ] {
             assert_eq!(docs.read(target, from).map(|page| page.path).as_deref(), Ok(path), "{target} from {from:?}");
         }

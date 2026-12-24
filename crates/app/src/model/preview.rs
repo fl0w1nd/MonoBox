@@ -75,7 +75,9 @@ impl Model {
         cx.spawn(async move |this, cx| match schema.await {
             Ok(schema) => this
                 .update(cx, |m, cx| {
-                    m.schema = Some(Arc::new(schema));
+                    let schema = Arc::new(schema);
+                    m.agent.set_schema(schema.clone());
+                    m.schema = Some(schema);
                     m.refresh_preview(cx);
                     cx.notify();
                 })

@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 
 use super::Followed;
+use super::agent::AgentView;
 use super::diagnostics::DiagnosticsView;
 use super::drawer;
 use super::probes::{LookupView, PingView};
@@ -20,7 +21,7 @@ use super::widgets::{Pressable as _, RaisedButton as _};
 use super::widgets::{
     CONTROL_HEIGHT, CONTROL_RADIUS, Recessed, Segmented, TILE_RADIUS, TactileSwitch, action_button, card,
     control_border, control_border_hover, control_hover, control_press, copy_button, delay_ink, down_color,
-    failure, grade_color, hairline, icon_well, inset_background, metric, middle_text, node_background,
+    failure, good_color, grade_color, hairline, icon_well, inset_background, metric, middle_text, node_background,
     primary_button, quiet_ink, raised_background, raised_hover, raised_shadow, secondary_ink, tabular, tag,
     text_input, up_color,
 };
@@ -41,10 +42,11 @@ enum Tool {
     Ping,
     Quality,
     Stun,
+    Agent,
 }
 
 impl Tool {
-    const ALL: [Self; 5] = [Self::Diagnostics, Self::Lookup, Self::Ping, Self::Quality, Self::Stun];
+    const ALL: [Self; 6] = [Self::Diagnostics, Self::Lookup, Self::Ping, Self::Quality, Self::Stun, Self::Agent];
 
     fn title(self) -> &'static str {
         match self {
@@ -53,6 +55,7 @@ impl Tool {
             Self::Ping => "Ping",
             Self::Quality => "网络质量",
             Self::Stun => "STUN",
+            Self::Agent => "Agent",
         }
     }
 
@@ -63,6 +66,7 @@ impl Tool {
             Self::Ping => AppIcon::Pulse,
             Self::Quality => AppIcon::Gauge,
             Self::Stun => AppIcon::ArrowsLeftRight,
+            Self::Agent => AppIcon::Robot,
         }
     }
 
@@ -73,6 +77,7 @@ impl Tool {
             Self::Ping => "open-ping",
             Self::Quality => "open-network-quality",
             Self::Stun => "open-stun",
+            Self::Agent => "open-agent",
         }
     }
 }
@@ -83,6 +88,7 @@ pub struct ToolsView {
     pub(super) diagnostics: Entity<DiagnosticsView>,
     pub(super) lookup: Entity<LookupView>,
     pub(super) ping: Entity<PingView>,
+    pub(super) agent: Entity<AgentView>,
     quality_url: Entity<InputState>,
     quality_outbound: String,
     runtime: usize,
@@ -107,6 +113,7 @@ impl ToolsView {
             diagnostics: cx.new(|_| DiagnosticsView::new(model.clone())),
             lookup: cx.new(|cx| LookupView::new(model.clone(), window, cx)),
             ping: cx.new(|cx| PingView::new(model.clone(), window, cx)),
+            agent: cx.new(|cx| AgentView::new(model.clone(), window, cx)),
             model,
             session,
             quality_url: cx.new(|cx| InputState::new(window, cx).placeholder(QUALITY_CONFIG_URL).default_value(QUALITY_CONFIG_URL)),
@@ -239,6 +246,7 @@ impl ToolsView {
 
     fn entry(&self, tool: Tool, index: usize, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let tools = cx.entity();
+        let on = matches!(tool, Tool::Agent) && self.model.read(cx).agent_on();
         let row = h_flex()
             .id(tool.entry())
             .test_support()
@@ -253,14 +261,17 @@ impl ToolsView {
             .hover(|s| s.bg(control_hover(theme)))
             .active(|s| s.bg(control_press(theme)))
             .on_click(move |_, window, cx| {
-                if let Tool::Diagnostics = tool {
-                    tools.read(cx).diagnostics.clone().update(cx, DiagnosticsView::refresh);
+                match tool {
+                    Tool::Diagnostics => tools.read(cx).diagnostics.clone().update(cx, DiagnosticsView::refresh),
+                    Tool::Agent => tools.read(cx).agent.clone().update(cx, |agent, cx| agent.show_saved(window, cx)),
+                    _ => {}
                 }
                 let view = cx.new(|cx| ToolDrawer::new(tools.clone(), tool, cx));
                 drawer::open(tool.title(), view, window, cx);
             })
             .child(icon_well(tool.icon(), ENTRY_ICON, theme))
             .child(div().flex_1().min_w_0().text_size(px(14.)).font_weight(FontWeight::MEDIUM).truncate().child(tool.title()))
+            .when(on, |el| el.child(tag("已开启", good_color(), theme)))
             .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AppIcon::CaretRight).size(px(14.))));
         v_flex()
             .when(index > 0, |el| el.child(div().h(px(1.)).ml(px(SEPARATOR_INSET)).mr_3().bg(hairline(theme))))
@@ -289,6 +300,10 @@ struct ToolDrawer {
 impl ToolDrawer {
     fn new(tools: Entity<ToolsView>, tool: Tool, cx: &mut Context<Self>) -> Self {
         cx.observe(&tools, |_, _, cx| cx.notify()).detach();
+        if let Tool::Agent = tool {
+            let agent = tools.read(cx).agent.clone();
+            cx.on_release(move |_, cx| agent.update(cx, |agent, cx| agent.save_draft(cx))).detach();
+        }
         Self { tools, tool }
     }
 }
@@ -303,6 +318,7 @@ impl Render for ToolDrawer {
             Tool::Ping => div().child(tools.ping.clone()),
             Tool::Quality => tools.quality(width, cx),
             Tool::Stun => tools.stun(width, cx),
+            Tool::Agent => div().child(tools.agent.clone()),
         });
         div().id("tool-drawer").size_full().overflow_y_scroll().child(body.px(px(drawer::PADDING_X)).pb(px(drawer::PADDING_X)))
     }
@@ -348,11 +364,11 @@ pub(super) fn group(theme: &Theme) -> Div {
         .border_color(hairline(theme))
 }
 
-fn option_group(theme: &Theme) -> Div {
+pub(super) fn option_group(theme: &Theme) -> Div {
     group(theme).px_3p5()
 }
 
-fn option_row(label: &'static str, value: impl IntoElement, separated: bool, theme: &Theme) -> Div {
+pub(super) fn option_row(label: &'static str, value: impl IntoElement, separated: bool, theme: &Theme) -> Div {
     h_flex()
         .min_h(px(44.))
         .py_2()

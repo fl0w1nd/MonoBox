@@ -3,6 +3,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use app_state::agent::Agent;
 use app_state::core::{Connections, Core, Logs, Metrics, Snapshot, Tailscale, Traffic};
 use app_state::events::{Events, Switch};
 use app_state::last_panic::LastPanic;
@@ -21,6 +22,7 @@ use gpui_kit::{Context, SharedString, Task};
 use helper_api::proto::{CoreState, SystemProxyState, WorkingDirectory};
 use tokio::sync::watch;
 
+mod agent;
 mod backup;
 mod check;
 mod diagnostics;
@@ -74,6 +76,7 @@ pub struct Model {
     work_dir_request: Option<Task<()>>,
     export_lock: Arc<tokio::sync::Mutex<()>>,
     schema: Option<Arc<Schema>>,
+    agent: Agent,
     pub preview: Option<Preview>,
     scans: preview::Scans,
     preview_check: Option<Task<()>>,
@@ -199,6 +202,13 @@ impl Model {
                 }
             }
         });
+        let bundled = Bundled::locate();
+        let agent = Agent::spawn(runtime, bundled.as_ref().map(Bundled::docs));
+        mirror(agent.failure(), cx, |m, error, _| {
+            if let Some(error) = error {
+                m.fail(agent::START_AGENT, error);
+            }
+        });
         mirror(helper.system_proxy(), cx, |m, p, _| m.proxy = p);
         mirror(helper.events(), cx, |m, items, _| m.events.set_helper(items.as_ref()));
         mirror(helper.local_events(), cx, |m, items, _| m.events.set_local(&items));
@@ -259,7 +269,7 @@ impl Model {
             #[cfg(windows)]
             taildrop_dialog: std::rc::Weak::new(),
             message: None,
-            bundled: Bundled::locate(),
+            bundled,
             bundled_core_version: None,
             helper_action: None,
             updates: Updates::default(),
@@ -268,6 +278,7 @@ impl Model {
             work_dir_request: None,
             export_lock: Arc::default(),
             schema: None,
+            agent,
             preview: None,
             scans: preview::Scans::default(),
             preview_check: None,
@@ -284,7 +295,7 @@ impl Model {
             model.update_settings(|s| (s.system_proxy, s.tun) = (false, false), cx);
         }
         model.follow_system_proxy_switch();
-        model.fill_empty_api_secret(cx);
+        model.fill_empty_secrets(cx);
         #[cfg(windows)]
         model.sync_taildrop_menu(cx);
         model.reload(cx);

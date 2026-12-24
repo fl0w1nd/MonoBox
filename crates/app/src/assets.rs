@@ -117,6 +117,7 @@ app_icons! {
     Tailscale => "tailscale",
     TailscaleActive => "tailscale-active",
     Gauge => "gauge",
+    Robot => "robot",
     ArrowsLeftRight => "arrows-left-right",
     QrCode => "qr-code",
     SignOut => "sign-out",

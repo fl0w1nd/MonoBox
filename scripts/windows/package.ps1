@@ -10,7 +10,7 @@ $Layout = (Resolve-Path $Layout).Path
 $exe = Join-Path $Layout 'monobox.exe'
 $files = @(
   'monobox.exe', 'helper\monobox-helper.exe', 'helper\sing-box.exe'
-  'docs\sing-box\LICENSE', 'docs\sing-box\SOURCE', 'docs\sing-box\configuration\index.md'
+  'docs\monobox\agent.md', 'docs\sing-box\LICENSE', 'docs\sing-box\SOURCE', 'docs\sing-box\configuration\index.md'
 )
 foreach ($file in $files) {
   if (-not (Test-Path (Join-Path $Layout $file) -PathType Leaf)) { throw "missing $file in $Layout" }

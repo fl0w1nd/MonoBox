@@ -97,6 +97,9 @@ function Start-SandboxApp {
     $dstHelper = Join-Path $binDir 'helper'
     Remove-Item $dstHelper -Recurse -Force -ErrorAction SilentlyContinue
     if (Test-Path $srcHelper -PathType Container) { Copy-Item $srcHelper $binDir -Recurse -Force }
+    $srcDocs = Join-Path (Split-Path -Parent $resolved) 'docs'
+    Remove-Item (Join-Path $binDir 'docs') -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path $srcDocs -PathType Container) { Copy-Item $srcDocs $binDir -Recurse -Force }
 
     $helperExe = Join-Path $dstHelper 'monobox-helper.exe'
     $coreExe = Join-Path $dstHelper 'sing-box.exe'

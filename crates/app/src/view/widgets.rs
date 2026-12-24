@@ -194,6 +194,11 @@ pub fn copy_button(key: impl Into<SharedString>, text: impl Into<SharedString>, 
     })
 }
 
+pub fn copy_action_button(key: &'static str, text: impl Into<SharedString>, cx: &App) -> Button {
+    let text = text.into();
+    action_button(key, cx).w(px(CONTROL_HEIGHT)).px_0().icon(copy_icon(key, cx)).on_click(move |_, _, cx| copy(key, text.to_string(), cx))
+}
+
 pub trait RaisedButton {
     fn disabled_raised(self, disabled: bool) -> Self;
 }

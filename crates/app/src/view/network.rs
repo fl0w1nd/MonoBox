@@ -11,7 +11,7 @@ use super::MainView;
 use super::picker::{self, Picker, PickerItem};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    TactileSwitch, action_button, copy, copy_button, copy_icon, Recessed, section_header, setting_card,
+    TactileSwitch, action_button, copy_action_button, copy_button, Recessed, section_header, setting_card,
     setting_row, text_input, tooltip, web_dashboard_button,
 };
 use crate::assets::AppIcon;
@@ -106,7 +106,6 @@ impl Field {
 
     fn apply(self, text: &str, o: &mut Overrides) -> Result<(), &'static str> {
         let text = text.trim();
-        let port = || text.parse::<u16>().ok().filter(|&p| p != 0).ok_or("端口范围 1–65535");
         let list = || text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect::<Vec<_>>();
         let mut tun_address = |family, invalid| {
             if profiles::set_tun_address(&mut o.tun, family, text) {
@@ -116,8 +115,8 @@ impl Field {
             }
         };
         match self {
-            Field::ProxyPort => o.proxy_port = port()?,
-            Field::ApiPort => o.api.port = port()?,
+            Field::ProxyPort => o.proxy_port = parse_port(text)?,
+            Field::ApiPort => o.api.port = parse_port(text)?,
             Field::ApiSecret if text.is_empty() => return Err("密钥不能为空"),
             Field::ApiSecret => o.api.secret = text.to_owned(),
             Field::ApiOrigin => o.api.allow_origin = list(),
@@ -141,9 +140,17 @@ impl Field {
             Field::ApiSecret => reason.to_owned(),
             Field::WebDashboardUrl if saved.is_empty() => format!("{reason}，当前使用默认地址"),
             _ if saved.is_empty() => format!("{reason}，当前未设置"),
-            _ => format!("{reason}，已保存 {saved}"),
+            _ => rejected_text(reason, saved),
         }
     }
+}
+
+pub(super) fn parse_port(text: &str) -> Result<u16, &'static str> {
+    text.trim().parse().ok().filter(|&port| port != 0).ok_or("端口范围 1–65535")
+}
+
+pub(super) fn rejected_text(reason: &str, saved: &str) -> String {
+    format!("{reason}，已保存 {saved}")
 }
 
 struct Draft {
@@ -421,16 +428,9 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         .gap_1p5()
         .child(inputs.control(Field::ApiSecret, m, theme, cx))
         .child(
-            action_button("copy-secret", cx)
+            copy_action_button("copy-secret", endpoint.map_or_else(|| inputs.valid_text(Field::ApiSecret, m, cx), |e| e.secret.clone()), cx)
                 .accessibility_label("复制")
-                .w(px(super::widgets::CONTROL_HEIGHT))
-                .px_0()
-                .icon(copy_icon("copy-secret", cx))
-                .tooltip("复制密钥")
-                .on_click({
-                    let text = endpoint.map_or_else(|| inputs.valid_text(Field::ApiSecret, m, cx), |e| e.secret.clone());
-                    move |_, _, cx| copy("copy-secret", text.clone(), cx)
-                }),
+                .tooltip("复制密钥"),
         )
         .child(lockable("new-secret-lock", regenerate, m));
     setting_card(theme)

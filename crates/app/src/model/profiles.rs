@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use app_state::agent::Key;
 use app_state::{Error, format, paths, remote};
 use helper_api::proto::CoreState;
 use app_state::profiles::{Checked, DEFAULT_ID, Profile, ProfileId, ReorderPosition, Remote, Settings, Source};
@@ -57,6 +58,7 @@ impl Model {
             Ok(Some(settings)) => {
                 let runs = settings.selected_profile_id != self.settings.selected_profile_id || settings.overrides != self.settings.overrides;
                 self.settings = settings;
+                self.agent.apply(&self.settings.agent);
                 self.follow_system_proxy_switch();
                 if runs {
                     self.restart_core(cx);
@@ -77,10 +79,21 @@ impl Model {
         self.helper.follow_system_proxy_switch(self.settings.system_proxy);
     }
 
-    pub(super) fn fill_empty_api_secret(&mut self, cx: &mut Context<Self>) {
-        if self.settings_error.is_none() && self.settings.overrides.api.secret.is_empty() {
-            self.update_settings(|s| s.overrides.api.secret = app_state::profiles::new_secret(), cx);
+    pub(super) fn fill_empty_secrets(&mut self, cx: &mut Context<Self>) {
+        if self.settings_error.is_some() {
+            return;
         }
+        self.update_settings(
+            |s| {
+                if s.overrides.api.secret.is_empty() {
+                    s.overrides.api.secret = app_state::profiles::new_secret();
+                }
+                if s.agent.key.is_empty() {
+                    s.agent.key = Key::random();
+                }
+            },
+            cx,
+        );
     }
 
     pub fn reset_settings(&mut self, cx: &mut Context<Self>) {
@@ -89,7 +102,7 @@ impl Model {
                 self.settings = settings;
                 self.settings_error = None;
                 self.follow_system_proxy_switch();
-                self.fill_empty_api_secret(cx);
+                self.fill_empty_secrets(cx);
                 cx.notify();
             }
             Err(error) => self.show_error("重置设置", error, cx),

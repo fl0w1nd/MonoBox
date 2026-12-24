@@ -152,7 +152,10 @@ do_start() {
     ln -sf "$helper_bin" "$shipped/monobox-helper"
     ln -sf "$singbox" "$shipped/sing-box"
     echo 'exit 1' > "$shipped/helper.sh"
-    ln -sfn "$root/.cache/docs" "$dir/app/Resources/docs"
+    rm -rf "$dir/app/Resources/docs"
+    mkdir -p "$dir/app/Resources/docs"
+    [ ! -d "$root/.cache/docs/sing-box" ] || cp -R "$root/.cache/docs/sing-box" "$dir/app/Resources/docs/sing-box"
+    cp -R "$root/agent-docs" "$dir/app/Resources/docs/monobox"
 
     nohup python3 -I "$root/scripts/macos/sandbox/subscriptions.py" \
         </dev/null >"$dir/logs/subscriptions.log" 2>&1 &

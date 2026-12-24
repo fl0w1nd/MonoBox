@@ -6,6 +6,7 @@ macro_rules! secondary {
 use secondary;
 
 mod about;
+mod agent;
 mod application_icon;
 mod backup;
 mod connections;

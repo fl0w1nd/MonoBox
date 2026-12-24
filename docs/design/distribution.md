@@ -20,10 +20,9 @@
 
 ## 随包文档
 
-供 Agent 离线查阅的文档以普通文件随包提供，位于 `helper` 的同级目录 `docs`（macOS 为 `Contents/Resources/docs`），每个来源一个子目录。目前只有 `sing-box/`：配置文档、迁移指南、废弃功能列表，以及许可证与源码地址。
+供 Agent 离线查阅的文档以普通文件随包提供，位于 `helper` 的同级目录 `docs`（macOS 为 `Contents/Resources/docs`），每个来源一个子目录：`sing-box/` 为配置文档、迁移指南、废弃功能列表，以及许可证与源码地址；`monobox/` 为 MonoBox 自有文档，取自仓库的 `agent-docs/`。
 
 - 配置文档由增强版内核维护，包含它的扩展特性，与核心在同一个 Release 中发布（`sing-box-<版本>-docs.zip`）。MonoBox 取与核心相同的版本，原样打包。
-- MonoBox 只维护自有文档，与核心文档并列存放。
 - JSON Schema 不随包提供，由包内的核心生成，GUI 启动时读取一次并保留完整内容。
 - `docs` 缺失不影响核心的安装与运行。
 

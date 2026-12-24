@@ -209,6 +209,7 @@ jobs:
           Copy-Item 'target\release\monobox-helper.exe' $helper -Force
           Copy-Item $env:SING_BOX_BIN $helper -Force
           Copy-Item -Recurse '.cache\docs' (Join-Path $bundle 'docs')
+          Copy-Item -Recurse 'agent-docs' (Join-Path $bundle 'docs\monobox')
           $cronet = Join-Path (Split-Path -Parent $env:SING_BOX_BIN) 'libcronet.dll'
           if (Test-Path $cronet) { Copy-Item $cronet $helper -Force }
           Get-ChildItem -Recurse $bundle
