@@ -17,6 +17,7 @@ service ExtendedService {
   rpc SubscribeDNSQueryLog(DNSQueryLogRequest) returns (stream DNSQueryLogEntry) {}
   rpc ClearDNSQueryLog(google.protobuf.Empty) returns (google.protobuf.Empty) {}
   rpc ClearDNSCache(google.protobuf.Empty) returns (google.protobuf.Empty) {}
+  rpc QueryDNS(DNSQueryRequest) returns (DNSQueryLogEntry) {}
 }
 
 message ExtensionCapabilities {
@@ -66,6 +67,11 @@ message OutboundProviderItem {
   string type = 2;
   int64 urlTestTime = 3;
   int32 urlTestDelay = 4;
+}
+
+message DNSQueryRequest {
+  string domain = 1;
+  string queryType = 2;
 }
 
 message DNSQueryLogStatus {

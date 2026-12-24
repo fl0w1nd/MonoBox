@@ -13,7 +13,7 @@ permissions:
 
 env:
   SING_BOX_REPO: fl0w1nd/sing-box
-  SING_BOX_VERSION: v1.15.0-alpha.13-extended.r12
+  SING_BOX_VERSION: v1.15.0-alpha.13-extended.r13
   PROTOC_VERSION: "35.1"
 
 jobs:
