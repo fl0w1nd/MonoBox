@@ -62,6 +62,10 @@ impl Bundled {
         FILES.iter().all(|f| dir.join(f).is_file()).then_some(Self { dir })
     }
 
+    pub fn docs(&self) -> crate::docs::Docs {
+        crate::docs::Docs::new(self.dir.with_file_name("docs"))
+    }
+
     fn core(&self) -> Command {
         #[allow(unused_mut)]
         let mut command = Command::new(self.dir.join(CORE));
@@ -169,6 +173,21 @@ mod tests {
             std::fs::write(tmp.path().join(f), f).unwrap();
         }
         assert!(Bundled::at(tmp.path().to_owned()).is_some());
+    }
+
+    #[test]
+    fn docs_are_beside_the_shipped_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (helper, monobox) = (tmp.path().join("helper"), tmp.path().join("docs/monobox"));
+        for dir in [&helper, &monobox] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for f in FILES {
+            std::fs::write(helper.join(f), f).unwrap();
+        }
+        std::fs::write(monobox.join("guide.md"), "# Guide\n").unwrap();
+        let page = Bundled::at(helper).unwrap().docs().read("monobox/guide.md", None).unwrap();
+        assert_eq!(page.content, "# Guide\n");
     }
 
     #[test]

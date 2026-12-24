@@ -9,7 +9,7 @@
 | `macos-arm64` | `disk_image` | dmg | `MonoBox.app` 与指向 `/Applications` 的链接，用于首次安装 |
 | `macos-arm64` | `archive` | tar.gz | `MonoBox.app`，不含 AppleDouble 文件与扩展属性 |
 | `windows-x86_64`、`windows-aarch64` | `installer` | exe | 安装程序（见[Windows 安装程序](#windows-安装程序)） |
-| `windows-x86_64`、`windows-aarch64` | `archive` | zip | `monobox\` 目录：`monobox.exe` 与 `helper\` |
+| `windows-x86_64`、`windows-aarch64` | `archive` | zip | `monobox\` 目录：`monobox.exe`、`helper\` 与 `docs\` |
 
 另有上述资产的 `SHA256SUMS`；正式版另有 stable 渠道的更新清单。
 
@@ -17,6 +17,15 @@
 - 预发布版本标为 GitHub 的 prerelease。正式版成为 GitHub 的最新发布（latest），除非它低于当前的最新发布（维护旧版本线的补丁）。
 - 版本先后按 SemVer 次序，与平台版本号的映射一致：`alpha < beta < rc < 正式版 < 下一个 patch`。
 - 安装包只有 ad-hoc 签名（macOS）或没有代码签名（Windows），首次运行的系统拦截由 Release 正文说明。
+
+## 随包文档
+
+供 Agent 离线查阅的文档以普通文件随包提供，位于 `helper` 的同级目录 `docs`（macOS 为 `Contents/Resources/docs`），每个来源一个子目录。目前只有 `sing-box/`：配置文档、迁移指南、废弃功能列表，以及许可证与源码地址。
+
+- 配置文档由增强版内核维护，包含它的扩展特性，与核心在同一个 Release 中发布（`sing-box-<版本>-docs.zip`）。MonoBox 取与核心相同的版本，原样打包。
+- MonoBox 只维护自有文档，与核心文档并列存放。
+- JSON Schema 不随包提供，由包内的核心生成，GUI 启动时读取一次并保留完整内容。
+- `docs` 缺失不影响核心的安装与运行。
 
 ## 渠道
 
@@ -82,5 +91,5 @@ Cloudflare R2 上的镜像与 GitHub 并列，基址内置于客户端。客户�
 - 支持 Inno Setup 的静默参数（`/SILENT`、`/VERYSILENT`、`/SUPPRESSMSGBOXES`、`/LOG=` 等）。另有 `/LAUNCH`：静默安装完成后启动 MonoBox。交互安装的完成页默认勾选启动。启动以启动安装程序的用户身份进行：以非提权方式启动安装程序、由它自行请求提权时，MonoBox 不提权运行；已提权启动安装程序时，MonoBox 也提权运行。
 - 安装因 GUI 仍在运行而中止时，退出码为 7；文件已安装而 Helper 安装或更新失败时，退出码为 100。无人值守的调用方同时传 `/SUPPRESSMSGBOXES`，否则失败时安装程序显示错误对话框，等待确认后才退出。
 - 安装在替换文件前、卸载在最后一个询问后，以单实例互斥量判断 GUI 是否运行。同一会话中，其他账户的实例导致互斥量拒绝访问时也视为运行。互斥量按会话隔离，其他会话中的 GUI 不在判断之内。GUI 正常退出时停止核心并清除系统代理，从外部终止进程会跳过这一步。运行时向单实例窗口请求[退出](lifecycle.md#gui-连接)。请求被接受或处于静默模式时，轮询等待退出至多 10 秒。GUI 仍在运行时，交互模式提示关闭后重试，静默模式失败退出，保留已安装的文件。
-- 安装：写入本版本的文件，删除旧版本可能附带而本版本没有的文件（`helper\libcronet.dll`）；随后以 `upgrade` 更新已安装的 Helper（[windows-helper.md](windows-helper.md#安装)）。未安装时以当前桌面会话的用户为 owner 安装；取不到桌面用户时由 GUI 安装。桌面快捷方式默认创建，安装程序沿用上一次的选择。
+- 安装：写入本版本的文件，删除旧版本可能附带而本版本没有的文件（`helper\libcronet.dll`、`docs\`）；随后以 `upgrade` 更新已安装的 Helper（[windows-helper.md](windows-helper.md#安装)）。未安装时以当前桌面会话的用户为 owner 安装；取不到桌面用户时由 GUI 安装。桌面快捷方式默认创建，安装程序沿用上一次的选择。
 - 卸载：以 `uninstall` 卸载 Helper；失败时卸载在删除任何文件之前停止，可再次运行。随后移除 GUI 在卸载账户 HKCU 中写入的开机启动项与资源管理器右键菜单（仅当它们指向本次卸载的程序）。交互卸载询问是否删除数据，默认否；选择删除时以 `uninstall --purge` 删除 Helper 的状态与日志，并删除 GUI 的用户数据目录与用户日志目录（[architecture.md](architecture.md#数据所有权)）。静默卸载保留全部数据。

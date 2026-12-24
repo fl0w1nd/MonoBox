@@ -13,7 +13,7 @@ permissions:
 
 env:
   SING_BOX_REPO: fl0w1nd/sing-box
-  SING_BOX_VERSION: v1.15.0-alpha.13-extended.r11
+  SING_BOX_VERSION: v1.15.0-alpha.13-extended.r12
   PROTOC_VERSION: "35.1"
 
 jobs:
@@ -45,15 +45,20 @@ jobs:
           set -euo pipefail
           ver="${SING_BOX_VERSION#v}"
           asset="sing-box-${ver}-darwin-arm64.tar.gz"
+          docs="sing-box-${ver}-docs.zip"
           base="https://github.com/${SING_BOX_REPO}/releases/download/${SING_BOX_VERSION}"
           dir="$RUNNER_TEMP/sing-box"
-          mkdir -p "$dir" .cache/bin
-          curl -fsSL -o "$dir/$asset" "$base/$asset"
-          curl -fsSL -o "$dir/SHA256SUMS" "$base/SHA256SUMS"
+          mkdir -p "$dir" .cache/bin .cache/docs/sing-box
+          for file in "$asset" "$docs" SHA256SUMS; do
+            curl -fsSL -o "$dir/$file" "$base/$file"
+          done
           (
             cd "$dir"
-            awk -v f="$asset" '$2 == f { found = 1; print } END { exit !found }' SHA256SUMS | shasum -a 256 -c -
+            for file in "$asset" "$docs"; do
+              awk -v f="$file" '$2 == f { found = 1; print } END { exit !found }' SHA256SUMS | shasum -a 256 -c -
+            done
           )
+          unzip -q "$dir/$docs" -d .cache/docs/sing-box
           tar -xzf "$dir/$asset" -C "$dir"
           cp "$dir/sing-box-${ver}-darwin-arm64/sing-box" .cache/bin/sing-box
           chmod +x .cache/bin/sing-box
@@ -138,20 +143,24 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $ver = $env:SING_BOX_VERSION.TrimStart('v')
           $asset = "sing-box-$ver-windows-${{ matrix.singbox_arch }}.zip"
+          $docs = "sing-box-$ver-docs.zip"
           $base = "https://github.com/$($env:SING_BOX_REPO)/releases/download/$($env:SING_BOX_VERSION)"
           $dir = Join-Path $env:RUNNER_TEMP 'sing-box'
           $dest = ".cache\bin\${{ matrix.target }}"
           New-Item -ItemType Directory -Force -Path $dir, $dest | Out-Null
-          $zip = Join-Path $dir $asset
           $sums = Join-Path $dir 'SHA256SUMS'
-          Invoke-WebRequest -Uri "$base/$asset" -OutFile $zip
           Invoke-WebRequest -Uri "$base/SHA256SUMS" -OutFile $sums
-          $line = Get-Content $sums | Where-Object { $_ -match "^([0-9a-fA-F]{64})\s+$([regex]::Escape($asset))$" } | Select-Object -First 1
-          if (-not $line) { throw "missing checksum for $asset" }
-          $expected = ($line -split '\s+')[0].ToLowerInvariant()
-          $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actual -ne $expected) { throw "checksum mismatch for ${asset}: expected $expected, got $actual" }
-          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          foreach ($file in $asset, $docs) {
+            $zip = Join-Path $dir $file
+            Invoke-WebRequest -Uri "$base/$file" -OutFile $zip
+            $line = Get-Content $sums | Where-Object { $_ -match "^([0-9a-fA-F]{64})\s+$([regex]::Escape($file))$" } | Select-Object -First 1
+            if (-not $line) { throw "missing checksum for $file" }
+            $expected = ($line -split '\s+')[0].ToLowerInvariant()
+            $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) { throw "checksum mismatch for ${file}: expected $expected, got $actual" }
+          }
+          Expand-Archive -Path (Join-Path $dir $asset) -DestinationPath $dir -Force
+          Expand-Archive -Path (Join-Path $dir $docs) -DestinationPath '.cache\docs\sing-box' -Force
           $extracted = Join-Path $dir "sing-box-$ver-windows-${{ matrix.singbox_arch }}"
           Copy-Item (Join-Path $extracted 'sing-box.exe') $dest -Force
           $cronet = Join-Path $extracted 'libcronet.dll'
@@ -199,6 +208,7 @@ jobs:
           Copy-Item 'target\release\monobox.exe' $bundle -Force
           Copy-Item 'target\release\monobox-helper.exe' $helper -Force
           Copy-Item $env:SING_BOX_BIN $helper -Force
+          Copy-Item -Recurse '.cache\docs' (Join-Path $bundle 'docs')
           $cronet = Join-Path (Split-Path -Parent $env:SING_BOX_BIN) 'libcronet.dll'
           if (Test-Path $cronet) { Copy-Item $cronet $helper -Force }
           Get-ChildItem -Recurse $bundle

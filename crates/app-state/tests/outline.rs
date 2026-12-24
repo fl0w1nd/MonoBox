@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use app_state::outline::{Entries, Location, Outline, Schema, Shown, Summary};
 
-fn schema() -> Option<Schema> {
+fn output() -> Option<String> {
     let binary = std::env::var_os("SING_BOX_BIN")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.cache/bin/sing-box"));
@@ -12,7 +12,18 @@ fn schema() -> Option<Schema> {
     }
     let output = std::process::Command::new(binary).arg("schema").output().unwrap();
     assert!(output.status.success());
-    Some(Schema::parse(&String::from_utf8(output.stdout).unwrap()).unwrap())
+    Some(String::from_utf8(output.stdout).unwrap())
+}
+
+fn schema() -> Option<Schema> {
+    Some(Schema::parse(&output()?).unwrap())
+}
+
+#[test]
+fn the_document_is_the_whole_schema() {
+    let Some(output) = output() else { return };
+    let schema = Schema::parse(&output).unwrap();
+    assert_eq!(serde_json::to_string_pretty(schema.document()).unwrap(), output.trim_end());
 }
 
 fn items<'a>(outline: &'a Outline, section: &str, list: &str) -> &'a [app_state::outline::Item] {

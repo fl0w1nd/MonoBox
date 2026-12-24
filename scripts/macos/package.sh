@@ -10,11 +10,15 @@ plist="$app/Contents/Info.plist"
 version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")"
 [ "$version" = "$(app_version "$root")" ] || { echo "$app is version $version, the workspace $(app_version "$root")" >&2; exit 1; }
 executables=(MacOS/monobox Resources/helper/monobox-helper Resources/helper/sing-box Resources/helper/helper.sh)
+docs=(LICENSE SOURCE configuration/index.md)
 
 check() {
   local bundle="$1" file
   for file in "${executables[@]}"; do
     [ -x "$bundle/Contents/$file" ] || { echo "$bundle/Contents/$file is not executable" >&2; return 1; }
+  done
+  for file in "${docs[@]}"; do
+    [ -s "$bundle/Contents/Resources/docs/sing-box/$file" ] || { echo "missing $bundle/Contents/Resources/docs/sing-box/$file" >&2; return 1; }
   done
   codesign --verify --strict --deep "$bundle"
   for file in "${executables[@]:0:3}"; do

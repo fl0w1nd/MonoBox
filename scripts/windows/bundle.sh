@@ -12,6 +12,7 @@ dir="$out/monobox"
 singbox="${SING_BOX:-$root/.cache/bin/$target/sing-box.exe}"
 
 [ -f "$singbox" ] || { echo "missing sing-box at $singbox (set SING_BOX)" >&2; exit 1; }
+[ -d "$root/.cache/docs/sing-box" ] || { echo "missing sing-box docs at $root/.cache/docs/sing-box" >&2; exit 1; }
 flags=()
 [ "$profile" = release ] && flags=(--release)
 GPUI_SHADERS_DIR="$("$root/scripts/windows/shaders.sh")"
@@ -27,6 +28,7 @@ mkdir -p "$dir/helper"
 cp "$out/monobox.exe" "$dir/"
 cp "$out/monobox-helper.exe" "$dir/helper/"
 cp "$singbox" "$dir/helper/sing-box.exe"
+cp -R "$root/.cache/docs" "$dir/docs"
 cronet="$(dirname "$singbox")/libcronet.dll"
 [ ! -f "$cronet" ] || cp "$cronet" "$dir/helper/"
 echo "$dir"

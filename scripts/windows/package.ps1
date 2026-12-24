@@ -8,8 +8,12 @@ $ErrorActionPreference = 'Stop'
 
 $Layout = (Resolve-Path $Layout).Path
 $exe = Join-Path $Layout 'monobox.exe'
-foreach ($file in $exe, (Join-Path $Layout 'helper\monobox-helper.exe'), (Join-Path $Layout 'helper\sing-box.exe')) {
-  if (-not (Test-Path $file -PathType Leaf)) { throw "missing $file" }
+$files = @(
+  'monobox.exe', 'helper\monobox-helper.exe', 'helper\sing-box.exe'
+  'docs\sing-box\LICENSE', 'docs\sing-box\SOURCE', 'docs\sing-box\configuration\index.md'
+)
+foreach ($file in $files) {
+  if (-not (Test-Path (Join-Path $Layout $file) -PathType Leaf)) { throw "missing $file in $Layout" }
 }
 $version = (Get-Item $exe).VersionInfo.ProductVersion
 if (-not $version) { throw "$exe has no ProductVersion" }

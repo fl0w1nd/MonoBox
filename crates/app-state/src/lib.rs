@@ -2,6 +2,7 @@ pub mod core;
 pub mod dashboard;
 #[cfg(any(target_os = "macos", windows))]
 pub mod diagnostics;
+pub mod docs;
 pub mod error;
 pub mod events;
 pub mod format;

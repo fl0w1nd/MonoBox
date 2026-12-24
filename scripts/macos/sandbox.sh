@@ -152,6 +152,7 @@ do_start() {
     ln -sf "$helper_bin" "$shipped/monobox-helper"
     ln -sf "$singbox" "$shipped/sing-box"
     echo 'exit 1' > "$shipped/helper.sh"
+    ln -sfn "$root/.cache/docs" "$dir/app/Resources/docs"
 
     nohup python3 -I "$root/scripts/macos/sandbox/subscriptions.py" \
         </dev/null >"$dir/logs/subscriptions.log" 2>&1 &

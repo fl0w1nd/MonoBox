@@ -127,6 +127,10 @@ impl Schema {
         Ok(Self { root: serde_json::from_str(text)? })
     }
 
+    pub fn document(&self) -> &Value {
+        &self.root
+    }
+
     pub fn outline(&self, profile: &str) -> Result<Outline, Error> {
         let value: Value = serde_json::from_reader(json_comments::StripComments::new(profile.as_bytes()))?;
         let empty = Map::new();

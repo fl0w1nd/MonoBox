@@ -11,6 +11,7 @@ version="$(app_version "$root")"
 bundle_version="$(bundle_version "$version")"
 
 [ -x "$singbox" ] || { echo "missing sing-box at $singbox (set SING_BOX)" >&2; exit 1; }
+[ -d "$root/.cache/docs/sing-box" ] || { echo "missing sing-box docs at $root/.cache/docs/sing-box" >&2; exit 1; }
 flags=()
 [ "$profile" = release ] && flags=(--release)
 cargo build --manifest-path "$root/Cargo.toml" -p helperd ${flags[@]+"${flags[@]}"} >&2
@@ -21,6 +22,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/helper"
 cp "$out/monobox" "$app/Contents/MacOS/monobox"
 cp "$out/monobox-helper" "$root/scripts/macos/helper.sh" "$app/Contents/Resources/helper/"
 cp "$singbox" "$app/Contents/Resources/helper/sing-box"
+cp -R "$root/.cache/docs" "$app/Contents/Resources/docs"
 actool_status=0
 actool_output="$(xcrun actool "$root/crates/app/assets/logo/AppIcon.icon" --compile "$app/Contents/Resources" \
   --platform macosx --minimum-deployment-target 13.0 --app-icon AppIcon \

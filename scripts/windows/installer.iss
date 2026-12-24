@@ -57,10 +57,12 @@ chinesesimplified.PurgeData=删除 MonoBox 的配置、设置、状态与日志�
 
 [InstallDelete]
 Type: files; Name: "{app}\helper\libcronet.dll"
+Type: filesandordirs; Name: "{app}\docs"
 
 [Files]
 Source: "{#SourceDir}\monobox.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\helper\*"; DestDir: "{app}\helper"; Flags: ignoreversion recursesubdirs
+Source: "{#SourceDir}\docs\*"; DestDir: "{app}\docs"; Flags: ignoreversion recursesubdirs
 
 [UninstallDelete]
 Type: dirifempty; Name: "{app}"
