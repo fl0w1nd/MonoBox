@@ -22,13 +22,15 @@ pub(super) struct Gui {
     pub(super) updates: Updates,
     pub(super) outcome: Option<Result<Updated, Error>>,
     pub(super) asked: Vec<(ProfileId, Edit)>,
+    pub(super) controlled: Vec<Option<Switches>>,
+    pub(super) action: CoreAction,
 }
 
 impl Default for Gui {
     fn default() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(dir.path()).unwrap();
-        Self { list: profiles.list(), dir, profiles, settings: Settings::default(), running: None, gate: Arc::default(), updates: Updates::default(), outcome: None, asked: Vec::new() }
+        Self { list: profiles.list(), dir, profiles, settings: Settings::default(), running: None, gate: Arc::default(), updates: Updates::default(), outcome: None, asked: Vec::new(), controlled: Vec::new(), action: CoreAction::None }
     }
 }
 
@@ -119,8 +121,15 @@ impl Gui {
             Request::BackUp { contents, reply } => {
                 let _ = reply.send(self.profiles.back_up_into(self.dir.path(), contents, "0", None));
             }
+            Request::Switch { switches, reply } => self.control(Some(switches), failure, reply),
+            Request::Restart { reply } => self.control(None, failure, reply),
             Request::Read(_) | Request::Save { .. } => unreachable!(),
         }
+    }
+
+    fn control(&mut self, switches: Option<Switches>, failure: Option<Error>, reply: Reply<CoreAction>) {
+        self.controlled.push(switches);
+        let _ = reply.send(failure.map_or(Ok(self.action), Err));
     }
 
     pub(super) fn state(&self) -> State {

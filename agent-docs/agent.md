@@ -1,6 +1,6 @@
 # MonoBox Agent 指南
 
-MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的运行状态、流量、策略组、连接与日志，用户的配置与 MonoBox 的设置，以及随 MonoBox 分发的 sing-box 配置文档与 JSON Schema；用户允许完全控制时，还可以修改配置、更新远程配置、切换配置、修改自动运行与覆写，以及创建备份。
+MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的运行状态、流量、策略组、连接与日志，用户的配置与 MonoBox 的设置，以及随 MonoBox 分发的 sing-box 配置文档与 JSON Schema；用户允许完全控制时，还可以修改配置、更新远程配置、切换配置、修改自动运行与覆写、启动与停止核心，以及创建备份。
 
 接手任务时先读取 `GET /snapshot`，了解当前运行情况。
 
@@ -8,7 +8,7 @@ MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的�
 
 - Base URL 形如 `http://127.0.0.1:18421/api/v1`，由用户提供。本文中的路径都相对于 Base URL。
 - 每个请求都携带访问密钥：`Authorization: Bearer <访问密钥>`。
-- 读取使用 `GET`，校验使用 `POST /config/check`，修改使用[修改配置](#修改配置)、[修改设置](#修改设置)与[备份](#备份)中的接口。
+- 读取使用 `GET`，校验使用 `POST /config/check`，修改使用[修改配置](#修改配置)、[修改设置](#修改设置)、[控制核心](#控制核心)与[备份](#备份)中的接口。
 - 服务由用户在 MonoBox 中开启，MonoBox 退出或重启后关闭。核心未运行时服务同样可用，但[运行数据](#运行数据)的部分接口和[核心使用的配置](#核心使用的配置)返回 `503`。
 
 ```bash
@@ -27,7 +27,7 @@ curl -H "Authorization: Bearer $KEY" "$BASE/info"
 
 `access` 为 `read_only`（只读）或 `full`（完全控制）。两者的区别只在于是否允许修改：读取接口在两种权限下返回相同的数据，修改接口在只读权限下返回 `403`，需要用户在 MonoBox 的 Agent 服务中改为完全控制。`POST /config/check` 只校验提交的内容，不修改任何数据，两种权限都可以调用。用户改变权限后，后续请求立即按新的权限处理，已开始的修改会执行完。
 
-当前版本不能启动或停止核心，不能切换系统代理与虚拟网卡开关，也不能恢复备份。设置中只有自动运行与覆写可以修改。
+当前版本不能恢复备份。设置中只有自动运行、覆写，以及系统代理与虚拟网卡两个开关可以修改。
 
 返回的数据保持原样，不做脱敏。配置包含节点凭据与订阅地址，错误文本与日志可能包含完整的订阅地址，连接记录包含访问过的域名与本机进程路径。这些内容只用于完成用户的任务。
 
@@ -72,6 +72,8 @@ curl -H "Authorization: Bearer $KEY" "$BASE/info"
 | `POST /profiles/{id}/select` | 切换到该配置 |
 | `DELETE /profiles/{id}` | 删除配置 |
 | `PATCH /settings` | 修改自动运行与覆写 |
+| `PUT /core/switches` | 设置系统代理与虚拟网卡开关，启动或停止核心 |
+| `POST /core/restart` | 重新启动核心 |
 | `POST /backups` | 创建备份 |
 
 `/info` 的 `bundled_core_version` 是 MonoBox 随包核心的版本，文档与 Schema 对应这个版本。值为 `null` 表示尚未读取到。
@@ -352,11 +354,7 @@ curl -H "Authorization: Bearer $KEY" -X PUT --data-binary @config.json "$BASE/pr
 - `changed`：内容或选中的配置是否改变。提交相同的内容、切换到已选中的配置时为 `false`，核心不会重启。`PATCH` 返回的 `content_changed` 只表示配置原文是否改变，名称与自动更新的改动不计入。
 - `restart_requested`：MonoBox 是否已请求核心以新的配置启动。只有选中的配置内容改变或切换配置，并且核心正在使用（任一开关开启、Helper 已连接）时为 `true`。它不表示启动成功。
 
-请求返回时核心通常还在启动，结果从 `/status` 读取：
-
-- 修改前记录 `core.invocation_id`。之后它变大且 `core.state` 为 `running` 时启动成功；切换配置时同时确认 `core.profile_id`。
-- `core.state` 为 `failed` 时启动失败，原因见 `failure`。校验未通过或端口不可用时 `invocation_id` 不变，不要只根据它判断。
-- 首次启动可能需要下载规则集等远程资源，耗时取决于网络。
+请求返回时核心通常还在启动，按[确认启动结果](#确认启动结果)判断；切换配置时同时确认 `core.profile_id`。
 
 ### 远程配置
 
@@ -415,11 +413,12 @@ curl -H "Authorization: Bearer $KEY" -X PUT --data-binary @config.json "$BASE/pr
 3. 切换配置、修改或更新正在使用的配置前，告知用户以下风险与恢复方式，并取得同意。用户已经明确授权时，告知后直接执行，无需重复确认。
    - 已有连接会中断。
    - 新配置启动失败时，原来的核心也已停止，系统代理与虚拟网卡两个开关会被关闭，网络不再经过 MonoBox。
-   - 恢复方式：在 MonoBox 中选回原配置（告知其名称），再打开之前使用的开关。修改的是原配置时，先恢复保留的原文。
+   - 恢复方式：选回原配置（告知其名称），再打开之前使用的开关。修改的是原配置时，先恢复保留的原文。Agent 无法继续操作时，由用户在 MonoBox 中完成。
 4. 执行前记录选中配置的 `id`、`/settings` 的 `system_proxy` 与 `tun`，以及 `core.invocation_id`。
 5. 执行后读取 `/status` 确认启动结果，再用 `/connections`、`/logs` 或实际访问确认改动生效。
-6. 启动失败时读取 `failure` 与 `/logs/startup`，把原因告知用户。切回原配置只会改变选择，`restart_requested` 为 `false`：开关已关闭，需要用户在 MonoBox 中重新打开。
-7. 不再需要的副本，在切换到其他配置之后删除。删除用户原有的配置需要用户明确授权。
+6. 启动失败时读取 `failure` 与 `/logs/startup`，把原因告知用户。切回原配置只会改变选择，`restart_requested` 为 `false`：开关已关闭，再用 [`PUT /core/switches`](#控制核心) 提交记录的开关组合。
+7. 需要多个步骤且可能中断 Agent 自身的网络时，按[可能断网的操作](#可能断网的操作)执行。
+8. 不再需要的副本，在切换到其他配置之后删除。删除用户原有的配置需要用户明确授权。
 
 用户在 MonoBox 的编辑器中打开着同一份配置时，后保存的一方会覆盖先保存的一方。
 
@@ -484,7 +483,7 @@ curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -X PATC
 { "changed": true, "restart_requested": false }
 ```
 
-- 可以修改 `auto_run` 与 `overrides` 中的全部字段。不接受顶层的 `system_proxy`、`tun`，以及 `GET /settings` 中没有的字段。
+- 可以修改 `auto_run` 与 `overrides` 中的全部字段。不接受顶层的 `system_proxy`、`tun`（使用 [`PUT /core/switches`](#控制核心)），以及 `GET /settings` 中没有的字段。
 - 未提供的字段保持原值，数组整体替换。任一字段无效时返回 `400`，全部不生效。空对象无效，除 `dns_mode` 外不接受 `null`。
 - `changed`：设置是否改变。`restart_requested`：是否已请求核心以新的覆写启动，含义同[修改配置](#修改配置)。
 
@@ -507,14 +506,14 @@ curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -X PATC
 
 - `auto_run` 随时可以修改，不影响核心。
 - `core.state` 为 `running` 时，覆写中只能修改本地代理的 `allow_lan`，保存后核心重新启动。
-- 核心启动或运行期间，请求中有其他覆写实际改变时返回 `409`，全部不生效。需要由用户关闭系统代理与虚拟网卡，核心停止后再修改。
+- 核心启动或运行期间，请求中有其他覆写实际改变时返回 `409`，全部不生效。需要先[停止核心](#控制核心)，修改后再启动。
 - 核心停止或 Helper 未连接时只保存，下次启动时使用。
 
 修改覆写的步骤：
 
 1. 优先用 `POST /backups` 创建只包含应用选项的备份：`{ "settings": true, "profiles": false }`，把 `path` 告知用户。
-2. 记录 `/settings` 的原值。
-3. 告知用户影响与恢复方式并取得同意，要求同[操作规范](#操作规范)。开启 `allow_lan` 或 `api.allow_lan` 前说明局域网内的访问范围。
+2. 记录 `/settings` 的原值，包括 `system_proxy` 与 `tun`。
+3. 告知用户影响与恢复方式并取得同意，要求同[操作规范](#操作规范)。开启 `allow_lan` 或 `api.allow_lan` 前说明局域网内的访问范围。需要停止核心时，把余下的步骤按[可能断网的操作](#可能断网的操作)写成一个脚本。
 4. 修改后读取 `/settings` 确认。
 5. 用 `/config/check` 的 `target=runtime` 校验选中配置的原文，它使用已保存的覆写。修改 `tun` 下的字段后必须指定 `tun=true`：核心停止时虚拟网卡开关通常关闭，省略 `tun` 时不会校验虚拟网卡入站。
 
@@ -524,13 +523,88 @@ curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -X PATC
    ```
 
 6. 校验未通过或效果不符合预期时，按下面的方式写回记录的原值。
+7. 核心原先在运行时，用 `PUT /core/switches` 提交记录的开关组合，并[确认启动结果](#确认启动结果)。
 
 恢复方式：
 
-- 用 `PATCH /settings` 只提交本次修改过的字段的原值。不能把 `GET /settings` 的完整响应直接提交：其中的 `system_proxy` 与顶层的 `tun` 只读，整个请求会返回 `400`。
-- 核心停止时写回原值即可。核心运行时，先由用户关闭系统代理与虚拟网卡；只恢复本地代理的 `allow_lan` 时不需要。
-- 核心启动失败后两个开关会关闭。写回原值后，由用户在 MonoBox 中重新打开之前使用的开关。
+- 用 `PATCH /settings` 只提交本次修改过的字段的原值。不能把 `GET /settings` 的完整响应直接提交：其中的 `system_proxy` 与顶层的 `tun` 不能用此接口修改，整个请求会返回 `400`。
+- 核心停止时写回原值即可。核心运行时先停止核心；只恢复本地代理的 `allow_lan` 时不需要。
+- 核心启动失败后两个开关会关闭。写回原值后，用 `PUT /core/switches` 提交记录的开关组合。
 - 无法写回时，由用户在 MonoBox 中恢复备份。这会还原全部应用选项，并停止核心、重新启动 MonoBox。
+
+## 控制核心
+
+系统代理与虚拟网卡两个开关决定核心是否运行：任一开启时运行，都关闭时停止。核心启动失败或意外退出后，两个开关都会关闭。当前的开关见 [`/settings`](#设置)。
+
+### 设置开关
+
+`PUT /core/switches` 提交两个开关的完整目标，两个字段都必须提供：
+
+```bash
+curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -X PUT -d '{ "system_proxy": true, "tun": false }' "$BASE/core/switches"
+```
+
+```json
+{ "action": "start" }
+```
+
+| `action` | 执行的操作 |
+|---|---|
+| `none` | 与当前的开关相同，没有执行操作 |
+| `start` | 以选中的配置与当前的覆写启动核心 |
+| `restart` | 虚拟网卡开关改变，重新启动核心 |
+| `system_proxy` | 虚拟网卡保持开启，只改变系统代理，核心不重新启动 |
+| `stop` | 停止核心。核心处于 `failed` 时清除失败，状态变为 `stopped` |
+
+- 一次请求最多执行一项操作。核心启动期间也可以提交，进行中的启动随之结束；只改变系统代理时不影响启动。
+- `system_proxy` 只表示请求已受理。系统代理是否已写入，以 [`/system-proxy`](#设置) 的 `state` 与 `problems` 为准。
+
+没有成功时，读取 `/settings` 与 `/status` 确认实际状态：
+
+- `409`：正在恢复备份，没有执行操作；或只改变系统代理时核心已经退出。
+- `503`：Helper 未连接或 MonoBox 正在退出，没有执行操作。执行期间与 Helper 的连接中断也返回 `503`，此时核心随之停止，两个开关都会关闭。
+- `500`：配置无法读取或设置无法保存时没有执行操作。操作失败时，刚打开的开关恢复为关闭，刚关闭的开关在核心仍运行时恢复为开启。停止核心后清理系统代理或系统 DNS 失败也返回 `500`，此时核心已经停止，开关保持关闭，未清理的设置见 `/snapshot` 的 `problems`。
+
+### 重新启动
+
+`POST /core/restart` 以选中的配置与当前的覆写重新启动核心，没有请求体，返回 `{ "action": "restart" }`。只在 `core.state` 为 `running` 且至少一个开关开启时可用，否则返回 `409`。保存或切换选中的配置、运行中修改 `allow_lan` 时核心会自动重新启动，不需要再调用。
+
+### 确认启动结果
+
+启动请求被受理后即返回，不等待核心启动。停止请求在核心进程结束后返回，核心没有响应时等待约 12 秒后强制结束。客户端的超时不应少于 30 秒，断开连接不会取消操作。
+
+1. 操作前记录 `/status` 的 `core.invocation_id`。Helper 运行后尚未启动过核心时为 `null`，按 0 比较。
+2. 请求返回后等待 1 秒，再每隔 1 秒读取 `/status`。请求刚返回时读到的可能仍是操作前的状态。
+3. `core.state` 为 `running` 且 `core.invocation_id` 大于记录的值时启动成功。`action` 为 `none` 或 `system_proxy` 时核心没有重新启动，`invocation_id` 不变。
+4. `core.state` 为 `failed` 时启动失败，原因见 `failure` 与 `/logs/startup`。
+
+- `invocation_id` 在每次创建核心进程前加 1，创建失败也计入。配置无效、校验未通过或端口不可用时没有创建进程，`invocation_id` 不变，因此不能只根据它判断失败。
+- 从 `failed` 状态重新启动时，短时间内可能仍读到上一次的失败。此时再读取 `/settings`：两个开关都已关闭，是这一次启动失败；仍有开关开启，继续等待。
+- 首次启动可能需要下载规则集等远程资源，没有时限，耗时取决于网络。需要放弃时提交两个 `false`。
+
+启动失败后，先排除原因再重新提交开关组合。端口不可用时，`failure.unavailable_ports` 列出建议的端口，可以用 `PATCH /settings` 改用。
+
+### 可能断网的操作
+
+- 停止核心后，网络不再经过 MonoBox。
+- 只关闭系统代理时核心继续运行：依赖系统代理的应用不再使用它，但虚拟网卡仍开启，流量仍可能经过 MonoBox。
+- 启动与重新启动会中断已有连接。开启虚拟网卡会接管系统的路由与 DNS。
+- Agent 自身的网络经过 MonoBox，或经局域网访问 Agent 服务时，操作后可能无法继续执行后面的步骤。无法在运行 MonoBox 的电脑上执行脚本时，操作前告知用户，可能需要由用户在 MonoBox 中恢复。
+
+需要“停止、修改、启动”多个步骤时，写成一个脚本，在运行 MonoBox 的电脑上一次执行，不要在步骤之间等待 Agent 的下一次响应：
+
+1. 执行前告知用户影响与恢复方式，取得同意，并记录原来的配置、设置与开关组合。
+2. 脚本独立于 Agent 在后台运行，把执行结果、错误与恢复所需的原值写入文件，不需要保存每一步的完整响应。
+3. 每一步都确认实际结果，不能只依据 HTTP 状态码。任何一步没有达到预期时，停止后续步骤；已经停止核心或作出修改的，转到恢复步骤。
+   - 停止：读取 `/status`，`core.state` 为 `stopped` 后再修改。
+   - 修改：读取 `/settings` 或配置原文，确认已经改变。
+   - 校验：内容无效时 `/config/check` 仍返回 `200`。原文检查 `source.valid`，应用覆写后的配置检查 `runtime.valid`，必须为 `true`；`tun` 参数与启动时虚拟网卡开关的目标一致。
+   - 启动：按[确认启动结果](#确认启动结果)判断，并为等待设置上限。目标包含系统代理时，再确认 `/system-proxy` 的 `state` 为 `applied`。
+4. 恢复：停止核心并确认 `stopped`，写回修改过的原值，再提交原来的开关组合并确认启动结果，只尝试一次。
+5. 恢复仍然失败时，脚本提交两个 `false` 并确认 `stopped`。此时网络不经过 MonoBox，由用户按记录的原因处理。
+6. Agent 恢复响应后读取脚本记录的结果，再用 `/status` 与 `/settings` 核对当前状态。
+
+MonoBox 不会自动恢复原来的配置、设置或开关。脚本中断或 Agent 服务无法访问时，由用户在 MonoBox 中选回原配置、改回设置，再打开之前使用的开关。
 
 ## 查询文档
 
@@ -597,9 +671,9 @@ Schema 用于确认字段名、类型与可选值，文档说明字段的含义�
 | 403 | `forbidden` | 当前为只读权限 |
 | 404 | `not_found` | 接口、文档、策略组、Provider、连接或配置不存在 |
 | 405 | `method_not_allowed` | 不支持的请求方法 |
-| 409 | `conflict` | 此类型的配置不允许此修改、配置正在使用或正在更新、操作期间配置已改变、核心运行时不能修改的设置，或正在恢复备份 |
+| 409 | `conflict` | 此类型的配置不允许此修改、配置正在使用或正在更新、操作期间配置已改变、核心运行时不能修改的设置、核心未处于可重新启动的状态，或正在恢复备份 |
 | 413 | `too_large` | 提交或下载的内容超出上限 |
 | 422 | `invalid_config` | 配置未通过校验，没有保存 |
 | 500 | `internal` | 读取、写入或执行失败 |
 | 502 | `download_failed` | 远程配置下载失败：无法连接、超时、服务器返回错误或传输中断 |
-| 503 | `unavailable` | 核心未运行、数据尚未就绪，或此版本未随包提供 |
+| 503 | `unavailable` | 核心未运行、Helper 未连接、数据尚未就绪、MonoBox 正在退出，或此版本未随包提供 |

@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Once;
 use std::time::Duration;
 
@@ -28,12 +29,16 @@ pub struct Fixture {
     pub model: Entity<Model>,
     pub profile: ProfileId,
     data: tempfile::TempDir,
-    // GPUI's test scheduler rejects wakeups from other threads, so nothing polls this runtime.
-    _runtime: tokio::runtime::Runtime,
+    // GPUI's test scheduler rejects wakeups from other threads, so only `poll` runs this runtime.
+    runtime: tokio::runtime::Runtime,
 }
 
 impl Fixture {
     pub fn new(cx: &mut TestAppContext) -> Self {
+        Self::on(None, cx)
+    }
+
+    pub fn on(endpoint: Option<PathBuf>, cx: &mut TestAppContext) -> Self {
         isolate();
         // The model reads files on threads of its own, and GPUI's test scheduler rejects their wakeups unless parking is allowed.
         cx.executor().allow_parking();
@@ -41,7 +46,7 @@ impl Fixture {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let mut profiles = Profiles::open(data.path()).unwrap();
         let profile = profiles.create("配置", Source::Local, &Checked::new(r#"{"outbounds":[]}"#.into()).unwrap()).unwrap();
-        let helper = Helper::spawn(runtime.handle(), data.path().join("absent"), None);
+        let helper = Helper::spawn(runtime.handle(), endpoint.unwrap_or_else(|| data.path().join("absent")), None);
         let core = Core::spawn(runtime.handle(), helper.connection());
         let model = cx.update(|cx| {
             gpui_kit::init(cx);
@@ -49,7 +54,12 @@ impl Fixture {
             cx.set_reduce_motion(true);
             cx.new(|cx| Model::new(helper, core, profiles, runtime.handle(), None, cx))
         });
-        Self { model, profile, data, _runtime: runtime }
+        Self { model, profile, data, runtime }
+    }
+
+    pub fn poll(&self, cx: &mut TestAppContext) {
+        self.runtime.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+        cx.run_until_parked();
     }
 
     pub fn library(&self) -> Profiles {

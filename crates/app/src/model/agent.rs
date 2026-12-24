@@ -1,13 +1,14 @@
 use std::net::Ipv4Addr;
 
-use app_state::agent::{self, Applied, Key, Library, Listed, MissingKey, Preferences, Request, SettingsEdit};
+use app_state::agent::{self, Applied, CoreAction, Key, Library, Listed, MissingKey, Preferences, Request, SettingsEdit, Switches};
 use app_state::paths::InterfaceAddress;
 use app_state::profiles::ProfileId;
 use app_state::{Error, ErrorKind};
-use gpui_kit::Context;
+use gpui_kit::{Context, Task};
 use helper_api::proto::CoreState;
 use tokio::sync::mpsc::UnboundedReceiver;
 
+use super::helper::FailedOperation;
 use super::{Model, NewKind, NewProfile};
 
 impl Model {
@@ -66,6 +67,26 @@ impl Model {
         self.change_settings(|settings| edit.apply(settings), cx)
     }
 
+    fn ensure_controllable(&self) -> Result<(), Error> {
+        if self.profiles.is_restoring() {
+            return Err(ErrorKind::Restoring.into());
+        }
+        if self.connected() { Ok(()) } else { Err(ErrorKind::HelperNotConnected.into()) }
+    }
+
+    fn switch_core(&mut self, Switches { system_proxy, tun }: Switches, cx: &mut Context<Self>) -> Result<(CoreAction, Task<Result<(), FailedOperation>>), Error> {
+        self.ensure_controllable()?;
+        self.apply_switches((system_proxy, tun), "切换开关", cx).map_err(|(_, error)| error)
+    }
+
+    fn restart_running_core(&self) -> Result<impl Future<Output = Result<(), Error>> + 'static, Error> {
+        self.ensure_controllable()?;
+        if self.core_state() != Some(CoreState::Running) || !self.switched_on() {
+            return Err(ErrorKind::CoreNotRunning.into());
+        }
+        self.request_start()
+    }
+
     pub(crate) fn answer_agent(&mut self, request: Request, cx: &mut Context<Self>) {
         match request {
             Request::Read(read) => {
@@ -113,6 +134,15 @@ impl Model {
                 let saved = self.back_up_to_downloads(contents, cx);
                 cx.spawn(async move |_, _| drop(reply.send(saved.await))).detach();
             }
+            Request::Switch { .. } | Request::Restart { .. } if self.quitting && !self.profiles.is_restoring() => {}
+            Request::Switch { switches, reply } => match self.switch_core(switches, cx) {
+                Ok((action, applied)) => cx.spawn(async move |_, _| drop(reply.send(applied.await.map(|()| action).map_err(|(_, error)| error)))).detach(),
+                Err(error) => drop(reply.send(Err(error))),
+            },
+            Request::Restart { reply } => match self.restart_running_core() {
+                Ok(call) => cx.spawn(async move |_, _| drop(reply.send(call.await.map(|()| CoreAction::Restart)))).detach(),
+                Err(error) => drop(reply.send(Err(error))),
+            },
         }
     }
 }
@@ -130,6 +160,8 @@ pub(super) fn serve(mut requests: UnboundedReceiver<Request>, cx: &mut Context<M
 
 pub(super) const START_AGENT: &str = "开启 Agent 服务";
 
+#[cfg(test)]
+mod core_control;
 #[cfg(test)]
 mod tests {
     use std::time::Duration;

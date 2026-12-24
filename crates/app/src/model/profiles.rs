@@ -52,7 +52,7 @@ impl Model {
         match self.change_settings(change, cx) {
             Ok(applied) => applied.changed,
             Err(error) => {
-                self.show_error("保存设置", error, cx);
+                self.show_error(super::helper::SAVE_SETTINGS, error, cx);
                 false
             }
         }
@@ -119,7 +119,7 @@ impl Model {
 
     pub fn switch_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) {
         if let Err(error) = self.select_profile(id, cx) {
-            self.show_error("保存设置", error, cx);
+            self.show_error(super::helper::SAVE_SETTINGS, error, cx);
         }
     }
 

@@ -89,6 +89,9 @@ async fn every_change_needs_full_access_and_is_refused_without_a_trace() {
             (Method::POST, "/backups".to_owned(), Some(value!({ "settings": true, "profiles": true }))),
             (Method::PATCH, "/settings".to_owned(), Some(value!({ "auto_run": true }))),
             (Method::PATCH, "/settings".to_owned(), Some(value!({}))),
+            (Method::PUT, "/core/switches".to_owned(), Some(value!({ "system_proxy": true, "tun": false }))),
+            (Method::PUT, "/core/switches".to_owned(), None),
+            (Method::POST, "/core/restart".to_owned(), None),
         ] {
             answers.push(call(method, port, &path, body).await);
         }
@@ -98,12 +101,13 @@ async fn every_change_needs_full_access_and_is_refused_without_a_trace() {
         refusal(403, "forbidden", answer);
     }
     assert_eq!(gui.lock().unwrap().state(), before);
+    assert!(gui.lock().unwrap().controlled.is_empty());
     assert_eq!(api(port, &format!("/profiles/{id}")).await.0, 200);
     refusal(503, "unavailable", call(Method::POST, port, "/config/check", Some(value!({}))).await);
 
     fixture.agent.apply(&full(port));
     let statuses: Vec<_> = changes().await.into_iter().map(|(status, _)| status).collect();
-    assert_eq!(statuses, [201, 400, 200, 503, 201, 200, 503, 204, 404, 201, 200, 400]);
+    assert_eq!(statuses, [201, 400, 200, 503, 201, 200, 503, 204, 404, 201, 200, 400, 200, 400, 200]);
     let after = gui.lock().unwrap().state();
     assert_ne!(after, before);
 

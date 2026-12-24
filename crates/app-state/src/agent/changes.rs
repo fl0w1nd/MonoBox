@@ -12,7 +12,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
-use super::{LibraryRead, SettingsEdit};
+use super::{CoreAction, LibraryRead, SettingsEdit, Switches};
 use super::api::{Api, Failure};
 use super::config::{Listed, ensure_core, library_unavailable, profile_id, profile_json};
 use super::runtime::merge;
@@ -33,6 +33,8 @@ pub enum Request {
     Remove { id: ProfileId, reply: Reply<()> },
     EditSettings { edit: SettingsEdit, reply: Reply<Applied> },
     BackUp { contents: Contents, reply: Reply<SavedBackup> },
+    Switch { switches: Switches, reply: Reply<CoreAction> },
+    Restart { reply: Reply<CoreAction> },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -66,11 +68,12 @@ fn failed(error: Error) -> Failure {
         | ErrorKind::ProfileUpdating
         | ErrorKind::ProfileChanged
         | ErrorKind::CoreRunning
+        | ErrorKind::CoreNotRunning
         | ErrorKind::Restoring => StatusCode::CONFLICT,
         ErrorKind::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         ErrorKind::CheckFailed | ErrorKind::InvalidProfile | ErrorKind::NotAProfile => StatusCode::UNPROCESSABLE_ENTITY,
         ErrorKind::DownloadFailed | ErrorKind::DownloadTimeout | ErrorKind::CannotConnect { .. } | ErrorKind::ServerStatus(_) => StatusCode::BAD_GATEWAY,
-        ErrorKind::CoreUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+        ErrorKind::CoreUnavailable | ErrorKind::HelperNotConnected => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     Failure::new(status, error.to_string())

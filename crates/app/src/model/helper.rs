@@ -1,10 +1,16 @@
+use app_state::ErrorKind;
+use app_state::agent::{Applied, CoreAction};
 use app_state::core::SessionId;
 use app_state::installer;
-use app_state::ErrorKind;
 use app_state::profiles::{Appearance, MenuBarRate, Overrides, TrayGroups};
-use gpui_kit::Context;
+use gpui_kit::{Context, Task};
+use helper_api::proto::CoreState;
 
 use super::{HelperAction, Model, blocking};
+
+pub(super) type FailedOperation = (&'static str, app_state::Error);
+
+pub(super) const SAVE_SETTINGS: &str = "保存设置";
 
 pub struct RunningPatch {
     pub profile_id: String,
@@ -137,65 +143,82 @@ impl Model {
     }
 
     fn switch(&mut self, system_proxy: Option<bool>, tun: Option<bool>, operation: &'static str, cx: &mut Context<Self>) {
-        if self.quitting {
-            return;
-        }
         let was = (self.settings.system_proxy, self.settings.tun);
         let now = (system_proxy.unwrap_or(was.0), tun.unwrap_or(was.1));
-        if now == was {
+        if self.quitting || now == was {
             return;
         }
         self.message = None;
         cx.notify();
-        let request = switch_request(was, now);
-        let run = match request {
-            SwitchRequest::Start => match self.profiles.run_config(&self.settings) {
-                Ok(run) => Some(run),
-                Err(error) => return self.fail("读取配置", error),
-            },
-            SwitchRequest::SystemProxy | SwitchRequest::Stop => None,
-        };
-        if !self.update_settings(|s| (s.system_proxy, s.tun) = now, cx) {
-            return;
+        match self.apply_switches(now, operation, cx) {
+            Ok((_, applied)) => cx
+                .spawn(async move |this, cx| {
+                    let Err((operation, error)) = applied.await else { return };
+                    this.update(cx, |m, cx| m.show_error(operation, error, cx)).ok();
+                })
+                .detach(),
+            Err((operation, error)) => self.show_error(operation, error, cx),
         }
+    }
+
+    pub(super) fn apply_switches(
+        &mut self,
+        now: (bool, bool),
+        operation: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Result<(CoreAction, Task<Result<(), FailedOperation>>), FailedOperation> {
+        let was = (self.settings.system_proxy, self.settings.tun);
+        let action = switch_action(was, now, self.core_state() == Some(CoreState::Stopped));
+        let run = match action {
+            CoreAction::Start | CoreAction::Restart => Some(self.profiles.run_config(&self.settings).map_err(|error| ("读取配置", error.into()))?),
+            CoreAction::SystemProxy | CoreAction::Stop | CoreAction::None => None,
+        };
+        self.change_settings(|s| (s.system_proxy, s.tun) = now, cx).map_err(|error| (SAVE_SETTINGS, error))?;
         let turns_on = (now.0 && !was.0) || (now.1 && !was.1);
         if !self.connected() && !turns_on {
-            return;
+            return Ok((action, Task::ready(Ok(()))));
         }
-        let call: std::pin::Pin<Box<dyn Future<Output = Result<(), app_state::Error>>>> = match (request, run) {
-            (SwitchRequest::Start, Some(run)) => Box::pin(self.helper.start(run, now.1, now.0)),
-            (SwitchRequest::SystemProxy, _) => Box::pin(self.helper.set_system_proxy(now.0)),
-            (SwitchRequest::Stop, _) => Box::pin(self.helper.stop()),
-            (SwitchRequest::Start, None) => return,
+        let call: std::pin::Pin<Box<dyn Future<Output = Result<(), app_state::Error>>>> = match (action, run) {
+            (_, Some(run)) => Box::pin(self.helper.start(run, now.1, now.0)),
+            (CoreAction::SystemProxy, _) => Box::pin(self.helper.set_system_proxy(now.0)),
+            (CoreAction::Stop, _) => Box::pin(self.helper.stop()),
+            _ => return Ok((action, Task::ready(Ok(())))),
         };
-        let before_request = (system_proxy.map(|_| was.0), tun.map(|_| was.1));
-        cx.spawn(async move |this, cx| {
-            let Err(error) = call.await else { return };
-            let stopped = matches!(error.kind(), ErrorKind::SystemProxyCleanupFailed | ErrorKind::SystemDnsCleanupFailed | ErrorKind::CoreNotRunning);
-            this.update(cx, |m, cx| {
-                m.fail(operation, error);
-                let core = if stopped {
-                    CoreAfterFailure::Stopped
-                } else if m.is_starting_or_running() {
-                    CoreAfterFailure::Running
-                } else {
-                    CoreAfterFailure::NotRunning
-                };
-                m.update_settings(
-                    |s| (s.system_proxy, s.tun) = (put_back(s.system_proxy, before_request.0, core), put_back(s.tun, before_request.1, core)),
-                    cx,
-                );
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        let before_request = ((now.0 != was.0).then_some(was.0), (now.1 != was.1).then_some(was.1));
+        let applied = cx.spawn(async move |this, cx| {
+            let Err(error) = call.await else { return Ok(()) };
+            let put_back = this.update(cx, |m, cx| m.put_switches_back(before_request, &error, cx));
+            match put_back {
+                Ok(Err(not_saved)) => {
+                    tracing::warn!(operation, %error, "action failed");
+                    Err((SAVE_SETTINGS, not_saved))
+                }
+                Ok(Ok(_)) | Err(_) => Err((operation, error)),
+            }
+        });
+        Ok((action, applied))
+    }
+
+    fn put_switches_back(&mut self, before_request: (Option<bool>, Option<bool>), error: &app_state::Error, cx: &mut Context<Self>) -> Result<Applied, app_state::Error> {
+        let stopped = matches!(error.kind(), ErrorKind::SystemProxyCleanupFailed | ErrorKind::SystemDnsCleanupFailed | ErrorKind::CoreNotRunning);
+        let core = if stopped {
+            CoreAfterFailure::Stopped
+        } else if self.is_starting_or_running() {
+            CoreAfterFailure::Running
+        } else {
+            CoreAfterFailure::NotRunning
+        };
+        self.change_settings(|s| (s.system_proxy, s.tun) = (put_back(s.system_proxy, before_request.0, core), put_back(s.tun, before_request.1, core)), cx)
+    }
+
+    pub(super) fn request_start(&self) -> Result<impl Future<Output = Result<(), app_state::Error>> + 'static, app_state::Error> {
+        let run = self.profiles.run_config(&self.settings)?;
+        Ok(self.helper.start(run, self.settings.tun, self.settings.system_proxy))
     }
 
     pub(super) fn start_core(&mut self, operation: &'static str, cx: &mut Context<Self>) -> bool {
-        match self.profiles.run_config(&self.settings) {
-            Ok(run) => {
-                let call = self.helper.start(run, self.settings.tun, self.settings.system_proxy);
+        match self.request_start() {
+            Ok(call) => {
                 self.report(operation, call, cx);
                 true
             }
@@ -413,18 +436,14 @@ pub(super) fn read_launch_at_login() -> Option<bool> {
     app_state::launch_at_login::enabled().inspect_err(|error| tracing::warn!(%error, "reading launch at login failed")).ok()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SwitchRequest {
-    Start,
-    SystemProxy,
-    Stop,
-}
-
-fn switch_request(was: (bool, bool), now: (bool, bool)) -> SwitchRequest {
-    match now {
-        (false, false) => SwitchRequest::Stop,
-        _ if was != (false, false) && now.1 == was.1 => SwitchRequest::SystemProxy,
-        _ => SwitchRequest::Start,
+fn switch_action(was: (bool, bool), now: (bool, bool), stopped: bool) -> CoreAction {
+    match (was, now) {
+        ((false, false), (false, false)) if !stopped => CoreAction::Stop,
+        _ if now == was => CoreAction::None,
+        (_, (false, false)) => CoreAction::Stop,
+        ((false, false), _) => CoreAction::Start,
+        _ if now.1 == was.1 => CoreAction::SystemProxy,
+        _ => CoreAction::Restart,
     }
 }
 
@@ -449,7 +468,7 @@ fn put_back(current: bool, before_request: Option<bool>, core: CoreAfterFailure)
 
 #[cfg(test)]
 mod tests {
-    use super::{CoreAfterFailure as Core, SwitchRequest as R, failed_switches, put_back, switch_request};
+    use super::{CoreAction as A, CoreAfterFailure as Core, failed_switches, put_back, switch_action};
 
     #[test]
     fn the_switches_at_a_failure_are_kept_until_a_failure_with_switches_on() {
@@ -481,14 +500,17 @@ mod tests {
     }
 
     #[test]
-    fn only_a_system_proxy_change_on_a_running_core_spares_a_restart() {
-        assert_eq!(switch_request((false, false), (true, false)), R::Start);
-        assert_eq!(switch_request((false, false), (false, true)), R::Start);
-        assert_eq!(switch_request((false, true), (true, true)), R::SystemProxy);
-        assert_eq!(switch_request((true, true), (false, true)), R::SystemProxy);
-        assert_eq!(switch_request((true, false), (true, true)), R::Start);
-        assert_eq!(switch_request((true, true), (true, false)), R::Start);
-        assert_eq!(switch_request((true, false), (false, false)), R::Stop);
-        assert_eq!(switch_request((false, true), (false, false)), R::Stop);
+    fn each_pair_of_switches_leads_to_one_action() {
+        let all = [(false, false), (true, false), (false, true), (true, true)];
+        let expected = [
+            [A::None, A::Start, A::Start, A::Start],
+            [A::Stop, A::None, A::Restart, A::Restart],
+            [A::Stop, A::Restart, A::None, A::SystemProxy],
+            [A::Stop, A::Restart, A::SystemProxy, A::None],
+        ];
+        for (was, row) in all.into_iter().zip(expected) {
+            assert_eq!(all.map(|now| switch_action(was, now, was == (false, false))), row, "{was:?}");
+        }
+        assert_eq!(all.map(|now| switch_action((false, false), now, false)), [A::Stop, A::Start, A::Start, A::Start]);
     }
 }

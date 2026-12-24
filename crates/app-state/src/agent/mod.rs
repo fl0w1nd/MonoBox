@@ -1,6 +1,7 @@
 mod api;
 mod changes;
 mod config;
+mod core;
 mod records;
 mod runtime;
 mod settings;
@@ -20,6 +21,7 @@ use crate::outline::Schema;
 use crate::{Error, ErrorKind};
 pub use changes::{Applied, Reply, Request, Updated};
 pub use config::{Library, LibraryRead, Listed};
+pub use core::{CoreAction, Switches};
 pub use runtime::Sources;
 pub use settings::SettingsEdit;
 
