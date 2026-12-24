@@ -1,0 +1,251 @@
+use serde_json::json as value;
+
+use super::changes::{call, refusal, writable};
+use super::config::Gui;
+use super::runtime::api;
+use super::*;
+use crate::profiles::{DnsMode, ProfileId, Profiles, Settings};
+
+const FIELDS: [&str; 14] = [
+    "/auto_run",
+    "/overrides/proxy_port",
+    "/overrides/allow_lan",
+    "/overrides/api/port",
+    "/overrides/api/allow_lan",
+    "/overrides/api/allow_origin",
+    "/overrides/api/allow_private_network",
+    "/overrides/api/web_dashboard",
+    "/overrides/api/web_dashboard_url",
+    "/overrides/tun/address",
+    "/overrides/tun/route_exclude_address",
+    "/overrides/tun/exclude_apns",
+    "/overrides/tun/strict_route",
+    "/overrides/tun/dns_mode",
+];
+
+fn edited() -> Value {
+    value!({
+        "auto_run": true,
+        "overrides": {
+            "proxy_port": 1080, "allow_lan": true,
+            "api": {
+                "port": 65535, "allow_lan": true, "allow_origin": ["https://a.example", "https://b.example"], "allow_private_network": true,
+                "web_dashboard": true, "web_dashboard_url": "https://example.com/ui.zip",
+            },
+            "tun": {
+                "address": ["10.0.0.1/30"], "route_exclude_address": ["192.168.0.0/16", "fd00::/8"], "exclude_apns": true, "strict_route": false,
+                "dns_mode": "native",
+            },
+        },
+    })
+}
+
+fn only(field: &str, value: &Value) -> Value {
+    field.split('/').skip(1).collect::<Vec<_>>().into_iter().rev().fold(value.clone(), |inner, key| value!({ key: inner }))
+}
+
+fn keep_credentials(gui: &mut Gui) -> Settings {
+    let settings = &mut gui.settings;
+    settings.selected_profile_id = Some(ProfileId::random());
+    settings.system_proxy = true;
+    settings.tun = true;
+    settings.events_seen = 7;
+    settings.overrides.api.secret = "api-secret".into();
+    settings.agent.key = Key("agent-key".into());
+    settings.github_token = serde_json::from_value(value!("github-token")).unwrap();
+    settings.clone()
+}
+
+fn stored(gui: &Gui) -> Settings {
+    Profiles::open(gui.dir.path()).unwrap().settings().unwrap()
+}
+
+async fn edit(port: u16, body: Value) -> (u16, Value) {
+    call(Method::PATCH, port, "/settings", Some(body)).await
+}
+
+async fn accepted(port: u16, body: Value, changed: bool) {
+    assert_eq!(edit(port, body.clone()).await, (200, value!({ "changed": changed, "restart_requested": false })), "{body}");
+}
+
+#[tokio::test]
+async fn every_field_is_edited_on_its_own_and_stored() {
+    let (fixture, port) = writable().await;
+    let gui = &fixture.feeds.gui;
+    let untouched = keep_credentials(&mut gui.lock().unwrap());
+    let mut expected = api(port, "/settings").await.1;
+    for field in FIELDS {
+        let new = edited().pointer(field).unwrap().clone();
+        assert_ne!(expected.pointer(field), Some(&new), "{field}");
+        accepted(port, only(field, &new), true).await;
+        *expected.pointer_mut(field).unwrap() = new.clone();
+        assert_eq!(api(port, "/settings").await.1, expected, "{field}");
+        {
+            let gui = gui.lock().unwrap();
+            assert_eq!(stored(&gui), gui.settings, "{field}");
+            std::fs::remove_file(gui.profiles.settings_path()).unwrap();
+        }
+        accepted(port, only(field, &new), false).await;
+        assert!(!gui.lock().unwrap().profiles.settings_path().exists(), "{field}");
+    }
+    let gui = gui.lock().unwrap();
+    let mut settings = gui.settings.clone();
+    assert_eq!(settings.overrides.api.secret, "api-secret");
+    settings.overrides = untouched.overrides.clone();
+    settings.auto_run = untouched.auto_run;
+    assert_eq!(settings, untouched);
+}
+
+#[tokio::test]
+async fn all_fields_are_edited_in_one_request() {
+    let (_fixture, port) = writable().await;
+    accepted(port, edited(), true).await;
+    let listed = api(port, "/settings").await.1;
+    assert_eq!((&listed["auto_run"], &listed["overrides"]), (&edited()["auto_run"], &edited()["overrides"]));
+    accepted(port, edited(), false).await;
+}
+
+#[tokio::test]
+async fn one_invalid_field_refuses_the_whole_edit() {
+    let (fixture, port) = writable().await;
+    let gui = &fixture.feeds.gui;
+    keep_credentials(&mut gui.lock().unwrap());
+    accepted(port, value!({ "auto_run": true }), true).await;
+    let before = gui.lock().unwrap().state();
+
+    let mut refused = vec![value!({}), value!(null), value!([]), value!([true]), value!("x"), value!({ "overrides": {} }), value!({ "auto_run": false, "overrides": {} })];
+    for nested in ["api", "tun"] {
+        refused.push(value!({ "overrides": { nested: {} } }));
+        refused.push(value!({ "auto_run": false, "overrides": { "proxy_port": 1080, nested: {} } }));
+    }
+    let mut invalid: Vec<(&str, Value)> = vec![("/overrides", value!([])), ("/overrides/api", value!([1])), ("/overrides/tun", value!("x"))];
+    invalid.extend(["/overrides", "/overrides/api", "/overrides/tun"].map(|field| (field, Value::Null)));
+    invalid.extend(FIELDS.into_iter().filter(|field| *field != "/overrides/tun/dns_mode").map(|field| (field, Value::Null)));
+    invalid.extend(FIELDS.map(|field| (field, value!({ "x": 1 }))));
+    invalid.extend(
+        [
+            "/system_proxy", "/tun", "/agent", "/agent/key", "/github_token", "/selected_profile_id", "/unknown", "/overrides/unknown", "/overrides/secret",
+            "/overrides/api/secret", "/overrides/api/unknown", "/overrides/tun/unknown",
+        ]
+        .map(|field| (field, value!(true))),
+    );
+    for field in ["/auto_run", "/overrides/allow_lan", "/overrides/api/allow_lan", "/overrides/api/web_dashboard", "/overrides/tun/exclude_apns", "/overrides/tun/strict_route"] {
+        invalid.extend([value!("true"), value!(1)].map(|value| (field, value)));
+    }
+    for field in ["/overrides/proxy_port", "/overrides/api/port"] {
+        invalid.extend([value!(0), value!(-1), value!(65536), value!(80.5), value!("7891")].map(|value| (field, value)));
+    }
+    for origins in [value!("*"), value!([""]), value!(["  "]), value!(["https://a.example", ""]), value!(["https://a.example,https://b.example"]), value!([1])] {
+        invalid.push(("/overrides/api/allow_origin", origins));
+    }
+    for url in ["example.com/ui.zip", "ftp://example.com/ui.zip", "https://", "https:///ui.zip"] {
+        invalid.push(("/overrides/api/web_dashboard_url", value!(url)));
+    }
+    for address in [
+        value!([]), value!([""]), value!(["10.0.0.1"]), value!(["10.0.0.1/33"]), value!(["fd00::1/129"]), value!(["x/8"]), value!("10.0.0.1/30"),
+        value!(["10.0.0.1/30", "10.0.1.1/30"]), value!(["fd00::1/126", "fd01::1/126"]), value!(["10.0.0.1/30", "fd00::1/126", ""]),
+    ] {
+        invalid.push(("/overrides/tun/address", address));
+    }
+    for prefixes in [value!([""]), value!(["10.0.0.0"]), value!(["10.0.0.0/8", "10.0.0.0/33"]), value!("10.0.0.0/8"), value!([null])] {
+        invalid.push(("/overrides/tun/route_exclude_address", prefixes));
+    }
+    for mode in [
+        value!(""), value!("Native"), value!("unset"), value!(false), value!(["native"]), value!({ "disabled": null }), value!({ "native": null }), value!({ "hijack": null }),
+    ] {
+        invalid.push(("/overrides/tun/dns_mode", mode));
+    }
+    for (field, value) in invalid {
+        let alone = only(field, &value);
+        let mut mixed = value!({ "auto_run": false, "overrides": { "proxy_port": 1080, "api": { "web_dashboard": true }, "tun": { "exclude_apns": true } } });
+        let (parent, key) = field.rsplit_once('/').unwrap();
+        if let Some(parent) = mixed.pointer_mut(parent).and_then(Value::as_object_mut) {
+            parent.insert(key.into(), value);
+            refused.push(mixed);
+        }
+        refused.push(alone);
+    }
+    for body in refused {
+        let (status, answer) = edit(port, body.clone()).await;
+        assert_eq!((status, &answer["error"]["code"]), (400, &value!("invalid_request")), "{body} {answer}");
+    }
+    assert_eq!(gui.lock().unwrap().state(), before);
+
+    let named = edit(port, value!({ "overrides": { "tun": { "route_exclude_address": ["10.0.0.0/33"] } } })).await.1;
+    let message = named["error"]["message"].as_str().unwrap();
+    assert!(message.contains("overrides.tun.route_exclude_address") && message.contains("10.0.0.0/33"), "{message}");
+}
+
+#[tokio::test]
+async fn a_default_port_equals_an_unset_one() {
+    let (fixture, port) = writable().await;
+    let gui = &fixture.feeds.gui;
+    let defaults = value!({ "overrides": { "proxy_port": 7890, "api": { "port": 9090 } } });
+    accepted(port, defaults.clone(), false).await;
+    accepted(port, value!({ "auto_run": true, "overrides": { "proxy_port": 7890 } }), true).await;
+    let ports = || {
+        let gui = gui.lock().unwrap();
+        (gui.settings.overrides.proxy_port, gui.settings.overrides.api.port)
+    };
+    assert_eq!(ports(), (0, 0));
+    accepted(port, value!({ "overrides": { "proxy_port": 9090, "api": { "port": 7890 } } }), true).await;
+    assert_eq!(ports(), (9090, 7890));
+    accepted(port, defaults.clone(), true).await;
+    assert_eq!(ports(), (7890, 9090));
+    accepted(port, defaults, false).await;
+}
+
+#[tokio::test]
+async fn lists_are_replaced_whole() {
+    let (_fixture, port) = writable().await;
+    let edited = async |field: &str, new: Value, changed, expected: Value| {
+        accepted(port, only(field, &new), changed).await;
+        assert_eq!(api(port, "/settings").await.1.pointer(field), Some(&expected), "{field} {new}");
+    };
+    let address = "/overrides/tun/address";
+    edited(address, value!(["fd00::1/126"]), true, value!(["fd00::1/126"])).await;
+    edited(address, value!(["10.0.0.1/30"]), true, value!(["10.0.0.1/30"])).await;
+    edited(address, value!([" fd00::1/126 ", "10.0.0.1/30"]), true, value!(["10.0.0.1/30", "fd00::1/126"])).await;
+    edited(address, value!(["10.0.0.1/30", "fd00::1/126"]), false, value!(["10.0.0.1/30", "fd00::1/126"])).await;
+    for (field, one, two) in [("/overrides/api/allow_origin", " https://a.example ", "*"), ("/overrides/tun/route_exclude_address", " 10.0.0.0/8 ", "fd00::/8")] {
+        edited(field, value!([one, two]), true, value!([one.trim(), two])).await;
+        edited(field, value!([two]), true, value!([two])).await;
+        edited(field, value!([]), true, value!([])).await;
+        edited(field, value!([]), false, value!([])).await;
+    }
+    let url = "/overrides/api/web_dashboard_url";
+    edited(url, value!(" https://example.com/ui.zip "), true, value!("https://example.com/ui.zip")).await;
+    edited(url, value!(""), true, value!("")).await;
+}
+
+#[tokio::test]
+async fn a_dns_mode_of_null_is_not_an_absent_one() {
+    let (fixture, port) = writable().await;
+    let mode = || fixture.feeds.gui.lock().unwrap().settings.overrides.tun.dns_mode;
+    for (value, expected) in [("disabled", DnsMode::Disabled), ("native", DnsMode::Native), ("hijack", DnsMode::Hijack)] {
+        accepted(port, value!({ "overrides": { "tun": { "dns_mode": value } } }), true).await;
+        assert_eq!(mode(), Some(expected));
+        accepted(port, value!({ "overrides": { "tun": { "exclude_apns": value != "native" } } }), true).await;
+        assert_eq!(mode(), Some(expected));
+        accepted(port, value!({ "overrides": { "tun": { "dns_mode": null } } }), true).await;
+        assert_eq!(mode(), None);
+        accepted(port, value!({ "overrides": { "tun": { "dns_mode": null } } }), false).await;
+    }
+}
+
+#[tokio::test]
+async fn a_refused_edit_names_why() {
+    let (fixture, port) = writable().await;
+    let gui = &fixture.feeds.gui;
+    let before = gui.lock().unwrap().state();
+    for (kind, status, code) in [
+        (ErrorKind::CoreRunning, 409, "conflict"),
+        (ErrorKind::Restoring, 409, "conflict"),
+        (ErrorKind::DiskFull, 500, "internal"),
+        (ErrorKind::MalformedSettings, 500, "internal"),
+    ] {
+        gui.lock().unwrap().outcome = Some(Err(kind.into()));
+        refusal(status, code, edit(port, edited()).await);
+    }
+    assert_eq!(gui.lock().unwrap().state(), before);
+}

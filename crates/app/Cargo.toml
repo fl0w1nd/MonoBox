@@ -58,4 +58,5 @@ winres = { path = "../winres" }
 
 [dev-dependencies]
 gpui-kit = { version = "=1.1.0", features = ["test-support"] }
+serde_json.workspace = true
 tempfile.workspace = true

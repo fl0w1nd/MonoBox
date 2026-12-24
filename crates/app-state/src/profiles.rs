@@ -785,6 +785,18 @@ pub fn set_tun_address(tun: &mut TunOverrides, family: Family, text: &str) -> bo
     true
 }
 
+pub fn tun_addresses(list: &[String]) -> Option<Vec<String>> {
+    let mut tun = TunOverrides { address: Vec::new(), ..Default::default() };
+    for text in list {
+        let family = prefix_family(text)?;
+        if tun_address(&tun, family).is_some() {
+            return None;
+        }
+        set_tun_address(&mut tun, family, text);
+    }
+    (!tun.address.is_empty()).then_some(tun.address)
+}
+
 fn settings_bytes(settings: &Settings) -> Vec<u8> {
     serde_json::to_vec_pretty(settings).expect("settings serialize")
 }

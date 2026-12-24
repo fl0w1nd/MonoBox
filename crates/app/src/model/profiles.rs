@@ -58,7 +58,7 @@ impl Model {
         }
     }
 
-    fn change_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) -> Result<Applied, Error> {
+    pub(super) fn change_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) -> Result<Applied, Error> {
         if let Some(error) = &self.settings_error {
             let mut changed = self.settings.clone();
             change(&mut changed);

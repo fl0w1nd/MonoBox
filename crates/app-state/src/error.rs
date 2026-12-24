@@ -11,6 +11,7 @@ pub struct Error {
 pub enum ErrorKind {
     HelperNotConnected,
     CoreNotRunning,
+    CoreRunning,
     CoreUnavailable,
     Timeout,
     Unsupported,
@@ -83,6 +84,7 @@ impl Error {
         Some(match &self.kind {
             K::HelperNotConnected => "MonoBox Helper 未连接".into(),
             K::CoreNotRunning => "核心未运行".into(),
+            K::CoreRunning => "核心运行时无法修改".into(),
             K::CoreUnavailable => "核心不可用".into(),
             K::Timeout => "请求超时".into(),
             K::Unsupported => "当前核心不支持此功能".into(),
@@ -183,6 +185,7 @@ impl fmt::Display for Error {
         match &self.kind {
             K::HelperNotConnected => f.write_str("not connected to the helper"),
             K::CoreNotRunning => f.write_str("the core is not running"),
+            K::CoreRunning => f.write_str("this cannot be changed while the core is starting or running"),
             K::CoreUnavailable => f.write_str("the core is unavailable"),
             K::Timeout => f.write_str("the request timed out"),
             K::Unsupported => f.write_str("unsupported by the core"),

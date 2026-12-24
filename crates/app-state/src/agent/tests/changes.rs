@@ -6,7 +6,7 @@ use super::*;
 use crate::profiles::backup::Backup;
 use crate::profiles::{DEFAULT_CONFIG, DEFAULT_ID, Edit, ProfileId, Remote, Source};
 
-async fn call(method: Method, port: u16, path: &str, body: Option<Value>) -> (u16, Value) {
+pub(super) async fn call(method: Method, port: u16, path: &str, body: Option<Value>) -> (u16, Value) {
     let request = client().request(method, format!("http://127.0.0.1:{port}/api/v1{path}")).bearer_auth("first");
     answer(match body {
         Some(body) => request.header("Content-Type", "application/json").body(body.to_string()),
@@ -38,7 +38,7 @@ fn full(port: u16) -> Preferences {
     Preferences { access: Access::Full, ..preferences(port) }
 }
 
-async fn writable() -> (Fixture, u16) {
+pub(super) async fn writable() -> (Fixture, u16) {
     let (fixture, port) = running().await;
     fixture.agent.apply(&full(port));
     (fixture, port)
@@ -48,7 +48,7 @@ fn remote() -> Source {
     Source::Remote(Remote::new("https://example.com/sub", true, 60, 1))
 }
 
-fn refusal(expected: u16, code: &str, (status, body): (u16, Value)) {
+pub(super) fn refusal(expected: u16, code: &str, (status, body): (u16, Value)) {
     assert_eq!((status, &body["error"]["code"]), (expected, &value!(code)), "{body}");
     assert!(body["error"]["message"].as_str().is_some_and(|message| !message.is_empty()), "{body}");
 }
@@ -87,6 +87,8 @@ async fn every_change_needs_full_access_and_is_refused_without_a_trace() {
             (Method::DELETE, format!("/profiles/{id}"), None),
             (Method::DELETE, format!("/profiles/{absent}"), None),
             (Method::POST, "/backups".to_owned(), Some(value!({ "settings": true, "profiles": true }))),
+            (Method::PATCH, "/settings".to_owned(), Some(value!({ "auto_run": true }))),
+            (Method::PATCH, "/settings".to_owned(), Some(value!({}))),
         ] {
             answers.push(call(method, port, &path, body).await);
         }
@@ -101,7 +103,7 @@ async fn every_change_needs_full_access_and_is_refused_without_a_trace() {
 
     fixture.agent.apply(&full(port));
     let statuses: Vec<_> = changes().await.into_iter().map(|(status, _)| status).collect();
-    assert_eq!(statuses, [201, 400, 200, 503, 201, 200, 503, 204, 404, 201]);
+    assert_eq!(statuses, [201, 400, 200, 503, 201, 200, 503, 204, 404, 201, 200, 400]);
     let after = gui.lock().unwrap().state();
     assert_ne!(after, before);
 

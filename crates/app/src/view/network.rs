@@ -638,4 +638,55 @@ mod tests {
         ui.run_core(Snapshot::default(), cx);
         assert_eq!(port(&ui, cx), (saved, false, before));
     }
+
+    fn edit_as_agent(ui: &Ui, value: serde_json::Value, cx: &mut TestAppContext) {
+        let edit = serde_json::from_value(value).unwrap();
+        let (reply, mut answer) = tokio::sync::oneshot::channel();
+        ui.fixture.model.update(cx, |m, cx| m.answer_agent(app_state::agent::Request::EditSettings { edit, reply }, cx));
+        cx.run_until_parked();
+        assert!(answer.try_recv().unwrap().unwrap().changed);
+    }
+
+    fn shown(ui: &Ui, field: Field, cx: &TestAppContext) -> String {
+        cx.read(|cx| ui.view.read(cx).network_inputs.0[field as usize].state.read(cx).value().to_string())
+    }
+
+    #[gpui_kit::test]
+    async fn the_page_follows_the_agent(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        ui.show(Page::Network, cx);
+        let tun = serde_json::json!({ "address": ["fd00::1/126"], "route_exclude_address": ["10.0.0.0/8", "fd00::/8"] });
+        let api = serde_json::json!({ "port": 1090, "allow_origin": ["https://a.example", "*"], "web_dashboard_url": "https://example.com/ui.zip" });
+        edit_as_agent(&ui, serde_json::json!({ "overrides": { "proxy_port": 1080, "api": api, "tun": tun } }), cx);
+        for (field, text) in [
+            (Field::ProxyPort, "1080"),
+            (Field::ApiPort, "1090"),
+            (Field::ApiOrigin, "https://a.example, *"),
+            (Field::WebDashboardUrl, "https://example.com/ui.zip"),
+            (Field::TunIpv4, ""),
+            (Field::TunIpv6, "fd00::1/126"),
+            (Field::TunExclude, "10.0.0.0/8, fd00::/8"),
+        ] {
+            assert_eq!(shown(&ui, field, cx), text, "{field:?}");
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_draft_outlives_what_the_agent_changes_in_other_fields(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        ui.show(Page::Network, cx);
+        replace(&ui, Field::ProxyPort, "18080", cx);
+        edit_as_agent(&ui, serde_json::json!({ "auto_run": true, "overrides": { "allow_lan": true, "api": { "port": 1090 }, "tun": { "dns_mode": "native" } } }), cx);
+        assert_eq!((shown(&ui, Field::ProxyPort, cx), shown(&ui, Field::ApiPort, cx)), ("18080".into(), "1090".into()));
+        ui.input("1", cx);
+        ui.press("backspace", cx);
+        ui.press("tab", cx);
+        let stored = ui.fixture.stored();
+        assert_eq!((stored.auto_run, stored.overrides.proxy_port, stored.overrides.allow_lan, stored.overrides.api.port), (true, 18080, true, 1090));
+        assert_eq!(stored.overrides.tun.dns_mode, Some(DnsMode::Native));
+
+        replace(&ui, Field::ProxyPort, "2000", cx);
+        edit_as_agent(&ui, serde_json::json!({ "overrides": { "proxy_port": 3000 } }), cx);
+        assert_eq!(port(&ui, cx), ("3000".into(), false, 3000));
+    }
 }

@@ -1,6 +1,7 @@
 mod changes;
 mod config;
 mod runtime;
+mod settings;
 
 use std::net::TcpListener as StdListener;
 use std::sync::Mutex;

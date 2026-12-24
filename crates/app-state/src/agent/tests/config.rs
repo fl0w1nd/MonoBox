@@ -105,6 +105,17 @@ impl Gui {
                 let result = if self.running == Some(id) { Err(ErrorKind::ProfileInUse.into()) } else { self.change(|profiles| profiles.remove(id)).map_err(Error::from) };
                 let _ = reply.send(result);
             }
+            Request::EditSettings { edit, reply } => {
+                let edited = match failure {
+                    Some(error) => Err(error),
+                    None => self.profiles.update_settings(&self.settings, |settings| edit.apply(settings)).map_err(Error::from),
+                };
+                let _ = reply.send(edited.map(|edited| {
+                    let changed = edited.is_some();
+                    self.settings = edited.unwrap_or_else(|| self.settings.clone());
+                    Applied { changed, restart_requested: false }
+                }));
+            }
             Request::BackUp { contents, reply } => {
                 let _ = reply.send(self.profiles.back_up_into(self.dir.path(), contents, "0", None));
             }

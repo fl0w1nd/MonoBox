@@ -11,15 +11,15 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::watch;
 
-use super::{Access, BundledCore, Preferences, Sources, changes, config, records, runtime};
+use super::{Access, BundledCore, Preferences, Sources, changes, config, records, runtime, settings};
 use crate::docs::{Docs, Language, Page};
 use crate::{Error, ErrorKind};
 
 pub(super) const PREFIX: &str = "/api/v1";
 const GUIDE: &str = "monobox/agent.md";
-const CAPABILITIES: [&str; 19] = [
+const CAPABILITIES: [&str; 20] = [
     "info", "docs", "schema", "status", "snapshot", "traffic", "outbounds", "groups", "mode", "providers", "connections", "logs", "profiles", "config",
-    "settings", "system_proxy", "profiles_write", "remote_profiles", "backups",
+    "settings", "system_proxy", "profiles_write", "remote_profiles", "settings_write", "backups",
 ];
 pub(super) const DEFAULT_LIMIT: usize = 50;
 
@@ -48,6 +48,7 @@ pub(super) fn router(preferences: watch::Receiver<Option<Preferences>>, listenin
         .route("/profiles/{id}/duplicate", post(changes::duplicate))
         .route("/profiles/{id}/select", post(changes::select))
         .route("/profiles/{id}/update", post(changes::update))
+        .route("/settings", patch(settings::edit))
         .route("/backups", post(changes::back_up))
         .route_layer(middleware::from_fn_with_state(api.clone(), require_full_access));
     let routes = Router::new()

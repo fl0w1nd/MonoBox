@@ -1,6 +1,6 @@
 # MonoBox Agent 指南
 
-MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的运行状态、流量、策略组、连接与日志，用户的配置与 MonoBox 的设置，以及随 MonoBox 分发的 sing-box 配置文档与 JSON Schema；用户允许完全控制时，还可以修改配置、更新远程配置、切换配置与创建备份。
+MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的运行状态、流量、策略组、连接与日志，用户的配置与 MonoBox 的设置，以及随 MonoBox 分发的 sing-box 配置文档与 JSON Schema；用户允许完全控制时，还可以修改配置、更新远程配置、切换配置、修改自动运行与覆写，以及创建备份。
 
 接手任务时先读取 `GET /snapshot`，了解当前运行情况。
 
@@ -8,7 +8,7 @@ MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的�
 
 - Base URL 形如 `http://127.0.0.1:18421/api/v1`，由用户提供。本文中的路径都相对于 Base URL。
 - 每个请求都携带访问密钥：`Authorization: Bearer <访问密钥>`。
-- 读取使用 `GET`，校验使用 `POST /config/check`，修改使用[修改配置](#修改配置)与[备份](#备份)中的接口。
+- 读取使用 `GET`，校验使用 `POST /config/check`，修改使用[修改配置](#修改配置)、[修改设置](#修改设置)与[备份](#备份)中的接口。
 - 服务由用户在 MonoBox 中开启，MonoBox 退出或重启后关闭。核心未运行时服务同样可用，但[运行数据](#运行数据)的部分接口和[核心使用的配置](#核心使用的配置)返回 `503`。
 
 ```bash
@@ -27,7 +27,7 @@ curl -H "Authorization: Bearer $KEY" "$BASE/info"
 
 `access` 为 `read_only`（只读）或 `full`（完全控制）。两者的区别只在于是否允许修改：读取接口在两种权限下返回相同的数据，修改接口在只读权限下返回 `403`，需要用户在 MonoBox 的 Agent 服务中改为完全控制。`POST /config/check` 只校验提交的内容，不修改任何数据，两种权限都可以调用。用户改变权限后，后续请求立即按新的权限处理，已开始的修改会执行完。
 
-当前版本不能启动或停止核心，不能修改设置，也不能恢复备份。
+当前版本不能启动或停止核心，不能切换系统代理与虚拟网卡开关，也不能恢复备份。设置中只有自动运行与覆写可以修改。
 
 返回的数据保持原样，不做脱敏。配置包含节点凭据与订阅地址，错误文本与日志可能包含完整的订阅地址，连接记录包含访问过的域名与本机进程路径。这些内容只用于完成用户的任务。
 
@@ -71,6 +71,7 @@ curl -H "Authorization: Bearer $KEY" "$BASE/info"
 | `POST /profiles/{id}/duplicate` | 复制为本地配置 |
 | `POST /profiles/{id}/select` | 切换到该配置 |
 | `DELETE /profiles/{id}` | 删除配置 |
+| `PATCH /settings` | 修改自动运行与覆写 |
 | `POST /backups` | 创建备份 |
 
 `/info` 的 `bundled_core_version` 是 MonoBox 随包核心的版本，文档与 Schema 对应这个版本。值为 `null` 表示尚未读取到。
@@ -213,7 +214,7 @@ curl -H "Authorization: Bearer $KEY" "$BASE/logs?after=4294967420"
 | 启动原文 | 当前核心启动时读到的用户配置原文 | `/config/source` |
 | 运行配置 | 启动原文加上启动时的覆写，核心实际使用 | `/config/runtime` |
 
-覆写由用户在 MonoBox 中设置，当前值见 [`/settings`](#设置)。它们优先于用户配置，只作用于运行配置，不修改用户配置：
+覆写属于 MonoBox 的设置，当前值见 [`/settings`](#设置)。它们优先于用户配置，只作用于运行配置，不修改用户配置：
 
 | 位置 | 处理 |
 |---|---|
@@ -233,7 +234,7 @@ curl -H "Authorization: Bearer $KEY" "$BASE/logs?after=4294967420"
 1. `/profiles` 的 `selected` 是不是修改的那份配置。
 2. 核心是否在运行，`running` 是否与 `selected` 相同。核心失败时原因见 `/status` 的 `failure`。
 3. `/profiles/{id}/content` 与 `/config/source` 的 `content` 是否相同。不同表示核心启动之后配置又有改动，尚未应用。
-4. 相关字段在 `/config/source` 与 `/config/runtime` 中是否相同。先确认两次响应的 `invocation_id` 和 `profile_id` 都一致，不一致表示读取期间核心重新启动过，需要重新读取两者。不同表示被覆写，需要在 MonoBox 的设置中修改，而不是修改配置。运行配置不保留注释与格式，应按 JSON 内容比较，不逐行比较文本。
+4. 相关字段在 `/config/source` 与 `/config/runtime` 中是否相同。先确认两次响应的 `invocation_id` 和 `profile_id` 都一致，不一致表示读取期间核心重新启动过，需要重新读取两者。不同表示被覆写，需要[修改设置](#修改设置)，而不是修改配置。运行配置不保留注释与格式，应按 JSON 内容比较，不逐行比较文本。
 5. 以上都一致时，配置已经生效，对照配置文档与 `/logs` 检查配置本身。
 
 ### 配置列表与原文
@@ -312,7 +313,7 @@ curl -H "Authorization: Bearer $KEY" --data-binary @config.json "$BASE/config/ch
 - `source` 失败而 `runtime` 通过，表示问题所在的字段会被覆写；MonoBox 保存配置时要求 `source` 通过。`source` 通过而 `runtime` 失败，表示应用覆写后的配置未通过检查，原因可能是配置与覆写冲突，也可能是覆写的参数本身有问题（例如虚拟网卡的地址），具体见 `error`。
 - `runtime` 使用当前的覆写，配置自身的监听端口与代理端口或 API 端口相同时不通过。不检查端口是否被其他程序占用。
 - 校验通过不保证核心能够启动。校验只检查配置能否加载，不监听端口、不创建虚拟网卡、不下载远程资源；实际启动由 Helper 以系统权限在它自己的工作目录中进行，端口占用、文件权限、相对路径与网络都可能不同。部分已废弃的写法也只在启动时报错。启动失败的原因见 `/status` 的 `failure` 与 `/logs/startup`。
-- 核心启动失败后 MonoBox 会关闭系统代理与虚拟网卡两个开关。排查虚拟网卡开启时的失败，使用 `tun=true`。
+- 核心启动失败后 MonoBox 会关闭系统代理与虚拟网卡两个开关。排查虚拟网卡开启时的失败，使用 `tun=true`；开关关闭时，省略 `tun` 的 `runtime` 校验不包含虚拟网卡入站。
 - 内容无效时状态码仍为 `200`，结果见 `valid`。随包核心不可用返回 `503`，核心无法执行返回 `500`，此时没有校验结论。内容上限 16 MiB，超出返回 `413`。
 - 使用 `--data-binary` 提交，`-d` 会去掉换行并破坏 `//` 注释。
 - 校验使用随包核心，在临时目录中以当前用户的权限执行，不启动核心，不影响正在运行的核心，核心停止或 Helper 未连接时同样可用。配置中以相对路径引用的本地文件（规则集、证书等）在临时目录中不存在，会报告找不到文件；需要引用本地文件时使用绝对路径。
@@ -471,6 +472,66 @@ curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{ "
 - `applied` 是系统代理当前指向 MonoBox 的网络服务，状态未知时为 `null`。
 - `problems` 的字段同[摘要](#摘要)，只包含系统代理的问题，文本不截断。
 
+### 修改设置
+
+`PATCH /settings` 的请求体与 `GET /settings` 的结构相同，只包含要修改的字段：
+
+```bash
+curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -X PATCH -d '{ "overrides": { "tun": { "route_exclude_address": ["192.168.0.0/16"] } } }' "$BASE/settings"
+```
+
+```json
+{ "changed": true, "restart_requested": false }
+```
+
+- 可以修改 `auto_run` 与 `overrides` 中的全部字段。不接受顶层的 `system_proxy`、`tun`，以及 `GET /settings` 中没有的字段。
+- 未提供的字段保持原值，数组整体替换。任一字段无效时返回 `400`，全部不生效。空对象无效，除 `dns_mode` 外不接受 `null`。
+- `changed`：设置是否改变。`restart_requested`：是否已请求核心以新的覆写启动，含义同[修改配置](#修改配置)。
+
+| 字段 | 要求与含义 |
+|---|---|
+| `proxy_port`、`api.port` | `1`–`65535` |
+| `allow_lan` | 本地代理监听 `0.0.0.0`。本地代理没有认证，局域网内的设备都可以使用 |
+| `api.allow_lan` | 核心 API 监听 `0.0.0.0`，访问需要密钥。它与 Agent 服务的局域网访问是两项独立的设置 |
+| `api.allow_origin` | 允许访问核心 API 的网页来源，每项一个，不能为空或包含逗号。空数组时核心使用 `*`，允许所有来源，不是禁止访问 |
+| `api.allow_private_network` | 允许公网网页访问私有网络中的核心 API |
+| `api.web_dashboard` | 启用 Web 面板。`false` 不会关闭配置自身启用的面板 |
+| `api.web_dashboard_url` | Web 面板的下载地址，`http` 或 `https`，空字符串表示默认地址 |
+| `tun.address` | 虚拟网卡的地址，至少一个，IPv4 与 IPv6 各最多一个，格式为 `地址/前缀长度` |
+| `tun.route_exclude_address` | 追加到配置中的排除网段，可以为空数组 |
+| `tun.exclude_apns` | 排除 `17.0.0.0/8`。两个平台都生效，只在 macOS 的 MonoBox 界面中显示 |
+| `tun.strict_route` | 严格路由。在 Windows 上生效，在 macOS 上可以保存但没有作用；只在 Windows 的 MonoBox 界面中显示 |
+| `tun.dns_mode` | `disabled`、`native`、`hijack` 覆盖配置中的值；`null` 取消覆写，使用配置中的值 |
+
+运行限制与 MonoBox 界面相同，按值是否实际改变判断：
+
+- `auto_run` 随时可以修改，不影响核心。
+- `core.state` 为 `running` 时，覆写中只能修改本地代理的 `allow_lan`，保存后核心重新启动。
+- 核心启动或运行期间，请求中有其他覆写实际改变时返回 `409`，全部不生效。需要由用户关闭系统代理与虚拟网卡，核心停止后再修改。
+- 核心停止或 Helper 未连接时只保存，下次启动时使用。
+
+修改覆写的步骤：
+
+1. 优先用 `POST /backups` 创建只包含应用选项的备份：`{ "settings": true, "profiles": false }`，把 `path` 告知用户。
+2. 记录 `/settings` 的原值。
+3. 告知用户影响与恢复方式并取得同意，要求同[操作规范](#操作规范)。开启 `allow_lan` 或 `api.allow_lan` 前说明局域网内的访问范围。
+4. 修改后读取 `/settings` 确认。
+5. 用 `/config/check` 的 `target=runtime` 校验选中配置的原文，它使用已保存的覆写。修改 `tun` 下的字段后必须指定 `tun=true`：核心停止时虚拟网卡开关通常关闭，省略 `tun` 时不会校验虚拟网卡入站。
+
+   ```bash
+   curl -H "Authorization: Bearer $KEY" "$BASE/profiles/$ID/content" -o config.json
+   curl -H "Authorization: Bearer $KEY" --data-binary @config.json "$BASE/config/check?target=runtime&tun=true"
+   ```
+
+6. 校验未通过或效果不符合预期时，按下面的方式写回记录的原值。
+
+恢复方式：
+
+- 用 `PATCH /settings` 只提交本次修改过的字段的原值。不能把 `GET /settings` 的完整响应直接提交：其中的 `system_proxy` 与顶层的 `tun` 只读，整个请求会返回 `400`。
+- 核心停止时写回原值即可。核心运行时，先由用户关闭系统代理与虚拟网卡；只恢复本地代理的 `allow_lan` 时不需要。
+- 核心启动失败后两个开关会关闭。写回原值后，由用户在 MonoBox 中重新打开之前使用的开关。
+- 无法写回时，由用户在 MonoBox 中恢复备份。这会还原全部应用选项，并停止核心、重新启动 MonoBox。
+
 ## 查询文档
 
 文档分为两部分：`sing-box/` 是核心的配置文档，`monobox/` 是 MonoBox 自有文档。核心是增强版 sing-box，配置项可能与官方版本不同，以这里的文档和 Schema 为准。
@@ -531,12 +592,12 @@ Schema 用于确认字段名、类型与可选值，文档说明字段的含义�
 
 | 状态码 | `code` | 含义 |
 |---|---|---|
-| 400 | `invalid_request` | 参数缺失或无效，包括无效的 `url` |
+| 400 | `invalid_request` | 参数缺失或无效，包括无效的 `url` 与设置 |
 | 401 | `unauthorized` | 访问密钥缺失或无效 |
 | 403 | `forbidden` | 当前为只读权限 |
 | 404 | `not_found` | 接口、文档、策略组、Provider、连接或配置不存在 |
 | 405 | `method_not_allowed` | 不支持的请求方法 |
-| 409 | `conflict` | 此类型的配置不允许此修改、配置正在使用或正在更新、操作期间配置已改变，或正在恢复备份 |
+| 409 | `conflict` | 此类型的配置不允许此修改、配置正在使用或正在更新、操作期间配置已改变、核心运行时不能修改的设置，或正在恢复备份 |
 | 413 | `too_large` | 提交或下载的内容超出上限 |
 | 422 | `invalid_config` | 配置未通过校验，没有保存 |
 | 500 | `internal` | 读取、写入或执行失败 |

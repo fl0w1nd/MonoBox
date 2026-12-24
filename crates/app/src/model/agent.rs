@@ -1,10 +1,11 @@
 use std::net::Ipv4Addr;
 
-use app_state::agent::{self, Key, Library, Listed, MissingKey, Preferences, Request};
+use app_state::agent::{self, Applied, Key, Library, Listed, MissingKey, Preferences, Request, SettingsEdit};
 use app_state::paths::InterfaceAddress;
 use app_state::profiles::ProfileId;
 use app_state::{Error, ErrorKind};
 use gpui_kit::Context;
+use helper_api::proto::CoreState;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::{Model, NewKind, NewProfile};
@@ -51,6 +52,20 @@ impl Model {
         self.listed(id).map(|profile| Listed::new(profile, &self.updates))
     }
 
+    fn edit_settings(&mut self, edit: &SettingsEdit, cx: &mut Context<Self>) -> Result<Applied, Error> {
+        if self.is_starting_or_running() {
+            let mut edited = self.settings.clone();
+            edit.apply(&mut edited);
+            if self.core_state() == Some(CoreState::Running) {
+                edited.overrides.allow_lan = self.settings.overrides.allow_lan;
+            }
+            if edited.overrides != self.settings.overrides {
+                return Err(ErrorKind::CoreRunning.into());
+            }
+        }
+        self.change_settings(|settings| edit.apply(settings), cx)
+    }
+
     pub(crate) fn answer_agent(&mut self, request: Request, cx: &mut Context<Self>) {
         match request {
             Request::Read(read) => {
@@ -93,6 +108,7 @@ impl Model {
             Request::Duplicate { id, reply } => drop(reply.send(self.duplicate(id, cx).and_then(|copy| self.listed_for_agent(copy)))),
             Request::Select { id, reply } => drop(reply.send(self.select_profile(id, cx))),
             Request::Remove { id, reply } => drop(reply.send(self.remove(id, cx))),
+            Request::EditSettings { edit, reply } => drop(reply.send(self.edit_settings(&edit, cx))),
             Request::BackUp { contents, reply } => {
                 let saved = self.back_up_to_downloads(contents, cx);
                 cx.spawn(async move |_, _| drop(reply.send(saved.await))).detach();
@@ -119,11 +135,12 @@ mod tests {
     use std::time::Duration;
 
     use app_state::ErrorKind;
-    use app_state::agent::{Applied, Reply};
+    use app_state::agent::Reply;
     use app_state::core::Snapshot;
     use app_state::helper::Connection;
     use app_state::profiles::{Checked, DEFAULT_CONFIG, DEFAULT_ID, Edit, Profile, ProfileId, Remote, Source};
     use gpui_kit::TestAppContext;
+    use serde_json::json;
     use tokio::sync::oneshot;
 
     use super::*;
@@ -286,5 +303,120 @@ mod tests {
 
         ui.fixture.model.update(cx, |m, cx| m.switch_profile(id, cx));
         assert!(!quiet(&ui, cx));
+    }
+
+    fn edit(value: serde_json::Value) -> SettingsEdit {
+        serde_json::from_value(value).unwrap()
+    }
+
+    async fn edit_settings(ui: &Ui, value: serde_json::Value, cx: &mut TestAppContext) -> Result<Applied, app_state::Error> {
+        ask(ui, |reply| Request::EditSettings { edit: edit(value), reply }, cx).await
+    }
+
+    fn at(ui: &Ui, state: CoreState, cx: &mut TestAppContext) {
+        let status = Box::new(helper_api::proto::Status { state: state.into(), ..Default::default() });
+        ui.fixture.model.update(cx, |m, _| {
+            m.connection = Connection::Connected { status };
+            (m.settings.system_proxy, m.settings.tun) = (true, false);
+        });
+    }
+
+    fn network() -> Vec<serde_json::Value> {
+        vec![
+            json!({ "proxy_port": 1080 }),
+            json!({ "api": { "port": 1090 } }),
+            json!({ "api": { "allow_lan": true } }),
+            json!({ "api": { "allow_origin": ["*"] } }),
+            json!({ "api": { "allow_private_network": true } }),
+            json!({ "api": { "web_dashboard": true } }),
+            json!({ "api": { "web_dashboard_url": "https://example.com/ui.zip" } }),
+            json!({ "tun": { "address": ["10.0.0.1/30"] } }),
+            json!({ "tun": { "route_exclude_address": ["10.0.0.0/8"] } }),
+            json!({ "tun": { "exclude_apns": true } }),
+            json!({ "tun": { "strict_route": false } }),
+            json!({ "tun": { "dns_mode": "native" } }),
+        ]
+    }
+
+    #[gpui_kit::test]
+    async fn a_starting_or_running_core_locks_the_network_settings(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        let before = ui.fixture.stored();
+        let mut locked: Vec<_> = [CoreState::CheckingConfig, CoreState::Starting, CoreState::Replacing].map(|state| (state, json!({ "allow_lan": true }))).into();
+        for state in [CoreState::CheckingConfig, CoreState::Starting, CoreState::Running, CoreState::Replacing] {
+            locked.extend(network().into_iter().map(|overrides| (state, overrides)));
+        }
+        for (state, overrides) in locked {
+            at(&ui, state, cx);
+            for body in [json!({ "overrides": overrides }), json!({ "auto_run": true, "overrides": overrides })] {
+                assert_eq!(edit_settings(&ui, body, cx).await.unwrap_err().kind(), &ErrorKind::CoreRunning, "{state:?} {overrides}");
+            }
+        }
+        assert_eq!(ui.fixture.stored(), before);
+        assert!(quiet(&ui, cx));
+    }
+
+    #[gpui_kit::test]
+    async fn an_unchanged_network_setting_is_not_refused(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        let same = json!({ "proxy_port": 7890, "allow_lan": false, "api": { "port": 9090, "allow_origin": [] }, "tun": { "strict_route": true, "dns_mode": null } });
+        let mut on = false;
+        for state in [CoreState::CheckingConfig, CoreState::Starting, CoreState::Running, CoreState::Replacing] {
+            at(&ui, state, cx);
+            assert_eq!(edit_settings(&ui, json!({ "overrides": same }), cx).await.unwrap(), Applied::default());
+            on = !on;
+            assert_eq!(edit_settings(&ui, json!({ "auto_run": on, "overrides": same }), cx).await.unwrap(), CHANGED_ONLY);
+            assert_eq!((ui.fixture.stored().auto_run, ui.fixture.stored().overrides.proxy_port), (on, 0));
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_running_core_takes_the_lan_access_of_the_proxy(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        at(&ui, CoreState::Running, cx);
+        let mut mixed = json!({ "allow_lan": true, "proxy_port": 1080 });
+        assert_eq!(edit_settings(&ui, json!({ "overrides": mixed }), cx).await.unwrap_err().kind(), &ErrorKind::CoreRunning);
+        assert!(!ui.fixture.stored().overrides.allow_lan);
+        mixed["proxy_port"] = json!(7890);
+        assert_eq!(edit_settings(&ui, json!({ "auto_run": true, "overrides": mixed }), cx).await.unwrap(), RESTARTED);
+        let stored = ui.fixture.stored();
+        assert_eq!((stored.auto_run, stored.overrides.allow_lan, stored.overrides.proxy_port), (true, true, 0));
+        assert_eq!(edit_settings(&ui, json!({ "auto_run": true, "overrides": mixed }), cx).await.unwrap(), Applied::default());
+        assert_eq!(edit_settings(&ui, json!({ "auto_run": false }), cx).await.unwrap(), CHANGED_ONLY);
+    }
+
+    #[gpui_kit::test]
+    async fn network_settings_are_saved_while_no_core_runs(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        for (state, port) in [(CoreState::Stopped, 1081), (CoreState::Stopping, 1082), (CoreState::Failed, 1083)] {
+            at(&ui, state, cx);
+            ui.fixture.model.update(cx, |m, _| m.settings.system_proxy = false);
+            assert_eq!(edit_settings(&ui, json!({ "overrides": { "proxy_port": port } }), cx).await.unwrap(), CHANGED_ONLY);
+            assert_eq!(ui.fixture.stored().overrides.proxy_port, port);
+        }
+        ui.fixture.model.update(cx, |m, _| {
+            m.connection = Connection::Unreachable("gone".into());
+            m.settings.system_proxy = true;
+        });
+        for overrides in network() {
+            assert_eq!(edit_settings(&ui, json!({ "overrides": overrides }), cx).await.unwrap(), CHANGED_ONLY, "{overrides}");
+        }
+        ui.fixture.model.read_with(cx, |m, _| assert_eq!(m.settings, ui.fixture.stored()));
+    }
+
+    #[gpui_kit::test]
+    async fn settings_that_cannot_be_saved_stay_as_they_were(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        let before = ui.fixture.stored();
+        let blocked = ui.fixture.library().settings_path().with_extension("json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        let body = json!({ "auto_run": true, "overrides": { "proxy_port": 1080 } });
+        assert!(edit_settings(&ui, body.clone(), cx).await.is_err());
+        std::fs::remove_dir(&blocked).unwrap();
+        ui.fixture.model.read_with(cx, |m, _| assert_eq!(m.settings, before));
+        assert_eq!(ui.fixture.stored(), before);
+        assert!(quiet(&ui, cx));
+        ui.fixture.model.update(cx, |m, _| m.profiles.begin_restore());
+        assert_eq!(edit_settings(&ui, body, cx).await.unwrap_err().kind(), &ErrorKind::Restoring);
     }
 }

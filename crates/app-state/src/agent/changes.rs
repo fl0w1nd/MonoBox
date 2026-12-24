@@ -7,12 +7,12 @@ use axum::extract::rejection::{JsonRejection, PathRejection, StringRejection};
 use axum::extract::{FromRequest, Path, State};
 use axum::http::StatusCode;
 use serde::de::value::MapAccessDeserializer;
-use serde::de::{MapAccess, Visitor};
+use serde::de::{Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
-use super::LibraryRead;
+use super::{LibraryRead, SettingsEdit};
 use super::api::{Api, Failure};
 use super::config::{Listed, ensure_core, library_unavailable, profile_id, profile_json};
 use super::runtime::merge;
@@ -31,6 +31,7 @@ pub enum Request {
     Duplicate { id: ProfileId, reply: Reply<Listed> },
     Select { id: ProfileId, reply: Reply<Applied> },
     Remove { id: ProfileId, reply: Reply<()> },
+    EditSettings { edit: SettingsEdit, reply: Reply<Applied> },
     BackUp { contents: Contents, reply: Reply<SavedBackup> },
 }
 
@@ -48,7 +49,7 @@ pub struct Updated {
     pub warning: Option<String>,
 }
 
-async fn change<T>(api: &Api, request: impl FnOnce(Reply<T>) -> Request) -> Result<T, Failure> {
+pub(super) async fn change<T>(api: &Api, request: impl FnOnce(Reply<T>) -> Request) -> Result<T, Failure> {
     let (reply, result) = oneshot::channel();
     let _ = api.sources.requests.send(request(reply));
     result.await.map_err(|_| library_unavailable())?.map_err(failed)
@@ -64,6 +65,7 @@ fn failed(error: Error) -> Failure {
         | ErrorKind::ProfileInUse
         | ErrorKind::ProfileUpdating
         | ErrorKind::ProfileChanged
+        | ErrorKind::CoreRunning
         | ErrorKind::Restoring => StatusCode::CONFLICT,
         ErrorKind::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         ErrorKind::CheckFailed | ErrorKind::InvalidProfile | ErrorKind::NotAProfile => StatusCode::UNPROCESSABLE_ENTITY,
@@ -74,7 +76,7 @@ fn failed(error: Error) -> Failure {
     Failure::new(status, error.to_string())
 }
 
-pub(super) struct Object<T>(T);
+pub(super) struct Object<T>(pub(super) T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -96,8 +98,13 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     }
 }
 
-fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+pub(super) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
     T::deserialize(deserializer).map(Some)
+}
+
+pub(super) fn filled<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default + PartialEq>(deserializer: D) -> Result<Option<T>, D::Error> {
+    let Object(fields) = Object::<T>::deserialize(deserializer)?;
+    if fields == T::default() { Err(D::Error::custom("the object is empty")) } else { Ok(Some(fields)) }
 }
 
 #[derive(Default, Deserialize)]
@@ -105,8 +112,8 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> R
 pub(super) struct Fields {
     #[serde(deserialize_with = "present")]
     name: Option<String>,
-    #[serde(deserialize_with = "present")]
-    remote: Option<Object<RemoteFields>>,
+    #[serde(deserialize_with = "filled")]
+    remote: Option<RemoteFields>,
 }
 
 #[derive(Default, PartialEq, Deserialize)]
@@ -139,7 +146,7 @@ pub(super) async fn create(State(api): State<Api>, request: axum::extract::Reque
         let Json(Object(fields)) = Json::from_request(axum::extract::Request::from_parts(head, body.into()), &()).await?;
         fields
     };
-    let remote = remote.map(|Object(remote)| remote.settings()).transpose()?;
+    let remote = remote.map(RemoteFields::settings).transpose()?;
     if remote.is_some() {
         ensure_core(&api.sources.checker)?;
     }
@@ -155,10 +162,6 @@ pub(super) async fn edit(
 ) -> Result<Json<Value>, Failure> {
     let id = profile_id(path)?;
     let Json(Object(Fields { name, remote })) = body?;
-    let remote = remote.map(|Object(remote)| remote);
-    if remote.as_ref().is_some_and(|remote| *remote == RemoteFields::default()) {
-        return Err(Failure::new(StatusCode::BAD_REQUEST, "remote is empty"));
-    }
     let RemoteFields { url, auto_update, interval_minutes } = remote.unwrap_or_default();
     let edit = Edit { name, url: url.map(|url| url.trim().to_owned()), auto_update, interval_minutes };
     if edit == Edit::default() {

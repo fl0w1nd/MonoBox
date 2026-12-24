@@ -3,6 +3,7 @@ mod changes;
 mod config;
 mod records;
 mod runtime;
+mod settings;
 
 use std::fmt;
 use std::io;
@@ -20,6 +21,7 @@ use crate::{Error, ErrorKind};
 pub use changes::{Applied, Reply, Request, Updated};
 pub use config::{Library, LibraryRead, Listed};
 pub use runtime::Sources;
+pub use settings::SettingsEdit;
 
 pub const DEFAULT_PORT: u16 = 18421;
 

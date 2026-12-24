@@ -346,6 +346,7 @@ dependencies = [
  "raw-window-handle",
  "resvg",
  "rust-embed",
+ "serde_json",
  "tempfile",
  "tokio",
  "tokio-stream",
