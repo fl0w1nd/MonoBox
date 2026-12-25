@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use app_state::core::SessionId;
-use app_state::core::dns::{self, Answer, Entry, Outcome, Queries, Status, Upstream, timed_out};
+use app_state::core::dns::{self, Answer, Entry, Outcome, Query, Status, Upstream, timed_out};
 use app_state::diagnostics::Row;
 use app_state::format;
 use gpui_kit::component::{ActiveTheme, Theme, h_flex, v_flex};
@@ -124,7 +124,7 @@ pub(super) fn answers(key: &str, entry: &Entry, theme: &Theme, cx: &App) -> Div 
         .child(
             title("应答", theme)
                 .child(div().flex_1())
-                .when(entry.ttl > 0, |el| el.child(div().text_xs().font_features(tabular()).text_color(quiet_ink(theme)).child(format!("TTL {} s", entry.ttl))))
+                .children(entry.ttl.map(|ttl| div().text_xs().font_features(tabular()).text_color(quiet_ink(theme)).child(format!("TTL {ttl} s"))))
                 .when(several, |el| el.child(copy_button(format!("{key}-copy-answers"), answer_text(&entry.answers), cx).tooltip("复制全部应答").accessibility_label("复制全部应答"))),
         )
         .children(outcome)
@@ -233,39 +233,41 @@ pub(super) struct RecordView {
     model: Entity<Model>,
     session: Option<SessionId>,
     entry: Arc<Entry>,
-    queries: Option<Followed<Queries>>,
+    queries: Vec<(String, Followed<Query>)>,
+    asked_at: i64,
 }
 
 impl RecordView {
     pub fn new(model: Entity<Model>, session: Option<SessionId>, entry: Arc<Entry>, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
-        Self { model, session, entry, queries: None }
+        Self { model, session, entry, queries: Vec::new(), asked_at: 0 }
     }
 
     fn query_again(&mut self, cx: &mut Context<Self>) {
-        let live = self.model.read(cx).query_dns(self.session, self.entry.domain.clone(), self.entry.query_types());
-        self.queries = Some(Followed::new(live, cx));
+        self.asked_at = format::now_ms();
+        self.queries = self.entry.query_types().into_iter().map(|query_type| {
+            let live = self.model.read(cx).query_dns(self.session, self.entry.domain.clone(), query_type.clone());
+            (query_type, Followed::new(live, cx))
+        }).collect();
         cx.notify();
     }
 
-    fn result(&self, queries: &Queries, theme: &Theme, cx: &App) -> Option<impl IntoElement + use<>> {
-        let several = queries.replies.len() > 1;
-        let replies: Vec<AnyElement> = queries
-            .replies
+    fn result(&self, theme: &Theme, cx: &App) -> Option<impl IntoElement + use<>> {
+        let several = self.queries.len() > 1;
+        let answered: Vec<AnyElement> = self
+            .queries
             .iter()
-            .filter_map(|reply| {
-                let result = reply.result.as_ref()?;
-                let key = format!("again-{}", reply.query_type);
-                let body = match result {
+            .filter_map(|(query_type, query)| {
+                let key = format!("again-{query_type}");
+                let body = match query.get().answer.as_ref()? {
                     Ok(entry) => v_flex().gap_2().child(answers(&key, entry, theme, cx)).child(figures(entry, theme)).into_any_element(),
                     Err(error) => failure("查询失败", error, theme).into_any_element(),
                 };
-                let label = several.then(|| div().text_xs().font_weight(FontWeight::MEDIUM).child(reply.query_type.clone()));
+                let label = several.then(|| div().text_xs().font_weight(FontWeight::MEDIUM).child(query_type.clone()));
                 Some(v_flex().gap_1().children(label).child(body).into_any_element())
             })
             .collect();
-        let error = queries.error.as_ref().map(|error| failure("查询失败", error, theme));
-        if replies.is_empty() && error.is_none() {
+        if answered.is_empty() {
             return None;
         }
         Some(
@@ -283,10 +285,9 @@ impl RecordView {
                         .gap_2()
                         .text_size(px(13.))
                         .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("重新查询"))
-                        .child(div().text_xs().font_features(tabular()).text_color(quiet_ink(theme)).child(format::day_clock(format::now_ms(), queries.asked_at))),
+                        .child(div().text_xs().font_features(tabular()).text_color(quiet_ink(theme)).child(format::day_clock(format::now_ms(), self.asked_at))),
                 )
-                .children(replies)
-                .children(error),
+                .children(answered),
         )
     }
 }
@@ -295,8 +296,7 @@ impl Render for RecordView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let entry = &self.entry;
-        let queries = self.queries.as_ref().map(|q| q.get().clone());
-        let running = queries.as_ref().is_some_and(|q| q.running);
+        let running = self.queries.iter().any(|(_, query)| query.get().running);
         let runtime = &self.model.read(cx).runtime;
         let offered = self.session.is_some() && runtime.session == self.session && runtime.supports(dns::QUERY);
         let header = v_flex()
@@ -325,7 +325,7 @@ impl Render for RecordView {
         v_flex()
             .gap_4()
             .child(header)
-            .children(queries.and_then(|queries| self.result(&queries, theme, cx)))
+            .children(self.result(theme, cx))
             .child(answers("record", entry, theme, cx))
             .child(figures(entry, theme))
             .child(origin(entry, window, cx))

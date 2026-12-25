@@ -447,7 +447,9 @@ mod tests {
         }
 
         fn set(&self, change: impl FnOnce(&mut Settings)) {
-            self.profiles.update_settings(&self.profiles.settings().unwrap(), change).unwrap();
+            let mut settings = self.profiles.settings().unwrap();
+            change(&mut settings);
+            self.profiles.save_settings(&settings).unwrap();
         }
 
         fn back_up(&self, contents: Contents) -> tempfile::TempPath {
@@ -793,7 +795,7 @@ mod tests {
             profiles.record_download(b, None, 9),
             profiles.duplicate(a).map(drop),
             profiles.remove(a),
-            profiles.update_settings(&Settings::default(), |s| s.tun = true).map(drop),
+            profiles.save_settings(&Settings { tun: true, ..Settings::default() }),
             profiles.reset_settings().map(drop),
         ];
         assert!(refused.iter().all(|result| matches!(result, Err(super::super::Error::Restoring))), "{refused:?}");

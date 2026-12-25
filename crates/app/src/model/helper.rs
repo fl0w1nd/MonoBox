@@ -1,8 +1,8 @@
 use app_state::ErrorKind;
-use app_state::agent::{Applied, CoreAction};
 use app_state::core::SessionId;
+use app_state::helper::CoreAction;
 use app_state::installer;
-use app_state::profiles::{Appearance, MenuBarRate, Overrides, TrayGroups};
+use app_state::profiles::{Appearance, Applied, MenuBarRate, Overrides, TrayGroups};
 use gpui_kit::{Context, Task};
 use helper_api::proto::CoreState;
 

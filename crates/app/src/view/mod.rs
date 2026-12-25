@@ -415,8 +415,8 @@ impl MainView {
         if self.dns.read(cx).session() != session {
             self.dns.update(cx, |view, cx| view.close_details(window, cx));
             let view = self.dns.read(cx);
-            let (shown, carry, main) = (view.is_shown(), view.carry(), cx.weak_entity());
-            self.dns = cx.new(|cx| DnsView::new(model.clone(), main, session, shown, Some(carry), window, cx));
+            let (shown, conditions, main) = (view.is_shown(), view.conditions(), cx.weak_entity());
+            self.dns = cx.new(|cx| DnsView::new(model.clone(), main, session, shown, Some(conditions), window, cx));
         }
         if self.logs.read(cx).session() != session {
             let carry = self.logs.read(cx).carry();

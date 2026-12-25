@@ -169,13 +169,14 @@ pub struct Entry {
     pub status: Option<Status>,
     pub rcode: String,
     pub answers: Vec<Answer>,
-    pub ttl: u32,
+    pub ttl: Option<u32>,
     pub error: String,
 }
 
 impl From<proto::DnsQueryLogEntry> for Entry {
     fn from(entry: proto::DnsQueryLogEntry) -> Self {
-        let answers = |answers: Vec<String>| answers.into_iter().map(Answer::parse).collect();
+        let parse = |answers: Vec<String>| answers.into_iter().map(Answer::parse).collect::<Vec<_>>();
+        let answers = parse(entry.answers);
         Self {
             id: entry.id,
             time: entry.time,
@@ -202,7 +203,7 @@ impl From<proto::DnsQueryLogEntry> for Entry {
                     query_type: u.query_type,
                     duration: micros(u.duration),
                     rcode: u.rcode,
-                    answers: answers(u.answers),
+                    answers: parse(u.answers),
                     error: u.error,
                     rejected: u.rejected,
                 })
@@ -212,8 +213,9 @@ impl From<proto::DnsQueryLogEntry> for Entry {
             rejected: entry.rejected,
             status: Status::ALL.into_iter().find(|s| s.id() == entry.status),
             rcode: entry.rcode,
-            answers: answers(entry.answers),
-            ttl: entry.ttl,
+            // The core reports a lookup's addresses without their record types or TTL.
+            ttl: answers.iter().any(|answer| answer.kind.is_some()).then_some(entry.ttl),
+            answers,
             error: entry.error,
         }
     }
@@ -458,23 +460,17 @@ pub struct History {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Reply {
-    pub query_type: String,
-    pub result: Option<Result<Entry, Error>>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Queries {
+pub struct Query {
     pub running: bool,
-    pub asked_at: i64,
-    pub error: Option<Error>,
-    pub replies: Vec<Reply>,
+    pub answer: Option<Result<Entry, Error>>,
 }
 
-impl Ends for Queries {
+impl Ends for Query {
     fn end(&mut self, error: Option<Error>) {
         self.running = false;
-        self.error = error;
+        if let Some(error) = error {
+            self.answer = Some(Err(error));
+        }
     }
 }
 
@@ -507,20 +503,10 @@ impl Core {
         async move { call.await.map(drop) }
     }
 
-    pub fn query_dns(&self, session: Option<SessionId>, domain: String, types: Vec<String>) -> Live<Queries> {
-        let replies = types.iter().map(|t| Reply { query_type: t.clone(), result: None }).collect();
-        let initial = Queries { running: true, asked_at: crate::format::now_ms(), error: None, replies };
-        self.live(session, initial, move |(_, client), state| async move {
-            let mut queries = tokio::task::JoinSet::new();
-            for (index, query_type) in types.into_iter().enumerate() {
-                let (mut client, domain) = (client.clone(), domain.clone());
-                queries.spawn(async move { (index, client.query_dns(proto::DnsQueryRequest { domain, query_type }).await) });
-            }
-            while let Some(done) = queries.join_next().await {
-                let (index, result) = done?;
-                let result = result.map(|entry| entry.into_inner().into()).map_err(Error::core);
-                state.send_modify(|q| q.replies[index].result = Some(result));
-            }
+    pub fn query_dns(&self, session: Option<SessionId>, domain: String, query_type: String) -> Live<Query> {
+        self.live(session, Query { running: true, answer: None }, move |(_, mut client), state| async move {
+            let entry = client.query_dns(proto::DnsQueryRequest { domain, query_type }).await.map_err(Error::core)?.into_inner();
+            state.send_modify(|q| q.answer = Some(Ok(entry.into())));
             Ok(())
         })
     }

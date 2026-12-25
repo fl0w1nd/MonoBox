@@ -359,8 +359,9 @@ mod tests {
         for name in names {
             profiles.create(name, Source::Local, &Checked::new("{}".into()).unwrap()).unwrap();
         }
-        let settings = profiles.settings().unwrap();
-        profiles.update_settings(&settings, |s| (s.system_proxy, s.auto_run, s.overrides.proxy_port) = (true, true, 2099)).unwrap();
+        let mut settings = profiles.settings().unwrap();
+        (settings.system_proxy, settings.auto_run, settings.overrides.proxy_port) = (true, true, 2099);
+        profiles.save_settings(&settings).unwrap();
         let path = data.path().join("backup.zip");
         profiles.back_up(&path, contents, "0.0.6", None).unwrap();
 

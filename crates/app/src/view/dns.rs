@@ -1,11 +1,10 @@
 use std::collections::BTreeSet;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use app_state::core::SessionId;
 use app_state::core::dns::{Entry, Filter, Method, Older, Outcome, Period, QueryLog, Reading, Status, Storage};
-use app_state::{Error, format};
+use app_state::format;
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState};
 use gpui_kit::component::dialog::DialogEntrance;
@@ -98,13 +97,10 @@ impl Tag {
     }
 }
 
-pub(super) struct Carry {
+#[derive(Clone)]
+pub(super) struct Conditions {
     range: Range,
-    query_type: Option<SharedString>,
-    status: Option<Status>,
-    method: Option<Method>,
-    server: String,
-    inbound: String,
+    filter: Filter,
     advanced: bool,
     search: Entity<InputState>,
 }
@@ -120,25 +116,14 @@ pub struct DnsView {
     main: WeakEntity<MainView>,
     session: Option<SessionId>,
     shown: bool,
-    range: Range,
-    query_type: Option<SharedString>,
-    status: Option<Status>,
-    method: Option<Method>,
-    server: String,
-    inbound: String,
-    advanced: bool,
-    search: Entity<InputState>,
+    conditions: Conditions,
     server_input: Entity<InputState>,
     inbound_input: Entity<InputState>,
     servers: BTreeSet<String>,
     inbounds: BTreeSet<String>,
     reading: Option<(Reading, Task<()>)>,
-    rows: Rc<Vec<Arc<Entry>>>,
-    storage: Option<Storage>,
-    loaded: bool,
+    log: QueryLog,
     refreshed: bool,
-    older: Older,
-    error: Option<Error>,
     paused: bool,
     held_from: Option<u64>,
     slow: bool,
@@ -154,15 +139,11 @@ pub struct DnsView {
 }
 
 impl DnsView {
-    pub fn new(model: Entity<Model>, main: WeakEntity<MainView>, session: Option<SessionId>, shown: bool, carry: Option<Carry>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Entity<Model>, main: WeakEntity<MainView>, session: Option<SessionId>, shown: bool, conditions: Option<Conditions>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
-        let Carry { range, query_type, status, method, server, inbound, advanced, search } = carry.unwrap_or_else(|| Carry {
+        let conditions = conditions.unwrap_or_else(|| Conditions {
             range: Range::Live,
-            query_type: None,
-            status: None,
-            method: None,
-            server: String::new(),
-            inbound: String::new(),
+            filter: Filter::default(),
             advanced: false,
             search: cx.new(|cx| InputState::new(window, cx).placeholder("搜索域名、进程、来源、应答").clean_on_escape()),
         });
@@ -170,10 +151,11 @@ impl DnsView {
             let value = value.clone();
             cx.new(|cx| InputState::new(window, cx).placeholder(ANY).default_value(value))
         };
-        let (server_input, inbound_input) = (input(&server), input(&inbound));
+        let (server_input, inbound_input) = (input(&conditions.filter.server), input(&conditions.filter.inbound));
         let inputs = [
-            cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
+            cx.subscribe(&conditions.search, |this, search, event: &InputEvent, cx| {
                 if let InputEvent::Change = event {
+                    this.conditions.filter.search = search.read(cx).value().trim().to_owned();
                     this._typing = Some(cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(SEARCH_DELAY).await;
                         this.update(cx, |this, cx| this.restart(cx)).ok();
@@ -188,25 +170,14 @@ impl DnsView {
             main,
             session,
             shown,
-            range,
-            query_type,
-            status,
-            method,
-            server,
-            inbound,
-            advanced,
-            search,
+            conditions,
             server_input,
             inbound_input,
             servers: BTreeSet::new(),
             inbounds: BTreeSet::new(),
             reading: None,
-            rows: Rc::default(),
-            storage: None,
-            loaded: false,
+            log: QueryLog::default(),
             refreshed: false,
-            older: Older::End,
-            error: None,
             paused: false,
             held_from: None,
             slow: false,
@@ -234,17 +205,8 @@ impl DnsView {
         self.shown
     }
 
-    pub(super) fn carry(&self) -> Carry {
-        Carry {
-            range: self.range,
-            query_type: self.query_type.clone(),
-            status: self.status,
-            method: self.method,
-            server: self.server.clone(),
-            inbound: self.inbound.clone(),
-            advanced: self.advanced,
-            search: self.search.clone(),
-        }
+    pub(super) fn conditions(&self) -> Conditions {
+        self.conditions.clone()
     }
 
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
@@ -252,7 +214,7 @@ impl DnsView {
             return;
         }
         self.shown = shown;
-        let following = self.range == Range::Live && self.held_from.is_none();
+        let following = self.conditions.range == Range::Live && self.held_from.is_none();
         if shown && self.reading.is_none() {
             self.read(cx);
         } else if !shown && following {
@@ -260,22 +222,11 @@ impl DnsView {
         }
     }
 
-    fn filter(&self, cx: &App) -> Filter {
-        Filter {
-            search: self.search.read(cx).value().trim().to_owned(),
-            query_type: self.query_type.as_ref().map(SharedString::to_string),
-            status: self.status,
-            method: self.method,
-            server: self.server.clone(),
-            inbound: self.inbound.clone(),
-        }
-    }
-
     fn read(&mut self, cx: &mut Context<Self>) {
         self.held_from = None;
         self.refreshed = false;
         self.slow = false;
-        self.error = None;
+        self.log.error = None;
         self._slow = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SLOW).await;
             this.update(cx, |this, cx| {
@@ -285,7 +236,7 @@ impl DnsView {
             .ok();
         }));
         self.reading = self.session.map(|session| {
-            let reading = self.model.read(cx).dns_query_log(Some(session), self.filter(cx), self.range.period(format::now_ms()));
+            let reading = self.model.read(cx).dns_query_log(Some(session), self.conditions.filter.clone(), self.conditions.range.period(format::now_ms()));
             let watch = super::on_change(reading.subscribe(), cx, |this: &mut Self, _| {
                 let Some((reading, _)) = &this.reading else { return };
                 let log = reading.get().clone();
@@ -308,16 +259,13 @@ impl DnsView {
     }
 
     fn forget(&mut self) {
-        self.rows = Rc::default();
-        self.loaded = false;
-        self.older = Older::End;
+        self.log = QueryLog { storage: self.log.storage, ..Default::default() };
         self.scroll_to_top();
     }
 
-    fn apply(&mut self, log: QueryLog) {
-        self.storage = log.storage;
-        self.error = log.error;
+    fn apply(&mut self, mut log: QueryLog) {
         if !log.loaded {
+            (self.log.storage, self.log.error) = (log.storage, log.error);
             return;
         }
         for entry in &log.entries {
@@ -326,13 +274,10 @@ impl DnsView {
             }
             remember(&mut self.inbounds, &entry.inbound);
         }
-        let mut entries = log.entries;
         if let Some(newest) = self.held_from {
-            entries.retain(|e| e.id <= newest);
+            log.entries.retain(|e| e.id <= newest);
         }
-        self.rows = Rc::new(entries);
-        self.older = log.older;
-        self.loaded = true;
+        self.log = log;
         self.refreshed = true;
     }
 
@@ -354,11 +299,11 @@ impl DnsView {
 
     fn follow_scroll(&mut self, cx: &mut Context<Self>) {
         let Some((reading, _)) = self.reading.as_ref().filter(|_| self.refreshed) else { return };
-        if self.range == Range::Live {
+        if self.conditions.range == Range::Live {
             match (self.paused || self.away(), self.held_from) {
                 (true, None) => {
                     reading.hold();
-                    self.held_from = Some(self.rows.first().map_or(0, |e| e.id));
+                    self.held_from = Some(self.log.entries.first().map_or(0, |e| e.id));
                 }
                 (false, Some(_)) => {
                     self.read(cx);
@@ -368,8 +313,8 @@ impl DnsView {
             }
         }
         let viewport = f32::from(self.scroll.0.borrow().base_handle.bounds().size.height);
-        let below = self.rows.len() as f32 * self.row_height() - self.offset() - viewport;
-        if self.older == Older::More && below < PAGE_AHEAD {
+        let below = self.log.entries.len() as f32 * self.row_height() - self.offset() - viewport;
+        if self.log.older == Older::More && below < PAGE_AHEAD {
             self.load_older();
         }
     }
@@ -377,7 +322,7 @@ impl DnsView {
     fn load_older(&mut self) {
         if let Some((reading, _)) = &self.reading {
             reading.load_older();
-            self.older = Older::Loading;
+            self.log.older = Older::Loading;
         }
     }
 
@@ -403,8 +348,8 @@ impl DnsView {
     fn commit_tag(&mut self, tag: Tag, cx: &mut Context<Self>) {
         let value = self.tag_input(tag).read(cx).value().trim().to_owned();
         let saved = match tag {
-            Tag::Server => &mut self.server,
-            Tag::Inbound => &mut self.inbound,
+            Tag::Server => &mut self.conditions.filter.server,
+            Tag::Inbound => &mut self.conditions.filter.inbound,
         };
         if *saved != value {
             *saved = value;
@@ -425,14 +370,13 @@ impl DnsView {
         self.commit_tag(tag, cx);
     }
 
-    fn filtered(&self, cx: &App) -> bool {
-        self.filter(cx) != Filter::default()
+    fn filtered(&self) -> bool {
+        self.conditions.filter != Filter::default()
     }
 
     fn reset_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        (self.query_type, self.status, self.method) = (None, None, None);
-        (self.server, self.inbound) = Default::default();
-        for input in [&self.search, &self.server_input, &self.inbound_input] {
+        self.conditions.filter = Filter::default();
+        for input in [&self.conditions.search, &self.server_input, &self.inbound_input] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
         self.restart(cx);
@@ -478,7 +422,7 @@ impl DnsView {
     }
 
     fn position(&self, id: u64) -> Option<usize> {
-        self.rows.binary_search_by(|e| id.cmp(&e.id)).ok()
+        self.log.entries.binary_search_by(|e| id.cmp(&e.id)).ok()
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -489,13 +433,13 @@ impl DnsView {
                 cx.stop_propagation();
                 return;
             }
-            ("down", Some(ix)) => (ix + 1).min(self.rows.len().saturating_sub(1)),
+            ("down", Some(ix)) => (ix + 1).min(self.log.entries.len().saturating_sub(1)),
             ("up", Some(ix)) => ix.saturating_sub(1),
-            ("down" | "up", None) if !self.rows.is_empty() => 0,
+            ("down" | "up", None) if !self.log.entries.is_empty() => 0,
             _ => return,
         };
         self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
-        let entry = self.rows[next].clone();
+        let entry = self.log.entries[next].clone();
         self.show(&entry, cx);
         cx.stop_propagation();
     }
@@ -523,7 +467,7 @@ impl DnsView {
 
     fn choose_period(&self, window: &mut Window, cx: &mut Context<Self>) {
         let now = format::now_ms();
-        let (since, until) = match self.range.period(now) {
+        let (since, until) = match self.conditions.range.period(now) {
             Period::Past { since, until } => (since, until),
             Period::Live => (now - 60 * MINUTE_MS, now),
         };
@@ -564,8 +508,8 @@ impl DnsView {
     }
 
     fn range_picker(&self, cx: &mut Context<Self>) -> Picker {
-        let label = self.range.label(format::now_ms());
-        let custom = matches!(self.range, Range::Between(..));
+        let label = self.conditions.range.label(format::now_ms());
+        let custom = matches!(self.conditions.range, Range::Between(..));
         let view = cx.weak_entity();
         let selected = if custom { CUSTOM.into() } else { label.clone() };
         Picker::new(
@@ -574,7 +518,7 @@ impl DnsView {
             move |name, window, cx| {
                 let range = RANGES.iter().find(|(_, label)| *label == name.as_ref()).map(|(range, _)| *range);
                 view.update(cx, |this, cx| match range {
-                    Some(range) => this.change(cx, |this| this.range = range),
+                    Some(range) => this.change(cx, |this| this.conditions.range = range),
                     None => this.choose_period(window, cx),
                 })
                 .ok();
@@ -587,27 +531,29 @@ impl DnsView {
 
     fn type_picker(&self, cx: &mut Context<Self>) -> Picker {
         let options = RECORD_TYPES.map(SharedString::from).into_iter();
-        self.choice(("dns-type", "类型", AppIcon::Filter), self.query_type.clone(), options, cx, |this, value| this.query_type = value)
+        self.choice(("dns-type", "类型", AppIcon::Filter), self.conditions.filter.query_type.clone().map(Into::into), options, cx, |this, value| {
+            this.conditions.filter.query_type = value.map(Into::into);
+        })
     }
 
     fn status_picker(&self, cx: &mut Context<Self>) -> Picker {
         let options = Status::ALL.into_iter().map(|s| s.text().into());
-        self.choice(("dns-status", "状态", AppIcon::ListChecks), self.status.map(|s| s.text().into()), options, cx, |this, value| {
-            this.status = value.and_then(|value| Status::ALL.into_iter().find(|s| s.text() == value.as_ref()));
+        self.choice(("dns-status", "状态", AppIcon::ListChecks), self.conditions.filter.status.map(|s| s.text().into()), options, cx, |this, value| {
+            this.conditions.filter.status = value.and_then(|value| Status::ALL.into_iter().find(|s| s.text() == value.as_ref()));
         })
     }
 
     fn method_picker(&self, cx: &mut Context<Self>) -> Picker {
         let options = Method::ALL.into_iter().map(|m| m.text().into());
-        self.choice(("dns-method", "查询方式", AppIcon::Route), self.method.map(|m| m.text().into()), options, cx, |this, value| {
-            this.method = value.and_then(|value| Method::ALL.into_iter().find(|m| m.text() == value.as_ref()));
+        self.choice(("dns-method", "查询方式", AppIcon::Route), self.conditions.filter.method.map(|m| m.text().into()), options, cx, |this, value| {
+            this.conditions.filter.method = value.and_then(|value| Method::ALL.into_iter().find(|m| m.text() == value.as_ref()));
         })
     }
 
     fn tag_field(&self, tag: Tag, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (id, seen, current) = match tag {
-            Tag::Server => ("dns-server", &self.servers, &self.server),
-            Tag::Inbound => ("dns-inbound", &self.inbounds, &self.inbound),
+            Tag::Server => ("dns-server", &self.servers, &self.conditions.filter.server),
+            Tag::Inbound => ("dns-inbound", &self.inbounds, &self.conditions.filter.inbound),
         };
         let mut options = seen.clone();
         remember(&mut options, current);
@@ -657,19 +603,19 @@ impl DnsView {
     }
 
     fn advanced_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
-        if self.advanced {
+        if self.conditions.advanced {
             let method = self.method_picker(cx);
             return Some(h_flex().gap_4().child(self.tag_field(Tag::Server, cx)).child(self.tag_field(Tag::Inbound, cx)).child(method));
         }
         let mut chips = Vec::new();
-        for (id, tag, value) in [("dns-chip-server", Tag::Server, &self.server), ("dns-chip-inbound", Tag::Inbound, &self.inbound)] {
+        for (id, tag, value) in [("dns-chip-server", Tag::Server, &self.conditions.filter.server), ("dns-chip-inbound", Tag::Inbound, &self.conditions.filter.inbound)] {
             if !value.is_empty() {
                 let text = format!("{} {value}", tag.label());
                 chips.push(self.chip(id, text, theme, cx, move |this, window, cx| this.set_tag(tag, "", window, cx)));
             }
         }
-        if let Some(method) = self.method {
-            chips.push(self.chip("dns-chip-method", method.text().into(), theme, cx, |this, _, cx| this.change(cx, |this| this.method = None)));
+        if let Some(method) = self.conditions.filter.method {
+            chips.push(self.chip("dns-chip-method", method.text().into(), theme, cx, |this, _, cx| this.change(cx, |this| this.conditions.filter.method = None)));
         }
         (!chips.is_empty()).then(|| h_flex().gap_2().children(chips))
     }
@@ -681,26 +627,26 @@ impl DnsView {
             .icon(Icon::new(AppIcon::Sliders))
             .accessibility_label("高级筛选")
             .tooltip("高级筛选")
-            .selected(self.advanced)
-            .toggled(self.advanced)
+            .selected(self.conditions.advanced)
+            .toggled(self.conditions.advanced)
             .on_click(cx.listener(|this, _, _, cx| {
-                this.advanced = !this.advanced;
+                this.conditions.advanced = !this.conditions.advanced;
                 cx.notify();
             }));
-        let reset = self.filtered(cx).then(|| {
+        let reset = self.filtered().then(|| {
             widgets::quiet_button("dns-reset", cx)
                 .icon(Icon::new(AppIcon::XCircle))
                 .accessibility_label("重置筛选")
                 .tooltip("重置筛选")
                 .on_click(cx.listener(|this, _, window, cx| this.reset_filters(window, cx)))
         });
-        let pause = (self.range == Range::Live).then(|| {
+        let pause = (self.conditions.range == Range::Live).then(|| {
             if self.paused {
                 widgets::primary_button("dns-pause").icon(AppIcon::Play).label("继续").tooltip("继续追踪")
             } else {
                 widgets::action_button("dns-pause", cx).icon(AppIcon::Pause).label("暂停").tooltip("暂停追踪")
             }
-            .disabled_raised(!self.loaded)
+            .disabled_raised(!self.log.loaded)
             .on_click(cx.listener(|this, _, _, cx| this.set_paused(!this.paused, cx)))
         });
         let row = h_flex()
@@ -709,7 +655,7 @@ impl DnsView {
             .child(self.type_picker(cx))
             .child(self.status_picker(cx))
             .child(advanced)
-            .child(div().flex_1().min_w_0().child(widgets::toolbar_search(&self.search, cx).aria_label("搜索")))
+            .child(div().flex_1().min_w_0().child(widgets::toolbar_search(&self.conditions.search, cx).aria_label("搜索")))
             .children(reset)
             .children(pause);
         v_flex().gap_2().child(row).children(self.advanced_row(theme, cx))
@@ -784,9 +730,9 @@ impl DnsView {
 
     fn tail(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let row = h_flex().w_full().h(px(self.row_height())).justify_center().gap_2().text_xs().text_color(theme.muted_foreground);
-        match &self.older {
+        match &self.log.older {
             Older::More | Older::Loading => row.child("加载中…"),
-            Older::End => row.child(if self.range == Range::Live { "没有更早的记录" } else { "所选时间内没有更早的记录" }),
+            Older::End => row.child(if self.conditions.range == Range::Live { "没有更早的记录" } else { "所选时间内没有更早的记录" }),
             Older::Failed(error) => row
                 .child(div().min_w_0().truncate().text_color(theme.danger).child(format!("读取失败：{}", error.text())))
                 .child(widgets::quiet_button("dns-older-retry", cx).xsmall().label("重试").on_click(cx.listener(|this, _, _, cx| {
@@ -800,12 +746,11 @@ impl DnsView {
     fn list(&self, now: i64, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let list = uniform_list(
             "dns-records",
-            self.rows.len() + 1,
+            self.log.entries.len() + 1,
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 let theme = cx.theme().clone();
-                let rows = this.rows.clone();
                 range
-                    .map(|ix| match rows.get(ix) {
+                    .map(|ix| match this.log.entries.get(ix) {
                         Some(entry) => this.row(ix, entry, now, &theme, cx),
                         None => this.tail(&theme, cx),
                     })
@@ -818,14 +763,14 @@ impl DnsView {
     }
 
     fn latest_button(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        widgets::floating_button("dns-latest", "返回最新", AppIcon::ArrowUp, self.range == Range::Live && self.away(), theme, cx.listener(|this, _, _, cx| this.set_paused(false, cx))).into_any_element()
+        widgets::floating_button("dns-latest", "返回最新", AppIcon::ArrowUp, self.conditions.range == Range::Live && self.away(), theme, cx.listener(|this, _, _, cx| this.set_paused(false, cx))).into_any_element()
     }
 
     fn empty(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.session.is_none() {
             return plain(self.model.read(cx).awaiting_core(), cx).into_any_element();
         }
-        if self.storage == Some(Storage::Disabled) {
+        if self.log.storage == Some(Storage::Disabled) {
             let (settings, tool) = (self.main.clone(), self.main.clone());
             return plain("DNS 查询日志未启用", cx)
                 .child(
@@ -840,17 +785,17 @@ impl DnsView {
                 )
                 .into_any_element();
         }
-        if let Some(error) = &self.error {
+        if let Some(error) = &self.log.error {
             let retry = widgets::action_button("dns-retry", cx).label("重试").on_click(cx.listener(|this, _, _, cx| this.read(cx)));
             return plain("", cx).child(div().max_w(px(420.)).child(widgets::failure("读取失败", error, cx.theme()))).child(retry).into_any_element();
         }
-        if !self.loaded {
+        if !self.log.loaded {
             return plain(if self.slow { "加载中…" } else { "" }, cx).into_any_element();
         }
-        if self.filtered(cx) {
+        if self.filtered() {
             return widgets::empty_list("没有符合条件的记录", Some(cx.listener(|this, _, window, cx| this.reset_filters(window, cx))), cx).into_any_element();
         }
-        plain(if self.range == Range::Live { "暂无记录" } else { "所选时间内没有记录" }, cx).into_any_element()
+        plain(if self.conditions.range == Range::Live { "暂无记录" } else { "所选时间内没有记录" }, cx).into_any_element()
     }
 
     fn details_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -890,8 +835,8 @@ impl DnsView {
     pub(super) fn header(&self, cx: &App) -> impl IntoElement + use<> {
         let m = self.model.read(cx);
         let running = self.session.is_some() && m.runtime.session == self.session;
-        let clearable = running && matches!(self.storage, Some(Storage::Memory | Storage::Persistent));
-        let persistent = self.storage == Some(Storage::Persistent);
+        let clearable = running && matches!(self.log.storage, Some(Storage::Memory | Storage::Persistent));
+        let persistent = self.log.storage == Some(Storage::Persistent);
         let main = self.main.clone();
         let settings = widgets::quiet_button("dns-settings", cx)
             .label("日志设置")
@@ -913,7 +858,7 @@ impl DnsView {
                         main.update(cx, |main, cx| confirm_clear(main.dns.downgrade(), persistent, window, cx)).ok();
                     }))
             });
-        h_flex().flex_1().children(count(self.rows.len(), cx.theme())).child(div().flex_1()).child(h_flex().gap_0p5().child(settings).child(more))
+        h_flex().flex_1().children(count(self.log.entries.len(), cx.theme())).child(div().flex_1()).child(h_flex().gap_0p5().child(settings).child(more))
     }
 }
 
@@ -1007,7 +952,7 @@ impl Render for DnsView {
                 .border_color(widgets::hairline(&theme))
                 .children(COLUMNS.iter().filter(|(c, _)| self.server_shown || !matches!(c, Column::Server)).map(|(c, title)| column(*c).child(*title)))
         });
-        let body = if self.rows.is_empty() { self.empty(cx) } else { self.list(now, cx).into_any_element() };
+        let body = if self.log.entries.is_empty() { self.empty(cx) } else { self.list(now, cx).into_any_element() };
         let latest = self.latest_button(&theme, cx);
         let list = widgets::card(&theme)
             .id("dns-card")
@@ -1035,7 +980,7 @@ impl Render for DnsView {
         v_flex()
             .key_context(super::SEARCHABLE)
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
-                let focus = this.search.read(cx).focus_handle(cx);
+                let focus = this.conditions.search.read(cx).focus_handle(cx);
                 window.focus(&focus, cx);
             }))
             .size_full()
@@ -1133,7 +1078,7 @@ impl Render for PeriodForm {
                     .child(widgets::primary_button("dns-period-apply").label("确定").disabled_raised(period.is_none()).on_click(move |_, window, cx| {
                         let Some((since, until)) = period else { return };
                         window.close_dialog(cx);
-                        view.update(cx, |view, cx| view.change(cx, |view| view.range = Range::Between(since, until))).ok();
+                        view.update(cx, |view, cx| view.change(cx, |view| view.conditions.range = Range::Between(since, until))).ok();
                     })),
             )
     }
@@ -1205,7 +1150,7 @@ mod tests {
         }
 
         fn ids(&self, cx: &mut TestAppContext) -> Vec<u64> {
-            self.view(cx).read_with(cx, |view, _| view.rows.iter().map(|e| e.id).collect())
+            self.view(cx).read_with(cx, |view, _| view.log.entries.iter().map(|e| e.id).collect())
         }
     }
 
@@ -1237,7 +1182,7 @@ mod tests {
         dns.receive(log(101..=305, Older::More), cx);
         assert_eq!((dns.ids(cx).first(), dns.ids(cx).len()), (Some(&300), 200));
         dns.scroll(200. * ROW_HEIGHT - 700., cx);
-        assert_eq!(dns.view(cx).read_with(cx, |view, _| view.older.clone()), Older::Loading);
+        assert_eq!(dns.view(cx).read_with(cx, |view, _| view.log.older.clone()), Older::Loading);
         dns.receive(log(1..=305, Older::End), cx);
         assert_eq!((dns.ids(cx).first(), dns.ids(cx).len()), (Some(&300), 300));
 
@@ -1251,9 +1196,9 @@ mod tests {
         dns.receive(log(1..=100, Older::End), cx);
         dns.click("dns-row-99", cx);
         assert!(dns.view(cx).read_with(cx, |view, _| view.details.is_some() && view.split));
-        dns.view(cx).update(cx, |view, cx| view.change(cx, |view| view.status = Some(Status::Cached)));
+        dns.view(cx).update(cx, |view, cx| view.change(cx, |view| view.conditions.filter.status = Some(Status::Cached)));
         assert!(dns.ids(cx).is_empty());
-        assert!(dns.view(cx).read_with(cx, |view, _| view.details.is_none() && !view.loaded));
+        assert!(dns.view(cx).read_with(cx, |view, _| view.details.is_none() && !view.log.loaded));
 
         dns.receive(log(1..=2, Older::End), cx);
         dns.view(cx).update(cx, |view, cx| view.read(cx));
@@ -1278,7 +1223,7 @@ mod tests {
     async fn another_core_session_keeps_the_conditions_only(cx: &mut TestAppContext) {
         let dns = Dns::open(cx).await;
         dns.receive(log(1..=100, Older::End), cx);
-        dns.view(cx).update(cx, |view, cx| view.change(cx, |view| (view.range, view.server) = (Range::Last(60), "old".into())));
+        dns.view(cx).update(cx, |view, cx| view.change(cx, |view| (view.conditions.range, view.conditions.filter.server) = (Range::Last(60), "old".into())));
         dns.receive(log(1..=100, Older::End), cx);
         dns.click("dns-row-99", cx);
         dns.0.run_core(session(2), cx);
@@ -1286,9 +1231,20 @@ mod tests {
         assert!(dns.ids(cx).is_empty());
         dns.view(cx).read_with(cx, |view, cx| {
             assert!(view.details.is_none() && view.shown && view.reading.is_some());
-            assert!(view.range == Range::Last(60) && view.server == "old" && view.server_input.read(cx).value() == "old");
+            assert!(view.conditions.range == Range::Last(60) && view.conditions.filter.server == "old" && view.server_input.read(cx).value() == "old");
             assert!(view.servers.is_empty());
         });
+    }
+
+    #[gpui_kit::test]
+    async fn typed_words_filter_until_they_are_cleared(cx: &mut TestAppContext) {
+        let dns = Dns::open(cx).await;
+        let input = dns.view(cx).read_with(cx, |view, _| view.conditions.search.clone());
+        dns.0.act(cx, |window, cx| input.focus_handle(cx).focus(window, cx));
+        dns.0.input("example ", cx);
+        assert_eq!(dns.view(cx).read_with(cx, |view, _| view.conditions.filter.search.clone()), "example");
+        dns.0.press("escape", cx);
+        assert!(dns.view(cx).read_with(cx, |view, _| !view.filtered()));
     }
 
     #[gpui_kit::test]
@@ -1303,12 +1259,12 @@ mod tests {
         let input = dns.view(cx).read_with(cx, |view, _| view.server_input.clone());
         dns.0.act(cx, |window, cx| input.focus_handle(cx).focus(window, cx));
         dns.0.input("retired", cx);
-        assert!(dns.view(cx).read_with(cx, |view, _| view.server.is_empty()));
+        assert!(dns.view(cx).read_with(cx, |view, _| view.conditions.filter.server.is_empty()));
         dns.0.press("enter", cx);
-        assert_eq!(dns.view(cx).read_with(cx, |view, cx| view.filter(cx).server), "retired");
+        assert_eq!(dns.view(cx).read_with(cx, |view, _| view.conditions.filter.server.clone()), "retired");
         dns.click("dns-advanced", cx);
         dns.click("dns-chip-server", cx);
-        assert!(dns.view(cx).read_with(cx, |view, cx| !view.filtered(cx)));
+        assert!(dns.view(cx).read_with(cx, |view, _| !view.filtered()));
     }
 
     #[gpui_kit::test]

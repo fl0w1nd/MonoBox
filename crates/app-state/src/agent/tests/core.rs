@@ -1,7 +1,9 @@
 use serde_json::json as value;
 
 use super::changes::{call, refusal, writable};
+use super::config::Asked;
 use super::*;
+use crate::helper::CoreAction;
 
 async fn switch(port: u16, body: Value) -> (u16, Value) {
     call(Method::PUT, port, "/core/switches", Some(body)).await
@@ -21,13 +23,13 @@ async fn both_switches_go_to_the_app_as_one_request() {
     ] {
         gui.lock().unwrap().action = action;
         assert_eq!(switch(port, value!({ "system_proxy": system_proxy, "tun": tun })).await, (200, value!({ "action": name })));
-        asked.push(Some(Switches { system_proxy, tun }));
-        assert_eq!(gui.lock().unwrap().controlled, asked);
+        asked.push(Asked::Switch(Switches { system_proxy, tun }));
+        assert_eq!(gui.lock().unwrap().asked, asked);
     }
     gui.lock().unwrap().action = CoreAction::Restart;
     assert_eq!(call(Method::POST, port, "/core/restart", None).await, (200, value!({ "action": "restart" })));
-    asked.push(None);
-    assert_eq!(gui.lock().unwrap().controlled, asked);
+    asked.push(Asked::Restart);
+    assert_eq!(gui.lock().unwrap().asked, asked);
 }
 
 #[tokio::test]
@@ -44,7 +46,7 @@ async fn a_malformed_switch_request_does_nothing() {
     for (method, path) in [(Method::GET, "/core/switches"), (Method::POST, "/core/switches"), (Method::GET, "/core/restart"), (Method::PUT, "/core/restart")] {
         refusal(405, "method_not_allowed", call(method, port, path, None).await);
     }
-    assert!(fixture.feeds.gui.lock().unwrap().controlled.is_empty());
+    assert!(fixture.feeds.gui.lock().unwrap().asked.is_empty());
 }
 
 #[tokio::test]
@@ -58,7 +60,7 @@ async fn a_failed_control_names_why() {
         (ErrorKind::PermissionDenied, 500, "internal"),
         (ErrorKind::Other, 500, "internal"),
     ] {
-        fixture.feeds.gui.lock().unwrap().outcome = Some(Err(kind.into()));
+        fixture.feeds.gui.lock().unwrap().failure = Some(kind.into());
         refusal(status, code, switch(port, value!({ "system_proxy": true, "tun": false })).await);
         refusal(status, code, call(Method::POST, port, "/core/restart", None).await);
     }

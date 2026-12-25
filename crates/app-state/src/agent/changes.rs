@@ -8,19 +8,20 @@ use axum::extract::{FromRequest, Path, State};
 use axum::http::StatusCode;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{Error as _, MapAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use tonic::Code;
 
-use super::{CoreAction, LibraryRead, SettingsEdit, Switches};
 use super::api::{Api, Failure};
 use super::config::{Listed, ensure_core, library_unavailable, profile_id, profile_json};
 use super::runtime::merge;
+use super::{LibraryRead, SettingsEdit, Switches};
 use crate::core::Live;
 use crate::diagnostics::Diagnosis;
+use crate::helper::CoreAction;
 use crate::profiles::backup::{Contents, SavedBackup};
-use crate::profiles::{DEFAULT_INTERVAL_MINUTES, Edit, ProfileId, RemoteSettings};
+use crate::profiles::{Applied, DEFAULT_INTERVAL_MINUTES, Edit, ProfileId, RemoteSettings, Updated};
 use crate::{Error, ErrorKind};
 
 pub type Reply<T> = oneshot::Sender<Result<T, Error>>;
@@ -39,20 +40,6 @@ pub enum Request {
     Switch { switches: Switches, reply: Reply<CoreAction> },
     Restart { reply: Reply<CoreAction> },
     Diagnose { reply: oneshot::Sender<Live<Diagnosis>> },
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-pub struct Applied {
-    pub changed: bool,
-    pub restart_requested: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Updated {
-    #[serde(flatten)]
-    pub applied: Applied,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub warning: Option<String>,
 }
 
 pub(super) async fn change<T>(api: &Api, request: impl FnOnce(Reply<T>) -> Request) -> Result<T, Failure> {

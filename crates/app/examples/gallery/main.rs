@@ -77,14 +77,10 @@ impl Stage {
             file.set_modified(std::time::SystemTime::now()).expect("profile time");
             selected = selected.or(Some(id));
         }
-        profiles
-            .update_settings(&Settings::default(), |s| {
-                s.selected_profile_id = selected;
-                s.appearance = appearance;
-                s.overrides.api.secret = "gallery-secret".into();
-                (world.settings)(s);
-            })
-            .expect("settings");
+        let mut settings = Settings { selected_profile_id: selected, appearance, ..Settings::default() };
+        settings.overrides.api.secret = "gallery-secret".into();
+        (world.settings)(&mut settings);
+        profiles.save_settings(&settings).expect("settings");
         let mut state = world.helper;
         state.status.profile_id = selected.map(|id| id.to_string()).unwrap_or_default();
 

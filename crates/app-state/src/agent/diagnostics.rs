@@ -81,12 +81,9 @@ pub(super) async fn query(State(api): State<Api>, body: Result<Json<Object<Quest
         return Err(Failure::new(StatusCode::BAD_REQUEST, "query_type is empty"));
     }
     let (session, ()) = api.sources.now().control(|_| true, |_| ())?;
-    let queries = api.sources.core.query_dns(session, domain, vec![query_type]).ended(|q| !q.running).await;
-    let answered = queries.replies.into_iter().next().and_then(|reply| reply.result);
-    match answered.unwrap_or_else(|| Err(queries.error.unwrap_or_else(|| ErrorKind::Superseded.into()))) {
-        Ok(entry) => Ok(Json(entry_json(&entry))),
-        Err(error) => Err(not_queried(error)),
-    }
+    let query = api.sources.core.query_dns(session, domain, query_type).ended(|q| !q.running).await;
+    let entry = query.answer.unwrap_or_else(|| Err(ErrorKind::Superseded.into())).map_err(not_queried)?;
+    Ok(Json(entry_json(&entry)))
 }
 
 fn not_queried(error: Error) -> Failure {
@@ -184,7 +181,7 @@ fn entry_json(entry: &Entry) -> Value {
         "rejected": entry.rejected,
         "rcode": present(&entry.rcode),
         "answers": answers_json(&entry.answers),
-        "ttl_seconds": entry.answers.iter().any(|answer| answer.kind.is_some()).then_some(entry.ttl),
+        "ttl_seconds": entry.ttl,
         "error": present(&entry.error),
         "rules": rules.collect::<Vec<_>>(),
         "upstreams": upstreams.collect::<Vec<_>>(),

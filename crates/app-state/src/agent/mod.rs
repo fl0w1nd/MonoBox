@@ -21,9 +21,9 @@ use tokio::task::JoinHandle;
 use crate::docs::Docs;
 use crate::outline::Schema;
 use crate::{Error, ErrorKind};
-pub use changes::{Applied, Reply, Request, Updated};
+pub use changes::{Reply, Request};
 pub use config::{Library, LibraryRead, Listed};
-pub use core::{CoreAction, Switches};
+pub use core::Switches;
 pub use runtime::Sources;
 pub use settings::SettingsEdit;
 

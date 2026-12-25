@@ -1,4 +1,4 @@
-use app_state::core::dns::{Filter, Period, Queries, Reading};
+use app_state::core::dns::{Filter, Period, Query, Reading};
 use app_state::core::{Live, SessionId};
 use app_state::helper::Connection;
 use gpui_kit::{Context, Task};
@@ -11,8 +11,8 @@ impl Model {
         self.core.dns_query_log(session, filter, period)
     }
 
-    pub fn query_dns(&self, session: Option<SessionId>, domain: String, types: Vec<String>) -> Live<Queries> {
-        self.core.query_dns(session, domain, types)
+    pub fn query_dns(&self, session: Option<SessionId>, domain: String, query_type: String) -> Live<Query> {
+        self.core.query_dns(session, domain, query_type)
     }
 
     pub fn clear_dns_cache(&mut self, session: Option<SessionId>, cx: &mut Context<Self>) {

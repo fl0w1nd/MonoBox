@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::api::{Api, Failure};
@@ -12,16 +12,6 @@ use super::changes::{Object, Request, change};
 pub struct Switches {
     pub system_proxy: bool,
     pub tun: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CoreAction {
-    None,
-    Start,
-    Stop,
-    Restart,
-    SystemProxy,
 }
 
 pub(super) async fn switch(State(api): State<Api>, body: Result<Json<Object<Switches>>, JsonRejection>) -> Result<Json<Value>, Failure> {

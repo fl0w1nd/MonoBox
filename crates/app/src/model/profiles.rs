@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use app_state::agent::{Applied, Key, Updated};
+use app_state::agent::Key;
 use app_state::{Error, ErrorKind, format, paths, profiles, remote};
 use helper_api::proto::CoreState;
-use app_state::profiles::{Checked, DEFAULT_ID, Edit, Fetched, Profile, ProfileId, RemoteSettings, ReorderPosition, Remote, Settings, Source};
+use app_state::profiles::{Applied, Checked, DEFAULT_ID, Edit, Fetched, Profile, ProfileId, RemoteSettings, ReorderPosition, Remote, Settings, Source, Updated};
 use gpui_kit::{ClipboardItem, Context, PathPromptOptions, Task};
 use tokio::sync::oneshot;
 
@@ -59,12 +59,19 @@ impl Model {
     }
 
     pub(super) fn change_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) -> Result<Applied, Error> {
-        if let Some(error) = &self.settings_error {
-            let mut changed = self.settings.clone();
-            change(&mut changed);
-            return if changed == self.settings { Ok(Applied::default()) } else { Err(error.clone()) };
+        let mut settings = self.settings.clone();
+        change(&mut settings);
+        self.save_settings(settings, cx)
+    }
+
+    pub(super) fn save_settings(&mut self, settings: Settings, cx: &mut Context<Self>) -> Result<Applied, Error> {
+        if settings == self.settings {
+            return Ok(Applied::default());
         }
-        let Some(settings) = self.profiles.update_settings(&self.settings, change)? else { return Ok(Applied::default()) };
+        if let Some(error) = &self.settings_error {
+            return Err(error.clone());
+        }
+        self.profiles.save_settings(&settings)?;
         let runs = settings.selected_profile_id != self.settings.selected_profile_id || settings.overrides != self.settings.overrides;
         self.settings = settings;
         self.agent.apply(&self.settings.agent);

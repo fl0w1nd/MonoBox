@@ -1,6 +1,6 @@
 use app_state::Error;
 use app_state::core::SessionId;
-use app_state::core::dns::{QUERY, Queries};
+use app_state::core::dns::{self, QUERY};
 use app_state::diagnostics::{LOOKUP_DOMAIN, LOOKUP_SERVERS, Lookup, PING_COUNT, PING_TARGET, Ping, queried_domain};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
@@ -65,7 +65,7 @@ enum Resolver {
 const RESOLVERS: [(Resolver, &str); 3] = [(Resolver::Core, "当前核心"), (Resolver::System, "系统 DNS"), (Resolver::Server, "指定服务器")];
 
 enum Answer {
-    Core(Followed<Queries>),
+    Core(Followed<dns::Query>),
     Direct(Followed<Lookup>),
     Refused(Error),
 }
@@ -144,7 +144,7 @@ impl LookupView {
         self.answer = Some(match self.resolver {
             Resolver::Core if !self.core_offered(cx) => return,
             Resolver::Core => match queried_domain(&domain) {
-                Ok(domain) => Answer::Core(Followed::new(m.query_dns(self.session, domain, vec![self.query_type.to_string()]), cx)),
+                Ok(domain) => Answer::Core(Followed::new(m.query_dns(self.session, domain, self.query_type.to_string()), cx)),
                 Err(error) => Answer::Refused(error),
             },
             Resolver::System => Answer::Direct(Followed::new(m.look_up(domain, String::new()), cx)),
@@ -206,11 +206,7 @@ impl LookupView {
         match self.answer.as_ref()? {
             Answer::Refused(error) => Some(refused(error)),
             Answer::Core(queries) => {
-                let queries = queries.get();
-                if let Some(error) = &queries.error {
-                    return Some(refused(error));
-                }
-                match queries.replies.first()?.result.as_ref()? {
+                match queries.get().answer.as_ref()? {
                     Ok(entry) => Some(
                         v_flex()
                             .gap_4()

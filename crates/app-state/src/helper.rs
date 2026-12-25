@@ -5,6 +5,7 @@ use std::time::Duration;
 use helper_api::HelperClient;
 use helper_api::proto::{self, Empty, Events, SystemProxyState};
 use lifecycle::events::Event;
+use serde::Serialize;
 use singbox_config::Overrides;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -93,6 +94,16 @@ pub struct RunConfig {
     pub config_json: String,
     pub overrides: Overrides,
     pub profile_id: ProfileId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoreAction {
+    None,
+    Start,
+    Stop,
+    Restart,
+    SystemProxy,
 }
 
 enum Command {

@@ -258,7 +258,7 @@ async fn a_refused_edit_names_why() {
         (ErrorKind::DiskFull, 500, "internal"),
         (ErrorKind::MalformedSettings, 500, "internal"),
     ] {
-        gui.lock().unwrap().outcome = Some(Err(kind.into()));
+        gui.lock().unwrap().failure = Some(kind.into());
         refusal(status, code, edit(port, edited()).await);
     }
     assert_eq!(gui.lock().unwrap().state(), before);

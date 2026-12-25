@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use app_state::core::dns::{self, Entry, Filter, History, Method, Older, Outcome, Period, Queries, QueryLog, Reading, Status, Storage};
+use app_state::core::dns::{self, Entry, Filter, History, Method, Older, Outcome, Period, QueryLog, Reading, Status, Storage};
 use app_state::core::{Core, Metrics, SessionId, Snapshot};
-use app_state::ErrorKind;
+use app_state::{Error, ErrorKind};
 use app_state::helper::Connection;
 use helper_api::proto::{self, ApiEndpoint, CoreState};
 use serde_json::json;
@@ -592,13 +592,13 @@ impl Resolver {
         pages
     }
 
-    async fn ask(&self, domain: &str, types: &[&str]) -> Queries {
-        let live = self.core.query_dns(self.session, domain.into(), types.iter().map(|t| t.to_string()).collect());
-        wait_for(&mut live.subscribe(), domain, |q| (!q.running).then(|| q.clone())).await
+    async fn ask(&self, domain: &str, query_type: &str) -> Option<Result<Entry, Error>> {
+        let live = self.core.query_dns(self.session, domain.into(), query_type.into());
+        wait_for(&mut live.subscribe(), domain, |q| (!q.running).then(|| q.answer.clone())).await
     }
 
     async fn answer(&self, domain: &str) -> Entry {
-        self.ask(domain, &["A"]).await.replies.remove(0).result.unwrap().unwrap()
+        self.ask(domain, "A").await.unwrap().unwrap()
     }
 }
 
@@ -617,7 +617,7 @@ async fn a_real_core_answers_dns_queries_with_its_query_log_off() {
     };
     let resolver = Resolver::start(&binary, dns_server().0, json!({"enabled": false})).await;
     let entry = resolver.answer("a.test").await;
-    assert_eq!((entry.outcome(), entry.answers[0].value.as_str(), entry.ttl), (Outcome::Answered, "127.0.0.1", 3600));
+    assert_eq!((entry.outcome(), entry.answers[0].value.as_str(), entry.ttl), (Outcome::Answered, "127.0.0.1", Some(3600)));
     let reading = resolver.read(Filter::default(), Period::Live);
     let log = log_where(&reading, "the state of the log", |log| log.storage.is_some()).await;
     assert_eq!((log.storage, log.loaded, log.error), (Some(Storage::Disabled), false, None));
@@ -654,10 +654,9 @@ async fn a_real_core_reports_each_kind_of_dns_answer_once() {
     let silent = resolver.answer("silent.test").await;
     assert_eq!((silent.outcome(), silent.status, silent.rcode.as_str()), (Outcome::TimedOut, Some(Status::Error), ""));
 
-    let types = resolver.ask("a.test", &["A", "AAAA", "A,AAAA"]).await;
-    assert!(types.replies[..2].iter().all(|r| r.result.as_ref().unwrap().as_ref().unwrap().query_type == r.query_type), "{types:#?}");
-    let refused = types.replies[2].result.clone().unwrap().unwrap_err();
-    assert_eq!((refused.kind(), types.error), (&ErrorKind::CoreStatus(Code::InvalidArgument), None));
+    let (a, aaaa, both) = tokio::join!(resolver.ask("a.test", "A"), resolver.ask("a.test", "AAAA"), resolver.ask("a.test", "A,AAAA"));
+    assert_eq!((a.unwrap().unwrap().query_type.as_str(), aaaa.unwrap().unwrap().query_type.as_str()), ("A", "AAAA"));
+    assert_eq!(both.unwrap().unwrap_err().kind(), &ErrorKind::CoreStatus(Code::InvalidArgument));
 
     tunnel(resolver.mixed_port, &format!("echo.test:{}", echo_server()));
     let log = log_where(&reading, "every query", |log| log.entries.len() >= 13).await;
@@ -666,7 +665,7 @@ async fn a_real_core_reports_each_kind_of_dns_answer_once() {
     ids.retain(|id| [&first, &cached, &silent].iter().any(|e| e.id == *id));
     assert_eq!(ids, [silent.id, cached.id, first.id]);
     let lookup = log.entries.iter().find(|e| e.method == Some(Method::Lookup)).unwrap();
-    assert_eq!((lookup.domain.as_str(), lookup.answers[0].value.as_str(), lookup.answers[0].kind.as_deref(), lookup.ttl), ("echo.test", "127.0.0.1", None, 0));
+    assert_eq!((lookup.domain.as_str(), lookup.answers[0].value.as_str(), lookup.answers[0].kind.as_deref(), lookup.ttl), ("echo.test", "127.0.0.1", None, None));
     assert!(lookup.query_types().iter().all(|t| matches!(t.as_str(), "A" | "AAAA")), "{lookup:#?}");
 
     let filter = Filter { search: "TEST".into(), status: Some(Status::Upstream), server: "other".into(), ..Default::default() };
@@ -678,8 +677,7 @@ async fn a_real_core_reports_each_kind_of_dns_answer_once() {
     resolver.connection.send_replace(connected(CoreState::Stopped, 1, None));
     wait(&mut resolver.core.snapshot(), "the end", |s| s.session.is_none()).await;
     assert_eq!(reading.get().error, None);
-    let late = resolver.ask("a.test", &["A"]).await;
-    assert_eq!((late.error, late.replies[0].result.is_none()), (None, true));
+    assert_eq!(resolver.ask("a.test", "A").await, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -307,6 +307,20 @@ pub struct Fetched {
     pub at: i64,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct Applied {
+    pub changed: bool,
+    pub restart_requested: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Updated {
+    #[serde(flatten)]
+    pub applied: Applied,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReorderPosition {
     Before(ProfileId),
@@ -622,19 +636,13 @@ impl Profiles {
         serde_json::from_slice(&bytes).map_err(|e| Error::MalformedSettings { path, message: e.to_string() })
     }
 
-    pub fn update_settings(&self, settings: &Settings, change: impl FnOnce(&mut Settings)) -> Result<Option<Settings>, Error> {
-        let mut changed = settings.clone();
-        change(&mut changed);
-        if changed == *settings {
-            return Ok(None);
-        }
-        self.store(&self.settings_path(), &settings_bytes(&changed))?;
-        Ok(Some(changed))
+    pub fn save_settings(&self, settings: &Settings) -> Result<(), Error> {
+        self.store(&self.settings_path(), &settings_bytes(settings))
     }
 
     pub fn reset_settings(&self) -> Result<Settings, Error> {
         let settings = Settings::default();
-        self.store(&self.settings_path(), &settings_bytes(&settings))?;
+        self.save_settings(&settings)?;
         Ok(settings)
     }
 
@@ -921,7 +929,7 @@ mod tests {
         let mut profiles = Profiles::open(data.path()).unwrap();
         let id = profiles.create("local", Source::Local, &c("{}")).unwrap();
         profiles.write(id, &c(DEFAULT_CONFIG)).unwrap();
-        profiles.update_settings(&Settings::default(), |s| s.events_seen = 1).unwrap();
+        profiles.save_settings(&Settings { events_seen: 1, ..Settings::default() }).unwrap();
 
         for path in [profiles.index_path(), profiles.content_path(id), profiles.settings_path()] {
             assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, mode);
@@ -977,7 +985,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(data.path().join("profiles").join(format!("{id}.json"))).unwrap(), "{\"log\": {}}");
         let index: serde_json::Value = serde_json::from_slice(&std::fs::read(profiles.index_path()).unwrap()).unwrap();
         assert_eq!(index, serde_json::json!({"profiles": [{"id": id.to_string(), "name": "a", "source": {"type": "local"}}]}));
-        profiles.update_settings(&Settings::default(), |s| s.selected_profile_id = Some(id)).unwrap();
+        profiles.save_settings(&Settings { selected_profile_id: Some(id), ..Settings::default() }).unwrap();
         let text = std::fs::read_to_string(profiles.settings_path()).unwrap();
         assert!(text.contains(&format!(r#""selected_profile_id": "{id}""#)), "{text}");
     }
@@ -1281,22 +1289,13 @@ mod tests {
             services: Default::default(),
             agent: crate::agent::Preferences { port: 18500, allow_lan: true, key: crate::agent::Key::random(), access: crate::agent::Access::Full, confirm_start: false },
         };
-        let saved = profiles.update_settings(&Settings::default(), |s| *s = settings.clone()).unwrap();
-        assert_eq!(saved.as_ref(), Some(&settings));
+        profiles.save_settings(&settings).unwrap();
         assert_eq!(Profiles::open(data.path()).unwrap().settings().unwrap(), settings);
         let text = std::fs::read_to_string(data.path().join("settings.json")).unwrap();
         assert!(text.contains(r#""appearance": "dark""#), "{text}");
         assert!(text.contains(r#""menu_bar_rate": "split""#), "{text}");
         assert!(text.contains(r#""tray_groups": "inline""#), "{text}");
         assert!(text.contains(r#""github_token": "ghp_saved""#), "{text}");
-    }
-
-    #[test]
-    fn an_unchanged_setting_is_not_saved() {
-        let data = tempfile::tempdir().unwrap();
-        let profiles = Profiles::open(data.path()).unwrap();
-        assert_eq!(profiles.update_settings(&Settings::default(), |s| s.tray_groups = TrayGroups::Submenu).unwrap(), None);
-        assert!(!profiles.settings_path().exists());
     }
 
     #[test]
@@ -1378,12 +1377,13 @@ mod tests {
     fn a_setting_that_cannot_be_saved_leaves_the_saved_settings() {
         let data = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(data.path()).unwrap();
-        let saved = profiles.update_settings(&Settings::default(), |s| s.events_seen = 1).unwrap().unwrap();
+        let saved = Settings { events_seen: 1, ..Settings::default() };
+        profiles.save_settings(&saved).unwrap();
         #[cfg(windows)]
         let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 0).open(profiles.settings_path()).unwrap();
         #[cfg(not(windows))]
         std::fs::create_dir(profiles.settings_path().with_extension("json.tmp")).unwrap();
-        assert!(matches!(profiles.update_settings(&saved, |s| s.events_seen = 2), Err(Error::Io { .. })));
+        assert!(matches!(profiles.save_settings(&Settings { events_seen: 2, ..saved.clone() }), Err(Error::Io { .. })));
         #[cfg(windows)]
         drop(held);
         assert_eq!(profiles.settings().unwrap(), saved);

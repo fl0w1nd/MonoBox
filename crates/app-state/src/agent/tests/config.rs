@@ -7,24 +7,40 @@ use super::*;
 use crate::check::Checker;
 use crate::core::Live;
 use crate::diagnostics::Diagnosis;
+use crate::helper::CoreAction;
 use crate::installer::{Bundled, CORE, FILES};
-use crate::profiles::{Checked, DEFAULT_CONFIG, DEFAULT_ID, Edit, Fetched, Profile, ProfileId, Profiles, Remote, Settings, Source};
+use crate::profiles::{Applied, Checked, DEFAULT_CONFIG, DEFAULT_ID, Edit, Profile, ProfileId, Profiles, Remote, RemoteSettings, Settings, Source, Updated};
 use crate::remote::Updates;
 use crate::subscription::SubscriptionInfo;
 
 type State = (Vec<(Vec<u8>, std::path::PathBuf)>, Vec<Profile>, Settings);
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Asked {
+    Create(String, Option<RemoteSettings>),
+    Edit(ProfileId, Edit),
+    Update(ProfileId),
+    Save(ProfileId, String),
+    Duplicate(ProfileId),
+    Select(ProfileId),
+    Remove(ProfileId),
+    EditSettings,
+    BackUp,
+    Switch(Switches),
+    Restart,
+}
 
 pub(super) struct Gui {
     pub(super) dir: tempfile::TempDir,
     pub(super) profiles: Profiles,
     list: Vec<Profile>,
     pub(super) settings: Settings,
-    pub(super) running: Option<ProfileId>,
     pub(super) gate: Arc<tokio::sync::Mutex<()>>,
     pub(super) updates: Updates,
-    pub(super) outcome: Option<Result<Updated, Error>>,
-    pub(super) asked: Vec<(ProfileId, Edit)>,
-    pub(super) controlled: Vec<Option<Switches>>,
+    pub(super) asked: Vec<Asked>,
+    pub(super) failure: Option<Error>,
+    pub(super) applied: Applied,
+    pub(super) warning: Option<String>,
     pub(super) action: CoreAction,
     pub(super) diagnosis: Option<Live<Diagnosis>>,
 }
@@ -33,7 +49,7 @@ impl Default for Gui {
     fn default() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(dir.path()).unwrap();
-        Self { list: profiles.list(), dir, profiles, settings: Settings::default(), running: None, gate: Arc::default(), updates: Updates::default(), outcome: None, asked: Vec::new(), controlled: Vec::new(), action: CoreAction::None, diagnosis: None }
+        Self { list: profiles.list(), dir, profiles, settings: Settings::default(), gate: Arc::default(), updates: Updates::default(), asked: Vec::new(), failure: None, applied: Applied::default(), warning: None, action: CoreAction::None, diagnosis: None }
     }
 }
 
@@ -50,16 +66,18 @@ impl Gui {
                         read(Library { list: &gui.list, listed: &listed, profiles: &gui.profiles, settings: &gui.settings });
                     }
                     Request::Save { id, content, reply } => {
-                        let saved = match checker.clone().content(content).await {
-                            Ok(content) => gui.lock().unwrap().save(id, &content),
-                            Err(error) => Err(error),
-                        };
-                        let _ = reply.send(saved);
+                        let checked = checker.clone().content(content).await;
+                        let mut gui = gui.lock().unwrap();
+                        let applied = gui.applied;
+                        match checked {
+                            Ok(content) => gui.answer(Asked::Save(id, content.to_string()), applied, reply),
+                            Err(error) => drop(reply.send(Err(error))),
+                        }
                     }
-                    change => {
+                    request => {
                         let gate = Arc::clone(&gui.lock().unwrap().gate);
                         let _open = gate.lock().await;
-                        gui.lock().unwrap().answer(change);
+                        gui.lock().unwrap().receive(request);
                     }
                 }
             }
@@ -67,73 +85,40 @@ impl Gui {
         requests
     }
 
-    fn save(&mut self, id: ProfileId, content: &Checked) -> Result<Applied, Error> {
-        let changed = self.change(|profiles| profiles.write(id, content))?;
-        Ok(Applied { changed, restart_requested: changed && self.running == Some(id) })
+    fn answer<T>(&mut self, asked: Asked, answer: T, reply: Reply<T>) {
+        self.asked.push(asked);
+        let _ = reply.send(self.failure.clone().map_or(Ok(answer), Err));
     }
 
-    fn answer(&mut self, request: Request) {
-        let found = |gui: &Self, id| Listed::new(&gui.profiles.get(id).unwrap(), &gui.updates);
-        let failure = self.outcome.clone().and_then(Result::err);
+    fn receive(&mut self, request: Request) {
+        let (applied, action) = (self.applied, self.action);
+        let shown = Listed::new(self.list.last().unwrap(), &self.updates);
         match request {
-            Request::Create { reply, .. } if failure.is_some() => drop(reply.send(Err(failure.unwrap()))),
-            Request::Edit { reply, .. } if failure.is_some() => drop(reply.send(Err(failure.unwrap()))),
-            Request::Create { name, remote, reply } => {
-                let name = if name.is_empty() { "新配置" } else { &name };
-                let source = remote.map_or(Source::Local, |remote| Source::Remote(Remote::new(remote.url, remote.auto_update, remote.interval_minutes, 1)));
-                let created = self.change(|profiles| profiles.create(name, source, &checked(DEFAULT_CONFIG)));
-                let _ = reply.send(created.map(|id| found(self, id)).map_err(Error::from));
-            }
-            Request::Edit { id, edit, reply } => {
-                let fetched = Fetched { content: checked("{}"), subscription: None, at: 2 };
-                let edited = self.change(|profiles| profiles.edit(id, &edit, Some(&fetched)));
-                self.asked.push((id, edit));
-                let applied = |changed| Applied { changed, restart_requested: changed && self.running == Some(id) };
-                let _ = reply.send(edited.map(|changed| (found(self, id), applied(changed))).map_err(Error::from));
-            }
-            Request::Update { reply, .. } => drop(reply.send(self.outcome.clone().unwrap())),
-            Request::Duplicate { id, reply } => {
-                let copy = self.change(|profiles| profiles.duplicate(id));
-                let _ = reply.send(copy.map(|id| found(self, id)).map_err(Error::from));
-            }
-            Request::Select { id, reply } => {
-                let result = match self.profiles.get(id) {
-                    Some(_) => {
-                        let changed = self.settings.selected_profile_id.replace(id) != Some(id);
-                        Ok(Applied { changed, restart_requested: changed && self.running.is_some() })
-                    }
-                    None => Err(ErrorKind::ProfileNotFound.into()),
-                };
-                let _ = reply.send(result);
-            }
-            Request::Remove { id, reply } => {
-                let result = if self.running == Some(id) { Err(ErrorKind::ProfileInUse.into()) } else { self.change(|profiles| profiles.remove(id)).map_err(Error::from) };
-                let _ = reply.send(result);
-            }
+            Request::Create { name, remote, reply } => self.answer(Asked::Create(name, remote), shown, reply),
+            Request::Edit { id, edit, reply } => self.answer(Asked::Edit(id, edit), (shown, applied), reply),
+            Request::Update { id, reply } => self.answer(Asked::Update(id), Updated { applied, warning: self.warning.clone() }, reply),
+            Request::Duplicate { id, reply } => self.answer(Asked::Duplicate(id), shown, reply),
+            Request::Select { id, reply } => self.answer(Asked::Select(id), applied, reply),
+            Request::Remove { id, reply } => self.answer(Asked::Remove(id), (), reply),
+            Request::Switch { switches, reply } => self.answer(Asked::Switch(switches), action, reply),
+            Request::Restart { reply } => self.answer(Asked::Restart, action, reply),
             Request::EditSettings { edit, reply } => {
-                let edited = match failure {
-                    Some(error) => Err(error),
-                    None => self.profiles.update_settings(&self.settings, |settings| edit.apply(settings)).map_err(Error::from),
-                };
-                let _ = reply.send(edited.map(|edited| {
-                    let changed = edited.is_some();
-                    self.settings = edited.unwrap_or_else(|| self.settings.clone());
-                    Applied { changed, restart_requested: false }
-                }));
+                let mut edited = self.settings.clone();
+                edit.apply(&mut edited);
+                let changed = self.failure.is_none() && edited != self.settings;
+                if changed {
+                    self.profiles.save_settings(&edited).unwrap();
+                    self.settings = edited;
+                }
+                self.answer(Asked::EditSettings, Applied { changed, restart_requested: false }, reply);
             }
             Request::BackUp { contents, reply } => {
+                self.asked.push(Asked::BackUp);
                 let _ = reply.send(self.profiles.back_up_into(self.dir.path(), contents, "0", None));
             }
-            Request::Switch { switches, reply } => self.control(Some(switches), failure, reply),
-            Request::Restart { reply } => self.control(None, failure, reply),
             Request::Diagnose { reply } => drop(self.diagnosis.take().map(|diagnosis| reply.send(diagnosis))),
             Request::Read(_) | Request::Save { .. } => unreachable!(),
         }
-    }
-
-    fn control(&mut self, switches: Option<Switches>, failure: Option<Error>, reply: Reply<CoreAction>) {
-        self.controlled.push(switches);
-        let _ = reply.send(failure.map_or(Ok(self.action), Err));
     }
 
     pub(super) fn state(&self) -> State {

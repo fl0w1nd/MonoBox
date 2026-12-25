@@ -1,9 +1,10 @@
 use std::net::Ipv4Addr;
 
-use app_state::agent::{self, Applied, CoreAction, Key, Library, Listed, MissingKey, Preferences, Request, SettingsEdit, Switches};
+use app_state::agent::{self, Key, Library, Listed, MissingKey, Preferences, Request, SettingsEdit, Switches};
 use app_state::diagnostics::Diagnosis;
+use app_state::helper::CoreAction;
 use app_state::paths::InterfaceAddress;
-use app_state::profiles::ProfileId;
+use app_state::profiles::{Applied, Overrides, ProfileId};
 use app_state::{Error, ErrorKind};
 use gpui_kit::{Context, Task};
 use helper_api::proto::CoreState;
@@ -55,17 +56,16 @@ impl Model {
     }
 
     fn edit_settings(&mut self, edit: &SettingsEdit, cx: &mut Context<Self>) -> Result<Applied, Error> {
+        let mut edited = self.settings.clone();
+        edit.apply(&mut edited);
         if self.is_starting_or_running() {
-            let mut edited = self.settings.clone();
-            edit.apply(&mut edited);
-            if self.core_state() == Some(CoreState::Running) {
-                edited.overrides.allow_lan = self.settings.overrides.allow_lan;
-            }
-            if edited.overrides != self.settings.overrides {
+            let saved = &self.settings.overrides;
+            let allow_lan = if self.core_state() == Some(CoreState::Running) { edited.overrides.allow_lan } else { saved.allow_lan };
+            if edited.overrides != (Overrides { allow_lan, ..saved.clone() }) {
                 return Err(ErrorKind::CoreRunning.into());
             }
         }
-        self.change_settings(|settings| edit.apply(settings), cx)
+        self.save_settings(edited, cx)
     }
 
     fn ensure_controllable(&self) -> Result<(), Error> {
@@ -462,6 +462,17 @@ mod tests {
             assert_eq!(edit_settings(&ui, json!({ "overrides": overrides }), cx).await.unwrap(), CHANGED_ONLY, "{overrides}");
         }
         ui.fixture.model.read_with(cx, |m, _| assert_eq!(m.settings, ui.fixture.stored()));
+    }
+
+    #[gpui_kit::test]
+    async fn an_unchanged_setting_is_not_saved(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        let path = ui.fixture.library().settings_path();
+        std::fs::remove_file(&path).unwrap();
+        let same = json!({ "auto_run": false, "overrides": { "allow_lan": false } });
+        assert_eq!(edit_settings(&ui, same, cx).await.unwrap(), Applied::default());
+        ui.fixture.model.update(cx, |m, cx| assert!(!m.update_settings(|s| s.auto_run = false, cx)));
+        assert!(!path.exists());
     }
 
     #[gpui_kit::test]
