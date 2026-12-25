@@ -1,6 +1,6 @@
 # MonoBox Agent 指南
 
-MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的运行状态、流量、策略组、连接与日志，用户的配置与 MonoBox 的设置，以及随 MonoBox 分发的 sing-box 配置文档与 JSON Schema；用户允许完全控制时，还可以修改配置、更新远程配置、切换配置、修改自动运行与覆写、启动与停止核心、切换节点与模式、测速、更新 Provider、断开连接、清空运行日志与 DNS 缓存，以及创建备份。
+MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的运行状态、流量、策略组、连接与日志，用户的配置与 MonoBox 的设置，以及随 MonoBox 分发的 sing-box 配置文档与 JSON Schema，并可以校验配置与测速；用户允许完全控制时，还可以修改配置、更新远程配置、切换配置、修改自动运行与覆写、启动与停止核心、切换节点与模式、更新 Provider、断开连接、清空运行日志与 DNS 缓存，以及创建备份。
 
 接手任务时先读取 `GET /snapshot`，了解当前运行情况。
 
@@ -8,7 +8,7 @@ MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的�
 
 - Base URL 形如 `http://127.0.0.1:18421/api/v1`，由用户提供。本文中的路径都相对于 Base URL。
 - 每个请求都携带访问密钥：`Authorization: Bearer <访问密钥>`。
-- 读取使用 `GET`，校验使用 `POST /config/check`，修改使用[修改配置](#修改配置)、[修改设置](#修改设置)、[控制核心](#控制核心)、[控制运行中的核心](#控制运行中的核心)与[备份](#备份)中的接口。
+- 读取使用 `GET`，校验使用 `POST /config/check`，测速见[测速](#测速)，修改使用[修改配置](#修改配置)、[修改设置](#修改设置)、[控制核心](#控制核心)、[控制运行中的核心](#控制运行中的核心)与[备份](#备份)中的接口。
 - 服务由用户在 MonoBox 中开启，MonoBox 退出或重启后关闭。核心未运行时服务同样可用，但[运行数据](#运行数据)的部分接口和[核心使用的配置](#核心使用的配置)返回 `503`。
 
 ```bash
@@ -25,7 +25,7 @@ curl -H "Authorization: Bearer $KEY" "$BASE/info"
 { "access": "read_only", "capabilities": ["info", "docs", "schema", "status", "profiles", "…"] }
 ```
 
-`access` 为 `read_only`（只读）或 `full`（完全控制）。两者的区别只在于是否允许修改：读取接口在两种权限下返回相同的数据，修改接口在只读权限下返回 `403`，需要用户在 MonoBox 的 Agent 服务中改为完全控制。`POST /config/check` 只校验提交的内容，不修改任何数据，两种权限都可以调用。用户改变权限后，后续请求立即按新的权限处理，已开始的修改会执行完。
+`access` 为 `read_only`（只读）或 `full`（完全控制）。读取、校验与测速在两种权限下都可以调用，行为相同；修改与控制接口在只读权限下返回 `403`，需要用户在 MonoBox 的 Agent 服务中改为完全控制。用户改变权限后，后续请求立即按新的权限处理，已开始的修改会执行完。
 
 当前版本不能恢复备份。设置中只有自动运行、覆写，以及系统代理与虚拟网卡两个开关可以修改。
 
@@ -56,9 +56,17 @@ curl -H "Authorization: Bearer $KEY" "$BASE/info"
 | `/profiles/{id}/content` | 配置原文 |
 | `/config/source` | 核心启动时使用的配置原文 |
 | `/config/runtime` | 核心实际运行的配置 |
-| `POST /config/check` | 校验一份配置 |
 | `/settings` | 系统代理与虚拟网卡开关、覆写 |
 | `/system-proxy` | 系统代理的应用状态 |
+
+以下接口用于校验与测速，只读权限即可调用：
+
+| 接口 | 作用 |
+|---|---|
+| `POST /config/check` | 校验配置 |
+| `POST /outbounds/{tag}/test` | 对一个节点或策略组测速 |
+| `POST /groups/actions/test` | 对全部策略组测速 |
+| `POST /providers/{tag}/test` | 对 Provider 的全部节点测速 |
 
 以下接口需要完全控制权限：
 
@@ -76,9 +84,6 @@ curl -H "Authorization: Bearer $KEY" "$BASE/info"
 | `POST /core/restart` | 重新启动核心 |
 | `PUT /groups/{tag}/selection` | 切换策略组的节点 |
 | `PUT /mode` | 切换 Clash 模式 |
-| `POST /outbounds/{tag}/test` | 对一个节点或策略组测速 |
-| `POST /groups/actions/test` | 对全部策略组测速 |
-| `POST /providers/{tag}/test` | 对 Provider 的全部节点测速 |
 | `POST /providers/{tag}/update` | 更新 Provider |
 | `DELETE /connections/{id}` | 断开一个连接 |
 | `POST /connections/actions/close-all` | 断开全部连接 |
@@ -627,7 +632,7 @@ MonoBox 不会自动恢复原来的配置、设置或开关。脚本中断或 Ag
 
 ## 控制运行中的核心
 
-以下操作直接作用于正在运行的核心，不修改配置，不重新启动核心。
+以下操作直接作用于正在运行的核心，不修改配置，不重新启动核心。测速只需要只读权限，其余需要完全控制。
 
 | 接口 | 请求体 | 成功时返回 |
 |---|---|---|

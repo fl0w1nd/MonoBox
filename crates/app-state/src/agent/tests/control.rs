@@ -215,6 +215,10 @@ impl Stage {
     }
 }
 
+fn is_speed_test(path: &str) -> bool {
+    path.ends_with("/test")
+}
+
 const MODES: [&str; 2] = ["Rule", "Global"];
 
 fn all() -> [(Method, &'static str, Option<Value>); 10] {
@@ -255,6 +259,20 @@ async fn each_endpoint_asks_the_core_for_what_it_names() {
     }
     assert_eq!(call(Method::POST, stage.port, "/providers/%E7%A9%BA/test", None).await, (202, Value::Null));
     assert!(stage.mock.take().is_empty());
+}
+
+#[tokio::test]
+async fn speed_tests_reach_the_same_nodes_with_either_access() {
+    let stage = Stage::new(&MODES).await;
+    for access in [Access::Full, Access::ReadOnly] {
+        stage.allow(access);
+        let mut asked = Vec::new();
+        for (method, path, _) in all().into_iter().filter(|(_, path, _)| is_speed_test(path)) {
+            assert_eq!(call(method, stage.port, path, None).await, (202, Value::Null), "{access:?} {path}");
+            asked.push(stage.mock.take());
+        }
+        assert_eq!(asked, [&["test 香港 01/a"][..], &["test 自动", "test 香港 01/a"], &["test 日本 01", "test 香港 01/a"]], "{access:?}");
+    }
 }
 
 #[tokio::test]
@@ -357,8 +375,10 @@ async fn a_configuration_without_modes_has_none_to_switch_to() {
 async fn nothing_is_controlled_with_read_only_access() {
     let stage = Stage::new(&MODES).await;
     stage.allow(Access::ReadOnly);
-    for answer in stage.all().await {
-        refusal(403, "forbidden", answer);
+    let controls = || all().into_iter().filter(|(_, path, _)| !is_speed_test(path));
+    assert_eq!(controls().count(), 7);
+    for (method, path, body) in controls() {
+        refusal(403, "forbidden", call(method, stage.port, path, body).await);
     }
     assert!(stage.mock.take().is_empty());
 }
