@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 
 use super::summary::{Tile, strip};
-use super::widgets::{Pressable, card, dot, measure, name_color, accent_color, tabular, ui_spring};
+use super::widgets::{Pressable, card, dot, flag_text, measure, name_color, accent_color, tabular, ui_spring};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -772,8 +772,8 @@ impl PreviewView {
                     .flex_1()
                     .min_w_0()
                     .gap_0p5()
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(label.clone()))
-                    .when(!values.is_empty(), |el| el.child(div().text_xs().text_color(theme.muted_foreground).truncate().child(values.join("  ·  ")))),
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(flag_text(&label)))
+                    .when(!values.is_empty(), |el| el.child(div().text_xs().text_color(theme.muted_foreground).truncate().child(flag_text(&values.join("  ·  "))))),
             )
             .children(refs.map(|refs| div().flex_shrink_0().child(refs)));
         self.row(label.into(), line, &item.fields, at, ix, edge, outline, theme, window, cx)
@@ -914,7 +914,7 @@ impl PreviewView {
 
     fn value(&self, field: &Field, limit: usize, outline: &Outline, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(reference) = field.reference.as_ref().filter(|r| !r.tags.is_empty()) else {
-            return div().child(text(field)).into_any_element();
+            return flag_text(&text(field)).into_any_element();
         };
         let shown = reference.tags.iter().take(limit).enumerate().map(|(j, tag)| {
             let target = outline.find(&reference.kind, tag);
@@ -931,7 +931,7 @@ impl PreviewView {
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .truncate()
-                .child(tag.clone());
+                .child(flag_text(tag));
             match target {
                 Some(target) => chip
                     .test_support()

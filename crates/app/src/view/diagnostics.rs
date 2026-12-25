@@ -16,7 +16,7 @@ use gpui_kit::{
 use super::Followed;
 use super::drawer;
 use super::tools::{RUN_BUTTON_WIDTH, group};
-use super::widgets::{ALERT_HEIGHT, CONTROL_RADIUS, action_button, centered_top, copy, copy_button, copy_icon, dot, grade_color, grade_ink, hairline, node_background, primary_button, quiet_ink, tabular, text_width, tooltip, untested_color};
+use super::widgets::{ALERT_HEIGHT, CONTROL_RADIUS, action_button, centered_top, copy, copy_button, copy_icon, dot, flag_text, grade_color, grade_ink, hairline, node_background, primary_button, quiet_ink, tabular, text_width, tooltip, untested_color};
 use super::widgets::{Pressable as _, RaisedButton as _};
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -275,7 +275,7 @@ fn row(id: String, row: &Row, status: bool, window: &Window, cx: &App) -> impl I
                 .py_1()
                 .when(absent, |el| el.text_color(quiet_ink(theme)))
                 .when_some(abnormal, |el, grade| el.text_color(grade_ink(grade, theme)).font_weight(FontWeight::MEDIUM))
-                .child(row.text()),
+                .child(flag_text(&row.text())),
         )
         .when(!absent, |el| {
             let key = format!("copy-{id}");

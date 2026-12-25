@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -15,13 +16,13 @@ use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnimationExt, AnyView, App, AvailableSpace, Background, Bounds, BoxShadow, ClickEvent, ClipboardItem, Div, Element, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Global, GlobalElementId, Hsla,
+    AnimationExt, AnyElement, AnyView, App, AvailableSpace, Background, Bounds, BoxShadow, ClickEvent, ClipboardItem, Div, Element, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Global, GlobalElementId, Hsla,
     InspectorElementId, InteractiveElement,
-    IntoElement, LayoutId, ParentElement, Pixels, RenderOnce, Role, ScrollHandle, ShapedLine, SharedString, SpringAnimation, SpringConfig, Stateful,
-    StatefulInteractiveElement, Style, Styled, TextAlign, TextRun, TextStyle, Window, canvas, div, img, hsla, linear_color_stop, linear_gradient, px, size,
+    IntoElement, LayoutId, ParentElement, Pixels, Point, RenderOnce, Role, ScrollHandle, ShapedLine, SharedString, SpringAnimation, SpringConfig, Stateful,
+    StatefulInteractiveElement, Style, Styled, StyledText, TextAlign, TextRun, TextStyle, Window, canvas, div, img, hsla, linear_color_stop, linear_gradient, point, px, size,
 };
 
-use crate::assets::{AppIcon, flag_image, split_flag};
+use crate::assets::{AppIcon, FLAG_SPACE, Flag, flag_image, space_flags, split_flag};
 
 pub type ObservedDiv = ObservedElement<Stateful<Div>>;
 
@@ -519,7 +520,7 @@ impl RenderOnce for TabStrip {
                 let current = index == selected;
                 let text = h_flex()
                     .gap(px(5.))
-                    .child(label.clone())
+                    .child(flag_text(&label))
                     .when(self.marked.get(index).copied().unwrap_or(false), |el| el.child(div().flex_shrink_0().size(px(5.)).rounded_full().bg(bad_color())));
                 let tab = match style {
                     TabStyle::Soft => h_flex()
@@ -630,8 +631,8 @@ const FLAG_GAP: f32 = 0.4;
 
 pub fn flagged_width(text: &str, side: f32, size: f32, weight: FontWeight, window: &Window) -> f32 {
     match split_flag(text) {
-        Some((_, rest)) => side * (1. + FLAG_GAP) + text_width(rest, size, weight, window),
-        None => text_width(text, size, weight, window),
+        Some((_, rest)) => side * (1. + FLAG_GAP) + text_width(&space_flags(rest).0, size, weight, window),
+        None => text_width(&space_flags(text).0, size, weight, window),
     }
 }
 
@@ -644,6 +645,42 @@ pub fn flagged(text: &str, side: f32) -> Div {
             .child(div().min_w_0().child(middle_text(rest.to_owned()))),
         None => div().min_w_0().child(middle_text(text.to_owned())),
     }
+}
+
+fn inline_flag(flag: Flag, space_end: Point<Pixels>, side: Pixels, line_height: Pixels, window: &mut Window, cx: &mut App) -> AnyElement {
+    let mut image = img(flag_image(flag, side.into())).size(side).into_any_element();
+    let room = size(AvailableSpace::Definite(side), AvailableSpace::Definite(side));
+    image.prepaint_as_root(space_end + point(-side, (line_height - side) / 2.), room, window, cx);
+    image
+}
+
+pub fn flag_text(text: &str) -> Div {
+    let (spaced, flags) = space_flags(text);
+    let text = StyledText::new(spaced);
+    let layout = text.layout().clone();
+    div().relative().min_w_0().child(text).when(!flags.is_empty(), |el| {
+        el.child(
+            canvas(
+                move |_, window, cx| {
+                    let side = window.text_style().font_size.to_pixels(window.rem_size());
+                    let shown = layout.text();
+                    let mut images = Vec::new();
+                    for (end, flag) in flags {
+                        if !shown.get(..end).is_some_and(|text| text.ends_with(FLAG_SPACE)) {
+                            break;
+                        }
+                        // At a soft wrap GPUI places an index at the end of the upper line, so only the end of the space is on the flag's line.
+                        let Some(position) = layout.position_for_index(end) else { break };
+                        images.push(inline_flag(flag, position, side, layout.line_height(), window, cx));
+                    }
+                    images
+                },
+                |_, images, window, cx| images.into_iter().for_each(|mut image| image.paint(window, cx)),
+            )
+            .absolute()
+            .inset_0(),
+        )
+    })
 }
 
 pub fn hairline(theme: &Theme) -> Hsla {
@@ -795,7 +832,7 @@ pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) 
     let text = text.into();
     move |window, cx| {
         let text = text.clone();
-        Tooltip::element(move |_, _| div().max_w(px(TOOLTIP_WIDTH)).whitespace_normal().child(text.clone())).build(window, cx)
+        Tooltip::element(move |_, _| div().max_w(px(TOOLTIP_WIDTH)).whitespace_normal().child(flag_text(&text))).build(window, cx)
     }
 }
 
@@ -806,28 +843,42 @@ pub fn text_width(text: &str, size: f32, weight: FontWeight, window: &Window) ->
     window.text_system().shape_line(SharedString::from(text.to_owned()), px(size), &[run], None).width.into()
 }
 
-fn middle_ellipsis(text: &str, fits: impl Fn(&str) -> bool) -> SharedString {
+fn elide(text: &str, cut: &Range<usize>) -> String {
+    format!("{}…{}", &text[..cut.start], &text[cut.end..])
+}
+
+fn middle_cut(text: &str, fits: impl Fn(&str) -> bool) -> Option<Range<usize>> {
     if fits(text) {
-        return SharedString::from(text.to_owned());
+        return None;
     }
-    let chars: Vec<char> = text.chars().collect();
-    let keep = |count: usize| -> String {
-        let head = count.div_ceil(2);
-        chars[..head].iter().chain(&['…']).chain(&chars[chars.len() - (count - head)..]).collect()
-    };
-    let (mut fitting, mut cut) = (0, chars.len());
+    let bounds: Vec<usize> = text.char_indices().map(|(index, _)| index).chain([text.len()]).collect();
+    let count = bounds.len() - 1;
+    let keep = |kept: usize| bounds[kept.div_ceil(2)]..bounds[count - kept / 2];
+    let (mut fitting, mut cut) = (0, count);
     while cut - fitting > 1 {
         let middle = (fitting + cut) / 2;
-        if fits(&keep(middle)) { fitting = middle } else { cut = middle }
+        if fits(&elide(text, &keep(middle))) { fitting = middle } else { cut = middle }
     }
-    keep(fitting).into()
+    Some(keep(fitting))
+}
+
+fn end_after_cut(end: usize, cut: &Range<usize>) -> Option<usize> {
+    if end <= cut.start {
+        Some(end)
+    } else {
+        (end > cut.end).then(|| end - cut.end + cut.start + '…'.len_utf8())
+    }
 }
 
 // GPUI's own middle ellipsis sums glyph advances, which leaves out the spacing macOS adds between CJK and Latin text, and the tail is clipped.
-pub struct MiddleText(SharedString);
+pub struct MiddleText {
+    text: String,
+    flags: Vec<(usize, Flag)>,
+}
 
 pub fn middle_text(text: impl Into<SharedString>) -> MiddleText {
-    MiddleText(text.into())
+    let (text, flags) = space_flags(&text.into());
+    MiddleText { text, flags }
 }
 
 fn shape_with(text: &str, style: &TextStyle, window: &Window) -> ShapedLine {
@@ -837,7 +888,7 @@ fn shape_with(text: &str, style: &TextStyle, window: &Window) -> ShapedLine {
 
 impl Element for MiddleText {
     type RequestLayoutState = TextStyle;
-    type PrepaintState = ShapedLine;
+    type PrepaintState = (ShapedLine, Vec<AnyElement>);
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -849,7 +900,7 @@ impl Element for MiddleText {
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, _: &mut App) -> (LayoutId, TextStyle) {
         let style = window.text_style();
-        let width = shape_with(&self.0, &style, window).width.ceil();
+        let width = shape_with(&self.text, &style, window).width.ceil();
         let height = window.pixel_snap(style.line_height_in_pixels(window.rem_size()));
         let layout = window.request_measured_layout(Style::default(), move |known, available, _, _| {
             let width = known.width.unwrap_or(match available.width {
@@ -862,13 +913,21 @@ impl Element for MiddleText {
         (layout, style)
     }
 
-    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, style: &mut TextStyle, window: &mut Window, _: &mut App) -> ShapedLine {
-        let shown = middle_ellipsis(&self.0, |text| shape_with(text, style, window).width <= bounds.size.width);
-        shape_with(&shown, style, window)
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, style: &mut TextStyle, window: &mut Window, cx: &mut App) -> (ShapedLine, Vec<AnyElement>) {
+        let cut = middle_cut(&self.text, |text| shape_with(text, style, window).width <= bounds.size.width);
+        let line = match &cut {
+            Some(cut) => shape_with(&elide(&self.text, cut), style, window),
+            None => shape_with(&self.text, style, window),
+        };
+        let side = style.font_size.to_pixels(window.rem_size());
+        let shown = self.flags.iter().filter_map(|&(end, flag)| Some((cut.as_ref().map_or(Some(end), |cut| end_after_cut(end, cut))?, flag)));
+        let images = shown.map(|(end, flag)| inline_flag(flag, bounds.origin + point(line.x_for_index(end), px(0.)), side, bounds.size.height, window, cx)).collect();
+        (line, images)
     }
 
-    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut TextStyle, line: &mut ShapedLine, window: &mut Window, cx: &mut App) {
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut TextStyle, (line, images): &mut (ShapedLine, Vec<AnyElement>), window: &mut Window, cx: &mut App) {
         let _ = line.paint(bounds.origin, bounds.size.height, TextAlign::Left, None, window, cx);
+        images.iter_mut().for_each(|image| image.paint(window, cx));
     }
 }
 
@@ -1603,15 +1662,28 @@ mod tests {
     fn middle_ellipsis_keeps_both_ends_within_the_measured_width() {
         let width = |text: &str| text.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum::<usize>();
         let name = "财务报表与附件汇总第02部分.xlsx";
-        assert_eq!(middle_ellipsis(name, |_| true), name);
+        let middle_ellipsis = |text: &str, fits: &dyn Fn(&str) -> bool| middle_cut(text, fits).map_or(text.to_owned(), |cut| elide(text, &cut));
+        assert_eq!(middle_ellipsis(name, &|_| true), name);
         for room in 2..width(name) {
-            let shown = middle_ellipsis(name, |text| width(text) <= room);
+            let shown = middle_ellipsis(name, &|text| width(text) <= room);
             let (head, tail) = shown.split_once('…').unwrap();
             assert!(width(&shown) <= room && width(&shown) + 2 >= room, "{room}: {shown}");
             assert!(name.starts_with(head) && name.ends_with(tail), "{shown}");
         }
-        assert_eq!(middle_ellipsis(name, |_| false), "…");
-        assert_eq!(middle_ellipsis("", |_| false), "…");
+        assert_eq!(middle_ellipsis(name, &|_| false), "…");
+        assert_eq!(middle_ellipsis("", &|_| false), "…");
+    }
+
+    #[test]
+    fn flags_outside_the_cut_stay_on_their_spaces() {
+        let (text, flags) = space_flags("🇭🇰订阅/🇯🇵 日本 🇸🇬 新加坡 🇺🇸 美国🇩🇪");
+        for room in 1..text.chars().count() {
+            let cut = middle_cut(&text, |text| text.chars().count() <= room).unwrap();
+            let shown = elide(&text, &cut);
+            let ends: Vec<_> = flags.iter().filter_map(|&(end, _)| end_after_cut(end, &cut)).collect();
+            assert!(ends.iter().all(|&end| shown[..end].ends_with(FLAG_SPACE)), "{room}: {shown}");
+            assert_eq!(ends.len(), shown.matches(FLAG_SPACE).count(), "{room}: {shown}");
+        }
     }
 
     #[test]

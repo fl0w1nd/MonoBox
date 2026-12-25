@@ -21,7 +21,7 @@ use super::widgets::{Pressable as _, RaisedButton as _};
 use super::widgets::{
     CONTROL_HEIGHT, CONTROL_RADIUS, Recessed, Segmented, TILE_RADIUS, TactileSwitch, action_button, card,
     control_border, control_border_hover, control_hover, control_press, copy_button, delay_ink, down_color,
-    failure, good_color, grade_color, hairline, icon_well, inset_background, metric, middle_text, node_background,
+    failure, flag_text, good_color, grade_color, hairline, icon_well, inset_background, metric, middle_text, node_background,
     primary_button, quiet_ink, raised_background, raised_hover, raised_shadow, secondary_ink, tabular, tag,
     text_input, up_color,
 };
@@ -453,7 +453,7 @@ fn outbound_field(label: String, open: bool, cx: &App) -> AnyElement {
         .when(!open, |el| el.hover(move |s| s.bg(hover_bg).border_color(hover_border)))
         .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AppIcon::Route).size(px(14.))))
         .child(div().flex_shrink_0().text_xs().text_color(theme.muted_foreground).child("出站"))
-        .child(div().flex_1().min_w_0().text_size(px(13.)).font_weight(FontWeight::MEDIUM).truncate().child(label))
+        .child(div().flex_1().min_w_0().text_size(px(13.)).font_weight(FontWeight::MEDIUM).truncate().child(flag_text(&label)))
         .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AppIcon::CaretUpDown).size(px(13.))))
         .into_any_element()
 }

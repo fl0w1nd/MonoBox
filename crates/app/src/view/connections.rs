@@ -336,7 +336,7 @@ impl ConnectionsView {
                     .child(host_label(c, theme).flex_shrink_0().max_w_full())
                     .children(process),
             )
-            .child(column(div(), 1).truncate().child(format::route(c)))
+            .child(column(div(), 1).truncate().child(widgets::flag_text(&format::route(c))))
             .when(self.show_protocol, |el| el.child(column(div(), PROTOCOL).truncate().text_xs().child(format::protocol(c))))
             .child(number(3).child(format::bytes(c.up_total)))
             .child(number(4).child(format::bytes(c.down_total)))
@@ -512,7 +512,7 @@ fn field(label: &'static str, value: String, theme: &Theme) -> Div {
         .gap_2()
         .text_xs()
         .child(div().w(px(26.)).flex_shrink_0().text_color(theme.muted_foreground).child(label))
-        .child(div().flex_1().min_w_0().whitespace_normal().child(value))
+        .child(div().flex_1().min_w_0().whitespace_normal().child(widgets::flag_text(&value)))
 }
 
 impl Render for ConnectionsView {

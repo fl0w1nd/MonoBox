@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 
 use super::details::{self, Details};
-use super::widgets::{CONTROL_RADIUS, Pressable, fair_color, quiet_button, tabular};
+use super::widgets::{CONTROL_RADIUS, Pressable, fair_color, flag_text, quiet_button, tabular};
 use super::{NAV_ICON, NAV_ROW_GAP, NAV_ROW_HEIGHT, NAV_ROW_PADDING, NAV_TEXT, nav_colors, nav_hover, nav_press};
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -152,7 +152,7 @@ fn row(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, index: usize, 
                 .flex_1()
                 .min_w_0()
                 .gap_1()
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(event.title()))
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(flag_text(event.title())))
                 .child(div().text_xs().text_color(theme.muted_foreground).child(when))
                 .when(!detail.is_empty(), |el| {
                     el.child(

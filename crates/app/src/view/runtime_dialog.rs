@@ -9,7 +9,7 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::{App, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Task, Window, div, px};
 
-use super::widgets::{DIALOG_CHROME, TILE_RADIUS, action_button, centered_top, failure, frame_border, measure, quiet_button};
+use super::widgets::{DIALOG_CHROME, TILE_RADIUS, action_button, centered_top, failure, flag_text, frame_border, measure, quiet_button};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -109,7 +109,7 @@ impl Render for RuntimeConfig {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).truncate().children(facts))
+                    .child(div().flex_1().min_w_0().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).truncate().children(facts.map(|facts| flag_text(&facts))))
                     .child(close),
             )
     }

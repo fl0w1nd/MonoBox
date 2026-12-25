@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 
 use super::widgets::{
-    CARD_RADIUS, CONTROL_HEIGHT, CONTROL_RADIUS, TILE_RADIUS, choice_tile, master_background, master_row, Pressable, Segmented, TabFocus, card, control_hover, control_press, delay_color, delay_ink, flagged, flagged_width, layer,
+    CARD_RADIUS, CONTROL_HEIGHT, CONTROL_RADIUS, TILE_RADIUS, choice_tile, master_background, master_row, Pressable, Segmented, TabFocus, card, control_hover, control_press, delay_color, delay_ink, flag_text, flagged, flagged_width, layer,
     focus_ring, hairline, icon_ink, inset_background, accent_color, accent_ink, quiet_button, secondary_ink, tab_key, tabular, text_input,
     middle_text, text_width, tooltip, untested_color,
 };
@@ -607,7 +607,7 @@ fn focus_note(text: SharedString, theme: &Theme) -> Div {
         .font_weight(FontWeight::NORMAL)
         .text_color(theme.popover_foreground)
         .whitespace_normal()
-        .child(text);
+        .child(flag_text(&text));
     div().absolute().left_0().top_full().child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(note)))
 }
 

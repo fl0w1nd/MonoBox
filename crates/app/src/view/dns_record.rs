@@ -14,7 +14,7 @@ use gpui_kit::{
 use super::Followed;
 use super::diagnostics::{FIGURE_WIDE, figure, rows};
 use super::tools::group;
-use super::widgets::{RaisedButton as _, action_button, alert_fill, copy_button, failure, hairline, quiet_ink, secondary_ink, tabular};
+use super::widgets::{RaisedButton as _, action_button, alert_fill, copy_button, failure, flag_text, hairline, quiet_ink, secondary_ink, tabular};
 use crate::model::Model;
 
 const NO_RECORDS: &str = "无记录";
@@ -217,7 +217,7 @@ fn upstream(upstream: &Upstream, several_types: bool, repeated: bool, theme: &Th
                 .child(div().flex_1())
                 .child(div().flex_shrink_0().font_features(tabular()).text_color(secondary_ink(theme)).child(received(upstream))),
         )
-        .when(!route.is_empty(), |el| el.child(div().text_color(muted).font_family(mono.clone()).child(route)))
+        .when(!route.is_empty(), |el| el.child(div().text_color(muted).font_family(mono.clone()).child(flag_text(&route))))
         .when(!reply.is_empty(), |el| el.child(div().font_family(mono.clone()).child(reply)))
         .when(!error.is_empty(), |el| el.child(div().text_color(theme.danger).child(error)))
         .when(upstream.rejected, |el| el.child(div().text_color(theme.warning).child("应答被拒绝")))

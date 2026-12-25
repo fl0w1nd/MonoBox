@@ -21,7 +21,7 @@ use super::runtime_dialog::runtime_config_button;
 use super::summary::{check_capsule, strip};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    CHIP_RADIUS, CONTROL_HEIGHT, middle_text, ObservedDiv, Pressable, TILE_RADIUS, accent_color, accent_well, action_button, card, control_hover, control_press, hairline, icon_well, measure, quiet_button, tooltip,
+    CHIP_RADIUS, CONTROL_HEIGHT, ObservedDiv, Pressable, TILE_RADIUS, accent_color, accent_well, action_button, card, control_hover, control_press, flag_text, flagged, hairline, icon_well, measure, quiet_button, tooltip,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -161,7 +161,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
                 .flex_1()
                 .min_w_0()
                 .gap_0p5()
-                .child(div().min_w_0().text_size(px(16.5)).font_weight(FontWeight::SEMIBOLD).truncate().child(name.clone()))
+                .child(div().min_w_0().text_size(px(16.5)).font_weight(FontWeight::SEMIBOLD).truncate().child(flag_text(&name)))
                 .child(source(m, profile, theme)),
         )
         .child(
@@ -341,7 +341,7 @@ fn usage_row(i: usize, line: &UsageLine, wide: bool, now: i64, theme: &Theme) ->
         None => theme.muted_foreground,
     };
     let error: Option<SharedString> = line.subscription.as_ref().err().map(|e| e.text().into());
-    let name = div().font_weight(FontWeight::MEDIUM).child(middle_text(line.label.clone()));
+    let name = flagged(&line.label, 12.).font_weight(FontWeight::MEDIUM);
     h_flex()
         .id(("usage", i))
         .role(Role::ListItem)
@@ -543,7 +543,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
                 .min_w_0()
                 .items_baseline()
                 .gap_2p5()
-                .child(div().min_w(px(ROW_NAME_MIN)).text_size(px(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(name.clone()))
+                .child(div().min_w(px(ROW_NAME_MIN)).text_size(px(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(flag_text(&name)))
                 .child(div().min_w(px(ROW_KIND_WIDTH)).text_xs().text_color(muted).truncate().child(digest))
                 .children(row_usage(&remote::usage_lines(profile, m.provider_usages.get(id)), index, theme)),
         )

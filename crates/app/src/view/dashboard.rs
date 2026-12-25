@@ -25,7 +25,7 @@ use super::details::{self, Details};
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
     ALERT_HEIGHT, CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, HEADING_WEIGHT, ObservedDiv, Pressable, TILE_RADIUS, TabFocus, Segmented, TabStrip, TabStyle, TactileSwitch, accent_color, accent_ink, alert_fill, bad_color, bad_ink, card,
-    centered_top, control_hover, control_press, copy, copy_icon, count_badge, down_color, fair_color, flagged, focus_ink, focus_ring, good_color, hairline, heading_ink, icon_ink,
+    centered_top, control_hover, control_press, copy, copy_icon, count_badge, down_color, fair_color, flag_text, flagged, focus_ink, focus_ring, good_color, hairline, heading_ink, icon_ink,
     inset_background, layer, node_background, quiet_ink, quiet_button, raised_background, raised_shadow, rate_chart, secondary_ink, tab_key, tabular, tile, tint_ink, tooltip, up_color,
 };
 use crate::assets::AppIcon;
@@ -952,7 +952,7 @@ fn source_selector(sources: &[Source], index: usize, available: f32, ruler: &Rul
     let selected = &sources[index];
     let label = selected.label();
     if sources.len() == 1 {
-        return div().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(label).into_any_element();
+        return div().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(flag_text(&label)).into_any_element();
     }
     let widths = sources.iter().map(|s| ruler.widest([s.label()], 12., FontWeight::SEMIBOLD));
     if inline_sources(widths, available) {
@@ -989,7 +989,7 @@ fn source_selector(sources: &[Source], index: usize, available: f32, ruler: &Rul
                 .text_color(ink)
                 .text_size(px(12.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(div().min_w_0().truncate().child(label))
+                .child(div().min_w_0().truncate().child(flag_text(&label)))
                 .child(glyph(AppIcon::CaretDown, 13., ink))
                 .into_any_element()
         },
@@ -1030,7 +1030,7 @@ fn profile_card(
         .flex_shrink_0()
         .gap_2()
         .child(glyph(icon, 14.5, icon_ink(theme)))
-        .child(div().min_w_0().text_size(px(13.5)).font_weight(HEADING_WEIGHT).text_color(heading_ink(theme)).truncate().child(profile.name.clone()))
+        .child(div().min_w_0().text_size(px(13.5)).font_weight(HEADING_WEIGHT).text_color(heading_ink(theme)).truncate().child(flag_text(&profile.name)))
         .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme.muted_foreground).child(format!("{}配置", format::profile_kind(profile))))
         .child(div().flex_1())
         .child(open_profile_drawer(model, picked, cx));
@@ -1353,7 +1353,7 @@ fn top_card(m: &Model, top_by: TopBy, height: f32, stacked: bool, wide: bool, ru
                             .child((i + 1).to_string()),
                     )
                     .when(top_by == TopBy::Application, |el| el.child(ApplicationIcon { path: u.app_path, muted }))
-                    .child(div().flex_1().min_w_0().text_size(px(12.5)).truncate().child(u.name))
+                    .child(div().flex_1().min_w_0().text_size(px(12.5)).truncate().child(flag_text(&u.name)))
                     .when(wide, |el| {
                         el.child(div().w(px(count_width)).flex_shrink_0().text_right().font_features(tabular()).text_size(px(11.)).text_color(muted).child(format!("{} 条", u.connections)))
                     })

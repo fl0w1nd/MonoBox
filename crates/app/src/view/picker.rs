@@ -177,7 +177,7 @@ impl RenderOnce for Picker {
                                         .text_sm()
                                         .truncate()
                                         .font_weight(if current { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                                        .child(item.label),
+                                        .child(super::widgets::flag_text(&item.label)),
                                 )
                                 .children(item.detail.map(|d| {
                                     div().text_xs().text_color(theme.muted_foreground).truncate().child(d)
@@ -263,6 +263,6 @@ pub fn field(name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedS
         .cursor_pointer()
         .when(!open, |el| el.hover(move |s| s.bg(hover_bg).border_color(hover_border)))
         .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(icon).size(px(14.))))
-        .child(div().flex_1().min_w_0().text_size(px(13.)).font_weight(FontWeight::MEDIUM).truncate().child(label.into()))
+        .child(div().flex_1().min_w_0().text_size(px(13.)).font_weight(FontWeight::MEDIUM).truncate().child(super::widgets::flag_text(&label.into())))
         .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AppIcon::CaretUpDown).size(px(13.))))
 }

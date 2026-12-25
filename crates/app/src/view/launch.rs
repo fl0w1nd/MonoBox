@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 use super::widgets::{
-    CHIP_RADIUS, CONTROL_RADIUS, TILE_RADIUS, action_button, bad_color, card, control_hover, fair_color, good_color, hairline, halo_dot, accent_color, tabular, tint, tint_ink,
+    CHIP_RADIUS, CONTROL_RADIUS, TILE_RADIUS, action_button, bad_color, card, control_hover, fair_color, flag_text, good_color, hairline, halo_dot, accent_color, tabular, tint, tint_ink,
 };
 use super::{MainView, Page};
 use crate::assets::AppIcon;
@@ -94,7 +94,7 @@ fn status_card(stage: Stage, model: &Entity<Model>, m: &Model, theme: &Theme, cx
             h_flex()
                 .gap_2()
                 .min_w_0()
-                .child(div().min_w_0().truncate().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(name))
+                .child(div().min_w_0().truncate().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(flag_text(&name)))
                 .child(
                     div()
                         .flex_shrink_0()

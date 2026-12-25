@@ -190,12 +190,33 @@ impl Flag {
     }
 }
 
-pub fn split_flag(text: &str) -> Option<(Flag, &str)> {
+fn leading_flag(text: &str) -> Option<(Flag, &str)> {
     let mut chars = text.chars();
     let mut letter = || chars.next().filter(|c| ('🇦'..='🇿').contains(c)).map(|c| (u32::from(c) - u32::from('🇦')) as u8 + b'a');
     let code = [letter()?, letter()?];
     let flag = Flag::new(std::str::from_utf8(&code).ok()?)?;
-    Some((flag, chars.as_str().trim_start()))
+    Some((flag, chars.as_str()))
+}
+
+pub fn split_flag(text: &str) -> Option<(Flag, &str)> {
+    leading_flag(text).map(|(flag, rest)| (flag, rest.trim_start()))
+}
+
+pub const FLAG_SPACE: char = '\u{3000}';
+
+pub fn space_flags(text: &str) -> (String, Vec<(usize, Flag)>) {
+    let (mut spaced, mut flags, mut rest) = (String::with_capacity(text.len()), Vec::new(), text);
+    while let Some(next) = rest.chars().next() {
+        if let Some((flag, after)) = leading_flag(rest) {
+            spaced.push(FLAG_SPACE);
+            flags.push((spaced.len(), flag));
+            rest = after;
+        } else {
+            spaced.push(next);
+            rest = &rest[next.len_utf8()..];
+        }
+    }
+    (spaced, flags)
 }
 
 pub fn flag_image(flag: Flag, side: f32) -> ImageSource {
@@ -300,4 +321,17 @@ fn leading_flags_are_split_from_names() {
     for text in ["", "🇸", "🇸 G", "🇿🇿 未知", "🚀 自动选择", "新加坡 🇸🇬", "SG 01"] {
         assert_eq!(split_flag(text), None, "{text}");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn flags_anywhere_in_a_text_leave_a_space_that_ends_at_their_index() {
+    let flag = |code| Flag::new(code).unwrap();
+    for text in ["", "节点选择 → 香港 01", "🇸", "🇿🇿 未知", "🚀 自动选择"] {
+        assert_eq!(space_flags(text), (text.to_owned(), Vec::new()), "{text}");
+    }
+    let (spaced, flags) = space_flags("自动 → 🇸🇬 新加坡🇯🇵🇭🇰");
+    assert_eq!(spaced, "自动 → \u{3000} 新加坡\u{3000}\u{3000}");
+    assert_eq!(flags.iter().map(|(_, flag)| *flag).collect::<Vec<_>>(), [flag("SG"), flag("JP"), flag("HK")]);
+    assert!(flags.iter().all(|(end, _)| spaced[..*end].ends_with(FLAG_SPACE)));
 }

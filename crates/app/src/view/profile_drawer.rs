@@ -19,8 +19,8 @@ use super::picker::{Picker, PickerItem};
 use super::proxies::{ORDERS, delay_text, match_count, search_field, test_button};
 use super::runtime_dialog::runtime_config_button;
 use super::widgets::{
-    CHIP_RADIUS, HEADING_WEIGHT, middle_text, Pressable, Segmented, TILE_RADIUS, TabStrip, TabStyle, accent_color, accent_well, bad_color, badge, center_tab, control_hover,
-    control_press, fair_color, good_color, hairline, icon_ink, inset_background, layer, quiet_button, quiet_ink, scroll_edges, tabular, untested_color,
+    CHIP_RADIUS, HEADING_WEIGHT, Pressable, Segmented, TILE_RADIUS, TabStrip, TabStyle, accent_color, accent_well, bad_color, badge, center_tab, control_hover,
+    control_press, fair_color, flag_text, flagged, good_color, hairline, icon_ink, inset_background, layer, quiet_button, quiet_ink, scroll_edges, tabular, untested_color,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -288,7 +288,7 @@ fn switcher(model: &Entity<Model>, m: &Model, shown: &Profile, width: f32, now: 
                         .flex_1()
                         .min_w_0()
                         .gap(px(3.))
-                        .child(div().text_size(px(15.)).font_weight(HEADING_WEIGHT).truncate().child(name))
+                        .child(div().text_size(px(15.)).font_weight(HEADING_WEIGHT).truncate().child(flag_text(&name)))
                         .child(div().text_size(px(12.)).text_color(theme.muted_foreground).truncate().child(place)),
                 )
                 .child(div().flex_shrink_0().text_color(icon_ink(theme)).child(Icon::new(AppIcon::CaretUpDown).size(px(14.))))
@@ -547,9 +547,8 @@ fn node_row(index: usize, node: &Item, theme: &Theme) -> impl IntoElement {
             h_flex()
                 .flex_1()
                 .min_w_0()
-                .items_baseline()
                 .gap(px(10.))
-                .child(div().flex_1().min_w_0().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(middle_text(node.tag.clone())))
+                .child(flagged(&node.tag, 14.).flex_1().text_size(px(13.)).font_weight(FontWeight::MEDIUM))
                 .child(div().w(px(KIND_WIDTH)).flex_shrink_0().truncate().text_size(px(11.)).text_color(theme.muted_foreground).child(format::outbound_kind(&node.kind)))
                 .child(div().w(px(DELAY_WIDTH)).flex_shrink_0().flex().justify_end().child(delay_text(node.delay, theme))),
         )
