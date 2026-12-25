@@ -7,84 +7,123 @@ use axum::extract::rejection::JsonRejection;
 use axum::http::StatusCode;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
+use utoipa::ToSchema;
 
 use super::api::{Api, Failure};
 use super::changes::{Object, Request, change, filled, present};
+use super::spec;
 use crate::profiles::{
     self, Applied, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, DNS_QUERY_LOG_FLUSH_SECONDS, DNS_QUERY_LOG_MEMORY_SIZE, DNS_QUERY_LOG_RETENTION_HOURS, DNS_QUERY_LOG_SIZE_MIB,
     DnsMode, Settings,
 };
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+#[schema(min_properties = 1)]
 pub struct SettingsEdit {
-    #[serde(deserialize_with = "present")]
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
     auto_run: Option<bool>,
-    #[serde(deserialize_with = "filled")]
+    #[serde(default, deserialize_with = "filled")]
+    #[schema(nullable = false)]
     overrides: Option<OverridesEdit>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+#[schema(min_properties = 1)]
 struct OverridesEdit {
-    #[serde(deserialize_with = "present")]
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = u16, required = false, minimum = 1, maximum = 65535)]
     proxy_port: Option<NonZeroU16>,
-    #[serde(deserialize_with = "present")]
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
     allow_lan: Option<bool>,
-    #[serde(deserialize_with = "filled")]
+    #[serde(default, deserialize_with = "filled")]
+    #[schema(nullable = false)]
     api: Option<ApiEdit>,
-    #[serde(deserialize_with = "filled")]
+    #[serde(default, deserialize_with = "filled")]
+    #[schema(nullable = false)]
     tun: Option<TunEdit>,
-    #[serde(deserialize_with = "filled")]
+    #[serde(default, deserialize_with = "filled")]
+    #[schema(nullable = false)]
     dns_query_log: Option<DnsQueryLogEdit>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+#[schema(min_properties = 1)]
 struct ApiEdit {
-    #[serde(deserialize_with = "present")]
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = u16, required = false, minimum = 1, maximum = 65535)]
     port: Option<NonZeroU16>,
-    #[serde(deserialize_with = "present")]
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
     allow_lan: Option<bool>,
-    #[serde(deserialize_with = "origins")]
+    /// Not empty and without commas. An empty list allows every origin.
+    #[serde(default, deserialize_with = "origins")]
+    #[schema(nullable = false)]
     allow_origin: Option<Vec<String>>,
-    #[serde(deserialize_with = "present")]
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
     allow_private_network: Option<bool>,
-    #[serde(deserialize_with = "present")]
+    /// False leaves the dashboard of the profile as it is.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
     web_dashboard: Option<bool>,
-    #[serde(deserialize_with = "web_dashboard_url")]
+    /// http or https. Empty is the default.
+    #[serde(default, deserialize_with = "web_dashboard_url")]
+    #[schema(nullable = false)]
     web_dashboard_url: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+#[schema(min_properties = 1)]
 struct TunEdit {
-    #[serde(deserialize_with = "tun_address")]
+    /// One IPv4 prefix, one IPv6 prefix, or one of each.
+    #[serde(default, deserialize_with = "tun_address")]
+    #[schema(nullable = false)]
     address: Option<Vec<String>>,
-    #[serde(deserialize_with = "prefixes")]
+    /// Prefixes added to the exclusions of the profile.
+    #[serde(default, deserialize_with = "prefixes")]
+    #[schema(nullable = false)]
     route_exclude_address: Option<Vec<String>>,
-    #[serde(deserialize_with = "present")]
+    /// Also exclude 17.0.0.0/8.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
     exclude_apns: Option<bool>,
-    #[serde(deserialize_with = "present")]
+    /// Only has an effect on Windows.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
     strict_route: Option<bool>,
-    #[serde(deserialize_with = "dns_mode")]
+    #[serde(default, deserialize_with = "dns_mode")]
+    #[schema(schema_with = spec::dns_mode, required = false)]
     dns_mode: Option<Option<DnsMode>>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+#[schema(min_properties = 1)]
 struct DnsQueryLogEdit {
-    #[serde(deserialize_with = "present")]
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
     enabled: Option<bool>,
-    #[serde(deserialize_with = "present")]
+    /// The settings for storage on disk have no effect while true.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(nullable = false)]
     memory_only: Option<bool>,
-    #[serde(deserialize_with = "memory_size")]
+    #[serde(default, deserialize_with = "memory_size")]
+    #[schema(schema_with = spec::memory_size, required = false)]
     memory_size: Option<u32>,
-    #[serde(deserialize_with = "retention_hours")]
+    #[serde(default, deserialize_with = "retention_hours")]
+    #[schema(schema_with = spec::retention_hours, required = false)]
     retention_hours: Option<u32>,
-    #[serde(deserialize_with = "max_size_mib")]
+    #[serde(default, deserialize_with = "max_size_mib")]
+    #[schema(schema_with = spec::max_size_mib, required = false)]
     max_size_mib: Option<u32>,
-    #[serde(deserialize_with = "flush_interval_seconds")]
+    #[serde(default, deserialize_with = "flush_interval_seconds")]
+    #[schema(schema_with = spec::flush_interval_seconds, required = false)]
     flush_interval_seconds: Option<u32>,
 }
 
@@ -196,6 +235,15 @@ impl SettingsEdit {
     }
 }
 
+#[utoipa::path(
+    patch,
+    path = "/settings",
+    summary = "Change auto run and overrides",
+    description = "Only the given fields change, and lists are replaced as a whole. While the core is starting or running, overrides are locked, except allow_lan of the proxy once it runs, which restarts it.",
+    operation_id = "edit_settings",
+    request_body = SettingsEdit,
+    responses((status = 200, body = Applied))
+)]
 pub(super) async fn edit(State(api): State<Api>, body: Result<Json<Object<SettingsEdit>>, JsonRejection>) -> Result<Json<Applied>, Failure> {
     let Json(Object(edit)) = body?;
     if edit == SettingsEdit::default() {

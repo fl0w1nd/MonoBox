@@ -176,6 +176,19 @@ async fn every_path_and_method_needs_the_key() {
 }
 
 #[tokio::test]
+async fn every_schema_the_openapi_document_refers_to_is_defined() {
+    let (_fixture, port) = running().await;
+    let (status, document) = json(port, "/api/v1/openapi.json").await;
+    assert_eq!(status, StatusCode::OK);
+    let text = document.to_string();
+    let references: std::collections::BTreeSet<&str> = text.split("\"#/components/schemas/").skip(1).filter_map(|rest| rest.split('"').next()).collect();
+    assert!(!references.is_empty());
+    for name in references {
+        assert!(document["components"]["schemas"][name].is_object(), "{name}");
+    }
+}
+
+#[tokio::test]
 async fn errors_are_structured() {
     let (_fixture, port) = running().await;
     for (method, path, expected, code) in [

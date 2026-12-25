@@ -5,8 +5,8 @@ use axum::Json;
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use utoipa::{IntoParams, ToSchema};
 
 use super::api::{Api, DEFAULT_LIMIT, Failure};
 use crate::core::connections::Connection;
@@ -14,21 +14,31 @@ use crate::core::logs::{self, Level, Line};
 
 const DEFAULT_LINES: usize = 100;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
 #[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
 pub(super) struct ConnectionQuery {
+    /// Part of the domain, or of the destination host without one.
     domain: Option<String>,
+    /// Part of the process path or package name.
     process: Option<String>,
+    #[param(inline)]
     network: Option<Network>,
+    /// Part of the inbound tag or type.
     inbound: Option<String>,
+    /// Part of the outbound tag or type, or of any tag in the chain.
     outbound: Option<String>,
+    /// Part of the destination address and port.
     destination: Option<String>,
+    /// Active by default.
     #[serde(default)]
+    #[param(inline)]
     state: Activity,
+    #[param(default = json!(DEFAULT_LIMIT))]
     limit: Option<usize>,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 enum Network {
     #[serde(alias = "TCP")]
@@ -49,7 +59,7 @@ impl Network {
     }
 }
 
-#[derive(Clone, Copy, Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 enum Activity {
     #[default]
@@ -92,7 +102,14 @@ fn contains<'a>(wanted: &Option<String>, fields: impl IntoIterator<Item = &'a st
     wanted.as_ref().is_none_or(|wanted| fields.into_iter().any(|field| field.to_lowercase().contains(wanted)))
 }
 
-pub(super) async fn connections(State(api): State<Api>, query: Result<Query<ConnectionQuery>, QueryRejection>) -> Result<Json<Value>, Failure> {
+#[derive(Serialize, ToSchema)]
+pub(super) struct ConnectionList {
+    total: usize,
+    connections: Vec<Connection>,
+}
+
+#[utoipa::path(get, path = "/connections", summary = "Connections matching every condition, newest first", params(ConnectionQuery), responses((status = 200, body = ConnectionList)))]
+pub(super) async fn connections(State(api): State<Api>, query: Result<Query<ConnectionQuery>, QueryRejection>) -> Result<Json<ConnectionList>, Failure> {
     let query = query?.0.lowercased();
     let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
     let (total, connections) = api.sources.now().connections(|table| {
@@ -106,25 +123,59 @@ pub(super) async fn connections(State(api): State<Api>, query: Result<Query<Conn
         }
         (total, shown)
     })?;
-    Ok(Json(json!({ "total": total, "connections": connections })))
+    Ok(Json(ConnectionList { total, connections }))
 }
 
+#[utoipa::path(get, path = "/connections/{id}", summary = "One connection", params(("id" = String, Path)), responses((status = 200, body = Connection)))]
 pub(super) async fn connection(State(api): State<Api>, path: Result<Path<String>, PathRejection>) -> Result<Json<Connection>, Failure> {
     let Path(id) = path?;
     let connection = api.sources.now().connections(|table| table.get(&id).cloned())?;
     connection.map(Json).ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, format!("no such connection: {id}")))
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, ToSchema)]
+pub(super) struct LogLine {
+    seq: u64,
+    /// Null after a start that failed.
+    time_ms: Option<i64>,
+    elapsed_seconds: Option<u32>,
+    level: Level,
+    text: String,
+}
+
+impl LogLine {
+    pub(super) fn new(line: &Line, text: String, spawn_time_ms: Option<i64>) -> Self {
+        Self { seq: line.seq, time_ms: line.time_ms(spawn_time_ms), elapsed_seconds: line.elapsed, level: line.level, text }
+    }
+}
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct LogPage {
+    invocation_id: Option<u64>,
+    total: usize,
+    /// Pass as after to read on.
+    next_after: Option<u64>,
+    missed: bool,
+    lines: Vec<LogLine>,
+}
+
+#[derive(Deserialize, IntoParams)]
 #[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
 pub(super) struct LogQuery {
+    /// The lowest level to include.
+    #[param(inline)]
     level: Option<Level>,
+    /// Words separated by spaces, all of which must appear.
     keyword: Option<String>,
+    /// Only lines after this seq. Without it, the latest lines.
     after: Option<u64>,
+    #[param(default = json!(DEFAULT_LINES))]
     limit: Option<usize>,
 }
 
-pub(super) async fn logs(State(api): State<Api>, query: Result<Query<LogQuery>, QueryRejection>) -> Result<Json<Value>, Failure> {
+#[utoipa::path(get, path = "/logs", summary = "Log of the running core, oldest line first", params(LogQuery), responses((status = 200, body = LogPage)))]
+pub(super) async fn logs(State(api): State<Api>, query: Result<Query<LogQuery>, QueryRejection>) -> Result<Json<LogPage>, Failure> {
     let Query(query) = query?;
     api.sources.now().logs(|logs| {
         let invocation_id = logs.session.map(|session| session.invocation_id());
@@ -132,12 +183,21 @@ pub(super) async fn logs(State(api): State<Api>, query: Result<Query<LogQuery>, 
     })?
 }
 
-pub(super) async fn startup(State(api): State<Api>, query: Result<Query<LogQuery>, QueryRejection>) -> Result<Json<Value>, Failure> {
+#[utoipa::path(
+    get,
+    path = "/logs/startup",
+    summary = "Output of the core process until it was ready or failed",
+    operation_id = "startup_log",
+    description = "Numbered from zero in each launch. A start that fails before the process is created has none.",
+    params(LogQuery),
+    responses((status = 200, body = LogPage))
+)]
+pub(super) async fn startup(State(api): State<Api>, query: Result<Query<LogQuery>, QueryRejection>) -> Result<Json<LogPage>, Failure> {
     let Query(query) = query?;
     api.sources.now().startup(|log, spawn_time_ms| page(Some(log.invocation_id), log.lines(), log.written(), spawn_time_ms, query))?
 }
 
-fn page(invocation_id: Option<u64>, lines: &VecDeque<Arc<Line>>, next_seq: u64, spawn_time_ms: Option<i64>, query: LogQuery) -> Result<Json<Value>, Failure> {
+fn page(invocation_id: Option<u64>, lines: &VecDeque<Arc<Line>>, next_seq: u64, spawn_time_ms: Option<i64>, query: LogQuery) -> Result<Json<LogPage>, Failure> {
     let after = query.after;
     if after.is_some_and(|after| after >= next_seq) {
         return Err(Failure::new(StatusCode::BAD_REQUEST, "after is beyond the latest line"));
@@ -159,21 +219,12 @@ fn page(invocation_id: Option<u64>, lines: &VecDeque<Arc<Line>>, next_seq: u64, 
         Some(_) => {}
     }
     let missed = after.is_some_and(|after| lines.front().map_or(next_seq, |line| line.seq) > after + 1);
-    Ok(Json(json!({
-        "invocation_id": invocation_id,
-        "total": total,
-        "next_after": next_after,
-        "missed": missed,
-        "lines": matched.into_iter().map(|line| line_json(line, &line.text, spawn_time_ms)).collect::<Vec<_>>(),
-    })))
+    let lines = matched.into_iter().map(|line| LogLine::new(line, line.text.to_string(), spawn_time_ms)).collect();
+    Ok(Json(LogPage { invocation_id, total, next_after, missed, lines }))
 }
 
 pub(super) fn latest_errors(lines: &VecDeque<Arc<Line>>, count: usize) -> Vec<&Arc<Line>> {
     let mut errors: Vec<_> = lines.iter().rev().filter(|line| line.level >= Level::Error).take(count).collect();
     errors.reverse();
     errors
-}
-
-pub(super) fn line_json(line: &Line, text: &str, spawn_time_ms: Option<i64>) -> Value {
-    json!({ "seq": line.seq, "time_ms": line.time_ms(spawn_time_ms), "elapsed_seconds": line.elapsed, "level": line.level, "text": text })
 }

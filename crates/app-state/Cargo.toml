@@ -34,6 +34,8 @@ tokio = { workspace = true, features = ["fs", "net"] }
 tokio-stream.workspace = true
 tonic = { workspace = true, features = ["codegen", "channel"] }
 tracing.workspace = true
+utoipa = { version = "6", default-features = false, features = ["macros"] }
+utoipa-axum = "0.3"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]

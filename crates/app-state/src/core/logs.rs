@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use core_client::proto;
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 // Matches sing-box's 3,000-line attached log buffer.
 pub const MAX_LINES: usize = 3000;
@@ -11,8 +12,9 @@ pub const MAX_LINES: usize = 3000;
 // This range starts above the startup output, whose sequence numbers count up from zero.
 pub const LOG_FIRST_SEQ: u64 = 1 << 32;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
+#[schema(as = LogLevel)]
 pub enum Level {
     Trace,
     Debug,

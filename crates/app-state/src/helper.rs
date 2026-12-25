@@ -11,6 +11,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_stream::StreamExt;
 use tonic::transport::Channel;
+use utoipa::ToSchema;
 
 use crate::installer::BundleCheck;
 use crate::profiles::ProfileId;
@@ -96,7 +97,7 @@ pub struct RunConfig {
     pub profile_id: ProfileId,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CoreAction {
     None,

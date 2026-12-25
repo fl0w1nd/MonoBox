@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::fmt;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -6,13 +7,15 @@ use axum::Json;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use helper_api::proto::{self, CoreState, FailureReason, SystemProxyState};
-use lifecycle::events::EventKind;
-use serde_json::{Value, json};
+use helper_api::proto::{self, SystemProxyState};
+use lifecycle::events::{self, EventKind};
+use serde::Serialize;
 use tokio::sync::{mpsc, watch};
+use utoipa::ToSchema;
 
 use super::api::{Api, Failure};
-use super::{Request, records};
+use super::records::{self, LogLine};
+use super::Request;
 use crate::Error;
 use crate::check::Checker;
 use crate::core::groups::{effective_item_delay, group_delay};
@@ -107,11 +110,11 @@ impl Now<'_> {
     pub(super) fn control<R>(&self, received: impl FnOnce(&Received) -> bool, read: impl FnOnce(&Snapshot) -> R) -> Result<(Option<SessionId>, R), Failure> {
         let status = self.status()?;
         match status.state() {
-            CoreState::Running => self.snapshot(received, |s| (s.session, read(s))),
-            CoreState::CheckingConfig | CoreState::Starting | CoreState::Replacing | CoreState::Stopping => {
+            proto::CoreState::Running => self.snapshot(received, |s| (s.session, read(s))),
+            proto::CoreState::CheckingConfig | proto::CoreState::Starting | proto::CoreState::Replacing | proto::CoreState::Stopping => {
                 Err(Failure::new(StatusCode::CONFLICT, format!("the core is changing ({})", core_state(status))))
             }
-            CoreState::Stopped | CoreState::Failed => Err(Failure::unavailable(format!("the core is not running ({})", core_state(status)))),
+            proto::CoreState::Stopped | proto::CoreState::Failed => Err(Failure::unavailable(format!("the core is not running ({})", core_state(status)))),
         }
     }
 
@@ -130,8 +133,8 @@ impl Now<'_> {
     pub(super) fn startup<R>(&self, read: impl FnOnce(&StartupLog, Option<i64>) -> R) -> Result<R, Failure> {
         let status = self.status()?;
         let started = match status.state() {
-            CoreState::Starting => true,
-            CoreState::Failed => matches!(status.failure_reason(), FailureReason::StartFailed | FailureReason::ExitedUnexpectedly),
+            proto::CoreState::Starting => true,
+            proto::CoreState::Failed => matches!(status.failure_reason(), proto::FailureReason::StartFailed | proto::FailureReason::ExitedUnexpectedly),
             _ => status.api.is_some(),
         };
         if !started {
@@ -145,184 +148,398 @@ impl Now<'_> {
     }
 }
 
-pub(super) async fn status(State(api): State<Api>) -> Json<Value> {
-    Json(status_json(&api.sources.now(), true))
+macro_rules! named {
+    ($($name:ident from $source:path { $($variant:ident),+ })+) => {
+        $(#[derive(Serialize, ToSchema)]
+        #[serde(rename_all = "snake_case")]
+        enum $name {
+            $($variant),+
+        }
+
+        impl From<$source> for $name {
+            fn from(value: $source) -> Self {
+                use $source as Source;
+                match value {
+                    $(Source::$variant => Self::$variant),+
+                }
+            }
+        })+
+    };
 }
 
-pub(super) async fn snapshot(State(api): State<Api>) -> Json<Value> {
+named! {
+    CoreState from proto::CoreState { Stopped, CheckingConfig, Starting, Running, Replacing, Stopping, Failed }
+    FailureReason from proto::FailureReason { Unspecified, ConfigInvalid, ConfigCheckFailed, StartFailed, ExitedUnexpectedly, PortUnavailable }
+    PortKind from proto::PortKind { Unspecified, Proxy, Api }
+    TunDnsMode from proto::DnsMode { Unset, Disabled, Native, Hijack }
+    Operation from events::Operation { Apply, Clear }
+}
+
+impl fmt::Display for CoreState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.serialize(f)
+    }
+}
+
+#[derive(Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum HelperState {
+    Connected,
+    Connecting,
+    NotInstalled,
+    Unreachable,
+    VersionMismatch,
+}
+
+impl fmt::Display for HelperState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.serialize(f)
+    }
+}
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct HelperStatus {
+    state: HelperState,
+    error: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct Listener {
+    port: u32,
+    allow_lan: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+#[schema(description = "What MonoBox adds to the configuration. Other inbounds of the profile are not listed.")]
+struct Listeners {
+    proxy: Listener,
+    api: Listener,
+}
+
+#[derive(Serialize, ToSchema)]
+struct TunStatus {
+    address: Vec<String>,
+    dns_mode: TunDnsMode,
+    dns_address: Vec<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct UnavailablePort {
+    kind: PortKind,
+    port: u32,
+    suggested_port: Option<u32>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct CoreFailure {
+    reason: FailureReason,
+    message: String,
+    unavailable_ports: Vec<UnavailablePort>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct CoreExit {
+    code: Option<i32>,
+    signal: Option<i32>,
+    /// The last output of the process. Only in /status.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    output: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct CoreStatus {
+    state: CoreState,
+    version: Option<String>,
+    pid: Option<u32>,
+    /// Identifies one launch and grows with each. A start that fails before the process is created does not change it.
+    invocation_id: Option<u64>,
+    profile_id: Option<String>,
+    started_at_ms: Option<i64>,
+    uptime_ms: Option<i64>,
+    listen: Option<Listeners>,
+    tun: Option<TunStatus>,
+    failure: Option<CoreFailure>,
+    last_exit: Option<CoreExit>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct AppStatus {
+    helper: HelperStatus,
+    /// Null while the helper is not connected.
+    core: Option<CoreStatus>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct AppliedProxy {
+    /// Network services whose system proxy points to MonoBox.
+    applied: Vec<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum ProblemKind {
+    CoreExitedUnexpectedly,
+    HelperExitedUnexpectedly,
+    SystemProxyOverwritten,
+    SystemProxyFailed,
+    SystemDnsFailed,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct Problem {
+    kind: ProblemKind,
+    operation: Option<Operation>,
+    since_ms: i64,
+    services: Vec<String>,
+    detail: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct Mode {
+    current: Option<String>,
+    available: Vec<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct GroupSummary {
+    tag: String,
+    #[serde(rename = "type")]
+    kind: String,
+    selected: Option<String>,
+    delay_ms: Option<u32>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct Outbound {
+    tag: String,
+    #[serde(rename = "type")]
+    kind: String,
+    /// Null without a result or while a test runs.
+    delay_ms: Option<u32>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct GroupDetails {
+    #[serde(flatten)]
+    summary: GroupSummary,
+    /// Whether a member can be selected. Otherwise the group chooses by itself.
+    selectable: bool,
+    members: Vec<Outbound>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct ProviderSummary {
+    tag: String,
+    updated_at_ms: Option<i64>,
+    updating: bool,
+    error: Option<String>,
+    node_count: usize,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct Subscription {
+    upload_bytes: u64,
+    download_bytes: u64,
+    quota_bytes: u64,
+    expires_at_ms: Option<i64>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct ProviderEntry {
+    #[serde(flatten)]
+    summary: ProviderSummary,
+    subscription: Option<Subscription>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct ProviderDetails {
+    #[serde(flatten)]
+    provider: ProviderEntry,
+    nodes: Vec<Outbound>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct Outbounds {
+    outbounds: Vec<Outbound>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct Groups {
+    groups: Vec<GroupDetails>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct Providers {
+    providers: Vec<ProviderEntry>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[schema(description = "Long texts are cut. Live data is null when it is not available.")]
+pub(super) struct Overview {
+    #[serde(flatten)]
+    status: AppStatus,
+    monobox_version: &'static str,
+    system_proxy: Option<AppliedProxy>,
+    /// Problems with the system proxy or system DNS that still last.
+    problems: Vec<Problem>,
+    traffic: Option<Traffic>,
+    mode: Option<Mode>,
+    groups: Option<Vec<GroupSummary>>,
+    providers: Option<Vec<ProviderSummary>>,
+    recent_errors: Vec<LogLine>,
+}
+
+#[utoipa::path(get, path = "/status", summary = "State of the helper and the core", responses((status = 200, body = AppStatus)))]
+pub(super) async fn status(State(api): State<Api>) -> Json<AppStatus> {
+    Json(app_status(&api.sources.now(), true))
+}
+
+#[utoipa::path(get, path = "/snapshot", summary = "Overview of the current state", responses((status = 200, body = Overview)))]
+pub(super) async fn snapshot(State(api): State<Api>) -> Json<Overview> {
     let sources = &*api.sources;
     let now = sources.now();
     let runtime = now.snapshot(|_| true, |s| {
-        let mode = s.received.modes.then(|| mode_json(s.modes.as_ref()));
-        let groups = s.received.groups.then(|| s.groups.iter().map(|group| group_summary(s, group)).collect::<Vec<_>>());
-        let providers = s.received.providers.then(|| s.providers.iter().map(provider_summary).collect::<Vec<_>>());
+        let mode = s.received.modes.then(|| mode_of(s.modes.as_ref()));
+        let groups = s.received.groups.then(|| s.groups.iter().map(|group| group_summary(s, group)).collect());
+        let providers = s.received.providers.then(|| s.providers.iter().map(|provider| provider_summary(provider, clip)).collect());
         (mode, groups, providers)
     });
     let (mode, groups, providers) = runtime.unwrap_or_default();
-    let mut body = status_json(&now, false);
-    let summary = json!({
-        "monobox_version": env!("CARGO_PKG_VERSION"),
-        "system_proxy": sources.system_proxy.borrow().as_ref().map(|state| json!({ "applied": state.applied })),
-        "problems": problems(sources, &[Switch::SystemProxy, Switch::Tun], clip),
-        "traffic": now.traffic().ok(),
-        "mode": mode,
-        "groups": groups,
-        "providers": providers,
-        "recent_errors": recent_errors(&now),
-    });
-    merge(&mut body, summary);
-    Json(body)
+    Json(Overview {
+        status: app_status(&now, false),
+        monobox_version: env!("CARGO_PKG_VERSION"),
+        system_proxy: sources.system_proxy.borrow().as_ref().map(|state| AppliedProxy { applied: state.applied.clone() }),
+        problems: problems(sources, &[Switch::SystemProxy, Switch::Tun], clip),
+        traffic: now.traffic().ok(),
+        mode,
+        groups,
+        providers,
+        recent_errors: recent_errors(&now),
+    })
 }
 
-pub(super) async fn traffic(State(api): State<Api>) -> Result<Json<Value>, Failure> {
-    Ok(Json(json!(api.sources.now().traffic()?)))
+#[utoipa::path(get, path = "/traffic", summary = "Rates, totals, connections and memory", responses((status = 200, body = Traffic)))]
+pub(super) async fn traffic(State(api): State<Api>) -> Result<Json<Traffic>, Failure> {
+    api.sources.now().traffic().map(Json)
 }
 
-pub(super) async fn outbounds(State(api): State<Api>) -> Result<Json<Value>, Failure> {
-    let outbounds = api.sources.now().snapshot(|received| received.outbounds, |s| items_json(s, &s.outbounds))?;
-    Ok(Json(json!({ "outbounds": outbounds })))
+#[utoipa::path(get, path = "/outbounds", summary = "All outbounds, including groups and provider nodes", responses((status = 200, body = Outbounds)))]
+pub(super) async fn outbounds(State(api): State<Api>) -> Result<Json<Outbounds>, Failure> {
+    let outbounds = api.sources.now().snapshot(|received| received.outbounds, |s| outbounds_of(s, &s.outbounds))?;
+    Ok(Json(Outbounds { outbounds }))
 }
 
-pub(super) async fn groups(State(api): State<Api>) -> Result<Json<Value>, Failure> {
-    let groups: Vec<Value> = api.sources.now().snapshot(|received| received.groups, |s| s.groups.iter().map(|group| group_json(s, group)).collect())?;
-    Ok(Json(json!({ "groups": groups })))
+#[utoipa::path(get, path = "/groups", summary = "Groups with their members", responses((status = 200, body = Groups)))]
+pub(super) async fn groups(State(api): State<Api>) -> Result<Json<Groups>, Failure> {
+    let groups = api.sources.now().snapshot(|received| received.groups, |s| s.groups.iter().map(|group| group_details(s, group)).collect())?;
+    Ok(Json(Groups { groups }))
 }
 
-pub(super) async fn group(State(api): State<Api>, path: Result<Path<String>, PathRejection>) -> Result<Json<Value>, Failure> {
+#[utoipa::path(get, path = "/groups/{tag}", summary = "One group", params(("tag" = String, Path)), responses((status = 200, body = GroupDetails)))]
+pub(super) async fn group(State(api): State<Api>, path: Result<Path<String>, PathRejection>) -> Result<Json<GroupDetails>, Failure> {
     let Path(tag) = path?;
-    let group = api.sources.now().snapshot(|received| received.groups, |s| s.groups.iter().find(|group| group.tag == tag).map(|group| group_json(s, group)))?;
+    let group = api.sources.now().snapshot(|received| received.groups, |s| s.groups.iter().find(|group| group.tag == tag).map(|group| group_details(s, group)))?;
     group.map(Json).ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, format!("no such group: {tag}")))
 }
 
-pub(super) async fn mode(State(api): State<Api>) -> Result<Json<Value>, Failure> {
-    Ok(Json(api.sources.now().snapshot(|received| received.modes, |s| mode_json(s.modes.as_ref()))?))
+#[utoipa::path(get, path = "/mode", summary = "Clash modes", responses((status = 200, body = Mode)))]
+pub(super) async fn mode(State(api): State<Api>) -> Result<Json<Mode>, Failure> {
+    api.sources.now().snapshot(|received| received.modes, |s| mode_of(s.modes.as_ref())).map(Json)
 }
 
-pub(super) async fn providers(State(api): State<Api>) -> Result<Json<Value>, Failure> {
-    let providers: Vec<Value> = api.sources.now().snapshot(|received| received.providers, |s| s.providers.iter().map(provider_json).collect())?;
-    Ok(Json(json!({ "providers": providers })))
+#[utoipa::path(get, path = "/providers", summary = "Providers of the running configuration", responses((status = 200, body = Providers)))]
+pub(super) async fn providers(State(api): State<Api>) -> Result<Json<Providers>, Failure> {
+    let providers = api.sources.now().snapshot(|received| received.providers, |s| s.providers.iter().map(provider_entry).collect())?;
+    Ok(Json(Providers { providers }))
 }
 
-pub(super) async fn provider(State(api): State<Api>, path: Result<Path<String>, PathRejection>) -> Result<Json<Value>, Failure> {
+#[utoipa::path(get, path = "/providers/{tag}", summary = "One provider with its nodes", params(("tag" = String, Path)), responses((status = 200, body = ProviderDetails)))]
+pub(super) async fn provider(State(api): State<Api>, path: Result<Path<String>, PathRejection>) -> Result<Json<ProviderDetails>, Failure> {
     let Path(tag) = path?;
     let provider = api.sources.now().snapshot(|received| received.providers, |s| {
-        s.providers.iter().find(|provider| provider.tag == tag).map(|provider| {
-            let mut body = provider_json(provider);
-            merge(&mut body, json!({ "nodes": items_json(s, &provider.items) }));
-            body
-        })
+        let provider = s.providers.iter().find(|provider| provider.tag == tag)?;
+        Some(ProviderDetails { provider: provider_entry(provider), nodes: outbounds_of(s, &provider.items) })
     })?;
     provider.map(Json).ok_or_else(|| Failure::new(StatusCode::NOT_FOUND, format!("no such provider: {tag}")))
 }
 
-pub(super) fn merge(body: &mut Value, more: Value) {
-    if let (Value::Object(body), Value::Object(more)) = (body, more) {
-        body.extend(more);
-    }
-}
-
-fn helper_state(connection: &Connection) -> &'static str {
+fn helper_state(connection: &Connection) -> HelperState {
     match connection {
-        Connection::Connecting => "connecting",
-        Connection::EndpointMissing => "not_installed",
-        Connection::Unreachable(_) => "unreachable",
-        Connection::Mismatch => "version_mismatch",
-        Connection::Connected { .. } => "connected",
+        Connection::Connecting => HelperState::Connecting,
+        Connection::EndpointMissing => HelperState::NotInstalled,
+        Connection::Unreachable(_) => HelperState::Unreachable,
+        Connection::Mismatch => HelperState::VersionMismatch,
+        Connection::Connected { .. } => HelperState::Connected,
     }
 }
 
-fn core_state(status: &proto::Status) -> String {
-    enum_name(status.state().as_str_name(), "CORE_STATE_")
+fn core_state(status: &proto::Status) -> CoreState {
+    status.state().into()
 }
 
-fn enum_name(name: &str, prefix: &str) -> String {
-    name.trim_start_matches(prefix).to_lowercase()
-}
-
-fn status_json(now: &Now, with_output: bool) -> Value {
+fn app_status(now: &Now, with_output: bool) -> AppStatus {
     let error = match &now.connection {
-        Connection::Unreachable(error) => Some(error),
+        Connection::Unreachable(error) => Some(error.clone()),
         _ => None,
     };
     let core = now.status().ok().map(|status| {
         let started_at = now.read(&now.sources.snapshot, |s| (s.session, s.started_at)).ok();
-        core_json(status, started_at, with_output)
+        core_status(status, started_at, with_output)
     });
-    json!({ "helper": { "state": helper_state(&now.connection), "error": error }, "core": core })
+    AppStatus { helper: HelperStatus { state: helper_state(&now.connection), error }, core }
 }
 
-fn core_json(status: &proto::Status, started_at: Option<i64>, with_output: bool) -> Value {
-    let text = |text: &str| if with_output { text.to_owned() } else { clip(text) };
+fn core_status(status: &proto::Status, started_at: Option<i64>, with_output: bool) -> CoreStatus {
     let present = |text: &str| (!text.is_empty()).then(|| text.to_owned());
-    let listen = status.api.as_ref().zip(status.overrides.as_ref()).map(|(api, overrides)| {
-        json!({
-            "proxy": { "port": overrides.proxy_port, "allow_lan": overrides.allow_lan },
-            "api": { "port": api.port, "allow_lan": overrides.api_allow_lan },
-        })
-    });
-    let tun = status.tun.as_ref().map(|tun| {
-        json!({ "address": tun.address, "dns_mode": enum_name(tun.dns_mode().as_str_name(), "DNS_MODE_"), "dns_address": tun.dns_address })
-    });
-    let failure = (status.state() == CoreState::Failed).then(|| {
-        let ports = status.unavailable_ports.iter().map(|port| {
-            json!({ "kind": enum_name(port.kind().as_str_name(), "PORT_KIND_"), "port": port.port, "suggested_port": port.suggested })
-        });
-        json!({
-            "reason": enum_name(status.failure_reason().as_str_name(), "FAILURE_REASON_"),
-            "message": text(&status.last_error),
-            "unavailable_ports": ports.collect::<Vec<_>>(),
-        })
-    });
-    let last_exit = status.last_exit.as_ref().map(|exit| {
-        let mut body = json!({ "code": exit.code, "signal": exit.signal });
-        if with_output {
-            merge(&mut body, json!({ "output": exit.process_output_excerpt }));
-        }
-        body
-    });
-    json!({
-        "state": core_state(status),
-        "version": present(&status.core_version),
-        "pid": (status.pid != 0).then_some(status.pid),
-        "invocation_id": (status.invocation_id != 0).then_some(status.invocation_id),
-        "profile_id": present(&status.profile_id),
-        "started_at_ms": started_at,
-        "uptime_ms": started_at.map(|at| (now_ms() - at).max(0)),
-        "listen": listen,
-        "tun": tun,
-        "failure": failure,
-        "last_exit": last_exit,
-    })
+    CoreStatus {
+        state: core_state(status),
+        version: present(&status.core_version),
+        pid: (status.pid != 0).then_some(status.pid),
+        invocation_id: (status.invocation_id != 0).then_some(status.invocation_id),
+        profile_id: present(&status.profile_id),
+        started_at_ms: started_at,
+        uptime_ms: started_at.map(|at| (now_ms() - at).max(0)),
+        listen: status.api.as_ref().zip(status.overrides.as_ref()).map(|(api, overrides)| Listeners {
+            proxy: Listener { port: overrides.proxy_port, allow_lan: overrides.allow_lan },
+            api: Listener { port: api.port, allow_lan: overrides.api_allow_lan },
+        }),
+        tun: status.tun.as_ref().map(|tun| TunStatus { address: tun.address.clone(), dns_mode: tun.dns_mode().into(), dns_address: tun.dns_address.clone() }),
+        failure: (status.state() == proto::CoreState::Failed).then(|| CoreFailure {
+            reason: status.failure_reason().into(),
+            message: if with_output { status.last_error.clone() } else { clip(&status.last_error) },
+            unavailable_ports: status
+                .unavailable_ports
+                .iter()
+                .map(|port| UnavailablePort { kind: port.kind().into(), port: port.port, suggested_port: port.suggested })
+                .collect(),
+        }),
+        last_exit: status.last_exit.as_ref().map(|exit| CoreExit { code: exit.code, signal: exit.signal, output: with_output.then(|| exit.process_output_excerpt.clone()) }),
+    }
 }
 
-pub(super) fn problems(sources: &Sources, switches: &[Switch], text: fn(&str) -> String) -> Vec<Value> {
+pub(super) fn problems(sources: &Sources, switches: &[Switch], text: fn(&str) -> String) -> Vec<Problem> {
     let mut events = Events::default();
     events.set_helper(sources.events.borrow().as_ref());
     events.set_local(&sources.local_events.borrow());
     switches.iter().flat_map(|switch| events.problems(*switch).into_events()).map(|event| {
         let (kind, operation) = match event.event.kind {
-            EventKind::CoreExitedUnexpectedly => ("core_exited_unexpectedly", None),
-            EventKind::HelperExitedUnexpectedly => ("helper_exited_unexpectedly", None),
-            EventKind::SystemProxyOverwritten => ("system_proxy_overwritten", None),
-            EventKind::SystemProxyFailed(operation) => ("system_proxy_failed", Some(operation)),
-            EventKind::SystemDnsFailed(operation) => ("system_dns_failed", Some(operation)),
+            EventKind::CoreExitedUnexpectedly => (ProblemKind::CoreExitedUnexpectedly, None),
+            EventKind::HelperExitedUnexpectedly => (ProblemKind::HelperExitedUnexpectedly, None),
+            EventKind::SystemProxyOverwritten => (ProblemKind::SystemProxyOverwritten, None),
+            EventKind::SystemProxyFailed(operation) => (ProblemKind::SystemProxyFailed, Some(operation)),
+            EventKind::SystemDnsFailed(operation) => (ProblemKind::SystemDnsFailed, Some(operation)),
         };
-        json!({
-            "kind": kind,
-            "operation": operation,
-            "since_ms": event.event.start_time_ms,
-            "services": event.event.services,
-            "detail": text(&event.event.detail),
-        })
+        Problem { kind, operation: operation.map(Operation::from), since_ms: event.event.start_time_ms, services: event.event.services.clone(), detail: text(&event.event.detail) }
     })
     .collect()
 }
 
-fn recent_errors(now: &Now) -> Vec<Value> {
+fn recent_errors(now: &Now) -> Vec<LogLine> {
     let summary = |lines: &VecDeque<Arc<Line>>, spawn_time_ms| {
         records::latest_errors(lines, SUMMARY_ERRORS)
             .into_iter()
-            .map(|line| records::line_json(line, &clip(&line.text), spawn_time_ms))
+            .map(|line| LogLine::new(line, clip(&line.text), spawn_time_ms))
             .collect()
     };
     now.logs(|logs| summary(logs.lines(), logs.spawn_time_ms))
@@ -330,52 +547,45 @@ fn recent_errors(now: &Now) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-fn items_json(snapshot: &Snapshot, items: &[Item]) -> Vec<Value> {
-    items.iter().map(|item| json!({ "tag": item.tag, "type": item.kind, "delay_ms": effective_item_delay(snapshot, item) })).collect()
+fn outbounds_of(snapshot: &Snapshot, items: &[Item]) -> Vec<Outbound> {
+    items.iter().map(|item| Outbound { tag: item.tag.clone(), kind: item.kind.clone(), delay_ms: effective_item_delay(snapshot, item) }).collect()
 }
 
-fn group_summary(snapshot: &Snapshot, group: &Group) -> Value {
-    json!({
-        "tag": group.tag,
-        "type": group.kind,
-        "selected": (!group.selected.is_empty()).then_some(&group.selected),
-        "delay_ms": group_delay(snapshot, group),
-    })
+fn group_summary(snapshot: &Snapshot, group: &Group) -> GroupSummary {
+    GroupSummary {
+        tag: group.tag.clone(),
+        kind: group.kind.clone(),
+        selected: (!group.selected.is_empty()).then(|| group.selected.clone()),
+        delay_ms: group_delay(snapshot, group),
+    }
 }
 
-fn group_json(snapshot: &Snapshot, group: &Group) -> Value {
-    let mut body = group_summary(snapshot, group);
-    merge(&mut body, json!({ "selectable": group.selectable, "members": items_json(snapshot, &group.items) }));
-    body
+fn group_details(snapshot: &Snapshot, group: &Group) -> GroupDetails {
+    GroupDetails { summary: group_summary(snapshot, group), selectable: group.selectable, members: outbounds_of(snapshot, &group.items) }
 }
 
-fn mode_json(modes: Option<&Modes>) -> Value {
-    json!({ "current": modes.map(|modes| &modes.current), "available": modes.map_or(&[][..], |modes| &modes.list) })
+fn mode_of(modes: Option<&Modes>) -> Mode {
+    Mode { current: modes.map(|modes| modes.current.clone()), available: modes.map(|modes| modes.list.clone()).unwrap_or_default() }
 }
 
-fn provider_summary(provider: &Provider) -> Value {
-    json!({
-        "tag": provider.tag,
-        "updated_at_ms": provider.updated_at,
-        "updating": provider.updating,
-        "error": provider.error.as_deref().map(clip),
-        "node_count": provider.items.len(),
-    })
+fn provider_summary(provider: &Provider, text: fn(&str) -> String) -> ProviderSummary {
+    ProviderSummary {
+        tag: provider.tag.clone(),
+        updated_at_ms: provider.updated_at,
+        updating: provider.updating,
+        error: provider.error.as_deref().map(text),
+        node_count: provider.items.len(),
+    }
 }
 
-fn provider_json(provider: &Provider) -> Value {
-    let mut body = provider_summary(provider);
-    merge(&mut body, json!({ "error": provider.error, "subscription": provider.subscription.as_ref().map(subscription_json) }));
-    body
+fn provider_entry(provider: &Provider) -> ProviderEntry {
+    ProviderEntry { summary: provider_summary(provider, str::to_owned), subscription: provider.subscription.as_ref().map(Subscription::from) }
 }
 
-pub(super) fn subscription_json(info: &SubscriptionInfo) -> Value {
-    json!({
-        "upload_bytes": info.upload,
-        "download_bytes": info.download,
-        "quota_bytes": info.quota_bytes,
-        "expires_at_ms": info.expire_time_ms,
-    })
+impl From<&SubscriptionInfo> for Subscription {
+    fn from(info: &SubscriptionInfo) -> Self {
+        Self { upload_bytes: info.upload, download_bytes: info.download, quota_bytes: info.quota_bytes, expires_at_ms: info.expire_time_ms }
+    }
 }
 
 fn clip(text: &str) -> String {

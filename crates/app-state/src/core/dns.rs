@@ -6,6 +6,7 @@ use core_client::{ExtendedClient, proto};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 use tokio_stream::StreamExt;
+use utoipa::ToSchema;
 
 use super::{Core, Ends, Live, RETRY, SessionId};
 use crate::Error;
@@ -15,8 +16,9 @@ pub const QUERY: &str = "dns_query";
 const PAGE: usize = 200;
 const CAPACITY: usize = 1000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
+#[schema(as = DnsStatus)]
 pub enum Status {
     Upstream,
     Cached,
@@ -71,8 +73,9 @@ impl Status {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
+#[schema(as = DnsMethod)]
 pub enum Method {
     Exchange,
     Lookup,
@@ -306,8 +309,9 @@ fn request(filter: Filter, period: Period) -> proto::DnsQueryLogRequest {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
+#[schema(as = DnsStorage)]
 pub enum Storage {
     Disabled,
     Memory,

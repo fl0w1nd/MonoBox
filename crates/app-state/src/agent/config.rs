@@ -7,17 +7,18 @@ use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use helper_api::proto;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 use singbox_config::Config;
 use tokio::sync::oneshot;
+use utoipa::{IntoParams, ToSchema};
 
 use super::Request;
 use super::api::{Api, Failure};
-use super::runtime::{Now, Sources, merge, problems, subscription_json};
+use super::runtime::{Now, Problem, Sources, Subscription, problems};
+use super::spec;
 use crate::check::Checker;
 use crate::events::Switch;
-use crate::profiles::{DEFAULT_CONFIG, Overrides, Profile, ProfileId, Profiles, Settings, Source};
+use crate::profiles::{ApiOverrides, DEFAULT_CONFIG, DnsMode, DnsQueryLogOverrides, Overrides, Profile, ProfileId, Profiles, Settings, Source, TunOverrides};
 use crate::proxy_switch::SystemProxyStatus;
 use crate::remote::{UpdateError, Updates};
 use crate::{Error, ErrorKind, blocking};
@@ -56,22 +57,66 @@ pub(super) fn library_unavailable() -> Failure {
     Failure::unavailable("the profiles and settings are not available")
 }
 
-pub(super) async fn profiles(State(api): State<Api>) -> Result<Json<Value>, Failure> {
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+enum ProfileKind {
+    Builtin,
+    Local,
+    Remote,
+}
+
+#[derive(Serialize, ToSchema)]
+struct RemoteDetails {
+    url: String,
+    auto_update: bool,
+    interval_minutes: u32,
+    updated_at_ms: i64,
+    subscription: Option<Subscription>,
+    updating: bool,
+    /// Why the last update failed, until one succeeds or MonoBox quits.
+    error: Option<String>,
+    failed_at_ms: Option<i64>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[schema(as = Profile)]
+pub(super) struct ProfileDetails {
+    id: String,
+    name: String,
+    #[serde(rename = "type")]
+    kind: ProfileKind,
+    size_bytes: Option<u64>,
+    modified_at_ms: Option<i64>,
+    remote: Option<RemoteDetails>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[schema(as = Profiles)]
+pub(super) struct ProfileList {
+    selected: String,
+    running: Option<String>,
+    profiles: Vec<ProfileDetails>,
+}
+
+#[utoipa::path(get, path = "/profiles", summary = "All profiles, the selected one and the running one", responses((status = 200, body = ProfileList)))]
+pub(super) async fn profiles(State(api): State<Api>) -> Result<Json<ProfileList>, Failure> {
     let running = running_profile_id(&api.sources.now());
     library(&api.sources, move |library| {
-        Json(json!({
-            "selected": library.profiles.selected_profile_id(library.settings),
-            "running": running,
-            "profiles": library.list.iter().map(|profile| profile_json(&(library.listed)(profile))).collect::<Vec<_>>(),
-        }))
+        Json(ProfileList {
+            selected: library.profiles.selected_profile_id(library.settings).to_string(),
+            running,
+            profiles: library.list.iter().map(|profile| (library.listed)(profile).into()).collect(),
+        })
     })
     .await
 }
 
-pub(super) async fn profile(State(api): State<Api>, path: Result<Path<String>, PathRejection>) -> Result<Json<Value>, Failure> {
-    find(&api, path, |library, profile| Json(profile_json(&(library.listed)(profile)))).await
+#[utoipa::path(get, path = "/profiles/{id}", summary = "One profile", params(("id" = String, Path)), responses((status = 200, body = ProfileDetails)))]
+pub(super) async fn profile(State(api): State<Api>, path: Result<Path<String>, PathRejection>) -> Result<Json<ProfileDetails>, Failure> {
+    find(&api, path, |library, profile| Json((library.listed)(profile).into())).await
 }
 
+#[utoipa::path(get, path = "/profiles/{id}/content", summary = "Text of a profile", operation_id = "profile_content", params(("id" = String, Path)), responses((status = 200, body = String, content_type = "text/plain")))]
 pub(super) async fn content(State(api): State<Api>, path: Result<Path<String>, PathRejection>) -> Result<Response, Failure> {
     let file: Option<PathBuf> = find(&api, path, |library, profile| (!profile.builtin).then(|| library.profiles.content_path(profile.id))).await?;
     let content = match file {
@@ -104,43 +149,61 @@ fn running_profile_id(now: &Now) -> Option<String> {
     now.running_status().ok().map(|status| status.profile_id.clone())
 }
 
-pub(super) fn profile_json(Listed { profile, updating, failure }: &Listed) -> Value {
-    let kind = match (&profile.source, profile.builtin) {
-        (_, true) => "builtin",
-        (Source::Local, false) => "local",
-        (Source::Remote(_), false) => "remote",
-    };
-    let remote = profile.remote().map(|remote| {
-        json!({
-            "url": remote.url,
-            "auto_update": remote.auto_update,
-            "interval_minutes": remote.interval(),
-            "updated_at_ms": remote.last_updated,
-            "subscription": remote.subscription.as_ref().map(subscription_json),
-            "updating": updating,
-            "error": failure.as_ref().map(|failure| failure.error.to_string()),
-            "failed_at_ms": failure.as_ref().map(|failure| failure.at),
-        })
-    });
-    json!({
-        "id": profile.id,
-        "name": profile.name,
-        "type": kind,
-        "size_bytes": profile.file_metadata.map(|file| file.size),
-        "modified_at_ms": profile.file_metadata.and_then(|file| file.modified),
-        "remote": remote,
-    })
+impl From<Listed> for ProfileDetails {
+    fn from(Listed { profile, updating, failure }: Listed) -> Self {
+        let kind = match (&profile.source, profile.builtin) {
+            (_, true) => ProfileKind::Builtin,
+            (Source::Local, false) => ProfileKind::Local,
+            (Source::Remote(_), false) => ProfileKind::Remote,
+        };
+        let remote = profile.remote().map(|remote| RemoteDetails {
+            url: remote.url.clone(),
+            auto_update: remote.auto_update,
+            interval_minutes: remote.interval(),
+            updated_at_ms: remote.last_updated,
+            subscription: remote.subscription.as_ref().map(Subscription::from),
+            updating,
+            error: failure.as_ref().map(|failure| failure.error.to_string()),
+            failed_at_ms: failure.as_ref().map(|failure| failure.at),
+        });
+        Self {
+            id: profile.id.to_string(),
+            size_bytes: profile.file_metadata.map(|file| file.size),
+            modified_at_ms: profile.file_metadata.and_then(|file| file.modified),
+            name: profile.name,
+            kind,
+            remote,
+        }
+    }
 }
 
-pub(super) async fn source(State(api): State<Api>) -> Result<Json<Value>, Failure> {
+#[derive(Serialize, ToSchema)]
+pub(super) struct RunningSource {
+    invocation_id: u64,
+    profile_id: String,
+    content: String,
+}
+
+#[utoipa::path(get, path = "/config/source", summary = "Profile text the running core started from", operation_id = "running_source", responses((status = 200, body = RunningSource)))]
+pub(super) async fn source(State(api): State<Api>) -> Result<Json<RunningSource>, Failure> {
     let running = running_config(&api).await?;
-    Ok(Json(json!({ "invocation_id": running.invocation_id, "profile_id": running.profile_id, "content": running.config_json })))
+    Ok(Json(RunningSource { invocation_id: running.invocation_id, profile_id: running.profile_id, content: running.config_json }))
 }
 
-pub(super) async fn runtime(State(api): State<Api>) -> Result<Json<Value>, Failure> {
+#[derive(Serialize, ToSchema)]
+pub(super) struct RunningRuntime {
+    invocation_id: u64,
+    profile_id: String,
+    /// Without the secret that MonoBox sets for the core API.
+    #[schema(value_type = Object)]
+    config: Config,
+}
+
+#[utoipa::path(get, path = "/config/runtime", summary = "Configuration the core runs, with the overrides applied", operation_id = "running_config", responses((status = 200, body = RunningRuntime)))]
+pub(super) async fn runtime(State(api): State<Api>) -> Result<Json<RunningRuntime>, Failure> {
     let running = running_config(&api).await?;
     let config = blocking(move || without_api_secret(&running.runtime_json)).await.map_err(Failure::internal)?;
-    Ok(Json(json!({ "invocation_id": running.invocation_id, "profile_id": running.profile_id, "config": config })))
+    Ok(Json(RunningRuntime { invocation_id: running.invocation_id, profile_id: running.profile_id, config }))
 }
 
 async fn running_config(api: &Api) -> Result<proto::RunningConfig, Failure> {
@@ -158,16 +221,21 @@ fn without_api_secret(runtime_json: &str) -> Result<Config, singbox_config::Erro
     Ok(config)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
 #[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
 pub(super) struct CheckQuery {
+    /// The text as written, with the overrides applied, or both by default.
     #[serde(default)]
+    #[param(inline)]
     target: Target,
+    /// Apply the overrides as if TUN were on or off. The current switch by default.
     tun: Option<bool>,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = CheckTarget)]
 enum Target {
     Source,
     Runtime,
@@ -175,11 +243,39 @@ enum Target {
     Both,
 }
 
+#[derive(Serialize, ToSchema)]
+struct Verdict {
+    valid: bool,
+    error: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[schema(description = "Only the checked targets are present.")]
+pub(super) struct CheckResult {
+    tun: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    source: Option<Verdict>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    runtime: Option<Verdict>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/config/check",
+    summary = "Check a configuration with the bundled core",
+    operation_id = "check_config",
+    description = "An invalid configuration is a result with status 200. Nothing is started, bound or downloaded, so a valid one can still fail to start. Relative paths are not found, because the check runs in a temporary directory.",
+    params(CheckQuery),
+    request_body(content = String, content_type = "text/plain"),
+    responses((status = 200, body = CheckResult))
+)]
 pub(super) async fn check(
     State(api): State<Api>,
     query: Result<Query<CheckQuery>, QueryRejection>,
     body: Result<String, StringRejection>,
-) -> Result<Json<Value>, Failure> {
+) -> Result<Json<CheckResult>, Failure> {
     let Query(CheckQuery { target, tun }) = query?;
     let content: Arc<str> = body?.into();
     let checker = &api.sources.checker;
@@ -203,74 +299,129 @@ pub(super) async fn check(
         }
     };
     let (source, runtime) = tokio::try_join!(source, runtime)?;
-    let mut body = json!({ "tun": tun });
-    for (target, verdict) in [("source", source), ("runtime", runtime)] {
-        if let Some(verdict) = verdict {
-            merge(&mut body, json!({ target: verdict }));
-        }
-    }
-    Ok(Json(body))
+    Ok(Json(CheckResult { tun, source, runtime }))
 }
 
 pub(super) fn ensure_core(checker: &Checker) -> Result<(), Failure> {
     if checker.has_core() { Ok(()) } else { Err(Failure::unavailable("the bundled core is not available")) }
 }
 
-fn verdict(result: Result<(), Error>) -> Result<Value, Failure> {
+fn verdict(result: Result<(), Error>) -> Result<Verdict, Failure> {
     let error = match result {
         Ok(()) => None,
         Err(error) if matches!(error.kind(), ErrorKind::CheckFailed | ErrorKind::InvalidProfile | ErrorKind::NotAProfile) => Some(error.to_string()),
         Err(error) => return Err(Failure::internal(error)),
     };
-    Ok(json!({ "valid": error.is_none(), "error": error }))
+    Ok(Verdict { valid: error.is_none(), error })
 }
 
-pub(super) async fn settings(State(api): State<Api>) -> Result<Json<Value>, Failure> {
-    library(&api.sources, |library| Json(settings_json(library.settings))).await
+#[derive(Serialize, ToSchema)]
+struct ApiSettings {
+    port: u16,
+    allow_lan: bool,
+    /// Empty allows every origin.
+    allow_origin: Vec<String>,
+    allow_private_network: bool,
+    web_dashboard: bool,
+    web_dashboard_url: String,
 }
 
-fn settings_json(settings: &Settings) -> Value {
-    let overrides = settings.overrides.clone().with_default_ports();
-    let Overrides { api, tun, dns_query_log, .. } = &overrides;
-    json!({
-        "system_proxy": settings.system_proxy,
-        "tun": settings.tun,
-        "auto_run": settings.auto_run,
-        "overrides": {
-            "proxy_port": overrides.proxy_port,
-            "allow_lan": overrides.allow_lan,
-            "api": {
-                "port": api.port,
-                "allow_lan": api.allow_lan,
-                "allow_origin": api.allow_origin,
-                "allow_private_network": api.allow_private_network,
-                "web_dashboard": api.web_dashboard,
-                "web_dashboard_url": api.web_dashboard_url,
+#[derive(Serialize, ToSchema)]
+struct TunSettings {
+    address: Vec<String>,
+    /// Added to the exclusions of the profile.
+    route_exclude_address: Vec<String>,
+    exclude_apns: bool,
+    strict_route: bool,
+    #[schema(schema_with = spec::dns_mode)]
+    dns_mode: Option<DnsMode>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct DnsQueryLogSettings {
+    enabled: bool,
+    memory_only: bool,
+    memory_size: u32,
+    retention_hours: u32,
+    max_size_mib: u32,
+    flush_interval_seconds: u32,
+}
+
+#[derive(Serialize, ToSchema)]
+struct OverrideSettings {
+    proxy_port: u16,
+    /// The local proxy accepts other devices, without authentication.
+    allow_lan: bool,
+    api: ApiSettings,
+    tun: TunSettings,
+    dns_query_log: DnsQueryLogSettings,
+}
+
+#[derive(Serialize, ToSchema)]
+#[schema(as = Settings)]
+pub(super) struct SettingsDetails {
+    system_proxy: bool,
+    tun: bool,
+    /// Restore the switches when MonoBox starts.
+    auto_run: bool,
+    overrides: OverrideSettings,
+}
+
+impl From<&Settings> for SettingsDetails {
+    fn from(settings: &Settings) -> Self {
+        let Overrides { proxy_port, allow_lan, api, tun, dns_query_log } = settings.overrides.clone().with_default_ports();
+        let ApiOverrides { port, allow_lan: api_allow_lan, allow_origin, allow_private_network, web_dashboard, web_dashboard_url, .. } = api;
+        let TunOverrides { address, route_exclude_address, exclude_apns, strict_route, dns_mode } = tun;
+        let DnsQueryLogOverrides { enabled, memory_only, memory_size, retention_hours, max_size_mib, flush_interval_seconds } = dns_query_log;
+        Self {
+            system_proxy: settings.system_proxy,
+            tun: settings.tun,
+            auto_run: settings.auto_run,
+            overrides: OverrideSettings {
+                proxy_port,
+                allow_lan,
+                api: ApiSettings { port, allow_lan: api_allow_lan, allow_origin, allow_private_network, web_dashboard, web_dashboard_url },
+                tun: TunSettings { address, route_exclude_address, exclude_apns, strict_route, dns_mode },
+                dns_query_log: DnsQueryLogSettings { enabled, memory_only, memory_size, retention_hours, max_size_mib, flush_interval_seconds },
             },
-            "tun": {
-                "address": tun.address,
-                "route_exclude_address": tun.route_exclude_address,
-                "exclude_apns": tun.exclude_apns,
-                "strict_route": tun.strict_route,
-                "dns_mode": tun.dns_mode,
-            },
-            "dns_query_log": dns_query_log,
-        },
-    })
+        }
+    }
 }
 
-pub(super) async fn system_proxy(State(api): State<Api>) -> Result<Json<Value>, Failure> {
+#[utoipa::path(get, path = "/settings", summary = "Switches, auto run and overrides", responses((status = 200, body = SettingsDetails)))]
+pub(super) async fn settings(State(api): State<Api>) -> Result<Json<SettingsDetails>, Failure> {
+    library(&api.sources, |library| Json(library.settings.into())).await
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+enum ProxyState {
+    Off,
+    Applied,
+    Waiting,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct SystemProxy {
+    enabled: bool,
+    /// Waiting: switched on, but not applied yet.
+    state: ProxyState,
+    applied: Option<Vec<String>>,
+    problems: Vec<Problem>,
+}
+
+#[utoipa::path(get, path = "/system-proxy", summary = "State of the system proxy", responses((status = 200, body = SystemProxy)))]
+pub(super) async fn system_proxy(State(api): State<Api>) -> Result<Json<SystemProxy>, Failure> {
     let enabled = library(&api.sources, |library| library.settings.system_proxy).await?;
     let state = api.sources.system_proxy.borrow().clone();
-    let status = match SystemProxyStatus::new(enabled, state.as_ref()) {
-        SystemProxyStatus::Off => "off",
-        SystemProxyStatus::Applied => "applied",
-        SystemProxyStatus::Waiting => "waiting",
-    };
-    Ok(Json(json!({
-        "enabled": enabled,
-        "state": status,
-        "applied": state.map(|state| state.applied),
-        "problems": problems(&api.sources, &[Switch::SystemProxy], str::to_owned),
-    })))
+    Ok(Json(SystemProxy {
+        enabled,
+        state: match SystemProxyStatus::new(enabled, state.as_ref()) {
+            SystemProxyStatus::Off => ProxyState::Off,
+            SystemProxyStatus::Applied => ProxyState::Applied,
+            SystemProxyStatus::Waiting => ProxyState::Waiting,
+        },
+        applied: state.map(|state| state.applied),
+        problems: problems(&api.sources, &[Switch::SystemProxy], str::to_owned),
+    }))
 }

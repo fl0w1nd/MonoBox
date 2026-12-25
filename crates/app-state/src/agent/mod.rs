@@ -7,6 +7,7 @@ mod diagnostics;
 mod records;
 mod runtime;
 mod settings;
+mod spec;
 
 use std::fmt;
 use std::io;
@@ -17,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use utoipa::ToSchema;
 
 use crate::docs::Docs;
 use crate::outline::Schema;
@@ -69,7 +71,7 @@ impl fmt::Debug for Key {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Access {
     #[default]

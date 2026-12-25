@@ -2,10 +2,11 @@ use std::collections::HashMap;
 
 use core_client::proto::{self, ConnectionEventType};
 use serde::Serialize;
+use utoipa::ToSchema;
 
 pub const MAX_CLOSED: usize = 1000;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Connection {
     pub id: String,
     #[serde(rename = "created_at_ms")]
@@ -37,7 +38,7 @@ pub struct Connection {
     pub down: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, ToSchema)]
 pub struct Process {
     pub pid: u32,
     pub uid: i32,

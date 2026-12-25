@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 pub use singbox_config::{
     ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, DNS_QUERY_LOG_FLUSH_SECONDS, DNS_QUERY_LOG_MEMORY_SIZE, DNS_QUERY_LOG_RETENTION_HOURS,
     DNS_QUERY_LOG_SIZE_MIB, DnsMode, DnsQueryLogOverrides, Overrides, TunOverrides, is_api_secret, is_prefix, is_web_dashboard_url,
@@ -307,17 +308,19 @@ pub struct Fetched {
     pub at: i64,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Applied {
     pub changed: bool,
+    /// A start with the change was requested. /status has the outcome.
     pub restart_requested: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Updated {
     #[serde(flatten)]
     pub applied: Applied,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub warning: Option<String>,
 }
 

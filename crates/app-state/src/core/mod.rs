@@ -22,6 +22,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio_stream::StreamExt;
+use utoipa::ToSchema;
 
 use crate::helper::Connection;
 use crate::{Error, ErrorKind};
@@ -201,7 +202,7 @@ pub struct Metrics {
     pub history: VecDeque<Rate>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Traffic {
     #[serde(rename = "upload_bytes_per_second")]
     pub up: u64,
