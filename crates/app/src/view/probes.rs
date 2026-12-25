@@ -275,8 +275,13 @@ impl PingView {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let target = field(PING_TARGET, window, cx);
         let submit = cx.subscribe(&target, |this, _, event: &InputEvent, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                this.start(cx);
+            match event {
+                InputEvent::PressEnter { .. } => this.start(cx),
+                InputEvent::Change => {
+                    this.ping = None;
+                    cx.notify();
+                }
+                _ => {}
             }
         });
         Self { model, target, ping: None, _submit: submit }
@@ -527,5 +532,19 @@ mod tests {
         open(&ui, "open-ping", cx);
         ui.act(cx, |window, cx| window.click("ping-run", cx));
         assert!(!running(cx));
+        assert!(view.read_with(cx, |view, _| view.ping.is_some()));
+
+        ui.act(cx, |window, cx| {
+            window.render_frame(cx);
+            view.read(cx).target.focus_handle(cx).focus(window, cx);
+        });
+        ui.press("secondary-a", cx);
+        ui.input("127.0.0.1", cx);
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.target.read(cx).value(), "127.0.0.1");
+            assert!(view.ping.is_none());
+        });
+        ui.press("enter", cx);
+        assert!(running(cx));
     }
 }
