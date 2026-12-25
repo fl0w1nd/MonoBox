@@ -242,10 +242,11 @@ mod tests {
     #[test]
     fn the_report_covers_every_group() {
         let details = Details { os: "macOS 27.0".into(), sections: vec![Section { title: "路由表", file: "routes", text: "default".into() }] };
-        let mut diagnosis = Diagnosis { reading: Some(Reading { at: 0, monobox: MonoBox { core: "运行中", core_version: Some("1.14.0".into()), ..Default::default() }, system: System::default() }), ..Default::default() };
+        let mut diagnosis = Diagnosis { reading: Some(Reading { at: 0, monobox: MonoBox { core_version: Some("1.14.0".into()), ..Default::default() }, system: System::default() }), ..Default::default() };
         diagnosis.checks.set(Check::Direct, Outcome::Timeout);
+        diagnosis.checks.set(Check::Proxy, Outcome::Unavailable);
         let text = full_report(&diagnosis, &details, "0.0.6");
-        for part in ["MonoBox: 0.0.6", "核心: 1.14.0", "macOS 27.0", "系统代理: 未设置", "网关: 未检测", "直连: 超时", "虚拟网卡: —", "===== 路由表 =====\ndefault"] {
+        for part in ["MonoBox: 0.0.6", "核心: 1.14.0", "macOS 27.0", "系统代理: 未设置", "网关: 未检测", "直连: 超时\n代理: —\n", "[MonoBox]\n核心: —\n", "虚拟网卡: —", "===== 路由表 =====\ndefault"] {
             assert!(text.contains(part), "{part}\n{text}");
         }
     }

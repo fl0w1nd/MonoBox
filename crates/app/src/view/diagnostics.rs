@@ -251,7 +251,7 @@ fn row(id: String, row: &Row, status: bool, window: &Window, cx: &App) -> impl I
     };
     let cut = !status && text_width(&row.label, FACT_TEXT, FontWeight::NORMAL, window) > LABEL_WIDTH - LABEL_GAP;
     let abnormal = row.grade.filter(|grade| *grade != Grade::Good);
-    let copyable = !matches!(row.value.as_str(), "" | "—");
+    let absent = matches!(row.value.as_str(), "" | "—");
     h_flex()
         .id(hover.clone())
         .group(hover.clone())
@@ -273,10 +273,11 @@ fn row(id: String, row: &Row, status: bool, window: &Window, cx: &App) -> impl I
                 .flex_1()
                 .min_w_0()
                 .py_1()
+                .when(absent, |el| el.text_color(quiet_ink(theme)))
                 .when_some(abnormal, |el, grade| el.text_color(grade_ink(grade, theme)).font_weight(FontWeight::MEDIUM))
                 .child(row.value.clone()),
         )
-        .when(copyable, |el| {
+        .when(!absent, |el| {
             let key = format!("copy-{id}");
             el.child(
                 div()
@@ -376,7 +377,7 @@ mod tests {
 
     fn load(view: &Entity<DiagnosticsView>, cx: &mut TestAppContext) {
         view.update(cx, |view, cx| {
-            let reading = Reading { at: 1, monobox: MonoBox { core: "未运行", ..Default::default() }, system: System::default() };
+            let reading = Reading { at: 1, monobox: MonoBox::default(), system: System::default() };
             let sections = Section::pending().into_iter().map(|section| Section { text: format!("{} text", section.file), ..section }).collect();
             let model = view.model.read(cx);
             let diagnosis = model.read_network(Diagnosis { reading: Some(reading), ..Default::default() });

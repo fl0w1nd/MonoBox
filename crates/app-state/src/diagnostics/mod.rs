@@ -1,11 +1,13 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream, UdpSocket};
 use std::time::Duration;
 
+use helper_api::proto::CoreState;
 use netdev::Interface;
 use netdev::prelude::InterfaceType;
 use tokio::runtime::Handle;
 
 use crate::core::{Ends, Grade, Live};
+use crate::helper::{Connection, status_line};
 use crate::{Error, format};
 
 mod connectivity;
@@ -37,10 +39,22 @@ pub struct Tun {
     pub dns: Vec<IpAddr>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoreStatus {
+    pub state: CoreState,
+    pub text: &'static str,
+}
+
+impl CoreStatus {
+    pub fn known(connection: &Connection) -> Option<Self> {
+        let Connection::Connected { status } = connection else { return None };
+        Some(Self { state: status.state(), text: status_line(connection).0 })
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MonoBox {
-    pub core: &'static str,
-    pub core_failed: bool,
+    pub core: Option<CoreStatus>,
     pub core_version: Option<String>,
     pub system_proxy: bool,
     pub proxy_port: Option<u16>,
@@ -348,7 +362,11 @@ impl Reading {
             (Some(_), None) => Row::new("虚拟网卡", "无", Some(Grade::Bad)),
             (None, None) => Row::new("虚拟网卡", NONE, None),
         };
-        vec![Row::new("核心", m.core, m.core_failed.then_some(Grade::Bad)), port, tun]
+        let core = match m.core {
+            Some(CoreStatus { state, text }) => Row::new("核心", text, (state == CoreState::Failed).then_some(Grade::Bad)),
+            None => Row::new("核心", NONE, None),
+        };
+        vec![core, port, tun]
     }
 }
 
@@ -457,7 +475,7 @@ mod tests {
     }
 
     fn running() -> MonoBox {
-        MonoBox { core: "运行中", proxy_port: Some(7890), system_proxy: true, ..Default::default() }
+        MonoBox { core: Some(CoreStatus { state: CoreState::Running, text: "运行中" }), proxy_port: Some(7890), system_proxy: true, ..Default::default() }
     }
 
     fn tunneled() -> MonoBox {
@@ -530,9 +548,33 @@ mod tests {
         let reading = Reading { at: 0, monobox: tunneled(), system: system() };
         assert_eq!(values(reading.network()), ["Wi-Fi (en0)=5 GHz · 信道 44 · -51 dBm", "IPv4=192.168.1.23", "IPv6=—", "网关=192.168.1.1", "DNS=192.168.1.1"]);
         assert_eq!(values(reading.monobox()), ["核心=运行中", "代理端口=7890", "虚拟网卡=utun4"]);
-        let offline = Reading { at: 0, monobox: MonoBox { core: "端口不可用", core_failed: true, occupied_proxy_port: Some(7890), ..Default::default() }, system: System::default() };
+        let offline = Reading { at: 0, monobox: MonoBox { core: Some(CoreStatus { state: CoreState::Failed, text: "端口不可用" }), occupied_proxy_port: Some(7890), ..Default::default() }, system: System::default() };
         assert_eq!(values(offline.network())[0], "网卡=—");
         assert_eq!(values(offline.monobox()), ["核心=端口不可用", "代理端口=7890 被占用", "虚拟网卡=—"]);
+    }
+
+    #[tokio::test]
+    async fn only_a_core_known_to_be_down_counts_as_not_running() {
+        let connected = |state: CoreState| Connection::Connected { status: Box::new(helper_api::proto::Status { state: state.into(), ..Default::default() }) };
+        let bad = Some(Grade::Bad);
+        for (connection, core, grade, outcome) in [
+            (connected(CoreState::Stopped), "未运行", None, Outcome::CoreStopped),
+            (connected(CoreState::Failed), "启动失败", bad, Outcome::CoreStopped),
+            (connected(CoreState::CheckingConfig), "启动中…", None, Outcome::Unavailable),
+            (connected(CoreState::Starting), "启动中…", None, Outcome::Unavailable),
+            (connected(CoreState::Replacing), "启动中…", None, Outcome::Unavailable),
+            (connected(CoreState::Stopping), "停止中…", None, Outcome::Unavailable),
+            (Connection::Connecting, NONE, None, Outcome::Unavailable),
+            (Connection::EndpointMissing, NONE, None, Outcome::Unavailable),
+            (Connection::Mismatch, NONE, None, Outcome::Unavailable),
+            (Connection::Unreachable("gone".into()), NONE, None, Outcome::Unavailable),
+        ] {
+            let monobox = MonoBox { core: CoreStatus::known(&connection), ..Default::default() };
+            let reading = Reading { at: 0, monobox, system: system() };
+            assert_eq!(reading.monobox()[0], Row::new("核心", core, grade), "{connection:?}");
+            let checked = Check::Proxy.run(&reading).await;
+            assert_eq!((checked, checked.text().as_str(), Check::Proxy.grade(checked)), (outcome, NONE, None), "{connection:?}");
+        }
     }
 
     #[test]

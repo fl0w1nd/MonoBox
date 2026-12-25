@@ -1,6 +1,7 @@
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
+use helper_api::proto::CoreState;
 use tokio::net::lookup_host;
 use tokio::time::timeout;
 
@@ -33,6 +34,7 @@ pub enum Outcome {
     Failed,
     SignInRequired,
     CoreStopped,
+    Unavailable,
     NoNetwork,
     NotApplicable,
 }
@@ -52,9 +54,8 @@ impl Outcome {
             Self::Timeout => "超时".into(),
             Self::Failed => "失败".into(),
             Self::SignInRequired => "需要登录".into(),
-            Self::CoreStopped => "核心未运行".into(),
             Self::NoNetwork => "无网络".into(),
-            Self::NotApplicable => super::NONE.into(),
+            Self::CoreStopped | Self::Unavailable | Self::NotApplicable => super::NONE.into(),
         }
     }
 }
@@ -89,7 +90,7 @@ impl Check {
 
     pub fn grade(self, outcome: Outcome) -> Option<Grade> {
         match outcome {
-            Outcome::Delay(_) | Outcome::CoreStopped | Outcome::NotApplicable => None,
+            Outcome::Delay(_) | Outcome::CoreStopped | Outcome::Unavailable | Outcome::NotApplicable => None,
             // Routers may drop ICMP echo requests.
             Outcome::Timeout if self == Self::Gateway => Some(Grade::Fair),
             Outcome::SignInRequired => Some(Grade::Fair),
@@ -108,9 +109,10 @@ impl Check {
                 lookup_host((CAPTIVE_HOST, 80)).await?.next().ok_or("no address")?;
                 Ok(Outcome::Delay(started.elapsed()))
             }).await,
-            (Self::Proxy, _) => match reading.monobox.proxy_port {
-                Some(port) => within(PROXY_TIMEOUT, proxy(port, PROXY_URL)).await,
-                None => Outcome::CoreStopped,
+            (Self::Proxy, _) => match (reading.monobox.proxy_port, reading.monobox.core.map(|core| core.state)) {
+                (Some(port), _) => within(PROXY_TIMEOUT, proxy(port, PROXY_URL)).await,
+                (None, Some(CoreState::Stopped | CoreState::Failed)) => Outcome::CoreStopped,
+                (None, _) => Outcome::Unavailable,
             },
         }
     }
