@@ -77,7 +77,7 @@ impl Render for ProfileDrawer {
             failure_strip("profile-drawer-failure", format!("配置更新失败 · {}", format::hour_minute(error.at)), error.error.text(), LogSource::App, &self.model, theme).mx(px(PAD)).mt(px(8.))
         });
         let own = profile.remote().and_then(|r| r.subscription.as_ref());
-        let body = if m.core_state() == Some(CoreState::Running) {
+        let body = (m.core_state() == Some(CoreState::Running)).then(|| {
             if std::mem::take(&mut self.reveal) {
                 let index = picked_source(&sources(&m.runtime), self.source.as_ref(), own);
                 cx.on_next_frame(window, move |this, _, cx| {
@@ -86,9 +86,7 @@ impl Render for ProfileDrawer {
                 });
             }
             self.sources(m, profile, now, theme, cx)
-        } else {
-            placeholder(app_state::helper::status_line(&m.connection).0, theme).py(px(40.)).into_any_element()
-        };
+        });
         v_flex()
             .size_full()
             .child(
@@ -99,8 +97,7 @@ impl Render for ProfileDrawer {
                         .child(facts(&self.model, m, profile, updating, now, theme, cx))
                         .children(failure)
                         .children(own.filter(|sub| has_traffic(sub)).map(|sub| own_usage(sub, now, theme)))
-                        .child(div().mt(px(14.)).h(px(1.)).flex_shrink_0().bg(hairline(theme)))
-                        .child(body),
+                        .when_some(body, |el, body| el.child(div().mt(px(14.)).h(px(1.)).flex_shrink_0().bg(hairline(theme))).child(body)),
                 ),
             )
             .into_any_element()

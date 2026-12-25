@@ -242,7 +242,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
 fn logs(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {
     let entries = [
         ("app-logs", "应用", app_state::paths::display_path(&log_dir(LogSource::App)), log_dir(LogSource::App)),
-        ("helper-logs", "Helper 与内核", installer::installed_logs().display().to_string(), log_dir(LogSource::Helper)),
+        ("helper-logs", "Helper 与核心", installer::installed_logs().display().to_string(), log_dir(LogSource::Helper)),
     ];
     setting_card(theme)
         .id("logs")

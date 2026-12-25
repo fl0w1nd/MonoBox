@@ -106,7 +106,7 @@ impl Field {
             Field::ProxyPort => "系统代理端口",
             Field::ApiPort => "API 端口",
             Field::ApiSecret => "密钥",
-            Field::ApiOrigin => "允许的来源",
+            Field::ApiOrigin => "CORS 允许来源",
             Field::WebDashboardUrl => "API Web 面板下载地址",
             Field::TunIpv4 => "IPv4 地址",
             Field::TunIpv6 => "IPv6 地址",
@@ -536,10 +536,10 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
             switch("api-lan", "API 允许局域网连接", o.api.allow_lan, m, model, |o, on| o.api.allow_lan = on),
             theme,
         ))
-        .child(setting("允许的来源", inputs.control(Field::ApiOrigin, m, theme, cx), theme))
+        .child(setting("CORS 允许来源", inputs.control(Field::ApiOrigin, m, theme, cx), theme))
         .child(setting(
-            "允许私有网络访问",
-            switch("api-private-network", "API 允许私有网络访问", o.api.allow_private_network, m, model, |o, on| o.api.allow_private_network = on),
+            "Private Network Access",
+            switch("api-private-network", "Private Network Access", o.api.allow_private_network, m, model, |o, on| o.api.allow_private_network = on),
             theme,
         ))
         .child(setting(

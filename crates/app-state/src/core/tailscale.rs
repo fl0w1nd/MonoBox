@@ -238,7 +238,7 @@ impl Path {
     pub fn text(&self) -> &'static str {
         match self {
             Self::Direct { .. } => "直接连接",
-            Self::PeerRelay { .. } => "对等中继连接",
+            Self::PeerRelay { .. } => "Peer Relay 连接",
             Self::Derp { .. } => "DERP 中继连接",
         }
     }

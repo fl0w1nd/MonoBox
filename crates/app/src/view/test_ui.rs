@@ -138,3 +138,18 @@ async fn sidebar_opens_every_page(cx: &mut TestAppContext) {
         assert!(ui.view.read_with(cx, |view, _| view.page == page), "{}", page.title());
     }
 }
+
+#[gpui_kit::test]
+async fn connecting_does_not_offer_reinstallation(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx).await;
+    for (connection, offered) in [(Connection::Connecting, false), (Connection::Mismatch, true)] {
+        ui.fixture.model.update(cx, |model, cx| {
+            model.connection = connection;
+            cx.notify();
+        });
+        ui.act(cx, |window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.try_find("install-helper").is_some(), offered);
+        });
+    }
+}

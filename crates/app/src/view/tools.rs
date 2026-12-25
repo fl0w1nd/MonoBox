@@ -33,7 +33,7 @@ const ENTRY_ICON: f32 = 30.;
 const SEPARATOR_INSET: f32 = 12. + ENTRY_ICON + 12.;
 const PICKER_GAP: f32 = 10.;
 pub(super) const RUN_BUTTON_WIDTH: f32 = 104.;
-const CORE_REQUIRED: &str = "该功能需要启动核心";
+const CORE_REQUIRED: &str = "测试需要运行中的核心";
 
 #[derive(Clone, Copy)]
 enum Tool {
@@ -211,6 +211,7 @@ impl ToolsView {
             .child(option_row("HTTP/3", switch("quality-http3", "HTTP/3", self.http3, |this, on| this.http3 = on), true, theme));
         v_flex()
             .child(action_bar(outbound, button))
+            .when_some(self.blocked(), |el, reason| el.child(div().text_xs().text_color(theme.muted_foreground).pb_3().child(reason)))
             .child(quality_results(test.as_ref(), theme))
             .child(drawer_divider(theme))
             .child(
@@ -236,6 +237,7 @@ impl ToolsView {
         });
         v_flex()
             .child(action_bar(outbound, button))
+            .when_some(self.blocked(), |el, reason| el.child(div().text_xs().text_color(theme.muted_foreground).pb_3().child(reason)))
             .child(stun_results(test.as_ref(), theme, cx))
             .child(drawer_divider(theme))
             .child(
@@ -409,7 +411,7 @@ pub(super) fn run_button<V: 'static>(
             .label("开始测试")
             .accessibility_label(SharedString::from(format!("开始 {title}")))
             .disabled_raised(blocked.is_some())
-            .when_some(blocked, |el, reason| el.tooltip(reason))
+            .when_some(blocked, |el, reason| el.accessibility_label(SharedString::from(format!("开始 {title}，{reason}"))))
             .on_click(click)
             .into_any_element()
     }

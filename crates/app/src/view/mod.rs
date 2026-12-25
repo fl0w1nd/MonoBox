@@ -674,7 +674,7 @@ fn core_badge(connection: &Connection, theme: &Theme) -> (&'static str, Hsla, Op
 }
 
 impl MainView {
-    fn sidebar(&self, m: &Model, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
+    fn sidebar(&self, m: &Model, theme: &Theme, height: Pixels, cx: &Context<Self>) -> impl IntoElement {
         let endpoints = &m.tailscale.endpoints;
         let sections: Vec<(&str, Vec<Entry>)> = NAV
             .iter()
@@ -694,6 +694,8 @@ impl MainView {
         let caption = theme.muted_foreground;
         let (ink, icon_ink) = nav_colors(theme);
         let (hover, press, active_ink) = (nav_hover(theme), nav_press(theme), widgets::accent_ink(theme));
+        let compact = height < px(if cfg!(windows) { 760. } else { 690. });
+        let row_height = if compact { 29. } else { NAV_ROW_HEIGHT };
         let nav = sections.into_iter().map(|(section, entries)| {
             let (all, focus, current) = (all.clone(), focus.clone(), current.clone());
             v_flex()
@@ -728,7 +730,7 @@ impl MainView {
                         .aria_label(label.clone())
                         .aria_selected(active)
                         .relative()
-                        .h(px(NAV_ROW_HEIGHT))
+                        .h(px(row_height))
                         .px(px(NAV_ROW_PADDING))
                         .gap(px(NAV_ROW_GAP))
                         .rounded(px(widgets::CONTROL_RADIUS))
@@ -776,10 +778,12 @@ impl MainView {
             .border_r_1()
             .border_color(widgets::hairline(theme))
             .text_color(theme.sidebar_foreground)
-            .child(v_flex().id("sidebar-nav").flex_1().min_h_0().gap_4().overflow_y_scroll().children(nav))
+            .child(v_flex().id("sidebar-nav").flex_1().min_h_0().gap(px(if compact { 8. } else { 16. })).overflow_y_scroll().children(nav))
             .child(
                 v_flex()
                     .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(widgets::hairline(theme))
                     .pt_2()
                     .gap(px(6.))
                     .child(events::sidebar_entry(&self.model, m.events.list(), m.unread_events()))
@@ -1065,7 +1069,7 @@ impl Render for MainView {
             .when(cfg!(windows), |el| el.pt(px(TITLE_BAR_HEIGHT)))
             .bg(widgets::window_background(theme))
             .text_color(theme.foreground)
-            .child(self.sidebar(m, theme, cx))
+            .child(self.sidebar(m, theme, window.viewport_size().height, cx))
             .child(
                 v_flex()
                     .relative()

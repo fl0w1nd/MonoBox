@@ -861,8 +861,8 @@ impl TailscaleView {
                 let latest = ping.latest().expect("checked");
                 let mut lines = vec![fact(latest.path.text(), format!("{:.1} ms", latest.latency_ms), theme)];
                 match &latest.path {
-                    Route::Direct { endpoint } if !endpoint.is_empty() => lines.push(copyable("copy-endpoint", "端点", endpoint.clone(), theme, cx)),
-                    Route::PeerRelay { relay } => lines.push(fact("对等中继", relay.clone(), theme)),
+                    Route::Direct { endpoint } if !endpoint.is_empty() => lines.push(copyable("copy-endpoint", "直连地址", endpoint.clone(), theme, cx)),
+                    Route::PeerRelay { relay } => lines.push(fact("Peer Relay", relay.clone(), theme)),
                     Route::Derp { region } if !region.is_empty() => lines.push(fact("DERP 区域", region.clone(), theme)),
                     _ => {}
                 }

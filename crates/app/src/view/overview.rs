@@ -3,7 +3,8 @@ use app_state::helper::Connection;
 use app_state::profiles::Profile;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::component::{Theme, h_flex, v_flex};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{Sizable, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
@@ -32,6 +33,9 @@ pub fn overview(
     let running = m.connected() && m.launch_stage().is_none() && m.running_api().is_some();
     let controls = dashboard::controls(model, m, running, ui.width, ui.mode_focus, theme, cx);
     let page = v_flex().flex_1().min_h_0().gap(px(app_state::dashboard::GAP)).children(controls);
+    if matches!(m.connection, Connection::Connecting) {
+        return page.items_center().justify_center().child(Spinner::new().color(theme.muted_foreground).with_size(px(20.))).into_any_element();
+    }
     if !m.connected() {
         return page.child(onboarding(model, m, theme)).into_any_element();
     }
@@ -51,13 +55,12 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         _ => None,
     };
     let (icon, color, title) = match &m.connection {
-        Connection::Connecting => (AppIcon::System, accent_ink(theme), "MonoBox Helper 连接中…"),
         Connection::Unreachable(_) => (AppIcon::Warning, theme.warning, "MonoBox Helper 未连接"),
         Connection::Mismatch => (AppIcon::Warning, theme.warning, "MonoBox Helper 需要更新"),
         _ => (AppIcon::System, accent_ink(theme), "安装 MonoBox Helper"),
     };
     let label = if m.helper_action == Some(crate::model::HelperAction::Install) { "安装中…" } else { crate::model::InstallKind::of(&m.connection).label() };
-    let can_install = m.helper_action.is_none() && m.bundled.is_some() && !matches!(m.connection, Connection::Connecting);
+    let can_install = m.helper_action.is_none() && m.bundled.is_some();
     let model = model.clone();
     let install = big_button(AppIcon::Import, label, can_install, theme)
         .id("install-helper")

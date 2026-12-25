@@ -66,7 +66,7 @@ impl Status {
             Self::FakeIp => "FakeIP",
             Self::Rejected => "规则拒绝",
             Self::Predefined => "预定义应答",
-            Self::Strategy => "解析策略排除",
+            Self::Strategy => "策略过滤",
             Self::Local => "核心应答",
             Self::Error => "失败",
         }
@@ -95,7 +95,7 @@ impl Method {
 
     pub fn text(self) -> &'static str {
         match self {
-            Self::Exchange => "DNS 交换",
+            Self::Exchange => "常规查询",
             Self::Lookup => "内部解析",
             Self::Background => "后台刷新",
         }

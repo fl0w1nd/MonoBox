@@ -226,7 +226,7 @@ fn upstream(upstream: &Upstream, several_types: bool, repeated: bool, theme: &Th
 pub(super) fn upstreams(entry: &Entry, theme: &Theme) -> Option<Div> {
     let several = entry.query_type.contains(',') || entry.upstreams.iter().any(|u| u.query_type != entry.query_type);
     let repeated = matches!(&entry.upstreams[..], [only] if only.answers == entry.answers);
-    (!entry.upstreams.is_empty()).then(|| section("上游交换", entries(entry.upstreams.iter().map(|u| upstream(u, several, repeated, theme)), theme), theme))
+    (!entry.upstreams.is_empty()).then(|| section("上游查询", entries(entry.upstreams.iter().map(|u| upstream(u, several, repeated, theme)), theme), theme))
 }
 
 pub(super) struct RecordView {

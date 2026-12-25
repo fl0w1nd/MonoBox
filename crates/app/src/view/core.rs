@@ -45,7 +45,7 @@ fn info(m: &Model, theme: &Theme) -> impl IntoElement {
         Some(Ok(dir)) => value(format::bytes(dir.size_bytes), false, theme),
         Some(Err(error)) => div().text_xs().text_color(theme.danger).child(error.text()),
         None if m.connected() => value("…", true, theme),
-        None => value("Helper 未连接", true, theme),
+        None => value("—", true, theme),
     };
     setting_card(theme)
         .id("core-info")
@@ -102,8 +102,8 @@ fn confirm_clean(model: Entity<Model>, window: &mut Window, cx: &mut App) {
             .margin_top(centered_top(window, ALERT_HEIGHT))
             .entrance(DialogEntrance::FadeSlide)
             .title("清空工作目录？")
-            .description("关闭系统代理与虚拟网卡，停止核心，清空工作目录内的节点选择、规则集缓存、DNS 查询日志、Tailscale 登录状态与收到的文件，不能撤销")
-            .ok_text("关闭并清空")
+            .description("将停止核心并永久删除工作目录中的所有数据。此操作无法撤销。")
+            .ok_text("停止并清空")
             .ok_variant(ButtonVariant::Danger)
             .cancel_text("取消")
             .on_ok(move |_, _, cx| {

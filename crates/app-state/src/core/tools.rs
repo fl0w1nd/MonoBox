@@ -153,9 +153,9 @@ impl Nat {
 
     pub fn text(self) -> &'static str {
         match self {
-            Self::EndpointIndependent => "端点无关",
-            Self::AddressDependent => "地址相关",
-            Self::AddressAndPortDependent => "地址和端口相关",
+            Self::EndpointIndependent => "Endpoint-Independent",
+            Self::AddressDependent => "Address-Dependent",
+            Self::AddressAndPortDependent => "Address and Port-Dependent",
             Self::Unknown => "未知",
         }
     }
