@@ -939,19 +939,22 @@ impl Render for DnsView {
         self.follow_scroll(cx);
         let now = format::now_ms();
         let theme = cx.theme().clone();
-        let header = (!self.split).then(|| {
-            h_flex()
-                .h(px(28.))
-                .px(px(ROW_PADDING))
-                .gap(px(ROW_GAP))
-                .flex_shrink_0()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.muted_foreground)
-                .border_b_1()
-                .border_color(widgets::hairline(&theme))
-                .children(COLUMNS.iter().filter(|(c, _)| self.server_shown || !matches!(c, Column::Server)).map(|(c, title)| column(*c).child(*title)))
-        });
+        let titled = |column: &Column| match column {
+            Column::Domain | Column::Time => true,
+            Column::Server => self.server_shown && !self.split,
+            _ => !self.split,
+        };
+        let header = h_flex()
+            .h(px(28.))
+            .px(px(ROW_PADDING))
+            .gap(px(ROW_GAP))
+            .flex_shrink_0()
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.muted_foreground)
+            .border_b_1()
+            .border_color(widgets::hairline(&theme))
+            .children(COLUMNS.iter().filter(|(c, _)| titled(c)).map(|(c, title)| column(*c).child(*title)));
         let body = if self.log.entries.is_empty() { self.empty(cx) } else { self.list(now, cx).into_any_element() };
         let latest = self.latest_button(&theme, cx);
         let list = widgets::card(&theme)
@@ -967,7 +970,7 @@ impl Render for DnsView {
             .min_w_0()
             .overflow_hidden()
             .map(|el| if self.split { el.w(px(SPLIT_LIST_WIDTH)).flex_shrink_0() } else { el.flex_1() })
-            .children(header)
+            .child(header)
             .child(
                 v_flex()
                     .relative()

@@ -229,7 +229,8 @@ fn micros(duration: i64) -> Duration {
 }
 
 pub fn timed_out(error: &str) -> bool {
-    ["context deadline exceeded", "i/o timeout"].iter().any(|timeout| error.ends_with(timeout))
+    let exchanges = error.trim_end_matches(')').split(" | ");
+    exchanges.into_iter().all(|exchange| ["context deadline exceeded", "i/o timeout"].iter().any(|timeout| exchange.ends_with(timeout)))
 }
 
 impl Entry {
@@ -254,12 +255,12 @@ impl Entry {
     pub fn outcome(&self) -> Outcome {
         if self.status == Some(Status::Rejected) {
             Outcome::Rejected
-        } else if timed_out(&self.error) {
-            Outcome::TimedOut
-        } else if !self.error.is_empty() {
-            Outcome::Failed
         } else if !matches!(self.rcode.as_str(), "" | "NOERROR") {
             Outcome::Rcode(self.rcode.clone())
+        } else if timed_out(&self.error) {
+            Outcome::TimedOut
+        } else if !self.error.is_empty() && !self.error.ends_with(": empty result") {
+            Outcome::Failed
         } else if self.answers.is_empty() {
             Outcome::NoRecords
         } else {
@@ -716,6 +717,12 @@ mod tests {
         assert_eq!(with(|e| (e.status, e.rcode) = ("rejected".into(), "REFUSED".into())).outcome(), Outcome::Rejected);
         assert_eq!(with(|e| (e.status, e.error) = ("error".into(), "context deadline exceeded".into())).outcome(), Outcome::TimedOut);
         assert_eq!(with(|e| (e.status, e.error) = ("error".into(), "connection refused".into())).outcome(), Outcome::Failed);
+        let lookup = |rcode: &str, error: &str| with(|e| (e.method, e.query_type, e.status, e.rcode, e.error) = ("lookup".into(), "A,AAAA".into(), "error".into(), rcode.into(), error.into())).outcome();
+        assert_eq!(lookup("NXDOMAIN", "lookup a.test: exchange4: NXDOMAIN"), Outcome::Rcode("NXDOMAIN".into()));
+        assert_eq!(lookup("", "lookup a.test: empty result"), Outcome::NoRecords);
+        assert_eq!(lookup("", "lookup a.test: exchange4: context deadline exceeded"), Outcome::TimedOut);
+        assert_eq!(lookup("", "lookup a.test: (exchange6: context deadline exceeded | exchange4: context deadline exceeded)"), Outcome::TimedOut);
+        assert_eq!(lookup("", "lookup a.test: (exchange6: context deadline exceeded | exchange4: connection refused)"), Outcome::Failed);
         let limited = with(|e| (e.rejected, e.answers) = (true, vec!["A 1.1.1.1".into()]));
         assert_eq!(limited.outcome(), Outcome::Answered);
     }
