@@ -83,7 +83,7 @@ pub fn url(ip: Ipv4Addr, port: u16) -> String {
 
 pub fn instructions(url: &str, key: &Key) -> String {
     format!(
-        "MonoBox 已开启 Agent 服务。\n\nBase URL: {url}{}\nAuthorization: Bearer {}\n\n请先携带上述认证信息读取 GET /agent.md，\n了解可用接口及操作规范，再执行我的任务。\n",
+        "MonoBox 已开启 Agent 服务。\n\nBase URL: {url}{}\nAuthorization: Bearer {}\n\n请先携带上述认证信息读取 GET /agent.md，\n了解可用接口，再执行我的任务。\n",
         api::PREFIX,
         key.expose(),
     )
