@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use app_state::core::{Core, Metrics, Snapshot};
+use app_state::core::dns::{self, Entry, Filter, Method, Older, Outcome, Period, Queries, QueryLog, Reading, Status, Storage};
+use app_state::core::{Core, Metrics, SessionId, Snapshot};
 use app_state::ErrorKind;
 use app_state::helper::Connection;
 use helper_api::proto::{self, ApiEndpoint, CoreState};
@@ -436,8 +437,19 @@ fn dns_server() -> (u16, Arc<AtomicUsize>) {
         while let Ok((_, from)) = socket.recv_from(&mut buf) {
             counted.fetch_add(1, Ordering::SeqCst);
             let name = 12 + buf[12..].iter().position(|b| *b == 0).unwrap() + 1;
-            let mut reply = [&buf[..2], &[0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0], &buf[12..name + 4]].concat();
-            reply.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0x0e, 0x10, 0, 4, 127, 0, 0, 1]);
+            let (rcode, answers) = match &buf[13..13 + buf[12] as usize] {
+                b"silent" => continue,
+                b"missing" => (3, 0),
+                b"empty" => (0, 0),
+                b"alias" => (3, 1),
+                _ => (0, 1),
+            };
+            let mut reply = [&buf[..2], &[0x81, 0x80 | rcode, 0, 1, 0, answers, 0, 0, 0, 0], &buf[12..name + 4]].concat();
+            if rcode == 3 && answers > 0 {
+                reply.extend_from_slice(b"\xc0\x0c\0\x05\0\x01\0\0\0\x3c\0\x0e\x07missing\x04test\0");
+            } else if answers > 0 {
+                reply.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0x0e, 0x10, 0, 4, 127, 0, 0, 1]);
+            }
             let _ = socket.send_to(&reply, from);
         }
     });
@@ -520,4 +532,191 @@ async fn a_real_core_closes_connections_and_clears_its_logs_and_dns_cache() {
             assert_eq!(queries.load(Ordering::SeqCst), expected);
         }
     }
+}
+
+struct Resolver {
+    core: Core,
+    session: Option<SessionId>,
+    connection: watch::Sender<Connection>,
+    mixed_port: u16,
+    _running: Running,
+}
+
+impl Resolver {
+    async fn start(binary: &PathBuf, dns_port: u16, log: serde_json::Value) -> Self {
+        let (api_port, mixed_port) = (free_port(), free_port());
+        let running = run_core(binary, json!({
+            "log": {"level": "info"},
+            "experimental": {"dns_query_log": log},
+            "dns": {
+                "servers": [
+                    {"type": "udp", "tag": "main", "server": "127.0.0.1", "server_port": dns_port},
+                    {"type": "udp", "tag": "other", "server": "127.0.0.1", "server_port": dns_port},
+                    {"type": "fakeip", "tag": "fake", "inet4_range": "198.18.0.0/15"}
+                ],
+                "rules": [
+                    {"domain": "blocked.test", "action": "reject"},
+                    {"domain": "dropped.test", "action": "reject", "method": "drop"},
+                    {"domain": "fake.test", "query_type": "A", "action": "route", "server": "fake"},
+                    {"domain": "other.test", "action": "route", "server": "other"},
+                    {"domain_suffix": "many.test", "action": "predefined", "rcode": "NXDOMAIN"}
+                ],
+                "final": "main"
+            },
+            "inbounds": [{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": mixed_port}],
+            "outbounds": [{"type": "direct", "tag": "direct"}],
+            "route": {"default_domain_resolver": "main"},
+            "services": [{"type": "api", "tag": "api", "listen": "127.0.0.1", "listen_port": api_port, "secret": "s3cret"}]
+        }));
+        let (connection, receiver) = watch::channel(connected(CoreState::Running, 1, Some((api_port, "s3cret"))));
+        let core = Core::spawn(&tokio::runtime::Handle::current(), receiver);
+        let session = wait(&mut core.snapshot(), "the DNS query capability", |s| s.supports(dns::QUERY)).await.session;
+        Self { core, session, connection, mixed_port, _running: running }
+    }
+
+    fn read(&self, filter: Filter, period: Period) -> Reading {
+        self.core.dns_query_log(self.session, filter, period)
+    }
+
+    async fn ask(&self, domain: &str, types: &[&str]) -> Queries {
+        let live = self.core.query_dns(self.session, domain.into(), types.iter().map(|t| t.to_string()).collect());
+        wait_for(&mut live.subscribe(), domain, |q| (!q.running).then(|| q.clone())).await
+    }
+
+    async fn answer(&self, domain: &str) -> Entry {
+        self.ask(domain, &["A"]).await.replies.remove(0).result.unwrap().unwrap()
+    }
+}
+
+async fn log_where(reading: &Reading, what: &str, reached: impl Fn(&QueryLog) -> bool) -> QueryLog {
+    wait_for(&mut reading.subscribe(), what, |log| reached(log).then(|| log.clone())).await
+}
+
+fn domains(log: &QueryLog) -> Vec<&str> {
+    log.entries.iter().map(|e| e.domain.as_str()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_real_core_answers_dns_queries_with_its_query_log_off() {
+    let Some(binary) = binary() else {
+        return;
+    };
+    let resolver = Resolver::start(&binary, dns_server().0, json!({"enabled": false})).await;
+    let entry = resolver.answer("a.test").await;
+    assert_eq!((entry.outcome(), entry.answers[0].value.as_str(), entry.ttl), (Outcome::Answered, "127.0.0.1", 3600));
+    let reading = resolver.read(Filter::default(), Period::Live);
+    let log = log_where(&reading, "the state of the log", |log| log.storage.is_some()).await;
+    assert_eq!((log.storage, log.loaded, log.error), (Some(Storage::Disabled), false, None));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_real_core_reports_each_kind_of_dns_answer_once() {
+    let Some(binary) = binary() else {
+        return;
+    };
+    let resolver = Resolver::start(&binary, dns_server().0, json!({"enabled": true, "memory_only": true})).await;
+    let reading = resolver.read(Filter::default(), Period::Live);
+    let log = log_where(&reading, "an empty log", |log| log.loaded).await;
+    assert_eq!((log.storage, log.entries.len(), log.older), (Some(Storage::Memory), 0, Older::End));
+
+    let before = app_state::format::now_ms();
+    let first = resolver.answer("a.test").await;
+    assert_eq!((first.status, first.servers(), first.method, first.query_type.as_str()), (Some(Status::Upstream), vec!["main"], Some(Method::Exchange), "A"));
+    assert!((before..=app_state::format::now_ms()).contains(&first.time), "{first:#?}");
+    assert!(first.duration > Duration::ZERO && first.duration < Duration::from_secs(5), "{first:#?}");
+    let cached = resolver.answer("a.test").await;
+    assert_eq!((cached.cached(), cached.upstreams.len(), &cached.answers), (true, 0, &first.answers));
+    let missing = resolver.answer("missing.test").await;
+    assert_eq!((missing.outcome(), missing.status), (Outcome::Rcode("NXDOMAIN".into()), Some(Status::Upstream)));
+    let dangling = resolver.answer("alias.test").await;
+    assert_eq!((dangling.outcome(), dangling.answers[0].value.as_str(), dangling.upstreams[0].rcode.as_str()), (Outcome::Rcode("NXDOMAIN".into()), "missing.test.", "NXDOMAIN"));
+    assert_eq!(resolver.answer("empty.test").await.outcome(), Outcome::NoRecords);
+    let blocked = resolver.answer("blocked.test").await;
+    assert_eq!((blocked.outcome(), blocked.rules.len(), blocked.upstreams.len()), (Outcome::Rejected, 1, 0));
+    assert_eq!(resolver.answer("dropped.test").await.outcome(), Outcome::Rejected);
+    let fake = resolver.answer("fake.test").await;
+    assert_eq!((fake.status, fake.servers()), (Some(Status::FakeIp), vec!["fake"]));
+    assert_eq!(resolver.answer("other.test").await.servers(), ["other"]);
+    let silent = resolver.answer("silent.test").await;
+    assert_eq!((silent.outcome(), silent.status, silent.rcode.as_str()), (Outcome::TimedOut, Some(Status::Error), ""));
+
+    let types = resolver.ask("a.test", &["A", "AAAA", "A,AAAA"]).await;
+    assert!(types.replies[..2].iter().all(|r| r.result.as_ref().unwrap().as_ref().unwrap().query_type == r.query_type), "{types:#?}");
+    let refused = types.replies[2].result.clone().unwrap().unwrap_err();
+    assert_eq!((refused.kind(), types.error), (&ErrorKind::CoreStatus(Code::InvalidArgument), None));
+
+    tunnel(resolver.mixed_port, &format!("echo.test:{}", echo_server()));
+    let log = log_where(&reading, "every query", |log| log.entries.len() >= 13).await;
+    let mut ids: Vec<u64> = log.entries.iter().map(|e| e.id).collect();
+    assert!(ids.is_sorted_by(|a, b| a > b), "{ids:?}");
+    ids.retain(|id| [&first, &cached, &silent].iter().any(|e| e.id == *id));
+    assert_eq!(ids, [silent.id, cached.id, first.id]);
+    let lookup = log.entries.iter().find(|e| e.method == Some(Method::Lookup)).unwrap();
+    assert_eq!((lookup.domain.as_str(), lookup.answers[0].value.as_str(), lookup.answers[0].kind.as_deref(), lookup.ttl), ("echo.test", "127.0.0.1", None, 0));
+    assert!(lookup.query_types().iter().all(|t| matches!(t.as_str(), "A" | "AAAA")), "{lookup:#?}");
+
+    let filter = Filter { search: "TEST".into(), status: Some(Status::Upstream), server: "other".into(), ..Default::default() };
+    let filtered = resolver.read(filter, Period::Past { since: before, until: app_state::format::now_ms() });
+    assert_eq!(domains(&log_where(&filtered, "one server", |log| log.loaded).await), ["other.test"]);
+    let future = resolver.read(Filter::default(), Period::Past { since: before + 3_600_000, until: before + 7_200_000 });
+    assert!(log_where(&future, "a later period", |log| log.loaded).await.entries.is_empty());
+
+    resolver.connection.send_replace(connected(CoreState::Stopped, 1, None));
+    wait(&mut resolver.core.snapshot(), "the end", |s| s.session.is_none()).await;
+    assert_eq!(reading.get().error, None);
+    let late = resolver.ask("a.test", &["A"]).await;
+    assert_eq!((late.error, late.replies[0].result.is_none()), (None, true));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_real_core_pages_past_the_entries_kept_while_following_and_keeps_history_over_a_restart() {
+    let Some(binary) = binary() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (dns_port, _) = dns_server();
+    let log_dir = dir.path().join("dns-log");
+    let persistent = json!({"enabled": true, "path": log_dir, "flush_interval": "1s"});
+    let resolver = Resolver::start(&binary, dns_port, persistent.clone()).await;
+    resolver.answer("first.test").await;
+    let reading = resolver.read(Filter::default(), Period::Live);
+    let log = log_where(&reading, "the first entry", |log| log.loaded && !log.entries.is_empty()).await;
+    assert_eq!((log.storage, log.older), (Some(Storage::Persistent), Older::End));
+
+    for n in 0..1100 {
+        resolver.answer(&format!("n{n}.many.test")).await;
+    }
+    let last = resolver.answer("last.test").await;
+    let log = log_where(&reading, "the last entry", |log| log.entries.first().is_some_and(|e| e.id == last.id)).await;
+    assert_eq!((log.entries.len(), &log.older), (1000, &Older::More));
+    reading.hold();
+    let after = resolver.answer("after.test").await;
+    reading.load_older();
+    let whole = log_where(&reading, "everything older", |log| log.older == Older::End).await;
+    let ids: Vec<u64> = whole.entries.iter().map(|e| e.id).filter(|id| *id <= last.id).collect();
+    assert_eq!(ids, (1..=last.id).rev().collect::<Vec<_>>());
+    assert_eq!((last.id, whole.entries.last().unwrap().domain.as_str()), (1102, "first.test"));
+
+    let written = || std::fs::read_dir(&log_dir).unwrap().flatten().any(|file| std::fs::read(file.path()).unwrap().windows(10).any(|text| text == b"after.test"));
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !written() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(resolver);
+    let resolver = Resolver::start(&binary, dns_port, persistent).await;
+    let reading = resolver.read(Filter { search: "after".into(), ..Default::default() }, Period::Live);
+    let log = log_where(&reading, "the history of the earlier process", |log| log.loaded).await;
+    assert_eq!((domains(&log), log.entries[0].id), (vec!["after.test"], after.id));
+
+    resolver.core.clear_dns_query_log(resolver.session).await.unwrap();
+    let reading = resolver.read(Filter::default(), Period::Live);
+    let log = log_where(&reading, "a cleared log", |log| log.loaded).await;
+    assert_eq!((log.entries.len(), log.older), (0, Older::End));
+    let next = resolver.answer("next.test").await;
+    let log = log_where(&reading, "an entry after clearing", |log| !log.entries.is_empty()).await;
+    assert_eq!(domains(&log), ["next.test"]);
+    assert!(next.id > after.id);
 }

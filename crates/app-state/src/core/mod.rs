@@ -1,5 +1,6 @@
 pub mod connections;
 mod delays;
+pub mod dns;
 pub mod groups;
 pub mod logs;
 mod providers;
@@ -39,7 +40,7 @@ pub struct SessionId {
 }
 
 impl SessionId {
-    pub(crate) fn new(number: u64, invocation_id: u64) -> Self {
+    pub fn new(number: u64, invocation_id: u64) -> Self {
         Self { number, invocation_id }
     }
 
@@ -154,6 +155,7 @@ pub struct Snapshot {
     pub modes: Option<Modes>,
     pub testing: BTreeMap<String, u64>,
     pub started_at: Option<i64>,
+    pub capabilities: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -172,6 +174,10 @@ impl Snapshot {
         self.outbounds.iter().filter(|i| {
             !groups::builtin_kind(&i.kind) && !excluded.contains(i.tag.as_str())
         }).collect()
+    }
+
+    pub fn supports(&self, capability: &str) -> bool {
+        self.capabilities.contains(capability)
     }
 
     pub fn is_group_testing(&self, tag: &str) -> bool {
@@ -932,7 +938,7 @@ async fn run_session(target: Target, id: SessionId, shared: Arc<Shared>) {
         resubscribe("connections", || connections(client.clone(), &shared)),
         resubscribe("log", || log(client.clone(), &shared)),
         resubscribe("tailscale", || tailscale_status(client.clone(), &shared, id)),
-        force_relay(extended.clone(), &shared),
+        extensions(extended.clone(), &shared),
     );
 }
 
@@ -1071,29 +1077,26 @@ async fn tailscale_status(mut client: core_client::Client, shared: &Shared, id: 
     Ok(())
 }
 
-async fn force_relay(mut client: core_client::ExtendedClient, shared: &Shared) {
-    let offered = match client.get_capabilities(()).await {
-        Ok(capabilities) => capabilities.into_inner().capabilities.iter().any(|c| c.name == FORCE_RELAY),
-        Err(status) => {
-            tracing::warn!(code = ?status.code(), message = status.message(), "capabilities");
-            false
-        }
-    };
-    if !offered {
-        return;
+async fn extensions(client: core_client::ExtendedClient, shared: &Shared) {
+    resubscribe("capabilities", || capabilities(client.clone(), shared)).await;
+    if shared.snapshot.borrow().supports(FORCE_RELAY) {
+        resubscribe("force relay", || force_relay(client.clone(), shared)).await;
     }
-    resubscribe("force relay", || {
-        let mut client = client.clone();
-        async move {
-            let mut stream = client.subscribe_tailscale_force_relay_status(()).await?.into_inner();
-            while let Some(status) = stream.next().await {
-                let enabled = Some(status?.enabled);
-                shared.tailscale.send_if_modified(|t| std::mem::replace(&mut t.force_relay, enabled) != enabled);
-            }
-            Ok(())
-        }
-    })
-    .await;
+}
+
+async fn capabilities(mut client: core_client::ExtendedClient, shared: &Shared) -> Result<(), tonic::Status> {
+    let capabilities = client.get_capabilities(()).await?.into_inner().capabilities;
+    shared.set(|s| &mut s.capabilities, capabilities.into_iter().map(|c| c.name).collect());
+    Ok(())
+}
+
+async fn force_relay(mut client: core_client::ExtendedClient, shared: &Shared) -> Result<(), tonic::Status> {
+    let mut stream = client.subscribe_tailscale_force_relay_status(()).await?.into_inner();
+    while let Some(status) = stream.next().await {
+        let enabled = Some(status?.enabled);
+        shared.tailscale.send_if_modified(|t| std::mem::replace(&mut t.force_relay, enabled) != enabled);
+    }
+    Ok(())
 }
 
 async fn log(mut client: core_client::Client, shared: &Shared) -> Result<(), tonic::Status> {

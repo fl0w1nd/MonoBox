@@ -4,7 +4,7 @@ use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
-    Anchor, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
+    Anchor, AnyElement, App, AppContext, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 
@@ -19,14 +19,33 @@ use crate::model::Model;
 const SYSTEM_DNS: &str = "系统 DNS";
 const PRESETS_INSET: f32 = 10.;
 
-fn text_or(input: &Entity<InputState>, default: &str, cx: &gpui_kit::App) -> String {
+fn text_or(input: &Entity<InputState>, default: &str, cx: &App) -> String {
     let text = input.read(cx).value();
     let text = text.trim();
     if text.is_empty() { default.to_owned() } else { text.to_owned() }
 }
 
-fn field(value: &'static str, window: &mut Window, cx: &mut gpui_kit::App) -> Entity<InputState> {
+fn field(value: &'static str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
     cx.new(|cx| InputState::new(window, cx).placeholder(value).default_value(value))
+}
+
+pub(super) fn preset_trigger(id: impl Into<ElementId>, name: impl Into<SharedString>, open: bool, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    h_flex()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(name)
+        .size(px(22.))
+        .justify_center()
+        .rounded(px(6.))
+        .text_color(theme.muted_foreground)
+        .pressable(theme)
+        .cursor_pointer()
+        .when(open, |el| el.bg(control_hover(theme)))
+        .hover(|s| s.bg(control_hover(theme)))
+        .child(Icon::new(AppIcon::CaretUpDown).size(px(13.)))
+        .into_any_element()
 }
 
 pub struct LookupView {
@@ -66,24 +85,7 @@ impl LookupView {
         });
         Picker::new(
             "lookup-servers",
-            |open, cx| {
-                let theme = cx.theme();
-                h_flex()
-                    .id("lookup-servers-trigger")
-                    .test_support()
-                    .role(Role::Button)
-                    .aria_label("选择 DNS 服务器")
-                    .size(px(22.))
-                    .justify_center()
-                    .rounded(px(6.))
-                    .text_color(theme.muted_foreground)
-                    .pressable(theme)
-                    .cursor_pointer()
-                    .when(open, |el| el.bg(control_hover(theme)))
-                    .hover(|s| s.bg(control_hover(theme)))
-                    .child(Icon::new(AppIcon::CaretUpDown).size(px(13.)))
-                    .into_any_element()
-            },
+            |open, cx| preset_trigger("lookup-servers-trigger", "选择 DNS 服务器", open, cx),
             move |value: &SharedString, window, cx| server.update(cx, |server, cx| server.set_value(value.clone(), window, cx)),
         )
         .anchor(Anchor::TopRight)

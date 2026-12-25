@@ -137,6 +137,64 @@ fn logs() -> Vec<core::log::Message> {
         .collect()
 }
 
+fn dns_queries() -> Vec<core::DnsQueryLogEntry> {
+    let upstream = |server: &str, kind: &str, address: &str, duration, rcode: &str, answers: &[&str]| core::DnsQueryLogUpstream {
+        server: server.into(),
+        r#type: kind.into(),
+        address: address.into(),
+        query_type: "A".into(),
+        duration,
+        rcode: rcode.into(),
+        answers: answers.iter().map(|a| a.to_string()).collect(),
+        ..Default::default()
+    };
+    let rule = |index, rule: &str, action: &str| core::DnsQueryLogRule { index, rule: rule.into(), action: action.into(), ..Default::default() };
+    let local = |rcode: &str, answers: &[&str]| upstream("local-dns", "udp", "udp://223.5.5.5", 8_420, rcode, answers);
+    let base = || core::DnsQueryLogEntry {
+        duration: 8_600,
+        method: "exchange".into(),
+        query_type: "A".into(),
+        inbound: "tun-in".into(),
+        inbound_type: "tun".into(),
+        process: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into(),
+        status: "upstream".into(),
+        rcode: "NOERROR".into(),
+        ttl: 300,
+        ..Default::default()
+    };
+    let kinds = [
+        core::DnsQueryLogEntry { domain: "api.github.com".into(), answers: vec!["A 20.205.243.168".into()], upstreams: vec![local("NOERROR", &["A 20.205.243.168"])], rules: vec![rule(3, "rule_set=geosite-geolocation-!cn", "route(remote-dns)")], ..base() },
+        core::DnsQueryLogEntry {
+            domain: "a-very-long-subdomain-name.assets.cdn.example-enterprise-storage.com".into(), query_type: "AAAA".into(), duration: 128_400,
+            answers: ["CNAME assets.cdn.example-enterprise-storage.com.edgekey.net.", "CNAME e1234.dscb.akamaiedge.net.", "AAAA 2600:1417:4400:1a2::1b9f", "AAAA 2600:1417:4400:19c::1b9f", "AAAA 2600:1417:4400:1a5::1b9f"].map(String::from).into(),
+            upstreams: vec![
+                core::DnsQueryLogUpstream { rejected: true, ..local("NOERROR", &["AAAA 240e:97c:2f:3000::4c"]) },
+                core::DnsQueryLogUpstream { server: "remote-dns".into(), r#type: "https".into(), address: "https://dns.google/dns-query".into(), detour: "节点选择".into(), duration: 119_000, ..local("NOERROR", &["AAAA 2600:1417:4400:1a2::1b9f", "AAAA 2600:1417:4400:19c::1b9f"]) },
+            ],
+            rules: vec![rule(1, "rule_set=[geosite-cn geosite-apple-cn] query_type=[A AAAA]", "route(local-dns)"), rule(3, "rule_set=geosite-geolocation-!cn", "route(remote-dns)")],
+            ..base()
+        },
+        core::DnsQueryLogEntry { domain: "gateway.icloud.com".into(), status: "cached".into(), duration: 40, answers: vec!["A 17.248.216.66".into(), "A 17.248.216.71".into()], process: "/usr/libexec/apsd".into(), ..base() },
+        core::DnsQueryLogEntry { domain: "no-such-host.example.com".into(), rcode: "NXDOMAIN".into(), ttl: 0, upstreams: vec![local("NXDOMAIN", &[])], ..base() },
+        core::DnsQueryLogEntry {
+            domain: "registry.npmjs.org".into(), status: "error".into(), rcode: String::new(), ttl: 0, duration: 10_000_812, error: "context deadline exceeded".into(),
+            upstreams: vec![core::DnsQueryLogUpstream { duration: 10_000_600, error: "context deadline exceeded".into(), ..local("", &[]) }], ..base()
+        },
+        core::DnsQueryLogEntry { domain: "ads.doubleclick.net".into(), status: "rejected".into(), rcode: "REFUSED".into(), ttl: 0, duration: 90, rules: vec![rule(0, "rule_set=geosite-category-ads-all", "reject")], ..base() },
+        core::DnsQueryLogEntry { domain: "cloudflare.com".into(), query_type: "HTTPS".into(), status: "optimistic".into(), duration: 60, answers: vec!["HTTPS 1 . alpn=\"h3,h2\" ipv4hint=\"104.16.132.229,104.16.133.229\" ipv6hint=\"2606:4700::6810:84e5,2606:4700::6810:85e5\"".into()], ..base() },
+        core::DnsQueryLogEntry { domain: "proxy.example.net".into(), query_type: "A,AAAA".into(), method: "lookup".into(), process: String::new(), inbound: String::new(), inbound_type: String::new(), outbound: "香港 IEPL 专线 HKG-A01".into(), destination: "proxy.example.net:443".into(), ttl: 0, answers: vec!["203.0.113.9".into()], ..base() },
+        core::DnsQueryLogEntry { domain: "www.netflix.com".into(), status: "fakeip".into(), answers: vec!["A 198.18.0.27".into()], ttl: 600, duration: 210, upstreams: vec![core::DnsQueryLogUpstream { server: "fakeip".into(), r#type: "fakeip".into(), query_type: "A".into(), rcode: "NOERROR".into(), answers: vec!["A 198.18.0.27".into()], ..Default::default() }], ..base() },
+        core::DnsQueryLogEntry { domain: "ipv4only.arpa".into(), query_type: "AAAA".into(), ttl: 0, upstreams: vec![local("NOERROR", &[])], ..base() },
+    ];
+    (0..60)
+        .map(|i| {
+            let entry = kinds[i as usize % kinds.len()].clone();
+            let source = if entry.method == "lookup" { String::new() } else { format!("172.19.0.1:{}", 51_000 + i) };
+            core::DnsQueryLogEntry { id: 60 - i, time: NOW - i as i64 * 41 * 60_000, source, ..entry }
+        })
+        .collect()
+}
+
 fn sample(up: i64, down: i64) -> core::Status {
     core::Status { memory: 58_720_256, connections_in: 24, traffic_available: true, uplink: up, downlink: down, uplink_total: 734_003_200, downlink_total: 12_884_901_888, ..Default::default() }
 }
@@ -273,6 +331,7 @@ fn running_core() -> CoreState {
         connections: (0..24).map(connection).collect(),
         logs: logs(),
         endpoints: vec![endpoint()],
+        dns_queries: dns_queries(),
     }
 }
 

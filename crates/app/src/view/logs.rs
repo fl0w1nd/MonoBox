@@ -2,11 +2,10 @@ use std::collections::VecDeque;
 use std::ops::{Range, RangeInclusive};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use app_state::core::{Logs, SessionId};
 use app_state::core::logs::{Level, Line, Query, overlap, plain};
-use app_state::format;
+use app_state::format::{self, grouped};
 use app_state::startup::StartupLog;
 use gpui_kit::base::ScrollBounce;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -16,30 +15,29 @@ use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Theme, h_f
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnimationExt, AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FollowMode, FontWeight, HighlightStyle,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FollowMode, FontWeight, HighlightStyle,
     Hsla, InteractiveElement, IntoElement, KeyBinding, ListAlignment, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement, Render, Rgba, Role, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, StyledText, Subscription, Task,
+    ParentElement, Render, Rgba, Role, SharedString, StatefulInteractiveElement, Styled, StyledText, Subscription, Task,
     WeakEntity, Window, div, list, px,
 };
 use tokio::sync::watch;
 
+use super::FocusSearch;
 use super::picker::{Picker, PickerItem};
 use super::widgets::{Pressable as _, RaisedButton as _};
 use super::widgets;
 use crate::assets::AppIcon;
 use crate::model::Model;
 
-gpui_kit::actions!(logs, [CopySelection, SelectAll, Deselect, FocusSearch]);
+gpui_kit::actions!(logs, [CopySelection, SelectAll, Deselect]);
 
 const LIST_CONTEXT: &str = "LogList";
-const PAGE_CONTEXT: &str = "Logs";
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(super::secondary!("c"), CopySelection, Some(LIST_CONTEXT)),
         KeyBinding::new(super::secondary!("a"), SelectAll, Some(LIST_CONTEXT)),
         KeyBinding::new("escape", Deselect, Some(LIST_CONTEXT)),
-        KeyBinding::new(super::secondary!("f"), FocusSearch, Some(PAGE_CONTEXT)),
     ]);
 }
 
@@ -58,7 +56,6 @@ const ROW_PADDING: f32 = 1.;
 const ROW_HEIGHT: f32 = LINE_HEIGHT + 2. * ROW_PADDING;
 const TIME_WIDTH: f32 = 60.;
 const LEVEL_WIDTH: f32 = 40.;
-const REDRAW_EVERY: Duration = Duration::from_millis(33);
 
 pub(super) struct Carry {
     level: Option<Level>,
@@ -110,9 +107,9 @@ impl LogsView {
         });
 
         let logs = model.read(cx).logs.clone();
-        let watch = redraw_on_change(logs.clone(), cx);
+        let watch = super::on_change(logs.clone(), cx, |_, _| {});
         let startup_log = model.read(cx).startup.clone();
-        let startup_watch = redraw_on_change(startup_log.clone(), cx);
+        let startup_watch = super::on_change(startup_log.clone(), cx, |_, _| {});
 
         let list = ListState::new(0, ListAlignment::Top, px(240.));
         list.set_follow_mode(FollowMode::Tail);
@@ -525,7 +522,7 @@ impl LogsView {
             }));
         let copy_scope: SharedString = match selected {
             0 => "复制显示的全部行".into(),
-            selected => format!("复制选中的 {} 行", count(selected)).into(),
+            selected => format!("复制选中的 {} 行", grouped(selected)).into(),
         };
         let copy = widgets::quiet_button("log-copy", cx)
             .accessibility_label(copy_scope.clone())
@@ -565,7 +562,7 @@ impl LogsView {
         let following = self.list.is_following_tail();
         let state = running.then(|| {
             let (dot, text) = if self.paused {
-                let text = if self.held > 0 { format!("已暂停 · 新增 {} 行", count(self.held as usize)) } else { "已暂停".into() };
+                let text = if self.held > 0 { format!("已暂停 · 新增 {} 行", grouped(self.held as usize)) } else { "已暂停".into() };
                 (widgets::dot(theme.warning), text)
             } else if following {
                 (widgets::halo_dot(theme.success), "实时".to_owned())
@@ -578,9 +575,9 @@ impl LogsView {
                 .child(div().text_color(theme.foreground).child(text))
         });
         let total = self.startup.len().saturating_sub(self.startup_repeated) + self.source.len();
-        let mut counts = if self.rows.len() == total { format!("{} 行", count(total)) } else { format!("显示 {} / {} 行", count(self.rows.len()), count(total)) };
+        let mut counts = if self.rows.len() == total { format!("{} 行", grouped(total)) } else { format!("显示 {} / {} 行", grouped(self.rows.len()), grouped(total)) };
         if selected > 0 {
-            counts.push_str(&format!(" · 已选 {} 行", count(selected)));
+            counts.push_str(&format!(" · 已选 {} 行", grouped(selected)));
         }
 
         let (warnings, errors) = self.startup.iter().chain(&self.source).fold((0, 0), |(w, e), l| match l.level {
@@ -590,7 +587,7 @@ impl LogsView {
         });
         let chip = |id: &'static str, icon: AppIcon, n: usize, level: Level, color: Hsla, cx: &mut Context<Self>| {
             let active = self.level == Some(level);
-            let label = format!("{} {}", if level == Level::Warn { "警告" } else { "错误" }, count(n));
+            let label = format!("{} {}", if level == Level::Warn { "警告" } else { "错误" }, grouped(n));
             h_flex()
                 .id(id)
                 .test_support()
@@ -664,7 +661,7 @@ impl LogsView {
                 let mut menu = menu.action_context(focus.clone());
                 if selected > 0 {
                     menu = menu.menu_with_icon(
-                        if selected == 1 { "复制".into() } else { format!("复制 {} 行", count(selected)) },
+                        if selected == 1 { "复制".into() } else { format!("复制 {} 行", grouped(selected)) },
                         AppIcon::Copy,
                         Box::new(CopySelection),
                     );
@@ -683,33 +680,8 @@ impl LogsView {
             });
 
         let away = !self.list.is_following_tail() && self.list.max_offset_for_scrollbar().y > px(0.);
-        let label = if self.unseen > 0 { format!("{} 条新日志", count(self.unseen)) } else { "回到最新".into() };
-        let jump = h_flex()
-            .id("log-jump")
-            .test_support()
-            .role(Role::Button)
-            .aria_label(SharedString::from(label.clone()))
-            .h(px(30.))
-            .px_3p5()
-            .gap_1p5()
-            .rounded_full()
-            .bg(theme.popover)
-            .shadow(widgets::popover_shadow(theme))
-            .font_family(theme.font_family.clone())
-            .text_size(px(12.))
-            .font_weight(FontWeight::MEDIUM)
-            .when(away, |el| {
-                el.pressable(theme)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(widgets::menu_row_hover(theme)))
-                    .on_click(cx.listener(|this, _, _, cx| this.jump_to_latest(cx)))
-            })
-            .child(div().text_color(widgets::accent_ink(theme)).child(Icon::new(AppIcon::ArrowDown).size(px(13.))))
-            .child(label)
-            .with_spring("log-jump", SpringAnimation::new(widgets::ui_spring()).to(if away { 1.0_f32 } else { 0. }), |el, v| {
-                let v = v.clamp(0., 1.);
-                el.opacity(v).top(px(6. * (1. - v))).when(v <= 0.01, |el| el.invisible())
-            });
+        let label = if self.unseen > 0 { format!("{} 条新日志", grouped(self.unseen)) } else { "回到最新".into() };
+        let jump = widgets::floating_button("log-jump", label, AppIcon::ArrowDown, away, theme, cx.listener(|this, _, _, cx| this.jump_to_latest(cx)));
 
         div()
             .id("log-list")
@@ -741,17 +713,6 @@ impl LogsView {
             .child(div().absolute().left_0().right_0().bottom_3().flex().justify_center().child(jump))
             .into_any_element()
     }
-}
-
-fn redraw_on_change<T: Send + Sync + 'static>(mut changes: watch::Receiver<T>, cx: &mut Context<LogsView>) -> Task<()> {
-    cx.spawn(async move |this, cx| {
-        while changes.changed().await.is_ok() {
-            if this.update(cx, |_, cx| cx.notify()).is_err() {
-                return;
-            }
-            cx.background_executor().timer(REDRAW_EVERY).await;
-        }
-    })
 }
 
 fn time(line: &Line, spawn_time_ms: Option<i64>) -> String {
@@ -954,18 +915,6 @@ fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
     Rgba { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: 1. }.into()
 }
 
-fn count(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
-
 impl Focusable for LogsView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -998,7 +947,7 @@ impl Render for LogsView {
 
         let selected = self.selected_rows().len();
         v_flex()
-            .key_context(PAGE_CONTEXT)
+            .key_context(super::SEARCHABLE)
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 let focus = this.search.read(cx).focus_handle(cx);
                 window.focus(&focus, cx);

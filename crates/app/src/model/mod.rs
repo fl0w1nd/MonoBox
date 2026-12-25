@@ -26,6 +26,7 @@ use tokio::sync::watch;
 mod agent;
 mod backup;
 mod diagnostics;
+mod dns;
 mod helper;
 mod preview;
 mod profiles;

@@ -32,6 +32,7 @@ pub struct CoreState {
     pub connections: Vec<core::Connection>,
     pub logs: Vec<core::log::Message>,
     pub endpoints: Vec<core::TailscaleEndpointStatus>,
+    pub dns_queries: Vec<core::DnsQueryLogEntry>,
 }
 
 struct FakeHelper(HelperState);
@@ -150,6 +151,26 @@ impl StartedService for FakeCore {
 impl ExtendedService for FakeCore {
     async fn subscribe_outbound_providers(&self, _: Request<()>) -> Reply<BoxStream<core::OutboundProviderStatusUpdate>> {
         hold([core::OutboundProviderStatusUpdate { providers: self.0.providers.clone() }])
+    }
+
+    async fn get_capabilities(&self, _: Request<()>) -> Reply<core::ExtensionCapabilities> {
+        Ok(Response::new(core::ExtensionCapabilities { capabilities: vec![core::ExtensionCapability { name: "dns_query".into(), version: 1 }] }))
+    }
+
+    async fn get_dns_query_log_status(&self, _: Request<()>) -> Reply<core::DnsQueryLogStatus> {
+        Ok(Response::new(core::DnsQueryLogStatus { enabled: true, persistent: true, ..Default::default() }))
+    }
+
+    async fn query_dns_query_log(&self, _: Request<core::DnsQueryLogRequest>) -> Reply<core::DnsQueryLogPage> {
+        Ok(Response::new(core::DnsQueryLogPage { entries: self.0.dns_queries.clone(), next: 0 }))
+    }
+
+    async fn subscribe_dns_query_log(&self, _: Request<core::DnsQueryLogRequest>) -> Reply<BoxStream<core::DnsQueryLogEntry>> {
+        hold([])
+    }
+
+    async fn query_dns(&self, _: Request<core::DnsQueryRequest>) -> Reply<core::DnsQueryLogEntry> {
+        Ok(Response::new(self.0.dns_queries[2].clone()))
     }
 }
 

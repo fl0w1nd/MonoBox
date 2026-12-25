@@ -260,15 +260,7 @@ impl ToolsView {
             .cursor_pointer()
             .hover(|s| s.bg(control_hover(theme)))
             .active(|s| s.bg(control_press(theme)))
-            .on_click(move |_, window, cx| {
-                match tool {
-                    Tool::Diagnostics => tools.read(cx).diagnostics.clone().update(cx, DiagnosticsView::refresh),
-                    Tool::Agent => tools.read(cx).agent.clone().update(cx, |agent, cx| agent.show_saved(window, cx)),
-                    _ => {}
-                }
-                let view = cx.new(|cx| ToolDrawer::new(tools.clone(), tool, cx));
-                drawer::open(tool.title(), view, window, cx);
-            })
+            .on_click(move |_, window, cx| open(&tools, tool, window, cx))
             .child(icon_well(tool.icon(), ENTRY_ICON, theme))
             .child(div().flex_1().min_w_0().text_size(px(14.)).font_weight(FontWeight::MEDIUM).truncate().child(tool.title()))
             .when(on, |el| el.child(tag("已开启", good_color(), theme)))
@@ -290,6 +282,20 @@ impl Render for ToolsView {
             .gap_0()
             .children(Tool::ALL.into_iter().enumerate().map(|(index, tool)| self.entry(tool, index, theme, cx)))
     }
+}
+
+fn open(tools: &Entity<ToolsView>, tool: Tool, window: &mut Window, cx: &mut App) {
+    match tool {
+        Tool::Diagnostics => tools.read(cx).diagnostics.clone().update(cx, DiagnosticsView::refresh),
+        Tool::Agent => tools.read(cx).agent.clone().update(cx, |agent, cx| agent.show_saved(window, cx)),
+        Tool::Lookup | Tool::Ping | Tool::Quality | Tool::Stun => {}
+    }
+    let view = cx.new(|cx| ToolDrawer::new(tools.clone(), tool, cx));
+    drawer::open(tool.title(), view, window, cx);
+}
+
+pub(super) fn open_dns_lookup(tools: &Entity<ToolsView>, window: &mut Window, cx: &mut App) {
+    open(tools, Tool::Lookup, window, cx);
 }
 
 struct ToolDrawer {

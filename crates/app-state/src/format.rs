@@ -63,6 +63,29 @@ pub fn bitrate(bits_per_second: u64) -> (String, &'static str) {
     (format!("{value:.decimals$}"), UNITS[unit])
 }
 
+pub fn short_duration(duration: std::time::Duration) -> String {
+    let ms = duration.as_secs_f64() * 1000.;
+    match ms {
+        0.0..0.005 => "<0.01 ms".into(),
+        0.005..1. => format!("{ms:.2} ms"),
+        1.0..10. => format!("{ms:.1} ms"),
+        10.0..999.5 => format!("{ms:.0} ms"),
+        _ => format!("{:.1} s", ms / 1000.),
+    }
+}
+
+pub fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 pub fn clock(unix_ms: i64) -> String {
     local(unix_ms, "%H:%M:%S")
 }
@@ -77,6 +100,20 @@ pub fn file_stamp(unix_ms: i64) -> String {
 
 pub fn date_time(unix_ms: i64) -> String {
     local(unix_ms, "%Y-%m-%d %H:%M")
+}
+
+pub fn day_clock(now_ms: i64, unix_ms: i64) -> String {
+    local(unix_ms, if date(now_ms) == date(unix_ms) { "%H:%M:%S" } else { day_pattern(now_ms, unix_ms, "%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S") })
+}
+
+pub fn period(now_ms: i64, since_ms: i64, until_ms: i64) -> String {
+    let start = local(since_ms, day_pattern(now_ms, since_ms, "%m-%d %H:%M", "%Y-%m-%d %H:%M"));
+    let end = if date(since_ms) == date(until_ms) { hour_minute(until_ms) } else { local(until_ms, day_pattern(now_ms, until_ms, "%m-%d %H:%M", "%Y-%m-%d %H:%M")) };
+    format!("{start} – {end}")
+}
+
+fn day_pattern(now_ms: i64, unix_ms: i64, this_year: &'static str, any_year: &'static str) -> &'static str {
+    if local(now_ms, "%Y") == local(unix_ms, "%Y") { this_year } else { any_year }
 }
 
 pub fn hour_minute(unix_ms: i64) -> String {
@@ -329,6 +366,30 @@ mod tests {
     #[test]
     fn delays_read_in_milliseconds() {
         assert_eq!(delay(42), "42 ms");
+    }
+
+    #[test]
+    fn short_durations_keep_two_or_three_digits() {
+        for (us, text) in [(0, "<0.01 ms"), (4, "<0.01 ms"), (5, "0.01 ms"), (40, "0.04 ms"), (340, "0.34 ms"), (1_000, "1.0 ms"), (9_940, "9.9 ms"), (9_999, "10.0 ms"), (23_400, "23 ms"), (999_400, "999 ms"), (999_600, "1.0 s"), (10_000_812, "10.0 s")] {
+            assert_eq!(short_duration(std::time::Duration::from_micros(us)), text);
+        }
+    }
+
+    #[test]
+    fn times_name_the_day_only_when_it_is_another() {
+        use chrono::{Local, TimeZone};
+        let at = |y, m, d, h, min| Local.with_ymd_and_hms(y, m, d, h, min, 5).unwrap().timestamp_millis();
+        let now = at(2026, 3, 2, 0, 1);
+        assert_eq!(day_clock(now, at(2026, 3, 2, 0, 0)), "00:00:05");
+        assert_eq!(day_clock(now, at(2026, 3, 1, 23, 59)), "03-01 23:59:05");
+        assert_eq!(day_clock(now, at(2025, 12, 31, 23, 59)), "2025-12-31 23:59:05");
+        assert_eq!(period(now, at(2026, 3, 1, 8, 0), at(2026, 3, 1, 9, 30)), "03-01 08:00 – 09:30");
+        assert_eq!(period(now, at(2025, 12, 31, 8, 0), at(2026, 1, 1, 9, 30)), "2025-12-31 08:00 – 01-01 09:30");
+    }
+
+    #[test]
+    fn large_counts_are_grouped() {
+        assert_eq!([0, 999, 1000, 1234567].map(grouped), ["0", "999", "1,000", "1,234,567"]);
     }
 
     #[test]

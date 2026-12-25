@@ -246,7 +246,7 @@ pub struct Row {
 }
 
 impl Row {
-    fn new(label: impl Into<String>, value: impl Into<String>, grade: Option<Grade>) -> Self {
+    pub fn new(label: impl Into<String>, value: impl Into<String>, grade: Option<Grade>) -> Self {
         Self { label: label.into(), value: value.into(), grade }
     }
 }

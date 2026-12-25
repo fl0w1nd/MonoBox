@@ -22,6 +22,7 @@ app-state = { path = "../app-state" }
 gpui-kit = "=1.1.0"
 helper-api = { path = "../helper-api" }
 isocountry = "0.3"
+jiff = "1"
 logfile = { path = "../logfile" }
 qrcodegen = "1.8"
 resvg = { version = "0.49", default-features = false }

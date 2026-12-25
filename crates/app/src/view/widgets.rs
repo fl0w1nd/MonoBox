@@ -891,12 +891,13 @@ pub fn edge_bar(ink: Hsla) -> Div {
     div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(ink)
 }
 
-pub fn menu_trigger(id: &'static str, name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedString>, open: bool, cx: &App) -> gpui_kit::Stateful<Div> {
+pub fn menu_trigger(id: impl Into<ElementId>, name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedString>, open: bool, cx: &App) -> ObservedDiv {
     let theme = gpui_kit::component::ActiveTheme::theme(cx);
     let hover_bg = raised_hover(theme);
     let (rest_border, hover_border) = (control_border(theme), control_border_hover(theme));
     h_flex()
         .id(id)
+        .test_support()
         .role(Role::ComboBox)
         .aria_label(name)
         .flex_shrink_0()
@@ -1082,6 +1083,39 @@ pub fn empty_list(
         .text_color(theme.muted_foreground)
         .child(text.into())
         .children(on_clear.map(|on_clear| quiet_button("clear-filters", cx).label("清除筛选").on_click(on_clear)))
+}
+
+pub fn floating_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    icon: impl Into<Icon>,
+    shown: bool,
+    theme: &Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let label = label.into();
+    let hover = menu_row_hover(theme);
+    h_flex()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .h(px(30.))
+        .px_3p5()
+        .gap_1p5()
+        .rounded_full()
+        .bg(theme.popover)
+        .shadow(popover_shadow(theme))
+        .font_family(theme.font_family.clone())
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .when(shown, |el| el.block_mouse_except_scroll().pressable(theme).cursor_pointer().hover(move |s| s.bg(hover)).on_click(on_click))
+        .child(div().text_color(accent_ink(theme)).child(Icon::new(icon).size(px(13.))))
+        .child(label)
+        .with_spring(id, SpringAnimation::new(ui_spring()).to(if shown { 1.0_f32 } else { 0. }), |el, v| {
+            let v = v.clamp(0., 1.);
+            el.opacity(v).top(px(6. * (1. - v))).when(v <= 0.01, |el| el.invisible())
+        })
 }
 
 pub const DIALOG_CHROME: f32 = 56.;

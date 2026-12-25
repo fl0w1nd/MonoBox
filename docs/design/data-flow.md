@@ -13,7 +13,7 @@
 | tun 运行事实 | helperd | `Status.tun` |
 | 核心状态 | helperd | `WatchStatus` |
 | 系统代理端口记录（[system-proxy.md](system-proxy.md#端口记录与遗留清理)） | macOS helperd；Windows GUI | 系统代理状态 |
-| 运行数据：流量、出站组、节点、订阅源、模式、连接、日志、Tailscale 端点 | 核心 | StartedService、ExtendedService |
+| 运行数据：流量、出站组、节点、订阅源、模式、连接、日志、DNS 查询日志、Tailscale 端点 | 核心 | StartedService、ExtendedService |
 
 ## GUI 内部
 
@@ -29,7 +29,7 @@ helper-api ──▶ app_state::Helper ──watch<Connection>──┬──▶
                         ├─ watch<Connections>  ──▶ 连接页、概览页
                         ├─ watch<Logs>         ──▶ 日志页
                         ├─ watch<Tailscale>    ──▶ Model ──▶ 侧边栏、Tailscale 页
-                        └─ Live<T>（工具测试、Ping、收件箱、下载）──▶ 持有它的视图
+                        └─ Live<T>（工具测试、DNS 查询与查询日志、Ping、收件箱、下载）──▶ 持有它的视图
 ```
 
 - `Helper`、`Core` 运行在 tokio 运行时；视图只读取 watch 通道，或等待命令返回的 future。
@@ -65,6 +65,9 @@ GUI 使用增强版内核的 ExtendedService RPC：
 |---|---|---|
 | 订阅源状态、节点、延迟 | `SubscribeOutboundProviders` | `UpdateOutboundProvider`；节点测速调用 StartedService 的 `URLTest` |
 | 内核能力 | `GetCapabilities` | — |
+| DNS 查询（能力 `dns_query`） | `QueryDNS` | — |
+| DNS 查询日志（能力 `dns_query_log`） | `GetDNSQueryLogStatus`、`QueryDNSQueryLog`、`SubscribeDNSQueryLog` | `ClearDNSQueryLog` |
+| DNS 缓存（能力 `dns_cache`） | — | `ClearDNSCache` |
 | Tailscale 强制中继（能力 `tailscale_force_relay`） | `SubscribeTailscaleForceRelayStatus` | `SetTailscaleForceRelay` |
 
 ## GUI 发往 helperd 的请求

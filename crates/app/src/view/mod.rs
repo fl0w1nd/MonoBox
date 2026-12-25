@@ -14,6 +14,8 @@ mod core;
 mod dashboard;
 mod details;
 mod diagnostics;
+mod dns;
+mod dns_record;
 mod drawer;
 mod events;
 mod failure;
@@ -62,12 +64,14 @@ use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, Theme, ThemeT
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, AppContext, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render,
+    Animation, AnimationExt, AnyElement, AppContext, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, ParentElement, Pixels, Render,
     Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Task, Window, WindowAppearance, deferred, div, px,
 };
 use helper_api::proto::CoreState;
+use tokio::sync::watch;
 
 use self::connections::ConnectionsView;
+use self::dns::DnsView;
 use self::logs::LogsView;
 use self::picker::{Picker, PickerItem};
 use self::preview::{Host, PreviewView};
@@ -101,8 +105,29 @@ pub(crate) fn content_width(window: &Window) -> Pixels {
 pub(crate) fn init(cx: &mut gpui_kit::App) {
     #[cfg(windows)]
     fonts::init(cx);
+    cx.bind_keys([KeyBinding::new(secondary!("f"), FocusSearch, Some(SEARCHABLE))]);
     logs::init(cx);
     proxies::init(cx);
+}
+
+gpui_kit::actions!(view, [FocusSearch]);
+
+const SEARCHABLE: &str = "Searchable";
+const REDRAW_EVERY: Duration = Duration::from_millis(33);
+
+fn on_change<T: Send + Sync + 'static, V: 'static>(mut changes: watch::Receiver<T>, cx: &mut Context<V>, changed: impl Fn(&mut V, &mut Context<V>) + 'static) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        while changes.changed().await.is_ok() {
+            let alive = this.update(cx, |view, cx| {
+                changed(view, cx);
+                cx.notify();
+            });
+            if alive.is_err() {
+                return;
+            }
+            cx.background_executor().timer(REDRAW_EVERY).await;
+        }
+    })
 }
 
 pub(crate) struct Followed<T> {
@@ -144,6 +169,7 @@ impl<T> Deref for Followed<T> {
 pub(crate) enum Page {
     Overview,
     Connections,
+    Dns,
     Logs,
     Tools,
     Proxies,
@@ -155,13 +181,14 @@ pub(crate) enum Page {
     About,
 }
 
-const PAGES: usize = 11;
+const PAGES: usize = 12;
 
 impl Page {
     fn title(self) -> &'static str {
         match self {
             Page::Overview => "概览",
             Page::Connections => "连接",
+            Page::Dns => "DNS",
             Page::Logs => "日志",
             Page::Tools => "工具",
             Page::Proxies => "策略组",
@@ -180,6 +207,8 @@ impl Page {
             (Page::Overview, true) => AppIcon::OverviewActive,
             (Page::Connections, false) => AppIcon::Connections,
             (Page::Connections, true) => AppIcon::ConnectionsActive,
+            (Page::Dns, false) => AppIcon::Globe,
+            (Page::Dns, true) => AppIcon::GlobeActive,
             (Page::Logs, false) => AppIcon::Logs,
             (Page::Logs, true) => AppIcon::LogsActive,
             (Page::Tools, false) => AppIcon::Tools,
@@ -204,7 +233,7 @@ impl Page {
 }
 
 const NAV: [(&str, &[Page]); 3] = [
-    ("活动", &[Page::Overview, Page::Connections, Page::Logs]),
+    ("活动", &[Page::Overview, Page::Connections, Page::Dns, Page::Logs]),
     ("代理", &[Page::Proxies, Page::Network, Page::Profiles]),
     ("设置", &[Page::Core, Page::System, Page::Tools, Page::About]),
 ];
@@ -228,6 +257,7 @@ pub struct MainView {
     pub(crate) page: Page,
     pub(crate) top_by: TopBy,
     connections: Entity<ConnectionsView>,
+    dns: Entity<DnsView>,
     logs: Entity<LogsView>,
     proxies: Entity<ProxiesView>,
     tools: Entity<ToolsView>,
@@ -318,6 +348,8 @@ impl MainView {
         .detach();
         let (session, tailscale_session) = (model.read(cx).runtime.session, model.read(cx).tailscale.session);
         let connections = cx.new(|cx| ConnectionsView::new(model.clone(), session, None, window, cx));
+        let main = cx.weak_entity();
+        let dns = cx.new(|cx| DnsView::new(model.clone(), main, session, false, None, window, cx));
         let logs = cx.new(|cx| LogsView::new(model.clone(), session, None, window, cx));
         let proxies = cx.new(|cx| ProxiesView::new(model.clone(), window, cx));
         let tools = cx.new(|cx| ToolsView::new(model.clone(), window, cx));
@@ -328,7 +360,7 @@ impl MainView {
         let profile_preview = cx.new(|cx| PreviewView::new(model.clone(), Host::Profiles, cx));
         Self {
             message_toast: None, settings_toast: None,
-            model, page: Page::Overview, top_by: TopBy::Host, connections, logs, proxies, tools, tailscale, network_inputs, network_section: network::Section::Basic, about, preview, profile_preview,
+            model, page: Page::Overview, top_by: TopBy::Host, connections, dns, logs, proxies, tools, tailscale, network_inputs, network_section: network::Section::Basic, about, preview, profile_preview,
             groups_scroll: ScrollHandle::new(), provider: None, lan_address: None,
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             blank_focus: cx.focus_handle(), page_focus: cx.focus_handle(), nav_focus: Default::default(), mode_focus: Default::default(), profile_rows: Default::default(),
@@ -352,6 +384,7 @@ impl MainView {
         }
         self.page = page;
         self.tailscale.update(cx, |view, cx| view.set_shown(page == Page::Tailscale, cx));
+        self.dns.update(cx, |view, cx| view.set_shown(page == Page::Dns, cx));
         cx.notify();
     }
 
@@ -365,6 +398,10 @@ impl MainView {
         self.show_page(Page::Network, window, cx);
     }
 
+    fn open_dns_lookup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        tools::open_dns_lookup(&self.tools, window, cx);
+    }
+
     fn follow_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (session, tailscale) = {
             let m = self.model.read(cx);
@@ -374,6 +411,12 @@ impl MainView {
         if self.connections.read(cx).session() != session {
             let carry = self.connections.read(cx).carry();
             self.connections = cx.new(|cx| ConnectionsView::new(model.clone(), session, Some(carry), window, cx));
+        }
+        if self.dns.read(cx).session() != session {
+            self.dns.update(cx, |view, cx| view.close_details(window, cx));
+            let view = self.dns.read(cx);
+            let (shown, carry, main) = (view.is_shown(), view.carry(), cx.weak_entity());
+            self.dns = cx.new(|cx| DnsView::new(model.clone(), main, session, shown, Some(carry), window, cx));
         }
         if self.logs.read(cx).session() != session {
             let carry = self.logs.read(cx).carry();
@@ -823,7 +866,8 @@ impl MainView {
         let show_dashboard = page == Page::Overview && m.web_dashboard_url().is_some();
         h_flex()
             .gap_2()
-            .child(div().flex_1().min_w_0().truncate().text_size(px(22.)).font_weight(FontWeight::BOLD).child(self.title(page, m, cx)))
+            .child(div().when(page != Page::Dns, |el| el.flex_1()).min_w_0().truncate().text_size(px(22.)).font_weight(FontWeight::BOLD).child(self.title(page, m, cx)))
+            .when(page == Page::Dns, |el| el.child(self.dns.read(cx).header(cx)))
             .when(show_dashboard, |el| {
                 el.child(widgets::web_dashboard_button("web-dashboard", cx.theme(), cx.listener(|this, _, window, cx| this.confirm_web_dashboard(window, cx))))
             })
@@ -979,6 +1023,7 @@ impl Render for MainView {
                 }
             },
             Page::Connections => self.connections.clone().into_any_element(),
+            Page::Dns => self.dns.clone().into_any_element(),
             Page::Logs => self.logs.clone().into_any_element(),
             Page::Tools => scrolling(page, self.tools.clone().into_any_element()),
             Page::Proxies => self.proxies.clone().into_any_element(),
@@ -1007,7 +1052,7 @@ impl Render for MainView {
             .absolute().inset_0().gap_4()
             .track_focus(&self.page_focus)
             .child(self.page_header(page, m, cx))
-            .child(div().flex_1().min_h_0().when(matches!(page, Page::Connections | Page::Logs | Page::Proxies | Page::Tailscale), |el| el.pb(px(PAGE_PADDING))).child(content));
+            .child(div().flex_1().min_h_0().when(matches!(page, Page::Connections | Page::Dns | Page::Logs | Page::Proxies | Page::Tailscale), |el| el.pb(px(PAGE_PADDING))).child(content));
 
         h_flex()
             .id("main")

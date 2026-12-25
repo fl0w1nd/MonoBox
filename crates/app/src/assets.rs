@@ -49,6 +49,7 @@ app_icons! {
     CloudFill => "cloud-fill",
     Plugs => "plugs",
     Globe => "globe",
+    GlobeActive => "globe-active",
     Key => "key",
     Copy => "copy",
     Stethoscope => "stethoscope",
