@@ -436,7 +436,7 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         .id("tun")
         .role(Role::Group)
         .aria_label("虚拟网卡")
-        .child(section_header(AppIcon::Plugs, "虚拟网卡", None, theme))
+        .child(section_header("虚拟网卡", None, theme))
         .child(setting(
             "地址",
             v_flex().gap_1p5().child(inputs.control(Field::TunIpv4, m, theme, cx)).child(inputs.control(Field::TunIpv6, m, theme, cx)),
@@ -479,7 +479,7 @@ fn local_proxy(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme,
         .id("local-proxy")
         .role(Role::Group)
         .aria_label("系统代理")
-        .child(section_header(AppIcon::Globe, "系统代理", None, theme))
+        .child(section_header("系统代理", None, theme))
         .child(setting_row("地址", addresses("proxy-address", "", port, &lan_ips, theme, cx), theme))
         .child(setting("端口", inputs.control(Field::ProxyPort, m, theme, cx), theme))
         .child(setting(
@@ -527,7 +527,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         .id("api")
         .role(Role::Group)
         .aria_label("API")
-        .child(section_header(AppIcon::Key, "API", web_dashboard, theme))
+        .child(section_header("API", web_dashboard, theme))
         .child(setting_row("地址", addresses("api-address", "http://", port, &lan_ips, theme, cx), theme))
         .child(setting("端口", inputs.control(Field::ApiPort, m, theme, cx), theme))
         .child(setting("密钥", secret, theme))
@@ -557,7 +557,7 @@ fn dns_query_log(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Them
         .id("dns-query-log")
         .role(Role::Group)
         .aria_label("DNS 查询日志")
-        .child(section_header(AppIcon::Logs, "DNS 查询日志", None, theme))
+        .child(section_header("DNS 查询日志", None, theme))
         .child(setting(
             "启用 DNS 查询日志",
             switch("dns-log-enabled", "启用 DNS 查询日志", saved.enabled, m, model, |o, on| o.dns_query_log.enabled = on),

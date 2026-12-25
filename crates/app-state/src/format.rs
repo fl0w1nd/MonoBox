@@ -159,6 +159,9 @@ pub fn quota(used: u64, total: u64) -> String {
     let whole = bytes(total);
     let (number, unit) = whole.split_once(' ').unwrap_or((whole.as_str(), ""));
     let value = used as f64 / unit_scale(unit);
+    if used > 0 && value < 1.0 {
+        return format!("{} / {whole}", bytes(used));
+    }
     let decimals = if unit == "B" || value >= 100.0 { 0 } else { 1 };
     format!("{value:.decimals$} / {number} {unit}")
 }
@@ -609,6 +612,8 @@ mod tests {
         const GB: u64 = 1024 * 1024 * 1024;
         assert_eq!(quota(GB * 421 / 10, 100 * GB), "42.1 / 100 GB");
         assert_eq!(quota(GB * 182, 200 * GB), "182 / 200 GB");
-        assert_eq!(quota(512 * 1024 * 1024, 2 * GB), "0.5 / 2.00 GB");
+        assert_eq!(quota(512 * 1024 * 1024, 2 * GB), "512 MB / 2.00 GB");
+        assert_eq!(quota(40 * GB, 1024 * GB), "40.0 GB / 1.00 TB");
+        assert_eq!(quota(0, 100 * GB), "0.0 / 100 GB");
     }
 }

@@ -369,7 +369,7 @@ pub(super) fn stacked_field(label: &'static str, input: impl IntoElement, theme:
 }
 
 pub(super) fn group(theme: &Theme) -> Div {
-    let fill = if theme.is_dark() { gpui_kit::white().opacity(0.03) } else { gpui_kit::rgb(0xf8f7fa).into() };
+    let fill = if theme.is_dark() { gpui_kit::white().opacity(0.03) } else { gpui_kit::rgb(0xf9f9fa).into() };
     v_flex()
         .rounded(px(TILE_RADIUS))
         .bg(fill)
@@ -437,7 +437,7 @@ fn outbound_field(label: String, open: bool, cx: &App) -> AnyElement {
     } else {
         (node_background(theme).into(), gpui_kit::transparent_black(), Vec::new())
     };
-    let hover_bg: Hsla = if dark { raised_hover(theme) } else { gpui_kit::rgb(0xe5e2ea).into() };
+    let hover_bg: Hsla = if dark { raised_hover(theme) } else { gpui_kit::rgb(0xe7e8ea).into() };
     let hover_border = if dark { control_border_hover(theme) } else { rest_border };
     h_flex()
         .id("picker-field")

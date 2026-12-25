@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use app_state::columns::{Columns, Table};
 use app_state::core::SessionId;
 use app_state::core::dns::{Entry, Filter, Method, Older, Outcome, Period, QueryLog, Reading, Status, Storage};
 use app_state::format;
@@ -23,6 +24,7 @@ use jiff::Timestamp;
 use jiff::civil::{DateTime, Weekday};
 use jiff::tz::TimeZone;
 
+use super::columns::{self, Layout, ResizesColumns};
 use super::dns_record::{self, RecordView};
 use super::picker::{Picker, PickerItem};
 use super::widgets::{self, Pressable as _, RaisedButton as _};
@@ -129,7 +131,8 @@ pub struct DnsView {
     slow: bool,
     details: Option<Shown>,
     split: bool,
-    server_shown: bool,
+    layout: Layout,
+    dragged_columns: Option<Columns>,
     scroll: UniformListScrollHandle,
     details_scroll: ScrollHandle,
     focus: FocusHandle,
@@ -165,6 +168,7 @@ impl DnsView {
             cx.subscribe(&server_input, |this, _, event: &InputEvent, cx| this.on_tag(Tag::Server, event, cx)),
             cx.subscribe(&inbound_input, |this, _, event: &InputEvent, cx| this.on_tag(Tag::Inbound, event, cx)),
         ];
+        let layout = layout(&Columns::default(), super::content_width(window, cx).into());
         let mut this = Self {
             model,
             main,
@@ -183,7 +187,8 @@ impl DnsView {
             slow: false,
             details: None,
             split: false,
-            server_shown: true,
+            layout,
+            dragged_columns: None,
             scroll: UniformListScrollHandle::new(),
             details_scroll: ScrollHandle::new(),
             focus: cx.focus_handle().tab_stop(true),
@@ -389,7 +394,7 @@ impl DnsView {
         cx.notify();
     }
 
-    fn show(&mut self, entry: &Arc<Entry>, cx: &mut Context<Self>) {
+    pub(super) fn show(&mut self, entry: &Arc<Entry>, cx: &mut Context<Self>) {
         let record = cx.new(|cx| RecordView::new(self.model.clone(), self.session, entry.clone(), cx));
         self.details = Some(Shown { record, id: entry.id, in_drawer: false });
         self.details_scroll.set_offset(point(px(0.), px(0.)));
@@ -397,8 +402,8 @@ impl DnsView {
     }
 
     fn lay_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let width = f32::from(super::content_width(window));
-        self.server_shown = width >= SERVER_MIN_WIDTH;
+        let width = f32::from(super::content_width(window, cx));
+        self.layout = layout(self.dragged_columns.as_ref().unwrap_or(&self.model.read(cx).settings.columns), width);
         let wide = width >= SPLIT_MIN_WIDTH;
         if let Some(shown) = self.details.as_mut().filter(|shown| !wide && !shown.in_drawer) {
             shown.in_drawer = true;
@@ -690,12 +695,20 @@ impl DnsView {
         if self.split { self.narrow_row(base.flex_col().justify_center().gap_0p5(), entry, now, theme) } else { self.wide_row(base.items_center().gap(px(ROW_GAP)), entry, now, theme) }.into_any_element()
     }
 
+    fn cell(&self, column: Column) -> Div {
+        let cell = self.layout.cell(column as usize);
+        match column {
+            Column::Duration | Column::Time => cell.text_right().font_features(widgets::tabular()),
+            _ => cell,
+        }
+    }
+
     fn wide_row(&self, row: widgets::ObservedDiv, entry: &Entry, now: i64, theme: &Theme) -> widgets::ObservedDiv {
         let muted = theme.muted_foreground;
-        let process = (self.server_shown && !entry.process.is_empty()).then(|| div().flex_1().min_w_0().truncate().text_xs().text_color(muted).child(entry.process_name().to_owned()));
+        let process = (self.layout.shows(Column::Server as usize) && !entry.process.is_empty()).then(|| div().flex_1().min_w_0().truncate().text_xs().text_color(muted).child(entry.process_name().to_owned()));
         row.text_sm()
             .child(
-                column(Column::Domain)
+                self.cell(Column::Domain)
                     .flex()
                     .items_center()
                     .gap_2()
@@ -703,11 +716,11 @@ impl DnsView {
                     .child(div().flex_shrink_0().max_w_full().truncate().font_weight(FontWeight::MEDIUM).child(entry.domain.clone()))
                     .children(process),
             )
-            .child(column(Column::Type).truncate().text_xs().text_color(muted).child(dns_record::types(entry)))
-            .child(column(Column::Result).truncate().text_xs().text_color(result_ink(entry, theme)).child(dns_record::summary(entry)))
-            .when(self.server_shown, |el| el.child(column(Column::Server).truncate().text_xs().text_color(muted).child(dns_record::server(entry))))
-            .child(column(Column::Duration).text_xs().child(format::short_duration(entry.duration)))
-            .child(column(Column::Time).text_xs().text_color(muted).child(format::day_clock(now, entry.time)))
+            .child(self.cell(Column::Type).text_xs().text_color(muted).child(dns_record::types(entry)))
+            .child(self.cell(Column::Result).text_xs().text_color(result_ink(entry, theme)).child(dns_record::summary(entry)))
+            .when(self.layout.shows(Column::Server as usize), |el| el.child(self.cell(Column::Server).text_xs().text_color(muted).child(dns_record::server(entry))))
+            .child(self.cell(Column::Duration).text_xs().child(format::short_duration(entry.duration)))
+            .child(self.cell(Column::Time).text_xs().text_color(muted).child(format::day_clock(now, entry.time)))
     }
 
     fn narrow_row(&self, row: widgets::ObservedDiv, entry: &Entry, now: i64, theme: &Theme) -> widgets::ObservedDiv {
@@ -908,7 +921,7 @@ fn result_ink(entry: &Entry, theme: &Theme) -> gpui_kit::Hsla {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Column {
     Domain,
     Type,
@@ -921,15 +934,18 @@ enum Column {
 const COLUMNS: [(Column, &str); 6] =
     [(Column::Domain, "域名"), (Column::Type, "类型"), (Column::Result, "结果"), (Column::Server, "服务器"), (Column::Duration, "耗时"), (Column::Time, "时间")];
 
-fn column(column: Column) -> Div {
-    let cell = div();
-    match column {
-        Column::Domain => cell.flex_grow(3.).flex_basis(px(0.)).min_w_0(),
-        Column::Type => cell.w(px(56.)).flex_shrink_0(),
-        Column::Result => cell.flex_grow(2.).flex_basis(px(0.)).min_w_0(),
-        Column::Server => cell.w(px(128.)).flex_shrink_0(),
-        Column::Duration => cell.w(px(60.)).flex_shrink_0().text_right().font_features(widgets::tabular()),
-        Column::Time => cell.w(px(112.)).flex_shrink_0().text_right().font_features(widgets::tabular()),
+fn layout(columns: &Columns, width: f32) -> Layout {
+    let shown = COLUMNS.iter().map(|&(column, _)| column).filter(|&column| column != Column::Server || width >= SERVER_MIN_WIDTH);
+    Layout::new(columns, Table::Dns, shown.map(|column| column as usize), ROW_PADDING, ROW_GAP, width - 2. - 2. * ROW_PADDING)
+}
+
+impl ResizesColumns for DnsView {
+    fn model(&self) -> &Entity<Model> {
+        &self.model
+    }
+
+    fn dragged_columns(&mut self) -> &mut Option<Columns> {
+        &mut self.dragged_columns
     }
 }
 
@@ -939,22 +955,12 @@ impl Render for DnsView {
         self.follow_scroll(cx);
         let now = format::now_ms();
         let theme = cx.theme().clone();
-        let titled = |column: &Column| match column {
-            Column::Domain | Column::Time => true,
-            Column::Server => self.server_shown && !self.split,
-            _ => !self.split,
+        let header = columns::head("dns-columns", 28., ROW_PADDING, ROW_GAP, &theme);
+        let header = if self.split {
+            header.justify_between().child("域名").child("时间")
+        } else {
+            self.layout.resizable(header.children(COLUMNS.iter().filter(|(column, _)| self.layout.shows(*column as usize)).map(|&(column, title)| self.cell(column).child(title))), &theme, cx)
         };
-        let header = h_flex()
-            .h(px(28.))
-            .px(px(ROW_PADDING))
-            .gap(px(ROW_GAP))
-            .flex_shrink_0()
-            .text_xs()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.muted_foreground)
-            .border_b_1()
-            .border_color(widgets::hairline(&theme))
-            .children(COLUMNS.iter().filter(|(c, _)| titled(c)).map(|(c, title)| column(*c).child(*title)));
         let body = if self.log.entries.is_empty() || self.log.error.is_some() { self.empty(cx) } else { self.list(now, cx).into_any_element() };
         let latest = self.latest_button(&theme, cx);
         let list = widgets::card(&theme)
@@ -1287,7 +1293,7 @@ mod tests {
     async fn a_narrow_window_shows_details_in_a_drawer(cx: &mut TestAppContext) {
         let dns = Dns::open(cx).await;
         dns.receive(log(1..=100, Older::End), cx);
-        cx.simulate_window_resize(dns.0.window, gpui_kit::size(px(920.), px(640.)));
+        cx.simulate_window_resize(dns.0.window, gpui_kit::size(px(1020.), px(640.)));
         dns.draw(cx);
         dns.click("dns-row-99", cx);
         assert!(dns.0.act(cx, |_, cx| drawer::is_open(cx)));

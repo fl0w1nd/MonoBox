@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use app_state::columns::{Columns, Table};
 use app_state::core::SessionId;
 use app_state::core::Connections;
 use app_state::core::connections::{self as table, Connection, SortBy};
@@ -15,6 +16,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window, div, point, px, uniform_list,
 };
 
+use super::columns::{self, Layout, ResizesColumns};
 use super::picker::{Picker, PickerItem};
 use super::{motion, widgets};
 use crate::assets::AppIcon;
@@ -38,29 +40,20 @@ const SORTS: [(SortBy, &str, &str); 3] = [
 
 const ROW_HEIGHT: f32 = 32.;
 
-const COLUMNS: [(&str, f32); 6] =
-    [("主机", 0.), ("出站", 184.), ("协议", 68.), ("上传", 64.), ("下载", 64.), ("时长", 60.)];
+const TITLES: [&str; 6] = ["主机", "出站", "协议", "上传", "下载", "时长"];
 const PROTOCOL: usize = 2;
-const HOST_MIN_WIDTH: f32 = 160.;
-const OUTBOUND_MIN_WIDTH: f32 = 120.;
 
 const DOT_WIDTH: f32 = 12.;
 const CLOSE_WIDTH: f32 = 20.;
 const ROW_PADDING: f32 = 12.;
 const ROW_GAP: f32 = 12.;
 
-fn fits_protocol(card_width: f32) -> bool {
-    let fixed: f32 = COLUMNS[PROTOCOL..].iter().map(|(_, width)| width).sum();
-    let gaps = 7. * ROW_GAP;
-    card_width >= 2. * ROW_PADDING + DOT_WIDTH + HOST_MIN_WIDTH + OUTBOUND_MIN_WIDTH + fixed + CLOSE_WIDTH + gaps
-}
+const COLUMNS_START: f32 = ROW_PADDING + DOT_WIDTH + ROW_GAP;
 
-fn column(cell: Div, index: usize) -> Div {
-    match index {
-        0 => cell.flex_1().min_w(px(HOST_MIN_WIDTH)),
-        1 => cell.flex_basis(px(COLUMNS[1].1)).flex_shrink(1.).min_w(px(OUTBOUND_MIN_WIDTH)),
-        _ => cell.w(px(COLUMNS[index].1)).flex_shrink_0(),
-    }
+fn layout(columns: &Columns, card_width: f32) -> Layout {
+    let room = card_width - COLUMNS_START - ROW_GAP - CLOSE_WIDTH - ROW_PADDING;
+    let protocol = room >= Table::Connections.least_width() + ROW_GAP * (TITLES.len() - 1) as f32;
+    Layout::new(columns, Table::Connections, (0..TITLES.len()).filter(|&column| column != PROTOCOL || protocol), COLUMNS_START, ROW_GAP, room)
 }
 
 const DETAILS_MAX_HEIGHT: f32 = 360.;
@@ -85,11 +78,23 @@ pub struct ConnectionsView {
     rows: Rc<Vec<Connection>>,
     rows_key: Option<(u64, Filter, SortBy, SharedString)>,
     details_height: Rc<Cell<f32>>,
-    show_protocol: bool,
+    following: Rc<Cell<bool>>,
+    layout: Layout,
+    dragged_columns: Option<Columns>,
     fold: Option<Task<()>>,
     _tick: Task<()>,
     _watch: Task<()>,
     _search_changes: Subscription,
+}
+
+impl ResizesColumns for ConnectionsView {
+    fn model(&self) -> &Entity<Model> {
+        &self.model
+    }
+
+    fn dragged_columns(&mut self) -> &mut Option<Columns> {
+        &mut self.dragged_columns
+    }
 }
 
 impl ConnectionsView {
@@ -127,6 +132,7 @@ impl ConnectionsView {
                 }
             }
         });
+        let layout = layout(&Columns::default(), super::content_width(window, cx).into());
         Self {
             model,
             session,
@@ -140,7 +146,9 @@ impl ConnectionsView {
             rows: Rc::default(),
             rows_key: None,
             details_height: Rc::default(),
-            show_protocol: true,
+            following: Rc::default(),
+            layout,
+            dragged_columns: None,
             fold: None,
             _tick: tick,
             _watch: watch,
@@ -233,11 +241,23 @@ impl ConnectionsView {
         .items(SORTS.iter().map(|(_, name, detail)| PickerItem::new(*name).detail(*detail)))
     }
 
+    pub(super) fn reveal(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_rows(cx);
+        let kept = self.table(self.model.read(cx)).is_some_and(|table| table.get(&id).is_some());
+        if kept && !self.rows.iter().any(|c| c.id == id) {
+            self.filter = Filter::All;
+            self.search.update(cx, |s, cx| s.set_value("", window, cx));
+            self.refresh_rows(cx);
+        }
+        self.select(Some(id), cx);
+    }
+
     fn select(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         self.fold = None;
         if id.is_none() {
             self.fold_later(cx);
         }
+        self.following.set(id.is_some());
         self.selected = id;
         cx.notify();
     }
@@ -268,7 +288,6 @@ impl ConnectionsView {
             ("down" | "up", None) if !self.rows.is_empty() => 0,
             _ => return,
         };
-        self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
         self.select(Some(self.rows[next].id.clone()), cx);
         cx.stop_propagation();
     }
@@ -331,16 +350,18 @@ impl ConnectionsView {
             )
             .child(h_flex().w(px(DOT_WIDTH)).flex_shrink_0().justify_center().child(status))
             .child(
-                column(h_flex(), 0)
-                    .overflow_hidden()
+                self.layout
+                    .cell(0)
+                    .flex()
+                    .items_center()
                     .child(host_label(c, theme).flex_shrink_0().max_w_full())
                     .children(process),
             )
-            .child(column(div(), 1).truncate().child(widgets::flag_text(&format::route(c))))
-            .when(self.show_protocol, |el| el.child(column(div(), PROTOCOL).truncate().text_xs().child(format::protocol(c))))
-            .child(number(3).child(format::bytes(c.up_total)))
-            .child(number(4).child(format::bytes(c.down_total)))
-            .child(number(5).child(format::age(c, now)))
+            .child(self.layout.cell(1).child(widgets::flag_text(&format::route(c))))
+            .when(self.layout.shows(PROTOCOL), |el| el.child(self.layout.cell(PROTOCOL).text_xs().child(format::protocol(c))))
+            .child(number(self.layout.cell(3)).child(format::bytes(c.up_total)))
+            .child(number(self.layout.cell(4)).child(format::bytes(c.down_total)))
+            .child(number(self.layout.cell(5)).child(format::age(c, now)))
             .child(div().w(px(CLOSE_WIDTH)).flex_shrink_0().children(close))
             .with_animation(
                 "enter",
@@ -391,6 +412,7 @@ impl ConnectionsView {
             None => format!("{} 起", format::clock(c.created_at)),
         };
         let tiles = h_flex()
+            .items_stretch()
             .gap_2()
             .child(tile("上传", theme).child(widgets::metric(&format::bytes(c.up_total), 16., widgets::up_color(theme), theme)))
             .child(tile("下载", theme).child(widgets::metric(&format::bytes(c.down_total), 16., widgets::accent_ink(theme), theme)))
@@ -412,7 +434,7 @@ impl ConnectionsView {
                     h_flex()
                         .items_baseline()
                         .gap_2()
-                        .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).font_features(widgets::tabular()).child(format::age(c, now)))
+                        .child(div().text_size(px(16.)).line_height(px(18.4)).font_weight(FontWeight::SEMIBOLD).font_features(widgets::tabular()).child(format::age(c, now)))
                         .child(div().text_xs().text_color(muted).font_features(widgets::tabular()).child(span)),
                 ),
             );
@@ -482,8 +504,8 @@ fn host_label(c: &Connection, theme: &Theme) -> Div {
     div().min_w_0().truncate().child(styled)
 }
 
-fn number(index: usize) -> Div {
-    column(div(), index).text_right().text_xs().font_features(widgets::tabular())
+fn number(cell: Div) -> Div {
+    cell.text_right().text_xs().font_features(widgets::tabular())
 }
 
 fn tile(label: &'static str, theme: &Theme) -> Div {
@@ -518,7 +540,8 @@ fn field(label: &'static str, value: String, theme: &Theme) -> Div {
 impl Render for ConnectionsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_rows(cx);
-        self.show_protocol = fits_protocol(f32::from(super::content_width(window)) - 2.);
+        let columns = self.dragged_columns.as_ref().unwrap_or(&self.model.read(cx).settings.columns);
+        self.layout = layout(columns, f32::from(super::content_width(window, cx)) - 2.);
         let now = format::now_ms();
         let m = self.model.read(cx);
         let running = m.runtime.sampled && m.runtime.session == self.session;
@@ -534,6 +557,11 @@ impl Render for ConnectionsView {
             self.fold_later(cx);
         }
         let open = current.is_some();
+        if self.following.get()
+            && let Some(ix) = self.selected.as_ref().and_then(|id| self.rows.iter().position(|c| &c.id == id))
+        {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
         let theme = cx.theme().clone();
 
         let searching = !self.search.read(cx).value().trim().is_empty();
@@ -607,23 +635,15 @@ impl Render for ConnectionsView {
             div().id("connection-list").role(Role::List).aria_label("连接列表").flex_1().min_h_0().child(list).into_any_element()
         };
 
-        let header = h_flex()
-            .h(px(28.))
-            .px(px(ROW_PADDING))
-            .gap(px(ROW_GAP))
-            .flex_shrink_0()
-            .text_xs()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.muted_foreground)
-            .border_b_1()
-            .border_color(widgets::hairline(&theme))
+        let titles = self.layout.shown().iter().map(|&column| self.layout.cell(column).when(column > PROTOCOL, |el| el.text_right()).child(TITLES[column]));
+        let header = columns::head("connection-columns", 28., ROW_PADDING, ROW_GAP, &theme)
             .child(div().w(px(DOT_WIDTH)).flex_shrink_0())
-            .children(COLUMNS.iter().enumerate().filter(|&(i, _)| i != PROTOCOL || self.show_protocol).map(|(i, (title, _))| {
-                column(div(), i).when(i > PROTOCOL, |el| el.text_right()).child(*title)
-            }))
+            .children(titles)
             .child(div().w(px(CLOSE_WIDTH)).flex_shrink_0());
+        let header = self.layout.resizable(header, &theme, cx);
 
         let height = self.details_height.get().min(DETAILS_MAX_HEIGHT);
+        let following = self.following.clone();
         let details = self.shown.clone().map(|c| {
             div()
                 .id("connection-details")
@@ -641,6 +661,9 @@ impl Render for ConnectionsView {
                     SpringAnimation::new(motion::ui_spring()).to(if open { height } else { 0. }).from(0.).with_epsilon(0.5),
                     move |el, v| {
                         let v = v.clamp(0., height.max(0.));
+                        if height > 0. && height - v < 0.5 {
+                            following.set(false);
+                        }
                         el.h(px(v)).when(v <= 0.5, |el| el.invisible().border_t_0())
                     },
                 )

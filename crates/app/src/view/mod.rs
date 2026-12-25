@@ -9,7 +9,10 @@ mod about;
 mod agent;
 mod application_icon;
 mod backup;
+mod activity;
+mod columns;
 mod connections;
+mod controls;
 mod core;
 mod dashboard;
 mod details;
@@ -30,9 +33,11 @@ mod motion;
 mod popover;
 mod probes;
 pub(crate) mod profile_dialogs;
+mod profile_card;
 mod profile_drawer;
 mod runtime_dialog;
 mod service_status;
+mod sidebar;
 mod profiles;
 mod proxies;
 mod picker;
@@ -52,25 +57,23 @@ pub(crate) mod update_dialog;
 pub(crate) mod widgets;
 
 use std::ops::Deref;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
+use app_state::columns::Columns;
 use app_state::format;
 use app_state::core::connections::TopBy;
-use app_state::core::{Ends, Live};
-use app_state::helper::{Connection, Health};
+use app_state::core::dns::{Entry as QueryEntry, Period, QueryLog, Reading};
+use app_state::core::{Ends, Live, SessionId};
 use app_state::profiles::{Appearance, ProfileId};
-use app_state::launch::Phase;
 use gpui_kit::base::{Presence, TOP_PRIORITY, Transition};
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, Theme, ThemeToken, WindowExt, h_flex, v_flex};
-use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, AppContext, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, ParentElement, Pixels, Render,
-    Role, ScrollHandle, SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Task, Window, WindowAppearance, deferred, div, px,
+    AnyElement, AppContext, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, Render,
+    Role, ScrollHandle, SharedString, Size, StatefulInteractiveElement, Styled, Task, Window, WindowAppearance, deferred, div, px, size,
 };
-use helper_api::proto::CoreState;
 use tokio::sync::watch;
 
 use self::connections::ConnectionsView;
@@ -81,34 +84,40 @@ use self::preview::{Host, PreviewView};
 use self::proxies::ProxiesView;
 use self::tailscale::TailscaleView;
 use self::tools::ToolsView;
-use self::widgets::Pressable;
 use crate::assets::AppIcon;
 use crate::model::Model;
 
-const SIDEBAR_WIDTH: f32 = 204.;
-const NAV_ROW_HEIGHT: f32 = if cfg!(windows) { 40. } else { 33. };
-const NAV_ROW_PADDING: f32 = 12.;
-const NAV_ROW_GAP: f32 = if cfg!(windows) { 12. } else { 10. };
-const NAV_ICON: f32 = if cfg!(windows) { 20. } else { 16. };
-const NAV_TEXT: f32 = if cfg!(windows) { 15. } else { 14. };
-const NAV_CAPTION: f32 = 12.;
 const PAGE_PADDING: f32 = 24.;
 const TITLE_BAR_HEIGHT: f32 = 34.;
-const SIDEBAR_TOP_PADDING: f32 = if cfg!(windows) { 16. } else { 52. };
 const CONTENT_TOP_PADDING: f32 = if cfg!(windows) { 14. } else { 44. };
+const PANE_EDGE: f32 = if cfg!(windows) { 1. } else { 0. };
+const HEADER_HEIGHT: f32 = 36.;
+const HEADER_GAP: f32 = 16.;
+const WINDOW_WIDTH: f32 = 1320.;
 const TOAST_WIDTH: f32 = 360.;
 const TOAST_LINE: f32 = 20.;
 const TOAST_ICON: f32 = 16.;
 const TOAST_ICON_GAP: f32 = 8.;
 
-pub(crate) fn content_width(window: &Window) -> Pixels {
-    window.viewport_size().width - px(SIDEBAR_WIDTH + 2. * PAGE_PADDING)
+const CHROME_HEIGHT: f32 = if cfg!(windows) { TITLE_BAR_HEIGHT } else { 0. } + PANE_EDGE + CONTENT_TOP_PADDING + HEADER_HEIGHT + HEADER_GAP + PAGE_PADDING;
+
+pub(crate) fn window_size() -> Size<Pixels> {
+    size(px(WINDOW_WIDTH), px(CHROME_HEIGHT + dashboard::FULL_HEIGHT))
+}
+
+pub(crate) fn content_width(window: &Window, cx: &gpui_kit::App) -> Pixels {
+    window.viewport_size().width - px(sidebar::Sidebar::width(cx) + PANE_EDGE + 2. * PAGE_PADDING)
+}
+
+fn content_space(window: &Window, cx: &gpui_kit::App) -> Size<f32> {
+    size(f32::from(content_width(window, cx)), f32::from(window.viewport_size().height) - CHROME_HEIGHT)
 }
 
 pub(crate) fn init(cx: &mut gpui_kit::App) {
     #[cfg(windows)]
     fonts::init(cx);
     cx.bind_keys([KeyBinding::new(secondary!("f"), FocusSearch, Some(SEARCHABLE))]);
+    sidebar::init(cx);
     logs::init(cx);
     proxies::init(cx);
 }
@@ -235,12 +244,6 @@ impl Page {
     }
 }
 
-const NAV: [(&str, &[Page]); 3] = [
-    ("活动", &[Page::Overview, Page::Connections, Page::Dns, Page::Logs]),
-    ("代理", &[Page::Proxies, Page::Network, Page::Profiles]),
-    ("设置", &[Page::Core, Page::System, Page::Tools, Page::About]),
-];
-
 #[derive(Clone, PartialEq, Eq)]
 struct Entry {
     page: Page,
@@ -251,6 +254,13 @@ fn toast_progress(id: SharedString, present: bool, window: &mut Window, cx: &mut
     let duration = if present { motion::ENTER } else { motion::EXIT };
     let sample = Presence::new(id, present).transition(Transition::new(duration)).sample(window, cx);
     sample.should_render().then_some(sample.progress)
+}
+
+struct DnsFeed {
+    session: SessionId,
+    log: QueryLog,
+    reading: Reading,
+    _changes: Task<()>,
 }
 
 pub struct MainView {
@@ -273,17 +283,30 @@ pub struct MainView {
     groups_scroll: ScrollHandle,
     pub(crate) provider: Option<SharedString>,
     pub(crate) lan_address: Option<SharedString>,
+    dragged_columns: Option<Columns>,
     page_scroll: [ScrollHandle; PAGES],
     // GPUI leaves focus unchanged when the clicked element has no focus handle.
     blank_focus: FocusHandle,
     page_focus: FocusHandle,
     nav_focus: widgets::TabFocus,
-    mode_focus: widgets::TabFocus,
+    nav_scroll: ScrollHandle,
+    activity: activity::Activity,
+    dns_feed: Option<DnsFeed>,
     profile_rows: profiles::RowFocus,
     drawer: Entity<drawer::Drawer>,
     _samples: Task<()>,
     _startup: Task<()>,
     _connections: Task<()>,
+}
+
+impl columns::ResizesColumns for MainView {
+    fn model(&self) -> &Entity<Model> {
+        &self.model
+    }
+
+    fn dragged_columns(&mut self) -> &mut Option<Columns> {
+        &mut self.dragged_columns
+    }
 }
 
 impl MainView {
@@ -338,7 +361,10 @@ impl MainView {
                 cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
             }
         });
+        sidebar::install(&model, window, cx);
         apply_appearance(model.read(cx).settings.appearance, window, cx);
+        #[cfg(not(windows))]
+        window.defer(cx, clear_window_background);
         cx.observe_window_appearance(window, |this, window, cx| {
             let appearance = this.model.read(cx).settings.appearance;
             sync_theme(appearance, window, cx);
@@ -365,9 +391,9 @@ impl MainView {
         Self {
             message_toast: None, settings_toast: None,
             model, page: Page::Overview, top_by: TopBy::Host, connections, dns, logs, proxies, tools, tailscale, network_inputs, network_section: network::Section::Basic, about, preview, profile_preview,
-            groups_scroll: ScrollHandle::new(), provider: None, lan_address: None,
+            groups_scroll: ScrollHandle::new(), provider: None, lan_address: None, dragged_columns: None,
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
-            blank_focus: cx.focus_handle(), page_focus: cx.focus_handle(), nav_focus: Default::default(), mode_focus: Default::default(), profile_rows: Default::default(),
+            blank_focus: cx.focus_handle(), page_focus: cx.focus_handle(), nav_focus: Default::default(), nav_scroll: ScrollHandle::new(), activity: activity::Activity::Live, dns_feed: None, profile_rows: Default::default(),
             drawer: drawer::Drawer::install(window, cx),
             _samples: samples, _connections: table_changes, _startup: startup_changes,
         }
@@ -390,7 +416,40 @@ impl MainView {
         self.page = page;
         self.tailscale.update(cx, |view, cx| view.set_shown(page == Page::Tailscale, cx));
         self.dns.update(cx, |view, cx| view.set_shown(page == Page::Dns, cx));
+        self.follow_dns_feed(cx);
         cx.notify();
+    }
+
+    pub(crate) fn set_activity(&mut self, activity: activity::Activity, cx: &mut Context<Self>) {
+        self.activity = activity;
+        self.follow_dns_feed(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn show_connection(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.connections.update(cx, |view, cx| view.reveal(id, window, cx));
+        self.show_page(Page::Connections, window, cx);
+    }
+
+    pub(crate) fn show_query(&mut self, entry: &Arc<QueryEntry>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_page(Page::Dns, window, cx);
+        self.dns.update(cx, |view, cx| view.show(entry, cx));
+    }
+
+    fn follow_dns_feed(&mut self, cx: &mut Context<Self>) {
+        let wanted = (self.page == Page::Overview && self.activity == activity::Activity::Dns).then(|| self.model.read(cx).runtime.session).flatten();
+        if self.dns_feed.as_ref().map(|feed| feed.session) == wanted {
+            return;
+        }
+        self.dns_feed = wanted.map(|session| {
+            let reading = self.model.read(cx).dns_query_log(Some(session), Default::default(), Period::Live);
+            let changes = on_change(reading.subscribe(), cx, |this: &mut Self, _| {
+                if let Some(feed) = &mut this.dns_feed {
+                    feed.log = feed.reading.get().clone();
+                }
+            });
+            DnsFeed { session, log: Default::default(), reading, _changes: changes }
+        });
     }
 
     pub(crate) fn show_network(&mut self, section: network::Section, window: &mut Window, cx: &mut Context<Self>) {
@@ -412,6 +471,7 @@ impl MainView {
             let m = self.model.read(cx);
             (m.runtime.session, m.tailscale.session)
         };
+        self.follow_dns_feed(cx);
         let model = self.model.clone();
         if self.connections.read(cx).session() != session {
             let carry = self.connections.read(cx).carry();
@@ -476,6 +536,16 @@ fn apply_appearance(appearance: Appearance, window: &mut Window, cx: &mut gpui_k
     sync_theme(appearance, window, cx);
 }
 
+#[cfg(not(windows))]
+fn clear_window_background(window: &mut Window, cx: &mut gpui_kit::App) {
+    if let Some(root) = window.root::<gpui_kit::base::Root>().flatten() {
+        root.update(cx, |root, cx| {
+            root.style().background = Some(gpui_kit::transparent_black().into());
+            cx.notify();
+        });
+    }
+}
+
 fn sync_theme(appearance: Appearance, window: &mut Window, cx: &mut gpui_kit::App) {
     let mode = forced_appearance(appearance).unwrap_or_else(|| window.appearance());
     Theme::change(mode, Some(window), cx);
@@ -506,27 +576,18 @@ fn style_theme(theme: &mut Theme) {
     theme.button_primary_foreground = white;
     let (success, warning, danger) = (widgets::good_color(), widgets::fair_color(), widgets::bad_ink(theme));
     (theme.success, theme.warning, theme.danger) = (success, warning, danger);
+    let hex = |value: u32| -> Hsla { gpui_kit::rgb(value).into() };
     if dark {
-        theme.background = gpui_kit::rgb(0x181b21).into();
-        theme.popover = gpui_kit::rgb(0x1e222a).into();
-        theme.foreground = gpui_kit::rgb(0xf1f5f9).into();
-        theme.muted_foreground = gpui_kit::rgb(0x9ba7ba).into();
-        theme.border = gpui_kit::white().opacity(0.085);
-        theme.list_hover = gpui_kit::white().opacity(0.045);
-        theme.selection = gpui_kit::rgb(0x326cba).into();
-        theme.scrollbar_thumb = gpui_kit::rgb(0x828ea1).into();
-        theme.scrollbar_thumb_hover = gpui_kit::rgb(0xa7b3c7).into();
+        (theme.background, theme.popover, theme.foreground, theme.muted_foreground) = (hex(0x252629), hex(0x2b2c30), hex(0xedeef0), hex(0x9da1a6));
+        (theme.border, theme.list_hover) = (white.opacity(0.08), white.opacity(0.045));
+        theme.selection = hex(0x326cba);
+        (theme.scrollbar_thumb, theme.scrollbar_thumb_hover) = (hex(0x828ea1), hex(0xa7b3c7));
     } else {
-        theme.background = gpui_kit::rgb(0xfdfafb).into();
-        theme.popover = gpui_kit::white();
-        theme.foreground = gpui_kit::rgb(0x1c1d29).into();
-        theme.muted_foreground = gpui_kit::rgb(0x626273).into();
-        theme.border = gpui_kit::rgb(0xe1dee5).into();
-        theme.list_hover = gpui_kit::rgb(0xf2eff4).into();
+        (theme.background, theme.popover, theme.foreground, theme.muted_foreground) = (white, white, hex(0x1d1f23), hex(0x65686e));
+        (theme.border, theme.list_hover) = (hex(0xe4e5e8), hex(0xf4f5f6));
     }
     theme.sheet.margin_top = px(if cfg!(windows) { TITLE_BAR_HEIGHT } else { 0. });
-    let (btn_color, btn_active): (Hsla, Hsla) =
-        if dark { (gpui_kit::rgb(0x232730).into(), gpui_kit::rgb(0x303643).into()) } else { (gpui_kit::white(), gpui_kit::rgb(0xe9e6ed).into()) };
+    let (btn_color, btn_active) = if dark { (hex(0x303236), hex(0x3f4146)) } else { (white, hex(0xe9eaec)) };
     let (btn_hover, btn_fg, btn_border) = (widgets::raised_hover(theme), theme.foreground, widgets::control_border(theme));
     let btn_bg = widgets::raised_background(theme);
     theme.button = btn_color;
@@ -620,221 +681,7 @@ pub(crate) fn profile_picker(id: &'static str, model: &Entity<Model>, m: &Model,
     }))
 }
 
-fn tailscale_notice(m: &Model, tag: &str, theme: &Theme) -> Option<AnyElement> {
-    let (text, color) = if m.tailscale.send_failed(tag) {
-        ("!".to_owned(), widgets::bad_badge())
-    } else {
-        let unread = m.tailscale.endpoint(tag)?.unread_files;
-        if unread == 0 {
-            return None;
-        }
-        (unread.to_string(), theme.primary)
-    };
-    Some(
-        div()
-            .flex_shrink_0()
-            .h(px(16.))
-            .min_w(px(16.))
-            .px(px(5.))
-            .rounded_full()
-            .bg(color)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(10.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .font_features(widgets::tabular())
-            .text_color(gpui_kit::white())
-            .child(text)
-            .into_any_element(),
-    )
-}
-
-fn nav_colors(theme: &Theme) -> (Hsla, Hsla) {
-    if cfg!(windows) && !theme.is_dark() {
-        (gpui_kit::rgb(0x1b1d25).into(), gpui_kit::rgb(0x404554).into())
-    } else {
-        (widgets::secondary_ink(theme), widgets::icon_ink(theme))
-    }
-}
-
-fn nav_hover(theme: &Theme) -> Hsla {
-    if theme.is_dark() { widgets::control_hover(theme) } else { gpui_kit::black().opacity(0.045) }
-}
-
-fn nav_press(theme: &Theme) -> Hsla {
-    if theme.is_dark() { widgets::control_press(theme) } else { gpui_kit::black().opacity(0.085) }
-}
-
-fn core_badge(connection: &Connection, theme: &Theme) -> (&'static str, Hsla, Option<Page>) {
-    let (text, health) = app_state::helper::status_line(connection);
-    let color = match health {
-        Health::Running => widgets::running_color(),
-        Health::Failed => theme.danger,
-        Health::Idle if theme.is_dark() => theme.muted_foreground.opacity(0.5),
-        Health::Idle => gpui_kit::rgb(0xb0b2b8).into(),
-    };
-    let link = matches!(connection, Connection::EndpointMissing | Connection::Unreachable(_) | Connection::Mismatch).then_some(Page::System);
-    (text, color, link)
-}
-
 impl MainView {
-    fn sidebar(&self, m: &Model, theme: &Theme, height: Pixels, cx: &Context<Self>) -> impl IntoElement {
-        let endpoints = &m.tailscale.endpoints;
-        let sections: Vec<(&str, Vec<Entry>)> = NAV
-            .iter()
-            .map(|&(section, pages)| {
-                let mut entries: Vec<Entry> = pages.iter().map(|&page| Entry { page, endpoint: None }).collect();
-                if pages.contains(&Page::Proxies) {
-                    entries.extend(endpoints.iter().map(|e| Entry { page: Page::Tailscale, endpoint: Some(e.tag.clone().into()) }));
-                }
-                (section, entries)
-            })
-            .collect();
-        let current = self.current_entry(cx);
-        let all: Rc<[Entry]> = sections.iter().flat_map(|(_, entries)| entries.iter().cloned()).collect();
-        let focus = self.nav_focus.handles(all.len(), all.iter().position(|e| *e == current).unwrap_or(0), cx);
-        let ring = theme.ring;
-        let several = endpoints.len() > 1;
-        let caption = theme.muted_foreground;
-        let (ink, icon_ink) = nav_colors(theme);
-        let (hover, press, active_ink) = (nav_hover(theme), nav_press(theme), widgets::accent_ink(theme));
-        let compact = height < px(if cfg!(windows) { 760. } else { 690. });
-        let row_height = if compact { 29. } else { NAV_ROW_HEIGHT };
-        let nav = sections.into_iter().map(|(section, entries)| {
-            let (all, focus, current) = (all.clone(), focus.clone(), current.clone());
-            v_flex()
-                .gap(px(2.))
-                .child(div().px(px(NAV_ROW_PADDING)).pb(px(3.)).text_size(px(NAV_CAPTION)).font_weight(FontWeight::MEDIUM).text_color(caption).child(section))
-                .children(entries.into_iter().map(move |entry| {
-                    let page = entry.page;
-                    let active = entry == current;
-                    let index = all.iter().position(|e| *e == entry).unwrap_or(0);
-                    let (all, keys) = (all.clone(), focus.clone());
-                    let (id, label): (SharedString, SharedString) = match &entry.endpoint {
-                        Some(tag) => (format!("tailscale-{tag}").into(), if several { tag.clone() } else { page.title().into() }),
-                        None => (page.title().into(), page.title().into()),
-                    };
-                    let notice = match &entry.endpoint {
-                        Some(tag) => tailscale_notice(m, tag, theme),
-                        None if page == Page::About && m.update_notice().is_some() => Some(widgets::dot(theme.primary).size(px(6.)).mr_1().into_any_element()),
-                        None => None,
-                    };
-                    h_flex()
-                        .id(id)
-                        .test_support()
-                        .track_focus(&focus[index])
-                        .focus_visible(move |s| s.shadow(widgets::focus_ring(ring)))
-                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                            let Some(next) = widgets::tab_key(&event.keystroke.key, index, all.len(), true) else { return };
-                            this.show_entry(&all[next], window, cx);
-                            window.focus(&keys[next], cx);
-                            cx.stop_propagation();
-                        }))
-                        .role(Role::Tab)
-                        .aria_label(label.clone())
-                        .aria_selected(active)
-                        .relative()
-                        .h(px(row_height))
-                        .px(px(NAV_ROW_PADDING))
-                        .gap(px(NAV_ROW_GAP))
-                        .rounded(px(widgets::CONTROL_RADIUS))
-                        .text_size(px(NAV_TEXT))
-                        .cursor_pointer()
-                        .child(
-                            div().absolute().inset_0().rounded(px(widgets::CONTROL_RADIUS))
-                                .bg(widgets::sidebar_selection(theme))
-                                .with_spring("selection", SpringAnimation::new(motion::ui_spring()).to(if active { 1.0_f32 } else { 0. }),
-                                    |el, value| el.opacity(value.clamp(0., 1.))),
-                        )
-                        .when(!active, |el| el.hover(|s| s.bg(hover)))
-                        .active(|s| s.bg(press))
-                        .on_click(cx.listener(move |this, _, window, cx| this.show_entry(&entry, window, cx)))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_color(if active { active_ink } else { icon_ink })
-                                .child(page.icon(active).size(px(NAV_ICON))),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .when(active, |el| el.font_weight(FontWeight::MEDIUM).text_color(theme.foreground))
-                                .when(!active, |el| el.text_color(ink))
-                                .child(label),
-                        )
-                        .children(notice)
-                }))
-        });
-
-        v_flex()
-            .id("sidebar")
-            .role(Role::Navigation)
-            .aria_label("导航")
-            .w(px(SIDEBAR_WIDTH))
-            .flex_shrink_0()
-            .h_full()
-            .pt(px(SIDEBAR_TOP_PADDING))
-            .px(px(10.))
-            .pb(px(14.))
-            .bg(widgets::sidebar_background(theme))
-            .border_r_1()
-            .border_color(widgets::hairline(theme))
-            .text_color(theme.sidebar_foreground)
-            .child(v_flex().id("sidebar-nav").flex_1().min_h_0().gap(px(if compact { 8. } else { 16. })).overflow_y_scroll().children(nav))
-            .child(
-                v_flex()
-                    .flex_shrink_0()
-                    .border_t_1()
-                    .border_color(widgets::hairline(theme))
-                    .pt_2()
-                    .gap(px(6.))
-                    .child(events::sidebar_entry(&self.model, m.events.list(), m.unread_events()))
-                    .child(self.status_footer(m, theme, cx)),
-            )
-    }
-
-    fn status_footer(&self, m: &Model, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
-        let (state, color, link) = core_badge(&m.connection, theme);
-        let uptime = m
-            .runtime
-            .started_at
-            .filter(|_| m.core_state() == Some(CoreState::Running))
-            .map(|at| app_state::format::uptime(app_state::format::now_ms() - at).into_any_element());
-        let starting = m.launch_stage().filter(|s| matches!(s.phase, Phase::Checking | Phase::Starting)).map(|stage| {
-            div().with_animation(("launch-clock", stage.id as usize), Animation::new(Duration::from_secs(1)).repeat().with_max_fps(4.), move |el, _| {
-                el.child(app_state::format::uptime(stage.began.elapsed().as_millis() as i64))
-            })
-            .into_any_element()
-        });
-        let uptime = uptime.or(starting);
-        let (hover, press) = (nav_hover(theme), nav_press(theme));
-        h_flex()
-            .id("core-status")
-            .role(Role::Status)
-            .aria_label(state)
-            .h(px(29.))
-            .px(px(NAV_ROW_PADDING))
-            .gap(px(NAV_ROW_GAP))
-            .rounded(px(widgets::CONTROL_RADIUS))
-            .text_size(px(12.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(widgets::icon_ink(theme))
-            .child(h_flex().w(px(NAV_ICON)).flex_shrink_0().justify_center().child(widgets::dot(color).size(px(7.))))
-            .child(div().flex_1().min_w_0().truncate().child(state))
-            .children(uptime.map(|t| div().flex_shrink_0().text_size(px(11.5)).font_weight(FontWeight::NORMAL).font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground).child(t)))
-            .when_some(link, |el, page| {
-                el.pressable(theme)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
-                    .active(move |s| s.bg(press))
-                    .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
-                    .child(Icon::new(AppIcon::CaretRight).size(px(13.)).text_color(theme.muted_foreground))
-            })
-    }
-
     fn confirm_web_dashboard(&self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
         let model = self.model.clone();
@@ -874,6 +721,8 @@ impl MainView {
     fn page_header(&self, page: Page, m: &Model, cx: &Context<Self>) -> impl IntoElement {
         let show_dashboard = page == Page::Overview && m.web_dashboard_url().is_some();
         h_flex()
+            .flex_shrink_0()
+            .h(px(HEADER_HEIGHT))
             .gap_2()
             .child(div().when(page != Page::Dns, |el| el.flex_1()).min_w_0().truncate().text_size(px(22.)).font_weight(FontWeight::BOLD).child(self.title(page, m, cx)))
             .when(page == Page::Dns, |el| el.child(self.dns.read(cx).header(cx)))
@@ -994,11 +843,15 @@ impl MainView {
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let toasts = self.toasts(window, cx);
-        let content_width = content_width(window);
+        let float = sidebar::follow(window, cx);
+        if sidebar::entered(cx) {
+            self.focus_nav(window, cx);
+        }
+        let space = content_space(window, cx);
         if self.page == Page::Overview {
             let m = self.model.read(cx);
             if m.can_check_services() && m.launch_stage().is_none() {
-                let targets: Vec<_> = service_status::shown(m, f32::from(content_width))
+                let targets: Vec<_> = service_status::shown(m, space)
                     .into_iter().filter(|&service| m.needs_service_check(service)).collect();
                 if !targets.is_empty() {
                     let model = self.model.clone();
@@ -1023,10 +876,10 @@ impl Render for MainView {
         let page = self.page;
         let content = match page {
             Page::Overview => {
-                let ui = dashboard::Ui { width: f32::from(content_width), top_by: self.top_by, groups_scroll: &self.groups_scroll, provider: self.provider.as_ref(), lan_address: self.lan_address.as_ref(), mode_focus: &self.mode_focus };
+                let ui = dashboard::Ui { space, top_by: self.top_by, groups_scroll: &self.groups_scroll, provider: self.provider.as_ref(), lan_address: self.lan_address.as_ref(), activity: self.activity, columns: self.dragged_columns.as_ref().unwrap_or(&m.settings.columns), dns_log: self.dns_feed.as_ref().map(|feed| &feed.log) };
                 let content = overview::overview(&self.model, m, ui, &self.preview, theme, window, cx);
                 if m.connected() && !m.runtime.sampled {
-                    v_flex().h_full().min_h_0().pb(px(PAGE_PADDING)).child(content).into_any_element()
+                    v_flex().id("content").h_full().min_h_0().pb(px(PAGE_PADDING)).child(content).into_any_element()
                 } else {
                     scrolling(page, content)
                 }
@@ -1058,29 +911,34 @@ impl Render for MainView {
         };
         let page_view = v_flex()
             .id(page.title())
-            .absolute().inset_0().gap_4()
+            .absolute().inset_0().gap(px(HEADER_GAP))
             .track_focus(&self.page_focus)
             .child(self.page_header(page, m, cx))
             .child(div().flex_1().min_h_0().when(matches!(page, Page::Connections | Page::Dns | Page::Logs | Page::Proxies | Page::Tailscale), |el| el.pb(px(PAGE_PADDING))).child(content));
 
+        let (height, solid) = (window.viewport_size().height, window.is_fullscreen());
         let main = h_flex()
             .id("main")
             .track_focus(&self.blank_focus)
+            .on_key_down(sidebar::escape)
             .role(Role::Application)
             .aria_label("MonoBox")
             .font_features(widgets::tabular())
             .size_full()
             .relative()
             .when(cfg!(windows), |el| el.pt(px(TITLE_BAR_HEIGHT)))
-            .bg(widgets::window_background(theme))
+            .when(cfg!(windows), |el| el.bg(widgets::sidebar_background(theme)))
             .text_color(theme.foreground)
-            .child(self.sidebar(m, theme, window.viewport_size().height, cx))
+            .child(self.docked_sidebar(m, theme, height, solid, sidebar::covers(float), cx))
             .child(
                 v_flex()
                     .relative()
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    .bg(widgets::window_background(theme))
+                    .when(cfg!(windows), |el| el.rounded_tl(px(widgets::CARD_RADIUS)).border_t(px(PANE_EDGE)).border_l(px(PANE_EDGE)).border_color(widgets::hairline(theme)))
+                    .when(!cfg!(windows), |el| el.on_mouse_move(sidebar::leave))
                     .pt(px(CONTENT_TOP_PADDING))
                     .px(px(PAGE_PADDING))
                     .gap_4()
@@ -1089,7 +947,9 @@ impl Render for MainView {
                     .children(toasts),
             )
             .children(update_banner::banner(&self.model, m, cx))
-            .when(cfg!(windows), |el| el.child(widgets::windows_title_bar(window, cx)));
+            .when(cfg!(windows), |el| el.child(widgets::windows_title_bar(window, cx)))
+            .children(self.floating_sidebar(m, theme, height, float, cx))
+            .child(sidebar::fold_button(theme, solid, cx));
         div().size_full().child(main).child(self.drawer.clone())
     }
 }

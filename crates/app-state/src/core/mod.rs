@@ -256,6 +256,14 @@ pub struct Modes {
     pub current: String,
 }
 
+impl Modes {
+    // sing-box restores the cached mode by case-insensitive match and reports it as cached.
+    fn new(list: Vec<String>, current: String) -> Self {
+        let listed = list.iter().find(|mode| **mode == current).or_else(|| list.iter().find(|mode| mode.to_lowercase() == current.to_lowercase()));
+        Self { current: listed.cloned().unwrap_or(current), list }
+    }
+}
+
 #[derive(Default)]
 struct Local {
     delays: Delays,
@@ -1050,12 +1058,12 @@ async fn modes(mut client: core_client::Client, shared: &Shared) -> Result<(), t
         return Ok(());
     }
     let list = status.mode_list;
-    shared.set_modes(Some(Modes { list: list.clone(), current: status.current_mode }));
+    shared.set_modes(Some(Modes::new(list.clone(), status.current_mode)));
     let mut stream = client.subscribe_clash_mode(()).await?.into_inner();
     while let Some(mode) = stream.next().await {
         let mode = mode?.mode;
         if !mode.is_empty() {
-            shared.set_modes(Some(Modes { list: list.clone(), current: mode }));
+            shared.set_modes(Some(Modes::new(list.clone(), mode)));
         }
     }
     Ok(())
@@ -1213,6 +1221,14 @@ mod tests {
     fn retest(shared: &Shared, key: &str, tags: &[&str]) -> u64 {
         let mut local = shared.local.lock().unwrap();
         shared.retest(&mut local, key, &tags.iter().map(|t| t.to_string()).collect())
+    }
+
+    #[test]
+    fn a_reported_mode_takes_the_spelling_of_the_list() {
+        let list = || vec!["rule".to_owned(), "global".to_owned(), "Global".to_owned()];
+        assert_eq!(Modes::new(list(), "RULE".into()).current, "rule");
+        assert_eq!(Modes::new(list(), "Global".into()).current, "Global");
+        assert_eq!(Modes::new(list(), "gone".into()).current, "gone");
     }
 
     #[test]

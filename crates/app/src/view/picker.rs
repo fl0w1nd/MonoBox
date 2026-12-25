@@ -209,7 +209,7 @@ impl RenderOnce for Picker {
     }
 }
 
-pub fn field(name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedString>, open: bool, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
+pub fn field(name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedString>, open: bool, cx: &App) -> super::widgets::ObservedDiv {
     let theme = cx.theme();
     let dark = theme.is_dark();
     let (rest_bg, rest_border, shadow): (gpui_kit::Background, _, _) = if dark {
@@ -217,10 +217,11 @@ pub fn field(name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedS
     } else {
         (super::widgets::node_background(theme).into(), gpui_kit::transparent_black(), Vec::new())
     };
-    let hover_bg: gpui_kit::Hsla = if dark { super::widgets::raised_hover(theme) } else { gpui_kit::rgb(0xe5e2ea).into() };
+    let hover_bg: gpui_kit::Hsla = if dark { super::widgets::raised_hover(theme) } else { gpui_kit::rgb(0xe7e8ea).into() };
     let hover_border = if dark { super::widgets::control_border_hover(theme) } else { rest_border };
     h_flex()
         .id("picker-field")
+        .test_support()
         .role(Role::ComboBox)
         .aria_label(name)
         .w_full()

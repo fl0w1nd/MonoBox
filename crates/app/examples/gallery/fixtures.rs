@@ -252,9 +252,9 @@ fn json(fields: &[(&str, &str)]) -> String {
 
 fn profiles() -> Vec<Profile> {
     vec![
-        Profile { name: "家庭网络", url: Some("http://127.0.0.1:9/api/v1/client/subscribe?token=5f4dcc3b5aa765d61d8327deb882cf99&flag=sing-box&types=all"), content: config() },
-        Profile { name: "办公网络", url: None, content: config() },
-        Profile { name: "出差备用线路（按流量计费，仅限移动网络下使用）", url: Some("http://127.0.0.1:9/backup"), content: r#"{"outbounds":[{"type":"direct","tag":"direct"}]}"#.into() },
+        Profile { name: "家庭网络", url: Some("http://127.0.0.1:9/api/v1/client/subscribe?token=5f4dcc3b5aa765d61d8327deb882cf99&flag=sing-box&types=all"), subscription: None, content: config() },
+        Profile { name: "办公网络", url: None, subscription: None, content: config() },
+        Profile { name: "出差备用线路（按流量计费，仅限移动网络下使用）", url: Some("http://127.0.0.1:9/backup"), subscription: None, content: r#"{"outbounds":[{"type":"direct","tag":"direct"}]}"#.into() },
     ]
 }
 

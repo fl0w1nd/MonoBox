@@ -1,6 +1,6 @@
 use app_state::core::groups::GroupOrder;
 use app_state::core::{BAD_DELAY, FAIR_DELAY, Item};
-use app_state::dashboard::{delay_spread, filter_nodes, protocol_counts, protocol_summary, source_test_key};
+use app_state::dashboard::{delay_spread, filter_nodes, fold_protocols, protocol_counts, protocol_summary, source_test_key};
 use app_state::events::LogSource;
 use app_state::profiles::Profile;
 use app_state::subscription::SubscriptionInfo;
@@ -14,13 +14,15 @@ use gpui_kit::{
 };
 use helper_api::proto::CoreState;
 
-use super::dashboard::{Freshness, Source, failure_strip, has_traffic, picked_source, placeholder, protocol_shades, sources, standing_ink, standing_tone};
+use super::dashboard::{glyph, placeholder};
+use super::details::{self, Details};
+use super::profile_card::{Freshness, LEGEND_COLUMNS, Source, has_traffic, picked_source, protocol_shades, sources, standing_ink, standing_tone};
 use super::picker::{Picker, PickerItem};
 use super::proxies::{ORDERS, delay_text, match_count, search_field, test_button};
 use super::runtime_dialog::runtime_config_button;
 use super::widgets::{
-    CHIP_RADIUS, HEADING_WEIGHT, Pressable, Segmented, TILE_RADIUS, TabStrip, TabStyle, accent_color, accent_well, bad_color, badge, center_tab, control_hover,
-    control_press, fair_color, flag_text, flagged, good_color, hairline, icon_ink, inset_background, layer, quiet_button, quiet_ink, scroll_edges, tabular, untested_color,
+    CHIP_RADIUS, Pressable, Segmented, TILE_RADIUS, TabStrip, TabStyle, accent_color, accent_well, alert_fill, bad_color, bad_ink, badge, center_tab, control_hover,
+    control_press, fair_color, flag_text, flagged, good_color, hairline, icon_ink, inset_background, layer, quiet_button, quiet_ink, scroll_edges, secondary_ink, tabular, tooltip, untested_color,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -233,6 +235,36 @@ impl ProfileDrawer {
     }
 }
 
+fn failure_strip(id: &'static str, title: impl Into<SharedString>, error: impl Into<SharedString>, logs: LogSource, model: &Entity<Model>, theme: &Theme) -> Stateful<Div> {
+    let (title, error): (SharedString, SharedString) = (title.into(), error.into());
+    let line = error.split_whitespace().collect::<Vec<_>>().join(" ");
+    let details = Details { title: title.clone(), reason: error.clone(), log: None, logs: Some(logs) };
+    let model = model.clone();
+    let hover = layer(alert_fill(bad_color()), control_hover(theme));
+    super::widgets::tile(theme)
+        .id(id)
+        .role(Role::Button)
+        .pressable(theme)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .tooltip(tooltip(error.clone()))
+        .on_click(move |_, window, cx| details::open(model.clone(), details.clone(), window, cx))
+        .aria_label(title.clone())
+        .aria_description(error.clone())
+        .bg(alert_fill(bad_color()))
+        .border_1()
+        .border_color(bad_color().opacity(if theme.is_dark() { 0.28 } else { 0.20 }))
+        .flex_shrink_0()
+        .h(px(28.))
+        .px(px(11.))
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(glyph(AppIcon::Warning, 13., bad_color()))
+        .child(div().flex_shrink_0().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(bad_ink(theme)).child(title))
+        .child(div().flex_1().min_w_0().text_size(px(11.)).text_color(secondary_ink(theme)).truncate().child(line))
+}
+
 fn place(profile: &Profile) -> String {
     let kind = format::profile_kind(profile);
     match profile.remote() {
@@ -288,7 +320,7 @@ fn switcher(model: &Entity<Model>, m: &Model, shown: &Profile, width: f32, now: 
                         .flex_1()
                         .min_w_0()
                         .gap(px(3.))
-                        .child(div().text_size(px(15.)).font_weight(HEADING_WEIGHT).truncate().child(flag_text(&name)))
+                        .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).truncate().child(flag_text(&name)))
                         .child(div().text_size(px(12.)).text_color(theme.muted_foreground).truncate().child(place)),
                 )
                 .child(div().flex_shrink_0().text_color(icon_ink(theme)).child(Icon::new(AppIcon::CaretUpDown).size(px(14.))))
@@ -402,8 +434,8 @@ fn traffic_tile(sub: &SubscriptionInfo, now: i64, theme: &Theme) -> Stateful<Div
     let (used, rest) = match fraction {
         Some(_) => {
             let usage = format::quota(sub.used(), sub.quota_bytes);
-            let (used, whole) = usage.split_once(" / ").unwrap_or((usage.as_str(), ""));
-            (used.to_owned(), format!("/ {whole}"))
+            let (number, rest) = usage.split_once(' ').unwrap_or((usage.as_str(), ""));
+            (number.to_owned(), rest.to_owned())
         }
         None => {
             let used = format::bytes(sub.used());
@@ -502,7 +534,7 @@ fn subrow(label: &'static str, aux: impl Into<SharedString>, theme: &Theme) -> D
 }
 
 fn nodes_tile(nodes: &[&Item], theme: &Theme) -> Stateful<Div> {
-    let counts = protocol_counts(nodes.iter().copied());
+    let counts = fold_protocols(protocol_counts(nodes.iter().copied()), LEGEND_COLUMNS);
     let shades = protocol_shades(theme);
     let protocols = counts.iter().zip(shades).map(|((name, n), color)| (name.clone(), *n, color));
     let spread = delay_spread(nodes.iter().copied());

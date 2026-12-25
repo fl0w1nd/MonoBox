@@ -159,6 +159,8 @@ pub struct Settings {
     pub menu_bar_rate: MenuBarRate,
     pub tray_groups: TrayGroups,
     pub taildrop_menu: bool,
+    pub sidebar_collapsed: bool,
+    pub columns: crate::columns::Columns,
     pub events_seen: i64,
     pub auto_check_updates: bool,
     pub auto_download_updates: bool,
@@ -183,6 +185,8 @@ impl Default for Settings {
             menu_bar_rate: MenuBarRate::default(),
             tray_groups: TrayGroups::default(),
             taildrop_menu: true,
+            sidebar_collapsed: false,
+            columns: Default::default(),
             events_seen: 0,
             auto_check_updates: true,
             auto_download_updates: true,
@@ -1281,7 +1285,9 @@ mod tests {
         assert!(profiles.settings().unwrap().overrides.tun.strict_route);
         let mut overrides = Overrides { proxy_port: 2080, allow_lan: true, api: ApiOverrides { secret: new_secret(), ..Default::default() }, ..Default::default() };
         overrides.tun.strict_route = false;
-        let settings = Settings { selected_profile_id: Some(ProfileId::random()), overrides, system_proxy: true, tun: true, auto_run: true, appearance: Appearance::Dark, menu_bar_rate: MenuBarRate::Split, tray_groups: TrayGroups::Inline, taildrop_menu: false, events_seen: 42,
+        let mut columns = crate::columns::Columns::default();
+        columns.resize(crate::columns::Table::Ranking, &[0, 1, 2], 456.0, 0, 100.0);
+        let settings = Settings { selected_profile_id: Some(ProfileId::random()), overrides, system_proxy: true, tun: true, auto_run: true, appearance: Appearance::Dark, menu_bar_rate: MenuBarRate::Split, tray_groups: TrayGroups::Inline, taildrop_menu: false, sidebar_collapsed: true, columns, events_seen: 42,
             auto_check_updates: false,
             auto_download_updates: false,
             update_channel: Channel::Beta,
@@ -1523,6 +1529,10 @@ mod tests {
   "menu_bar_rate": "total",
   "tray_groups": "inline",
   "taildrop_menu": false,
+  "sidebar_collapsed": true,
+  "columns": {
+    "ranking": [400, 100, 500]
+  },
   "events_seen": 1700000000000,
   "auto_check_updates": false,
   "auto_download_updates": false,

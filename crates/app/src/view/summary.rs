@@ -59,7 +59,6 @@ pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<Preview
     let per_row = per_row(tiles.len(), width);
     let line = super::widgets::hairline(theme);
     let (accent, selected_ink) = (accent_color(), super::widgets::accent_ink(theme));
-    let idle: Hsla = if theme.is_dark() { theme.muted_foreground.opacity(0.6) } else { gpui_kit::rgb(0xb0b2b8).into() };
     let ink = icon_ink(theme);
     let mut rows: Vec<AnyElement> = Vec::new();
     let mut elements: Vec<AnyElement> = Vec::new();
@@ -97,7 +96,6 @@ pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<Preview
             .child(
                 h_flex()
                     .gap_1p5()
-                    .child(div().flex_shrink_0().size(px(6.)).rounded(px(2.)).bg(if selected { accent } else { idle }))
                     .child(
                         div()
                             .text_size(px(12.5))

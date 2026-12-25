@@ -51,7 +51,7 @@ fn info(m: &Model, theme: &Theme) -> impl IntoElement {
         .id("core-info")
         .role(Role::Group)
         .aria_label("sing-box")
-        .child(section_header(AppIcon::Core, "sing-box", None, theme))
+        .child(section_header("sing-box", None, theme))
         .child(setting_row("版本", version, theme))
         .child(setting_row("数据大小", size, theme))
 }
@@ -70,7 +70,7 @@ fn work_dir(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App)
         .id("core-work-dir")
         .role(Role::Group)
         .aria_label("工作目录")
-        .child(section_header(AppIcon::ChooseFile, "工作目录", None, theme))
+        .child(section_header("工作目录", None, theme))
         .child(
             h_flex()
                 .min_h(px(42.))

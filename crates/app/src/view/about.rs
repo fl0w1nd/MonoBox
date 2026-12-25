@@ -244,7 +244,7 @@ fn update(model: &Entity<Model>, m: &Model, about: &About, theme: &Theme, cx: &A
         .id("update")
         .role(Role::Group)
         .aria_label("更新")
-        .child(section_header(AppIcon::Refresh, "更新", Some(trailing), theme))
+        .child(section_header("更新", Some(trailing), theme))
         .children(settings(model, m, about, theme, cx))
 }
 

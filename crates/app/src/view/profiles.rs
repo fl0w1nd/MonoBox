@@ -13,7 +13,7 @@ use gpui_kit::{
     ParentElement, Render, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::dashboard::{standing_ink, standing_tone};
+use super::profile_card::{standing_ink, standing_tone};
 use super::motion::{Caret, Fold};
 use super::preview::{PreviewView, problem, unreadable};
 use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
@@ -97,7 +97,7 @@ impl Render for DragPreview {
 
 pub fn profiles(model: &Entity<Model>, m: &Model, preview: &Entity<PreviewView>, rows: &RowFocus, theme: &Theme, window: &Window, cx: &App) -> AnyElement {
     let open = preview.read(cx).is_open();
-    let strip_width = f32::from(super::content_width(window)) - 6.;
+    let strip_width = f32::from(super::content_width(window, cx)) - 6.;
     let current = m.selected_profile().map(|profile| current(model, m, profile, preview, strip_width, theme, cx));
     let (available, _) = preview.read(cx).measures();
     v_flex()

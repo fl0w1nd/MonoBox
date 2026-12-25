@@ -1,4 +1,5 @@
 use app_state::ErrorKind;
+use app_state::columns::Columns;
 use app_state::core::SessionId;
 use app_state::helper::CoreAction;
 use app_state::installer;
@@ -72,6 +73,14 @@ impl Model {
 
     pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
         self.update_settings(|s| s.appearance = appearance, cx);
+    }
+
+    pub fn set_sidebar_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        self.update_settings(|s| s.sidebar_collapsed = collapsed, cx);
+    }
+
+    pub fn set_columns(&mut self, columns: Columns, cx: &mut Context<Self>) {
+        self.update_settings(|s| s.columns = columns, cx);
     }
 
     pub fn set_menu_bar_rate(&mut self, rate: MenuBarRate, cx: &mut Context<Self>) {

@@ -1,6 +1,7 @@
 pub mod agent;
 mod blocking;
 pub mod check;
+pub mod columns;
 pub mod core;
 pub mod dashboard;
 #[cfg(any(target_os = "macos", windows))]

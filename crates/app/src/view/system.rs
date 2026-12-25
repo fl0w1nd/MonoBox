@@ -45,7 +45,7 @@ fn backup(model: &Entity<Model>, theme: &Theme, cx: &gpui_kit::App) -> impl Into
         .id("backup")
         .role(Role::Group)
         .aria_label("备份与恢复")
-        .child(section_header(AppIcon::Duplicate, "备份与恢复", None, theme))
+        .child(section_header("备份与恢复", None, theme))
         .child(setting_row("备份", create, theme))
         .child(setting_row("恢复", restore, theme))
 }
@@ -64,7 +64,7 @@ fn context_menu(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEle
         .id("context-menu")
         .role(Role::Group)
         .aria_label("右键菜单")
-        .child(section_header(AppIcon::Send, "右键菜单", None, theme))
+        .child(section_header("右键菜单", None, theme))
         .child(setting_row(app_state::taildrop_menu::VERB, taildrop, theme))
 }
 
@@ -91,7 +91,7 @@ fn startup(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement 
         .id("startup")
         .role(Role::Group)
         .aria_label("启动")
-        .child(section_header(AppIcon::Power, "启动", None, theme))
+        .child(section_header("启动", None, theme))
         .child(setting_row("登录时启动", toggle, theme))
         .child(setting_row("自动运行", auto_run, theme))
 }
@@ -113,7 +113,7 @@ fn appearance(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
         .id("appearance")
         .role(Role::Group)
         .aria_label("外观")
-        .child(section_header(AppIcon::CircleHalf, "外观", None, theme))
+        .child(section_header("外观", None, theme))
         .child(setting_row("主题", control, theme))
 }
 
@@ -137,7 +137,7 @@ fn menu_bar(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoElement
         .id("menu-bar")
         .role(Role::Group)
         .aria_label(title)
-        .child(section_header(AppIcon::AppWindow, title, None, theme))
+        .child(section_header(title, None, theme))
         .when(cfg!(target_os = "macos"), |el| {
             let selected = MENU_BAR_RATES.iter().position(|(rate, _)| *rate == m.settings.menu_bar_rate).unwrap_or(0);
             let model = model.clone();
@@ -221,7 +221,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .id("helper")
         .role(Role::Group)
         .aria_label("MonoBox Helper")
-        .child(section_header(AppIcon::System, "MonoBox Helper", Some(status_pill), theme))
+        .child(section_header("MonoBox Helper", Some(status_pill), theme))
         .child(setting_row(
             "安装位置",
             div().text_xs().font_family(theme.mono_font_family.clone()).text_color(muted).child(installer::installed_bin().display().to_string()),
@@ -248,7 +248,7 @@ fn logs(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> 
         .id("logs")
         .role(Role::Group)
         .aria_label("日志")
-        .child(section_header(AppIcon::Logs, "日志", None, theme))
+        .child(section_header("日志", None, theme))
         .children(entries.into_iter().map(|(id, label, shown, dir)| {
             let model = model.clone();
             setting_row(

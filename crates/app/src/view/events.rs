@@ -11,14 +11,14 @@ use gpui_kit::{
 
 use super::details::{self, Details};
 use super::popover::{Popover, Shown};
-use super::widgets::{CONTROL_RADIUS, Pressable, fair_color, flag_text, quiet_button, tabular};
-use super::{NAV_ICON, NAV_ROW_GAP, NAV_ROW_HEIGHT, NAV_ROW_PADDING, NAV_TEXT, nav_colors, nav_hover, nav_press};
+use super::sidebar::{ICON, RADIUS, hover_fill, nav_colors, press_fill};
+use super::widgets::{Pressable, fair_color, flag_text, quiet_button, tabular};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
 const WIDTH: f32 = 400.;
 
-pub fn sidebar_entry(model: &Entity<Model>, events: Vec<Event>, unread: usize) -> impl IntoElement {
+pub fn bell(model: &Entity<Model>, events: Vec<Event>, unread: usize) -> impl IntoElement {
     let (opened, model) = (model.clone(), model.clone());
     Popover::new(
         "events",
@@ -32,47 +32,48 @@ pub fn sidebar_entry(model: &Entity<Model>, events: Vec<Event>, unread: usize) -
 
 fn trigger(unread: usize, open: bool, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
-    let (ink, icon_ink) = nav_colors(theme);
-    let (hover, press) = (nav_hover(theme), nav_press(theme));
-    h_flex()
+    let (hover, press) = (hover_fill(theme), press_fill(theme));
+    div()
         .id("events-entry")
         .test_support()
         .role(Role::Button)
         .aria_label("系统事件")
-        .h(px(NAV_ROW_HEIGHT))
-        .px(px(NAV_ROW_PADDING))
-        .gap(px(NAV_ROW_GAP))
-        .rounded(px(CONTROL_RADIUS))
-        .text_size(px(NAV_TEXT))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(ink)
+        .relative()
+        .size(px(32.))
+        .rounded(px(RADIUS))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(nav_colors(theme).1)
         .when(open, |el| el.bg(hover))
         .pressable(theme)
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .active(move |s| s.bg(press))
-        .child(div().flex_shrink_0().text_color(icon_ink).child(Icon::new(AppIcon::Bell).size(px(NAV_ICON))))
-        .child(div().flex_1().min_w_0().truncate().child("系统事件"))
+        .when(!open, |el| el.tooltip(super::widgets::tooltip("系统事件")))
+        .child(Icon::new(AppIcon::Bell).size(px(ICON)))
         .when(unread > 0, |el| {
             el.child(
                 div()
-                    .flex_shrink_0()
-                    .h(px(17.))
-                    .min_w(px(17.))
-                    .px(px(5.))
+                    .absolute()
+                    .top(px(1.))
+                    .left(px(17.))
+                    .h(px(14.))
+                    .min_w(px(14.))
+                    .px(px(3.5))
                     .rounded_full()
                     .bg(fair_color())
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(10.5))
+                    .text_size(px(9.5))
+                    .line_height(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .font_features(tabular())
-                    .text_color(gpui_kit::white())
-                    .child(unread.to_string()),
+                    .text_color(gpui_kit::rgb(0x2b1a00))
+                    .child(if unread > 9 { "9+".to_owned() } else { unread.to_string() }),
             )
         })
-        .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AppIcon::CaretRight).size(px(13.))))
 }
 
 fn list(model: &Entity<Model>, shown: &Shown, events: &[Event], cx: &App) -> AnyElement {

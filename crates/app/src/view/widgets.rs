@@ -26,6 +26,36 @@ use super::motion::ui_spring;
 use super::press::PressButton;
 use crate::assets::{AppIcon, FLAG_SPACE, Flag, flag_image, space_flags, split_flag};
 
+const FLUENT: bool = cfg!(windows);
+
+pub const CARD_RADIUS: f32 = if FLUENT { 8. } else { 14. };
+pub const POPOVER_RADIUS: f32 = if FLUENT { 8. } else { 12. };
+pub const TILE_RADIUS: f32 = if FLUENT { 6. } else { 9. };
+pub const CONTROL_RADIUS: f32 = if FLUENT { 4. } else { 7. };
+pub const CHIP_RADIUS: f32 = if FLUENT { 4. } else { 5. };
+
+pub fn sidebar_tint(theme: &Theme) -> Hsla {
+    if theme.is_dark() { gpui_kit::rgb(0x141517).opacity(0.86).into() } else { gpui_kit::rgb(0xe9eaec).opacity(0.80).into() }
+}
+
+fn card_edge(dark: bool) -> Vec<BoxShadow> {
+    let black = gpui_kit::black();
+    if dark {
+        return vec![BoxShadow::new(px(0.), px(0.), black.opacity(0.35)).spread_radius(px(0.5))];
+    }
+    vec![
+        BoxShadow::new(px(0.), px(0.), black.opacity(if FLUENT { 0. } else { 0.085 })).spread_radius(px(0.5)),
+        BoxShadow::new(px(0.), px(1.), black.opacity(0.035)).blur_radius(px(if FLUENT { 2. } else { 3. })),
+    ]
+}
+
+pub fn glide(id: impl Into<ElementId>, target: Hsla, window: &mut Window, cx: &mut App) -> Hsla {
+    let (id, to) = (id.into(), gpui_kit::Rgba::from(target));
+    let motion = gpui_kit::base::Spring::new(std::time::Duration::from_millis(300));
+    let mut channel = |name: &'static str, value: f32| spring((id.clone(), name), value, motion, window, cx).clamp(0., 1.);
+    gpui_kit::Rgba { r: channel("r", to.r), g: channel("g", to.g), b: channel("b", to.b), a: channel("a", to.a) }.into()
+}
+
 pub type ObservedDiv = ObservedElement<Stateful<Div>>;
 
 fn press_wash(theme: &Theme) -> Hsla {
@@ -67,12 +97,15 @@ pub fn windows_title_bar(window: &Window, cx: &App) -> impl IntoElement {
         .h(px(super::TITLE_BAR_HEIGHT))
         .child(
             div()
-                .w(px(super::SIDEBAR_WIDTH))
+                .w(px(160.))
                 .h_full()
                 .flex_shrink_0()
-                .bg(sidebar_background(theme))
-                .border_r_1()
-                .border_color(hairline(theme))
+                .flex()
+                .items_center()
+                .pl(px(50.))
+                .text_size(px(12.))
+                .text_color(theme.foreground)
+                .child("MonoBox")
                 .window_control_area(WindowControlArea::Drag),
         )
         .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
@@ -124,8 +157,7 @@ pub fn compact_button(id: impl Into<ElementId>, cx: &App) -> PressButton {
 }
 
 pub fn web_dashboard_button(id: &'static str, theme: &Theme, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> ObservedDiv {
-    let (ink, tint) = if theme.is_dark() { (accent_ink(theme), 0.12) } else { (accent_hover(), 0.05) };
-    let fill = |opacity| accent_color().opacity(opacity);
+    let wash = theme.foreground;
     h_flex()
         .id(id)
         .test_support()
@@ -137,14 +169,14 @@ pub fn web_dashboard_button(id: &'static str, theme: &Theme, on_click: impl Fn(&
         .pr(px(12.))
         .gap(px(6.))
         .rounded(px(CONTROL_RADIUS))
-        .bg(fill(tint))
+        .bg(control_hover(theme))
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(ink)
+        .text_color(secondary_ink(theme))
         .pressable(theme)
         .cursor_pointer()
-        .hover(move |s| s.bg(fill(tint + 0.06)))
-        .active(move |s| s.bg(fill(tint + 0.12)))
+        .hover(move |s| s.bg(wash.opacity(0.11)))
+        .active(move |s| s.bg(wash.opacity(0.17)))
         .on_click(on_click)
         .child(Icon::new(AppIcon::WebDashboard).size(px(16.)))
         .child("Web 面板")
@@ -238,7 +270,7 @@ pub fn text_input(state: &Entity<InputState>, cx: &App) -> Input {
         .small()
         .px_2p5()
         .rounded(px(CONTROL_RADIUS))
-        .bg(if theme.is_dark() { theme.background } else { gpui_kit::rgb(0xf8f6f9).into() })
+        .bg(theme.background)
         .border_color(input_border(theme))
         .shadow(vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(if theme.is_dark() { 0.18 } else { 0.045 })).blur_radius(px(2.)).inset()]);
     input.style().size.height = Some(px(CONTROL_HEIGHT).into());
@@ -309,8 +341,8 @@ impl RenderOnce for Segmented {
                 if theme.is_dark() { 1. } else { 0. },
                 if theme.is_dark() { node_background(theme) } else { gpui_kit::black().opacity(0.055) },
                 recessed_border(theme),
-                raised_background(theme),
-                if theme.is_dark() { gpui_kit::rgb(0x818b9b).into() } else { control_border(theme) },
+                segment_pill(theme),
+                gpui_kit::transparent_black(),
                 segment_shadow(theme),
                 theme.foreground,
                 theme.muted_foreground,
@@ -319,13 +351,13 @@ impl RenderOnce for Segmented {
             )
         };
         let font = window.text_style().font();
-        let mut medium_font = font.clone();
-        medium_font.weight = FontWeight::MEDIUM;
+        let mut selected_font = font.clone();
+        selected_font.weight = FontWeight::SEMIBOLD;
         let (height, inset, text, padding, outer) = (CONTROL_HEIGHT, 2., 12., 24., CONTROL_RADIUS);
         let inner = outer - edge - inset;
         let widths = self.labels.iter().map(|label| {
             let label_w = window.text_system().shape_line(label.clone(), px(text), &[TextRun {
-                len: label.len(), font: medium_font.clone(), color: ink,
+                len: label.len(), font: selected_font.clone(), color: ink,
                 background_color: None, underline: None, strikethrough: None,
             }], None).width;
             label_w + px(padding)
@@ -388,7 +420,7 @@ impl RenderOnce for Segmented {
                     .aria_selected(is_selected)
                     .w(widths[index]).h_full().justify_center().gap(px(5.)).rounded(px(inner))
                     .text_size(px(text))
-                    .when(is_selected, |el| el.font_weight(FontWeight::MEDIUM).text_color(ink))
+                    .when(is_selected, |el| el.font_weight(FontWeight::SEMIBOLD).text_color(ink))
                     .when(!is_selected, |el| el.text_color(muted))
                     .when(unavailable == Some(index), |el| el.opacity(0.5))
                     .when(!disabled && unavailable != Some(index), |el| {
@@ -605,11 +637,11 @@ pub fn down_color() -> Hsla {
 }
 
 pub fn up_color(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::rgb(0xb4b6bd).into() } else { gpui_kit::rgb(0x42465f).into() }
+    if theme.is_dark() { gpui_kit::rgb(0xb4b6ba).into() } else { gpui_kit::rgb(0x5b5f66).into() }
 }
 
 pub fn accent_color() -> Hsla {
-    gpui_kit::rgb(0x1664df).into()
+    gpui_kit::rgb(0x206fed).into()
 }
 
 pub fn accent_ink(theme: &Theme) -> Hsla {
@@ -617,35 +649,31 @@ pub fn accent_ink(theme: &Theme) -> Hsla {
 }
 
 pub fn accent_hover() -> Hsla {
-    gpui_kit::rgb(0x1059ce).into()
+    gpui_kit::rgb(0x1b64d8).into()
 }
 
 pub fn accent_pressed() -> Hsla {
-    gpui_kit::rgb(0x0c4bb2).into()
+    gpui_kit::rgb(0x1757bf).into()
 }
 
 pub fn window_background(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::rgb(0x121418).into() } else { gpui_kit::rgb(0xefedf2).into() }
+    if theme.is_dark() { gpui_kit::rgb(0x1b1c1e).into() } else { gpui_kit::rgb(0xf5f5f6).into() }
 }
 
 pub fn sidebar_background(theme: &Theme) -> Hsla {
-    if theme.is_dark() { window_background(theme) } else { gpui_kit::rgb(0xe4e1e7).into() }
-}
-
-pub fn sidebar_selection(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.primary.opacity(0.22) } else { gpui_kit::rgb(0x403757).opacity(0.10).into() }
+    if theme.is_dark() { gpui_kit::rgb(0x161719).into() } else { gpui_kit::rgb(0xeeeff0).into() }
 }
 
 pub fn node_background(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.045) } else { gpui_kit::rgb(0xeeecf1).into() }
+    if theme.is_dark() { gpui_kit::white().opacity(0.055) } else { gpui_kit::rgb(0xf1f2f3).into() }
 }
 
 pub fn inset_background(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.04) } else { gpui_kit::rgb(0xf3f0f4).into() }
+    if theme.is_dark() { gpui_kit::white().opacity(0.05) } else { gpui_kit::rgb(0xf4f5f6).into() }
 }
 
 pub fn quiet_ink(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.foreground.opacity(0.6) } else { gpui_kit::rgb(0x56586b).into() }
+    if theme.is_dark() { theme.foreground.opacity(0.62) } else { gpui_kit::rgb(0x55585e).into() }
 }
 
 const FLAG_GAP: f32 = 0.4;
@@ -704,47 +732,36 @@ pub fn flag_text(text: &str) -> Div {
     })
 }
 
+pub fn divider(theme: &Theme) -> Hsla {
+    if theme.is_dark() { gpui_kit::white().opacity(0.13) } else { gpui_kit::black().opacity(if FLUENT { 0.07 } else { 0.14 }) }
+}
+
 pub fn hairline(theme: &Theme) -> Hsla {
     if theme.is_dark() { gpui_kit::white().opacity(0.07) } else { gpui_kit::black().opacity(0.06) }
 }
 
 pub fn secondary_ink(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.foreground.opacity(0.78) } else { gpui_kit::rgb(0x404256).into() }
-}
-
-// Microsoft YaHei UI has no medium or semibold face; DirectWrite resolves semibold to bold.
-pub const HEADING_WEIGHT: FontWeight = if cfg!(windows) { FontWeight::NORMAL } else { FontWeight::MEDIUM };
-
-pub fn heading_ink(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.foreground } else { secondary_ink(theme) }
+    if theme.is_dark() { theme.foreground.opacity(0.80) } else { gpui_kit::rgb(0x3c3f44).into() }
 }
 
 pub fn icon_ink(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.foreground.opacity(0.68) } else { gpui_kit::rgb(0x46495f).into() }
+    if theme.is_dark() { theme.foreground.opacity(0.70) } else { gpui_kit::rgb(0x4b4e54).into() }
 }
 
 pub fn card_shadow(theme: &Theme) -> Vec<BoxShadow> {
-    if theme.is_dark() {
-        vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.22)).blur_radius(px(4.))]
-    } else {
-        let shade: Hsla = gpui_kit::rgb(0x292038).into();
-        vec![
-            BoxShadow::new(px(0.), px(1.), shade.opacity(0.055)).blur_radius(px(3.)),
-            BoxShadow::new(px(0.), px(5.), shade.opacity(0.085)).blur_radius(px(12.)).spread_radius(px(-3.)),
-        ]
-    }
+    card_edge(theme.is_dark())
 }
 
 pub fn control_border(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.13) } else { gpui_kit::rgb(0xd7d3dd).into() }
+    if theme.is_dark() { gpui_kit::white().opacity(0.11) } else { gpui_kit::rgb(0xdcdee1).into() }
 }
 
 pub fn input_border(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::rgb(0x687383).into() } else { control_border(theme) }
+    if theme.is_dark() { gpui_kit::white().opacity(0.2) } else { gpui_kit::rgb(0xd5d7db).into() }
 }
 
 pub fn control_border_hover(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.20) } else { gpui_kit::rgb(0xbdb9c8).into() }
+    if theme.is_dark() { gpui_kit::white().opacity(0.2) } else { gpui_kit::rgb(0xc4c7cb).into() }
 }
 
 pub fn frame_border(theme: &Theme) -> Hsla {
@@ -752,23 +769,19 @@ pub fn frame_border(theme: &Theme) -> Hsla {
 }
 
 pub fn recessed_border(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.085) } else { gpui_kit::rgb(0xe1dee5).into() }
+    if theme.is_dark() { gpui_kit::white().opacity(0.07) } else { gpui_kit::rgb(0xe4e5e8).into() }
 }
 
 pub fn raised_background(theme: &Theme) -> Background {
-    if theme.is_dark() {
-        linear_gradient(180., linear_color_stop(gpui_kit::rgb(0x252932), 0.), linear_color_stop(gpui_kit::rgb(0x20242c), 1.))
-    } else {
-        linear_gradient(180., linear_color_stop(gpui_kit::white(), 0.), linear_color_stop(gpui_kit::rgb(0xfaf8fb), 1.))
-    }
+    if theme.is_dark() { gpui_kit::rgb(0x303236).into() } else { gpui_kit::white().into() }
 }
 
 pub fn primary_background() -> Background {
-    linear_gradient(180., linear_color_stop(gpui_kit::rgb(0x1b6ce5), 0.), linear_color_stop(gpui_kit::rgb(0x125ed9), 1.))
+    accent_color().into()
 }
 
 pub fn raised_hover(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::rgb(0x2a2f3a).into() } else { gpui_kit::rgb(0xf5f2f7).into() }
+    if theme.is_dark() { gpui_kit::rgb(0x393b3f).into() } else { gpui_kit::rgb(0xf3f4f5).into() }
 }
 
 pub fn raised_shadow(theme: &Theme) -> Vec<BoxShadow> {
@@ -777,6 +790,10 @@ pub fn raised_shadow(theme: &Theme) -> Vec<BoxShadow> {
     } else {
         vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.05)).blur_radius(px(2.))]
     }
+}
+
+fn segment_pill(theme: &Theme) -> Background {
+    if theme.is_dark() { gpui_kit::rgb(0x4b4e53).into() } else { raised_background(theme) }
 }
 
 fn segment_shadow(theme: &Theme) -> Vec<BoxShadow> {
@@ -844,6 +861,16 @@ pub fn tab_key(key: &str, index: usize, count: usize, vertical: bool) -> Option<
         "home" => Some(0),
         "end" => Some(count - 1),
         _ => None,
+    }
+}
+
+pub fn keep_in_view(offset: f32, view: f32, start: f32, end: f32) -> f32 {
+    if start < -offset {
+        -start
+    } else if end > view - offset {
+        view - end
+    } else {
+        offset
     }
 }
 
@@ -952,7 +979,6 @@ impl Element for MiddleText {
     }
 }
 
-pub const POPOVER_RADIUS: f32 = CARD_RADIUS;
 pub const NOTICE_INSET: f32 = 12.;
 
 pub fn menu_row_hover(theme: &Theme) -> Hsla {
@@ -1008,11 +1034,7 @@ pub fn menu_trigger(id: impl Into<ElementId>, name: &'static str, icon: impl Int
         .child(div().text_color(theme.muted_foreground).child(Icon::new(AppIcon::CaretDown).size(px(11.))))
 }
 
-pub const CARD_RADIUS: f32 = 19.;
-pub const TILE_RADIUS: f32 = 12.;
-pub const CONTROL_RADIUS: f32 = 7.;
 pub const CONTROL_HEIGHT: f32 = 30.;
-pub const CHIP_RADIUS: f32 = 5.;
 
 pub fn running_color() -> Hsla {
     gpui_kit::rgb(0x28c840).into()
@@ -1032,6 +1054,10 @@ pub fn bad_color() -> Hsla {
 
 pub fn bad_badge() -> Hsla {
     gpui_kit::rgb(0xd43c43).into()
+}
+
+pub fn fair_ink(theme: &Theme) -> Hsla {
+    if theme.is_dark() { fair_color() } else { gpui_kit::rgb(0xb45309).into() }
 }
 
 pub fn bad_ink(theme: &Theme) -> Hsla {
@@ -1156,7 +1182,8 @@ pub fn card(theme: &Theme) -> Div {
         .gap_3()
         .rounded(px(CARD_RADIUS))
         .bg(theme.background)
-        .when(theme.is_dark(), |el| el.border_1().border_color(gpui_kit::white().opacity(0.08)))
+        .when(theme.is_dark(), |el| el.border_1().border_color(gpui_kit::white().opacity(0.06)))
+        .when(!theme.is_dark() && FLUENT, |el| el.border_1().border_color(gpui_kit::rgb(0xe5e5e7)))
         .shadow(card_shadow(theme))
 }
 
@@ -1333,99 +1360,112 @@ impl TactileSwitch {
 impl RenderOnce for TactileSwitch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         use gpui_kit::component::ActiveTheme;
-        let (dark, ring, spring_move) = {
+        let (dark, ring) = {
             let theme = self.theme.as_deref().unwrap_or_else(|| cx.theme());
-            (theme.is_dark(), theme.ring, theme.motion_tokens().spring_move)
+            (theme.is_dark(), theme.ring)
         };
-        let checked = self.checked;
-        let disabled = self.disabled;
-        let on_click = self.on_click;
-        let focus_handle = window
-            .use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
-            .read(cx)
-            .clone();
-        let is_focused = focus_handle.is_focused(window);
-
-        let (track_w, track_h, thumb_size) = if self.small {
-            (px(28.), px(16.), px(12.))
-        } else if self.large {
-            (px(44.), px(26.), px(22.))
-        } else {
-            (px(36.), px(20.), px(16.))
-        };
-        let inset = px(2.);
-        let (switch, depth) = super::press::feedback(BaseSwitch::new(self.id.clone()), self.id.clone(), !disabled && on_click.is_some(), window, cx);
-        let stretch = px(if self.large { 4. } else { 3. }) * depth;
-        let travel = track_w - thumb_size - inset * 2.;
-        let thumb_x = spring(
-            (self.id.clone(), "thumb"),
-            if checked { travel } else { px(0.) },
-            spring_move,
-            window,
-            cx,
-        );
-
-        let unchecked_bg: Hsla = if dark { gpui_kit::rgb(0x383e4a).into() } else { gpui_kit::rgb(0xc9c6d1).into() };
-        let unchecked_hover: Hsla = if dark { gpui_kit::rgb(0x434a58).into() } else { gpui_kit::rgb(0xbab6c5).into() };
-        let checked_bg = accent_color();
-        let checked_hover = accent_hover();
-        let disabled_checked_bg = checked_bg.opacity(0.4);
-        let disabled_unchecked_bg = unchecked_bg.opacity(0.55);
-
+        let Self { id, checked, disabled, on_click, .. } = self;
+        let focus = window.use_keyed_state((id.clone(), "focus"), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+        let look = switch_look(self.small, self.large);
+        let (track_w, track_h) = look.track;
+        let (switch, depth) = super::press::feedback(BaseSwitch::new(id.clone()), id.clone(), !disabled && on_click.is_some(), window, cx);
+        let motion = gpui_kit::base::Spring::new(std::time::Duration::from_millis(300)).with_damping(0.8);
+        let at = spring((id.clone(), "glide"), if checked { 1_f32 } else { 0. }, motion, window, cx);
+        let on = at.clamp(0., 1.);
+        let mix = |a: f32, b: f32| a + (b - a) * on;
+        let (rest_w, thumb_h) = (mix(look.off.0, look.on.0), mix(look.off.1, look.on.1) + look.lift * depth);
+        let thumb_w = rest_w + look.widen * depth + look.lift * depth;
+        let (first, last) = (look.inset.max((track_h - look.off.1) / 2.) + look.off.0 / 2., track_w - look.inset.max((track_h - look.on.1) / 2.) - look.on.0 / 2.);
+        let center = first + (last - first) * at + look.widen * depth * (0.5 - on);
+        let shade = |pair: (u32, u32)| -> Hsla { gpui_kit::rgb(if dark { pair.1 } else { pair.0 }).into() };
+        let strength = if disabled { 0.45 } else { 1. };
+        let rest = blend(shade(look.off_fill), accent_color(), on).opacity(strength);
+        let hover = blend(shade(look.off_hover), accent_hover(), on).opacity(strength);
+        let thumb = blend(shade(look.off_thumb), gpui_kit::white(), on).opacity(if disabled { 0.6 } else { 1. - 0.1 * depth * look.lift.min(1.) });
         let black = gpui_kit::black();
-        let mut track_shadow = vec![BoxShadow::new(px(0.), px(1.), black.opacity(if checked { 0.08 } else { 0.06 })).blur_radius(px(1.5)).inset()];
-        if is_focused {
-            track_shadow.extend(focus_ring(focus_ink(checked, ring)));
-        }
-        let thumb_shadow = vec![
-            BoxShadow::new(px(0.), px(1.), black.opacity(if disabled { 0.12 } else { 0.2 })).blur_radius(px(2.5)),
-            BoxShadow::new(px(0.), px(0.), black.opacity(0.06)).spread_radius(px(0.5)),
-        ];
+        let halo = if focus.is_focused(window) && window.last_input_was_keyboard() { focus_ring(focus_ink(checked, ring)) } else { Vec::new() };
+        let thumb_shadow = if FLUENT {
+            Vec::new()
+        } else {
+            vec![
+                BoxShadow::new(px(0.), px(0.), black.opacity(0.04)).spread_radius(px(0.5)),
+                BoxShadow::new(px(0.), px(1. + depth), black.opacity(if disabled { 0.05 } else { 0.10 + 0.08 * depth })).blur_radius(px(3. + 4. * depth)),
+            ]
+        };
+        div().flex_shrink_0().capture_any_mouse_down(|_, window, _| window.prevent_default()).child(
+            switch
+                .checked(checked)
+                .disabled(disabled)
+                .tab_stop(self.tab_stop)
+                .track_focus(&focus)
+                .when_some(self.accessibility_label, |el, label| el.accessibility_label(label))
+                .when_some(on_click, |el, on_click| el.on_change(move |next, _, window, cx| on_click(&next, window, cx)))
+                .when(!disabled, |el| el.cursor_pointer())
+                .child(
+                    SwitchTrack::new((id, "track"))
+                        .checked(checked)
+                        .disabled(disabled)
+                        .relative()
+                        .w(px(track_w))
+                        .h(px(track_h))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(rest)
+                        .shadow(halo)
+                        .when(!disabled, |el| el.hover(move |s| s.bg(hover)))
+                        .styles(|styles| styles.checked(|s| s.bg(rest)).disabled(|s| s.bg(rest)))
+                        .child(
+                            SwitchThumb::new(checked)
+                                .disabled(disabled)
+                                .absolute()
+                                .rounded_full()
+                                .h(px(thumb_h))
+                                .w(px(thumb_w))
+                                .left(px(center - thumb_w / 2.))
+                                .top(px((track_h - thumb_h) / 2.))
+                                .bg(thumb)
+                                .shadow(thumb_shadow),
+                        ),
+                ),
+        )
+    }
+}
 
-        div()
-            .capture_any_mouse_down(|_, window, _| window.prevent_default())
-            .child(
-                switch
-                    .checked(checked)
-                    .disabled(disabled)
-                    .tab_stop(self.tab_stop)
-                    .track_focus(&focus_handle)
-                    .when_some(self.accessibility_label, |el, label| el.accessibility_label(label))
-                    .when_some(on_click, |el, on_click| {
-                        el.on_change(move |next, _, window, cx| on_click(&next, window, cx))
-                    })
-                    .when(!disabled, |el| el.cursor_pointer())
-                    .child(
-                        SwitchTrack::new((self.id, "track"))
-                            .checked(checked)
-                            .disabled(disabled)
-                            .w(track_w)
-                            .h(track_h)
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .p(inset)
-                            .shadow(track_shadow)
-                            .when(!checked && !disabled, |el| el.bg(unchecked_bg).hover(move |s| s.bg(unchecked_hover)))
-                            .when(checked && !disabled, |el| el.bg(checked_bg).hover(move |s| s.bg(checked_hover)))
-                            .styles(|styles| {
-                                styles
-                                    .checked(|s| s.bg(checked_bg))
-                                    .disabled(|s| s.bg(if checked { disabled_checked_bg } else { disabled_unchecked_bg }))
-                            })
-                            .child(
-                                SwitchThumb::new(checked)
-                                    .disabled(disabled)
-                                    .rounded_full()
-                                    .h(thumb_size)
-                                    .w(thumb_size + stretch)
-                                    .left(thumb_x * (1. - stretch / travel))
-                                    .bg(gpui_kit::white())
-                                    .shadow(thumb_shadow),
-                            ),
-                    ),
-            )
+struct SwitchLook {
+    track: (f32, f32),
+    off: (f32, f32),
+    on: (f32, f32),
+    inset: f32,
+    widen: f32,
+    lift: f32,
+    off_fill: (u32, u32),
+    off_hover: (u32, u32),
+    off_thumb: (u32, u32),
+}
+
+const MAC_SWITCH: SwitchLook = SwitchLook {
+    track: (44., 20.), off: (26., 16.), on: (26., 16.), inset: 2., widen: 3., lift: 6.,
+    off_fill: (0xe5e5e7, 0x4a4b4e), off_hover: (0xdededf, 0x535457), off_thumb: (0xffffff, 0xf0f0f1),
+};
+const MAC_SWITCH_LARGE: SwitchLook = SwitchLook { track: (54., 24.), off: (32., 20.), on: (32., 20.), ..MAC_SWITCH };
+const WINDOWS_SWITCH: SwitchLook = SwitchLook {
+    track: (40., 20.), off: (12., 12.), on: (14., 14.), inset: 3., widen: 4., lift: 0.,
+    off_fill: (0xe3e5e8, 0x3a3c40), off_hover: (0xd9dce0, 0x44474b), off_thumb: (0x6b7078, 0xa9adb3),
+};
+const WINDOWS_SWITCH_LARGE: SwitchLook = SwitchLook { track: (48., 24.), off: (14., 14.), on: (18., 18.), ..WINDOWS_SWITCH };
+const WINDOWS_SWITCH_SMALL: SwitchLook = SwitchLook { track: (32., 16.), off: (9., 9.), on: (11., 11.), inset: 2.5, widen: 3., ..WINDOWS_SWITCH };
+
+pub fn switch_track(large: bool) -> (f32, f32) {
+    switch_look(false, large).track
+}
+
+fn switch_look(small: bool, large: bool) -> &'static SwitchLook {
+    match (FLUENT, small, large) {
+        (true, true, _) => &WINDOWS_SWITCH_SMALL,
+        (true, _, true) => &WINDOWS_SWITCH_LARGE,
+        (true, ..) => &WINDOWS_SWITCH,
+        (false, _, true) => &MAC_SWITCH_LARGE,
+        (false, ..) => &MAC_SWITCH,
     }
 }
 
@@ -1434,7 +1474,6 @@ pub fn setting_card(theme: &Theme) -> Div {
 }
 
 pub fn section_header(
-    icon: impl Into<Icon>,
     title: impl Into<SharedString>,
     trailing: Option<gpui_kit::AnyElement>,
     theme: &Theme,
@@ -1443,8 +1482,7 @@ pub fn section_header(
         .min_h(px(26.))
         .gap_2()
         .pb_3()
-        .child(div().flex_shrink_0().text_color(icon_ink(theme)).child(Icon::new(icon).size(px(15.))))
-        .child(div().flex_1().min_w_0().text_size(px(14.)).font_weight(HEADING_WEIGHT).text_color(heading_ink(theme)).child(title.into()))
+        .child(div().flex_1().min_w_0().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(title.into()))
         .children(trailing)
 }
 
@@ -1549,8 +1587,8 @@ fn fade(color: Hsla) -> gpui_kit::Background {
     linear_gradient(180., linear_color_stop(color.opacity(0.18), 0.), linear_color_stop(color.opacity(0.), 1.))
 }
 
-fn chart_ceiling(peak: u64) -> u64 {
-    const STEPS: [u64; 9] = [2, 4, 10, 20, 40, 100, 200, 400, 800];
+pub fn traffic_ceiling(peak: u64) -> u64 {
+    const STEPS: [u64; 15] = [2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000];
     let peak = peak.max(4 * 1024);
     let mut unit = 1024;
     loop {
@@ -1561,33 +1599,39 @@ fn chart_ceiling(peak: u64) -> u64 {
     }
 }
 
-pub fn rate_chart(
-    id: &'static str,
-    label: &'static str,
-    color: Hsla,
-    history: &VecDeque<Rate>,
-    select: fn(Rate) -> u64,
-) -> impl IntoElement {
-    let peak = history.iter().copied().map(select).max().unwrap_or(0);
+pub fn traffic_chart(history: &VecDeque<Rate>, theme: &Theme) -> impl IntoElement {
+    let peak = history.iter().map(|r| r.down.max(r.up)).max().unwrap_or(0);
     let (samples, span) = sampled(history, core_state::HISTORY);
+    let (down, up) = (down_color(), up_color(theme));
     let chart = AreaChart::new(samples)
-        .id(id)
+        .id("traffic-chart")
         .appear(false)
         .x(|(ago, _)| SharedString::from(ago.to_string()))
         .x_axis(false)
-        .grid(true)
-        .y_tick_count(2)
-        .grid_dashed(true)
-        .y(move |(_, r)| select(*r) as f64)
-        .stroke(color)
-        .fill(fade(color))
-        .name(label)
+        .grid(false)
+        .y(|(_, r)| r.down as f64)
+        .stroke(down)
+        .fill(linear_gradient(180., linear_color_stop(down.opacity(if theme.is_dark() { 0.42 } else { 0.30 }), 0.), linear_color_stop(down.opacity(0.02), 1.)))
+        .name("下载")
         .linear()
-        .y_domain(0.0, chart_ceiling(peak) as f64)
-        .y_padding(10., 0.)
+        .y(|(_, r)| r.up as f64)
+        .stroke(up)
+        .fill(fade(up.opacity(0.4)))
+        .name("上传")
+        .linear()
+        .y_domain(0.0, traffic_ceiling(peak) as f64)
+        .y_padding(2., 0.)
         .tooltip_title(|(ago, _)| SharedString::from(if *ago == 0 { "现在".into() } else { format!("{ago} 秒前") }))
         .tooltip_value(|_, _, v| SharedString::from(format::rate(v.max(0.0) as u64)));
-    h_flex().size_full().justify_end().when(span > 0., |el| el.child(div().h_full().w(gpui_kit::relative(span)).child(chart)))
+    let line = || div().absolute().left_0().right_0().h(px(1.)).bg(hairline(theme));
+    h_flex()
+        .relative()
+        .size_full()
+        .justify_end()
+        .child(line().top_0())
+        .child(line().top(gpui_kit::relative(0.5)))
+        .child(line().bottom_0())
+        .when(span > 0., |el| el.child(div().h_full().w(gpui_kit::relative(span)).child(chart)))
 }
 
 pub fn big_button(icon: impl Into<Icon>, label: impl Into<SharedString>, enabled: bool, theme: &Theme) -> Div {
@@ -1622,7 +1666,7 @@ pub const SELECTION_BAR: (f32, f32) = (3., 22.);
 pub const CHOICE_RING: f32 = 1.5;
 
 pub fn master_background(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.02) } else { gpui_kit::rgb(0xf8f6f9).into() }
+    if theme.is_dark() { gpui_kit::white().opacity(0.02) } else { gpui_kit::rgb(0xf9f9fa).into() }
 }
 
 pub fn master_row(row: ObservedDiv, picked: bool, height: f32, theme: &Theme) -> ObservedDiv {
@@ -1729,14 +1773,20 @@ mod tests {
     }
 
     #[test]
-    fn chart_ceilings_are_round() {
-        assert_eq!(chart_ceiling(0), 4 * 1024);
-        assert_eq!(chart_ceiling(4 * 1024), 4 * 1024);
-        assert_eq!(chart_ceiling(4 * 1024 + 1), 10 * 1024);
-        assert_eq!(chart_ceiling(319 * 1024), 400 * 1024);
-        assert_eq!(chart_ceiling(900 * 1024), 2 * 1024 * 1024);
-        assert_eq!(chart_ceiling(1080 * 1024), 2 * 1024 * 1024);
-        assert_eq!(chart_ceiling(30 * 1024 * 1024), 40 * 1024 * 1024);
+    fn scrolling_moves_only_as_far_as_an_item_needs() {
+        assert_eq!(keep_in_view(0., 100., 20., 60.), 0.);
+        assert_eq!(keep_in_view(0., 100., 90., 130.), -30.);
+        assert_eq!(keep_in_view(-50., 100., 20., 60.), -20.);
+    }
+
+    #[test]
+    fn traffic_ceilings_are_round() {
+        assert_eq!(traffic_ceiling(0), 4 * 1024);
+        assert_eq!(traffic_ceiling(4 * 1024), 4 * 1024);
+        assert_eq!(traffic_ceiling(4 * 1024 + 1), 6 * 1024);
+        assert_eq!(traffic_ceiling(319 * 1024), 400 * 1024);
+        assert_eq!(traffic_ceiling(1001 * 1024), 2 * 1024 * 1024);
+        assert_eq!(traffic_ceiling(30 * 1024 * 1024), 40 * 1024 * 1024);
     }
 
     #[test]

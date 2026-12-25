@@ -6,11 +6,12 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Sizable, Theme, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use super::widgets::{Pressable, Recessed, accent_ink, badge, big_button, card, copy_button, focus_ring};
+use super::controls::{self, Controls};
 use super::dashboard;
 use super::preview::PreviewView;
 use super::{MainView, profile_picker};
@@ -18,7 +19,6 @@ use crate::assets::AppIcon;
 use crate::model::Model;
 
 const PANEL_WIDTH: f32 = 340.;
-const ROW_ICON: f32 = 30.;
 const CONTROL_WIDTH: f32 = 240.;
 
 pub fn overview(
@@ -31,7 +31,7 @@ pub fn overview(
     cx: &Context<MainView>,
 ) -> AnyElement {
     let running = m.connected() && m.launch_stage().is_none() && m.running_api().is_some();
-    let controls = dashboard::controls(model, m, running, ui.width, ui.mode_focus, theme, cx);
+    let controls = controls::visible(m).then(|| Controls { model: model.clone(), running, width: ui.space.width });
     let page = v_flex().flex_1().min_h_0().gap(px(app_state::dashboard::GAP)).children(controls);
     if matches!(m.connection, Connection::Connecting) {
         return page.items_center().justify_center().child(Spinner::new().color(theme.muted_foreground).with_size(px(20.))).into_any_element();
@@ -128,13 +128,12 @@ fn stopped(
 
 fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView>) -> impl IntoElement {
     let muted = theme.muted_foreground;
-    let row = |icon: AppIcon, color: Hsla, title: &'static str, detail: SharedString, control: AnyElement| {
+    let row = |title: &'static str, detail: SharedString, control: AnyElement| {
         h_flex()
             .min_h(px(62.))
             .px(px(18.))
             .py_3()
             .gap_3()
-            .child(badge(icon, color, ROW_ICON, theme))
             .child(
                 v_flex()
                     .flex_1()
@@ -182,7 +181,7 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
         .child(div().flex_1().min_w_0().truncate().child(address))
         .child(copy)
         .into_any_element();
-    let proxy = row(AppIcon::Globe, accent_ink(theme), "系统代理", detail, port)
+    let proxy = row("代理地址", detail, port)
         .id("local-proxy")
         .test_support()
         .role(Role::Button)
@@ -200,7 +199,7 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
         .p_0()
         .gap_0()
         .overflow_hidden()
-        .child(row(AppIcon::LocalProfile, accent_ink(theme), "当前配置", summary, profile))
+        .child(row("当前配置", summary, profile))
         .child(div().mx(px(18.)).h(px(1.)).bg(super::widgets::hairline(theme)))
         .child(proxy)
 }

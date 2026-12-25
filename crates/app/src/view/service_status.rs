@@ -1,4 +1,4 @@
-use app_state::dashboard::{ServiceGrid, service_grid};
+use app_state::dashboard::CARD_HEADER;
 use app_state::service_status::{Service, Status};
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::tooltip::Tooltip;
@@ -6,7 +6,7 @@ use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, Theme, h_flex
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, AppContext, Context, Div, ElementId, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, img, px,
+    ParentElement, Render, Role, SharedString, Size, Stateful, StatefulInteractiveElement, Styled, Window, div, img, px,
 };
 use isocountry::CountryCode;
 
@@ -15,7 +15,7 @@ use super::dashboard;
 use super::press::PressButton;
 use super::widgets::{
     Pressable, TILE_RADIUS, TactileSwitch, accent_color, bad_color, control_press, fair_color, good_color,
-    icon_ink, icon_well, quiet_button, tabular, text_width, tile, tint, tint_ink,
+    icon_well, quiet_button, tabular, tint_ink,
 };
 use crate::assets::{AppIcon, Flag, flag_image};
 use crate::model::Model;
@@ -27,17 +27,10 @@ const PENDING: &str = "待检测";
 const LOADING: &str = "加载中…";
 const ROW_HEIGHT: f32 = 58.;
 const FLAG: f32 = 14.;
-const CELL_GAP: f32 = 8.;
-const CELL_ICON: f32 = 26.;
+const PAIR_GAP: f32 = 16.;
 
-fn grid(m: &Model, width: f32) -> ServiceGrid {
-    let traffic = m.current_metrics().and_then(|metrics| metrics.traffic);
-    service_grid(&m.runtime, traffic.as_ref(), m.card_profile().is_some(), width)
-}
-
-pub fn shown(m: &Model, width: f32) -> Vec<Service> {
-    let ServiceGrid { columns, rows, .. } = grid(m, width);
-    m.settings.services.enabled().into_iter().take(columns * rows).collect()
+pub fn shown(m: &Model, space: Size<f32>) -> Vec<Service> {
+    m.settings.services.enabled().into_iter().take(dashboard::service_grid(m, space).count).collect()
 }
 
 fn icon(service: Service) -> AppIcon {
@@ -100,77 +93,49 @@ fn check_all(id: &'static str, model: &Entity<Model>, m: &Model, targets: Vec<Se
         .on_click(move |_, _, cx| model.update(cx, |m, cx| m.check_services(targets.clone(), true, cx)))
 }
 
-pub fn card(model: &Entity<Model>, m: &Model, width: f32, theme: &Theme, window: &Window, cx: &App) -> Stateful<Div> {
-    let targets = shown(m, width);
-    let ServiceGrid { columns, width, .. } = grid(m, width);
-    let paired = columns > 1;
-    let completed = targets.iter().filter_map(|&service| m.service_check(service));
-    let problems = completed.clone().filter(|check| check.status != Status::Available).count();
-    let verdict = if problems > 0 {
-        Some((format!("{problems} 项异常"), fair_color()))
-    } else if completed.count() == targets.len() {
-        Some(("全部可用".into(), good_color()))
-    } else {
-        None
-    };
-    let summary = verdict.map(|(text, color)| {
-        div().flex_shrink_0().rounded_full().px_2().py_0p5().text_xs()
-            .bg(tint(color, theme)).text_color(tint_ink(color, theme)).child(text)
-    });
+pub fn card(model: &Entity<Model>, m: &Model, space: Size<f32>, theme: &Theme, cx: &App) -> Stateful<Div> {
+    let targets = shown(m, space);
+    let grid = dashboard::service_grid(m, space);
+    let paired = grid.columns > 1;
+    let lines = grid.count / grid.columns;
     let check = check_all("service-card-check", model, m, targets.clone(), false, cx).xsmall();
     let model = model.clone();
-    let open = quiet_button("service-card-open", cx)
-        .xsmall()
-        .mr(px(-4.))
-        .icon(AppIcon::CaretRight)
-        .accessibility_label(TITLE)
-        .tooltip(TITLE)
-        .on_click(move |_, window, cx| {
-            let view = cx.new(|cx| ServiceDrawer::new(model.clone(), cx));
-            drawer::open(TITLE, view, window, cx);
-        });
-    let cell_width = (width - 2. * dashboard::PAD - CELL_GAP * (columns - 1) as f32) / columns as f32;
-    let named = targets.iter().all(|&service| {
-        let status = text_width(&readout(m, service, theme).0, 12., FontWeight::NORMAL, window).max(text_width("9999 ms", 12., FontWeight::NORMAL, window));
-        2. * CELL_GAP + CELL_ICON + 2. * CELL_GAP + text_width(service.name(), 12., FontWeight::MEDIUM, window) + status < cell_width
+    let open = quiet_button("service-card-open", cx).xsmall().mr(px(-4.)).icon(AppIcon::CaretRight).accessibility_label(TITLE).tooltip(TITLE).on_click(move |_, window, cx| {
+        let view = cx.new(|cx| ServiceDrawer::new(model.clone(), cx));
+        drawer::open(TITLE, view, window, cx);
     });
-    let grid = v_flex().flex_1().min_h_0().gap_2().children(targets.chunks(columns).map(|row| {
-        h_flex().flex_1().min_h_0().gap_2()
-            .children(row.iter().map(|&service| cell(m, service, named, theme)))
-            .children((row.len()..columns).map(|_| div().flex_1()))
-    }));
-
-    super::widgets::card(theme)
-        .id("service-status")
-        .role(Role::Group)
-        .aria_label(TITLE)
-        .px(px(dashboard::PAD))
-        .py(px(dashboard::PAD))
-        .gap(px(dashboard::HEADER_GAP))
-        .child(
-            h_flex().h(px(dashboard::HEADER)).flex_shrink_0().gap_2()
-                .child(dashboard::glyph(AppIcon::ListChecks, 15., icon_ink(theme)))
-                .child(dashboard::title(TITLE, theme))
-                .when(paired, |el| el.children(summary))
-                .child(div().flex_1())
-                .when(paired, |el| el.child(check))
-                .child(open),
-        )
-        .child(grid)
+    let rows = targets.chunks(grid.columns).enumerate().map(|(i, row)| {
+        h_flex()
+            .flex_1()
+            .min_h_0()
+            .gap(px(PAIR_GAP))
+            .when(i + 1 < lines, |el| el.border_b_1().border_color(super::widgets::hairline(theme)))
+            .children(row.iter().map(|&service| cell(m, service, paired, theme)))
+            .children((row.len()..grid.columns).map(|_| div().flex_1()))
+    });
+    let blank = (targets.len().div_ceil(grid.columns)..lines).map(|_| div().flex_1());
+    dashboard::panel("service-status", TITLE, theme)
+        .child(h_flex().h(px(CARD_HEADER)).flex_shrink_0().child(dashboard::section(TITLE, theme).flex_1()).child(check).child(open))
+        .child(v_flex().flex_1().min_h_0().children(rows).children(blank))
 }
 
-fn cell(m: &Model, service: Service, named: bool, theme: &Theme) -> Stateful<Div> {
+fn cell(m: &Model, service: Service, paired: bool, theme: &Theme) -> Stateful<Div> {
     let (status, ink, dot) = readout(m, service, theme);
     let label: SharedString = format!("{} · {status}", service.name()).into();
-    tile(theme)
+    h_flex()
         .id(("service-cell", service as usize))
         .role(Role::Group)
         .aria_label(label.clone())
-        .flex_1().min_w_0().h_full().px_2().flex().items_center().gap_2()
+        .flex_1()
+        .flex_basis(px(0.))
+        .min_w_0()
+        .h_full()
+        .gap_2()
         .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-        .child(glyph(service, dot, CELL_ICON, theme))
-        .when(named, |el| el.child(div().flex_1().min_w_0().truncate().text_xs().font_weight(FontWeight::MEDIUM).child(service.name())))
-        .child(div().min_w_0().truncate().text_xs().font_features(tabular()).text_color(ink).child(status))
+        .child(div().flex_shrink_0().text_color(theme.foreground).child(Icon::new(icon(service)).size(px(16.))))
+        .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).child(service.name()))
+        .when(!paired, |el| el.child(div().flex_shrink_0().size(px(6.)).rounded_full().bg(dot.map_or(super::widgets::untested_color(theme), tone))))
+        .child(dashboard::note(status, theme).flex_shrink_0().text_color(ink))
 }
 
 struct ServiceDrawer {
@@ -200,7 +165,7 @@ impl Render for ServiceDrawer {
                     cx.notify();
                 }));
             toolbar = toolbar.child(back);
-            let marked = shown(m, f32::from(super::content_width(window)));
+            let marked = shown(m, super::content_space(window, cx));
             let order = m.settings.services.ordered();
             body.id("service-manage-list").overflow_y_scroll().children(order.iter().enumerate().map(|(index, &service)| {
                 let on = enabled.contains(&service);

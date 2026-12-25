@@ -439,7 +439,7 @@ impl Render for ProxiesView {
             self.selected = Some(active_tag);
         }
 
-        let page_width = f32::from(super::content_width(window));
+        let page_width = f32::from(super::content_width(window, cx));
         let grid_width = (page_width - MASTER_WIDTH - 1. - 2. * DETAIL_PADDING_X - 2.).max(CARD_MIN_WIDTH);
 
         let search = self.search.clone();
