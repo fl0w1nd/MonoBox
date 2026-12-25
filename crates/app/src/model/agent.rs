@@ -386,6 +386,10 @@ mod tests {
             json!({ "tun": { "dns_mode": "native" } }),
             json!({ "dns_query_log": { "enabled": false } }),
             json!({ "dns_query_log": { "memory_size": 500 } }),
+            json!({ "dns_cache": { "capacity": 4096 } }),
+            json!({ "cache_file": { "store_dns": null } }),
+            json!({ "unified_delay": null }),
+            json!({ "clash_api": { "external_controller": "127.0.0.1:9091" } }),
         ]
     }
 

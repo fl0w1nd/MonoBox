@@ -32,8 +32,16 @@ fn dashboard(service: Object, api: &ApiOverrides) -> bool {
     let pointer = format!("{pointer}/dashboard");
     let was_enabled = is_dashboard_enabled(fields.get("dashboard"));
     let enabled = api.web_dashboard.unwrap_or(was_enabled);
-    let url = Some(api.web_dashboard_url.as_str()).filter(|url| enabled && !url.is_empty());
-    if enabled == was_enabled && url.is_none() {
+    let text = |text: &str| (!text.is_empty()).then(|| Value::from(text));
+    let added: Vec<(&str, Value)> = [
+        ("download_url", text(&api.web_dashboard_url)),
+        ("update_interval", api.web_dashboard_update_hours.map(|hours| format!("{hours}h").into())),
+        ("http_client", text(&api.web_dashboard_http_client)),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| Some((key, value.filter(|_| enabled)?)))
+    .collect();
+    if enabled == was_enabled && added.is_empty() {
         return enabled;
     }
     let dashboard = fields.entry("dashboard").or_insert(Value::Null);
@@ -49,8 +57,8 @@ fn dashboard(service: Object, api: &ApiOverrides) -> bool {
     let mut changes = Vec::new();
     let mut options = Object { fields: dashboard.as_object_mut().expect("an object"), pointer: pointer.clone(), rewrites: &mut changes };
     options.set("enabled", enabled);
-    if let Some(url) = url {
-        options.set("download_url", url);
+    for (key, value) in added {
+        options.set(key, value);
     }
     if was_object {
         rewrites.append(&mut changes);
@@ -163,6 +171,23 @@ mod tests {
                     assert_eq!(out.report.facts.web_dashboard, on, "{profile}, switch={switch:?}, url={url}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn dashboard_options_need_an_enabled_dashboard() {
+        let mut overrides = overrides();
+        overrides.api.web_dashboard_update_hours = Some(12);
+        overrides.api.web_dashboard_http_client = "direct".into();
+        let added = json!({"enabled": true, "update_interval": "12h", "http_client": "direct"});
+        for (switch, profile, expected) in [
+            (None, "{}", None),
+            (Some(false), "{}", None),
+            (Some(true), "{}", Some(&added)),
+            (None, r#"{"services": [{"type": "api", "dashboard": true}]}"#, Some(&added)),
+        ] {
+            overrides.api.web_dashboard = switch;
+            assert_eq!(output(profile, &overrides).config.services[0].rest.get("dashboard"), expected, "{switch:?} {profile}");
         }
     }
 

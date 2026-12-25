@@ -283,9 +283,9 @@ async fn the_running_configuration_is_apart_from_the_file() {
 }
 
 #[tokio::test]
-async fn only_the_secret_of_the_overridden_api_service_is_left_out() {
+async fn only_the_secrets_monobox_sets_are_left_out() {
     let (fixture, port) = running().await;
-    let own = r#"{"services": [{"type": "ssm-api", "secret": "s0"}, {"type": "api", "tag": "a", "secret": "own"}, {"type": "api", "tag": "b", "secret": "s2"}]}"#;
+    let own = r#"{"services": [{"type": "ssm-api", "secret": "s0"}, {"type": "api", "tag": "a", "secret": "own"}, {"type": "api", "tag": "b", "secret": "s2"}], "experimental": {"clash_api": {"secret": "s3"}}}"#;
     let runtime = value!({
         "inbounds": [{ "type": "trojan", "users": [{ "password": "p" }] }],
         "services": [
@@ -300,6 +300,13 @@ async fn only_the_secret_of_the_overridden_api_service_is_left_out() {
     expected["services"][1].as_object_mut().unwrap().remove("secret");
     assert_eq!(api(port, "/config/runtime").await.1["config"], expected);
     assert_eq!(api(port, "/config/source").await.1["content"], own);
+
+    let mut runtime = expected.clone();
+    runtime["experimental"]["clash_api"]["secret"] = "injected".into();
+    for own in ["{}", own] {
+        *fixture.feeds.running_config.lock().unwrap() = Some(run(DEFAULT_ID, own, runtime.clone()));
+        assert_eq!(api(port, "/config/runtime").await.1["config"]["experimental"]["clash_api"], value!({}));
+    }
 }
 
 #[tokio::test]
@@ -309,6 +316,7 @@ async fn settings_are_the_effective_ones_without_credentials() {
         let settings = &mut fixture.feeds.gui.lock().unwrap().settings;
         settings.tun = true;
         settings.overrides.api.secret = "api-secret".into();
+        settings.overrides.clash_api.secret = "clash-secret".into();
         settings.overrides.api.port = 9191;
         settings.agent.key = Key("agent-key".into());
         settings.github_token = serde_json::from_value(value!("github-token")).unwrap();
@@ -320,8 +328,16 @@ async fn settings_are_the_effective_ones_without_credentials() {
             "system_proxy": false, "tun": true, "auto_run": false,
             "overrides": {
                 "proxy_port": 7890, "allow_lan": false,
-                "api": { "port": 9191, "allow_lan": false, "allow_origin": [], "allow_private_network": null, "web_dashboard": true, "web_dashboard_url": "" },
-                "tun": { "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"], "route_exclude_address": [], "exclude_apns": false, "strict_route": true, "dns_mode": null },
+                "api": { "port": 9191, "allow_lan": false, "allow_origin": [], "allow_private_network": null, "web_dashboard": true, "web_dashboard_url": "",
+                    "web_dashboard_update_hours": null, "web_dashboard_http_client": "" },
+                "tun": { "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"], "route_exclude_address": [], "exclude_apns": false, "strict_route": true, "dns_mode": null,
+                    "route_address": [], "route_address_set": [], "route_exclude_address_set": [], "mtu": null, "udp_timeout_seconds": null, "udp_mapping": null,
+                    "udp_filtering": null, "udp_nat_max": null },
+                "dns_cache": { "mode": null, "optimistic_timeout_hours": 72, "capacity": null },
+                "cache_file": { "path": "", "store_dns": true, "store_fakeip": null, "buffer_size_mib": null, "flush_interval_seconds": null },
+                "unified_delay": true,
+                "clash_api": { "external_controller": "", "default_mode": "", "allow_origin": [], "allow_private_network": null, "external_ui": "",
+                    "external_ui_download_url": "", "external_ui_download_detour": "" },
                 "dns_query_log": {
                     "enabled": true, "memory_only": true, "memory_size": 1000, "retention_hours": 24, "max_size_mib": 64, "flush_interval_seconds": 30,
                 },

@@ -73,6 +73,9 @@ fn runtime_json(content: &str, overrides: Overrides, tun: bool) -> Result<String
     let config = Config::parse(content).map_err(|e| invalid(e.to_string()))?;
     let mut overrides = overrides.with_default_ports();
     overrides.api.secret = TEMPORARY_SECRET.into();
+    if !overrides.clash_api.secret.is_empty() {
+        overrides.clash_api.secret = TEMPORARY_SECRET.into();
+    }
     let conflicts = runtime_config::unavailable_ports(&config, &overrides, |_, _| true);
     if !conflicts.is_empty() {
         let conflicts: Vec<_> = conflicts.iter().map(|c| format!("the {} port {} is already used in the configuration", c.kind, c.port)).collect();
@@ -172,7 +175,9 @@ mod tests {
     fn a_runtime_config_has_the_default_ports_and_never_the_real_secret() {
         let mut overrides = Overrides::default();
         overrides.api.secret = "real".into();
+        overrides.clash_api.secret = "real".into();
         let config = Config::parse(&runtime_json("{}", overrides, false).unwrap()).unwrap();
+        assert_eq!(config.experimental.unwrap().rest["clash_api"]["secret"], TEMPORARY_SECRET);
         assert_eq!(config.inbounds[0].rest["listen_port"], singbox_config::DEFAULT_PROXY_PORT);
         assert_eq!(config.services[0].rest["listen_port"], singbox_config::DEFAULT_API_PORT);
         assert_eq!(config.services[0].rest["secret"], TEMPORARY_SECRET);

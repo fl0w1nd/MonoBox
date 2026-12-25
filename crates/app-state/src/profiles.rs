@@ -3,8 +3,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 pub use singbox_config::{
-    ApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT, DNS_QUERY_LOG_FLUSH_SECONDS, DNS_QUERY_LOG_MEMORY_SIZE, DNS_QUERY_LOG_RETENTION_HOURS,
-    DNS_QUERY_LOG_SIZE_MIB, DnsMode, DnsQueryLogOverrides, Overrides, TunOverrides, is_api_secret, is_prefix, is_web_dashboard_url,
+    ApiOverrides, CACHE_FILE_BUFFER_SIZE_MIB, CACHE_FILE_FLUSH_SECONDS, CacheFileOverrides, ClashApiOverrides, DEFAULT_API_PORT, DEFAULT_PROXY_PORT,
+    DNS_CACHE_CAPACITY, DNS_OPTIMISTIC_TIMEOUT_HOURS, DNS_QUERY_LOG_FLUSH_SECONDS, DNS_QUERY_LOG_MEMORY_SIZE, DNS_QUERY_LOG_RETENTION_HOURS,
+    DNS_QUERY_LOG_SIZE_MIB, DnsCacheMode, DnsCacheOverrides, DnsMode, DnsQueryLogOverrides, NatBehavior, Overrides, TUN_MTU, TUN_UDP_NAT_MAX,
+    TUN_UDP_TIMEOUT_SECONDS, TunOverrides, WEB_DASHBOARD_UPDATE_HOURS, is_api_secret, is_prefix, is_web_dashboard_url, listen_address_port,
 };
 use lifecycle::state_file::SaveError;
 use singbox_config::Config;
@@ -1504,14 +1506,47 @@ mod tests {
       "allow_origin": ["https://dashboard.example"],
       "allow_private_network": true,
       "web_dashboard": true,
-      "web_dashboard_url": "http://dashboard.example/download.zip"
+      "web_dashboard_url": "http://dashboard.example/download.zip",
+      "web_dashboard_update_hours": 12,
+      "web_dashboard_http_client": "client"
     },
     "tun": {
       "address": ["172.20.0.1/30"],
       "route_exclude_address": ["10.0.0.0/8"],
       "exclude_apns": true,
       "strict_route": false,
-      "dns_mode": "hijack"
+      "dns_mode": "hijack",
+      "route_address": ["0.0.0.0/1"],
+      "route_address_set": ["in"],
+      "route_exclude_address_set": ["out"],
+      "mtu": 1500,
+      "udp_timeout_seconds": 60,
+      "udp_mapping": "endpoint_independent",
+      "udp_filtering": "address_and_port_dependent",
+      "udp_nat_max": 4096
+    },
+    "dns_cache": {
+      "mode": "never_expire",
+      "optimistic_timeout_hours": 24,
+      "capacity": 2048
+    },
+    "cache_file": {
+      "path": "own.db",
+      "store_dns": null,
+      "store_fakeip": true,
+      "buffer_size_mib": 2,
+      "flush_interval_seconds": 30
+    },
+    "unified_delay": null,
+    "clash_api": {
+      "external_controller": "127.0.0.1:9091",
+      "secret": "clash",
+      "default_mode": "Global",
+      "allow_origin": ["*"],
+      "allow_private_network": false,
+      "external_ui": "ui",
+      "external_ui_download_url": "https://example.com/ui.zip",
+      "external_ui_download_detour": "direct"
     },
     "dns_query_log": {
       "enabled": false,

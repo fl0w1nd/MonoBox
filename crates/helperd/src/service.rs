@@ -176,6 +176,14 @@ fn cleanup_failure_to_proto(failure: &CleanupFailure) -> proto::CleanupFailure {
     proto::CleanupFailure { setting: setting.into(), error: failure.error.clone() }
 }
 
+fn overrides_without_secrets(overrides: &supervisor::Overrides) -> proto::Overrides {
+    let mut overrides = proto::Overrides { api_port: 0, api_secret: String::new(), ..overrides.into() };
+    if let Some(clash_api) = &mut overrides.clash_api {
+        clash_api.secret.clear();
+    }
+    overrides
+}
+
 fn to_proto(status: &supervisor::Status) -> proto::Status {
     use proto::CoreState as P;
     let state = match &status.state {
@@ -206,7 +214,7 @@ fn to_proto(status: &supervisor::Status) -> proto::Status {
             process_output_excerpt: e.process_output_excerpt.clone(),
         }),
         last_error: status.last_error.clone().unwrap_or_default(),
-        overrides: running.map(|r| proto::Overrides { api_port: 0, api_secret: String::new(), ..proto::Overrides::from(&r.overrides) }),
+        overrides: running.map(|r| overrides_without_secrets(&r.overrides)),
         failure_reason: status.failure_reason.map_or(proto::FailureReason::Unspecified, |reason| match reason {
             FailureReason::ConfigInvalid => proto::FailureReason::ConfigInvalid,
             FailureReason::ConfigCheckFailed => proto::FailureReason::ConfigCheckFailed,

@@ -11,11 +11,14 @@ helperd 不直接运行用户的配置，而是运行由 `rewrite::apply`（`cra
 
 | 对象 | 规则 |
 |---|---|
-| `api` 服务 | 第一个 `api` 服务的监听地址、端口与 secret 写入 GUI 的覆写值，删除 `tls`；没有时追加一个。访问控制与 `dashboard` 是可添加项：Web 面板的开关决定 `dashboard` 是否启用并保留其余字段，下载地址只在面板启用时写入。运行中的面板启用状态随 [`Status.api`](lifecycle.md#状态) 发布 |
+| `api` 服务 | 第一个 `api` 服务的监听地址、端口与 secret 写入 GUI 的覆写值，删除 `tls`；没有时追加一个。访问控制与 `dashboard` 是可添加项：Web 面板的开关决定 `dashboard` 是否启用并保留其余字段，面板的下载选项只在面板启用时写入。运行中的面板启用状态随 [`Status.api`](lifecycle.md#状态) 发布 |
 | 系统代理入站 | 追加一个 `mixed` 入站，监听 `127.0.0.1`（允许局域网时 `0.0.0.0`）与覆写的端口；系统代理指向它 |
 | 其余入站 | 删除 `set_system_proxy` |
 | tun 入站 | 见[tun 入站](#tun-入站) |
-| `experimental.dns_query_log` | 整体替换为 GUI 的覆写，配置中的值不生效；不写入 `path`，磁盘记录属于核心运行数据，固定在核心工作目录的 `dns_query_log/`；`experimental` 的其余字段保留 |
+| `dns` 的缓存选项 | 可添加项。缓存模式对应核心互斥的 `disable_cache`、`disable_expire` 与 `optimistic`，三者一并改写，只保留所选模式的选项 |
+| `experimental.cache_file` | `enabled` 固定为 true，其余字段是可添加项。缓存文件由各配置共用，除 DNS 缓存外还保存策略组选择、Clash 模式与远程规则集 |
+| `experimental.unified_delay`、`experimental.clash_api` | 可添加项。`clash_api` 的监听端口参与[端口冲突判断](lifecycle.md#端口) |
+| `experimental.dns_query_log` | 整体替换为 GUI 的覆写，配置中的值不生效；不写入 `path`，磁盘记录属于核心运行数据，固定在核心工作目录的 `dns_query_log/` |
 | `log.output`、`log.timestamp` | 删除；核心日志写 stderr，由 helperd 读取，每行带距核心创建的秒数，与核心 API 的日志行一致 |
 
 ## tun 入站
@@ -36,7 +39,7 @@ helperd 不直接运行用户的配置，而是运行由 `rewrite::apply`（`cra
 
 ## 改写记录
 
-helperd 在日志中记录覆盖或删除用户写入的值的改写，每项为操作、指向用户配置原位置的 JSON Pointer 与新值；覆盖的 `api` 服务 secret 不记录新值。追加的服务与入站、写入原本没有的字段、并入列表不产生记录；删除 `set_system_proxy` 与 `api` 服务的访问控制字段时，值与改写后的效果相同则不记录。
+helperd 在日志中记录覆盖或删除用户写入的值的改写，每项为操作、指向用户配置原位置的 JSON Pointer 与新值；覆盖的 `api` 服务与 Clash API 的 secret 不记录新值。追加的服务与入站、写入原本没有的字段、并入列表不产生记录；删除 `set_system_proxy` 与 `api` 服务的访问控制字段时，值与改写后的效果相同则不记录。
 
 ## 预览
 

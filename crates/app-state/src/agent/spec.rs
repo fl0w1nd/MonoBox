@@ -13,17 +13,59 @@ use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouter};
 use super::Access;
 use super::api::{Api, DEFAULT_LIMIT, ErrorBody, PREFIX};
 use super::diagnostics::MAX_LIMIT;
-use crate::profiles::{DNS_QUERY_LOG_FLUSH_SECONDS, DNS_QUERY_LOG_MEMORY_SIZE, DNS_QUERY_LOG_RETENTION_HOURS, DNS_QUERY_LOG_SIZE_MIB, DnsMode};
+use crate::profiles::{
+    CACHE_FILE_BUFFER_SIZE_MIB, CACHE_FILE_FLUSH_SECONDS, DNS_CACHE_CAPACITY, DNS_OPTIMISTIC_TIMEOUT_HOURS, DNS_QUERY_LOG_FLUSH_SECONDS,
+    DNS_QUERY_LOG_MEMORY_SIZE, DNS_QUERY_LOG_RETENTION_HOURS, DNS_QUERY_LOG_SIZE_MIB, DnsCacheMode, DnsMode, NatBehavior, TUN_MTU, TUN_UDP_NAT_MAX,
+    TUN_UDP_TIMEOUT_SECONDS, WEB_DASHBOARD_UPDATE_HOURS,
+};
 
 const ACCESS_KEY: &str = "access_key";
 
-pub(super) fn dns_mode() -> Object {
-    let names = DnsMode::ALL.iter().map(|mode| json!(mode)).chain([Value::Null]);
+fn nullable_names(names: impl Iterator<Item = &'static str>) -> Object {
     ObjectBuilder::new()
         .schema_type(SchemaType::from_iter([Type::String, Type::Null]))
-        .enum_values(Some(names))
-        .description(Some("Null leaves the value of the profile."))
+        .enum_values(Some(names.map(Value::from).chain([Value::Null])))
         .build()
+}
+
+pub(super) fn dns_mode() -> Object {
+    nullable_names(DnsMode::ALL.iter().map(|mode| mode.as_str()))
+}
+
+pub(super) fn nat_behavior() -> Object {
+    nullable_names(NatBehavior::ALL.iter().map(|behavior| behavior.as_str()))
+}
+
+pub(super) fn dns_cache_mode() -> Object {
+    nullable_names(DnsCacheMode::ALL.iter().map(|mode| mode.as_str()))
+}
+
+fn nullable_within(range: RangeInclusive<u32>) -> Object {
+    let mut object = within(range);
+    object.schema_type = SchemaType::from_iter([Type::Integer, Type::Null]);
+    object
+}
+
+macro_rules! nullable_ranges {
+    ($($name:ident: $range:ident,)*) => {
+        $(pub(super) fn $name() -> Object {
+            nullable_within($range)
+        })*
+    };
+}
+
+nullable_ranges! {
+    web_dashboard_update_hours: WEB_DASHBOARD_UPDATE_HOURS,
+    mtu: TUN_MTU,
+    udp_timeout_seconds: TUN_UDP_TIMEOUT_SECONDS,
+    udp_nat_max: TUN_UDP_NAT_MAX,
+    dns_cache_capacity: DNS_CACHE_CAPACITY,
+    buffer_size_mib: CACHE_FILE_BUFFER_SIZE_MIB,
+    cache_file_flush_interval_seconds: CACHE_FILE_FLUSH_SECONDS,
+}
+
+pub(super) fn optimistic_timeout_hours() -> Object {
+    within(DNS_OPTIMISTIC_TIMEOUT_HOURS)
 }
 
 fn within(range: RangeInclusive<u32>) -> Object {

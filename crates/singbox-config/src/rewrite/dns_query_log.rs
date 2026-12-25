@@ -42,18 +42,18 @@ mod tests {
     }
 
     fn written(overrides: &Overrides) -> Value {
-        rewrite_with("{}", overrides).0["experimental"].clone()
+        rewrite_with("{}", overrides).0["experimental"]["dns_query_log"].clone()
     }
 
     #[test]
     fn each_mode_writes_the_options_it_uses() {
-        assert_eq!(written(&with(|_| {})), json!({"dns_query_log": {"enabled": true, "memory_only": true, "memory_size": 1000}}));
-        assert_eq!(written(&with(|log| log.enabled = false)), json!({"dns_query_log": {"enabled": false}}));
+        assert_eq!(written(&with(|_| {})), json!({"enabled": true, "memory_only": true, "memory_size": 1000}));
+        assert_eq!(written(&with(|log| log.enabled = false)), json!({"enabled": false}));
         assert_eq!(
             written(&with(|log| log.memory_only = false)),
-            json!({"dns_query_log": {
+            json!({
                 "enabled": true, "memory_only": false, "memory_size": 1000, "retention": "24h", "max_size": "64MB", "flush_interval": "30s",
-            }})
+            })
         );
         let custom = with(|log| {
             *log = DnsQueryLogOverrides {
@@ -67,16 +67,17 @@ mod tests {
         });
         assert_eq!(
             written(&custom),
-            json!({"dns_query_log": {
+            json!({
                 "enabled": true, "memory_only": false, "memory_size": 5, "retention": "1h", "max_size": "2MB", "flush_interval": "3s",
-            }})
+            })
         );
     }
 
     #[test]
     fn settings_replace_the_whole_object_and_keep_the_other_experimental_options() {
         let profile = r#"{"experimental": {
-            "cache_file": {"enabled": true},
+            "cache_file": {"enabled": true, "store_dns": true},
+            "unified_delay": {"enabled": true},
             "dns_query_log": {"enabled": true, "path": "/mine", "retention": "1h", "max_size": "1MB", "flush_interval": "1s", "memory_size": 9},
             "clash_api": {"external_controller": "127.0.0.1:9999"}
         }}"#;
@@ -85,7 +86,10 @@ mod tests {
             let (out, rewrites) = rewrite_with(profile, &overrides);
             assert_eq!(
                 out["experimental"],
-                json!({"cache_file": {"enabled": true}, "clash_api": {"external_controller": "127.0.0.1:9999"}, "dns_query_log": expected})
+                json!({
+                    "cache_file": {"enabled": true, "store_dns": true}, "unified_delay": {"enabled": true},
+                    "clash_api": {"external_controller": "127.0.0.1:9999"}, "dns_query_log": expected,
+                })
             );
             assert_eq!(rewrites, [Rewrite::replaced("/experimental/dns_query_log", expected)]);
         }

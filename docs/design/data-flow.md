@@ -8,7 +8,7 @@
 | 运行中的配置标识 | helperd | `Status.profile_id`，与其他运行事实同时设置与清除（[lifecycle.md](lifecycle.md#状态)） |
 | 覆写：端口（0 为默认值），`api.secret` 为 GUI 保存的值 | GUI | `settings.json`；`StartRequest.overrides` |
 | 开关、自动运行（[lifecycle.md](lifecycle.md#开关)） | GUI | `settings.json`；`StartRequest.tun`、`StartRequest.system_proxy`，macOS 另有 `SetSystemProxy` |
-| 实际覆写：端口为绑定的值，不含 API 端点 | helperd | `Status.overrides`；端点在 `Status.api` |
+| 实际覆写：端口为绑定的值，不含 API 端点与 Clash API secret | helperd | `Status.overrides`；端点在 `Status.api` |
 | 运行配置（[runtime-config.md](runtime-config.md)） | helperd | 核心的 `-c` 参数 |
 | tun 运行事实 | helperd | `Status.tun` |
 | 核心状态 | helperd | `WatchStatus` |

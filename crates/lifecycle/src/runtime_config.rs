@@ -25,7 +25,7 @@ pub struct PortUnavailable {
 
 pub fn unavailable_ports(config: &Config, overrides: &Overrides, free: impl Fn(u16, bool) -> bool) -> Vec<PortUnavailable> {
     let wanted = [(PortKind::Proxy, overrides.proxy_port, overrides.allow_lan), (PortKind::Api, overrides.api.port, overrides.api.allow_lan)];
-    let mut taken: Vec<u16> = config.listen_ports().collect();
+    let mut taken: Vec<u16> = config.listen_ports(overrides).collect();
     let mut unavailable = Vec::new();
     for (kind, port, lan) in wanted {
         if taken.contains(&port) || !free(port, lan) {

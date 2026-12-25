@@ -297,3 +297,86 @@ async fn tun_runtime_config_passes_check() {
     let (_stop, stopped) = tokio::sync::oneshot::channel();
     core.check(&output.config.to_json(), stopped).await.unwrap();
 }
+
+#[tokio::test]
+async fn every_override_passes_check_over_a_profile_with_the_opposite_options() {
+    use lifecycle::supervisor::CoreLauncher;
+    use singbox_config::rewrite::{self, Context};
+    use singbox_config::{CacheFileOverrides, ClashApiOverrides, Config, DnsCacheMode, DnsCacheOverrides, NatBehavior};
+
+    let Some(binary) = binary() else {
+        eprintln!("skipped: no sing-box binary in .cache/bin/ or SING_BOX_BIN");
+        return;
+    };
+    let rule_set = |tag: &str| json!({"type": "inline", "tag": tag, "rules": [{"ip_cidr": ["10.0.0.0/8"]}]});
+    let profile = |dns: serde_json::Value| {
+        json!({
+            "dns": dns,
+            "inbounds": [{"type": "tun", "mtu": 9000, "udp_mapping": "address_dependent", "route_exclude_address": ["172.16.0.0/12"]}],
+            "outbounds": [{"type": "direct", "tag": "direct"}],
+            "route": {"rule_set": [rule_set("in"), rule_set("out")]},
+            "http_clients": [{"tag": "client"}],
+            "experimental": {
+                "cache_file": {"enabled": false, "store_dns": false},
+                "clash_api": {"external_controller": "127.0.0.1:1", "secret": "own"},
+                "unified_delay": {"enabled": false}
+            }
+        })
+        .to_string()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let core = SingBox { binary, work_dir: dir.path().to_owned() };
+    for smallest in [true, false] {
+        let number = |min: u32, max: u32| Some(if smallest { min } else { max });
+        let behavior = if smallest { NatBehavior::EndpointIndependent } else { NatBehavior::AddressAndPortDependent };
+        let mut overrides = Overrides { proxy_port: free_port(), ..Default::default() };
+        overrides.api = ApiOverrides {
+            port: free_port(),
+            secret: "s".into(),
+            allow_origin: vec!["*".into()],
+            allow_private_network: Some(smallest),
+            web_dashboard: Some(true),
+            web_dashboard_url: "https://example.com/ui.zip".into(),
+            web_dashboard_update_hours: number(1, 8760),
+            web_dashboard_http_client: "client".into(),
+            ..Default::default()
+        };
+        overrides.tun.route_address = vec!["0.0.0.0/1".into(), "::/1".into()];
+        overrides.tun.route_exclude_address = vec!["10.0.0.0/8".into(), "172.16.0.0/12".into(), "fc00::/7".into()];
+        overrides.tun.route_address_set = vec!["in".into()];
+        overrides.tun.route_exclude_address_set = vec!["out".into()];
+        overrides.tun.mtu = number(1280, 65535);
+        overrides.tun.udp_timeout_seconds = number(1, 86400);
+        overrides.tun.udp_mapping = Some(behavior);
+        overrides.tun.udp_filtering = Some(behavior);
+        overrides.tun.udp_nat_max = number(1, 1_000_000);
+        overrides.cache_file = CacheFileOverrides {
+            path: "own.db".into(),
+            store_dns: Some(true),
+            store_fakeip: Some(true),
+            buffer_size_mib: number(1, 1024),
+            flush_interval_seconds: number(1, 86400),
+        };
+        overrides.unified_delay = Some(smallest);
+        overrides.clash_api = ClashApiOverrides {
+            external_controller: "127.0.0.1:9091".into(),
+            secret: "clash".into(),
+            default_mode: "Rule".into(),
+            allow_origin: vec!["*".into()],
+            allow_private_network: Some(smallest),
+            external_ui: "ui".into(),
+            external_ui_download_url: "https://example.com/ui.zip".into(),
+            external_ui_download_detour: "direct".into(),
+        };
+        for mode in DnsCacheMode::ALL {
+            overrides.dns_cache =
+                DnsCacheOverrides { mode: Some(*mode), optimistic_timeout_hours: number(1, 8760).unwrap(), capacity: number(1024, 1_000_000) };
+            for dns in [json!({"disable_cache": true}), json!({"disable_expire": true}), json!({"optimistic": true})] {
+                let output = rewrite::apply(Config::parse(&profile(dns.clone())).unwrap(), &Context { overrides: &overrides, tun: true });
+                let (_stop, stopped) = tokio::sync::oneshot::channel();
+                let checked = core.check(&output.config.to_json(), stopped).await;
+                assert!(checked.is_ok(), "{mode:?} {dns} {:?}", checked.err());
+            }
+        }
+    }
+}

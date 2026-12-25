@@ -4,7 +4,7 @@ mod item;
 
 use std::net::Ipv4Addr;
 
-use app_state::profiles::{self, Overrides};
+use app_state::profiles::{self, DnsCacheMode, Overrides};
 use gpui_kit::component::{Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -37,10 +37,12 @@ const ROW_REACH: f32 = 8.;
 pub enum Section {
     Basic,
     Tun,
+    Dns,
     Experimental,
 }
 
-const SECTIONS: [(Section, &str); 3] = [(Section::Basic, "基础设置"), (Section::Tun, "虚拟网卡"), (Section::Experimental, "实验性")];
+const SECTIONS: [(Section, &str); 4] =
+    [(Section::Basic, "基础设置"), (Section::Tun, "虚拟网卡"), (Section::Dns, "DNS"), (Section::Experimental, "实验性")];
 
 pub fn sections(section: Section, cx: &Context<MainView>) -> impl IntoElement {
     let selected = SECTIONS.iter().position(|(s, _)| *s == section).unwrap_or(0);
@@ -58,7 +60,10 @@ pub fn network(section: Section, model: &Entity<Model>, m: &Model, inputs: &Inpu
     match section {
         Section::Basic => cards.child(page.local_proxy()).child(page.api()),
         Section::Tun => cards.child(page.tun()),
-        Section::Experimental => cards.child(page.dns_query_log()),
+        Section::Dns => cards.child(page.optional(Card::DnsCache)),
+        Section::Experimental => {
+            cards.child(page.dns_query_log()).children([Card::CacheFile, Card::DelayTest, Card::ClashApi].map(|card| page.optional(card)))
+        }
     }
     .into_any_element()
 }
@@ -82,7 +87,7 @@ fn lockable(id: impl Into<ElementId>, control: impl IntoElement, m: &Model) -> A
         .into_any_element()
 }
 
-fn card(id: &'static str, title: &'static str, trailing: Option<AnyElement>, theme: &Theme) -> gpui_kit::Stateful<Div> {
+fn section_card(id: &'static str, title: &'static str, trailing: Option<AnyElement>, theme: &Theme) -> gpui_kit::Stateful<Div> {
     setting_card(theme).id(id).role(Role::Group).aria_label(title).child(section_header(title, trailing, theme))
 }
 
@@ -156,9 +161,10 @@ impl Page<'_> {
     fn choice(&self, item: Item, choice: Choice, o: &Overrides) -> AnyElement {
         let Choice { options, get, set, .. } = choice;
         let (label, current, model) = (item.label(), get(o), self.model.clone());
+        let shown = options.iter().find(|(value, ..)| Some(*value) == current).map_or("", |(_, label, _)| *label);
         let picker = Picker::new(
             ("override-choice", item as usize),
-            move |open, cx| picker::field(label, item.icon(), current.unwrap_or_default(), open, cx).into_any_element(),
+            move |open, cx| picker::field(label, item.icon(), shown, open, cx).into_any_element(),
             move |value, _, cx| {
                 save(&model, |o| set(o, Some(value)), cx);
             },
@@ -166,12 +172,22 @@ impl Page<'_> {
         .disabled(self.m.is_starting_or_running())
         .width(px(CONTROL_WIDTH))
         .selected(current)
-        .items(options.iter().map(|&(value, detail)| PickerItem::new(value).detail(detail)));
+        .items(options.iter().map(|&(value, label, detail)| PickerItem::new(value).label(label).detail(detail)));
         lockable(("override-choice-lock", item as usize), div().w(px(CONTROL_WIDTH)).child(picker), self.m)
+    }
+
+    fn optional(&self, card: Card) -> impl IntoElement {
+        section_card(card.id(), card.title(), None, self.theme).children(self.overrides(card))
     }
 
     fn overrides(&self, card: Card) -> impl Iterator<Item = AnyElement> {
         card.items().map(|item| self.override_row(item)).chain([self.add_row(card)])
+    }
+
+    fn optimistic_timeout_row(&self) -> impl IntoElement {
+        let field = Field::DnsOptimisticTimeout;
+        let label = Label { leading: Some(div().w(px(19.)).into_any_element()), text: field.label(), hint: Some("过期记录仍可返回的时间") };
+        Fold::new("optimistic-timeout", self.m.overrides().dns_cache.mode == Some(DnsCacheMode::Optimistic), row(label, self.field(field), self.theme))
     }
 
     fn override_row(&self, item: Item) -> AnyElement {
@@ -184,7 +200,10 @@ impl Page<'_> {
             Kind::Choice(choice) => self.choice(item, choice, o),
         };
         let label = Label { leading: Some(self.remove_button(item)), text: item.label(), hint: Some(item.hint()) };
-        let body = div().px(px(ROW_REACH)).child(row(label, control, self.theme));
+        let body = div()
+            .px(px(ROW_REACH))
+            .child(row(label, control, self.theme))
+            .when(item == Item::DnsCacheMode, |el| el.child(self.optimistic_timeout_row()));
         div()
             .mx(px(-ROW_REACH))
             .child(Fold::new(("override", item as usize), self.inputs.shows(item, self.m.overrides()), body))
@@ -261,7 +280,7 @@ impl Page<'_> {
             self.inputs.proxy_address.as_deref(),
             |ip| format!("{ip}:{port}"),
         );
-        card("local-proxy", "系统代理", None, self.theme)
+        section_card("local-proxy", "系统代理", None, self.theme)
             .child(row("地址", address, self.theme))
             .child(row("端口", self.field(Field::ProxyPort), self.theme))
             .child(row("允许局域网连接", self.switch("proxy-lan", "系统代理允许局域网连接", o.allow_lan, true, |o, on| o.allow_lan = on), self.theme))
@@ -308,7 +327,7 @@ impl Page<'_> {
                     .tooltip("复制密钥"),
             )
             .child(lockable("new-secret-lock", regenerate, m));
-        card("api", "API", web_dashboard, theme)
+        section_card(Card::Api.id(), Card::Api.title(), web_dashboard, theme)
             .child(row("地址", address, theme))
             .child(row("端口", self.field(Field::ApiPort), theme))
             .child(row("密钥", secret, theme))
@@ -320,7 +339,7 @@ impl Page<'_> {
         let (m, theme) = (self.m, self.theme);
         let address = v_flex().gap_1p5().child(self.field(Field::TunIpv4)).child(self.field(Field::TunIpv6));
         let apns = Label { leading: None, text: "排除 APNs", hint: Some("Apple 推送服务不经过虚拟网卡与系统代理") };
-        card("tun", "虚拟网卡", None, theme)
+        section_card(Card::Tun.id(), Card::Tun.title(), None, theme)
             .child(row("地址", address, theme))
             .when(cfg!(not(windows)), |card| {
                 let on = m.overrides().tun.exclude_apns;
@@ -337,7 +356,7 @@ impl Page<'_> {
         let saved = &self.m.overrides().dns_query_log;
         let enabled = self.switch("dns-log-enabled", "启用 DNS 查询日志", saved.enabled, true, |o, on| o.dns_query_log.enabled = on);
         let memory_only = self.switch("dns-log-memory-only", "仅保存在内存", saved.memory_only, saved.enabled, |o, on| o.dns_query_log.memory_only = on);
-        card("dns-query-log", "DNS 查询日志", None, self.theme)
+        section_card("dns-query-log", "DNS 查询日志", None, self.theme)
             .child(row("启用 DNS 查询日志", enabled, self.theme))
             .child(row("仅保存在内存", memory_only, self.theme))
             .child(self.field_row(Field::DnsLogMemorySize))
@@ -757,7 +776,7 @@ mod tests {
     fn rows(ui: &Ui, cx: &mut TestAppContext) -> Vec<Item> {
         ui.act(cx, |window, cx| {
             window.render_frame(cx);
-            let items = [Card::Api, Card::Tun].into_iter().flat_map(Card::items);
+            let items = item::CARDS.into_iter().flat_map(Card::items);
             items.filter(|item| window.try_find(("remove-override", *item as usize)).is_some()).collect()
         })
     }
@@ -800,6 +819,33 @@ mod tests {
     fn overrides_without_strict_route(ui: &Ui, cx: &mut TestAppContext) {
         ui.fixture.model.update(cx, |m, cx| m.set_overrides(|o| o.tun.strict_route = None, cx));
         cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    async fn the_optimistic_timeout_shows_only_with_its_mode(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        ui.show(Shown::Network, cx);
+        show_section(&ui, Section::Dns, cx);
+        let timeout = |cx: &mut TestAppContext| {
+            ui.act(cx, |window, cx| {
+                window.render_frame(cx);
+                window.try_find_by_label(Field::DnsOptimisticTimeout.label()).is_some()
+            })
+        };
+        let set = |mode, cx: &mut TestAppContext| {
+            ui.fixture.model.update(cx, |m, cx| m.set_overrides(|o| o.dns_cache.mode = mode, cx));
+            cx.run_until_parked();
+        };
+        assert!(!timeout(cx));
+        set(Some(DnsCacheMode::Optimistic), cx);
+        assert!(timeout(cx));
+        replace(&ui, Field::DnsOptimisticTimeout, "24", cx);
+        ui.press("enter", cx);
+        assert_eq!(overrides(&ui).dns_cache.optimistic_timeout_hours, 24);
+        for mode in [Some(DnsCacheMode::Normal), None] {
+            set(mode, cx);
+            assert!(!timeout(cx));
+        }
     }
 
     #[gpui_kit::test]

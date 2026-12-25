@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::{Overrides, listen_address_port};
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
@@ -84,20 +86,13 @@ impl Config {
         self.services.iter().position(|service| service.kind == "api")
     }
 
-    pub fn listen_ports(&self) -> impl Iterator<Item = u16> + '_ {
+    pub fn listen_ports(&self, overrides: &Overrides) -> impl Iterator<Item = u16> + '_ {
         let overridden = self.overridden_api_service();
         let services = self.services.iter().enumerate().filter(move |(i, _)| Some(*i) != overridden).map(|(_, s)| &s.rest);
-        let experimental = [("clash_api", "external_controller"), ("v2ray_api", "listen")].into_iter().filter_map(|(api, key)| {
-            let address = self.experimental.as_ref()?.rest.get(api)?.get(key)?.as_str()?;
-            if let Ok(address) = address.parse::<std::net::SocketAddr>() {
-                return Some(address.port());
-            }
-            let (host, port) = address.rsplit_once(':')?;
-            if host.contains([':', '[', ']']) {
-                return None;
-            }
-            port.parse().ok()
-        });
+        let own = |api: &str, key: &str| self.experimental.as_ref()?.rest.get(api)?.get(key)?.as_str();
+        let controller = Some(overrides.clash_api.external_controller.as_str()).filter(|address| !address.is_empty());
+        let experimental = [controller.or_else(|| own("clash_api", "external_controller")), own("v2ray_api", "listen")];
+        let experimental = experimental.map(|address| address.and_then(listen_address_port)).into_iter().flatten();
         self.inbounds.iter().map(|inbound| &inbound.rest).chain(services)
             .filter_map(|rest| rest.get("listen_port")?.as_u64()?.try_into().ok())
             .chain(experimental)
@@ -124,7 +119,7 @@ mod tests {
     #[test]
     fn listen_ports_are_the_profiles_own() {
         let config = Config::parse(r#"{"inbounds": [{"type": "tun"}, {"type": "mixed", "listen_port": 2080}, {"type": "http", "listen_port": "x"}]}"#).unwrap();
-        assert_eq!(config.listen_ports().collect::<Vec<_>>(), [2080]);
+        assert_eq!(config.listen_ports(&Overrides::default()).collect::<Vec<_>>(), [2080]);
     }
 
     #[test]
@@ -133,7 +128,7 @@ mod tests {
             r#"{"services": [{"type": "api", "listen_port": 7990}, {"type": "api", "listen_port": 7991}, {"type": "resolved", "listen_port": 53}]}"#,
         )
         .unwrap();
-        assert_eq!(config.listen_ports().collect::<Vec<_>>(), [7991, 53]);
+        assert_eq!(config.listen_ports(&Overrides::default()).collect::<Vec<_>>(), [7991, 53]);
     }
 
     #[test]
@@ -155,9 +150,18 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                config.listen_ports().collect::<Vec<_>>(),
+                config.listen_ports(&Overrides::default()).collect::<Vec<_>>(),
                 [2080, 9090, 8080]
             );
+        }
+    }
+
+    #[test]
+    fn listen_ports_take_the_controller_of_the_settings_over_the_profiles() {
+        let mut overrides = Overrides::default();
+        overrides.clash_api.external_controller = "127.0.0.1:9191".into();
+        for profile in ["{}", r#"{"experimental": {"clash_api": {"external_controller": "127.0.0.1:9090"}}}"#] {
+            assert_eq!(Config::parse(profile).unwrap().listen_ports(&overrides).collect::<Vec<_>>(), [9191]);
         }
     }
 
@@ -189,7 +193,7 @@ mod tests {
                 .to_string(),
             )
             .unwrap();
-            assert!(config.listen_ports().next().is_none(), "{address}");
+            assert!(config.listen_ports(&Overrides::default()).next().is_none(), "{address}");
         }
     }
 }

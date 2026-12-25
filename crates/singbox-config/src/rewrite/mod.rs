@@ -1,5 +1,7 @@
 mod api;
+mod dns;
 mod dns_query_log;
+mod experimental;
 mod inbounds;
 mod log;
 mod route;
@@ -43,7 +45,8 @@ pub struct Output {
 type Rule = fn(&mut Config, &Context, &mut Report);
 
 // With preserve_order enabled, serde_json's Map::remove swaps in the last entry.
-const RULES: [Rule; 6] = [api::apply, inbounds::apply, tun::apply, route::apply, log::apply, dns_query_log::apply];
+const RULES: [Rule; 8] =
+    [api::apply, inbounds::apply, tun::apply, route::apply, dns::apply, log::apply, dns_query_log::apply, experimental::apply];
 
 pub fn apply(mut config: Config, ctx: &Context) -> Output {
     let mut report = Report::default();
@@ -196,7 +199,7 @@ mod tests {
                 "inbounds": [{"type": "mixed", "tag": "system-proxy", "listen": "127.0.0.1", "listen_port": 7890}],
                 "services": [{"type": "api", "tag": "monobox-api", "listen": "127.0.0.1", "listen_port": 9090, "secret": "s3cret", "dashboard": {"enabled": true}}],
                 "outbounds": [{"type": "direct"}],
-                "experimental": {"dns_query_log": {"enabled": true, "memory_only": true, "memory_size": 1000}},
+                "experimental": {"dns_query_log": {"enabled": true, "memory_only": true, "memory_size": 1000}, "cache_file": {"enabled": true, "store_dns": true}, "unified_delay": {"enabled": true}},
             })
         );
         assert!(rewrites.is_empty());
@@ -214,7 +217,7 @@ mod tests {
             "dns": {"servers": [{"type": "local", "tag": "local"}], "strategy": "prefer_ipv4"},
             "route": {"rules": [{"action": "sniff"}, {"protocol": "dns", "action": "hijack-dns"}], "auto_detect_interface": true},
             "outbounds": [{"type": "selector", "tag": "proxy", "outbounds": ["a", "b"]}],
-            "experimental": {"cache_file": {"enabled": true, "path": "~/cache.db"}}
+            "experimental": {"cache_file": {"enabled": true, "path": "~/cache.db", "store_dns": true}}
         });
         let (out, rewrites) = rewrite(&profile.to_string());
         assert!(rewrites.is_empty());

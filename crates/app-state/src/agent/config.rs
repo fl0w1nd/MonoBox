@@ -18,7 +18,10 @@ use super::runtime::{Now, Problem, Sources, Subscription, problems};
 use super::spec;
 use crate::check::Checker;
 use crate::events::Switch;
-use crate::profiles::{ApiOverrides, DEFAULT_CONFIG, DnsMode, DnsQueryLogOverrides, Overrides, Profile, ProfileId, Profiles, Settings, Source, TunOverrides};
+use crate::profiles::{
+    ApiOverrides, CacheFileOverrides, ClashApiOverrides, DEFAULT_CONFIG, DnsCacheMode, DnsCacheOverrides, DnsMode, DnsQueryLogOverrides, NatBehavior,
+    Overrides, Profile, ProfileId, Profiles, Settings, Source, TunOverrides,
+};
 use crate::proxy_switch::SystemProxyStatus;
 use crate::remote::{UpdateError, Updates};
 use crate::{Error, ErrorKind, blocking};
@@ -194,7 +197,7 @@ pub(super) async fn source(State(api): State<Api>) -> Result<Json<RunningSource>
 pub(super) struct RunningRuntime {
     invocation_id: u64,
     profile_id: String,
-    /// Without the secret that MonoBox sets for the core API.
+    /// Without the secrets that MonoBox sets for the core API and the Clash API.
     #[schema(value_type = Object)]
     config: Config,
 }
@@ -202,7 +205,7 @@ pub(super) struct RunningRuntime {
 #[utoipa::path(get, path = "/config/runtime", summary = "Configuration the core runs, with the overrides applied", operation_id = "running_config", responses((status = 200, body = RunningRuntime)))]
 pub(super) async fn runtime(State(api): State<Api>) -> Result<Json<RunningRuntime>, Failure> {
     let running = running_config(&api).await?;
-    let config = blocking(move || without_api_secret(&running.runtime_json)).await.map_err(Failure::internal)?;
+    let config = blocking(move || without_injected_secrets(&running.config_json, &running.runtime_json)).await.map_err(Failure::internal)?;
     Ok(Json(RunningRuntime { invocation_id: running.invocation_id, profile_id: running.profile_id, config }))
 }
 
@@ -213,10 +216,16 @@ async fn running_config(api: &Api) -> Result<proto::RunningConfig, Failure> {
     })
 }
 
-fn without_api_secret(runtime_json: &str) -> Result<Config, singbox_config::Error> {
+fn without_injected_secrets(config_json: &str, runtime_json: &str) -> Result<Config, singbox_config::Error> {
     let mut config = Config::parse(runtime_json)?;
     if let Some(index) = config.overridden_api_service() {
         config.services[index].rest.shift_remove("secret");
+    }
+    let own = Config::parse(config_json)?.experimental.and_then(|experimental| experimental.rest.get("clash_api")?.get("secret").cloned());
+    if let Some(clash_api) = config.experimental.as_mut().and_then(|experimental| experimental.rest.get_mut("clash_api")?.as_object_mut())
+        && clash_api.get("secret") != own.as_ref()
+    {
+        clash_api.shift_remove("secret");
     }
     Ok(config)
 }
@@ -323,6 +332,8 @@ struct ApiSettings {
     allow_private_network: Option<bool>,
     web_dashboard: Option<bool>,
     web_dashboard_url: String,
+    web_dashboard_update_hours: Option<u32>,
+    web_dashboard_http_client: String,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -334,6 +345,45 @@ struct TunSettings {
     strict_route: Option<bool>,
     #[schema(schema_with = spec::dns_mode)]
     dns_mode: Option<DnsMode>,
+    route_address: Vec<String>,
+    route_address_set: Vec<String>,
+    route_exclude_address_set: Vec<String>,
+    mtu: Option<u32>,
+    udp_timeout_seconds: Option<u32>,
+    #[schema(schema_with = spec::nat_behavior)]
+    udp_mapping: Option<NatBehavior>,
+    #[schema(schema_with = spec::nat_behavior)]
+    udp_filtering: Option<NatBehavior>,
+    udp_nat_max: Option<u32>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct DnsCacheSettings {
+    #[schema(schema_with = spec::dns_cache_mode)]
+    mode: Option<DnsCacheMode>,
+    optimistic_timeout_hours: u32,
+    capacity: Option<u32>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct CacheFileSettings {
+    path: String,
+    store_dns: Option<bool>,
+    store_fakeip: Option<bool>,
+    buffer_size_mib: Option<u32>,
+    flush_interval_seconds: Option<u32>,
+}
+
+/// Without the secret.
+#[derive(Serialize, ToSchema)]
+struct ClashApiSettings {
+    external_controller: String,
+    default_mode: String,
+    allow_origin: Vec<String>,
+    allow_private_network: Option<bool>,
+    external_ui: String,
+    external_ui_download_url: String,
+    external_ui_download_detour: String,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -353,6 +403,10 @@ struct OverrideSettings {
     allow_lan: bool,
     api: ApiSettings,
     tun: TunSettings,
+    dns_cache: DnsCacheSettings,
+    cache_file: CacheFileSettings,
+    unified_delay: Option<bool>,
+    clash_api: ClashApiSettings,
     dns_query_log: DnsQueryLogSettings,
 }
 
@@ -368,10 +422,8 @@ pub(super) struct SettingsDetails {
 
 impl From<&Settings> for SettingsDetails {
     fn from(settings: &Settings) -> Self {
-        let Overrides { proxy_port, allow_lan, api, tun, dns_query_log } = settings.overrides.clone().with_default_ports();
-        let ApiOverrides { port, allow_lan: api_allow_lan, allow_origin, allow_private_network, web_dashboard, web_dashboard_url, .. } = api;
-        let TunOverrides { address, route_exclude_address, exclude_apns, strict_route, dns_mode } = tun;
-        let DnsQueryLogOverrides { enabled, memory_only, memory_size, retention_hours, max_size_mib, flush_interval_seconds } = dns_query_log;
+        let Overrides { proxy_port, allow_lan, api, tun, dns_cache, cache_file, unified_delay, clash_api, dns_query_log } =
+            settings.overrides.clone().with_default_ports();
         Self {
             system_proxy: settings.system_proxy,
             tun: settings.tun,
@@ -379,13 +431,41 @@ impl From<&Settings> for SettingsDetails {
             overrides: OverrideSettings {
                 proxy_port,
                 allow_lan,
-                api: ApiSettings { port, allow_lan: api_allow_lan, allow_origin, allow_private_network, web_dashboard, web_dashboard_url },
-                tun: TunSettings { address, route_exclude_address, exclude_apns, strict_route, dns_mode },
-                dns_query_log: DnsQueryLogSettings { enabled, memory_only, memory_size, retention_hours, max_size_mib, flush_interval_seconds },
+                api: api.into(),
+                tun: tun.into(),
+                dns_cache: dns_cache.into(),
+                cache_file: cache_file.into(),
+                unified_delay,
+                clash_api: clash_api.into(),
+                dns_query_log: dns_query_log.into(),
             },
         }
     }
 }
+
+macro_rules! listed {
+    ($from:ident => $to:ident { $($field:ident,)* } $(without $secret:ident)?) => {
+        impl From<$from> for $to {
+            fn from($from { $($field,)* $($secret: _,)? }: $from) -> Self {
+                Self { $($field,)* }
+            }
+        }
+    };
+}
+
+listed!(ApiOverrides => ApiSettings {
+    port, allow_lan, allow_origin, allow_private_network, web_dashboard, web_dashboard_url, web_dashboard_update_hours, web_dashboard_http_client,
+} without secret);
+listed!(TunOverrides => TunSettings {
+    address, route_exclude_address, exclude_apns, strict_route, dns_mode, route_address, route_address_set, route_exclude_address_set, mtu,
+    udp_timeout_seconds, udp_mapping, udp_filtering, udp_nat_max,
+});
+listed!(DnsCacheOverrides => DnsCacheSettings { mode, optimistic_timeout_hours, capacity, });
+listed!(CacheFileOverrides => CacheFileSettings { path, store_dns, store_fakeip, buffer_size_mib, flush_interval_seconds, });
+listed!(ClashApiOverrides => ClashApiSettings {
+    external_controller, default_mode, allow_origin, allow_private_network, external_ui, external_ui_download_url, external_ui_download_detour,
+} without secret);
+listed!(DnsQueryLogOverrides => DnsQueryLogSettings { enabled, memory_only, memory_size, retention_hours, max_size_mib, flush_interval_seconds, });
 
 #[utoipa::path(get, path = "/settings", summary = "Switches, auto run and overrides", description = "An override that is null, an empty list or an empty text is not set: the value of the profile applies.", responses((status = 200, body = SettingsDetails)))]
 pub(super) async fn settings(State(api): State<Api>) -> Result<Json<SettingsDetails>, Failure> {

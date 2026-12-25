@@ -139,6 +139,7 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
         api_secret: "secret-asked-for".into(),
         api_web_dashboard: Some(true),
         api_web_dashboard_url: "https://dashboard.example/download.zip".into(),
+        clash_api: Some(proto::ClashApiOverrides { default_mode: "Rule".into(), secret: "clash-secret".into(), ..Default::default() }),
         ..Default::default()
     };
     let error = client.start_core(proxy_on(profile(own), overrides.clone())).await.unwrap_err();
@@ -158,6 +159,7 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     assert!(api.web_dashboard);
     let running = status.overrides.as_ref().unwrap();
     assert_eq!((running.api_port, running.api_secret.as_str()), (0, ""));
+    assert_eq!(running.clash_api, Some(proto::ClashApiOverrides { default_mode: "Rule".into(), ..Default::default() }));
     assert_eq!(running.api_web_dashboard, Some(true));
     assert_eq!(running.api_web_dashboard_url, overrides.api_web_dashboard_url);
     let version = core_client::version(api.port as u16, &api.secret, Duration::from_secs(1)).await.unwrap();

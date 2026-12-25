@@ -57,6 +57,27 @@ fn set_fields(mut inbound: Object, tun: &TunOverrides) {
     if let Some(strict) = tun.strict_route {
         inbound.set("strict_route", strict);
     }
+    for (key, list) in [
+        ("route_address", &tun.route_address),
+        ("route_address_set", &tun.route_address_set),
+        ("route_exclude_address_set", &tun.route_exclude_address_set),
+    ] {
+        if !list.is_empty() {
+            inbound.set(key, list.clone());
+        }
+    }
+    let seconds = |seconds: u32| Value::from(format!("{seconds}s"));
+    for (key, value) in [
+        ("mtu", tun.mtu.map(Value::from)),
+        ("udp_timeout", tun.udp_timeout_seconds.map(seconds)),
+        ("udp_mapping", tun.udp_mapping.map(|behavior| behavior.as_str().into())),
+        ("udp_filtering", tun.udp_filtering.map(|behavior| behavior.as_str().into())),
+        ("udp_nat_max", tun.udp_nat_max.map(Value::from)),
+    ] {
+        if let Some(value) = value {
+            inbound.set(key, value);
+        }
+    }
 }
 
 fn exclude(inbound: &mut Object, tun: &TunOverrides) {
@@ -140,7 +161,7 @@ mod tests {
 
     use super::super::testing::{overrides, rewrite, tun_output as output, tun_rewrite_with as rewrite_with};
     use super::*;
-    use crate::{DEFAULT_TUN_ADDRESS, DnsMode};
+    use crate::{DEFAULT_TUN_ADDRESS, DnsMode, NatBehavior};
 
     #[test]
     fn drops_every_tun_inbound_while_tun_is_off() {
@@ -274,6 +295,47 @@ mod tests {
         let (out, rewrites) = rewrite_with(r#"{"inbounds": [{"type": "tun", "route_exclude_address": "10.0.0.0/8"}]}"#, &overrides);
         assert_eq!(out["inbounds"][0]["route_exclude_address"], json!(["10.0.0.0/8", "192.168.0.0/16", "17.0.0.0/8"]));
         assert!(rewrites.is_empty());
+    }
+
+    #[test]
+    fn added_fields_replace_the_profiles_and_the_others_stay() {
+        let profile = r#"{"inbounds": [{"type": "tun", "mtu": 9000, "udp_timeout": "1m", "route_address": ["1.0.0.0/8"], "route_exclude_address_set": "own"}]}"#;
+        let (out, rewrites) = rewrite_with(profile, &overrides());
+        assert_eq!(out["inbounds"][0]["mtu"], 9000);
+        assert_eq!(out["inbounds"][0]["udp_timeout"], "1m");
+        assert_eq!(out["inbounds"][0]["route_address"], json!(["1.0.0.0/8"]));
+        assert_eq!(out["inbounds"][0]["route_exclude_address_set"], "own");
+        assert!(rewrites.is_empty());
+
+        let mut overrides = overrides();
+        overrides.tun = TunOverrides {
+            route_address: vec!["0.0.0.0/1".into()],
+            route_address_set: vec!["in".into()],
+            route_exclude_address_set: vec!["out".into()],
+            mtu: Some(1500),
+            udp_timeout_seconds: Some(60),
+            udp_mapping: Some(NatBehavior::AddressDependent),
+            udp_filtering: Some(NatBehavior::AddressAndPortDependent),
+            udp_nat_max: Some(4096),
+            ..overrides.tun
+        };
+        let (out, rewrites) = rewrite_with(profile, &overrides);
+        for (key, value) in [
+            ("route_address", json!(["0.0.0.0/1"])),
+            ("route_address_set", json!(["in"])),
+            ("route_exclude_address_set", json!(["out"])),
+            ("mtu", json!(1500)),
+            ("udp_timeout", json!("60s")),
+            ("udp_mapping", json!("address_dependent")),
+            ("udp_filtering", json!("address_and_port_dependent")),
+            ("udp_nat_max", json!(4096)),
+        ] {
+            assert_eq!(out["inbounds"][0][key], value, "{key}");
+        }
+        assert_eq!(
+            rewrites.iter().map(|rewrite| rewrite.pointer.as_str()).collect::<Vec<_>>(),
+            ["/inbounds/0/route_address", "/inbounds/0/route_exclude_address_set", "/inbounds/0/mtu", "/inbounds/0/udp_timeout"]
+        );
     }
 
     #[test]

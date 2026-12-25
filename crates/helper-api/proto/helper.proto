@@ -50,6 +50,45 @@ message Overrides {
   optional bool api_web_dashboard = 9;
   string api_web_dashboard_url = 10;
   DnsQueryLogOverrides dns_query_log = 11;
+  optional uint32 api_web_dashboard_update_hours = 12;
+  string api_web_dashboard_http_client = 13;
+  DnsCacheOverrides dns_cache = 14;
+  CacheFileOverrides cache_file = 15;
+  optional bool unified_delay = 16;
+  ClashApiOverrides clash_api = 17;
+}
+
+message DnsCacheOverrides {
+  DnsCacheMode mode = 1;
+  uint32 optimistic_timeout_hours = 2;
+  optional uint32 capacity = 3;
+}
+
+enum DnsCacheMode {
+  DNS_CACHE_MODE_UNSET = 0;
+  DNS_CACHE_MODE_NORMAL = 1;
+  DNS_CACHE_MODE_OPTIMISTIC = 2;
+  DNS_CACHE_MODE_NEVER_EXPIRE = 3;
+  DNS_CACHE_MODE_DISABLED = 4;
+}
+
+message CacheFileOverrides {
+  string path = 1;
+  optional bool store_dns = 2;
+  optional bool store_fakeip = 3;
+  optional uint32 buffer_size_mib = 4;
+  optional uint32 flush_interval_seconds = 5;
+}
+
+message ClashApiOverrides {
+  string external_controller = 1;
+  string secret = 2;
+  string default_mode = 3;
+  repeated string allow_origin = 4;
+  optional bool allow_private_network = 5;
+  string external_ui = 6;
+  string external_ui_download_url = 7;
+  string external_ui_download_detour = 8;
 }
 
 message DnsQueryLogOverrides {
@@ -68,6 +107,21 @@ message TunOverrides {
   bool exclude_apns = 3;
   DnsMode dns_mode = 4;
   optional bool strict_route = 6;
+  repeated string route_address = 7;
+  repeated string route_address_set = 8;
+  repeated string route_exclude_address_set = 9;
+  optional uint32 mtu = 10;
+  optional uint32 udp_timeout_seconds = 11;
+  NatBehavior udp_mapping = 12;
+  NatBehavior udp_filtering = 13;
+  optional uint32 udp_nat_max = 14;
+}
+
+enum NatBehavior {
+  NAT_BEHAVIOR_UNSET = 0;
+  NAT_BEHAVIOR_ENDPOINT_INDEPENDENT = 1;
+  NAT_BEHAVIOR_ADDRESS_DEPENDENT = 2;
+  NAT_BEHAVIOR_ADDRESS_AND_PORT_DEPENDENT = 3;
 }
 
 enum DnsMode {

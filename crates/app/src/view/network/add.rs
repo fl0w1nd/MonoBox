@@ -66,7 +66,7 @@ impl AddView {
             .gap_0p5()
             .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(item.label()))
             .child(div().text_xs().text_color(theme.muted_foreground).child(item.hint()));
-        h_flex()
+        let button = h_flex()
             .id(("pick-override", item as usize))
             .test_support()
             .role(Role::Button)
@@ -75,7 +75,6 @@ impl AddView {
             .py_2p5()
             .gap_3()
             .rounded(px(TILE_RADIUS))
-            .when(separated, |el| el.border_t_1().border_color(hairline(theme)))
             .child(text)
             .child(div().flex_shrink_0().text_color(accent_ink(theme)).child(Icon::new(AppIcon::PlusCircle).size(px(17.))))
             .map(|el| {
@@ -83,7 +82,8 @@ impl AddView {
                     return el.opacity(0.5).tooltip(tooltip(LOCKED));
                 }
                 el.pressable_row(theme).cursor_pointer().hover(move |s| s.bg(hover)).on_click(cx.listener(move |this, _, window, cx| this.pick(item, window, cx)))
-            })
+            });
+        v_flex().when(separated, |el| el.child(div().h(px(1.)).mx_3p5().bg(hairline(theme)))).child(button)
     }
 }
 

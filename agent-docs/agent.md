@@ -7,7 +7,7 @@ selected profile + overrides  →  runtime configuration  →  core
 ```
 
 - A **profile** is a sing-box configuration file. MonoBox keeps several, and one is selected.
-- **Overrides** belong to MonoBox's settings: ports, LAN access, the core API, TUN and the DNS query log. They win over the profile and never modify it. An optional override that is not set (`null`, an empty list or an empty text in `/settings`) leaves the field to the profile, or to the core's default. If a profile field seems to have no effect, compare `/config/source` with `/config/runtime`.
+- **Overrides** belong to MonoBox's settings: ports, LAN access, the core API, TUN, the DNS cache, the cache file, unified delay, the Clash API and the DNS query log. They win over the profile and never modify it. An optional override that is not set (`null`, an empty list or an empty text in `/settings`) leaves the field to the profile, or to the core's default. If a profile field seems to have no effect, compare `/config/source` with `/config/runtime`.
 - Two **switches**, system proxy and TUN, decide whether the core runs: it runs while either is on.
 
 ## Using the API
