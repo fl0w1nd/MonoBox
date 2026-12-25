@@ -1,29 +1,27 @@
 use app_state::agent::{Access, instructions};
 use app_state::dashboard::shown_lan_address;
-use app_state::paths::InterfaceAddress;
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Icon, WindowExt, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
+    App, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use super::address::{FIELD_GAP, Ids, address_field};
 use super::drawer;
 use super::network::{parse_port, rejected_text};
-use super::picker::{self, Picker, PickerItem};
 use super::tools::{option_group, option_row, stacked_field};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    ALERT_HEIGHT, CONTROL_HEIGHT, CONTROL_RADIUS, Recessed, Segmented, TactileSwitch, action_button, centered_top, copy, copy_action_button, copy_icon, primary_button, text_input,
+    ALERT_HEIGHT, CONTROL_HEIGHT, Segmented, TactileSwitch, action_button, centered_top, copy, copy_action_button, copy_icon, primary_button, text_input,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
 
 const PORT_WIDTH: f32 = 96.;
-const FIELD_GAP: f32 = 6.;
 const START_HEIGHT: f32 = 226.;
 const START_WARNING: &str = "开启后将暴露 MonoBox 的访问控制，外部 Agent 可通过此接口管理 MonoBox 配置，访问过程中可能会接触到订阅配置或日志等敏感信息，使用第三方云端模型的用户自行需承担潜在的信息泄漏风险";
 const COPY_INSTRUCTIONS: &str = "agent-copy-instructions";
@@ -167,36 +165,6 @@ impl AgentView {
             .child(option_row("监听端口", port, true, theme))
             .child(option_row("访问权限", access, true, theme))
     }
-
-    fn address(&self, addresses: &[InterfaceAddress], shown: &InterfaceAddress, width: f32, cx: &Context<Self>) -> AnyElement {
-        let (m, theme) = (self.model.read(cx), cx.theme());
-        let url = m.agent_url(shown);
-        if addresses.len() == 1 {
-            return h_flex()
-                .id("agent-address")
-                .h(px(CONTROL_HEIGHT))
-                .px_2p5()
-                .rounded(px(CONTROL_RADIUS))
-                .recessed(theme)
-                .child(div().flex_1().min_w_0().truncate().text_xs().font_family(theme.mono_font_family.clone()).child(url))
-                .into_any_element();
-        }
-        let view = cx.entity();
-        Picker::new(
-            "agent-address-picker",
-            move |open, cx| picker::field("服务地址", AppIcon::Link, url, open, cx).into_any_element(),
-            move |ip, _, cx| {
-                view.update(cx, |this, cx| {
-                    this.address = Some(ip.clone());
-                    cx.notify();
-                })
-            },
-        )
-        .width(px(width))
-        .selected(Some(shown.ip.to_string()))
-        .items(addresses.iter().map(|address| PickerItem::new(address.ip.to_string()).label(m.agent_url(address)).detail(address.name.clone())))
-        .into_any_element()
-    }
 }
 
 fn show(state: &Entity<InputState>, value: String, window: &mut Window, cx: &mut Context<AgentView>) {
@@ -227,14 +195,25 @@ fn confirm_reset_key(model: Entity<Model>, window: &mut Window, cx: &mut App) {
 impl Render for AgentView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (m, theme) = (self.model.read(cx), cx.theme());
-        let addresses = m.agent_addresses();
+        let addresses = m.listen_addresses(m.settings.agent.allow_lan);
         let shown = shown_lan_address(&addresses, self.address.as_deref()).expect("the loopback address is always listed");
         let (url, key) = (m.agent_url(shown), m.settings.agent.key.clone());
-        let field_width = drawer::content_width(window) - CONTROL_HEIGHT - FIELD_GAP;
-        let address = h_flex()
-            .gap(px(FIELD_GAP))
-            .child(div().flex_1().min_w_0().child(self.address(&addresses, shown, field_width, cx)))
-            .child(copy_action_button("agent-copy-address", url.clone(), cx).accessibility_label("复制服务地址").tooltip("复制服务地址"));
+        let view = cx.entity();
+        let address = address_field(
+            Ids { field: "agent-address", picker: "agent-address-picker", copy: "agent-copy-address" },
+            "服务地址",
+            &addresses,
+            self.address.as_deref(),
+            drawer::content_width(window) - CONTROL_HEIGHT - FIELD_GAP,
+            |address| m.agent_url(address),
+            move |ip, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.address = Some(ip.clone());
+                    cx.notify();
+                })
+            },
+            cx,
+        );
         let reset = {
             let model = self.model.clone();
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| confirm_reset_key(model.clone(), window, cx)
@@ -458,7 +437,7 @@ mod tests {
         let ui = Ui::open(cx).await;
         let view = open(&ui, cx);
         click(&ui, "agent-lan", cx);
-        let Some(lan) = ui.fixture.model.read_with(cx, |m, _| m.agent_addresses().get(1).cloned()) else { return };
+        let Some(lan) = ui.fixture.model.read_with(cx, |m, _| m.listen_addresses(true).get(1).cloned()) else { return };
         view.update(cx, |view, cx| {
             view.address = Some(lan.ip.to_string().into());
             cx.notify();

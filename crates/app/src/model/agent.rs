@@ -1,4 +1,3 @@
-use std::net::Ipv4Addr;
 
 use app_state::agent::{self, Key, Library, Listed, MissingKey, Preferences, Request, SettingsEdit, Switches};
 use app_state::diagnostics::Diagnosis;
@@ -37,14 +36,6 @@ impl Model {
 
     pub fn reset_agent_key(&mut self, cx: &mut Context<Self>) {
         self.set_agent_preferences(|agent| agent.key = Key::random(), cx);
-    }
-
-    pub fn agent_addresses(&self) -> Vec<InterfaceAddress> {
-        let mut addresses = vec![InterfaceAddress { name: "本机".into(), ip: Ipv4Addr::LOCALHOST }];
-        if self.settings.agent.allow_lan {
-            addresses.extend(self.lan_addresses());
-        }
-        addresses
     }
 
     pub fn agent_url(&self, address: &InterfaceAddress) -> String {

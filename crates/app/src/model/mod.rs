@@ -49,7 +49,7 @@ pub struct Model {
     pub settings: Settings,
     pub settings_error: Option<Error>,
     pub launch_at_login: Option<bool>,
-    interface_addresses: Vec<app_state::paths::InterfaceAddress>,
+    pub interface_addresses: Vec<app_state::paths::InterfaceAddress>,
     pub list: Vec<Profile>,
     pub connection: Connection,
     pub proxy: Option<SystemProxyState>,
@@ -333,6 +333,14 @@ impl Model {
     pub fn lan_addresses(&self) -> Vec<app_state::paths::InterfaceAddress> {
         let tunnel = self.running_tun().map_or(&[][..], |tun| tun.address.as_slice());
         app_state::paths::lan_addresses(&self.interface_addresses, tunnel)
+    }
+
+    pub fn listen_addresses(&self, allow_lan: bool) -> Vec<app_state::paths::InterfaceAddress> {
+        let mut addresses = vec![app_state::paths::InterfaceAddress { name: "本机".into(), ip: std::net::Ipv4Addr::LOCALHOST }];
+        if allow_lan {
+            addresses.extend(self.lan_addresses());
+        }
+        addresses
     }
 
     pub fn unread_events(&self) -> usize {

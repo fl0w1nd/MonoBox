@@ -1,3 +1,4 @@
+use std::net::Ipv4Addr;
 use std::ops::RangeInclusive;
 
 use app_state::profiles::{
@@ -7,15 +8,16 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Role,
+    AnyElement, App, AppContext, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use super::MainView;
+use super::address::{Ids, address_field};
 use super::picker::{self, Picker, PickerItem};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    Segmented, TactileSwitch, action_button, copy_action_button, copy_button, Recessed, section_header, setting_card,
+    Segmented, TactileSwitch, action_button, copy_action_button, section_header, setting_card,
     setting_row, text_input, tooltip, web_dashboard_button,
 };
 use crate::assets::AppIcon;
@@ -45,7 +47,7 @@ pub fn sections(section: Section, cx: &Context<MainView>) -> impl IntoElement {
     ))
 }
 
-pub fn network(section: Section, model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &App) -> AnyElement {
+pub fn network(section: Section, model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Context<MainView>) -> AnyElement {
     let cards = v_flex().gap_4();
     match section {
         Section::Basic => cards.child(local_proxy(model, m, inputs, theme, cx)).child(api(model, m, inputs, theme, cx)),
@@ -237,11 +239,15 @@ struct Entry {
     draft: Option<Draft>,
 }
 
-pub struct Inputs([Entry; FIELDS.len()]);
+pub struct Inputs {
+    entries: [Entry; FIELDS.len()],
+    proxy_address: Option<SharedString>,
+    api_address: Option<SharedString>,
+}
 
 impl Inputs {
     pub fn new(model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>) -> Self {
-        Self(FIELDS.map(|field| {
+        let entries = FIELDS.map(|field| {
             let value = field.saved(model.read(cx));
             let state =
                 cx.new(|cx| InputState::new(window, cx).placeholder(field.placeholder()).default_value(value).validate(move |text, _| field.accepts(text)));
@@ -249,7 +255,7 @@ impl Inputs {
                 InputEvent::Change if locked(&this.model, cx) => this.network_inputs.show_saved(field, &this.model, window, cx),
                 InputEvent::Change => {
                     let saved = field.saved(this.model.read(cx));
-                    this.network_inputs.0[field as usize].draft = Some(Draft { saved, rejected: None });
+                    this.network_inputs.entries[field as usize].draft = Some(Draft { saved, rejected: None });
                     cx.notify();
                 }
                 InputEvent::Blur | InputEvent::PressEnter { .. } => this.network_inputs.commit(field, &this.model, window, cx),
@@ -257,14 +263,15 @@ impl Inputs {
             })
             .detach();
             Entry { state, draft: None }
-        }))
+        });
+        Self { entries, proxy_address: None, api_address: None }
     }
 
     pub fn follow(&mut self, model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>) {
         let locked = locked(model, cx);
         for field in FIELDS {
             let m = model.read(cx);
-            let drafting = field.applicable(m.overrides()) && self.0[field as usize].draft.as_ref().is_some_and(|d| d.saved == field.saved(m));
+            let drafting = field.applicable(m.overrides()) && self.entries[field as usize].draft.as_ref().is_some_and(|d| d.saved == field.saved(m));
             if locked || !drafting {
                 self.show_saved(field, model, window, cx);
             }
@@ -285,7 +292,7 @@ impl Inputs {
     }
 
     fn save_draft(&self, field: Field, model: &Entity<Model>, cx: &mut App) -> Result<(), &'static str> {
-        let Entry { state, draft: Some(_) } = &self.0[field as usize] else { return Ok(()) };
+        let Entry { state, draft: Some(_) } = &self.entries[field as usize] else { return Ok(()) };
         let mut changed = model.read(cx).overrides().clone();
         field.apply(&state.read(cx).value(), &mut changed)?;
         save(model, |o| *o = changed, cx);
@@ -295,7 +302,7 @@ impl Inputs {
     fn commit(&mut self, field: Field, model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>) {
         if !locked(model, cx)
             && let Err(reason) = self.save_draft(field, model, cx)
-            && let Some(draft) = &mut self.0[field as usize].draft
+            && let Some(draft) = &mut self.entries[field as usize].draft
         {
             draft.rejected = Some(reason);
             cx.notify();
@@ -305,7 +312,7 @@ impl Inputs {
     }
 
     fn show_saved(&mut self, field: Field, model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>) {
-        let entry = &mut self.0[field as usize];
+        let entry = &mut self.entries[field as usize];
         let value = field.saved(model.read(cx));
         if entry.state.read(cx).value() != value {
             entry.state.update(cx, |s, cx| s.set_value(value, window, cx));
@@ -316,12 +323,12 @@ impl Inputs {
     }
 
     fn valid_text(&self, field: Field, m: &Model, cx: &App) -> String {
-        let text = self.0[field as usize].state.read(cx).value().trim().to_owned();
+        let text = self.entries[field as usize].state.read(cx).value().trim().to_owned();
         if field.apply(&text, &mut m.overrides().clone()).is_ok() { text } else { field.saved(m) }
     }
 
     fn control(&self, field: Field, m: &Model, theme: &Theme, cx: &App) -> AnyElement {
-        let Entry { state, draft } = &self.0[field as usize];
+        let Entry { state, draft } = &self.entries[field as usize];
         let rejection = draft.as_ref().and_then(|d| Some(field.rejection(d.rejected?, &d.saved)));
         let input = text_input(state, cx)
             .disabled(m.is_starting_or_running() || !field.applicable(m.overrides()))
@@ -363,22 +370,24 @@ fn setting(label: &'static str, control: impl IntoElement, theme: &Theme) -> gpu
     setting_row(label, h_flex().gap_3().child(control), theme)
 }
 
-fn addresses(id: &'static str, scheme: &str, port: u16, lan_ips: &[app_state::paths::InterfaceAddress], theme: &Theme, cx: &App) -> impl IntoElement {
-    let mut list = vec![format!("{scheme}127.0.0.1:{port}")];
-    list.extend(lan_ips.iter().map(|address| format!("{scheme}{}:{port}", address.ip)));
-    v_flex().items_end().gap_1p5().children(list.into_iter().enumerate().map(|(i, address)| {
-        h_flex()
-            .id((id, i))
-            .w(px(CONTROL_WIDTH))
-            .h(px(super::widgets::CONTROL_HEIGHT))
-            .pl_2p5()
-            .pr_1()
-            .gap_1p5()
-            .rounded(px(super::widgets::CONTROL_RADIUS))
-            .recessed(theme)
-            .child(div().flex_1().min_w_0().truncate().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(address.clone()))
-            .child(copy_button(format!("{id}-copy-{i}"), address, cx).accessibility_label("复制"))
-    }))
+fn address(
+    ids: Ids,
+    name: &'static str,
+    allow_lan: bool,
+    picked: fn(&mut Inputs) -> &mut Option<SharedString>,
+    saved: Option<&str>,
+    url: impl Fn(Ipv4Addr) -> String,
+    m: &Model,
+    cx: &Context<MainView>,
+) -> AnyElement {
+    let view = cx.entity();
+    let pick = move |ip: &SharedString, _: &mut Window, cx: &mut App| {
+        view.update(cx, |this, cx| {
+            *picked(&mut this.network_inputs) = Some(ip.clone());
+            cx.notify();
+        })
+    };
+    address_field(ids, name, &m.listen_addresses(allow_lan), saved, CONTROL_WIDTH, |address| url(address.ip), pick, cx)
 }
 
 fn facts(values: &[String], theme: &Theme) -> impl IntoElement {
@@ -471,16 +480,25 @@ fn tun(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
     card
 }
 
-fn local_proxy(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &App) -> impl IntoElement {
+fn local_proxy(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Context<MainView>) -> impl IntoElement {
     let o = m.overrides();
     let port = m.proxy_port();
-    let lan_ips = if o.allow_lan { m.lan_addresses() } else { Vec::new() };
+    let address = address(
+        Ids { field: "proxy-address", picker: "proxy-address-picker", copy: "copy-proxy-address" },
+        "系统代理地址",
+        o.allow_lan,
+        |inputs| &mut inputs.proxy_address,
+        inputs.proxy_address.as_deref(),
+        |ip| format!("{ip}:{port}"),
+        m,
+        cx,
+    );
     setting_card(theme)
         .id("local-proxy")
         .role(Role::Group)
         .aria_label("系统代理")
         .child(section_header("系统代理", None, theme))
-        .child(setting_row("地址", addresses("proxy-address", "", port, &lan_ips, theme, cx), theme))
+        .child(setting_row("地址", address, theme))
         .child(setting("端口", inputs.control(Field::ProxyPort, m, theme, cx), theme))
         .child(setting(
             "允许局域网连接",
@@ -489,11 +507,20 @@ fn local_proxy(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme,
         ))
 }
 
-fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &App) -> impl IntoElement {
+fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Context<MainView>) -> impl IntoElement {
     let o = m.overrides();
     let endpoint = m.running_api();
     let port = endpoint.map_or_else(|| m.preferred_api_port(), |e| e.port as u16);
-    let lan_ips = if o.api.allow_lan { m.lan_addresses() } else { Vec::new() };
+    let address = address(
+        Ids { field: "api-address", picker: "api-address-picker", copy: "copy-api-address" },
+        "API 地址",
+        o.api.allow_lan,
+        |inputs| &mut inputs.api_address,
+        inputs.api_address.as_deref(),
+        |ip| format!("http://{ip}:{port}"),
+        m,
+        cx,
+    );
     let web_dashboard = m.web_dashboard_url().map(|_| {
         let model = model.clone();
         web_dashboard_button("api-web-dashboard", theme, move |_, _, cx| {
@@ -528,7 +555,7 @@ fn api(model: &Entity<Model>, m: &Model, inputs: &Inputs, theme: &Theme, cx: &Ap
         .role(Role::Group)
         .aria_label("API")
         .child(section_header("API", web_dashboard, theme))
-        .child(setting_row("地址", addresses("api-address", "http://", port, &lan_ips, theme, cx), theme))
+        .child(setting_row("地址", address, theme))
         .child(setting("端口", inputs.control(Field::ApiPort, m, theme, cx), theme))
         .child(setting("密钥", secret, theme))
         .child(setting(
@@ -668,7 +695,7 @@ mod tests {
 
     fn replace(ui: &Ui, field: Field, text: &str, cx: &mut TestAppContext) {
         ui.act(cx, |window, cx| {
-            let input = ui.view.read(cx).network_inputs.0[field as usize].state.clone();
+            let input = ui.view.read(cx).network_inputs.entries[field as usize].state.clone();
             input.focus_handle(cx).focus(window, cx);
         });
         ui.press("secondary-a", cx);
@@ -677,7 +704,7 @@ mod tests {
 
     fn port(ui: &Ui, cx: &TestAppContext) -> (String, bool, u16) {
         let (text, rejected) = cx.read(|cx| {
-            let Entry { state, draft } = &ui.view.read(cx).network_inputs.0[Field::ProxyPort as usize];
+            let Entry { state, draft } = &ui.view.read(cx).network_inputs.entries[Field::ProxyPort as usize];
             (state.read(cx).value().to_string(), draft.as_ref().is_some_and(|d| d.rejected.is_some()))
         });
         (text, rejected, ui.fixture.stored().overrides.proxy_port)
@@ -744,6 +771,37 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn the_picked_address_is_copied_until_lan_access_ends(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        ui.show(Page::Network, cx);
+        let port = ui.fixture.model.read_with(cx, |m, _| m.proxy_port());
+        let copied = |cx: &mut TestAppContext| {
+            click(&ui, "copy-proxy-address", cx);
+            cx.read_from_clipboard().and_then(|item| item.text()).unwrap()
+        };
+        assert_eq!(copied(cx), format!("127.0.0.1:{port}"));
+        ui.fixture.model.update(cx, |m, cx| {
+            m.interface_addresses = [("Wi-Fi", [192, 168, 1, 23]), ("vnic0", [10, 211, 55, 2])]
+                .map(|(name, ip)| app_state::paths::InterfaceAddress { name: name.into(), ip: ip.into() })
+                .into();
+            cx.notify();
+        });
+        click(&ui, "proxy-lan", cx);
+        assert_eq!(copied(cx), format!("127.0.0.1:{port}"));
+        ui.act(cx, |window, cx| {
+            window.render_frame(cx);
+            window.within("proxy-address-picker").click("picker-field", cx);
+            window.render_frame(cx);
+            window.click(("pick", 2usize), cx);
+        });
+        assert_eq!(copied(cx), format!("10.211.55.2:{port}"));
+        click(&ui, "copy-api-address", cx);
+        assert!(cx.read_from_clipboard().and_then(|item| item.text()).unwrap().starts_with("http://127.0.0.1:"));
+        click(&ui, "proxy-lan", cx);
+        assert_eq!(copied(cx), format!("127.0.0.1:{port}"));
+    }
+
+    #[gpui_kit::test]
     async fn leaving_the_page_saves_a_valid_draft(cx: &mut TestAppContext) {
         let ui = Ui::open(cx).await;
         ui.show(Page::Network, cx);
@@ -783,7 +841,7 @@ mod tests {
     }
 
     fn shown(ui: &Ui, field: Field, cx: &TestAppContext) -> String {
-        cx.read(|cx| ui.view.read(cx).network_inputs.0[field as usize].state.read(cx).value().to_string())
+        cx.read(|cx| ui.view.read(cx).network_inputs.entries[field as usize].state.read(cx).value().to_string())
     }
 
     #[gpui_kit::test]
