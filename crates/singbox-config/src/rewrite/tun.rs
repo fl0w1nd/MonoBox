@@ -89,12 +89,13 @@ fn exclude(inbound: &mut Object, tun: &TunOverrides) {
         if excluded.is_empty() { inbound.remove(KEY) } else { inbound.set(KEY, excluded.clone()) }
     }
     let added: Vec<String> = tun.route_exclude_address.iter().cloned().chain(tun.exclude_apns.then(|| APNS_PREFIX.to_owned())).collect();
+    let kept = excluded.len();
     for prefix in keep_routed(&added, &peers) {
         if !excluded.contains(&prefix) {
             excluded.push(prefix);
         }
     }
-    if !excluded.is_empty() {
+    if excluded.len() > kept {
         inbound.fields.insert(KEY.into(), excluded.into());
     }
 }
@@ -295,6 +296,15 @@ mod tests {
         let (out, rewrites) = rewrite_with(r#"{"inbounds": [{"type": "tun", "route_exclude_address": "10.0.0.0/8"}]}"#, &overrides);
         assert_eq!(out["inbounds"][0]["route_exclude_address"], json!(["10.0.0.0/8", "192.168.0.0/16", "17.0.0.0/8"]));
         assert!(rewrites.is_empty());
+    }
+
+    #[test]
+    fn untouched_exclusions_keep_their_form() {
+        for own in [json!("10.0.0.0/8"), json!(["10.0.0.0/8"]), json!([])] {
+            let (out, rewrites) = rewrite_with(&json!({"inbounds": [{"type": "tun", "route_exclude_address": own}]}).to_string(), &overrides());
+            assert_eq!(out["inbounds"][0]["route_exclude_address"], own);
+            assert!(rewrites.is_empty());
+        }
     }
 
     #[test]

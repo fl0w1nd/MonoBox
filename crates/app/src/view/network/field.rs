@@ -452,12 +452,15 @@ impl Inputs {
 
     pub fn add(&mut self, item: Item, model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>) {
         let mut changed = model.read(cx).overrides().clone();
-        item.add(&mut changed);
-        let added = if item.is_set(&changed) { save(model, |o| *o = changed, cx) } else { !locked(model, cx) };
-        if !added {
+        if locked(model, cx) || self.shows(item, &changed) {
             return;
         }
-        self.added.insert(item);
+        item.add(&mut changed);
+        if !item.is_set(&changed) {
+            self.added.insert(item);
+        } else if !save(model, |o| *o = changed, cx) {
+            return;
+        }
         if let Kind::Text(field) = item.kind() {
             self.show_saved(field, model, window, cx);
         }
@@ -466,7 +469,7 @@ impl Inputs {
 
     pub fn remove(&mut self, item: Item, model: &Entity<Model>, cx: &mut Context<MainView>) {
         let saved = model.read(cx).overrides().clone();
-        if locked(model, cx) || item.is_set(&saved) && !save(model, |o| item.remove(o), cx) {
+        if locked(model, cx) || !self.shows(item, &saved) || item.is_set(&saved) && !save(model, |o| item.remove(o), cx) {
             return;
         }
         self.removed = saved;
@@ -505,7 +508,11 @@ impl Inputs {
 
     fn show_saved(&mut self, field: Field, model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>) {
         let o = model.read(cx).overrides();
-        let shown = Item::of(field).is_none_or(|item| self.shows(item, o));
+        let item = Item::of(field);
+        let shown = item.is_none_or(|item| self.shows(item, o));
+        if let Some(item) = item.filter(|item| item.is_set(o)) {
+            self.added.remove(&item);
+        }
         let value = field.saved(o);
         let entry = &mut self.entries[field as usize];
         if shown && entry.state.read(cx).value() != value {

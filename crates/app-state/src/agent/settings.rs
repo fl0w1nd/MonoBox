@@ -156,6 +156,7 @@ struct DnsCacheEdit {
     #[serde(default, deserialize_with = "optimistic_timeout_hours")]
     #[schema(schema_with = spec::optimistic_timeout_hours, required = false)]
     optimistic_timeout_hours: Option<u32>,
+    /// Records kept in memory. Not used while the DNS cache is stored in the cache file.
     #[serde(default, deserialize_with = "dns_cache_capacity")]
     #[schema(schema_with = spec::dns_cache_capacity, required = false)]
     capacity: Option<Option<u32>>,

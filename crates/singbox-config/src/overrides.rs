@@ -253,8 +253,9 @@ pub fn listen_address_port(text: &str) -> Option<u16> {
 
 pub fn is_prefix(text: &str) -> bool {
     let Some((address, length)) = text.split_once('/') else { return false };
-    let (Ok(address), Ok(length)) = (address.parse::<IpAddr>(), length.parse::<u8>()) else { return false };
-    length <= if address.is_ipv4() { 32 } else { 128 }
+    let (Ok(address), Ok(bits)) = (address.parse::<IpAddr>(), length.parse::<u8>()) else { return false };
+    // sing-box rejects a sign or a leading zero.
+    bits.to_string() == length && bits <= if address.is_ipv4() { 32 } else { 128 }
 }
 
 pub fn is_api_secret(text: &str) -> bool {
@@ -307,7 +308,7 @@ mod tests {
         assert!(is_prefix("10.0.0.0/8"));
         assert!(is_prefix("fd00::/8"));
         assert!(is_prefix("::/128"));
-        for text in ["10.0.0.0", "10.0.0.0/33", "fd00::/129", "example.com/8", "10.0.0.0/x", ""] {
+        for text in ["10.0.0.0", "10.0.0.0/33", "10.0.0.0/08", "10.0.0.0/+8", "fd00::/129", "example.com/8", "10.0.0.0/x", ""] {
             assert!(!is_prefix(text), "{text}");
         }
     }

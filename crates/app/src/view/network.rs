@@ -938,4 +938,39 @@ mod tests {
         edit_as_agent(&ui, serde_json::json!({ "overrides": { "api": { "web_dashboard": true, "allow_origin": [], "allow_private_network": null } } }), cx);
         assert_eq!(rows(&ui, cx), [Item::WebDashboard]);
     }
+
+    #[gpui_kit::test]
+    async fn an_item_added_here_goes_when_the_agent_removes_it(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        ui.show(Shown::Network, cx);
+        show_section(&ui, Section::Tun, cx);
+        let before = rows(&ui, cx);
+        for (item, key) in [(Item::TunDnsMode, "dns_mode"), (Item::TunMtu, "mtu"), (Item::TunExclude, "route_exclude_address")] {
+            click(&ui, ("add-override", Card::Tun as usize), cx);
+            click(&ui, ("pick-override", item as usize), cx);
+            ui.press("escape", cx);
+            if item == Item::TunMtu {
+                replace(&ui, Field::TunMtu, "1500", cx);
+                ui.press("enter", cx);
+                assert_eq!(overrides(&ui).tun.mtu, Some(1500));
+            }
+            assert!(rows(&ui, cx).contains(&item));
+            let none = if item == Item::TunExclude { serde_json::json!([]) } else { serde_json::json!(null) };
+            edit_as_agent(&ui, serde_json::json!({ "overrides": { "tun": { key: none } } }), cx);
+            assert_eq!(rows(&ui, cx), before, "{item:?}");
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn adding_an_item_twice_keeps_its_value(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        ui.show(Shown::Network, cx);
+        let secret = |cx: &mut TestAppContext| {
+            ui.act(cx, |window, cx| ui.view.update(cx, |main, cx| main.network_inputs.add(Item::ClashSecret, &ui.fixture.model, window, cx)));
+            overrides(&ui).clash_api.secret
+        };
+        let first = secret(cx);
+        assert!(!first.is_empty());
+        assert_eq!(secret(cx), first);
+    }
 }
