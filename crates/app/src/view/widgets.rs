@@ -254,6 +254,7 @@ pub struct Segmented {
     selected: usize,
     on_select: SegmentHandler,
     disabled: bool,
+    unavailable: Option<usize>,
     theme: Option<Rc<Theme>>,
 }
 
@@ -270,8 +271,14 @@ impl Segmented {
             selected,
             on_select: Rc::new(on_select),
             disabled: false,
+            unavailable: None,
             theme: None,
         }
+    }
+
+    pub fn unavailable(mut self, index: Option<usize>) -> Self {
+        self.unavailable = index;
+        self
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -325,7 +332,7 @@ impl RenderOnce for Segmented {
             x
         }).collect::<Vec<_>>();
         let pill_widths = widths.clone();
-        let disabled = self.disabled;
+        let (disabled, unavailable) = (self.disabled, self.unavailable);
         let focus_state = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
             (0..count).map(|_| cx.focus_handle()).collect::<Vec<_>>()
         });
@@ -376,7 +383,8 @@ impl RenderOnce for Segmented {
                     .text_size(px(text))
                     .when(is_selected, |el| el.font_weight(FontWeight::MEDIUM).text_color(ink))
                     .when(!is_selected, |el| el.text_color(muted))
-                    .when(!disabled, |el| {
+                    .when(unavailable == Some(index), |el| el.opacity(0.5))
+                    .when(!disabled && unavailable != Some(index), |el| {
                         el.track_focus(&focus[index])
                             .when(!is_selected, |el| el.hover(move |s| s.text_color(ink)))
                             .active(move |s| s.bg(press))
@@ -386,7 +394,7 @@ impl RenderOnce for Segmented {
                                 on_click(&index, window, cx);
                             })
                             .on_key_down(move |event, window, cx| {
-                                let Some(next) = tab_key(&event.keystroke.key, index, count, false) else { return };
+                                let Some(next) = tab_key(&event.keystroke.key, index, count, false).filter(|next| unavailable != Some(*next)) else { return };
                                 window.focus(&key_focus[next], cx);
                                 on_key(&next, window, cx);
                                 cx.stop_propagation();

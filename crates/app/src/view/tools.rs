@@ -287,8 +287,9 @@ impl Render for ToolsView {
 fn open(tools: &Entity<ToolsView>, tool: Tool, window: &mut Window, cx: &mut App) {
     match tool {
         Tool::Diagnostics => tools.read(cx).diagnostics.clone().update(cx, DiagnosticsView::refresh),
+        Tool::Lookup => tools.read(cx).lookup.clone().update(cx, LookupView::choose_source),
         Tool::Agent => tools.read(cx).agent.clone().update(cx, |agent, cx| agent.show_saved(window, cx)),
-        Tool::Lookup | Tool::Ping | Tool::Quality | Tool::Stun => {}
+        Tool::Ping | Tool::Quality | Tool::Stun => {}
     }
     let view = cx.new(|cx| ToolDrawer::new(tools.clone(), tool, cx));
     drawer::open(tool.title(), view, window, cx);

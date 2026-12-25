@@ -8,7 +8,7 @@ use tokio::runtime::Handle;
 use tokio::time::timeout;
 
 use super::nameserver::{self, Server, exchange_udp, post};
-use super::{Failure, MonoBox, NONE, Outcome, Row, Source, Uplink, host};
+use super::{Failure, MonoBox, Outcome, Row, Source, Uplink, host};
 use crate::Error;
 use crate::core::{Ends, Grade, Live};
 use crate::error::ErrorKind;
@@ -116,10 +116,17 @@ impl Ends for Lookup {
     }
 }
 
+pub fn queried_domain(text: &str) -> Result<String, Error> {
+    match host::parse(text) {
+        Some(host::Host::Domain(domain)) => Ok(domain),
+        _ => Err(ErrorKind::InvalidDomain.into()),
+    }
+}
+
 impl Lookup {
     pub fn run(runtime: &Handle, domain: String, server: String, monobox: MonoBox, source: Source) -> Live<Self> {
         Live::spawn(runtime, Self { running: true, ..Self::default() }, |state| async move {
-            let Some(host::Host::Domain(domain)) = host::parse(&domain) else { return Err(ErrorKind::InvalidDomain.into()) };
+            let domain = queried_domain(&domain)?;
             let chosen = match server.trim() {
                 "" => None,
                 server => Some(nameserver::parse(server).ok_or(ErrorKind::InvalidServer)?),
@@ -137,10 +144,8 @@ impl Lookup {
         })
     }
 
-    pub fn rows(&self) -> Vec<Row> {
-        let Some(found) = &self.found else {
-            return ["服务器", "用时", "A", "AAAA"].map(|label| Row::new(label, NONE, None)).to_vec();
-        };
+    pub fn rows(&self) -> Option<Vec<Row>> {
+        let found = self.found.as_ref()?;
         let mut rows = vec![Row::new("服务器", found.server.clone(), None), Row::new("用时", Outcome::Delay(found.elapsed).text(), None)];
         rows.extend(found.aliases.iter().map(|name| Row::new("CNAME", name.clone(), None)));
         if [&found.ipv4, &found.ipv6].contains(&&Records::NoSuchDomain) && !found.has_address() {
@@ -150,7 +155,7 @@ impl Lookup {
         } else {
             rows.extend(found.ipv4.rows("A").into_iter().chain(found.ipv6.rows("AAAA")));
         }
-        rows
+        Some(rows)
     }
 }
 
@@ -282,7 +287,7 @@ mod tests {
 
     fn texts(found: Result<Found, Error>) -> Vec<(String, String)> {
         let lookup = Lookup { found: Some(found.unwrap()), ..Lookup::default() };
-        lookup.rows().into_iter().skip(2).map(|row| (row.label, row.value)).collect()
+        lookup.rows().unwrap().into_iter().skip(2).map(|row| (row.label, row.value)).collect()
     }
 
     fn row(label: &str, value: &str) -> (String, String) {

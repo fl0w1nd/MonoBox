@@ -21,7 +21,7 @@ mod platform;
 mod sections;
 
 pub use connectivity::{Check, Checks, Outcome};
-pub use dns::{LOOKUP_DOMAIN, LOOKUP_SERVERS, Lookup};
+pub use dns::{LOOKUP_DOMAIN, LOOKUP_SERVERS, Lookup, queried_domain};
 pub use ping::{PING_COUNT, PING_TARGET, Ping};
 pub use sections::{Details, Section};
 
