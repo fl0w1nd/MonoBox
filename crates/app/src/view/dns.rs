@@ -955,7 +955,7 @@ impl Render for DnsView {
             .border_b_1()
             .border_color(widgets::hairline(&theme))
             .children(COLUMNS.iter().filter(|(c, _)| titled(c)).map(|(c, title)| column(*c).child(*title)));
-        let body = if self.log.entries.is_empty() { self.empty(cx) } else { self.list(now, cx).into_any_element() };
+        let body = if self.log.entries.is_empty() || self.log.error.is_some() { self.empty(cx) } else { self.list(now, cx).into_any_element() };
         let latest = self.latest_button(&theme, cx);
         let list = widgets::card(&theme)
             .id("dns-card")
@@ -1089,6 +1089,7 @@ impl Render for PeriodForm {
 
 #[cfg(test)]
 mod tests {
+    use app_state::ErrorKind;
     use app_state::core::Snapshot;
     use app_state::core::dns::{Answer, Upstream};
     use gpui_kit::TestAppContext;
@@ -1220,6 +1221,18 @@ mod tests {
         assert!(dns.0.act(cx, |window, _| window.try_find("copy-record-answer-0").is_some()));
         dns.click("dns-row-1", cx);
         assert!(dns.0.act(cx, |window, _| window.try_find("copy-record-answer-0").is_none()));
+    }
+
+    #[gpui_kit::test]
+    async fn a_failure_is_shown_in_place_of_the_records_until_they_are_read_again(cx: &mut TestAppContext) {
+        let dns = Dns::open(cx).await;
+        let shows = |id: &'static str, cx: &mut TestAppContext| dns.0.act(cx, |window, _| window.try_find(id).is_some());
+        let failed = QueryLog { error: Some(ErrorKind::Superseded.into()), ..log(1..=2, Older::End) };
+        dns.receive(failed, cx);
+        assert_eq!((shows("dns-retry", cx), shows("dns-row-2", cx)), (true, false));
+        dns.click("dns-retry", cx);
+        dns.receive(log(1..=3, Older::End), cx);
+        assert_eq!((shows("dns-retry", cx), shows("dns-row-3", cx)), (false, true));
     }
 
     #[gpui_kit::test]

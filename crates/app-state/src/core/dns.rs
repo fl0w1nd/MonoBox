@@ -8,7 +8,7 @@ use tokio::sync::{Notify, watch};
 use tokio_stream::StreamExt;
 use utoipa::ToSchema;
 
-use super::{Core, Ends, Live, RETRY, SessionId};
+use super::{Core, Ends, Live, SessionId};
 use crate::Error;
 
 pub const QUERY: &str = "dns_query";
@@ -391,7 +391,6 @@ impl QueryLog {
 
     fn apply_latest(&mut self, page: Page) {
         self.loaded = true;
-        self.error = None;
         let (newest, oldest) = (self.entries.first().map(|e| e.id), self.oldest());
         let reaches = page.entries.last().map(|e| e.id);
         let gap = page.more && reaches > newest;
@@ -533,13 +532,16 @@ async fn read(client: ExtendedClient, request: proto::DnsQueryLogRequest, live: 
         return Ok(());
     }
     let latest = async {
-        if live {
+        let result = if live {
             tokio::select! {
-                () = follow(&client, &request, state) => {}
-                () = requests.hold.notified() => {}
+                result = receive(&client, &request, state) => result,
+                () = requests.hold.notified() => Ok(()),
             }
-        } else if let Err(error) = read_latest(&client, &request, state).await {
-            state.send_modify(|log| log.error = Some(Error::core(error)));
+        } else {
+            read_latest(&client, &request, state).await
+        };
+        if let Err(status) = result {
+            state.send_modify(|log| log.error = Some(Error::core(status)));
         }
     };
     let older = async {
@@ -550,21 +552,6 @@ async fn read(client: ExtendedClient, request: proto::DnsQueryLogRequest, live: 
     };
     tokio::join!(latest, older);
     Ok(())
-}
-
-async fn follow(client: &ExtendedClient, request: &proto::DnsQueryLogRequest, state: &watch::Sender<QueryLog>) {
-    loop {
-        if let Err(status) = receive(client, request, state).await {
-            tracing::warn!(code = ?status.code(), message = status.message(), "DNS query log");
-            state.send_if_modified(|log| {
-                if !log.loaded {
-                    log.error = Some(Error::core(status));
-                }
-                !log.loaded
-            });
-        }
-        tokio::time::sleep(RETRY).await;
-    }
 }
 
 async fn page(client: &ExtendedClient, request: &proto::DnsQueryLogRequest, before: u64) -> Result<Page, tonic::Status> {
@@ -845,18 +832,22 @@ mod tests {
         script.pushed.send(6).unwrap();
         assert_eq!(ids(&until(&reading, "both", |log| log.entries.len() == 5).await), [6, 5, 4, 3, 2]);
 
-        script.pushed.send(0).unwrap();
-        while script.pushed.receiver_count() > 0 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        script.history.lock().unwrap().push(7);
-        assert_eq!(ids(&until(&reading, "the entry added while disconnected", |log| log.entries.len() == 6).await), [7, 6, 5, 4, 3, 2]);
-        subscribed(&script).await;
-
         held(&script, &reading).await;
-        script.history.lock().unwrap().push(8);
+        script.history.lock().unwrap().push(7);
         reading.load_older();
-        assert_eq!(ids(&until(&reading, "the rest", |log| log.older == Older::End).await), [7, 6, 5, 4, 3, 2, 1]);
+        let rest = until(&reading, "the rest", |log| log.older == Older::End).await;
+        assert_eq!((ids(&rest), rest.error), (vec![6, 5, 4, 3, 2, 1], None));
+    }
+
+    #[tokio::test]
+    async fn a_broken_stream_reports_its_error_and_keeps_the_entries() {
+        let (script, client) = scripted(vec![1, 2]).await;
+        let reading = reading(client, Period::Live);
+        until(&reading, "the first page", |log| log.loaded).await;
+        subscribed(&script).await;
+        script.pushed.send(0).unwrap();
+        let broken = until(&reading, "the failure", |log| log.error.is_some()).await;
+        assert_eq!((broken.loaded, ids(&broken)), (true, vec![2, 1]));
     }
 
     async fn read_to_the_end(reading: &Reading) -> Vec<u64> {
