@@ -38,7 +38,7 @@ enum Records {
     NoSuchDomain,
     Refused,
     Failed,
-    Unanswered,
+    Error(Error),
 }
 
 impl Records {
@@ -49,7 +49,10 @@ impl Records {
             Self::NoSuchDomain => ("域名不存在", Some(Grade::Bad)),
             Self::Refused => ("服务器拒绝查询", Some(Grade::Bad)),
             Self::Failed => ("服务器查询失败", Some(Grade::Bad)),
-            Self::Unanswered => ("无响应", Some(Grade::Bad)),
+            Self::Error(error) => {
+                let reason = error.detail().map_or_else(|| error.text(), str::to_owned);
+                return vec![Row::new(label, reason, Some(Grade::Bad))];
+            }
         };
         vec![Row::new(label, text, grade)]
     }
@@ -94,12 +97,6 @@ struct Found {
     aliases: Vec<String>,
     ipv4: Records,
     ipv6: Records,
-}
-
-impl Found {
-    fn has_address(&self) -> bool {
-        [&self.ipv4, &self.ipv6].into_iter().any(|records| matches!(records, Records::Addresses(_)))
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -148,12 +145,13 @@ impl Lookup {
         let found = self.found.as_ref()?;
         let mut rows = vec![Row::new("服务器", found.server.clone(), None), Row::new("用时", Outcome::Delay(found.elapsed).text(), None)];
         rows.extend(found.aliases.iter().map(|name| Row::new("CNAME", name.clone(), None)));
-        if [&found.ipv4, &found.ipv6].contains(&&Records::NoSuchDomain) && !found.has_address() {
-            rows.extend(Records::NoSuchDomain.rows("结果"));
-        } else if found.ipv4 == found.ipv6 {
-            rows.extend(found.ipv4.rows("结果"));
-        } else {
-            rows.extend(found.ipv4.rows("A").into_iter().chain(found.ipv6.rows("AAAA")));
+        match (&found.ipv4, &found.ipv6) {
+            (Records::NoSuchDomain, Records::Empty) | (Records::Empty, Records::NoSuchDomain) => rows.extend(Records::NoSuchDomain.rows("结果")),
+            (a @ (Records::Addresses(_) | Records::Empty | Records::NoSuchDomain), aaaa) if a == aaaa => rows.extend(a.rows("结果")),
+            (a, aaaa) => {
+                rows.extend(a.rows("A"));
+                rows.extend(aaaa.rows("AAAA"));
+            }
         }
         Some(rows)
     }
@@ -162,33 +160,32 @@ impl Lookup {
 async fn look_up(servers: &[Server], queries: &[Message; 2]) -> Result<Found, Error> {
     let mut failure = None;
     for server in servers.iter().chain(servers.iter().filter(|server| server.loses_packets())) {
-        match ask_both(server, queries).await {
-            Ok(found) => return Ok(found),
-            Err(error) if *error.kind() == ErrorKind::Timeout => {}
-            Err(error) => failure = Some(error),
+        let found = ask_both(server, queries).await;
+        let (Records::Error(a), Records::Error(aaaa)) = (&found.ipv4, &found.ipv6) else {
+            return Ok(found);
+        };
+        if failure.is_none() || *a.kind() != ErrorKind::Timeout || *aaaa.kind() != ErrorKind::Timeout {
+            failure = Some(found);
         }
     }
-    let mut names: Vec<&str> = servers.iter().map(|server| server.name.as_str()).collect();
-    names.dedup();
-    let silent = if names.is_empty() { ErrorKind::NoNetwork.into() } else { Error::new(ErrorKind::Timeout, names.join(", ")) };
-    Err(failure.unwrap_or(silent))
+    failure.ok_or_else(|| ErrorKind::NoNetwork.into())
 }
 
-async fn ask_both(server: &Server, [ipv4, ipv6]: &[Message; 2]) -> Result<Found, Error> {
+async fn ask_both(server: &Server, [ipv4, ipv6]: &[Message; 2]) -> Found {
     let started = Instant::now();
     let (ipv4, ipv6) = tokio::join!(server.ask(ipv4), server.ask(ipv6));
     let elapsed = started.elapsed();
-    let [ipv4, ipv6] = match (ipv4, ipv6) {
-        (Err(a), Err(aaaa)) => return Err(if *a.kind() == ErrorKind::Timeout { aaaa } else { a }),
-        replies => [replies.0, replies.1].map(|reply| reply.map_or(Reply { aliases: Vec::new(), records: Records::Unanswered }, |message| Reply::from(&message))),
-    };
+    let [ipv4, ipv6] = [ipv4, ipv6].map(|reply| match reply {
+        Ok(message) => Reply::from(&message),
+        Err(error) => Reply { aliases: Vec::new(), records: Records::Error(error) },
+    });
     let mut aliases = ipv4.aliases;
     for name in ipv6.aliases {
         if !aliases.contains(&name) {
             aliases.push(name);
         }
     }
-    Ok(Found { server: server.name.clone(), elapsed, aliases, ipv4: ipv4.records, ipv6: ipv6.records })
+    Found { server: server.name.clone(), elapsed, aliases, ipv4: ipv4.records, ipv6: ipv6.records }
 }
 
 pub(super) async fn resolve(uplink: &Uplink, host: &str) -> Result<IpAddr, Failure> {
@@ -199,7 +196,7 @@ pub(super) async fn resolve(uplink: &Uplink, host: &str) -> Result<IpAddr, Failu
         let Ok(Ok(answer)) = answer else { continue };
         match Reply::from(&answer).records {
             records @ (Records::Addresses(_) | Records::Empty | Records::NoSuchDomain) => return first(records, host),
-            Records::Refused | Records::Failed | Records::Unanswered => {}
+            Records::Refused | Records::Failed | Records::Error(_) => {}
         }
     }
     // Windows strict_route blocks port 53 for every process but the core.
@@ -329,14 +326,15 @@ mod tests {
     #[tokio::test]
     async fn one_silent_family_does_not_hide_the_other() {
         let server = serve(|query| asks_for_ipv4(query).then(|| answer(query, |message| address(message, 2)))).await;
-        assert_eq!(texts(ask(server).await), [row("A", "17.253.1.2"), row("AAAA", "无响应")]);
+        assert_eq!(texts(ask(server).await), [row("A", "17.253.1.2"), row("AAAA", "请求超时")]);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_silent_server_is_named_in_the_timeout() {
+    async fn both_timeouts_are_shown_for_the_silent_server() {
         let silent = serve(|_| None).await;
-        let error = ask(silent).await.unwrap_err();
-        assert_eq!((error.kind(), error.detail()), (&ErrorKind::Timeout, Some(silent.to_string().as_str())));
+        let found = ask(silent).await.unwrap();
+        assert_eq!(found.server, silent.to_string());
+        assert_eq!(texts(Ok(found)), [row("A", "请求超时"), row("AAAA", "请求超时")]);
     }
 
     #[tokio::test]
@@ -347,13 +345,21 @@ mod tests {
         for address in [broken, silent] {
             servers.extend(Server::chosen(nameserver::parse(&address.to_string()).unwrap(), 0).await.unwrap());
         }
-        assert_eq!(look_up(&servers, &queries()).await.unwrap_err().kind(), &ErrorKind::CannotConnect { host: broken.to_string() });
+        assert_eq!(look_up(&servers, &queries()).await.unwrap().server, broken.to_string());
     }
 
     #[tokio::test]
     async fn a_silent_a_query_does_not_hide_an_aaaa_failure() {
         let server = serve(|query| (!asks_for_ipv4(query)).then(|| malformed_answer(query))).await;
-        assert_eq!(ask(server).await.unwrap_err().kind(), &ErrorKind::CannotConnect { host: server.to_string() });
+        let reason = Message::from_vec(&[0, 0]).unwrap_err().to_string();
+        assert_eq!(texts(ask(server).await), [row("A", "请求超时"), row("AAAA", &reason)]);
+    }
+
+    #[tokio::test]
+    async fn a_valid_answer_keeps_the_other_familys_error() {
+        let server = serve(|query| Some(if asks_for_ipv4(query) { answer(query, |message| address(message, 2)) } else { malformed_answer(query) })).await;
+        let reason = Message::from_vec(&[0, 0]).unwrap_err().to_string();
+        assert_eq!(texts(ask(server).await), [row("A", "17.253.1.2"), row("AAAA", &reason)]);
     }
 
     #[tokio::test]
