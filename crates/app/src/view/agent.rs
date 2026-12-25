@@ -24,12 +24,8 @@ use crate::model::Model;
 
 const PORT_WIDTH: f32 = 96.;
 const FIELD_GAP: f32 = 6.;
-const START_HEIGHT: f32 = 316.;
-const START_WARNINGS: [&str; 3] = [
-    "第三方 Agent 可读取配置文件、节点凭据、订阅地址、连接记录、DNS 查询记录及日志等敏感信息，并可发起网络诊断与测速。这些数据可能被发送至第三方服务或云端模型。",
-    "开启完全控制后，Agent 还可修改配置及应用选项、控制核心运行，相关操作可能导致网络中断或配置丢失。",
-    "请仅向可信的 Agent 提供访问密钥，并自行评估第三方服务的数据处理方式及相关风险。",
-];
+const START_HEIGHT: f32 = 226.;
+const START_WARNING: &str = "开启后将暴露 MonoBox 的访问控制，外部 Agent 可通过此接口管理 MonoBox 配置，访问过程中可能会接触到订阅配置或日志等敏感信息，使用第三方云端模型的用户自行需承担潜在的信息泄漏风险";
 const COPY_INSTRUCTIONS: &str = "agent-copy-instructions";
 const ACCESS: [(Access, &str); 2] = [(Access::ReadOnly, "只读"), (Access::Full, "完全控制")];
 
@@ -114,7 +110,7 @@ impl AgentView {
                 .margin_top(centered_top(window, START_HEIGHT))
                 .entrance(DialogEntrance::FadeSlide)
                 .title("开启 Agent 服务？")
-                .description(v_flex().gap_3().children(START_WARNINGS).child(never_ask))
+                .description(v_flex().gap_3().child(START_WARNING).child(never_ask))
                 .ok_text("开启服务")
                 .cancel_text("取消")
                 .on_ok(move |_, _, cx| {

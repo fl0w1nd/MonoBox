@@ -25,7 +25,9 @@ The user provides the base URL and access key. Paths are relative to the base UR
 
 - `/docs`, `/docs/search` and `/schema.json` cover the sing-box configuration. This core is an enhanced sing-box, so its options can differ from the official ones.
 
-The user chooses the access. `read_only` covers reading, checking, diagnosing and delay tests; `full` adds everything that changes something. Data is not redacted: it includes node credentials, subscription URLs and visited domains.
+Access defaults to `read_only`, which allows reads, validation, diagnostics and delay tests. `GET /capabilities` reports the current mode in `access`. If a change returns `403 forbidden`, tell the user it requires Full Control (`full`) in MonoBox’s Agent settings.
+
+Data is not redacted: it includes node credentials, subscription URLs and visited domains.
 
 ## What changes do
 
