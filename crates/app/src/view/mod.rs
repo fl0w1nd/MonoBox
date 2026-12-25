@@ -27,6 +27,7 @@ mod network;
 mod overview;
 mod menu;
 mod motion;
+mod popover;
 mod probes;
 pub(crate) mod profile_dialogs;
 mod profile_drawer;

@@ -4,7 +4,7 @@ use std::time::Duration;
 use gpui_kit::base::motion::{MotionReveal, Spring, spring};
 use gpui_kit::component::Icon;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, ElementId, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, SpringConfig, Styled, Window, div, px, radians,
+    Animation, AnyElement, App, ElementId, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, SpringConfig, Styled, Window, div, px, radians,
 };
 
 use super::widgets::fading_popover_shadow;
@@ -28,14 +28,12 @@ pub fn enter() -> Animation {
     Animation::new(ENTER).with_easing(ease_out)
 }
 
-pub fn pop_in(surface: impl Styled + IntoElement + 'static, id: impl Into<ElementId>, side: f32, ring: Option<Hsla>) -> impl IntoElement {
-    surface.with_animation(id, enter(), move |surface, t| {
-        let surface = surface.top(px(TRAVEL * side * (1. - t))).opacity(t);
-        match ring {
-            Some(ring) => surface.shadow(fading_popover_shadow(ring, t * t * t)),
-            None => surface,
-        }
-    })
+pub fn popped<S: Styled>(surface: S, progress: f32, side: f32, ring: Option<Hsla>) -> S {
+    let surface = surface.top(px(TRAVEL * side * (1. - progress))).opacity(progress);
+    match ring {
+        Some(ring) => surface.shadow(fading_popover_shadow(ring, progress.powi(3))),
+        None => surface,
+    }
 }
 
 pub fn fold_motion() -> Spring {

@@ -1,10 +1,11 @@
 use std::rc::Rc;
 
-use gpui_kit::base::Popover;
+use gpui_kit::component::Selectable;
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::{Anchor, App, Context, DismissEvent, ElementId, Entity, Focusable, IntoElement, ParentElement, RenderOnce, Styled, Window, div, px};
+use gpui_kit::{Anchor, App, Context, DismissEvent, ElementId, Entity, Focusable, IntoElement, ParentElement, RenderOnce, Styled, Subscription, Window, div, px};
 
-use super::motion::pop_in;
+use super::motion::popped;
+use super::popover::{Popover, Shown};
 use super::press::PressButton;
 
 const GAP: f32 = 4.;
@@ -28,24 +29,29 @@ impl Menu {
 impl RenderOnce for Menu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self { id, trigger, anchor, build } = self;
-        let shown = window.use_keyed_state((id.clone(), "menu"), cx, |_, _| None::<Entity<PopupMenu>>);
-        let enter = ElementId::from((id.clone(), "enter"));
-        Popover::new((id, "popover")).anchor(anchor).offset(px(GAP)).overlay_closable(false).trigger(trigger).content(move |_, window, cx| {
-            let menu = shown.read(cx).clone().unwrap_or_else(|| {
-                let menu = PopupMenu::build(window, cx, move |menu, window, cx| build(menu, window, cx));
-                shown.update(cx, |shown, _| *shown = Some(menu.clone()));
-                menu.focus_handle(cx).focus(window, cx);
-                let (popover, shown) = (cx.entity().downgrade(), shown.downgrade());
-                window
-                    .subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
+        let shown = window.use_keyed_state((id.clone(), "menu"), cx, |_, _| None::<(Entity<PopupMenu>, Subscription)>);
+        let previous = shown.clone();
+        Popover::new(
+            (id, "popover"),
+            anchor,
+            px(GAP),
+            move |open, _| trigger.open(open).into_any_element(),
+            move |Shown { progress, popover, .. }, window, cx| {
+                let menu = shown.read(cx).as_ref().map(|(menu, _)| menu.clone()).unwrap_or_else(|| {
+                    let build = build.clone();
+                    let menu = PopupMenu::build(window, cx, move |menu, window, cx| build(menu, window, cx));
+                    menu.focus_handle(cx).focus(window, cx);
+                    let dismissed = window.subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
                         popover.update(cx, |popover, cx| popover.dismiss(window, cx)).ok();
-                        shown.update(cx, |shown, _| *shown = None).ok();
-                    })
-                    .detach();
-                menu
-            });
-            pop_in(div().relative().child(menu), enter, -1., None)
-        })
+                    });
+                    shown.update(cx, |shown, _| *shown = Some((menu.clone(), dismissed)));
+                    menu
+                });
+                popped(div().relative().child(menu), progress, -1., None).into_any_element()
+            },
+        )
+        .overlay_closable(false)
+        .on_open(move |_, cx| previous.update(cx, |menu, _| *menu = None))
     }
 }
 

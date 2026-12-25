@@ -1,6 +1,6 @@
 use app_state::events::Event;
 use app_state::format;
-use gpui_kit::base::{Popover, PopoverState};
+use gpui_kit::base::PopoverState;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 
 use super::details::{self, Details};
+use super::popover::{Popover, Shown};
 use super::widgets::{CONTROL_RADIUS, Pressable, fair_color, flag_text, quiet_button, tabular};
 use super::{NAV_ICON, NAV_ROW_GAP, NAV_ROW_HEIGHT, NAV_ROW_PADDING, NAV_TEXT, nav_colors, nav_hover, nav_press};
 use crate::assets::AppIcon;
@@ -19,19 +20,14 @@ const WIDTH: f32 = 400.;
 
 pub fn sidebar_entry(model: &Entity<Model>, events: Vec<Event>, unread: usize) -> impl IntoElement {
     let (opened, model) = (model.clone(), model.clone());
-    Popover::new("events")
-        .anchor(Anchor::BottomLeft)
-        .offset(px(6.))
-        .on_open_change(move |open, _, cx| {
-            if *open {
-                opened.update(cx, |m, cx| m.mark_events_seen(cx));
-            }
-        })
-        .trigger_with(move |open, _, cx| trigger(unread, open, cx).into_any_element())
-        .content(move |_, _, cx| {
-            let popover = cx.entity().downgrade();
-            list(&model, &popover, &events, cx)
-        })
+    Popover::new(
+        "events",
+        Anchor::BottomLeft,
+        px(6.),
+        move |open, cx| trigger(unread, open, cx).into_any_element(),
+        move |shown, _, cx| list(&model, &shown, &events, cx),
+    )
+    .on_open(move |_, cx| opened.update(cx, |m, cx| m.mark_events_seen(cx)))
 }
 
 fn trigger(unread: usize, open: bool, cx: &App) -> impl IntoElement {
@@ -79,7 +75,7 @@ fn trigger(unread: usize, open: bool, cx: &App) -> impl IntoElement {
         .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AppIcon::CaretRight).size(px(13.))))
 }
 
-fn list(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, events: &[Event], cx: &App) -> AnyElement {
+fn list(model: &Entity<Model>, shown: &Shown, events: &[Event], cx: &App) -> AnyElement {
     let theme = cx.theme();
     let header = h_flex()
         .px_3()
@@ -87,7 +83,7 @@ fn list(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, events: &[Eve
         .pb_1p5()
         .child(div().flex_1().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child("事件"));
     let now = format::now_ms();
-    let rows = events.iter().enumerate().map(|(index, event)| row(model, popover, index, event, now, cx));
+    let rows = events.iter().enumerate().map(|(index, event)| row(model, &shown.popover, index, event, now, cx));
     let surface = v_flex()
         .id("events-surface")
         .relative()
@@ -96,6 +92,7 @@ fn list(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, events: &[Eve
         .w(px(WIDTH))
         .max_h(px(420.))
         .overflow_y_scroll()
+        .track_scroll(&shown.scroll)
         .p_1p5()
         .rounded(px(super::widgets::POPOVER_RADIUS))
         .bg(theme.popover)
@@ -105,7 +102,7 @@ fn list(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, events: &[Eve
             el.child(div().px_3().py_6().flex().justify_center().text_sm().text_color(theme.muted_foreground).child("无事件"))
         })
         .children(rows);
-    super::motion::pop_in(surface, "events-enter", 1., Some(super::widgets::hairline(theme))).into_any_element()
+    super::motion::popped(surface, shown.progress, 1., Some(super::widgets::hairline(theme))).into_any_element()
 }
 
 fn row(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, index: usize, event: &Event, now: i64, cx: &App) -> impl IntoElement {

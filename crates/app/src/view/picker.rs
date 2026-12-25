@@ -1,17 +1,17 @@
 use std::rc::Rc;
 
-use gpui_kit::base::Popover;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Anchor, AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Pixels, RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
+    IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
     div, px,
 };
 
 use crate::assets::AppIcon;
 
+use super::popover::{Popover, Shown};
 use super::widgets::Pressable;
 
 
@@ -122,108 +122,90 @@ impl RenderOnce for Picker {
                 .child(div().absolute().inset_0().occlude())
                 .into_any_element();
         }
-        let surface_id = ElementId::from(SharedString::from(format!("{id:?}-surface")));
-        Popover::new(id)
-            .anchor(anchor)
-            .offset(px(6.))
-            .min_w_0()
-            .trigger_with(move |open, _, cx| trigger(open, cx))
-            .content(move |_, window, cx| {
-                let state = cx.entity();
-                let scroll = window.use_keyed_state((surface_id.clone(), "scroll"), cx, |window, _| {
-                    let scroll = ScrollHandle::new();
-                    let mut index = 0;
-                    for item in &items {
-                        index += usize::from(item.apart);
-                        if selected.as_ref() == Some(&item.value) {
-                            let handle = scroll.clone();
-                            let view = window.current_view();
-                            window.on_next_frame(move |_, cx| {
-                                handle.scroll_to_item(index);
-                                cx.notify(view);
-                            });
-                            break;
-                        }
-                        index += 1;
-                    }
-                    scroll
-                });
-                let theme = cx.theme().clone();
-                let ring = super::widgets::hairline(&theme);
-                let rows = items.into_iter().enumerate().flat_map(|(i, item)| {
-                    let current = selected.as_ref() == Some(&item.value);
-                    let (state, on_pick, value) = (state.clone(), on_pick.clone(), item.value.clone());
-                    let rule = item.apart.then(|| div().flex_shrink_0().mx_2().my_1().h(px(1.)).bg(ring).into_any_element());
-                    let tile = super::widgets::menu_row_hover(&theme);
-                    let name = item.label.clone();
-                    let line = h_flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .w(px(16.))
-                                .flex_shrink_0()
-                                .text_color(super::widgets::accent_ink(&theme))
-                                .when(current, |el| el.child(Icon::new(AppIcon::Check).size(px(14.)))),
-                        )
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .truncate()
-                                        .font_weight(if current { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                                        .child(super::widgets::flag_text(&item.label)),
-                                )
-                                .children(item.detail.map(|d| {
-                                    div().text_xs().text_color(theme.muted_foreground).truncate().child(d)
-                                })),
-                        )
-                        .children(item.trailing.map(|(text, color)| {
-                            div().flex_shrink_0().text_xs().text_color(color.unwrap_or(theme.muted_foreground)).child(text)
-                        }));
-                    let row = v_flex()
-                        .id(("pick", i))
-                        .test_support()
-                        .role(Role::MenuItemRadio)
-                        .aria_label(name)
-                        .aria_selected(current)
-                        .flex_shrink_0()
-                        .min_h(px(36.))
-                        .justify_center()
-                        .px_2p5()
-                        .py(px(7.))
-                        .gap_1p5()
-                        .rounded(px(super::widgets::TILE_RADIUS))
-                        .pressable_row(&theme)
-                        .cursor_pointer()
-                        .when(current, |el| el.bg(tile))
-                        .hover(|s| s.bg(tile))
-                        .on_click(move |_, window, cx| {
-                            state.update(cx, |s, cx| s.dismiss(window, cx));
-                            on_pick(&value, window, cx);
-                        })
-                        .child(line)
-                        .into_any_element();
-                    rule.into_iter().chain([row])
-                });
-                let surface = v_flex()
-                    .id("picker-surface")
-                    .role(Role::Menu)
-                    .relative()
-                    .w(width)
-                    .max_h(px(360.))
-                    .overflow_y_scroll()
-                    .track_scroll(scroll.read(cx))
-                    .p_1p5()
-                    .rounded(px(super::widgets::POPOVER_RADIUS))
-                    .bg(theme.popover)
-                    .text_color(theme.popover_foreground)
-                    .children(rows);
-                super::motion::pop_in(surface, surface_id, -1., Some(ring))
-            })
-            .into_any_element()
+        let selected_row = items.iter().position(|item| selected.as_ref() == Some(&item.value)).map(|at| at + items[..=at].iter().filter(|item| item.apart).count());
+        Popover::new(id, anchor, px(6.), trigger, move |Shown { progress, scroll, popover }, _, cx| {
+            let theme = cx.theme().clone();
+            let ring = super::widgets::hairline(&theme);
+            let rows = items.iter().cloned().enumerate().flat_map(|(i, item)| {
+                let current = selected.as_ref() == Some(&item.value);
+                let (popover, on_pick, value) = (popover.clone(), on_pick.clone(), item.value.clone());
+                let rule = item.apart.then(|| div().flex_shrink_0().mx_2().my_1().h(px(1.)).bg(ring).into_any_element());
+                let tile = super::widgets::menu_row_hover(&theme);
+                let name = item.label.clone();
+                let line = h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(16.))
+                            .flex_shrink_0()
+                            .text_color(super::widgets::accent_ink(&theme))
+                            .when(current, |el| el.child(Icon::new(AppIcon::Check).size(px(14.)))),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .truncate()
+                                    .font_weight(if current { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                    .child(super::widgets::flag_text(&item.label)),
+                            )
+                            .children(item.detail.map(|d| {
+                                div().text_xs().text_color(theme.muted_foreground).truncate().child(d)
+                            })),
+                    )
+                    .children(item.trailing.map(|(text, color)| {
+                        div().flex_shrink_0().text_xs().text_color(color.unwrap_or(theme.muted_foreground)).child(text)
+                    }));
+                let row = v_flex()
+                    .id(("pick", i))
+                    .test_support()
+                    .role(Role::MenuItemRadio)
+                    .aria_label(name)
+                    .aria_selected(current)
+                    .flex_shrink_0()
+                    .min_h(px(36.))
+                    .justify_center()
+                    .px_2p5()
+                    .py(px(7.))
+                    .gap_1p5()
+                    .rounded(px(super::widgets::TILE_RADIUS))
+                    .pressable_row(&theme)
+                    .cursor_pointer()
+                    .when(current, |el| el.bg(tile))
+                    .hover(|s| s.bg(tile))
+                    .on_click(move |_, window, cx| {
+                        popover.update(cx, |popover, cx| popover.dismiss(window, cx)).ok();
+                        on_pick(&value, window, cx);
+                    })
+                    .child(line)
+                    .into_any_element();
+                rule.into_iter().chain([row])
+            });
+            let surface = v_flex()
+                .id("picker-surface")
+                .role(Role::Menu)
+                .relative()
+                .w(width)
+                .max_h(px(360.))
+                .overflow_y_scroll()
+                .track_scroll(&scroll)
+                .p_1p5()
+                .rounded(px(super::widgets::POPOVER_RADIUS))
+                .bg(theme.popover)
+                .text_color(theme.popover_foreground)
+                .children(rows);
+            super::motion::popped(surface, progress, -1., Some(ring)).into_any_element()
+        })
+        .min_w_0()
+        .on_open(move |scroll, _| {
+            if let Some(row) = selected_row {
+                scroll.scroll_to_item(row);
+            }
+        })
+        .into_any_element()
     }
 }
 
