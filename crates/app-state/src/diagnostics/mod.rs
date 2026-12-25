@@ -257,11 +257,19 @@ pub struct Row {
     pub label: String,
     pub value: String,
     pub grade: Option<Grade>,
+    reason: Option<&'static str>,
 }
 
 impl Row {
     pub fn new(label: impl Into<String>, value: impl Into<String>, grade: Option<Grade>) -> Self {
-        Self { label: label.into(), value: value.into(), grade }
+        Self { label: label.into(), value: value.into(), grade, reason: None }
+    }
+
+    pub fn text(&self) -> String {
+        match self.reason {
+            Some(reason) => format!("{} · {reason}", self.value),
+            None => self.value.clone(),
+        }
     }
 }
 
@@ -290,24 +298,28 @@ impl Reading {
     fn proxy_row(&self) -> Row {
         let own_port = self.monobox.proxy_port;
         let wanted = self.monobox.system_proxy && own_port.is_some();
-        let (value, grade) = match &self.system.proxy {
-            SystemProxy::Off => ("未设置".to_owned(), None),
-            SystemProxy::AutoDetect => ("自动检测".to_owned(), None),
-            SystemProxy::Pac(url) => (url.clone(), Some(Grade::Fair)),
-            SystemProxy::Unreadable(error) => (error.clone(), Some(Grade::Bad)),
+        let mut row = match &self.system.proxy {
+            SystemProxy::Off => Row::new("系统代理", "未设置", None),
+            SystemProxy::AutoDetect => Row::new("系统代理", "自动检测", None),
+            SystemProxy::Pac(url) => Row::new("系统代理", url, Some(Grade::Fair)),
+            SystemProxy::Unreadable(error) => return Row::new("系统代理", error, Some(Grade::Bad)),
             SystemProxy::Servers(servers) => {
                 let value = servers.iter().map(|s| if s.host.contains(':') { format!("[{}]:{}", s.host, s.port) } else { format!("{}:{}", s.host, s.port) }).collect::<Vec<_>>().join(", ");
                 let own = own_port.is_some_and(|port| servers.iter().all(|s| s.host == "127.0.0.1" && s.port == port));
-                let grade = match (own, servers.iter().all(|s| s.reachable)) {
-                    (_, false) => Grade::Bad,
-                    (true, true) => Grade::Good,
-                    (false, true) => Grade::Fair,
-                };
-                (value, Some(grade))
+                let mut row = Row::new("系统代理", value, Some(if own { Grade::Good } else { Grade::Fair }));
+                if servers.iter().any(|s| !s.reachable) {
+                    row.grade = Some(Grade::Bad);
+                    row.reason = Some(if servers.iter().any(|s| s.reachable) { "部分地址不可达" } else { "不可达" });
+                    return row;
+                }
+                row
             }
         };
-        let grade = if wanted && grade != Some(Grade::Good) { Some(Grade::Bad) } else { grade };
-        Row::new("系统代理", value, grade)
+        if wanted && row.grade != Some(Grade::Good) {
+            row.grade = Some(Grade::Bad);
+            row.reason = Some("与核心设置不符");
+        }
+        row
     }
 
     fn exit_row(&self) -> Row {
@@ -511,6 +523,24 @@ mod tests {
             ProxyServer { host: "10.0.0.2".into(), port: 1080, reachable: true },
         ]);
         assert_eq!(judge(without, mixed), ("127.0.0.1:7890, 10.0.0.2:1080".into(), Some(Grade::Fair)));
+    }
+
+    #[test]
+    fn proxy_diagnostics_explain_the_warning_without_changing_the_copied_address() {
+        for (port, reachable, expected) in [
+            (7890, true, "127.0.0.1:7890"),
+            (7897, true, "127.0.0.1:7897 · 与核心设置不符"),
+            (7890, false, "127.0.0.1:7890 · 不可达"),
+            (7897, false, "127.0.0.1:7897 · 不可达"),
+        ] {
+            let system = System { proxy: servers_at("127.0.0.1", port, reachable), ..system() };
+            let reading = Reading { at: 0, monobox: running(), system };
+            let row = reading.proxy_row();
+            assert_eq!(row.value, format!("127.0.0.1:{port}"));
+            assert_eq!(row.text(), expected);
+            let diagnosis = Diagnosis { reading: Some(reading), ..Default::default() };
+            assert!(export::report(&diagnosis, &Details::default(), "").contains(&format!("系统代理: {expected}\n")));
+        }
     }
 
     #[test]

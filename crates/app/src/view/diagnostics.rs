@@ -235,7 +235,7 @@ fn heading(title: &'static str, theme: &Theme) -> Div {
 }
 
 fn blank<const N: usize>(labels: [&str; N]) -> Vec<Row> {
-    labels.map(|label| Row { label: label.into(), value: String::new(), grade: None }).to_vec()
+    labels.map(|label| Row::new(label, "", None)).to_vec()
 }
 
 fn row(id: String, row: &Row, status: bool, window: &Window, cx: &App) -> impl IntoElement {
@@ -275,7 +275,7 @@ fn row(id: String, row: &Row, status: bool, window: &Window, cx: &App) -> impl I
                 .py_1()
                 .when(absent, |el| el.text_color(quiet_ink(theme)))
                 .when_some(abnormal, |el, grade| el.text_color(grade_ink(grade, theme)).font_weight(FontWeight::MEDIUM))
-                .child(row.value.clone()),
+                .child(row.text()),
         )
         .when(!absent, |el| {
             let key = format!("copy-{id}");

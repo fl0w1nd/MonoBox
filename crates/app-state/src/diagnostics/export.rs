@@ -14,7 +14,7 @@ const CORE_LOG_FILES: usize = 2;
 pub fn report(diagnosis: &Diagnosis, details: &Details, app_version: &str) -> String {
     let Some(reading) = &diagnosis.reading else { return String::new() };
     let heading = |text: &mut String, title: &str| *text += &format!("\n[{title}]\n");
-    let rows = |text: &mut String, rows: &[Row]| rows.iter().for_each(|row| *text += &format!("{}: {}\n", row.label, row.value));
+    let rows = |text: &mut String, rows: &[Row]| rows.iter().for_each(|row| *text += &format!("{}: {}\n", row.label, row.text()));
     let mut text = format!(
         "MonoBox 网络诊断\n时间: {}\nMonoBox: {app_version}\n核心: {}\n系统: {} {}\n",
         format::date_time(reading.at),
