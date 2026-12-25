@@ -108,7 +108,7 @@ pub(super) struct ConnectionList {
     connections: Vec<Connection>,
 }
 
-#[utoipa::path(get, path = "/connections", summary = "Connections matching every condition, newest first", params(ConnectionQuery), responses((status = 200, body = ConnectionList)))]
+#[utoipa::path(get, path = "/connections", summary = "Connections matching every condition, newest first", description = "Connections that a route rule rejects are not listed. The log has them.", params(ConnectionQuery), responses((status = 200, body = ConnectionList)))]
 pub(super) async fn connections(State(api): State<Api>, query: Result<Query<ConnectionQuery>, QueryRejection>) -> Result<Json<ConnectionList>, Failure> {
     let query = query?.0.lowercased();
     let limit = query.limit.unwrap_or(DEFAULT_LIMIT);

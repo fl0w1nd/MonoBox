@@ -133,7 +133,7 @@ fn address() -> String {
     post,
     path = "/diagnostics/dns",
     summary = "Resolve a domain through the running core",
-    description = "By its rules, cache and upstreams, whether or not queries are recorded. Failures of the resolution are results with status 200. The query has no process, source or inbound for rules to match.",
+    description = "By its rules, cache and upstreams, whether or not queries are recorded. Failures of the resolution are results with status 200. The query has no process, source or inbound for rules to match. A `direct` outbound may resolve the domain of a connection differently: its `domain_resolver`, or else `route.default_domain_resolver`, skips the DNS rules.",
     operation_id = "query_dns",
     request_body = Question,
     responses((status = 200, body = DnsEntry))
