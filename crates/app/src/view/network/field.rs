@@ -197,6 +197,10 @@ impl Field {
         }
     }
 
+    fn is_secret(self) -> bool {
+        matches!(self, Field::ApiSecret | Field::ClashSecret)
+    }
+
     pub fn preset(self) -> Option<String> {
         let preset = match self {
             Field::TunExclude => "10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16",
@@ -395,8 +399,13 @@ impl Inputs {
     pub fn new(model: &Entity<Model>, window: &mut Window, cx: &mut Context<MainView>) -> Self {
         let entries = FIELDS.map(|field| {
             let value = field.saved(model.read(cx).overrides());
-            let state =
-                cx.new(|cx| InputState::new(window, cx).placeholder(field.placeholder()).default_value(value).validate(move |text, _| field.accepts(text)));
+            let state = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(field.placeholder())
+                    .masked(field.is_secret())
+                    .default_value(value)
+                    .validate(move |text, _| field.accepts(text))
+            });
             cx.subscribe_in(&state, window, move |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change if locked(&this.model, cx) => this.network_inputs.show_saved(field, &this.model, window, cx),
                 InputEvent::Change => {
@@ -527,7 +536,7 @@ impl Inputs {
         let control = v_flex()
             .w(px(if field.is_wide() { WIDE_CONTROL } else { CONTROL_WIDTH }))
             .gap_1()
-            .child(if matches!(field, Field::ApiSecret | Field::ClashSecret) { input.mask_toggle() } else { input })
+            .child(if field.is_secret() { input.mask_toggle() } else { input })
             .children(rejection.map(|text| div().text_xs().text_color(theme.danger).child(text)));
         lockable(("network-field-lock", field as usize), control, m)
     }
