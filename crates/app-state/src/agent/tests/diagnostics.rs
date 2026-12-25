@@ -262,7 +262,7 @@ async fn a_condition_the_core_would_ignore_is_refused() {
         "status=", "status=ok", "status=Cached", "method=query", "limit=0", "limit=201", "limit=-1", "limit=a", "limit=70000", "before=0", "before=-1", "before=a", "before=18446744073709551616",
         "query_type=", "query_type=%20", "query_type=%09", "query_type=%E3%80%80", "query_type=%20A", "query_type=A%20", "query_type=A,AAAA", "query_type=A%2CAAAA", "query_type=A+AAAA",
         "query_type=A%7CAAAA", "query_type=A;AAAA", "query_type=,", "query_type=A&query_type=AAAA",
-        "since_ms=0", "since_ms=-5", "until_ms=0", "since_ms=9223372036854775808", "since_ms=6&until_ms=5", "limit=1&limit=2",
+        "since_ms=0", "since_ms=-5", "until_ms=0", "since_ms=9223372036854775808", "since_ms=6&until_ms=5", "limit=1&limit=2", "domain=example.com",
     ] {
         refusal(400, "invalid_request", api(stage.port, &format!("{HISTORY}?{query}")).await);
     }

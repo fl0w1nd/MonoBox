@@ -437,7 +437,7 @@ async fn a_core_that_cannot_run_is_never_a_pass() {
 #[tokio::test]
 async fn a_malformed_check_is_refused() {
     let (_fixture, port) = running().await;
-    for query in ["?target=all", "?tun=maybe"] {
+    for query in ["?target=all", "?tun=maybe", "?targets=source"] {
         assert_eq!(post(port, query, "{}").await.0, 400, "{query}");
     }
     assert_eq!(post(port, "", &b"\xff"[..]).await.0, 400);

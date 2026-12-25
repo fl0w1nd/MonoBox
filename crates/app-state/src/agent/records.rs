@@ -15,6 +15,7 @@ use crate::core::logs::{self, Level, Line};
 const DEFAULT_LINES: usize = 100;
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ConnectionQuery {
     domain: Option<String>,
     process: Option<String>,
@@ -115,6 +116,7 @@ pub(super) async fn connection(State(api): State<Api>, path: Result<Path<String>
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct LogQuery {
     level: Option<Level>,
     keyword: Option<String>,

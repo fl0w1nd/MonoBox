@@ -189,6 +189,8 @@ async fn errors_are_structured() {
         (Method::GET, "/api/v1/docs/search?q=%20", 400, "invalid_request"),
         (Method::GET, "/api/v1/docs/search?q=tun&lang=fr", 400, "invalid_request"),
         (Method::GET, "/api/v1/docs/search?q=tun&limit=-1", 400, "invalid_request"),
+        (Method::GET, "/api/v1/docs/search?q=tun&language=zh", 400, "invalid_request"),
+        (Method::GET, "/api/v1/docs/sing-box/configuration/inbound/tun.md?form=x", 400, "invalid_request"),
         (Method::GET, "/api/v1/schema.json", 503, "unavailable"),
     ] {
         let response = send(method, port, path, Some("first")).await;

@@ -159,6 +159,7 @@ fn without_api_secret(runtime_json: &str) -> Result<Config, singbox_config::Erro
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct CheckQuery {
     #[serde(default)]
     target: Target,

@@ -448,7 +448,7 @@ async fn connections_are_filtered_by_every_condition_given() {
         let shown: Vec<&str> = found["connections"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
         assert_eq!((status, found["total"].as_u64().unwrap(), shown), (200, total, ids), "{query}");
     }
-    for query in ["?network=sctp", "?state=open", "?limit=-1"] {
+    for query in ["?network=sctp", "?state=open", "?limit=-1", "?host=example.com"] {
         assert_eq!(api(port, &format!("/connections{query}")).await.0, 400, "{query}");
     }
     let (_, gone) = api(port, "/connections/gone").await;
@@ -489,7 +489,7 @@ async fn reading_on_from_the_last_page_neither_skips_nor_repeats() {
     assert_eq!((seqs(&none), &none["next_after"], &none["missed"]), (vec![], &value!(after), &value!(false)));
     assert_eq!(api(port, &format!("/logs?limit=0&after={first}")).await.1["next_after"], first);
 
-    for query in [format!("?after={}", first + 4), format!("?after={}", u64::MAX), "?level=loud".into(), "?after=-1".into()] {
+    for query in [format!("?after={}", first + 4), format!("?after={}", u64::MAX), "?level=loud".into(), "?after=-1".into(), "?search=dns".into()] {
         assert_eq!(api(port, &format!("/logs{query}")).await.0, 400, "{query}");
     }
 
@@ -512,7 +512,9 @@ async fn startup_output_is_numbered_from_zero_in_each_run() {
     let (_, rest) = api(port, "/logs/startup?after=0&limit=1").await;
     assert_eq!((seqs(&rest), &rest["next_after"], &rest["total"], &rest["lines"][0]["time_ms"]), (vec![1], &value!(1), &value!(2), &value!(2_000)));
     assert_eq!(seqs(&api(port, "/logs/startup?level=warn").await.1), [1]);
-    assert_eq!(api(port, "/logs/startup?after=3").await.0, 400);
+    for query in ["after=3", "search=a"] {
+        assert_eq!(api(port, &format!("/logs/startup?{query}")).await.0, 400, "{query}");
+    }
 }
 
 #[tokio::test]

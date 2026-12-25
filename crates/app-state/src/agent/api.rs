@@ -222,6 +222,7 @@ async fn list(State(api): State<Api>) -> Result<impl IntoResponse, Failure> {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Search {
     q: String,
     lang: Option<Language>,
@@ -245,6 +246,7 @@ async fn search(State(api): State<Api>, query: Result<Query<Search>, QueryReject
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Read {
     from: Option<String>,
 }

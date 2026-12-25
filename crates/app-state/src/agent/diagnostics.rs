@@ -94,6 +94,7 @@ fn not_queried(error: Error) -> Failure {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct HistoryQuery {
     #[serde(default)]
     search: String,
