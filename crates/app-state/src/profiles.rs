@@ -1260,7 +1260,7 @@ mod tests {
         expected.overrides.proxy_port = 2080;
         expected.overrides.api.port = 9091;
         expected.overrides.api.secret = "s".into();
-        expected.overrides.tun.strict_route = false;
+        expected.overrides.tun.strict_route = Some(false);
         expected.overrides.dns_query_log.memory_only = false;
         assert_eq!(settings, expected);
     }
@@ -1271,7 +1271,7 @@ mod tests {
             r#"{"overrides":{"proxy_port":0,"allow_lan":false,"api":{"port":0,"secret":"","allow_lan":false,"allow_origin":[],"allow_private_network":false},"tun":{"exclude_apns":true}}}"#,
         )
         .unwrap();
-        assert!(settings.overrides.tun.strict_route);
+        assert_eq!(settings.overrides.tun.strict_route, Some(true));
         assert!(settings.overrides.tun.exclude_apns);
         assert_eq!(settings.overrides.dns_query_log, DnsQueryLogOverrides::default());
         assert_eq!(settings.tray_groups, TrayGroups::Submenu);
@@ -1282,9 +1282,9 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(data.path()).unwrap();
         assert_eq!(profiles.settings().unwrap(), Settings::default());
-        assert!(profiles.settings().unwrap().overrides.tun.strict_route);
+        assert_eq!(profiles.settings().unwrap().overrides.tun.strict_route, Some(true));
         let mut overrides = Overrides { proxy_port: 2080, allow_lan: true, api: ApiOverrides { secret: new_secret(), ..Default::default() }, ..Default::default() };
-        overrides.tun.strict_route = false;
+        overrides.tun.strict_route = Some(false);
         let mut columns = crate::columns::Columns::default();
         columns.resize(crate::columns::Table::Ranking, &[0, 1, 2], 456.0, 0, 100.0);
         let settings = Settings { selected_profile_id: Some(ProfileId::random()), overrides, system_proxy: true, tun: true, auto_run: true, appearance: Appearance::Dark, menu_bar_rate: MenuBarRate::Split, tray_groups: TrayGroups::Inline, taildrop_menu: false, sidebar_collapsed: true, columns, events_seen: 42,
@@ -1484,7 +1484,7 @@ mod tests {
         write(data.path(), "settings.json", text);
         let loaded = profiles.settings().unwrap();
         let mut overrides = Overrides { proxy_port: 2080, api: ApiOverrides { secret: "kept".into(), ..Default::default() }, ..Default::default() };
-        overrides.tun.strict_route = false;
+        overrides.tun.strict_route = Some(false);
         assert_eq!(loaded, Settings { menu_bar_rate: MenuBarRate::Split, overrides, ..Settings::default() });
     }
 

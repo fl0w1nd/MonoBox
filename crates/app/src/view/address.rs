@@ -10,6 +10,7 @@ use crate::assets::AppIcon;
 pub const FIELD_GAP: f32 = 6.;
 
 pub struct Ids {
+    pub name: &'static str,
     pub field: &'static str,
     pub picker: &'static str,
     pub copy: &'static str,
@@ -17,7 +18,6 @@ pub struct Ids {
 
 pub fn address_field(
     ids: Ids,
-    name: &'static str,
     addresses: &[InterfaceAddress],
     picked: Option<&str>,
     width: f32,
@@ -25,7 +25,7 @@ pub fn address_field(
     on_pick: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
+    let (theme, name) = (cx.theme(), ids.name);
     let shown = shown_lan_address(addresses, picked).expect("the loopback address is always listed");
     let shown_url = url(shown);
     let field = if addresses.len() == 1 {

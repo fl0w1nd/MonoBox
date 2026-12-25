@@ -45,9 +45,9 @@ message Overrides {
   string api_secret = 4;
   bool api_allow_lan = 5;
   repeated string api_allow_origin = 6;
-  bool api_allow_private_network = 7;
+  optional bool api_allow_private_network = 7;
   TunOverrides tun = 8;
-  bool api_web_dashboard = 9;
+  optional bool api_web_dashboard = 9;
   string api_web_dashboard_url = 10;
   DnsQueryLogOverrides dns_query_log = 11;
 }
@@ -67,7 +67,7 @@ message TunOverrides {
   repeated string route_exclude_address = 2;
   bool exclude_apns = 3;
   DnsMode dns_mode = 4;
-  bool strict_route = 6;
+  optional bool strict_route = 6;
 }
 
 enum DnsMode {

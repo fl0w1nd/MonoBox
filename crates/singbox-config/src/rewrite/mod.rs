@@ -5,7 +5,7 @@ mod log;
 mod route;
 mod tun;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::{Config, DnsMode, Overrides};
 
@@ -54,82 +54,79 @@ pub fn apply(mut config: Config, ctx: &Context) -> Output {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Rewrite {
-    RemovedApiTls { service: usize },
-    ApiField { service: usize, change: ApiChange },
-    RemovedTun { inbound: usize },
-    TunField { inbound: usize, change: TunChange },
-    EnabledAutoDetectInterface,
-    DisabledSetSystemProxy { inbound: usize },
-    RemovedLogOutput,
-    RemovedLogTimestamp,
-    ReplacedDnsQueryLog(Value),
+pub struct Rewrite {
+    pub pointer: String,
+    pub change: Change,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ApiChange {
-    ReplacedListen(String),
-    ReplacedListenPort(u16),
+pub enum Change {
+    Replaced(Value),
     ReplacedSecret,
-    ReplacedAllowOrigin(Vec<String>),
-    RemovedAllowOrigin,
-    EnabledAllowPrivateNetwork,
-    RemovedAllowPrivateNetwork,
-    ReplacedDashboard(Value),
-    EnabledDashboard,
-    ReplacedDashboardDownloadUrl(String),
+    Removed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TunChange {
-    EnabledAutoRoute,
-    RemovedInterfaceName,
-    ReplacedAddress(Vec<String>),
-    ReplacedDnsMode(DnsMode),
-    ReplacedStrictRoute(bool),
-    RemovedDnsAddress,
-    ReplacedRouteExcludeAddress(Vec<String>),
+impl Rewrite {
+    fn replaced(pointer: impl Into<String>, value: impl Into<Value>) -> Self {
+        Self { pointer: pointer.into(), change: Change::Replaced(value.into()) }
+    }
+
+    fn removed(pointer: impl Into<String>) -> Self {
+        Self { pointer: pointer.into(), change: Change::Removed }
+    }
 }
 
 impl std::fmt::Display for Rewrite {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::RemovedApiTls { service } => write!(f, "remove /services/{service}/tls"),
-            Self::ApiField { service, change } => match change {
-                ApiChange::ReplacedListen(listen) => write!(f, "replace /services/{service}/listen {}", Value::from(listen.as_str())),
-                ApiChange::ReplacedListenPort(port) => write!(f, "replace /services/{service}/listen_port {port}"),
-                ApiChange::ReplacedSecret => write!(f, "replace /services/{service}/secret"),
-                ApiChange::ReplacedAllowOrigin(origins) => {
-                    write!(f, "replace /services/{service}/access_control_allow_origin {}", Value::from(origins.clone()))
-                }
-                ApiChange::RemovedAllowOrigin => write!(f, "remove /services/{service}/access_control_allow_origin"),
-                ApiChange::EnabledAllowPrivateNetwork => write!(f, "replace /services/{service}/access_control_allow_private_network true"),
-                ApiChange::RemovedAllowPrivateNetwork => write!(f, "remove /services/{service}/access_control_allow_private_network"),
-                ApiChange::ReplacedDashboard(value) => write!(f, "replace /services/{service}/dashboard {value}"),
-                ApiChange::EnabledDashboard => write!(f, "replace /services/{service}/dashboard/enabled true"),
-                ApiChange::ReplacedDashboardDownloadUrl(url) => {
-                    write!(f, "replace /services/{service}/dashboard/download_url {}", Value::from(url.as_str()))
-                }
-            },
-            Self::RemovedTun { inbound } => write!(f, "remove /inbounds/{inbound}"),
-            Self::TunField { inbound, change } => match change {
-                TunChange::EnabledAutoRoute => write!(f, "replace /inbounds/{inbound}/auto_route true"),
-                TunChange::RemovedInterfaceName => write!(f, "remove /inbounds/{inbound}/interface_name"),
-                TunChange::ReplacedAddress(address) => write!(f, "replace /inbounds/{inbound}/address {}", Value::from(address.clone())),
-                TunChange::ReplacedDnsMode(mode) => write!(f, "replace /inbounds/{inbound}/dns_mode \"{}\"", mode.as_str()),
-                TunChange::ReplacedStrictRoute(value) => write!(f, "replace /inbounds/{inbound}/strict_route {value}"),
-                TunChange::ReplacedRouteExcludeAddress(prefixes) => {
-                    write!(f, "replace /inbounds/{inbound}/route_exclude_address {}", Value::from(prefixes.clone()))
-                }
-                TunChange::RemovedDnsAddress => write!(f, "remove /inbounds/{inbound}/dns_address"),
-            },
-            Self::EnabledAutoDetectInterface => write!(f, "replace /route/auto_detect_interface true"),
-            Self::DisabledSetSystemProxy { inbound } => write!(f, "remove /inbounds/{inbound}/set_system_proxy"),
-            Self::RemovedLogOutput => write!(f, "remove /log/output"),
-            Self::RemovedLogTimestamp => write!(f, "remove /log/timestamp"),
-            Self::ReplacedDnsQueryLog(options) => write!(f, "replace /experimental/dns_query_log {options}"),
+        let pointer = &self.pointer;
+        match &self.change {
+            Change::Replaced(value) => write!(f, "replace {pointer} {value}"),
+            Change::ReplacedSecret => write!(f, "replace {pointer}"),
+            Change::Removed => write!(f, "remove {pointer}"),
         }
     }
+}
+
+struct Object<'a> {
+    fields: &'a mut Map<String, Value>,
+    pointer: String,
+    rewrites: &'a mut Vec<Rewrite>,
+}
+
+impl Object<'_> {
+    fn set(&mut self, key: &str, value: impl Into<Value>) {
+        let value = value.into();
+        if self.write(key, value.clone()) {
+            self.rewrites.push(Rewrite::replaced(self.pointer_to(key), value));
+        }
+    }
+
+    fn set_secret(&mut self, key: &str, value: &str) {
+        if self.write(key, value.into()) {
+            self.rewrites.push(Rewrite { pointer: self.pointer_to(key), change: Change::ReplacedSecret });
+        }
+    }
+
+    fn remove(&mut self, key: &str) {
+        if self.fields.shift_remove(key).is_some() {
+            self.rewrites.push(Rewrite::removed(self.pointer_to(key)));
+        }
+    }
+
+    fn write(&mut self, key: &str, value: Value) -> bool {
+        let same = |was: &Value| if value.is_array() { list(Some(was)) == list(Some(&value)) } else { *was == value };
+        let replaces = self.fields.get(key).is_some_and(|was| is_set(was) && !same(was));
+        self.fields.insert(key.to_owned(), value);
+        replaces
+    }
+
+    fn pointer_to(&self, key: &str) -> String {
+        format!("{}/{key}", self.pointer)
+    }
+}
+
+fn is_set(value: &Value) -> bool {
+    !value.is_null() && value.as_array().is_none_or(|items| !items.is_empty())
 }
 
 fn free_tag(base: &str, taken: impl Fn(&str) -> bool) -> String {
@@ -197,7 +194,7 @@ mod tests {
             out,
             json!({
                 "inbounds": [{"type": "mixed", "tag": "system-proxy", "listen": "127.0.0.1", "listen_port": 7890}],
-                "services": [{"type": "api", "tag": "monobox-api", "listen": "127.0.0.1", "listen_port": 9090, "secret": "s3cret"}],
+                "services": [{"type": "api", "tag": "monobox-api", "listen": "127.0.0.1", "listen_port": 9090, "secret": "s3cret", "dashboard": {"enabled": true}}],
                 "outbounds": [{"type": "direct"}],
                 "experimental": {"dns_query_log": {"enabled": true, "memory_only": true, "memory_size": 1000}},
             })

@@ -7,7 +7,7 @@ pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
     let options = options(&ctx.overrides.dns_query_log);
     let experimental = config.experimental.get_or_insert_with(Experimental::default);
     if experimental.dns_query_log.replace(options.clone()).is_some_and(|was| was != options) {
-        report.rewrites.push(Rewrite::ReplacedDnsQueryLog(options));
+        report.rewrites.push(Rewrite::replaced("/experimental/dns_query_log", options));
     }
 }
 
@@ -87,7 +87,7 @@ mod tests {
                 out["experimental"],
                 json!({"cache_file": {"enabled": true}, "clash_api": {"external_controller": "127.0.0.1:9999"}, "dns_query_log": expected})
             );
-            assert_eq!(rewrites, [Rewrite::ReplacedDnsQueryLog(expected)]);
+            assert_eq!(rewrites, [Rewrite::replaced("/experimental/dns_query_log", expected)]);
         }
         let (_, rewrites) = rewrite_with(profile, &with(|log| log.enabled = false));
         assert_eq!(rewrites[0].to_string(), r#"replace /experimental/dns_query_log {"enabled":false}"#);

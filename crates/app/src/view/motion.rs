@@ -1,8 +1,9 @@
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::time::Duration;
 
-use gpui_kit::base::motion::{MotionReveal, Spring, spring};
-use gpui_kit::component::Icon;
+use gpui_kit::base::motion::{Spring, spring};
+use gpui_kit::component::{Icon, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnyElement, App, ElementId, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, SpringConfig, Styled, Window, div, px, radians,
 };
@@ -63,7 +64,23 @@ impl RenderOnce for Fold {
         if progress <= 0.001 && !self.open {
             return div().into_any_element();
         }
-        MotionReveal::new((self.id, "body"), progress, div().w_full().opacity(progress).child(self.body).into_any_element()).into_any_element()
+        let moving = !self.open || progress < 0.999;
+        let height = window.use_keyed_state((self.id, "height"), cx, |_, _| px(0.));
+        let measured = height.clone();
+        v_flex()
+            .w_full()
+            .when(moving, |el| el.flex_shrink_0().h(*height.read(cx) * progress).overflow_hidden())
+            .on_children_prepainted(move |bodies, window, cx| {
+                let natural = bodies[0].size.height;
+                if *measured.read(cx) != natural {
+                    measured.update(cx, |height, _| *height = natural);
+                    if moving {
+                        window.request_animation_frame();
+                    }
+                }
+            })
+            .child(div().w_full().flex_shrink_0().opacity(progress).child(self.body))
+            .into_any_element()
     }
 }
 

@@ -77,7 +77,7 @@ DNS 页显示运行中核心的查询日志，由核心记录与筛选。是否�
 
 ## 设置的生效
 
-网络页的设置写入 `settings.json` 的 `overrides`，随下一次 `StartCore` 发送给 helperd（[data-flow.md](data-flow.md#gui-发往-helperd-的请求)）；核心运行时网络页的设置不可修改，例外是概览局域网访问卡的开关：确认后写入设置，核心随之替换，已有连接中断。输入框在按 Enter、失去焦点、切换分类或离开页面时提交；不合法的内容不写入，切换分类或离开页面后恢复为已保存的值。运行中的覆写与设置相同，不另行显示。DNS 地址不是设置，只显示 `Status.tun.dns_address`，没有运行中的 tun 入站时不显示。
+网络页的设置写入 `settings.json` 的 `overrides`，随下一次 `StartCore` 发送给 helperd（[data-flow.md](data-flow.md#gui-发往-helperd-的请求)）；核心运行时网络页的设置不可修改，例外是概览局域网访问卡的开关：确认后写入设置，核心随之替换，已有连接中断。可添加的覆写项不添加即不接管，含义见 [runtime-config.md](runtime-config.md#改写)；没有值的项只在当前分类打开期间保留。输入框在按 Enter、失去焦点、切换分类或离开页面时提交；不合法的内容不写入，切换分类或离开页面后恢复为已保存的值。运行中的覆写与设置相同，不另行显示。DNS 地址不是设置，只显示 `Status.tun.dns_address`，没有运行中的 tun 入站时不显示。
 
 ## 配置预览
 

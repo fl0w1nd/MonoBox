@@ -371,7 +371,9 @@ async fn the_running_core_carries_the_config_it_was_started_from_and_runs() {
     assert_eq!(&*core(&running).runtime_json, h.fake.runtime_config_of(core(&running).pid));
     assert!(core(&running).endpoint.web_dashboard);
 
-    h.handle.start_core(proxy(run("slow-check"))).await.unwrap();
+    let mut without_dashboard = run("slow-check");
+    without_dashboard.overrides.api.web_dashboard = None;
+    h.handle.start_core(proxy(without_dashboard)).await.unwrap();
     let checking = h.wait_state(|s| *s == CoreState::CheckingConfig).await;
     assert_eq!(core(&checking).config_json, core(&running).config_json);
     assert_eq!(core(&checking).runtime_json, core(&running).runtime_json);

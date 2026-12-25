@@ -104,6 +104,8 @@ app_icons! {
     CheckCircle => "check-circle",
     Info => "info",
     Minus => "minus",
+    MinusCircle => "minus-circle",
+    PlusCircle => "plus-circle",
     Eye => "eye",
     EyeSlash => "eye-slash",
     Spinner => "spinner",

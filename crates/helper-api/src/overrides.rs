@@ -129,13 +129,14 @@ mod tests {
     #[test]
     fn round_trip() {
         let mut overrides = Overrides { proxy_port: 7890, ..Default::default() };
-        overrides.api.web_dashboard = true;
+        overrides.api.web_dashboard = Some(true);
+        overrides.api.allow_private_network = Some(false);
         overrides.api.web_dashboard_url = "https://dashboard.example/download.zip".into();
         overrides.tun = TunOverrides {
             address: vec!["10.10.0.1/30".into()],
             route_exclude_address: vec!["10.0.0.0/8".into(), "fd00::/8".into()],
             exclude_apns: true,
-            strict_route: true,
+            strict_route: Some(true),
             dns_mode: Some(DnsMode::Native),
         };
         overrides.dns_query_log = DnsQueryLogOverrides {
@@ -148,7 +149,9 @@ mod tests {
         };
         assert_eq!(Overrides::try_from(proto::Overrides::from(&overrides)).unwrap(), overrides);
         overrides.tun.dns_mode = None;
-        overrides.tun.strict_route = false;
+        overrides.tun.strict_route = None;
+        overrides.api.web_dashboard = None;
+        overrides.api.allow_private_network = None;
         assert_eq!(Overrides::try_from(proto::Overrides::from(&overrides)).unwrap(), overrides);
     }
 

@@ -4,7 +4,10 @@ use super::changes::{call, refusal, writable};
 use super::config::Gui;
 use super::runtime::api;
 use super::*;
-use crate::profiles::{DnsMode, ProfileId, Profiles, Settings};
+use crate::profiles::{ProfileId, Profiles, Settings};
+
+const NULLABLE: [&str; 4] =
+    ["/overrides/api/allow_private_network", "/overrides/api/web_dashboard", "/overrides/tun/strict_route", "/overrides/tun/dns_mode"];
 
 const FIELDS: [&str; 20] = [
     "/auto_run",
@@ -36,7 +39,7 @@ fn edited() -> Value {
             "proxy_port": 1080, "allow_lan": true,
             "api": {
                 "port": 65535, "allow_lan": true, "allow_origin": ["https://a.example", "https://b.example"], "allow_private_network": true,
-                "web_dashboard": true, "web_dashboard_url": "https://example.com/ui.zip",
+                "web_dashboard": false, "web_dashboard_url": "https://example.com/ui.zip",
             },
             "tun": {
                 "address": ["10.0.0.1/30"], "route_exclude_address": ["192.168.0.0/16", "fd00::/8"], "exclude_apns": true, "strict_route": false,
@@ -130,7 +133,7 @@ async fn one_invalid_field_refuses_the_whole_edit() {
     }
     let mut invalid: Vec<(&str, Value)> = vec![("/overrides", value!([])), ("/overrides/api", value!([1])), ("/overrides/tun", value!("x")), ("/overrides/dns_query_log", value!(true))];
     invalid.extend(["/overrides", "/overrides/api", "/overrides/tun", "/overrides/dns_query_log"].map(|field| (field, Value::Null)));
-    invalid.extend(FIELDS.into_iter().filter(|field| *field != "/overrides/tun/dns_mode").map(|field| (field, Value::Null)));
+    invalid.extend(FIELDS.into_iter().filter(|field| !NULLABLE.contains(field)).map(|field| (field, Value::Null)));
     invalid.extend(FIELDS.map(|field| (field, value!({ "x": 1 }))));
     invalid.extend(
         [
@@ -233,17 +236,15 @@ async fn lists_are_replaced_whole() {
 }
 
 #[tokio::test]
-async fn a_dns_mode_of_null_is_not_an_absent_one() {
-    let (fixture, port) = writable().await;
-    let mode = || fixture.feeds.gui.lock().unwrap().settings.overrides.tun.dns_mode;
-    for (value, expected) in [("disabled", DnsMode::Disabled), ("native", DnsMode::Native), ("hijack", DnsMode::Hijack)] {
-        accepted(port, value!({ "overrides": { "tun": { "dns_mode": value } } }), true).await;
-        assert_eq!(mode(), Some(expected));
-        accepted(port, value!({ "overrides": { "tun": { "exclude_apns": value != "native" } } }), true).await;
-        assert_eq!(mode(), Some(expected));
-        accepted(port, value!({ "overrides": { "tun": { "dns_mode": null } } }), true).await;
-        assert_eq!(mode(), None);
-        accepted(port, value!({ "overrides": { "tun": { "dns_mode": null } } }), false).await;
+async fn null_removes_an_override_and_an_absent_field_keeps_it() {
+    let (_fixture, port) = writable().await;
+    accepted(port, edited(), true).await;
+    let mut expected = api(port, "/settings").await.1;
+    for field in NULLABLE {
+        accepted(port, only(field, &Value::Null), true).await;
+        *expected.pointer_mut(field).unwrap() = Value::Null;
+        assert_eq!(api(port, "/settings").await.1, expected, "{field}");
+        accepted(port, only(field, &Value::Null), false).await;
     }
 }
 

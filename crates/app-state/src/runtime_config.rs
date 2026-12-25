@@ -60,7 +60,7 @@ mod tests {
     fn keys_the_rewrite_keeps_or_overwrites_with_the_same_value_are_no_change() {
         let profile = r#"{
             "inbounds": [{"type": "tun", "interface_name": "utun9", "tag": "tun-in", "stack": "system", "mtu": 9000}],
-            "services": [{"type": "api", "secret": "s3cret", "tag": "own", "listen_port": 9090, "listen": "127.0.0.1", "cors": true}]
+            "services": [{"type": "api", "secret": "s3cret", "tag": "own", "listen_port": 9090, "listen": "127.0.0.1", "cors": true, "dashboard": true}]
         }"#;
         let patch = patch(profile, &runtime_with(profile, true)).unwrap();
         let services: Vec<&str> = patch.lines().skip_while(|l| !l.contains(r#""services""#)).take_while(|l| !matches!(&l[1..], "  ]," | "  ]")).collect();

@@ -28,16 +28,30 @@ impl Overrides {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ApiOverrides {
     pub port: u16,
     pub secret: String,
     pub allow_lan: bool,
     pub allow_origin: Vec<String>,
-    pub allow_private_network: bool,
-    pub web_dashboard: bool,
+    pub allow_private_network: Option<bool>,
+    pub web_dashboard: Option<bool>,
     pub web_dashboard_url: String,
+}
+
+impl Default for ApiOverrides {
+    fn default() -> Self {
+        Self {
+            port: 0,
+            secret: String::new(),
+            allow_lan: false,
+            allow_origin: Vec::new(),
+            allow_private_network: None,
+            web_dashboard: Some(true),
+            web_dashboard_url: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,7 +60,7 @@ pub struct TunOverrides {
     pub address: Vec<String>,
     pub route_exclude_address: Vec<String>,
     pub exclude_apns: bool,
-    pub strict_route: bool,
+    pub strict_route: Option<bool>,
     pub dns_mode: Option<DnsMode>,
 }
 
@@ -56,7 +70,7 @@ impl Default for TunOverrides {
             address: DEFAULT_TUN_ADDRESS.map(str::to_owned).to_vec(),
             route_exclude_address: Vec::new(),
             exclude_apns: false,
-            strict_route: true,
+            strict_route: Some(true),
             dns_mode: None,
         }
     }
@@ -138,11 +152,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strict_route_defaults_to_true_and_preserves_false() {
-        assert!(TunOverrides::default().strict_route);
-        assert!(serde_json::from_str::<TunOverrides>(r#"{}"#).unwrap().strict_route);
-        let tun = TunOverrides { strict_route: false, ..Default::default() };
-        assert_eq!(serde_json::from_str::<TunOverrides>(&serde_json::to_string(&tun).unwrap()).unwrap(), tun);
+    fn a_removed_default_stays_removed() {
+        let read = |text: &str| serde_json::from_str::<Overrides>(text).unwrap();
+        let defaults = read("{}");
+        assert_eq!((defaults.tun.strict_route, defaults.api.web_dashboard), (Some(true), Some(true)));
+        for removed in [None, Some(false)] {
+            let mut overrides = Overrides::default();
+            overrides.tun.strict_route = removed;
+            overrides.api.web_dashboard = removed;
+            assert_eq!(read(&serde_json::to_string(&overrides).unwrap()), overrides);
+        }
     }
 
     #[test]

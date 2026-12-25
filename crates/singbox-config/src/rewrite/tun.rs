@@ -2,7 +2,7 @@ use std::net::IpAddr;
 
 use serde_json::{Map, Value};
 
-use super::{Context, Report, Rewrite, TunChange, TunFacts, free_tag, list};
+use super::{Context, Object, Report, Rewrite, TunFacts, free_tag, list};
 use crate::{APNS_PREFIX, Config, DnsMode, Inbound, TunOverrides};
 
 const TUN_TAG: &str = "tun-in";
@@ -12,7 +12,7 @@ pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
     let first = config.inbounds.iter().position(|inbound| inbound.kind == "tun").filter(|_| ctx.tun);
     for (index, inbound) in config.inbounds.iter().enumerate() {
         if inbound.kind == "tun" && Some(index) != first {
-            report.rewrites.push(Rewrite::RemovedTun { inbound: index });
+            report.rewrites.push(Rewrite::removed(format!("/inbounds/{index}")));
         }
     }
     if !ctx.tun {
@@ -22,16 +22,16 @@ pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
 
     let kept = match first {
         Some(index) => {
-            let changes = set_fields(&mut config.inbounds[index].rest, tun);
-            report.rewrites.extend(changes.into_iter().map(|change| Rewrite::TunField { inbound: index, change }));
+            set_fields(Object { fields: &mut config.inbounds[index].rest, pointer: format!("/inbounds/{index}"), rewrites: &mut report.rewrites }, tun);
             index
         }
         None => {
             let tag = free_tag(TUN_TAG, |tag| config.inbounds.iter().any(|inbound| inbound.tag.as_deref() == Some(tag)));
+            let index = config.inbounds.len();
             let mut rest = Map::new();
-            set_fields(&mut rest, tun);
+            set_fields(Object { fields: &mut rest, pointer: format!("/inbounds/{index}"), rewrites: &mut report.rewrites }, tun);
             config.inbounds.push(Inbound { kind: "tun".into(), tag: Some(tag), set_system_proxy: None, rest });
-            config.inbounds.len() - 1
+            index
         }
     };
     let mut index = 0;
@@ -44,49 +44,38 @@ pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
     report.facts.tun = Some(facts(inbound));
 }
 
-fn set_fields(rest: &mut Map<String, Value>, tun: &TunOverrides) -> Vec<TunChange> {
-    let mut changes = Vec::new();
-    if rest.insert("auto_route".into(), true.into()).is_some_and(|was| was != true) {
-        changes.push(TunChange::EnabledAutoRoute);
-    }
+fn set_fields(mut inbound: Object, tun: &TunOverrides) {
+    inbound.set("auto_route", true);
     // On macOS, sing-tun requires an explicit TUN name to use the utunN form.
-    if rest.shift_remove("interface_name").is_some() {
-        changes.push(TunChange::RemovedInterfaceName);
+    inbound.remove("interface_name");
+    inbound.remove("dns_address");
+    inbound.set("address", tun.address.clone());
+    exclude(&mut inbound, tun);
+    if let Some(mode) = tun.dns_mode {
+        inbound.set("dns_mode", mode.as_str());
     }
-    if rest.shift_remove("dns_address").is_some() {
-        changes.push(TunChange::RemovedDnsAddress);
+    if let Some(strict) = tun.strict_route {
+        inbound.set("strict_route", strict);
     }
-    let was = list(rest.get("address"));
-    rest.insert("address".into(), tun.address.clone().into());
-    if !was.is_empty() && was != tun.address {
-        changes.push(TunChange::ReplacedAddress(tun.address.clone()));
-    }
-    let was = list(rest.get("route_exclude_address"));
+}
+
+fn exclude(inbound: &mut Object, tun: &TunOverrides) {
+    const KEY: &str = "route_exclude_address";
+    let was = list(inbound.fields.get(KEY));
     let peers = peer_addresses(&tun.address);
-    let mut exclude = keep_routed(&was, &peers);
-    if exclude != was {
-        changes.push(TunChange::ReplacedRouteExcludeAddress(exclude.clone()));
+    let mut excluded = keep_routed(&was, &peers);
+    if excluded != was {
+        if excluded.is_empty() { inbound.remove(KEY) } else { inbound.set(KEY, excluded.clone()) }
     }
     let added: Vec<String> = tun.route_exclude_address.iter().cloned().chain(tun.exclude_apns.then(|| APNS_PREFIX.to_owned())).collect();
     for prefix in keep_routed(&added, &peers) {
-        if !exclude.contains(&prefix) {
-            exclude.push(prefix);
+        if !excluded.contains(&prefix) {
+            excluded.push(prefix);
         }
     }
-    if exclude.is_empty() {
-        rest.shift_remove("route_exclude_address");
-    } else {
-        rest.insert("route_exclude_address".into(), exclude.into());
+    if !excluded.is_empty() {
+        inbound.fields.insert(KEY.into(), excluded.into());
     }
-    if let Some(mode) = tun.dns_mode
-        && rest.insert("dns_mode".into(), mode.as_str().into()).is_some_and(|was| was != mode.as_str())
-    {
-        changes.push(TunChange::ReplacedDnsMode(mode));
-    }
-    if rest.insert("strict_route".into(), tun.strict_route.into()).is_some_and(|was| was != tun.strict_route) {
-        changes.push(TunChange::ReplacedStrictRoute(tun.strict_route));
-    }
-    changes
 }
 
 fn facts(inbound: &Inbound) -> TunFacts {
@@ -171,7 +160,7 @@ mod tests {
             ])
         );
         assert_eq!(out["route"], json!({"rules": [{"inbound": ["tun-in"], "action": "hijack-dns"}]}));
-        assert_eq!(rewrites, [Rewrite::RemovedTun { inbound: 0 }, Rewrite::RemovedTun { inbound: 2 }]);
+        assert_eq!(rewrites, [Rewrite::removed("/inbounds/0"), Rewrite::removed("/inbounds/2")]);
         assert_eq!(rewrites.iter().map(ToString::to_string).collect::<Vec<_>>(), ["remove /inbounds/0", "remove /inbounds/2"]);
     }
 
@@ -196,10 +185,10 @@ mod tests {
         assert_eq!(
             output.report.rewrites,
             [
-                Rewrite::DisabledSetSystemProxy { inbound: 0 },
-                Rewrite::RemovedTun { inbound: 2 },
-                Rewrite::RemovedTun { inbound: 3 },
-                Rewrite::TunField { inbound: 1, change: TunChange::ReplacedAddress(DEFAULT_TUN_ADDRESS.map(str::to_owned).to_vec()) },
+                Rewrite::removed("/inbounds/0/set_system_proxy"),
+                Rewrite::removed("/inbounds/2"),
+                Rewrite::removed("/inbounds/3"),
+                Rewrite::replaced("/inbounds/1/address", json!(DEFAULT_TUN_ADDRESS)),
             ]
         );
         assert_eq!(output.report.rewrites[3].to_string(), r#"replace /inbounds/1/address ["172.19.0.1/30","fdfe:dcba:9876::1/126"]"#);
@@ -259,23 +248,20 @@ mod tests {
     }
 
     #[test]
-    fn strict_route_replaces_the_profiles_value_and_only_records_changes() {
-        for strict in [true, false] {
+    fn strict_route_goes_over_the_profiles_value_unless_it_is_removed() {
+        for strict in [None, Some(true), Some(false)] {
             let mut overrides = overrides();
             overrides.tun.strict_route = strict;
-            for previous in [None, Some(strict), Some(!strict)] {
+            for previous in [None, Some(true), Some(false)] {
                 let mut profile = json!({"inbounds": [{"type": "tun"}]});
                 if let Some(previous) = previous {
                     profile["inbounds"][0]["strict_route"] = previous.into();
                 }
                 let (out, rewrites) = rewrite_with(&profile.to_string(), &overrides);
-                assert_eq!(out["inbounds"][0]["strict_route"], strict);
-                if previous == Some(!strict) {
-                    assert_eq!(rewrites, [Rewrite::TunField { inbound: 0, change: TunChange::ReplacedStrictRoute(strict) }]);
-                    assert_eq!(rewrites[0].to_string(), format!("replace /inbounds/0/strict_route {strict}"));
-                } else {
-                    assert!(rewrites.is_empty());
-                }
+                let written = out["inbounds"][0].get("strict_route").map(|value| value.as_bool().unwrap());
+                assert_eq!(written, strict.or(previous));
+                let replaced = strict.filter(|_| previous.is_some() && previous != strict);
+                assert_eq!(rewrites, replaced.map(|strict| Rewrite::replaced("/inbounds/0/strict_route", strict)).into_iter().collect::<Vec<_>>());
             }
         }
     }
@@ -295,7 +281,7 @@ mod tests {
         let output = output(r#"{"inbounds": [{"type": "tun", "dns_address": ["1.1.1.1"]}]}"#, &overrides());
         let out: Value = serde_json::from_str(&output.config.to_json()).unwrap();
         assert_eq!(out["inbounds"][0].get("dns_address"), None);
-        assert_eq!(output.report.rewrites, [Rewrite::TunField { inbound: 0, change: TunChange::RemovedDnsAddress }]);
+        assert_eq!(output.report.rewrites, [Rewrite::removed("/inbounds/0/dns_address")]);
         assert_eq!(output.report.rewrites[0].to_string(), "remove /inbounds/0/dns_address");
         assert_eq!(output.report.facts.tun.unwrap().dns_address, ["172.19.0.2", "fdfe:dcba:9876::2"]);
     }
@@ -347,7 +333,7 @@ mod tests {
         let (out, rewrites) = rewrite_with(profile, &overrides);
         let kept = ["10.0.0.0/31", "10.0.0.3/32", "172.16.0.0/12"].map(str::to_owned).to_vec();
         assert_eq!(out["inbounds"][0]["route_exclude_address"], json!(kept));
-        assert_eq!(rewrites, [Rewrite::TunField { inbound: 0, change: TunChange::ReplacedRouteExcludeAddress(kept) }]);
+        assert_eq!(rewrites, [Rewrite::replaced("/inbounds/0/route_exclude_address", kept)]);
 
         let (out, _) = rewrite_with(r#"{"inbounds": [{"type": "tun", "route_exclude_address": "10.0.0.2/32"}]}"#, &overrides);
         assert_eq!(out["inbounds"][0].get("route_exclude_address"), None);

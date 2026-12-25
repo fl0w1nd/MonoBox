@@ -377,7 +377,7 @@ mod tests {
             json!({ "api": { "allow_lan": true } }),
             json!({ "api": { "allow_origin": ["*"] } }),
             json!({ "api": { "allow_private_network": true } }),
-            json!({ "api": { "web_dashboard": true } }),
+            json!({ "api": { "web_dashboard": null } }),
             json!({ "api": { "web_dashboard_url": "https://example.com/ui.zip" } }),
             json!({ "tun": { "address": ["10.0.0.1/30"] } }),
             json!({ "tun": { "route_exclude_address": ["10.0.0.0/8"] } }),

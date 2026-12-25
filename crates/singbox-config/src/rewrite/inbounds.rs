@@ -8,7 +8,7 @@ const SYSTEM_PROXY_TAG: &str = "system-proxy";
 pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
     for (index, inbound) in config.inbounds.iter_mut().enumerate().filter(|(_, inbound)| inbound.kind != "tun") {
         if inbound.set_system_proxy.take() == Some(true) {
-            report.rewrites.push(Rewrite::DisabledSetSystemProxy { inbound: index });
+            report.rewrites.push(Rewrite::removed(format!("/inbounds/{index}/set_system_proxy")));
         }
     }
     let inbound = system_proxy_inbound(&config.inbounds, ctx.overrides);
@@ -46,7 +46,7 @@ mod tests {
                 {"type": "mixed", "tag": "system-proxy", "listen": "127.0.0.1", "listen_port": 7890}
             ])
         );
-        assert_eq!(rewrites, [Rewrite::DisabledSetSystemProxy { inbound: 0 }]);
+        assert_eq!(rewrites, [Rewrite::removed("/inbounds/0/set_system_proxy")]);
         assert_eq!(rewrites[0].to_string(), "remove /inbounds/0/set_system_proxy");
     }
 

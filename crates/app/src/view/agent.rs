@@ -200,8 +200,7 @@ impl Render for AgentView {
         let (url, key) = (m.agent_url(shown), m.settings.agent.key.clone());
         let view = cx.entity();
         let address = address_field(
-            Ids { field: "agent-address", picker: "agent-address-picker", copy: "agent-copy-address" },
-            "服务地址",
+            Ids { name: "服务地址", field: "agent-address", picker: "agent-address-picker", copy: "agent-copy-address" },
             &addresses,
             self.address.as_deref(),
             drawer::content_width(window) - CONTROL_HEIGHT - FIELD_GAP,

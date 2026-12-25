@@ -319,10 +319,9 @@ fn verdict(result: Result<(), Error>) -> Result<Verdict, Failure> {
 struct ApiSettings {
     port: u16,
     allow_lan: bool,
-    /// Empty allows every origin.
     allow_origin: Vec<String>,
-    allow_private_network: bool,
-    web_dashboard: bool,
+    allow_private_network: Option<bool>,
+    web_dashboard: Option<bool>,
     web_dashboard_url: String,
 }
 
@@ -332,7 +331,7 @@ struct TunSettings {
     /// Added to the exclusions of the profile.
     route_exclude_address: Vec<String>,
     exclude_apns: bool,
-    strict_route: bool,
+    strict_route: Option<bool>,
     #[schema(schema_with = spec::dns_mode)]
     dns_mode: Option<DnsMode>,
 }
@@ -388,7 +387,7 @@ impl From<&Settings> for SettingsDetails {
     }
 }
 
-#[utoipa::path(get, path = "/settings", summary = "Switches, auto run and overrides", responses((status = 200, body = SettingsDetails)))]
+#[utoipa::path(get, path = "/settings", summary = "Switches, auto run and overrides", description = "An override that is null, an empty list or an empty text is not set: the value of the profile applies.", responses((status = 200, body = SettingsDetails)))]
 pub(super) async fn settings(State(api): State<Api>) -> Result<Json<SettingsDetails>, Failure> {
     library(&api.sources, |library| Json(library.settings.into())).await
 }

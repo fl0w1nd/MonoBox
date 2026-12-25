@@ -320,7 +320,7 @@ async fn settings_are_the_effective_ones_without_credentials() {
             "system_proxy": false, "tun": true, "auto_run": false,
             "overrides": {
                 "proxy_port": 7890, "allow_lan": false,
-                "api": { "port": 9191, "allow_lan": false, "allow_origin": [], "allow_private_network": false, "web_dashboard": false, "web_dashboard_url": "" },
+                "api": { "port": 9191, "allow_lan": false, "allow_origin": [], "allow_private_network": null, "web_dashboard": true, "web_dashboard_url": "" },
                 "tun": { "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"], "route_exclude_address": [], "exclude_apns": false, "strict_route": true, "dns_mode": null },
                 "dns_query_log": {
                     "enabled": true, "memory_only": true, "memory_size": 1000, "retention_hours": 24, "max_size_mib": 64, "flush_interval_seconds": 30,

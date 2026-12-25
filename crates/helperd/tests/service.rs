@@ -137,7 +137,7 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
         proxy_port: preferred.into(),
         api_port: api_port.into(),
         api_secret: "secret-asked-for".into(),
-        api_web_dashboard: true,
+        api_web_dashboard: Some(true),
         api_web_dashboard_url: "https://dashboard.example/download.zip".into(),
         ..Default::default()
     };
@@ -158,7 +158,7 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     assert!(api.web_dashboard);
     let running = status.overrides.as_ref().unwrap();
     assert_eq!((running.api_port, running.api_secret.as_str()), (0, ""));
-    assert!(running.api_web_dashboard);
+    assert_eq!(running.api_web_dashboard, Some(true));
     assert_eq!(running.api_web_dashboard_url, overrides.api_web_dashboard_url);
     let version = core_client::version(api.port as u16, &api.secret, Duration::from_secs(1)).await.unwrap();
     assert_eq!(version.version, status.core_version);

@@ -7,10 +7,11 @@ helperd 不直接运行用户的配置，而是运行由 `rewrite::apply`（`cra
 - 配置以 serde 结构体建模，只对需要改写的部分建字段，其余原样输出。解析接受注释，输出不含注释。配置引用的本地文件不读取，相对路径由核心相对于工作目录解析。
 - 各规则只改写自己负责的部分，按固定顺序各执行一次。
 - 改写不移动保留或覆盖的键。
+- 覆写分为固定项与可添加项。可添加项未添加时不改写，沿用配置的值，配置也没有时由核心取默认值。
 
 | 对象 | 规则 |
 |---|---|
-| `api` 服务 | 第一个 `api` 服务的监听地址、端口、secret 与访问控制写入 GUI 的覆写值，删除 `tls`；没有时追加一个。Web 面板开关开启时启用该服务的 `dashboard`，保留其余字段，设置的下载地址非空时覆盖 `download_url`；开关关闭时保留 `dashboard` 原样。运行中的面板启用状态随 [`Status.api`](lifecycle.md#状态) 发布 |
+| `api` 服务 | 第一个 `api` 服务的监听地址、端口与 secret 写入 GUI 的覆写值，删除 `tls`；没有时追加一个。访问控制与 `dashboard` 是可添加项：Web 面板的开关决定 `dashboard` 是否启用并保留其余字段，下载地址只在面板启用时写入。运行中的面板启用状态随 [`Status.api`](lifecycle.md#状态) 发布 |
 | 系统代理入站 | 追加一个 `mixed` 入站，监听 `127.0.0.1`（允许局域网时 `0.0.0.0`）与覆写的端口；系统代理指向它 |
 | 其余入站 | 删除 `set_system_proxy` |
 | tun 入站 | 见[tun 入站](#tun-入站) |
@@ -22,7 +23,7 @@ helperd 不直接运行用户的配置，而是运行由 `rewrite::apply`（`cra
 由虚拟网卡开关和 GUI 的 tun 覆写决定，不由配置决定。
 
 - 开关为关：删除全部 tun 入站。
-- 开关为开：保留第一个 tun 入站（没有则追加），删除其余。`auto_route` 固定为 true；`address`、`strict_route` 取自覆写；`dns_mode` 只在覆写设置时写入，否则沿用配置的值（没有则由核心取默认值）；覆写的排除网段（排除 APNs 时另加 `17.0.0.0/8`）追加到配置原有的 `route_exclude_address` 之后，已在其中的不再追加；合并后的列表再挖去核心应答 DNS 的 tun 地址，否则发往它的查询不经过 tun，规则集排除的地址不在此列；删除 `interface_name`、`dns_address`，由核心选取与推导。未指定默认出站接口时开启 `route.auto_detect_interface`，避免出站流量回到 tun。
+- 开关为开：保留第一个 tun 入站（没有则追加），删除其余。`auto_route` 固定为 true；`address` 取自覆写；其余字段是可添加项；覆写的排除网段（排除 APNs 时另加 `17.0.0.0/8`）追加到配置原有的 `route_exclude_address` 之后，已在其中的不再追加；合并后的列表再挖去核心应答 DNS 的 tun 地址，否则发往它的查询不经过 tun，规则集排除的地址不在此列；删除 `interface_name`、`dns_address`，由核心选取与推导。未指定默认出站接口时开启 `route.auto_detect_interface`，避免出站流量回到 tun。
 
 运行事实（`Status.tun`）报告实际的 tun 地址、DNS 模式与 DNS 地址；被删除的 tun 入站见[改写记录](#改写记录)。DNS 地址为 tun 地址各协议族的下一个地址，与核心取值相同；核心只在这些地址上应答 DNS，macOS 的系统 DNS 指向它们（[system-proxy.md](system-proxy.md#系统-dns)）。需要 DNS 而推导不出地址时，启动失败。
 

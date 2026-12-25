@@ -11,7 +11,7 @@ pub(super) fn apply(config: &mut Config, ctx: &Context, report: &mut Report) {
         return;
     }
     if route.auto_detect_interface.replace(true) == Some(false) {
-        report.rewrites.push(Rewrite::EnabledAutoDetectInterface);
+        report.rewrites.push(Rewrite::replaced("/route/auto_detect_interface", true));
     }
 }
 
@@ -26,7 +26,7 @@ mod tests {
     fn tun_on_detects_the_default_interface() {
         let (out, rewrites) = rewrite_with(r#"{"route": {"final": "proxy", "auto_detect_interface": false}}"#, &overrides());
         assert_eq!(out["route"], json!({"final": "proxy", "auto_detect_interface": true}));
-        assert_eq!(rewrites, [Rewrite::EnabledAutoDetectInterface]);
+        assert_eq!(rewrites, [Rewrite::replaced("/route/auto_detect_interface", true)]);
         assert_eq!(rewrites[0].to_string(), "replace /route/auto_detect_interface true");
 
         let (out, rewrites) = rewrite_with("{}", &overrides());
@@ -46,7 +46,7 @@ mod tests {
     fn an_empty_default_interface_is_unset() {
         let (out, rewrites) = rewrite_with(r#"{"route": {"default_interface": "", "auto_detect_interface": false}}"#, &overrides());
         assert_eq!(out["route"], json!({"default_interface": "", "auto_detect_interface": true}));
-        assert_eq!(rewrites, [Rewrite::EnabledAutoDetectInterface]);
+        assert_eq!(rewrites, [Rewrite::replaced("/route/auto_detect_interface", true)]);
     }
 
     #[test]

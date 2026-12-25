@@ -307,7 +307,7 @@ fn running_status() -> helper::Status {
         api: Some(helper::ApiEndpoint { port: API_PORT, secret: "gallery-secret".into(), web_dashboard: true }),
         core_version: "1.14.0-alpha.21-reF1nd-extended.7".into(),
         pid: 4242,
-        overrides: Some(helper::Overrides { proxy_port: 7890, api_port: API_PORT, api_secret: "gallery-secret".into(), api_web_dashboard: true, tun: Some(helper::TunOverrides::default()), ..Default::default() }),
+        overrides: Some(helper::Overrides { proxy_port: 7890, api_port: API_PORT, api_secret: "gallery-secret".into(), api_web_dashboard: Some(true), tun: Some(helper::TunOverrides::default()), ..Default::default() }),
         tun: Some(helper::TunStatus { address: vec!["172.19.0.1/30".into(), "fdfe:dcba:9876::1/126".into()], ..Default::default() }),
         spawn_time_ms: NOW - 3 * DAY,
         ..Default::default()

@@ -60,18 +60,15 @@ struct ApiEdit {
     #[serde(default, deserialize_with = "present")]
     #[schema(nullable = false)]
     allow_lan: Option<bool>,
-    /// Not empty and without commas. An empty list allows every origin.
+    /// Not empty and without commas.
     #[serde(default, deserialize_with = "origins")]
     #[schema(nullable = false)]
     allow_origin: Option<Vec<String>>,
-    #[serde(default, deserialize_with = "present")]
-    #[schema(nullable = false)]
-    allow_private_network: Option<bool>,
-    /// False leaves the dashboard of the profile as it is.
-    #[serde(default, deserialize_with = "present")]
-    #[schema(nullable = false)]
-    web_dashboard: Option<bool>,
-    /// http or https. Empty is the default.
+    #[serde(default, deserialize_with = "nullable")]
+    allow_private_network: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "nullable")]
+    web_dashboard: Option<Option<bool>>,
+    /// http or https.
     #[serde(default, deserialize_with = "web_dashboard_url")]
     #[schema(nullable = false)]
     web_dashboard_url: Option<String>,
@@ -94,9 +91,8 @@ struct TunEdit {
     #[schema(nullable = false)]
     exclude_apns: Option<bool>,
     /// Only has an effect on Windows.
-    #[serde(default, deserialize_with = "present")]
-    #[schema(nullable = false)]
-    strict_route: Option<bool>,
+    #[serde(default, deserialize_with = "nullable")]
+    strict_route: Option<Option<bool>>,
     #[serde(default, deserialize_with = "dns_mode")]
     #[schema(schema_with = spec::dns_mode, required = false)]
     dns_mode: Option<Option<DnsMode>>,
@@ -125,6 +121,10 @@ struct DnsQueryLogEdit {
     #[serde(default, deserialize_with = "flush_interval_seconds")]
     #[schema(schema_with = spec::flush_interval_seconds, required = false)]
     flush_interval_seconds: Option<u32>,
+}
+
+fn nullable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<T>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
 }
 
 fn trimmed<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
@@ -239,7 +239,7 @@ impl SettingsEdit {
     patch,
     path = "/settings",
     summary = "Change auto run and overrides",
-    description = "Only the given fields change, and lists are replaced as a whole. While the core is starting or running, overrides are locked, except allow_lan of the proxy once it runs, which restarts it.",
+    description = "Only the given fields change, and lists are replaced as a whole. Null, an empty list or an empty text removes an override and leaves the value to the profile. While the core is starting or running, overrides are locked, except allow_lan of the proxy once it runs, which restarts it.",
     operation_id = "edit_settings",
     request_body = SettingsEdit,
     responses((status = 200, body = Applied))
