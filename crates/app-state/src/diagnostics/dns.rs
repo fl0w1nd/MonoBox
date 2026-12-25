@@ -179,7 +179,7 @@ async fn ask_both(server: &Server, [ipv4, ipv6]: &[Message; 2]) -> Result<Found,
     let (ipv4, ipv6) = tokio::join!(server.ask(ipv4), server.ask(ipv6));
     let elapsed = started.elapsed();
     let [ipv4, ipv6] = match (ipv4, ipv6) {
-        (Err(error), Err(_)) => return Err(error),
+        (Err(a), Err(aaaa)) => return Err(if *a.kind() == ErrorKind::Timeout { aaaa } else { a }),
         replies => [replies.0, replies.1].map(|reply| reply.map_or(Reply { aliases: Vec::new(), records: Records::Unanswered }, |message| Reply::from(&message))),
     };
     let mut aliases = ipv4.aliases;
@@ -265,6 +265,10 @@ mod tests {
         Message::from_vec(query).unwrap().queries[0].query_type() == RecordType::A
     }
 
+    fn malformed_answer(query: &[u8]) -> Vec<u8> {
+        query[..2].to_vec()
+    }
+
     async fn serve(reply: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + 'static) -> SocketAddr {
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let address = socket.local_addr().unwrap();
@@ -329,16 +333,27 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_failure_with_a_reason_is_told_over_a_silence() {
+    async fn a_silent_server_is_named_in_the_timeout() {
         let silent = serve(|_| None).await;
-        let closed = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
         let error = ask(silent).await.unwrap_err();
         assert_eq!((error.kind(), error.detail()), (&ErrorKind::Timeout, Some(silent.to_string().as_str())));
+    }
+
+    #[tokio::test]
+    async fn a_failure_with_a_reason_is_told_over_a_silence() {
+        let broken = serve(|query| Some(malformed_answer(query))).await;
+        let silent = serve(|_| None).await;
         let mut servers = Vec::new();
-        for address in [closed, silent] {
+        for address in [broken, silent] {
             servers.extend(Server::chosen(nameserver::parse(&address.to_string()).unwrap(), 0).await.unwrap());
         }
-        assert_eq!(look_up(&servers, &queries()).await.unwrap_err().kind(), &ErrorKind::CannotConnect { host: closed.to_string() });
+        assert_eq!(look_up(&servers, &queries()).await.unwrap_err().kind(), &ErrorKind::CannotConnect { host: broken.to_string() });
+    }
+
+    #[tokio::test]
+    async fn a_silent_a_query_does_not_hide_an_aaaa_failure() {
+        let server = serve(|query| (!asks_for_ipv4(query)).then(|| malformed_answer(query))).await;
+        assert_eq!(ask(server).await.unwrap_err().kind(), &ErrorKind::CannotConnect { host: server.to_string() });
     }
 
     #[tokio::test]
