@@ -13,6 +13,7 @@ use gpui_kit::{
     relative,
 };
 
+use super::motion::ease_out;
 use super::widgets::{
     CHIP_RADIUS, CONTROL_RADIUS, TILE_RADIUS, action_button, bad_color, card, control_hover, fair_color, flag_text, good_color, hairline, halo_dot, accent_color, tabular, tint, tint_ink,
 };
@@ -358,10 +359,6 @@ fn disc(center: Point<Pixels>, radius: f32) -> Option<gpui_kit::Path> {
     path.arc_to(radii, px(0.), false, true, polar(center, radius, 0.));
     path.close();
     path.build().ok()
-}
-
-fn ease_out(t: f32) -> f32 {
-    1. - (1. - t).powi(3)
 }
 
 pub fn entering<E: Styled + IntoElement + 'static>(card: E, launch: Option<u64>, index: usize) -> AnyElement {

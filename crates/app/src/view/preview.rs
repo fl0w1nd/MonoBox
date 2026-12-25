@@ -7,7 +7,7 @@ use std::time::Duration;
 use app_state::format;
 use app_state::outline::{Entries, Field, Item, Location, Outline, Rule, Shown};
 use app_state::profiles::{DEFAULT_ID, ProfileId};
-use gpui_kit::base::motion::{MotionReveal, Spring, spring};
+use gpui_kit::base::motion::{MotionReveal, spring};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Icon, Theme, h_flex, v_flex};
 use gpui_kit::TestSupportExt as _;
@@ -19,7 +19,8 @@ use gpui_kit::{
 };
 
 use super::summary::{Tile, strip};
-use super::widgets::{Pressable, card, dot, flag_text, measure, name_color, accent_color, tabular, ui_spring};
+use super::widgets::{Pressable, card, dot, flag_text, measure, name_color, accent_color, tabular};
+use super::motion::{fold, fold_motion, ui_spring};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -27,10 +28,6 @@ const ROW_REFS: usize = 3;
 const ROW_VALUES: usize = 4;
 const TILE_MIN: f32 = 140.;
 const TEXT_INSET: f32 = 12. + 28. + 12.;
-
-fn fold_motion() -> Spring {
-    Spring::new(Duration::from_millis(240))
-}
 
 const PAGES: &[(&str, &[&str])] = &[
     ("outbound", &["outbounds", "endpoints", "providers"]),
@@ -834,7 +831,7 @@ impl PreviewView {
         let openable = !fields.is_empty();
         let open = openable && self.open.contains(&at);
         let id = SharedString::from(format!("{}.{}.{}.{}", self.profile.unwrap_or(DEFAULT_ID), at.section, at.list, at.index));
-        let progress = spring((id.clone(), "expand"), if open { 1_f32 } else { 0. }, fold_motion(), window, cx).clamp(0., 1.);
+        let progress = fold(id.clone().into(), open, window, cx);
         let expanded = progress > 0.001 || open;
         let flash = self.flash.as_ref().filter(|(l, _)| *l == at).map(|(_, n)| *n);
         let toggle = at.clone();

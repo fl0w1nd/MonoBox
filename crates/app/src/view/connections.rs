@@ -10,13 +10,13 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, HighlightStyle, StyledText, AppContext, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
+    AnimationExt, AnyElement, HighlightStyle, StyledText, AppContext, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollStrategy, SharedString, SpringAnimation,
     StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window, div, point, px, uniform_list,
 };
 
 use super::picker::{Picker, PickerItem};
-use super::widgets;
+use super::{motion, widgets};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -325,7 +325,7 @@ impl ConnectionsView {
                     .inset_0()
                     .bg(selection)
                     .child(widgets::edge_bar(widgets::accent_ink(theme)))
-                    .with_spring("selection", SpringAnimation::new(widgets::ui_spring()).to(if selected { 1.0_f32 } else { 0. }), |el, v| {
+                    .with_spring("selection", SpringAnimation::new(motion::ui_spring()).to(if selected { 1.0_f32 } else { 0. }), |el, v| {
                         el.opacity(v.clamp(0., 1.))
                     }),
             )
@@ -344,7 +344,7 @@ impl ConnectionsView {
             .child(div().w(px(CLOSE_WIDTH)).flex_shrink_0().children(close))
             .with_animation(
                 "enter",
-                Animation::new(Duration::from_millis(220)).with_easing(|t: f32| 1. - (1. - t).powi(3)),
+                motion::enter(),
                 move |el, t| if fresh { el.opacity(t) } else { el },
             )
             .into_any_element()
@@ -463,7 +463,7 @@ impl ConnectionsView {
             .child(widgets::measure(measured))
             .with_animation(
                 ElementId::Name(format!("details-{}", c.id).into()),
-                Animation::new(Duration::from_millis(180)).with_easing(|t: f32| 1. - (1. - t).powi(3)),
+                motion::enter(),
                 |el, t| el.opacity(t).top(px(4. * (1. - t))),
             )
             .into_any_element()
@@ -638,7 +638,7 @@ impl Render for ConnectionsView {
                 .child(self.details(&c, now, &theme, cx))
                 .with_spring(
                     "details-open",
-                    SpringAnimation::new(widgets::ui_spring()).to(if open { height } else { 0. }).from(0.).with_epsilon(0.5),
+                    SpringAnimation::new(motion::ui_spring()).to(if open { height } else { 0. }).from(0.).with_epsilon(0.5),
                     move |el, v| {
                         let v = v.clamp(0., height.max(0.));
                         el.h(px(v)).when(v <= 0.5, |el| el.invisible().border_t_0())

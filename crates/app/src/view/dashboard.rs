@@ -8,23 +8,24 @@ use app_state::profiles::{FileMetadata, Profile};
 use app_state::proxy_switch::SystemProxyStatus;
 use app_state::subscription::{Standing, SubscriptionInfo};
 use app_state::{format, process};
-use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Sizable, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, Font, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, TextRun, Window, div, px, relative,
+    AnimationExt, AnyElement, App, Context, Div, Entity, Font, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle,
+    SharedString, SpringAnimation, Stateful, StatefulInteractiveElement, Styled, TextRun, Window, div, px, relative,
 };
 
 use super::MainView;
 use super::application_icon::ApplicationIcon;
 use super::details::{self, Details};
+use super::motion::ui_spring;
 use super::picker::{Picker, PickerItem};
+use super::press::PressButton;
 use super::widgets::{
-    ALERT_HEIGHT, CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, HEADING_WEIGHT, ObservedDiv, Pressable, TILE_RADIUS, TabFocus, Segmented, TabStrip, TabStyle, TactileSwitch, accent_color, accent_ink, alert_fill, bad_color, bad_ink, card,
+    ALERT_HEIGHT, CARD_RADIUS, CHIP_RADIUS, CONTROL_RADIUS, HEADING_WEIGHT, ObservedDiv, Pressable, TILE_RADIUS, TabFocus, Segmented, TabStrip, TabStyle, TactileSwitch, accent_color, accent_ink, alert_fill, bad_color, bad_ink, blend, card,
     centered_top, control_hover, control_press, copy, copy_icon, count_badge, down_color, fair_color, flag_text, flagged, focus_ink, focus_ring, good_color, hairline, heading_ink, icon_ink,
     inset_background, layer, node_background, quiet_ink, quiet_button, raised_background, raised_shadow, rate_chart, secondary_ink, tab_key, tabular, tile, tint_ink, tooltip, up_color,
 };
@@ -147,7 +148,7 @@ pub fn controls(model: &Entity<Model>, m: &Model, running: bool, width: f32, foc
             .child(compact_card(tun_toggle(model, m), theme).flex_1())
             .into_any_element(),
         Some(modes) if width >= WIDE && modes.list.len() <= MODES_IN_ROW => row(CONTROL_HEIGHT, CONTROL_GAP)
-            .child(grow(mode_card(model, m.runtime.session, modes, false, focus, theme, cx), MODE_SHARE))
+            .child(grow(mode_card(model, m, modes, false, focus, theme, cx), MODE_SHARE))
             .child(grow(compact_card(proxy_toggle(model, m, true), theme), 1.))
             .child(grow(compact_card(tun_toggle(model, m), theme), 1.))
             .into_any_element(),
@@ -159,7 +160,7 @@ pub fn controls(model: &Entity<Model>, m: &Model, running: bool, width: f32, foc
                     .child(compact_card(proxy_toggle(model, m, true), theme).flex_1())
                     .child(compact_card(tun_toggle(model, m), theme).flex_1()),
             )
-            .child(div().flex_shrink_0().h(px(WRAPPED_MODE_HEIGHT)).child(mode_card(model, m.runtime.session, modes, true, focus, theme, cx)))
+            .child(div().flex_shrink_0().h(px(WRAPPED_MODE_HEIGHT)).child(mode_card(model, m, modes, true, focus, theme, cx)))
             .into_any_element(),
     })
 }
@@ -342,15 +343,17 @@ fn mode_icon(mode: &str) -> Icon {
     }
 }
 
-fn mode_card(model: &Entity<Model>, session: Option<SessionId>, modes: &Modes, wrapped: bool, focus: &TabFocus, theme: &Theme, cx: &App) -> Stateful<Div> {
+fn mode_card(model: &Entity<Model>, m: &Model, modes: &Modes, wrapped: bool, focus: &TabFocus, theme: &Theme, cx: &App) -> Stateful<Div> {
     let count = modes.list.len();
-    let focus = focus.handles(count, modes.list.iter().position(|m| *m == modes.current).unwrap_or(0), cx);
+    let (session, shown) = (m.runtime.session, m.picks.mode(modes));
+    let focus = focus.handles(count, modes.list.iter().position(|mode| mode == shown).unwrap_or(0), cx);
     let ring = theme.ring;
     let fill = node_background(theme);
     let (hover, press) = (layer(fill, control_hover(theme)), layer(fill, control_press(theme)));
     let (ink, quiet) = (secondary_ink(theme), icon_ink(theme));
     let buttons = modes.list.iter().enumerate().map(|(i, mode)| {
-        let current = *mode == modes.current;
+        let current = mode == shown;
+        let selection = SpringAnimation::new(ui_spring()).to(if current { 1_f32 } else { 0. });
         let (model, value) = (model.clone(), mode.clone());
         let (key_model, list, keys) = (model.clone(), modes.list.clone(), focus.clone());
         h_flex()
@@ -381,19 +384,23 @@ fn mode_card(model: &Entity<Model>, session: Option<SessionId>, modes: &Modes, w
             .text_size(px(13.))
             .map(|el| {
                 if current {
-                    el.bg(accent_color()).text_color(gpui_kit::white()).font_weight(FontWeight::SEMIBOLD)
+                    el.font_weight(FontWeight::SEMIBOLD)
                 } else {
-                    el.bg(fill)
-                        .text_color(ink)
-                        .font_weight(FontWeight::MEDIUM)
+                    el.font_weight(FontWeight::MEDIUM)
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover))
                         .active(move |s| s.bg(press))
                         .on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_mode(session, &value, cx)))
                 }
             })
-            .child(div().flex_shrink_0().text_color(if current { gpui_kit::white() } else { quiet }).child(mode_icon(mode).size(px(14.))))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .child(mode_icon(mode).size(px(14.)))
+                    .with_spring("mode-icon", selection.clone(), move |el, v| el.text_color(blend(quiet, gpui_kit::white(), v))),
+            )
             .child(div().min_w_0().truncate().child(mode.clone()))
+            .with_spring(("mode-fill", i), selection, move |el, v| el.bg(blend(fill, accent_color(), v)).text_color(blend(ink, gpui_kit::white(), v)))
     });
     card(theme)
         .id("mode-card")
@@ -497,7 +504,7 @@ pub(super) fn standing_ink(standing: Standing, theme: &Theme) -> Option<Hsla> {
     }
 }
 
-fn open_profile_drawer(model: &Entity<Model>, picked: Option<&SharedString>, cx: &Context<MainView>) -> Button {
+fn open_profile_drawer(model: &Entity<Model>, picked: Option<&SharedString>, cx: &Context<MainView>) -> PressButton {
     let (model, picked) = (model.clone(), picked.cloned());
     quiet_button("open-profile-drawer", cx)
         .accessibility_label("配置详情")
@@ -507,7 +514,7 @@ fn open_profile_drawer(model: &Entity<Model>, picked: Option<&SharedString>, cx:
         .on_click(move |_, window, cx| super::profile_drawer::open(model.clone(), picked.clone(), window, cx))
 }
 
-fn open_groups(model: &Entity<Model>, session: Option<SessionId>, cx: &Context<MainView>) -> Button {
+fn open_groups(model: &Entity<Model>, session: Option<SessionId>, cx: &Context<MainView>) -> PressButton {
     let model = model.clone();
     quiet_button("open-proxies", cx)
         .accessibility_label("打开策略组")

@@ -1,20 +1,20 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::time::Duration;
 
 use app_state::format;
 use app_state::profiles::{DEFAULT_ID, Profile, ProfileId, ReorderPosition};
 use app_state::remote::{self, UsageLine, UsageOrigin};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Theme, h_flex, v_flex};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, AppContext, BoxShadow, Context, Div, Entity, ExternalPaths, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
+    AnimationExt, AnyElement, App, AppContext, BoxShadow, Context, Div, Entity, ExternalPaths, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, Render, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use super::dashboard::{standing_ink, standing_tone};
+use super::motion::{Caret, Fold};
 use super::preview::{PreviewView, problem, unreadable};
 use super::profile_dialogs::{confirm_remove, open_content, open_edit, open_new};
 use super::runtime_dialog::runtime_config_button;
@@ -210,7 +210,7 @@ fn current(model: &Entity<Model>, m: &Model, profile: &Profile, preview_view: &E
                 .children(usage)
                 .children(body)
                 .child(measure(preview_view.read(cx).measures().1))
-                .with_animation(SharedString::from(format!("current-profile-{id}")), Animation::new(Duration::from_millis(150)), |el, t| el.opacity(t)),
+                .with_animation(SharedString::from(format!("current-profile-{id}")), super::motion::enter(), |el, t| el.opacity(t)),
         )
         .when(open, |el| el.child(preview_view.clone()))
         .into_any_element()
@@ -272,12 +272,10 @@ impl RenderOnce for Usage {
         let list = v_flex().id("current-usage").role(Role::List).aria_label("流量");
         let body = if !folds {
             list.gap_0p5().children(self.lines.iter().enumerate().map(|(i, line)| usage_row(i, line, true, now, theme)))
-        } else if open {
+        } else {
             let mut lines: Vec<&UsageLine> = self.lines.iter().collect();
             lines.sort_by_key(|line| line.subscription.is_ok());
             list.mt_1().grid().grid_cols(2).gap_x_8().children(lines.into_iter().enumerate().map(|(i, line)| usage_row(i, line, false, now, theme)))
-        } else {
-            list
         };
         v_flex()
             .px_5()
@@ -286,7 +284,7 @@ impl RenderOnce for Usage {
                 *open = !*open;
                 cx.notify();
             }))))
-            .when(!folds || open, |el| el.child(body))
+            .child(if folds { Fold::new("usage-fold", open, body).into_any_element() } else { body.into_any_element() })
     }
 }
 
@@ -315,7 +313,7 @@ fn usage_summary(lines: &[UsageLine], open: bool, theme: &Theme) -> ObservedDiv 
         .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).child(total))
         .children(failed.map(|text| div().flex_shrink_0().text_color(theme.danger).child(text)))
         .child(div().flex_1())
-        .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(if open { AppIcon::CaretUp } else { AppIcon::CaretDown }).size(px(12.))))
+        .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Caret::down("caret", open, px(12.))))
 }
 
 fn usage_row(i: usize, line: &UsageLine, wide: bool, now: i64, theme: &Theme) -> Stateful<Div> {
@@ -627,7 +625,7 @@ fn menu(model: &Entity<Model>, profile: &Profile, at: &'static str, moves: Optio
         .accessibility_label("更多")
         .icon(Icon::new(AppIcon::DotsThree))
         .tooltip("更多")
-        .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, cx| {
+        .menu(gpui_kit::Anchor::TopRight, move |menu, _, cx| {
             let deleting_running = model.read(cx).in_use(id);
             let action = |label: &'static str, icon: Icon, f: MenuAction| {
                 let model = model.clone();

@@ -88,8 +88,9 @@ fn list(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, events: &[Eve
         .child(div().flex_1().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child("事件"));
     let now = format::now_ms();
     let rows = events.iter().enumerate().map(|(index, event)| row(model, popover, index, event, now, cx));
-    v_flex()
+    let surface = v_flex()
         .id("events-surface")
+        .relative()
         .role(Role::List)
         .aria_label("事件")
         .w(px(WIDTH))
@@ -99,13 +100,12 @@ fn list(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, events: &[Eve
         .rounded(px(super::widgets::POPOVER_RADIUS))
         .bg(theme.popover)
         .text_color(theme.popover_foreground)
-        .shadow(super::widgets::popover_shadow(theme))
         .child(header)
         .when(events.is_empty(), |el| {
             el.child(div().px_3().py_6().flex().justify_center().text_sm().text_color(theme.muted_foreground).child("无事件"))
         })
-        .children(rows)
-        .into_any_element()
+        .children(rows);
+    super::motion::pop_in(surface, "events-enter", 1., Some(super::widgets::hairline(theme))).into_any_element()
 }
 
 fn row(model: &Entity<Model>, popover: &WeakEntity<PopoverState>, index: usize, event: &Event, now: i64, cx: &App) -> impl IntoElement {

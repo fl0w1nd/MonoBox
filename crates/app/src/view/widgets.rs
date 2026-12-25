@@ -18,28 +18,30 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnimationExt, AnyElement, AnyView, App, AvailableSpace, Background, Bounds, BoxShadow, ClickEvent, ClipboardItem, Div, Element, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Global, GlobalElementId, Hsla,
     InspectorElementId, InteractiveElement,
-    IntoElement, LayoutId, ParentElement, Pixels, Point, RenderOnce, Role, ScrollHandle, ShapedLine, SharedString, SpringAnimation, SpringConfig, Stateful,
+    IntoElement, LayoutId, ParentElement, Pixels, Point, RenderOnce, Role, ScrollHandle, ShapedLine, SharedString, SpringAnimation, Stateful,
     StatefulInteractiveElement, Style, Styled, StyledText, TextAlign, TextRun, TextStyle, Window, canvas, div, img, hsla, linear_color_stop, linear_gradient, point, px, size,
 };
 
+use super::motion::ui_spring;
+use super::press::PressButton;
 use crate::assets::{AppIcon, FLAG_SPACE, Flag, flag_image, space_flags, split_flag};
 
 pub type ObservedDiv = ObservedElement<Stateful<Div>>;
 
-pub fn ui_spring() -> SpringConfig {
-    let frequency = std::f32::consts::TAU / 0.32;
-    SpringConfig::new(frequency * frequency, 2. * 0.86 * frequency, 1.)
+fn press_wash(theme: &Theme) -> Hsla {
+    if theme.is_dark() { gpui_kit::white().opacity(0.07) } else { gpui_kit::black().opacity(0.06) }
 }
 
-pub fn quiet_button(id: impl Into<ElementId>, cx: &App) -> Button {
-    let theme = gpui_kit::component::ActiveTheme::theme(cx);
-    Button::new(id)
+pub fn quiet_button(id: impl Into<ElementId>, cx: &App) -> PressButton {
+    let (id, theme) = (id.into(), gpui_kit::component::ActiveTheme::theme(cx));
+    let button = Button::new(id.clone())
         .small()
         .rounded(px(CONTROL_RADIUS))
         .custom(ButtonCustomVariant::new(cx)
             .foreground(theme.muted_foreground)
             .hover(control_hover(theme))
-            .active(control_press(theme)))
+            .active(control_press(theme)));
+    PressButton::new(id, button, control_hover(theme), press_wash(theme))
 }
 
 pub fn windows_title_bar(window: &Window, cx: &App) -> impl IntoElement {
@@ -101,23 +103,23 @@ struct Fill {
     ink: Hsla,
 }
 
-fn control_button(id: impl Into<ElementId>) -> Button {
+fn control_button(id: ElementId) -> Button {
     Button::new(id).small().h(px(CONTROL_HEIGHT)).px_3().rounded(px(CONTROL_RADIUS))
 }
 
 // ButtonCustomVariant renders its rest color at 20% alpha, so the rest fill goes on the instance style.
-fn filled_button(id: impl Into<ElementId>, fill: Fill, cx: &App) -> Button {
+fn filled_button(id: ElementId, fill: Fill, cx: &App) -> Button {
     control_button(id)
         .custom(ButtonCustomVariant::new(cx).foreground(fill.ink).hover(fill.hover).active(fill.press))
         .bg(fill.rest)
 }
 
-pub fn action_button(id: impl Into<ElementId>, cx: &App) -> Button {
-    let theme = gpui_kit::component::ActiveTheme::theme(cx);
-    control_button(id).shadow(raised_shadow(theme))
+pub fn action_button(id: impl Into<ElementId>, cx: &App) -> PressButton {
+    let (id, theme) = (id.into(), gpui_kit::component::ActiveTheme::theme(cx));
+    PressButton::new(id.clone(), control_button(id).shadow(raised_shadow(theme)), raised_hover(theme), press_wash(theme))
 }
 
-pub fn compact_button(id: impl Into<ElementId>, cx: &App) -> Button {
+pub fn compact_button(id: impl Into<ElementId>, cx: &App) -> PressButton {
     action_button(id, cx).xsmall().h(px(26.)).px_2()
 }
 
@@ -187,7 +189,7 @@ pub fn copy_icon(key: &str, cx: &App) -> Icon {
     }
 }
 
-pub fn copy_button(key: impl Into<SharedString>, text: impl Into<SharedString>, cx: &App) -> Button {
+pub fn copy_button(key: impl Into<SharedString>, text: impl Into<SharedString>, cx: &App) -> PressButton {
     let (key, text) = (key.into(), text.into());
     quiet_button(key.clone(), cx).xsmall().icon(copy_icon(&key, cx)).on_click(move |_, _, cx| {
         cx.stop_propagation();
@@ -195,7 +197,7 @@ pub fn copy_button(key: impl Into<SharedString>, text: impl Into<SharedString>, 
     })
 }
 
-pub fn copy_action_button(key: &'static str, text: impl Into<SharedString>, cx: &App) -> Button {
+pub fn copy_action_button(key: &'static str, text: impl Into<SharedString>, cx: &App) -> PressButton {
     let text = text.into();
     action_button(key, cx).w(px(CONTROL_HEIGHT)).px_0().icon(copy_icon(key, cx)).on_click(move |_, _, cx| copy(key, text.to_string(), cx))
 }
@@ -204,7 +206,7 @@ pub trait RaisedButton {
     fn disabled_raised(self, disabled: bool) -> Self;
 }
 
-impl RaisedButton for Button {
+impl RaisedButton for PressButton {
     fn disabled_raised(self, disabled: bool) -> Self {
         use gpui_kit::component::Disableable;
         let button = self.disabled(disabled);
@@ -212,17 +214,21 @@ impl RaisedButton for Button {
     }
 }
 
-pub fn primary_button(id: impl Into<ElementId>) -> Button {
-    control_button(id).primary()
+pub fn primary_button(id: impl Into<ElementId>) -> PressButton {
+    let id = id.into();
+    PressButton::new(id.clone(), control_button(id).primary(), accent_hover(), gpui_kit::black().opacity(0.16))
 }
 
-pub fn danger_button(id: impl Into<ElementId>, cx: &App) -> Button {
-    let theme = gpui_kit::component::ActiveTheme::theme(cx);
-    if theme.is_dark() {
-        return control_button(id).danger().outline().px_2p5();
-    }
+pub fn danger_button(id: impl Into<ElementId>, cx: &App) -> PressButton {
+    let (id, theme) = (id.into(), gpui_kit::component::ActiveTheme::theme(cx));
     let red = bad_color();
-    filled_button(id, Fill { rest: red.opacity(0.09), hover: red.opacity(0.15), press: red.opacity(0.21), ink: tint_ink(red, theme) }, cx).px_2p5()
+    let (button, hover, wash) = if theme.is_dark() {
+        (control_button(id.clone()).danger().outline(), theme.danger_hover.opacity(0.2), red.opacity(0.18))
+    } else {
+        let hover = red.opacity(0.15);
+        (filled_button(id.clone(), Fill { rest: red.opacity(0.09), hover, press: red.opacity(0.21), ink: tint_ink(red, theme) }, cx), hover, red.opacity(0.09))
+    };
+    PressButton::new(id, button.px_2p5(), hover, wash)
 }
 
 // gpui-component applies Input::h() only to multiline inputs.
@@ -532,11 +538,20 @@ impl RenderOnce for TabStrip {
                         .whitespace_nowrap()
                         .map(|el| {
                             if current {
-                                el.bg(accent_color().opacity(0.12)).text_color(accent_ink(cx.theme())).font_weight(FontWeight::SEMIBOLD)
+                                el.text_color(accent_ink(cx.theme())).font_weight(FontWeight::SEMIBOLD)
                             } else {
                                 el.text_color(muted).font_weight(FontWeight::MEDIUM).hover(move |s| s.bg(hover)).active(move |s| s.bg(press))
                             }
                         })
+                        .relative()
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded(px(CHIP_RADIUS))
+                                .bg(accent_color().opacity(0.12))
+                                .with_spring("tab-fill", SpringAnimation::new(ui_spring()).to(if current { 1_f32 } else { 0. }), |el, v| el.opacity(v.clamp(0., 1.))),
+                        )
                         .child(text),
                     TabStyle::Text => v_flex()
                         .id(index)
@@ -555,7 +570,13 @@ impl RenderOnce for TabStrip {
                             }
                         })
                         .child(text)
-                        .child(div().w(px(18.)).h(px(2.)).rounded_full().when(current, |el| el.bg(accent_color()))),
+                        .child(
+                            div().h(px(2.)).rounded_full().bg(accent_color()).with_spring(
+                                "tab-line",
+                                SpringAnimation::new(ui_spring()).to(if current { 1_f32 } else { 0. }),
+                                |el, v| el.w(px(18. * v.max(0.))).opacity(v.clamp(0., 1.)),
+                            ),
+                        ),
                 };
                 tab.test_support()
                     .role(Role::Tab)
@@ -1063,6 +1084,10 @@ pub fn layer(base: Hsla, top: Hsla) -> Hsla {
     }
     let mix = |t: f32, b: f32| (t * top.a + b * base.a * (1. - top.a)) / a;
     gpui_kit::Rgba { r: mix(top.r, base.r), g: mix(top.g, base.g), b: mix(top.b, base.b), a }.into()
+}
+
+pub fn blend(from: Hsla, to: Hsla, t: f32) -> Hsla {
+    layer(from, to.opacity(t.clamp(0., 1.)))
 }
 
 pub fn luminance(c: gpui_kit::Rgba) -> f32 {
@@ -1627,22 +1652,39 @@ pub fn master_row(row: ObservedDiv, picked: bool, height: f32, theme: &Theme) ->
     }
 }
 
-pub fn choice_tile<E: StatefulInteractiveElement + Styled + FluentBuilder>(tile: E, selected: bool, hoverable: bool, theme: &Theme) -> E {
+pub fn choice_tile<E: StatefulInteractiveElement + Styled + ParentElement + FluentBuilder>(tile: E, selected: bool, hoverable: bool, theme: &Theme) -> E {
     let (dark, accent, fill) = (theme.is_dark(), accent_color(), inset_background(theme));
-    let (bg, ring, shadow): (Hsla, Hsla, Vec<BoxShadow>) = match (selected, dark) {
-        (true, true) => (accent.opacity(0.14), accent.opacity(0.65), Vec::new()),
-        (true, false) => (gpui_kit::white(), accent, vec![BoxShadow::new(px(0.), px(2.), accent.opacity(0.12)).blur_radius(px(8.))]),
-        (false, _) => (fill, gpui_kit::transparent_black(), Vec::new()),
+    let (bg, ring, shadow): (Hsla, Hsla, Vec<BoxShadow>) = if dark {
+        (accent.opacity(0.14), accent.opacity(0.65), Vec::new())
+    } else {
+        (gpui_kit::white(), accent, vec![BoxShadow::new(px(0.), px(2.), accent.opacity(0.12)).blur_radius(px(8.))])
     };
+    let outside = px(-CHOICE_RING);
+    let picked = div()
+        .absolute()
+        .top(outside)
+        .right(outside)
+        .bottom(outside)
+        .left(outside)
+        .rounded(px(TILE_RADIUS))
+        .border(px(CHOICE_RING))
+        .border_color(ring)
+        .bg(bg)
+        .shadow(shadow)
+        .with_spring("choice", SpringAnimation::new(ui_spring()).to(if selected { 1_f32 } else { 0. }), |el, v| {
+            let v = v.clamp(0., 1.);
+            el.opacity(v).when(v <= 0.01, |el| el.invisible())
+        });
     let (hover, press) = if dark {
         (layer(fill, control_hover(theme)), layer(fill, control_press(theme)))
     } else {
         (layer(fill, gpui_kit::black().opacity(0.035)), layer(fill, gpui_kit::black().opacity(0.07)))
     };
-    tile.border(px(CHOICE_RING))
-        .border_color(ring)
-        .bg(bg)
-        .shadow(shadow)
+    tile.relative()
+        .border(px(CHOICE_RING))
+        .border_color(gpui_kit::transparent_black())
+        .bg(fill)
+        .child(picked)
         .when(hoverable, |el| el.hover(move |s| s.bg(hover)).active(move |s| s.bg(press)))
 }
 

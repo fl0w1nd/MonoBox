@@ -777,7 +777,7 @@ pub(super) fn note(text: impl Into<SharedString>, busy: bool, theme: &Theme) -> 
         .child(text.into())
 }
 
-fn section_button(id: impl Into<ElementId>, icon: AppIcon, label: &'static str, cx: &App) -> gpui_kit::component::button::Button {
+fn section_button(id: impl Into<ElementId>, icon: AppIcon, label: &'static str, cx: &App) -> super::press::PressButton {
     compact_button(id, cx).icon(Icon::new(icon)).label(label)
 }
 

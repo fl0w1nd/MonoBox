@@ -296,7 +296,7 @@ mod tests {
     }
 
     fn close(ui: &Ui, cx: &mut TestAppContext) {
-        ui.act(cx, |window, cx| window.close_sheet(cx));
+        ui.act(cx, drawer::close);
         ui.act(cx, |window, cx| window.render_frame(cx));
     }
 
@@ -403,7 +403,7 @@ mod tests {
         ui.fixture.model.update(cx, |m, cx| m.show_error("开启 Agent 服务", ErrorKind::PortInUse(18421), cx));
         click(&ui, "toast-close", cx);
         assert!(ui.fixture.model.read_with(cx, |m, _| m.message.is_none()));
-        assert!(ui.act(cx, |window, cx| window.has_active_sheet(cx)));
+        assert!(ui.act(cx, |_, cx| drawer::is_open(cx)));
     }
 
     #[gpui_kit::test]

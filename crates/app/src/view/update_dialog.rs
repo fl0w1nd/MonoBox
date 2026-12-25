@@ -5,7 +5,6 @@ use app_state::format;
 use app_state::updater::install::Method;
 use app_state::Error;
 use app_state::updater::{Channel, Manifest, Version};
-use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::TextView;
@@ -16,6 +15,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div, img, px, relative,
 };
 
+use super::press::PressButton;
 use super::widgets::RaisedButton as _;
 use super::widgets::{
     CHIP_RADIUS, DIALOG_CHROME, TILE_RADIUS, action_button, centered_top, measure, node_background, primary_button, Recessed, accent_color,
@@ -67,7 +67,7 @@ pub fn open(model: Entity<Model>, check: bool, window: &mut Window, cx: &mut App
 fn content(model: &Entity<Model>, cx: &App) -> (AnyElement, AnyElement) {
     let m = model.read(cx);
     let theme = cx.theme();
-    let footer = |buttons: Vec<Button>| h_flex().w_full().justify_end().gap_2().children(buttons).into_any_element();
+    let footer = |buttons: Vec<PressButton>| h_flex().w_full().justify_end().gap_2().children(buttons).into_any_element();
     match m.app_update.shown() {
         Shown::Release(manifest) => (release(m, manifest, cx), release_footer(model, m, cx)),
         Shown::Checking => (checking(theme), footer(vec![close("update-close", "关闭", cx)])),
@@ -80,7 +80,7 @@ fn content(model: &Entity<Model>, cx: &App) -> (AnyElement, AnyElement) {
     }
 }
 
-fn close(id: &'static str, label: &'static str, cx: &App) -> Button {
+fn close(id: &'static str, label: &'static str, cx: &App) -> PressButton {
     action_button(id, cx).label(label).on_click(|_, window, cx| window.close_dialog(cx))
 }
 

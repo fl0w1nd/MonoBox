@@ -1,9 +1,7 @@
-use std::time::Duration;
-
 use app_state::updater::install::Method;
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::{
-    Animation, AnimationExt, App, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+    AnimationExt, App, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, div, img, px,
 };
 
@@ -84,7 +82,7 @@ pub fn banner(model: &Entity<Model>, m: &Model, cx: &App) -> Option<impl IntoEle
             .child(h_flex().gap_2().child(ignore).child(later).child(div().flex_1()).child(install))
             .with_animation(
                 ElementId::Name(SharedString::from(format!("update-banner-in-{version}"))),
-                Animation::new(Duration::from_millis(180)).with_easing(|t: f32| 1. - (1. - t).powi(3)),
+                super::motion::enter(),
                 |banner, delta| banner.bottom(px(NOTICE_INSET - 8. * (1. - delta))).opacity(delta),
             ),
     )

@@ -8,7 +8,7 @@ use app_state::profiles::ProfileId;
 use app_state::profiles::backup::{Backup, Contents, Outcome, ProfileChoice, Selection};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogEntrance;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Theme, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
@@ -16,10 +16,10 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use super::motion::{Caret, Fold};
 use super::tools::group;
 use super::widgets::{ALERT_HEIGHT, CONTROL_RADIUS, DIALOG_CHROME, Segmented, action_button, centered_top, hairline, measure, primary_button, quiet_ink};
 use super::widgets::{Pressable as _, RaisedButton as _};
-use crate::assets::AppIcon;
 use crate::model::Model;
 
 const WIDTH: f32 = 480.;
@@ -260,7 +260,7 @@ impl RestoreBackup {
                 this.expanded = !this.expanded;
                 cx.notify();
             }))
-            .child(Icon::new(if self.expanded { AppIcon::CaretDown } else { AppIcon::CaretRight }).size(px(12.)).text_color(quiet_ink(theme)))
+            .child(div().text_color(quiet_ink(theme)).child(Caret::right("caret", self.expanded, px(12.))))
             .child(div().flex_1().text_size(px(13.)).child("选择配置"))
             .child(div().text_xs().text_color(quiet_ink(theme)).child(format!("{picked}/{total}")));
         let all = Checkbox::new("restore-all")
@@ -276,17 +276,14 @@ impl RestoreBackup {
             }));
             row(pick, if profile.remote { "远程" } else { "本地" }, theme).h(px(PROFILE_HEIGHT))
         });
-        v_flex().border_t_1().border_color(hairline(theme)).child(header).when(self.expanded, |el| {
-            el.child(
-                v_flex()
+        let list = v_flex()
                     .id("restore-list")
                     .max_h(px(LIST_HEIGHT))
                     .overflow_y_scroll()
                     .pb_1()
                     .child(row(all, "", theme).h(px(PROFILE_HEIGHT)).flex_shrink_0())
-                    .children(profiles.map(|profile| profile.flex_shrink_0())),
-            )
-        })
+                    .children(profiles.map(|profile| profile.flex_shrink_0()));
+        v_flex().border_t_1().border_color(hairline(theme)).child(header).child(Fold::new("restore-fold", self.expanded, list))
     }
 
     fn effects(&self, cx: &App) -> Vec<String> {

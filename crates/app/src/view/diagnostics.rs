@@ -15,6 +15,7 @@ use gpui_kit::{
 
 use super::Followed;
 use super::drawer;
+use super::motion::{Caret, Fold};
 use super::tools::{RUN_BUTTON_WIDTH, group};
 use super::widgets::{ALERT_HEIGHT, CONTROL_RADIUS, action_button, centered_top, copy, copy_button, copy_icon, dot, flag_text, grade_color, grade_ink, hairline, node_background, primary_button, quiet_ink, tabular, text_width, tooltip, untested_color};
 use super::widgets::{Pressable as _, RaisedButton as _};
@@ -205,11 +206,10 @@ impl DiagnosticsView {
             .pressable_row(theme)
             .cursor_pointer()
             .on_click(toggle)
-            .child(Icon::new(if open { AppIcon::CaretDown } else { AppIcon::CaretRight }).size(px(12.)).text_color(quiet_ink(theme)))
+            .child(div().text_color(quiet_ink(theme)).child(Caret::right("caret", open, px(12.))))
             .child(div().flex_1().min_w_0().text_size(px(13.)).child(section.title))
             .when(open && ready, |el| el.child(copy_button(format!("copy-section-{file}"), section.text.clone(), cx).tooltip("复制").accessibility_label(format!("复制 {}", section.title))));
-        v_flex().child(header).when(open, |el| {
-            el.child(
+        let text =
                 div()
                     .id(SharedString::from(format!("diagnostics-text-{file}")))
                     .mx(px(10.))
@@ -224,9 +224,8 @@ impl DiagnosticsView {
                     .text_size(px(11.))
                     .line_height(px(17.))
                     .whitespace_nowrap()
-                    .child(if ready { section.text.clone().into_any_element() } else { Spinner::new().color(theme.muted_foreground).with_size(px(13.)).into_any_element() }),
-            )
-        })
+                    .child(if ready { section.text.clone().into_any_element() } else { Spinner::new().color(theme.muted_foreground).with_size(px(13.)).into_any_element() });
+        v_flex().child(header).child(Fold::new(SharedString::from(format!("diagnostics-fold-{file}")), open, text))
     }
 }
 
@@ -437,7 +436,7 @@ mod tests {
         click(&ui, "diagnostics-run", cx);
         let checking = |cx: &mut TestAppContext| view.read_with(cx, |view, _| view.diagnosis().checking);
         assert!(checking(cx));
-        ui.act(cx, |window, cx| window.close_sheet(cx));
+        ui.act(cx, drawer::close);
         assert_eq!(open(&ui, cx), view);
         assert!(checking(cx));
         assert_eq!(view.read_with(cx, |view, _| view.expanded.clone()), ["routes"]);

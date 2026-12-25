@@ -336,7 +336,6 @@ impl Render for PingView {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::component::WindowExt;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{Focusable, TestAppContext, point};
 
@@ -415,11 +414,11 @@ mod tests {
         assert_eq!(resolver(cx), Resolver::System);
         report(&ui, state(CoreState::Running), core(1), cx);
         assert_eq!(resolver(cx), Resolver::System);
-        ui.act(cx, |window, cx| window.close_sheet(cx));
+        ui.act(cx, drawer::close);
         open(&ui, "open-dns-lookup", cx);
         assert_eq!(resolver(cx), Resolver::Core);
         report(&ui, state(CoreState::Running), Snapshot { capabilities: Default::default(), ..core(2) }, cx);
-        ui.act(cx, |window, cx| window.close_sheet(cx));
+        ui.act(cx, drawer::close);
         open(&ui, "open-dns-lookup", cx);
         assert_eq!(resolver(cx), Resolver::System);
     }
@@ -516,7 +515,7 @@ mod tests {
             assert!(!focused(cx), "{y}");
         }
         ui.press("escape", cx);
-        assert!(!ui.act(cx, |window, cx| window.has_active_sheet(cx)));
+        assert!(!ui.act(cx, |_, cx| drawer::is_open(cx)));
     }
 
     #[gpui_kit::test]
@@ -527,7 +526,7 @@ mod tests {
         let running = |cx: &mut TestAppContext| view.read_with(cx, |view, _| view.ping.as_ref().is_some_and(|live| live.get().running));
         ui.act(cx, |window, cx| window.click("ping-run", cx));
         assert!(running(cx));
-        ui.act(cx, |window, cx| window.close_sheet(cx));
+        ui.act(cx, drawer::close);
         assert!(running(cx));
         open(&ui, "open-ping", cx);
         ui.act(cx, |window, cx| window.click("ping-run", cx));

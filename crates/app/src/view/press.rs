@@ -1,12 +1,18 @@
 use std::time::Duration;
 
 use gpui_kit::base::{A11yDisabledExt, Spring, spring};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::PopupMenu;
+use gpui_kit::component::{Disableable, Icon, Selectable, Sizable, Size};
 use gpui_kit::{
-    AnyElement, App, Element, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce,
-    StatefulInteractiveElement, Window,
+    Anchor, AnyElement, App, BoxShadow, ClickEvent, Context, Element, ElementId, Hsla, InteractiveElement, Interactivity, IntoElement, MouseButton, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, px,
 };
 
+use super::menu::Menu;
 use super::widgets::ObservedDiv;
+
+const WASH_REACH: f32 = 400.;
 
 #[derive(Default)]
 struct Press {
@@ -107,5 +113,123 @@ impl RenderOnce for Surface {
             });
         }
         base.child((self.face)(depth, lift)).a11y_disabled(false)
+    }
+}
+
+#[derive(IntoElement)]
+pub struct PressButton {
+    button: Button,
+    id: ElementId,
+    hover: Hsla,
+    wash: Hsla,
+    idle: [bool; 2],
+}
+
+impl PressButton {
+    pub fn new(id: ElementId, button: Button, hover: Hsla, wash: Hsla) -> Self {
+        Self { button, id, hover, wash, idle: [false; 2] }
+    }
+
+    fn map_button(mut self, change: impl FnOnce(Button) -> Button) -> Self {
+        self.button = change(self.button);
+        self
+    }
+
+    pub fn label(self, label: impl Into<SharedString>) -> Self {
+        self.map_button(|button| button.label(label))
+    }
+
+    pub fn icon(self, icon: impl Into<Icon>) -> Self {
+        self.map_button(|button| button.icon(icon.into()))
+    }
+
+    pub fn tooltip(self, text: impl Into<SharedString>) -> Self {
+        self.map_button(|button| button.tooltip(text))
+    }
+
+    pub fn accessibility_label(self, label: impl Into<SharedString>) -> Self {
+        self.map_button(|button| button.accessibility_label(label))
+    }
+
+    pub fn toggled(self, toggled: bool) -> Self {
+        self.map_button(|button| button.toggled(toggled))
+    }
+
+    pub fn on_click(self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.map_button(|button| button.on_click(handler))
+    }
+
+    pub fn menu(self, anchor: Anchor, build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static) -> Menu {
+        Menu::new(self.id.clone(), self, anchor, build)
+    }
+
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.idle[0] = loading;
+        self.map_button(|button| button.loading(loading))
+    }
+}
+
+impl Disableable for PressButton {
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.idle[1] = disabled;
+        self.map_button(|button| button.disabled(disabled))
+    }
+}
+
+impl Selectable for PressButton {
+    fn selected(self, selected: bool) -> Self {
+        self.map_button(|button| button.selected(selected))
+    }
+
+    fn is_selected(&self) -> bool {
+        self.button.is_selected()
+    }
+
+    fn open(self, open: bool) -> Self {
+        self.map_button(|button| button.open(open))
+    }
+
+    fn is_open(&self) -> bool {
+        self.button.is_open()
+    }
+}
+
+impl Sizable for PressButton {
+    fn with_size(self, size: impl Into<Size>) -> Self {
+        self.map_button(|button| button.with_size(size))
+    }
+}
+
+impl Styled for PressButton {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.button.style()
+    }
+}
+
+impl ParentElement for PressButton {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.button.extend(elements);
+    }
+}
+
+impl InteractiveElement for PressButton {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.button.interactivity()
+    }
+}
+
+impl RenderOnce for PressButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self { button, id, hover, wash, idle } = self;
+        let (mut button, depth) = feedback(button, id, !idle.contains(&true), window, cx);
+        if !button.is_selected() && !button.is_open() {
+            button = button.active(|style| style.bg(hover));
+        }
+        if depth > 0. {
+            let mut shadows = button.style().box_shadow.clone().unwrap_or_default();
+            shadows.push(BoxShadow::new(px(0.), px(0.), wash.opacity(depth)).spread_radius(px(WASH_REACH)).inset());
+            button = button.shadow(shadows);
+        }
+        button
     }
 }

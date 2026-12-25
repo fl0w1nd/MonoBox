@@ -9,7 +9,7 @@ use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState};
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::time_field::TimePrecision;
 use gpui_kit::component::{ActiveTheme, Icon, Selectable, Sizable, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::TestSupportExt as _;
@@ -384,7 +384,7 @@ impl DnsView {
 
     pub fn close_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.details.take().is_some_and(|shown| shown.in_drawer) {
-            window.close_sheet(cx);
+            drawer::close(window, cx);
         }
         cx.notify();
     }
@@ -848,7 +848,7 @@ impl DnsView {
             .icon(Icon::new(AppIcon::DotsThree))
             .accessibility_label("更多")
             .tooltip("更多")
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            .menu(Anchor::TopRight, move |menu, _, _| {
                 let (model, main) = (model.clone(), main.clone());
                 menu.min_w(px(180.))
                     .item(PopupMenuItem::new("清除 DNS 缓存").icon(Icon::new(AppIcon::Refresh)).disabled(!running).on_click(move |_, _, cx| {
@@ -1290,10 +1290,10 @@ mod tests {
         cx.simulate_window_resize(dns.0.window, gpui_kit::size(px(920.), px(640.)));
         dns.draw(cx);
         dns.click("dns-row-99", cx);
-        assert!(dns.0.act(cx, |window, cx| window.has_active_sheet(cx)));
+        assert!(dns.0.act(cx, |_, cx| drawer::is_open(cx)));
         assert!(dns.view(cx).read_with(cx, |view, _| view.details.as_ref().is_some_and(|shown| shown.in_drawer) && !view.split));
         dns.0.run_core(session(2), cx);
-        assert!(!dns.0.act(cx, |window, cx| window.has_active_sheet(cx)));
+        assert!(!dns.0.act(cx, |_, cx| drawer::is_open(cx)));
     }
 
     #[gpui_kit::test]

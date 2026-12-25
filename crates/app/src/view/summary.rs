@@ -9,7 +9,8 @@ use gpui_kit::{
 
 use super::preview::{PreviewView, grey_color};
 use crate::assets::AppIcon;
-use super::widgets::{Pressable, accent_color, icon_ink, metric, tabular, ui_spring};
+use super::widgets::{Pressable, accent_color, icon_ink, metric, tabular};
+use super::motion::ui_spring;
 
 const TILE_MIN: f32 = 112.;
 const TILE_MARGIN: f32 = 8.;

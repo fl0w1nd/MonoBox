@@ -25,6 +25,8 @@ pub(crate) mod fonts;
 mod logs;
 mod network;
 mod overview;
+mod menu;
+mod motion;
 mod probes;
 pub(crate) mod profile_dialogs;
 mod profile_drawer;
@@ -245,7 +247,7 @@ struct Entry {
 }
 
 fn toast_progress(id: SharedString, present: bool, window: &mut Window, cx: &mut gpui_kit::App) -> Option<f32> {
-    let duration = Duration::from_millis(if present { 180 } else { 120 });
+    let duration = if present { motion::ENTER } else { motion::EXIT };
     let sample = Presence::new(id, present).transition(Transition::new(duration)).sample(window, cx);
     sample.should_render().then_some(sample.progress)
 }
@@ -277,6 +279,7 @@ pub struct MainView {
     nav_focus: widgets::TabFocus,
     mode_focus: widgets::TabFocus,
     profile_rows: profiles::RowFocus,
+    drawer: Entity<drawer::Drawer>,
     _samples: Task<()>,
     _startup: Task<()>,
     _connections: Task<()>,
@@ -364,6 +367,7 @@ impl MainView {
             groups_scroll: ScrollHandle::new(), provider: None, lan_address: None,
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             blank_focus: cx.focus_handle(), page_focus: cx.focus_handle(), nav_focus: Default::default(), mode_focus: Default::default(), profile_rows: Default::default(),
+            drawer: drawer::Drawer::install(window, cx),
             _samples: samples, _connections: table_changes, _startup: startup_changes,
         }
     }
@@ -739,7 +743,7 @@ impl MainView {
                         .child(
                             div().absolute().inset_0().rounded(px(widgets::CONTROL_RADIUS))
                                 .bg(widgets::sidebar_selection(theme))
-                                .with_spring("selection", SpringAnimation::new(widgets::ui_spring()).to(if active { 1.0_f32 } else { 0. }),
+                                .with_spring("selection", SpringAnimation::new(motion::ui_spring()).to(if active { 1.0_f32 } else { 0. }),
                                     |el, value| el.opacity(value.clamp(0., 1.))),
                         )
                         .when(!active, |el| el.hover(|s| s.bg(hover)))
@@ -1058,7 +1062,7 @@ impl Render for MainView {
             .child(self.page_header(page, m, cx))
             .child(div().flex_1().min_h_0().when(matches!(page, Page::Connections | Page::Dns | Page::Logs | Page::Proxies | Page::Tailscale), |el| el.pb(px(PAGE_PADDING))).child(content));
 
-        h_flex()
+        let main = h_flex()
             .id("main")
             .track_focus(&self.blank_focus)
             .role(Role::Application)
@@ -1084,6 +1088,7 @@ impl Render for MainView {
                     .children(toasts),
             )
             .children(update_banner::banner(&self.model, m, cx))
-            .when(cfg!(windows), |el| el.child(widgets::windows_title_bar(window, cx)))
+            .when(cfg!(windows), |el| el.child(widgets::windows_title_bar(window, cx)));
+        div().size_full().child(main).child(self.drawer.clone())
     }
 }

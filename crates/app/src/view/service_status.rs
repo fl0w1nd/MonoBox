@@ -1,7 +1,6 @@
 use app_state::dashboard::{ServiceGrid, service_grid};
 use app_state::service_status::{Service, Status};
-use gpui_kit::component::button::Button;
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -13,6 +12,7 @@ use isocountry::CountryCode;
 
 use super::drawer::{self, PADDING_X};
 use super::dashboard;
+use super::press::PressButton;
 use super::widgets::{
     Pressable, TILE_RADIUS, TactileSwitch, accent_color, bad_color, control_press, fair_color, good_color,
     icon_ink, icon_well, quiet_button, tabular, text_width, tile, tint, tint_ink,
@@ -87,7 +87,7 @@ fn readout(m: &Model, service: Service, theme: &Theme) -> (String, Hsla, Option<
     }
 }
 
-fn check_all(id: &'static str, model: &Entity<Model>, m: &Model, targets: Vec<Service>, labeled: bool, cx: &App) -> Button {
+fn check_all(id: &'static str, model: &Entity<Model>, m: &Model, targets: Vec<Service>, labeled: bool, cx: &App) -> PressButton {
     let loading = targets.iter().any(|&service| m.checking_service(service));
     let model = model.clone();
     quiet_button(id, cx)
@@ -318,7 +318,7 @@ fn manage_row(model: &Entity<Model>, order: &[Service], index: usize, toggle: To
     let menu = quiet_button(("service-reorder", service as usize), cx)
         .icon(AppIcon::DotsThree)
         .accessibility_label(format!("调整 {} 顺序", service.name()))
-        .dropdown_menu(move |menu, _, _| {
+        .menu(gpui_kit::Anchor::TopLeft, move |menu, _, _| {
             [("上移", AppIcon::ArrowUp, up, false), ("下移", AppIcon::ArrowDown, down, true)]
                 .into_iter().fold(menu, |menu, (label, icon, anchor, after)| {
                     let model = menu_model.clone();

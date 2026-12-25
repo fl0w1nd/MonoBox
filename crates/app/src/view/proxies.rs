@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 use app_state::core::groups::{self, ALL_GROUPS_TEST, DelayReadout, GroupOrder};
@@ -7,8 +8,8 @@ use app_state::core::{Group, Item, SessionId, Snapshot};
 use app_state::format;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, WindowExt, h_flex, v_flex};
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::ScrollBounce;
 use gpui_kit::prelude::FluentBuilder;
@@ -38,6 +39,12 @@ const SEARCH_WIDTH: f32 = 220.;
 const CARD_MIN_WIDTH: f32 = 172.;
 const CARD_GAP: f32 = 10.;
 const NODE_HEIGHT: f32 = 59.;
+const ROW_STEP: f32 = NODE_HEIGHT + CARD_GAP;
+const BODY_TOP: f32 = 14.;
+const BODY_BOTTOM: f32 = 16.;
+const SECTION_GAP: f32 = 16.;
+const SECTION_TITLE: f32 = 16.;
+const SECTION_TITLE_GAP: f32 = 8.;
 const NODE_PADDING_X: f32 = 13.;
 const FLAG: f32 = 14.;
 
@@ -284,6 +291,7 @@ impl ProxiesView {
 
     fn detail(&self, runtime: &Snapshot, g: &Group, grid_width: f32, theme: &Theme, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let muted = theme.muted_foreground;
+        let picked = self.model.read(cx).picks.node(g);
         let query = self.search.read(cx).value();
         let filtering = !query.trim().is_empty();
         let (policies, nodes) = groups::partition_items(runtime, g, &query, self.order);
@@ -339,11 +347,14 @@ impl ProxiesView {
 
         let columns = columns_for(grid_width);
         let all: Vec<&Item> = policies.iter().chain(&nodes).copied().collect();
+        let (focus, tab_stop) = self.node_focus.borrow_mut().handles(&all, picked, window, cx);
         let grid = Grid {
             model: &self.model,
             runtime,
             group: g,
-            focus: self.node_focus.borrow_mut().handles(&all, &g.selected, window, cx),
+            picked,
+            focus,
+            tab_stop,
             sections: [policies.len(), nodes.len()].into_iter().filter(|len| *len > 0).collect(),
             columns: usize::from(columns),
             tile_width: tile_width(grid_width, columns),
@@ -352,27 +363,31 @@ impl ProxiesView {
             theme,
         };
         let first_node = policies.len();
-        let section = |id: &'static str, title: &'static str, label: SharedString, first: usize, items: Vec<&Item>| {
+        let heading = SECTION_TITLE + SECTION_TITLE_GAP;
+        let policies_top = BODY_TOP + heading;
+        let policies_height = grid_height(policies.len(), usize::from(columns));
+        let nodes_top = if policies.is_empty() { policies_top } else { policies_top + policies_height + SECTION_GAP + heading };
+        let content = nodes_top + grid_height(nodes.len(), usize::from(columns)) + BODY_BOTTOM;
+        let shown = shown_range(&self.detail_scroll, content, window);
+        let section = |id: &'static str, title: &'static str, label: SharedString, first: usize, top: f32, items: Vec<&Item>| {
             v_flex()
-                .gap(px(8.))
+                .gap(px(SECTION_TITLE_GAP))
                 .child(
                     div()
                         .text_size(px(11.5))
-                        .line_height(px(16.))
+                        .line_height(px(SECTION_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .font_features(tabular())
                         .text_color(muted)
                         .child(format!("{title} · {}", items.len())),
                 )
                 .child(
-                    div()
+                    v_flex()
                         .id(id)
                         .role(Role::RadioGroup)
                         .aria_label(label)
-                        .grid()
-                        .grid_cols(columns)
                         .gap(px(CARD_GAP))
-                        .children(items.into_iter().enumerate().map(|(ix, item)| node(&grid, SharedString::from(format!("{id}-{ix}")), first + ix, item))),
+                        .children(rows(&grid, id, first, &items, top, &shown)),
                 )
         };
 
@@ -381,14 +396,14 @@ impl ProxiesView {
             .flex_1()
             .min_h_0()
             .px(px(DETAIL_PADDING_X))
-            .pt(px(14.))
-            .pb(px(16.))
-            .gap_4()
+            .pt(px(BODY_TOP))
+            .pb(px(BODY_BOTTOM))
+            .gap(px(SECTION_GAP))
             .overflow_y_scroll()
             .track_scroll(&self.detail_scroll)
             .when(empty, |el| el.child(div().py_1().text_sm().text_color(muted).child("没有符合条件的节点")))
-            .when(!policies.is_empty(), |el| el.child(section("group-policies", "内置策略", "内置策略".into(), 0, policies)))
-            .when(!nodes.is_empty(), |el| el.child(section("group-nodes", "节点", SharedString::from(g.tag.clone()), first_node, nodes)));
+            .when(!policies.is_empty(), |el| el.child(section("group-policies", "内置策略", "内置策略".into(), 0, policies_top, policies)))
+            .when(!nodes.is_empty(), |el| el.child(section("group-nodes", "节点", SharedString::from(g.tag.clone()), first_node, nodes_top, nodes)));
 
         v_flex().id("group-detail").flex_1().min_w_0().h_full().child(header).child(reveal_focus("group-detail-reveal", &self.detail_scroll, body))
     }
@@ -454,7 +469,7 @@ struct NodeFocus {
 }
 
 impl NodeFocus {
-    fn handles(&mut self, items: &[&Item], selected: &str, window: &Window, cx: &App) -> Rc<[FocusHandle]> {
+    fn handles(&mut self, items: &[&Item], selected: &str, window: &Window, cx: &App) -> (Rc<[FocusHandle]>, usize) {
         let mut previous = std::mem::take(&mut self.handles);
         let handles: Vec<FocusHandle> = items.iter().map(|item| previous.remove(&item.tag).unwrap_or_else(|| cx.focus_handle())).collect();
         self.handles.extend(items.iter().map(|item| item.tag.clone()).zip(handles.iter().cloned()));
@@ -463,7 +478,7 @@ impl NodeFocus {
         }
         let at = |tag: &str| items.iter().position(|item| item.tag == tag);
         let stop = self.current.as_deref().and_then(at).or_else(|| at(selected)).unwrap_or(0);
-        handles.into_iter().enumerate().map(|(i, h)| h.tab_stop(i == stop)).collect()
+        (handles.into_iter().enumerate().map(|(i, h)| h.tab_stop(i == stop)).collect(), stop)
     }
 }
 
@@ -496,7 +511,9 @@ struct Grid<'a> {
     model: &'a Entity<Model>,
     runtime: &'a Snapshot,
     group: &'a Group,
+    picked: &'a str,
     focus: Rc<[FocusHandle]>,
+    tab_stop: usize,
     sections: Rc<[usize]>,
     columns: usize,
     tile_width: f32,
@@ -505,9 +522,50 @@ struct Grid<'a> {
     theme: &'a Theme,
 }
 
+fn grid_height(count: usize, columns: usize) -> f32 {
+    (count.div_ceil(columns.max(1)) as f32 * ROW_STEP - CARD_GAP).max(0.)
+}
+
+fn shown_range(scroll: &ScrollHandle, content: f32, window: &Window) -> Range<f32> {
+    let laid_out = f32::from(scroll.bounds().size.height);
+    let height = if laid_out > 0. { laid_out } else { f32::from(window.viewport_size().height) };
+    let top = (-f32::from(scroll.offset().y)).clamp(0., (content - height).max(0.));
+    top - ROW_STEP..top + height + ROW_STEP
+}
+
+fn revealed(view: f32, height: f32, top: f32, bottom: f32) -> f32 {
+    view.max((bottom - height).max(0.)).min(top)
+}
+
+// Keyboard focus moves only to rendered nodes, so the rows the keys can reach are rendered wherever the grid is scrolled.
+fn within_keys(nodes: &Range<usize>, grid: &Grid) -> bool {
+    let near = grid.tab_stop.saturating_sub(grid.columns)..=grid.tab_stop + grid.columns;
+    nodes.contains(&0) || nodes.contains(&(grid.focus.len() - 1)) || (nodes.start <= *near.end() && nodes.end > *near.start())
+}
+
+fn rows(grid: &Grid, id: &'static str, first: usize, items: &[&Item], top: f32, shown: &Range<f32>) -> Vec<Div> {
+    items
+        .chunks(grid.columns)
+        .enumerate()
+        .map(|(row, chunk)| {
+            let start = row * grid.columns;
+            let y = top + row as f32 * ROW_STEP;
+            let nodes = first + start..first + start + chunk.len();
+            let line = div().flex_shrink_0().h(px(NODE_HEIGHT));
+            if (y + NODE_HEIGHT < shown.start || y > shown.end) && !within_keys(&nodes, grid) {
+                return line;
+            }
+            line.grid()
+                .grid_cols(grid.columns as u16)
+                .gap(px(CARD_GAP))
+                .children(chunk.iter().enumerate().map(|(ix, item)| node(grid, SharedString::from(format!("{id}-{}", start + ix)), nodes.start + ix, item)))
+        })
+        .collect()
+}
+
 fn node(grid: &Grid, id: impl Into<ElementId>, index: usize, item: &Item) -> impl IntoElement {
     let Grid { model, runtime, group: g, theme, window, .. } = grid;
-    let selected = item.tag == g.selected;
+    let selected = item.tag == grid.picked;
     let clickable = g.selectable && !selected;
     let readout = groups::item_readout(runtime, item);
     let untested = matches!(readout, DelayReadout::Untested);
@@ -668,11 +726,13 @@ impl Render for GroupDrawer {
         let m = self.model.read(cx);
         let groups = &m.runtime.groups;
         if m.runtime.session != self.session || groups.is_empty() {
-            window.defer(cx, |window, cx| window.close_sheet(cx));
+            window.defer(cx, super::drawer::close);
             return div().into_any_element();
         }
         let active_ix = self.tag.as_ref().and_then(|tag| groups.iter().position(|g| &g.tag == tag)).unwrap_or(0);
         let g = &groups[active_ix];
+        let picked = m.picks.node(g);
+        let columns = usize::from(columns_for(super::drawer::content_width(window)).max(2));
 
         let query = self.search.read(cx).value();
         let items = groups::filter_items(&m.runtime, g, &query, self.order);
@@ -683,11 +743,13 @@ impl Render for GroupDrawer {
             self.reveal = true;
         }
         if std::mem::take(&mut self.reveal) {
-            let selected_ix = items.iter().position(|item| item.tag == g.selected);
+            let selected_ix = items.iter().position(|item| item.tag == picked);
             cx.on_next_frame(window, move |this, _, cx| {
                 super::widgets::center_tab(&this.tabs, active_ix);
                 if let Some(ix) = selected_ix {
-                    this.scroll.scroll_to_item(ix);
+                    let top = (ix / columns) as f32 * ROW_STEP;
+                    let view = revealed(-f32::from(this.scroll.offset().y), f32::from(this.scroll.bounds().size.height), top, top + NODE_HEIGHT + super::drawer::PADDING_X);
+                    this.scroll.set_offset(point(px(0.), px(-view)));
                 }
                 cx.notify();
             });
@@ -717,7 +779,7 @@ impl Render for GroupDrawer {
                         .xsmall()
                         .icon(AppIcon::CaretDown)
                         .tooltip("全部策略组")
-                        .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
+                        .menu(gpui_kit::Anchor::TopRight, move |menu, _, _| {
                             tags.iter().enumerate().fold(menu.scrollable(true), |menu, (ix, tag)| {
                                 let (this, tag) = (this.clone(), tag.clone());
                                 menu.item(PopupMenuItem::new(tag.clone()).checked(ix == active_ix).on_click(move |_, _, cx| {
@@ -766,15 +828,17 @@ impl Render for GroupDrawer {
             )
             .child(h_flex().gap_2().child(div().flex_1().min_w_0().child(search_field(&self.search, cx).aria_label("搜索组内节点"))).child(sort));
 
-        let columns = columns_for(super::drawer::content_width(window)).max(2);
+        let (focus, tab_stop) = self.node_focus.handles(&items, picked, window, cx);
         let grid = Grid {
             model: &self.model,
             runtime: &m.runtime,
             group: g,
-            focus: self.node_focus.handles(&items, &g.selected, window, cx),
+            picked,
+            focus,
+            tab_stop,
             sections: Rc::new([items.len()]),
-            columns: usize::from(columns),
-            tile_width: tile_width(super::drawer::content_width(window), columns),
+            columns,
+            tile_width: tile_width(super::drawer::content_width(window), columns as u16),
             keyboard: window.last_input_was_keyboard(),
             window,
             theme,
@@ -788,7 +852,8 @@ impl Render for GroupDrawer {
                 .child("没有符合条件的节点")
                 .into_any_element()
         } else {
-            let nodes = div()
+            let shown = shown_range(&self.scroll, grid_height(items.len(), columns) + super::drawer::PADDING_X, window);
+            let nodes = v_flex()
                 .id("drawer-nodes")
                 .role(Role::RadioGroup)
                 .aria_label(SharedString::from(g.tag.clone()))
@@ -798,11 +863,8 @@ impl Render for GroupDrawer {
                 .pb(px(super::drawer::PADDING_X))
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
-                .grid()
-                .content_start()
-                .grid_cols(columns)
                 .gap(px(CARD_GAP))
-                .children(items.into_iter().enumerate().map(|(j, item)| node(&grid, SharedString::from(format!("drawer-node-{j}")), j, item)));
+                .children(rows(&grid, "drawer-node", 0, &items, 0., &shown));
             reveal_focus("drawer-nodes-reveal", &self.scroll, nodes).into_any_element()
         };
 
@@ -846,6 +908,88 @@ mod tests {
         assert_eq!([step("down", 2), step("down", 4), step("right", 1), step("left", 2)], [5, 6, 2, 1]);
     }
 
+    fn group_of(count: usize, selected: usize) -> Snapshot {
+        let item = |n: usize| Item { tag: format!("node-{n}"), kind: "socks".into(), delay: None };
+        let group = Group { tag: "group".into(), kind: "selector".into(), selectable: true, selected: format!("node-{selected}"), items: (0..count).map(item).collect() };
+        Snapshot { groups: vec![group], ..Default::default() }
+    }
+
+    fn rendered(ui: &Ui, prefix: &str, cx: &mut TestAppContext) -> Vec<usize> {
+        ui.act(cx, |window, cx| {
+            window.render_frame(cx);
+            (0..400).filter(|n| window.try_find(SharedString::from(format!("{prefix}-{n}"))).is_some()).collect()
+        })
+    }
+
+    #[gpui_kit::test]
+    async fn only_nodes_near_the_view_and_those_the_keys_reach_are_rendered(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        ui.run_core(group_of(400, 0), cx);
+        ui.show(Page::Proxies, cx);
+        let top = rendered(&ui, "group-nodes", cx);
+        assert!(top.contains(&0) && top.contains(&399) && top.len() < 100, "{top:?}");
+        let scroll = ui.view.read_with(cx, |view, cx| view.proxies.read(cx).detail_scroll.clone());
+        for part in [0.25, 0.5, 1.] {
+            let y = scroll.max_offset().y * part;
+            ui.act(cx, |window, _| {
+                scroll.set_offset(point(px(0.), -y));
+                window.refresh();
+            });
+            rendered(&ui, "group-nodes", cx);
+            ui.act(cx, |window, _| {
+                let (view, first) = (scroll.bounds(), window.find("group-nodes-0").bounds());
+                let columns = ((f32::from(view.size.width) - 2. * DETAIL_PADDING_X + CARD_GAP) / (f32::from(first.size.width) + CARD_GAP)).round() as usize;
+                for n in 0..400 {
+                    let row = BODY_TOP + SECTION_TITLE + SECTION_TITLE_GAP + (n / columns) as f32 * ROW_STEP - f32::from(y);
+                    if row + NODE_HEIGHT > 0. && row < f32::from(view.size.height) {
+                        let node = window.try_find(SharedString::from(format!("group-nodes-{n}")));
+                        assert!(node.is_some_and(|node| node.visible()), "{part}: {n}");
+                    }
+                }
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn the_drawer_renders_the_selected_node_and_those_near_the_view(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        ui.run_core(group_of(400, 250), cx);
+        let model = ui.fixture.model.clone();
+        ui.act(cx, |window, cx| open_drawer(model, None, None, window, cx));
+        let nodes = rendered(&ui, "drawer-node", cx);
+        assert!(nodes.contains(&250) && nodes.len() < 100, "{nodes:?}");
+    }
+
+    #[test]
+    fn a_hidden_row_is_scrolled_to_and_a_visible_one_is_left_where_it_is() {
+        assert_eq!(revealed(0., 500., 100., 160.), 0.);
+        assert_eq!(revealed(0., 500., 1000., 1060.), 560.);
+        assert_eq!(revealed(900., 500., 1000., 1060.), 900.);
+        assert_eq!(revealed(900., 500., 100., 160.), 100.);
+        assert_eq!(revealed(300., 500., 0., 60.), 0.);
+    }
+
+    #[gpui_kit::test]
+    async fn a_clicked_node_is_selected_at_once_and_goes_back_when_the_core_refuses(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        ui.run_core(group_of(8, 0), cx);
+        ui.show(Page::Proxies, cx);
+        let selected = |cx: &mut TestAppContext| {
+            ui.act(cx, |window, cx| {
+                window.render_frame(cx);
+                (0..8).filter(|n| window.find(SharedString::from(format!("group-nodes-{n}"))).selected() == Some(true)).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(selected(cx), [0]);
+        ui.fixture.model.update(cx, |m, cx| {
+            m.select_outbound(None, "group", "node-3", cx);
+        });
+        assert_eq!(selected(cx), [3]);
+        ui.fixture.poll(cx);
+        assert_eq!(selected(cx), [0]);
+        assert!(ui.fixture.model.read_with(cx, |m, _| m.message.is_some()));
+    }
+
     #[gpui_kit::test]
     async fn the_grid_is_one_tab_stop_and_arrows_only_move_the_focus(cx: &mut TestAppContext) {
         let ui = Ui::open(cx).await;
@@ -885,6 +1029,10 @@ mod tests {
         assert_eq!(focused(cx), None);
         ui.press("shift-tab", cx);
         assert_eq!(focused(cx).as_deref(), Some("node-36"));
+        ui.press("home", cx);
+        assert_eq!(focused(cx).as_deref(), Some("node-0"));
+        ui.press("end", cx);
+        assert_eq!(focused(cx).as_deref(), Some("node-39"));
         assert_eq!(ui.fixture.model.read_with(cx, |model, _| model.runtime.groups[0].selected.clone()), "node-38");
     }
 }

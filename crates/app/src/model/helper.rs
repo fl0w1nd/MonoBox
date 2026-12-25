@@ -301,8 +301,11 @@ impl Model {
     }
 
     pub fn select_outbound(&mut self, session: Option<SessionId>, group: &str, item: &str, cx: &mut Context<Self>) {
-        let call = self.core.select(session, group.to_owned(), item.to_owned());
-        self.report(format!("选择 {group} {item}"), call, cx);
+        let (group, item) = (group.to_owned(), item.to_owned());
+        let call = self.core.select(session, group.clone(), item.clone());
+        self.picks.pick_node(&group, &item);
+        let selected = self.reported(format!("选择 {group} {item}"), call, cx);
+        self.unless(selected, move |m| m.picks.drop_node(&group, &item), cx);
     }
 
     pub fn url_test(&mut self, session: Option<SessionId>, tag: &str, cx: &mut Context<Self>) {
@@ -326,8 +329,25 @@ impl Model {
     }
 
     pub fn set_mode(&mut self, session: Option<SessionId>, mode: &str, cx: &mut Context<Self>) {
-        let call = self.core.set_mode(session, mode.to_owned());
-        self.report("切换模式", call, cx);
+        let mode = mode.to_owned();
+        let call = self.core.set_mode(session, mode.clone());
+        self.picks.pick_mode(&mode);
+        let switched = self.reported("切换模式", call, cx);
+        self.unless(switched, move |m| m.picks.drop_mode(&mode), cx);
+    }
+
+    fn unless(&mut self, done: Task<bool>, revert: impl FnOnce(&mut Self) + 'static, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            if !done.await {
+                this.update(cx, |m, cx| {
+                    revert(m);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        cx.notify();
     }
 
     pub fn close_connection(&mut self, session: Option<SessionId>, id: &str, cx: &mut Context<Self>) {

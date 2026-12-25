@@ -6,7 +6,7 @@ use app_state::profiles::Profile;
 use app_state::subscription::SubscriptionInfo;
 use app_state::{format, remote};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Theme, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render, Role, ScrollHandle, SharedString,
@@ -67,7 +67,7 @@ impl Render for ProfileDrawer {
         let theme = cx.theme();
         let m = self.model.read(cx);
         let Some(profile) = m.card_profile() else {
-            window.defer(cx, |window, cx| window.close_sheet(cx));
+            window.defer(cx, super::drawer::close);
             return div().into_any_element();
         };
         let now = format::now_ms();

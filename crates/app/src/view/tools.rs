@@ -295,6 +295,10 @@ fn open(tools: &Entity<ToolsView>, tool: Tool, window: &mut Window, cx: &mut App
     }
     let view = cx.new(|cx| ToolDrawer::new(tools.clone(), tool, cx));
     drawer::open(tool.title(), view, window, cx);
+    if let Tool::Agent = tool {
+        let agent = tools.read(cx).agent.clone();
+        drawer::on_close(move |cx| agent.update(cx, |agent, cx| agent.save_draft(cx)), cx);
+    }
 }
 
 pub(super) fn open_dns_lookup(tools: &Entity<ToolsView>, window: &mut Window, cx: &mut App) {
@@ -744,7 +748,6 @@ fn stun_results(test: Option<&Stun>, theme: &Theme, cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::component::WindowExt;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{Focusable, TestAppContext};
 
@@ -782,7 +785,7 @@ mod tests {
             });
             ui.act(cx, |window, cx| {
                 window.render_frame(cx);
-                assert!(window.has_active_sheet(cx));
+                assert!(drawer::is_open(cx));
                 (window.try_find("quality-run").is_some(), window.try_find("stun-run").is_some())
             })
         };
@@ -791,11 +794,11 @@ mod tests {
         ui.press("secondary-a", cx);
         ui.input("stun.example.com:3478", cx);
         tools.update(cx, |tools, cx| tools.start_stun(cx));
-        ui.act(cx, |window, cx| window.close_sheet(cx));
-        assert!(!ui.act(cx, |window, cx| window.has_active_sheet(cx)));
+        ui.act(cx, drawer::close);
+        assert!(!ui.act(cx, |_, cx| drawer::is_open(cx)));
 
         assert_eq!(open("open-network-quality", cx), (true, false));
-        ui.act(cx, |window, cx| window.close_sheet(cx));
+        ui.act(cx, drawer::close);
         assert_eq!(open("open-stun", cx), (false, true));
         tools.read_with(cx, |tools, cx| {
             assert_eq!(tools.stun_server.read(cx).value(), "stun.example.com:3478");

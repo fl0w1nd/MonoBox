@@ -2,20 +2,20 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use app_state::Error;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::diff::{Diff, DiffChangeIndicator, DiffFile, DiffHunkSeparator, DiffState};
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::{App, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Task, Window, div, px};
 
+use super::press::PressButton;
 use super::widgets::{DIALOG_CHROME, TILE_RADIUS, action_button, centered_top, failure, flag_text, frame_border, measure, quiet_button};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
 const FOOTER: f32 = 12. + 29.;
 
-pub fn runtime_config_button(id: &'static str, model: &Entity<Model>, cx: &App) -> Button {
+pub fn runtime_config_button(id: &'static str, model: &Entity<Model>, cx: &App) -> PressButton {
     let model = model.clone();
     quiet_button(id, cx)
         .accessibility_label("运行配置")

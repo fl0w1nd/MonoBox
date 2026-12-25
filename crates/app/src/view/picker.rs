@@ -1,12 +1,11 @@
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui_kit::base::Popover;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Anchor, Animation, AnimationExt, AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement,
+    Anchor, AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Pixels, RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
     div, px,
 };
@@ -15,8 +14,6 @@ use crate::assets::AppIcon;
 
 use super::widgets::Pressable;
 
-const ENTER: Duration = Duration::from_millis(160);
-const TRAVEL: f32 = -6.;
 
 #[derive(Clone)]
 pub struct PickerItem {
@@ -211,7 +208,7 @@ impl RenderOnce for Picker {
                         .into_any_element();
                     rule.into_iter().chain([row])
                 });
-                v_flex()
+                let surface = v_flex()
                     .id("picker-surface")
                     .role(Role::Menu)
                     .relative()
@@ -223,14 +220,8 @@ impl RenderOnce for Picker {
                     .rounded(px(super::widgets::POPOVER_RADIUS))
                     .bg(theme.popover)
                     .text_color(theme.popover_foreground)
-                    .children(rows)
-                    .with_animation(
-                        surface_id,
-                        Animation::new(ENTER).with_easing(|t: f32| 1. - (1. - t).powi(3)),
-                        move |surface, delta| {
-                            surface.top(px(TRAVEL * (1. - delta))).opacity(delta).shadow(super::widgets::fading_popover_shadow(ring, delta * delta * delta))
-                        },
-                    )
+                    .children(rows);
+                super::motion::pop_in(surface, surface_id, -1., Some(ring))
             })
             .into_any_element()
     }

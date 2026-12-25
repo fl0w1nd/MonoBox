@@ -23,11 +23,14 @@ use gpui_kit::{Context, SharedString, Task};
 use helper_api::proto::{CoreState, SystemProxyState, WorkingDirectory};
 use tokio::sync::watch;
 
+pub use self::picks::Picks;
+
 mod agent;
 mod backup;
 mod diagnostics;
 mod dns;
 mod helper;
+mod picks;
 mod preview;
 mod profiles;
 mod service_status;
@@ -51,6 +54,7 @@ pub struct Model {
     pub connection: Connection,
     pub proxy: Option<SystemProxyState>,
     pub runtime: Snapshot,
+    pub picks: Picks,
     service_status: service_status::ServiceStatus,
     pub metrics: watch::Receiver<Metrics>,
     pub connections: watch::Receiver<Connections>,
@@ -214,6 +218,7 @@ impl Model {
             if app_state::service_status::route_changed(&m.runtime, &snapshot) {
                 m.service_status.invalidate();
             }
+            m.picks.follow(&m.runtime, &snapshot);
             m.runtime = snapshot;
         });
         mirror(core.tailscale(), cx, |m, t, _| {
@@ -241,6 +246,7 @@ impl Model {
             connection: helper.connection().borrow().clone(),
             proxy: None,
             runtime: Snapshot::default(),
+            picks: Picks::default(),
             service_status: service_status::ServiceStatus::new(runtime),
             metrics: core.metrics(),
             connections: core.connections(),
