@@ -17,6 +17,8 @@ use super::{CoreAction, LibraryRead, SettingsEdit, Switches};
 use super::api::{Api, Failure};
 use super::config::{Listed, ensure_core, library_unavailable, profile_id, profile_json};
 use super::runtime::merge;
+use crate::core::Live;
+use crate::diagnostics::Diagnosis;
 use crate::profiles::backup::{Contents, SavedBackup};
 use crate::profiles::{DEFAULT_INTERVAL_MINUTES, Edit, ProfileId, RemoteSettings};
 use crate::{Error, ErrorKind};
@@ -36,6 +38,7 @@ pub enum Request {
     BackUp { contents: Contents, reply: Reply<SavedBackup> },
     Switch { switches: Switches, reply: Reply<CoreAction> },
     Restart { reply: Reply<CoreAction> },
+    Diagnose { reply: oneshot::Sender<Live<Diagnosis>> },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -60,7 +63,7 @@ pub(super) async fn change<T>(api: &Api, request: impl FnOnce(Reply<T>) -> Reque
 
 pub(super) fn failed(error: Error) -> Failure {
     let status = match error.kind() {
-        ErrorKind::EmptyName | ErrorKind::InvalidUrl => StatusCode::BAD_REQUEST,
+        ErrorKind::EmptyName | ErrorKind::InvalidUrl | ErrorKind::InvalidDomain => StatusCode::BAD_REQUEST,
         ErrorKind::ProfileNotFound | ErrorKind::CoreStatus(Code::NotFound) => StatusCode::NOT_FOUND,
         ErrorKind::BuiltInProfile
         | ErrorKind::RemoteProfile
@@ -80,7 +83,7 @@ pub(super) fn failed(error: Error) -> Failure {
         | ErrorKind::CannotConnect { .. }
         | ErrorKind::ServerStatus(_)
         | ErrorKind::CoreStatus(Code::FailedPrecondition) => StatusCode::BAD_GATEWAY,
-        ErrorKind::CoreUnavailable | ErrorKind::HelperNotConnected => StatusCode::SERVICE_UNAVAILABLE,
+        ErrorKind::CoreUnavailable | ErrorKind::HelperNotConnected | ErrorKind::Unsupported => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     Failure::new(status, error.to_string())

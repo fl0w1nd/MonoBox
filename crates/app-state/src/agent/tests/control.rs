@@ -19,11 +19,15 @@ use crate::helper::Connection;
 
 type Answer<T> = Result<Response<T>, Status>;
 
-struct Mock {
+pub(super) struct Mock {
     asked: Mutex<Vec<String>>,
-    refuses: Mutex<Option<Code>>,
-    holds: Mutex<bool>,
+    pub(super) refuses: Mutex<Option<Code>>,
+    pub(super) holds: Mutex<bool>,
     release: Notify,
+    left: Notify,
+    pub(super) answer: Mutex<wire::DnsQueryLogEntry>,
+    pub(super) log: Mutex<wire::DnsQueryLogStatus>,
+    pub(super) page: Mutex<wire::DnsQueryLogPage>,
     groups: watch::Sender<wire::Groups>,
     providers: Vec<wire::OutboundProviderStatus>,
     modes: Vec<&'static str>,
@@ -57,6 +61,10 @@ impl Mock {
             refuses: Default::default(),
             holds: Default::default(),
             release: Notify::new(),
+            left: Notify::new(),
+            answer: Default::default(),
+            log: Default::default(),
+            page: Default::default(),
             groups: watch::Sender::new(groups),
             providers: vec![provider("机场/一 号", &["香港 01/a", "日本 01"]), provider("空", &[])],
             modes: modes.to_vec(),
@@ -66,7 +74,9 @@ impl Mock {
     async fn command(&self, asked: String) -> Answer<()> {
         self.asked.lock().unwrap().push(asked);
         if *self.holds.lock().unwrap() {
+            let waiting = Waiting(self);
             self.release.notified().await;
+            std::mem::forget(waiting);
         }
         match *self.refuses.lock().unwrap() {
             Some(code) => Err(Status::new(code, "refused by the core")),
@@ -74,10 +84,22 @@ impl Mock {
         }
     }
 
-    fn take(&self) -> Vec<String> {
+    pub(super) async fn abandoned(&self) {
+        tokio::time::timeout(Duration::from_secs(5), self.left.notified()).await.expect("the call is cancelled");
+    }
+
+    pub(super) fn take(&self) -> Vec<String> {
         let mut asked = std::mem::take(&mut *self.asked.lock().unwrap());
         asked.sort();
         asked
+    }
+}
+
+struct Waiting<'a>(&'a Mock);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.left.notify_one();
     }
 }
 
@@ -144,18 +166,34 @@ impl ExtendedService for Server {
     async fn clear_dns_cache(&self, _: Call<()>) -> Answer<()> {
         self.0.command("clear dns cache".into()).await
     }
+
+    async fn query_dns(&self, request: Call<wire::DnsQueryRequest>) -> Answer<wire::DnsQueryLogEntry> {
+        let request = request.into_inner();
+        self.0.command(format!("query {} {}", request.domain, request.query_type)).await?;
+        Ok(Response::new(self.0.answer.lock().unwrap().clone()))
+    }
+
+    async fn get_dns_query_log_status(&self, _: Call<()>) -> Answer<wire::DnsQueryLogStatus> {
+        self.0.asked.lock().unwrap().push("log status".into());
+        Ok(Response::new(self.0.log.lock().unwrap().clone()))
+    }
+
+    async fn query_dns_query_log(&self, request: Call<wire::DnsQueryLogRequest>) -> Answer<wire::DnsQueryLogPage> {
+        self.0.command(format!("read {:?}", request.into_inner())).await?;
+        Ok(Response::new(self.0.page.lock().unwrap().clone()))
+    }
 }
 
-struct Stage {
-    fixture: Fixture,
-    port: u16,
-    mock: Arc<Mock>,
+pub(super) struct Stage {
+    pub(super) fixture: Fixture,
+    pub(super) port: u16,
+    pub(super) mock: Arc<Mock>,
     core: Core,
     api_port: u16,
 }
 
 impl Stage {
-    async fn new(modes: &[&'static str]) -> Self {
+    pub(super) async fn new(modes: &[&'static str]) -> Self {
         let mock = Arc::new(Mock::new(modes));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api_port = listener.local_addr().unwrap().port();
@@ -172,18 +210,18 @@ impl Stage {
         stage
     }
 
-    fn allow(&self, access: Access) {
+    pub(super) fn allow(&self, access: Access) {
         self.fixture.agent.apply(&Preferences { access, ..preferences(self.port) });
     }
 
-    fn state(&self, state: CoreState, invocation_id: u64) {
+    pub(super) fn state(&self, state: CoreState, invocation_id: u64) {
         let mut status = started(invocation_id);
         status.state = state.into();
         status.api.as_mut().unwrap().port = self.api_port.into();
         self.fixture.feeds.status(status);
     }
 
-    async fn run(&self, state: CoreState, invocation_id: u64) {
+    pub(super) async fn run(&self, state: CoreState, invocation_id: u64) {
         self.state(state, invocation_id);
         self.until(|s| {
             let received = s.received;
@@ -196,7 +234,7 @@ impl Stage {
         tokio::time::timeout(Duration::from_secs(5), self.core.snapshot().wait_for(|s| want(s))).await.unwrap().unwrap();
     }
 
-    async fn asked(&self, count: usize) {
+    pub(super) async fn asked(&self, count: usize) {
         for _ in 0..500 {
             if self.mock.asked.lock().unwrap().len() == count {
                 return;
@@ -219,7 +257,7 @@ fn is_speed_test(path: &str) -> bool {
     path.ends_with("/test")
 }
 
-const MODES: [&str; 2] = ["Rule", "Global"];
+pub(super) const MODES: [&str; 2] = ["Rule", "Global"];
 
 fn all() -> [(Method, &'static str, Option<Value>); 10] {
     [

@@ -3,6 +3,7 @@ mod changes;
 mod config;
 mod control;
 mod core;
+mod diagnostics;
 mod records;
 mod runtime;
 mod settings;

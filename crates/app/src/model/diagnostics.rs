@@ -29,7 +29,7 @@ impl Model {
         app_state::startup::recent_output(&self.startup.borrow(), &self.logs.borrow())
     }
 
-    fn diagnosed_state(&self) -> MonoBox {
+    pub(super) fn diagnosed_state(&self) -> MonoBox {
         let running = self.core_state() == Some(CoreState::Running);
         let tun = self.running_tun().filter(|_| running).map(|tun| Tun {
             addresses: tun.address.iter().filter_map(|prefix| prefix.split('/').next()?.parse().ok()).collect(),

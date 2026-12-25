@@ -5,6 +5,8 @@ use tokio::sync::{RwLockReadGuard, mpsc};
 use super::runtime::{api, started, unavailable};
 use super::*;
 use crate::check::Checker;
+use crate::core::Live;
+use crate::diagnostics::Diagnosis;
 use crate::installer::{Bundled, CORE, FILES};
 use crate::profiles::{Checked, DEFAULT_CONFIG, DEFAULT_ID, Edit, Fetched, Profile, ProfileId, Profiles, Remote, Settings, Source};
 use crate::remote::Updates;
@@ -24,13 +26,14 @@ pub(super) struct Gui {
     pub(super) asked: Vec<(ProfileId, Edit)>,
     pub(super) controlled: Vec<Option<Switches>>,
     pub(super) action: CoreAction,
+    pub(super) diagnosis: Option<Live<Diagnosis>>,
 }
 
 impl Default for Gui {
     fn default() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(dir.path()).unwrap();
-        Self { list: profiles.list(), dir, profiles, settings: Settings::default(), running: None, gate: Arc::default(), updates: Updates::default(), outcome: None, asked: Vec::new(), controlled: Vec::new(), action: CoreAction::None }
+        Self { list: profiles.list(), dir, profiles, settings: Settings::default(), running: None, gate: Arc::default(), updates: Updates::default(), outcome: None, asked: Vec::new(), controlled: Vec::new(), action: CoreAction::None, diagnosis: None }
     }
 }
 
@@ -123,6 +126,7 @@ impl Gui {
             }
             Request::Switch { switches, reply } => self.control(Some(switches), failure, reply),
             Request::Restart { reply } => self.control(None, failure, reply),
+            Request::Diagnose { reply } => drop(self.diagnosis.take().map(|diagnosis| reply.send(diagnosis))),
             Request::Read(_) | Request::Save { .. } => unreachable!(),
         }
     }

@@ -132,6 +132,15 @@ impl<T: Ends> Live<T> {
         self.state.subscribe()
     }
 
+    pub(crate) async fn ended(self, ended: impl Fn(&T) -> bool) -> T
+    where
+        T: Clone,
+    {
+        let mut changes = self.subscribe();
+        let last = changes.wait_for(|s| ended(s)).await.map(|s| s.clone());
+        last.unwrap_or_else(|_| self.get().clone())
+    }
+
     pub fn stop(&self) {
         self.task.abort();
         self.state.send_modify(|s| s.end(None));

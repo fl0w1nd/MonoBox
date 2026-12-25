@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use app_state::core::dns::{self, Entry, Filter, Method, Older, Outcome, Period, Queries, QueryLog, Reading, Status, Storage};
+use app_state::core::dns::{self, Entry, Filter, History, Method, Older, Outcome, Period, Queries, QueryLog, Reading, Status, Storage};
 use app_state::core::{Core, Metrics, SessionId, Snapshot};
 use app_state::ErrorKind;
 use app_state::helper::Connection;
@@ -534,6 +534,8 @@ async fn a_real_core_closes_connections_and_clears_its_logs_and_dns_cache() {
     }
 }
 
+const EVER: Period = Period::Past { since: 0, until: 0 };
+
 struct Resolver {
     core: Core,
     session: Option<SessionId>,
@@ -576,6 +578,18 @@ impl Resolver {
 
     fn read(&self, filter: Filter, period: Period) -> Reading {
         self.core.dns_query_log(self.session, filter, period)
+    }
+
+    async fn history(&self, filter: Filter, period: Period, before: Option<u64>, limit: usize) -> History {
+        self.core.dns_query_history(self.session, filter, period, before, limit).await.unwrap()
+    }
+
+    async fn pages(&self, filter: Filter, limit: usize) -> Vec<History> {
+        let mut pages = vec![self.history(filter.clone(), EVER, None, limit).await];
+        while let Some(before) = pages.last().unwrap().next_before {
+            pages.push(self.history(filter.clone(), EVER, Some(before), limit).await);
+        }
+        pages
     }
 
     async fn ask(&self, domain: &str, types: &[&str]) -> Queries {
@@ -719,4 +733,97 @@ async fn a_real_core_pages_past_the_entries_kept_while_following_and_keeps_histo
     let log = log_where(&reading, "an entry after clearing", |log| !log.entries.is_empty()).await;
     assert_eq!(domains(&log), ["next.test"]);
     assert!(next.id > after.id);
+}
+
+fn ids(pages: &[History]) -> Vec<u64> {
+    pages.iter().flat_map(|page| &page.entries).map(|e| e.id).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_real_core_keeps_only_the_recent_history_in_memory() {
+    let Some(binary) = binary() else {
+        return;
+    };
+    let dns_port = dns_server().0;
+    let log = json!({"enabled": true, "memory_only": true, "memory_size": 5});
+    let resolver = Resolver::start(&binary, dns_port, log.clone()).await;
+    let mut asked = Vec::new();
+    for domain in ["a.test", "a.test", "other.test", "b.test", "fake.test", "blocked.test", "c.test", "other.test"] {
+        asked.push(resolver.answer(domain).await);
+    }
+    let kept: Vec<u64> = asked.iter().rev().take(5).map(|e| e.id).collect();
+    let pages = resolver.pages(Filter::default(), 2).await;
+    assert_eq!((ids(&pages), pages.len(), pages[0].storage), (kept, 3, Storage::Memory));
+    assert_eq!(pages[0].entries[0], asked[7]);
+    assert!(asked[7].cached && !asked[7].optimistic && asked[5].rules[0].action_type == "reject", "{asked:#?}");
+    assert_eq!(resolver.history(Filter::default(), EVER, Some(asked[1].id), 2).await.entries, []);
+    assert_eq!(resolver.history(Filter { search: "absent".into(), ..Default::default() }, EVER, None, 2).await, History { storage: Storage::Memory, entries: Vec::new(), next_before: None });
+    drop(resolver);
+
+    let resolver = Resolver::start(&binary, dns_port, log).await;
+    assert!(resolver.history(Filter::default(), EVER, None, 50).await.entries.is_empty());
+    assert_eq!(resolver.answer("a.test").await.id, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_real_core_pages_its_filtered_history_over_restarts_until_it_is_no_longer_kept_on_disk() {
+    let Some(binary) = binary() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dns-log");
+    let dns_port = dns_server().0;
+    let log = |enabled: bool, memory_only: bool| json!({"enabled": enabled, "memory_only": memory_only, "path": path, "flush_interval": "1s"});
+
+    let resolver = Resolver::start(&binary, dns_port, log(false, false)).await;
+    let unrecorded = resolver.answer("alias.test").await;
+    assert_eq!((unrecorded.id, unrecorded.outcome()), (0, Outcome::Rcode("NXDOMAIN".into())));
+    assert_eq!(resolver.history(Filter::default(), EVER, None, 50).await, History { storage: Storage::Disabled, entries: Vec::new(), next_before: None });
+    assert!(!path.exists());
+    drop(resolver);
+
+    let mut missing = Vec::new();
+    let mut every = Vec::new();
+    for _run in 0..2 {
+        let resolver = Resolver::start(&binary, dns_port, log(true, false)).await;
+        for _asked in 0..2 {
+            every.push(resolver.answer("a.test").await.id);
+        }
+        for n in 0..5 {
+            every.push(resolver.answer(&format!("n{n}.many.test")).await.id);
+            let alias = resolver.answer("missing.test").await;
+            every.push(alias.id);
+            missing.push(alias);
+        }
+        let pages = resolver.pages(Filter::default(), 3).await;
+        assert_eq!((ids(&pages), pages[0].storage), (every.iter().rev().copied().collect(), Storage::Persistent));
+        let filter = Filter { search: "MISSING".into(), query_type: Some("a".into()), method: Some(Method::Exchange), ..Default::default() };
+        assert_eq!(ids(&resolver.pages(filter, 2).await), missing.iter().rev().map(|e| e.id).collect::<Vec<_>>());
+        let at = missing.last().unwrap().time;
+        let within = resolver.history(Filter::default(), Period::Past { since: at, until: at }, None, 50).await;
+        assert!(within.entries.iter().any(|e| e.id == missing.last().unwrap().id) && within.entries.iter().all(|e| e.time == at));
+        let cached = resolver.history(Filter { status: Some(Status::Cached), ..Default::default() }, EVER, None, 50).await;
+        assert!(!cached.entries.is_empty() && cached.entries.iter().all(|e| e.status == Some(Status::Cached) && e.cached));
+        assert!(resolver.history(Filter { server: "MAIN".into(), ..Default::default() }, EVER, None, 50).await.entries.is_empty());
+        let main = resolver.history(Filter { server: "main".into(), ..Default::default() }, EVER, None, 50).await;
+        assert!(!main.entries.is_empty() && main.entries.iter().all(|e| e.servers() == ["main"]));
+        wait_until_written(&path, every.last().unwrap()).await;
+    }
+
+    for (enabled, memory_only, storage) in [(true, true, Storage::Memory), (false, false, Storage::Disabled)] {
+        let resolver = Resolver::start(&binary, dns_port, log(enabled, memory_only)).await;
+        assert_eq!(resolver.history(Filter::default(), EVER, None, 50).await, History { storage, entries: Vec::new(), next_before: None });
+        assert!(std::fs::read_dir(&path).unwrap().count() > 0);
+    }
+}
+
+async fn wait_until_written(dir: &std::path::Path, id: &u64) {
+    let line = format!("{{\"id\":{id},");
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !std::fs::read_dir(dir).unwrap().flatten().any(|file| std::fs::read_to_string(file.path()).unwrap().contains(&line)) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
 }

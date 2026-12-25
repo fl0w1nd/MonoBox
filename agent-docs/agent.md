@@ -1,6 +1,6 @@
 # MonoBox Agent 指南
 
-MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的运行状态、流量、策略组、连接与日志，用户的配置与 MonoBox 的设置，以及随 MonoBox 分发的 sing-box 配置文档与 JSON Schema，并可以校验配置与测速；用户允许完全控制时，还可以修改配置、更新远程配置、切换配置、修改自动运行与覆写、启动与停止核心、切换节点与模式、更新 Provider、断开连接、清空运行日志与 DNS 缓存，以及创建备份。
+MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的运行状态、流量、策略组、连接、日志与 DNS 查询历史，用户的配置与 MonoBox 的设置，以及随 MonoBox 分发的 sing-box 配置文档与 JSON Schema，并可以校验配置、诊断网络、经核心查询 DNS 与测速；用户允许完全控制时，还可以修改配置、更新远程配置、切换配置、修改自动运行与覆写、启动与停止核心、切换节点与模式、更新 Provider、断开连接、清空运行日志与 DNS 缓存，以及创建备份。
 
 接手任务时先读取 `GET /snapshot`，了解当前运行情况。
 
@@ -8,7 +8,7 @@ MonoBox 是 sing-box 桌面客户端。Agent 服务通过 HTTP 提供核心的�
 
 - Base URL 形如 `http://127.0.0.1:18421/api/v1`，由用户提供。本文中的路径都相对于 Base URL。
 - 每个请求都携带访问密钥：`Authorization: Bearer <访问密钥>`。
-- 读取使用 `GET`，校验使用 `POST /config/check`，测速见[测速](#测速)，修改使用[修改配置](#修改配置)、[修改设置](#修改设置)、[控制核心](#控制核心)、[控制运行中的核心](#控制运行中的核心)与[备份](#备份)中的接口。
+- 读取使用 `GET`，校验使用 `POST /config/check`，诊断与测速见[诊断](#诊断)与[测速](#测速)，修改使用[修改配置](#修改配置)、[修改设置](#修改设置)、[控制核心](#控制核心)、[控制运行中的核心](#控制运行中的核心)与[备份](#备份)中的接口。
 - 服务由用户在 MonoBox 中开启，MonoBox 退出或重启后关闭。核心未运行时服务同样可用，但[运行数据](#运行数据)的部分接口和[核心使用的配置](#核心使用的配置)返回 `503`。
 
 ```bash
@@ -25,11 +25,11 @@ curl -H "Authorization: Bearer $KEY" "$BASE/info"
 { "access": "read_only", "capabilities": ["info", "docs", "schema", "status", "profiles", "…"] }
 ```
 
-`access` 为 `read_only`（只读）或 `full`（完全控制）。读取、校验与测速在两种权限下都可以调用，行为相同；修改与控制接口在只读权限下返回 `403`，需要用户在 MonoBox 的 Agent 服务中改为完全控制。用户改变权限后，后续请求立即按新的权限处理，已开始的修改会执行完。
+`access` 为 `read_only`（只读）或 `full`（完全控制）。读取、校验、诊断与测速在两种权限下都可以调用，行为相同；修改与控制接口在只读权限下返回 `403`，需要用户在 MonoBox 的 Agent 服务中改为完全控制。用户改变权限后，后续请求立即按新的权限处理，已开始的修改会执行完。
 
 当前版本不能恢复备份。设置中只有自动运行、覆写，以及系统代理与虚拟网卡两个开关可以修改。
 
-返回的数据保持原样，不做脱敏。配置包含节点凭据与订阅地址，错误文本与日志可能包含完整的订阅地址，连接记录包含访问过的域名与本机进程路径。这些内容只用于完成用户的任务。
+返回的数据保持原样，不做脱敏。配置包含节点凭据与订阅地址，错误文本与日志可能包含完整的订阅地址，连接记录与 DNS 查询历史包含访问过的域名与本机进程路径。这些内容只用于完成用户的任务。
 
 ## 接口
 
@@ -52,6 +52,7 @@ curl -H "Authorization: Bearer $KEY" "$BASE/info"
 | `/connections`、`/connections/{id}` | 连接 |
 | `/logs` | 核心运行日志 |
 | `/logs/startup` | 核心启动日志 |
+| `/dns/queries` | 核心的 DNS 查询历史 |
 | `/profiles`、`/profiles/{id}` | 用户的配置列表，选中与正在运行的配置 |
 | `/profiles/{id}/content` | 配置原文 |
 | `/config/source` | 核心启动时使用的配置原文 |
@@ -59,11 +60,13 @@ curl -H "Authorization: Bearer $KEY" "$BASE/info"
 | `/settings` | 系统代理与虚拟网卡开关、覆写 |
 | `/system-proxy` | 系统代理的应用状态 |
 
-以下接口用于校验与测速，只读权限即可调用：
+以下接口用于校验、诊断与测速，只读权限即可调用：
 
 | 接口 | 作用 |
 |---|---|
 | `POST /config/check` | 校验配置 |
+| `POST /diagnostics/network` | 诊断本机网络 |
+| `POST /diagnostics/dns` | 经当前核心查询 DNS |
 | `POST /outbounds/{tag}/test` | 对一个节点或策略组测速 |
 | `POST /groups/actions/test` | 对全部策略组测速 |
 | `POST /providers/{tag}/test` | 对 Provider 的全部节点测速 |
@@ -99,7 +102,7 @@ curl -H "Authorization: Bearer $KEY" "$BASE/info"
 - `null` 表示没有这项数据或当前无法取得。
 - 路径中的 `tag` 需要做 URL 编码，`/` 编码为 `%2F`。
 - `/status` 与 `/snapshot` 始终可用。其余接口在 Helper 未连接、核心未运行或核心尚未上报数据时返回 `503`，原因见 `message`；返回 `200` 与空列表表示确实没有内容。核心刚启动时的 `503` 可稍后重试。
-- 数据都属于当前这次启动的核心。`invocation_id` 标识一次启动，重启核心或切换配置后改变。
+- 除 [DNS 查询历史](#dns-查询历史)外，数据都属于当前这次启动的核心。`invocation_id` 标识一次启动，重启核心或切换配置后改变。
 
 ### 摘要
 
@@ -218,6 +221,88 @@ curl -H "Authorization: Bearer $KEY" "$BASE/logs?after=4294967420"
 - `/logs/startup` 保留核心进程从创建到启动完成输出的最近 1000 行，序号在每次启动时从 0 开始，`invocation_id` 改变后省略 `after` 重新读取。
 - 失败原因为 `start_failed` 或 `exited_unexpectedly` 时，`/logs/startup` 仍可读取。`config_invalid`、`config_check_failed`、`port_unavailable` 时没有创建核心进程，`/logs/startup` 返回 `503`，错误信息见 `/status` 的 `failure`。
 - 日志文本开头方括号中的连接编号与 `/connections` 的 `id` 不是同一编号。
+
+### DNS 查询历史
+
+核心处理过的 DNS 查询，用于回查应用实际发起的请求：
+
+```bash
+curl -H "Authorization: Bearer $KEY" "$BASE/dns/queries?search=example.com&status=error"
+```
+
+| 参数 | 匹配 |
+|---|---|
+| `search` | 域名、来源、进程、目标或应答，不区分大小写，包含即匹配 |
+| `query_type` | 记录类型，如 `AAAA`，每次一种 |
+| `status` | 处理状态：`upstream`（上游应答）、`cached`、`optimistic`（过期缓存，后台刷新）、`fakeip`、`rejected`（规则拒绝）、`predefined`、`strategy`（解析策略排除）、`local`（核心直接应答）、`error` |
+| `method` | `exchange`（收到的查询）、`lookup`（核心内部解析）、`background`（后台刷新） |
+| `server`、`inbound` | DNS 服务器或入站的标签，区分大小写，完全一致才匹配；`server` 匹配实际查询过的上游 |
+| `since_ms`、`until_ms` | 查询开始的时间范围，包含两端 |
+| `before` | 只返回 `id` 小于它的记录 |
+| `limit` | 返回的最大条数，`1`–`200`，默认 50 |
+
+```json
+{
+  "invocation_id": 7,
+  "storage": "persistent",
+  "next_before": 4152,
+  "entries": [{
+    "id": 4201, "time_ms": 1766500000000, "duration_ms": 12.482, "method": "exchange",
+    "domain": "www.example.com", "query_type": "A",
+    "status": "upstream", "cached": false, "optimistic": false, "rejected": false,
+    "rcode": "NXDOMAIN", "answers": [{ "type": "CNAME", "value": "gone.example.com." }], "ttl_seconds": 57, "error": null,
+    "rules": [{ "index": 3, "rule": "domain_suffix=example.com", "action": "route(remote)", "action_type": "route" }],
+    "upstreams": [{ "server": "remote", "type": "https", "address": "https://dns.google/dns-query", "detour": "Proxy", "query_type": "A", "duration_ms": 11.902, "rcode": "NXDOMAIN", "answers": [{ "type": "CNAME", "value": "gone.example.com." }], "error": null, "rejected": false }],
+    "process": "/Applications/Safari.app/Contents/MacOS/Safari", "source": "172.19.0.1:52194", "user": null, "inbound": "tun-in", "inbound_type": "tun", "outbound": null, "destination": null
+  }]
+}
+```
+
+- `storage`：`disabled` 表示日志未启用，`entries` 为空；`memory` 只有当前核心内存中仍保留的记录；`persistent` 还包括已写入磁盘的记录，它们可以来自之前的启动，也可以来自其他配置，不能都归到当前配置。
+- 记录从新到旧排列。读取更早的一页时，以 `next_before` 作为 `before`，其他条件保持不变；`null` 表示没有更早的记录。`id` 不保证连续，不能用来推算数量或位置。
+- `invocation_id` 改变后省略 `before` 重新读取：记录可能重新编号。
+- `rcode` 是最终的响应码，可以与 `answers` 同时存在；`upstreams` 是每次上游交换各自的结果。`rejected` 表示有上游应答被规则的地址条件拒绝，与 `status` 为 `rejected` 不同。
+- `ttl_seconds` 为 `null` 表示没有应答或核心没有提供，例如 `method` 为 `lookup` 的记录。
+- `detour` 是 DNS 服务器配置的出站，不一定是最终使用的节点。
+
+日志由用户决定是否启用。未启用时先用 [`POST /diagnostics/dns`](#dns-查询)排查解析；需要捕获应用实际的请求时，向用户说明需要启用 `dns_query_log`（见[修改设置](#修改设置)）并重现问题。`memory` 不必改为 `persistent`。
+
+## 诊断
+
+### 网络诊断
+
+`POST /diagnostics/network` 检查运行 MonoBox 的电脑的网络，没有请求体。核心停止、启动失败或 Helper 未连接时同样可用。四项检查依次执行，网络异常时约需 20 秒，客户端的超时不应少于 30 秒。
+
+```json
+{
+  "uplink": { "interface": "Wi-Fi (en0)", "ipv4": "192.168.1.23", "ipv6": null, "gateway": "192.168.1.1", "dns": ["192.168.1.1"] },
+  "system_dns": ["172.19.0.2"],
+  "checks": {
+    "gateway": { "status": "ok", "delay_ms": 0.643 },
+    "dns": { "status": "ok", "delay_ms": 12.4 },
+    "direct": { "status": "sign_in_required", "delay_ms": null },
+    "proxy": { "status": "core_not_running", "delay_ms": null }
+  }
+}
+```
+
+- `uplink`：物理网卡，没有可用的物理网络时为 `null`。`system_dns` 是系统当前使用的 DNS，虚拟网卡开启时可以与 `uplink.dns` 不同。
+- `gateway` 测网关；`dns` 用系统 DNS 解析；`direct` 从物理网卡直接访问，不经过虚拟网卡与系统代理；`proxy` 经过本地代理访问。
+- `status`：`ok`、`timeout`、`failed`、`sign_in_required`（网络要求登录）、`no_network`、`not_applicable`、`core_not_running`（核心已停止或启动失败）、`unavailable`（无法取得核心状态，或核心正在切换状态）。后两种没有检测代理，`unavailable` 不表示核心已停止。网关可能不响应探测，仅 `gateway` 为 `timeout` 不代表网络异常。
+
+### DNS 查询
+
+`POST /diagnostics/dns` 经当前核心的 DNS 规则、缓存与上游查询一种记录，日志未启用时同样可用：
+
+```bash
+curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{ "domain": "example.com", "query_type": "A" }' "$BASE/diagnostics/dns"
+```
+
+- `query_type` 默认为 `A`，每次一种。不能指定服务器，也不会改用系统 DNS。
+- 返回一条记录，字段同 [DNS 查询历史](#dns-查询历史)。日志启用时核心同时记录这次查询，`id` 与历史相同；未启用时 `id` 为 `null`。
+- 异常响应码、规则拒绝、空应答与上游超时都返回 `200`，结果见 `status`、`rcode`、`error` 与 `upstreams`。
+- 查询没有应用的进程、来源与入站，依赖这些条件的规则可能不会命中，结果可能与应用的请求不同。
+- 耗时取决于核心配置的 DNS 超时与尝试的上游数量。
 
 ## 配置
 
@@ -651,7 +736,7 @@ MonoBox 不会自动恢复原来的配置、设置或开关。脚本中断或 Ag
 curl -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -X PUT -d '{ "selected": "HK 01" }' "$BASE/groups/Proxy/selection"
 ```
 
-- 只在 `core.state` 为 `running` 时受理。核心正在切换状态时返回 `409`，核心未运行时返回 `503`。
+- 只在 `core.state` 为 `running` 时受理，`POST /diagnostics/dns` 相同。核心正在切换状态时返回 `409`，核心未运行时返回 `503`。
 - 操作期间核心停止或重新启动时返回 `409` 或 `503`，结果未知，重新读取后再决定是否重试。
 
 ### 切换节点与模式
@@ -740,7 +825,7 @@ Schema 用于确认字段名、类型与可选值，文档说明字段的含义�
 
 | 状态码 | `code` | 含义 |
 |---|---|---|
-| 400 | `invalid_request` | 参数缺失或无效，包括无效的 `url`、设置与模式 |
+| 400 | `invalid_request` | 参数缺失或无效，包括无效的 `url`、域名、记录类型、设置与模式 |
 | 401 | `unauthorized` | 访问密钥缺失或无效 |
 | 403 | `forbidden` | 当前为只读权限 |
 | 404 | `not_found` | 接口、文档、策略组、节点、Provider、连接或配置不存在 |
@@ -750,4 +835,4 @@ Schema 用于确认字段名、类型与可选值，文档说明字段的含义�
 | 422 | `invalid_config` | 配置未通过校验，没有保存 |
 | 500 | `internal` | 读取、写入或执行失败 |
 | 502 | `download_failed` | 远程配置下载失败：无法连接、超时、服务器返回错误或传输中断；或 Provider 更新失败 |
-| 503 | `unavailable` | 核心未运行、Helper 未连接、数据尚未就绪、MonoBox 正在退出，或此版本未随包提供 |
+| 503 | `unavailable` | 核心未运行、Helper 未连接、数据尚未就绪、MonoBox 正在退出，核心不支持此功能，或此版本未随包提供 |

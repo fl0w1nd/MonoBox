@@ -1,6 +1,7 @@
 use std::net::Ipv4Addr;
 
 use app_state::agent::{self, Applied, CoreAction, Key, Library, Listed, MissingKey, Preferences, Request, SettingsEdit, Switches};
+use app_state::diagnostics::Diagnosis;
 use app_state::paths::InterfaceAddress;
 use app_state::profiles::ProfileId;
 use app_state::{Error, ErrorKind};
@@ -89,6 +90,7 @@ impl Model {
 
     pub(crate) fn answer_agent(&mut self, request: Request, cx: &mut Context<Self>) {
         match request {
+            Request::Diagnose { reply } => drop(reply.send(self.check_network(Diagnosis::default()))),
             Request::Read(read) => {
                 let listed = |profile: &_| Listed::new(profile, &self.updates);
                 read(Library { list: &self.list, listed: &listed, profiles: &self.profiles, settings: &self.settings });
@@ -218,6 +220,30 @@ mod tests {
 
     fn quiet(ui: &Ui, cx: &TestAppContext) -> bool {
         ui.fixture.model.read_with(cx, |m, _| m.message.is_none())
+    }
+
+    #[gpui_kit::test]
+    async fn a_diagnosis_starts_afresh_and_checks_the_proxy_only_of_a_settled_core(cx: &mut TestAppContext) {
+        use helper_api::proto::{CoreState, Overrides, Status};
+        let ui = Ui::open(cx).await;
+        let old_core_serves = |state: CoreState| Connection::Connected {
+            status: Box::new(Status { state: state.into(), overrides: Some(Overrides { proxy_port: 7890, ..Default::default() }), ..Default::default() }),
+        };
+        for (connection, state, port) in [
+            (old_core_serves(CoreState::Running), Some(CoreState::Running), Some(7890)),
+            (old_core_serves(CoreState::CheckingConfig), Some(CoreState::CheckingConfig), None),
+            (Connection::Unreachable("gone".into()), None, None),
+        ] {
+            let (reply, mut started) = oneshot::channel();
+            ui.fixture.model.update(cx, |m, cx| {
+                m.connection = connection;
+                m.answer_agent(Request::Diagnose { reply }, cx);
+                let diagnosed = m.diagnosed_state();
+                assert_eq!((diagnosed.core.map(|core| core.state), diagnosed.proxy_port), (state, port));
+            });
+            assert!(started.try_recv().unwrap().get().checking);
+        }
+        assert!(quiet(&ui, cx));
     }
 
     #[gpui_kit::test]

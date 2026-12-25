@@ -11,15 +11,15 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::watch;
 
-use super::{Access, BundledCore, Preferences, Sources, changes, config, control, core, records, runtime, settings};
+use super::{Access, BundledCore, Preferences, Sources, changes, config, control, core, diagnostics, records, runtime, settings};
 use crate::docs::{Docs, Language, Page};
 use crate::{Error, ErrorKind};
 
 pub(super) const PREFIX: &str = "/api/v1";
 const GUIDE: &str = "monobox/agent.md";
-const CAPABILITIES: [&str; 22] = [
+const CAPABILITIES: [&str; 24] = [
     "info", "docs", "schema", "status", "snapshot", "traffic", "outbounds", "groups", "mode", "providers", "connections", "logs", "profiles", "config",
-    "settings", "system_proxy", "profiles_write", "remote_profiles", "settings_write", "backups", "core_control", "runtime_control",
+    "settings", "system_proxy", "profiles_write", "remote_profiles", "settings_write", "backups", "core_control", "runtime_control", "diagnostics", "dns_queries",
 ];
 pub(super) const DEFAULT_LIMIT: usize = 50;
 
@@ -84,6 +84,9 @@ pub(super) fn router(preferences: watch::Receiver<Option<Preferences>>, listenin
         .route("/connections/{id}", get(records::connection))
         .route("/logs", get(records::logs))
         .route("/logs/startup", get(records::startup))
+        .route("/dns/queries", get(diagnostics::queries))
+        .route("/diagnostics/network", post(diagnostics::network))
+        .route("/diagnostics/dns", post(diagnostics::query))
         .route("/profiles", get(config::profiles))
         .route("/profiles/{id}", get(config::profile))
         .route("/profiles/{id}/content", get(config::content))

@@ -100,7 +100,7 @@ impl Now<'_> {
         data.ok_or_else(|| Failure::unavailable("the core has not reported this yet"))
     }
 
-    fn snapshot<R>(&self, received: impl FnOnce(&Received) -> bool, read: impl FnOnce(&Snapshot) -> R) -> Result<R, Failure> {
+    pub(super) fn snapshot<R>(&self, received: impl FnOnce(&Received) -> bool, read: impl FnOnce(&Snapshot) -> R) -> Result<R, Failure> {
         self.read(&self.sources.snapshot, |s| (s.session, received(&s.received).then(|| read(s))))
     }
 

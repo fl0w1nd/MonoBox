@@ -71,7 +71,7 @@ impl Checks {
         self.outcomes[check as usize]
     }
 
-    pub(super) fn set(&mut self, check: Check, outcome: Outcome) {
+    pub(crate) fn set(&mut self, check: Check, outcome: Outcome) {
         self.outcomes[check as usize] = Some(outcome);
     }
 }

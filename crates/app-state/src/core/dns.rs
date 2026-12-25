@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use core_client::{ExtendedClient, proto};
+use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 use tokio_stream::StreamExt;
 
@@ -14,7 +15,8 @@ pub const QUERY: &str = "dns_query";
 const PAGE: usize = 200;
 const CAPACITY: usize = 1000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Status {
     Upstream,
     Cached,
@@ -69,7 +71,8 @@ impl Status {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Method {
     Exchange,
     Lookup,
@@ -116,6 +119,7 @@ pub struct Rule {
     pub index: i32,
     pub rule: String,
     pub action: String,
+    pub action_type: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,6 +163,9 @@ pub struct Entry {
     pub destination: String,
     pub rules: Vec<Rule>,
     pub upstreams: Vec<Upstream>,
+    pub cached: bool,
+    pub optimistic: bool,
+    pub rejected: bool,
     pub status: Option<Status>,
     pub rcode: String,
     pub answers: Vec<Answer>,
@@ -183,7 +190,7 @@ impl From<proto::DnsQueryLogEntry> for Entry {
             process: entry.process,
             outbound: entry.outbound,
             destination: entry.destination,
-            rules: entry.rules.into_iter().map(|r| Rule { index: r.index, rule: r.rule, action: r.action }).collect(),
+            rules: entry.rules.into_iter().map(|r| Rule { index: r.index, rule: r.rule, action: r.action, action_type: r.action_type }).collect(),
             upstreams: entry
                 .upstreams
                 .into_iter()
@@ -200,6 +207,9 @@ impl From<proto::DnsQueryLogEntry> for Entry {
                     rejected: u.rejected,
                 })
                 .collect(),
+            cached: entry.cached,
+            optimistic: entry.optimistic,
+            rejected: entry.rejected,
             status: Status::ALL.into_iter().find(|s| s.id() == entry.status),
             rcode: entry.rcode,
             answers: answers(entry.answers),
@@ -294,7 +304,8 @@ fn request(filter: Filter, period: Period) -> proto::DnsQueryLogRequest {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Storage {
     Disabled,
     Memory,
@@ -440,6 +451,13 @@ impl Reading {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct History {
+    pub storage: Storage,
+    pub entries: Vec<Entry>,
+    pub next_before: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
     pub query_type: String,
     pub result: Option<Result<Entry, Error>>,
@@ -470,6 +488,20 @@ impl Core {
         Reading { live, requests }
     }
 
+    pub async fn dns_query_history(&self, session: Option<SessionId>, filter: Filter, period: Period, before: Option<u64>, limit: usize) -> Result<History, Error> {
+        let ((_, client), ended) = self.shared.clients(session)?;
+        let request = proto::DnsQueryLogRequest { before: before.unwrap_or_default(), limit: limit as i32, ..request(filter, period) };
+        ended.guard(async {
+            let storage = storage(&client).await?;
+            if storage == Storage::Disabled {
+                return Ok(History { storage, entries: Vec::new(), next_before: None });
+            }
+            let page = client.clone().query_dns_query_log(request).await.map_err(Error::core)?.into_inner();
+            Ok(History { storage, entries: page.entries.into_iter().map(Entry::from).collect(), next_before: (page.next != 0).then_some(page.next) })
+        })
+        .await
+    }
+
     pub fn clear_dns_query_log(&self, session: Option<SessionId>) -> impl Future<Output = Result<(), Error>> + 'static {
         let call = self.call_extended(session, |mut c| async move { c.clear_dns_query_log(()).await });
         async move { call.await.map(drop) }
@@ -494,13 +526,17 @@ impl Core {
     }
 }
 
-async fn read(mut client: ExtendedClient, request: proto::DnsQueryLogRequest, live: bool, requests: &Requests, state: &watch::Sender<QueryLog>) -> Result<(), Error> {
-    let status = client.get_dns_query_log_status(()).await.map_err(Error::core)?.into_inner();
-    let storage = match status {
+async fn storage(client: &ExtendedClient) -> Result<Storage, Error> {
+    let status = client.clone().get_dns_query_log_status(()).await.map_err(Error::core)?.into_inner();
+    Ok(match status {
         proto::DnsQueryLogStatus { enabled: false, .. } => Storage::Disabled,
         proto::DnsQueryLogStatus { persistent: true, .. } => Storage::Persistent,
         _ => Storage::Memory,
-    };
+    })
+}
+
+async fn read(client: ExtendedClient, request: proto::DnsQueryLogRequest, live: bool, requests: &Requests, state: &watch::Sender<QueryLog>) -> Result<(), Error> {
+    let storage = storage(&client).await?;
     state.send_modify(|log| log.storage = Some(storage));
     if storage == Storage::Disabled {
         return Ok(());
