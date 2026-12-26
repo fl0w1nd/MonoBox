@@ -5,7 +5,6 @@ mod common;
 use std::collections::BTreeMap;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,7 +17,7 @@ use lifecycle::proxy::Proxies;
 use lifecycle::service_settings::{Dict, NetworkService, SettingsStore, StoreError};
 use lifecycle::state_file::JsonFile;
 use lifecycle::supervisor::{Handle, Policy, Supervisor};
-use lifecycle::system_setting::{PORT_RECORD, PortRecord, SystemSettingsController};
+use lifecycle::system_setting::{PORT_RECORD, SystemSettingsController};
 use serde_json::json;
 use tokio_stream::StreamExt;
 
@@ -30,7 +29,7 @@ fn binary() -> Option<PathBuf> {
 }
 
 #[derive(Clone, Default)]
-struct Store(Arc<Mutex<BTreeMap<String, Dict>>>, Arc<AtomicBool>);
+struct Store(Arc<Mutex<BTreeMap<String, Dict>>>);
 
 impl Store {
     fn http_port(&self) -> Option<u64> {
@@ -50,9 +49,6 @@ impl SettingsStore for Store {
     }
     fn write(&mut self, entity: &str, changes: &[(String, Dict)]) -> Result<(), StoreError> {
         assert_eq!(entity, "Proxies");
-        if self.1.load(Ordering::SeqCst) {
-            return Err("write failed".into());
-        }
         let mut services = self.0.lock().unwrap();
         for (id, dict) in changes {
             services.insert(id.clone(), dict.clone());
@@ -68,12 +64,7 @@ fn uid() -> u32 {
 fn serve(dir: &Path, socket: &Path, owner: u32, binary: PathBuf) -> (Store, Handle) {
     let store = Store::default();
     store.0.lock().unwrap().insert("wifi".into(), Dict::new());
-    let core = serve_store(dir, socket, owner, binary, store.clone());
-    (store, core)
-}
-
-fn serve_store(dir: &Path, socket: &Path, owner: u32, binary: PathBuf, store: Store) -> Handle {
-    let proxy = SystemSettingsController::<Proxies, _>::new(store, JsonFile::new(dir.join(PORT_RECORD)));
+    let proxy = SystemSettingsController::<Proxies, _>::new(store.clone(), JsonFile::new(dir.join(PORT_RECORD)));
     let dns = DnsConfigurationController::new(NoopResolver);
     proxy.clean_leftover();
     let core = Supervisor::spawn(
@@ -86,13 +77,13 @@ fn serve_store(dir: &Path, socket: &Path, owner: u32, binary: PathBuf, store: St
     let listener = listen(socket, owner).unwrap();
     let service = HelperService {
         core: core.clone(),
-        settings: Some(SystemSettings { proxy: proxy.state(), dns: dns.state(), dismiss_leftover_error: Box::new(move || proxy.dismiss_leftover_error()) }),
+        settings: Some(SystemSettings { proxy: proxy.state(), dns: dns.state() }),
         executable_sha256: "build".into(),
         core_sha256: "core".into(),
     }
     .into_server();
     tokio::spawn(tonic::transport::Server::builder().add_service(service).serve_with_incoming(incoming(listener, owner)));
-    core
+    (store, core)
 }
 
 fn profile(port: u16) -> String {
@@ -249,30 +240,6 @@ async fn gui_drives_the_core_and_the_proxy_follows_the_core() {
     assert_eq!((unavailable.kind(), unavailable.port), (proto::PortKind::Proxy, u32::from(port)));
     assert!(unavailable.suggested.is_some_and(|suggested| suggested > u32::from(port)));
     drop(session);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_leftover_that_cannot_be_cleaned_is_dismissed_for_every_later_client() {
-    let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("helperd.sock");
-    let record = JsonFile::new(dir.path().join(PORT_RECORD));
-    record.save(&PortRecord { port: 2080 }).unwrap();
-    let store = Store::default();
-    store.0.lock().unwrap().insert("wifi".into(), json!({"HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": 2080}).as_object().unwrap().clone());
-    store.1.store(true, Ordering::SeqCst);
-    serve_store(dir.path(), &socket, uid(), "missing".into(), store.clone());
-
-    let state = async || {
-        let mut client = helper_api::connect(&socket).await.unwrap();
-        client.watch_system_proxy(proto::Empty {}).await.unwrap().into_inner().next().await.unwrap().unwrap()
-    };
-    let mut client = helper_api::connect(&socket).await.unwrap();
-    let _session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
-    client.stop_core(proto::Empty {}).await.unwrap();
-    assert_eq!(state().await, proto::SystemProxyState { leftover_cleanup_error: "write failed".into(), ..Default::default() });
-    client.dismiss_leftover_proxy_error(proto::Empty {}).await.unwrap();
-    assert_eq!(state().await, proto::SystemProxyState::default());
-    assert_eq!((record.load().unwrap(), store.http_port()), (Some(PortRecord { port: 2080 }), Some(2080)), "cleaned at the next startup");
 }
 
 #[tokio::test(flavor = "multi_thread")]

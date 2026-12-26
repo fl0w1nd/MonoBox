@@ -7,7 +7,6 @@ use app_state::agent::{Agent, Sources};
 use app_state::check::Checker;
 use app_state::core::{Connections, Core, Logs, Metrics, Snapshot, Tailscale, Traffic};
 use app_state::last_panic::LastPanic;
-use app_state::problems::{self, Problem};
 use app_state::proxy_switch;
 use app_state::helper::{Connection, Helper};
 use app_state::installer::Bundled;
@@ -15,12 +14,12 @@ use app_state::launch::{Launches, Stage};
 use app_state::startup::StartupLog;
 use app_state::outline::{Outline, Schema, Summary};
 use app_state::format;
-use app_state::{Error, ErrorKind, blocking, paths};
+use app_state::{Error, blocking, paths};
 use app_state::profiles::{DEFAULT_API_PORT, DEFAULT_PROXY_PORT, Overrides, Profile, ProfileId, Profiles, RemoteSettings, Settings};
 use app_state::remote::{Downloader, ProviderUsages, Updates};
 use app_state::updater::Updater;
 use gpui_kit::{AppContext as _, Context, SharedString, Task};
-use helper_api::proto::{CoreState, SystemDnsState, SystemProxyState, WorkingDirectory};
+use helper_api::proto::{CoreState, SystemProxyState, WorkingDirectory};
 use tokio::sync::watch;
 
 pub use self::picks::Picks;
@@ -55,7 +54,6 @@ pub struct Model {
     pub list: Vec<Profile>,
     pub connection: Connection,
     pub proxy: Option<SystemProxyState>,
-    pub system_dns: Option<SystemDnsState>,
     pub runtime: Snapshot,
     pub picks: Picks,
     service_status: service_status::ServiceStatus,
@@ -213,8 +211,7 @@ impl Model {
                 m.fail(agent::START_AGENT, error);
             }
         });
-        mirror(helper.system_proxy(), cx, |m, p, _| m.proxy = p);
-        mirror(helper.system_dns(), cx, |m, dns, _| m.system_dns = dns);
+        mirror(helper.system_proxy(), cx, |m, state, cx| m.follow_system_proxy(state, cx));
         mirror(core.snapshot(), cx, |m, snapshot, _| {
             if app_state::service_status::route_changed(&m.runtime, &snapshot) {
                 m.service_status.invalidate();
@@ -246,7 +243,6 @@ impl Model {
             tokio: runtime.clone(),
             connection: helper.connection().borrow().clone(),
             proxy: None,
-            system_dns: None,
             runtime: Snapshot::default(),
             picks: Picks::default(),
             service_status: service_status::ServiceStatus::new(runtime),
@@ -344,18 +340,6 @@ impl Model {
         addresses
     }
 
-    pub fn system_proxy_problems(&self) -> Vec<Problem> {
-        problems::system_proxy(self.proxy.as_ref())
-    }
-
-    pub fn system_dns_problems(&self) -> Vec<Problem> {
-        problems::system_dns(self.system_dns.as_ref())
-    }
-
-    pub fn leftover_proxy_error(&self) -> Option<&str> {
-        self.proxy.as_ref().map(|state| state.leftover_cleanup_error.as_str()).filter(|error| !error.is_empty())
-    }
-
     pub fn current_metrics(&self) -> Option<watch::Ref<'_, Metrics>> {
         let metrics = self.metrics.borrow();
         (metrics.session.is_some() && metrics.session == self.runtime.session).then_some(metrics)
@@ -398,8 +382,7 @@ impl Model {
 
     pub fn tray_icon(&self) -> app_state::tray::IconState {
         let (_, health) = app_state::helper::status_line(&self.connection);
-        let problem = !self.system_proxy_problems().is_empty() || !self.system_dns_problems().is_empty();
-        app_state::tray::IconState::new(health, self.is_starting_or_running(), problem)
+        app_state::tray::IconState::new(health, self.is_starting_or_running())
     }
 
     pub fn system_proxy_status(&self) -> proxy_switch::SystemProxyStatus {
@@ -523,11 +506,10 @@ impl Model {
     fn fail(&mut self, operation: impl Into<SharedString>, error: impl Into<Error>) {
         let operation = operation.into();
         let error = error.into();
-        if error.kind() == &ErrorKind::Superseded {
-            tracing::debug!(%operation, "superseded");
+        tracing::warn!(%operation, %error, "action failed");
+        if !error.has_clear_cause() {
             return;
         }
-        tracing::warn!(%operation, %error, "action failed");
         self.message = Some(Message::new(format::spaced(&operation, "失败").into(), Some(error)));
     }
 

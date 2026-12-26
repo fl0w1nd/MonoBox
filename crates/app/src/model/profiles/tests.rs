@@ -518,7 +518,7 @@ async fn a_failed_export_is_reported_until_it_is_tried_again(cx: &mut TestAppCon
         cx.simulate_new_path_selection(|_| Some(to));
         cx.run_until_parked();
     };
-    export(folder.path().to_owned(), cx);
+    export(folder.path().join("gone").join("saved.json"), cx);
     assert_eq!(message_of(&ui, cx).unwrap().0, "导出配置失败");
     let saved = folder.path().join("saved.json");
     export(saved.clone(), cx);

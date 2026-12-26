@@ -5,7 +5,7 @@ mod helperd;
 use app_state::agent::Reply;
 use app_state::helper::Connection;
 use gpui_kit::TestAppContext;
-use helper_api::proto::{CleanupFailure, SystemSetting};
+use helper_api::proto::{CleanupFailure, SystemProxyState, SystemSetting};
 use tokio::sync::oneshot;
 
 use super::*;
@@ -285,41 +285,57 @@ async fn the_app_names_the_operation_that_failed(cx: &mut TestAppContext) {
     let library = stage.fixture.library();
     let blocked = library.settings_path().with_extension("json.tmp");
     let content = library.content_path(stage.fixture.profile);
+    let writable = std::fs::metadata(library.settings_path()).unwrap().permissions();
+    let block = || {
+        std::fs::write(&blocked, "").unwrap();
+        let mut denied = writable.clone();
+        denied.set_readonly(true);
+        std::fs::set_permissions(&blocked, denied).unwrap();
+    };
+    let unblock = || std::fs::set_permissions(&blocked, writable.clone()).unwrap();
     let turn_on = |cx: &mut TestAppContext| stage.fixture.model.update(cx, |m, cx| m.set_system_proxy(true, cx));
 
-    std::fs::create_dir(&blocked).unwrap();
+    block();
     turn_on(cx);
     assert_eq!((stage.message(cx).as_deref(), stage.commands()), (Some("保存设置失败"), vec![]));
-    std::fs::remove_dir(&blocked).unwrap();
-
-    std::fs::remove_file(&content).unwrap();
-    turn_on(cx);
-    assert_eq!((stage.message(cx).as_deref(), stage.commands()), (Some("读取配置失败"), vec![]));
+    unblock();
 
     std::fs::write(&content, "refused").unwrap();
     turn_on(cx);
-    assert_eq!((stage.message(cx), stage.switches(cx)), (None, (true, false)));
-    stage.until("the failure", cx, |m| m.message.is_some());
-    assert_eq!((stage.message(cx).as_deref(), stage.switches(cx)), (Some("开启系统代理失败"), OFF));
+    assert_eq!(stage.switches(cx), (true, false));
+    stage.until("the switch put back", cx, |m| !m.switched_on());
 
     turn_on(cx);
-    std::fs::create_dir(&blocked).unwrap();
-    stage.until("the second failure", cx, |m| m.message.is_some());
-    assert_eq!(stage.message(cx).as_deref(), Some("保存设置失败"));
-
+    block();
     stage.fixture.model.update(cx, |m, cx| m.stop(cx));
     (0..20).for_each(|_| stage.fixture.poll(cx));
     assert_eq!(stage.message(cx).as_deref(), Some("保存设置失败"));
-    std::fs::remove_dir(&blocked).unwrap();
+    unblock();
+
+    std::fs::remove_file(&content).unwrap();
+    stage.settle(OFF, CoreState::Stopped, cx);
+    turn_on(cx);
+    assert_eq!((stage.message(cx).as_deref(), stage.commands()), (Some("读取配置失败"), vec![]));
 }
 
-#[cfg(not(windows))]
 #[gpui_kit::test]
-async fn a_leftover_proxy_error_stays_until_it_is_dismissed(cx: &mut TestAppContext) {
+async fn a_system_proxy_that_was_not_applied_turns_its_switch_off(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
-    stage.seen.proxy.send_modify(|state| state.leftover_cleanup_error = "denied".into());
-    stage.until("the leftover error", cx, |m| m.leftover_proxy_error() == Some("denied"));
-    stage.fixture.model.update(cx, |m, cx| m.dismiss_leftover_proxy_error(cx));
-    stage.until("the dismissal", cx, |m| m.leftover_proxy_error().is_none());
-    assert_eq!(stage.message(cx), None);
+    let refuse = |cx: &mut TestAppContext| {
+        let state = SystemProxyState { apply_error: "denied".into(), ..Default::default() };
+        stage.fixture.model.update(cx, |m, cx| m.follow_system_proxy(Some(state), cx));
+        (0..20).for_each(|_| stage.fixture.poll(cx));
+    };
+    stage.settle((true, false), CoreState::Running, cx);
+    refuse(cx);
+    assert_eq!((stage.commands(), stage.switches(cx)), (vec![Write::StopCore], OFF));
+
+    stage.settle((true, true), CoreState::Running, cx);
+    refuse(cx);
+    let written = if cfg!(windows) { vec![] } else { vec![Write::SystemProxy(false)] };
+    assert_eq!((stage.commands(), stage.switches(cx)), (written, (false, true)));
+
+    stage.settle(OFF, CoreState::Stopped, cx);
+    refuse(cx);
+    assert_eq!((stage.commands(), stage.switches(cx)), (vec![], OFF));
 }

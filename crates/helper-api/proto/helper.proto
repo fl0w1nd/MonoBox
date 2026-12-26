@@ -10,7 +10,6 @@ service Helper {
   rpc WatchStatus(Empty) returns (stream Status);
   rpc SetSystemProxy(SetSystemProxyRequest) returns (Empty);
   rpc WatchSystemProxy(Empty) returns (stream SystemProxyState);
-  rpc DismissLeftoverProxyError(Empty) returns (Empty);
   rpc WatchSystemDns(Empty) returns (stream SystemDnsState);
   rpc GetWorkingDirectory(Empty) returns (WorkingDirectory);
   rpc ClearWorkingDirectoryContents(Empty) returns (WorkingDirectory);
@@ -218,11 +217,10 @@ message ExitInfo {
 }
 
 message SystemProxyState {
-  reserved 1, 3, 4, 5;
+  reserved 1, 3, 4, 5, 8;
   repeated string applied = 2;
   string apply_error = 6;
   string clear_error = 7;
-  string leftover_cleanup_error = 8;
 }
 
 message SystemDnsState {

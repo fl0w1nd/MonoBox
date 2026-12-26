@@ -54,21 +54,12 @@ pub struct SettingState {
     pub applied: Vec<String>,
     pub apply_error: Option<String>,
     pub clear_error: Option<String>,
-    pub leftover_cleanup_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RoundId {
     invocation_id: u64,
     proxy_request: u64,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum LeftoverError {
-    #[error("reading the port record: {0}")]
-    Record(String),
-    #[error("{0}")]
-    Setting(String),
 }
 
 fn chain(error: &(dyn std::error::Error + 'static)) -> String {
@@ -81,11 +72,11 @@ fn remove_record(record: &JsonFile<PortRecord>) {
     }
 }
 
-pub fn clean_leftover<T: Setting>(store: &mut impl SettingsStore, record: &JsonFile<PortRecord>) -> Result<(), LeftoverError> {
-    let Some(PortRecord { port }) = record.load().map_err(|error| LeftoverError::Record(chain(&error)))? else {
+pub fn clean_leftover<T: Setting>(store: &mut impl SettingsStore, record: &JsonFile<PortRecord>) -> Result<(), String> {
+    let Some(PortRecord { port }) = record.load().map_err(|error| format!("reading the port record: {}", chain(&error)))? else {
         return Ok(());
     };
-    let services = turn_off_leftover::<T>(store, port).map_err(|error| LeftoverError::Setting(chain(&*error)))?;
+    let services = turn_off_leftover::<T>(store, port).map_err(|error| chain(&*error))?;
     tracing::info!(setting = T::ENTITY, port, ?services, "leftover cleaned");
     remove_record(record);
     Ok(())
@@ -234,17 +225,9 @@ impl<T: Setting, S: SettingsStore> Inner<T, S> {
     }
 
     fn clean_leftover(&mut self) {
-        let error = match clean_leftover::<T>(&mut self.store, &self.record) {
-            Ok(()) => None,
-            Err(error) => {
-                tracing::error!(setting = T::ENTITY, %error, "cleaning the leftover failed");
-                match error {
-                    LeftoverError::Record(_) => None,
-                    LeftoverError::Setting(error) => Some(error),
-                }
-            }
-        };
-        self.update(|state| state.leftover_cleanup_error = error);
+        if let Err(error) = clean_leftover::<T>(&mut self.store, &self.record) {
+            tracing::error!(setting = T::ENTITY, error, "cleaning the leftover failed");
+        }
     }
 }
 
@@ -267,10 +250,6 @@ impl<T: Setting, S: SettingsStore + Send + 'static> SystemSettingsController<T, 
 
     pub fn clean_leftover(&self) {
         self.inner.lock().unwrap().clean_leftover();
-    }
-
-    pub fn dismiss_leftover_error(&self) {
-        self.inner.lock().unwrap().update(|state| state.leftover_cleanup_error = None);
     }
 
     pub fn clear(&self) -> Option<String> {
@@ -656,42 +635,20 @@ mod tests {
         assert!(fixture.record.exists());
         assert_eq!(fixture.state(), SettingState::default());
         let uninstall = clean_leftover::<Proxies>(&mut fixture.store.clone(), &JsonFile::new(&fixture.record));
-        assert!(matches!(uninstall, Err(LeftoverError::Record(_))));
+        assert!(uninstall.unwrap_err().starts_with("reading the port record"));
     }
 
     #[test]
-    fn a_leftover_that_cannot_be_cleaned_is_reported_until_dismissed_or_overwritten() {
-        let left = |fixture: &Fixture| {
-            fixture.running(1, 2080);
-            fixture.store.writes_to_fail.store(1, Ordering::SeqCst);
-            let restarted = fixture.restarted();
-            restarted.clean_leftover();
-            assert_eq!(fixture.record(), Some(PortRecord { port: 2080 }));
-            restarted
-        };
-        let status = |state, invocation_id, system_proxy| {
-            let mut status = status(state, invocation_id, Some(2081));
-            status.system_proxy = system_proxy;
-            CoreStatus::of(&status)
-        };
-        let reported = SettingState { leftover_cleanup_error: Some(NOT_COMMITTED.into()), ..Default::default() };
-
+    fn a_leftover_that_cannot_be_cleaned_is_cleaned_at_the_next_start() {
         let fixture = Fixture::new(two_services());
-        let restarted = left(&fixture);
-        restarted.reconcile(&status(CoreState::Stopped, 0, false));
-        restarted.reconcile(&status(CoreState::Running, 1, false));
-        assert!(restarted.hooks().core_going_down(DownReason::Stop, 1).is_empty());
-        assert_eq!(*restarted.state().borrow(), reported, "a stop with nothing written leaves it");
-        restarted.dismiss_leftover_error();
-        assert_eq!(*restarted.state().borrow(), SettingState::default());
-
-        let fixture = Fixture::new(two_services());
-        let restarted = left(&fixture);
+        fixture.running(1, 2080);
         fixture.store.writes_to_fail.store(1, Ordering::SeqCst);
-        restarted.reconcile(&status(CoreState::Running, 2, true));
-        assert_eq!(*restarted.state().borrow(), SettingState { apply_error: Some(NOT_COMMITTED.into()), ..reported.clone() }, "a failed write leaves it");
-        restarted.reconcile(&status(CoreState::Running, 3, true));
-        assert_eq!(*restarted.state().borrow(), applied(&["eth", "wifi"]));
+        fixture.restarted().clean_leftover();
+        assert_eq!(fixture.record(), Some(PortRecord { port: 2080 }));
+        assert!(!off(&fixture.store.dict("eth")));
+        fixture.restarted().clean_leftover();
+        assert!(off(&fixture.store.dict("eth")) && off(&fixture.store.dict("wifi")));
+        assert_eq!(fixture.record(), None);
     }
 
     #[test]
@@ -702,7 +659,7 @@ mod tests {
         let restarted = Fixture { setting: fixture.restarted(), ..fixture };
         restarted.setting.clean_leftover();
         restarted.running(1, 2081);
-        assert!(restarted.state().apply_error.is_some() && restarted.state().leftover_cleanup_error.is_some());
+        assert!(restarted.state().apply_error.is_some());
         restarted.reconcile(CoreState::Stopped, 1, 2081, true, 1);
         assert_eq!(restarted.record(), Some(PortRecord { port: 2080 }));
 

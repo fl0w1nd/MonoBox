@@ -459,7 +459,6 @@ mod tests {
             m.reset_agent_key(cx);
             m.set_agent_preferences(|agent| agent.port = 1, cx);
             assert_eq!(m.settings.agent, before);
-            assert!(m.message.as_ref().is_some_and(|message| message.error.is_some()));
         });
     }
 

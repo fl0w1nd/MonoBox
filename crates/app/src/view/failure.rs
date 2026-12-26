@@ -39,20 +39,6 @@ pub fn banner(m: &Model, theme: &Theme, cx: &Context<MainView>) -> Option<impl I
     )
 }
 
-pub fn leftover_proxy_banner(m: &Model, theme: &Theme, cx: &Context<MainView>) -> Option<impl IntoElement> {
-    let details = Details {
-        title: "上次运行的系统代理清除失败".into(),
-        reason: m.leftover_proxy_error()?.to_owned().into(),
-        log: None,
-        logs: Some(if cfg!(windows) { LogSource::App } else { LogSource::Helper }),
-    };
-    Some(
-        alert("leftover-proxy", &details, theme)
-            .child(show_details("leftover-proxy-details", details, cx))
-            .child(close("leftover-proxy-close", cx, cx.listener(|this, _, _, cx| this.model.update(cx, |m, cx| m.dismiss_leftover_proxy_error(cx))))),
-    )
-}
-
 fn alert(id: &'static str, details: &Details, theme: &Theme) -> Stateful<Div> {
     let danger = theme.danger;
     h_flex()
@@ -90,16 +76,21 @@ fn close(id: &'static str, cx: &App, on_click: impl Fn(&ClickEvent, &mut Window,
 }
 
 fn details(status: &proto::Status) -> Option<Details> {
-    if status.state() != CoreState::Failed {
-        return None;
-    }
+    use proto::FailureReason as R;
+    let exited = status.last_exit.is_some();
+    let logs = match status.failure_reason() {
+        _ if status.state() != CoreState::Failed => return None,
+        R::PortUnavailable | R::ConfigInvalid => LogSource::Helper,
+        R::ConfigCheckFailed => LogSource::Core,
+        R::StartFailed if exited => LogSource::Core,
+        R::StartFailed | R::ExitedUnexpectedly | R::Unspecified => return None,
+    };
     let log = status.last_exit.as_ref().map(|e| e.process_output_excerpt.trim()).filter(|tail| !tail.is_empty());
-    let core_ran = status.last_exit.is_some() || status.failure_reason() == proto::FailureReason::ConfigCheckFailed;
     Some(Details {
         title: app_state::helper::failed_text(status).into(),
         reason: status.last_error.clone().into(),
         log: log.map(|tail| tail.to_owned().into()),
-        logs: Some(if core_ran { LogSource::Core } else { LogSource::Helper }),
+        logs: Some(logs),
     })
 }
 
@@ -125,11 +116,7 @@ fn unavailable_ports(status: &proto::Status) -> Option<UnavailablePorts> {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::TestAppContext;
-    use gpui_kit::test::TestWindowExt;
-
     use super::*;
-    use crate::view::test_ui::Ui;
 
     fn port(kind: proto::PortKind, port: u32, suggested: Option<u32>) -> proto::PortUnavailable {
         proto::PortUnavailable { kind: kind.into(), port, suggested }
@@ -156,40 +143,11 @@ mod tests {
     fn details_open_the_log_that_holds_the_cause() {
         use proto::FailureReason as R;
         let source = |status: &proto::Status| details(status).unwrap().logs;
-        for reason in [R::PortUnavailable, R::ConfigInvalid, R::StartFailed] {
+        for reason in [R::PortUnavailable, R::ConfigInvalid] {
             assert_eq!(source(&status(reason, vec![])), Some(LogSource::Helper), "{reason:?}");
         }
         assert_eq!(source(&status(R::ConfigCheckFailed, vec![])), Some(LogSource::Core));
         let exited = proto::Status { last_exit: Some(Default::default()), ..status(R::StartFailed, vec![]) };
         assert_eq!(source(&exited), Some(LogSource::Core));
-    }
-
-    #[gpui_kit::test]
-    async fn a_leftover_proxy_shows_a_banner_and_leaves_the_switch_alone(cx: &mut TestAppContext) {
-        let ui = Ui::open(cx).await;
-        let shown = |error: &str, cx: &mut TestAppContext| {
-            let state = proto::SystemProxyState { leftover_cleanup_error: error.into(), ..Default::default() };
-            ui.fixture.model.update(cx, |model, cx| {
-                model.proxy = Some(state);
-                cx.notify();
-            });
-            ui.act(cx, |window, cx| {
-                window.render_frame(cx);
-                window.try_find("leftover-proxy-close").is_some()
-            })
-        };
-        assert!(!shown("", cx));
-        assert!(shown("denied", cx));
-        assert!(ui.fixture.model.read_with(cx, |model, _| model.system_proxy_problems().is_empty()));
-        if !cfg!(windows) {
-            ui.act(cx, |window, cx| window.click("leftover-proxy-close", cx));
-            for _ in 0..100 {
-                ui.fixture.poll(cx);
-            }
-            assert!(shown("denied", cx));
-        }
-        ui.act(cx, |window, cx| window.click("leftover-proxy-details", cx));
-        assert!(ui.has_dialog(cx));
-        assert!(!shown("", cx));
     }
 }

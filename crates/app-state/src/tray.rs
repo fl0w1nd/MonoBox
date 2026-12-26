@@ -9,9 +9,7 @@ pub struct Input<'a> {
     pub version: Option<&'a str>,
     pub can_switch: bool,
     pub system_proxy: bool,
-    pub system_proxy_note: Option<&'static str>,
     pub tun: bool,
-    pub tun_note: Option<&'static str>,
     pub runtime: &'a Snapshot,
     pub traffic: Option<&'a Traffic>,
     pub profiles: &'a [Profile],
@@ -168,11 +166,8 @@ pub fn menu(input: &Input) -> Vec<Entry> {
     })];
 
     entries.push(Entry::Separator);
-    let label = |name: &str, note: Option<&str>| note.map_or_else(|| name.to_owned(), |note| format!("{name} · {note}"));
-    let proxy_label = label("系统代理", input.system_proxy_note);
-    entries.push(Entry::Switch(button(proxy_label, input.can_switch, Action::SystemProxy(!input.system_proxy)).checked(input.system_proxy).icon(Icon::SystemProxy)));
-    let tun_label = label("虚拟网卡", input.tun_note);
-    entries.push(Entry::Switch(button(tun_label, input.can_switch, Action::Tun(!input.tun)).checked(input.tun).icon(Icon::Tun)));
+    entries.push(Entry::Switch(button("系统代理", input.can_switch, Action::SystemProxy(!input.system_proxy)).checked(input.system_proxy).icon(Icon::SystemProxy)));
+    entries.push(Entry::Switch(button("虚拟网卡", input.can_switch, Action::Tun(!input.tun)).checked(input.tun).icon(Icon::Tun)));
     if let Some(modes) = &runtime.modes {
         entries.push(Entry::Choice(Choice {
             label: "出站模式".into(),
@@ -277,8 +272,8 @@ pub struct IconState {
 }
 
 impl IconState {
-    pub fn new(health: Health, running: bool, switch_problem: bool) -> Self {
-        Self { running, attention: health == Health::Failed || switch_problem }
+    pub fn new(health: Health, running: bool) -> Self {
+        Self { running, attention: health == Health::Failed }
     }
 }
 
@@ -420,9 +415,7 @@ mod tests {
             version: Some("1.13.0"),
             can_switch: true,
             system_proxy: true,
-            system_proxy_note: None,
             tun: false,
-            tun_note: None,
             runtime,
             traffic: runtime.sampled.then_some(&TRAFFIC),
             profiles,
@@ -504,14 +497,8 @@ mod tests {
         );
         let proxy = switch(&menu, "系统代理");
         assert_eq!((proxy.checked, &proxy.action), (Some(true), &Some(Action::SystemProxy(false))));
-        let noted = super::menu(&Input { system_proxy_note: Some("清除失败"), ..input(&runtime, &profiles) });
-        assert_eq!(switch(&noted, "系统代理 · 清除失败").action, Some(Action::SystemProxy(false)));
-        assert!(same_shape(&menu, &noted));
         let tun = switch(&menu, "虚拟网卡");
         assert_eq!((tun.checked, &tun.action), (Some(false), &Some(Action::Tun(true))));
-        let noted = super::menu(&Input { tun_note: Some("DNS 设置失败"), ..input(&runtime, &profiles) });
-        assert_eq!(switch(&noted, "虚拟网卡 · DNS 设置失败").action, Some(Action::Tun(true)));
-        assert!(same_shape(&menu, &noted));
         assert_eq!(item(&menu, "复制终端代理命令").action, Some(Action::CopyProxyCommand(7890)));
         let close = item(&menu, "断开所有连接");
         assert_eq!((close.enabled, close.badge.as_deref()), (true, Some("6 活跃")));
@@ -775,10 +762,9 @@ mod tests {
     }
 
     #[test]
-    fn the_icon_is_marked_for_a_failure_or_a_switch_problem() {
-        assert_eq!(IconState::new(Health::Running, true, false), IconState { running: true, attention: false });
-        assert_eq!(IconState::new(Health::Idle, false, false), IconState { running: false, attention: false });
-        assert_eq!(IconState::new(Health::Failed, false, false), IconState { running: false, attention: true });
-        assert_eq!(IconState::new(Health::Running, true, true), IconState { running: true, attention: true });
+    fn the_icon_is_marked_for_a_failure() {
+        assert_eq!(IconState::new(Health::Running, true), IconState { running: true, attention: false });
+        assert_eq!(IconState::new(Health::Idle, false), IconState { running: false, attention: false });
+        assert_eq!(IconState::new(Health::Failed, false), IconState { running: false, attention: true });
     }
 }

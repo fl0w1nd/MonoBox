@@ -943,7 +943,6 @@ impl Render for MainView {
                     .px(px(PAGE_PADDING))
                     .gap_4()
                     .children(failure::banner(m, theme, cx).map(|banner| div().flex_shrink_0().child(banner)))
-                    .children(failure::leftover_proxy_banner(m, theme, cx).map(|banner| div().flex_shrink_0().child(banner)))
                     .child(div().relative().flex_1().min_h_0().child(page_view))
                     .children(toasts),
             )

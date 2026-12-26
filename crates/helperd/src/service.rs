@@ -22,7 +22,6 @@ pub struct HelperService {
 pub struct SystemSettings {
     pub proxy: watch::Receiver<SettingState>,
     pub dns: watch::Receiver<DnsState>,
-    pub dismiss_leftover_error: Box<dyn Fn() + Send + Sync>,
 }
 
 impl HelperService {
@@ -116,11 +115,6 @@ impl Helper for HelperService {
     async fn watch_system_proxy(&self, _: Request<proto::Empty>) -> Result<Response<Self::WatchSystemProxyStream>, Status> {
         let stream = WatchStream::new(self.settings()?.proxy.clone()).map(|state| Ok(proxy_to_proto(state)));
         Ok(Response::new(Box::pin(stream)))
-    }
-
-    async fn dismiss_leftover_proxy_error(&self, _: Request<proto::Empty>) -> Result<Response<proto::Empty>, Status> {
-        (self.settings()?.dismiss_leftover_error)();
-        Ok(Response::new(proto::Empty {}))
     }
 
     type WatchSystemDnsStream = Stream_<proto::SystemDnsState>;
@@ -238,7 +232,6 @@ fn proxy_to_proto(state: SettingState) -> proto::SystemProxyState {
         applied: state.applied,
         apply_error: state.apply_error.unwrap_or_default(),
         clear_error: state.clear_error.unwrap_or_default(),
-        leftover_cleanup_error: state.leftover_cleanup_error.unwrap_or_default(),
     }
 }
 

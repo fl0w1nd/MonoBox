@@ -35,20 +35,19 @@
 
 - 时机：macOS helperd 启动、macOS 卸载（`clear-system-proxy`）、Windows GUI 启动。
 - 端口记录存在时，把仍指向 `127.0.0.1:<记录的端口>` 的代理关闭，指向别处的不动；成功后删除端口记录。
-- 清除失败时端口记录保留，下次遗留清理时再执行，失败作为遗留清理失败上报。
+- 清除失败时端口记录保留，下次遗留清理时再执行，失败只记入日志。
 - 端口记录无法读取时不改写系统设置；清除成功后端口记录删除失败不影响清除的结果。两者只记入日志；卸载时端口记录无法读取视为清理失败。
 
 helperd 被强制结束且不再启动时，系统代理保持写入值，直到下次 helperd 启动时清理。
 
 ## 状态上报
 
-`SystemProxyState` 为写入者的实时状态：本轮写入的服务，以及写入失败、清除失败、遗留清理失败的原始错误。macOS 经 `WatchSystemProxy` 提供，Windows 由 GUI 本地提供。`SystemDnsState` 为默认 resolver 的写入失败与删除失败，经 `WatchSystemDns` 提供，只在 macOS 上有。
+`SystemProxyState` 为写入者的实时状态：本轮写入的服务，以及写入失败、清除失败的原始错误。macOS 经 `WatchSystemProxy` 提供，Windows 由 GUI 本地提供。`SystemDnsState` 为默认 resolver 的写入失败与删除失败，经 `WatchSystemDns` 提供，只在 macOS 上有。
 
 - 写入失败：下一次写入成功或本轮结束时消失。
 - 清除失败：下一次清除成功或开始新的一轮时消失。
-- 遗留清理失败：不属于任何一轮，与开关无关。用户关闭提示（macOS 为 `DismissLeftoverProxyError`），或下一次写入、清除成功时消失；没有写入过时的清除不影响它。关闭提示不改动端口记录，下次启动时仍会清理。
 
-GUI 的展示见 [ui.md](ui.md#结果与异常)。
+写入失败时 GUI 关闭系统代理开关（[lifecycle.md](lifecycle.md#开关)）。其余失败不改变开关，不在界面中显示，只记入日志并由 Agent 服务报告（[ui.md](ui.md#结果与异常)）。
 
 ## 系统 DNS
 

@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use app_state::core::Modes;
 use app_state::dashboard::{GAP, WIDE};
-use app_state::problems::Problem;
 use app_state::proxy_switch::SystemProxyStatus;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::Spring;
@@ -18,8 +17,8 @@ use super::dashboard::section;
 use super::motion::ui_spring;
 use super::picker::{Picker, PickerItem, field};
 use super::widgets::{
-    CONTROL_RADIUS, TabFocus, TactileSwitch, accent_color, bad_color, bad_ink, blend, card, focus_ring, glide, layer, node_background, secondary_ink, switch_track,
-    tab_key, text_width, tooltip,
+    CONTROL_RADIUS, TabFocus, TactileSwitch, accent_color, blend, card, focus_ring, glide, layer, node_background, secondary_ink, switch_track,
+    tab_key, text_width,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -38,7 +37,7 @@ pub(super) fn bar_height(m: &Model, width: f32) -> f32 {
 }
 
 pub(super) fn visible(m: &Model) -> bool {
-    m.connected() || !m.system_proxy_problems().is_empty()
+    m.connected()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,7 +45,6 @@ enum Tone {
     Off,
     On,
     Waiting,
-    Failed,
 }
 
 struct Toggle {
@@ -56,58 +54,33 @@ struct Toggle {
     tone: Tone,
     status: &'static str,
     compact_status: Option<&'static str>,
-    problems: Vec<Problem>,
-    switch: Option<TactileSwitch>,
+    switch: TactileSwitch,
 }
 
-impl Toggle {
-    fn label(&self) -> SharedString {
-        match self.detail() {
-            Some(detail) => format!("{} · {detail}", self.name).into(),
-            None => self.name.into(),
-        }
-    }
-
-    fn note(&self) -> Option<&'static str> {
-        self.problems.first().map(Problem::note)
-    }
-
-    fn detail(&self) -> Option<String> {
-        let lines: Vec<&str> = self.problems.iter().flat_map(|problem| [problem.title(), &problem.detail]).collect();
-        (!lines.is_empty()).then(|| lines.join("\n"))
-    }
-}
-
-fn proxy_toggle(model: &Entity<Model>, m: &Model, connected: bool) -> Toggle {
-    let problems = m.system_proxy_problems();
+fn proxy_toggle(model: &Entity<Model>, m: &Model) -> Toggle {
     let status = m.system_proxy_status();
     let tone = match status {
-        _ if !problems.is_empty() => Tone::Failed,
         SystemProxyStatus::Off => Tone::Off,
         SystemProxyStatus::Applied => Tone::On,
         SystemProxyStatus::Waiting => Tone::Waiting,
     };
-    let switch = connected.then(|| {
-        let model = model.clone();
-        TactileSwitch::new("system-proxy")
-            .checked(m.system_proxy_on())
-            .accessibility_label("系统代理")
-            .on_click(move |on: &bool, _, cx| model.update(cx, |m, cx| m.set_system_proxy(*on, cx)))
-    });
+    let model = model.clone();
+    let switch = TactileSwitch::new("system-proxy")
+        .checked(m.system_proxy_on())
+        .accessibility_label("系统代理")
+        .on_click(move |on: &bool, _, cx| model.update(cx, |m, cx| m.set_system_proxy(*on, cx)));
     let status = match status {
         SystemProxyStatus::Off => "未开启",
         SystemProxyStatus::Waiting => "等待接管",
         SystemProxyStatus::Applied => "已开启",
     };
-    Toggle { id: "system-proxy-card", icon: AppIcon::Globe, name: "系统代理", tone, status, compact_status: None, problems, switch }
+    Toggle { id: "system-proxy-card", icon: AppIcon::Globe, name: "系统代理", tone, status, compact_status: None, switch }
 }
 
 fn tun_toggle(model: &Entity<Model>, m: &Model) -> Toggle {
     let on = m.tun_on();
     let up = m.running_tun().is_some();
-    let problems = m.system_dns_problems();
     let tone = match (on, up) {
-        _ if !problems.is_empty() => Tone::Failed,
         (false, _) => Tone::Off,
         (true, true) => Tone::On,
         (true, false) => Tone::Waiting,
@@ -119,17 +92,7 @@ fn tun_toggle(model: &Entity<Model>, m: &Model) -> Toggle {
     };
     let model = model.clone();
     let switch = TactileSwitch::new("tun").checked(on).accessibility_label("虚拟网卡").on_click(move |on: &bool, _, cx| model.update(cx, |m, cx| m.set_tun(*on, cx)));
-    Toggle { id: "tun-card", icon: AppIcon::Shield, name: "虚拟网卡", tone, status, compact_status: (on && up).then_some("已接管"), problems, switch: Some(switch) }
-}
-
-fn toggle_shell(toggle: &Toggle, theme: &Theme) -> Stateful<Div> {
-    card(theme)
-        .id(toggle.id)
-        .role(if toggle.switch.is_some() { Role::Group } else { Role::Status })
-        .aria_label(toggle.label())
-        .flex_row()
-        .items_center()
-        .when_some(toggle.detail(), |el, detail| el.tooltip(tooltip(detail)))
+    Toggle { id: "tun-card", icon: AppIcon::Shield, name: "虚拟网卡", tone, status, compact_status: (on && up).then_some("已接管"), switch }
 }
 
 #[derive(IntoElement)]
@@ -146,12 +109,6 @@ fn lerp(from: f32, to: f32, t: f32) -> f32 {
 impl RenderOnce for Controls {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self { model, running, width } = self;
-        if !model.read(cx).connected() {
-            let theme = cx.theme().clone();
-            let proxy = proxy_toggle(&model, model.read(cx), false);
-            let card = toggle_card(proxy, 0., HERO_HEIGHT, width, &theme, window, cx);
-            return div().id("controls").flex_shrink_0().w_full().h(px(HERO_HEIGHT)).child(card);
-        }
         let live = running.then(|| model.read(cx).runtime.modes.clone()).flatten().filter(|modes| !modes.list.is_empty());
         let kept = window.use_keyed_state("control-modes", cx, |_, _| None::<Modes>);
         if live.is_some() && *kept.read(cx) != live {
@@ -175,7 +132,7 @@ impl RenderOnce for Controls {
 
         let (proxy, tun) = {
             let m = model.read(cx);
-            (proxy_toggle(&model, m, true), tun_toggle(&model, m))
+            (proxy_toggle(&model, m), tun_toggle(&model, m))
         };
         let proxy = toggle_card(proxy, fold, height, card_width, &theme, window, cx);
         let tun = toggle_card(tun, fold, height, card_width, &theme, window, cx);
@@ -209,7 +166,6 @@ fn toggle_card(toggle: Toggle, fold: f32, height: f32, width: f32, theme: &Theme
         Tone::Off => (layer(theme.background, node_background(theme)), layer(theme.background, secondary_ink(theme))),
         Tone::On => (accent_color(), gpui_kit::white()),
         Tone::Waiting => (blend(theme.background, accent_color(), 0.5), gpui_kit::white()),
-        Tone::Failed => (bad_color().opacity(0.14), bad_ink(theme)),
     };
     let well = glide(ElementId::from((ElementId::from(toggle.id), if theme.is_dark() { "well-dark" } else { "well" })), well, window, cx);
     let ink = glide(ElementId::from((ElementId::from(toggle.id), if theme.is_dark() { "ink-dark" } else { "ink" })), ink, window, cx);
@@ -223,16 +179,16 @@ fn toggle_card(toggle: Toggle, fold: f32, height: f32, width: f32, theme: &Theme
     let size = lerp(15., 13., fold);
     let name_width = text_width(toggle.name, 13., FontWeight::SEMIBOLD, window);
     let middle = height / 2.;
-    let note = toggle.note();
-    let (weight, note_ink) = if note.is_some() { (FontWeight::MEDIUM, bad_ink(theme)) } else { (FontWeight::NORMAL, theme.muted_foreground) };
-    let hero_note = note.unwrap_or(toggle.status);
-    let stacked = note.is_some();
-    let bar_note = toggle.compact_status.filter(|_| !stacked);
-    let hero_fade = if stacked { 1. } else { (1. - t / 0.4).clamp(0., 1.) };
+    let hero_fade = (1. - t / 0.4).clamp(0., 1.);
     let bar_fade = ((t - 0.65) / 0.35).clamp(0., 1.);
     let line = |top: f32| div().absolute().top(px(top)).h(px(20.)).line_height(px(20.)).truncate();
 
-    toggle_shell(&toggle, theme)
+    card(theme)
+        .id(toggle.id)
+        .role(Role::Group)
+        .aria_label(toggle.name)
+        .flex_row()
+        .items_center()
         .relative()
         .size_full()
         .p_0()
@@ -250,15 +206,15 @@ fn toggle_card(toggle: Toggle, fold: f32, height: f32, width: f32, theme: &Theme
                 .text_color(ink)
                 .child(Icon::new(toggle.icon).size(px(icon))),
         )
-        .child(line(middle - if stacked { 20.5 } else { lerp(20.5, 10., fold) }).left(px(text)).text_size(px(size)).font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(toggle.name))
+        .child(line(middle - lerp(20.5, 10., fold)).left(px(text)).text_size(px(size)).font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(toggle.name))
         .when(hero_fade > 0., |el| {
-            el.child(line(middle + 1.5).left(px(text)).text_size(px(12.5)).font_weight(weight).text_color(note_ink).opacity(hero_fade).child(hero_note))
+            el.child(line(middle + 1.5).left(px(text)).text_size(px(12.5)).text_color(theme.muted_foreground).opacity(hero_fade).child(toggle.status))
         })
-        .children(bar_note.filter(|_| bar_fade > 0.).map(|note| {
+        .children(toggle.compact_status.filter(|_| bar_fade > 0.).map(|note| {
             let left = text + name_width + 8.;
             line(middle - 10.).left(px(left)).max_w(px((width - left - 18. - switch_track(true).0).max(0.))).text_size(px(12.)).text_color(theme.muted_foreground).opacity(bar_fade).child(note)
         }))
-        .children(toggle.switch.map(|switch| div().absolute().right(px(lerp(20., 14., fold))).top(px(middle - switch_track(true).1 / 2.)).child(switch.large())))
+        .child(div().absolute().right(px(lerp(20., 14., fold))).top(px(middle - switch_track(true).1 / 2.)).child(toggle.switch.large()))
 }
 
 #[allow(clippy::too_many_arguments)]

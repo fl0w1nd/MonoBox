@@ -448,7 +448,6 @@ mod tests {
         click(&ui, "restore-confirm", cx);
         assert!(!ui.has_dialog(cx) && !leaving(&ui, cx));
         assert_eq!(names(&ui), ["配置"]);
-        ui.fixture.model.read_with(cx, |m, _| assert!(m.message.as_ref().unwrap().error.as_ref().unwrap().text().contains("应用选项")));
 
         std::fs::remove_dir(&blocked).unwrap();
         ui.fixture.model.update(cx, |m, cx| m.set_auto_run(true, cx));
@@ -466,7 +465,6 @@ mod tests {
         std::fs::remove_dir(&blocked).unwrap();
         assert!(!ui.has_dialog(cx) && !leaving(&ui, cx));
         assert_eq!(names(&ui), ["配置"]);
-        assert_eq!(model_message(&ui, cx).as_deref(), Some("保存设置失败"));
         ui.fixture.model.update(cx, |m, cx| m.set_auto_run(false, cx));
         assert!(!ui.fixture.stored().auto_run);
     }

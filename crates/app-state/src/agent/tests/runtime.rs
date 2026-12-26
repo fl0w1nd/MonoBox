@@ -360,7 +360,7 @@ async fn groups_and_providers_carry_the_delays_shown_in_the_app() {
 async fn the_snapshot_names_ongoing_problems_and_the_last_errors() {
     let (fixture, port) = with_core().await;
     let detail = "拒".repeat(600);
-    fixture.feeds.system_proxy.send_replace(Some(proto::SystemProxyState { applied: vec!["Wi-Fi".into()], clear_error: detail, leftover_cleanup_error: "left".into(), ..Default::default() }));
+    fixture.feeds.system_proxy.send_replace(Some(proto::SystemProxyState { applied: vec!["Wi-Fi".into()], clear_error: detail, ..Default::default() }));
     fixture.feeds.system_dns.send_replace(Some(proto::SystemDnsState { apply_error: "denied".into(), ..Default::default() }));
     let long = format!("ERROR[0009] {}", "错".repeat(600));
     let mut lines: Vec<(core::LogLevel, &str)> = ["ERROR[0001] 1", "ERROR[0002] 2", "ERROR[0003] 3", "ERROR[0004] 4", "ERROR[0005] 5"].map(|text| (core::LogLevel::Error, text)).to_vec();

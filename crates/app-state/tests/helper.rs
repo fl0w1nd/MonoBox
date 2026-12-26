@@ -162,18 +162,6 @@ async fn the_system_proxy_switch_goes_to_helperd_alone() {
 
 #[cfg(not(windows))]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_leftover_proxy_error_is_dismissed_by_helperd() {
-    let seen = Seen::new();
-    seen.proxy.send_replace(proto::SystemProxyState { leftover_cleanup_error: "denied".into(), ..Default::default() });
-    let (_dir, _helperd, helper) = connected(&seen).await;
-    let error = || helper.system_proxy().borrow().as_ref().map(|state| state.leftover_cleanup_error.clone());
-    until("reported", || error().as_deref() == Some("denied")).await;
-    helper.dismiss_leftover_proxy_error().await.unwrap();
-    until("dismissed", || error().as_deref() == Some("")).await;
-}
-
-#[cfg(not(windows))]
-#[tokio::test(flavor = "multi_thread")]
 async fn the_system_proxy_switch_while_not_connected_fails() {
     let dir = tempfile::tempdir().unwrap();
     let helper = spawn(transport::endpoint(dir.path()), None);

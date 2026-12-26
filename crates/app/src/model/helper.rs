@@ -5,7 +5,7 @@ use app_state::helper::CoreAction;
 use app_state::installer;
 use app_state::profiles::{Appearance, Applied, MenuBarRate, Overrides, TrayGroups};
 use gpui_kit::{Context, Task};
-use helper_api::proto::CoreState;
+use helper_api::proto::{CoreState, SystemProxyState};
 
 use super::{HelperAction, Model, blocking};
 
@@ -160,10 +160,6 @@ impl Model {
             Ok((_, applied)) => cx
                 .spawn(async move |this, cx| {
                     let Err((operation, error)) = applied.await else { return };
-                    if cleanup_failed(&error) {
-                        tracing::warn!(operation, %error, "action failed");
-                        return;
-                    }
                     this.update(cx, |m, cx| m.show_error(operation, error, cx)).ok();
                 })
                 .detach(),
@@ -210,7 +206,7 @@ impl Model {
     }
 
     fn put_switches_back(&mut self, before_request: (Option<bool>, Option<bool>), error: &app_state::Error, cx: &mut Context<Self>) -> Result<Applied, app_state::Error> {
-        let stopped = cleanup_failed(error) || *error.kind() == ErrorKind::CoreNotRunning;
+        let stopped = matches!(error.kind(), ErrorKind::SystemProxyCleanupFailed | ErrorKind::SystemDnsCleanupFailed | ErrorKind::CoreNotRunning);
         let core = if stopped {
             CoreAfterFailure::Stopped
         } else if self.is_starting_or_running() {
@@ -255,6 +251,15 @@ impl Model {
         }
         if follow.connected && std::mem::take(&mut self.auto_run_pending) && !(self.settings.auto_run && self.switched_on() && self.start_core("自动运行", cx)) {
             self.update_settings(|s| (s.system_proxy, s.tun) = (false, false), cx);
+        }
+    }
+
+    pub(super) fn follow_system_proxy(&mut self, state: Option<SystemProxyState>, cx: &mut Context<Self>) {
+        self.proxy = state;
+        let error = self.proxy.as_ref().map_or("", |state| state.apply_error.as_str());
+        if self.settings.system_proxy && !error.is_empty() {
+            tracing::warn!(error, "the system proxy was not applied, turning its switch off");
+            self.set_system_proxy(false, cx);
         }
     }
 
@@ -370,11 +375,6 @@ impl Model {
         log_failure("closing all connections", call, cx).detach();
     }
 
-    pub fn dismiss_leftover_proxy_error(&mut self, cx: &mut Context<Self>) {
-        let call = self.helper.dismiss_leftover_proxy_error();
-        log_failure("dismissing the leftover system proxy error", call, cx).detach();
-    }
-
     pub fn clear_logs(&mut self, session: Option<SessionId>, cx: &mut Context<Self>) {
         let call = self.core.clear_logs(session);
         log_failure("clearing the log", call, cx).detach();
@@ -469,10 +469,6 @@ impl Model {
 
 pub(super) fn log_failure(operation: &'static str, call: impl Future<Output = Result<(), app_state::Error>> + 'static, cx: &Context<Model>) -> Task<bool> {
     cx.spawn(async move |_, _| call.await.inspect_err(|error| tracing::warn!(operation, %error, "action failed")).is_ok())
-}
-
-fn cleanup_failed(error: &app_state::Error) -> bool {
-    matches!(error.kind(), ErrorKind::SystemProxyCleanupFailed | ErrorKind::SystemDnsCleanupFailed)
 }
 
 pub(super) fn read_launch_at_login() -> Option<bool> {

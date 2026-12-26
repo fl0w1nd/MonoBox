@@ -151,11 +151,6 @@ impl HelperRpc for Mock {
         Ok(Response::new(Box::pin(WatchStream::new(self.seen.proxy.subscribe()).map(Ok))))
     }
 
-    async fn dismiss_leftover_proxy_error(&self, _: Request<Empty>) -> Result<Response<Empty>, Status> {
-        self.seen.proxy.send_modify(|state| state.leftover_cleanup_error.clear());
-        Ok(Response::new(Empty {}))
-    }
-
     type WatchSystemDnsStream = Stream_<proto::SystemDnsState>;
     async fn watch_system_dns(&self, _: Request<Empty>) -> Result<Response<Self::WatchSystemDnsStream>, Status> {
         Ok(Response::new(Box::pin(WatchStream::new(self.seen.dns.subscribe()).map(Ok))))

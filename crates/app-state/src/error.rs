@@ -132,6 +132,23 @@ impl Error {
         })
     }
 
+    pub fn has_clear_cause(&self) -> bool {
+        use ErrorKind as K;
+        !matches!(
+            self.kind,
+            K::HelperNotConnected
+                | K::CoreNotRunning
+                | K::CoreUnavailable
+                | K::CoreStatus(_)
+                | K::Timeout
+                | K::DownloadFailed
+                | K::Superseded
+                | K::SystemProxyCleanupFailed
+                | K::SystemDnsCleanupFailed
+                | K::Other
+        )
+    }
+
     pub fn text(&self) -> String {
         match (self.summary(), self.detail()) {
             (Some(summary), Some(detail)) => format!("{summary}：{detail}"),

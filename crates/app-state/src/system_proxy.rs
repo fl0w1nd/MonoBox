@@ -28,7 +28,6 @@ struct Wanted {
 
 enum Request {
     Clear { invocation_id: u64, end: bool },
-    DismissLeftoverError,
     Leave,
 }
 
@@ -106,11 +105,6 @@ impl LocalProxy {
                         request = requested.recv() => match request {
                             None => break 'run None,
                             Some((Request::Leave, reply)) => break 'run Some(reply),
-                            Some((Request::DismissLeftoverError, reply)) => {
-                                setting.dismiss_leftover_error();
-                                publish();
-                                let _ = reply.send(Ok(()));
-                            }
                             Some((Request::Clear { invocation_id, end }, reply)) => {
                                 stopped = Some(invocation_id);
                                 let error = setting.clear();
@@ -158,10 +152,6 @@ impl LocalProxy {
         self.request(Request::Clear { invocation_id, end: false })
     }
 
-    pub(crate) fn dismiss_leftover_error(&self) -> impl Future<Output = Result<(), Error>> + Send + 'static {
-        self.request(Request::DismissLeftoverError)
-    }
-
     pub(crate) fn leave(&self) -> impl Future<Output = Result<(), Error>> + Send + 'static {
         self.request(Request::Leave)
     }
@@ -184,7 +174,6 @@ fn proxy_state(state: &lifecycle::system_setting::SettingState) -> proto::System
         applied: state.applied.clone(),
         apply_error: state.apply_error.clone().unwrap_or_default(),
         clear_error: state.clear_error.clone().unwrap_or_default(),
-        leftover_cleanup_error: state.leftover_cleanup_error.clone().unwrap_or_default(),
     }
 }
 
@@ -403,26 +392,6 @@ mod tests {
         reaches(&mut started.state, cleared()).await;
         assert_eq!(*store.0.lock().unwrap(), original());
         assert!(port_record(&dir).exists());
-    }
-
-    #[tokio::test]
-    async fn a_leftover_that_cannot_be_cleaned_is_reported_until_dismissed() {
-        let dir = tempfile::tempdir().unwrap();
-        JsonFile::new(port_record(&dir)).save(&PortRecord { port: 2080 }).unwrap();
-        let store = Store(Arc::new(Mutex::new(Dict::from_iter([(FLAGS.into(), (DIRECT | PROXY).into()), (SERVER.into(), "127.0.0.1:2080".into())]))));
-        let failing_store = FailingStore::new(&store);
-        failing_store.failing.store(true, Ordering::SeqCst);
-        let mut started = start(dir.path(), failing_store, Connection::Connecting);
-        let reported = proto::SystemProxyState { leftover_cleanup_error: WRITE_FAILED.into(), ..Default::default() };
-        reaches(&mut started.state, reported.clone()).await;
-        for connection in [connected(proto::CoreState::Stopped, 0), connected(proto::CoreState::Running, 1), Connection::Unreachable("断开".into())] {
-            started.connection.send_replace(connection);
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            assert_eq!(*started.state.borrow(), Some(reported.clone()));
-        }
-        started.local.dismiss_leftover_error().await.unwrap();
-        assert_eq!(*started.state.borrow(), Some(cleared()));
-        assert_eq!(record(&port_record(&dir)), Some(PortRecord { port: 2080 }));
     }
 
     #[tokio::test(start_paused = true)]

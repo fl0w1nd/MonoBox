@@ -82,10 +82,6 @@ impl Helper for FakeHelper {
         Ok(Response::new(Default::default()))
     }
 
-    async fn dismiss_leftover_proxy_error(&self, _: Request<Empty>) -> Reply<Empty> {
-        Ok(Response::new(Default::default()))
-    }
-
     type WatchSystemDnsStream = BoxStream<helper::SystemDnsState>;
     async fn watch_system_dns(&self, _: Request<Empty>) -> Reply<BoxStream<helper::SystemDnsState>> {
         hold([helper::SystemDnsState::default()])

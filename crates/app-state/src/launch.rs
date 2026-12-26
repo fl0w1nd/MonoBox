@@ -84,7 +84,7 @@ impl Launches {
             None => stage(if status?.state() == CoreState::CheckingConfig { Phase::Checking } else { Phase::Starting }, None),
             Some((at, Ending::Ready)) if launch.shown() && now < at + READY_HOLD && status?.api.is_some() => stage(Phase::Ready, Some(at)),
             Some((at, Ending::Failed))
-                if status.is_some_and(|s| s.state() == CoreState::Failed && s.failure_reason() == FailureReason::StartFailed) =>
+                if status.is_some_and(|s| s.state() == CoreState::Failed && s.failure_reason() == FailureReason::StartFailed && s.last_exit.is_some()) =>
             {
                 stage(Phase::Failed, Some(at))
             }
@@ -104,7 +104,7 @@ impl Launches {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use helper_api::proto::ApiEndpoint;
+    use helper_api::proto::{ApiEndpoint, ExitInfo};
 
     fn status(state: CoreState) -> Status {
         let api = (state == CoreState::Running).then(|| ApiEndpoint { port: 9090, ..Default::default() });
@@ -174,7 +174,7 @@ mod tests {
     fn a_failed_start_stays_until_acknowledged_and_a_new_start_begins_anew() {
         let (mut launches, t0) = (Launches::default(), Instant::now());
         launches.observe(Some(&status(CoreState::Starting)), t0);
-        let failure = failed(FailureReason::StartFailed);
+        let failure = Status { last_exit: Some(ExitInfo::default()), ..failed(FailureReason::StartFailed) };
         launches.observe(Some(&failure), t0 + 50 * MS);
         let stage = launches.stage(Some(&failure), t0 + 10_000 * MS).unwrap();
         assert_eq!((stage.phase, stage.ended), (Phase::Failed, Some(t0 + 50 * MS)), "shown even when quick: it keeps the output");

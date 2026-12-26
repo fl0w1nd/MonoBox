@@ -179,14 +179,19 @@ impl Model {
     }
 
     fn import_failed(&mut self, mut failures: Vec<(String, Error)>) {
+        failures.retain(|(name, error)| error.has_clear_cause() || {
+            tracing::warn!(name, %error, "importing a profile failed");
+            false
+        });
         if failures.len() < 2 {
             if let Some((name, error)) = failures.pop() {
                 self.fail(format!("导入 {name}"), error);
             }
             return;
         }
-        let reasons: Vec<_> = failures.iter().map(|(name, error)| format!("{name}：{}", error.summary().unwrap_or_else(|| error.to_string()))).collect();
-        self.fail(format!("导入 {} 个文件", failures.len()), Error::other(reasons.join("\n")));
+        let reasons: Vec<_> = failures.iter().map(|(name, error)| format!("{name}：{}", error.summary().unwrap_or_default())).collect();
+        tracing::warn!(?failures, "importing profiles failed");
+        self.message = Some(super::Message::new(format!("导入 {} 个文件失败", failures.len()).into(), Some(Error::other(reasons.join("\n")))));
     }
 
     pub fn create(&mut self, request: NewProfile, cx: &mut Context<Self>) -> Task<Result<ProfileId, Error>> {
@@ -294,11 +299,12 @@ impl Model {
 
     pub fn read_content(&mut self, id: ProfileId, cx: &mut Context<Self>) -> Option<String> {
         match self.read_profile(id) {
-            Ok(content) => return Some(content),
-            Err(error) if *error.kind() == ErrorKind::FileNotFound => self.show_error("读取配置", error, cx),
-            Err(error) => tracing::warn!(%error, "reading a profile failed"),
+            Ok(content) => Some(content),
+            Err(error) => {
+                self.show_error("读取配置", error, cx);
+                None
+            }
         }
-        None
     }
 
     pub fn save_content(&mut self, id: ProfileId, content: String, cx: &mut Context<Self>) -> Task<Result<Applied, Error>> {

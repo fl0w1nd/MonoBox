@@ -21,7 +21,7 @@
 ```
 helper-api ──▶ app_state::Helper ──watch<Connection>──┬──▶ Model（app）──▶ 视图、托盘
                                 ├─watch<SystemProxyState>┤
-                                ├─watch<SystemDnsState>──┘
+                                ├─watch<SystemDnsState>──│──▶ Agent 服务
                                 └─watch<StartupLog>  ──▶ 概览页（启动面板）、日志页
                                       │
                                       ▼

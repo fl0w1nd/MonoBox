@@ -76,7 +76,6 @@ pub fn status_line(connection: &Connection) -> (&'static str, Health) {
     use proto::CoreState;
     match connection {
         Connection::EndpointMissing => ("Helper 未安装", Health::Idle),
-        Connection::Unreachable(_) => ("Helper 未连接", Health::Failed),
         Connection::Mismatch => ("Helper 需要更新", Health::Failed),
         Connection::Connected { status, .. } => match status.state() {
             CoreState::Running => ("运行中", Health::Running),
@@ -85,7 +84,7 @@ pub fn status_line(connection: &Connection) -> (&'static str, Health) {
             CoreState::Stopping => ("停止中…", Health::Idle),
             CoreState::Stopped => ("未运行", Health::Idle),
         },
-        Connection::Connecting => ("未运行", Health::Idle),
+        Connection::Connecting | Connection::Unreachable(_) => ("未运行", Health::Idle),
     }
 }
 
@@ -230,16 +229,6 @@ impl Helper {
         return self.local_proxy.leave();
         #[cfg(not(windows))]
         return async { Ok(()) };
-    }
-
-    pub fn dismiss_leftover_proxy_error(&self) -> impl Future<Output = Result<(), Error>> + 'static {
-        #[cfg(windows)]
-        return self.local_proxy.dismiss_leftover_error();
-        #[cfg(not(windows))]
-        {
-            let dismissed = self.call(|mut c| async move { c.dismiss_leftover_proxy_error(Empty {}).await });
-            async move { dismissed.await.map(drop) }
-        }
     }
 
     pub fn working_directory(&self) -> impl Future<Output = Result<proto::WorkingDirectory, Error>> + 'static {

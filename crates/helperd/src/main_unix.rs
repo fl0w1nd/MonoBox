@@ -272,7 +272,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let listener = listen(&args.socket, args.uid)?;
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;
-    let settings = SystemSettings { proxy: proxy.state(), dns: dns.state(), dismiss_leftover_error: Box::new(move || proxy.dismiss_leftover_error()) };
+    let settings = SystemSettings { proxy: proxy.state(), dns: dns.state() };
     let service = HelperService { core: core.clone(), settings: Some(settings), executable_sha256, core_sha256 };
     let server = tonic::transport::Server::builder()
         .add_service(service.into_server())
