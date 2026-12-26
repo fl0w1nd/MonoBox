@@ -5,12 +5,12 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use lifecycle::events::{CleanupFailure, SystemSetting};
 use lifecycle::supervisor::{
-    ApiEndpoint, ApiOverrides, CoreLauncher, CoreProcess, CoreState, DnsMode, DownReason, Error, ExitInfo, FailureReason, GuiSession, Handle, Hooks, Overrides,
+    ApiEndpoint, ApiOverrides, CheckError, CoreLauncher, CoreProcess, CoreState, DnsMode, DownReason, Error, ExitInfo, FailureReason, GuiSession, Handle, Hooks, Overrides,
     Policy, PortKind, PortUnavailable, Run, RunningCore, StartRequest, Status, Supervisor,
 };
 use lifecycle::startup::{OutputSink, StartupOutput};
+use lifecycle::system_setting::{CleanupFailure, SystemSetting};
 use serde_json::Value;
 use tokio::sync::{oneshot, watch};
 
@@ -104,15 +104,16 @@ fn api_port(runtime_config: &str) -> u16 {
 impl CoreLauncher for Fake {
     type Process = FakeProcess;
 
-    async fn check(&self, runtime_config: &str, stop: oneshot::Receiver<()>) -> Result<(), String> {
+    async fn check(&self, runtime_config: &str, stop: oneshot::Receiver<()>) -> Result<(), CheckError> {
         self.world().checks += 1;
         match behavior(runtime_config).as_str() {
-            "bad-check" => Err("outbound[0]: unknown type".into()),
+            "bad-check" => Err(CheckError::Rejected("outbound[0]: unknown type".into())),
+            "unchecked" => Err(CheckError::NotRun("no space left on device".into())),
             "slow-check" => {
                 self.world().checking += 1;
                 let result = tokio::select! {
                     () = tokio::time::sleep(Duration::from_secs(60)) => Ok(()),
-                    _ = stop => Err("stopped".into()),
+                    _ = stop => Err(CheckError::NotRun("stopped".into())),
                 };
                 self.world().checking -= 1;
                 result
@@ -191,16 +192,12 @@ impl CoreProcess for FakeProcess {
 }
 
 #[derive(Clone, Default)]
-struct Downs(Arc<Mutex<Vec<(DownReason, u64)>>>, Arc<Mutex<Vec<CleanupFailure>>>, Arc<Mutex<Vec<Status>>>);
+struct Downs(Arc<Mutex<Vec<(DownReason, u64)>>>, Arc<Mutex<Vec<CleanupFailure>>>);
 
 impl Hooks for Downs {
     fn core_going_down(&mut self, reason: DownReason, invocation_id: u64) -> Vec<CleanupFailure> {
         self.0.lock().unwrap().push((reason, invocation_id));
         self.1.lock().unwrap().clone()
-    }
-
-    fn published(&self, status: &Status) {
-        self.2.lock().unwrap().push(status.clone());
     }
 }
 
@@ -210,9 +207,6 @@ impl Downs {
     }
     fn take_with_generations(&self) -> Vec<(DownReason, u64)> {
         std::mem::take(&mut self.0.lock().unwrap())
-    }
-    fn take_published(&self) -> Vec<Status> {
-        std::mem::take(&mut self.2.lock().unwrap())
     }
 }
 
@@ -619,20 +613,13 @@ async fn a_retry_that_fails_again_publishes_its_own_failure() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn while_failed_only_a_failure_or_leaving_it_is_published() {
+async fn a_check_that_did_not_run_is_a_failed_start_without_startup_output() {
     let h = Harness::new();
-    h.start(tun(run("bad-check"))).await;
-    h.downs.take_published();
-
-    let status = h.start(proxy(with("{".into(), prefer(ports().0)))).await;
-    assert_eq!((status.state, status.failure_reason), (CoreState::Failed, Some(FailureReason::ConfigInvalid)));
-    let published: Vec<_> = h.downs.take_published().into_iter().map(|s| (s.state, s.failure_reason)).collect();
-    assert_eq!(published, [(CoreState::Failed, Some(FailureReason::ConfigInvalid))]);
-
-    h.start(proxy(run("ok"))).await;
-    let published = h.downs.take_published();
-    assert_eq!((&published[0].state, published[0].system_proxy, published[0].proxy_request), (&CoreState::CheckingConfig, true, 2));
-    assert_eq!(published.last().unwrap().state, CoreState::Running);
+    h.start(tun(run("ok"))).await;
+    let status = h.start(tun(run("unchecked"))).await;
+    assert_eq!((status.state, status.failure_reason, &status.last_exit), (CoreState::Failed, Some(FailureReason::StartFailed), &None));
+    assert_eq!(status.last_error.as_deref(), Some("no space left on device"));
+    assert_eq!(h.handle.startup_output().borrow().invocation_id, 0);
 }
 
 #[tokio::test(start_paused = true)]

@@ -1,7 +1,7 @@
 use std::future::Future;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 pub use singbox_config::rewrite::TunFacts;
@@ -11,11 +11,11 @@ use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::sleep;
 
-use crate::events::CleanupFailure;
 use crate::ports;
 use crate::runtime_config;
 pub use crate::runtime_config::{PortKind, PortUnavailable};
 use crate::startup::{OutputSink, StartupOutput};
+use crate::system_setting::CleanupFailure;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExitInfo {
@@ -33,9 +33,15 @@ pub struct ApiEndpoint {
 
 pub trait CoreLauncher: Send + Sync + 'static {
     type Process: CoreProcess;
-    fn check(&self, runtime_config: &str, stop: oneshot::Receiver<()>) -> impl Future<Output = Result<(), String>> + Send;
+    fn check(&self, runtime_config: &str, stop: oneshot::Receiver<()>) -> impl Future<Output = Result<(), CheckError>> + Send;
     fn spawn(&self, runtime_config: &str, output: OutputSink) -> impl Future<Output = Result<Self::Process, String>> + Send;
     fn probe(&self, endpoint: &ApiEndpoint) -> impl Future<Output = Result<String, String>> + Send;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckError {
+    Rejected(String),
+    NotRun(String),
 }
 
 pub trait CoreProcess: Send + 'static {
@@ -47,8 +53,6 @@ pub trait CoreProcess: Send + 'static {
 
 pub trait Hooks: Send + 'static {
     fn core_going_down(&mut self, reason: DownReason, invocation_id: u64) -> Vec<CleanupFailure>;
-
-    fn published(&self, _: &Status) {}
 }
 
 impl Hooks for () {
@@ -62,11 +66,6 @@ impl<A: Hooks, B: Hooks> Hooks for (A, B) {
         let mut cleanup_failures = self.0.core_going_down(reason, invocation_id);
         cleanup_failures.extend(self.1.core_going_down(reason, invocation_id));
         cleanup_failures
-    }
-
-    fn published(&self, status: &Status) {
-        self.0.published(status);
-        self.1.published(status);
     }
 }
 
@@ -166,6 +165,8 @@ enum Failure {
     Check(String),
     #[error("{0}")]
     Start(String),
+    #[error("{}", start_error(.0))]
+    Exited(ExitInfo),
     #[error("{}", unavailable_message(.0))]
     PortUnavailable(Vec<PortUnavailable>),
 }
@@ -175,8 +176,16 @@ impl Failure {
         match self {
             Failure::Config(_) => FailureReason::ConfigInvalid,
             Failure::Check(_) => FailureReason::ConfigCheckFailed,
-            Failure::Start(_) => FailureReason::StartFailed,
+            Failure::Start(_) | Failure::Exited(_) => FailureReason::StartFailed,
             Failure::PortUnavailable(_) => FailureReason::PortUnavailable,
+        }
+    }
+
+    fn without_core_output(&self) -> String {
+        match self {
+            Failure::Check(_) => "the core rejected the config".to_owned(),
+            Failure::Exited(exit) => exit_reason(exit),
+            Failure::Config(_) | Failure::Start(_) | Failure::PortUnavailable(_) => self.to_string(),
         }
     }
 }
@@ -544,7 +553,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             Ok(runtime) => runtime,
             Err(error) => {
                 self.startup_output.send_replace(StartupOutput::default());
-                return self.fail_start(error, None).await;
+                return self.fail_start(error).await;
             }
         };
         self.failed = false;
@@ -582,8 +591,13 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             };
             checked
         };
-        if let Err(message) = checked {
-            return self.fail_start(Failure::Check(message), None).await;
+        match checked {
+            Ok(()) => {}
+            Err(CheckError::Rejected(message)) => return self.fail_start(Failure::Check(message)).await,
+            Err(CheckError::NotRun(message)) => {
+                self.startup_output.send_replace(StartupOutput::default());
+                return self.fail_start(Failure::Start(message)).await;
+            }
         }
 
         let replaced = self.running.is_some();
@@ -659,10 +673,10 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
             Ok(process) => process,
             Err(message) => {
                 self.down(DownReason::Exited);
-                return self.fail_start(Failure::Start(message), None).await;
+                return self.fail_start(Failure::Start(message)).await;
             }
         };
-        let (pid, spawn_time_ms) = (process.pid(), crate::events::now());
+        let (pid, spawn_time_ms) = (process.pid(), now());
 
         // sing-box can download remote rule-sets and providers before its API starts listening.
         let ready = {
@@ -688,8 +702,7 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 },
                 exit = process.wait() => {
                     self.down(DownReason::Exited);
-                    let error = Failure::Start(start_error(&exit));
-                    return self.fail_start(error, Some(exit)).await;
+                    return self.fail_start(Failure::Exited(exit)).await;
                 }
                 version = &mut ready => break version,
             }
@@ -716,21 +729,23 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
         Outcome::Running
     }
 
-    async fn fail_start(&mut self, error: Failure, exit: Option<ExitInfo>) -> Outcome {
-        tracing::warn!(%error, "start failed");
+    async fn fail_start(&mut self, error: Failure) -> Outcome {
+        tracing::warn!(reason = ?error.reason(), error = error.without_core_output(), "start failed");
         self.stop_core(DownReason::Stop).await;
-        let unavailable_ports = match &error {
-            Failure::PortUnavailable(ports) => ports.clone(),
-            _ => Vec::new(),
+        let (message, reason) = (error.to_string(), error.reason());
+        let (exit, unavailable_ports) = match error {
+            Failure::Exited(exit) => (Some(exit), Vec::new()),
+            Failure::PortUnavailable(ports) => (None, ports),
+            Failure::Config(_) | Failure::Check(_) | Failure::Start(_) => (None, Vec::new()),
         };
-        self.fail(error.to_string(), exit, error.reason(), unavailable_ports);
+        self.fail(message, exit, reason, unavailable_ports);
         Outcome::Failed
     }
 
     fn exited(&mut self, exit: ExitInfo) {
         self.running.take();
         self.down(DownReason::Exited);
-        tracing::warn!(?exit, "core exited");
+        tracing::warn!(reason = exit_reason(&exit), "core exited unexpectedly");
         self.fail(exit_reason(&exit), Some(exit), FailureReason::ExitedUnexpectedly, Vec::new());
     }
 
@@ -775,8 +790,6 @@ impl<L: CoreLauncher, H: Hooks> Supervisor<L, H> {
                 s.running.is_some(),
             );
         });
-        let status = self.status.borrow().clone();
-        self.hooks.published(&status);
     }
 }
 
@@ -812,6 +825,10 @@ async fn terminate<P: CoreProcess>(process: &mut P, timeout: Duration) -> ExitIn
             process.wait().await
         }
     }
+}
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
 fn exit_reason(exit: &ExitInfo) -> String {

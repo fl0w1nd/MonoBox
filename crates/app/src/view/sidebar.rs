@@ -15,7 +15,7 @@ use gpui_kit::{
 use helper_api::proto::CoreState;
 
 use super::widgets::{Pressable, keep_in_view};
-use super::{CONTENT_TOP_PADDING, Entry, MainView, Page, TITLE_BAR_HEIGHT, events, widgets};
+use super::{CONTENT_TOP_PADDING, Entry, MainView, Page, TITLE_BAR_HEIGHT, widgets};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -477,8 +477,8 @@ impl MainView {
             .aria_label(state)
             .absolute()
             .left(px(INSET))
-            .top(px(between(4., FOOT, fold)))
-            .w(px(between(row_width - 36., row_width, fold)))
+            .top(px(4.))
+            .w(px(row_width))
             .h(px(32.))
             .overflow_hidden()
             .rounded(px(RADIUS))
@@ -498,11 +498,6 @@ impl MainView {
             .when_some(link, |el, page| {
                 el.pressable(theme).cursor_pointer().hover(move |s| s.bg(hover)).active(move |s| s.bg(press)).on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
             });
-        let bell = div()
-            .absolute()
-            .top(px(4.))
-            .left(px(between(width - INSET - 32., INSET + (ICON_BOX - 32.) / 2., fold)))
-            .child(events::bell(&self.model, m.events.list(), m.unread_events()));
 
         v_flex()
             .id(id)
@@ -520,6 +515,6 @@ impl MainView {
                         .when(cfg!(windows), |el| el.children(mark.map(|y| NavMark { id, y, color: accent }))),
                 ),
             )
-            .child(div().relative().flex_shrink_0().h(px(between(FOOT, 2. * FOOT, fold) + 4.)).child(status).child(bell))
+            .child(div().relative().flex_shrink_0().h(px(FOOT + 4.)).child(status))
     }
 }

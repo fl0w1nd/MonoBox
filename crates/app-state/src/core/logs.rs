@@ -149,7 +149,7 @@ pub struct Logs {
     pub session: Option<super::SessionId>,
     pub received: bool,
     pub spawn_time_ms: Option<i64>,
-    pub cleared: bool,
+    cleared_invocation: Option<u64>,
     lines: VecDeque<Arc<Line>>,
     next_seq: u64,
     pub version: u64,
@@ -182,21 +182,28 @@ impl Logs {
         self.version += 1;
     }
 
-    // The log stream's reset and subsequent lines can arrive before the ClearLogs reply.
-    pub fn mark_cleared(&mut self) -> bool {
-        if self.cleared {
-            return false;
+    // The log stream's reset can arrive before or after the ClearLogs reply, and sing-box drops it when the stream's queue is full.
+    pub fn finish_clearing(&mut self, epoch_before: u64) {
+        if self.epoch == epoch_before {
+            self.lines.clear();
+            self.epoch += 1;
         }
-        self.cleared = true;
+        self.cleared_invocation = self.session.map(super::SessionId::invocation_id);
         self.version += 1;
-        true
+    }
+
+    pub fn hides_startup_of(&self, invocation_id: u64) -> bool {
+        self.cleared_invocation == Some(invocation_id)
+    }
+
+    pub fn forget_clearing(&mut self) -> bool {
+        self.cleared_invocation.take().is_some()
     }
 
     pub fn reset(&mut self) {
         self.session = None;
         self.received = false;
         self.spawn_time_ms = None;
-        self.cleared = false;
         self.lines.clear();
         self.epoch += 1;
         self.version += 1;
@@ -425,15 +432,41 @@ mod tests {
     }
 
     #[test]
-    fn clearing_hides_the_startup_output_and_leaves_lines_to_the_cores_reset() {
-        let mut logs = Logs::default();
-        logs.apply(log(true, &[(proto::LogLevel::Info, "old")]));
+    fn clearing_removes_old_lines_whenever_the_cores_reset_arrives() {
+        use crate::core::SessionId;
+        let texts = |logs: &Logs| logs.lines().iter().map(|line| line.text.to_string()).collect::<Vec<_>>();
+        let started = || {
+            let mut logs = Logs { session: Some(SessionId::new(1, 4)), ..Default::default() };
+            logs.apply(log(true, &[(proto::LogLevel::Info, "old")]));
+            let epoch = logs.epoch;
+            (logs, epoch)
+        };
+        let info = |text| [(proto::LogLevel::Info, text)];
+
+        let (mut logs, epoch) = started();
         logs.apply(log(true, &[]));
-        logs.apply(log(false, &[(proto::LogLevel::Info, "new")]));
-        assert!(logs.mark_cleared());
-        assert!(logs.cleared);
-        assert_eq!(logs.lines().iter().map(|l| &*l.text).collect::<Vec<_>>(), ["new"]);
-        assert!(!logs.mark_cleared());
+        logs.apply(log(false, &info("new")));
+        logs.finish_clearing(epoch);
+        assert_eq!(texts(&logs), ["new"], "before the reply");
+
+        let (mut logs, epoch) = started();
+        logs.finish_clearing(epoch);
+        assert!(texts(&logs).is_empty());
+        logs.apply(log(false, &info("still old")));
+        logs.apply(log(true, &info("new")));
+        assert_eq!(texts(&logs), ["new"], "after the reply");
+
+        let (mut logs, epoch) = started();
+        logs.finish_clearing(epoch);
+        logs.apply(log(false, &info("new")));
+        assert_eq!(texts(&logs), ["new"], "never");
+        let epoch = logs.epoch;
+        logs.finish_clearing(epoch);
+        assert!(texts(&logs).is_empty(), "cleared again");
+        assert!(logs.hides_startup_of(4) && !logs.hides_startup_of(5));
+        logs.reset();
+        assert!(logs.hides_startup_of(4));
+        assert!(logs.forget_clearing() && !logs.hides_startup_of(4));
     }
 
     #[test]

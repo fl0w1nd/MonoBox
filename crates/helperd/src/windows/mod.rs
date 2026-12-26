@@ -8,10 +8,9 @@ use std::future::Future;
 use std::path::PathBuf;
 
 use helper_api::windows::Dirs;
-use lifecycle::events::{EventKind, EventLog};
 use lifecycle::supervisor::{Policy, Supervisor};
 
-use crate::core::SingBox;
+use crate::core::{CoreLog, SingBox};
 use crate::pipe;
 use crate::service::HelperService;
 
@@ -165,23 +164,20 @@ pub async fn run(
     tracing::info!(executable_sha256, core_sha256, pid = std::process::id(), owner = args.user_sid, "helperd starting");
     let work_dir = helper_api::core_dir(&args.state_dir);
     std::fs::create_dir_all(&work_dir)?;
-    let record = EventLog::open(args.state_dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
     let core = Supervisor::spawn(
-        SingBox { binary: args.core.clone(), work_dir: work_dir.clone() },
-        record.clone(),
+        SingBox { binary: args.core.clone(), work_dir: work_dir.clone(), log: CoreLog::open(&args.log_dir) },
+        (),
         Policy::default(),
         work_dir,
     );
     let (incoming, listener_failed) = pipe::incoming(&args.pipe, &args.user_sid)?;
-    record.serving();
-    let service = HelperService { core: core.clone(), proxy: None, executable_sha256, core_sha256, events: record.subscribe() };
+    let service = HelperService { core: core.clone(), settings: None, executable_sha256, core_sha256 };
     let server = tonic::transport::Server::builder().add_service(service.into_server()).serve_with_incoming(incoming);
     tracing::info!(pipe = %args.pipe.display(), "listening");
     ready();
     let result = crate::serve(server, listener_failed, shutdown).await;
     tracing::info!("shutting down");
     core.shutdown().await;
-    record.close();
     tracing::info!("bye");
     result
 }

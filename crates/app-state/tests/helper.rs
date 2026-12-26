@@ -2,6 +2,7 @@
 mod helperd;
 
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -12,6 +13,18 @@ use app_state::profiles::{Checked, DEFAULT_ID, Overrides, Profiles, Settings, So
 use helper_api::proto::{self, Empty};
 use helperd::{MockHelperd, Seen, Write, transport};
 use tonic::Status;
+
+fn spawn(endpoint: PathBuf, bundle: Option<BundleCheck>) -> Helper {
+    static ISOLATED: Once = Once::new();
+    ISOLATED.call_once(|| {
+        // SAFETY: std, Apple's libc and Win32 serialize environment access, and these variables are never written again.
+        unsafe {
+            std::env::set_var("MONOBOX_SANDBOX", "1");
+            std::env::set_var("MONOBOX_DATA_DIR", std::env::temp_dir().join("monobox-helper-tests"));
+        }
+    });
+    Helper::spawn(&tokio::runtime::Handle::current(), endpoint, bundle)
+}
 
 async fn until(what: &str, check: impl Fn() -> bool) {
     for _ in 0..200 {
@@ -27,8 +40,8 @@ fn is_connected(helper: &Helper) -> bool {
     matches!(*helper.connection().borrow(), Connection::Connected { .. })
 }
 
-fn events(helper: &Helper) -> Option<usize> {
-    helper.events().borrow().as_ref().map(|i| i.items.len())
+fn dns_error(helper: &Helper) -> Option<String> {
+    helper.system_dns().borrow().as_ref().map(|state| state.apply_error.clone())
 }
 
 fn proxy_applied(helper: &Helper) -> Option<usize> {
@@ -58,7 +71,7 @@ async fn connected(seen: &Seen) -> (tempfile::TempDir, MockHelperd, Helper) {
     let dir = tempfile::tempdir().unwrap();
     let socket = transport::endpoint(dir.path());
     let helperd = MockHelperd::start(&socket, seen);
-    let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket, None);
+    let helper = spawn(socket, None);
     until("connected", || is_connected(&helper)).await;
     (dir, helperd, helper)
 }
@@ -68,7 +81,7 @@ async fn reconnects_and_sends_nothing_by_itself() {
     let dir = tempfile::tempdir().unwrap();
     let socket: PathBuf = transport::endpoint(dir.path());
     let seen = Seen::new();
-    let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket.clone(), None);
+    let helper = spawn(socket.clone(), None);
 
     until("not installed", || *helper.connection().borrow() == Connection::EndpointMissing).await;
     assert_eq!(helper.start(config("a"), false, true).await.unwrap_err().kind(), &ErrorKind::HelperNotConnected);
@@ -83,21 +96,20 @@ async fn reconnects_and_sends_nothing_by_itself() {
 
     helper.start(config("a"), false, true).await.unwrap();
     seen.status.send_modify(|status| status.state = proto::CoreState::Running.into());
-    seen.proxy.send_replace(proto::SystemProxyState { settled: true, applied: vec!["Wi-Fi".into()] });
+    seen.proxy.send_replace(proto::SystemProxyState { applied: vec!["Wi-Fi".into()], ..Default::default() });
     assert_eq!(helper.working_directory().await.unwrap().size_bytes, 4096);
 
     let applied_proxy = if cfg!(windows) { Some(0) } else { Some(1) };
     until("running", || core_state(&helper) == Some(proto::CoreState::Running) && proxy_applied(&helper) == applied_proxy).await;
-    until("record read", || events(&helper) == Some(0)).await;
-    let crash = proto::Event { kind: proto::EventKind::CoreExitedUnexpectedly.into(), start_time_ms: 1, end_time_ms: Some(2), ..Default::default() };
-    seen.events.send_replace(proto::Events { items: vec![crash] });
-    until("record update", || events(&helper) == Some(1)).await;
+    seen.dns.send_replace(proto::SystemDnsState { apply_error: "denied".into(), ..Default::default() });
+    let failed_dns = (!cfg!(windows)).then(|| "denied".to_owned());
+    until("system DNS state", || dns_error(&helper) == failed_dns).await;
     let output = |first_seq, lines: &[&str]| proto::StartupOutput { invocation_id: 7, first_seq, lines: lines.iter().map(|l| (*l).to_owned()).collect() };
     seen.startup.send_modify(|all| all.push(output(0, &["INFO[0000] a"])));
     seen.startup.send_modify(|all| all.push(output(1, &["INFO[0001] b"])));
     until("startup output", || helper.startup_output().borrow().lines().len() == 2).await;
     helperd.kill(&socket).await;
-    until("noticed", || !is_connected(&helper) && proxy_applied(&helper) == idle_proxy && events(&helper).is_none()).await;
+    until("noticed", || !is_connected(&helper) && proxy_applied(&helper) == idle_proxy && dns_error(&helper).is_none()).await;
     until("startup output forgotten", || helper.startup_output().borrow().invocation_id == 0).await;
     let after = Seen::new();
     let _helperd = MockHelperd::start(&socket, &after);
@@ -150,9 +162,21 @@ async fn the_system_proxy_switch_goes_to_helperd_alone() {
 
 #[cfg(not(windows))]
 #[tokio::test(flavor = "multi_thread")]
+async fn a_leftover_proxy_error_is_dismissed_by_helperd() {
+    let seen = Seen::new();
+    seen.proxy.send_replace(proto::SystemProxyState { leftover_cleanup_error: "denied".into(), ..Default::default() });
+    let (_dir, _helperd, helper) = connected(&seen).await;
+    let error = || helper.system_proxy().borrow().as_ref().map(|state| state.leftover_cleanup_error.clone());
+    until("reported", || error().as_deref() == Some("denied")).await;
+    helper.dismiss_leftover_proxy_error().await.unwrap();
+    until("dismissed", || error().as_deref() == Some("")).await;
+}
+
+#[cfg(not(windows))]
+#[tokio::test(flavor = "multi_thread")]
 async fn the_system_proxy_switch_while_not_connected_fails() {
     let dir = tempfile::tempdir().unwrap();
-    let helper = Helper::spawn(&tokio::runtime::Handle::current(), transport::endpoint(dir.path()), None);
+    let helper = spawn(transport::endpoint(dir.path()), None);
     until("not installed", || *helper.connection().borrow() == Connection::EndpointMissing).await;
     assert_eq!(helper.set_system_proxy(true).await.unwrap_err().kind(), &ErrorKind::HelperNotConnected);
 }
@@ -260,7 +284,7 @@ async fn a_stop_that_leaves_the_system_proxy_or_dns_fails_and_can_be_tried_again
 #[tokio::test(flavor = "multi_thread")]
 async fn stopping_the_core_while_not_connected_fails() {
     let dir = tempfile::tempdir().unwrap();
-    let helper = Helper::spawn(&tokio::runtime::Handle::current(), transport::endpoint(dir.path()), None);
+    let helper = spawn(transport::endpoint(dir.path()), None);
     until("not installed", || *helper.connection().borrow() == Connection::EndpointMissing).await;
     assert!(helper.stop().await.is_err());
     assert!(helper.stop_core().await.is_err());
@@ -273,11 +297,11 @@ async fn proxy_resubscribes(end: Result<(), Status>) {
     let seen = Seen::new();
     *seen.proxy_end.lock().unwrap() = Some(end);
     let _helperd = MockHelperd::start(&socket, &seen);
-    let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket, None);
+    let helper = spawn(socket, None);
     until("proxy resubscribed", || seen.proxy_opens.load(Ordering::SeqCst) == 2 && proxy_applied(&helper) == Some(0)).await;
     assert!(is_connected(&helper));
     assert_eq!(seen.sessions.load(Ordering::SeqCst), 1);
-    seen.proxy.send_replace(proto::SystemProxyState { applied: vec!["Wi-Fi".into()], settled: true });
+    seen.proxy.send_replace(proto::SystemProxyState { applied: vec!["Wi-Fi".into()], ..Default::default() });
     until("proxy update", || proxy_applied(&helper) == Some(1)).await;
 }
 
@@ -341,7 +365,7 @@ async fn a_helperd_of_another_build_or_core_gets_no_session_until_the_bundled_on
     let (shipped, helper_sha256, core_sha256) = bundle(dir.path());
     let seen = Seen::new();
     let old = MockHelperd::of_build(&socket, &seen, "old", &core_sha256);
-    let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket.clone(), Some(BundleCheck::new(shipped)));
+    let helper = spawn(socket.clone(), Some(BundleCheck::new(shipped)));
     until("outdated", || *helper.connection().borrow() == Connection::Mismatch).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(seen.sessions.load(Ordering::SeqCst), 0);
@@ -366,7 +390,7 @@ async fn an_unreadable_bundle_opens_no_session() {
     let socket = transport::endpoint(dir.path());
     let seen = Seen::new();
     let _helperd = MockHelperd::start(&socket, &seen);
-    let helper = Helper::spawn(&tokio::runtime::Handle::current(), socket.clone(), Some(BundleCheck::new(dir.path().join("missing"))));
+    let helper = spawn(socket.clone(), Some(BundleCheck::new(dir.path().join("missing"))));
     until("unreachable", || matches!(&*helper.connection().borrow(), Connection::Unreachable(e) if e.starts_with("reading the bundled helper"))).await;
     assert_eq!(seen.sessions.load(Ordering::SeqCst), 0);
 }

@@ -1,7 +1,6 @@
 use app_state::core::groups::GroupOrder;
 use app_state::core::{BAD_DELAY, FAIR_DELAY, Item};
 use app_state::dashboard::{delay_spread, filter_nodes, fold_protocols, protocol_counts, protocol_summary, source_test_key};
-use app_state::events::LogSource;
 use app_state::profiles::Profile;
 use app_state::subscription::SubscriptionInfo;
 use app_state::{format, remote};
@@ -15,7 +14,7 @@ use gpui_kit::{
 use helper_api::proto::CoreState;
 
 use super::dashboard::{glyph, placeholder};
-use super::details::{self, Details};
+use super::details::{self, Details, LogSource};
 use super::profile_card::{Freshness, LEGEND_COLUMNS, Source, has_traffic, picked_source, protocol_shades, sources, standing_ink, standing_tone};
 use super::picker::{Picker, PickerItem};
 use super::proxies::{ORDERS, delay_text, match_count, search_field, test_button};
@@ -139,7 +138,7 @@ impl ProfileDrawer {
                 p.tag.clone(),
                 Some(Freshness::Remote { updating: p.updating, at: p.updated_at }),
                 p.subscription.as_ref().filter(|sub| has_traffic(sub)),
-                p.error.as_ref().filter(|_| !p.updating).map(|error| failure_strip("profile-drawer-source-failure", "订阅源更新失败", error.clone(), LogSource::Helper, &self.model, theme)),
+                p.error.as_ref().filter(|_| !p.updating).map(|error| failure_strip("profile-drawer-source-failure", "订阅源更新失败", error.clone(), LogSource::Core, &self.model, theme)),
             ),
             Source::Static(nodes) => (
                 nodes.clone(),

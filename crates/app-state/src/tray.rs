@@ -168,15 +168,10 @@ pub fn menu(input: &Input) -> Vec<Entry> {
     })];
 
     entries.push(Entry::Separator);
-    let proxy_label = match input.system_proxy_note {
-        Some(note) => format!("系统代理 · {note}"),
-        None => "系统代理".into(),
-    };
+    let label = |name: &str, note: Option<&str>| note.map_or_else(|| name.to_owned(), |note| format!("{name} · {note}"));
+    let proxy_label = label("系统代理", input.system_proxy_note);
     entries.push(Entry::Switch(button(proxy_label, input.can_switch, Action::SystemProxy(!input.system_proxy)).checked(input.system_proxy).icon(Icon::SystemProxy)));
-    let tun_label = match input.tun_note {
-        Some(note) => format!("虚拟网卡 · {note}"),
-        None => "虚拟网卡".into(),
-    };
+    let tun_label = label("虚拟网卡", input.tun_note);
     entries.push(Entry::Switch(button(tun_label, input.can_switch, Action::Tun(!input.tun)).checked(input.tun).icon(Icon::Tun)));
     if let Some(modes) = &runtime.modes {
         entries.push(Entry::Choice(Choice {
@@ -509,13 +504,13 @@ mod tests {
         );
         let proxy = switch(&menu, "系统代理");
         assert_eq!((proxy.checked, &proxy.action), (Some(true), &Some(Action::SystemProxy(false))));
-        let noted = super::menu(&Input { system_proxy_note: Some("被修改"), ..input(&runtime, &profiles) });
-        assert_eq!(switch(&noted, "系统代理 · 被修改").action, Some(Action::SystemProxy(false)));
+        let noted = super::menu(&Input { system_proxy_note: Some("清除失败"), ..input(&runtime, &profiles) });
+        assert_eq!(switch(&noted, "系统代理 · 清除失败").action, Some(Action::SystemProxy(false)));
         assert!(same_shape(&menu, &noted));
         let tun = switch(&menu, "虚拟网卡");
         assert_eq!((tun.checked, &tun.action), (Some(false), &Some(Action::Tun(true))));
-        let noted = super::menu(&Input { tun_note: Some("出错"), ..input(&runtime, &profiles) });
-        assert_eq!(switch(&noted, "虚拟网卡 · 出错").action, Some(Action::Tun(true)));
+        let noted = super::menu(&Input { tun_note: Some("DNS 设置失败"), ..input(&runtime, &profiles) });
+        assert_eq!(switch(&noted, "虚拟网卡 · DNS 设置失败").action, Some(Action::Tun(true)));
         assert!(same_shape(&menu, &noted));
         assert_eq!(item(&menu, "复制终端代理命令").action, Some(Action::CopyProxyCommand(7890)));
         let close = item(&menu, "断开所有连接");

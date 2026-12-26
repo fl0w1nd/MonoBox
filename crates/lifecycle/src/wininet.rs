@@ -48,10 +48,6 @@ impl Setting for WinInet {
         dict
     }
 
-    fn holds(current: &Dict, spec: &ProxySpec) -> bool {
-        points_at(current, spec.port)
-    }
-
     fn clear(current: &Dict) -> Dict {
         let mut dict = current.clone();
         dict.insert(FLAGS.into(), DIRECT.into());
@@ -78,17 +74,6 @@ mod tests {
         let applied = WinInet::apply(&lan(), &ProxySpec { port: 2080 });
         assert_eq!((&applied[FLAGS], &applied[SERVER], &applied[BYPASS]), (&json!(3), &json!("127.0.0.1:2080"), &json!(DEFAULT_BYPASS)));
         assert_eq!(applied[AUTOCONFIG_URL], lan()[AUTOCONFIG_URL]);
-        assert!(WinInet::holds(&applied, &ProxySpec { port: 2080 }));
-    }
-
-    #[test]
-    fn a_proxy_turned_off_or_moved_no_longer_holds() {
-        let applied = WinInet::apply(&lan(), &ProxySpec { port: 2080 });
-        for (key, value) in [(FLAGS, json!(5)), (SERVER, json!("127.0.0.1:2081")), (SERVER, json!("http=127.0.0.1:2080"))] {
-            let mut changed = applied.clone();
-            changed.insert(key.into(), value);
-            assert!(!WinInet::holds(&changed, &ProxySpec { port: 2080 }), "{changed:?}");
-        }
     }
 
     #[test]
@@ -102,9 +87,10 @@ mod tests {
     fn a_leftover_is_cleared_only_while_the_proxy_still_points_at_the_recorded_port() {
         let applied = WinInet::apply(&lan(), &ProxySpec { port: 2080 });
         assert_eq!(WinInet::clear_leftover(&applied, 2080)[FLAGS], DIRECT);
-        assert_eq!(WinInet::clear_leftover(&applied, 2081), applied);
-        let mut pac = applied.clone();
-        pac.insert(FLAGS.into(), 5.into());
-        assert_eq!(WinInet::clear_leftover(&pac, 2080), pac);
+        for (key, value) in [(FLAGS, json!(5)), (SERVER, json!("127.0.0.1:2081")), (SERVER, json!("http=127.0.0.1:2080"))] {
+            let mut changed = applied.clone();
+            changed.insert(key.into(), value);
+            assert_eq!(WinInet::clear_leftover(&changed, 2080), changed);
+        }
     }
 }

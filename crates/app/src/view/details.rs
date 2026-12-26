@@ -2,7 +2,6 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use app_state::events::LogSource;
 use app_state::installer;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
@@ -16,6 +15,13 @@ use crate::model::Model;
 
 const FOOTER: f32 = 40.;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogSource {
+    App,
+    Helper,
+    Core,
+}
+
 #[derive(Clone)]
 pub struct Details {
     pub title: SharedString,
@@ -26,8 +32,9 @@ pub struct Details {
 
 pub fn log_dir(logs: LogSource) -> PathBuf {
     match logs {
-        LogSource::Helper => installer::installed_logs(),
         LogSource::App => app_state::paths::log_dir(),
+        LogSource::Helper => installer::installed_logs(),
+        LogSource::Core => helper_api::core_log_dir(&installer::installed_logs()),
     }
 }
 

@@ -112,7 +112,6 @@ app_icons! {
     Inbox => "inbox",
     ExternalLink => "external-link",
     Github => "github",
-    Bell => "bell",
     Shield => "shield",
     Tools => "tools",
     ToolsActive => "tools-active",

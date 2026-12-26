@@ -7,8 +7,7 @@ use axum::Json;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use helper_api::proto::{self, SystemProxyState};
-use lifecycle::events::{self, EventKind};
+use helper_api::proto::{self, SystemDnsState, SystemProxyState};
 use serde::Serialize;
 use tokio::sync::{mpsc, watch};
 use utoipa::ToSchema;
@@ -21,9 +20,9 @@ use crate::check::Checker;
 use crate::core::groups::{effective_item_delay, group_delay};
 use crate::core::logs::Line;
 use crate::core::{Connections, Core, Group, Item, Logs, Metrics, Modes, Provider, Received, SessionId, Snapshot, Traffic, running_invocation};
-use crate::events::{Events, Switch};
 use crate::format::now_ms;
 use crate::helper::{self, Connection, Helper};
+use crate::problems;
 use crate::startup::StartupLog;
 use crate::subscription::SubscriptionInfo;
 
@@ -36,8 +35,7 @@ pub struct Sources {
     pub(super) connection: watch::Receiver<Connection>,
     pub(super) startup: watch::Receiver<StartupLog>,
     pub(super) system_proxy: watch::Receiver<Option<SystemProxyState>>,
-    pub(super) events: watch::Receiver<Option<proto::Events>>,
-    pub(super) local_events: watch::Receiver<Vec<lifecycle::events::Event>>,
+    pub(super) system_dns: watch::Receiver<Option<SystemDnsState>>,
     pub(super) core: Core,
     pub(super) snapshot: watch::Receiver<Snapshot>,
     pub(super) metrics: watch::Receiver<Metrics>,
@@ -55,8 +53,7 @@ impl Sources {
             connection: helper.connection(),
             startup: helper.startup_output(),
             system_proxy: helper.system_proxy(),
-            events: helper.events(),
-            local_events: helper.local_events(),
+            system_dns: helper.system_dns(),
             core: core.clone(),
             snapshot: core.snapshot(),
             metrics: core.metrics(),
@@ -134,7 +131,7 @@ impl Now<'_> {
         let status = self.status()?;
         let started = match status.state() {
             proto::CoreState::Starting => true,
-            proto::CoreState::Failed => matches!(status.failure_reason(), proto::FailureReason::StartFailed | proto::FailureReason::ExitedUnexpectedly),
+            proto::CoreState::Failed => status.last_exit.is_some() && matches!(status.failure_reason(), proto::FailureReason::StartFailed | proto::FailureReason::ExitedUnexpectedly),
             _ => status.api.is_some(),
         };
         if !started {
@@ -172,7 +169,8 @@ named! {
     FailureReason from proto::FailureReason { Unspecified, ConfigInvalid, ConfigCheckFailed, StartFailed, ExitedUnexpectedly, PortUnavailable }
     PortKind from proto::PortKind { Unspecified, Proxy, Api }
     TunDnsMode from proto::DnsMode { Unset, Disabled, Native, Hijack }
-    Operation from events::Operation { Apply, Clear }
+    Operation from problems::Operation { Apply, Clear }
+    ProblemKind from problems::ProblemKind { SystemProxyFailed, SystemDnsFailed }
 }
 
 impl fmt::Display for CoreState {
@@ -277,22 +275,21 @@ struct AppliedProxy {
 }
 
 #[derive(Serialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-enum ProblemKind {
-    CoreExitedUnexpectedly,
-    HelperExitedUnexpectedly,
-    SystemProxyOverwritten,
-    SystemProxyFailed,
-    SystemDnsFailed,
-}
-
-#[derive(Serialize, ToSchema)]
 pub(super) struct Problem {
     kind: ProblemKind,
-    operation: Option<Operation>,
-    since_ms: i64,
-    services: Vec<String>,
+    operation: Operation,
     detail: String,
+}
+
+impl Problem {
+    pub(super) fn new(problem: problems::Problem) -> Self {
+        Self { kind: problem.kind.into(), operation: problem.operation.into(), detail: problem.detail }
+    }
+
+    fn clipped(problem: problems::Problem) -> Self {
+        let problem = Self::new(problem);
+        Self { detail: clip(&problem.detail), ..problem }
+    }
 }
 
 #[derive(Serialize, ToSchema)]
@@ -406,11 +403,13 @@ pub(super) async fn snapshot(State(api): State<Api>) -> Json<Overview> {
         (mode, groups, providers)
     });
     let (mode, groups, providers) = runtime.unwrap_or_default();
+    let proxy_problems = problems::system_proxy(sources.system_proxy.borrow().as_ref());
+    let dns_problems = problems::system_dns(sources.system_dns.borrow().as_ref());
     Json(Overview {
         status: app_status(&now, false),
         monobox_version: env!("CARGO_PKG_VERSION"),
         system_proxy: sources.system_proxy.borrow().as_ref().map(|state| AppliedProxy { applied: state.applied.clone() }),
-        problems: problems(sources, &[Switch::SystemProxy, Switch::Tun], clip),
+        problems: proxy_problems.into_iter().chain(dns_problems).map(Problem::clipped).collect(),
         traffic: now.traffic().ok(),
         mode,
         groups,
@@ -518,23 +517,6 @@ fn core_status(status: &proto::Status, started_at: Option<i64>, with_output: boo
     }
 }
 
-pub(super) fn problems(sources: &Sources, switches: &[Switch], text: fn(&str) -> String) -> Vec<Problem> {
-    let mut events = Events::default();
-    events.set_helper(sources.events.borrow().as_ref());
-    events.set_local(&sources.local_events.borrow());
-    switches.iter().flat_map(|switch| events.problems(*switch).into_events()).map(|event| {
-        let (kind, operation) = match event.event.kind {
-            EventKind::CoreExitedUnexpectedly => (ProblemKind::CoreExitedUnexpectedly, None),
-            EventKind::HelperExitedUnexpectedly => (ProblemKind::HelperExitedUnexpectedly, None),
-            EventKind::SystemProxyOverwritten => (ProblemKind::SystemProxyOverwritten, None),
-            EventKind::SystemProxyFailed(operation) => (ProblemKind::SystemProxyFailed, Some(operation)),
-            EventKind::SystemDnsFailed(operation) => (ProblemKind::SystemDnsFailed, Some(operation)),
-        };
-        Problem { kind, operation: operation.map(Operation::from), since_ms: event.event.start_time_ms, services: event.event.services.clone(), detail: text(&event.event.detail) }
-    })
-    .collect()
-}
-
 fn recent_errors(now: &Now) -> Vec<LogLine> {
     let summary = |lines: &VecDeque<Arc<Line>>, spawn_time_ms| {
         records::latest_errors(lines, SUMMARY_ERRORS)
@@ -543,7 +525,12 @@ fn recent_errors(now: &Now) -> Vec<LogLine> {
             .collect()
     };
     now.logs(|logs| summary(logs.lines(), logs.spawn_time_ms))
-        .or_else(|_| now.startup(|log, spawn_time_ms| summary(log.lines(), spawn_time_ms)))
+        .or_else(|_| {
+            now.startup(|log, spawn_time_ms| {
+                let cleared = now.sources.logs.borrow().hides_startup_of(log.invocation_id);
+                if cleared { Vec::new() } else { summary(log.lines(), spawn_time_ms) }
+            })
+        })
         .unwrap_or_default()
 }
 

@@ -8,7 +8,7 @@
 sequenceDiagram
   participant G as GUI
   participant S as supervisor
-  participant P as 系统代理对账
+  participant P as 系统代理
   participant D as 默认 resolver
   participant C as 核心
   participant X as 系统设置
@@ -21,7 +21,7 @@ sequenceDiagram
   S->>C: GetVersion 轮询
   C-->>S: 版本
   S-->>P: Running(g)
-  P->>X: 写入：先记端口，再写代理（settled）
+  P->>X: 写入：先记端口，再写代理
   S-->>D: Running(g)，tun 回答 DNS
   D->>X: 设置默认 resolver
   S-->>G: Status 流
@@ -29,7 +29,7 @@ sequenceDiagram
   G->>G: 写入选中项，读取选中配置
   G->>S: StartCore(配置)
   S-->>G: StartCore 返回
-  S->>C: sing-box check（CheckingConfig，对账不动）
+  S->>C: sing-box check（CheckingConfig，系统代理不动）
   S->>P: hook Replace(g)：设置保留，记下 g 已停止
   S->>D: hook Replace(g)：删除 resolver
   S->>C: 终止旧进程（Replacing），spawn（g+1）
@@ -44,7 +44,7 @@ sequenceDiagram
 sequenceDiagram
   participant G as GUI
   participant S as supervisor
-  participant P as 系统代理对账
+  participant P as 系统代理
   participant D as 默认 resolver
   participant C as 核心
   Note over G,C: 两个开关皆关 · 退出 · 最后一个会话结束

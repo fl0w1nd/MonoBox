@@ -15,7 +15,6 @@ pub trait Setting: Send + 'static {
     fn desired_settings(overrides: &Overrides) -> Self::Spec;
     fn port(spec: &Self::Spec) -> u16;
     fn apply(current: &Dict, spec: &Self::Spec) -> Dict;
-    fn holds(current: &Dict, spec: &Self::Spec) -> bool;
     fn clear(current: &Dict) -> Dict;
     fn clear_leftover(current: &Dict, port: u16) -> Dict;
 }

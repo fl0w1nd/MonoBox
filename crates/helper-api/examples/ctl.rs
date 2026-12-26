@@ -18,10 +18,6 @@ fn print(status: &proto::Status) {
     }
 }
 
-fn print_proxy(state: &proto::SystemProxyState) {
-    println!("settled={} applied={:?}", state.settled, state.applied);
-}
-
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -82,7 +78,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("watch-proxy") => {
             let mut states = client.watch_system_proxy(empty).await?.into_inner();
             while let Some(state) = states.next().await {
-                print_proxy(&state?);
+                println!("{:?}", state?);
             }
         }
         _ => return Err("usage: cargo run -p helper-api --example ctl -- status|watch|start <profile.json> proxy|tun|both [<proxy port>]|stop|watch-proxy [--helper-endpoint <path>]".into()),

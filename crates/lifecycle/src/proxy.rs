@@ -64,10 +64,6 @@ impl Setting for Proxies {
         dict
     }
 
-    fn holds(current: &Dict, spec: &ProxySpec) -> bool {
-        PROTOCOLS.iter().all(|protocol| points_at(current, protocol, spec.port))
-    }
-
     fn clear(current: &Dict) -> Dict {
         turn_off(current, PROTOCOLS)
     }
@@ -105,7 +101,6 @@ mod tests {
         assert_eq!((&applied["ProxyAutoConfigURLString"], &applied["FTPEnable"]), (&json!("http://wpad/proxy.pac"), &json!(1)));
         assert_eq!(applied["ExceptionsList"], json!(DEFAULT_BYPASS));
         assert!(!applied.contains_key("ProxyAutoDiscoveryEnable"));
-        assert!(Proxies::holds(&applied, &spec()));
     }
 
     #[test]
@@ -118,17 +113,6 @@ mod tests {
         overrides.tun.exclude_apns = false;
         let included = Proxies::apply(&excluded, &Proxies::desired_settings(&overrides));
         assert_eq!(included["ExceptionsList"], json!(DEFAULT_BYPASS));
-    }
-
-    #[test]
-    fn any_protocol_turned_off_or_moved_no_longer_holds() {
-        let applied = Proxies::apply(&Dict::new(), &spec());
-        for (key, value) in [("HTTPSEnable", json!(0)), ("SOCKSProxy", json!("10.0.0.1")), ("HTTPPort", json!(2081))] {
-            let mut changed = applied.clone();
-            changed.insert(key.into(), value);
-            assert!(!Proxies::holds(&changed, &spec()), "{key}");
-        }
-        assert!(!Proxies::holds(&applied, &ProxySpec { port: 2081, ..spec() }));
     }
 
     #[test]

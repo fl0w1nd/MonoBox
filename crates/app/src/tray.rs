@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use app_state::core::Traffic;
-use app_state::events::Switch;
+use app_state::problems::Problem;
 use app_state::tray::{self as spec, Action, IconState};
 #[cfg(target_os = "macos")]
 use app_state::tray::Entry;
@@ -255,9 +255,9 @@ impl Model {
             version: version.as_deref(),
             can_switch: self.connected(),
             system_proxy: self.system_proxy_on(),
-            system_proxy_note: self.events.problems(Switch::SystemProxy).note(),
+            system_proxy_note: self.system_proxy_problems().first().map(Problem::note),
             tun: self.tun_on(),
-            tun_note: self.events.problems(Switch::Tun).note(),
+            tun_note: self.system_dns_problems().first().map(Problem::note),
             runtime: &self.runtime,
             traffic,
             profiles: &self.list,

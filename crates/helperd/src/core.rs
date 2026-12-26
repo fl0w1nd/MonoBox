@@ -1,13 +1,13 @@
 use std::collections::VecDeque;
 #[cfg(target_os = "macos")]
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use lifecycle::startup::OutputSink;
-use lifecycle::supervisor::{ApiEndpoint, CoreLauncher, CoreProcess, ExitInfo};
+use lifecycle::supervisor::{ApiEndpoint, CheckError, CoreLauncher, CoreProcess, ExitInfo};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::oneshot;
@@ -21,6 +21,24 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 pub struct SingBox {
     pub binary: PathBuf,
     pub work_dir: PathBuf,
+    pub log: Option<CoreLog>,
+}
+
+#[derive(Clone)]
+pub struct CoreLog(Arc<logfile::Daily>);
+
+impl CoreLog {
+    pub fn open(logs: &Path) -> Option<Self> {
+        let dir = helper_api::core_log_dir(logs);
+        logfile::Daily::new(&dir, "core")
+            .map(|log| Self(Arc::new(log)))
+            .inspect_err(|error| tracing::error!(%error, dir = %dir.display(), "opening the core log failed"))
+            .ok()
+    }
+
+    fn write(&self, pid: u32, line: &str) {
+        let _ = self.0.append(format_args!("pid={pid} {line}"));
+    }
 }
 
 struct CheckFile(PathBuf);
@@ -73,11 +91,12 @@ impl SingBox {
 impl CoreLauncher for SingBox {
     type Process = SingBoxProcess;
 
-    async fn check(&self, runtime_config: &str, stop: oneshot::Receiver<()>) -> Result<(), String> {
+    async fn check(&self, runtime_config: &str, stop: oneshot::Receiver<()>) -> Result<(), CheckError> {
         let _file = CheckFile(self.work_dir.join("check.json"));
-        let path = self.write_config("check.json", runtime_config).await?;
+        let path = self.write_config("check.json", runtime_config).await.map_err(CheckError::NotRun)?;
         let failed = |e: std::io::Error| format!("failed to run {}: {e}", self.binary.display());
-        let mut child = self.command("check", &path).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(failed)?;
+        let mut child = self.command("check", &path).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| CheckError::NotRun(failed(e)))?;
+        let pid = child.id().unwrap_or_default();
         let (mut out, mut err) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
         let output = async {
             let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
@@ -87,7 +106,7 @@ impl CoreLauncher for SingBox {
         let ended = tokio::select! {
             output = tokio::time::timeout(CHECK_TIMEOUT, output) => match output {
                 Ok(output) => output.map_err(failed),
-                Err(_) => Err("timed out".to_owned()),
+                Err(_) => Err("sing-box check timed out".to_owned()),
             },
             _ = stop => Err("stopped".to_owned()),
         };
@@ -95,13 +114,18 @@ impl CoreLauncher for SingBox {
             Ok(output) => output,
             Err(message) => {
                 let _ = child.kill().await;
-                return Err(message);
+                return Err(CheckError::NotRun(message));
             }
         };
         if output.status.success() {
             return Ok(());
         }
-        Err(singbox_config::check_error(&output))
+        if let Some(log) = &self.log {
+            for stream in [&output.stdout, &output.stderr] {
+                String::from_utf8_lossy(stream).lines().for_each(|line| log.write(pid, line));
+            }
+        }
+        Err(CheckError::Rejected(singbox_config::check_error(&output)))
     }
 
     async fn spawn(&self, runtime_config: &str, output: OutputSink) -> Result<SingBoxProcess, String> {
@@ -123,8 +147,8 @@ impl CoreLauncher for SingBox {
         };
         let tail = Arc::new(Mutex::new(Tail::default()));
         let readers = [
-            child.stdout.take().map(|out| tokio::spawn(read_lines(out, pid, tail.clone(), output.clone()))),
-            child.stderr.take().map(|err| tokio::spawn(read_lines(err, pid, tail.clone(), output.clone()))),
+            child.stdout.take().map(|out| tokio::spawn(read_lines(out, pid, self.log.clone(), tail.clone(), output.clone()))),
+            child.stderr.take().map(|err| tokio::spawn(read_lines(err, pid, self.log.clone(), tail.clone(), output.clone()))),
         ];
         tracing::info!(pid, "core started");
         Ok(SingBoxProcess {
@@ -146,10 +170,12 @@ impl CoreLauncher for SingBox {
     }
 }
 
-async fn read_lines(stream: impl AsyncRead + Unpin, pid: u32, tail: Arc<Mutex<Tail>>, output: OutputSink) {
+async fn read_lines(stream: impl AsyncRead + Unpin, pid: u32, log: Option<CoreLog>, tail: Arc<Mutex<Tail>>, output: OutputSink) {
     let mut lines = BufReader::new(stream).lines();
     while let Ok(Some(line)) = lines.next_line().await {
-        tracing::info!(target: "core", pid, "{line}");
+        if let Some(log) = &log {
+            log.write(pid, &line);
+        }
         output.write(&line);
         tail.lock().unwrap().push(line);
     }
@@ -387,7 +413,7 @@ mod tests {
         let binary = dir.join("checker");
         std::fs::write(&binary, "#!/bin/sh\n: > \"$5/ready\"\nexec /bin/sleep 60\n").unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-        SingBox { binary, work_dir: dir.to_owned() }
+        SingBox { binary, work_dir: dir.to_owned(), log: None }
     }
 
     async fn ready(dir: &std::path::Path) {
@@ -408,7 +434,7 @@ mod tests {
         ready(dir.path()).await;
         tokio::time::pause();
         tokio::time::advance(CHECK_TIMEOUT).await;
-        assert_eq!(task.await.unwrap(), Err("timed out".into()));
+        assert_eq!(task.await.unwrap(), Err(CheckError::NotRun("sing-box check timed out".into())));
         assert!(!dir.path().join("check.json").exists());
     }
 
@@ -420,7 +446,7 @@ mod tests {
         let task = tokio::spawn(async move { core.check("{\"secret\":\"private\"}", stopped).await });
         ready(dir.path()).await;
         stop.send(()).unwrap();
-        assert_eq!(task.await.unwrap(), Err("stopped".into()));
+        assert_eq!(task.await.unwrap(), Err(CheckError::NotRun("stopped".into())));
         assert!(!dir.path().join("check.json").exists());
     }
 
@@ -439,9 +465,9 @@ mod tests {
     #[tokio::test]
     async fn failed_check_execution_removes_configuration() {
         let dir = tempfile::tempdir().unwrap();
-        let core = SingBox { binary: dir.path().join("missing"), work_dir: dir.path().to_owned() };
+        let core = SingBox { binary: dir.path().join("missing"), work_dir: dir.path().to_owned(), log: None };
         let (_stop, stopped) = oneshot::channel();
-        assert!(core.check("{}", stopped).await.unwrap_err().starts_with("failed to run "));
+        assert!(matches!(core.check("{}", stopped).await, Err(CheckError::NotRun(error)) if error.starts_with("failed to run ")));
         assert!(!dir.path().join("check.json").exists());
     }
 }

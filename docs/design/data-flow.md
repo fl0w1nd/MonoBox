@@ -12,14 +12,16 @@
 | 运行配置（[runtime-config.md](runtime-config.md)） | helperd | 核心的 `-c` 参数 |
 | tun 运行事实 | helperd | `Status.tun` |
 | 核心状态 | helperd | `WatchStatus` |
-| 系统代理端口记录（[system-proxy.md](system-proxy.md#端口记录与遗留清理)） | macOS helperd；Windows GUI | 系统代理状态 |
+| 系统代理状态、端口记录（[system-proxy.md](system-proxy.md)） | macOS helperd；Windows GUI | macOS `WatchSystemProxy`；端口记录不传递 |
+| 系统 DNS 状态 | macOS helperd | `WatchSystemDns` |
 | 运行数据：流量、出站组、节点、订阅源、模式、连接、日志、DNS 查询日志、Tailscale 端点 | 核心 | StartedService、ExtendedService |
 
 ## GUI 内部
 
 ```
 helper-api ──▶ app_state::Helper ──watch<Connection>──┬──▶ Model（app）──▶ 视图、托盘
-                                ├─watch<SystemProxyState>┘
+                                ├─watch<SystemProxyState>┤
+                                ├─watch<SystemDnsState>──┘
                                 └─watch<StartupLog>  ──▶ 概览页（启动面板）、日志页
                                       │
                                       ▼
@@ -57,7 +59,7 @@ GUI 使用以下 StartedService RPC：
 | Tailscale Ping | `StartTailscalePing` | — |
 | Taildrop | `SubscribeTaildropInbox`、`DownloadTaildropFile` | `SendTaildropFiles`、`MarkTaildropInboxRead`、`DeleteTaildropFile`、`CancelTaildropReceiving` |
 
-日志页在会话的日志之前显示该进程的启动输出（helperd 的 `WatchStartupOutput`，[lifecycle.md](lifecycle.md#startcore)），清空日志时一并清除。日志行只带距核心创建的秒数，时刻以 `Status.spawn_time_ms`（helperd 创建进程的时刻）为起点计算；`GetStartedAt` 是 API 开始服务的时刻，晚于创建一个启动耗时，只用于运行时长。
+日志页在会话的日志之前显示该进程的启动输出（helperd 的 `WatchStartupOutput`，[lifecycle.md](lifecycle.md#startcore)），清空日志时一并清除。清空经 `ClearLogs` 清除核心保存的日志，因此重新订阅不会重现，核心停止后该进程的启动输出也不再出现，Agent 与诊断的近期日志同样不再包含；日志文件与 `WatchStartupOutput` 不变。没有核心会话时不能清空。日志行只带距核心创建的秒数，时刻以 `Status.spawn_time_ms`（helperd 创建进程的时刻）为起点计算；`GetStartedAt` 是 API 开始服务的时刻，晚于创建一个启动耗时，只用于运行时长。
 
 GUI 使用增强版内核的 ExtendedService RPC：
 

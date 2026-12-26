@@ -1,10 +1,10 @@
 use std::pin::Pin;
 
 use helper_api::proto::{self, helper_server::Helper};
-use lifecycle::events::{CleanupFailure, Event, EventKind, Operation, SystemSetting};
+use lifecycle::dns::DnsState;
 use lifecycle::startup::Delta;
 use lifecycle::supervisor::{self, CoreState, FailureReason, Handle, PortKind};
-use lifecycle::system_setting::SettingState;
+use lifecycle::system_setting::{CleanupFailure, SettingState, SystemSetting};
 use tokio::sync::watch;
 use tokio_stream::wrappers::WatchStream;
 use tokio_stream::{Stream, StreamExt};
@@ -14,15 +14,24 @@ pub use helper_api::proto::helper_server::HelperServer;
 
 pub struct HelperService {
     pub core: Handle,
-    pub proxy: Option<watch::Receiver<SettingState>>,
+    pub settings: Option<SystemSettings>,
     pub executable_sha256: String,
     pub core_sha256: String,
-    pub events: watch::Receiver<Vec<Event>>,
+}
+
+pub struct SystemSettings {
+    pub proxy: watch::Receiver<SettingState>,
+    pub dns: watch::Receiver<DnsState>,
+    pub dismiss_leftover_error: Box<dyn Fn() + Send + Sync>,
 }
 
 impl HelperService {
     pub fn into_server(self) -> HelperServer<Self> {
         HelperServer::new(self).max_decoding_message_size(helper_api::MAX_REQUEST_BYTES)
+    }
+
+    fn settings(&self) -> Result<&SystemSettings, Status> {
+        self.settings.as_ref().ok_or_else(|| Status::unimplemented("the helper does not manage the system settings"))
     }
 }
 
@@ -87,9 +96,7 @@ impl Helper for HelperService {
     }
 
     async fn set_system_proxy(&self, request: Request<proto::SetSystemProxyRequest>) -> Result<Response<proto::Empty>, Status> {
-        if self.proxy.is_none() {
-            return Err(Status::unimplemented("the helper does not manage the system proxy"));
-        }
+        self.settings()?;
         self.core.set_system_proxy(request.into_inner().on).await.map_err(to_status)?;
         Ok(Response::new(proto::Empty {}))
     }
@@ -107,16 +114,19 @@ impl Helper for HelperService {
     type WatchSystemProxyStream = Stream_<proto::SystemProxyState>;
 
     async fn watch_system_proxy(&self, _: Request<proto::Empty>) -> Result<Response<Self::WatchSystemProxyStream>, Status> {
-        let Some(state) = self.proxy.clone() else { return Err(Status::unimplemented("the helper does not manage the system proxy")) };
-        let stream = WatchStream::new(state).map(|state| Ok(proxy_to_proto(&state)));
+        let stream = WatchStream::new(self.settings()?.proxy.clone()).map(|state| Ok(proxy_to_proto(state)));
         Ok(Response::new(Box::pin(stream)))
     }
 
-    type WatchEventsStream = Stream_<proto::Events>;
+    async fn dismiss_leftover_proxy_error(&self, _: Request<proto::Empty>) -> Result<Response<proto::Empty>, Status> {
+        (self.settings()?.dismiss_leftover_error)();
+        Ok(Response::new(proto::Empty {}))
+    }
 
-    async fn watch_events(&self, _: Request<proto::Empty>) -> Result<Response<Self::WatchEventsStream>, Status> {
-        let stream = WatchStream::new(self.events.clone())
-            .map(|entries| Ok(proto::Events { items: entries.iter().map(event_to_proto).collect() }));
+    type WatchSystemDnsStream = Stream_<proto::SystemDnsState>;
+
+    async fn watch_system_dns(&self, _: Request<proto::Empty>) -> Result<Response<Self::WatchSystemDnsStream>, Status> {
+        let stream = WatchStream::new(self.settings()?.dns.clone()).map(|state| Ok(dns_to_proto(state)));
         Ok(Response::new(Box::pin(stream)))
     }
 
@@ -141,30 +151,6 @@ impl Helper for HelperService {
             runtime_json: running.runtime_json.to_string(),
             invocation_id,
         }))
-    }
-}
-
-fn event_to_proto(entry: &Event) -> proto::Event {
-    use proto::EventKind as P;
-    let (kind, operation) = match entry.kind {
-        EventKind::CoreExitedUnexpectedly => (P::CoreExitedUnexpectedly, None),
-        EventKind::HelperExitedUnexpectedly => (P::HelperExitedUnexpectedly, None),
-        EventKind::SystemProxyOverwritten => (P::SystemProxyOverwritten, None),
-        EventKind::SystemProxyFailed(operation) => (P::SystemProxyFailed, Some(operation)),
-        EventKind::SystemDnsFailed(operation) => (P::SystemDnsFailed, Some(operation)),
-    };
-    let operation = operation.map_or(proto::Operation::Unspecified, |operation| match operation {
-        Operation::Apply => proto::Operation::Apply,
-        Operation::Clear => proto::Operation::Clear,
-    });
-    proto::Event {
-        kind: kind.into(),
-        start_time_ms: entry.start_time_ms,
-        end_time_ms: entry.end_time_ms,
-        detail: entry.detail.clone(),
-        process_output_excerpt: entry.process_output_excerpt.clone().unwrap_or_default(),
-        services: entry.services.clone(),
-        operation: operation.into(),
     }
 }
 
@@ -247,8 +233,17 @@ fn from_proto(o: proto::Overrides) -> Result<supervisor::Overrides, Status> {
     supervisor::Overrides::try_from(o).map_err(Status::invalid_argument)
 }
 
-fn proxy_to_proto(state: &SettingState) -> proto::SystemProxyState {
-    proto::SystemProxyState { applied: state.applied.clone(), settled: state.settled }
+fn proxy_to_proto(state: SettingState) -> proto::SystemProxyState {
+    proto::SystemProxyState {
+        applied: state.applied,
+        apply_error: state.apply_error.unwrap_or_default(),
+        clear_error: state.clear_error.unwrap_or_default(),
+        leftover_cleanup_error: state.leftover_cleanup_error.unwrap_or_default(),
+    }
+}
+
+fn dns_to_proto(state: DnsState) -> proto::SystemDnsState {
+    proto::SystemDnsState { apply_error: state.apply_error.unwrap_or_default(), clear_error: state.clear_error.unwrap_or_default() }
 }
 
 fn to_status(error: supervisor::Error) -> Status {

@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, Local, Timelike};
@@ -72,14 +72,9 @@ impl Export {
             zip.start_file(format!("system/{}.txt", section.file), options)?;
             writeln!(zip, "{}", section.text)?;
         }
-        for (name, log) in daily(&self.app_logs, "app")? {
+        for (name, log) in daily(&self.app_logs, "app")?.into_iter().chain(daily(&self.helper_logs, "helper")?) {
             zip.start_file(format!("logs/{name}"), options)?;
             io::copy(&mut File::open(log)?, &mut zip)?;
-        }
-        let helper = daily(&self.helper_logs, "helper")?;
-        for (name, log) in &helper {
-            zip.start_file(format!("logs/{name}"), options)?;
-            copy_lines(log, &mut zip, |line| !from_core(line))?;
         }
         for name in ["install.log", "helper.stderr.log"] {
             let log = self.helper_logs.join(name);
@@ -89,17 +84,11 @@ impl Export {
             }
         }
         if let Some(recent) = &self.recent_core_log {
-            let mut left = CORE_LOG_FILES;
-            for (name, log) in helper.iter().rev() {
-                if left == 0 {
-                    break;
-                }
-                if !contains_core_line(log)? {
-                    continue;
-                }
-                zip.start_file(format!("core/{}", name.replacen("helper", "core", 1)), options)?;
-                copy_lines(log, &mut zip, from_core)?;
-                left -= 1;
+            let mut core = daily(&helper_api::core_log_dir(&self.helper_logs), "core")?;
+            core.retain(|(_, log)| log.metadata().is_ok_and(|m| m.len() > 0));
+            for (name, log) in core.iter().rev().take(CORE_LOG_FILES) {
+                zip.start_file(format!("core/{name}"), options)?;
+                io::copy(&mut File::open(log)?, &mut zip)?;
             }
             zip.start_file("core/recent.log", options)?;
             zip.write_all(recent.as_bytes())?;
@@ -128,31 +117,6 @@ fn daily(dir: &Path, prefix: &str) -> io::Result<Vec<(String, PathBuf)>> {
     Ok(logs)
 }
 
-fn from_core(line: &[u8]) -> bool {
-    line.split(u8::is_ascii_whitespace).filter(|field| !field.is_empty()).nth(2) == Some(b"core:")
-}
-
-fn contains_core_line(log: &Path) -> io::Result<bool> {
-    for line in BufReader::new(File::open(log)?).split(b'\n') {
-        if from_core(&line?) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn copy_lines(log: &Path, to: &mut impl Write, keep: impl Fn(&[u8]) -> bool) -> io::Result<()> {
-    let mut lines = BufReader::new(File::open(log)?);
-    let mut line = Vec::new();
-    while lines.read_until(b'\n', &mut line)? > 0 {
-        if keep(&line) {
-            to.write_all(&line)?;
-        }
-        line.clear();
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -160,10 +124,6 @@ mod tests {
 
     use super::*;
     use crate::diagnostics::{MonoBox, Outcome, Reading, Section, System};
-
-    const HELPER: &str = "2026-12-11T15:37:54.648084Z  INFO helperd: core: started\n";
-    const CORE: &str = "2026-12-11T15:37:54.648084Z  INFO core: INFO[0000] dns: exchanged example.com pid=7\n";
-    const PANIC: &str = "2026-12-11T15:37:55.000000Z ERROR helperd: panic\n   0: std::backtrace\n";
 
     fn export(app: &Path, helper: &Path, recent: Option<&str>) -> Export {
         let details = Details { os: "macOS".into(), sections: vec![Section { title: "路由表", file: "routes", text: "default".into() }] };
@@ -183,16 +143,18 @@ mod tests {
     }
 
     #[test]
-    fn core_output_leaves_the_helper_log_and_is_added_only_on_request() {
+    fn the_two_latest_core_logs_are_added_only_on_request() {
         let (app, helper, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let write = |dir: &tempfile::TempDir, name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+        std::fs::create_dir(helper.path().join("core")).unwrap();
         write(&app, "app.2026-12-11.log", "app\n");
         write(&app, "last-panic.txt", "panic");
         write(&app, "app.latest.log", "other");
         for day in ["09", "10", "11"] {
-            write(&helper, &format!("helper.2026-12-{day}.log"), &[HELPER, CORE, PANIC].concat());
+            write(&helper, &format!("helper.2026-12-{day}.log"), "helper\n");
+            write(&helper, &format!("core/core.2026-12-{day}.log"), "example.com\n");
         }
-        write(&helper, "helper.2026-12-12.log", HELPER);
+        write(&helper, "core/core.2026-12-12.log", "");
         write(&helper, "helper.stderr.log", "");
         write(&helper, "install.log", "installed\n");
 
@@ -202,9 +164,8 @@ mod tests {
         let names: Vec<&str> = files.keys().map(String::as_str).collect();
         assert_eq!(names, [
             "logs/app.2026-12-11.log", "logs/helper.2026-12-09.log", "logs/helper.2026-12-10.log", "logs/helper.2026-12-11.log",
-            "logs/helper.2026-12-12.log", "logs/install.log", "report.txt", "system/routes.txt",
+            "logs/install.log", "report.txt", "system/routes.txt",
         ]);
-        assert_eq!(files["logs/helper.2026-12-11.log"], [HELPER, PANIC].concat());
         assert!(files.values().all(|text| !text.contains("example.com")));
 
         let path = out.path().join("with.zip");
@@ -212,7 +173,7 @@ mod tests {
         let files = unpack(&path);
         let core: Vec<&str> = files.keys().map(String::as_str).filter(|name| name.starts_with("core/")).collect();
         assert_eq!(core, ["core/core.2026-12-10.log", "core/core.2026-12-11.log", "core/recent.log"]);
-        assert_eq!(files["core/core.2026-12-11.log"], CORE);
+        assert_eq!(files["core/core.2026-12-11.log"], "example.com\n");
     }
 
     #[test]

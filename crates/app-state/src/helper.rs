@@ -3,8 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use helper_api::HelperClient;
-use helper_api::proto::{self, Empty, Events, SystemProxyState};
-use lifecycle::events::Event;
+use helper_api::proto::{self, Empty, SystemDnsState, SystemProxyState};
 use serde::Serialize;
 use singbox_config::Overrides;
 use tokio::runtime::Handle;
@@ -123,9 +122,8 @@ enum Command {
 pub struct Helper {
     connection: watch::Receiver<Connection>,
     proxy: watch::Receiver<Option<SystemProxyState>>,
-    events: watch::Receiver<Option<Events>>,
+    dns: watch::Receiver<Option<SystemDnsState>>,
     startup_output: watch::Receiver<StartupLog>,
-    local_events: watch::Receiver<Vec<Event>>,
     client: watch::Receiver<Option<Client>>,
     commands: mpsc::UnboundedSender<Command>,
     runtime: Handle,
@@ -138,20 +136,20 @@ impl Helper {
         let (connection_tx, connection) = watch::channel(Connection::Connecting);
         let (client_tx, client) = watch::channel(None);
         let (proxy_tx, proxy) = watch::channel(None);
-        let (events_tx, events) = watch::channel(None);
+        #[cfg(not(windows))]
+        let (dns_tx, dns) = watch::channel(None);
+        #[cfg(windows)]
+        let dns = watch::channel(None).1;
         let (startup_output_tx, startup_output) = watch::channel(StartupLog::default());
         #[cfg(windows)]
         let local_proxy = crate::system_proxy::LocalProxy::spawn(runtime, connection.clone(), proxy_tx);
-        #[cfg(windows)]
-        let local_events = local_proxy.events();
-        #[cfg(not(windows))]
-        let local_events = watch::channel(Vec::new()).1;
         runtime.spawn(connect_loop(endpoint, bundle, connection_tx, client_tx));
         let (commands, commands_rx) = mpsc::unbounded_channel();
         runtime.spawn(write_loop(client.clone(), commands_rx));
         #[cfg(not(windows))]
         runtime.spawn(follow(client.clone(), proxy_tx, |mut c| async move { c.watch_system_proxy(Empty {}).await }, latest));
-        runtime.spawn(follow(client.clone(), events_tx, |mut c| async move { c.watch_events(Empty {}).await }, latest));
+        #[cfg(not(windows))]
+        runtime.spawn(follow(client.clone(), dns_tx, |mut c| async move { c.watch_system_dns(Empty {}).await }, latest));
         runtime.spawn(follow(
             client.clone(),
             startup_output_tx,
@@ -164,9 +162,8 @@ impl Helper {
         Self {
             connection,
             proxy,
-            events,
+            dns,
             startup_output,
-            local_events,
             client,
             commands,
             runtime: runtime.clone(),
@@ -183,16 +180,12 @@ impl Helper {
         self.proxy.clone()
     }
 
-    pub fn events(&self) -> watch::Receiver<Option<Events>> {
-        self.events.clone()
+    pub fn system_dns(&self) -> watch::Receiver<Option<SystemDnsState>> {
+        self.dns.clone()
     }
 
     pub fn startup_output(&self) -> watch::Receiver<StartupLog> {
         self.startup_output.clone()
-    }
-
-    pub fn local_events(&self) -> watch::Receiver<Vec<Event>> {
-        self.local_events.clone()
     }
 
     pub fn start(&self, run: RunConfig, tun: bool, system_proxy: bool) -> impl Future<Output = Result<(), Error>> + 'static {
@@ -237,6 +230,16 @@ impl Helper {
         return self.local_proxy.leave();
         #[cfg(not(windows))]
         return async { Ok(()) };
+    }
+
+    pub fn dismiss_leftover_proxy_error(&self) -> impl Future<Output = Result<(), Error>> + 'static {
+        #[cfg(windows)]
+        return self.local_proxy.dismiss_leftover_error();
+        #[cfg(not(windows))]
+        {
+            let dismissed = self.call(|mut c| async move { c.dismiss_leftover_proxy_error(Empty {}).await });
+            async move { dismissed.await.map(drop) }
+        }
     }
 
     pub fn working_directory(&self) -> impl Future<Output = Result<proto::WorkingDirectory, Error>> + 'static {
@@ -431,6 +434,7 @@ async fn write(client: Option<Client>, command: Command) -> bool {
     false
 }
 
+#[cfg(not(windows))]
 fn latest<T>(state: &mut Option<T>, next: Option<T>) {
     *state = next;
 }

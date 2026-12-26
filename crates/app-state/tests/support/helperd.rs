@@ -24,7 +24,7 @@ pub struct Seen {
     pub proxy: Arc<watch::Sender<proto::SystemProxyState>>,
     pub proxy_opens: Arc<AtomicUsize>,
     pub proxy_end: Arc<Mutex<Option<Result<(), Status>>>>,
-    pub events: Arc<watch::Sender<proto::Events>>,
+    pub dns: Arc<watch::Sender<proto::SystemDnsState>>,
     pub startup: Arc<watch::Sender<Vec<proto::StartupOutput>>>,
     pub running_config: Arc<Mutex<Option<proto::RunningConfig>>>,
     pub sessions: Arc<AtomicUsize>,
@@ -64,7 +64,7 @@ impl Seen {
             infos: Default::default(),
             proxy_opens: Default::default(),
             proxy_end: Default::default(),
-            events: Arc::new(watch::channel(Default::default()).0),
+            dns: Arc::new(watch::channel(Default::default()).0),
             startup: Arc::new(watch::channel(Vec::new()).0),
             running_config: Default::default(),
         }
@@ -151,9 +151,14 @@ impl HelperRpc for Mock {
         Ok(Response::new(Box::pin(WatchStream::new(self.seen.proxy.subscribe()).map(Ok))))
     }
 
-    type WatchEventsStream = Stream_<proto::Events>;
-    async fn watch_events(&self, _: Request<Empty>) -> Result<Response<Self::WatchEventsStream>, Status> {
-        Ok(Response::new(Box::pin(WatchStream::new(self.seen.events.subscribe()).map(Ok))))
+    async fn dismiss_leftover_proxy_error(&self, _: Request<Empty>) -> Result<Response<Empty>, Status> {
+        self.seen.proxy.send_modify(|state| state.leftover_cleanup_error.clear());
+        Ok(Response::new(Empty {}))
+    }
+
+    type WatchSystemDnsStream = Stream_<proto::SystemDnsState>;
+    async fn watch_system_dns(&self, _: Request<Empty>) -> Result<Response<Self::WatchSystemDnsStream>, Status> {
+        Ok(Response::new(Box::pin(WatchStream::new(self.seen.dns.subscribe()).map(Ok))))
     }
 
     type WatchStartupOutputStream = Stream_<proto::StartupOutput>;

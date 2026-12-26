@@ -149,7 +149,8 @@ async fn session_and_job_lifecycle(flags: u32) {
     helperd.wait().await.unwrap();
     eventually("the core to die with helperd", || !alive(restarted.pid)).await;
     assert!(!helper_api::endpoint_exists(&pipe(dir.path())));
-    let log = std::fs::read_dir(dir.path().join("logs")).unwrap().next().unwrap().unwrap().path();
+    let mut logs = std::fs::read_dir(dir.path().join("logs")).unwrap().map(|entry| entry.unwrap().path());
+    let log = logs.find(|path| path.is_file()).unwrap();
     assert!(std::fs::read_to_string(log).unwrap().contains("helperd starting"));
 }
 

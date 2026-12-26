@@ -30,7 +30,7 @@ use model::Model;
 use view::MainView;
 
 const COMPACT: Size<Pixels> = Size { width: px(920.), height: px(640.) };
-const OVERLAYS: [(&str, &[&str]); 3] = [("DNS", &["dns-advanced", "dns-range-trigger", "dns-more", "dns-row-59", "dns-row-56"]), ("概览", &["events-entry", "open-profile-drawer", "service-card-open"]), ("工具", &["open-network-diagnostics", "open-dns-lookup", "open-ping", "open-network-quality", "open-stun"])];
+const OVERLAYS: [(&str, &[&str]); 3] = [("DNS", &["dns-advanced", "dns-range-trigger", "dns-more", "dns-row-59", "dns-row-56"]), ("概览", &["open-profile-drawer", "service-card-open"]), ("工具", &["open-network-diagnostics", "open-dns-lookup", "open-ping", "open-network-quality", "open-stun"])];
 
 pub struct Profile {
     name: &'static str,

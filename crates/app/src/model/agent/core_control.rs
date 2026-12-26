@@ -308,3 +308,14 @@ async fn the_app_names_the_operation_that_failed(cx: &mut TestAppContext) {
     assert_eq!(stage.message(cx).as_deref(), Some("保存设置失败"));
     std::fs::remove_dir(&blocked).unwrap();
 }
+
+#[cfg(not(windows))]
+#[gpui_kit::test]
+async fn a_leftover_proxy_error_stays_until_it_is_dismissed(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.seen.proxy.send_modify(|state| state.leftover_cleanup_error = "denied".into());
+    stage.until("the leftover error", cx, |m| m.leftover_proxy_error() == Some("denied"));
+    stage.fixture.model.update(cx, |m, cx| m.dismiss_leftover_proxy_error(cx));
+    stage.until("the dismissal", cx, |m| m.leftover_proxy_error().is_none());
+    assert_eq!(stage.message(cx), None);
+}

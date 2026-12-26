@@ -127,8 +127,7 @@ mod tests {
     use gpui_kit::component::h_flex;
     use gpui_kit::component::menu::PopupMenuItem;
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{AppContext, Bounds, Context, Render, ScrollDelta, StatefulInteractiveElement, TestAppContext, TestSupportExt, point, px};
-    use helper_api::proto;
+    use gpui_kit::{AppContext, Bounds, Context, Render, StatefulInteractiveElement, TestAppContext, TestSupportExt, px};
 
     use super::*;
     use crate::view::drawer;
@@ -320,31 +319,5 @@ mod tests {
         assert!(shows(&ui, cx));
         click("more", &ui, cx);
         assert!(!shows(&ui, cx));
-    }
-
-    #[gpui_kit::test]
-    async fn a_fading_event_list_ignores_clicks_and_goes_away(cx: &mut TestAppContext) {
-        let ui = Ui::open(cx).await;
-        cx.update(|cx| cx.set_reduce_motion(false));
-        let event = |end: i64| proto::Event { kind: proto::EventKind::CoreExitedUnexpectedly.into(), end_time_ms: Some(end), ..Default::default() };
-        let events = proto::Events { items: (1..=40).map(event).collect() };
-        ui.fixture.model.update(cx, |model, cx| {
-            model.events.set_helper(Some(&events));
-            cx.notify();
-        });
-        frame(&ui, cx);
-        let event = |n: usize, ui: &Ui, cx: &mut TestAppContext| ui.act(cx, |window, _| window.try_find(("event", n)).map(|found| found.bounds()));
-        open("events-entry", &ui, cx);
-        ui.act(cx, |window, cx| window.scroll(("event", 0usize), ScrollDelta::Pixels(point(px(0.), px(-200.))), cx));
-        frame(&ui, cx);
-        let rest = event(6, &ui, cx).unwrap();
-        ui.press("escape", cx);
-        frame(&ui, cx);
-        assert_eq!(event(6, &ui, cx), Some(rest));
-        ui.act(cx, |window, cx| window.click(("event", 6usize), cx));
-        assert!(!ui.has_dialog(cx));
-        pass(130, &ui, cx);
-        pass(16, &ui, cx);
-        assert_eq!(event(6, &ui, cx), None);
     }
 }

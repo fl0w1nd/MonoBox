@@ -14,10 +14,10 @@ use utoipa::{IntoParams, ToSchema};
 
 use super::Request;
 use super::api::{Api, Failure};
-use super::runtime::{Now, Problem, Sources, Subscription, problems};
+use super::runtime::{Now, Problem, Sources, Subscription};
 use super::spec;
 use crate::check::Checker;
-use crate::events::Switch;
+use crate::problems;
 use crate::profiles::{
     ApiOverrides, CacheFileOverrides, ClashApiOverrides, DEFAULT_CONFIG, DnsCacheMode, DnsCacheOverrides, DnsMode, DnsQueryLogOverrides, NatBehavior,
     Overrides, Profile, ProfileId, Profiles, Settings, Source, TunOverrides,
@@ -500,7 +500,7 @@ pub(super) async fn system_proxy(State(api): State<Api>) -> Result<Json<SystemPr
             SystemProxyStatus::Applied => ProxyState::Applied,
             SystemProxyStatus::Waiting => ProxyState::Waiting,
         },
+        problems: problems::system_proxy(state.as_ref()).into_iter().map(Problem::new).collect(),
         applied: state.map(|state| state.applied),
-        problems: problems(&api.sources, &[Switch::SystemProxy], str::to_owned),
     }))
 }

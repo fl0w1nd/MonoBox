@@ -22,7 +22,7 @@ mod tests {
     use super::*;
 
     fn state(applied: &[&str]) -> SystemProxyState {
-        SystemProxyState { settled: true, applied: applied.iter().map(|s| (*s).into()).collect() }
+        SystemProxyState { applied: applied.iter().map(|s| (*s).into()).collect(), ..Default::default() }
     }
 
     #[test]

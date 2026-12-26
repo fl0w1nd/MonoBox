@@ -1,12 +1,10 @@
 use helper_api::proto;
-use lifecycle::events::{Event, EventLog};
 use lifecycle::service_settings::SettingsStore;
 use lifecycle::supervisor::CoreState;
-use lifecycle::system_setting::{CoreStatus, RECONCILE_INTERVAL, SystemSettingsController};
+use lifecycle::system_setting::{CoreStatus, SystemSettingsController};
 use lifecycle::wininet::WinInet;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::helper::Connection;
 use crate::{Error, ErrorKind};
@@ -20,7 +18,6 @@ pub(crate) use windows::WinInetStore;
 pub(crate) struct LocalProxy {
     requests: mpsc::UnboundedSender<(Request, oneshot::Sender<Result<(), Error>>)>,
     wanted: std::sync::Arc<watch::Sender<Wanted>>,
-    record: EventLog,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -31,6 +28,7 @@ struct Wanted {
 
 enum Request {
     Clear { invocation_id: u64, end: bool },
+    DismissLeftoverError,
     Leave,
 }
 
@@ -46,22 +44,20 @@ impl LocalProxy {
         if let Err(error) = std::fs::create_dir_all(&dir) {
             tracing::error!(%error, "creating the data directory failed");
         }
-        let record = EventLog::open(dir.join("events.json"), None);
         let port_record = JsonFile::new(dir.join(PORT_RECORD));
         if crate::paths::sandboxed() {
             let initial = Dict::from_iter([(FLAGS.into(), DIRECT.into()), (SERVER.into(), "".into()), (BYPASS.into(), "".into())]);
-            let setting = SystemSettingsController::new(MemoryStore::new("", "局域网", initial), port_record, record.clone());
-            Self::start(runtime, setting, record, connection, state)
+            let setting = SystemSettingsController::new(MemoryStore::new("", "局域网", initial), port_record);
+            Self::start(runtime, setting, connection, state)
         } else {
-            let setting = SystemSettingsController::new(windows::WinInetStore, port_record, record.clone());
-            Self::start(runtime, setting, record, connection, state)
+            let setting = SystemSettingsController::new(windows::WinInetStore, port_record);
+            Self::start(runtime, setting, connection, state)
         }
     }
 
     fn start<S>(
         runtime: &Handle,
         setting: SystemSettingsController<WinInet, S>,
-        record: EventLog,
         mut connection: watch::Receiver<Connection>,
         state: watch::Sender<Option<proto::SystemProxyState>>,
     ) -> Self
@@ -70,7 +66,6 @@ impl LocalProxy {
     {
         let (requests, mut requested) = mpsc::unbounded_channel();
         let (wanted, mut wanted_rx) = watch::channel(Wanted::default());
-        let recorded = record.clone();
         runtime.spawn(async move {
             setting.clean_leftover();
             let states = setting.state();
@@ -86,8 +81,6 @@ impl LocalProxy {
                 if connection.has_changed().is_err() {
                     break 'run None;
                 }
-                let mut cover = tokio::time::interval_at(Instant::now() + RECONCILE_INTERVAL, RECONCILE_INTERVAL);
-                cover.set_missed_tick_behavior(MissedTickBehavior::Delay);
                 let mut stopped: Option<u64> = None;
                 loop {
                     if connection.has_changed().is_err() {
@@ -113,6 +106,11 @@ impl LocalProxy {
                         request = requested.recv() => match request {
                             None => break 'run None,
                             Some((Request::Leave, reply)) => break 'run Some(reply),
+                            Some((Request::DismissLeftoverError, reply)) => {
+                                setting.dismiss_leftover_error();
+                                publish();
+                                let _ = reply.send(Ok(()));
+                            }
                             Some((Request::Clear { invocation_id, end }, reply)) => {
                                 stopped = Some(invocation_id);
                                 let error = setting.clear();
@@ -130,17 +128,15 @@ impl LocalProxy {
                         },
                         _ = connection.changed() => {}
                         Ok(()) = wanted_rx.changed() => {}
-                        _ = cover.tick() => {}
                     }
                 }
             };
-            recorded.close();
             publish();
             if let Some(reply) = reply {
                 let _ = reply.send(Ok(()));
             }
         });
-        Self { requests, wanted: std::sync::Arc::new(wanted), record }
+        Self { requests, wanted: std::sync::Arc::new(wanted) }
     }
 
     pub(crate) fn set(&self, on: bool) {
@@ -154,16 +150,16 @@ impl LocalProxy {
         });
     }
 
-    pub(crate) fn events(&self) -> watch::Receiver<Vec<Event>> {
-        self.record.subscribe()
-    }
-
     pub(crate) fn clear(&self, invocation_id: u64) -> impl Future<Output = Result<(), Error>> + Send + 'static {
         self.request(Request::Clear { invocation_id, end: true })
     }
 
     pub(crate) fn clear_and_follow(&self, invocation_id: u64) -> impl Future<Output = Result<(), Error>> + Send + 'static {
         self.request(Request::Clear { invocation_id, end: false })
+    }
+
+    pub(crate) fn dismiss_leftover_error(&self) -> impl Future<Output = Result<(), Error>> + Send + 'static {
+        self.request(Request::DismissLeftoverError)
     }
 
     pub(crate) fn leave(&self) -> impl Future<Output = Result<(), Error>> + Send + 'static {
@@ -184,7 +180,12 @@ impl LocalProxy {
 }
 
 fn proxy_state(state: &lifecycle::system_setting::SettingState) -> proto::SystemProxyState {
-    proto::SystemProxyState { applied: state.applied.clone(), settled: state.settled }
+    proto::SystemProxyState {
+        applied: state.applied.clone(),
+        apply_error: state.apply_error.clone().unwrap_or_default(),
+        clear_error: state.clear_error.clone().unwrap_or_default(),
+        leftover_cleanup_error: state.leftover_cleanup_error.clone().unwrap_or_default(),
+    }
 }
 
 fn core_status(connection: &Connection, wanted: Wanted) -> Option<CoreStatus> {
@@ -224,7 +225,6 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use lifecycle::events::{EventKind, Operation};
     use lifecycle::service_settings::{Dict, NetworkService, StoreError};
     use lifecycle::state_file::JsonFile;
     use lifecycle::system_setting::{PORT_RECORD, PortRecord};
@@ -321,7 +321,7 @@ mod tests {
         fn write(&mut self, entity: &str, changes: &[(String, Dict)]) -> Result<(), StoreError> {
             self.write_attempts.fetch_add(1, Ordering::SeqCst);
             if self.failing.load(Ordering::SeqCst) {
-                return Err("temporary WinINet failure".into());
+                return Err(WRITE_FAILED.into());
             }
             self.store.write(entity, changes)
         }
@@ -351,11 +351,10 @@ mod tests {
     }
 
     fn start<S: SettingsStore + Send + 'static>(dir: &Path, store: S, connection: Connection) -> Started {
-        let record = EventLog::open(dir.join("events.json"), None);
-        let setting = SystemSettingsController::new(store, JsonFile::new(dir.join(PORT_RECORD)), record.clone());
+        let setting = SystemSettingsController::new(store, JsonFile::new(dir.join(PORT_RECORD)));
         let (connection_tx, connection) = watch::channel(connection);
         let (state_tx, state) = watch::channel(None);
-        let local = LocalProxy::start(&Handle::current(), setting, record, connection, state_tx);
+        let local = LocalProxy::start(&Handle::current(), setting, connection, state_tx);
         Started { local, connection: connection_tx, state }
     }
 
@@ -363,23 +362,22 @@ mod tests {
         dir.path().join(PORT_RECORD)
     }
 
-    fn failing_in(entries: &[Event]) -> Vec<Operation> {
-        entries
-            .iter()
-            .filter(|e| e.end_time_ms.is_none())
-            .filter_map(|e| match e.kind {
-                EventKind::SystemProxyFailed(operation) => Some(operation),
-                _ => None,
-            })
-            .collect()
+    const WRITE_FAILED: &str = "temporary WinINet failure";
+
+    async fn reaches(state: &mut watch::Receiver<Option<proto::SystemProxyState>>, expected: proto::SystemProxyState) {
+        tokio::time::timeout(Duration::from_secs(2), state.wait_for(|s| s.as_ref() == Some(&expected))).await.unwrap().unwrap();
     }
 
-    fn overwritten_in(entries: &[Event]) -> Vec<String> {
-        entries.iter().find(|e| e.end_time_ms.is_none() && e.kind == EventKind::SystemProxyOverwritten).map(|e| e.services.clone()).unwrap_or_default()
+    fn cleared() -> proto::SystemProxyState {
+        proto::SystemProxyState::default()
     }
 
-    async fn settled(state: &mut watch::Receiver<Option<proto::SystemProxyState>>, expected: bool) {
-        tokio::time::timeout(Duration::from_secs(2), state.wait_for(|s| s.as_ref().is_some_and(|s| s.settled == expected))).await.unwrap().unwrap();
+    fn applied() -> proto::SystemProxyState {
+        proto::SystemProxyState { applied: vec!["局域网".into()], ..Default::default() }
+    }
+
+    fn clear_failed() -> proto::SystemProxyState {
+        proto::SystemProxyState { clear_error: WRITE_FAILED.into(), ..Default::default() }
     }
 
     #[tokio::test]
@@ -392,7 +390,7 @@ mod tests {
             leftover.insert(SERVER.into(), server.into());
             let store = Store(Arc::new(Mutex::new(leftover.clone())));
             let mut started = start(dir.path(), store.clone(), Connection::Connecting);
-            settled(&mut started.state, false).await;
+            reaches(&mut started.state, cleared()).await;
             assert_eq!(direct(&store), cleaned, "{server}");
             assert_eq!(store.0.lock().unwrap()[SERVER], server);
             assert_eq!(record(&port_record(&dir)), None, "{server}");
@@ -402,10 +400,29 @@ mod tests {
         std::fs::write(port_record(&dir), b"{").unwrap();
         let store = Store(Arc::new(Mutex::new(original())));
         let mut started = start(dir.path(), store.clone(), Connection::Connecting);
-        settled(&mut started.state, false).await;
-        assert_eq!(failing_in(&started.local.events().borrow()), [Operation::Clear]);
+        reaches(&mut started.state, cleared()).await;
         assert_eq!(*store.0.lock().unwrap(), original());
         assert!(port_record(&dir).exists());
+    }
+
+    #[tokio::test]
+    async fn a_leftover_that_cannot_be_cleaned_is_reported_until_dismissed() {
+        let dir = tempfile::tempdir().unwrap();
+        JsonFile::new(port_record(&dir)).save(&PortRecord { port: 2080 }).unwrap();
+        let store = Store(Arc::new(Mutex::new(Dict::from_iter([(FLAGS.into(), (DIRECT | PROXY).into()), (SERVER.into(), "127.0.0.1:2080".into())]))));
+        let failing_store = FailingStore::new(&store);
+        failing_store.failing.store(true, Ordering::SeqCst);
+        let mut started = start(dir.path(), failing_store, Connection::Connecting);
+        let reported = proto::SystemProxyState { leftover_cleanup_error: WRITE_FAILED.into(), ..Default::default() };
+        reaches(&mut started.state, reported.clone()).await;
+        for connection in [connected(proto::CoreState::Stopped, 0), connected(proto::CoreState::Running, 1), Connection::Unreachable("断开".into())] {
+            started.connection.send_replace(connection);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert_eq!(*started.state.borrow(), Some(reported.clone()));
+        }
+        started.local.dismiss_leftover_error().await.unwrap();
+        assert_eq!(*started.state.borrow(), Some(cleared()));
+        assert_eq!(record(&port_record(&dir)), Some(PortRecord { port: 2080 }));
     }
 
     #[tokio::test(start_paused = true)]
@@ -416,23 +433,21 @@ mod tests {
         let (failing, attempts) = (failing_store.failing.clone(), failing_store.write_attempts.clone());
         let mut started = start(dir.path(), failing_store, connected(proto::CoreState::Running, 1));
         started.local.set(true);
-        settled(&mut started.state, true).await;
+        reaches(&mut started.state, applied()).await;
         failing.store(true, Ordering::SeqCst);
         started.connection.send_replace(Connection::Unreachable("断开".into()));
-        let mut events = started.local.events();
-        tokio::time::timeout(Duration::from_secs(2), events.wait_for(|e| failing_in(e) == [Operation::Clear])).await.unwrap().unwrap();
+        reaches(&mut started.state, clear_failed()).await;
         let tried = attempts.load(Ordering::SeqCst);
-        tokio::time::sleep(RECONCILE_INTERVAL * 3).await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
         assert_eq!(attempts.load(Ordering::SeqCst), tried, "not retried");
         assert!(points_at(&store, 2080));
         assert_eq!(record(&port_record(&dir)), Some(PortRecord { port: 2080 }));
         started.local.leave().await.unwrap();
 
         let mut next = start(dir.path(), store.clone(), Connection::Connecting);
-        settled(&mut next.state, false).await;
+        reaches(&mut next.state, cleared()).await;
         assert!(direct(&store));
         assert_eq!(record(&port_record(&dir)), None);
-        assert!(failing_in(&next.local.events().borrow()).is_empty());
     }
 
     #[tokio::test]
@@ -444,12 +459,12 @@ mod tests {
         let mut started = start(dir.path(), failing_store, connected(proto::CoreState::Running, 1));
         let local = &started.local;
         local.set(true);
-        settled(&mut started.state, true).await;
+        reaches(&mut started.state, applied()).await;
         store.0.lock().unwrap().insert(SERVER.into(), json!("corp:8080"));
 
         failing.store(true, Ordering::SeqCst);
         started.connection.send_replace(connected(proto::CoreState::Stopping, 1));
-        tokio::time::timeout(Duration::from_secs(2), local.events().wait_for(|e| failing_in(e) == [Operation::Clear])).await.unwrap().unwrap();
+        reaches(&mut started.state, clear_failed()).await;
         let tried = attempts.load(Ordering::SeqCst);
         started.connection.send_replace(connected(proto::CoreState::Stopped, 1));
         assert_eq!(local.clear(1).await.unwrap_err().kind(), &ErrorKind::SystemProxyCleanupFailed);
@@ -461,7 +476,7 @@ mod tests {
         assert!(direct(&store));
         assert_eq!(store.0.lock().unwrap()[SERVER], "corp:8080");
         assert_eq!(record(&port_record(&dir)), None);
-        assert!(failing_in(&local.events().borrow()).is_empty());
+        assert_eq!(*started.state.borrow(), Some(cleared()));
         assert!(local.clear(1).await.is_err(), "nothing more once ended");
     }
 
@@ -471,13 +486,13 @@ mod tests {
         let store = Store(Arc::new(Mutex::new(original())));
         let mut started = start(dir.path(), store.clone(), connected(proto::CoreState::Running, 1));
         started.local.set(true);
-        settled(&mut started.state, true).await;
+        reaches(&mut started.state, applied()).await;
         started.connection.send_replace(Connection::Unreachable("断开".into()));
-        settled(&mut started.state, false).await;
+        reaches(&mut started.state, cleared()).await;
         assert!(direct(&store));
         assert_eq!(record(&port_record(&dir)), None);
         started.connection.send_replace(connected(proto::CoreState::Running, 1));
-        settled(&mut started.state, true).await;
+        reaches(&mut started.state, applied()).await;
         assert!(points_at(&store, 2080));
         assert_eq!(record(&port_record(&dir)), Some(PortRecord { port: 2080 }));
         started.local.clear(1).await.unwrap();
@@ -489,10 +504,9 @@ mod tests {
         for end in ["leave", "drop", "disconnect"] {
             let dir = tempfile::tempdir().unwrap();
             let store = Store(Arc::new(Mutex::new(Dict::new())));
-            let events = dir.path().join("events.json");
             let Started { local, connection, mut state } = start(dir.path(), store.clone(), connected(proto::CoreState::Running, 1));
             local.set(true);
-            settled(&mut state, true).await;
+            reaches(&mut state, applied()).await;
             match end {
                 "leave" => local.leave().await.unwrap(),
                 "drop" => {
@@ -507,8 +521,6 @@ mod tests {
             }
             assert!(points_at(&store, 2080), "{end}");
             assert_eq!(record(&port_record(&dir)), Some(PortRecord { port: 2080 }), "{end}");
-            let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&events).unwrap()).unwrap();
-            assert_eq!(saved["clean_shutdown"], true, "{end}");
         }
     }
 
@@ -520,33 +532,33 @@ mod tests {
         status.overrides.as_mut().unwrap().proxy_port = 65_536;
         let mut started = start(dir.path(), store.clone(), Connection::Connected { status });
         started.local.set(true);
-        settled(&mut started.state, false).await;
+        reaches(&mut started.state, cleared()).await;
         assert!(store.0.lock().unwrap().is_empty());
         started.connection.send_replace(connected(proto::CoreState::Running, 2));
-        settled(&mut started.state, true).await;
+        reaches(&mut started.state, applied()).await;
         assert!(points_at(&store, 2080));
         started.local.clear(1).await.unwrap();
     }
 
     #[tokio::test]
-    async fn a_proxy_another_program_changed_is_reported_while_running_and_cleared_at_each_end() {
+    async fn a_proxy_another_program_changed_is_left_while_running_and_cleared_at_each_end() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store(Arc::new(Mutex::new(original())));
         let changed_by_another_program = || {
             store.0.lock().unwrap().insert(SERVER.into(), json!("other:80"));
         };
         let Started { local, connection, mut state } = start(dir.path(), store.clone(), Connection::Connecting);
-        settled(&mut state, false).await;
+        reaches(&mut state, cleared()).await;
 
         for (invocation_id, end) in ["switched off", "failed", "stopped", "disconnected"].into_iter().enumerate() {
             let invocation_id = invocation_id as u64 + 1;
             local.set(true);
             connection.send_replace(connected(proto::CoreState::Running, invocation_id));
-            settled(&mut state, true).await;
+            reaches(&mut state, applied()).await;
             assert!(points_at(&store, 2080), "{end}");
             changed_by_another_program();
             connection.send_replace(connected(proto::CoreState::Running, invocation_id));
-            tokio::time::timeout(Duration::from_secs(2), local.events().wait_for(|e| overwritten_in(e) == ["局域网"])).await.unwrap().unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
             assert_eq!(store.0.lock().unwrap()[SERVER], "other:80", "{end}: not written back");
             match end {
                 "switched off" => local.set(false),
@@ -554,9 +566,8 @@ mod tests {
                 "stopped" => drop(connection.send_replace(connected(proto::CoreState::Stopped, invocation_id))),
                 _ => drop(connection.send_replace(Connection::Unreachable("断开".into()))),
             }
-            settled(&mut state, false).await;
+            reaches(&mut state, cleared()).await;
             assert!(direct(&store), "{end}: cleared whoever set it");
-            assert!(overwritten_in(&local.events().borrow()).is_empty(), "{end}");
             assert_eq!(record(&port_record(&dir)), None, "{end}");
         }
     }
@@ -567,12 +578,12 @@ mod tests {
         let store = Store(Arc::new(Mutex::new(original())));
         let Started { local, connection, mut state } = start(dir.path(), store.clone(), connected(proto::CoreState::Running, 1));
         local.set(true);
-        settled(&mut state, true).await;
+        reaches(&mut state, applied()).await;
 
         local.clear_and_follow(1).await.unwrap();
         assert!(direct(&store));
         assert_eq!(record(&port_record(&dir)), None);
-        assert!(!state.borrow().as_ref().unwrap().settled);
+        assert_eq!(*state.borrow(), Some(cleared()));
         connection.send_replace(connected(proto::CoreState::Running, 1));
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(direct(&store), "a stopped core is not written");
@@ -580,7 +591,7 @@ mod tests {
         let Connection::Connected { mut status } = connected(proto::CoreState::Running, 2) else { unreachable!() };
         status.overrides.as_mut().unwrap().proxy_port = 3080;
         connection.send_replace(Connection::Connected { status });
-        settled(&mut state, true).await;
+        reaches(&mut state, applied()).await;
         assert!(points_at(&store, 3080));
         assert_eq!(record(&port_record(&dir)), Some(PortRecord { port: 3080 }));
         local.clear(2).await.unwrap();

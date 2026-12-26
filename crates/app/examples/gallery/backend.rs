@@ -17,7 +17,6 @@ type Reply<T> = Result<Response<T>, Status>;
 #[derive(Clone, Default)]
 pub struct HelperState {
     pub status: helper::Status,
-    pub events: Vec<helper::Event>,
     pub work_dir: helper::WorkingDirectory,
 }
 
@@ -83,9 +82,13 @@ impl Helper for FakeHelper {
         Ok(Response::new(Default::default()))
     }
 
-    type WatchEventsStream = BoxStream<helper::Events>;
-    async fn watch_events(&self, _: Request<Empty>) -> Reply<BoxStream<helper::Events>> {
-        hold([helper::Events { items: self.0.events.clone() }])
+    async fn dismiss_leftover_proxy_error(&self, _: Request<Empty>) -> Reply<Empty> {
+        Ok(Response::new(Default::default()))
+    }
+
+    type WatchSystemDnsStream = BoxStream<helper::SystemDnsState>;
+    async fn watch_system_dns(&self, _: Request<Empty>) -> Reply<BoxStream<helper::SystemDnsState>> {
+        hold([helper::SystemDnsState::default()])
     }
 
     async fn get_running_config(&self, _: Request<Empty>) -> Reply<helper::RunningConfig> {

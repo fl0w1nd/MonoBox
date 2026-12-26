@@ -116,7 +116,6 @@ fn keep_credentials(gui: &mut Gui) -> Settings {
     settings.selected_profile_id = Some(ProfileId::random());
     settings.system_proxy = true;
     settings.tun = true;
-    settings.events_seen = 7;
     settings.overrides.api.secret = "api-secret".into();
     settings.overrides.clash_api.secret = "clash-secret".into();
     settings.agent.key = Key("agent-key".into());

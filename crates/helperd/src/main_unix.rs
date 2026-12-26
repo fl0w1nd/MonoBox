@@ -2,11 +2,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use helper_api::macos::Dirs;
-use helperd::core::SingBox;
-use helperd::service::HelperService;
+use helperd::core::{CoreLog, SingBox};
+use helperd::service::{HelperService, SystemSettings};
 use helperd::uds::{incoming, listen};
 use lifecycle::dns::{DefaultResolver, DnsConfigurationController, NoopResolver};
-use lifecycle::events::{EventKind, EventLog};
 use lifecycle::proxy::Proxies;
 use lifecycle::service_settings::{Dict, MemoryStore, NetworkService, SettingsStore, StoreError};
 use lifecycle::state_file::JsonFile;
@@ -243,26 +242,23 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     create_private_dir(&args.state_dir)?;
     create_private_dir(&work_dir)?;
 
-    let record = EventLog::open(args.state_dir.join("events.json"), Some(EventKind::HelperExitedUnexpectedly));
     let store = if args.sandbox {
         ProxyStore::Memory(MemoryStore::new("sandbox-wifi", "Wi-Fi", Dict::new()))
     } else {
         ProxyStore::Real(settings_store())
     };
-    let proxy = SystemSettingsController::<Proxies, _>::new(store, JsonFile::new(args.state_dir.join(PORT_RECORD)), record.clone());
-    if let Some(problem) = proxy.clean_leftover() {
-        tracing::warn!(problem, "startup cleanup");
-    }
+    let proxy = SystemSettingsController::<Proxies, _>::new(store, JsonFile::new(args.state_dir.join(PORT_RECORD)));
+    proxy.clean_leftover();
 
     let resolver = if args.sandbox {
         DnsResolver::Noop(NoopResolver)
     } else {
         DnsResolver::Real(helperd::macos::dns::DynamicStoreResolver::default())
     };
-    let dns = DnsConfigurationController::new(resolver, record.clone());
+    let dns = DnsConfigurationController::new(resolver);
     let core = Supervisor::spawn(
-        SingBox { binary: args.core.clone(), work_dir: work_dir.clone() },
-        ((proxy.hooks(), dns.hooks()), record.clone()),
+        SingBox { binary: args.core.clone(), work_dir: work_dir.clone(), log: CoreLog::open(&args.log_dir) },
+        (proxy.hooks(), dns.hooks()),
         Policy::default(),
         work_dir.clone(),
     );
@@ -276,8 +272,8 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let listener = listen(&args.socket, args.uid)?;
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;
-    record.serving();
-    let service = HelperService { core: core.clone(), proxy: Some(proxy.state()), executable_sha256, core_sha256, events: record.subscribe() };
+    let settings = SystemSettings { proxy: proxy.state(), dns: dns.state(), dismiss_leftover_error: Box::new(move || proxy.dismiss_leftover_error()) };
+    let service = HelperService { core: core.clone(), settings: Some(settings), executable_sha256, core_sha256 };
     let server = tonic::transport::Server::builder()
         .add_service(service.into_server())
         .serve_with_incoming(incoming(listener, args.uid));
@@ -294,7 +290,6 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let _ = proxy_task.await;
     let _ = dns_task.await;
     core.shutdown().await;
-    record.close();
     let _ = std::fs::remove_file(&args.socket);
     tracing::info!("bye");
     result

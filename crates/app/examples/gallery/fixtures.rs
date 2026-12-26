@@ -266,22 +266,10 @@ fn both_switches(settings: &mut Settings) {
     settings.tun = true;
 }
 
-fn event(hours: i64, detail: &str) -> helper::Event {
-    helper::Event {
-        kind: helper::EventKind::SystemDnsFailed.into(),
-        start_time_ms: NOW - hours * HOUR,
-        end_time_ms: Some(NOW - hours * HOUR + 90_000),
-        operation: helper::Operation::Apply.into(),
-        detail: detail.into(),
-        ..Default::default()
-    }
-}
-
 fn helper_state(status: helper::Status) -> HelperState {
     HelperState {
         status,
         work_dir: helper::WorkingDirectory { path: "/Library/Application Support/MonoBox/helper/working-directory/sing-box".into(), size_bytes: 48_234_496 },
-        events: vec![event(1, "networksetup -setdnsservers \"USB 10/100/1000 LAN\" 172.19.0.2: You must run this tool with root privileges to make this change"), event(30, "exit status 14")],
     }
 }
 

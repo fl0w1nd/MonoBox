@@ -58,6 +58,7 @@ resvg = { version = "0.49", default-features = false }
 winres = { path = "../winres" }
 
 [dev-dependencies]
+core-client = { path = "../core-client" }
 gpui-kit = { version = "=1.1.0", features = ["test-support"] }
 serde_json.workspace = true
 tempfile.workspace = true

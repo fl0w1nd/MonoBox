@@ -163,7 +163,6 @@ pub struct Settings {
     pub taildrop_menu: bool,
     pub sidebar_collapsed: bool,
     pub columns: crate::columns::Columns,
-    pub events_seen: i64,
     pub auto_check_updates: bool,
     pub auto_download_updates: bool,
     pub update_channel: Channel,
@@ -189,7 +188,6 @@ impl Default for Settings {
             taildrop_menu: true,
             sidebar_collapsed: false,
             columns: Default::default(),
-            events_seen: 0,
             auto_check_updates: true,
             auto_download_updates: true,
             update_channel: Channel::default(),
@@ -938,7 +936,7 @@ mod tests {
         let mut profiles = Profiles::open(data.path()).unwrap();
         let id = profiles.create("local", Source::Local, &c("{}")).unwrap();
         profiles.write(id, &c(DEFAULT_CONFIG)).unwrap();
-        profiles.save_settings(&Settings { events_seen: 1, ..Settings::default() }).unwrap();
+        profiles.save_settings(&Settings { auto_run: true, ..Settings::default() }).unwrap();
 
         for path in [profiles.index_path(), profiles.content_path(id), profiles.settings_path()] {
             assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, mode);
@@ -1289,7 +1287,7 @@ mod tests {
         overrides.tun.strict_route = Some(false);
         let mut columns = crate::columns::Columns::default();
         columns.resize(crate::columns::Table::Ranking, &[0, 1, 2], 456.0, 0, 100.0);
-        let settings = Settings { selected_profile_id: Some(ProfileId::random()), overrides, system_proxy: true, tun: true, auto_run: true, appearance: Appearance::Dark, menu_bar_rate: MenuBarRate::Split, tray_groups: TrayGroups::Inline, taildrop_menu: false, sidebar_collapsed: true, columns, events_seen: 42,
+        let settings = Settings { selected_profile_id: Some(ProfileId::random()), overrides, system_proxy: true, tun: true, auto_run: true, appearance: Appearance::Dark, menu_bar_rate: MenuBarRate::Split, tray_groups: TrayGroups::Inline, taildrop_menu: false, sidebar_collapsed: true, columns,
             auto_check_updates: false,
             auto_download_updates: false,
             update_channel: Channel::Beta,
@@ -1388,13 +1386,13 @@ mod tests {
     fn a_setting_that_cannot_be_saved_leaves_the_saved_settings() {
         let data = tempfile::tempdir().unwrap();
         let profiles = Profiles::open(data.path()).unwrap();
-        let saved = Settings { events_seen: 1, ..Settings::default() };
+        let saved = Settings { auto_run: true, ..Settings::default() };
         profiles.save_settings(&saved).unwrap();
         #[cfg(windows)]
         let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 0).open(profiles.settings_path()).unwrap();
         #[cfg(not(windows))]
         std::fs::create_dir(profiles.settings_path().with_extension("json.tmp")).unwrap();
-        assert!(matches!(profiles.save_settings(&Settings { events_seen: 2, ..saved.clone() }), Err(Error::Io { .. })));
+        assert!(matches!(profiles.save_settings(&Settings { tun: true, ..saved.clone() }), Err(Error::Io { .. })));
         #[cfg(windows)]
         drop(held);
         assert_eq!(profiles.settings().unwrap(), saved);
@@ -1449,13 +1447,13 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::remove_dir(profiles.settings_path()).unwrap();
-            let path = write(data.path(), "settings.json", r#"{"events_seen": 1}"#);
+            let path = write(data.path(), "settings.json", r#"{"auto_run": true}"#);
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
             if std::fs::read(&path).is_err() {
                 assert!(matches!(profiles.settings(), Err(Error::Io { .. })));
             }
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"events_seen": 1}"#);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"auto_run": true}"#);
         }
     }
 
@@ -1568,7 +1566,6 @@ mod tests {
   "columns": {
     "ranking": [400, 100, 500]
   },
-  "events_seen": 1700000000000,
   "auto_check_updates": false,
   "auto_download_updates": false,
   "update_channel": "beta",

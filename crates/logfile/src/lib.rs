@@ -28,6 +28,11 @@ impl Daily {
         state.open()?;
         Ok(Self { state: Mutex::new(state) })
     }
+
+    pub fn append(&self, line: std::fmt::Arguments<'_>) -> io::Result<()> {
+        let time = OffsetDateTime::now_utc().format(format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:6]Z")).expect("log time format");
+        self.make_writer().write_all(format!("{time} {line}\n").as_bytes())
+    }
 }
 
 impl State {

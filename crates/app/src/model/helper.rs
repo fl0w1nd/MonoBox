@@ -369,6 +369,11 @@ impl Model {
         self.report("全部断开", call, cx);
     }
 
+    pub fn dismiss_leftover_proxy_error(&mut self, cx: &mut Context<Self>) {
+        let call = self.helper.dismiss_leftover_proxy_error();
+        self.report("关闭提示", call, cx);
+    }
+
     pub fn clear_logs(&mut self, session: Option<SessionId>, cx: &mut Context<Self>) {
         let call = self.core.clear_logs(session);
         self.report("清空日志", call, cx);

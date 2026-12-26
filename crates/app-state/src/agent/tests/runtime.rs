@@ -1,6 +1,5 @@
 use core_client::proto as core;
 use helper_api::proto::{self, CoreState, FailureReason, PortKind};
-use lifecycle::events::{Event, EventKind, Operation};
 use serde_json::json as value;
 
 use super::config::Gui;
@@ -22,8 +21,7 @@ pub(super) struct Feeds {
     connection: watch::Sender<Connection>,
     startup: watch::Sender<StartupLog>,
     system_proxy: watch::Sender<Option<proto::SystemProxyState>>,
-    events: watch::Sender<Option<proto::Events>>,
-    local_events: watch::Sender<Vec<Event>>,
+    system_dns: watch::Sender<Option<proto::SystemDnsState>>,
     snapshot: watch::Sender<Snapshot>,
     metrics: watch::Sender<Metrics>,
     connections: watch::Sender<Connections>,
@@ -40,8 +38,7 @@ impl Default for Feeds {
             connection: watch::Sender::new(Connection::Connecting),
             startup: Default::default(),
             system_proxy: Default::default(),
-            events: Default::default(),
-            local_events: Default::default(),
+            system_dns: Default::default(),
             snapshot: Default::default(),
             metrics: Default::default(),
             connections: Default::default(),
@@ -72,8 +69,7 @@ impl Feeds {
             connection: self.connection.subscribe(),
             startup: self.startup.subscribe(),
             system_proxy: self.system_proxy.subscribe(),
-            events: self.events.subscribe(),
-            local_events: self.local_events.subscribe(),
+            system_dns: self.system_dns.subscribe(),
             snapshot: self.running.as_ref().map_or_else(|| self.snapshot.subscribe(), Core::snapshot),
             core: self.running.clone().unwrap_or_else(idle),
             metrics: self.metrics.subscribe(),
@@ -221,6 +217,15 @@ async fn a_failed_start_is_explained_by_the_status_and_the_startup_output() {
     let (_, log) = api(port, "/logs/startup").await;
     assert_eq!((&log["invocation_id"], &log["total"], &log["next_after"]), (&value!(8), &value!(2), &value!(1)));
     unavailable(port, "/logs", "failed").await;
+    fixture.feeds.logs.send_modify(|logs| {
+        logs.session = Some(SessionId::new(1, 8));
+        logs.finish_clearing(logs.epoch);
+        logs.reset();
+    });
+    assert_eq!(api(port, "/snapshot").await.1["recent_errors"], value!([]), "cleared before the crash");
+
+    fixture.feeds.status(proto::Status { last_exit: None, failure_reason: FailureReason::StartFailed.into(), ..failed.clone() });
+    unavailable(port, "/logs/startup", "failed").await;
 
     failed.set_failure_reason(FailureReason::PortUnavailable);
     failed.unavailable_ports = vec![proto::PortUnavailable { kind: PortKind::Proxy.into(), port: 7890, suggested: Some(7891) }];
@@ -354,12 +359,9 @@ async fn groups_and_providers_carry_the_delays_shown_in_the_app() {
 #[tokio::test]
 async fn the_snapshot_names_ongoing_problems_and_the_last_errors() {
     let (fixture, port) = with_core().await;
-    let event = |kind, end_time_ms| Event { kind, start_time_ms: 10, end_time_ms, detail: "denied".into(), services: vec!["Wi-Fi".into()], process_output_excerpt: None };
-    fixture.feeds.local_events.send_replace(vec![event(EventKind::SystemProxyFailed(Operation::Clear), None), event(EventKind::SystemProxyOverwritten, Some(20))]);
-    fixture.feeds.events.send_replace(Some(proto::Events {
-        items: vec![proto::Event { kind: proto::EventKind::SystemProxyOverwritten.into(), start_time_ms: 5, services: vec!["LAN".into()], ..Default::default() }],
-    }));
-    fixture.feeds.system_proxy.send_replace(Some(proto::SystemProxyState { applied: vec!["Wi-Fi".into()], settled: true }));
+    let detail = "拒".repeat(600);
+    fixture.feeds.system_proxy.send_replace(Some(proto::SystemProxyState { applied: vec!["Wi-Fi".into()], clear_error: detail, leftover_cleanup_error: "left".into(), ..Default::default() }));
+    fixture.feeds.system_dns.send_replace(Some(proto::SystemDnsState { apply_error: "denied".into(), ..Default::default() }));
     let long = format!("ERROR[0009] {}", "错".repeat(600));
     let mut lines: Vec<(core::LogLevel, &str)> = ["ERROR[0001] 1", "ERROR[0002] 2", "ERROR[0003] 3", "ERROR[0004] 4", "ERROR[0005] 5"].map(|text| (core::LogLevel::Error, text)).to_vec();
     lines.push((core::LogLevel::Warn, "WARN[0006] 6"));
@@ -369,8 +371,8 @@ async fn the_snapshot_names_ongoing_problems_and_the_last_errors() {
     let (_, snapshot) = api(port, "/snapshot").await;
     assert_eq!(snapshot["system_proxy"], value!({ "applied": ["Wi-Fi"] }));
     assert_eq!(snapshot["problems"], value!([
-        { "kind": "system_proxy_overwritten", "operation": null, "since_ms": 5, "services": ["LAN"], "detail": "" },
-        { "kind": "system_proxy_failed", "operation": "clear", "since_ms": 10, "services": ["Wi-Fi"], "detail": "denied" },
+        { "kind": "system_proxy_failed", "operation": "clear", "detail": format!("{}…", "拒".repeat(500)) },
+        { "kind": "system_dns_failed", "operation": "apply", "detail": "denied" },
     ]));
     let errors = snapshot["recent_errors"].as_array().unwrap();
     assert_eq!(errors[..4].iter().map(|line| line["text"].as_str().unwrap()).collect::<Vec<_>>(), ["2", "3", "4", "5"]);
@@ -548,11 +550,10 @@ async fn the_system_proxy_is_told_from_its_switch_and_its_state() {
 
     fixture.feeds.gui.lock().unwrap().settings.system_proxy = true;
     assert_eq!(api(port, "/system-proxy").await.1["state"], "waiting");
-    fixture.feeds.system_proxy.send_replace(Some(proto::SystemProxyState { applied: vec!["Wi-Fi".into()], settled: true }));
     let detail = "x".repeat(600);
-    let event = |kind| Event { kind, start_time_ms: 10, end_time_ms: None, detail: detail.clone(), services: Vec::new(), process_output_excerpt: None };
-    fixture.feeds.local_events.send_replace(vec![event(EventKind::SystemProxyFailed(Operation::Apply)), event(EventKind::SystemDnsFailed(Operation::Apply))]);
+    fixture.feeds.system_proxy.send_replace(Some(proto::SystemProxyState { applied: vec!["Wi-Fi".into()], apply_error: detail.clone(), ..Default::default() }));
+    fixture.feeds.system_dns.send_replace(Some(proto::SystemDnsState { apply_error: "denied".into(), ..Default::default() }));
     let (_, body) = api(port, "/system-proxy").await;
     assert_eq!((&body["enabled"], &body["state"], &body["applied"]), (&value!(true), &value!("applied"), &value!(["Wi-Fi"])));
-    assert_eq!(body["problems"], value!([{ "kind": "system_proxy_failed", "operation": "apply", "since_ms": 10, "services": [], "detail": detail }]));
+    assert_eq!(body["problems"], value!([{ "kind": "system_proxy_failed", "operation": "apply", "detail": detail }]));
 }

@@ -216,7 +216,7 @@ impl LogsView {
             return self.model.read(cx).startup_invocation();
         }
         let logs = self.logs.borrow();
-        logs.session.filter(|session| Some(*session) == self.session && !logs.cleared).map(SessionId::invocation_id)
+        logs.session.filter(|session| Some(*session) == self.session).map(SessionId::invocation_id).filter(|id| !logs.hides_startup_of(*id))
     }
 
     fn sync_startup(&mut self, cx: &App) -> Option<Vec<Arc<Line>>> {
@@ -541,7 +541,7 @@ impl LogsView {
             .accessibility_label("清空全部日志")
             .icon(Icon::new(AppIcon::Delete))
             .tooltip("清空全部日志")
-            .disabled(!running || (self.source.is_empty() && self.startup.is_empty()))
+            .disabled(self.session.is_none() || (self.source.is_empty() && self.startup.is_empty()))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.paused = false;
                 let session = this.session;
@@ -969,5 +969,119 @@ impl Render for LogsView {
                     .child(body)
                     .child(self.footer(running, selected, &theme, cx)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use app_state::helper::Connection;
+    use core_client::proto as core;
+    use gpui_kit::TestAppContext;
+    use gpui_kit::test::TestWindowExt;
+    use helper_api::proto::{CoreState, StartupOutput, Status};
+
+    use super::*;
+    use crate::view::Page;
+    use crate::view::test_ui::Ui;
+
+    struct Feed {
+        ui: Ui,
+        logs: watch::Sender<Logs>,
+        startup: watch::Sender<StartupLog>,
+    }
+
+    impl Feed {
+        async fn open(cx: &mut TestAppContext) -> Self {
+            let ui = Ui::open(cx).await;
+            let (logs, startup) = (watch::channel(Logs::default()).0, watch::channel(StartupLog::default()).0);
+            ui.fixture.model.update(cx, |model, _| (model.logs, model.startup) = (logs.subscribe(), startup.subscribe()));
+            ui.act(cx, |window, cx| {
+                ui.view.update(cx, |view, cx| {
+                    let model = view.model.clone();
+                    view.logs = cx.new(|cx| LogsView::new(model, None, None, window, cx));
+                })
+            });
+            ui.show(Page::Logs, cx);
+            Self { ui, logs, startup }
+        }
+
+        fn process(&self, invocation_id: u64, session: Option<SessionId>, cx: &mut TestAppContext) {
+            let state = if session.is_some() { CoreState::Running } else { CoreState::Starting };
+            self.logs.send_modify(|logs| {
+                logs.reset();
+                logs.session = session;
+            });
+            self.ui.fixture.model.update(cx, |model, cx| {
+                model.connection = Connection::Connected { status: Box::new(Status { state: state.into(), invocation_id, ..Default::default() }) };
+                model.runtime.session = session;
+                cx.notify();
+            });
+        }
+
+        fn log(&self, reset: bool, lines: &[&str]) {
+            let messages = lines.iter().map(|line| core::log::Message { level: core::LogLevel::Info.into(), message: (*line).into() }).collect();
+            self.logs.send_modify(|logs| logs.apply(core::Log { reset, messages }));
+        }
+
+        fn output(&self, invocation_id: u64, first_seq: u64, lines: &[&str]) {
+            let lines = lines.iter().map(|line| (*line).to_owned()).collect();
+            self.startup.send_modify(|log| log.apply(StartupOutput { invocation_id, first_seq, lines }));
+        }
+
+        fn shown(&self, cx: &mut TestAppContext) -> Vec<String> {
+            self.ui.act(cx, |window, cx| {
+                window.refresh();
+                window.render_frame(cx);
+                self.ui.view.read(cx).logs.read(cx).rows.iter().map(|line| line.text.to_string()).collect()
+            })
+        }
+
+        fn clear_responds(&self, cx: &mut TestAppContext) -> bool {
+            self.shown(cx);
+            let logs = self.ui.view.read_with(cx, |view, _| view.logs.clone());
+            logs.update(cx, |logs, cx| logs.set_paused(true, cx));
+            self.shown(cx);
+            self.ui.act(cx, |window, cx| window.click("log-clear", cx));
+            logs.update(cx, |logs, cx| {
+                let responded = !logs.paused;
+                logs.set_paused(false, cx);
+                responded
+            })
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn logs_can_be_cleared_once_the_core_is_ready(cx: &mut TestAppContext) {
+        let feed = Feed::open(cx).await;
+        feed.process(4, None, cx);
+        feed.output(4, 0, &["INFO[0000] starting", "INFO[0001] ready"]);
+        assert_eq!(feed.shown(cx), ["starting", "ready"]);
+        assert!(!feed.clear_responds(cx));
+
+        feed.process(4, Some(SessionId::new(1, 4)), cx);
+        feed.log(true, &["INFO[0001] ready", "INFO[0002] first"]);
+        assert_eq!(feed.shown(cx), ["starting", "ready", "first"]);
+        assert!(feed.clear_responds(cx));
+    }
+
+    #[gpui_kit::test]
+    async fn cleared_logs_stay_away_until_the_next_process(cx: &mut TestAppContext) {
+        let feed = Feed::open(cx).await;
+        feed.process(4, Some(SessionId::new(1, 4)), cx);
+        feed.output(4, 0, &["INFO[0000] starting"]);
+        feed.log(true, &["INFO[0002] first"]);
+        assert_eq!(feed.shown(cx), ["starting", "first"]);
+
+        feed.logs.send_modify(|logs| logs.finish_clearing(logs.epoch));
+        assert!(feed.shown(cx).is_empty());
+        assert!(!feed.clear_responds(cx));
+        feed.log(false, &["INFO[0003] second"]);
+        assert_eq!(feed.shown(cx), ["second"]);
+        feed.log(true, &["INFO[0003] second"]);
+        assert_eq!(feed.shown(cx), ["second"]);
+
+        feed.process(5, None, cx);
+        feed.output(5, 0, &["INFO[0000] again"]);
+        assert_eq!(feed.shown(cx), ["again"]);
     }
 }

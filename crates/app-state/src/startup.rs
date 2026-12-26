@@ -11,7 +11,6 @@ pub struct StartupLog {
     pub invocation_id: u64,
     lines: VecDeque<Arc<Line>>,
     written: u64,
-    pub version: u64,
     pub epoch: u64,
 }
 
@@ -38,19 +37,18 @@ impl StartupLog {
         }
         let excess = self.lines.len().saturating_sub(KEPT_LINES);
         self.lines.drain(..excess);
-        self.version += 1;
     }
 
     pub fn clear(&mut self) {
         if self.invocation_id == 0 && self.lines.is_empty() {
             return;
         }
-        *self = Self { epoch: self.epoch + 1, version: self.version + 1, ..Self::default() };
+        *self = Self { epoch: self.epoch + 1, ..Self::default() };
     }
 }
 
 pub fn recent_output(startup: &StartupLog, logs: &Logs) -> String {
-    let started = !logs.cleared && logs.session.is_none_or(|session| session.invocation_id() == startup.invocation_id);
+    let started = !logs.hides_startup_of(startup.invocation_id) && logs.session.is_none_or(|session| session.invocation_id() == startup.invocation_id);
     let mut lines: Vec<Arc<Line>> = if started { startup.lines.iter().cloned().collect() } else { Vec::new() };
     lines.truncate(lines.len() - overlap(&lines, logs.lines()));
     lines.extend(logs.lines().iter().cloned());
@@ -76,8 +74,12 @@ mod tests {
         logs.session = Some(SessionId::new(2, 5));
         assert_eq!(recent_output(&startup, &logs), "+1s INFO  sing-box started\n+2s INFO  dns: later");
         logs.session = Some(SessionId::new(1, 4));
-        logs.cleared = true;
-        assert_eq!(recent_output(&startup, &logs), "+1s INFO  sing-box started\n+2s INFO  dns: later");
+        logs.finish_clearing(logs.epoch);
+        assert_eq!(recent_output(&startup, &logs), "");
+        logs.reset();
+        assert_eq!(recent_output(&startup, &logs), "", "the core stopped");
+        startup.apply(output(5, 0, &["INFO[0000] next"]));
+        assert_eq!(recent_output(&startup, &logs), "+0s INFO  next");
     }
 
     fn output(invocation_id: u64, first_seq: u64, lines: &[&str]) -> proto::StartupOutput {

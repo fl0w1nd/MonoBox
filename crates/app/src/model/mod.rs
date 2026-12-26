@@ -6,8 +6,8 @@ use std::sync::Arc;
 use app_state::agent::{Agent, Sources};
 use app_state::check::Checker;
 use app_state::core::{Connections, Core, Logs, Metrics, Snapshot, Tailscale, Traffic};
-use app_state::events::{Events, Switch};
 use app_state::last_panic::LastPanic;
+use app_state::problems::{self, Problem};
 use app_state::proxy_switch;
 use app_state::helper::{Connection, Helper};
 use app_state::installer::Bundled;
@@ -20,7 +20,7 @@ use app_state::profiles::{DEFAULT_API_PORT, DEFAULT_PROXY_PORT, Overrides, Profi
 use app_state::remote::{Downloader, ProviderUsages, Updates};
 use app_state::updater::Updater;
 use gpui_kit::{Context, SharedString, Task};
-use helper_api::proto::{CoreState, SystemProxyState, WorkingDirectory};
+use helper_api::proto::{CoreState, SystemDnsState, SystemProxyState, WorkingDirectory};
 use tokio::sync::watch;
 
 pub use self::picks::Picks;
@@ -53,6 +53,7 @@ pub struct Model {
     pub list: Vec<Profile>,
     pub connection: Connection,
     pub proxy: Option<SystemProxyState>,
+    pub system_dns: Option<SystemDnsState>,
     pub runtime: Snapshot,
     pub picks: Picks,
     service_status: service_status::ServiceStatus,
@@ -88,7 +89,6 @@ pub struct Model {
     checker: Checker,
     pub digests: HashMap<ProfileId, Digest>,
     checks: HashMap<ProfileId, (u64, Result<(), Error>)>,
-    pub events: Events,
     pub last_panic: Option<LastPanic>,
     pub app_update: AppUpdate,
 }
@@ -212,8 +212,7 @@ impl Model {
             }
         });
         mirror(helper.system_proxy(), cx, |m, p, _| m.proxy = p);
-        mirror(helper.events(), cx, |m, items, _| m.events.set_helper(items.as_ref()));
-        mirror(helper.local_events(), cx, |m, items, _| m.events.set_local(&items));
+        mirror(helper.system_dns(), cx, |m, dns, _| m.system_dns = dns);
         mirror(core.snapshot(), cx, |m, snapshot, _| {
             if app_state::service_status::route_changed(&m.runtime, &snapshot) {
                 m.service_status.invalidate();
@@ -245,6 +244,7 @@ impl Model {
             tokio: runtime.clone(),
             connection: helper.connection().borrow().clone(),
             proxy: None,
+            system_dns: None,
             runtime: Snapshot::default(),
             picks: Picks::default(),
             service_status: service_status::ServiceStatus::new(runtime),
@@ -289,7 +289,6 @@ impl Model {
             checker,
             digests: HashMap::new(),
             checks: HashMap::new(),
-            events: Events::default(),
             last_panic: last_panic.and_then(app_state::last_panic::parse),
             app_update: AppUpdate::new(Updater::new(runtime)),
         };
@@ -343,13 +342,16 @@ impl Model {
         addresses
     }
 
-    pub fn unread_events(&self) -> usize {
-        self.events.unread(self.settings.events_seen)
+    pub fn system_proxy_problems(&self) -> Vec<Problem> {
+        problems::system_proxy(self.proxy.as_ref())
     }
 
-    pub fn mark_events_seen(&mut self, cx: &mut Context<Self>) {
-        let Some(latest_end_time_ms) = self.events.latest_end_time_ms().filter(|end| *end > self.settings.events_seen) else { return };
-        self.update_settings(|s| s.events_seen = latest_end_time_ms, cx);
+    pub fn system_dns_problems(&self) -> Vec<Problem> {
+        problems::system_dns(self.system_dns.as_ref())
+    }
+
+    pub fn leftover_proxy_error(&self) -> Option<&str> {
+        self.proxy.as_ref().map(|state| state.leftover_cleanup_error.as_str()).filter(|error| !error.is_empty())
     }
 
     pub fn current_metrics(&self) -> Option<watch::Ref<'_, Metrics>> {
@@ -394,7 +396,7 @@ impl Model {
 
     pub fn tray_icon(&self) -> app_state::tray::IconState {
         let (_, health) = app_state::helper::status_line(&self.connection);
-        let problem = !self.events.problems(Switch::SystemProxy).is_empty() || !self.events.problems(Switch::Tun).is_empty();
+        let problem = !self.system_proxy_problems().is_empty() || !self.system_dns_problems().is_empty();
         app_state::tray::IconState::new(health, self.is_starting_or_running(), problem)
     }
 

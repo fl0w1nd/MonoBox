@@ -1,6 +1,5 @@
 use app_state::core::{Item, Provider, SessionId, Snapshot};
 use app_state::dashboard::{CARD_GAP, CARD_HEADER, CARD_PAD, fold_protocols, protocol_counts};
-use app_state::events::LogSource;
 use app_state::format;
 use app_state::profiles::{FileMetadata, Profile};
 use app_state::subscription::{Standing, SubscriptionInfo};
@@ -15,7 +14,7 @@ use helper_api::proto::CoreState;
 
 use super::MainView;
 use super::dashboard::{Ruler, glyph, note, number, panel, placeholder, shares};
-use super::details::{self, Details};
+use super::details::{self, Details, LogSource};
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
     CHIP_RADIUS, CONTROL_RADIUS, ObservedDiv, Pressable, TabStrip, TabStyle, accent_color, accent_ink, bad_color, bad_ink, control_hover, control_press, down_color, fair_color, fair_ink,
@@ -285,7 +284,7 @@ pub(super) fn card(
         let (status, refresh) = match &sources[index] {
             Source::Provider(p) => {
                 let status = match p.error.as_ref().filter(|_| !p.updating) {
-                    Some(error) => Some(failed("dashboard-provider-failure", "订阅源更新失败".into(), error.clone().into(), LogSource::Helper, model, theme).into_any_element()),
+                    Some(error) => Some(failed("dashboard-provider-failure", "订阅源更新失败".into(), error.clone().into(), LogSource::Core, model, theme).into_any_element()),
                     None => Freshness::Remote { updating: p.updating, at: p.updated_at }.status(now, theme).map(IntoElement::into_any_element),
                 };
                 (status, Some(refresh_button(model, m.runtime.session, p, theme)))

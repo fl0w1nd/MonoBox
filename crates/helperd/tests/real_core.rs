@@ -11,9 +11,9 @@ use std::time::Duration;
 use helperd::core::SingBox;
 use lifecycle::supervisor::{ApiOverrides, Overrides};
 #[cfg(target_os = "macos")]
-use lifecycle::events::CleanupFailure;
-#[cfg(target_os = "macos")]
 use lifecycle::supervisor::{CoreState, DownReason, Hooks, Policy, Run, StartRequest, Status, Supervisor};
+#[cfg(target_os = "macos")]
+use lifecycle::system_setting::CleanupFailure;
 use serde_json::json;
 
 use common::free_port;
@@ -99,7 +99,7 @@ async fn lifecycle_against_real_sing_box() {
     let policy = Policy::default();
     let expected = version_of(&binary);
     let handle = Supervisor::spawn(
-        SingBox { binary, work_dir: dir.path().to_owned() },
+        SingBox { binary, work_dir: dir.path().to_owned(), log: None },
         downs.clone(),
         policy,
         dir.path().join("core"),
@@ -167,7 +167,7 @@ async fn api_settings_go_over_the_profiles_api_service() {
     };
     let dir = tempfile::tempdir().unwrap();
     let handle = Supervisor::spawn(
-        SingBox { binary, work_dir: dir.path().to_owned() },
+        SingBox { binary, work_dir: dir.path().to_owned(), log: None },
         Downs::default(),
         Policy::default(),
         dir.path().join("core"),
@@ -204,7 +204,7 @@ async fn the_dns_query_log_follows_the_overrides_and_not_the_profile() {
     };
     let (dir, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let work_dir = dir.path().to_owned();
-    let handle = Supervisor::spawn(SingBox { binary, work_dir: work_dir.clone() }, Downs::default(), Policy::default(), dir.path().join("core"));
+    let handle = Supervisor::spawn(SingBox { binary, work_dir: work_dir.clone(), log: None }, Downs::default(), Policy::default(), dir.path().join("core"));
     let _session = handle.open_gui_session();
     let profile = |dns_query_log: &serde_json::Value| {
         json!({
@@ -292,7 +292,7 @@ async fn tun_runtime_config_passes_check() {
     overrides.tun.dns_mode = Some(DnsMode::Native);
     let dir = tempfile::tempdir().unwrap();
     let output = rewrite::apply(Config::parse(&profile.to_string()).unwrap(), &Context { overrides: &overrides, tun: true });
-    let core = SingBox { binary, work_dir: dir.path().to_owned() };
+    let core = SingBox { binary, work_dir: dir.path().to_owned(), log: None };
     assert_eq!(output.config.inbounds.iter().find(|i| i.kind == "tun").unwrap().rest["strict_route"], true);
     let (_stop, stopped) = tokio::sync::oneshot::channel();
     core.check(&output.config.to_json(), stopped).await.unwrap();
@@ -325,7 +325,7 @@ async fn every_override_passes_check_over_a_profile_with_the_opposite_options() 
         .to_string()
     };
     let dir = tempfile::tempdir().unwrap();
-    let core = SingBox { binary, work_dir: dir.path().to_owned() };
+    let core = SingBox { binary, work_dir: dir.path().to_owned(), log: None };
     for smallest in [true, false] {
         let number = |min: u32, max: u32| Some(if smallest { min } else { max });
         let behavior = if smallest { NatBehavior::EndpointIndependent } else { NatBehavior::AddressAndPortDependent };

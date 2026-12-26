@@ -27,9 +27,9 @@
 
 - 自动启动；进程崩溃或服务以错误停止（退出码非 0，例如管道无法创建新实例）后重启（3 次，计数 24 h 重置），正常停止不重启。
 - 接受 Stop 与 Shutdown。
-- 启动：创建状态目录 → 打开[事件记录](lifecycle.md#事件记录) → 启动 supervisor（`Stopped`）→ 创建管道 → 事件记录进入服务中并报告运行。核心在 GUI 发来 `StartCore` 时启动。
-- 退出：打断进行中的启动，停止核心，关闭事件记录。
-- helperd 不写系统代理和系统 DNS；`WatchSystemProxy` 返回 `UNIMPLEMENTED`，系统代理由 GUI 负责（[system-proxy.md](system-proxy.md#windows)）。
+- 启动：创建状态目录 → 启动 supervisor（`Stopped`）→ 创建管道 → 报告运行。核心在 GUI 发来 `StartCore` 时启动。
+- 退出：打断进行中的启动，停止核心。
+- helperd 不写系统代理和系统 DNS；`WatchSystemProxy`、`WatchSystemDns` 返回 `UNIMPLEMENTED`，系统代理由 GUI 负责（[system-proxy.md](system-proxy.md#windows)）。
 
 ## 管道
 

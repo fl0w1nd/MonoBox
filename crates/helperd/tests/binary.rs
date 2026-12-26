@@ -84,19 +84,18 @@ async fn the_core_lives_with_the_gui_session_and_helperd_starts_nothing_by_itsel
     let first_core = status.pid;
     let proxy_port = u16::try_from(status.overrides.unwrap().proxy_port).unwrap();
 
-    let mut recorded = client.watch_events(proto::Empty {}).await.unwrap().into_inner();
+    let mut states = client.watch_system_proxy(proto::Empty {}).await.unwrap().into_inner();
     let failed = loop {
-        let items = recorded.next().await.unwrap().unwrap().items;
-        if let Some(failed) = items.into_iter().find(|item| item.end_time_ms.is_none() && item.kind() == proto::EventKind::SystemProxyFailed) {
-            break failed;
+        let state = states.next().await.unwrap().unwrap();
+        if !state.apply_error.is_empty() {
+            break state;
         }
     };
-    assert_eq!(failed.operation(), proto::Operation::Apply);
-    assert!(failed.detail.contains("SCPreferencesLock"), "{failed:?}");
+    assert!(failed.apply_error.contains("SCPreferencesLock") && failed.applied.is_empty(), "{failed:?}");
     let recorded_port = lifecycle::state_file::JsonFile::<PortRecord>::new(dir.path().join("state").join(PORT_RECORD)).load().unwrap();
     assert_eq!(recorded_port, Some(PortRecord { port: proxy_port }), "recorded before the write");
 
-    drop((client, session, recorded));
+    drop((client, session, states));
     common::eventually("core stopped with the session", || !alive(first_core)).await;
     let mut client = connect(&mut helperd, dir.path().join("run/helper.sock")).await;
     let session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
@@ -110,14 +109,11 @@ async fn the_core_lives_with_the_gui_session_and_helperd_starts_nothing_by_itsel
     assert!(exit.success(), "{exit:?}");
     assert!(!alive(second_core), "core stopped with helperd");
     assert!(!dir.path().join("run/helper.sock").exists());
-    let log = std::fs::read_dir(dir.path().join("logs")).unwrap().next().unwrap().unwrap().path();
-    let log = std::fs::read_to_string(log).unwrap();
+    let log = log(&dir.path().join("logs"), "helper");
     assert!(log.contains("helperd starting") && log.contains("bye"), "{log}");
 
     let mut helperd = spawn_helperd(dir.path(), &core);
     let mut client = connect(&mut helperd, dir.path().join("run/helper.sock")).await;
-    let kinds = recorded_kinds(&mut client).await;
-    assert!(!kinds.is_empty() && kinds.iter().all(|kind| *kind == proto::EventKind::SystemProxyFailed), "{kinds:?}");
     let _session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(settled(&mut client).await.state(), CoreState::Stopped);
@@ -128,13 +124,67 @@ async fn the_core_lives_with_the_gui_session_and_helperd_starts_nothing_by_itsel
 
     helperd.kill().await.unwrap();
     let mut helperd = spawn_helperd(dir.path(), &core);
-    let mut client = connect(&mut helperd, dir.path().join("run/helper.sock")).await;
-    let kinds = recorded_kinds(&mut client).await;
-    assert_eq!(kinds[0], proto::EventKind::HelperExitedUnexpectedly, "{kinds:?}");
+    connect(&mut helperd, dir.path().join("run/helper.sock")).await;
     assert!(terminate(helperd).await.success());
 }
 
-async fn recorded_kinds(client: &mut helper_api::HelperClient<tonic::transport::Channel>) -> Vec<proto::EventKind> {
-    let mut recorded = client.watch_events(proto::Empty {}).await.unwrap().into_inner();
-    recorded.next().await.unwrap().unwrap().items.iter().map(|item| item.kind()).collect()
+#[tokio::test(flavor = "multi_thread")]
+async fn core_output_goes_only_to_the_core_log() {
+    let Some(core) = binary() else {
+        eprintln!("skipped: no sing-box binary");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut helperd = spawn_helperd(dir.path(), &core);
+    let mut client = connect(&mut helperd, dir.path().join("run/helper.sock")).await;
+    let _session = client.open_gui_session(proto::Empty {}).await.unwrap().into_inner();
+    let start = |port: u16, outbound: &str| proto::StartRequest {
+        config_json: serde_json::json!({
+            "inbounds": [{"type": "mixed", "tag": "in-marker", "listen": "127.0.0.1", "listen_port": port}],
+            "outbounds": [{"type": outbound}]
+        })
+        .to_string(),
+        overrides: Some(proto::Overrides { proxy_port: free_port().into(), api_port: free_port().into(), ..Default::default() }),
+        ..Default::default()
+    };
+
+    client.start_core(start(free_port(), "no-such-type")).await.unwrap();
+    let rejected = settled(&mut client).await;
+    assert!(rejected.last_error.contains("no-such-type"), "{rejected:?}");
+
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    client.start_core(start(taken.local_addr().unwrap().port(), "direct")).await.unwrap();
+    let exited = settled(&mut client).await;
+    assert!(exited.last_error.contains("address already in use"), "{exited:?}");
+
+    client.start_core(start(free_port(), "direct")).await.unwrap();
+    let running = settled(&mut client).await;
+    assert_eq!(running.state(), CoreState::Running, "{running:?}");
+    unsafe { libc::kill(running.pid as i32, libc::SIGABRT) };
+    let mut statuses = client.watch_status(proto::Empty {}).await.unwrap().into_inner();
+    let crashed = loop {
+        let status = statuses.next().await.unwrap().unwrap();
+        if status.failure_reason() == proto::FailureReason::ExitedUnexpectedly {
+            break status;
+        }
+    };
+    assert!(crashed.last_exit.unwrap().process_output_excerpt.contains("SIGABRT"));
+    assert!(terminate(helperd).await.success());
+
+    let (helper, core) = (log(&dir.path().join("logs"), "helper"), log(&dir.path().join("logs/core"), "core"));
+    for output in ["no-such-type", "address already in use", "sing-box started", "SIGABRT", "goroutine "] {
+        assert!(core.contains(output), "{output}: {core}");
+        assert!(!helper.contains(output), "{output}: {helper}");
+    }
+    assert!(helper.contains("start failed") && helper.contains("the core rejected the config") && helper.contains("core exited unexpectedly"), "{helper}");
+    assert!(core.lines().all(|line| line.contains(" pid=")), "{core}");
+    let state: Vec<_> = std::fs::read_dir(dir.path().join("state")).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(state, ["core"]);
+}
+
+fn log(dir: &Path, prefix: &str) -> String {
+    let mut logs = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.is_file());
+    let log = logs.next().unwrap();
+    assert!(log.file_name().unwrap().to_str().unwrap().starts_with(prefix) && logs.next().is_none(), "{}", log.display());
+    std::fs::read_to_string(log).unwrap()
 }

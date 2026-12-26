@@ -21,7 +21,6 @@ mod diagnostics;
 mod dns;
 mod dns_record;
 mod drawer;
-mod events;
 mod failure;
 mod launch;
 #[cfg(windows)]
@@ -944,6 +943,7 @@ impl Render for MainView {
                     .px(px(PAGE_PADDING))
                     .gap_4()
                     .children(failure::banner(&self.model, m, theme, cx).map(|banner| div().flex_shrink_0().child(banner)))
+                    .children(failure::leftover_proxy_banner(&self.model, m, theme, cx).map(|banner| div().flex_shrink_0().child(banner)))
                     .child(div().relative().flex_1().min_h_0().child(page_view))
                     .children(toasts),
             )

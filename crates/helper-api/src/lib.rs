@@ -24,6 +24,10 @@ pub fn core_dir(state: &Path) -> PathBuf {
     state.join("core")
 }
 
+pub fn core_log_dir(logs: &Path) -> PathBuf {
+    logs.join("core")
+}
+
 pub const MAX_CONFIG_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_REQUEST_BYTES: usize = 2 * MAX_CONFIG_BYTES;
 

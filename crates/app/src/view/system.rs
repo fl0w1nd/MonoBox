@@ -1,5 +1,4 @@
 use app_state::helper::Connection;
-use app_state::events::LogSource;
 use app_state::{format, installer};
 use app_state::profiles::{Appearance, MenuBarRate, TrayGroups};
 use gpui_kit::component::{Disableable, Icon, Theme, h_flex, v_flex};
@@ -10,7 +9,7 @@ use gpui_kit::{
     div, px,
 };
 
-use super::details::{self, Details, log_dir};
+use super::details::{self, Details, LogSource, log_dir};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
     Segmented, TactileSwitch, action_button, danger_button, halo_dot, primary_button, section_header,
@@ -241,16 +240,19 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
 
 fn logs(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {
     let entries = [
-        ("app-logs", "应用", app_state::paths::display_path(&log_dir(LogSource::App)), log_dir(LogSource::App)),
-        ("helper-logs", "Helper 与核心", installer::installed_logs().display().to_string(), log_dir(LogSource::Helper)),
+        ("app-logs", "应用", LogSource::App),
+        ("helper-logs", "Helper", LogSource::Helper),
+        ("core-logs", "核心", LogSource::Core),
     ];
     setting_card(theme)
         .id("logs")
         .role(Role::Group)
         .aria_label("日志")
         .child(section_header("日志", None, theme))
-        .children(entries.into_iter().map(|(id, label, shown, dir)| {
+        .children(entries.into_iter().map(|(id, label, source)| {
             let model = model.clone();
+            let dir = log_dir(source);
+            let shown = app_state::paths::display_path(&dir);
             setting_row(
                 label,
                 h_flex()
@@ -286,4 +288,29 @@ fn logs(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> 
                 theme,
             )
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+    use gpui_kit::test::TestWindowExt;
+
+    use super::*;
+    use crate::view::Page;
+    use crate::view::test_ui::Ui;
+
+    #[gpui_kit::test]
+    async fn each_log_has_a_directory_of_its_own(cx: &mut TestAppContext) {
+        let ui = Ui::open(cx).await;
+        ui.show(Page::System, cx);
+        ui.act(cx, |window, cx| {
+            window.render_frame(cx);
+            for id in ["app-logs", "helper-logs", "core-logs"] {
+                assert!(window.try_find(id).is_some(), "{id}");
+            }
+        });
+        let [app, helper, core] = [LogSource::App, LogSource::Helper, LogSource::Core].map(log_dir);
+        assert_ne!(app, helper);
+        assert_eq!(core.parent(), Some(helper.as_path()));
+    }
 }

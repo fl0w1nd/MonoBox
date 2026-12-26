@@ -475,11 +475,18 @@ impl Core {
     }
 
     pub fn clear_logs(&self, session: Option<SessionId>) -> impl Future<Output = Result<(), Error>> + 'static {
+        let epoch = self.shared.logs.borrow().epoch;
         let call = self.call(session, |mut c| async move { c.clear_logs(()).await });
         let shared = self.shared.clone();
         async move {
             call.await?;
-            shared.logs.send_if_modified(|l| l.session == session && l.mark_cleared());
+            shared.logs.send_if_modified(|l| {
+                let current = l.session == session;
+                if current {
+                    l.finish_clearing(epoch);
+                }
+                current
+            });
             Ok(())
         }
     }
@@ -909,7 +916,13 @@ async fn follow(mut connection: watch::Receiver<Connection>, shared: Arc<Shared>
     let mut session: Option<JoinHandle<()>> = None;
     let mut sessions = 0;
     loop {
-        let next = target(&connection.borrow_and_update());
+        let (next, connected) = {
+            let connection = connection.borrow_and_update();
+            (target(&connection), matches!(*connection, Connection::Connected { .. }))
+        };
+        if !connected {
+            shared.logs.send_if_modified(Logs::forget_clearing);
+        }
         if next != current {
             if let Some(session) = session.take() {
                 session.abort();
