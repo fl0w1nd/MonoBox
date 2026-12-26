@@ -4,7 +4,7 @@ use std::time::Duration;
 use app_state::columns::{Columns, Table};
 use app_state::core::connections::TopBy;
 use app_state::core::dns::QueryLog;
-use app_state::core::{HISTORY, Sample, Traffic};
+use app_state::core::{HISTORY, Sample};
 use app_state::dashboard::{self, CARD_GAP, CARD_HEADER, CARD_PAD, Card, GAP, Shown, WIDE_HEIGHT};
 use app_state::{format, process};
 use gpui_kit::TestSupportExt as _;
@@ -27,10 +27,10 @@ use super::application_icon::ApplicationIcon;
 use super::columns::{self, Layout};
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
-    ALERT_HEIGHT, CHIP_RADIUS, CONTROL_RADIUS, Pressable, Segmented, TactileSwitch, accent_color, blend, card, alert_buttons, centered_top, control_hover, copy, copy_icon, down_color, fair_color,
-    icon_ink, layer, middle_text, node_background, tabular, traffic_chart, up_color,
+    ALERT_HEIGHT, CHIP_RADIUS, CONTROL_RADIUS, Pressable, Segmented, TactileSwitch, accent_color, blend, card, alert_buttons, centered_top, control_hover, copy, copy_icon, fair_color,
+    icon_ink, layer, middle_text, node_background, tabular,
 };
-use super::{MainView, controls, groups_card, profile_card, service_status};
+use super::{MainView, controls, groups_card, profile_card, service_status, traffic};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -45,7 +45,6 @@ const COPY_BUTTON: f32 = 26.;
 const COPY_GAP: f32 = 4.;
 const CARET: f32 = 17.;
 const LINK_NODE: f32 = 28.;
-const TRAFFIC_FIGURES: f32 = 104.;
 const MEMORY_BARS: [usize; 3] = [120, 60, 40];
 const MEMORY_BAND: f32 = 5.5;
 const TOP_BY: [(TopBy, &str); 3] = [(TopBy::Host, "域名"), (TopBy::Outbound, "出站"), (TopBy::Application, "应用")];
@@ -145,7 +144,7 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window
     let mut index = 0;
     let render = |which: Card, width: f32, height: f32| -> Option<Stateful<Div>> {
         Some(match which {
-            Card::Traffic => traffic_card(traffic?, &history, theme),
+            Card::Traffic => traffic::card(traffic?, &history, theme),
             Card::Activity => activity::card(m, ui.activity, ui.columns, ui.dns_log, width, height, theme, cx),
             Card::Groups => groups_card::card(model, m, width, theme, window, cx)?,
             Card::Top => top_card(m, ui.top_by, ui.columns, width, height, theme, cx),
@@ -167,42 +166,6 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window
             }))
         }))
         .into_any_element()
-}
-
-fn traffic_card(traffic: Traffic, history: &VecDeque<Sample>, theme: &Theme) -> Stateful<Div> {
-    let direction = |name: &'static str, icon: AppIcon, color: Hsla, rate: u64, total: u64, values: Vec<u64>| {
-        let peak = values.iter().copied().max().unwrap_or(0);
-        h_flex()
-            .flex_1()
-            .min_h_0()
-            .items_stretch()
-            .gap(px(12.))
-            .child(
-                v_flex()
-                    .flex_shrink_0()
-                    .w(px(TRAFFIC_FIGURES))
-                    .child(h_flex().gap(px(4.)).child(glyph(icon, 12., color)).child(note(name, theme)))
-                    .child(number(&format::rate(rate), 22., theme))
-                    .child(note(format!("累计 {}", format::bytes(total)), theme)),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(note(format!("峰值 {}", format::rate(peak)), theme).flex_shrink_0().text_size(px(11.)).text_right())
-                    .child(div().flex_1().min_h_0().child(traffic_chart(name, &values, color, theme))),
-            )
-    };
-    panel("traffic", "流量", theme)
-        .child(h_flex().h(px(CARD_HEADER)).flex_shrink_0().justify_between().child(section("流量", theme)).child(note("2 分钟", theme)))
-        .child(
-            v_flex()
-                .flex_1()
-                .min_h_0()
-                .gap(px(10.))
-                .child(direction("下载", AppIcon::ArrowDown, down_color(), traffic.down, traffic.down_total, history.iter().map(|r| r.down).collect()))
-                .child(direction("上传", AppIcon::ArrowUp, up_color(theme), traffic.up, traffic.up_total, history.iter().map(|r| r.up).collect())),
-        )
 }
 
 pub(super) fn feed_rows(card_height: f32) -> (usize, f32) {

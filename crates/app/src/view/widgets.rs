@@ -4,10 +4,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use app_state::core as core_state;
-use app_state::format;
 use gpui_kit::base::motion::spring;
 use gpui_kit::base::{ObservedElement, Switch as BaseSwitch, SwitchThumb, SwitchTrack};
-use gpui_kit::component::chart::AreaChart;
 use gpui_kit::component::dialog::{AlertDialog, Cancel, Confirm, DialogFooter};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -751,7 +749,7 @@ pub fn down_color() -> Hsla {
 }
 
 pub fn up_color(theme: &Theme) -> Hsla {
-    gpui_kit::rgb(if theme.is_dark() { 0x2fb9ca } else { 0x0c8090 }).into()
+    gpui_kit::rgb(if theme.is_dark() { 0xa47bff } else { 0x8a45ee }).into()
 }
 
 pub fn accent_color() -> Hsla {
@@ -1765,38 +1763,6 @@ pub fn tag(text: impl Into<SharedString>, color: Hsla, theme: &Theme) -> Div {
         .child(text.into())
 }
 
-fn sampled(values: &[u64], len: usize) -> (Vec<(usize, u64)>, f32) {
-    let values = &values[values.len().saturating_sub(len)..];
-    let last = values.len().saturating_sub(1);
-    (values.iter().enumerate().map(|(i, &value)| (last - i, value)).collect(), last as f32 / (len - 1) as f32)
-}
-
-pub fn traffic_chart(name: &'static str, values: &[u64], color: Hsla, theme: &Theme) -> impl IntoElement {
-    let top = values.iter().copied().max().unwrap_or(0).max(1024);
-    let (samples, span) = sampled(values, core_state::HISTORY);
-    let chart = AreaChart::new(samples)
-        .id(name)
-        .appear(false)
-        .x(|(ago, _)| SharedString::from(ago.to_string()))
-        .x_axis(false)
-        .grid(false)
-        .y(|(_, value)| *value as f64)
-        .stroke(color)
-        .fill(linear_gradient(180., linear_color_stop(color.opacity(if theme.is_dark() { 0.45 } else { 0.32 }), 0.), linear_color_stop(color.opacity(0.03), 1.)))
-        .name(name)
-        .linear()
-        .y_domain(0.0, top as f64)
-        .y_padding(2., 0.)
-        .tooltip_title(|(ago, _)| SharedString::from(if *ago == 0 { "现在".into() } else { format!("{ago} 秒前") }))
-        .tooltip_value(|_, _, v| SharedString::from(format::rate(v.max(0.0) as u64)));
-    h_flex()
-        .size_full()
-        .justify_end()
-        .border_b_1()
-        .border_color(hairline(theme))
-        .when(span > 0., |el| el.child(div().h_full().w(gpui_kit::relative(span)).child(chart)))
-}
-
 pub fn big_button(icon: impl Into<Icon>, label: impl Into<SharedString>, enabled: bool, theme: &Theme) -> Div {
     let accent = accent_color();
     let base = h_flex()
@@ -1942,15 +1908,6 @@ mod tests {
         assert_eq!(keep_in_view(0., 100., 20., 60.), 0.);
         assert_eq!(keep_in_view(0., 100., 90., 130.), -30.);
         assert_eq!(keep_in_view(-50., 100., 20., 60.), -20.);
-    }
-
-    #[test]
-    fn a_chart_covers_only_the_time_that_was_sampled() {
-        assert_eq!(sampled(&[], 5), (Vec::new(), 0.));
-        assert_eq!(sampled(&[0], 5).1, 0.);
-        assert_eq!(sampled(&[0, 1, 2], 5), (vec![(2, 0), (1, 1), (0, 2)], 0.5));
-        let (samples, span) = sampled(&[0, 1, 2, 3, 4, 5, 6, 7, 8], 5);
-        assert_eq!((samples.len(), samples[0], span), (5, (4, 4), 1.));
     }
 
     #[test]

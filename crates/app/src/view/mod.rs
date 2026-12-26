@@ -57,6 +57,7 @@ pub(crate) mod test_ui;
 #[cfg(windows)]
 pub(crate) mod taildrop_send;
 mod tools;
+mod traffic;
 mod update_banner;
 pub(crate) mod update_dialog;
 pub(crate) mod widgets;
