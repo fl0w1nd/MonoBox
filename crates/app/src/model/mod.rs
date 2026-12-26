@@ -185,10 +185,9 @@ impl Model {
         mirror(helper.connection(), cx, |m, c, cx| {
             let was_connected = m.connected();
             let follow = follow_connection(&m.connection, &c);
-            let service_route = m.service_route();
-            let profile = m.running_profile_id();
+            let core_run = m.core_run();
             m.connection = c;
-            if m.service_route() != service_route || m.running_profile_id() != profile {
+            if m.core_run() != core_run {
                 m.service_status.invalidate();
             }
             m.observe_launch(cx);
@@ -213,16 +212,10 @@ impl Model {
         });
         mirror(helper.system_proxy(), cx, |m, state, cx| m.follow_system_proxy(state, cx));
         mirror(core.snapshot(), cx, |m, snapshot, _| {
-            if app_state::service_status::route_changed(&m.runtime, &snapshot) {
-                m.service_status.invalidate();
-            }
             m.picks.follow(&m.runtime, &snapshot);
             m.runtime = snapshot;
         });
         mirror(core.tailscale(), cx, |m, t, _| {
-            if service_status::exit_nodes_changed(&m.tailscale, &t) {
-                m.service_status.invalidate();
-            }
             let failures: Vec<(String, Error)> = t.new_failures(&m.tailscale).filter_map(|s| Some((s.peer.clone(), s.error.clone()?))).collect();
             for (peer, error) in failures {
                 m.fail(format!("发送到 {peer}"), error);
@@ -315,7 +308,6 @@ impl Model {
                 let addresses = cx.background_executor().spawn(async { app_state::paths::interface_addresses() }).await;
                 if this.update(cx, |m, cx| {
                     if m.interface_addresses != addresses {
-                        m.service_status.invalidate();
                         m.interface_addresses = addresses;
                         cx.notify();
                     }

@@ -340,19 +340,6 @@ async fn disney(client: &Client) -> Result<Check, reqwest::Error> {
     Ok(disney_session(&device, &response))
 }
 
-pub fn route_changed(before: &crate::core::Snapshot, after: &crate::core::Snapshot) -> bool {
-    fn groups(snapshot: &crate::core::Snapshot) -> impl Iterator<Item = (&str, &str)> {
-        snapshot.groups.iter().map(|group| (group.tag.as_str(), group.selected.as_str()))
-    }
-    fn providers(snapshot: &crate::core::Snapshot) -> impl Iterator<Item = (&str, Option<i64>)> {
-        snapshot.providers.iter().map(|provider| (provider.tag.as_str(), provider.updated_at))
-    }
-    before.session != after.session
-        || before.modes.as_ref().map(|mode| &mode.current) != after.modes.as_ref().map(|mode| &mode.current)
-        || groups(before).ne(groups(after))
-        || providers(before).ne(providers(after))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,25 +373,5 @@ mod tests {
         let saved = serde_json::to_value(settings).unwrap();
         assert_eq!(saved["services"]["order"], json!(["netflix", "bilibili"]));
         assert_eq!(saved["services"]["disabled"], json!(["discord"]));
-    }
-
-    #[test]
-    fn a_changed_route_clears_results_but_a_new_latency_sample_does_not() {
-        use crate::core::{Group, Item, Snapshot};
-        let before = Snapshot {
-            groups: vec![Group {
-                tag: "Proxy".into(),
-                kind: "selector".into(),
-                selectable: true,
-                selected: "Tokyo".into(),
-                items: vec![Item { tag: "Tokyo".into(), kind: "socks".into(), delay: None }],
-            }],
-            ..Snapshot::default()
-        };
-        let mut after = before.clone();
-        after.groups[0].items[0].delay = Some(100);
-        assert!(!route_changed(&before, &after));
-        after.groups[0].selected = "Osaka".into();
-        assert!(route_changed(&before, &after));
     }
 }

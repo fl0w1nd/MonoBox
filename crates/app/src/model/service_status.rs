@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 
-use app_state::core::{SessionId, Tailscale};
 use app_state::service_status::{Check, Probes, Service, Status};
 use gpui_kit::{Context, Task};
 use helper_api::proto::CoreState;
@@ -25,23 +24,13 @@ impl ServiceStatus {
     }
 }
 
-pub(super) fn exit_nodes_changed(before: &Tailscale, after: &Tailscale) -> bool {
-    fn exits(state: &Tailscale) -> impl Iterator<Item = (&str, &str)> {
-        state.endpoints.iter().filter_map(|endpoint| {
-            Some((endpoint.tag.as_str(), endpoint.exit_node.as_ref()?.stable_id.as_str()))
-        })
-    }
-    exits(before).ne(exits(after))
-}
-
 impl Model {
-    pub(super) fn service_route(&self) -> Option<(SessionId, u64)> {
-        let status = self.status()?;
-        (status.state() == CoreState::Running).then_some((self.runtime.session?, status.invocation_id))
+    pub(super) fn core_run(&self) -> Option<u64> {
+        self.status().filter(|status| status.state() == CoreState::Running).map(|status| status.invocation_id)
     }
 
     pub fn can_check_services(&self) -> bool {
-        self.service_route().is_some()
+        self.core_run().is_some() && self.runtime.session.is_some()
     }
 
     pub fn checking_service(&self, service: Service) -> bool {
