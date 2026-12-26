@@ -949,7 +949,7 @@ impl Render for MainView {
             .children(update_banner::banner(&self.model, m, cx))
             .when(cfg!(windows), |el| el.child(widgets::windows_title_bar(window, cx)))
             .children(self.floating_sidebar(m, theme, height, float, cx))
-            .child(sidebar::fold_button(theme, solid, cx));
+            .child(sidebar::fold_button(theme, solid, window, cx));
         div().size_full().child(main).child(self.drawer.clone())
     }
 }

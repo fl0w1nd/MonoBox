@@ -74,11 +74,16 @@ pub fn quiet_button(id: impl Into<ElementId>, cx: &App) -> PressButton {
     PressButton::new(id, button, control_hover(theme), press_wash(theme))
 }
 
+pub fn title_bar_ink(ink: Hsla, window: &Window) -> Hsla {
+    if window.is_window_active() { ink } else { ink.opacity(0.4) }
+}
+
 pub fn windows_title_bar(window: &Window, cx: &App) -> impl IntoElement {
     use gpui_kit::WindowControlArea;
     use gpui_kit::component::ActiveTheme;
     let theme = cx.theme();
     let maximized = window.is_maximized();
+    let ink = title_bar_ink(theme.foreground, window);
     let controls = [
         ("window-minimize", "最小化", IconName::WindowMinimize, WindowControlArea::Min),
         (
@@ -102,9 +107,9 @@ pub fn windows_title_bar(window: &Window, cx: &App) -> impl IntoElement {
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .pl(px(50.))
+                .pl(px(44.))
                 .text_size(px(12.))
-                .text_color(theme.foreground)
+                .text_color(ink)
                 .child("MonoBox")
                 .window_control_area(WindowControlArea::Drag),
         )
@@ -120,7 +125,7 @@ pub fn windows_title_bar(window: &Window, cx: &App) -> impl IntoElement {
                 .h_full()
                 .flex_shrink_0()
                 .justify_center()
-                .text_color(theme.foreground)
+                .text_color(ink)
                 .hover(|s| s.bg(if close { theme.button_danger } else { theme.secondary_hover })
                     .text_color(if close { theme.button_danger_foreground } else { theme.foreground }))
                 .active(|s| s.bg(if close { theme.button_danger_active } else { theme.secondary_active }))

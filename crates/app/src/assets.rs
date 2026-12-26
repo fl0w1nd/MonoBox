@@ -113,6 +113,8 @@ app_icons! {
     ExternalLink => "external-link",
     Github => "github",
     Shield => "shield",
+    ShieldCheck => "shield-check",
+    SystemProxy => "system-proxy",
     Tools => "tools",
     ToolsActive => "tools-active",
     Tailscale => "tailscale",

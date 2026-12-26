@@ -74,7 +74,7 @@ fn proxy_toggle(model: &Entity<Model>, m: &Model) -> Toggle {
         SystemProxyStatus::Waiting => "等待接管",
         SystemProxyStatus::Applied => "已开启",
     };
-    Toggle { id: "system-proxy-card", icon: AppIcon::Globe, name: "系统代理", tone, status, compact_status: None, switch }
+    Toggle { id: "system-proxy-card", icon: AppIcon::SystemProxy, name: "系统代理", tone, status, compact_status: None, switch }
 }
 
 fn tun_toggle(model: &Entity<Model>, m: &Model) -> Toggle {

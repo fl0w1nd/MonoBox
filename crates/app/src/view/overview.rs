@@ -57,7 +57,7 @@ fn onboarding(model: &Entity<Model>, m: &Model, theme: &Theme) -> impl IntoEleme
     let (icon, color, title) = match &m.connection {
         Connection::Unreachable(_) => (AppIcon::Warning, theme.warning, "MonoBox Helper 未连接"),
         Connection::Mismatch => (AppIcon::Warning, theme.warning, "MonoBox Helper 需要更新"),
-        _ => (AppIcon::System, accent_ink(theme), "安装 MonoBox Helper"),
+        _ => (AppIcon::ShieldCheck, accent_ink(theme), "安装 MonoBox Helper"),
     };
     let label = if m.helper_action == Some(crate::model::HelperAction::Install) { "安装中…" } else { crate::model::InstallKind::of(&m.connection).label() };
     let can_install = m.helper_action.is_none() && m.bundled.is_some();

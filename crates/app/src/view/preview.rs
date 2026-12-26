@@ -90,7 +90,7 @@ fn style(section: &str, list: Option<&str>) -> Icon {
         ("log", _) => Icon::new(AppIcon::Logs),
         ("services", _) => Icon::new(AppIcon::Core),
         ("http_clients", _) => Icon::new(AppIcon::Link),
-        ("certificate" | "certificate_providers", _) => Icon::new(AppIcon::System),
+        ("certificate" | "certificate_providers", _) => Icon::new(AppIcon::ShieldCheck),
         ("experimental", _) => Icon::new(AppIcon::Flask),
         ("ntp", _) => Icon::new(AppIcon::Clock),
         ("network_namespaces", _) => Icon::new(AppIcon::Cube),

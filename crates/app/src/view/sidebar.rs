@@ -21,10 +21,11 @@ use crate::model::Model;
 
 gpui_kit::actions!(sidebar, [ToggleSidebar]);
 
-pub(super) const NAV: [(&str, &[Page]); 3] = [
-    ("活动", &[Page::Overview, Page::Connections, Page::Dns, Page::Logs]),
-    ("代理", &[Page::Proxies, Page::Network, Page::Profiles]),
-    ("设置", &[Page::Core, Page::System, Page::Tools, Page::About]),
+pub(super) const NAV: [(Option<&str>, &[Page]); 4] = [
+    (None, &[Page::Overview]),
+    (Some("活动"), &[Page::Connections, Page::Dns, Page::Logs]),
+    (Some("代理"), &[Page::Proxies, Page::Network, Page::Profiles]),
+    (Some("设置"), &[Page::Core, Page::System, Page::Tools, Page::About]),
 ];
 
 const ROW: f32 = if cfg!(windows) { 36. } else { 32. };
@@ -162,10 +163,10 @@ impl RenderOnce for NavMark {
     }
 }
 
-pub(super) fn fold_button(theme: &Theme, solid: bool, cx: &App) -> impl IntoElement + use<> {
+pub(super) fn fold_button(theme: &Theme, solid: bool, window: &Window, cx: &App) -> impl IntoElement + use<> {
     let (hover, press) = (hover_fill(theme), press_fill(theme));
     let fill = ((Sidebar::width(cx) - RAIL) / (OPEN - RAIL)).clamp(0., 1.);
-    let (left, top, width, height) = if cfg!(windows) { (4., 2., 40., TITLE_BAR_HEIGHT - 4.) } else { (if solid { 12. } else { 84. }, 11., 32., 28.) };
+    let (left, top, width, height) = if cfg!(windows) { (8., 2., 32., TITLE_BAR_HEIGHT - 4.) } else { (if solid { 12. } else { 84. }, 11., 32., 28.) };
     let Sidebar { peek, tight, .. } = cx.global::<Sidebar>();
     let name = if Sidebar::docked(cx) || *peek && *tight { "收起侧栏" } else { "展开侧栏" };
     let layer = |icon: AppIcon| div().absolute().inset_0().flex().items_center().justify_center().child(Icon::new(icon).size(px(ICON)));
@@ -183,7 +184,7 @@ pub(super) fn fold_button(theme: &Theme, solid: bool, cx: &App) -> impl IntoElem
         .rounded(px(RADIUS))
         .pressable(theme)
         .cursor_pointer()
-        .text_color(nav_colors(theme).1)
+        .text_color(if cfg!(windows) { widgets::title_bar_ink(nav_colors(theme).1, window) } else { nav_colors(theme).1 })
         .hover(move |s| s.bg(hover))
         .active(move |s| s.bg(press))
         .tooltip(widgets::tooltip(format!("显示或隐藏侧栏  {}", if cfg!(windows) { "Ctrl+B" } else { "⌃⌘S" })))
@@ -230,7 +231,7 @@ fn tailscale_notice(m: &Model, tag: &str, theme: &Theme) -> Option<AnyElement> {
 }
 
 pub(super) fn nav_colors(theme: &Theme) -> (Hsla, Hsla) {
-    (if cfg!(windows) { theme.foreground } else { widgets::secondary_ink(theme) }, widgets::icon_ink(theme))
+    (widgets::secondary_ink(theme), widgets::icon_ink(theme))
 }
 
 fn core_badge(connection: &Connection, theme: &Theme) -> (&'static str, Hsla, Option<Page>) {
@@ -245,7 +246,7 @@ fn core_badge(connection: &Connection, theme: &Theme) -> (&'static str, Hsla, Op
     (text, color, link)
 }
 
-fn nav_sections(m: &Model) -> Vec<(&'static str, Vec<Entry>)> {
+fn nav_sections(m: &Model) -> Vec<(Option<&'static str>, Vec<Entry>)> {
     NAV.iter()
         .map(|&(section, pages)| {
             let mut entries: Vec<Entry> = pages.iter().map(|&page| Entry { page, endpoint: None }).collect();
@@ -353,24 +354,24 @@ impl MainView {
         let (hover, press, selected, accent, ring) = (hover_fill(theme), press_fill(theme), selection_fill(theme), widgets::accent_ink(theme), theme.ring);
         let muted = theme.muted_foreground;
 
-        let caption = |place: usize| between(CAPTION, if place == 0 { 0. } else { SEPARATOR }, fold) - if place == 0 && !cfg!(windows) { 13. } else { 0. };
+        let caption = between(CAPTION, SEPARATOR, fold);
         let mut tops: Vec<f32> = Vec::new();
         let mut y = 0.;
-        for (place, (_, entries)) in sections.iter().enumerate() {
-            y += caption(place);
+        for (section, entries) in &sections {
+            y += if section.is_some() { caption } else { 0. };
             tops.extend((0..entries.len()).map(|i| y + i as f32 * (row + row_gap)));
             y += entries.len() as f32 * (row + row_gap);
         }
         let tops: Rc<[f32]> = tops.into();
         let mut rows: Vec<AnyElement> = Vec::new();
         let mark = all.iter().position(|entry| *entry == current).map(|i| tops[i] + (row - MARK_HEIGHT) / 2.);
-        for (place, (section, entries)) in sections.into_iter().enumerate() {
-            rows.push(
+        for (section, entries) in sections {
+            rows.extend(section.map(|section| {
                 div()
                     .relative()
                     .flex_shrink_0()
                     .w(px(row_width))
-                    .h(px(caption(place)))
+                    .h(px(caption))
                     .overflow_hidden()
                     .child(
                         div()
@@ -385,9 +386,9 @@ impl MainView {
                             .opacity(words)
                             .child(section),
                     )
-                    .when(place > 0 && fold > 0., |el| el.child(div().absolute().left(px(8.)).right(px(8.)).bottom(px(SEPARATOR / 2.)).h(px(1.)).bg(widgets::divider(theme)).opacity(fold)))
-                    .into_any_element(),
-            );
+                    .when(fold > 0., |el| el.child(div().absolute().left(px(8.)).right(px(8.)).bottom(px(SEPARATOR / 2.)).h(px(1.)).bg(widgets::divider(theme)).opacity(fold)))
+                    .into_any_element()
+            }));
             for entry in entries {
                 let page = entry.page;
                 let active = entry == current;
