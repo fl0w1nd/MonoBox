@@ -21,6 +21,7 @@ use gpui_kit::{
 };
 use helper_api::proto::Overrides;
 
+use super::look::LOOK;
 use super::activity::{self, Activity};
 use super::application_icon::ApplicationIcon;
 use super::columns::{self, Layout};
@@ -389,7 +390,7 @@ fn lan_card(model: &Entity<Model>, m: &Model, running: &Overrides, picked: Optio
                         .gap(px(4.))
                         .rounded(px(CHIP_RADIUS))
                         .pressable(&trigger_theme)
-                        .cursor_pointer()
+                        .cursor(LOOK.control_cursor)
                         .child(figure(text.clone(), &trigger_theme))
                         .child(glyph(AppIcon::CaretDown, 13., trigger_theme.muted_foreground))
                         .into_any_element()
@@ -423,7 +424,7 @@ fn lan_card(model: &Entity<Model>, m: &Model, running: &Overrides, picked: Optio
             .items_center()
             .justify_center()
             .pressable(theme)
-            .cursor_pointer()
+            .cursor(LOOK.control_cursor)
             .hover(move |s| s.bg(hover))
             .text_color(icon_ink(theme))
             .child(Icon::new(copy_icon("dashboard-copy-address", cx)).size(px(15.)))

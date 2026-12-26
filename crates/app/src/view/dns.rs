@@ -23,6 +23,7 @@ use jiff::Timestamp;
 use jiff::civil::{DateTime, Weekday};
 use jiff::tz::TimeZone;
 
+use super::look::LOOK;
 use super::menu::MenuItem;
 use super::columns::{self, Layout, ResizesColumns};
 use super::dns_record::{self, RecordView};
@@ -659,15 +660,9 @@ impl DnsView {
             .role(Role::ListItem)
             .aria_label(SharedString::from(entry.domain.clone()))
             .aria_selected(selected)
-            .relative()
-            .w_full()
-            .h(px(self.row_height()))
-            .px(px(ROW_PADDING))
-            .flex()
-            .cursor_pointer()
-            .when(ix % 2 == 1, |el| el.bg(widgets::row_stripe(theme)))
-            .when(selected, |el| el.bg(widgets::row_selection(theme)).child(widgets::edge_bar(widgets::accent_ink(theme))))
-            .when(!selected, |el| el.hover(|s| s.bg(theme.list_hover)))
+            .flex();
+        let base = widgets::table_row(base, ix, self.row_height(), ROW_PADDING, selected, theme)
+            .when(selected, |el| el.bg(widgets::row_selection(theme)).children(widgets::edge_bar(widgets::accent_ink(theme))))
             .on_click(cx.listener(move |this, _, window, cx| {
                 window.focus(&this.focus, cx);
                 if this.details.as_ref().is_some_and(|shown| shown.id == clicked.id) {
@@ -676,7 +671,8 @@ impl DnsView {
                     this.show(&clicked, cx);
                 }
             }));
-        if self.split { self.narrow_row(base.flex_col().justify_center().gap_0p5(), entry, now, theme) } else { self.wide_row(base.items_center().gap(px(ROW_GAP)), entry, now, theme) }.into_any_element()
+        let row = if self.split { self.narrow_row(base.flex_col().justify_center().gap_0p5(), entry, now, theme) } else { self.wide_row(base.items_center().gap(px(ROW_GAP)), entry, now, theme) };
+        widgets::inset_row(row).into_any_element()
     }
 
     fn cell(&self, column: Column) -> Div {
@@ -755,7 +751,8 @@ impl DnsView {
             }),
         )
         .track_scroll(&self.scroll)
-        .size_full();
+        .size_full()
+        .pt(px(LOOK.list.inset));
         div().id("dns-list").role(Role::List).aria_label("DNS 查询记录").size_full().child(list)
     }
 

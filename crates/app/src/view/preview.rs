@@ -18,6 +18,7 @@ use gpui_kit::{
     SpringAnimation, StatefulInteractiveElement, Styled, Toggled, Window, div, hsla, list, px, radians, relative,
 };
 
+use super::look::LOOK;
 use super::summary::{Tile, strip};
 use super::widgets::{Pressable, card, dot, flag_text, measure, name_color, accent_color, tabular};
 use super::motion::{fold, fold_motion, ui_spring};
@@ -528,7 +529,7 @@ impl PreviewView {
                     .gap_1p5()
                     .rounded(px(super::widgets::CONTROL_RADIUS))
                     .text_sm()
-                    .cursor_pointer()
+                    .cursor(LOOK.control_cursor)
                     .when(selected, |el| el.font_weight(FontWeight::MEDIUM))
                     .when(!selected, |el| el.text_color(theme.muted_foreground).hover(|s| s.bg(theme.list_hover)))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -849,7 +850,7 @@ impl PreviewView {
             .when(edge.last && !expanded, |el| el.rounded_b(radius))
             .when(openable, |el| {
                 el.pressable_row(theme)
-                    .cursor_pointer()
+                    .cursor(LOOK.control_cursor)
                     .hover(|s| s.bg(theme.list_hover))
                     .on_click(cx.listener(move |this, _, _, cx| this.expand(toggle.clone(), ix, cx)))
             })
@@ -935,7 +936,7 @@ impl PreviewView {
                     .role(Role::Link)
                     .aria_label(tag.clone())
                     .pressable(theme)
-                    .cursor_pointer()
+                    .cursor(LOOK.control_cursor)
                     .hover(|s| s.bg(super::widgets::word_fill_hover(color)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
@@ -1034,7 +1035,7 @@ fn chip(id: impl Into<gpui_kit::ElementId>, color: Option<Hsla>, name: SharedStr
         .rounded_full()
         .text_xs()
         .pressable(theme)
-        .cursor_pointer()
+        .cursor(LOOK.control_cursor)
         .when(selected, |el| el.bg(super::widgets::word_fill(accent)).text_color(super::widgets::tint_ink(accent, theme)).font_weight(FontWeight::MEDIUM))
         .when(!selected, |el| {
             let fill = super::widgets::node_background(theme);

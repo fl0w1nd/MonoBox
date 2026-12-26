@@ -13,6 +13,7 @@ use gpui_kit::{
 };
 use helper_api::proto::CoreState;
 
+use super::look::LOOK;
 use super::dashboard::{glyph, placeholder};
 use super::details::{self, Details, LogSource};
 use super::profile_card::{Freshness, LEGEND_COLUMNS, Source, has_traffic, picked_source, protocol_shades, sources, standing_ink, standing_tone};
@@ -242,7 +243,7 @@ fn failure_strip(id: &'static str, title: impl Into<SharedString>, error: impl I
         .id(id)
         .role(Role::Button)
         .pressable(theme)
-        .cursor_pointer()
+        .cursor(LOOK.control_cursor)
         .hover(move |s| s.bg(hover))
         .tooltip(tooltip(error.clone()))
         .on_click(move |_, window, cx| details::open(details.clone(), window, cx))
@@ -309,7 +310,7 @@ fn switcher(model: &Entity<Model>, m: &Model, shown: &Profile, width: f32, now: 
                 .rounded(px(TILE_RADIUS))
                 .bg(if open { press } else { fill })
                 .pressable(theme)
-                .cursor_pointer()
+                .cursor(LOOK.control_cursor)
                 .when(!open, |el| el.hover(move |s| s.bg(hover)).active(move |s| s.bg(press)))
                 .child(well)
                 .child(

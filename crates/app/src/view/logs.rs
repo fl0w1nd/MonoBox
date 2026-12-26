@@ -21,6 +21,7 @@ use gpui_kit::{
 };
 use tokio::sync::watch;
 
+use super::look::LOOK;
 use super::menu::{MenuItem, context_menu};
 use super::FocusSearch;
 use super::picker::{Picker, PickerItem};
@@ -564,7 +565,7 @@ impl LogsView {
                 .gap_1()
                 .rounded(px(widgets::CHIP_RADIUS))
                 .pressable(theme)
-                .cursor_pointer()
+                .cursor(LOOK.control_cursor)
                 .text_color(color)
                 .when(active, |el| el.bg(widgets::word_fill(color)))
                 .when(!active, |el| el.hover(|s| s.bg(widgets::word_fill(color).opacity(0.6))))
@@ -600,8 +601,13 @@ impl LogsView {
         let view = cx.entity().downgrade();
         let ready_at = (self.startup_rows > 0 && self.rows.len() > self.startup_rows).then_some(self.startup_rows);
         let rows = list(self.list.clone(), move |ix, _, _| match rows.get(ix) {
-            Some(line) if Some(ix) == ready_at => v_flex().child(ready_divider(&style)).child(row(line, &style, &view)).into_any_element(),
-            Some(line) => row(line, &style, &view),
+            Some(line) => {
+                let divided = Some(ix) == ready_at;
+                let above = ix.checked_sub(1).filter(|_| !divided).and_then(|above| rows.get(above));
+                let below = rows.get(ix + 1).filter(|_| Some(ix + 1) != ready_at);
+                let row = widgets::inset_row(row(line, above, below, &style, &view));
+                if divided { v_flex().child(ready_divider(&style)).child(row).into_any_element() } else { row.into_any_element() }
+            }
             None => div().into_any_element(),
         })
         .size_full()
@@ -745,6 +751,22 @@ impl RowStyle {
         }
     }
 
+    fn selects(&self, line: &Line) -> bool {
+        self.selected.as_ref().is_some_and(|range| range.contains(&line.seq))
+    }
+
+    fn alert_color(&self, level: Level) -> Option<Hsla> {
+        match level {
+            Level::Warn => Some(self.warning),
+            Level::Error | Level::Fatal => Some(self.danger),
+            _ => None,
+        }
+    }
+
+    fn fill(&self, line: &Line) -> Option<Hsla> {
+        if self.selects(line) { Some(self.selection) } else { self.alert_color(line.level).map(widgets::alert_fill) }
+    }
+
     fn level_color(&self, level: Level) -> Hsla {
         match level {
             Level::Trace | Level::Debug => self.muted,
@@ -755,14 +777,14 @@ impl RowStyle {
     }
 }
 
-fn row(line: &Arc<Line>, style: &RowStyle, view: &WeakEntity<LogsView>) -> AnyElement {
+fn row(line: &Arc<Line>, above: Option<&Arc<Line>>, below: Option<&Arc<Line>>, style: &RowStyle, view: &WeakEntity<LogsView>) -> impl IntoElement + use<> {
     let seq = line.seq;
-    let selected = style.selected.as_ref().is_some_and(|r| r.contains(&seq));
-    let alert = match line.level {
-        Level::Warn => Some(style.warning),
-        Level::Error | Level::Fatal => Some(style.danger),
-        _ => None,
-    };
+    let selected = style.selects(line);
+    let alert = style.alert_color(line.level);
+    let fill = style.fill(line);
+    let starts = fill.is_none() || above.and_then(|line| style.fill(line)) != fill;
+    let ends = fill.is_none() || below.and_then(|line| style.fill(line)) != fill;
+    let radius = px(LOOK.list.radius);
     let quiet = line.level <= Level::Debug;
     let time = time(line, style.spawn_time_ms);
     let text = StyledText::new(SharedString::from(line.text.clone())).with_highlights(highlights(line, style, quiet));
@@ -776,11 +798,13 @@ fn row(line: &Arc<Line>, style: &RowStyle, view: &WeakEntity<LogsView>) -> AnyEl
         .relative()
         .w_full()
         .items_start()
-        .px_3()
+        .px(px(12. - LOOK.list.inset))
         .py(px(ROW_PADDING))
         .gap_3()
-        .when_some(alert.filter(|_| !selected), |el, color| el.bg(widgets::alert_fill(color)))
-        .when(selected, |el| el.bg(style.selection).child(widgets::edge_bar(style.marker)))
+        .when(starts, |el| el.rounded_t(radius))
+        .when(ends, |el| el.rounded_b(radius))
+        .when_some(fill, |el, fill| el.bg(fill))
+        .when(selected, |el| el.children(widgets::edge_bar(style.marker)))
         .when(!selected, |el| el.hover(|s| s.bg(style.hover)))
         .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
             press.update(cx, |this, cx| this.press(seq, e.modifiers.shift, window, cx)).ok();
@@ -793,7 +817,7 @@ fn row(line: &Arc<Line>, style: &RowStyle, view: &WeakEntity<LogsView>) -> AnyEl
                 drag.update(cx, |this, cx| this.drag_to(seq, cx)).ok();
             }
         })
-        .children(alert.filter(|_| !selected).map(widgets::edge_bar))
+        .children(alert.filter(|_| !selected).and_then(widgets::edge_bar))
         .child(div().w(px(TIME_WIDTH)).flex_shrink_0().text_color(style.muted).child(time))
         .child(
             div()

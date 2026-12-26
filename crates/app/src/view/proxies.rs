@@ -612,7 +612,7 @@ fn node(grid: &Grid, id: impl Into<ElementId>, index: usize, item: &Item) -> imp
         })
         .when_some(full.clone(), |el, full| el.tooltip(tooltip(full)))
         .when(clickable, |el| {
-            el.cursor_pointer().on_click(move |_, _, cx: &mut App| model.update(cx, |m, cx| m.select_outbound(session, &group_tag, &item_tag, cx)))
+            el.cursor(LOOK.control_cursor).on_click(move |_, _, cx: &mut App| model.update(cx, |m, cx| m.select_outbound(session, &group_tag, &item_tag, cx)))
         });
     let tile = v_flex().id("face").flex_1().min_w_0().justify_between().rounded(px(TILE_RADIUS));
     let face = choice_tile(tile, selected, clickable, theme)

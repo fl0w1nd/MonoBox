@@ -11,6 +11,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 
+use super::look::LOOK;
 use super::diagnostics::{FIGURE_NARROW, FIGURE_WIDE, NARROW, figure, figure_ink, rows};
 use super::dns::RECORD_TYPES;
 use super::dns_record::{answers, figures, rules, upstreams};
@@ -48,7 +49,7 @@ pub(super) fn preset_trigger(id: impl Into<ElementId>, name: impl Into<SharedStr
         .rounded(px(6.))
         .text_color(theme.muted_foreground)
         .pressable(theme)
-        .cursor_pointer()
+        .cursor(LOOK.control_cursor)
         .when(open, |el| el.bg(control_hover(theme)))
         .hover(|s| s.bg(control_hover(theme)))
         .child(Icon::new(AppIcon::CaretUpDown).size(px(13.)))

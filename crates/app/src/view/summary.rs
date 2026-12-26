@@ -7,6 +7,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, div, px,
 };
 
+use super::look::LOOK;
 use super::preview::{PreviewView, grey_color};
 use crate::assets::AppIcon;
 use super::widgets::{Pressable, accent_color, icon_ink, metric, tabular};
@@ -84,7 +85,7 @@ pub fn strip(summary: &Summary, selected: Option<Tile>, preview: &Entity<Preview
             .my_1()
             .rounded(px(super::widgets::TILE_RADIUS))
             .pressable(theme)
-            .cursor_pointer()
+            .cursor(LOOK.control_cursor)
             .on_click(move |_, window, cx| preview.update(cx, |p, cx| p.toggle(tile, window, cx)));
         let face = v_flex()
             .relative()

@@ -13,6 +13,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use super::look::LOOK;
 use super::Followed;
 use super::drawer;
 use super::motion::{Caret, Fold};
@@ -192,7 +193,7 @@ impl DiagnosticsView {
             .gap_2()
             .rounded(px(CONTROL_RADIUS))
             .pressable_row(theme)
-            .cursor_pointer()
+            .cursor(LOOK.control_cursor)
             .on_click(toggle)
             .child(div().text_color(quiet_ink(theme)).child(Caret::right("caret", open, px(12.))))
             .child(div().flex_1().min_w_0().text_size(px(13.)).child(section.title))

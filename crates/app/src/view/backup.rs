@@ -16,6 +16,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use super::look::LOOK;
 use super::motion::{Caret, Fold};
 use super::tools::group;
 use super::widgets::{ALERT_HEIGHT, CONTROL_RADIUS, DIALOG_CHROME, Segmented, action_button, centered_top, hairline, measure, primary_button, quiet_ink};
@@ -252,7 +253,7 @@ impl RestoreBackup {
             .gap_2()
             .rounded(px(CONTROL_RADIUS))
             .pressable_row(theme)
-            .cursor_pointer()
+            .cursor(LOOK.control_cursor)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.expanded = !this.expanded;
                 cx.notify();

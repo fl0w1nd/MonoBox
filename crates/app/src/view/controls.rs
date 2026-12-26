@@ -13,6 +13,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, Div, div, px, relative,
 };
 
+use super::look::LOOK;
 use super::dashboard::section;
 use super::motion::ui_spring;
 use super::picker::{Picker, PickerItem, field};
@@ -280,7 +281,7 @@ fn mode_card(model: &Entity<Model>, m: &Model, modes: &Modes, focus: &TabFocus, 
             .rounded(px(PLATE_RADIUS))
             .text_size(px(13.))
             .when(current, |el| el.font_weight(FontWeight::SEMIBOLD))
-            .when(!current, |el| el.cursor_pointer().hover(move |s| s.text_color(ink)).on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_mode(session, &value, cx))))
+            .when(!current, |el| el.cursor(LOOK.control_cursor).hover(move |s| s.text_color(ink)).on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_mode(session, &value, cx))))
             .child(div().min_w_0().truncate().child(mode.clone()))
             .with_spring(("mode-ink", i), SpringAnimation::new(ui_spring()).to(if current { 1_f32 } else { 0. }), move |el, v| el.text_color(blend(quiet, ink, v)))
     });

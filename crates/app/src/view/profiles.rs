@@ -12,6 +12,7 @@ use gpui_kit::{
     ParentElement, Render, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use super::look::LOOK;
 use super::menu::MenuItem;
 use super::profile_card::{standing_ink, standing_tone};
 use super::motion::{Caret, Fold};
@@ -301,7 +302,7 @@ fn usage_summary(lines: &[UsageLine], open: bool, theme: &Theme) -> ObservedDiv 
         .rounded(px(CHIP_RADIUS))
         .text_xs()
         .pressable(theme)
-        .cursor_pointer()
+        .cursor(LOOK.control_cursor)
         .hover(|s| s.bg(control_hover(theme)))
         .active(|s| s.bg(control_press(theme)))
         .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AppIcon::Rss).size(px(13.))))
@@ -513,7 +514,7 @@ fn row(model: &Entity<Model>, m: &Model, profile: &Profile, slot: Slot, theme: &
         .min_w_0()
         .gap_3()
         .track_focus(&pick_focus)
-        .cursor_pointer()
+        .cursor(LOOK.control_cursor)
         .on_click(move |_, window, cx| super::request_switch_profile(&model_, id, window, cx))
         .when(!profile.builtin, |el| {
             let dragged = DraggedProfile { id, index, profile: profile.clone() };

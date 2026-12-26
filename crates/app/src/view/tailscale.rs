@@ -17,6 +17,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement, Styled, Task, Window, canvas, div, fill, point, px, size,
 };
 
+use super::look::LOOK;
 use super::Followed;
 use super::picker::{self, Picker, PickerItem};
 use super::widgets::{
@@ -890,7 +891,7 @@ impl TailscaleView {
             .border_color(super::widgets::dashed_border(theme))
             .text_color(theme.muted_foreground)
             .pressable(theme)
-            .cursor_pointer()
+            .cursor(LOOK.control_cursor)
             .hover(move |s| s.bg(hover_fill))
             .active(|s| s.bg(control_press(theme)))
             .on_click(cx.listener(move |this, _, _, cx| this.pick_files(pick.clone(), cx)))

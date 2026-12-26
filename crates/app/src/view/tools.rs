@@ -11,6 +11,7 @@ use gpui_kit::{
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use super::look::LOOK;
 use super::Followed;
 use super::agent::AgentView;
 use super::diagnostics::DiagnosticsView;
@@ -259,7 +260,7 @@ impl ToolsView {
             .gap_3()
             .rounded(px(TILE_RADIUS))
             .pressable_row(theme)
-            .cursor_pointer()
+            .cursor(LOOK.control_cursor)
             .hover(|s| s.bg(control_hover(theme)))
             .active(|s| s.bg(control_press(theme)))
             .on_click(move |_, window, cx| open(&tools, tool, window, cx))
@@ -440,7 +441,7 @@ fn outbound_picker(
 ) -> AnyElement {
     let label = if current.is_empty() { "默认".to_owned() } else { current.to_owned() };
     let view = cx.entity();
-    let field = move |open, cx: &App| captioned_field("出站", AppIcon::Route, Some("出站"), label, open, cx).into_any_element();
+    let field = move |open, cx: &App| captioned_field("出站", AppIcon::Route, Some("出站"), label, open, cx).tab_stop(!disabled).into_any_element();
     Picker::new(id, field, move |value, _, cx| {
         let tag = value.to_string();
         view.update(cx, |this, cx| {

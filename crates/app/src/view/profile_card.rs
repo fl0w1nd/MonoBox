@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 use helper_api::proto::CoreState;
 
+use super::look::LOOK;
 use super::MainView;
 use super::dashboard::{Ruler, glyph, note, number, panel, placeholder, shares};
 use super::details::{self, Details, LogSource};
@@ -149,7 +150,7 @@ fn source_selector(sources: &[Source], index: usize, available: f32, ruler: &Rul
                 .role(Role::ComboBox)
                 .aria_label(SharedString::from(format!("节点来源 {label}")))
                 .pressable(&theme)
-                .cursor_pointer()
+                .cursor(LOOK.control_cursor)
                 .max_w(px(available))
                 .h(px(26.))
                 .px(px(9.))
@@ -205,7 +206,7 @@ fn failed(id: &'static str, title: String, error: SharedString, logs: LogSource,
         .text_size(px(12.))
         .text_color(bad_ink(theme))
         .pressable(theme)
-        .cursor_pointer()
+        .cursor(LOOK.control_cursor)
         .hover(move |s| s.bg(hover))
         .tooltip(tooltip(error))
         .on_click(move |_, window, cx| details::open(details.clone(), window, cx))
@@ -388,7 +389,7 @@ fn refresh_button(model: &Entity<Model>, session: Option<SessionId>, provider: &
     }
     let (model, tag) = (model.clone(), provider.tag.clone());
     el.pressable(theme)
-        .cursor_pointer()
+        .cursor(LOOK.control_cursor)
         .hover(move |s| s.bg(hover))
         .active(move |s| s.bg(press))
         .child(Icon::new(AppIcon::Refresh).size(px(13.5)))

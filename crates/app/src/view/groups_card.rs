@@ -8,6 +8,7 @@ use gpui_kit::{
     Window, div, px,
 };
 
+use super::look::LOOK;
 use super::MainView;
 use super::dashboard::{panel, section};
 use super::flap::{FlapPlate, Leaf, NAME, NODE};
@@ -106,7 +107,7 @@ fn number_key(slot: usize, model: &Entity<Model>, m: &Model, group: &Group, them
             .role(Role::ComboBox)
             .aria_label(SharedString::from(format!("展示位 {}", slot_number(slot))))
             .pressable(&own)
-            .cursor_pointer()
+            .cursor(LOOK.control_cursor)
             .group("group-number")
             .child(rounded(div().absolute().inset_0(), radii(slot, true)).opacity(0.).bg(hover).group_hover("group-number", |s| s.opacity(1.)))
             .into_any_element()
@@ -143,7 +144,7 @@ fn name(slot: usize, model: &Entity<Model>, m: &Model, group: &Group, room: f32,
         .role(Role::Button)
         .aria_label(SharedString::from(format!("{} {node}", group.tag)))
         .pressable(theme)
-        .cursor_pointer()
+        .cursor(LOOK.control_cursor)
         .group("group-slot")
         .on_click(move |_, window, cx| open_drawer(model.clone(), session, Some(tag.clone()), window, cx))
         .when(cut, |el| el.tooltip(tooltip(format!("{}\n{node}", group.tag))))

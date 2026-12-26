@@ -14,6 +14,7 @@ use gpui_kit::{
 };
 use helper_api::proto::CoreState;
 
+use super::look::LOOK;
 use super::widgets::{Pressable, keep_in_view};
 use super::{CONTENT_TOP_PADDING, Entry, MainView, Page, TITLE_BAR_HEIGHT, widgets};
 use crate::assets::AppIcon;
@@ -182,7 +183,7 @@ pub(super) fn fold_button(theme: &Theme, solid: bool, window: &Window, cx: &App)
         .h(px(height))
         .rounded(px(RADIUS))
         .pressable(theme)
-        .cursor_pointer()
+        .cursor(LOOK.control_cursor)
         .text_color(if cfg!(windows) { widgets::title_bar_ink(nav_colors(theme).1, window) } else { nav_colors(theme).1 })
         .hover(move |s| s.bg(hover))
         .active(move |s| s.bg(press))
@@ -429,7 +430,7 @@ impl MainView {
                         .mb(px(row_gap))
                         .rounded(px(RADIUS))
                         .text_size(px(TEXT))
-                        .cursor_pointer()
+                        .cursor(LOOK.control_cursor)
                         .when(active, |el| el.bg(selected))
                         .when(!active, |el| el.hover(|s| s.bg(hover)))
                         .active(|s| s.bg(press))
@@ -496,7 +497,7 @@ impl MainView {
                     .children(uptime.or(starting).map(|t| div().font_features(widgets::tabular()).text_color(muted).child(t))),
             )
             .when_some(link, |el, page| {
-                el.pressable(theme).cursor_pointer().hover(move |s| s.bg(hover)).active(move |s| s.bg(press)).on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
+                el.pressable(theme).cursor(LOOK.control_cursor).hover(move |s| s.bg(hover)).active(move |s| s.bg(press)).on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
             });
 
         v_flex()

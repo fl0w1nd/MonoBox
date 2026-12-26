@@ -13,6 +13,7 @@ use gpui_kit::{
     relative,
 };
 
+use super::look::LOOK;
 use super::motion::ease_out;
 use super::widgets::{
     CHIP_RADIUS, CONTROL_RADIUS, TILE_RADIUS, action_button, bad_color, card, control_hover, fair_color, flag_text, good_color, hairline, halo_dot, accent_color, tabular, tint, tint_ink,
@@ -269,7 +270,7 @@ fn output_card(stage: Stage, lines: &[Arc<Line>], theme: &Theme, cx: &Context<Ma
         .rounded(px(CHIP_RADIUS))
         .text_sm()
         .text_color(muted)
-        .cursor_pointer()
+        .cursor(LOOK.control_cursor)
         .hover(|s| s.bg(control_hover(theme)).text_color(theme.foreground))
         .on_click(cx.listener(|this, _, window, cx| this.show_page(Page::Logs, window, cx)))
         .child("全部日志")

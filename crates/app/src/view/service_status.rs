@@ -14,6 +14,7 @@ use gpui_kit::{
 };
 use isocountry::CountryCode;
 
+use super::look::LOOK;
 use super::menu::MenuItem;
 use super::drawer::{self, PADDING_X};
 use super::dashboard;
@@ -199,7 +200,7 @@ impl RenderOnce for Lamp {
             .tooltip(tooltip(label))
             .when(!busy, |el| {
                 el.pressable(theme)
-                    .cursor_pointer()
+                    .cursor(LOOK.control_cursor)
                     .group("service-lamp")
                     .child(rounded(div().absolute().inset_0(), corners).opacity(0.).bg(plate_hover(theme)).group_hover("service-lamp", |s| s.opacity(1.)))
                     .on_click(move |_, _, cx| model.update(cx, |m, cx| m.check_services(vec![service], true, cx)))
@@ -299,7 +300,7 @@ fn check_row(model: &Entity<Model>, m: &Model, service: Service, theme: &Theme) 
     row(("service-check-row", service as usize))
         .aria_label(label.clone())
         .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-        .when(active, |el| el.role(Role::Button).pressable_row(theme).cursor_pointer()
+        .when(active, |el| el.role(Role::Button).pressable_row(theme).cursor(LOOK.control_cursor)
             .hover(|style| style.bg(theme.list_hover))
             .active(|style| style.bg(control_press(theme)))
             .on_click(move |_, _, cx| model.update(cx, |m, cx| m.check_services(vec![service], true, cx))))

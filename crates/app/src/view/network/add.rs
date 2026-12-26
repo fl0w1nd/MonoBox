@@ -5,6 +5,7 @@ use gpui_kit::{
     TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
+use super::super::look::LOOK;
 use super::item::{Card, Group, Item};
 use super::{ADD, LOCKED, locked};
 use crate::assets::AppIcon;
@@ -81,7 +82,7 @@ impl AddView {
                 if locked(&self.model, cx) {
                     return el.opacity(0.5).tooltip(tooltip(LOCKED));
                 }
-                el.pressable_row(theme).cursor_pointer().hover(move |s| s.bg(hover)).on_click(cx.listener(move |this, _, window, cx| this.pick(item, window, cx)))
+                el.pressable_row(theme).cursor(LOOK.control_cursor).hover(move |s| s.bg(hover)).on_click(cx.listener(move |this, _, window, cx| this.pick(item, window, cx)))
             });
         v_flex().when(separated, |el| el.child(div().h(px(1.)).mx_3p5().bg(hairline(theme)))).child(button)
     }

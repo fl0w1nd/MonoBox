@@ -12,6 +12,7 @@ use gpui_kit::{
     Styled, TestSupportExt as _, Window, div, px,
 };
 
+use super::look::LOOK;
 use super::MainView;
 use super::address::{Ids, address_field};
 use super::motion::Fold;
@@ -162,14 +163,15 @@ impl Page<'_> {
         let Choice { options, get, set, .. } = choice;
         let (label, current, model) = (item.label(), get(o), self.model.clone());
         let shown = options.iter().find(|(value, ..)| Some(*value) == current).map_or("", |(_, label, _)| *label);
+        let locked = self.m.is_starting_or_running();
         let picker = Picker::new(
             ("override-choice", item as usize),
-            move |open, cx| picker::field(label, item.icon(), shown, open, cx).into_any_element(),
+            move |open, cx| picker::field(label, item.icon(), shown, open, cx).tab_stop(!locked).into_any_element(),
             move |value, _, cx| {
                 save(&model, |o| set(o, Some(value)), cx);
             },
         )
-        .disabled(self.m.is_starting_or_running())
+        .disabled(locked)
         .width(px(CONTROL_WIDTH))
         .selected(current)
         .items(options.iter().map(|&(value, label, detail)| PickerItem::new(value).label(label).detail(detail)));
@@ -242,7 +244,7 @@ impl Page<'_> {
             .when(!enabled, |el| el.opacity(0.5))
             .when(enabled, |el| {
                 el.pressable(theme)
-                    .cursor_pointer()
+                    .cursor(LOOK.control_cursor)
                     .hover(move |s| s.bg(hover))
                     .on_click(self.cx.listener(move |this, _, window, cx| add::open(card, &this.model, window, cx)))
             });
@@ -926,6 +928,33 @@ mod tests {
         assert!(!cx.read(crate::view::drawer::is_open));
         click(&ui, ("remove-override", Item::WebDashboard as usize), cx);
         assert_eq!((ui.fixture.stored(), rows(&ui, cx)), (before, vec![Item::WebDashboard]));
+    }
+
+    async fn dns_tab_stops(mode: Option<DnsCacheMode>, locked: bool, cx: &mut TestAppContext) -> usize {
+        let ui = Ui::open(cx).await;
+        ui.show(Shown::Network, cx);
+        show_section(&ui, Section::Dns, cx);
+        ui.fixture.model.update(cx, |m, cx| m.set_overrides(|o| o.dns_cache.mode = mode, cx));
+        cx.run_until_parked();
+        if locked {
+            ui.run_core(Snapshot::default(), cx);
+        }
+        let mut stops = Vec::new();
+        loop {
+            ui.act(cx, |window, cx| window.render_frame(cx));
+            ui.press("tab", cx);
+            let stop = ui.act(cx, |window, cx| window.focused(cx)).unwrap();
+            if stops.contains(&stop) {
+                return stops.len();
+            }
+            stops.push(stop);
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn tab_skips_a_dropdown_a_running_core_locks(cx: &mut TestAppContext) {
+        assert!(dns_tab_stops(Some(DnsCacheMode::Normal), false, cx).await > dns_tab_stops(None, false, cx).await);
+        assert_eq!(dns_tab_stops(Some(DnsCacheMode::Normal), true, cx).await, dns_tab_stops(None, true, cx).await);
     }
 
     #[gpui_kit::test]

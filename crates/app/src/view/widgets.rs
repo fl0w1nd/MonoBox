@@ -729,7 +729,7 @@ impl RenderOnce for TabStrip {
                     .aria_label(label)
                     .aria_selected(current)
                     .flex_shrink_0()
-                    .cursor_pointer()
+                    .cursor(LOOK.control_cursor)
                     .track_focus(&focus[index])
                     .focus_visible(move |s| s.shadow(focus_ring(ring)))
                     .on_click(move |_, window, cx| {
@@ -1105,11 +1105,26 @@ pub fn row_stripe(theme: &Theme) -> Hsla {
 }
 
 pub fn row_selection(theme: &Theme) -> Hsla {
-    theme.primary.opacity(if theme.is_dark() { 0.22 } else { 0.1 })
+    if LOOK.list.edge_bars { theme.primary.opacity(if theme.is_dark() { 0.22 } else { 0.1 }) } else { selection_wash(theme) }
 }
 
-pub fn edge_bar(ink: Hsla) -> Div {
-    div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(ink)
+pub fn edge_bar(ink: Hsla) -> Option<Div> {
+    LOOK.list.edge_bars.then(|| div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(ink))
+}
+
+pub fn table_row(row: ObservedDiv, ix: usize, height: f32, padding: f32, selected: bool, theme: &Theme) -> ObservedDiv {
+    row.relative()
+        .w_full()
+        .h(px(height))
+        .px(px(padding - LOOK.list.inset))
+        .rounded(px(LOOK.list.radius))
+        .cursor(LOOK.control_cursor)
+        .when(ix % 2 == 1, |el| el.bg(row_stripe(theme)))
+        .when(!selected, |el| el.hover(|s| s.bg(theme.list_hover)))
+}
+
+pub fn inset_row(row: impl IntoElement) -> Div {
+    div().w_full().px(px(LOOK.list.inset)).child(row)
 }
 
 pub fn dropdown(id: impl Into<ElementId>, name: impl Into<SharedString>, surface: &Surface, open: bool, theme: &Theme) -> ObservedDiv {
@@ -1360,7 +1375,7 @@ pub fn floating_button(
         .font_family(theme.font_family.clone())
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
-        .when(shown, |el| el.block_mouse_except_scroll().pressable(theme).cursor_pointer().hover(move |s| s.bg(hover)).on_click(on_click))
+        .when(shown, |el| el.block_mouse_except_scroll().pressable(theme).cursor(LOOK.control_cursor).hover(move |s| s.bg(hover)).on_click(on_click))
         .child(div().text_color(accent_ink(theme)).child(Icon::new(icon).size(px(13.))))
         .child(label)
         .with_spring(id, SpringAnimation::new(ui_spring()).to(if shown { 1.0_f32 } else { 0. }), |el, v| {
@@ -1573,7 +1588,7 @@ impl RenderOnce for TactileSwitch {
                 .track_focus(&focus)
                 .when_some(self.accessibility_label, |el, label| el.accessibility_label(label))
                 .when_some(on_click, |el, on_click| el.on_change(move |next, _, window, cx| on_click(&next, window, cx)))
-                .when(!disabled, |el| el.cursor_pointer())
+                .when(!disabled, |el| el.cursor(LOOK.control_cursor))
                 .child(
                     SwitchTrack::new((id, "track"))
                         .checked(checked)
@@ -1796,7 +1811,7 @@ pub fn big_button(icon: impl Into<Icon>, label: impl Into<SharedString>, enabled
     if enabled {
         base.bg(primary_background())
             .text_color(gpui_kit::white())
-            .cursor_pointer()
+            .cursor(LOOK.control_cursor)
             .hover(|s| s.bg(accent_hover()))
     } else {
         base.bg(accent.opacity(0.15)).text_color(theme.muted_foreground.opacity(0.5))
@@ -1819,7 +1834,9 @@ pub fn master_background(theme: &Theme) -> Hsla {
 
 pub fn master_row(row: ObservedDiv, picked: bool, height: f32, theme: &Theme) -> ObservedDiv {
     let (dark, black) = (theme.is_dark(), gpui_kit::black());
-    if picked {
+    if picked && !LOOK.list.edge_bars {
+        row.relative().bg(selection_wash(theme))
+    } else if picked {
         let lifted = if dark {
             Vec::new()
         } else {
@@ -1840,7 +1857,7 @@ pub fn master_row(row: ObservedDiv, picked: bool, height: f32, theme: &Theme) ->
         )
     } else {
         let (hover, press) = if dark { (control_hover(theme), control_press(theme)) } else { (black.opacity(0.04), black.opacity(0.075)) };
-        row.relative().cursor_pointer().hover(move |s| s.bg(hover)).active(move |s| s.bg(press))
+        row.relative().cursor(LOOK.control_cursor).hover(move |s| s.bg(hover)).active(move |s| s.bg(press))
     }
 }
 

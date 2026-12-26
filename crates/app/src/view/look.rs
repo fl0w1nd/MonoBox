@@ -48,6 +48,12 @@ pub struct MenuRow {
     pub filled_highlight: bool,
 }
 
+pub struct ListRow {
+    pub inset: f32,
+    pub radius: f32,
+    pub edge_bars: bool,
+}
+
 pub struct Look {
     pub card_radius: f32,
     pub popover_radius: f32,
@@ -71,6 +77,7 @@ pub struct Look {
     pub disabled: Option<Tones>,
     pub input_edge: Tones,
     pub menu: MenuRow,
+    pub list: ListRow,
 }
 
 const WINDOWS_RAISED: Surface = Surface {
@@ -112,6 +119,7 @@ const WINDOWS: Look = Look {
     disabled: None,
     input_edge: Tones { light: Paint(0xd5d7db, 1.), dark: Paint(0xffffff, 0.2) },
     menu: MenuRow { height: 36., pad: 7., text: 14., line_height: None, weight: FontWeight::MEDIUM, picked_weight: FontWeight::SEMIBOLD, filled_highlight: false },
+    list: ListRow { inset: 0., radius: 0., edge_bars: true },
 };
 
 const MAC_RAISED: Surface = Surface {
@@ -146,6 +154,7 @@ const MAC: Look = Look {
     disabled: Some(Tones { light: Paint(0x1a2540, 0.035), dark: Paint(0xffffff, 0.045) }),
     input_edge: Tones { light: Paint(0x1a2540, 0.13), dark: Paint(0xffffff, 0.12) },
     menu: MenuRow { height: 24., pad: 3., text: 13., line_height: Some(18.), weight: FontWeight::NORMAL, picked_weight: FontWeight::NORMAL, filled_highlight: true },
+    list: ListRow { inset: 6., radius: 6., edge_bars: false },
 };
 
 pub const LOOK: Look = if cfg!(windows) { WINDOWS } else { MAC };

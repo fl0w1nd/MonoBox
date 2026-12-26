@@ -9,6 +9,7 @@ use app_state::core::connections::{self as table, Connection, SortBy};
 use app_state::format;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnimationExt, AnyElement, HighlightStyle, StyledText, AppContext, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
@@ -16,6 +17,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window, div, point, px, uniform_list,
 };
 
+use super::look::LOOK;
 use super::columns::{self, Layout, ResizesColumns};
 use super::picker::{Picker, PickerItem};
 use super::{motion, widgets};
@@ -318,20 +320,15 @@ impl ConnectionsView {
         let fresh = active && now - c.created_at < FRESH_MS;
         let selection = widgets::row_selection(theme);
 
-        h_flex()
+        let row = h_flex()
             .id(ElementId::Name(c.id.clone().into()))
+            .test_support()
             .role(Role::ListItem)
             .aria_label(SharedString::from(c.host().to_owned()))
             .aria_selected(selected)
-            .relative()
-            .w_full()
-            .h(px(ROW_HEIGHT))
-            .px(px(ROW_PADDING))
             .gap(px(ROW_GAP))
-            .text_sm()
-            .cursor_pointer()
-            .when(ix % 2 == 1, |el| el.bg(widgets::row_stripe(theme)))
-            .when(!selected, |el| el.hover(|s| s.bg(theme.list_hover)))
+            .text_sm();
+        let row = widgets::table_row(row, ix, ROW_HEIGHT, ROW_PADDING, selected, theme)
             .when(!active, |el| el.text_color(muted))
             .on_click(cx.listener(move |this, _, window, cx| {
                 window.focus(&this.focus, cx);
@@ -342,8 +339,9 @@ impl ConnectionsView {
                 div()
                     .absolute()
                     .inset_0()
+                    .rounded(px(LOOK.list.radius))
                     .bg(selection)
-                    .child(widgets::edge_bar(widgets::accent_ink(theme)))
+                    .children(widgets::edge_bar(widgets::accent_ink(theme)))
                     .with_spring("selection", SpringAnimation::new(motion::ui_spring()).to(if selected { 1.0_f32 } else { 0. }), |el, v| {
                         el.opacity(v.clamp(0., 1.))
                     }),
@@ -367,8 +365,8 @@ impl ConnectionsView {
                 "enter",
                 motion::enter(),
                 move |el, t| if fresh { el.opacity(t) } else { el },
-            )
-            .into_any_element()
+            );
+        widgets::inset_row(row).into_any_element()
     }
 
     fn details(&self, c: &Connection, now: i64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -631,7 +629,8 @@ impl Render for ConnectionsView {
                 }),
             )
             .track_scroll(&self.scroll)
-            .size_full();
+            .size_full()
+            .pt(px(LOOK.list.inset));
             div().id("connection-list").role(Role::List).aria_label("连接列表").flex_1().min_h_0().child(list).into_any_element()
         };
 

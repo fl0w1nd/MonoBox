@@ -9,6 +9,7 @@ use gpui_kit::component::{Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{AnimationExt, Context, Div, Hsla, InteractiveElement, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px};
 
+use super::look::LOOK;
 use super::dashboard::{FEED_GAP, feed, feed_head, feed_layout, feed_row, feed_rows, note, panel};
 use super::motion::enter;
 use super::widgets::{Pressable, Segmented, action_button, bad_ink, control_hover, hairline, middle_text, quiet_button};
@@ -127,7 +128,7 @@ pub(super) fn card(m: &Model, which: Activity, columns: &Columns, log: Option<&Q
             .role(Role::Button)
             .aria_label(row.label)
             .pressable_row(theme)
-            .cursor_pointer()
+            .cursor(LOOK.control_cursor)
             .hover(move |s| s.bg(hover))
             .on_click(cx.listener(move |this, _, window, cx| open(this, window, cx)))
             .child(layout.cell(0).child(middle_text(row.name)))

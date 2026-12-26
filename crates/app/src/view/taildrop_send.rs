@@ -15,6 +15,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use super::look::LOOK;
 use super::MainView;
 use super::picker::{self, Picker, PickerItem};
 use super::tailscale::{device_icon, heading, note, row_icon, rows, two_lines};
@@ -224,7 +225,7 @@ impl SendDialog {
             .gap(px(10.))
             .rounded(px(TILE_RADIUS));
         choice_tile(row, picked, !picked, theme)
-            .when(!picked, |el| el.cursor_pointer())
+            .when(!picked, |el| el.cursor(LOOK.control_cursor))
             .on_click(on_click)
             .child(row_icon(device_icon(&peer.os), if picked { accent_ink(theme) } else { icon_ink(theme) }))
             .child(two_lines(
