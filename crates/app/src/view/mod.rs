@@ -58,8 +58,7 @@ pub(crate) mod test_ui;
 pub(crate) mod taildrop_send;
 mod tools;
 mod traffic;
-mod update_banner;
-pub(crate) mod update_dialog;
+pub(crate) mod update_window;
 pub(crate) mod widgets;
 
 use std::ops::Deref;
@@ -322,6 +321,7 @@ impl MainView {
         cx.observe_in(&model, window, |this, model, window, cx| {
             this.network_inputs.follow(&model, window, cx);
             this.follow_sessions(window, cx);
+            this.announce_update(window, cx);
             if this.page != Page::Tailscale {
                 return;
             }
@@ -375,6 +375,7 @@ impl MainView {
         })
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
+            this.announce_update(window, cx);
             if window.is_window_active() && this.page == Page::System {
                 this.model.update(cx, |m, cx| m.refresh_launch_at_login(cx));
             }
@@ -729,6 +730,12 @@ impl MainView {
         }
     }
 
+    fn announce_update(&self, window: &Window, cx: &mut Context<Self>) {
+        if window.is_window_active() && self.model.update(cx, |m, _| m.app_update.take_announcement()) {
+            update_window::announce(&self.model, cx);
+        }
+    }
+
     fn toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let m = self.model.read(cx);
         let (message_live, settings_live) = (m.message.is_some(), m.settings_error.is_some());
@@ -937,7 +944,6 @@ impl Render for MainView {
                     .child(div().relative().flex_1().min_h_0().child(page_view))
                     .children(toasts),
             )
-            .children(update_banner::banner(&self.model, m, cx))
             .when(cfg!(windows), |el| el.child(widgets::windows_title_bar(window, cx)))
             .children(self.floating_sidebar(m, theme, height, float, cx))
             .child(sidebar::fold_button(theme, solid, window, cx));

@@ -19,7 +19,7 @@ use gpui_kit::{
     Action, AnimationExt, AnyElement, AnyView, App, AvailableSpace, Background, Bounds, BoxShadow, ClickEvent, ClipboardItem, Div, Element, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Global, GlobalElementId, Hsla,
     InspectorElementId, InteractiveElement,
     IntoElement, LayoutId, ParentElement, Pixels, Point, RenderOnce, Role, ScrollHandle, ShapedLine, SharedString, SpringAnimation, Stateful,
-    StatefulInteractiveElement, Style, Styled, StyledText, TextAlign, TextRun, TextStyle, Window, canvas, div, img, hsla, linear_color_stop, linear_gradient, point, px, size,
+    StatefulInteractiveElement, Style, Styled, StyledText, TextAlign, TextRun, TextStyle, Window, WindowControlArea, canvas, div, img, hsla, linear_color_stop, linear_gradient, point, px, size,
 };
 
 use super::look::{LOOK, Surface};
@@ -171,11 +171,7 @@ pub fn title_bar_ink(ink: Hsla, window: &Window) -> Hsla {
 }
 
 pub fn windows_title_bar(window: &Window, cx: &App) -> impl IntoElement {
-    use gpui_kit::WindowControlArea;
-    use gpui_kit::component::ActiveTheme;
-    let theme = cx.theme();
     let maximized = window.is_maximized();
-    let ink = title_bar_ink(theme.foreground, window);
     let controls = [
         ("window-minimize", "最小化", IconName::WindowMinimize, WindowControlArea::Min),
         (
@@ -184,8 +180,22 @@ pub fn windows_title_bar(window: &Window, cx: &App) -> impl IntoElement {
             if maximized { IconName::WindowRestore } else { IconName::WindowMaximize },
             WindowControlArea::Max,
         ),
-        ("window-close", "关闭", IconName::WindowClose, WindowControlArea::Close),
+        CLOSE_WINDOW,
     ];
+    caption("MonoBox", 44., controls, window, cx)
+}
+
+pub fn windows_dialog_title_bar(title: &'static str, window: &Window, cx: &App) -> impl IntoElement {
+    caption(title, 16., [CLOSE_WINDOW], window, cx)
+}
+
+type CaptionControl = (&'static str, &'static str, IconName, WindowControlArea);
+
+const CLOSE_WINDOW: CaptionControl = ("window-close", "关闭", IconName::WindowClose, WindowControlArea::Close);
+
+fn caption(title: &'static str, inset: f32, controls: impl IntoIterator<Item = CaptionControl>, window: &Window, cx: &App) -> impl IntoElement {
+    let theme = gpui_kit::component::ActiveTheme::theme(cx);
+    let ink = title_bar_ink(theme.foreground, window);
     h_flex()
         .absolute()
         .top_0()
@@ -199,10 +209,10 @@ pub fn windows_title_bar(window: &Window, cx: &App) -> impl IntoElement {
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .pl(px(44.))
+                .pl(px(inset))
                 .text_size(px(12.))
                 .text_color(ink)
-                .child("MonoBox")
+                .child(title)
                 .window_control_area(WindowControlArea::Drag),
         )
         .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))

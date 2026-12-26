@@ -67,7 +67,6 @@ pub struct Model {
     auto_run_pending: bool,
     failed_switches: (bool, bool),
     pub quit_dialog: std::rc::Weak<()>,
-    pub update_dialog: std::rc::Weak<()>,
     #[cfg(windows)]
     pub taildrop_outbox: app_state::taildrop_menu::Outbox,
     #[cfg(windows)]
@@ -258,7 +257,6 @@ impl Model {
             auto_run_pending: false,
             failed_switches: (false, false),
             quit_dialog: std::rc::Weak::new(),
-            update_dialog: std::rc::Weak::new(),
             #[cfg(windows)]
             taildrop_outbox: Default::default(),
             #[cfg(windows)]

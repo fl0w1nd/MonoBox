@@ -154,13 +154,6 @@ pub fn request_quit(model: Entity<Model>, cx: &mut App) {
     with_main_window(model.clone(), cx, |window, cx| view::quit::open(model, window, cx));
 }
 
-pub(crate) fn show_update(model: Entity<Model>, cx: &mut App) {
-    with_main_window(model.clone(), cx, |window, cx| {
-        select_page(view::Page::About, window, cx);
-        view::update_dialog::open(model, false, window, cx);
-    });
-}
-
 pub(crate) fn show_page(model: Entity<Model>, page: view::Page, cx: &mut App) {
     with_main_window(model, cx, move |window, cx| select_page(page, window, cx));
 }

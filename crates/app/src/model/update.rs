@@ -23,7 +23,7 @@ pub struct AppUpdate {
     pub download: Download,
     pub installing: bool,
     pub install_error: Option<Error>,
-    put_off: bool,
+    announcement: bool,
 }
 
 pub struct Checked {
@@ -58,7 +58,7 @@ impl AppUpdate {
             download: Download::Idle,
             installing: false,
             install_error: None,
-            put_off: false,
+            announcement: false,
         }
     }
 
@@ -99,6 +99,14 @@ impl AppUpdate {
 
     fn has_successful_check(&self) -> bool {
         self.last_check.as_ref().is_some_and(|checked| checked.result.is_ok())
+    }
+
+    pub fn announce(&mut self) {
+        self.announcement = true;
+    }
+
+    pub fn take_announcement(&mut self) -> bool {
+        std::mem::take(&mut self.announcement) && self.available.is_some()
     }
 
     pub fn clear_failed_check(&mut self) {
@@ -152,11 +160,6 @@ impl AppUpdate {
         }
     }
 
-    fn downloaded(&self) -> Option<&Manifest> {
-        let Download::Done(_) = self.download else { return None };
-        self.available.as_ref().filter(|_| !self.put_off)
-    }
-
     pub fn file_missing(&self) -> bool {
         matches!(self.download, Download::Done(_)) && self.install_error.as_ref().is_some_and(|e| matches!(e.kind(), ErrorKind::FileNotFound))
     }
@@ -176,6 +179,7 @@ impl AppUpdate {
         self.available = None;
         self.source = Source::default();
         self.install_error = None;
+        self.announcement = false;
         self.drop_download()
     }
 }
@@ -229,11 +233,12 @@ impl Model {
     }
 
     fn finish_check(&mut self, result: Result<(Manifest, Source), Error>, cx: &mut Context<Self>) {
-        let background = !self.app_update.manual && result.is_ok();
+        let background = !self.app_update.manual && !self.app_update.installing && result.is_ok();
         let superseded = self.app_update.finish_check(result);
         self.remove_download(superseded, cx);
-        if background {
+        if background && self.update_notice().is_some() {
             self.auto_download(cx);
+            self.app_update.announcement = !matches!(self.app_update.download, Download::Running { .. });
         }
         cx.notify();
     }
@@ -241,18 +246,9 @@ impl Model {
     fn auto_download(&mut self, cx: &mut Context<Self>) {
         let idle = matches!(self.app_update.download, Download::Idle | Download::Failed(_));
         let on = self.settings.auto_check_updates && self.settings.auto_download_updates;
-        if on && idle && self.update_notice().is_some() {
+        if on && idle {
             self.download_update(cx);
         }
-    }
-
-    pub fn downloaded_notice(&self) -> Option<&Manifest> {
-        self.app_update.downloaded()
-    }
-
-    pub fn postpone_update(&mut self, cx: &mut Context<Self>) {
-        self.app_update.put_off = true;
-        cx.notify();
     }
 
     fn remove_download(&self, file: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -275,15 +271,15 @@ impl Model {
         ignored.is_none_or(|ignored| available.version > ignored).then_some(available)
     }
 
-    pub fn ignore_update(&mut self, cx: &mut Context<Self>) {
-        let Some(version) = self.app_update.available.as_ref().map(|a| a.version.to_string()) else { return };
-        if self.update_settings(|s| s.ignored_update_version = Some(version), cx) {
+    pub fn ignore_update(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(version) = self.app_update.available.as_ref().map(|a| a.version.to_string()) else { return false };
+        let saved = self.update_settings(|s| s.ignored_update_version = Some(version), cx);
+        if saved {
             self.app_update.cancel_download();
-        }
-        if self.update_notice().is_none() {
-            self.app_update.put_off = true;
+            self.app_update.announcement = false;
             cx.notify();
         }
+        saved
     }
 
     pub fn set_auto_check_updates(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -339,7 +335,6 @@ impl Model {
         let Some(version) = update.available.as_ref().map(|a| a.version) else { return };
         let Some(asset) = update.asset().cloned() else { return };
         update.install_error = None;
-        update.put_off = false;
         let dir = update.method.download_dir();
         let (progress, watched) = watch::channel(Progress { downloaded: 0, total: asset.size, rate: 0 });
         let download = update.updater.download(asset, version, update.source, network, dir, progress);
@@ -353,6 +348,7 @@ impl Model {
                         Download::Failed(error)
                     }
                 };
+                m.app_update.announce();
                 cx.notify();
             })
             .ok();
@@ -498,6 +494,7 @@ impl Model {
     fn end_install(&mut self, error: Error, cx: &mut Context<Self>) {
         self.quitting = false;
         self.app_update.installing = false;
+        self.app_update.announce();
         self.install_failed(error, cx);
     }
 }
@@ -507,7 +504,11 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
+    use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext, WindowOptions};
+
     use super::*;
+    use crate::view::test_ui::Fixture;
+    use crate::view::{MainView, update_window};
 
     fn manifest(version: &str) -> Manifest {
         Manifest {
@@ -693,18 +694,153 @@ mod tests {
         });
     }
 
-    #[test]
-    fn only_a_finished_download_not_put_off_is_announced() {
-        with_update(|update| {
-            update.available = Some(manifest("99.0.0"));
-            assert!(update.downloaded().is_none());
-            update.download = running();
-            assert!(update.downloaded().is_none());
-            update.download = Download::Done(PathBuf::from("MonoBox-99.0.0.tar.gz"));
-            assert!(update.downloaded().is_some_and(|a| a.version == "99.0.0".parse().unwrap()));
-            update.put_off = true;
-            assert!(update.downloaded().is_none());
+    fn finish(model: &Entity<Model>, manual: bool, result: Result<(Manifest, Source), Error>, cx: &mut TestAppContext) {
+        model.update(cx, |m, cx| {
+            start_check(&mut m.app_update, manual);
+            m.finish_check(result, cx);
         });
+        cx.run_until_parked();
+    }
+
+    fn announced(cx: &mut TestAppContext, prepare: impl FnOnce(&mut Model, &mut Context<Model>), result: Result<(Manifest, Source), Error>, manual: bool) -> bool {
+        let fixture = Fixture::new(cx);
+        fixture.model.update(cx, prepare);
+        finish(&fixture.model, manual, result, cx);
+        fixture.model.update(cx, |m, _| m.app_update.take_announcement())
+    }
+
+    #[gpui_kit::test]
+    fn a_new_version_is_announced_when_an_automatic_check_finds_it(cx: &mut TestAppContext) {
+        assert!(announced(cx, |_, _| {}, Ok(found("99.0.0")), false));
+        let again = |m: &mut Model, _: &mut Context<Model>| {
+            m.app_update.available = Some(manifest("99.0.0"));
+            m.app_update.download = Download::Done(PathBuf::from("update.tar.gz"));
+        };
+        assert!(announced(cx, again, Ok(found("99.0.0")), false));
+    }
+
+    #[gpui_kit::test]
+    fn a_new_version_waits_for_its_automatic_download(cx: &mut TestAppContext) {
+        let fixture = Fixture::new(cx);
+        fixture.model.update(cx, |m, cx| {
+            let (mut manifest, source) = found("99.0.0");
+            let asset = Asset { url: String::new(), sha256: String::new(), size: 1, format: "tar.gz".into() };
+            manifest.assets.insert(app_state::updater::platform().into(), BTreeMap::from([(m.app_update.method.role().into(), asset)]));
+            start_check(&mut m.app_update, false);
+            m.finish_check(Ok((manifest, source)), cx);
+            assert!(matches!(m.app_update.download, Download::Running { .. }));
+            assert!(!m.app_update.take_announcement());
+            m.app_update.cancel_download();
+        });
+    }
+
+    #[gpui_kit::test]
+    fn nothing_is_announced_without_news_or_during_an_install(cx: &mut TestAppContext) {
+        assert!(!announced(cx, |_, _| {}, Ok(found("99.0.0")), true));
+        assert!(!announced(cx, |_, _| {}, Ok(found(&Version::current().to_string())), false));
+        assert!(!announced(cx, |_, _| {}, Err(failure()), false));
+        let ignore = |m: &mut Model, cx: &mut Context<Model>| {
+            m.app_update.available = Some(manifest("99.0.0"));
+            m.ignore_update(cx);
+        };
+        assert!(!announced(cx, ignore, Ok(found("99.0.0")), false));
+        assert!(announced(cx, ignore, Ok(found("99.0.1")), false));
+        let install = |m: &mut Model, _: &mut Context<Model>| {
+            m.app_update.available = Some(manifest("99.0.0"));
+            m.app_update.installing = true;
+        };
+        assert!(!announced(cx, install, Ok(found("99.0.0")), false));
+    }
+
+    fn activate(window: AnyWindowHandle, cx: &mut TestAppContext) {
+        cx.update_window(window, |_, window, _| window.activate_window()).unwrap();
+        cx.run_until_parked();
+    }
+
+    async fn main_window(model: &Entity<Model>, cx: &mut TestAppContext) -> AnyWindowHandle {
+        let model = model.clone();
+        let opening = cx.update(|cx| gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| cx.new(|cx| MainView::new(model, window, cx))));
+        let window = opening.await.unwrap().0;
+        activate(window, cx);
+        window
+    }
+
+    async fn elsewhere(cx: &mut TestAppContext) -> AnyWindowHandle {
+        let window = cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| gpui_kit::Empty))).await.unwrap().into();
+        activate(window, cx);
+        window
+    }
+
+    #[gpui_kit::test]
+    async fn a_new_version_appears_once_over_the_main_window_in_use(cx: &mut TestAppContext) {
+        let fixture = Fixture::new(cx);
+        let main = main_window(&fixture.model, cx).await;
+        finish(&fixture.model, false, Ok(found("99.0.0")), cx);
+        let update = *cx.windows().iter().find(|window| **window != main).unwrap();
+        fixture.model.update(cx, |m, cx| {
+            m.app_update.announce();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update_window(update, |_, window, _| window.remove_window()).unwrap();
+        activate(main, cx);
+        assert_eq!(cx.windows(), [main]);
+        finish(&fixture.model, false, Ok(found("99.0.0")), cx);
+        assert_eq!(cx.windows().len(), 2);
+    }
+
+    #[gpui_kit::test]
+    async fn a_new_version_waits_for_the_main_window_to_be_opened_and_used(cx: &mut TestAppContext) {
+        let fixture = Fixture::new(cx);
+        finish(&fixture.model, false, Ok(found("99.0.0")), cx);
+        assert!(cx.windows().is_empty());
+        let main = main_window(&fixture.model, cx).await;
+        assert_eq!(cx.windows().len(), 2);
+
+        let update = *cx.windows().iter().find(|window| **window != main).unwrap();
+        cx.update_window(update, |_, window, _| window.remove_window()).unwrap();
+        elsewhere(cx).await;
+        finish(&fixture.model, false, Ok(found("99.0.1")), cx);
+        assert_eq!(cx.windows().len(), 2);
+        activate(main, cx);
+        assert_eq!(cx.windows().len(), 3);
+    }
+
+    #[gpui_kit::test]
+    async fn a_result_left_open_closes_when_a_version_is_found(cx: &mut TestAppContext) {
+        let fixture = Fixture::new(cx);
+        let main = main_window(&fixture.model, cx).await;
+        fixture.model.update(cx, |m, cx| {
+            m.app_update.available = Some(manifest("99.0.0"));
+            assert!(m.ignore_update(cx));
+            m.app_update.available = None;
+        });
+        for (version, shown) in [("99.0.0", false), ("99.0.1", true)] {
+            fixture.model.update(cx, |m, _| m.app_update.available = None);
+            finish(&fixture.model, true, Err(failure()), cx);
+            cx.update(|cx| update_window::open(&fixture.model, cx));
+            cx.run_until_parked();
+            assert_eq!(cx.windows().len(), 2);
+            finish(&fixture.model, false, Ok(found(version)), cx);
+            assert_eq!(cx.windows(), [main]);
+            activate(main, cx);
+            assert_eq!(cx.windows().len() == 2, shown, "{version}");
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_requested_check_finished_elsewhere_waits_for_the_main_window(cx: &mut TestAppContext) {
+        let fixture = Fixture::new(cx);
+        let main = main_window(&fixture.model, cx).await;
+        fixture.model.update(cx, |m, _| start_check(&mut m.app_update, true));
+        cx.update(|cx| update_window::open(&fixture.model, cx));
+        cx.run_until_parked();
+        let other = elsewhere(cx).await;
+        assert_eq!(cx.windows().len(), 3);
+        finish(&fixture.model, true, Ok(found("99.0.0")), cx);
+        assert_eq!(cx.windows(), [main, other]);
+        activate(main, cx);
+        assert_eq!(cx.windows().len(), 3);
     }
 
     #[test]

@@ -14,7 +14,7 @@ use super::widgets::{
     Segmented, TactileSwitch, action_button, card, copy, copy_icon, hairline, primary_button, quiet_button, section_header, setting_card, setting_row,
     text_input, tooltip,
 };
-use super::{MainView, update_dialog};
+use super::{MainView, update_window};
 use crate::assets::{AppIcon, logo};
 use crate::model::{Download, Model};
 
@@ -225,7 +225,7 @@ fn update(model: &Entity<Model>, m: &Model, about: &About, theme: &Theme, cx: &A
         .icon(Icon::new(AppIcon::Refresh))
         .label("检查更新")
         .disabled_raised(!update.has_keys())
-        .on_click(move |_, window, cx| update_dialog::open(model_.clone(), true, window, cx));
+        .on_click(move |_, _, cx| update_window::check(&model_, cx));
     let release = update.available.as_ref().map(|manifest| {
         let label = match &update.download {
             Download::Running { .. } => "下载中…".to_owned(),
@@ -235,7 +235,7 @@ fn update(model: &Entity<Model>, m: &Model, about: &About, theme: &Theme, cx: &A
             Download::Idle | Download::Failed(_) => format!("新版本 {}", manifest.version),
         };
         let model = model.clone();
-        primary_button("show-update").label(label).on_click(move |_, window, cx| update_dialog::open(model.clone(), false, window, cx))
+        primary_button("show-update").label(label).on_click(move |_, _, cx| update_window::open(&model, cx))
     });
     let disabled = (!update.has_keys()).then(|| div().text_xs().text_color(theme.muted_foreground).child("未启用更新"));
     let trailing = h_flex().gap_3().items_center().children(disabled).children(release).child(check).into_any_element();
@@ -275,6 +275,7 @@ fn settings(model: &Entity<Model>, m: &Model, about: &About, theme: &Theme, cx: 
             let channel = CHANNELS[*index].0;
             model.update(cx, |m, cx| m.set_update_channel(channel, cx));
         })
+        .disabled(m.app_update.installing)
     };
     let field = |state: &Entity<InputState>, label: &'static str, error: Option<&'static str>, masked: bool| {
         let input = text_input(state, cx).aria_label(label).font_family(theme.mono_font_family.clone()).text_xs();

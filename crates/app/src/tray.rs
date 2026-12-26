@@ -238,7 +238,7 @@ fn perform(action: Action, model: Entity<Model>, cx: &mut App) {
             };
             crate::show_page(model, page, cx)
         }
-        Action::ShowUpdate => crate::show_update(model, cx),
+        Action::ShowUpdate => crate::view::update_window::open(&model, cx),
         Action::Quit => crate::request_quit(model, cx),
     }
 }
