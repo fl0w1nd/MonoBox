@@ -1,6 +1,7 @@
 use app_state::ErrorKind;
 use app_state::columns::Columns;
 use app_state::core::SessionId;
+use app_state::dashboard;
 use app_state::helper::CoreAction;
 use app_state::installer;
 use app_state::profiles::{Appearance, Applied, MenuBarRate, Overrides, TrayGroups};
@@ -78,6 +79,12 @@ impl Model {
 
     pub fn set_columns(&mut self, columns: Columns, cx: &mut Context<Self>) {
         self.update_settings(|s| s.columns = columns, cx);
+    }
+
+    pub fn assign_group_slot(&mut self, slot: usize, tag: &str, cx: &mut Context<Self>) {
+        let mut slots = self.settings.group_slots.clone();
+        dashboard::assign_slot(&mut slots, slot, tag, &self.runtime.groups);
+        self.update_settings(|s| s.group_slots = slots, cx);
     }
 
     pub fn set_menu_bar_rate(&mut self, rate: MenuBarRate, cx: &mut Context<Self>) {

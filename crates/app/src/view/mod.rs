@@ -22,6 +22,8 @@ mod dns;
 mod dns_record;
 mod drawer;
 mod failure;
+mod flap;
+mod groups_card;
 mod launch;
 #[cfg(windows)]
 pub(crate) mod fonts;
@@ -280,7 +282,6 @@ pub struct MainView {
     about: about::About,
     preview: Entity<PreviewView>,
     profile_preview: Entity<PreviewView>,
-    groups_scroll: ScrollHandle,
     pub(crate) provider: Option<SharedString>,
     pub(crate) lan_address: Option<SharedString>,
     dragged_columns: Option<Columns>,
@@ -363,8 +364,6 @@ impl MainView {
         });
         sidebar::install(&model, window, cx);
         apply_appearance(model.read(cx).settings.appearance, window, cx);
-        #[cfg(not(windows))]
-        window.defer(cx, clear_window_background);
         cx.observe_window_appearance(window, |this, window, cx| {
             let appearance = this.model.read(cx).settings.appearance;
             sync_theme(appearance, window, cx);
@@ -391,7 +390,7 @@ impl MainView {
         Self {
             message_toast: None, settings_toast: None,
             model, page: Page::Overview, top_by: TopBy::Host, connections, dns, logs, proxies, tools, tailscale, network_inputs, network_section: network::Section::Basic, about, preview, profile_preview,
-            groups_scroll: ScrollHandle::new(), provider: None, lan_address: None, dragged_columns: None,
+            provider: None, lan_address: None, dragged_columns: None,
             page_scroll: std::array::from_fn(|_| ScrollHandle::new()),
             blank_focus: cx.focus_handle(), page_focus: cx.focus_handle(), nav_focus: Default::default(), nav_scroll: ScrollHandle::new(), activity: activity::Activity::Live, dns_feed: None, profile_rows: Default::default(),
             drawer: drawer::Drawer::install(window, cx),
@@ -536,16 +535,6 @@ fn apply_appearance(appearance: Appearance, window: &mut Window, cx: &mut gpui_k
     sync_theme(appearance, window, cx);
 }
 
-#[cfg(not(windows))]
-fn clear_window_background(window: &mut Window, cx: &mut gpui_kit::App) {
-    if let Some(root) = window.root::<gpui_kit::base::Root>().flatten() {
-        root.update(cx, |root, cx| {
-            root.style().background = Some(gpui_kit::transparent_black().into());
-            cx.notify();
-        });
-    }
-}
-
 fn sync_theme(appearance: Appearance, window: &mut Window, cx: &mut gpui_kit::App) {
     let mode = forced_appearance(appearance).unwrap_or_else(|| window.appearance());
     Theme::change(mode, Some(window), cx);
@@ -578,12 +567,12 @@ fn style_theme(theme: &mut Theme) {
     (theme.success, theme.warning, theme.danger) = (success, warning, danger);
     let hex = |value: u32| -> Hsla { gpui_kit::rgb(value).into() };
     if dark {
-        (theme.background, theme.popover, theme.foreground, theme.muted_foreground) = (hex(0x252629), hex(0x2b2c30), hex(0xedeef0), hex(0x9da1a6));
+        (theme.background, theme.popover, theme.foreground, theme.muted_foreground) = if cfg!(windows) { (hex(0x252629), hex(0x2b2c30), hex(0xedeef0), hex(0x9da1a6)) } else { (hex(0x23252b), hex(0x2a2c33), hex(0xeceef3), hex(0x9a9fab)) };
         (theme.border, theme.list_hover) = (white.opacity(0.08), white.opacity(0.045));
         theme.selection = hex(0x326cba);
         (theme.scrollbar_thumb, theme.scrollbar_thumb_hover) = (hex(0x828ea1), hex(0xa7b3c7));
     } else {
-        (theme.background, theme.popover, theme.foreground, theme.muted_foreground) = (white, white, hex(0x1d1f23), hex(0x65686e));
+        (theme.background, theme.popover, theme.foreground, theme.muted_foreground) = (white, white, hex(if cfg!(windows) { 0x1d1f23 } else { 0x1b1e26 }), hex(if cfg!(windows) { 0x65686e } else { 0x646a77 }));
         (theme.border, theme.list_hover) = (hex(0xe4e5e8), hex(0xf4f5f6));
     }
     theme.sheet.margin_top = px(if cfg!(windows) { TITLE_BAR_HEIGHT } else { 0. });
@@ -851,7 +840,7 @@ impl Render for MainView {
         if self.page == Page::Overview {
             let m = self.model.read(cx);
             if m.can_check_services() && m.launch_stage().is_none() {
-                let targets: Vec<_> = service_status::shown(m, space)
+                let targets: Vec<_> = m.settings.services.enabled()
                     .into_iter().filter(|&service| m.needs_service_check(service)).collect();
                 if !targets.is_empty() {
                     let model = self.model.clone();
@@ -876,7 +865,7 @@ impl Render for MainView {
         let page = self.page;
         let content = match page {
             Page::Overview => {
-                let ui = dashboard::Ui { space, top_by: self.top_by, groups_scroll: &self.groups_scroll, provider: self.provider.as_ref(), lan_address: self.lan_address.as_ref(), activity: self.activity, columns: self.dragged_columns.as_ref().unwrap_or(&m.settings.columns), dns_log: self.dns_feed.as_ref().map(|feed| &feed.log) };
+                let ui = dashboard::Ui { space, top_by: self.top_by, provider: self.provider.as_ref(), lan_address: self.lan_address.as_ref(), activity: self.activity, columns: self.dragged_columns.as_ref().unwrap_or(&m.settings.columns), dns_log: self.dns_feed.as_ref().map(|feed| &feed.log) };
                 let content = overview::overview(&self.model, m, ui, &self.preview, theme, window, cx);
                 if m.connected() && !m.runtime.sampled {
                     v_flex().id("content").h_full().min_h_0().pb(px(PAGE_PADDING)).child(content).into_any_element()
@@ -929,7 +918,7 @@ impl Render for MainView {
             .when(cfg!(windows), |el| el.pt(px(TITLE_BAR_HEIGHT)))
             .when(cfg!(windows), |el| el.bg(widgets::sidebar_background(theme)))
             .text_color(theme.foreground)
-            .child(self.docked_sidebar(m, theme, height, solid, sidebar::covers(float), cx))
+            .child(self.docked_sidebar(m, theme, height, sidebar::covers(float), cx))
             .child(
                 v_flex()
                     .relative()

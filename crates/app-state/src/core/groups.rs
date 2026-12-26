@@ -68,6 +68,16 @@ pub fn resolved_delay(snapshot: &Snapshot, tag: &str) -> Option<u32> {
     }
 }
 
+pub fn route<'a>(groups: &'a [Group], group: &'a Group) -> Vec<&'a str> {
+    let mut route = vec![group.tag.as_str()];
+    let mut current = Some(group);
+    while let Some(group) = current.filter(|group| !group.selected.is_empty() && !route.contains(&group.selected.as_str())) {
+        route.push(&group.selected);
+        current = groups.iter().find(|other| other.tag == group.selected);
+    }
+    route
+}
+
 pub fn group_delay(snapshot: &Snapshot, group: &Group) -> Option<u32> {
     resolved_delay(snapshot, &group.tag)
 }
@@ -244,6 +254,16 @@ mod tests {
             ],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_route_follows_nested_groups_to_the_exit_and_ends_on_a_loop() {
+        let group = |tag: &str, selected: &str| Group { tag: tag.into(), kind: "selector".into(), selectable: true, selected: selected.into(), items: Vec::new() };
+        let nested = [group("a", "b"), group("b", "node"), group("empty", ""), group("x", "y"), group("y", "x")];
+        assert_eq!(route(&nested, &nested[0]), ["a", "b", "node"]);
+        assert_eq!(route(&nested, &nested[1]), ["b", "node"]);
+        assert_eq!(route(&nested, &nested[2]), ["empty"]);
+        assert_eq!(route(&nested, &nested[3]), ["x", "y"]);
     }
 
     #[test]

@@ -76,6 +76,7 @@ app_icons! {
     Filter => "filter",
     Sort => "sort",
     Lock => "lock",
+    ListBullets => "list-bullets",
     ListChecks => "list-checks",
     ArrowUp => "arrow-up",
     ArrowDown => "arrow-down",

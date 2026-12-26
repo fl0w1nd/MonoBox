@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::core::groups::GroupOrder;
-use crate::core::{Grade, Item};
+use crate::core::{Grade, Group, Item};
 use crate::format;
 use crate::paths::InterfaceAddress;
 
@@ -15,10 +15,14 @@ pub const CARD_HEADER: f32 = 24.0;
 pub const CARD_GAP: f32 = 8.0;
 pub const WIDE_HEIGHT: f32 = LEAD + MIDDLE + FACTS + 2.0 * GAP;
 
+pub const GROUP_SLOTS: usize = 3;
+
+pub type GroupSlots = [Option<String>; GROUP_SLOTS];
+
 const LEAD: f32 = 232.0;
 const MIDDLE: f32 = 204.0;
 const FACTS: f32 = 160.0;
-const LIST_ROW: f32 = 34.0;
+const LAMP_ROW: f32 = 600.0;
 
 type Line = (f32, &'static [(Card, usize)]);
 
@@ -30,8 +34,8 @@ const WIDE_LINES: &[Line] = &[
 const NARROW_LINES: &[Line] = &[
     (LEAD, &[(Card::Top, 1), (Card::Activity, 1)]),
     (MIDDLE, &[(Card::Groups, 1), (Card::Traffic, 1)]),
-    (FACTS, &[(Card::Profile, 1), (Card::Services, 1)]),
-    (FACTS, &[(Card::Lan, 1), (Card::Memory, 1)]),
+    (MIDDLE, &[(Card::Services, 1), (Card::Memory, 1)]),
+    (FACTS, &[(Card::Profile, 1), (Card::Lan, 1)]),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,21 +88,35 @@ pub fn rows(shown: Shown, width: f32, height: f32) -> Vec<Row> {
     rows
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ServiceGrid {
-    pub columns: usize,
-    pub count: usize,
+pub fn lamp_columns(count: usize, width: f32) -> usize {
+    if width >= LAMP_ROW {
+        return count.clamp(1, 6);
+    }
+    match count {
+        0 | 1 => 1,
+        2 | 4 => 2,
+        3 | 5 | 6 | 9 => 3,
+        _ => 4,
+    }
 }
 
-pub fn service_grid(shown: Shown, width: f32, height: f32) -> ServiceGrid {
-    let rows = rows(shown, width, height);
-    let height = rows.iter().find(|row| row.cards.iter().any(|&(card, _)| card == Card::Services)).map_or(0.0, |row| row.height);
-    let columns = if width >= WIDE { 1 } else { 2 };
-    ServiceGrid { columns, count: columns * list_rows(height).0 }
+pub fn slot_groups<'a>(groups: &'a [Group], chosen: &GroupSlots) -> [Option<&'a Group>; GROUP_SLOTS] {
+    let mut shown = chosen.each_ref().map(|tag| groups.iter().find(|group| Some(&group.tag) == tag.as_ref()));
+    for slot in 0..GROUP_SLOTS {
+        if shown[slot].is_none() {
+            let free = |group: &&Group| !shown.iter().flatten().any(|other| other.tag == group.tag);
+            shown[slot] = groups.get(slot).filter(free).or_else(|| groups.iter().find(free));
+        }
+    }
+    shown
 }
 
-pub fn list_rows(card_height: f32) -> (usize, f32) {
-    fit(card_height - 2.0 * CARD_PAD - CARD_HEADER - CARD_GAP, LIST_ROW)
+pub fn assign_slot(chosen: &mut GroupSlots, slot: usize, tag: &str, groups: &[Group]) {
+    let shown = slot_groups(groups, chosen).map(|group| group.map(|group| group.tag.clone()));
+    if let Some(other) = shown.iter().position(|shown| shown.as_deref() == Some(tag)) {
+        chosen[other] = shown[slot].clone();
+    }
+    chosen[slot] = Some(tag.to_owned());
 }
 
 pub fn fit(space: f32, row: f32) -> (usize, f32) {
@@ -233,7 +251,7 @@ mod tests {
     #[test]
     fn a_narrow_dashboard_pairs_every_card() {
         let rows = rows(ALL, WIDE - 1.0, 0.0);
-        assert_eq!(rows.iter().map(cards).collect::<Vec<_>>(), [vec![Top, Activity], vec![Groups, Traffic], vec![Profile, Services], vec![Lan, Memory]]);
+        assert_eq!(rows.iter().map(cards).collect::<Vec<_>>(), [vec![Top, Activity], vec![Groups, Traffic], vec![Services, Memory], vec![Profile, Lan]]);
     }
 
     #[test]
@@ -249,13 +267,13 @@ mod tests {
     }
 
     #[test]
-    fn a_taller_window_grows_the_first_two_rows_only() {
-        for width in [668.0, 1068.0] {
+    fn a_taller_window_leaves_the_fact_rows_as_they_are() {
+        for (width, facts) in [(668.0, 3), (1068.0, 2)] {
             let least = rows(ALL, width, 0.0);
             let tall = rows(ALL, width, total(&least) + 300.0);
             assert!((total(&tall) - total(&least) - 300.0).abs() <= 2.0, "{width}");
             assert!(tall[0].height > least[0].height && tall[1].height > least[1].height, "{width}");
-            assert_eq!(tall[2..], least[2..], "{width}");
+            assert_eq!(tall[facts..], least[facts..], "{width}");
         }
     }
 
@@ -270,16 +288,19 @@ mod tests {
     fn a_row_without_cards_takes_no_space() {
         let shown = super::Shown { traffic: false, groups: false, profile: true, lan: true };
         let rows = rows(shown, WIDE - 1.0, 1000.0);
-        assert_eq!(rows.iter().map(cards).collect::<Vec<_>>(), [vec![Top, Activity], vec![Profile, Services], vec![Lan, Memory]]);
+        assert_eq!(rows.iter().map(cards).collect::<Vec<_>>(), [vec![Top, Activity], vec![Services, Memory], vec![Profile, Lan]]);
         assert!((total(&rows) - 1000.0).abs() <= 1.0);
     }
 
     #[test]
-    fn the_service_card_lists_as_many_services_as_fit() {
-        assert_eq!(service_grid(ALL, 1068.0, WIDE_HEIGHT), ServiceGrid { columns: 1, count: 4 });
-        assert_eq!(service_grid(ALL, 1068.0, WIDE_HEIGHT + 200.0), ServiceGrid { columns: 1, count: 6 });
-        assert_eq!(service_grid(ALL, WIDE - 1.0, 0.0), ServiceGrid { columns: 2, count: 4 });
-        assert_eq!(service_grid(ALL, WIDE - 1.0, 4000.0), ServiceGrid { columns: 2, count: 4 });
+    fn a_lamp_panel_fills_at_most_three_lines_of_a_card() {
+        for count in 1..=11_usize {
+            let columns = lamp_columns(count, 350.0);
+            assert!(count.next_multiple_of(columns) - count <= 2, "{count}");
+            assert!(count.div_ceil(columns) <= 3, "{count}");
+        }
+        assert_eq!(lamp_columns(11, 1068.0), 6);
+        assert_eq!(lamp_columns(3, 1068.0), 3);
     }
 
     #[test]
@@ -291,6 +312,37 @@ mod tests {
         assert_eq!(shown_lan_address(&addresses, Some("10.211.55.2")), Some(&addresses[2]));
         assert_eq!(shown_lan_address(&addresses, Some("192.168.1.99")), Some(&addresses[0]));
         assert_eq!(shown_lan_address(&[], Some("10.211.55.2")), None);
+    }
+
+    fn groups(tags: &str) -> Vec<Group> {
+        tags.chars().map(|tag| Group { tag: tag.into(), kind: "selector".into(), selectable: true, selected: String::new(), items: Vec::new() }).collect()
+    }
+
+    fn slots(tags: &str, chosen: &GroupSlots) -> String {
+        slot_groups(&groups(tags), chosen).map(|group| group.map_or("-", |group| &group.tag).to_owned()).concat()
+    }
+
+    #[test]
+    fn slots_without_a_choice_show_the_first_groups() {
+        assert_eq!(slots("", &GroupSlots::default()), "---");
+        assert_eq!(slots("ab", &GroupSlots::default()), "ab-");
+        assert_eq!(slots("abcde", &GroupSlots::default()), "abc");
+        assert_eq!(slots("abcde", &[None, Some("gone".into()), Some("a".into())]), "bca");
+    }
+
+    #[test]
+    fn a_slot_changes_alone_and_trades_places_with_a_group_already_shown() {
+        let mut chosen = GroupSlots::default();
+        let mut assign = |slot, tag: &str| {
+            assign_slot(&mut chosen, slot, tag, &groups("abcde"));
+            slots("abcde", &chosen)
+        };
+        assert_eq!(assign(1, "e"), "aec");
+        assert_eq!(assign(0, "c"), "cea");
+        assert_eq!(assign(0, "c"), "cea");
+        assert_eq!(assign(2, "e"), "cae");
+        assert_eq!(assign(2, "b"), "cab");
+        assert_eq!(slots("bx", &chosen), "x-b");
     }
 
     #[test]

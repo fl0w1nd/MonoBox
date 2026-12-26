@@ -202,7 +202,7 @@ impl Snapshot {
 pub struct Metrics {
     pub session: Option<SessionId>,
     pub traffic: Option<Traffic>,
-    pub history: VecDeque<Rate>,
+    pub history: VecDeque<Sample>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, ToSchema)]
@@ -222,9 +222,11 @@ pub struct Traffic {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Rate {
+pub struct Sample {
     pub up: u64,
     pub down: u64,
+    pub core_memory: u64,
+    pub app_memory: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1025,12 +1027,13 @@ async fn traffic(mut client: core_client::Client, shared: &Shared) -> Result<(),
             connections: status.connections_in.max(0) as u32,
             memory: status.memory,
         };
+        let app_memory = crate::process::resident_memory_bytes();
         shared.metrics.send_modify(|m| {
             m.traffic = Some(traffic);
             if m.history.len() == HISTORY {
                 m.history.pop_front();
             }
-            m.history.push_back(Rate { up: traffic.up, down: traffic.down });
+            m.history.push_back(Sample { up: traffic.up, down: traffic.down, core_memory: traffic.memory, app_memory });
         });
         shared.snapshot.send_if_modified(|s| !std::mem::replace(&mut s.sampled, true));
     }

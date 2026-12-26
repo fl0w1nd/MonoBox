@@ -139,8 +139,7 @@ fn selection_fill(theme: &Theme) -> Hsla {
     match (cfg!(windows), theme.is_dark()) {
         (true, true) => gpui_kit::white().opacity(0.075),
         (true, false) => gpui_kit::black().opacity(0.05),
-        (false, true) => gpui_kit::white().opacity(0.10),
-        (false, false) => gpui_kit::black().opacity(0.075),
+        (false, _) => widgets::selection_wash(theme),
     }
 }
 
@@ -166,7 +165,7 @@ impl RenderOnce for NavMark {
 pub(super) fn fold_button(theme: &Theme, solid: bool, window: &Window, cx: &App) -> impl IntoElement + use<> {
     let (hover, press) = (hover_fill(theme), press_fill(theme));
     let fill = ((Sidebar::width(cx) - RAIL) / (OPEN - RAIL)).clamp(0., 1.);
-    let (left, top, width, height) = if cfg!(windows) { (8., 2., 32., TITLE_BAR_HEIGHT - 4.) } else { (if solid { 12. } else { 84. }, 11., 32., 28.) };
+    let (left, top, width, height) = if cfg!(windows) { (8., 2., 32., TITLE_BAR_HEIGHT - 4.) } else { ((Sidebar::width(cx) - INSET - 32.).max(if solid { 12. } else { 84. }), 11., 32., 28.) };
     let Sidebar { peek, tight, .. } = cx.global::<Sidebar>();
     let name = if Sidebar::docked(cx) || *peek && *tight { "收起侧栏" } else { "展开侧栏" };
     let layer = |icon: AppIcon| div().absolute().inset_0().flex().items_center().justify_center().child(Icon::new(icon).size(px(ICON)));
@@ -266,7 +265,7 @@ impl MainView {
         window.focus(&self.nav_focus.handles(all.len(), at, cx)[at], cx);
     }
 
-    pub(super) fn docked_sidebar(&self, m: &Model, theme: &Theme, height: Pixels, solid: bool, covered: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn docked_sidebar(&self, m: &Model, theme: &Theme, height: Pixels, covered: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
         let width = Sidebar::width(cx);
         let peeks = !cfg!(windows) && !Sidebar::docked(cx);
         div()
@@ -289,7 +288,7 @@ impl MainView {
                                 .top_0()
                                 .bottom_0()
                                 .map(|el| if cfg!(windows) { el.left_0().w(px(width)) } else { el.right_0().w(px(OPEN)) })
-                                .when(!cfg!(windows), |el| el.bg(if solid { widgets::sidebar_background(theme) } else { widgets::sidebar_tint(theme) }))
+                                .when(!cfg!(windows), |el| el.bg(widgets::sidebar_background(theme)).border_r_1().border_color(widgets::hairline(theme)))
                                 .child(self.nav_pane("dock", if cfg!(windows) { width } else { OPEN }, TOP, true, m, theme, height, cx)),
                         ),
                 )
@@ -306,8 +305,8 @@ impl MainView {
         let ground: Hsla = match (cfg!(windows), dark) {
             (true, false) => gpui_kit::rgb(0xf3f4f5).into(),
             (true, true) => gpui_kit::rgb(0x202124).into(),
-            (false, false) => gpui_kit::rgb(0xf6f6f8).into(),
-            (false, true) => gpui_kit::rgb(0x26272a).into(),
+            (false, false) => gpui_kit::rgb(0xf4f5f8).into(),
+            (false, true) => gpui_kit::rgb(0x25272d).into(),
         };
         let black = gpui_kit::black();
         let shadow = vec![

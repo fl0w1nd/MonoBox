@@ -163,6 +163,7 @@ pub struct Settings {
     pub taildrop_menu: bool,
     pub sidebar_collapsed: bool,
     pub columns: crate::columns::Columns,
+    pub group_slots: crate::dashboard::GroupSlots,
     pub auto_check_updates: bool,
     pub auto_download_updates: bool,
     pub update_channel: Channel,
@@ -188,6 +189,7 @@ impl Default for Settings {
             taildrop_menu: true,
             sidebar_collapsed: false,
             columns: Default::default(),
+            group_slots: Default::default(),
             auto_check_updates: true,
             auto_download_updates: true,
             update_channel: Channel::default(),
@@ -1287,7 +1289,7 @@ mod tests {
         overrides.tun.strict_route = Some(false);
         let mut columns = crate::columns::Columns::default();
         columns.resize(crate::columns::Table::Ranking, &[0, 1, 2], 456.0, 0, 100.0);
-        let settings = Settings { selected_profile_id: Some(ProfileId::random()), overrides, system_proxy: true, tun: true, auto_run: true, appearance: Appearance::Dark, menu_bar_rate: MenuBarRate::Split, tray_groups: TrayGroups::Inline, taildrop_menu: false, sidebar_collapsed: true, columns,
+        let settings = Settings { selected_profile_id: Some(ProfileId::random()), overrides, system_proxy: true, tun: true, auto_run: true, appearance: Appearance::Dark, menu_bar_rate: MenuBarRate::Split, tray_groups: TrayGroups::Inline, taildrop_menu: false, sidebar_collapsed: true, columns, group_slots: [None, Some("流媒体".into()), None],
             auto_check_updates: false,
             auto_download_updates: false,
             update_channel: Channel::Beta,
@@ -1566,6 +1568,7 @@ mod tests {
   "columns": {
     "ranking": [400, 100, 500]
   },
+  "group_slots": [null, "流媒体", null],
   "auto_check_updates": false,
   "auto_download_updates": false,
   "update_channel": "beta",

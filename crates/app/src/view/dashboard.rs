@@ -4,18 +4,19 @@ use std::time::Duration;
 use app_state::columns::{Columns, Table};
 use app_state::core::connections::TopBy;
 use app_state::core::dns::QueryLog;
-use app_state::core::{Group, Rate, SessionId, Traffic};
+use app_state::core::{HISTORY, Sample, Traffic};
 use app_state::dashboard::{self, CARD_GAP, CARD_HEADER, CARD_PAD, Card, GAP, Shown, WIDE_HEIGHT};
 use app_state::{format, process};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::Spring;
 use gpui_kit::base::motion::spring;
+use gpui_kit::component::chart::BarChart;
 use gpui_kit::component::dialog::DialogEntrance;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, Context, Div, ElementId, Entity, Font, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, ScrollHandle, SharedString, Size, Stateful,
-    StatefulInteractiveElement, Styled, TextRun, Window, div, px, relative,
+    AnyElement, App, Context, Corners, Div, ElementId, Entity, Font, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, SharedString, Size, Stateful,
+    StatefulInteractiveElement, Styled, TextRun, Window, div, linear_color_stop, linear_gradient, px, relative,
 };
 use helper_api::proto::Overrides;
 
@@ -23,12 +24,11 @@ use super::activity::{self, Activity};
 use super::application_icon::ApplicationIcon;
 use super::columns::{self, Layout};
 use super::picker::{Picker, PickerItem};
-use super::press::PressButton;
 use super::widgets::{
     ALERT_HEIGHT, CHIP_RADIUS, CONTROL_RADIUS, Pressable, Segmented, TactileSwitch, accent_color, blend, card, centered_top, control_hover, copy, copy_icon, down_color, fair_color,
-    flagged, hairline, icon_ink, layer, middle_text, node_background, quiet_button, tabular, traffic_chart, up_color,
+    icon_ink, layer, middle_text, node_background, tabular, traffic_chart, up_color,
 };
-use super::{MainView, controls, profile_card, service_status};
+use super::{MainView, controls, groups_card, profile_card, service_status};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -43,12 +43,14 @@ const COPY_BUTTON: f32 = 26.;
 const COPY_GAP: f32 = 4.;
 const CARET: f32 = 17.;
 const LINK_NODE: f32 = 28.;
+const TRAFFIC_FIGURES: f32 = 104.;
+const MEMORY_BARS: [usize; 3] = [120, 60, 40];
+const MEMORY_BAND: f32 = 5.5;
 const TOP_BY: [(TopBy, &str); 3] = [(TopBy::Host, "域名"), (TopBy::Outbound, "出站"), (TopBy::Application, "应用")];
 
 pub struct Ui<'a> {
     pub space: Size<f32>,
     pub top_by: TopBy,
-    pub groups_scroll: &'a ScrollHandle,
     pub provider: Option<&'a SharedString>,
     pub lan_address: Option<&'a SharedString>,
     pub activity: Activity,
@@ -134,10 +136,6 @@ fn cards_height(m: &Model, space: Size<f32>) -> f32 {
     space.height - controls::bar_height(m, space.width) - GAP
 }
 
-pub(super) fn service_grid(m: &Model, space: Size<f32>) -> dashboard::ServiceGrid {
-    dashboard::service_grid(shown(m), space.width, cards_height(m, space))
-}
-
 pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window: &Window, cx: &Context<MainView>) -> AnyElement {
     let ruler = Ruler { window, font: window.text_style().font() };
     let (traffic, history) = m.current_metrics().map_or((None, VecDeque::new()), |s| (s.traffic, s.history.clone()));
@@ -147,12 +145,12 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window
         Some(match which {
             Card::Traffic => traffic_card(traffic?, &history, theme),
             Card::Activity => activity::card(m, ui.activity, ui.columns, ui.dns_log, width, height, theme, cx),
-            Card::Groups => groups_card(model, m.runtime.session, &m.runtime.groups, height, ui.groups_scroll, theme, cx),
+            Card::Groups => groups_card::card(model, m, width, theme, window, cx)?,
             Card::Top => top_card(m, ui.top_by, ui.columns, width, height, theme, cx),
-            Card::Services => service_status::card(model, m, ui.space, theme, cx),
+            Card::Services => service_status::card(model, m, width, theme, cx),
             Card::Profile => profile_card::card(model, m, m.card_profile()?, ui.provider, width, &ruler, theme, cx),
             Card::Lan => lan_card(model, m, m.running_overrides()?, ui.lan_address, width, &ruler, theme, cx),
-            Card::Memory => memory_card(traffic.map(|t| t.memory), process::resident_memory_bytes(), theme),
+            Card::Memory => memory_card(&history, width, theme),
         })
     };
     v_flex()
@@ -169,33 +167,40 @@ pub fn dashboard(model: &Entity<Model>, m: &Model, ui: Ui, theme: &Theme, window
         .into_any_element()
 }
 
-fn traffic_card(traffic: Traffic, history: &VecDeque<Rate>, theme: &Theme) -> Stateful<Div> {
-    let stat = |label: &'static str, color: Hsla, rate: u64, total: u64| {
-        v_flex()
+fn traffic_card(traffic: Traffic, history: &VecDeque<Sample>, theme: &Theme) -> Stateful<Div> {
+    let direction = |name: &'static str, icon: AppIcon, color: Hsla, rate: u64, total: u64, values: Vec<u64>| {
+        let peak = values.iter().copied().max().unwrap_or(0);
+        h_flex()
             .flex_1()
-            .min_w_0()
+            .min_h_0()
+            .items_stretch()
+            .gap(px(12.))
             .child(
-                h_flex()
-                    .gap(px(6.))
-                    .child(div().flex_shrink_0().w(px(10.)).h(px(3.)).rounded_full().bg(color))
-                    .child(note(label, theme).flex_shrink_0())
+                v_flex()
+                    .flex_shrink_0()
+                    .w(px(TRAFFIC_FIGURES))
+                    .child(h_flex().gap(px(4.)).child(glyph(icon, 12., color)).child(note(name, theme)))
+                    .child(number(&format::rate(rate), 22., theme))
                     .child(note(format!("累计 {}", format::bytes(total)), theme)),
             )
-            .child(number(&format::rate(rate), 24., theme))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(note(format!("峰值 {}", format::rate(peak)), theme).flex_shrink_0().text_size(px(11.)).text_right())
+                    .child(div().flex_1().min_h_0().child(traffic_chart(name, &values, color, theme))),
+            )
     };
-    let peak = history.iter().map(|r| r.down.max(r.up)).max().unwrap_or(0);
     panel("traffic", "流量", theme)
+        .child(h_flex().h(px(CARD_HEADER)).flex_shrink_0().justify_between().child(section("流量", theme)).child(note("2 分钟", theme)))
         .child(
-            h_flex()
-                .h(px(CARD_HEADER))
-                .flex_shrink_0()
-                .gap(px(12.))
-                .justify_between()
-                .child(section("流量", theme).flex_shrink_0())
-                .child(note(format!("2 分钟峰值 {}", format::rate(peak)), theme)),
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .gap(px(10.))
+                .child(direction("下载", AppIcon::ArrowDown, down_color(), traffic.down, traffic.down_total, history.iter().map(|r| r.down).collect()))
+                .child(direction("上传", AppIcon::ArrowUp, up_color(theme), traffic.up, traffic.up_total, history.iter().map(|r| r.up).collect())),
         )
-        .child(h_flex().flex_shrink_0().gap(px(12.)).child(stat("下载", down_color(), traffic.down, traffic.down_total)).child(stat("上传", up_color(theme), traffic.up, traffic.up_total)))
-        .child(div().flex_1().min_h_0().child(traffic_chart(history, theme)))
 }
 
 pub(super) fn feed_rows(card_height: f32) -> (usize, f32) {
@@ -210,7 +215,7 @@ pub(super) fn feed_head(id: &'static str, layout: &Layout, titles: [Div; 3], the
     layout.resizable(columns::head(id, FEED_HEAD, FEED_PAD, FEED_COLUMN_GAP, theme).children(titles), theme, cx)
 }
 
-pub(super) fn feed_row(id: impl Into<ElementId>, index: usize, height: f32, theme: &Theme) -> Stateful<Div> {
+pub(super) fn feed_row(id: impl Into<ElementId>, height: f32) -> Stateful<Div> {
     h_flex()
         .id(id)
         .flex_shrink_0()
@@ -219,53 +224,10 @@ pub(super) fn feed_row(id: impl Into<ElementId>, index: usize, height: f32, them
         .px(px(FEED_PAD))
         .text_size(px(13.))
         .font_features(tabular())
-        .when(index > 0, |el| el.border_t_1().border_color(hairline(theme)))
 }
 
 pub(super) fn feed(id: &'static str, label: &'static str) -> Stateful<Div> {
     v_flex().id(id).role(Role::List).aria_label(label).flex_1().min_h_0().mx(px(-8.)).overflow_hidden().px(px(8.))
-}
-
-fn open_groups(model: &Entity<Model>, session: Option<SessionId>, cx: &Context<MainView>) -> PressButton {
-    let model = model.clone();
-    quiet_button("open-proxies", cx)
-        .accessibility_label("打开策略组")
-        .xsmall()
-        .mr(px(-4.))
-        .icon(Icon::new(AppIcon::CaretRight))
-        .on_click(move |_, window, cx| super::proxies::open_drawer(model.clone(), session, None, window, cx))
-}
-
-fn list_row(id: impl Into<ElementId>, height: f32, last: bool, theme: &Theme) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .flex_shrink_0()
-        .h(px(height))
-        .gap(px(12.))
-        .when(!last, |el| el.border_b_1().border_color(hairline(theme)))
-}
-
-fn groups_card(model: &Entity<Model>, session: Option<SessionId>, groups: &[Group], height: f32, scroll: &ScrollHandle, theme: &Theme, cx: &Context<MainView>) -> Stateful<Div> {
-    let (_, row) = dashboard::list_rows(height);
-    let own = scroll.clone();
-    let rows = groups.iter().enumerate().map(|(i, group)| {
-        let (model, tag) = (model.clone(), group.tag.clone());
-        let hover = control_hover(theme);
-        list_row(("overview-group", i), row, i + 1 == groups.len(), theme)
-            .test_support()
-            .role(Role::Button)
-            .aria_label(SharedString::from(format!("{} {}", group.tag, group.selected)))
-            .pressable_row(theme)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .on_click(move |_, window, cx| super::proxies::open_drawer(model.clone(), session, Some(tag.clone()), window, cx))
-            .child(div().flex_1().min_w_0().child(flagged(&group.tag, 14.).text_size(px(13.))))
-            .child(div().min_w_0().max_w(relative(0.6)).child(flagged(&group.selected, 14.).text_size(px(13.)).text_color(theme.muted_foreground)))
-            .child(glyph(AppIcon::CaretRight, 12., theme.muted_foreground))
-    });
-    panel("groups-card", "策略组", theme)
-        .child(h_flex().h(px(CARD_HEADER)).flex_shrink_0().justify_between().child(section("策略组", theme)).child(open_groups(model, session, cx)))
-        .child(v_flex().id("overview-groups").role(Role::List).aria_label("策略组列表").flex_1().min_h_0().track_scroll(scroll).overflow_y_scroll().on_scroll(move |_, _, cx| if own.max_offset().y > px(0.) { cx.stop_propagation() }).children(rows))
 }
 
 fn top_card(m: &Model, top_by: TopBy, columns: &Columns, width: f32, height: f32, theme: &Theme, cx: &Context<MainView>) -> Stateful<Div> {
@@ -278,12 +240,25 @@ fn top_card(m: &Model, top_by: TopBy, columns: &Columns, width: f32, height: f32
     };
     let max = rows.first().map_or(1, |u| u.total().max(1));
     let empty = rows.is_empty().then(|| if top_by == TopBy::Application { "暂无应用信息" } else { "暂无连接" });
-    let track = node_background(theme);
+    let reach = FEED_PAD + layout.width(0);
+    let (faint, strong) = if theme.is_dark() { (0.16, 0.4) } else { (0.07, 0.2) };
+    let bar = |total: u64| {
+        div()
+            .absolute()
+            .left_0()
+            .top(px(2.))
+            .bottom(px(2.))
+            .w(px((reach * (total as f64 / max as f64) as f32).max(3.)))
+            .rounded(px(CHIP_RADIUS))
+            .bg(linear_gradient(90., linear_color_stop(accent_color().opacity(faint), 0.), linear_color_stop(accent_color().opacity(strong), 1.)))
+    };
     let ranked = rows.into_iter().enumerate().map(|(i, u)| {
         let total = u.total();
-        feed_row(("top", i), i, row, theme)
+        feed_row(("top", i), row)
+            .relative()
             .role(Role::ListItem)
             .aria_label(SharedString::from(u.name.clone()))
+            .when(total > 0, |el| el.child(bar(total)))
             .child(
                 layout.cell(0).child(
                     h_flex()
@@ -293,15 +268,7 @@ fn top_card(m: &Model, top_by: TopBy, columns: &Columns, width: f32, height: f32
                 ),
             )
             .child(layout.cell(1).text_right().text_color(theme.muted_foreground).child(u.connections.to_string()))
-            .child(
-                layout
-                    .cell(2)
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(div().flex_1().min_w_0().h(px(4.)).rounded_full().bg(track).child(div().h_full().rounded_full().w(relative(total as f32 / max as f32)).bg(accent_color())))
-                    .child(div().flex_shrink_0().w(px(60.)).text_right().child(format::bytes(total))),
-            )
+            .child(layout.cell(2).text_right().child(format::bytes(total)))
     });
     panel("top", "流量排行", theme)
         .gap(px(FEED_GAP))
@@ -480,21 +447,130 @@ fn lan_card(model: &Entity<Model>, m: &Model, running: &Overrides, picked: Optio
         )
 }
 
-fn memory_card(core: Option<u64>, app: Option<u64>, theme: &Theme) -> Stateful<Div> {
-    let total = (app.is_some() || core.is_some()).then(|| app.unwrap_or(0) + core.unwrap_or(0));
-    let core_ink = accent_color().opacity(if theme.is_dark() { 0.45 } else { 0.35 });
-    let legend = |color: Hsla, label: &'static str, bytes: Option<u64>| {
-        h_flex()
-            .flex_shrink_0()
-            .gap(px(5.))
-            .child(div().flex_shrink_0().size(px(7.)).rounded_full().bg(color))
-            .child(note(label, theme))
-            .child(div().text_size(px(12.)).line_height(px(16.)).font_features(tabular()).child(bytes.map_or_else(|| "—".to_owned(), format::bytes)))
-    };
+#[derive(Clone, Copy)]
+struct MemoryBar {
+    ago: usize,
+    core: Option<u64>,
+    app: Option<u64>,
+}
+
+impl MemoryBar {
+    fn total(&self) -> u64 {
+        self.core.unwrap_or(0) + self.app.unwrap_or(0)
+    }
+}
+
+fn memory_samples(history: &VecDeque<Sample>) -> Vec<MemoryBar> {
+    if history.is_empty() {
+        return vec![MemoryBar { ago: 0, core: None, app: process::resident_memory_bytes() }];
+    }
+    history.iter().rev().enumerate().map(|(ago, s)| MemoryBar { ago, core: Some(s.core_memory), app: s.app_memory }).collect()
+}
+
+fn memory_bars(samples: &[MemoryBar], count: usize) -> Vec<MemoryBar> {
+    let per_bar = HISTORY / count;
+    let mut newest = samples.chunks(per_bar).filter_map(|chunk| chunk.iter().copied().max_by_key(MemoryBar::total));
+    let mut bars: Vec<MemoryBar> = (0..count).map(|i| newest.next().unwrap_or(MemoryBar { ago: i * per_bar, core: None, app: None })).collect();
+    bars.reverse();
+    bars
+}
+
+fn memory_legend(color: Hsla, label: &'static str, bytes: Option<u64>, theme: &Theme) -> Div {
+    h_flex()
+        .flex_shrink_0()
+        .gap(px(5.))
+        .child(div().flex_shrink_0().size(px(7.)).rounded(px(2.)).bg(color))
+        .child(note(label, theme))
+        .child(div().text_size(px(12.)).line_height(px(16.)).font_features(tabular()).child(bytes.map_or_else(|| "—".to_owned(), format::bytes)))
+}
+
+fn memory_chart(bars: Vec<MemoryBar>, app_ink: Hsla, core_ink: Hsla, blank: Hsla) -> impl IntoElement {
+    let peak = bars.iter().map(MemoryBar::total).max().unwrap_or(0).max(1) as f64;
+    BarChart::new(bars)
+        .id("memory-bars")
+        .appear(false)
+        .label_axis(false)
+        .grid(false)
+        .band(|bar| SharedString::from(bar.ago.to_string()))
+        .value(move |bar| bar.total() as f64 / peak)
+        .min_length(3.)
+        .padding_inner(0.35)
+        .padding_outer(0.)
+        .corner_radii(Corners::all(px(1.5)))
+        .fill(move |bar, _, _, _| {
+            let total = bar.total();
+            if total == 0 {
+                return blank.into();
+            }
+            let recent = 1. - 0.7 * bar.ago as f32 / HISTORY as f32;
+            let split = (bar.core.unwrap_or(0) as f64 / total as f64) as f32;
+            linear_gradient(180., linear_color_stop(core_ink.opacity(recent), split), linear_color_stop(app_ink.opacity(recent), split + 0.001))
+        })
+        .tooltip_content(move |bar, _, cx| {
+            let theme = cx.theme();
+            v_flex()
+                .gap(px(4.))
+                .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(if bar.ago == 0 { "现在".to_owned() } else { format!("{} 秒前", bar.ago) }))
+                .child(memory_legend(app_ink, "应用", bar.app, theme))
+                .child(memory_legend(core_ink, "核心", bar.core, theme))
+        })
+}
+
+fn memory_card(history: &VecDeque<Sample>, width: f32, theme: &Theme) -> Stateful<Div> {
+    let samples = memory_samples(history);
+    let now = samples[0];
+    let app_ink = accent_color();
+    let core_ink = app_ink.opacity(if theme.is_dark() { 0.45 } else { 0.35 });
+    let count = MEMORY_BARS.into_iter().find(|&count| (width - 2. * CARD_PAD) / count as f32 >= MEMORY_BAND).unwrap_or(40);
     panel("memory", "内存", theme)
-        .child(h_flex().h(px(CARD_HEADER)).flex_shrink_0().child(section("内存", theme)))
-        .child(div().flex_1())
-        .child(number(&total.map_or_else(|| "—".to_owned(), format::bytes), 22., theme))
-        .child(div().flex_shrink_0().h(px(6.)).rounded_full().bg(node_background(theme)).child(shares([(app, accent_color()), (core, core_ink)].into_iter().filter_map(|(bytes, color)| Some((bytes? as f32, color))).collect())))
-        .child(h_flex().flex_shrink_0().h(px(16.)).gap(px(14.)).child(legend(accent_color(), "应用", app)).child(legend(core_ink, "核心", core)))
+        .child(
+            h_flex()
+                .h(px(CARD_HEADER))
+                .flex_shrink_0()
+                .justify_between()
+                .child(h_flex().gap(px(8.)).child(section("内存", theme)).child(note("2 分钟", theme)))
+                .child(number(&format::bytes(now.total()), 22., theme)),
+        )
+        .child(div().flex_1().min_h_0().child(memory_chart(memory_bars(&samples, count), app_ink, core_ink, node_background(theme))))
+        .child(h_flex().flex_shrink_0().h(px(16.)).gap(px(14.)).child(memory_legend(app_ink, "应用", now.app, theme)).child(memory_legend(core_ink, "核心", now.core, theme)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn history(samples: impl IntoIterator<Item = u64>) -> VecDeque<Sample> {
+        samples.into_iter().map(|core_memory| Sample { core_memory, app_memory: Some(100), ..Default::default() }).collect()
+    }
+
+    fn cores(samples: impl IntoIterator<Item = u64>) -> Vec<Option<u64>> {
+        memory_bars(&memory_samples(&history(samples)), 40).into_iter().map(|bar| bar.core).collect()
+    }
+
+    #[test]
+    fn memory_bars_end_with_the_newest_samples_and_keep_each_peak() {
+        let bars = cores([1, 9, 2, 3, 4]);
+        assert_eq!(bars.len(), 40);
+        assert_eq!(bars[37..], [None, Some(9), Some(4)]);
+        assert_eq!(cores(0..HISTORY as u64)[..2], [Some(2), Some(5)]);
+    }
+
+    #[test]
+    fn memory_bars_without_a_core_report_show_this_process() {
+        let bars = memory_bars(&memory_samples(&VecDeque::new()), 40);
+        assert_eq!(bars[39].core, None);
+        assert!(bars[39].app.is_some_and(|bytes| bytes > 0));
+        assert!(bars[..39].iter().all(|bar| bar.total() == 0));
+    }
+
+    #[test]
+    fn memory_bars_have_their_own_age() {
+        for count in MEMORY_BARS {
+            for samples in [0, 1, 7, HISTORY as u64] {
+                let bars = memory_bars(&memory_samples(&history(0..samples)), count);
+                assert_eq!(bars.len(), count);
+                assert!(bars.windows(2).all(|pair| pair[0].ago > pair[1].ago), "{count} {samples}");
+            }
+        }
+    }
 }

@@ -17,7 +17,7 @@ use super::dashboard::section;
 use super::motion::ui_spring;
 use super::picker::{Picker, PickerItem, field};
 use super::widgets::{
-    CONTROL_RADIUS, TabFocus, TactileSwitch, accent_color, blend, card, focus_ring, glide, layer, node_background, secondary_ink, switch_track,
+    CONTROL_RADIUS, TabFocus, TactileSwitch, accent_color, blend, card, focus_ring, glide, selection_wash, layer, node_background, secondary_ink, switch_track,
     tab_key, text_width,
 };
 use crate::assets::AppIcon;
@@ -230,13 +230,26 @@ fn mode_card(model: &Entity<Model>, m: &Model, modes: &Modes, focus: &TabFocus, 
     let selected = modes.list.iter().position(|mode| mode == shown);
     let focus = focus.handles(count, selected.unwrap_or(0), cx);
     let (ring, ink, quiet) = (theme.ring, theme.foreground, theme.muted_foreground);
-    let track = if dark { gpui_kit::black().opacity(0.22) } else { gpui_kit::black().opacity(0.05) };
-    let pill: Hsla = if dark { gpui_kit::rgb(0x4b4e53).into() } else { gpui_kit::white() };
+    let fluent = cfg!(windows);
+    let track = match (fluent, dark) {
+        (true, true) => gpui_kit::black().opacity(0.22),
+        (true, false) => gpui_kit::black().opacity(0.05),
+        (false, _) => gpui_kit::transparent_black(),
+    };
+    let pill: Hsla = match (fluent, dark) {
+        (true, true) => gpui_kit::rgb(0x4b4e53).into(),
+        (true, false) => gpui_kit::white(),
+        (false, _) => selection_wash(theme),
+    };
     let share = 1. / count as f32;
-    let shadow = vec![
-        BoxShadow::new(px(0.), px(0.), gpui_kit::black().opacity(0.05)).spread_radius(px(0.5)),
-        BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.10)).blur_radius(px(3.)),
-    ];
+    let shadow = if fluent {
+        vec![
+            BoxShadow::new(px(0.), px(0.), gpui_kit::black().opacity(0.05)).spread_radius(px(0.5)),
+            BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.10)).blur_radius(px(3.)),
+        ]
+    } else {
+        Vec::new()
+    };
     let buttons = modes.list.iter().enumerate().map(|(i, mode)| {
         let current = Some(i) == selected;
         let (model, value) = (model.clone(), mode.clone());

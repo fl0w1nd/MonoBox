@@ -5,7 +5,7 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Anchor, AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
     div, px,
 };
 
@@ -64,6 +64,14 @@ pub struct Picker {
     trigger: Trigger,
     on_pick: OnPick,
     disabled: bool,
+    whole_labels: bool,
+    style: StyleRefinement,
+}
+
+impl Styled for Picker {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
 }
 
 impl Picker {
@@ -81,6 +89,8 @@ impl Picker {
             trigger: Box::new(trigger),
             on_pick: Rc::new(on_pick),
             disabled: false,
+            whole_labels: false,
+            style: StyleRefinement::default().min_w_0(),
         }
     }
 
@@ -104,6 +114,11 @@ impl Picker {
         self
     }
 
+    pub fn whole_labels(mut self) -> Self {
+        self.whole_labels = true;
+        self
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -112,7 +127,7 @@ impl Picker {
 
 impl RenderOnce for Picker {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Picker { id, items, selected, width, anchor, trigger, on_pick, disabled } = self;
+        let Picker { id, items, selected, width, anchor, trigger, on_pick, disabled, whole_labels, style } = self;
         if disabled {
             return div()
                 .relative()
@@ -123,7 +138,7 @@ impl RenderOnce for Picker {
                 .into_any_element();
         }
         let selected_row = items.iter().position(|item| selected.as_ref() == Some(&item.value)).map(|at| at + items[..=at].iter().filter(|item| item.apart).count());
-        Popover::new(id, anchor, px(6.), trigger, move |Shown { progress, scroll, popover }, _, cx| {
+        let mut popover = Popover::new(id, anchor, px(6.), trigger, move |Shown { progress, scroll, popover }, _, cx| {
             let theme = cx.theme().clone();
             let ring = super::widgets::hairline(&theme);
             let rows = items.iter().cloned().enumerate().flat_map(|(i, item)| {
@@ -148,7 +163,7 @@ impl RenderOnce for Picker {
                             .child(
                                 div()
                                     .text_sm()
-                                    .truncate()
+                                    .map(|el| if whole_labels { el.whitespace_normal() } else { el.truncate() })
                                     .font_weight(if current { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                                     .child(super::widgets::flag_text(&item.label)),
                             )
@@ -199,13 +214,13 @@ impl RenderOnce for Picker {
                 .children(rows);
             super::motion::popped(surface, progress, -1., Some(ring)).into_any_element()
         })
-        .min_w_0()
         .on_open(move |scroll, _| {
             if let Some(row) = selected_row {
                 scroll.scroll_to_item(row);
             }
-        })
-        .into_any_element()
+        });
+        *popover.style() = style;
+        popover.into_any_element()
     }
 }
 

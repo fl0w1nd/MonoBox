@@ -219,8 +219,6 @@ fn open_main_window(model: Entity<Model>, cx: &mut App) -> Task<gpui_kit::Result
     let bounds = Bounds::centered(None, view::window_size(), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        #[cfg(not(windows))]
-        window_background: gpui_kit::WindowBackgroundAppearance::Blurred,
         window_min_size: Some(size(px(920.), px(640.))),
         titlebar: Some(TitlebarOptions {
             title: Some("MonoBox".into()),

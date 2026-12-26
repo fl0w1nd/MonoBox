@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use app_state::format::now_ms;
 use app_state::service_status::{Check, Probes, Service, Status};
 use gpui_kit::{Context, Task};
 use helper_api::proto::CoreState;
@@ -7,10 +8,15 @@ use tokio::runtime::Handle;
 
 use super::Model;
 
+struct Found {
+    check: Check,
+    at: i64,
+}
+
 pub(super) struct ServiceStatus {
     probes: Probes,
     pending: HashMap<Service, Task<()>>,
-    results: HashMap<Service, Check>,
+    results: HashMap<Service, Found>,
 }
 
 impl ServiceStatus {
@@ -38,7 +44,12 @@ impl Model {
     }
 
     pub fn service_check(&self, service: Service) -> Option<&Check> {
-        self.service_status.results.get(&service)
+        self.service_status.results.get(&service).map(|found| &found.check)
+    }
+
+    pub fn services_checked_at(&self) -> Option<i64> {
+        let enabled = self.settings.services.enabled();
+        enabled.iter().filter_map(|service| self.service_status.results.get(service)).map(|found| found.at).min()
     }
 
     pub fn needs_service_check(&self, service: Service) -> bool {
@@ -62,7 +73,7 @@ impl Model {
                 let check = result.await.unwrap_or_else(|_| Check::new(Status::Failed));
                 this.update(cx, |m, cx| {
                     m.service_status.pending.remove(&service);
-                    m.service_status.results.insert(service, check);
+                    m.service_status.results.insert(service, Found { check, at: now_ms() });
                     cx.notify();
                 }).ok();
             });

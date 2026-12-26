@@ -42,9 +42,12 @@ impl Layout {
         self.shown.contains(&column)
     }
 
+    pub(super) fn width(&self, column: usize) -> f32 {
+        self.shown.iter().position(|&shown| shown == column).map_or(0., |at| self.widths[at])
+    }
+
     pub(super) fn cell(&self, column: usize) -> Div {
-        let width = self.shown.iter().position(|&shown| shown == column).map_or(0., |at| self.widths[at]);
-        div().flex_shrink_0().w(px(width)).truncate()
+        div().flex_shrink_0().w(px(self.width(column))).truncate()
     }
 
     fn left(&self, at: usize) -> f32 {

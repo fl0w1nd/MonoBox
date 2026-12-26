@@ -1,10 +1,9 @@
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use app_state::core::{self as core_state, Rate};
+use app_state::core as core_state;
 use app_state::format;
 use gpui_kit::base::motion::spring;
 use gpui_kit::base::{ObservedElement, Switch as BaseSwitch, SwitchThumb, SwitchTrack};
@@ -16,6 +15,7 @@ use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
+    ObjectFit, StyledImage, Corners,
     AnimationExt, AnyElement, AnyView, App, AvailableSpace, Background, Bounds, BoxShadow, ClickEvent, ClipboardItem, Div, Element, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Global, GlobalElementId, Hsla,
     InspectorElementId, InteractiveElement,
     IntoElement, LayoutId, ParentElement, Pixels, Point, RenderOnce, Role, ScrollHandle, ShapedLine, SharedString, SpringAnimation, Stateful,
@@ -34,18 +34,107 @@ pub const TILE_RADIUS: f32 = if FLUENT { 6. } else { 9. };
 pub const CONTROL_RADIUS: f32 = if FLUENT { 4. } else { 7. };
 pub const CHIP_RADIUS: f32 = if FLUENT { 4. } else { 5. };
 
-pub fn sidebar_tint(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::rgb(0x141517).opacity(0.86).into() } else { gpui_kit::rgb(0xe9eaec).opacity(0.80).into() }
+fn pick(theme: &Theme, windows: (u32, u32), mac: (u32, u32)) -> Hsla {
+    let (light, dark) = if FLUENT { windows } else { mac };
+    gpui_kit::rgb(if theme.is_dark() { dark } else { light }).into()
 }
 
-fn card_edge(dark: bool) -> Vec<BoxShadow> {
-    let black = gpui_kit::black();
-    if dark {
-        return vec![BoxShadow::new(px(0.), px(0.), black.opacity(0.35)).spread_radius(px(0.5))];
+pub fn shade(theme: &Theme, strength: f32) -> Hsla {
+    let ink: Hsla = if FLUENT || theme.is_dark() { gpui_kit::black() } else { gpui_kit::rgb(0x1a2540).into() };
+    ink.opacity(strength)
+}
+
+pub fn card_shadow(theme: &Theme) -> Vec<BoxShadow> {
+    let shadow = |y: f32, strength: f32| BoxShadow::new(px(0.), px(y), shade(theme, strength));
+    match (FLUENT, theme.is_dark()) {
+        (true, true) => vec![shadow(0., 0.35).spread_radius(px(0.5))],
+        (true, false) => vec![shadow(1., 0.035).blur_radius(px(2.))],
+        (false, true) => vec![
+            shadow(0., 0.45).spread_radius(px(0.5)),
+            shadow(2., 0.28).blur_radius(px(8.)),
+            BoxShadow::new(px(0.), px(1.), gpui_kit::white().opacity(0.075)).inset(),
+        ],
+        (false, false) => vec![
+            shadow(0., 0.04).spread_radius(px(0.5)),
+            shadow(1., 0.07).blur_radius(px(2.)),
+            shadow(4., 0.05).blur_radius(px(12.)),
+        ],
     }
+}
+
+pub fn marker_color() -> Hsla {
+    gpui_kit::rgb(0xff6a1f).into()
+}
+
+pub const FRAMED_BOARD: bool = FLUENT;
+
+pub fn board(theme: &Theme) -> Div {
+    let board = v_flex().flex_1().min_h_0();
+    if !FRAMED_BOARD {
+        return board;
+    }
+    let dark = theme.is_dark();
+    board.rounded(px(CONTROL_RADIUS)).bg(board_seam(theme)).shadow(vec![
+        BoxShadow::new(px(0.), px(0.), shade(theme, if dark { 0.5 } else { 0.12 })).spread_radius(px(1.)),
+        BoxShadow::new(px(0.), px(1.), shade(theme, if dark { 0.3 } else { 0.08 })).blur_radius(px(3.)).spread_radius(px(1.)),
+    ])
+}
+
+pub fn board_seam(theme: &Theme) -> Hsla {
+    gpui_kit::rgb(match (FRAMED_BOARD, theme.is_dark()) { (true, true) => 0x0e0f10, (true, false) => 0xd6d8db, (false, true) => 0x15161a, (false, false) => 0xc3c8d2 }).into()
+}
+
+pub fn tile_corners([top, right, bottom, left]: [bool; 4]) -> Corners<Pixels> {
+    let round = |outer: bool| px(if outer || !FRAMED_BOARD { CONTROL_RADIUS } else { 0. });
+    Corners { top_left: round(top && left), top_right: round(top && right), bottom_right: round(bottom && right), bottom_left: round(bottom && left) }
+}
+
+type Shades = (u32, u32);
+
+fn board_plate(theme: &Theme, windows: [Shades; 2], mac: [Shades; 2]) -> gpui_kit::Background {
+    let [light, dark] = if FRAMED_BOARD { windows } else { mac };
+    let (top, bottom) = if theme.is_dark() { dark } else { light };
+    linear_gradient(180., linear_color_stop(gpui_kit::rgb(top), 0.), linear_color_stop(gpui_kit::rgb(bottom), 1.))
+}
+
+pub fn number_plate(theme: &Theme) -> gpui_kit::Background {
+    board_plate(theme, [(0xf1f2f3, 0xe7e8ea), (0x222427, 0x1c1e20)], [(0xf0f2f6, 0xe6e9ef), (0x1f2126, 0x191b1f)])
+}
+
+pub fn flap_plate(theme: &Theme) -> [gpui_kit::Background; 2] {
+    let upper = board_plate(theme, [(0xfdfdfd, 0xf3f4f5), (0x303236, 0x292b2e)], [(0xfdfdfe, 0xf5f6f9), (0x33363d, 0x2d3036)]);
+    let lower = board_plate(theme, [(0xf9f9fa, 0xf1f2f3), (0x2c2e32, 0x26282b)], [(0xf6f7fa, 0xedeff4), (0x2b2e34, 0x26282e)]);
+    [upper, lower]
+}
+
+pub fn tile_plate(theme: &Theme) -> gpui_kit::Background {
+    board_plate(theme, [(0xfdfdfd, 0xf3f4f5), (0x303236, 0x292b2e)], [(0xfcfcfe, 0xf3f5f8), (0x31343b, 0x2a2d33)])
+}
+
+pub fn plate_hover(theme: &Theme) -> Hsla {
+    control_hover(theme).opacity(0.6)
+}
+
+pub fn plate_cover(theme: &Theme) -> gpui_kit::Background {
+    let (light, dark) = if FRAMED_BOARD { (0xf1f1f2, 0x2f3135) } else { (0xecedf1, 0x303339) };
+    let solid: Hsla = gpui_kit::rgb(if theme.is_dark() { dark } else { light }).into();
+    linear_gradient(90., linear_color_stop(solid.opacity(0.), 0.), linear_color_stop(solid, 0.45))
+}
+
+pub fn plate_light(theme: &Theme) -> Vec<BoxShadow> {
+    let dark = theme.is_dark();
+    let light = BoxShadow::new(px(0.), px(if FRAMED_BOARD { 1. } else { 0.5 }), gpui_kit::white().opacity(if dark { 0.06 } else { 0.95 })).inset();
+    if FRAMED_BOARD { vec![light] } else { plate_edge(theme).into_iter().chain([light]).collect() }
+}
+
+pub fn plate_edge(theme: &Theme) -> Vec<BoxShadow> {
+    if FRAMED_BOARD {
+        return Vec::new();
+    }
+    let dark = theme.is_dark();
     vec![
-        BoxShadow::new(px(0.), px(0.), black.opacity(if FLUENT { 0. } else { 0.085 })).spread_radius(px(0.5)),
-        BoxShadow::new(px(0.), px(1.), black.opacity(0.035)).blur_radius(px(if FLUENT { 2. } else { 3. })),
+        BoxShadow::new(px(0.), px(0.), shade(theme, if dark { 0.55 } else { 0.13 })).spread_radius(px(0.5)),
+        BoxShadow::new(px(0.), px(1.), shade(theme, if dark { 0.35 } else { 0.10 })).blur_radius(px(2.)),
     ]
 }
 
@@ -344,7 +433,7 @@ impl RenderOnce for Segmented {
             let theme = self.theme.as_deref().unwrap_or_else(|| cx.theme());
             (
                 if theme.is_dark() { 1. } else { 0. },
-                if theme.is_dark() { node_background(theme) } else { gpui_kit::black().opacity(0.055) },
+                if theme.is_dark() { node_background(theme) } else { shade(theme, if FLUENT { 0.055 } else { 0.065 }) },
                 recessed_border(theme),
                 segment_pill(theme),
                 gpui_kit::transparent_black(),
@@ -642,7 +731,7 @@ pub fn down_color() -> Hsla {
 }
 
 pub fn up_color(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::rgb(0xb4b6ba).into() } else { gpui_kit::rgb(0x5b5f66).into() }
+    gpui_kit::rgb(if theme.is_dark() { 0x2fb9ca } else { 0x0c8090 }).into()
 }
 
 pub fn accent_color() -> Hsla {
@@ -651,6 +740,10 @@ pub fn accent_color() -> Hsla {
 
 pub fn accent_ink(theme: &Theme) -> Hsla {
     if theme.is_dark() { gpui_kit::rgb(0x5594ff).into() } else { accent_color() }
+}
+
+pub fn selection_wash(theme: &Theme) -> Hsla {
+    accent_ink(theme).opacity(if theme.is_dark() { 0.20 } else { 0.12 })
 }
 
 pub fn accent_hover() -> Hsla {
@@ -662,19 +755,19 @@ pub fn accent_pressed() -> Hsla {
 }
 
 pub fn window_background(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::rgb(0x1b1c1e).into() } else { gpui_kit::rgb(0xf5f5f6).into() }
+    pick(theme, (0xf5f5f6, 0x1b1c1e), (0xf3f5f9, 0x1a1b20))
 }
 
 pub fn sidebar_background(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::rgb(0x161719).into() } else { gpui_kit::rgb(0xeeeff0).into() }
+    pick(theme, (0xeeeff0, 0x161719), (0xeef0f4, 0x141519))
 }
 
 pub fn node_background(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.055) } else { gpui_kit::rgb(0xf1f2f3).into() }
+    if theme.is_dark() { gpui_kit::white().opacity(0.055) } else { pick(theme, (0xf1f2f3, 0), (0xeff1f5, 0)) }
 }
 
 pub fn inset_background(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.05) } else { gpui_kit::rgb(0xf4f5f6).into() }
+    if theme.is_dark() { gpui_kit::white().opacity(0.05) } else { pick(theme, (0xf4f5f6, 0), (0xf4f5f8, 0)) }
 }
 
 pub fn quiet_ink(theme: &Theme) -> Hsla {
@@ -702,9 +795,13 @@ pub fn flagged(text: &str, side: f32) -> Div {
 }
 
 fn inline_flag(flag: Flag, space_end: Point<Pixels>, side: Pixels, line_height: Pixels, window: &mut Window, cx: &mut App) -> AnyElement {
-    let mut image = img(flag_image(flag, side.into())).size(side).into_any_element();
-    let room = size(AvailableSpace::Definite(side), AvailableSpace::Definite(side));
-    image.prepaint_as_root(space_end + point(-side, (line_height - side) / 2.), room, window, cx);
+    squeezed_flag(flag, space_end + point(-side, (line_height - side) / 2.), side, 1., window, cx)
+}
+
+pub fn squeezed_flag(flag: Flag, origin: Point<Pixels>, side: Pixels, squeeze: f32, window: &mut Window, cx: &mut App) -> AnyElement {
+    let height = side * squeeze;
+    let mut image = img(flag_image(flag, side.into())).object_fit(ObjectFit::Fill).w(side).h(height).into_any_element();
+    image.prepaint_as_root(origin, size(AvailableSpace::Definite(side), AvailableSpace::Definite(height)), window, cx);
     image
 }
 
@@ -742,19 +839,15 @@ pub fn divider(theme: &Theme) -> Hsla {
 }
 
 pub fn hairline(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.07) } else { gpui_kit::black().opacity(0.06) }
+    if theme.is_dark() { gpui_kit::white().opacity(0.07) } else { shade(theme, if FLUENT { 0.06 } else { 0.075 }) }
 }
 
 pub fn secondary_ink(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.foreground.opacity(0.80) } else { gpui_kit::rgb(0x3c3f44).into() }
+    if theme.is_dark() { theme.foreground.opacity(0.80) } else { pick(theme, (0x3c3f44, 0), (0x3d424e, 0)) }
 }
 
 pub fn icon_ink(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.foreground.opacity(0.70) } else { gpui_kit::rgb(0x4b4e54).into() }
-}
-
-pub fn card_shadow(theme: &Theme) -> Vec<BoxShadow> {
-    card_edge(theme.is_dark())
+    if theme.is_dark() { theme.foreground.opacity(0.70) } else { pick(theme, (0x4b4e54, 0), (0x5a606d, 0)) }
 }
 
 pub fn control_border(theme: &Theme) -> Hsla {
@@ -925,16 +1018,34 @@ fn end_after_cut(end: usize, cut: &Range<usize>) -> Option<usize> {
 
 // GPUI's own middle ellipsis sums glyph advances, which leaves out the spacing macOS adds between CJK and Latin text, and the tail is clipped.
 pub struct MiddleText {
-    text: String,
-    flags: Vec<(usize, Flag)>,
+    text: SharedString,
 }
 
 pub fn middle_text(text: impl Into<SharedString>) -> MiddleText {
-    let (text, flags) = space_flags(&text.into());
-    MiddleText { text, flags }
+    MiddleText { text: text.into() }
 }
 
-fn shape_with(text: &str, style: &TextStyle, window: &Window) -> ShapedLine {
+pub struct FittedLine {
+    pub line: ShapedLine,
+    flags: Vec<(usize, Flag)>,
+}
+
+pub fn fit_middle(text: &str, style: &TextStyle, width: Pixels, window: &Window) -> FittedLine {
+    let (text, flags) = space_flags(text);
+    let shape = |text: &str| shape_with(text, style, window);
+    match middle_cut(&text, |text| shape(text).width <= width) {
+        Some(cut) => FittedLine { line: shape(&elide(&text, &cut)), flags: flags.into_iter().filter_map(|(end, flag)| Some((end_after_cut(end, &cut)?, flag))).collect() },
+        None => FittedLine { line: shape(&text), flags },
+    }
+}
+
+impl FittedLine {
+    pub fn flag_spots(&self, side: Pixels) -> impl Iterator<Item = (Pixels, Flag)> {
+        self.flags.iter().map(move |&(end, flag)| (self.line.x_for_index(end) - side, flag))
+    }
+}
+
+pub fn shape_with(text: &str, style: &TextStyle, window: &Window) -> ShapedLine {
     let size = style.font_size.to_pixels(window.rem_size());
     window.text_system().shape_line(SharedString::from(text.to_owned()), size, &[style.to_run(text.len())], None)
 }
@@ -953,7 +1064,7 @@ impl Element for MiddleText {
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, _: &mut App) -> (LayoutId, TextStyle) {
         let style = window.text_style();
-        let width = shape_with(&self.text, &style, window).width.ceil();
+        let width = shape_with(&space_flags(&self.text).0, &style, window).width.ceil();
         let height = window.pixel_snap(style.line_height_in_pixels(window.rem_size()));
         let layout = window.request_measured_layout(Style::default(), move |known, available, _, _| {
             let width = known.width.unwrap_or(match available.width {
@@ -967,15 +1078,10 @@ impl Element for MiddleText {
     }
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, style: &mut TextStyle, window: &mut Window, cx: &mut App) -> (ShapedLine, Vec<AnyElement>) {
-        let cut = middle_cut(&self.text, |text| shape_with(text, style, window).width <= bounds.size.width);
-        let line = match &cut {
-            Some(cut) => shape_with(&elide(&self.text, cut), style, window),
-            None => shape_with(&self.text, style, window),
-        };
+        let fitted = fit_middle(&self.text, style, bounds.size.width, window);
         let side = style.font_size.to_pixels(window.rem_size());
-        let shown = self.flags.iter().filter_map(|&(end, flag)| Some((cut.as_ref().map_or(Some(end), |cut| end_after_cut(end, cut))?, flag)));
-        let images = shown.map(|(end, flag)| inline_flag(flag, bounds.origin + point(line.x_for_index(end), px(0.)), side, bounds.size.height, window, cx)).collect();
-        (line, images)
+        let images = fitted.flag_spots(side).map(|(x, flag)| inline_flag(flag, bounds.origin + point(x + side, px(0.)), side, bounds.size.height, window, cx)).collect();
+        (fitted.line, images)
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut TextStyle, (line, images): &mut (ShapedLine, Vec<AnyElement>), window: &mut Window, cx: &mut App) {
@@ -991,11 +1097,11 @@ pub fn menu_row_hover(theme: &Theme) -> Hsla {
 }
 
 pub fn control_hover(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.foreground.opacity(0.065) } else { gpui_kit::black().opacity(0.055) }
+    if theme.is_dark() { theme.foreground.opacity(0.065) } else { shade(theme, 0.055) }
 }
 
 pub fn control_press(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.foreground.opacity(0.11) } else { gpui_kit::black().opacity(0.09) }
+    if theme.is_dark() { theme.foreground.opacity(0.11) } else { shade(theme, 0.09) }
 }
 
 pub fn row_stripe(theme: &Theme) -> Hsla {
@@ -1183,7 +1289,7 @@ pub fn card(theme: &Theme) -> Div {
         .gap_3()
         .rounded(px(CARD_RADIUS))
         .bg(theme.background)
-        .when(theme.is_dark(), |el| el.border_1().border_color(gpui_kit::white().opacity(0.06)))
+        .when(theme.is_dark() && FLUENT, |el| el.border_1().border_color(gpui_kit::white().opacity(0.06)))
         .when(!theme.is_dark() && FLUENT, |el| el.border_1().border_color(gpui_kit::rgb(0xe5e5e7)))
         .shadow(card_shadow(theme))
 }
@@ -1446,7 +1552,7 @@ struct SwitchLook {
 
 const MAC_SWITCH: SwitchLook = SwitchLook {
     track: (44., 20.), off: (26., 16.), on: (26., 16.), inset: 2., widen: 3., lift: 6.,
-    off_fill: (0xe5e5e7, 0x4a4b4e), off_hover: (0xdededf, 0x535457), off_thumb: (0xffffff, 0xf0f0f1),
+    off_fill: (0xe2e5eb, 0x4a4b4e), off_hover: (0xdadee5, 0x535457), off_thumb: (0xffffff, 0xf0f0f1),
 };
 const MAC_SWITCH_LARGE: SwitchLook = SwitchLook { track: (54., 24.), off: (32., 20.), on: (32., 20.), ..MAC_SWITCH };
 const WINDOWS_SWITCH: SwitchLook = SwitchLook {
@@ -1578,60 +1684,35 @@ pub fn tag(text: impl Into<SharedString>, color: Hsla, theme: &Theme) -> Div {
         .child(text.into())
 }
 
-fn sampled(history: &VecDeque<Rate>, len: usize) -> (Vec<(usize, Rate)>, f32) {
-    let samples: Vec<_> = history.iter().rev().take(len).copied().enumerate().collect();
-    let span = samples.len().saturating_sub(1) as f32 / (len - 1) as f32;
-    (samples.into_iter().rev().collect(), span)
+fn sampled(values: &[u64], len: usize) -> (Vec<(usize, u64)>, f32) {
+    let values = &values[values.len().saturating_sub(len)..];
+    let last = values.len().saturating_sub(1);
+    (values.iter().enumerate().map(|(i, &value)| (last - i, value)).collect(), last as f32 / (len - 1) as f32)
 }
 
-fn fade(color: Hsla) -> gpui_kit::Background {
-    linear_gradient(180., linear_color_stop(color.opacity(0.18), 0.), linear_color_stop(color.opacity(0.), 1.))
-}
-
-pub fn traffic_ceiling(peak: u64) -> u64 {
-    const STEPS: [u64; 15] = [2, 4, 6, 8, 10, 20, 40, 60, 80, 100, 200, 400, 600, 800, 1000];
-    let peak = peak.max(4 * 1024);
-    let mut unit = 1024;
-    loop {
-        if let Some(top) = STEPS.iter().map(|s| s * unit).find(|top| *top >= peak) {
-            return top;
-        }
-        unit *= 1024;
-    }
-}
-
-pub fn traffic_chart(history: &VecDeque<Rate>, theme: &Theme) -> impl IntoElement {
-    let peak = history.iter().map(|r| r.down.max(r.up)).max().unwrap_or(0);
-    let (samples, span) = sampled(history, core_state::HISTORY);
-    let (down, up) = (down_color(), up_color(theme));
+pub fn traffic_chart(name: &'static str, values: &[u64], color: Hsla, theme: &Theme) -> impl IntoElement {
+    let top = values.iter().copied().max().unwrap_or(0).max(1024);
+    let (samples, span) = sampled(values, core_state::HISTORY);
     let chart = AreaChart::new(samples)
-        .id("traffic-chart")
+        .id(name)
         .appear(false)
         .x(|(ago, _)| SharedString::from(ago.to_string()))
         .x_axis(false)
         .grid(false)
-        .y(|(_, r)| r.down as f64)
-        .stroke(down)
-        .fill(linear_gradient(180., linear_color_stop(down.opacity(if theme.is_dark() { 0.42 } else { 0.30 }), 0.), linear_color_stop(down.opacity(0.02), 1.)))
-        .name("下载")
+        .y(|(_, value)| *value as f64)
+        .stroke(color)
+        .fill(linear_gradient(180., linear_color_stop(color.opacity(if theme.is_dark() { 0.45 } else { 0.32 }), 0.), linear_color_stop(color.opacity(0.03), 1.)))
+        .name(name)
         .linear()
-        .y(|(_, r)| r.up as f64)
-        .stroke(up)
-        .fill(fade(up.opacity(0.4)))
-        .name("上传")
-        .linear()
-        .y_domain(0.0, traffic_ceiling(peak) as f64)
+        .y_domain(0.0, top as f64)
         .y_padding(2., 0.)
         .tooltip_title(|(ago, _)| SharedString::from(if *ago == 0 { "现在".into() } else { format!("{ago} 秒前") }))
         .tooltip_value(|_, _, v| SharedString::from(format::rate(v.max(0.0) as u64)));
-    let line = || div().absolute().left_0().right_0().h(px(1.)).bg(hairline(theme));
     h_flex()
-        .relative()
         .size_full()
         .justify_end()
-        .child(line().top_0())
-        .child(line().top(gpui_kit::relative(0.5)))
-        .child(line().bottom_0())
+        .border_b_1()
+        .border_color(hairline(theme))
         .when(span > 0., |el| el.child(div().h_full().w(gpui_kit::relative(span)).child(chart)))
 }
 
@@ -1781,25 +1862,12 @@ mod tests {
     }
 
     #[test]
-    fn traffic_ceilings_are_round() {
-        assert_eq!(traffic_ceiling(0), 4 * 1024);
-        assert_eq!(traffic_ceiling(4 * 1024), 4 * 1024);
-        assert_eq!(traffic_ceiling(4 * 1024 + 1), 6 * 1024);
-        assert_eq!(traffic_ceiling(319 * 1024), 400 * 1024);
-        assert_eq!(traffic_ceiling(1001 * 1024), 2 * 1024 * 1024);
-        assert_eq!(traffic_ceiling(30 * 1024 * 1024), 40 * 1024 * 1024);
-    }
-
-    #[test]
     fn a_chart_covers_only_the_time_that_was_sampled() {
-        let history = |count: u64| (0..count).map(|up| Rate { up, down: 0 }).collect::<VecDeque<_>>();
-        assert_eq!(sampled(&history(0), 5), (Vec::new(), 0.));
-        assert_eq!(sampled(&history(1), 5).1, 0.);
-        let (samples, span) = sampled(&history(3), 5);
-        assert_eq!(samples.iter().map(|(ago, r)| (*ago, r.up)).collect::<Vec<_>>(), [(2, 0), (1, 1), (0, 2)]);
-        assert_eq!(span, 0.5);
-        let (samples, span) = sampled(&history(9), 5);
-        assert_eq!((samples.len(), samples[0].1.up, span), (5, 4, 1.));
+        assert_eq!(sampled(&[], 5), (Vec::new(), 0.));
+        assert_eq!(sampled(&[0], 5).1, 0.);
+        assert_eq!(sampled(&[0, 1, 2], 5), (vec![(2, 0), (1, 1), (0, 2)], 0.5));
+        let (samples, span) = sampled(&[0, 1, 2, 3, 4, 5, 6, 7, 8], 5);
+        assert_eq!((samples.len(), samples[0], span), (5, (4, 4), 1.));
     }
 
     #[test]

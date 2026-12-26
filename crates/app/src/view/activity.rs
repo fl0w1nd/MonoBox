@@ -11,7 +11,7 @@ use gpui_kit::{AnimationExt, Context, Div, Hsla, InteractiveElement, ParentEleme
 
 use super::dashboard::{FEED_GAP, feed, feed_head, feed_layout, feed_row, feed_rows, note, panel};
 use super::motion::enter;
-use super::widgets::{Pressable, Segmented, action_button, bad_ink, control_hover, middle_text, quiet_button};
+use super::widgets::{Pressable, Segmented, action_button, bad_ink, control_hover, hairline, middle_text, quiet_button};
 use super::{MainView, Page};
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -121,7 +121,8 @@ pub(super) fn card(m: &Model, which: Activity, columns: &Columns, log: Option<&Q
         let hover = control_hover(theme);
         let new = now - row.created < 1500;
         let open = row.open.clone();
-        feed_row(row.id.clone(), i, row_height, theme)
+        feed_row(row.id.clone(), row_height)
+            .when(i > 0, |el| el.border_t_1().border_color(hairline(theme)))
             .test_support()
             .role(Role::Button)
             .aria_label(row.label)

@@ -377,6 +377,7 @@ fn refresh_button(model: &Entity<Model>, session: Option<SessionId>, provider: &
         .aria_label("更新订阅源")
         .flex_shrink_0()
         .size(px(SOURCE_ROW))
+        .mr(px(-6.))
         .rounded(px(CONTROL_RADIUS))
         .flex()
         .items_center()

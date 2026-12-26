@@ -28,7 +28,7 @@ const fn fixed(basis: f32, least: f32) -> Track {
 impl Table {
     fn tracks(self) -> &'static [Track] {
         match self {
-            Self::Ranking => const { &[share(52.0, 72.0), share(10.0, 36.0), share(38.0, 72.0)] },
+            Self::Ranking => const { &[share(70.0, 72.0), share(12.0, 36.0), share(18.0, 72.0)] },
             Self::Activity => const { &[share(51.0, 72.0), share(32.0, 48.0), share(17.0, 68.0)] },
             Self::Connections => const { &[share(1.0, 160.0), fixed(184.0, 120.0), fixed(68.0, 68.0), fixed(64.0, 64.0), fixed(64.0, 64.0), fixed(60.0, 60.0)] },
             Self::Dns => const { &[share(3.0, 120.0), fixed(56.0, 56.0), share(2.0, 72.0), fixed(128.0, 72.0), fixed(60.0, 60.0), fixed(112.0, 112.0)] },
