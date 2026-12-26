@@ -101,7 +101,7 @@ impl Model {
 
     pub fn set_launch_at_login(&mut self, on: bool, cx: &mut Context<Self>) {
         if let Err(error) = app_state::launch_at_login::set(on) {
-            self.show_error(if on { "开启登录时启动" } else { "关闭登录时启动" }, error, cx);
+            tracing::warn!(on, %error, "changing launch at login failed");
         }
         self.refresh_launch_at_login(cx);
     }
@@ -361,12 +361,12 @@ impl Model {
 
     pub fn close_connection(&mut self, session: Option<SessionId>, id: &str, cx: &mut Context<Self>) {
         let call = self.core.close_connection(session, id.to_owned());
-        self.report("断开", call, cx);
+        log_failure("closing a connection", call, cx);
     }
 
     pub fn close_all_connections(&mut self, session: Option<SessionId>, cx: &mut Context<Self>) {
         let call = self.core.close_all_connections(session);
-        self.report("全部断开", call, cx);
+        log_failure("closing all connections", call, cx);
     }
 
     pub fn dismiss_leftover_proxy_error(&mut self, cx: &mut Context<Self>) {
@@ -466,6 +466,15 @@ impl Model {
     }
 }
 
+fn log_failure(operation: &'static str, call: impl Future<Output = Result<(), app_state::Error>> + 'static, cx: &Context<Model>) {
+    cx.spawn(async move |_, _| {
+        if let Err(error) = call.await {
+            tracing::warn!(operation, %error, "action failed");
+        }
+    })
+    .detach();
+}
+
 pub(super) fn read_launch_at_login() -> Option<bool> {
     app_state::launch_at_login::enabled().inspect_err(|error| tracing::warn!(%error, "reading launch at login failed")).ok()
 }
@@ -502,7 +511,25 @@ fn put_back(current: bool, before_request: Option<bool>, core: CoreAfterFailure)
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::TestAppContext;
+
     use super::{CoreAction as A, CoreAfterFailure as Core, failed_switches, put_back, switch_action};
+    use crate::view::test_ui::Fixture;
+
+    #[gpui_kit::test]
+    async fn connections_that_cannot_be_closed_show_no_message(cx: &mut TestAppContext) {
+        let fixture = Fixture::new(cx);
+        let settle = |cx: &mut TestAppContext| (0..20).for_each(|_| fixture.poll(cx));
+        fixture.model.update(cx, |m, cx| {
+            m.close_connection(None, "1", cx);
+            m.close_all_connections(None, cx);
+        });
+        settle(cx);
+        assert!(fixture.model.read_with(cx, |m, _| m.message.is_none()));
+        fixture.model.update(cx, |m, cx| m.clear_logs(None, cx));
+        settle(cx);
+        assert!(fixture.model.read_with(cx, |m, _| m.message.is_some()));
+    }
 
     #[test]
     fn the_switches_at_a_failure_are_kept_until_a_failure_with_switches_on() {
