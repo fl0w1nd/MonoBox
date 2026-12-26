@@ -26,7 +26,7 @@ use super::picker::{Picker, PickerItem};
 use super::press::PressButton;
 use super::widgets::{
     ALERT_HEIGHT, CHIP_RADIUS, CONTROL_RADIUS, Pressable, Segmented, TactileSwitch, accent_color, blend, card, centered_top, control_hover, copy, copy_icon, down_color, fair_color,
-    flagged, hairline, icon_ink, layer, middle_text, node_background, quiet_button, row_stripe, tabular, traffic_chart, up_color,
+    flagged, hairline, icon_ink, layer, middle_text, node_background, quiet_button, tabular, traffic_chart, up_color,
 };
 use super::{MainView, controls, profile_card, service_status};
 use crate::assets::AppIcon;
@@ -217,10 +217,9 @@ pub(super) fn feed_row(id: impl Into<ElementId>, index: usize, height: f32, them
         .h(px(height))
         .gap(px(FEED_COLUMN_GAP))
         .px(px(FEED_PAD))
-        .rounded(px(CONTROL_RADIUS))
         .text_size(px(13.))
         .font_features(tabular())
-        .when(!index.is_multiple_of(2), |el| el.bg(row_stripe(theme)))
+        .when(index > 0, |el| el.border_t_1().border_color(hairline(theme)))
 }
 
 pub(super) fn feed(id: &'static str, label: &'static str) -> Stateful<Div> {
@@ -467,7 +466,7 @@ fn lan_card(model: &Entity<Model>, m: &Model, running: &Overrides, picked: Optio
     });
     panel("lan-card", "局域网代理", theme)
         .child(h_flex().h(px(CARD_HEADER)).flex_shrink_0().justify_between().child(section("局域网代理", theme)).child(toggle))
-        .child(div().flex_1())
+        .child(h_flex().flex_1().min_h_0().child(LanLink(allow && shown.is_some())))
         .child(
             v_flex()
                 .id("dashboard-lan-address")
@@ -475,9 +474,9 @@ fn lan_card(model: &Entity<Model>, m: &Model, running: &Overrides, picked: Optio
                 .aria_label(place.clone())
                 .aria_value(spoken)
                 .flex_shrink_0()
-                .gap(px(4.))
+                .gap(px(6.))
                 .child(h_flex().gap(px(COPY_GAP)).child(value).children(copy_button))
-                .child(h_flex().justify_between().gap(px(CARD_GAP)).child(note(place, theme)).child(LanLink(allow && shown.is_some()))),
+                .child(note(place, theme)),
         )
 }
 
@@ -493,7 +492,6 @@ fn memory_card(core: Option<u64>, app: Option<u64>, theme: &Theme) -> Stateful<D
             .child(div().text_size(px(12.)).line_height(px(16.)).font_features(tabular()).child(bytes.map_or_else(|| "—".to_owned(), format::bytes)))
     };
     panel("memory", "内存", theme)
-        .gap(px(6.))
         .child(h_flex().h(px(CARD_HEADER)).flex_shrink_0().child(section("内存", theme)))
         .child(div().flex_1())
         .child(number(&total.map_or_else(|| "—".to_owned(), format::bytes), 22., theme))

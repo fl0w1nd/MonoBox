@@ -1041,10 +1041,6 @@ pub fn menu_trigger(id: impl Into<ElementId>, name: &'static str, icon: impl Int
 
 pub const CONTROL_HEIGHT: f32 = 30.;
 
-pub fn running_color() -> Hsla {
-    gpui_kit::rgb(0x28c840).into()
-}
-
 pub fn good_color() -> Hsla {
     gpui_kit::rgb(0x10b981).into()
 }

@@ -301,7 +301,7 @@ pub(super) fn card(
     card.children(row).child(div().flex_1()).children(facts(subscription, &nodes, inner, now, ruler, theme))
 }
 
-fn facts(sub: Option<&SubscriptionInfo>, nodes: &[&Item], inner: f32, now: i64, ruler: &Ruler, theme: &Theme) -> [Div; 3] {
+fn facts(sub: Option<&SubscriptionInfo>, nodes: &[&Item], inner: f32, now: i64, ruler: &Ruler, theme: &Theme) -> Vec<Div> {
     let count = format!("{} 个节点", nodes.len());
     let expiry = sub.and_then(|sub| {
         let at = sub.expire_time_ms?;
@@ -318,21 +318,24 @@ fn facts(sub: Option<&SubscriptionInfo>, nodes: &[&Item], inner: f32, now: i64, 
         let alone = counts.len() == 1;
         let entries = counts.iter().zip(shades).map(|((name, n), color)| entry(name.clone(), (!alone).then(|| n.to_string()), color, theme));
         let legend = foot().justify_start().children(entries);
-        return [headline(&count, expiry), track(theme).child(shares(counts.iter().zip(shades).map(|((_, n), color)| (*n as f32, color)).collect())), legend];
+        if nodes.is_empty() {
+            return vec![headline(&count, expiry), foot()];
+        }
+        return vec![headline(&count, expiry), track(theme).child(shares(counts.iter().zip(shades).map(|((_, n), color)| (*n as f32, color)).collect())), legend];
     };
     if let Some(fraction) = sub.fraction() {
         let standing = sub.traffic_standing();
         let left = note(format!("剩余 {}", format::bytes(sub.quota_bytes.saturating_sub(sub.used()))), theme).when_some(standing_ink(standing, theme), |el, ink| el.text_color(ink));
         let bar = track(theme).child(div().h_full().rounded_full().w(relative(fraction)).bg(standing_tone(standing).unwrap_or(accent_color())));
         let foot = foot().child(expiry.unwrap_or_else(|| note(format!("已用 {:.1}%", fraction * 100.), theme))).child(note(count, theme).flex_shrink_0());
-        return [headline(&format::quota(sub.used(), sub.quota_bytes), Some(left)), bar, foot];
+        return vec![headline(&format::quota(sub.used(), sub.quota_bytes), Some(left)), bar, foot];
     }
     let (down, up) = (down_color(), up_color(theme));
     let directions = h_flex()
         .gap(px(LEGEND_GAP))
         .child(entry("下载".into(), Some(format::bytes(sub.download)), down, theme))
         .child(entry("上传".into(), Some(format::bytes(sub.upload)), up, theme));
-    [
+    vec![
         headline(&format!("{} / 不限", format::bytes(sub.used())), expiry),
         track(theme).child(shares(vec![(sub.download as f32, down), (sub.upload as f32, up)])),
         foot().child(directions).child(note(count, theme).flex_shrink_0()),

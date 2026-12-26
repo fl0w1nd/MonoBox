@@ -237,7 +237,7 @@ pub(super) fn nav_colors(theme: &Theme) -> (Hsla, Hsla) {
 fn core_badge(connection: &Connection, theme: &Theme) -> (&'static str, Hsla, Option<Page>) {
     let (text, health) = app_state::helper::status_line(connection);
     let color = match health {
-        Health::Running => widgets::running_color(),
+        Health::Running => widgets::good_color(),
         Health::Failed => theme.danger,
         Health::Idle if theme.is_dark() => theme.muted_foreground.opacity(0.5),
         Health::Idle => gpui_kit::rgb(0xb0b2b8).into(),
