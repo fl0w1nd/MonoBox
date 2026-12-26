@@ -2,7 +2,6 @@ use app_state::core::tools::{Accuracy, Nat, NetworkQuality, QUALITY_CONFIG_URL, 
 use app_state::core::{Item, SessionId};
 use app_state::{Error, format};
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::TestSupportExt as _;
@@ -23,7 +22,7 @@ use super::widgets::{
     Recessed, Segmented, TILE_RADIUS, TactileSwitch, action_button, card,
     control_hover, control_press, copy_button, delay_ink, down_color,
     failure, good_color, grade_color, hairline, icon_well, inset_background, metric, middle_text, node_background,
-    primary_button, quiet_ink, secondary_ink, tabular, tag,
+    primary_button, quiet_ink, secondary_ink, spinner, tabular, tag,
     text_input, up_color,
 };
 use crate::assets::AppIcon;
@@ -504,7 +503,7 @@ fn waiting_bar(text: &'static str, theme: &Theme) -> Div {
         .justify_center()
         .text_sm()
         .text_color(theme.muted_foreground)
-        .child(Spinner::new().color(theme.muted_foreground).with_size(px(13.)))
+        .child(spinner().color(theme.muted_foreground).with_size(px(13.)))
         .child(text)
 }
 
@@ -536,7 +535,7 @@ fn quality_hero_tile(
     measuring: bool,
     theme: &Theme,
 ) -> Div {
-    let aside = if measuring { Some(Spinner::new().color(theme.muted_foreground).with_size(px(11.)).into_any_element()) } else { speed_accuracy };
+    let aside = if measuring { Some(spinner().color(theme.muted_foreground).with_size(px(11.)).into_any_element()) } else { speed_accuracy };
     let surface = if theme.is_dark() { node_background(theme) } else { inset_background(theme) };
     v_flex()
         .min_w_0()
@@ -652,7 +651,7 @@ fn stun_results(test: Option<&Stun>, theme: &Theme, cx: &App) -> Div {
     }
     let nat_value = |nat: Option<Nat>, pending: bool| -> AnyElement {
         if pending {
-            Spinner::new().color(theme.muted_foreground).with_size(px(12.)).into_any_element()
+            spinner().color(theme.muted_foreground).with_size(px(12.)).into_any_element()
         } else if let Some(nat) = nat {
             let color = nat.grade().map_or(theme.muted_foreground, grade_color);
             tag(nat.text(), color, theme).into_any_element()

@@ -8,6 +8,7 @@ use gpui_kit::base::motion::spring;
 use gpui_kit::base::{ObservedElement, Switch as BaseSwitch, SwitchThumb, SwitchTrack};
 use gpui_kit::component::dialog::{AlertDialog, Cancel, Confirm, DialogFooter};
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariant, ButtonVariants};
@@ -240,6 +241,10 @@ fn filled_button(id: ElementId, fill: Fill, ink: Hsla, cx: &App) -> Button {
     control_button(id)
         .custom(ButtonCustomVariant::new(cx).foreground(ink).hover(fill.hover).active(fill.press))
         .bg(fill.rest)
+}
+
+pub fn spinner() -> Spinner {
+    Spinner::new().ease(|turn| turn)
 }
 
 pub fn action_button(id: impl Into<ElementId>, cx: &App) -> PressButton {

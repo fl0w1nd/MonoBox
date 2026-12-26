@@ -3,14 +3,13 @@ use app_state::helper::Connection;
 use app_state::profiles::Profile;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Sizable, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::widgets::{Pressable, accent_ink, badge, big_button, card, copy_button, focus_ring, value_field};
+use super::widgets::{Pressable, accent_ink, badge, big_button, card, copy_button, focus_ring, spinner, value_field};
 use super::controls::{self, Controls};
 use super::look::LOOK;
 use super::dashboard;
@@ -35,7 +34,7 @@ pub fn overview(
     let controls = controls::visible(m).then(|| Controls { model: model.clone(), running, width: ui.space.width });
     let page = v_flex().flex_1().min_h_0().gap(px(app_state::dashboard::GAP)).children(controls);
     if matches!(m.connection, Connection::Connecting) {
-        return page.items_center().justify_center().child(Spinner::new().color(theme.muted_foreground).with_size(px(20.))).into_any_element();
+        return page.items_center().justify_center().child(spinner().color(theme.muted_foreground).with_size(px(20.))).into_any_element();
     }
     if !m.connected() {
         return page.child(onboarding(model, m, theme)).into_any_element();

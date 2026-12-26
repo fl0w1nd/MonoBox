@@ -6,7 +6,6 @@ use std::rc::Rc;
 use app_state::core::groups::{self, ALL_GROUPS_TEST, DelayReadout, GroupOrder};
 use app_state::core::{Group, Item, SessionId, Snapshot};
 use app_state::format;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::TestSupportExt as _;
@@ -22,7 +21,7 @@ use super::menu::MenuItem;
 use super::look::LOOK;
 use super::widgets::{
     CARD_RADIUS, CONTROL_HEIGHT, Fill, CONTROL_RADIUS, TILE_RADIUS, choice_tile, master_background, master_row, Pressable, Segmented, TabFocus, button_fill, card, control_hover, control_press, delay_color, delay_ink, flag_text, flagged, flagged_width, layer,
-    focus_ring, hairline, icon_ink, inset_background, accent_color, accent_ink, quiet_button, secondary_ink, tab_key, tabular, toolbar_search,
+    focus_ring, hairline, icon_ink, inset_background, accent_color, accent_ink, quiet_button, secondary_ink, spinner, tab_key, tabular, toolbar_search,
     middle_text, text_width, tooltip, untested_color,
 };
 use crate::assets::AppIcon;
@@ -102,7 +101,7 @@ pub(super) fn test_button(
         Fill { rest: gpui_kit::transparent_black(), hover: control_hover(theme), press: control_press(theme) }
     };
     let icon = if busy {
-        Spinner::new().color(accent_color()).with_size(px(13.)).into_any_element()
+        spinner().color(accent_color()).with_size(px(13.)).into_any_element()
     } else {
         div().text_color(accent_ink(theme)).child(Icon::new(AppIcon::Lightning).size(px(13.))).into_any_element()
     };

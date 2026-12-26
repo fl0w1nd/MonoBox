@@ -4,12 +4,11 @@ use std::rc::Rc;
 use app_state::Error;
 use gpui_kit::component::diff::{Diff, DiffChangeIndicator, DiffFile, DiffHunkSeparator, DiffState};
 use gpui_kit::component::dialog::DialogEntrance;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::{App, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Task, Window, div, px};
 
 use super::press::PressButton;
-use super::widgets::{DIALOG_CHROME, TILE_RADIUS, action_button, centered_top, flag_text, frame_border, measure, quiet_button};
+use super::widgets::{DIALOG_CHROME, TILE_RADIUS, action_button, centered_top, flag_text, frame_border, measure, quiet_button, spinner};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -89,7 +88,7 @@ impl Render for RuntimeConfig {
         let frame = div().h(self.height).rounded(px(TILE_RADIUS)).border_1().border_color(frame_border(&theme)).overflow_hidden();
         let (content, facts) = match &self.body {
             Body::Loading => (
-                frame.flex().items_center().justify_center().child(Spinner::new().color(theme.muted_foreground).with_size(px(16.))),
+                frame.flex().items_center().justify_center().child(spinner().color(theme.muted_foreground).with_size(px(16.))),
                 None,
             ),
             Body::Ready { diff, facts } => (

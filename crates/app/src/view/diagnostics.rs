@@ -4,7 +4,6 @@ use app_state::diagnostics::{Check, Details, Diagnosis, Outcome, Row, Section};
 use app_state::{format, installer, paths};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogEntrance;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::TestSupportExt as _;
@@ -18,7 +17,7 @@ use super::Followed;
 use super::drawer;
 use super::motion::{Caret, Fold};
 use super::tools::{RUN_BUTTON_WIDTH, group};
-use super::widgets::{ALERT_HEIGHT, CONTROL_RADIUS, action_button, centered_top, copy, copy_button, copy_icon, dot, flag_text, grade_color, grade_ink, hairline, node_background, primary_button, quiet_ink, tabular, text_width, tooltip, untested_color};
+use super::widgets::{ALERT_HEIGHT, CONTROL_RADIUS, action_button, centered_top, copy, copy_button, copy_icon, dot, flag_text, grade_color, grade_ink, hairline, node_background, primary_button, quiet_ink, spinner, tabular, text_width, tooltip, untested_color};
 use super::widgets::{Pressable as _, RaisedButton as _};
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -213,7 +212,7 @@ impl DiagnosticsView {
                     .text_size(px(11.))
                     .line_height(px(17.))
                     .whitespace_nowrap()
-                    .child(if ready { section.text.clone().into_any_element() } else { Spinner::new().color(theme.muted_foreground).with_size(px(13.)).into_any_element() });
+                    .child(if ready { section.text.clone().into_any_element() } else { spinner().color(theme.muted_foreground).with_size(px(13.)).into_any_element() });
         v_flex().child(header).child(Fold::new(SharedString::from(format!("diagnostics-fold-{file}")), open, text))
     }
 }
@@ -309,7 +308,7 @@ fn check_figure(check: Check, diagnosis: &Diagnosis, size: f32, theme: &Theme) -
     let outcome = diagnosis.checks.get(check);
     figure(check.title().into(), check != Check::ALL[0], size, theme, |value| {
         if diagnosis.checks.current == Some(check) {
-            return value.child(Spinner::new().color(theme.muted_foreground).with_size(px(13.)));
+            return value.child(spinner().color(theme.muted_foreground).with_size(px(13.)));
         }
         let grade = outcome.and_then(|outcome| check.grade(outcome));
         let measured = outcome.is_some_and(|outcome| outcome.delay().is_some());

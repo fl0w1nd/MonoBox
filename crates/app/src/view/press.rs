@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use super::look::LOOK;
 use super::menu::{Items, Menu};
-use super::widgets::ObservedDiv;
+use super::widgets::{ObservedDiv, spinner};
 
 const WASH_REACH: f32 = 400.;
 
@@ -243,6 +243,9 @@ impl RenderOnce for PressButton {
                     button.child(div().min_w_0().whitespace_nowrap().text_ellipsis().text_size(px(size)).child(label))
                 }
             };
+        }
+        if idle[0] {
+            button = button.icon(spinner());
         }
         if let Some(off) = LOOK.disabled.as_ref().filter(|_| filled && idle[1]) {
             button = button.bg(off.of(cx.theme()));

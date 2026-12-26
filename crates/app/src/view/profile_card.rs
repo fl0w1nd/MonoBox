@@ -4,7 +4,6 @@ use app_state::format;
 use app_state::profiles::{FileMetadata, Profile};
 use app_state::subscription::{Standing, SubscriptionInfo};
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Sizable, Theme, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -19,7 +18,7 @@ use super::details::{self, Details, LogSource};
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
     CHIP_RADIUS, CONTROL_RADIUS, ObservedDiv, Pressable, TabStrip, TabStyle, accent_color, accent_ink, bad_color, bad_ink, control_hover, control_press, down_color, fair_color, fair_ink,
-    icon_ink, middle_text, node_background, quiet_button, secondary_ink, tooltip, up_color,
+    icon_ink, middle_text, node_background, quiet_button, secondary_ink, spinner, tooltip, up_color,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -385,7 +384,7 @@ fn refresh_button(model: &Entity<Model>, session: Option<SessionId>, provider: &
         .justify_center()
         .text_color(icon_ink(theme));
     if provider.updating {
-        return el.child(Spinner::new().color(accent_color()).with_size(px(13.)));
+        return el.child(spinner().color(accent_color()).with_size(px(13.)));
     }
     let (model, tag) = (model.clone(), provider.tag.clone());
     el.pressable(theme)

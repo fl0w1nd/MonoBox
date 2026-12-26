@@ -7,7 +7,6 @@ use app_state::core::tailscale::{Download, Endpoint, Inbox, InboxFile, Incoming,
 use app_state::{format, paths};
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::dialog::DialogEntrance;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
@@ -23,7 +22,7 @@ use super::picker::{self, Picker, PickerItem};
 use super::widgets::{
     ALERT_HEIGHT, CARD_RADIUS, DIALOG_CHROME, accent_well, icon_ink, master_background, master_row, secondary_ink, middle_text, Pressable, TILE_RADIUS, TabFocus, TactileSwitch, action_button, compact_button,
     bad_color, card, alert_buttons, centered_top, control_press, copy, copy_button, copy_icon, count_badge, danger_button, failure, focus_ring, good_color, grade_color, hairline, latency_bars, LatencyBar,
-    halo_dot, measure, node_background, primary_button, quiet_button, Recessed, accent_color, accent_ink, tabular, tag, tint, tooltip,
+    halo_dot, measure, node_background, primary_button, quiet_button, Recessed, accent_color, accent_ink, spinner, tabular, tag, tint, tooltip,
     untested_color,
 };
 use crate::assets::AppIcon;
@@ -765,7 +764,7 @@ pub(super) fn note(text: impl Into<SharedString>, busy: bool, theme: &Theme) -> 
         .recessed(theme)
         .text_size(px(12.5))
         .text_color(theme.muted_foreground)
-        .when(busy, |el| el.child(Spinner::new().color(theme.muted_foreground).with_size(px(12.))))
+        .when(busy, |el| el.child(spinner().color(theme.muted_foreground).with_size(px(12.))))
         .child(text.into())
 }
 
@@ -1018,7 +1017,7 @@ impl TailscaleView {
         .join(" · ");
         let downloading = self.downloads.get(&file.name).map(|t| t.live.get().fraction().unwrap_or(0.));
         let actions: Vec<AnyElement> = if downloading.is_some() {
-            vec![Spinner::new().color(theme.muted_foreground).with_size(px(13.)).into_any_element()]
+            vec![spinner().color(theme.muted_foreground).with_size(px(13.)).into_any_element()]
         } else {
             let (model, session, tag, delete) = (self.model.clone(), self.session, tag.to_owned(), file.name.clone());
             let (save, open) = (file.name.clone(), file.name.clone());
