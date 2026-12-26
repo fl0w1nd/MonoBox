@@ -370,18 +370,13 @@ impl ProfileForm {
             field("自动更新", h_flex().child(switch), cx).into_any_element(),
             field("更新间隔", interval, cx).into_any_element(),
         ];
-        let status = self.editing.as_ref().and_then(|opened| {
+        let updated_at = self.editing.as_ref().and_then(|opened| {
             let m = self.model.read(cx);
-            let at = m.profile(opened.id)?.remote()?.last_updated;
-            Some((at, m.updates.error(opened.id).cloned()))
+            Some(m.profile(opened.id)?.remote()?.last_updated)
         });
-        if let Some((at, failure)) = status {
+        if let Some(at) = updated_at {
             let text = format!("{}（{}）", format::ago(format::now_ms() - at), format::date_time(at));
             fields.push(field("上次更新", div().text_sm().child(text), cx).into_any_element());
-            if let Some(failure) = failure {
-                let text = format!("{} 更新失败：{}", format::date_time(failure.at), failure.error.text());
-                fields.push(field("", div().text_xs().text_color(cx.theme().danger).child(text), cx).into_any_element());
-            }
         }
         fields
     }

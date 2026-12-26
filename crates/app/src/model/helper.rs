@@ -107,35 +107,16 @@ impl Model {
         if self.quitting {
             return;
         }
+        tracing::info!(connected = self.connected(), "quitting");
         self.quitting = true;
-        if !self.connected() {
-            tracing::info!("quitting while not connected to the helper");
-            let leave = self.helper.leave_system_proxy();
-            cx.spawn(async move |_, cx| {
-                if let Err(error) = leave.await {
-                    tracing::error!(%error, "ending the system proxy task before quit failed");
-                }
-                cx.update(crate::quit_app);
-            })
-            .detach();
-            return;
-        }
         self.message = None;
         cx.notify();
-        let call = self.helper.stop_core();
-        cx.spawn(async move |this, cx| {
-            let result = call.await;
-            this.update(cx, |m, cx| match result {
-                Ok(_) => crate::quit_app(cx),
-                Err(error) => {
-                    m.quitting = false;
-                    m.fail("退出", error);
-                    cx.notify();
-                    let model = cx.entity();
-                    cx.defer(move |cx| crate::show_window(model, cx));
-                }
-            })
-            .ok();
+        let stop = self.stop_for_quit();
+        cx.spawn(async move |_, cx| {
+            if let Err(error) = stop.await {
+                tracing::error!(%error, "stopping before quit failed");
+            }
+            cx.update(crate::quit_app);
         })
         .detach();
     }

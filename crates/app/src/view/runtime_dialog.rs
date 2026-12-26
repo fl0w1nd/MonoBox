@@ -9,7 +9,7 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, WindowExt, h_flex, v_flex}
 use gpui_kit::{App, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Task, Window, div, px};
 
 use super::press::PressButton;
-use super::widgets::{DIALOG_CHROME, TILE_RADIUS, action_button, centered_top, failure, flag_text, frame_border, measure, quiet_button};
+use super::widgets::{DIALOG_CHROME, TILE_RADIUS, action_button, centered_top, flag_text, frame_border, measure, quiet_button};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -38,7 +38,7 @@ fn open_runtime_config(model: Entity<Model>, window: &mut Window, cx: &mut App) 
 enum Body {
     Loading,
     Ready { diff: Entity<DiffState>, facts: SharedString },
-    Failed(Error),
+    Failed,
 }
 
 struct RuntimeConfig {
@@ -70,7 +70,10 @@ impl RuntimeConfig {
                         let facts = [format!("新增 {added} 行"), format!("删除 {removed} 行")].into_iter().chain(name).collect::<Vec<_>>().join(" · ");
                         Body::Ready { diff: cx.new(|cx| DiffState::new(files, cx)), facts: facts.into() }
                     }
-                    Err(error) => Body::Failed(error),
+                    Err(error) => {
+                        tracing::warn!(%error, "reading the running config failed");
+                        Body::Failed
+                    }
                 };
                 cx.notify();
             })
@@ -98,7 +101,10 @@ impl Render for RuntimeConfig {
                     .hunk_separator(DiffHunkSeparator::LineInfo)),
                 Some(facts.clone()),
             ),
-            Body::Failed(error) => (frame.p_3().child(failure("无法读取运行配置", error, &theme)), None),
+            Body::Failed => (
+                frame.flex().items_center().justify_center().text_sm().text_color(theme.muted_foreground).child("无法读取运行配置"),
+                None,
+            ),
         };
         let close = action_button("runtime-config-close", cx).label("关闭").on_click(|_, window, cx| window.close_dialog(cx));
         v_flex()

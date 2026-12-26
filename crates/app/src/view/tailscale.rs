@@ -984,9 +984,9 @@ impl TailscaleView {
             let lines = inbox.files.iter().enumerate().map(|(i, file)| self.file_row(&e.tag, i, file, now, theme, cx));
             body = body.child(section(&format!("文件 · {}", inbox.files.len()), None, rows(lines, theme), theme));
         }
-        if let Some(error) = &inbox.error {
+        if inbox.error.is_some() {
             let retry = section_button("taildrop-retry", AppIcon::Refresh, "重试", cx).on_click(cx.listener(|this, _, _, cx| this.retry_inbox(cx)));
-            body = body.child(section("收件箱", Some(retry.into_any_element()), failure("读取失败", error, theme), theme));
+            body = body.child(section("收件箱", Some(retry.into_any_element()), note("读取失败", false, theme), theme));
         } else if !inbox.loaded {
             body = body.child(note("正在读取", true, theme));
         } else if outgoing_transfers.is_empty() && inbox.receiving.is_empty() && inbox.files.is_empty() {
@@ -1093,7 +1093,10 @@ fn transfer(id: impl Into<ElementId>, icon: AppIcon, name: &str, meta: String, m
 
 fn sent_row(send: &OutgoingTransfer, index: usize, file: &OutgoingFileProgress, theme: &Theme) -> Div {
     let (meta, color) = match &send.error {
-        Some(error) if !file.done => (format!("发送失败：{error}"), theme.danger),
+        Some(error) if !file.done => {
+            let cause = error.summary().filter(|_| error.has_clear_cause());
+            (["发送失败".to_owned()].into_iter().chain(cause).collect::<Vec<_>>().join("："), theme.danger)
+        }
         _ if file.done => (format!("{} · 已发送", format::bytes(file.size)), theme.muted_foreground),
         _ => (format!("{} / {}", format::bytes(file.sent), format::bytes(file.size)), theme.muted_foreground),
     };

@@ -325,7 +325,7 @@ pub enum Older {
     End,
     More,
     Loading,
-    Failed(Error),
+    Failed,
 }
 
 struct Page {
@@ -444,7 +444,7 @@ impl Reading {
 
     pub fn load_older(&self) {
         let started = self.live.state.send_if_modified(|log| {
-            let waiting = matches!(log.older, Older::More | Older::Failed(_));
+            let waiting = matches!(log.older, Older::More | Older::Failed);
             if waiting {
                 log.older = Older::Loading;
             }
@@ -541,7 +541,9 @@ async fn read(client: ExtendedClient, request: proto::DnsQueryLogRequest, live: 
             read_latest(&client, &request, state).await
         };
         if let Err(status) = result {
-            state.send_modify(|log| log.error = Some(Error::core(status)));
+            let error = Error::core(status);
+            tracing::warn!(%error, "reading the DNS query log failed");
+            state.send_modify(|log| log.error = Some(error));
         }
     };
     let older = async {
@@ -588,7 +590,10 @@ async fn read_older(client: &ExtendedClient, request: &proto::DnsQueryLogRequest
     let Some(before) = state.borrow().oldest() else { return };
     match page(client, request, before).await {
         Ok(page) => state.send_modify(|log| log.apply_older(before, page)),
-        Err(status) => state.send_modify(|log| log.older = Older::Failed(Error::core(status))),
+        Err(status) => {
+            tracing::warn!(error = %Error::core(status), "reading older DNS query records failed");
+            state.send_modify(|log| log.older = Older::Failed);
+        }
     }
 }
 
@@ -913,7 +918,7 @@ mod tests {
         script.refuse_older.store(true, std::sync::atomic::Ordering::SeqCst);
         reading.load_older();
         reading.load_older();
-        let failed = until(&reading, "the failure", |log| matches!(log.older, Older::Failed(_))).await;
+        let failed = until(&reading, "the failure", |log| log.older == Older::Failed).await;
         assert_eq!(ids(&failed), [5, 4]);
         reading.load_older();
         until(&reading, "the second page", |log| log.older == Older::More).await;

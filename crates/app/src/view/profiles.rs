@@ -273,9 +273,7 @@ impl RenderOnce for Usage {
         let body = if !folds {
             list.gap_0p5().children(self.lines.iter().enumerate().map(|(i, line)| usage_row(i, line, true, now, theme)))
         } else {
-            let mut lines: Vec<&UsageLine> = self.lines.iter().collect();
-            lines.sort_by_key(|line| line.subscription.is_ok());
-            list.mt_1().grid().grid_cols(2).gap_x_8().children(lines.into_iter().enumerate().map(|(i, line)| usage_row(i, line, false, now, theme)))
+            list.mt_1().grid().grid_cols(2).gap_x_8().children(self.lines.iter().enumerate().map(|(i, line)| usage_row(i, line, false, now, theme)))
         };
         v_flex()
             .px_5()
@@ -290,14 +288,11 @@ impl RenderOnce for Usage {
 
 fn usage_summary(lines: &[UsageLine], open: bool, theme: &Theme) -> ObservedDiv {
     let total = format!("{} 个流量来源", lines.len());
-    let failures = lines.iter().filter(|line| line.subscription.is_err()).count();
-    let failed = (failures > 0).then(|| format!("{failures} 个请求失败"));
-    let label = std::iter::once(total.as_str()).chain(failed.as_deref()).collect::<Vec<_>>().join("，");
     h_flex()
         .id("current-usage-summary")
         .test_support()
         .role(Role::Button)
-        .aria_label(SharedString::from(label))
+        .aria_label(SharedString::from(total.clone()))
         .aria_expanded(open)
         .h(px(28.))
         .mx(px(-8.))
@@ -311,7 +306,6 @@ fn usage_summary(lines: &[UsageLine], open: bool, theme: &Theme) -> ObservedDiv 
         .active(|s| s.bg(control_press(theme)))
         .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AppIcon::Rss).size(px(13.))))
         .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).child(total))
-        .children(failed.map(|text| div().flex_shrink_0().text_color(theme.danger).child(text)))
         .child(div().flex_1())
         .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Caret::down("caret", open, px(12.))))
 }
@@ -322,7 +316,7 @@ fn usage_row(i: usize, line: &UsageLine, wide: bool, now: i64, theme: &Theme) ->
         UsageOrigin::Provider => AppIcon::Rss,
     };
     let text = format::usage_facts(line, now);
-    let subscription = line.subscription.as_ref().ok().and_then(Option::as_ref);
+    let subscription = line.subscription.as_ref();
     let meter = subscription.and_then(|sub| {
         let fraction = sub.fraction()?;
         Some(
@@ -335,10 +329,8 @@ fn usage_row(i: usize, line: &UsageLine, wide: bool, now: i64, theme: &Theme) ->
     });
     let color = match subscription {
         Some(sub) => standing_ink(sub.standing(now), theme).unwrap_or(theme.muted_foreground),
-        None if line.subscription.is_err() => theme.danger,
         None => theme.muted_foreground,
     };
-    let error: Option<SharedString> = line.subscription.as_ref().err().map(|e| e.text().into());
     let name = flagged(&line.label, 12.).font_weight(FontWeight::MEDIUM);
     h_flex()
         .id(("usage", i))
@@ -355,14 +347,7 @@ fn usage_row(i: usize, line: &UsageLine, wide: bool, now: i64, theme: &Theme) ->
                 el.child(name.flex_1().min_w_0())
             }
         })
-        .child(
-            div()
-                .id(("usage-facts", i))
-                .flex_shrink_0()
-                .text_color(color)
-                .child(text)
-                .when_some(error, |el, error| el.tooltip(tooltip(error))),
-        )
+        .child(div().flex_shrink_0().text_color(color).child(text))
 }
 
 fn row_usage(lines: &[UsageLine], index: usize, theme: &Theme) -> Option<AnyElement> {

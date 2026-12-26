@@ -106,8 +106,7 @@ pub(super) fn card(m: &Model, which: Activity, columns: &Columns, log: Option<&Q
     let disabled = which == Activity::Dns && log.is_some_and(|log| log.storage == Some(Storage::Disabled));
     let empty = rows.is_empty().then(|| match which {
         Activity::Dns if disabled => "DNS 查询日志未启用",
-        Activity::Dns if log.is_some_and(|log| log.error.is_some()) => if log.is_some_and(|log| log.loaded) { "连接中断" } else { "读取失败" },
-        Activity::Dns if !log.is_some_and(|log| log.loaded) => "",
+        Activity::Dns if !log.is_some_and(|log| log.loaded && log.error.is_none()) => "",
         Activity::Dns => "暂无记录",
         _ => "暂无连接",
     });

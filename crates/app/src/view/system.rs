@@ -154,7 +154,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
     let (state, color): (&str, Hsla) = match &m.connection {
         Connection::Connecting => ("连接中…", theme.muted_foreground),
         Connection::EndpointMissing => ("未安装", theme.muted_foreground),
-        Connection::Unreachable(_) => ("未连接", theme.danger),
+        Connection::Unreachable(_) => ("未连接", theme.muted_foreground),
         Connection::Mismatch => ("需要更新", theme.warning),
         Connection::Connected { .. } => ("运行中", theme.success),
     };
@@ -171,7 +171,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .bg(super::widgets::word_fill(color))
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
-        .text_color(if matches!(m.connection, Connection::Connected { .. } | Connection::Unreachable(_) | Connection::Mismatch) {
+        .text_color(if matches!(m.connection, Connection::Connected { .. } | Connection::Mismatch) {
             super::widgets::tint_ink(color, theme)
         } else {
             theme.muted_foreground

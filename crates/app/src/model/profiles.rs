@@ -447,7 +447,8 @@ impl Model {
             let Ok(Some(probes)) = probes else { return };
             let mut usages = Vec::with_capacity(probes.len());
             for (tag, url, probe) in probes {
-                usages.push(remote::ProviderUsage { tag, url, subscription: probe.await });
+                let subscription = probe.await.inspect_err(|error| tracing::warn!(tag, %error, "requesting subscription info failed")).ok().flatten();
+                usages.push(remote::ProviderUsage { tag, url, subscription });
             }
             this.update(cx, |m, cx| {
                 if m.provider_usages.finish(id, round, usages) {

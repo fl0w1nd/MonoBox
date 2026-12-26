@@ -420,7 +420,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_clear_that_failed_while_stopping_fails_the_quit_and_the_next_quit_clears_whoever_set_it() {
+    async fn a_clear_that_failed_while_stopping_fails_the_request_and_the_next_request_clears_whoever_set_it() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store(Arc::new(Mutex::new(original())));
         let failing_store = FailingStore::new(&store);

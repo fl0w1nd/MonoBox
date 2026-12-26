@@ -198,9 +198,8 @@ pub fn usage_label(line: &UsageLine) -> String {
 
 pub fn usage_facts(line: &UsageLine, now_ms: i64) -> String {
     match &line.subscription {
-        Ok(Some(subscription)) => subscription_facts(subscription, now_ms),
-        Ok(None) => "无流量信息".into(),
-        Err(_) => "请求失败".into(),
+        Some(subscription) => subscription_facts(subscription, now_ms),
+        None => "无流量信息".into(),
     }
 }
 
@@ -571,11 +570,10 @@ mod tests {
         let quota = SubscriptionInfo { upload: 0, download: 42 * GB, quota_bytes: 100 * GB, expire_time_ms: None };
         let line = |origin, label: &str, subscription| UsageLine { origin, label: label.into(), subscription };
         let lines = [
-            line(UsageOrigin::Profile, "same", Ok(Some(quota.clone()))),
-            line(UsageOrigin::Provider, "same", Ok(None)),
-            line(UsageOrigin::Provider, "b", Err(crate::Error::other("timeout"))),
+            line(UsageOrigin::Profile, "same", Some(quota.clone())),
+            line(UsageOrigin::Provider, "same", None),
         ];
-        assert_eq!(usage_lines(&lines, 0), "配置 same：42.0 / 100 GB\n订阅源 same：无流量信息\n订阅源 b：请求失败");
+        assert_eq!(usage_lines(&lines, 0), "配置 same：42.0 / 100 GB\n订阅源 same：无流量信息");
         assert_eq!(usage_brief(&lines[0], &quota, 0, 0), "same 42.0 / 100 GB");
         assert_eq!(usage_brief(&lines[0], &quota, 2, 0), "same 42.0 / 100 GB +2");
     }

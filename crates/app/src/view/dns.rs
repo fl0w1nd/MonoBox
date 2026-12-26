@@ -746,8 +746,8 @@ impl DnsView {
         match &self.log.older {
             Older::More | Older::Loading => row.child("加载中…"),
             Older::End => row.child(if self.conditions.range == Range::Live { "没有更早的记录" } else { "所选时间内没有更早的记录" }),
-            Older::Failed(error) => row
-                .child(div().min_w_0().truncate().text_color(theme.danger).child(format!("读取失败：{}", error.text())))
+            Older::Failed => row
+                .child("读取失败")
                 .child(widgets::quiet_button("dns-older-retry", cx).xsmall().label("重试").on_click(cx.listener(|this, _, _, cx| {
                     this.load_older();
                     cx.notify();
@@ -798,9 +798,9 @@ impl DnsView {
                 )
                 .into_any_element();
         }
-        if let Some(error) = &self.log.error {
+        if self.log.error.is_some() {
             let retry = widgets::action_button("dns-retry", cx).label("重试").on_click(cx.listener(|this, _, _, cx| this.read(cx)));
-            return plain("", cx).child(div().max_w(px(420.)).child(widgets::failure("读取失败", error, cx.theme()))).child(retry).into_any_element();
+            return plain("读取失败", cx).child(retry).into_any_element();
         }
         if !self.log.loaded {
             return plain(if self.slow { "加载中…" } else { "" }, cx).into_any_element();

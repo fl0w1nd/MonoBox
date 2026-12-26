@@ -117,8 +117,11 @@ impl<T: Ends + Send + Sync + 'static> Live<T> {
         let run = run(state.clone());
         let sender = state.clone();
         let task = runtime.spawn(async move {
-            let result = run.await;
-            sender.send_modify(|s| s.end(result.err().filter(|e| e.kind() != &ErrorKind::Superseded)));
+            let error = run.await.err().filter(|e| e.kind() != &ErrorKind::Superseded);
+            if let Some(error) = &error {
+                tracing::warn!(state = std::any::type_name::<T>(), %error, "a core request failed");
+            }
+            sender.send_modify(|s| s.end(error));
         });
         Self { state, task: task.abort_handle() }
     }
@@ -757,7 +760,8 @@ impl Core {
             self.runtime.spawn(async move {
                 let result = send(client, start, files, &shared, id).await;
                 shared.local.lock().unwrap().outgoing_transfer_tasks.remove(&id);
-                shared.update_send(id, |s| s.end(result.err()));
+                let error = result.inspect_err(|error| tracing::warn!(%error, "sending files over Taildrop failed")).err();
+                shared.update_send(id, |s| s.end(error));
             })
         };
         local.outgoing_transfer_tasks.insert(id, task.abort_handle());

@@ -79,7 +79,7 @@ impl<T> Updates<T> {
 pub struct ProviderUsage {
     pub tag: String,
     pub url: String,
-    pub subscription: Result<Option<SubscriptionInfo>, Error>,
+    pub subscription: Option<SubscriptionInfo>,
 }
 
 #[derive(Default)]
@@ -136,7 +136,7 @@ impl ProviderUsages {
 pub struct UsageLine {
     pub origin: UsageOrigin,
     pub label: String,
-    pub subscription: Result<Option<SubscriptionInfo>, Error>,
+    pub subscription: Option<SubscriptionInfo>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,7 +151,7 @@ pub fn usage_lines(profile: &Profile, providers: &[ProviderUsage]) -> Vec<UsageL
         Some(UsageLine {
             origin: UsageOrigin::Profile,
             label: name_from_url(&remote.url).unwrap_or_else(|| remote.url.clone()),
-            subscription: Ok(Some(subscription)),
+            subscription: Some(subscription),
         })
     });
     own.into_iter()
@@ -164,7 +164,7 @@ pub fn usage_lines(profile: &Profile, providers: &[ProviderUsage]) -> Vec<UsageL
 }
 
 pub fn usage_brief(lines: &[UsageLine]) -> Option<(&UsageLine, &SubscriptionInfo, usize)> {
-    let mut reported = lines.iter().filter_map(|line| Some((line, line.subscription.as_ref().ok()?.as_ref()?)));
+    let mut reported = lines.iter().filter_map(|line| Some((line, line.subscription.as_ref()?)));
     let (line, subscription) = reported.next()?;
     Some((line, subscription, reported.count()))
 }
@@ -541,7 +541,7 @@ mod tests {
 
     #[test]
     fn provider_usage_keeps_only_the_latest_round() {
-        let usage = |tag: &str, download| ProviderUsage { tag: tag.into(), url: format!("https://{tag}"), subscription: Ok(SubscriptionInfo::from_counts(0, download, 100, 0)) };
+        let usage = |tag: &str, download| ProviderUsage { tag: tag.into(), url: format!("https://{tag}"), subscription: SubscriptionInfo::from_counts(0, download, 100, 0) };
         let named = |tags: &[&str]| tags.iter().map(|tag| RemoteProvider { tag: (*tag).into(), url: format!("https://{tag}"), user_agent: None, headers: vec![] }).collect::<Vec<_>>();
         let mut usages = ProviderUsages::default();
         assert!(usages.get(p(1)).is_empty());
@@ -551,8 +551,8 @@ mod tests {
         assert!(usages.read(p(1), second, &named(&["a", "b"])));
         assert!(!usages.finish(p(1), first, vec![usage("a", 1)]));
         assert!(usages.get(p(1)).is_empty());
-        let failed = ProviderUsage { tag: "b".into(), url: "https://b".into(), subscription: Err(Error::other("failed")) };
-        assert!(usages.finish(p(1), second, vec![usage("a", 2), failed]));
+        let unreported = ProviderUsage { tag: "b".into(), url: "https://b".into(), subscription: None };
+        assert!(usages.finish(p(1), second, vec![usage("a", 2), unreported]));
         assert_eq!(usages.get(p(1))[0], usage("a", 2));
         assert_eq!(usages.get(p(1)).len(), 2);
         let mut moved = named(&["a"]);
@@ -577,8 +577,8 @@ mod tests {
     fn usage_lines_put_the_profile_url_before_its_providers() {
         let used = |download| SubscriptionInfo::from_counts(0, download, 100, 0);
         let providers = [
-            ProviderUsage { tag: "a".into(), url: "https://a".into(), subscription: Ok(used(1)) },
-            ProviderUsage { tag: "b".into(), url: "https://b".into(), subscription: Err(Error::other("failed")) },
+            ProviderUsage { tag: "a".into(), url: "https://a".into(), subscription: used(1) },
+            ProviderUsage { tag: "b".into(), url: "https://b".into(), subscription: None },
         ];
         let mut remote = profile(p(1), true, 0, 0);
         let lines = usage_lines(&remote, &providers);
@@ -587,9 +587,9 @@ mod tests {
             r.subscription = used(7);
         }
         let lines = usage_lines(&remote, &providers);
-        assert_eq!(lines[0], UsageLine { origin: UsageOrigin::Profile, label: "example.com".into(), subscription: Ok(used(7)) });
-        assert_eq!(lines[1].subscription, Ok(used(1)));
-        assert_eq!(lines[2].subscription, Err(Error::other("failed")));
+        assert_eq!(lines[0], UsageLine { origin: UsageOrigin::Profile, label: "example.com".into(), subscription: used(7) });
+        assert_eq!(lines[1].subscription, used(1));
+        assert_eq!(lines[2].subscription, None);
         assert!(usage_lines(&remote, &[]).len() == 1);
     }
 
@@ -599,14 +599,13 @@ mod tests {
         let used = |download| SubscriptionInfo::from_counts(0, download, 100, 0);
         assert!(usage_brief(&[]).is_none());
         let lines = [
-            line(UsageOrigin::Provider, "a", Ok(None)),
-            line(UsageOrigin::Provider, "b", Err(Error::other("failed"))),
-            line(UsageOrigin::Provider, "c", Ok(used(3))),
-            line(UsageOrigin::Provider, "d", Ok(used(4))),
+            line(UsageOrigin::Provider, "a", None),
+            line(UsageOrigin::Provider, "b", used(3)),
+            line(UsageOrigin::Provider, "c", used(4)),
         ];
         let (first, subscription, others) = usage_brief(&lines).unwrap();
-        assert_eq!((first.label.as_str(), subscription, others), ("c", &used(3).unwrap(), 1));
-        assert!(usage_brief(&lines[..2]).is_none());
+        assert_eq!((first.label.as_str(), subscription, others), ("b", &used(3).unwrap(), 1));
+        assert!(usage_brief(&lines[..1]).is_none());
     }
 
     #[test]
