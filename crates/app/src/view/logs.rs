@@ -9,7 +9,6 @@ use app_state::format::{self, grouped};
 use app_state::startup::StartupLog;
 use gpui_kit::base::ScrollBounce;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Theme, h_flex, v_flex};
 use gpui_kit::TestSupportExt as _;
@@ -22,6 +21,7 @@ use gpui_kit::{
 };
 use tokio::sync::watch;
 
+use super::menu::{MenuItem, context_menu};
 use super::FocusSearch;
 use super::picker::{Picker, PickerItem};
 use super::widgets::{Pressable as _, RaisedButton as _};
@@ -459,30 +459,12 @@ impl LogsView {
     fn toolbar(&self, running: bool, default: Option<Level>, selected: usize, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let has_rows = !self.rows.is_empty();
         let conn = self.conn.map(|id| {
-            h_flex()
-                .id("log-conn")
-                .test_support()
-                .role(Role::Button)
-                .aria_label(SharedString::from(format!("取消筛选连接 {id}")))
+            widgets::filter_chip("log-conn", format!("取消筛选连接 {id}").into(), Some(AppIcon::Network), format!("连接 {id}"), theme)
                 .flex_shrink_0()
-                .h(px(widgets::CONTROL_HEIGHT))
-                .pl_2p5()
-                .pr_1p5()
-                .gap_1p5()
-                .rounded(px(widgets::CONTROL_RADIUS))
-                .bg(widgets::word_fill(theme.primary))
-                .text_color(widgets::tint_ink(theme.primary, theme))
-                .text_size(px(12.))
-                .pressable(theme)
-                .cursor_pointer()
-                .hover(|s| s.bg(widgets::word_fill_hover(theme.primary)))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.conn = None;
                     cx.notify();
                 }))
-                .child(Icon::new(AppIcon::Network).size(px(13.)))
-                .child(format!("连接 {id}"))
-                .child(div().text_color(theme.muted_foreground).child(Icon::new(AppIcon::Close).size(px(12.))))
         });
         let pause = if self.paused {
             widgets::primary_button("log-pause").icon(AppIcon::Play).label("继续")
@@ -634,33 +616,32 @@ impl LogsView {
             .size_full()
             .min_h_0()
             .child(ScrollBounce::new("log-bounce", &self.list, rows))
-            .vertical_scrollbar(&self.list)
-            .context_menu(move |menu, _, cx| {
-                let Some(this) = view.upgrade() else { return menu };
-                let (selected, conn, filtering) = {
-                    let this = this.read(cx);
-                    (this.selected_rows().len(), this.selected_conn(), this.conn.is_some())
-                };
-                let mut menu = menu.action_context(focus.clone());
-                if selected > 0 {
-                    menu = menu.menu_with_icon(
-                        if selected == 1 { "复制".into() } else { format!("复制 {} 行", grouped(selected)) },
-                        AppIcon::Copy,
-                        Box::new(CopySelection),
-                    );
-                }
-                if let Some(id) = conn.filter(|_| !filtering) {
-                    let this = this.downgrade();
-                    menu = menu.item(PopupMenuItem::new(format!("筛选连接 {id}")).icon(AppIcon::Network).on_click(move |_, _, cx| {
+            .vertical_scrollbar(&self.list);
+        let viewport = context_menu(viewport, move |menu, cx| {
+            let Some(this) = view.upgrade() else { return menu };
+            let (selected, conn, filtering) = {
+                let this = this.read(cx);
+                (this.selected_rows().len(), this.selected_conn(), this.conn.is_some())
+            };
+            let this = this.downgrade();
+            menu.focus(focus.clone())
+                .when(selected > 0, |menu| {
+                    let label = if selected == 1 { "复制".into() } else { format!("复制 {} 行", grouped(selected)) };
+                    menu.item(MenuItem::action(label, CopySelection).icon(AppIcon::Copy))
+                })
+                .when_some(conn.filter(|_| !filtering), |menu, id| {
+                    let filter = move |_: &mut Window, cx: &mut App| {
                         this.update(cx, |this, cx| {
                             this.conn = Some(id);
                             cx.notify();
                         })
                         .ok();
-                    }));
-                }
-                menu.separator().menu("全选", Box::new(SelectAll))
-            });
+                    };
+                    menu.item(MenuItem::new(format!("筛选连接 {id}"), filter).icon(AppIcon::Network))
+                })
+                .separator()
+                .item(MenuItem::action("全选", SelectAll))
+        });
 
         let away = !self.list.is_following_tail() && self.list.max_offset_for_scrollbar().y > px(0.);
         let label = if self.unseen > 0 { format!("{} 条新日志", grouped(self.unseen)) } else { "回到最新".into() };

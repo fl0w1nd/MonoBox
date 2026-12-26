@@ -16,7 +16,7 @@ use super::network::{parse_port, rejected_text};
 use super::tools::{option_group, option_row, stacked_field};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    ALERT_HEIGHT, CONTROL_HEIGHT, Segmented, TactileSwitch, action_button, centered_top, copy, copy_action_button, copy_icon, primary_button, text_input,
+    ALERT_HEIGHT, CONTROL_HEIGHT, Segmented, TactileSwitch, action_button, alert_buttons, centered_top, copy, copy_action_button, copy_icon, primary_button, text_input,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -103,14 +103,11 @@ impl AgentView {
                 })
             };
             let view = view.clone();
-            alert
-                .confirm()
+            alert_buttons(alert, Some("取消"), "开启服务", ButtonVariant::Primary)
                 .margin_top(centered_top(window, START_HEIGHT))
                 .entrance(DialogEntrance::FadeSlide)
                 .title("开启 Agent 服务？")
                 .description(v_flex().gap_3().child(START_WARNING).child(never_ask))
-                .ok_text("开启服务")
-                .cancel_text("取消")
                 .on_ok(move |_, _, cx| {
                     view.update(cx, |this, cx| this.start(cx));
                     true
@@ -176,15 +173,11 @@ fn show(state: &Entity<InputState>, value: String, window: &mut Window, cx: &mut
 fn confirm_reset_key(model: Entity<Model>, window: &mut Window, cx: &mut App) {
     window.open_alert_dialog(cx, move |alert, window, _| {
         let model = model.clone();
-        alert
-            .confirm()
+        alert_buttons(alert, Some("取消"), "重置", ButtonVariant::Danger)
             .margin_top(centered_top(window, ALERT_HEIGHT))
             .entrance(DialogEntrance::FadeSlide)
             .title("重置访问密钥？")
             .description("当前密钥立即失效")
-            .ok_text("重置")
-            .ok_variant(ButtonVariant::Danger)
-            .cancel_text("取消")
             .on_ok(move |_, _, cx| {
                 model.update(cx, |m, cx| m.reset_agent_key(cx));
                 true
@@ -200,7 +193,7 @@ impl Render for AgentView {
         let (url, key) = (m.agent_url(shown), m.settings.agent.key.clone());
         let view = cx.entity();
         let address = address_field(
-            Ids { name: "服务地址", field: "agent-address", picker: "agent-address-picker", copy: "agent-copy-address" },
+            Ids { name: "服务地址", field: "agent-address", picker: "agent-address-picker", copy: "agent-copy-address", align_end: false },
             &addresses,
             self.address.as_deref(),
             drawer::content_width(window) - CONTROL_HEIGHT - FIELD_GAP,

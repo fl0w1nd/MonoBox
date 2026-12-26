@@ -10,8 +10,9 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use super::widgets::{Pressable, Recessed, accent_ink, badge, big_button, card, copy_button, focus_ring};
+use super::widgets::{Pressable, accent_ink, badge, big_button, card, copy_button, focus_ring, value_field};
 use super::controls::{self, Controls};
+use super::look::LOOK;
 use super::dashboard;
 use super::preview::PreviewView;
 use super::{MainView, profile_picker};
@@ -168,17 +169,15 @@ fn launch(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView
         copy_button("copy-proxy-address", address.clone(), cx)
             .accessibility_label(SharedString::from(format!("复制系统代理地址 {address}")))
     };
-    let port = h_flex()
+    let port = value_field(theme)
         .w(px(CONTROL_WIDTH))
         .h(px(32.))
         .pl_3()
-        .pr_2()
-        .rounded(px(super::widgets::CONTROL_RADIUS))
-        .recessed(theme)
+        .when(LOOK.value_well, |el| el.pr_2())
         .text_size(px(12.5))
         .font_family(theme.mono_font_family.clone())
         .text_color(theme.foreground.opacity(0.92))
-        .child(div().flex_1().min_w_0().truncate().child(address))
+        .child(div().flex_1().min_w_0().when(!LOOK.value_well, |el| el.text_right().pr_2()).truncate().child(address))
         .child(copy)
         .into_any_element();
     let proxy = row("代理地址", detail, port)

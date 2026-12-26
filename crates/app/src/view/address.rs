@@ -1,10 +1,12 @@
 use app_state::dashboard::shown_lan_address;
 use app_state::paths::InterfaceAddress;
 use gpui_kit::component::{ActiveTheme, h_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window, div, px};
 
 use super::picker::{self, Picker, PickerItem};
-use super::widgets::{CONTROL_HEIGHT, CONTROL_RADIUS, Recessed, copy_action_button};
+use super::look::LOOK;
+use super::widgets::{CONTROL_HEIGHT, copy_action_button, value_field};
 use crate::assets::AppIcon;
 
 pub const FIELD_GAP: f32 = 6.;
@@ -14,6 +16,7 @@ pub struct Ids {
     pub field: &'static str,
     pub picker: &'static str,
     pub copy: &'static str,
+    pub align_end: bool,
 }
 
 pub fn address_field(
@@ -29,13 +32,12 @@ pub fn address_field(
     let shown = shown_lan_address(addresses, picked).expect("the loopback address is always listed");
     let shown_url = url(shown);
     let field = if addresses.len() == 1 {
-        h_flex()
+        let align_end = ids.align_end && !LOOK.value_well;
+        value_field(theme)
             .id(ids.field)
             .h(px(CONTROL_HEIGHT))
-            .px_2p5()
-            .rounded(px(CONTROL_RADIUS))
-            .recessed(theme)
-            .child(div().flex_1().min_w_0().truncate().text_xs().font_family(theme.mono_font_family.clone()).child(shown_url.clone()))
+            .when(LOOK.value_well || align_end, |el| el.px_2p5())
+            .child(div().flex_1().min_w_0().when(align_end, |el| el.text_right()).truncate().text_xs().font_family(theme.mono_font_family.clone()).child(shown_url.clone()))
             .into_any_element()
     } else {
         let label = shown_url.clone();

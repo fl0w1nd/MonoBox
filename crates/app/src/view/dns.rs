@@ -10,7 +10,6 @@ use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState};
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::time_field::TimePrecision;
 use gpui_kit::component::{ActiveTheme, Icon, Selectable, Sizable, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::TestSupportExt as _;
@@ -24,10 +23,11 @@ use jiff::Timestamp;
 use jiff::civil::{DateTime, Weekday};
 use jiff::tz::TimeZone;
 
+use super::menu::MenuItem;
 use super::columns::{self, Layout, ResizesColumns};
 use super::dns_record::{self, RecordView};
 use super::picker::{Picker, PickerItem};
-use super::widgets::{self, Pressable as _, RaisedButton as _};
+use super::widgets::{self, RaisedButton as _};
 use super::{FocusSearch, MainView, drawer, network};
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -584,26 +584,10 @@ impl DnsView {
     }
 
     fn chip(&self, id: &'static str, text: String, theme: &Theme, cx: &mut Context<Self>, remove: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> AnyElement {
-        h_flex()
-            .id(id)
-            .test_support()
-            .role(Role::Button)
-            .aria_label(SharedString::from(format!("取消筛选 {text}")))
+        widgets::filter_chip(id, format!("取消筛选 {text}").into(), None, text, theme)
             .min_w_0()
-            .h(px(26.))
-            .pl_2p5()
-            .pr_1p5()
-            .gap_1p5()
-            .rounded(px(widgets::CONTROL_RADIUS))
-            .bg(widgets::word_fill(theme.primary))
-            .text_color(widgets::tint_ink(theme.primary, theme))
-            .text_size(px(12.))
-            .pressable(theme)
-            .cursor_pointer()
-            .hover(|s| s.bg(widgets::word_fill_hover(theme.primary)))
+            .when(cfg!(windows), |el| el.h(px(26.)))
             .on_click(cx.listener(move |this, _, window, cx| remove(this, window, cx)))
-            .child(div().min_w_0().truncate().child(text))
-            .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AppIcon::Close).size(px(12.))))
             .into_any_element()
     }
 
@@ -861,15 +845,17 @@ impl DnsView {
             .icon(Icon::new(AppIcon::DotsThree))
             .accessibility_label("更多")
             .tooltip("更多")
-            .menu(Anchor::TopRight, move |menu, _, _| {
+            .menu(Anchor::TopRight, move |menu, _| {
                 let (model, main) = (model.clone(), main.clone());
                 menu.min_w(px(180.))
-                    .item(PopupMenuItem::new("清除 DNS 缓存").icon(Icon::new(AppIcon::Refresh)).disabled(!running).on_click(move |_, _, cx| {
-                        model.update(cx, |m, cx| m.clear_dns_cache(session, cx));
-                    }))
-                    .item(PopupMenuItem::new("清空查询记录…").icon(Icon::new(AppIcon::Delete)).disabled(!clearable).on_click(move |_, window, cx| {
-                        main.update(cx, |main, cx| confirm_clear(main.dns.downgrade(), persistent, window, cx)).ok();
-                    }))
+                    .item(MenuItem::new("清除 DNS 缓存", move |_, cx| model.update(cx, |m, cx| m.clear_dns_cache(session, cx))).icon(AppIcon::Refresh).disabled(!running))
+                    .item(
+                        MenuItem::new("清空查询记录…", move |window, cx| {
+                            main.update(cx, |main, cx| confirm_clear(main.dns.downgrade(), persistent, window, cx)).ok();
+                        })
+                        .icon(AppIcon::Delete)
+                        .disabled(!clearable),
+                    )
             });
         h_flex().flex_1().children(count(self.log.entries.len(), cx.theme())).child(div().flex_1()).child(h_flex().gap_0p5().child(settings).child(more))
     }
@@ -887,15 +873,11 @@ fn confirm_clear(view: WeakEntity<DnsView>, persistent: bool, window: &mut Windo
     };
     window.open_alert_dialog(cx, move |alert, window, _| {
         let view = view.clone();
-        alert
-            .confirm()
+        widgets::alert_buttons(alert, Some("取消"), "清空", ButtonVariant::Danger)
             .margin_top(widgets::centered_top(window, widgets::ALERT_HEIGHT))
             .entrance(DialogEntrance::FadeSlide)
             .title("清空查询记录？")
             .description(description)
-            .ok_text("清空")
-            .ok_variant(ButtonVariant::Danger)
-            .cancel_text("取消")
             .on_ok(move |_, window, cx| {
                 view.update(cx, |view, cx| view.clear(window, cx)).ok();
                 true

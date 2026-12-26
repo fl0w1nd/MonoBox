@@ -12,8 +12,8 @@ use gpui_kit::{
 use crate::assets::AppIcon;
 
 use super::popover::{Popover, Shown};
-use super::widgets::Pressable;
-
+use super::look::LOOK;
+use super::widgets::{Pressable, dropdown, dropdown_caret, flag_text};
 
 #[derive(Clone)]
 pub struct PickerItem {
@@ -138,14 +138,18 @@ impl RenderOnce for Picker {
                 .into_any_element();
         }
         let selected_row = items.iter().position(|item| selected.as_ref() == Some(&item.value)).map(|at| at + items[..=at].iter().filter(|item| item.apart).count());
-        let mut popover = Popover::new(id, anchor, px(6.), trigger, move |Shown { progress, scroll, popover }, _, cx| {
+        let mut popover = Popover::new(id, anchor, px(6.), trigger, move |Shown { progress, scroll, popover }, window, cx| {
             let theme = cx.theme().clone();
             let ring = super::widgets::hairline(&theme);
             let rows = items.iter().cloned().enumerate().flat_map(|(i, item)| {
                 let current = selected.as_ref() == Some(&item.value);
                 let (popover, on_pick, value) = (popover.clone(), on_pick.clone(), item.value.clone());
                 let rule = item.apart.then(|| div().flex_shrink_0().mx_2().my_1().h(px(1.)).bg(ring).into_any_element());
+                let (row_look, filled) = (&LOOK.menu, LOOK.menu.filled_highlight);
                 let tile = super::widgets::menu_row_hover(&theme);
+                let group = SharedString::from(format!("pick-{i}"));
+                let focus = window.use_keyed_state(("pick-focus", i), cx, |_, cx| cx.focus_handle().tab_stop(true).tab_index(0)).read(cx).clone();
+                let keyed = filled && focus.is_focused(window) && window.last_input_was_keyboard();
                 let name = item.label.clone();
                 let line = h_flex()
                     .gap_2()
@@ -153,7 +157,7 @@ impl RenderOnce for Picker {
                         div()
                             .w(px(16.))
                             .flex_shrink_0()
-                            .text_color(super::widgets::accent_ink(&theme))
+                            .when(!filled, |el| el.text_color(super::widgets::accent_ink(&theme)))
                             .when(current, |el| el.child(Icon::new(AppIcon::Check).size(px(14.)))),
                     )
                     .child(
@@ -162,17 +166,25 @@ impl RenderOnce for Picker {
                             .min_w_0()
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_size(px(row_look.text))
                                     .map(|el| if whole_labels { el.whitespace_normal() } else { el.truncate() })
-                                    .font_weight(if current { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                    .font_weight(if current { row_look.picked_weight } else { row_look.weight })
                                     .child(super::widgets::flag_text(&item.label)),
                             )
                             .children(item.detail.map(|d| {
-                                div().text_xs().text_color(theme.muted_foreground).truncate().child(d)
+                                div().text_xs().map(|el| if filled { el.opacity(0.62) } else { el.text_color(theme.muted_foreground) }).truncate().child(d)
                             })),
                     )
                     .children(item.trailing.map(|(text, color)| {
-                        div().flex_shrink_0().text_xs().text_color(color.unwrap_or(theme.muted_foreground)).child(text)
+                        // GPUI resolves group_hover text colors at layout time only for elements with an id.
+                        let el = div().id("trailing").flex_shrink_0().text_xs();
+                        match color {
+                            None if filled => el.opacity(0.62),
+                            color => el.text_color(color.unwrap_or(theme.muted_foreground)),
+                        }
+                        .when(filled, |el| el.group_hover(group.clone(), |s| s.text_color(gpui_kit::white())))
+                        .when(keyed, |el| el.text_color(gpui_kit::white()))
+                        .child(text)
                     }));
                 let row = v_flex()
                     .id(("pick", i))
@@ -180,17 +192,25 @@ impl RenderOnce for Picker {
                     .role(Role::MenuItemRadio)
                     .aria_label(name)
                     .aria_selected(current)
+                    .track_focus(&focus)
+                    .group(group.clone())
+                    .when_some(row_look.line_height, |el, height| el.line_height(px(height)))
                     .flex_shrink_0()
-                    .min_h(px(36.))
+                    .min_h(px(row_look.height))
                     .justify_center()
                     .px_2p5()
-                    .py(px(7.))
+                    .py(px(row_look.pad))
                     .gap_1p5()
                     .rounded(px(super::widgets::TILE_RADIUS))
-                    .pressable_row(&theme)
-                    .cursor_pointer()
-                    .when(current, |el| el.bg(tile))
-                    .hover(|s| s.bg(tile))
+                    .cursor(LOOK.control_cursor)
+                    .map(|el| {
+                        if filled {
+                            let (accent, white) = (super::widgets::accent_color(), gpui_kit::white());
+                            el.tab_index(0).focus_visible(move |s| s.bg(accent).text_color(white)).hover(move |s| s.bg(accent).text_color(white))
+                        } else {
+                            el.pressable_row(&theme).when(current, |el| el.bg(tile)).hover(|s| s.bg(tile))
+                        }
+                    })
                     .on_click(move |_, window, cx| {
                         popover.update(cx, |popover, cx| popover.dismiss(window, cx)).ok();
                         on_pick(&value, window, cx);
@@ -225,33 +245,18 @@ impl RenderOnce for Picker {
 }
 
 pub fn field(name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedString>, open: bool, cx: &App) -> super::widgets::ObservedDiv {
+    captioned_field(name, icon, None, label, open, cx)
+}
+
+pub fn captioned_field(name: &'static str, icon: impl Into<Icon>, caption: Option<&'static str>, label: impl Into<SharedString>, open: bool, cx: &App) -> super::widgets::ObservedDiv {
     let theme = cx.theme();
-    let dark = theme.is_dark();
-    let (rest_bg, rest_border, shadow): (gpui_kit::Background, _, _) = if dark {
-        (super::widgets::raised_background(theme), super::widgets::control_border(theme), super::widgets::raised_shadow(theme))
-    } else {
-        (super::widgets::node_background(theme).into(), gpui_kit::transparent_black(), Vec::new())
-    };
-    let hover_bg: gpui_kit::Hsla = if dark { super::widgets::raised_hover(theme) } else { gpui_kit::rgb(0xe7e8ea).into() };
-    let hover_border = if dark { super::widgets::control_border_hover(theme) } else { rest_border };
-    h_flex()
-        .id("picker-field")
-        .test_support()
-        .role(Role::ComboBox)
-        .aria_label(name)
+    let muted = theme.muted_foreground;
+    dropdown("picker-field", name, &LOOK.field, open, theme)
         .w_full()
-        .h(px(super::widgets::CONTROL_HEIGHT))
         .px_2p5()
         .gap_2()
-        .rounded(px(super::widgets::CONTROL_RADIUS))
-        .border_1()
-        .border_color(if open { theme.ring } else { rest_border })
-        .bg(rest_bg)
-        .shadow(shadow)
-        .pressable(theme)
-        .cursor_pointer()
-        .when(!open, |el| el.hover(move |s| s.bg(hover_bg).border_color(hover_border)))
-        .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(icon).size(px(14.))))
-        .child(div().flex_1().min_w_0().text_size(px(13.)).font_weight(FontWeight::MEDIUM).truncate().child(super::widgets::flag_text(&label.into())))
-        .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AppIcon::CaretUpDown).size(px(13.))))
+        .child(div().flex_shrink_0().text_color(muted).child(Icon::new(icon).size(px(14.))))
+        .children(caption.map(|caption| div().flex_shrink_0().text_xs().font_weight(FontWeight::NORMAL).text_color(muted).child(caption)))
+        .child(div().flex_1().min_w_0().text_size(px(13.)).truncate().child(flag_text(&label.into())))
+        .child(dropdown_caret(AppIcon::CaretUpDown, 13., theme).flex_shrink_0())
 }

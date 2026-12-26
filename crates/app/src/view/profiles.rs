@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use app_state::format;
 use app_state::profiles::{DEFAULT_ID, Profile, ProfileId, ReorderPosition};
 use app_state::remote::{self, UsageLine, UsageOrigin};
-use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Theme, h_flex, v_flex};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
@@ -13,6 +12,7 @@ use gpui_kit::{
     ParentElement, Render, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use super::menu::MenuItem;
 use super::profile_card::{standing_ink, standing_tone};
 use super::motion::{Caret, Fold};
 use super::preview::{PreviewView, problem, unreadable};
@@ -610,13 +610,13 @@ fn menu(model: &Entity<Model>, profile: &Profile, at: &'static str, moves: Optio
         .accessibility_label("更多")
         .icon(Icon::new(AppIcon::DotsThree))
         .tooltip("更多")
-        .menu(gpui_kit::Anchor::TopRight, move |menu, _, cx| {
+        .menu(gpui_kit::Anchor::TopRight, move |menu, cx| {
             let deleting_running = model.read(cx).in_use(id);
-            let action = |label: &'static str, icon: Icon, f: MenuAction| {
+            let action = |label: &'static str, icon: AppIcon, f: MenuAction| {
                 let model = model.clone();
-                PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| f(&model, id, window, cx))
+                MenuItem::new(label, move |window, cx| f(&model, id, window, cx)).icon(icon)
             };
-            let reorder_profile = |label: &'static str, icon: Icon, place: Option<ReorderPosition>| {
+            let reorder_profile = |label: &'static str, icon: AppIcon, place: Option<ReorderPosition>| {
                 action(label, icon, Box::new(move |m, id, _, cx| {
                     if let Some(place) = place {
                         m.update(cx, |m, cx| m.reorder_profile(id, place, cx));
@@ -626,9 +626,9 @@ fn menu(model: &Entity<Model>, profile: &Profile, at: &'static str, moves: Optio
             };
             menu.min_w(px(180.))
                 .when(remote, |menu| {
-                    menu.item(action("复制订阅链接", Icon::new(AppIcon::Link), Box::new(|m, id, _, cx| m.update(cx, |m, cx| m.copy_url(id, cx))))).separator()
+                    menu.item(action("复制订阅链接", AppIcon::Link, Box::new(|m, id, _, cx| m.update(cx, |m, cx| m.copy_url(id, cx))))).separator()
                 })
-                .item(action("复制为新配置", Icon::new(AppIcon::Duplicate), Box::new(|m, id, _, cx| {
+                .item(action("复制为新配置", AppIcon::Duplicate, Box::new(|m, id, _, cx| {
                     m.update(cx, |m, cx| {
                         m.dismiss_message(cx);
                         if let Err(error) = m.duplicate(id, cx) {
@@ -636,21 +636,21 @@ fn menu(model: &Entity<Model>, profile: &Profile, at: &'static str, moves: Optio
                         }
                     });
                 })))
-                .item(action("导出 JSON…", Icon::new(AppIcon::Export), Box::new(|m, id, _, cx| m.update(cx, |m, cx| m.export(id, cx)))))
+                .item(action("导出 JSON…", AppIcon::Export, Box::new(|m, id, _, cx| m.update(cx, |m, cx| m.export(id, cx)))))
                 .when(!builtin && id != DEFAULT_ID, |menu| {
                     let menu = menu.item(action(
                         if cfg!(windows) { "在资源管理器中显示" } else { "在 Finder 中显示" },
-                        Icon::new(AppIcon::ChooseFile),
+                        AppIcon::ChooseFile,
                         Box::new(|m, id, _, cx| m.read(cx).reveal_profile(id)),
                     ));
                     let menu = match moves {
                         Some((up, down)) => menu
                             .separator()
-                            .item(reorder_profile("上移", Icon::new(AppIcon::ArrowUp), up))
-                            .item(reorder_profile("下移", Icon::new(AppIcon::ArrowDown), down)),
+                            .item(reorder_profile("上移", AppIcon::ArrowUp, up))
+                            .item(reorder_profile("下移", AppIcon::ArrowDown, down)),
                         None => menu,
                     };
-                    menu.separator().item(action("删除…", Icon::new(AppIcon::Delete), Box::new(|m, id, w, cx| confirm_remove(m.clone(), id, w, cx))).disabled(deleting_running))
+                    menu.separator().item(action("删除…", AppIcon::Delete, Box::new(|m, id, w, cx| confirm_remove(m.clone(), id, w, cx))).disabled(deleting_running))
                 })
         })
 }

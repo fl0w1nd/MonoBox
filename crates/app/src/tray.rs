@@ -547,7 +547,7 @@ mod mac {
     use gpui_kit::assets::IconNamed;
 
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, Bool, NSObjectProtocol};
+    use objc2::runtime::{AnyObject, Bool};
     use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
     use objc2_app_kit::{
         NSAttributedStringNSExtendedStringDrawing, NSAttributedStringNSStringDrawing, NSAutoresizingMaskOptions, NSBackgroundStyle, NSBezierPath, NSBox, NSBoxType, NSColor,
@@ -562,6 +562,7 @@ mod mac {
 
     use super::Node;
     use crate::assets::AppIcon;
+    use crate::view::native_menu::show_image;
 
     const ROW_HEIGHT: f64 = 24.0;
     const ICON_X: f64 = 15.0;
@@ -628,17 +629,6 @@ mod mac {
     fn row_image(icon: Icon) -> Retained<NSImage> {
         let color = (icon == Icon::UrlTest).then_some(ORANGE);
         ROW_ICONS.with(|icons| icons.borrow_mut().entry(icon).or_insert_with(|| image(&super::icon_svg(icon), ROW_ICON, color)).clone())
-    }
-
-    // AppKit 27 and later may hide menu images when their visibility preference is automatic.
-    fn show_image(item: &NSMenuItem) {
-        if item.respondsToSelector(objc2::sel!(setPreferredImageVisibility:)) {
-            const VISIBLE: isize = 1;
-            // SAFETY: the selector exists, as checked; it takes an `NSInteger`.
-            unsafe {
-                let _: () = msg_send![item, setPreferredImageVisibility: VISIBLE];
-            }
-        }
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1104,12 +1094,38 @@ mod mac {
         }
     }
 
+    define_class!(
+        #[unsafe(super(NSSwitch))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "MonoBoxTraySwitch"]
+        struct TraySwitch;
+
+        impl TraySwitch {
+            // AppKit draws controls without the accent color until their window is key, and a menu of an inactive app never is.
+            #[unsafe(method(viewDidMoveToWindow))]
+            fn view_did_move_to_window(&self) {
+                unsafe { msg_send![super(self), viewDidMoveToWindow] }
+                if let Some(window) = self.window() {
+                    window.becomeKeyWindow();
+                }
+            }
+        }
+    );
+
+    impl TraySwitch {
+        fn new(mtm: MainThreadMarker) -> Retained<Self> {
+            let this = Self::alloc(mtm).set_ivars(());
+            // SAFETY: `NSSwitch`'s `init` takes no arguments.
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
     struct SwitchRow {
         item: Item,
         view: Retained<ClickView>,
         label: Retained<NSTextField>,
         icon: Option<Retained<NSImageView>>,
-        switch: Retained<NSSwitch>,
+        switch: Retained<TraySwitch>,
     }
 
     struct ChoiceRow {
@@ -1226,7 +1242,7 @@ mod mac {
                 let Some(native) = menu.itemAtIndex(index as isize) else { continue };
                 match (entry, node) {
                     (Entry::Switch(item), Node::Item(muda)) => {
-                        let switch = NSSwitch::new(mtm);
+                        let switch = TraySwitch::new(mtm);
                         switch.setControlSize(NSControlSize::Mini);
                         switch.setFrame(NSRect::new(NSPoint::new(row_width - RIGHT - SWITCH.width, middle(ROW_HEIGHT, SWITCH.height)), SWITCH));
                         switch.setState(on(item.checked));

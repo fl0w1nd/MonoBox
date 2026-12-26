@@ -7,8 +7,7 @@ use app_state::core::groups::{self, ALL_GROUPS_TEST, DelayReadout, GroupOrder};
 use app_state::core::{Group, Item, SessionId, Snapshot};
 use app_state::format;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::ScrollBounce;
@@ -19,9 +18,11 @@ use gpui_kit::{
     point, px,
 };
 
+use super::menu::MenuItem;
+use super::look::LOOK;
 use super::widgets::{
-    CARD_RADIUS, CONTROL_HEIGHT, CONTROL_RADIUS, TILE_RADIUS, choice_tile, master_background, master_row, Pressable, Segmented, TabFocus, card, control_hover, control_press, delay_color, delay_ink, flag_text, flagged, flagged_width, layer,
-    focus_ring, hairline, icon_ink, inset_background, accent_color, accent_ink, quiet_button, secondary_ink, tab_key, tabular, text_input,
+    CARD_RADIUS, CONTROL_HEIGHT, Fill, CONTROL_RADIUS, TILE_RADIUS, choice_tile, master_background, master_row, Pressable, Segmented, TabFocus, button_fill, card, control_hover, control_press, delay_color, delay_ink, flag_text, flagged, flagged_width, layer,
+    focus_ring, hairline, icon_ink, inset_background, accent_color, accent_ink, quiet_button, secondary_ink, tab_key, tabular, toolbar_search,
     middle_text, text_width, tooltip, untested_color,
 };
 use crate::assets::AppIcon;
@@ -70,11 +71,6 @@ pub(super) fn delay_text(ms: Option<u32>, theme: &Theme) -> Div {
     }
 }
 
-pub(super) fn search_field(state: &Entity<InputState>, cx: &App) -> Input {
-    let theme = cx.theme();
-    text_input(state, cx).cleanable(true).prefix(Icon::new(AppIcon::Search).size(px(13.5)).text_color(theme.muted_foreground))
-}
-
 pub(super) fn match_count(shown: usize, total: usize, theme: &Theme) -> Div {
     div().flex_shrink_0().text_size(px(12.)).font_features(tabular()).text_color(theme.muted_foreground).child(format!("匹配 {shown} / {total}"))
 }
@@ -99,11 +95,11 @@ pub(super) fn test_button(
     id: &'static str, label: &'static str, aria: SharedString, busy: bool, filled: bool, theme: &Theme,
     on_click: impl Fn(&mut App) + 'static,
 ) -> impl IntoElement {
-    let fill = inset_background(theme);
-    let (hover, press) = if filled {
-        (layer(fill, control_hover(theme)), layer(fill, control_press(theme)))
+    let Fill { rest, hover, press } = if filled {
+        let fill = inset_background(theme);
+        button_fill(Fill { rest: fill, hover: layer(fill, control_hover(theme)), press: layer(fill, control_press(theme)) }, theme)
     } else {
-        (control_hover(theme), control_press(theme))
+        Fill { rest: gpui_kit::transparent_black(), hover: control_hover(theme), press: control_press(theme) }
     };
     let icon = if busy {
         Spinner::new().color(accent_color()).with_size(px(13.)).into_any_element()
@@ -116,14 +112,14 @@ pub(super) fn test_button(
         .role(Role::Button)
         .aria_label(aria)
         .flex_shrink_0()
-        .h(px(if filled { CONTROL_HEIGHT } else { 26. }))
+        .h(px(if filled || !cfg!(windows) { CONTROL_HEIGHT } else { 26. }))
         .px(px(if filled { 11. } else { 8. }))
         .rounded(px(CONTROL_RADIUS))
-        .when(filled, |el| el.bg(fill))
-        .text_size(px(if filled { 12.5 } else { 12. }))
-        .font_weight(FontWeight::MEDIUM)
+        .when(filled, |el| el.bg(rest))
+        .text_size(px(LOOK.button_text.unwrap_or(if filled { 12.5 } else { 12. })))
+        .font_weight(LOOK.trigger_weight)
         .text_color(if filled { theme.foreground } else { secondary_ink(theme) })
-        .when(!busy, |el| el.pressable(theme).cursor_pointer().hover(move |s| s.bg(hover)).active(move |s| s.bg(press)).on_click(move |_, _, cx| on_click(cx)));
+        .when(!busy, |el| el.pressable(theme).cursor(LOOK.control_cursor).hover(move |s| s.bg(hover)).active(move |s| s.bg(press)).on_click(move |_, _, cx| on_click(cx)));
     super::press::Surface::new(base, !busy, move |depth, _| {
         h_flex().relative().top(px(depth)).gap(px(5.)).child(icon).child(label)
     })
@@ -341,7 +337,7 @@ impl ProxiesView {
                     .h(px(30.))
                     .justify_between()
                     .gap_2p5()
-                    .child(div().w(px(SEARCH_WIDTH)).child(search_field(&self.search, cx).aria_label("搜索组内节点")))
+                    .child(div().w(px(SEARCH_WIDTH)).child(toolbar_search(&self.search, cx).aria_label("搜索组内节点")))
                     .child(sort),
             );
 
@@ -779,12 +775,13 @@ impl Render for GroupDrawer {
                         .xsmall()
                         .icon(AppIcon::CaretDown)
                         .tooltip("全部策略组")
-                        .menu(gpui_kit::Anchor::TopRight, move |menu, _, _| {
-                            tags.iter().enumerate().fold(menu.scrollable(true), |menu, (ix, tag)| {
-                                let (this, tag) = (this.clone(), tag.clone());
-                                menu.item(PopupMenuItem::new(tag.clone()).checked(ix == active_ix).on_click(move |_, _, cx| {
+                        .menu(gpui_kit::Anchor::TopRight, move |menu, _| {
+                            tags.iter().enumerate().fold(menu.scrollable(), |menu, (ix, tag)| {
+                                let (this, tag, label) = (this.clone(), tag.clone(), tag.clone());
+                                let pick = move |_: &mut Window, cx: &mut App| {
                                     this.update(cx, |this, cx| this.pick(tag.clone(), cx)).ok();
-                                }))
+                                };
+                                menu.item(MenuItem::new(label, pick).checked(ix == active_ix))
                             })
                         }),
                 )
@@ -826,7 +823,7 @@ impl Render for GroupDrawer {
                     .child(group_size(g, filtering.then_some(items.len()), theme))
                     .child(test),
             )
-            .child(h_flex().gap_2().child(div().flex_1().min_w_0().child(search_field(&self.search, cx).aria_label("搜索组内节点"))).child(sort));
+            .child(h_flex().gap_2().child(div().flex_1().min_w_0().child(toolbar_search(&self.search, cx).aria_label("搜索组内节点"))).child(sort));
 
         let (focus, tab_stop) = self.node_focus.handles(&items, picked, window, cx);
         let grid = Grid {

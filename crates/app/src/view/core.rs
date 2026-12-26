@@ -8,7 +8,7 @@ use gpui_kit::{
     px,
 };
 
-use super::widgets::{ALERT_HEIGHT, middle_text, centered_top, copy_button, danger_button, section_header, setting_card, setting_row, tooltip};
+use super::widgets::{ALERT_HEIGHT, middle_text, alert_buttons, centered_top, copy_button, danger_button, section_header, setting_card, setting_row, tooltip};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
@@ -97,15 +97,11 @@ fn work_dir(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App)
 fn confirm_clean(model: Entity<Model>, window: &mut Window, cx: &mut App) {
     window.open_alert_dialog(cx, move |alert, window, _| {
         let model = model.clone();
-        alert
-            .confirm()
+        alert_buttons(alert, Some("取消"), "停止并清空", ButtonVariant::Danger)
             .margin_top(centered_top(window, ALERT_HEIGHT))
             .entrance(DialogEntrance::FadeSlide)
             .title("清空工作目录？")
             .description("将停止核心并永久删除工作目录中的所有数据。此操作无法撤销。")
-            .ok_text("停止并清空")
-            .ok_variant(ButtonVariant::Danger)
-            .cancel_text("取消")
             .on_ok(move |_, _, cx| {
                 model.update(cx, |m, cx| m.clear_working_directory_contents(cx));
                 true

@@ -10,6 +10,7 @@ use app_state::{format, process};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::Spring;
 use gpui_kit::base::motion::spring;
+use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::chart::BarChart;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::{ActiveTheme, Icon, Theme, WindowExt, h_flex, v_flex};
@@ -25,7 +26,7 @@ use super::application_icon::ApplicationIcon;
 use super::columns::{self, Layout};
 use super::picker::{Picker, PickerItem};
 use super::widgets::{
-    ALERT_HEIGHT, CHIP_RADIUS, CONTROL_RADIUS, Pressable, Segmented, TactileSwitch, accent_color, blend, card, centered_top, control_hover, copy, copy_icon, down_color, fair_color,
+    ALERT_HEIGHT, CHIP_RADIUS, CONTROL_RADIUS, Pressable, Segmented, TactileSwitch, accent_color, blend, card, alert_buttons, centered_top, control_hover, copy, copy_icon, down_color, fair_color,
     icon_ink, layer, middle_text, node_background, tabular, traffic_chart, up_color,
 };
 use super::{MainView, controls, groups_card, profile_card, service_status};
@@ -298,8 +299,7 @@ fn top_card(m: &Model, top_by: TopBy, columns: &Columns, width: f32, height: f32
 fn confirm_allow_lan(model: Entity<Model>, on: bool, window: &mut Window, cx: &mut App) {
     window.open_alert_dialog(cx, move |alert, window, _| {
         let model = model.clone();
-        alert
-            .confirm()
+        alert_buttons(alert, Some("取消"), "确定", ButtonVariant::Primary)
             .margin_top(centered_top(window, ALERT_HEIGHT))
             .entrance(DialogEntrance::FadeSlide)
             .title(if on { "是否立即重载配置允许局域网访问？" } else { "是否立即重载配置禁止局域网访问？" })
@@ -309,8 +309,6 @@ fn confirm_allow_lan(model: Entity<Model>, on: bool, window: &mut Window, cx: &m
                     .child(div().flex_shrink_0().text_color(fair_color()).child(Icon::new(AppIcon::Warning).size(px(14.))))
                     .child("已有的连接会被中断"),
             )
-            .ok_text("确定")
-            .cancel_text("取消")
             .on_ok(move |_, _, cx| {
                 model.update(cx, |m, cx| m.set_allow_lan(on, cx));
                 true

@@ -17,7 +17,7 @@ use super::dashboard::section;
 use super::motion::ui_spring;
 use super::picker::{Picker, PickerItem, field};
 use super::widgets::{
-    CONTROL_RADIUS, TabFocus, TactileSwitch, accent_color, blend, card, focus_ring, glide, selection_wash, layer, node_background, secondary_ink, switch_track,
+    PLATE_RADIUS, TabFocus, TactileSwitch, accent_color, blend, card, focus_ring, glide, selection_wash, layer, node_background, secondary_ink, switch_track,
     tab_key, text_width,
 };
 use crate::assets::AppIcon;
@@ -277,7 +277,7 @@ fn mode_card(model: &Entity<Model>, m: &Model, modes: &Modes, focus: &TabFocus, 
             .h_full()
             .px(px(MODE_PAD - 1.))
             .justify_center()
-            .rounded(px(CONTROL_RADIUS))
+            .rounded(px(PLATE_RADIUS))
             .text_size(px(13.))
             .when(current, |el| el.font_weight(FontWeight::SEMIBOLD))
             .when(!current, |el| el.cursor_pointer().hover(move |s| s.text_color(ink)).on_click(move |_, _, cx| model.update(cx, |m, cx| m.set_mode(session, &value, cx))))
@@ -292,7 +292,7 @@ fn mode_card(model: &Entity<Model>, m: &Model, modes: &Modes, focus: &TabFocus, 
             .relative()
             .size_full()
             .p(px(2.))
-            .rounded(px(CONTROL_RADIUS + 2.))
+            .rounded(px(PLATE_RADIUS + 2.))
             .bg(track)
             .children(selected.map(|selected| {
                 div().absolute().inset(px(2.)).child(
@@ -301,7 +301,7 @@ fn mode_card(model: &Entity<Model>, m: &Model, modes: &Modes, focus: &TabFocus, 
                         .top_0()
                         .bottom_0()
                         .w(relative(share))
-                        .rounded(px(CONTROL_RADIUS))
+                        .rounded(px(PLATE_RADIUS))
                         .bg(pill)
                         .shadow(shadow)
                         .with_spring("mode-pill", SpringAnimation::new(ui_spring()).to(selected as f32), move |el, v| el.left(relative(v.clamp(0., (count - 1) as f32) * share))),

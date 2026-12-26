@@ -274,7 +274,7 @@ impl Page<'_> {
     fn local_proxy(&self) -> impl IntoElement {
         let (o, port) = (self.m.overrides(), self.m.proxy_port());
         let address = self.address(
-            Ids { name: "系统代理地址", field: "proxy-address", picker: "proxy-address-picker", copy: "copy-proxy-address" },
+            Ids { name: "系统代理地址", field: "proxy-address", picker: "proxy-address-picker", copy: "copy-proxy-address", align_end: true },
             o.allow_lan,
             |inputs| &mut inputs.proxy_address,
             self.inputs.proxy_address.as_deref(),
@@ -292,7 +292,7 @@ impl Page<'_> {
         let endpoint = m.running_api();
         let port = endpoint.map_or_else(|| m.preferred_api_port(), |e| e.port as u16);
         let address = self.address(
-            Ids { name: "API 地址", field: "api-address", picker: "api-address-picker", copy: "copy-api-address" },
+            Ids { name: "API 地址", field: "api-address", picker: "api-address-picker", copy: "copy-api-address", align_end: true },
             o.api.allow_lan,
             |inputs| &mut inputs.api_address,
             inputs.api_address.as_deref(),

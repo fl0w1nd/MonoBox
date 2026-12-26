@@ -5,7 +5,6 @@ use app_state::dashboard::{CARD_HEADER, lamp_columns};
 use app_state::service_status::{Check, Service, Status};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::motion::{Spring, spring};
-use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -15,6 +14,7 @@ use gpui_kit::{
 };
 use isocountry::CountryCode;
 
+use super::menu::MenuItem;
 use super::drawer::{self, PADDING_X};
 use super::dashboard;
 use super::press::PressButton;
@@ -365,16 +365,16 @@ fn manage_row(model: &Entity<Model>, order: &[Service], index: usize, toggle: To
     let menu = quiet_button(("service-reorder", service as usize), cx)
         .icon(AppIcon::DotsThree)
         .accessibility_label(format!("调整 {} 顺序", service.name()))
-        .menu(gpui_kit::Anchor::TopLeft, move |menu, _, _| {
+        .menu(gpui_kit::Anchor::TopLeft, move |menu, _| {
             [("上移", AppIcon::ArrowUp, up, false), ("下移", AppIcon::ArrowDown, down, true)]
                 .into_iter().fold(menu, |menu, (label, icon, anchor, after)| {
                     let model = menu_model.clone();
-                    menu.item(PopupMenuItem::new(label).icon(Icon::new(icon)).disabled(anchor.is_none())
-                        .on_click(move |_, _, cx| {
-                            if let Some(anchor) = anchor {
-                                model.update(cx, |m, cx| m.reorder_service(service, anchor, after, cx));
-                            }
-                        }))
+                    let run = move |_: &mut Window, cx: &mut App| {
+                        if let Some(anchor) = anchor {
+                            model.update(cx, |m, cx| m.reorder_service(service, anchor, after, cx));
+                        }
+                    };
+                    menu.item(MenuItem::new(label, run).icon(icon).disabled(anchor.is_none()))
                 })
         });
     let dragged = DraggedService { service, index };

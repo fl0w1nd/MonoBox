@@ -17,11 +17,11 @@ use super::dashboard::{glyph, placeholder};
 use super::details::{self, Details, LogSource};
 use super::profile_card::{Freshness, LEGEND_COLUMNS, Source, has_traffic, picked_source, protocol_shades, sources, standing_ink, standing_tone};
 use super::picker::{Picker, PickerItem};
-use super::proxies::{ORDERS, delay_text, match_count, search_field, test_button};
+use super::proxies::{ORDERS, delay_text, match_count, test_button};
 use super::runtime_dialog::runtime_config_button;
 use super::widgets::{
     CHIP_RADIUS, Pressable, Segmented, TILE_RADIUS, TabStrip, TabStyle, accent_color, accent_well, alert_fill, bad_color, bad_ink, badge, center_tab, control_hover,
-    control_press, fair_color, flag_text, flagged, good_color, hairline, icon_ink, inset_background, layer, quiet_button, quiet_ink, scroll_edges, secondary_ink, tabular, tooltip, untested_color,
+    control_press, fair_color, flag_text, flagged, good_color, hairline, icon_ink, inset_background, layer, quiet_button, quiet_ink, scroll_edges, secondary_ink, tabular, toolbar_search, tooltip, untested_color,
 };
 use crate::assets::AppIcon;
 use crate::model::Model;
@@ -216,7 +216,7 @@ impl ProfileDrawer {
             .pt(px(14.))
             .pb(px(8.))
             .gap_2()
-            .child(div().flex_1().min_w_0().child(search_field(&self.search, cx).aria_label("搜索节点")))
+            .child(div().flex_1().min_w_0().child(toolbar_search(&self.search, cx).aria_label("搜索节点")))
             .when(!query.trim().is_empty(), |el| el.child(match_count(shown.len(), nodes.len(), theme)))
             .child(sort);
         let rows = if shown.is_empty() {

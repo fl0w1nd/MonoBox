@@ -25,6 +25,7 @@ mod failure;
 mod flap;
 mod groups_card;
 mod launch;
+mod look;
 #[cfg(windows)]
 pub(crate) mod fonts;
 mod logs;
@@ -32,6 +33,8 @@ mod network;
 mod overview;
 mod menu;
 mod motion;
+#[cfg(target_os = "macos")]
+pub(crate) mod native_menu;
 mod popover;
 mod probes;
 pub(crate) mod profile_dialogs;
@@ -69,6 +72,7 @@ use app_state::core::dns::{Entry as QueryEntry, Period, QueryLog, Reading};
 use app_state::core::{Ends, Live, SessionId};
 use app_state::profiles::{Appearance, ProfileId};
 use gpui_kit::base::{Presence, TOP_PRIORITY, Transition};
+use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, Theme, ThemeToken, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -576,9 +580,9 @@ fn style_theme(theme: &mut Theme) {
         (theme.border, theme.list_hover) = (hex(0xe4e5e8), hex(0xf4f5f6));
     }
     theme.sheet.margin_top = px(if cfg!(windows) { TITLE_BAR_HEIGHT } else { 0. });
-    let (btn_color, btn_active) = if dark { (hex(0x303236), hex(0x3f4146)) } else { (white, hex(0xe9eaec)) };
-    let (btn_hover, btn_fg, btn_border) = (widgets::raised_hover(theme), theme.foreground, widgets::control_border(theme));
-    let btn_bg = widgets::raised_background(theme);
+    let raised = &look::LOOK.raised;
+    let (btn_color, btn_hover, btn_active, btn_border) = (raised.rest.of(theme), raised.hover.of(theme), raised.press.of(theme), if cfg!(windows) { raised.edge } else { look::LOOK.input_edge }.of(theme));
+    let btn_fg = theme.foreground;
     theme.button = btn_color;
     theme.button_hover = btn_hover;
     theme.button_active = btn_active;
@@ -594,7 +598,7 @@ fn style_theme(theme: &mut Theme) {
         (success.into(), warning.into(), danger.into(), foreground.into(), muted.into());
     (tokens.primary, tokens.primary_hover, tokens.primary_active, tokens.primary_foreground, tokens.ring) =
         (accent.into(), hover.into(), active.into(), white.into(), ring.into());
-    tokens.button = ThemeToken::new(btn_color, btn_bg);
+    tokens.button = btn_color.into();
     (tokens.button_hover, tokens.button_active, tokens.button_foreground) =
         (btn_hover.into(), btn_active.into(), btn_fg.into());
     (tokens.button_primary, tokens.button_primary_hover, tokens.button_primary_active, tokens.button_primary_foreground) =
@@ -626,8 +630,7 @@ pub(crate) fn request_switch_profile(model: &Entity<Model>, id: ProfileId, windo
     let model = model.clone();
     window.open_alert_dialog(cx, move |alert, window, _| {
         let model = model.clone();
-        alert
-            .confirm()
+        widgets::alert_buttons(alert, Some("取消"), "确定", ButtonVariant::Primary)
             .margin_top(widgets::centered_top(window, widgets::ALERT_HEIGHT))
             .entrance(DialogEntrance::FadeSlide)
             .title(format!("是否切换到配置“{name}”？"))
@@ -637,8 +640,6 @@ pub(crate) fn request_switch_profile(model: &Entity<Model>, id: ProfileId, windo
                     .child(div().flex_shrink_0().text_color(widgets::fair_color()).child(Icon::new(AppIcon::Warning).size(px(14.))))
                     .child("已有的连接会被中断"),
             )
-            .ok_text("确定")
-            .cancel_text("取消")
             .on_ok(move |_, _, cx| {
                 model.update(cx, |m, cx| {
                     if m.profile(id).is_some() {

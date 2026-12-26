@@ -21,7 +21,7 @@ use super::Followed;
 use super::picker::{self, Picker, PickerItem};
 use super::widgets::{
     ALERT_HEIGHT, CARD_RADIUS, DIALOG_CHROME, accent_well, icon_ink, master_background, master_row, secondary_ink, middle_text, Pressable, TILE_RADIUS, TabFocus, TactileSwitch, action_button, compact_button,
-    bad_color, card, centered_top, control_press, copy, copy_button, copy_icon, count_badge, danger_button, failure, focus_ring, good_color, grade_color, hairline, latency_bars, LatencyBar,
+    bad_color, card, alert_buttons, centered_top, control_press, copy, copy_button, copy_icon, count_badge, danger_button, failure, focus_ring, good_color, grade_color, hairline, latency_bars, LatencyBar,
     halo_dot, measure, node_background, primary_button, quiet_button, Recessed, accent_color, accent_ink, tabular, tag, tint, tooltip,
     untested_color,
 };
@@ -887,7 +887,7 @@ impl TailscaleView {
             .bg(node_background(theme))
             .border_1()
             .border_dashed()
-            .border_color(if theme.is_dark() { super::widgets::control_border(theme) } else { super::widgets::control_border(theme).opacity(0.65) })
+            .border_color(super::widgets::dashed_border(theme))
             .text_color(theme.muted_foreground)
             .pressable(theme)
             .cursor_pointer()
@@ -911,15 +911,11 @@ fn ping_bars(ping: &Ping, theme: &Theme) -> impl IntoElement {
 fn confirm_logout(model: Entity<Model>, session: Option<SessionId>, tag: String, network: String, window: &mut Window, cx: &mut App) {
     window.open_alert_dialog(cx, move |alert, window, _| {
         let (model, tag) = (model.clone(), tag.clone());
-        alert
-            .confirm()
+        alert_buttons(alert, Some("取消"), "退出登录", ButtonVariant::Danger)
             .margin_top(centered_top(window, ALERT_HEIGHT))
             .entrance(DialogEntrance::FadeSlide)
             .title("退出登录？")
             .description(format!("本机会离开 {network}"))
-            .ok_text("退出登录")
-            .ok_variant(ButtonVariant::Danger)
-            .cancel_text("取消")
             .on_ok(move |_, _, cx| {
                 model.update(cx, |m, cx| m.tailscale_logout(session, &tag, cx));
                 true
@@ -934,15 +930,11 @@ fn confirm_delete(model: Entity<Model>, session: Option<SessionId>, tag: String,
     };
     window.open_alert_dialog(cx, move |alert, window, _| {
         let (model, tag, names) = (model.clone(), tag.clone(), names.clone());
-        alert
-            .confirm()
+        alert_buttons(alert, Some("取消"), "删除", ButtonVariant::Danger)
             .margin_top(centered_top(window, ALERT_HEIGHT))
             .entrance(DialogEntrance::FadeSlide)
             .title(title.clone())
             .description(description.clone())
-            .ok_text("删除")
-            .ok_variant(ButtonVariant::Danger)
-            .cancel_text("取消")
             .on_ok(move |_, _, cx| {
                 model.update(cx, |m, cx| m.delete_taildrop_files(session, &tag, names.clone(), cx));
                 true

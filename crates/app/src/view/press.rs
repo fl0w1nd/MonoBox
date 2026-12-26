@@ -2,14 +2,14 @@ use std::time::Duration;
 
 use gpui_kit::base::{A11yDisabledExt, Spring, spring};
 use gpui_kit::component::button::Button;
-use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::{Disableable, Icon, Selectable, Sizable, Size};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, Size};
 use gpui_kit::{
-    Anchor, AnyElement, App, BoxShadow, ClickEvent, Context, Element, ElementId, Hsla, InteractiveElement, Interactivity, IntoElement, MouseButton, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, px,
+    Anchor, AnyElement, App, BoxShadow, ClickEvent, Element, ElementId, Hsla, InteractiveElement, Interactivity, IntoElement, MouseButton, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, px,
 };
 
-use super::menu::Menu;
+use super::look::LOOK;
+use super::menu::{Items, Menu};
 use super::widgets::ObservedDiv;
 
 const WASH_REACH: f32 = 400.;
@@ -101,7 +101,7 @@ impl RenderOnce for Surface {
         let mut lift = 0.;
         if self.lift {
             let hover = window.use_keyed_state((id.clone(), "hover"), cx, |_, _| false);
-            let focus = window.use_keyed_state((id.clone(), "focus"), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+            let focus = window.use_keyed_state((id.clone(), "focus"), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
             let active = *hover.read(cx) || (window.last_input_was_keyboard() && focus.is_focused(window));
             let raised = active && !cx.reduce_motion();
             lift = spring((id, "lift"), if raised { 1_f32 } else { 0. }, Spring::new(Duration::from_millis(180)), window, cx);
@@ -120,14 +120,23 @@ impl RenderOnce for Surface {
 pub struct PressButton {
     button: Button,
     id: ElementId,
-    hover: Hsla,
+    pressed: Hsla,
     wash: Hsla,
+    filled: bool,
     idle: [bool; 2],
+    label: Option<SharedString>,
+    named: bool,
+    small_text: bool,
 }
 
 impl PressButton {
-    pub fn new(id: ElementId, button: Button, hover: Hsla, wash: Hsla) -> Self {
-        Self { button, id, hover, wash, idle: [false; 2] }
+    pub fn new(id: ElementId, button: Button, pressed: Hsla, wash: Hsla) -> Self {
+        Self { button, id, pressed, wash, filled: false, idle: [false; 2], label: None, named: false, small_text: false }
+    }
+
+    pub fn filled(mut self) -> Self {
+        self.filled = true;
+        self
     }
 
     fn map_button(mut self, change: impl FnOnce(Button) -> Button) -> Self {
@@ -135,8 +144,9 @@ impl PressButton {
         self
     }
 
-    pub fn label(self, label: impl Into<SharedString>) -> Self {
-        self.map_button(|button| button.label(label))
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     pub fn icon(self, icon: impl Into<Icon>) -> Self {
@@ -147,7 +157,8 @@ impl PressButton {
         self.map_button(|button| button.tooltip(text))
     }
 
-    pub fn accessibility_label(self, label: impl Into<SharedString>) -> Self {
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.named = true;
         self.map_button(|button| button.accessibility_label(label))
     }
 
@@ -159,7 +170,7 @@ impl PressButton {
         self.map_button(|button| button.on_click(handler))
     }
 
-    pub fn menu(self, anchor: Anchor, build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static) -> Menu {
+    pub fn menu(self, anchor: Anchor, build: impl Fn(Items, &mut App) -> Items + 'static) -> Menu {
         Menu::new(self.id.clone(), self, anchor, build)
     }
 
@@ -195,7 +206,9 @@ impl Selectable for PressButton {
 }
 
 impl Sizable for PressButton {
-    fn with_size(self, size: impl Into<Size>) -> Self {
+    fn with_size(mut self, size: impl Into<Size>) -> Self {
+        let size = size.into();
+        self.small_text = size == Size::XSmall;
         self.map_button(|button| button.with_size(size))
     }
 }
@@ -220,10 +233,23 @@ impl InteractiveElement for PressButton {
 
 impl RenderOnce for PressButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { button, id, hover, wash, idle } = self;
+        let Self { mut button, id, pressed, wash, filled, idle, label, named, small_text } = self;
+        if let Some(label) = label {
+            button = match LOOK.button_text.filter(|_| !small_text) {
+                None => button.label(label),
+                // Button takes its label size from the rem scale, so any other size has to be a child.
+                Some(size) => {
+                    let button = if named { button } else { button.accessibility_label(label.clone()) };
+                    button.child(div().min_w_0().whitespace_nowrap().text_ellipsis().text_size(px(size)).child(label))
+                }
+            };
+        }
+        if let Some(off) = LOOK.disabled.as_ref().filter(|_| filled && idle[1]) {
+            button = button.bg(off.of(cx.theme()));
+        }
         let (mut button, depth) = feedback(button, id, !idle.contains(&true), window, cx);
         if !button.is_selected() && !button.is_open() {
-            button = button.active(|style| style.bg(hover));
+            button = button.active(|style| style.bg(pressed));
         }
         if depth > 0. {
             let mut shadows = button.style().box_shadow.clone().unwrap_or_default();

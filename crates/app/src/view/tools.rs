@@ -16,13 +16,13 @@ use super::agent::AgentView;
 use super::diagnostics::DiagnosticsView;
 use super::drawer;
 use super::probes::{LookupView, PingView};
-use super::picker::{Picker, PickerItem};
+use super::picker::{Picker, PickerItem, captioned_field};
 use super::widgets::{Pressable as _, RaisedButton as _};
 use super::widgets::{
-    CONTROL_HEIGHT, CONTROL_RADIUS, Recessed, Segmented, TILE_RADIUS, TactileSwitch, action_button, card,
-    control_border, control_border_hover, control_hover, control_press, copy_button, delay_ink, down_color,
-    failure, flag_text, good_color, grade_color, hairline, icon_well, inset_background, metric, middle_text, node_background,
-    primary_button, quiet_ink, raised_background, raised_hover, raised_shadow, secondary_ink, tabular, tag,
+    Recessed, Segmented, TILE_RADIUS, TactileSwitch, action_button, card,
+    control_hover, control_press, copy_button, delay_ink, down_color,
+    failure, good_color, grade_color, hairline, icon_well, inset_background, metric, middle_text, node_background,
+    primary_button, quiet_ink, secondary_ink, tabular, tag,
     text_input, up_color,
 };
 use crate::assets::AppIcon;
@@ -429,39 +429,6 @@ fn missing_outbound(current: &str, outbounds: &[Item]) -> bool {
     !current.is_empty() && !outbounds.is_empty() && !outbounds.iter().any(|o| selectable(o) && o.tag == current)
 }
 
-fn outbound_field(label: String, open: bool, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let dark = theme.is_dark();
-    let (rest_bg, rest_border, shadow): (gpui_kit::Background, _, _) = if dark {
-        (raised_background(theme), control_border(theme), raised_shadow(theme))
-    } else {
-        (node_background(theme).into(), gpui_kit::transparent_black(), Vec::new())
-    };
-    let hover_bg: Hsla = if dark { raised_hover(theme) } else { gpui_kit::rgb(0xe7e8ea).into() };
-    let hover_border = if dark { control_border_hover(theme) } else { rest_border };
-    h_flex()
-        .id("picker-field")
-        .role(Role::ComboBox)
-        .aria_label("出站")
-        .w_full()
-        .h(px(CONTROL_HEIGHT))
-        .px_2p5()
-        .gap_2()
-        .rounded(px(CONTROL_RADIUS))
-        .border_1()
-        .border_color(if open { theme.ring } else { rest_border })
-        .bg(rest_bg)
-        .shadow(shadow)
-        .pressable(theme)
-        .cursor_pointer()
-        .when(!open, |el| el.hover(move |s| s.bg(hover_bg).border_color(hover_border)))
-        .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AppIcon::Route).size(px(14.))))
-        .child(div().flex_shrink_0().text_xs().text_color(theme.muted_foreground).child("出站"))
-        .child(div().flex_1().min_w_0().text_size(px(13.)).font_weight(FontWeight::MEDIUM).truncate().child(flag_text(&label)))
-        .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AppIcon::CaretUpDown).size(px(13.))))
-        .into_any_element()
-}
-
 fn outbound_picker(
     id: &'static str,
     current: &str,
@@ -473,7 +440,7 @@ fn outbound_picker(
 ) -> AnyElement {
     let label = if current.is_empty() { "默认".to_owned() } else { current.to_owned() };
     let view = cx.entity();
-    let field = move |open, cx: &App| outbound_field(label, open, cx);
+    let field = move |open, cx: &App| captioned_field("出站", AppIcon::Route, Some("出站"), label, open, cx).into_any_element();
     Picker::new(id, field, move |value, _, cx| {
         let tag = value.to_string();
         view.update(cx, |this, cx| {

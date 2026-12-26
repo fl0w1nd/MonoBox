@@ -8,31 +8,35 @@ use app_state::format;
 use gpui_kit::base::motion::spring;
 use gpui_kit::base::{ObservedElement, Switch as BaseSwitch, SwitchThumb, SwitchTrack};
 use gpui_kit::component::chart::AreaChart;
+use gpui_kit::component::dialog::{AlertDialog, Cancel, Confirm, DialogFooter};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, Sizable, Theme, h_flex, v_flex};
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariant, ButtonVariants};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     ObjectFit, StyledImage, Corners,
-    AnimationExt, AnyElement, AnyView, App, AvailableSpace, Background, Bounds, BoxShadow, ClickEvent, ClipboardItem, Div, Element, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Global, GlobalElementId, Hsla,
+    Action, AnimationExt, AnyElement, AnyView, App, AvailableSpace, Background, Bounds, BoxShadow, ClickEvent, ClipboardItem, Div, Element, ElementId, Entity, FocusHandle, FontFeatures, FontWeight, Global, GlobalElementId, Hsla,
     InspectorElementId, InteractiveElement,
     IntoElement, LayoutId, ParentElement, Pixels, Point, RenderOnce, Role, ScrollHandle, ShapedLine, SharedString, SpringAnimation, Stateful,
     StatefulInteractiveElement, Style, Styled, StyledText, TextAlign, TextRun, TextStyle, Window, canvas, div, img, hsla, linear_color_stop, linear_gradient, point, px, size,
 };
 
+use super::look::{LOOK, Surface};
 use super::motion::ui_spring;
 use super::press::PressButton;
 use crate::assets::{AppIcon, FLAG_SPACE, Flag, flag_image, space_flags, split_flag};
 
 const FLUENT: bool = cfg!(windows);
 
-pub const CARD_RADIUS: f32 = if FLUENT { 8. } else { 14. };
-pub const POPOVER_RADIUS: f32 = if FLUENT { 8. } else { 12. };
-pub const TILE_RADIUS: f32 = if FLUENT { 6. } else { 9. };
-pub const CONTROL_RADIUS: f32 = if FLUENT { 4. } else { 7. };
-pub const CHIP_RADIUS: f32 = if FLUENT { 4. } else { 5. };
+pub const CARD_RADIUS: f32 = LOOK.card_radius;
+pub const POPOVER_RADIUS: f32 = LOOK.popover_radius;
+pub const TILE_RADIUS: f32 = LOOK.tile_radius;
+pub const PLATE_RADIUS: f32 = LOOK.plate_radius;
+pub const CONTROL_RADIUS: f32 = LOOK.control_radius;
+pub const CHIP_RADIUS: f32 = LOOK.chip_radius;
+pub const CONTROL_HEIGHT: f32 = LOOK.control_height;
 
 fn pick(theme: &Theme, windows: (u32, u32), mac: (u32, u32)) -> Hsla {
     let (light, dark) = if FLUENT { windows } else { mac };
@@ -74,7 +78,7 @@ pub fn board(theme: &Theme) -> Div {
         return board;
     }
     let dark = theme.is_dark();
-    board.rounded(px(CONTROL_RADIUS)).bg(board_seam(theme)).shadow(vec![
+    board.rounded(px(PLATE_RADIUS)).bg(board_seam(theme)).shadow(vec![
         BoxShadow::new(px(0.), px(0.), shade(theme, if dark { 0.5 } else { 0.12 })).spread_radius(px(1.)),
         BoxShadow::new(px(0.), px(1.), shade(theme, if dark { 0.3 } else { 0.08 })).blur_radius(px(3.)).spread_radius(px(1.)),
     ])
@@ -85,7 +89,7 @@ pub fn board_seam(theme: &Theme) -> Hsla {
 }
 
 pub fn tile_corners([top, right, bottom, left]: [bool; 4]) -> Corners<Pixels> {
-    let round = |outer: bool| px(if outer || !FRAMED_BOARD { CONTROL_RADIUS } else { 0. });
+    let round = |outer: bool| px(if outer || !FRAMED_BOARD { PLATE_RADIUS } else { 0. });
     Corners { top_left: round(top && left), top_right: round(top && right), bottom_right: round(bottom && right), bottom_left: round(bottom && left) }
 }
 
@@ -223,11 +227,10 @@ pub fn windows_title_bar(window: &Window, cx: &App) -> impl IntoElement {
         }))
 }
 
-struct Fill {
-    rest: Hsla,
-    hover: Hsla,
-    press: Hsla,
-    ink: Hsla,
+pub struct Fill {
+    pub rest: Hsla,
+    pub hover: Hsla,
+    pub press: Hsla,
 }
 
 fn control_button(id: ElementId) -> Button {
@@ -235,23 +238,37 @@ fn control_button(id: ElementId) -> Button {
 }
 
 // ButtonCustomVariant renders its rest color at 20% alpha, so the rest fill goes on the instance style.
-fn filled_button(id: ElementId, fill: Fill, cx: &App) -> Button {
+fn filled_button(id: ElementId, fill: Fill, ink: Hsla, cx: &App) -> Button {
     control_button(id)
-        .custom(ButtonCustomVariant::new(cx).foreground(fill.ink).hover(fill.hover).active(fill.press))
+        .custom(ButtonCustomVariant::new(cx).foreground(ink).hover(fill.hover).active(fill.press))
         .bg(fill.rest)
 }
 
 pub fn action_button(id: impl Into<ElementId>, cx: &App) -> PressButton {
     let (id, theme) = (id.into(), gpui_kit::component::ActiveTheme::theme(cx));
-    PressButton::new(id.clone(), control_button(id).shadow(raised_shadow(theme)), raised_hover(theme), press_wash(theme))
+    let raised = &LOOK.raised;
+    if FLUENT {
+        return PressButton::new(id.clone(), control_button(id).shadow(raised.shadow(theme)), raised.hover.of(theme), press_wash(theme));
+    }
+    let clear = gpui_kit::transparent_black();
+    PressButton::new(id.clone(), control_button(id).border_color(clear), raised.press.of(theme), clear).filled()
 }
 
 pub fn compact_button(id: impl Into<ElementId>, cx: &App) -> PressButton {
-    action_button(id, cx).xsmall().h(px(26.)).px_2()
+    action_button(id, cx).xsmall().h(px(LOOK.compact_height)).px_2()
+}
+
+pub fn button_fill(fluent: Fill, theme: &Theme) -> Fill {
+    if FLUENT {
+        return fluent;
+    }
+    let Surface { rest, hover, press, .. } = &LOOK.raised;
+    Fill { rest: rest.of(theme), hover: hover.of(theme), press: press.of(theme) }
 }
 
 pub fn web_dashboard_button(id: &'static str, theme: &Theme, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> ObservedDiv {
     let wash = theme.foreground;
+    let Fill { rest, hover, press } = button_fill(Fill { rest: control_hover(theme), hover: wash.opacity(0.11), press: wash.opacity(0.17) }, theme);
     h_flex()
         .id(id)
         .test_support()
@@ -263,14 +280,14 @@ pub fn web_dashboard_button(id: &'static str, theme: &Theme, on_click: impl Fn(&
         .pr(px(12.))
         .gap(px(6.))
         .rounded(px(CONTROL_RADIUS))
-        .bg(control_hover(theme))
+        .bg(rest)
         .text_size(px(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(secondary_ink(theme))
+        .font_weight(LOOK.trigger_weight)
+        .text_color(if FLUENT { secondary_ink(theme) } else { theme.foreground })
         .pressable(theme)
-        .cursor_pointer()
-        .hover(move |s| s.bg(wash.opacity(0.11)))
-        .active(move |s| s.bg(wash.opacity(0.17)))
+        .cursor(LOOK.control_cursor)
+        .hover(move |s| s.bg(hover))
+        .active(move |s| s.bg(press))
         .on_click(on_click)
         .child(Icon::new(AppIcon::WebDashboard).size(px(16.)))
         .child("Web 面板")
@@ -342,19 +359,20 @@ impl RaisedButton for PressButton {
 
 pub fn primary_button(id: impl Into<ElementId>) -> PressButton {
     let id = id.into();
-    PressButton::new(id.clone(), control_button(id).primary(), accent_hover(), gpui_kit::black().opacity(0.16))
+    PressButton::new(id.clone(), control_button(id).primary(), accent_hover(), gpui_kit::black().opacity(0.16)).filled()
 }
 
 pub fn danger_button(id: impl Into<ElementId>, cx: &App) -> PressButton {
     let (id, theme) = (id.into(), gpui_kit::component::ActiveTheme::theme(cx));
     let red = bad_color();
-    let (button, hover, wash) = if theme.is_dark() {
+    let (button, hover, wash) = if FLUENT && theme.is_dark() {
         (control_button(id.clone()).danger().outline(), theme.danger_hover.opacity(0.2), red.opacity(0.18))
     } else {
-        let hover = red.opacity(0.15);
-        (filled_button(id.clone(), Fill { rest: red.opacity(0.09), hover, press: red.opacity(0.21), ink: tint_ink(red, theme) }, cx), hover, red.opacity(0.09))
+        let (rest, hover, press) = if theme.is_dark() { (0.18, 0.25, 0.32) } else { (0.09, 0.15, 0.21) };
+        let hover = red.opacity(hover);
+        (filled_button(id.clone(), Fill { rest: red.opacity(rest), hover, press: red.opacity(press) }, tint_ink(red, theme), cx), hover, red.opacity(0.09))
     };
-    PressButton::new(id, button.px_2p5(), hover, wash)
+    PressButton::new(id, button.px_2p5(), hover, wash).filled()
 }
 
 // gpui-component applies Input::h() only to multiline inputs.
@@ -365,8 +383,9 @@ pub fn text_input(state: &Entity<InputState>, cx: &App) -> Input {
         .px_2p5()
         .rounded(px(CONTROL_RADIUS))
         .bg(theme.background)
-        .border_color(input_border(theme))
-        .shadow(vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(if theme.is_dark() { 0.18 } else { 0.045 })).blur_radius(px(2.)).inset()]);
+        .border_color(LOOK.input_edge.of(theme))
+        .when_some(LOOK.input_text, |el, size| el.text_size(px(size)))
+        .when(LOOK.input_well, |el| el.shadow(vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(if theme.is_dark() { 0.18 } else { 0.045 })).blur_radius(px(2.)).inset()]));
     input.style().size.height = Some(px(CONTROL_HEIGHT).into());
     input
 }
@@ -374,6 +393,7 @@ pub fn text_input(state: &Entity<InputState>, cx: &App) -> Input {
 pub fn toolbar_search(state: &Entity<InputState>, cx: &App) -> Input {
     let theme = gpui_kit::component::ActiveTheme::theme(cx);
     text_input(state, cx)
+        .when(LOOK.round_search, |el| el.rounded_full())
         .cleanable(true)
         .prefix(Icon::new(AppIcon::Search).size(px(13.5)).text_color(theme.muted_foreground))
 }
@@ -850,16 +870,8 @@ pub fn icon_ink(theme: &Theme) -> Hsla {
     if theme.is_dark() { theme.foreground.opacity(0.70) } else { pick(theme, (0x4b4e54, 0), (0x5a606d, 0)) }
 }
 
-pub fn control_border(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.11) } else { gpui_kit::rgb(0xdcdee1).into() }
-}
-
-pub fn input_border(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.2) } else { gpui_kit::rgb(0xd5d7db).into() }
-}
-
-pub fn control_border_hover(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::white().opacity(0.2) } else { gpui_kit::rgb(0xc4c7cb).into() }
+pub fn dashed_border(theme: &Theme) -> Hsla {
+    if theme.is_dark() { gpui_kit::white().opacity(0.11) } else { Hsla::from(gpui_kit::rgb(0xdcdee1)).opacity(0.65) }
 }
 
 pub fn frame_border(theme: &Theme) -> Hsla {
@@ -870,33 +882,17 @@ pub fn recessed_border(theme: &Theme) -> Hsla {
     if theme.is_dark() { gpui_kit::white().opacity(0.07) } else { gpui_kit::rgb(0xe4e5e8).into() }
 }
 
-pub fn raised_background(theme: &Theme) -> Background {
-    if theme.is_dark() { gpui_kit::rgb(0x303236).into() } else { gpui_kit::white().into() }
-}
-
 pub fn primary_background() -> Background {
     accent_color().into()
 }
 
-pub fn raised_hover(theme: &Theme) -> Hsla {
-    if theme.is_dark() { gpui_kit::rgb(0x393b3f).into() } else { gpui_kit::rgb(0xf3f4f5).into() }
-}
-
-pub fn raised_shadow(theme: &Theme) -> Vec<BoxShadow> {
-    if theme.is_dark() {
-        vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.22)).blur_radius(px(2.))]
-    } else {
-        vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.05)).blur_radius(px(2.))]
-    }
-}
-
 fn segment_pill(theme: &Theme) -> Background {
-    if theme.is_dark() { gpui_kit::rgb(0x4b4e53).into() } else { raised_background(theme) }
+    if theme.is_dark() { gpui_kit::rgb(0x4b4e53).into() } else { gpui_kit::white().into() }
 }
 
 fn segment_shadow(theme: &Theme) -> Vec<BoxShadow> {
     if theme.is_dark() {
-        raised_shadow(theme)
+        vec![BoxShadow::new(px(0.), px(1.), gpui_kit::black().opacity(0.22)).blur_radius(px(2.))]
     } else {
         let black = gpui_kit::black();
         vec![
@@ -1116,36 +1112,65 @@ pub fn edge_bar(ink: Hsla) -> Div {
     div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(ink)
 }
 
-pub fn menu_trigger(id: impl Into<ElementId>, name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedString>, open: bool, cx: &App) -> ObservedDiv {
-    let theme = gpui_kit::component::ActiveTheme::theme(cx);
-    let hover_bg = raised_hover(theme);
-    let (rest_border, hover_border) = (control_border(theme), control_border_hover(theme));
+pub fn dropdown(id: impl Into<ElementId>, name: impl Into<SharedString>, surface: &Surface, open: bool, theme: &Theme) -> ObservedDiv {
+    let (hover, press, hover_edge) = (surface.hover.of(theme), surface.press.of(theme), surface.edge_hover.of(theme));
     h_flex()
         .id(id)
         .test_support()
         .role(Role::ComboBox)
         .aria_label(name)
-        .flex_shrink_0()
         .h(px(CONTROL_HEIGHT))
+        .rounded(px(CONTROL_RADIUS))
+        .border_1()
+        .border_color(if open && LOOK.open_ring { theme.ring } else { surface.edge.of(theme) })
+        .bg(if open && !LOOK.open_ring { press } else { surface.rest.of(theme) })
+        .shadow(surface.shadow(theme))
+        .font_weight(LOOK.trigger_weight)
+        .pressable(theme)
+        .cursor(LOOK.control_cursor)
+        .when(!open, |el| el.hover(move |s| s.bg(hover).border_color(hover_edge)))
+        .when(!FLUENT, |el| el.active(move |s| s.bg(press)))
+}
+
+pub fn menu_trigger(id: impl Into<ElementId>, name: &'static str, icon: impl Into<Icon>, label: impl Into<SharedString>, open: bool, cx: &App) -> ObservedDiv {
+    let theme = gpui_kit::component::ActiveTheme::theme(cx);
+    dropdown(id, name, &LOOK.raised, open, theme)
+        .flex_shrink_0()
         .pl_2p5()
         .pr_2()
         .gap_1p5()
-        .rounded(px(CONTROL_RADIUS))
-        .border_1()
-        .border_color(if open { theme.ring } else { rest_border })
-        .bg(raised_background(theme))
-        .shadow(raised_shadow(theme))
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .pressable(theme)
-        .cursor_pointer()
-        .when(!open, |el| el.hover(move |s| s.bg(hover_bg).border_color(hover_border)))
+        .text_size(px(LOOK.toolbar_trigger_text))
         .child(div().text_color(theme.muted_foreground).child(Icon::new(icon).size(px(13.))))
         .child(label.into())
-        .child(div().text_color(theme.muted_foreground).child(Icon::new(AppIcon::CaretDown).size(px(11.))))
+        .child(dropdown_caret(AppIcon::CaretDown, 11., theme))
 }
 
-pub const CONTROL_HEIGHT: f32 = 30.;
+pub fn dropdown_caret(fluent: AppIcon, fluent_size: f32, theme: &Theme) -> Icon {
+    if FLUENT { Icon::new(fluent).size(px(fluent_size)).text_color(theme.muted_foreground) } else { Icon::new(AppIcon::CaretUpDown).size(px(11.)) }
+}
+
+pub fn filter_chip(id: &'static str, name: SharedString, icon: Option<AppIcon>, text: impl Into<SharedString>, theme: &Theme) -> ObservedDiv {
+    let tone = theme.primary;
+    h_flex()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(name)
+        .h(px(CONTROL_HEIGHT))
+        .pl_2p5()
+        .pr_1p5()
+        .gap_1p5()
+        .rounded(px(CONTROL_RADIUS))
+        .bg(word_fill(tone))
+        .text_color(tint_ink(tone, theme))
+        .text_size(px(12.))
+        .pressable(theme)
+        .cursor(LOOK.control_cursor)
+        .hover(move |s| s.bg(word_fill_hover(tone)))
+        .children(icon.map(|icon| Icon::new(icon).size(px(13.))))
+        .child(div().min_w_0().truncate().child(text.into()))
+        .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(Icon::new(AppIcon::Close).size(px(12.))))
+}
 
 pub fn good_color() -> Hsla {
     gpui_kit::rgb(0x10b981).into()
@@ -1347,7 +1372,6 @@ pub fn floating_button(
 pub const DIALOG_CHROME: f32 = 56.;
 pub const FOCUS_RING_ROOM: f32 = 3.;
 
-
 pub trait Recessed: Styled + Sized {
     fn recessed(self, theme: &Theme) -> Self {
         let well = self.bg(node_background(theme));
@@ -1357,10 +1381,52 @@ pub trait Recessed: Styled + Sized {
 
 impl<E: Styled> Recessed for E {}
 
+pub fn value_field(theme: &Theme) -> Div {
+    let field = h_flex().rounded(px(CONTROL_RADIUS));
+    if LOOK.value_well { field.recessed(theme) } else { field }
+}
+
 pub const ALERT_HEIGHT: f32 = 120.;
 
 pub fn centered_top(window: &Window, height: f32) -> Pixels {
     ((window.viewport_size().height - px(height)) / 2.).max(px(16.))
+}
+
+pub fn alert_buttons(alert: AlertDialog, cancel: Option<&'static str>, ok: &'static str, variant: ButtonVariant) -> AlertDialog {
+    if FLUENT {
+        let alert = alert.ok_text(ok).ok_variant(variant);
+        return match cancel {
+            Some(cancel) => alert.confirm().cancel_text(cancel),
+            None => alert,
+        };
+    }
+    let cancel = cancel.map(|label| AlertButton { id: "cancel", label, variant: ButtonVariant::Secondary, action: || Box::new(Cancel) });
+    let ok = AlertButton { id: "ok", label: ok, variant, action: || Box::new(Confirm { secondary: false }) };
+    alert.footer(DialogFooter::new().children(cancel).child(ok))
+}
+
+#[derive(IntoElement)]
+struct AlertButton {
+    id: &'static str,
+    label: &'static str,
+    variant: ButtonVariant,
+    action: fn() -> Box<dyn Action>,
+}
+
+impl RenderOnce for AlertButton {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self { id, label, variant, action } = self;
+        match variant {
+            ButtonVariant::Primary => primary_button(id),
+            ButtonVariant::Danger => {
+                let pressed = gpui_kit::component::ActiveTheme::theme(cx).button_danger_active;
+                PressButton::new(id.into(), control_button(id.into()).danger(), pressed, gpui_kit::black().opacity(0.16))
+            }
+            _ => action_button(id, cx),
+        }
+        .label(label)
+        .on_click(move |_, window, cx| window.dispatch_action(action(), cx))
+    }
 }
 
 pub fn measure(height: Rc<Cell<f32>>) -> impl IntoElement {

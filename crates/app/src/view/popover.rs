@@ -125,12 +125,12 @@ mod tests {
     use std::time::Duration;
 
     use gpui_kit::component::h_flex;
-    use gpui_kit::component::menu::PopupMenuItem;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{AppContext, Bounds, Context, Render, StatefulInteractiveElement, TestAppContext, TestSupportExt, px};
 
     use super::*;
     use crate::view::drawer;
+    use crate::view::menu::MenuItem;
     use crate::view::picker::{Picker, PickerItem};
     use crate::view::test_ui::Ui;
     use crate::view::widgets::quiet_button;
@@ -152,9 +152,9 @@ mod tests {
                 .size_full()
                 .child(
                     h_flex()
-                        .child(quiet_button("more", cx).label("更多").menu(Anchor::TopLeft, move |view, _, _| {
+                        .child(quiet_button("more", cx).label("更多").menu(Anchor::TopLeft, move |view, _| {
                             let menu = menu.clone();
-                            view.item(PopupMenuItem::new("条目").on_click(move |_, _, _| menu.picked.set(menu.picked.get() + 1)))
+                            view.item(MenuItem::new("条目", move |_, _| menu.picked.set(menu.picked.get() + 1)))
                         }))
                         .child(div().w(px(150.)))
                         .child(
@@ -279,6 +279,19 @@ mod tests {
 
     fn row(n: usize, ui: &Ui, cx: &mut TestAppContext) -> Option<Bounds<Pixels>> {
         ui.act(cx, |window, _| window.try_find(("pick", n)).map(|found| found.bounds()))
+    }
+
+    #[gpui_kit::test]
+    async fn tab_walks_the_rows_of_a_picker_and_enter_picks_one(cx: &mut TestAppContext) {
+        let (ui, counts) = ui(cx).await;
+        open("pick-field", &ui, cx);
+        ui.press("tab", cx);
+        frame(&ui, cx);
+        ui.press("tab", cx);
+        frame(&ui, cx);
+        assert_eq!(ui.act(cx, |window, _| window.find(("pick", 1_usize)).focused()), Some(true));
+        ui.press("enter", cx);
+        assert_eq!(counts.picked.get(), 1);
     }
 
     #[gpui_kit::test]

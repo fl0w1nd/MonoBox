@@ -17,7 +17,7 @@ use gpui_kit::{
 use super::details::{self, Details};
 use super::widgets::RaisedButton as _;
 use super::widgets::{
-    ALERT_HEIGHT, DIALOG_CHROME, Segmented, TactileSwitch, action_button, centered_top, measure, primary_button,
+    ALERT_HEIGHT, DIALOG_CHROME, Segmented, TactileSwitch, action_button, alert_buttons, centered_top, measure, primary_button,
     text_input, tooltip,
 };
 use crate::assets::AppIcon;
@@ -99,14 +99,10 @@ pub fn open_content(model: Entity<Model>, id: ProfileId, window: &mut Window, cx
 
 fn confirm_discard(window: &mut Window, cx: &mut App) {
     window.open_alert_dialog(cx, |alert, window, _| {
-        alert
-            .confirm()
+        alert_buttons(alert, Some("继续编辑"), "放弃修改", ButtonVariant::Danger)
             .margin_top(centered_top(window, ALERT_HEIGHT))
             .entrance(DialogEntrance::FadeSlide)
             .title("放弃未保存的修改？")
-            .ok_text("放弃修改")
-            .ok_variant(ButtonVariant::Danger)
-            .cancel_text("继续编辑")
             .on_ok(|_, window, cx| {
                 window.close_dialog(cx);
                 true
@@ -118,15 +114,11 @@ pub fn confirm_remove(model: Entity<Model>, id: ProfileId, window: &mut Window, 
     let Some(name) = model.read(cx).profile(id).map(|p| p.name.clone()) else { return };
     window.open_alert_dialog(cx, move |alert, window, _| {
         let (model, name) = (model.clone(), name.clone());
-        alert
-            .confirm()
+        alert_buttons(alert, Some("取消"), "删除", ButtonVariant::Danger)
             .margin_top(centered_top(window, ALERT_HEIGHT))
             .entrance(DialogEntrance::FadeSlide)
             .title(format!("删除“{name}”？"))
             .description("配置文件会一起删除，不能撤销")
-            .ok_text("删除")
-            .ok_variant(ButtonVariant::Danger)
-            .cancel_text("取消")
             .on_ok(move |_, _, cx| {
                 model.update(cx, |m, cx| {
                     m.dismiss_message(cx);
@@ -530,12 +522,11 @@ impl ContentEditor {
 fn show_save_failure(error: app_state::Error, window: &mut Window, cx: &mut App) {
     let error = [error.summary(), error.detail().map(str::to_owned)].into_iter().flatten().collect::<Vec<_>>().join("\n");
     window.open_alert_dialog(cx, move |alert, window, _| {
-        alert
+        alert_buttons(alert, None, "确定", ButtonVariant::Primary)
             .margin_top(centered_top(window, ALERT_HEIGHT))
             .entrance(DialogEntrance::FadeSlide)
             .title("保存失败")
             .child(error.clone())
-            .ok_text("确定")
     });
 }
 
