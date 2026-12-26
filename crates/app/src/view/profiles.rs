@@ -645,6 +645,7 @@ fn menu(model: &Entity<Model>, profile: &Profile, at: &'static str, moves: Optio
                 })
                 .item(action("复制为新配置", Icon::new(AppIcon::Duplicate), Box::new(|m, id, _, cx| {
                     m.update(cx, |m, cx| {
+                        m.dismiss_message(cx);
                         if let Err(error) = m.duplicate(id, cx) {
                             m.show_error("复制为新配置", error, cx);
                         }
@@ -655,7 +656,7 @@ fn menu(model: &Entity<Model>, profile: &Profile, at: &'static str, moves: Optio
                     let menu = menu.item(action(
                         if cfg!(windows) { "在资源管理器中显示" } else { "在 Finder 中显示" },
                         Icon::new(AppIcon::ChooseFile),
-                        Box::new(|m, id, _, cx| m.update(cx, |m, cx| m.reveal_profile(id, cx))),
+                        Box::new(|m, id, _, cx| m.read(cx).reveal_profile(id)),
                     ));
                     let menu = match moves {
                         Some((up, down)) => menu

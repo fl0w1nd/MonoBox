@@ -399,24 +399,7 @@ impl LogsView {
         };
         let text = plain(&lines, self.spawn_time_ms()) + "\n";
         let name = format!("sing-box-{}.log", format::file_stamp(format::now_ms()));
-        let path = cx.prompt_for_new_path(&app_state::paths::downloads(), Some(&name));
-        let model = self.model.clone();
-        cx.spawn(async move |_, cx| {
-            let path = match crate::model::dialog_answer(path, cx).await {
-                Ok(Some(path)) => path,
-                Ok(None) => return,
-                Err(error) => {
-                    model.update(cx, |m, cx| m.show_error("导出", error, cx));
-                    return;
-                }
-            };
-            let written = cx.background_spawn(async move { std::fs::write(&path, text) });
-            let result = written.await;
-            if let Err(error) = result {
-                model.update(cx, |m, cx| m.show_error("导出", error, cx));
-            }
-        })
-        .detach();
+        self.model.update(cx, |m, cx| m.export_file(&name, "导出日志", move |path| std::fs::write(path, text), cx));
     }
 
     fn set_paused(&mut self, paused: bool, cx: &mut Context<Self>) {

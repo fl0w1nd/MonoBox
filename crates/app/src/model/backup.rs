@@ -13,14 +13,7 @@ impl Model {
         let name = format!("{}.zip", backup::file_stem());
         let path = cx.prompt_for_new_path(&paths::downloads(), Some(&name));
         cx.spawn(async move |this, cx| {
-            let path = match super::dialog_answer(path, cx).await {
-                Ok(Some(path)) => path,
-                Ok(None) => return,
-                Err(error) => {
-                    this.update(cx, |m, cx| m.show_error("创建备份", error, cx)).ok();
-                    return;
-                }
-            };
+            let Some(path) = super::dialog_answer(path).await else { return };
             let Ok(write) = this.update(cx, |m, cx| m.write_backup(path.clone(), contents, cx)) else { return };
             let result = write.await;
             this.update(cx, |m, cx| match result {

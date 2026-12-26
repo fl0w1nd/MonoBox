@@ -5,6 +5,7 @@ use app_state::core::tailscale::{Download, Inbox, Peer, Ping};
 use gpui_kit::{Context, Task};
 
 use super::Model;
+use super::helper::log_failure;
 
 impl Model {
     pub fn ping(&self, session: Option<SessionId>, endpoint: &str, address: &str) -> Live<Ping> {
@@ -21,37 +22,38 @@ impl Model {
 
     pub fn set_exit_node(&mut self, session: Option<SessionId>, endpoint: &str, stable_id: &str, cx: &mut Context<Self>) {
         let call = self.core.set_exit_node(session, endpoint.to_owned(), stable_id.to_owned());
-        self.report("切换出口节点", call, cx);
+        log_failure("changing the exit node", call, cx).detach();
     }
 
     pub fn tailscale_logout(&mut self, session: Option<SessionId>, endpoint: &str, cx: &mut Context<Self>) {
         let call = self.core.tailscale_logout(session, endpoint.to_owned());
-        self.report("退出登录", call, cx);
+        log_failure("logging out of Tailscale", call, cx).detach();
     }
 
     pub fn set_force_relay(&mut self, session: Option<SessionId>, on: bool, cx: &mut Context<Self>) {
         let call = self.core.set_force_relay(session, on);
-        self.report(if on { "开启强制中继" } else { "关闭强制中继" }, call, cx);
+        log_failure("changing forced relay", call, cx).detach();
     }
 
     pub fn mark_taildrop_read(&mut self, session: Option<SessionId>, endpoint: &str, cx: &mut Context<Self>) -> Task<bool> {
         let call = self.core.mark_taildrop_read(session, endpoint.to_owned());
-        self.reported("将 Taildrop 文件标记为已读", call, cx)
+        log_failure("marking Taildrop files as read", call, cx)
     }
 
     pub fn delete_taildrop_files(&mut self, session: Option<SessionId>, endpoint: &str, names: Vec<String>, cx: &mut Context<Self>) {
         for name in names {
             let call = self.core.delete_taildrop_file(session, endpoint.to_owned(), name.clone());
-            self.report(format!("删除 {name}"), call, cx);
+            log_failure("deleting a Taildrop file", call, cx).detach();
         }
     }
 
     pub fn cancel_taildrop_receiving(&mut self, session: Option<SessionId>, endpoint: &str, sender_id: &str, name: &str, cx: &mut Context<Self>) {
         let call = self.core.cancel_taildrop_receiving(session, endpoint.to_owned(), sender_id.to_owned(), name.to_owned());
-        self.report(format!("取消接收 {name}"), call, cx);
+        log_failure("cancelling a Taildrop transfer", call, cx).detach();
     }
 
     pub fn send_taildrop_files(&mut self, session: Option<SessionId>, endpoint: &str, peer: &Peer, paths: Vec<PathBuf>, cx: &mut Context<Self>) -> bool {
+        self.message = None;
         let sent = self.core.send_files(session, endpoint.to_owned(), peer.stable_id.clone(), peer.name().to_owned(), paths);
         if let Err(error) = &sent {
             self.show_error(format!("发送到 {}", peer.name()), error.clone(), cx);
@@ -65,32 +67,20 @@ impl Model {
 }
 
 #[cfg(windows)]
-fn apply_taildrop_menu(on: bool) -> std::io::Result<()> {
-    std::env::current_exe().and_then(|exe| app_state::taildrop_menu::apply(&exe, on))
-}
-
-#[cfg(windows)]
-fn taildrop_menu_operation(on: bool) -> &'static str {
-    if on { "添加右键菜单" } else { "移除右键菜单" }
-}
-
-#[cfg(windows)]
 impl Model {
-    pub(super) fn sync_taildrop_menu(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn sync_taildrop_menu(&self) {
         if self.settings_error.is_some() {
             return;
         }
         let on = self.settings.taildrop_menu;
-        if let Err(error) = apply_taildrop_menu(on) {
-            self.show_error(taildrop_menu_operation(on), error, cx);
+        if let Err(error) = std::env::current_exe().and_then(|exe| app_state::taildrop_menu::apply(&exe, on)) {
+            tracing::warn!(on, %error, "syncing the Taildrop menu failed");
         }
     }
 
     pub fn set_taildrop_menu(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.update_settings(|s| s.taildrop_menu = on, cx)
-            && let Err(error) = apply_taildrop_menu(on)
-        {
-            self.show_error(taildrop_menu_operation(on), error, cx);
+        if self.update_settings(|s| s.taildrop_menu = on, cx) {
+            self.sync_taildrop_menu();
         }
     }
 

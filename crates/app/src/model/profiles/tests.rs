@@ -190,7 +190,7 @@ async fn an_update_restarts_the_core_only_for_new_content(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-async fn a_failed_update_keeps_the_profile_and_is_shown_only_to_who_asked(cx: &mut TestAppContext) {
+async fn a_failed_update_keeps_the_profile_and_is_recorded(cx: &mut TestAppContext) {
     let subscriptions = Subscriptions::open(cx).await;
     let id = subscriptions.add(cx);
     let before = subscriptions.stored(id);
@@ -214,17 +214,6 @@ async fn a_failed_update_keeps_the_profile_and_is_shown_only_to_who_asked(cx: &m
     subscriptions.asked("/a", cx).answer("500 Internal Server Error", "", "");
     assert!(scheduled.await.unwrap().is_err());
     assert_eq!(subscriptions.message(cx), None);
-
-    subscriptions.ui.fixture.model.update(cx, |m, cx| m.update_remote(id, cx));
-    subscriptions.asked("/a", cx).answer("404 Not Found", "", "");
-    for _ in 0..500 {
-        cx.run_until_parked();
-        if subscriptions.message(cx).is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert_eq!(subscriptions.message(cx).as_deref(), Some("更新 订阅失败"));
 }
 
 #[gpui_kit::test]
@@ -445,7 +434,7 @@ async fn an_update_whose_time_cannot_be_saved_is_done_with_a_warning(cx: &mut Te
     subscriptions.asked("/a", cx).answer("200 OK", "", NEW);
     let updated = updated.await.unwrap().unwrap();
     assert_eq!((updated.applied, updated.warning.is_some()), (REPLACED, true));
-    assert_eq!((subscriptions.stored(id).1.as_str(), subscriptions.message(cx).as_deref()), (NEW, Some("保存配置列表失败")));
+    assert_eq!(subscriptions.stored(id).1, NEW);
 }
 
 #[gpui_kit::test]
@@ -471,4 +460,67 @@ async fn a_remote_profile_is_created_after_its_download(cx: &mut TestAppContext)
         assert!(created.await.unwrap().is_err());
     }
     assert_eq!((count(cx), subscriptions.message(cx)), (before + 3, None));
+}
+
+fn message_of(ui: &Ui, cx: &TestAppContext) -> Option<(String, Option<String>)> {
+    ui.fixture.model.read_with(cx, |m, _| m.message.as_ref().map(|message| (message.text.to_string(), message.error.as_ref().and_then(|error| error.detail().map(str::to_owned)))))
+}
+
+#[gpui_kit::test]
+async fn files_that_cannot_be_imported_are_all_named_in_one_message(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx).await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = |name: &str, content: &str| {
+        let path = folder.path().join(name);
+        std::fs::write(&path, content).unwrap();
+        path
+    };
+    let (good, broken, list) = (file("good.json", NEW), file("broken.json", "{"), file("list.json", "[]"));
+    let missing = folder.path().join("missing.json");
+    let import = |paths: Vec<PathBuf>, cx: &mut TestAppContext| {
+        ui.fixture.model.update(cx, |m, cx| m.import_paths(paths, cx));
+        (0..20).for_each(|_| ui.fixture.poll(cx));
+    };
+    let count = |cx: &mut TestAppContext| ui.fixture.model.read_with(cx, |m, _| m.list.len());
+    let before = count(cx);
+
+    import(vec![broken.clone()], cx);
+    assert_eq!(message_of(&ui, cx).unwrap().0, "导入 broken.json 失败");
+
+    import(vec![broken, good.clone(), list, missing], cx);
+    let (title, detail) = message_of(&ui, cx).unwrap();
+    assert_eq!((title.as_str(), detail.as_deref()), ("导入 3 个文件失败", Some("broken.json：无效的配置\nlist.json：无效的配置\nmissing.json：文件不存在")));
+    assert_eq!(count(cx), before + 1);
+
+    import(vec![good], cx);
+    assert_eq!(message_of(&ui, cx), None);
+}
+
+#[gpui_kit::test]
+async fn a_profile_whose_file_is_gone_is_reported_instead_of_exported(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx).await;
+    let id = ui.fixture.profile;
+    let path = ui.fixture.library().content_path(id);
+    let model = ui.fixture.model.clone();
+
+    std::fs::remove_file(&path).unwrap();
+    model.update(cx, |m, cx| m.export(id, cx));
+    assert_eq!(message_of(&ui, cx).unwrap().0, "读取配置失败");
+    assert!(!cx.did_prompt_for_new_path());
+}
+
+#[gpui_kit::test]
+async fn a_failed_export_is_reported_until_it_is_tried_again(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx).await;
+    let folder = tempfile::tempdir().unwrap();
+    let export = |to: PathBuf, cx: &mut TestAppContext| {
+        ui.fixture.model.update(cx, |m, cx| m.export(ui.fixture.profile, cx));
+        cx.simulate_new_path_selection(|_| Some(to));
+        cx.run_until_parked();
+    };
+    export(folder.path().to_owned(), cx);
+    assert_eq!(message_of(&ui, cx).unwrap().0, "导出配置失败");
+    let saved = folder.path().join("saved.json");
+    export(saved.clone(), cx);
+    assert_eq!((message_of(&ui, cx), saved.exists()), (None, true));
 }

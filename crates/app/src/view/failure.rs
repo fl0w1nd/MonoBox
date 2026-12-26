@@ -1,7 +1,7 @@
 use app_state::helper::Connection;
 use gpui_kit::component::{Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::{App, ClickEvent, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, Stateful, StatefulInteractiveElement, Styled, Window, div, px};
+use gpui_kit::{App, ClickEvent, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, Stateful, StatefulInteractiveElement, Styled, Window, div, px};
 use helper_api::proto::{self, CoreState};
 
 use super::MainView;
@@ -12,7 +12,7 @@ use super::widgets::{action_button, card_shadow, quiet_button};
 use crate::assets::AppIcon;
 use crate::model::Model;
 
-pub fn banner(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView>) -> Option<impl IntoElement> {
+pub fn banner(m: &Model, theme: &Theme, cx: &Context<MainView>) -> Option<impl IntoElement> {
     let Connection::Connected { status, .. } = &m.connection else { return None };
     let mut details = details(status)?;
     let ports = unavailable_ports(status);
@@ -34,12 +34,12 @@ pub fn banner(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<Main
                     this.show_network(Section::Basic, window, cx);
                 })))
             })
-            .child(show_details("core-failure-details", details, model, cx))
+            .child(show_details("core-failure-details", details, cx))
             .child(close("core-failure-close", cx, cx.listener(|this, _, _, cx| this.model.update(cx, |m, cx| m.stop(cx))))),
     )
 }
 
-pub fn leftover_proxy_banner(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &Context<MainView>) -> Option<impl IntoElement> {
+pub fn leftover_proxy_banner(m: &Model, theme: &Theme, cx: &Context<MainView>) -> Option<impl IntoElement> {
     let details = Details {
         title: "上次运行的系统代理清除失败".into(),
         reason: m.leftover_proxy_error()?.to_owned().into(),
@@ -48,7 +48,7 @@ pub fn leftover_proxy_banner(model: &Entity<Model>, m: &Model, theme: &Theme, cx
     };
     Some(
         alert("leftover-proxy", &details, theme)
-            .child(show_details("leftover-proxy-details", details, model, cx))
+            .child(show_details("leftover-proxy-details", details, cx))
             .child(close("leftover-proxy-close", cx, cx.listener(|this, _, _, cx| this.model.update(cx, |m, cx| m.dismiss_leftover_proxy_error(cx))))),
     )
 }
@@ -81,9 +81,8 @@ fn alert(id: &'static str, details: &Details, theme: &Theme) -> Stateful<Div> {
         )
 }
 
-fn show_details(id: &'static str, details: Details, model: &Entity<Model>, cx: &App) -> PressButton {
-    let model = model.clone();
-    action_button(id, cx).label("详情").on_click(move |_, window, cx| details::open(model.clone(), details.clone(), window, cx))
+fn show_details(id: &'static str, details: Details, cx: &App) -> PressButton {
+    action_button(id, cx).label("详情").on_click(move |_, window, cx| details::open(details.clone(), window, cx))
 }
 
 fn close(id: &'static str, cx: &App, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> PressButton {
@@ -188,7 +187,6 @@ mod tests {
                 ui.fixture.poll(cx);
             }
             assert!(shown("denied", cx));
-            assert!(ui.fixture.model.read_with(cx, |model, _| model.message.is_some()));
         }
         ui.act(cx, |window, cx| window.click("leftover-proxy-details", cx));
         assert!(ui.has_dialog(cx));

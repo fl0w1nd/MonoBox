@@ -6,12 +6,12 @@ use app_state::installer;
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
 use gpui_kit::{
-    App, Entity, InteractiveElement, ParentElement, Role, SharedString,
+    App, InteractiveElement, ParentElement, Role, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use super::widgets::{DIALOG_CHROME, action_button, centered_top, copy, copy_icon, measure, primary_button};
-use crate::model::Model;
+use crate::model::open_dir;
 
 const FOOTER: f32 = 40.;
 
@@ -38,7 +38,7 @@ pub fn log_dir(logs: LogSource) -> PathBuf {
     }
 }
 
-pub fn open(model: Entity<Model>, details: Details, window: &mut Window, cx: &mut App) {
+pub fn open(details: Details, window: &mut Window, cx: &mut App) {
     let height = Rc::new(Cell::new(if details.log.is_some() { 360. } else { 40. }));
     window.open_dialog(cx, move |dialog, window, cx| {
         let theme = cx.theme();
@@ -74,10 +74,9 @@ pub fn open(model: Entity<Model>, details: Details, window: &mut Window, cx: &mu
                 .on_click(move |_, _, cx| copy("details-copy", text.to_string(), cx))
         });
         let reveal = details.logs.map(|logs| {
-            let model = model.clone();
             action_button("details-logs", cx)
                 .label("打开日志目录")
-                .on_click(move |_, _, cx| model.update(cx, |m, cx| m.open_dir(log_dir(logs), cx)))
+                .on_click(move |_, _, _| open_dir(&log_dir(logs)))
         });
         let close = primary_button("details-close").label("关闭").on_click(|_, window, cx| window.close_dialog(cx));
         let footer = h_flex().gap_2().children(reveal).child(div().flex_1()).children(copy).child(close);

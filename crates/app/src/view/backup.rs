@@ -114,15 +114,12 @@ pub fn choose(model: Entity<Model>, window: &mut Window, cx: &mut App) {
     let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("选择".into()) });
     window
         .spawn(cx, async move |cx| {
-            let backup = match crate::model::dialog_answer(paths, cx).await {
-                Ok(Some(paths)) => {
-                    let Some(path) = paths.into_iter().next() else { return };
-                    model.update(cx, |m, cx| m.open_backup(path, cx)).await
-                }
-                Ok(None) => return,
-                Err(error) => Err(error),
-            };
-            match backup {
+            let Some(path) = crate::model::dialog_answer(paths).await.and_then(|paths| paths.into_iter().next()) else { return };
+            let opened = model.update(cx, |m, cx| {
+                m.dismiss_message(cx);
+                m.open_backup(path, cx)
+            });
+            match opened.await {
                 Ok(backup) => drop(cx.update(|window, cx| open_restore(model, backup, window, cx))),
                 Err(error) => model.update(cx, |m, cx| m.show_error("读取备份", error, cx)),
             }

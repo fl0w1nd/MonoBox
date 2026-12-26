@@ -75,7 +75,7 @@ impl Render for ProfileDrawer {
         let width = super::drawer::content_width(window);
         let updating = m.updates.is_updating(profile.id);
         let failure = m.updates.error(profile.id).filter(|_| !updating).map(|error| {
-            failure_strip("profile-drawer-failure", format!("配置更新失败 · {}", format::hour_minute(error.at)), error.error.text(), LogSource::App, &self.model, theme).mx(px(PAD)).mt(px(8.))
+            failure_strip("profile-drawer-failure", format!("配置更新失败 · {}", format::hour_minute(error.at)), error.error.text(), LogSource::App, theme).mx(px(PAD)).mt(px(8.))
         });
         let own = profile.remote().and_then(|r| r.subscription.as_ref());
         let body = (m.core_state() == Some(CoreState::Running)).then(|| {
@@ -138,7 +138,7 @@ impl ProfileDrawer {
                 p.tag.clone(),
                 Some(Freshness::Remote { updating: p.updating, at: p.updated_at }),
                 p.subscription.as_ref().filter(|sub| has_traffic(sub)),
-                p.error.as_ref().filter(|_| !p.updating).map(|error| failure_strip("profile-drawer-source-failure", "订阅源更新失败", error.clone(), LogSource::Core, &self.model, theme)),
+                p.error.as_ref().filter(|_| !p.updating).map(|error| failure_strip("profile-drawer-source-failure", "订阅源更新失败", error.clone(), LogSource::Core, theme)),
             ),
             Source::Static(nodes) => (
                 nodes.clone(),
@@ -168,10 +168,9 @@ impl ProfileDrawer {
         let filtering = !self.search.read(cx).value().trim().is_empty();
         let test = (!nodes.is_empty()).then(|| {
             let (model, tags) = (self.model.clone(), nodes.iter().map(|n| n.tag.clone()).collect::<Vec<_>>());
-            let label = label.clone();
             let text = if filtering { "当前来源全部测速" } else { "测速" };
             test_button("profile-drawer-test", text, SharedString::from(format!("{text} {label}")), testing, true, theme, move |cx| {
-                model.update(cx, |m, cx| m.test_nodes(session, &key, &label, tags.clone(), cx))
+                model.update(cx, |m, cx| m.test_nodes(session, &key, tags.clone(), cx))
             })
         });
         let bar = h_flex()
@@ -234,11 +233,10 @@ impl ProfileDrawer {
     }
 }
 
-fn failure_strip(id: &'static str, title: impl Into<SharedString>, error: impl Into<SharedString>, logs: LogSource, model: &Entity<Model>, theme: &Theme) -> Stateful<Div> {
+fn failure_strip(id: &'static str, title: impl Into<SharedString>, error: impl Into<SharedString>, logs: LogSource, theme: &Theme) -> Stateful<Div> {
     let (title, error): (SharedString, SharedString) = (title.into(), error.into());
     let line = error.split_whitespace().collect::<Vec<_>>().join(" ");
     let details = Details { title: title.clone(), reason: error.clone(), log: None, logs: Some(logs) };
-    let model = model.clone();
     let hover = layer(alert_fill(bad_color()), control_hover(theme));
     super::widgets::tile(theme)
         .id(id)
@@ -247,7 +245,7 @@ fn failure_strip(id: &'static str, title: impl Into<SharedString>, error: impl I
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .tooltip(tooltip(error.clone()))
-        .on_click(move |_, window, cx| details::open(model.clone(), details.clone(), window, cx))
+        .on_click(move |_, window, cx| details::open(details.clone(), window, cx))
         .aria_label(title.clone())
         .aria_description(error.clone())
         .bg(alert_fill(bad_color()))

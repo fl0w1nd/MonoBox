@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use app_state::agent::{Agent, Sources};
@@ -15,11 +15,11 @@ use app_state::launch::{Launches, Stage};
 use app_state::startup::StartupLog;
 use app_state::outline::{Outline, Schema, Summary};
 use app_state::format;
-use app_state::{Error, ErrorKind, blocking};
+use app_state::{Error, ErrorKind, blocking, paths};
 use app_state::profiles::{DEFAULT_API_PORT, DEFAULT_PROXY_PORT, Overrides, Profile, ProfileId, Profiles, RemoteSettings, Settings};
 use app_state::remote::{Downloader, ProviderUsages, Updates};
 use app_state::updater::Updater;
-use gpui_kit::{Context, SharedString, Task};
+use gpui_kit::{AppContext as _, Context, SharedString, Task};
 use helper_api::proto::{CoreState, SystemDnsState, SystemProxyState, WorkingDirectory};
 use tokio::sync::watch;
 
@@ -37,6 +37,8 @@ mod service_status;
 mod tailscale;
 mod tools;
 mod update;
+
+pub use profiles::open_dir;
 
 pub use update::{AppUpdate, Download, Shown};
 
@@ -300,7 +302,7 @@ impl Model {
         model.follow_system_proxy_switch();
         model.fill_empty_secrets(cx);
         #[cfg(windows)]
-        model.sync_taildrop_menu(cx);
+        model.sync_taildrop_menu();
         model.reload(cx);
         model.read_bundled_core(cx);
         model.load_schema(cx);
@@ -543,38 +545,42 @@ impl Model {
         self.status()?.tun.as_ref()
     }
 
-    fn report(&mut self, operation: impl Into<SharedString>, call: impl Future<Output = Result<(), Error>> + 'static, cx: &mut Context<Self>) {
-        self.reported(operation, call, cx).detach();
-    }
-
-    fn reported(&mut self, operation: impl Into<SharedString>, call: impl Future<Output = Result<(), Error>> + 'static, cx: &mut Context<Self>) -> Task<bool> {
-        let operation = operation.into();
+    fn report(&self, operation: &'static str, call: impl Future<Output = Result<(), Error>> + 'static, cx: &Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let Err(error) = call.await else { return true };
-            this.update(cx, |m, cx| {
-                m.fail(operation, error);
-                cx.notify();
-            })
-            .ok();
-            false
+            if let Err(error) = call.await {
+                this.update(cx, |m, cx| m.show_error(operation, error, cx)).ok();
+            }
         })
+        .detach();
+    }
+
+    pub fn export_file(&mut self, name: &str, operation: &'static str, write: impl FnOnce(&Path) -> std::io::Result<()> + Send + 'static, cx: &mut Context<Self>) {
+        let path = cx.prompt_for_new_path(&paths::downloads(), Some(name));
+        let lock = self.export_lock.clone();
+        cx.spawn(async move |this, cx| {
+            let Some(path) = dialog_answer(path).await else { return };
+            this.update(cx, |m, cx| m.dismiss_message(cx)).ok();
+            let turn = lock.lock_owned().await;
+            let written = cx.background_spawn(async move {
+                let _turn = turn;
+                write(&path)
+            });
+            if let Err(error) = written.await {
+                this.update(cx, |m, cx| m.show_error(operation, error, cx)).ok();
+            }
+        })
+        .detach();
     }
 }
 
-pub async fn dialog_answer<T, E: std::fmt::Display, C>(
-    answer: impl Future<Output = Result<Result<Option<T>, E>, C>>,
-    cx: &gpui_kit::AsyncApp,
-) -> Result<Option<T>, Error> {
-    let answer = answer.await;
-    let window_open = cx.update(|cx| crate::main_window(cx).is_some());
-    dialog_pick(answer, window_open)
-}
-
-fn dialog_pick<T, E: std::fmt::Display, C>(answer: Result<Result<Option<T>, E>, C>, window_open: bool) -> Result<Option<T>, Error> {
-    match answer {
-        Ok(Ok(pick)) => Ok(pick),
-        Ok(Err(error)) if window_open => Err(Error::other(error.to_string())),
-        Ok(Err(_)) | Err(_) => Ok(None),
+pub async fn dialog_answer<T, E: std::fmt::Display, C>(answer: impl Future<Output = Result<Result<Option<T>, E>, C>>) -> Option<T> {
+    match answer.await {
+        Ok(Ok(pick)) => pick,
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "file dialog failed");
+            None
+        }
+        Err(_) => None,
     }
 }
 
@@ -658,13 +664,11 @@ mod tests {
         assert_eq!(ended(&connected(S::Failed), &Connection::Connecting), Some(Ended::Disconnected));
     }
 
-    #[test]
-    fn a_dialog_that_failed_is_an_error_and_a_cancelled_one_is_nothing() {
+    #[gpui_kit::test]
+    async fn a_dialog_answers_only_with_what_was_picked() {
         type Answer = Result<Result<Option<u8>, &'static str>, ()>;
-        assert_eq!(dialog_pick(Answer::Ok(Ok(Some(1))), true).unwrap(), Some(1));
-        assert_eq!(dialog_pick(Answer::Ok(Ok(None)), true).unwrap(), None);
-        assert_eq!(dialog_pick(Answer::Err(()), true).unwrap(), None);
-        assert_eq!(dialog_pick(Answer::Ok(Err("COM failure")), true).unwrap_err().text(), "COM failure");
-        assert_eq!(dialog_pick(Answer::Ok(Err("dialog owner has closed")), false).unwrap(), None);
+        for (answer, picked) in [(Answer::Ok(Ok(Some(1))), Some(1)), (Ok(Ok(None)), None), (Ok(Err("COM failure")), None), (Err(()), None)] {
+            assert_eq!(dialog_answer(std::future::ready(answer)).await, picked);
+        }
     }
 }

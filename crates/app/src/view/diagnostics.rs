@@ -9,7 +9,7 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, WindowExt, h_flex, 
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString, Stateful,
+    App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
@@ -93,19 +93,7 @@ impl DiagnosticsView {
             recent_core_log: self.include_core_log.then(|| self.model.read(cx).recent_core_output()),
         };
         let name = format!("monobox-diagnostics-{}.zip", format::file_stamp(format::now_ms()));
-        let path = cx.prompt_for_new_path(&paths::downloads(), Some(&name));
-        let model = self.model.clone();
-        cx.spawn(async move |_, cx| {
-            let result = match crate::model::dialog_answer(path, cx).await {
-                Ok(Some(path)) => cx.background_spawn(async move { export.write(&path) }).await.map_err(app_state::Error::from),
-                Ok(None) => return,
-                Err(error) => Err(error),
-            };
-            if let Err(error) = result {
-                model.update(cx, |m, cx| m.show_error("导出", error, cx));
-            }
-        })
-        .detach();
+        self.model.update(cx, |m, cx| m.export_file(&name, "导出网络诊断", move |path| export.write(path), cx));
     }
 
     fn open_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {

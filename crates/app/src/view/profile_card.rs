@@ -187,10 +187,9 @@ fn name(id: &'static str, text: &SharedString, weight: FontWeight, available: f3
         .child(middle_text(text.clone()))
 }
 
-fn failed(id: &'static str, title: String, error: SharedString, logs: LogSource, model: &Entity<Model>, theme: &Theme) -> ObservedDiv {
+fn failed(id: &'static str, title: String, error: SharedString, logs: LogSource, theme: &Theme) -> ObservedDiv {
     let hover = control_hover(theme);
     let details = Details { title: title.clone().into(), reason: error.clone(), log: None, logs: Some(logs) };
-    let model = model.clone();
     h_flex()
         .id(id)
         .test_support()
@@ -209,7 +208,7 @@ fn failed(id: &'static str, title: String, error: SharedString, logs: LogSource,
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .tooltip(tooltip(error))
-        .on_click(move |_, window, cx| details::open(model.clone(), details.clone(), window, cx))
+        .on_click(move |_, window, cx| details::open(details.clone(), window, cx))
         .child(glyph(AppIcon::Warning, 12., bad_color()))
         .child("更新失败")
 }
@@ -236,7 +235,7 @@ pub(super) fn card(
     };
     let status = match error {
         Some(error) => Some(
-            failed("dashboard-profile-failure", format!("配置更新失败 · {}", format::hour_minute(error.at)), error.error.text().into(), LogSource::App, model, theme).into_any_element(),
+            failed("dashboard-profile-failure", format!("配置更新失败 · {}", format::hour_minute(error.at)), error.error.text().into(), LogSource::App, theme).into_any_element(),
         ),
         None => freshness.status(now, theme).map(IntoElement::into_any_element),
     };
@@ -284,7 +283,7 @@ pub(super) fn card(
         let (status, refresh) = match &sources[index] {
             Source::Provider(p) => {
                 let status = match p.error.as_ref().filter(|_| !p.updating) {
-                    Some(error) => Some(failed("dashboard-provider-failure", "订阅源更新失败".into(), error.clone().into(), LogSource::Core, model, theme).into_any_element()),
+                    Some(error) => Some(failed("dashboard-provider-failure", "订阅源更新失败".into(), error.clone().into(), LogSource::Core, theme).into_any_element()),
                     None => Freshness::Remote { updating: p.updating, at: p.updated_at }.status(now, theme).map(IntoElement::into_any_element),
                 };
                 (status, Some(refresh_button(model, m.runtime.session, p, theme)))

@@ -810,7 +810,7 @@ impl MainView {
         let settings = self.settings_toast.as_ref().zip(settings_progress).map(|(error, progress)| {
             let (reveal, reset) = (self.model.clone(), self.model.clone());
             let actions = vec![
-                widgets::action_button("toast-settings-reveal", cx).disabled(!settings_live).label("查看").on_click(move |_, _, cx| reveal.update(cx, |m, cx| m.reveal_settings(cx))).into_any_element(),
+                widgets::action_button("toast-settings-reveal", cx).disabled(!settings_live).label("查看").on_click(move |_, _, cx| reveal.read(cx).reveal_settings()).into_any_element(),
                 widgets::action_button("toast-settings-reset", cx).disabled(!settings_live).label("重置设置").on_click(move |_, _, cx| reset.update(cx, |m, cx| m.reset_settings(cx))).into_any_element(),
             ];
             toast("toast-settings".into(), progress, "读取设置失败".into(), Some(error), vec![copy("toast-settings-copy".into(), error)], actions)
@@ -942,8 +942,8 @@ impl Render for MainView {
                     .pt(px(CONTENT_TOP_PADDING))
                     .px(px(PAGE_PADDING))
                     .gap_4()
-                    .children(failure::banner(&self.model, m, theme, cx).map(|banner| div().flex_shrink_0().child(banner)))
-                    .children(failure::leftover_proxy_banner(&self.model, m, theme, cx).map(|banner| div().flex_shrink_0().child(banner)))
+                    .children(failure::banner(m, theme, cx).map(|banner| div().flex_shrink_0().child(banner)))
+                    .children(failure::leftover_proxy_banner(m, theme, cx).map(|banner| div().flex_shrink_0().child(banner)))
                     .child(div().relative().flex_1().min_h_0().child(page_view))
                     .children(toasts),
             )

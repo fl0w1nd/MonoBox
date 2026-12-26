@@ -16,13 +16,13 @@ use super::widgets::{
     setting_card, setting_row,
 };
 use crate::assets::AppIcon;
-use crate::model::{HelperAction, InstallKind, Model};
+use crate::model::{HelperAction, InstallKind, Model, open_dir};
 
 pub fn system(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> AnyElement {
     let page = v_flex().gap_4().child(helper(model, m, theme, cx)).child(startup(model, m, theme)).child(appearance(model, m, theme)).child(menu_bar(model, m, theme));
     #[cfg(windows)]
     let page = page.child(context_menu(model, m, theme));
-    page.child(backup(model, theme, cx)).child(logs(model, m, theme, cx)).into_any_element()
+    page.child(backup(model, theme, cx)).child(logs(m, theme, cx)).into_any_element()
 }
 
 fn backup(model: &Entity<Model>, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {
@@ -238,7 +238,7 @@ fn helper(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -
         .child(actions)
 }
 
-fn logs(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {
+fn logs(m: &Model, theme: &Theme, cx: &gpui_kit::App) -> impl IntoElement {
     let entries = [
         ("app-logs", "应用", LogSource::App),
         ("helper-logs", "Helper", LogSource::Helper),
@@ -250,7 +250,6 @@ fn logs(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> 
         .aria_label("日志")
         .child(section_header("日志", None, theme))
         .children(entries.into_iter().map(|(id, label, source)| {
-            let model = model.clone();
             let dir = log_dir(source);
             let shown = app_state::paths::display_path(&dir);
             setting_row(
@@ -262,7 +261,7 @@ fn logs(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> 
                         action_button(id, cx)
                             .icon(Icon::new(AppIcon::ChooseFile))
                             .label("显示")
-                            .on_click(move |_, _, cx| model.update(cx, |m, cx| m.open_dir(dir.clone(), cx))),
+                            .on_click(move |_, _, _| open_dir(&dir)),
                     ),
                 theme,
             )
@@ -274,7 +273,6 @@ fn logs(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> 
                 log: Some(panic.log.clone().into()),
                 logs: Some(LogSource::App),
             };
-            let model = model.clone();
             setting_row(
                 "上次崩溃",
                 h_flex()
@@ -283,7 +281,7 @@ fn logs(model: &Entity<Model>, m: &Model, theme: &Theme, cx: &gpui_kit::App) -> 
                     .child(
                         action_button("last-panic", cx)
                             .label("详情")
-                            .on_click(move |_, window, cx| details::open(model.clone(), details.clone(), window, cx)),
+                            .on_click(move |_, window, cx| details::open(details.clone(), window, cx)),
                     ),
                 theme,
             )

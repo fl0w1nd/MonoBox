@@ -306,6 +306,10 @@ async fn the_app_names_the_operation_that_failed(cx: &mut TestAppContext) {
     std::fs::create_dir(&blocked).unwrap();
     stage.until("the second failure", cx, |m| m.message.is_some());
     assert_eq!(stage.message(cx).as_deref(), Some("保存设置失败"));
+
+    stage.fixture.model.update(cx, |m, cx| m.stop(cx));
+    (0..20).for_each(|_| stage.fixture.poll(cx));
+    assert_eq!(stage.message(cx).as_deref(), Some("保存设置失败"));
     std::fs::remove_dir(&blocked).unwrap();
 }
 

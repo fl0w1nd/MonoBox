@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::time::Duration;
 
 use app_state::agent::Key;
@@ -106,6 +107,7 @@ impl Model {
     pub fn reset_settings(&mut self, cx: &mut Context<Self>) {
         match self.profiles.reset_settings() {
             Ok(settings) => {
+                self.message = None;
                 self.settings = settings;
                 self.settings_error = None;
                 self.follow_system_proxy_switch();
@@ -116,12 +118,8 @@ impl Model {
         }
     }
 
-    pub fn reveal_settings(&mut self, cx: &mut Context<Self>) {
-        let path = self.profiles.settings_path();
-        match paths::reveal(&path) {
-            Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
-            Err(error) => self.show_error(format!("打开 {}", path.display()), error, cx),
-        }
+    pub fn reveal_settings(&self) {
+        file_manager(paths::reveal(&self.profiles.settings_path()));
     }
 
     pub fn switch_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) {
@@ -148,29 +146,27 @@ impl Model {
             prompt: Some("导入".into()),
         });
         cx.spawn(async move |this, cx| {
-            let answer = super::dialog_answer(paths, cx).await;
-            this.update(cx, |m, cx| match answer {
-                Ok(Some(paths)) => m.import_paths(paths, cx),
-                Ok(None) => {}
-                Err(error) => m.show_error("导入", error, cx),
-            })
-            .ok();
+            let Some(paths) = super::dialog_answer(paths).await else { return };
+            this.update(cx, |m, cx| m.import_paths(paths, cx)).ok();
         })
         .detach();
     }
 
     pub fn import_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.dismiss_message(cx);
         let read = blocking(move || paths.into_iter().map(|path| (app_state::profiles::read_import(&path), path)).collect::<Vec<_>>());
         cx.spawn(async move |this, cx| {
             let read = read.await;
             this.update(cx, |m, cx| {
                 let mut imported = Vec::new();
+                let mut failures = Vec::new();
                 for (file, path) in read {
                     match file.and_then(|file| m.profiles.import(&file, None)) {
                         Ok(id) => imported.push(id),
-                        Err(error) => m.fail(format!("导入 {}", path.display()), error),
+                        Err(error) => failures.push((path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(), Error::from(error))),
                     }
                 }
+                m.import_failed(failures);
                 m.reload(cx);
                 for id in imported {
                     m.probe_providers(id, cx);
@@ -180,6 +176,17 @@ impl Model {
             .ok();
         })
         .detach();
+    }
+
+    fn import_failed(&mut self, mut failures: Vec<(String, Error)>) {
+        if failures.len() < 2 {
+            if let Some((name, error)) = failures.pop() {
+                self.fail(format!("导入 {name}"), error);
+            }
+            return;
+        }
+        let reasons: Vec<_> = failures.iter().map(|(name, error)| format!("{name}：{}", error.summary().unwrap_or_else(|| error.to_string()))).collect();
+        self.fail(format!("导入 {} 个文件", failures.len()), Error::other(reasons.join("\n")));
     }
 
     pub fn create(&mut self, request: NewProfile, cx: &mut Context<Self>) -> Task<Result<ProfileId, Error>> {
@@ -285,6 +292,15 @@ impl Model {
         self.profiles.read(id).map_err(Error::from)
     }
 
+    pub fn read_content(&mut self, id: ProfileId, cx: &mut Context<Self>) -> Option<String> {
+        match self.read_profile(id) {
+            Ok(content) => return Some(content),
+            Err(error) if *error.kind() == ErrorKind::FileNotFound => self.show_error("读取配置", error, cx),
+            Err(error) => tracing::warn!(%error, "reading a profile failed"),
+        }
+        None
+    }
+
     pub fn save_content(&mut self, id: ProfileId, content: String, cx: &mut Context<Self>) -> Task<Result<Applied, Error>> {
         if let Err(error) = self.profiles.ensure_local(id) {
             return Task::ready(Err(error.into()));
@@ -309,16 +325,7 @@ impl Model {
     }
 
     pub fn update_remote(&mut self, id: ProfileId, cx: &mut Context<Self>) {
-        let Ok(updated) = self.start_update(id, cx) else { return };
-        cx.spawn(async move |this, cx| {
-            let Ok(Err(error)) = updated.await else { return };
-            this.update(cx, |m, cx| {
-                let name = m.profile(id).map(|p| p.name.clone()).unwrap_or_default();
-                m.show_error(format!("更新 {name}"), error, cx);
-            })
-            .ok();
-        })
-        .detach();
+        drop(self.start_update(id, cx));
     }
 
     pub(super) fn start_update(&mut self, id: ProfileId, cx: &mut Context<Self>) -> Result<oneshot::Receiver<Result<Updated, Error>>, Error> {
@@ -355,8 +362,8 @@ impl Model {
                         let applied = m.content_changed(id, changed, cx);
                         m.probe_providers(id, cx);
                         let warning = unrecorded.as_ref().map(|error| format!("the update time and the subscription info were not saved: {error}"));
-                        if let Some(error) = unrecorded {
-                            m.fail("保存配置列表", error);
+                        if let Some(warning) = &warning {
+                            tracing::warn!(name, "{warning}");
                         }
                         Ok(Updated { applied, warning })
                     }
@@ -453,7 +460,7 @@ impl Model {
 
     pub fn reorder_profile(&mut self, id: ProfileId, place: ReorderPosition, cx: &mut Context<Self>) {
         if let Err(error) = self.profiles.reorder_profile(id, place) {
-            self.fail("移动", error);
+            tracing::warn!(%error, "reordering profiles failed");
         }
         self.reload(cx);
         cx.notify();
@@ -470,46 +477,15 @@ impl Model {
     }
 
     pub fn export(&mut self, id: ProfileId, cx: &mut Context<Self>) {
-        let (Some(profile), Ok(content)) = (self.profile(id), self.profiles.read(id)) else { return };
-        let path = cx.prompt_for_new_path(&paths::downloads(), Some(&format!("{}.json", profile.name)));
-        let lock = self.export_lock.clone();
-        cx.spawn(async move |this, cx| {
-            let path = match super::dialog_answer(path, cx).await {
-                Ok(Some(path)) => path,
-                Ok(None) => return,
-                Err(error) => {
-                    this.update(cx, |m, cx| m.show_error("导出", error, cx)).ok();
-                    return;
-                }
-            };
-            let turn = lock.lock_owned().await;
-            let result = blocking(move || {
-                let _turn = turn;
-                std::fs::write(&path, content)
-            })
-            .await;
-            this.update(cx, |m, cx| {
-                if let Err(error) = result {
-                    m.fail("导出", error);
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        let Some(content) = self.read_content(id, cx) else { return };
+        let Some(profile) = self.profile(id) else { return };
+        let name = format!("{}.json", profile.name);
+        self.export_file(&name, "导出配置", move |path| std::fs::write(path, content), cx);
     }
 
-    pub fn reveal_profile(&mut self, id: ProfileId, cx: &mut Context<Self>) {
-        if id == DEFAULT_ID {
-            return;
-        }
-        let path = self.profiles.content_path(id);
-        match paths::reveal(&path) {
-            Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
-            Err(error) => {
-                self.fail(format!("打开 {}", path.display()), error);
-                cx.notify();
-            }
+    pub fn reveal_profile(&self, id: ProfileId) {
+        if id != DEFAULT_ID {
+            file_manager(paths::reveal(&self.profiles.content_path(id)));
         }
     }
 
@@ -517,15 +493,16 @@ impl Model {
         let Some(url) = self.profile(id).and_then(Profile::remote).map(|r| r.url.clone()) else { return };
         cx.write_to_clipboard(ClipboardItem::new_string(url));
     }
+}
 
-    pub fn open_dir(&mut self, dir: std::path::PathBuf, cx: &mut Context<Self>) {
-        match paths::open(&dir) {
-            Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
-            Err(error) => {
-                self.fail(format!("打开 {}", dir.display()), error);
-                cx.notify();
-            }
-        }
+pub fn open_dir(dir: &Path) {
+    file_manager(paths::open(dir));
+}
+
+fn file_manager(opened: std::io::Result<Child>) {
+    match opened {
+        Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+        Err(error) => tracing::warn!(%error, "opening the file manager failed"),
     }
 }
 

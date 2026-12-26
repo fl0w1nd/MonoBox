@@ -987,7 +987,6 @@ mod tests {
         assert_eq!(selected(cx), [3]);
         ui.fixture.poll(cx);
         assert_eq!(selected(cx), [0]);
-        assert!(ui.fixture.model.read_with(cx, |m, _| m.message.is_some()));
     }
 
     #[gpui_kit::test]

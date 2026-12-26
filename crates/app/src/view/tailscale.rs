@@ -233,13 +233,8 @@ impl TailscaleView {
     fn pick_files(&mut self, stable_id: String, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("发送".into()) });
         cx.spawn(async move |this, cx| {
-            let answer = crate::model::dialog_answer(paths, cx).await;
-            this.update(cx, |this, cx| match answer {
-                Ok(Some(paths)) => this.send(&stable_id, paths, cx),
-                Ok(None) => {}
-                Err(error) => this.model.update(cx, |m, cx| m.show_error("发送", error, cx)),
-            })
-            .ok();
+            let Some(paths) = crate::model::dialog_answer(paths).await else { return };
+            this.update(cx, |this, cx| this.send(&stable_id, paths, cx)).ok();
         })
         .detach();
     }
@@ -256,13 +251,8 @@ impl TailscaleView {
         let path = cx.prompt_for_new_path(&paths::downloads(), Some(name));
         let name = name.to_owned();
         cx.spawn(async move |this, cx| {
-            let answer = crate::model::dialog_answer(path, cx).await;
-            this.update(cx, |this, cx| match answer {
-                Ok(Some(path)) => this.download(&name, path, false, cx),
-                Ok(None) => {}
-                Err(error) => this.model.update(cx, |m, cx| m.show_error(format!("保存 {name}"), error, cx)),
-            })
-            .ok();
+            let Some(path) = crate::model::dialog_answer(path).await else { return };
+            this.update(cx, |this, cx| this.download(&name, path, false, cx)).ok();
         })
         .detach();
     }
@@ -272,6 +262,7 @@ impl TailscaleView {
         if self.downloads.contains_key(name) {
             return;
         }
+        self.model.update(cx, |m, cx| m.dismiss_message(cx));
         let live = self.model.read(cx).download_taildrop_file(self.session, &tag, name, path.clone());
         let mut changes = live.subscribe();
         let key = name.to_owned();

@@ -60,13 +60,7 @@ fn open_form(form: Entity<ProfileForm>, title: &'static str, window: &mut Window
 }
 
 pub fn open_content(model: Entity<Model>, id: ProfileId, window: &mut Window, cx: &mut App) {
-    let content = match model.read(cx).read_profile(id) {
-        Ok(content) => content,
-        Err(error) => {
-            model.update(cx, |m, cx| m.show_error(if m.profile(id).is_some_and(|p| p.editable()) { "编辑内容" } else { "查看内容" }, error, cx));
-            return;
-        }
-    };
+    let Some(content) = model.update(cx, |m, cx| m.read_content(id, cx)) else { return };
     let Some(profile) = model.read(cx).profile(id).cloned() else { return };
     let readonly = !profile.editable();
     let editor = cx.new(|cx| ContentEditor::new(model, id, content, readonly, window, cx));
@@ -123,7 +117,7 @@ fn confirm_discard(window: &mut Window, cx: &mut App) {
 pub fn confirm_remove(model: Entity<Model>, id: ProfileId, window: &mut Window, cx: &mut App) {
     let Some(name) = model.read(cx).profile(id).map(|p| p.name.clone()) else { return };
     window.open_alert_dialog(cx, move |alert, window, _| {
-        let model = model.clone();
+        let (model, name) = (model.clone(), name.clone());
         alert
             .confirm()
             .margin_top(centered_top(window, ALERT_HEIGHT))
@@ -135,8 +129,9 @@ pub fn confirm_remove(model: Entity<Model>, id: ProfileId, window: &mut Window, 
             .cancel_text("取消")
             .on_ok(move |_, _, cx| {
                 model.update(cx, |m, cx| {
+                    m.dismiss_message(cx);
                     if let Err(error) = m.remove(id, cx) {
-                        m.show_error("删除", error, cx);
+                        m.show_error(format!("删除 {name}"), error, cx);
                     }
                 });
                 true
@@ -226,16 +221,7 @@ impl ProfileForm {
     fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("选择".into()) });
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
-            let mut paths = match crate::model::dialog_answer(paths, cx).await {
-                Ok(Some(paths)) => paths,
-                Ok(None) => return,
-                Err(error) => {
-                    tracing::warn!(%error, "choosing a profile file");
-                    this.update(cx, |this, cx| this.show_error(format!("选择文件失败：{}", error.text()).into(), cx)).ok();
-                    return;
-                }
-            };
-            let Some(path) = paths.pop() else { return };
+            let Some(path) = crate::model::dialog_answer(paths).await.and_then(|mut paths| paths.pop()) else { return };
             this.update(cx, |this, cx| {
                 this.file = Some(path);
                 this.missing_file = false;
@@ -599,8 +585,7 @@ impl Render for ContentEditor {
         let full = self.problem.clone().filter(|_| !self.validating);
         let details = full.clone().map(|problem| {
             let details = Details { title: "解析失败".into(), reason: problem, log: None, logs: None };
-            let model = self.model.clone();
-            action_button("content-problem", cx).label("详情").on_click(move |_, window, cx| details::open(model.clone(), details.clone(), window, cx))
+            action_button("content-problem", cx).label("详情").on_click(move |_, window, cx| details::open(details.clone(), window, cx))
         });
         v_flex()
             .relative()

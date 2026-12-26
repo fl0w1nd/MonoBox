@@ -57,10 +57,7 @@ impl Model {
                     cx.notify();
                 }
                 Ok(_) => {}
-                Err(error) => {
-                    m.fail("清空工作目录", error);
-                    cx.notify();
-                }
+                Err(error) => tracing::warn!(%error, "clearing the working directory failed"),
             })
             .ok();
         })
@@ -163,6 +160,10 @@ impl Model {
             Ok((_, applied)) => cx
                 .spawn(async move |this, cx| {
                     let Err((operation, error)) = applied.await else { return };
+                    if cleanup_failed(&error) {
+                        tracing::warn!(operation, %error, "action failed");
+                        return;
+                    }
                     this.update(cx, |m, cx| m.show_error(operation, error, cx)).ok();
                 })
                 .detach(),
@@ -209,7 +210,7 @@ impl Model {
     }
 
     fn put_switches_back(&mut self, before_request: (Option<bool>, Option<bool>), error: &app_state::Error, cx: &mut Context<Self>) -> Result<Applied, app_state::Error> {
-        let stopped = matches!(error.kind(), ErrorKind::SystemProxyCleanupFailed | ErrorKind::SystemDnsCleanupFailed | ErrorKind::CoreNotRunning);
+        let stopped = cleanup_failed(error) || *error.kind() == ErrorKind::CoreNotRunning;
         let core = if stopped {
             CoreAfterFailure::Stopped
         } else if self.is_starting_or_running() {
@@ -272,7 +273,7 @@ impl Model {
         self.message = None;
         self.update_settings(|s| (s.system_proxy, s.tun) = (false, false), cx);
         let call = self.helper.stop();
-        self.report("停止", call, cx);
+        self.report("停止核心", call, cx);
     }
 
     pub fn set_auto_run(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -313,35 +314,35 @@ impl Model {
         let (group, item) = (group.to_owned(), item.to_owned());
         let call = self.core.select(session, group.clone(), item.clone());
         self.picks.pick_node(&group, &item);
-        let selected = self.reported(format!("选择 {group} {item}"), call, cx);
+        let selected = log_failure("selecting an outbound", call, cx);
         self.unless(selected, move |m| m.picks.drop_node(&group, &item), cx);
     }
 
     pub fn url_test(&mut self, session: Option<SessionId>, tag: &str, cx: &mut Context<Self>) {
         let call = self.core.url_test(session, tag.to_owned());
-        self.report(format!("测速 {tag}"), call, cx);
+        log_failure("testing an outbound", call, cx).detach();
     }
 
-    pub fn test_nodes(&mut self, session: Option<SessionId>, key: &str, label: &str, tags: Vec<String>, cx: &mut Context<Self>) {
+    pub fn test_nodes(&mut self, session: Option<SessionId>, key: &str, tags: Vec<String>, cx: &mut Context<Self>) {
         let call = self.core.test_nodes(session, key.to_owned(), tags);
-        self.report(format!("测速 {label}"), call, cx);
+        log_failure("testing nodes", call, cx).detach();
     }
 
     pub fn update_provider(&mut self, session: Option<SessionId>, tag: &str, cx: &mut Context<Self>) {
         let call = self.core.update_provider(session, tag.to_owned());
-        self.report(format!("更新 {tag}"), call, cx);
+        log_failure("updating a provider", call, cx).detach();
     }
 
     pub fn url_test_all_groups(&mut self, session: Option<SessionId>, cx: &mut Context<Self>) {
         let call = self.core.url_test_all(session);
-        self.report("全部测速", call, cx);
+        log_failure("testing all groups", call, cx).detach();
     }
 
     pub fn set_mode(&mut self, session: Option<SessionId>, mode: &str, cx: &mut Context<Self>) {
         let mode = mode.to_owned();
         let call = self.core.set_mode(session, mode.clone());
         self.picks.pick_mode(&mode);
-        let switched = self.reported("切换模式", call, cx);
+        let switched = log_failure("changing the mode", call, cx);
         self.unless(switched, move |m| m.picks.drop_mode(&mode), cx);
     }
 
@@ -361,22 +362,22 @@ impl Model {
 
     pub fn close_connection(&mut self, session: Option<SessionId>, id: &str, cx: &mut Context<Self>) {
         let call = self.core.close_connection(session, id.to_owned());
-        log_failure("closing a connection", call, cx);
+        log_failure("closing a connection", call, cx).detach();
     }
 
     pub fn close_all_connections(&mut self, session: Option<SessionId>, cx: &mut Context<Self>) {
         let call = self.core.close_all_connections(session);
-        log_failure("closing all connections", call, cx);
+        log_failure("closing all connections", call, cx).detach();
     }
 
     pub fn dismiss_leftover_proxy_error(&mut self, cx: &mut Context<Self>) {
         let call = self.helper.dismiss_leftover_proxy_error();
-        self.report("关闭提示", call, cx);
+        log_failure("dismissing the leftover system proxy error", call, cx).detach();
     }
 
     pub fn clear_logs(&mut self, session: Option<SessionId>, cx: &mut Context<Self>) {
         let call = self.core.clear_logs(session);
-        self.report("清空日志", call, cx);
+        log_failure("clearing the log", call, cx).detach();
     }
 
     pub(super) fn read_bundled_core(&mut self, cx: &mut Context<Self>) {
@@ -466,13 +467,12 @@ impl Model {
     }
 }
 
-fn log_failure(operation: &'static str, call: impl Future<Output = Result<(), app_state::Error>> + 'static, cx: &Context<Model>) {
-    cx.spawn(async move |_, _| {
-        if let Err(error) = call.await {
-            tracing::warn!(operation, %error, "action failed");
-        }
-    })
-    .detach();
+pub(super) fn log_failure(operation: &'static str, call: impl Future<Output = Result<(), app_state::Error>> + 'static, cx: &Context<Model>) -> Task<bool> {
+    cx.spawn(async move |_, _| call.await.inspect_err(|error| tracing::warn!(operation, %error, "action failed")).is_ok())
+}
+
+fn cleanup_failed(error: &app_state::Error) -> bool {
+    matches!(error.kind(), ErrorKind::SystemProxyCleanupFailed | ErrorKind::SystemDnsCleanupFailed)
 }
 
 pub(super) fn read_launch_at_login() -> Option<bool> {
@@ -511,25 +511,7 @@ fn put_back(current: bool, before_request: Option<bool>, core: CoreAfterFailure)
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::TestAppContext;
-
     use super::{CoreAction as A, CoreAfterFailure as Core, failed_switches, put_back, switch_action};
-    use crate::view::test_ui::Fixture;
-
-    #[gpui_kit::test]
-    async fn connections_that_cannot_be_closed_show_no_message(cx: &mut TestAppContext) {
-        let fixture = Fixture::new(cx);
-        let settle = |cx: &mut TestAppContext| (0..20).for_each(|_| fixture.poll(cx));
-        fixture.model.update(cx, |m, cx| {
-            m.close_connection(None, "1", cx);
-            m.close_all_connections(None, cx);
-        });
-        settle(cx);
-        assert!(fixture.model.read_with(cx, |m, _| m.message.is_none()));
-        fixture.model.update(cx, |m, cx| m.clear_logs(None, cx));
-        settle(cx);
-        assert!(fixture.model.read_with(cx, |m, _| m.message.is_some()));
-    }
 
     #[test]
     fn the_switches_at_a_failure_are_kept_until_a_failure_with_switches_on() {

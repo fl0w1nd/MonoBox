@@ -5,6 +5,7 @@ use gpui_kit::{Context, Task};
 use helper_api::proto::CoreState;
 
 use super::Model;
+use super::helper::log_failure;
 
 impl Model {
     pub fn dns_query_log(&self, session: Option<SessionId>, filter: Filter, period: Period) -> Reading {
@@ -17,12 +18,12 @@ impl Model {
 
     pub fn clear_dns_cache(&mut self, session: Option<SessionId>, cx: &mut Context<Self>) {
         let call = self.core.clear_dns_cache(session);
-        self.report("清除 DNS 缓存", call, cx);
+        log_failure("clearing the DNS cache", call, cx).detach();
     }
 
     pub fn clear_dns_query_log(&mut self, session: Option<SessionId>, cx: &mut Context<Self>) -> Task<bool> {
         let call = self.core.clear_dns_query_log(session);
-        self.reported("清空查询记录", call, cx)
+        log_failure("clearing the DNS query log", call, cx)
     }
 
     pub fn core_ended(&self) -> bool {
