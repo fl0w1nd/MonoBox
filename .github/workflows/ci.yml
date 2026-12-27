@@ -5,18 +5,28 @@ on:
     branches:
       - main
     paths:
-      - "**"
-      - "!docs/**"
-      - "!**.md"
+      - ".cargo/**"
+      - ".github/workflows/build.yml"
+      - ".github/workflows/ci.yml"
       - "agent-docs/**"
+      - "crates/**"
+      - "scripts/**"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "rust-toolchain.toml"
   pull_request:
     branches:
       - main
     paths:
-      - "**"
-      - "!docs/**"
-      - "!**.md"
+      - ".cargo/**"
+      - ".github/workflows/build.yml"
+      - ".github/workflows/ci.yml"
       - "agent-docs/**"
+      - "crates/**"
+      - "scripts/**"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "rust-toolchain.toml"
   workflow_dispatch:
 
 concurrency:
@@ -29,4 +39,5 @@ permissions:
 jobs:
   build:
     name: Build
+    if: "github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'chore(release): ')"
     uses: ./.github/workflows/build.yml
